@@ -19,7 +19,13 @@ vi.hoisted(() => {
 });
 
 import { I18nProvider } from '../i18n';
+import { NaraLinkNavigationProvider, type InternalLinkNavigator } from './NaraLink';
 import { ThreadView } from './ThreadView';
+import {
+  NARA_HASH_ANCHOR_JUMP_EVENT,
+  writeRouteToHistory,
+  type ThreadUrlAnchorContext,
+} from '../router';
 import { EMPTY_STREAMING } from '../streamingReconcile';
 import { HISTORY_WORK_ROLE } from '../historyView';
 import type { RawMessage, UnifiedThread } from '../types';
@@ -98,8 +104,14 @@ function mountThreadView(props: {
   messages: RawMessage[];
   activeTabId?: string;
   inTurn?: boolean;
+  covered?: boolean;
+  urlAnchorContext?: ThreadUrlAnchorContext;
   hasMoreOlder?: boolean;
+  onNavigateInternal?: InternalLinkNavigator;
   onLoadOlder?: () => Promise<{ loadedCount: number; hasMoreOlder: boolean; failed?: boolean }>;
+  onLoadMessageAroundClientId?: (
+    clientId: string,
+  ) => Promise<{ found: boolean; exhausted: boolean; failed?: boolean }>;
   onLoadWorkDetails?: (
     ref: { key: string; revision?: string },
     opts?: { signal?: AbortSignal; after?: string },
@@ -112,33 +124,45 @@ function mountThreadView(props: {
   activeRoot = root;
 
   const renderWith = (override = props) => {
+    const view = (
+      <ThreadView
+        activeThread={THREAD}
+        featureTabs={
+          override.activeTabId && override.activeTabId !== 'chat'
+            ? [{ id: override.activeTabId, kind: 'files', title: 'Files' }]
+            : []
+        }
+        activeTabId={override.activeTabId ?? 'chat'}
+        messages={override.messages}
+        streaming={EMPTY_STREAMING}
+        pendingInteractions={[]}
+        inTurn={override.inTurn ?? false}
+        covered={override.covered ?? false}
+        urlAnchorContext={override.urlAnchorContext}
+        loadingMessages={false}
+        hasMoreOlder={override.hasMoreOlder ?? false}
+        loadingOlder={false}
+        canLoadOlderRemote={true}
+        onLoadOlder={override.onLoadOlder}
+        onLoadMessageAroundClientId={override.onLoadMessageAroundClientId}
+        onLoadWorkDetails={override.onLoadWorkDetails}
+        shortcuts={{ sendMessage: 'Enter', closeTab: 'Mod+W' }}
+        onSelectTab={() => undefined}
+        onCloseTab={() => undefined}
+        onSend={async () => undefined}
+        onAbort={async () => undefined}
+      />
+    );
     act(() => {
       root.render(
         <I18nProvider initialLocale="en">
-          <ThreadView
-            activeThread={THREAD}
-            featureTabs={
-              override.activeTabId && override.activeTabId !== 'chat'
-                ? [{ id: override.activeTabId, kind: 'files', title: 'Files' }]
-                : []
-            }
-            activeTabId={override.activeTabId ?? 'chat'}
-            messages={override.messages}
-            streaming={EMPTY_STREAMING}
-            pendingInteractions={[]}
-            inTurn={override.inTurn ?? false}
-            loadingMessages={false}
-            hasMoreOlder={override.hasMoreOlder ?? false}
-            loadingOlder={false}
-            canLoadOlderRemote={true}
-            onLoadOlder={override.onLoadOlder}
-            onLoadWorkDetails={override.onLoadWorkDetails}
-            shortcuts={{ sendMessage: 'Enter', closeTab: 'Mod+W' }}
-            onSelectTab={() => undefined}
-            onCloseTab={() => undefined}
-            onSend={async () => undefined}
-            onAbort={async () => undefined}
-          />
+          {override.onNavigateInternal ? (
+            <NaraLinkNavigationProvider onNavigate={override.onNavigateInternal}>
+              {view}
+            </NaraLinkNavigationProvider>
+          ) : (
+            view
+          )}
         </I18nProvider>,
       );
     });
@@ -501,5 +525,149 @@ describe('ThreadView older history recovery and lazy work-details expansion', ()
     expect(onLoadPreview).toHaveBeenCalledTimes(1);
     expect(previewSignal?.aborted).toBe(false);
     expect(previewMounted.container.textContent).toContain('preview.ts');
+  });
+
+  // Test value:
+  // - Production entry & observable result: `ThreadView` + `writeRouteToHistory` re-scrolls to a `#msg=` message on repeat clicks without duplicating history entries, and ignores `#msg=` URL transitions targeting a different thread so the outgoing thread never paginates older history.
+  // - Bug basis: Re-clicking a `#msg=` link in the same thread was a no-op after scrolling away, and clicking `threadB#msg=...` from thread A fired `hashchange` before React swapped threads.
+  // - Coverage gap: Existing `ThreadView` tests did not exercise `#msg=` repeat jumps or cross-thread `#msg=` URL guards.
+  // - Minimal failing input: Clicking `/threads/dev-1/sess-1#msg=c-m-1` twice, then navigating to `/threads/dev-1/sess-2#msg=c-other` while `sess-1` is still mounted.
+  // - Tier: unit
+  it('re-scrolls on repeat #msg= jumps and skips anchor pagination when URL targets another thread', async () => {
+    const prevHref = window.location.pathname + window.location.search + window.location.hash;
+    window.history.replaceState(null, '', '/threads/dev-1/sess-1#msg=c-m-1');
+    const scrollIntoView = vi.fn();
+    const prevScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const onLoadMessageAroundClientId = vi.fn(async () => ({ found: false, exhausted: true }));
+    const onNavigateInternal = vi.fn();
+
+    vi.useFakeTimers();
+    try {
+      const initialMessages = [makeAssistant('m-1', 'Jump back to [this reply](#msg=c-m-1)', 2_000)];
+      // While the pane is hidden behind a compact worker overlay (`covered=true`), defer scrolling until visible.
+      const { container, rerender } = mountThreadView({
+        messages: initialMessages,
+        covered: true,
+        onNavigateInternal,
+        onLoadMessageAroundClientId,
+      });
+      expect(scrollIntoView).not.toHaveBeenCalled();
+
+      rerender({
+        messages: initialMessages,
+        covered: false,
+        onNavigateInternal,
+        onLoadMessageAroundClientId,
+      });
+
+      const msgNode = container.querySelector<HTMLElement>('[data-message-client-id="c-m-1"]');
+      expect(msgNode).not.toBeNull();
+      expect(msgNode?.classList.contains('is-hash-target')).toBe(true);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(onLoadMessageAroundClientId).not.toHaveBeenCalled();
+
+      // Re-clicking within 1.8s cancels the previous highlight timeout and re-scrolls without pushing history.
+      vi.advanceTimersByTime(1500);
+      const pushSpy = vi.spyOn(window.history, 'pushState');
+      await act(async () => {
+        writeRouteToHistory(
+          { kind: 'threads', statusMode: 'active', threadId: 'dev-1::sess-1' },
+          false,
+          null,
+          { hash: '#msg=c-m-1' },
+        );
+      });
+      expect(pushSpy).not.toHaveBeenCalled();
+      expect(scrollIntoView).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(500);
+      expect(msgNode?.classList.contains('is-hash-target')).toBe(true);
+      vi.advanceTimersByTime(1400);
+      expect(msgNode?.classList.contains('is-hash-target')).toBe(false);
+
+      // Direct explicit-jump event (e.g. re-clicking `<a href="#msg=c-m-1">`) also re-scrolls.
+      await act(async () => {
+        window.dispatchEvent(new Event(NARA_HASH_ANCHOR_JUMP_EVENT));
+      });
+      expect(scrollIntoView).toHaveBeenCalledTimes(3);
+
+      // Entering a worker overlay clears the Lead anchor even while `covered=true`,
+      // so pressing Back to the same Lead `#msg=` URL scrolls to it again once uncovered.
+      await act(async () => {
+        window.history.replaceState(null, '', '/threads/dev-1/sess-1?worker=w-1');
+        window.dispatchEvent(new Event('popstate'));
+      });
+      rerender({
+        messages: initialMessages,
+        covered: true,
+        onNavigateInternal,
+        onLoadMessageAroundClientId,
+      });
+      await act(async () => {
+        window.history.replaceState(null, '', '/threads/dev-1/sess-1#msg=c-m-1');
+        window.dispatchEvent(new Event('popstate'));
+      });
+      expect(scrollIntoView).toHaveBeenCalledTimes(3);
+      rerender({
+        messages: initialMessages,
+        covered: false,
+        onNavigateInternal,
+        onLoadMessageAroundClientId,
+      });
+      expect(scrollIntoView).toHaveBeenCalledTimes(4);
+
+      // Bare `#msg=` links render the owning thread's canonical URL in `href` (so Copy Link / Cmd-click stay scoped)
+      // and plain-clicking inside the Lead pane while `?worker=w-1` is in the URL routes to the Lead thread.
+      window.history.replaceState(null, '', '/threads/dev-1/sess-1?worker=w-1');
+      const bareHashLink = container.querySelector<HTMLAnchorElement>(
+        'a[href="/threads/dev-1/sess-1#msg=c-m-1"]',
+      );
+      expect(bareHashLink).not.toBeNull();
+      await act(async () => {
+        bareHashLink!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+      });
+      expect(onNavigateInternal).toHaveBeenCalledWith({
+        route: { kind: 'threads', statusMode: 'active', threadId: 'dev-1::sess-1' },
+        hash: '#msg=c-m-1',
+        href: '/threads/dev-1/sess-1#msg=c-m-1',
+      });
+
+      // Clicking `#msg=` on Buddy home (`/buddies/cindy`) must navigate to the canonical thread-specific URL.
+      onNavigateInternal.mockClear();
+      window.history.replaceState(null, '', '/buddies/cindy');
+      rerender({
+        messages: initialMessages,
+        covered: false,
+        urlAnchorContext: { buddyRouteIds: ['buddy:cindy'] },
+        onNavigateInternal,
+        onLoadMessageAroundClientId,
+      });
+      const buddyHashLink = container.querySelector('a[href$="#msg=c-m-1"]');
+      expect(buddyHashLink?.getAttribute('href')).toBe('/buddies/cindy/threads/dev-1/sess-1#msg=c-m-1');
+      await act(async () => {
+        buddyHashLink!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+      });
+      expect(onNavigateInternal).toHaveBeenCalledWith({
+        route: { kind: 'buddy', buddyId: 'buddy:cindy', threadId: 'dev-1::sess-1' },
+        hash: '#msg=c-m-1',
+        href: '/buddies/cindy/threads/dev-1/sess-1#msg=c-m-1',
+      });
+
+      // Navigating to a different thread with an unseen `#msg=` anchor must NOT trigger pagination on `sess-1`.
+      await act(async () => {
+        writeRouteToHistory(
+          { kind: 'threads', statusMode: 'active', threadId: 'dev-1::sess-2' },
+          false,
+          null,
+          { hash: '#msg=c-missing-on-source' },
+        );
+        await Promise.resolve();
+      });
+      expect(onLoadMessageAroundClientId).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      Element.prototype.scrollIntoView = prevScrollIntoView;
+      window.history.replaceState(null, '', prevHref || '/');
+    }
   });
 });

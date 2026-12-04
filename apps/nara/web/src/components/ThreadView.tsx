@@ -41,6 +41,19 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import {
+  NARA_HASH_ANCHOR_JUMP_EVENT,
+  doesUrlTargetThread,
+  formatNaraUrl,
+  parseNaraUrl,
+  type NaraRoute,
+  type ThreadUrlAnchorContext,
+} from '../router';
+import {
+  NaraHashLinkProvider,
+  NaraLinkNavigationProvider,
+  useInternalLinkNavigator,
+} from './NaraLink';
+import {
   getManagedDesktopAttachmentUrl,
   type NaraSerializedAttachment,
 } from '../attachments';
@@ -876,6 +889,7 @@ export function ThreadView({
   defaultPermissionMode = DEFAULT_PERMISSION_MODE,
   isMobile = false,
   embedded = false,
+  urlAnchorContext,
   covered = false,
   leadingControl,
   headerExtraAction,
@@ -958,6 +972,7 @@ export function ThreadView({
   defaultPermissionMode?: DefaultPermissionMode;
   isMobile?: boolean;
   embedded?: boolean;
+  urlAnchorContext?: ThreadUrlAnchorContext;
   covered?: boolean;
   leadingControl?: ReactNode;
   headerExtraAction?: ReactNode;
@@ -1948,7 +1963,19 @@ export function ThreadView({
     ) {
       return;
     }
-    if (typeof window !== 'undefined' && window.location.hash.startsWith('#msg=')) return;
+    if (
+      typeof window !== 'undefined' &&
+      window.location.hash.startsWith('#msg=') &&
+      doesUrlTargetThread(
+        window.location.pathname,
+        window.location.search,
+        activeThread,
+        embedded,
+        urlAnchorContext,
+      )
+    ) {
+      return;
+    }
     const el = scrollRef.current;
     if (!el) return;
     setScrollTopProgrammatically(el, el.scrollHeight);
@@ -3872,13 +3899,34 @@ export function ThreadView({
   // Track URL hash reactively so fragment-only navigation (`#msg=...`) and browser
   // Back/Forward re-target within the currently open thread.
   const [urlHash, setUrlHash] = useState(() =>
-    typeof window !== 'undefined' ? window.location.hash : '',
+    typeof window !== 'undefined' &&
+    doesUrlTargetThread(
+      window.location.pathname,
+      window.location.search,
+      activeThread,
+      embedded,
+      urlAnchorContext,
+    )
+      ? window.location.hash
+      : '',
   );
+  const [hashJumpSeq, setHashJumpSeq] = useState(0);
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const syncHash = () => {
-      const next = window.location.hash;
+    const syncHash = (forceJump = false) => {
+      const targeted = doesUrlTargetThread(
+        window.location.pathname,
+        window.location.search,
+        activeThread,
+        embedded,
+        urlAnchorContext,
+      );
+      const next = targeted ? window.location.hash : '';
       const nextKey = `${activeThread.id}::${next}`;
+      if (forceJump && next.startsWith('#msg=')) {
+        lastAnchoredHashRef.current = null;
+        fetchedAnchorHashRef.current = null;
+      }
       if (next.startsWith('#msg=') && lastAnchoredHashRef.current !== nextKey) {
         locatingHashTargetRef.current = true;
         nearBottomRef.current = false;
@@ -3886,15 +3934,31 @@ export function ThreadView({
         locatingHashTargetRef.current = false;
       }
       setUrlHash(next);
+      if (forceJump && next.startsWith('#msg=')) {
+        setHashJumpSeq((seq) => seq + 1);
+      }
     };
-    syncHash();
-    window.addEventListener('hashchange', syncHash);
-    window.addEventListener('popstate', syncHash);
+    const onUrlChange = () => syncHash(false);
+    const onExplicitJump = () => syncHash(true);
+    syncHash(false);
+    window.addEventListener('hashchange', onUrlChange);
+    window.addEventListener('popstate', onUrlChange);
+    window.addEventListener(NARA_HASH_ANCHOR_JUMP_EVENT, onExplicitJump);
     return () => {
-      window.removeEventListener('hashchange', syncHash);
-      window.removeEventListener('popstate', syncHash);
+      window.removeEventListener('hashchange', onUrlChange);
+      window.removeEventListener('popstate', onUrlChange);
+      window.removeEventListener(NARA_HASH_ANCHOR_JUMP_EVENT, onExplicitJump);
     };
-  }, [activeThread.id]);
+  }, [
+    activeThread.id,
+    activeThread.executorId,
+    activeThread.sessionId,
+    activeThread.orcaLeadSessionId,
+    activeThread.orcaRemoteLead?.leadDeviceId,
+    activeThread.orcaRemoteLead?.leadSessionId,
+    embedded,
+    urlAnchorContext,
+  ]);
 
   // If the URL carries a `#msg=<clientId>` anchor, locate the message in the DOM — or walk
   // contiguous older pages in batches when it lies outside the currently loaded tail.
@@ -3902,6 +3966,7 @@ export function ThreadView({
   const fetchedAnchorHashRef = useRef<string | null>(null);
   const anchorFetchInFlightRef = useRef<string | null>(null);
   const anchorContinuationTimerRef = useRef<number | null>(null);
+  const hashHighlightTimerRef = useRef<{ timer: number; node: HTMLElement } | null>(null);
   const activeAnchorKeyRef = useRef<string | null>(null);
   const [anchorBatchSeq, setAnchorBatchSeq] = useState(0);
   const onLoadMessageAroundClientIdRef = useRef(onLoadMessageAroundClientId);
@@ -3913,6 +3978,11 @@ export function ThreadView({
         window.clearTimeout(anchorContinuationTimerRef.current);
         anchorContinuationTimerRef.current = null;
       }
+      if (hashHighlightTimerRef.current) {
+        window.clearTimeout(hashHighlightTimerRef.current.timer);
+        hashHighlightTimerRef.current.node.classList.remove('is-hash-target');
+        hashHighlightTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -3923,13 +3993,13 @@ export function ThreadView({
       locatingHashTargetRef.current = false;
       lastAnchoredHashRef.current = null;
       fetchedAnchorHashRef.current = null;
-      anchorFetchInFlightRef.current = null;
       if (anchorContinuationTimerRef.current !== null) {
         window.clearTimeout(anchorContinuationTimerRef.current);
         anchorContinuationTimerRef.current = null;
       }
       return;
     }
+    if (covered) return;
     const anchorKey = `${activeThread.id}::${urlHash}`;
     activeAnchorKeyRef.current = anchorKey;
     if (lastAnchoredHashRef.current === anchorKey) {
@@ -3968,9 +4038,22 @@ export function ThreadView({
         }
         const reveal = () => {
           if (!node.isConnected || activeAnchorKeyRef.current !== anchorKey) return;
+          if (hashHighlightTimerRef.current) {
+            window.clearTimeout(hashHighlightTimerRef.current.timer);
+            hashHighlightTimerRef.current.node.classList.remove('is-hash-target');
+            hashHighlightTimerRef.current = null;
+          }
           node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          node.classList.remove('is-hash-target');
+          void node.offsetWidth;
           node.classList.add('is-hash-target');
-          window.setTimeout(() => node.classList.remove('is-hash-target'), 1800);
+          const timer = window.setTimeout(() => {
+            node.classList.remove('is-hash-target');
+            if (hashHighlightTimerRef.current?.timer === timer) {
+              hashHighlightTimerRef.current = null;
+            }
+          }, 1800);
+          hashHighlightTimerRef.current = { timer, node };
         };
         // A fold opened for this link is still unfolding; aim once the message has its place.
         if (hashOpenedFoldRef.current === anchorKey) {
@@ -3993,7 +4076,7 @@ export function ThreadView({
       activeThread.executorOnline &&
       onLoadMessageAroundClientIdRef.current &&
       fetchedAnchorHashRef.current !== anchorKey &&
-      anchorFetchInFlightRef.current !== anchorKey
+      anchorFetchInFlightRef.current === null
     ) {
       if (anchorContinuationTimerRef.current !== null) {
         window.clearTimeout(anchorContinuationTimerRef.current);
@@ -4006,7 +4089,12 @@ export function ThreadView({
         .then((status) => {
           if (anchorFetchInFlightRef.current !== anchorKey) return;
           anchorFetchInFlightRef.current = null;
-          if (activeAnchorKeyRef.current !== anchorKey) return;
+          if (activeAnchorKeyRef.current !== anchorKey) {
+            if (activeAnchorKeyRef.current) {
+              setAnchorBatchSeq((n) => n + 1);
+            }
+            return;
+          }
           if (status === 'more') {
             // Yield one turn so React paints newly loaded messages, then continue locating.
             fetchedAnchorHashRef.current = null;
@@ -4028,11 +4116,15 @@ export function ThreadView({
         .catch(() => {
           if (anchorFetchInFlightRef.current === anchorKey) {
             anchorFetchInFlightRef.current = null;
-            locatingHashTargetRef.current = false;
+            if (activeAnchorKeyRef.current && activeAnchorKeyRef.current !== anchorKey) {
+              setAnchorBatchSeq((n) => n + 1);
+            } else {
+              locatingHashTargetRef.current = false;
+            }
           }
         });
     } else if (
-      anchorFetchInFlightRef.current !== anchorKey &&
+      anchorFetchInFlightRef.current === null &&
       (fetchedAnchorHashRef.current === anchorKey || !activeThread.executorOnline)
     ) {
       locatingHashTargetRef.current = false;
@@ -4041,6 +4133,8 @@ export function ThreadView({
     activeThread.id,
     activeThread.executorOnline,
     anchorBatchSeq,
+    covered,
+    hashJumpSeq,
     isChatTabActive,
     loadingMessages,
     transcriptItems.length,
@@ -4274,8 +4368,97 @@ export function ThreadView({
       draft.trim().length > 0 ||
       hasAnyStashedDrafts);
 
+  const navigateInternal = useInternalLinkNavigator();
+  const resolveOwnThreadRoute = useCallback((): NaraRoute => {
+    const currentRoute =
+      typeof window !== 'undefined'
+        ? parseNaraUrl(window.location.pathname, window.location.search)
+        : ({ kind: 'root' } as const);
+    if (embedded) {
+      const leadThreadId =
+        urlAnchorContext?.leadThreadId ??
+        (currentRoute.kind === 'threads' || currentRoute.kind === 'buddy'
+          ? currentRoute.threadId
+          : undefined);
+      const workerId = urlAnchorContext?.workerRouteIds?.[0] ?? activeThread.sessionId;
+      if (currentRoute.kind === 'buddy' && leadThreadId) {
+        return { kind: 'buddy', buddyId: currentRoute.buddyId, threadId: leadThreadId, workerId };
+      }
+      if (leadThreadId) {
+        return {
+          kind: 'threads',
+          statusMode: currentRoute.kind === 'threads' ? currentRoute.statusMode : 'active',
+          threadId: leadThreadId,
+          workerId,
+        };
+      }
+      return {
+        kind: 'threads',
+        statusMode: activeThread.status === 'archived' ? 'archived' : 'active',
+        threadId: activeThread.id,
+      };
+    }
+    if (currentRoute.kind === 'buddy') {
+      return {
+        kind: 'buddy',
+        buddyId: currentRoute.buddyId,
+        threadId: currentRoute.threadId ?? activeThread.id,
+      };
+    }
+    return {
+      kind: 'threads',
+      statusMode: activeThread.status === 'archived' ? 'archived' : 'active',
+      threadId: activeThread.id,
+    };
+  }, [activeThread.id, activeThread.sessionId, activeThread.status, embedded, urlAnchorContext]);
+
+  const resolveThreadHashHref = useCallback(
+    (hash: string): string | null => {
+      const trimmedHash = hash.trim();
+      if (!trimmedHash.startsWith('#msg=')) return null;
+      const search = typeof window !== 'undefined' ? window.location.search : '';
+      return `${formatNaraUrl(resolveOwnThreadRoute(), search)}${trimmedHash}`;
+    },
+    [resolveOwnThreadRoute],
+  );
+
+  const handleThreadHashNavigate = useCallback(
+    (hash: string) => {
+      if (typeof window === 'undefined') return;
+      const trimmedHash = hash.trim();
+      if (!trimmedHash.startsWith('#msg=')) return;
+      const currentRoute = parseNaraUrl(window.location.pathname, window.location.search);
+      const urlHasThreadId =
+        (currentRoute.kind === 'threads' || currentRoute.kind === 'buddy') &&
+        Boolean(currentRoute.threadId);
+      const targetsThisThread = doesUrlTargetThread(
+        window.location.pathname,
+        window.location.search,
+        activeThread,
+        embedded,
+        urlAnchorContext,
+      );
+      if (targetsThisThread && (urlHasThreadId || !navigateInternal)) {
+        if (window.location.hash === trimmedHash) {
+          window.dispatchEvent(new Event(NARA_HASH_ANCHOR_JUMP_EVENT));
+        } else {
+          window.location.hash = trimmedHash;
+        }
+        return;
+      }
+      if (!navigateInternal) return;
+      const targetRoute = resolveOwnThreadRoute();
+      const targetHref = `${formatNaraUrl(targetRoute, window.location.search)}${trimmedHash}`;
+      navigateInternal({ route: targetRoute, hash: trimmedHash, href: targetHref });
+    },
+    [activeThread, embedded, navigateInternal, resolveOwnThreadRoute, urlAnchorContext],
+  );
+
   return (
-    <>
+    <NaraHashLinkProvider
+      onNavigateHash={handleThreadHashNavigate}
+      resolveHashHref={resolveThreadHashHref}
+    >
       {embedded ? null : isMobile ? (
         <>
           {/* Amp-style Mobile Thread Header */}
@@ -5266,20 +5449,51 @@ export function ThreadView({
 
       <ImageLightbox target={lightboxImage} onClose={() => setLightboxImage(null)} />
       {filePreview && (
-        <FilePreviewModal
-          key={filePreview.fetchUrl}
-          target={filePreview}
-          mediaContext={{
-            executorId: activeThread.executorId,
-            executorOnline: activeThread.executorOnline,
-            workingDir: activeThread.workingDir,
-            projectDir: activeThread.projectDir,
-            sessionId: activeThread.sessionId,
-            remoteHostId: activeThread.remoteHostId,
+        <NaraHashLinkProvider
+          onNavigateHash={(hash) => {
+            setFilePreview(null);
+            handleThreadHashNavigate(hash);
           }}
-          onClose={() => setFilePreview(null)}
-        />
+          resolveHashHref={resolveThreadHashHref}
+        >
+          {navigateInternal ? (
+            <NaraLinkNavigationProvider
+              onNavigate={(target) => {
+                setFilePreview(null);
+                navigateInternal(target);
+              }}
+            >
+              <FilePreviewModal
+                key={filePreview.fetchUrl}
+                target={filePreview}
+                mediaContext={{
+                  executorId: activeThread.executorId,
+                  executorOnline: activeThread.executorOnline,
+                  workingDir: activeThread.workingDir,
+                  projectDir: activeThread.projectDir,
+                  sessionId: activeThread.sessionId,
+                  remoteHostId: activeThread.remoteHostId,
+                }}
+                onClose={() => setFilePreview(null)}
+              />
+            </NaraLinkNavigationProvider>
+          ) : (
+            <FilePreviewModal
+              key={filePreview.fetchUrl}
+              target={filePreview}
+              mediaContext={{
+                executorId: activeThread.executorId,
+                executorOnline: activeThread.executorOnline,
+                workingDir: activeThread.workingDir,
+                projectDir: activeThread.projectDir,
+                sessionId: activeThread.sessionId,
+                remoteHostId: activeThread.remoteHostId,
+              }}
+              onClose={() => setFilePreview(null)}
+            />
+          )}
+        </NaraHashLinkProvider>
       )}
-    </>
+    </NaraHashLinkProvider>
   );
 }

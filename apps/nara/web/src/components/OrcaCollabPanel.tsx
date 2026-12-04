@@ -24,12 +24,14 @@ import { useI18n } from '../i18n';
 import {
   buildSyntheticWorkerThread,
   formatOrcaWorkerPillLabel,
+  getOrcaWorkerRouteIds,
   resolveMessageSenderHome,
   resolveMessageSenderTarget,
   resolveWorkerThreadKey,
 } from '../orca';
 import type { TranscriptMessageSender } from '../messageSender';
 import { THREAD_CHAT_TAB_ID } from '../threadTabs';
+import type { ThreadUrlAnchorContext } from '../router';
 import type { RunnerDevice, UnifiedThread } from '../types';
 import { useWorkerThreadSession } from '../useWorkerThreadSession';
 import { useModalFocusScope } from './ThreadActionModals';
@@ -233,6 +235,17 @@ export function OrcaCollabPanel({
     const existing = threadById.get(key) ?? null;
     return buildSyntheticWorkerThread(leadThread, selectedWorker, existing, runners);
   }, [leadThread, selectedWorker, threadById, runners]);
+
+  const workerUrlAnchorContext = useMemo<ThreadUrlAnchorContext | undefined>(() => {
+    if (!selectedWorkerThread) return undefined;
+    const workerRouteIds = selectedWorker
+      ? Array.from(new Set([...getOrcaWorkerRouteIds(selectedWorker), selectedWorkerThread.sessionId]))
+      : [selectedWorkerThread.sessionId];
+    return {
+      leadThreadId: leadThread.id,
+      workerRouteIds,
+    };
+  }, [leadThread.id, selectedWorker, selectedWorkerThread]);
 
   const workerSession = useWorkerThreadSession({
     workerThread: selectedWorkerThread,
@@ -513,6 +526,7 @@ export function OrcaCollabPanel({
             key={selectedWorkerThread.id}
             accountScope={accountScope}
             embedded={true}
+            urlAnchorContext={workerUrlAnchorContext}
             featureTabs={[]}
             activeTabId={THREAD_CHAT_TAB_ID}
             activeThread={selectedWorkerThread}

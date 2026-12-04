@@ -195,6 +195,7 @@ import { lazyView, preloadLazyViews } from './lazyView';
 import { UpdateNoticeButton } from './components/UpdateNoticeButton';
 import { AnnouncementStack } from './components/AnnouncementStack';
 import { AnnouncementModal } from './components/AnnouncementModal';
+import { NaraLinkNavigationProvider } from './components/NaraLink';
 import { isImeComposing } from './components/ComposerPickers';
 import { SidebarToggleButton, type MobileDrawerChromeProps } from './components/MobileDrawerChrome';
 import {
@@ -214,6 +215,7 @@ import {
   useMobileViewportLock,
 } from './responsive';
 import {
+  BUILTIN_CINDY_BUDDY_ID,
   LAST_BUDDY_STORAGE_KEY,
   listThreadsForBuddy,
   pickDefaultBuddy,
@@ -232,11 +234,14 @@ import {
   resolveBuddyFromRoute,
   resolveDefaultHomeRoute,
   routesEqual,
+  scrollToDomFragment,
   writeRouteToHistory,
+  type InternalNaraLink,
   type NaraHistoryState,
   type NaraRoute,
   type SettingsSection,
   type StatusTab,
+  type ThreadUrlAnchorContext,
   type WorkspaceRoute,
 } from './router';
 import {
@@ -1155,7 +1160,7 @@ export function App() {
   );
 
   const navigate = useCallback(
-    (next: NaraRoute, replace = false, opts?: { preserveHash?: boolean }) => {
+    (next: NaraRoute, replace = false, opts?: { preserveHash?: boolean; hash?: string }) => {
       const prevRoute = routeRef.current;
       routeRef.current = next;
       let effectiveReplace = replace;
@@ -3440,9 +3445,19 @@ export function App() {
     };
   }, [auth?.authenticated, scheduleThreadsSync, loadMessagesForThread]);
 
+  const fragmentScrollCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      fragmentScrollCleanupRef.current?.();
+      fragmentScrollCleanupRef.current = null;
+    };
+  }, []);
+
   // Browser Back / Forward URL synchronization
   useEffect(() => {
     const onPopState = (event: PopStateEvent) => {
+      fragmentScrollCleanupRef.current?.();
+      fragmentScrollCleanupRef.current = null;
       const next = parseNaraUrl(window.location.pathname, window.location.search);
       routeRef.current = next;
       let workspaceTarget: WorkspaceRoute | null = null;
@@ -3484,6 +3499,9 @@ export function App() {
             selectThreadTab(prev, workspaceTarget!.threadId!, workspaceTarget!.tabId ?? THREAD_CHAT_TAB_ID),
           );
         }
+      }
+      if (window.location.hash && !window.location.hash.startsWith('#msg=')) {
+        fragmentScrollCleanupRef.current = scrollToDomFragment(window.location.hash);
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -4659,6 +4677,33 @@ export function App() {
   );
   const activeThread = activeThreadId ? threadById.get(activeThreadId) ?? null : null;
   activeThreadRef.current = activeThread;
+  const primaryThreadUrlAnchorContext = useMemo<ThreadUrlAnchorContext | undefined>(() => {
+    if (
+      !activeThread ||
+      effectiveBackgroundRoute.kind !== 'buddy' ||
+      effectiveBackgroundRoute.threadId ||
+      !activeBuddy
+    ) {
+      return undefined;
+    }
+    const belongsToActiveBuddy =
+      Boolean(activeThread.isBuddyThread) &&
+      (activeBuddyThreads.some((t) => t.id === activeThread.id) ||
+        activeThread.companionId === activeBuddy.botId ||
+        (activeBuddy.memberKeys ?? []).some(
+          (m) => m.executorId === activeThread.executorId && m.botId === activeThread.companionId,
+        ));
+    if (!belongsToActiveBuddy) return undefined;
+    const ids = new Set<string>([activeBuddy.id]);
+    if (activeBuddy.id === BUILTIN_CINDY_BUDDY_ID || activeBuddy.templateId === 'cindy') {
+      ids.add(BUILTIN_CINDY_BUDDY_ID);
+      ids.add('cindy');
+    }
+    for (const member of activeBuddy.memberKeys ?? []) {
+      ids.add(`${member.executorId}::${member.botId}`);
+    }
+    return { buddyRouteIds: [...ids] };
+  }, [activeThread, effectiveBackgroundRoute, activeBuddy, activeBuddyThreads]);
   const activeThreadTabsState = activeThread
     ? getThreadTabsState(threadTabsByThread, activeThread.id)
     : EMPTY_THREAD_TABS_STATE;
@@ -4764,8 +4809,12 @@ export function App() {
     }
   }, [activeThread?.id, orcaModalMode]);
 
-  // When landing directly on a `?worker=` URL, ensure the collaboration panel opens.
+  // Sync collaboration panel open state when the URL switches into or out of a `?worker=` route
+  // (including browser Back/Forward traversal on compact layouts).
+  const prevRouteWorkerIdRef = useRef<string | undefined>(routeWorkerIdForActiveThread);
   useEffect(() => {
+    const prevWorkerId = prevRouteWorkerIdRef.current;
+    prevRouteWorkerIdRef.current = routeWorkerIdForActiveThread;
     if (!activeIsOrcaLead) {
       setMobileOrcaOpen(false);
       return;
@@ -4773,6 +4822,8 @@ export function App() {
     if (routeWorkerIdForActiveThread) {
       setOrcaPanelCollapsed(false);
       if (compactCollabLayout) setMobileOrcaOpen(true);
+    } else if (prevWorkerId && compactCollabLayout) {
+      setMobileOrcaOpen(false);
     }
   }, [activeThread?.id, activeIsOrcaLead, routeWorkerIdForActiveThread, compactCollabLayout]);
 
@@ -6601,6 +6652,35 @@ export function App() {
     [buildUrlForThread],
   );
 
+  const handleNavigateInternalLink = useCallback(
+    (target: InternalNaraLink) => {
+      fragmentScrollCleanupRef.current?.();
+      fragmentScrollCleanupRef.current = null;
+      setActiveAnnouncementSlug(null);
+      setAccountOpen(false);
+      setSearchOpen(false);
+      setNewThreadOpen(false);
+      setMobileDrawerOpen(shouldAutoOpenMobileDrawer(target.route));
+      setThreadModal(null);
+      if (isWorkspaceRoute(target.route)) {
+        const targetHasWorker =
+          (target.route.kind === 'threads' || target.route.kind === 'buddy') &&
+          Boolean(target.route.workerId);
+        if (targetHasWorker) {
+          setOrcaPanelCollapsed(false);
+          if (compactCollabLayout) setMobileOrcaOpen(true);
+        } else {
+          setMobileOrcaOpen(false);
+        }
+      }
+      navigate(target.route, false, { hash: target.hash });
+      if (target.hash && !target.hash.startsWith('#msg=')) {
+        fragmentScrollCleanupRef.current = scrollToDomFragment(target.hash);
+      }
+    },
+    [compactCollabLayout, navigate],
+  );
+
   const handleCopyShareInvite = useCallback(
     async (thread: UnifiedThread, sharedTaskId: string, title: string) => {
       try {
@@ -7422,6 +7502,7 @@ export function App() {
     : undefined;
 
   return (
+    <NaraLinkNavigationProvider onNavigate={handleNavigateInternalLink}>
     <div
       className={`nara-shell ${isMobile ? 'is-mobile' : 'is-desktop'} ${resizingSidebar || resizingOrcaPanel ? 'is-resizing' : ''}`}
       style={shellStyle}
@@ -7649,6 +7730,7 @@ export function App() {
               >
                 <ThreadView
                   accountScope={threadDraftScope}
+                  urlAnchorContext={primaryThreadUrlAnchorContext}
                   featureTabs={activeThreadTabsState.tabs}
                   activeTabId={activeThreadTabId}
                   activeThread={activeThread}
@@ -8330,5 +8412,6 @@ export function App() {
         </div>
       )}
     </div>
+    </NaraLinkNavigationProvider>
   );
 }

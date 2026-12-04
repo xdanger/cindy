@@ -12,6 +12,7 @@ import {
   type DesktopMediaContext,
 } from '../desktopMedia';
 import { useI18n } from '../i18n';
+import { resolveInternalNaraLink } from '../router';
 import {
   createMarkdownComposerExtensions,
   parseMarkdownToDoc,
@@ -29,6 +30,7 @@ import {
   DesktopMarkdownImage,
   type LightboxImageTarget,
 } from './DesktopMediaViews';
+import { NaraLink } from './NaraLink';
 
 export interface MarkdownMediaContext extends DesktopMediaContext {
   visible?: boolean;
@@ -189,11 +191,7 @@ const BASE_MARKDOWN_COMPONENTS: Components = {
     );
   },
   a({ href, children }) {
-    return (
-      <a href={href} target="_blank" rel="noreferrer noopener">
-        {children}
-      </a>
-    );
+    return <NaraLink href={href}>{children}</NaraLink>;
   },
   img({ src, alt }) {
     if (!src) {
@@ -286,19 +284,36 @@ export function MarkdownProse({
       a({ href, children, node: _node, ...rest }) {
         const rawHrefProp = (rest as Record<string, unknown>)[RAW_NARA_LINK_HREF_PROP];
         const rawHref = typeof rawHrefProp === 'string' && rawHrefProp ? rawHrefProp : href;
-        const resolved = resolveDesktopMediaTarget(rawHref, ctx, { kindHint: 'file', fromMarkdown: true });
         const linkChildren = (
           <InsideMarkdownLinkContext.Provider value={true}>
             {children}
           </InsideMarkdownLinkContext.Provider>
         );
 
+        // Route recognized Nara SPA links (including root-relative `/settings/...`, `/threads/...`)
+        // before Desktop filesystem path resolution can turn them into file downloads, while
+        // letting file-like root-relative paths (e.g. `/threads/project/report.html` or `%2Ehtml`) reach the file resolver.
+        const looksLikeRootFilePath = (() => {
+          const trimmed = rawHref?.trim() ?? '';
+          if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return false;
+          const pathname = trimmed.split(/[?#]/, 1)[0] ?? '';
+          const rawLastSeg = pathname.split('/').filter(Boolean).pop() ?? '';
+          let lastSeg = rawLastSeg;
+          try {
+            lastSeg = decodeURIComponent(rawLastSeg);
+          } catch {
+            // Keep raw segment if malformed percent-encoding
+          }
+          return /\.[a-z0-9]{1,10}$/i.test(lastSeg);
+        })();
+        if (rawHref && !looksLikeRootFilePath && resolveInternalNaraLink(rawHref)) {
+          return <NaraLink href={rawHref}>{linkChildren}</NaraLink>;
+        }
+
+        const resolved = resolveDesktopMediaTarget(rawHref, ctx, { kindHint: 'file', fromMarkdown: true });
+
         if (resolved.kind === 'external-link') {
-          return (
-            <a href={resolved.url} target="_blank" rel="noreferrer noopener">
-              {linkChildren}
-            </a>
-          );
+          return <NaraLink href={resolved.url}>{linkChildren}</NaraLink>;
         }
 
         if (resolved.kind === 'desktop-image') {
@@ -355,11 +370,7 @@ export function MarkdownProse({
         }
 
         if (href && /^(?:https?:|mailto:|tel:|#|\/\/[^/\\])/i.test(href)) {
-          return (
-            <a href={href} target="_blank" rel="noreferrer noopener">
-              {linkChildren}
-            </a>
-          );
+          return <NaraLink href={href}>{linkChildren}</NaraLink>;
         }
         return <>{children}</>;
       },
@@ -487,9 +498,9 @@ function linkifyBareUrls(text: string, keyPrefix: string): ReactNode {
     }
     if (url) {
       parts.push(
-        <a key={`${keyPrefix}-u${partIdx++}`} href={url} target="_blank" rel="noreferrer noopener">
+        <NaraLink key={`${keyPrefix}-u${partIdx++}`} href={url}>
           {url}
-        </a>,
+        </NaraLink>,
       );
     }
     if (trailing) {
@@ -696,9 +707,9 @@ function renderInlineChildren(parent: PMNode, keyPrefix: string): ReactNode[] {
     );
     const linkKey = `${keyPrefix}-l${keyCounter++}`;
     out.push(
-      <a key={linkKey} href={span.url} target="_blank" rel="noreferrer noopener">
+      <NaraLink key={linkKey} href={span.url}>
         {labelParts.map((lp, idx) => renderInlinePart(lp, `${linkKey}-${idx}`, false))}
-      </a>,
+      </NaraLink>,
     );
     curPart = span.endPart;
     curOffset = span.endOffset;

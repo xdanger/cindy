@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CINDY_BUDDY_ID } from './net/buddies';
+import { getOrcaWorkerRouteIds } from './orca';
 import {
+  NARA_HASH_ANCHOR_JUMP_EVENT,
+  doesUrlTargetThread,
   formatNaraUrl,
+  isHashOnlyHref,
   isOverlayRoute,
   isWorkspaceRoute,
   parseBackgroundWorkspaceUrl,
@@ -9,7 +13,10 @@ import {
   readOverlayHistoryMeta,
   resolveBackgroundWorkspaceRoute,
   resolveDefaultHomeRoute,
+  resolveInternalNaraLink,
   routesEqual,
+  scrollToDomFragment,
+  writeRouteToHistory,
   type NaraRoute,
   type WorkspaceRoute,
 } from './router';
@@ -234,5 +241,384 @@ describe('Nara URL router', () => {
         { kind: 'threads', statusMode: 'active', threadId: 'dev-1::lead-1', workerId: 'w1' },
       ),
     ).toBe(true);
+  });
+
+  // Test value:
+  // - Production entry & observable result: `resolveInternalNaraLink`, `isHashOnlyHref`, and `writeRouteToHistory` classify same-origin Nara SPA links vs external/non-SPA URLs and update history + hashchange cleanly without popping a new tab.
+  // - Bug basis: Clicking a link to RunCindy itself (e.g. `https://runcindy.com/threads/...`) previously opened a new browser window/tab.
+  // - Coverage gap: No router test covered internal link classification or explicit hash history updates.
+  // - Minimal failing input: `resolveInternalNaraLink('https://runcindy.com/threads/dev-1/sess-1#msg=m-1', 'https://runcindy.com/threads/dev-1/other')`.
+  // - Tier: unit
+  it('classifies internal Nara SPA links versus external and non-SPA URLs', () => {
+    const base = 'https://runcindy.com/threads/dev-1/current';
+
+    const internalCases: Array<{
+      href: string;
+      route: NaraRoute;
+      hash: string;
+    }> = [
+      {
+        href: 'https://runcindy.com/threads/abbfe1/1c6a03',
+        route: { kind: 'threads', statusMode: 'active', threadId: 'abbfe1::1c6a03' },
+        hash: '',
+      },
+      {
+        href: 'https://runcindy.com/threads/dev-1/sess-1?archived=1&tab=files&worker=w-2#msg=m-9',
+        route: {
+          kind: 'threads',
+          statusMode: 'archived',
+          threadId: 'dev-1::sess-1',
+          tabId: 'files',
+          workerId: 'w-2',
+        },
+        hash: '#msg=m-9',
+      },
+      {
+        href: 'https://runcindy.com/buddies/cindy/threads/dev-1/sess-2',
+        route: {
+          kind: 'buddy',
+          buddyId: BUILTIN_CINDY_BUDDY_ID,
+          threadId: 'dev-1::sess-2',
+        },
+        hash: '',
+      },
+      {
+        href: 'https://runcindy.com/automations/dev-1/sched-1',
+        route: { kind: 'automations', scheduleId: 'dev-1::sched-1' },
+        hash: '',
+      },
+      {
+        href: 'https://runcindy.com/status/sync',
+        route: { kind: 'status', tab: 'sync' },
+        hash: '',
+      },
+      {
+        href: '/settings/appearance',
+        route: { kind: 'settings', section: 'appearance' },
+        hash: '',
+      },
+      {
+        href: '//runcindy.com/threads/dev-1/sess-3',
+        route: { kind: 'threads', statusMode: 'active', threadId: 'dev-1::sess-3' },
+        hash: '',
+      },
+      {
+        href: 'https://runcindy.com/',
+        route: { kind: 'root' },
+        hash: '',
+      },
+    ];
+
+    for (const tc of internalCases) {
+      const resolved = resolveInternalNaraLink(tc.href, base);
+      expect(resolved?.route).toEqual(tc.route);
+      expect(resolved?.hash).toBe(tc.hash);
+    }
+
+    expect(
+      resolveInternalNaraLink('/buddies/buddy%3Acindy/threads/dev-1/sess-1', base),
+    ).toEqual({
+      route: { kind: 'buddy', buddyId: BUILTIN_CINDY_BUDDY_ID, threadId: 'dev-1::sess-1' },
+      hash: '',
+      href: '/buddies/buddy%3Acindy/threads/dev-1/sess-1',
+    });
+    expect(resolveInternalNaraLink('/?preview-update=1', base)).toEqual({
+      route: { kind: 'root' },
+      hash: '',
+      href: '/?preview-update=1',
+      requiresReload: true,
+    });
+    const doubleSlashReload = resolveInternalNaraLink(
+      'https://runcindy.com//settings/general?preview-update=1',
+      base,
+    );
+    expect(doubleSlashReload).toEqual({
+      route: { kind: 'settings', section: 'general' },
+      hash: '',
+      href: '/settings/general?preview-update=1',
+      requiresReload: true,
+    });
+    expect(new URL(doubleSlashReload!.href, base).origin).toBe('https://runcindy.com');
+    expect(
+      resolveInternalNaraLink('https://runcindy.com/threads/dev-1/sess-1#:~:text=hello', base),
+    ).toEqual({
+      route: { kind: 'threads', statusMode: 'active', threadId: 'dev-1::sess-1' },
+      hash: '#:~:text=hello',
+      href: '/threads/dev-1/sess-1#:~:text=hello',
+      requiresReload: true,
+    });
+    expect(resolveInternalNaraLink('/threads/dev-1/sess-1?demo=1', base)).toEqual({
+      route: { kind: 'threads', statusMode: 'active', threadId: 'dev-1::sess-1' },
+      hash: '',
+      href: '/threads/dev-1/sess-1?demo=1',
+      requiresReload: true,
+    });
+
+    const nonInternalHrefs = [
+      '',
+      '#msg=m-1',
+      'https://example.com/threads/dev-1/sess-1',
+      'http://runcindy.com/threads/dev-1/sess-1',
+      'https://evil.runcindy.com/threads/dev-1/sess-1',
+      'https://runcindy.com.evil.com/threads/dev-1/sess-1',
+      '///evil.com/threads/dev-1/sess-1',
+      '/\\evil.com/threads/dev-1/sess-1',
+      'https://runcindy.com/proxy/health',
+      'https://runcindy.com/api/state',
+      'https://runcindy.com/assets/index.js',
+      'https://runcindy.com/announcements.json',
+      'https://runcindy.com/sw.js',
+      '/settings/config.json',
+      '/status/report.txt',
+      '/threads/notes.md',
+      '/automations/cron.json',
+      '/buddies/readme.md',
+      'threads/dev-1/sess-1',
+      'mailto:hi@runcindy.com',
+      'javascript:alert(1)',
+    ];
+    for (const href of nonInternalHrefs) {
+      expect(resolveInternalNaraLink(href, base), href).toBeNull();
+    }
+
+    expect(isHashOnlyHref('#msg=m-1')).toBe(true);
+    expect(isHashOnlyHref(' #section ')).toBe(true);
+    expect(isHashOnlyHref('https://runcindy.com/threads/a/b#msg=m-1')).toBe(false);
+    expect(isHashOnlyHref(undefined)).toBe(false);
+  });
+
+  it('writes explicit hashes to history and dispatches hashchange when the hash changes', () => {
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const loc = { pathname: '/threads/dev-1/sess-1', search: '', hash: '' };
+    const pushState = vi.fn((_state: unknown, _title: string, url: string) => {
+      const parsed = new URL(url, 'https://runcindy.com');
+      loc.pathname = parsed.pathname;
+      loc.search = parsed.search;
+      loc.hash = parsed.hash;
+    });
+    const replaceState = vi.fn((_state: unknown, _title: string, url: string) => {
+      const parsed = new URL(url, 'https://runcindy.com');
+      loc.pathname = parsed.pathname;
+      loc.search = parsed.search;
+      loc.hash = parsed.hash;
+    });
+    const dispatchEvent = vi.fn();
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        location: loc,
+        history: { pushState, replaceState },
+        dispatchEvent,
+      },
+      configurable: true,
+    });
+
+    try {
+      const route: NaraRoute = { kind: 'threads', statusMode: 'active', threadId: 'dev-1::sess-1' };
+      writeRouteToHistory(route, false, null, { hash: '#msg=m-42' });
+      expect(pushState).toHaveBeenCalledWith(null, '', '/threads/dev-1/sess-1#msg=m-42');
+      expect(dispatchEvent).toHaveBeenCalledTimes(1);
+      expect((dispatchEvent.mock.calls[0]![0] as Event).type).toBe('hashchange');
+
+      // Re-clicking the same route + hash dispatches the explicit anchor-jump event without pushing a duplicate history entry
+      writeRouteToHistory(route, false, null, { hash: '#msg=m-42' });
+      expect(pushState).toHaveBeenCalledTimes(1);
+      expect(dispatchEvent).toHaveBeenCalledTimes(2);
+      expect((dispatchEvent.mock.calls[1]![0] as Event).type).toBe(NARA_HASH_ANCHOR_JUMP_EVENT);
+
+      // Navigating to another thread with the same hash pushes history and notifies anchor listeners
+      const otherRoute: NaraRoute = { kind: 'threads', statusMode: 'active', threadId: 'dev-1::sess-2' };
+      writeRouteToHistory(otherRoute, false, null, { hash: '#msg=m-42' });
+      expect(pushState).toHaveBeenCalledTimes(2);
+      expect(pushState).toHaveBeenLastCalledWith(null, '', '/threads/dev-1/sess-2#msg=m-42');
+      expect(dispatchEvent).toHaveBeenCalledTimes(3);
+      expect((dispatchEvent.mock.calls[2]![0] as Event).type).toBe(NARA_HASH_ANCHOR_JUMP_EVENT);
+
+      // Clearing the hash on the same thread also updates history and fires hashchange
+      writeRouteToHistory(otherRoute, false, null, { hash: '' });
+      expect(pushState).toHaveBeenLastCalledWith(null, '', '/threads/dev-1/sess-2');
+      expect(dispatchEvent).toHaveBeenCalledTimes(4);
+      expect((dispatchEvent.mock.calls[3]![0] as Event).type).toBe('hashchange');
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true });
+      }
+    }
+  });
+
+  // Test value:
+  // - Production entry & observable result: `doesUrlTargetThread` binds `#msg=` URL fragments strictly to the matching primary or embedded Orca worker `ThreadView`.
+  // - Bug basis: Navigating from thread A to `threadB#msg=...` dispatched `hashchange` before React swapped `activeThread`, causing thread A to paginate older history for thread B's anchor.
+  // - Coverage gap: No test exercised thread/worker/lead URL matching for primary vs embedded `ThreadView`.
+  // - Minimal failing input: `pathname="/threads/dev-1/sess-2"` evaluated against thread `dev-1::sess-1`, or `?worker=w-1` evaluated against the lead thread.
+  // - Tier: unit
+  it('binds URL thread targeting strictly to the destination primary or embedded worker thread', () => {
+    const leadThread = { id: 'dev-1::lead-1', executorId: 'dev-1', sessionId: 'lead-1' };
+    const localWorker = {
+      id: 'dev-1::worker-1',
+      executorId: 'dev-1',
+      sessionId: 'worker-1',
+      orcaLeadSessionId: 'lead-1',
+    };
+    const remoteWorker = {
+      id: 'dev-2::worker-remote',
+      executorId: 'dev-2',
+      sessionId: 'worker-remote',
+      orcaRemoteLead: { leadDeviceId: 'dev-1', leadSessionId: 'lead-1' },
+    };
+
+    expect(doesUrlTargetThread('/threads/dev-1/lead-1', '', leadThread, false)).toBe(true);
+    expect(doesUrlTargetThread('/threads/dev-1/lead-2', '', leadThread, false)).toBe(false);
+    expect(doesUrlTargetThread('/settings/general', '', leadThread, false)).toBe(false);
+    expect(doesUrlTargetThread('/', '', leadThread, false)).toBe(true);
+    expect(doesUrlTargetThread('/', '', localWorker, true)).toBe(false);
+
+    // `?worker=` targets only the matching embedded worker of that lead, not the lead pane
+    expect(doesUrlTargetThread('/threads/dev-1/lead-1', '?worker=worker-1', leadThread, false)).toBe(false);
+    expect(doesUrlTargetThread('/threads/dev-1/lead-1', '?worker=worker-1', localWorker, true)).toBe(true);
+    expect(doesUrlTargetThread('/threads/dev-1/lead-2', '?worker=worker-1', localWorker, true)).toBe(false);
+    expect(doesUrlTargetThread('/threads/dev-1/lead-1', '?worker=worker-remote', remoteWorker, true)).toBe(true);
+    expect(doesUrlTargetThread('/threads/dev-2/lead-1', '?worker=worker-remote', remoteWorker, true)).toBe(false);
+
+    // Cross-device synthesized worker matches all roster aliases (sessionId, workerId, label, remoteSessionId)
+    const synthesizedRemoteWorker = {
+      id: 'dev-2::remote-sess-9',
+      executorId: 'dev-2',
+      sessionId: 'remote-sess-9',
+    };
+    const workerCtx = {
+      leadThreadId: 'dev-1::lead-1',
+      workerRouteIds: getOrcaWorkerRouteIds({
+        workerId: 'w-art',
+        sessionId: 'roster-sess-9',
+        label: 'art',
+        role: 'Designer',
+        status: 'idle',
+        focused: true,
+        executionDevice: {
+          deviceId: 'dev-2',
+          reachable: true,
+          remoteSessionId: 'remote-sess-9',
+        },
+      } as Parameters<typeof getOrcaWorkerRouteIds>[0]),
+    };
+    for (const alias of ['roster-sess-9', 'w-art', 'art', 'remote-sess-9']) {
+      expect(
+        doesUrlTargetThread('/threads/dev-1/lead-1', `?worker=${alias}`, synthesizedRemoteWorker, true, workerCtx),
+        alias,
+      ).toBe(true);
+    }
+    expect(
+      doesUrlTargetThread('/threads/dev-1/lead-2', '?worker=art', synthesizedRemoteWorker, true, workerCtx),
+    ).toBe(false);
+
+    // Buddy home routes without a threadId target only the resolved primary thread for that Buddy
+    const cindyCtx = { buddyRouteIds: [BUILTIN_CINDY_BUDDY_ID, 'cindy', 'dev-1::bot-cindy'] };
+    expect(doesUrlTargetThread('/buddies/cindy', '', leadThread, false, cindyCtx)).toBe(true);
+    expect(doesUrlTargetThread('/buddies/dev-1/bot-cindy', '', leadThread, false, cindyCtx)).toBe(true);
+    expect(doesUrlTargetThread('/buddies/dev-2/bot-other', '', leadThread, false, cindyCtx)).toBe(false);
+    expect(doesUrlTargetThread('/buddies/cindy', '', leadThread, false)).toBe(false);
+    expect(doesUrlTargetThread('/buddies/cindy', '', localWorker, true, cindyCtx)).toBe(false);
+  });
+
+  // Test value:
+  // - Production entry & observable result: `scrollToDomFragment` scrolls to ordinary `#element-id` targets (including lazily mounted headings) after SPA route navigation while ignoring `#msg=` thread anchors.
+  // - Bug basis: Intercepting `/status/devices#nara-device-group-offline` via `pushState` suppressed native browser fragment scrolling.
+  // - Coverage gap: Prior tests only exercised `#msg=` thread anchors, not ordinary DOM fragment IDs.
+  // - Minimal failing input: Calling `scrollToDomFragment('#nara-device-group-offline')` when the target heading mounts asynchronously.
+  // - Tier: unit
+  it('scrolls to ordinary DOM fragments after SPA navigation and ignores #msg= anchors', () => {
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    const prevObserver = (globalThis as { MutationObserver?: unknown }).MutationObserver;
+    const scrollIntoView = vi.fn();
+    let mountedTarget: { scrollIntoView: ReturnType<typeof vi.fn> } | null = null;
+    let observerCb: (() => void) | null = null;
+    const disconnect = vi.fn();
+
+    class FakeMutationObserver {
+      constructor(cb: () => void) {
+        observerCb = cb;
+      }
+      observe() {}
+      disconnect() {
+        disconnect();
+      }
+    }
+
+    const loc = { pathname: '/status/devices', search: '', hash: '#nara-device-group-offline' };
+    const listeners = new Map<string, Set<() => void>>();
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        location: loc,
+        addEventListener: (type: string, cb: () => void) => {
+          const set = listeners.get(type) ?? new Set<() => void>();
+          set.add(cb);
+          listeners.set(type, set);
+        },
+        removeEventListener: (type: string, cb: () => void) => {
+          listeners.get(type)?.delete(cb);
+        },
+        requestAnimationFrame: (cb: () => void) => {
+          cb();
+          return 1;
+        },
+        cancelAnimationFrame: vi.fn(),
+        setTimeout: vi.fn(() => 1),
+        clearTimeout: vi.fn(),
+      },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'document', {
+      value: {
+        body: {},
+        getElementById: (id: string) =>
+          id === 'nara-device-group-offline' ? mountedTarget : null,
+        getElementsByName: () => [],
+      },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'MutationObserver', {
+      value: FakeMutationObserver,
+      configurable: true,
+    });
+
+    try {
+      // `#msg=` anchors are handled by ThreadView, not DOM fragment scrolling
+      const cancelMsg = scrollToDomFragment('#msg=m-1');
+      cancelMsg();
+      expect(scrollIntoView).not.toHaveBeenCalled();
+
+      // Ordinary fragment scrolls once the lazy target mounts while still on that URL
+      const cancelFrag = scrollToDomFragment('#nara-device-group-offline');
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      mountedTarget = { scrollIntoView };
+      observerCb?.();
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(disconnect).toHaveBeenCalledTimes(1);
+      cancelFrag();
+
+      // Leaving the URL via Back (`popstate`) cancels a pending deferred observer before the target mounts
+      mountedTarget = null;
+      const cancelAbandoned = scrollToDomFragment('#nara-device-group-offline');
+      loc.pathname = '/threads/dev-1/sess-1';
+      loc.hash = '';
+      for (const cb of listeners.get('popstate') ?? []) cb();
+      expect(disconnect).toHaveBeenCalledTimes(2);
+      mountedTarget = { scrollIntoView };
+      observerCb?.();
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      cancelAbandoned();
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true });
+      if (prevDocument === undefined) delete (globalThis as { document?: unknown }).document;
+      else Object.defineProperty(globalThis, 'document', { value: prevDocument, configurable: true });
+      if (prevObserver === undefined) delete (globalThis as { MutationObserver?: unknown }).MutationObserver;
+      else Object.defineProperty(globalThis, 'MutationObserver', { value: prevObserver, configurable: true });
+    }
   });
 });

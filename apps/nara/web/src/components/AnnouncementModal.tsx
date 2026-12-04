@@ -7,8 +7,10 @@ import {
   type NaraAnnouncement,
 } from '../announcements';
 import { formatLocalizedIsoDate, useI18n } from '../i18n';
+import { isHashOnlyHref, resolveInternalNaraLink } from '../router';
 import { isImeComposing } from './ComposerPickers';
 import { MarkdownProse } from './MarkdownProse';
+import { NaraLink } from './NaraLink';
 
 export interface AnnouncementModalProps {
   announcement: NaraAnnouncement | null;
@@ -101,7 +103,9 @@ export function AnnouncementModal({ announcement, onClose }: AnnouncementModalPr
   const formattedDate = formatLocalizedIsoDate(announcement.publishedAt, locale);
   const bodyMarkdown = localized.body || localized.summary;
   const safeHref = isSafeAnnouncementHref(announcement.href) ? announcement.href : null;
-  const isExternalHref = safeHref ? /^https?:\/\//i.test(safeHref) : false;
+  const isExternalHref = safeHref
+    ? !isHashOnlyHref(safeHref) && resolveInternalNaraLink(safeHref) === null
+    : false;
 
   return (
     <div
@@ -161,15 +165,14 @@ export function AnnouncementModal({ announcement, onClose }: AnnouncementModalPr
 
         <div className="nara-announcement-modal-foot">
           {safeHref ? (
-            <a
+            <NaraLink
               href={safeHref}
               className="nara-announcement-modal-link"
-              target={isExternalHref ? '_blank' : undefined}
-              rel={isExternalHref ? 'noopener noreferrer' : undefined}
+              onInternalNavigate={onClose}
             >
               <span>{t('announcements.learnMore')}</span>
-              <ExternalLink size={13} aria-hidden="true" />
-            </a>
+              {isExternalHref && <ExternalLink size={13} aria-hidden="true" />}
+            </NaraLink>
           ) : (
             <span />
           )}
