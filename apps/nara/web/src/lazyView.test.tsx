@@ -4,7 +4,8 @@
  * - 生产入口与可观察结果：经公开入口 `lazyView` / `lazyPart` / `preloadLazyViews` 渲染真实 React 树，断言用户看到的
  *   内容：分包已到时首帧即出视图；未到时先出占位再出视图；分包文件因发版被替换而丢失时，零断连换到线上 UI 包
  *   而不是整页报错（同时失败的多个视图只查一次线上版本；用户已离开该视图则不再换包，避免打断其当前操作）；
- *   网络抖动重试一次后恢复；Thin Shell 也已变更时落入错误边界（由其整页刷新取得新 Shell）。
+ *   网络抖动重试一次后恢复；Thin Shell 也已变更时落入错误边界（由其整页刷新取得新 Shell）；
+ *   一次失败不会让该视图永久失败，之后的挂载会重新尝试导入。
  * - Bug／规则依据：本 PR 首次把二级视图拆成懒加载 chunk。每次部署都会替换带哈希的资源文件，仍在运行旧 UI 包的
  *   标签页此后请求的 chunk 名已不存在；`moduleLoadRecovery.ts` 的既有自愈在 UI 已挂载时只弹更新提示，
  *   不足以让用户刚点开的视图可用。
@@ -16,7 +17,13 @@
 import { Component, act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LAZY_VIEW_RETRY_DELAY_MS, lazyPart, lazyView, preloadLazyViews } from './lazyView';
+import {
+  LAZY_VIEW_FAILURE_COOLDOWN_MS,
+  LAZY_VIEW_RETRY_DELAY_MS,
+  lazyPart,
+  lazyView,
+  preloadLazyViews,
+} from './lazyView';
 import { installModuleLoadRecovery } from './moduleLoadRecovery';
 import { getNaraShellHost, setNaraShellHost, type NaraShellHost } from './shellHost';
 
@@ -256,6 +263,25 @@ describe('lazy views', () => {
 
     expect(container.textContent).toBe('view failed');
     expect(swapUi).not.toHaveBeenCalled();
+  });
+
+  it('tries the import again on a later mount after a failed one', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const load = vi
+      .fn<() => Promise<typeof helloModule>>()
+      .mockRejectedValueOnce(MISSING_CHUNK())
+      .mockResolvedValueOnce(helloModule);
+    const Part = lazyPart(load, (mod) => mod.Hello);
+
+    act(() => root.render(<Boundary key="first reply"><Part name="x" /></Boundary>));
+    await settle();
+    expect(container.textContent).toBe('view failed');
+
+    // The connection is back by the time a later reply needs the same chunk.
+    await act(async () => { await vi.advanceTimersByTimeAsync(LAZY_VIEW_FAILURE_COOLDOWN_MS); });
+    act(() => root.render(<Boundary key="next reply"><Part name="back" /></Boundary>));
+    await settle();
+    expect(container.textContent).toBe('hello back');
   });
 
   it('preloads chunks one at a time while idle and stops when cancelled', async () => {

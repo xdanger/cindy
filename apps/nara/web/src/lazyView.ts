@@ -25,6 +25,8 @@ import { isModuleLoadError, swapToLiveUiBundle } from './moduleLoadRecovery';
 import { getNaraShellHost } from './shellHost';
 
 export const LAZY_VIEW_RETRY_DELAY_MS = 1_500;
+/** How long a failed import stays failed before a new mount may try it again. */
+export const LAZY_VIEW_FAILURE_COOLDOWN_MS = 3_000;
 
 export type LazyComponent<P> = ((props: P) => ReactElement) & {
   /** Fetches the chunk ahead of use. Never throws; a later render reports or recovers a failure. */
@@ -90,14 +92,35 @@ function createLazyComponent<M, P extends object>(
     loaded = pick(mod);
     return loaded;
   };
-  const Lazy = lazy(async () => ({
-    default: remember(await (isWanted ? loadWithRecovery(load, isWanted) : load())),
-  })) as unknown as ComponentType<P>;
+  // React keeps a failed `lazy` failed for good, so a failed import is replaced by a fresh
+  // attempt for mounts that come later. It stays in place for a short while first: the render
+  // that failed is retried by React before the error reaches a boundary and must see the same
+  // failure, and a boundary that remounts at once must not turn into a request loop.
+  let failedAt: number | null = null;
+  const createAttempt = (): ComponentType<P> =>
+    lazy(async () => {
+      try {
+        return {
+          default: remember(await (isWanted ? loadWithRecovery(load, isWanted) : load())),
+        };
+      } catch (error) {
+        failedAt = Date.now();
+        throw error;
+      }
+    }) as unknown as ComponentType<P>;
+  let attempt = createAttempt();
+  const currentAttempt = (): ComponentType<P> => {
+    if (failedAt !== null && Date.now() - failedAt >= LAZY_VIEW_FAILURE_COOLDOWN_MS) {
+      failedAt = null;
+      attempt = createAttempt();
+    }
+    return attempt;
+  };
   const Component = (props: P): ReactElement => {
     // A chunk that is already loaded renders at once, with no suspended frame. The choice is
     // made once per mount: changing the element type later would remount the view and drop
     // its state.
-    const [Impl] = useState<ComponentType<P>>(() => loaded ?? Lazy);
+    const [Impl] = useState<ComponentType<P>>(() => loaded ?? currentAttempt());
     return createElement(Impl, props);
   };
   return Object.assign(Component, {
