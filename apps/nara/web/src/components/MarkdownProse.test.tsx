@@ -58,9 +58,14 @@ vi.mock('mermaid', () => ({
       if (source.includes('broken')) throw new Error('parse');
     },
     mermaidAPI: {
-      // What Mermaid parsed: a node written `PICTURE` stands for an image node however spelled.
+      // What Mermaid parsed: `PICTURE` stands for an image node and `ICON` for a participant's
+      // picture, however the source spells them.
       getDiagramFromText: async (source: string) => ({
-        db: { getData: () => ({ nodes: source.includes('PICTURE') ? [{ img: 'a.png' }] : [{}] }) },
+        db: {
+          getData: () => ({ nodes: source.includes('PICTURE') ? [{ img: 'a.png' }] : [{}] }),
+          getActors: () =>
+            new Map([['A', { properties: { icon: source.includes('ICON') ? 'https://example.com/a.png' : '@embedded' } }]]),
+        },
       }),
     },
     render: async (id: string, source: string) => ({
@@ -610,8 +615,11 @@ describe('Code blocks in Markdown', () => {
   it.each([
     ['draws a mermaid block as its diagram', 'flowchart LR\n  A --> B', true],
     ['shows the source of a mermaid block that cannot be drawn', 'flowchart LR\n  broken', false],
-    // The text check does not see this one; what Mermaid parsed does.
-    ['shows the source of a mermaid block whose parsed nodes ask for a picture', 'flowchart LR\n  PICTURE', false],
+    // A participant may be called `img`: only what loads a picture keeps a diagram from being drawn.
+    ['draws a mermaid block that only mentions a picture', 'sequenceDiagram\n  Client->>img: resize', true],
+    // The text does not show these two; what Mermaid parsed does.
+    ['shows the source of a mermaid block with an image node', 'flowchart LR\n  PICTURE', false],
+    ['shows the source of a mermaid block with a participant picture', 'sequenceDiagram\n  ICON->>B: hi', false],
   ])('%s', async (_name, source, drawn) => {
     const reached = mermaidCalls.called();
     const resized = vi.fn();
@@ -661,7 +669,7 @@ describe('Code blocks in Markdown', () => {
         ),
     ],
     // The browser would fetch the picture itself, from wherever the source says.
-    ...['A@{ img: "./assets/a.png" }', 'A@{ "img": "https://example.com/a.png" }', 'A["<img src=a.png>"]'].map(
+    ...['A["<img src=a.png>"]', 'style A fill:url(https://example.com/a.svg#p)'].map(
       (node): [string, () => void] => [
         `that asks for a picture with ${node}`,
         () => root.render(<MarkdownProse text={`\`\`\`mermaid\nflowchart LR\n  A --> B\n  ${node}\n\`\`\``} />),

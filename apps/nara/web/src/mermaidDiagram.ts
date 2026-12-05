@@ -60,30 +60,48 @@ function useDarkTheme(): boolean {
  */
 const MERMAID_MAX_SOURCE_CHARS = 50_000;
 
-/**
- * Whether a diagram's source asks for a picture, as far as its text tells: an image node
- * (`img:`), or markup or a style in a label that loads one. Mermaid has the browser fetch such a
- * picture itself while it lays the diagram out, from whatever address the source gives and, for a
- * relative path, from the site the page came from: past the device's media route either way. A
- * diagram that asks for one is not drawn and reads as its source.
- *
- * This is the first of three checks. Image nodes are also looked for in what Mermaid parsed (a
- * quoted or escaped key reads the same there), and labels are stripped of picture markup when
- * drawn. A style written to slip past this one can still name an address; that reaches no further
- * than a Markdown picture in the same text already does.
+/*
+ * Pictures in diagrams. Mermaid has the browser fetch a picture a diagram names by itself, while
+ * it lays the diagram out: from whatever address the source gives and, for a relative path, from
+ * the site the page came from, where a path out of a document on the device has no business
+ * going. It has no switch for this, so a diagram that asks for a picture is not drawn and reads
+ * as its source. The ways Mermaid draws a picture from an address are checked one by one below;
+ * this is not a sandbox, and what a way not listed could reach is what a Markdown picture in the
+ * same text already reaches.
  */
+
+/** Asked for in the text itself: picture markup in a label, a style that loads one, a C4 sprite. */
 function namesPicture(source: string): boolean {
-  return /<\s*(?:img|image|picture|source|video|audio|object|embed|iframe|link)\b|\bimg\b\s*["']?\s*:|\burl\s*\(/i.test(source);
+  return (
+    /<\s*(?:img|image|picture|source|video|audio|object|embed|iframe|link)\b/i.test(source) ||
+    /^\s*(?:style|classDef|linkStyle)\b.*\burl\s*\(/im.test(source) ||
+    /\bstyle\s*=\s*["'][^"']*\burl\s*\(/i.test(source) ||
+    /\$sprite\s*=/i.test(source)
+  );
 }
 
 /** Markup a label may not carry: each of these loads something from an address the label gives. */
 const LABEL_FORBIDDEN_TAGS = ['style', 'img', 'image', 'picture', 'source', 'video', 'audio', 'object', 'embed', 'iframe', 'link'];
 
-/** Whether any node of a parsed diagram is an image node. */
-function hasPictureNode(diagram: unknown): boolean {
+interface ParsedDiagram {
+  db?: {
+    /** Flowchart and its relatives: a node with `img` is drawn as that picture. */
+    getData?: () => { nodes?: readonly ({ img?: unknown } | undefined)[] };
+    /** Sequence diagrams: an actor's `icon` is a picture's address unless it starts with `@`. */
+    getActors?: () => Map<string, { properties?: { icon?: unknown } }>;
+  };
+}
+
+/** Asked for in what Mermaid parsed, however the source spells it. */
+function hasPicture(diagram: ParsedDiagram): boolean {
   try {
-    const db = (diagram as { db?: { getData?: () => { nodes?: readonly { img?: unknown }[] } } }).db;
-    return Boolean(db?.getData?.().nodes?.some((node) => Boolean(node?.img)));
+    const { db } = diagram;
+    if (db?.getData?.().nodes?.some((node) => Boolean(node?.img))) return true;
+    for (const actor of db?.getActors?.().values() ?? []) {
+      const icon = actor?.properties?.icon;
+      if (typeof icon === 'string' && !icon.trim().startsWith('@')) return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -113,7 +131,7 @@ async function drawMermaid(mermaid: Mermaid, id: string, source: string, dark: b
     dompurifyConfig: { FORBID_TAGS: LABEL_FORBIDDEN_TAGS },
   });
   await mermaid.parse(source);
-  if (hasPictureNode(await mermaid.mermaidAPI.getDiagramFromText(source))) throw new Error('picture');
+  if (hasPicture((await mermaid.mermaidAPI.getDiagramFromText(source)) as ParsedDiagram)) throw new Error('picture');
   return (await mermaid.render(id, source)).svg;
 }
 
