@@ -41,6 +41,7 @@ import {
   countWaitingOnFacets,
   DEFAULT_THREAD_FILTERS,
   filterThreads,
+  getThreadRecencyTimestamp,
   groupThreadsByProject,
   hasActiveFilters,
   listProjectFacets,
@@ -348,23 +349,120 @@ export function ThreadSidebar({
     };
   }, [menuOpen]);
 
-  const needsYouCount = useMemo(() => threads.filter((t) => t.needsYou).length, [threads]);
-  const runningCount = useMemo(() => threads.filter((t) => t.running).length, [threads]);
-  const projectFacets = useMemo(() => listProjectFacets(threads), [threads]);
-  const waitingCounts = useMemo(() => countWaitingOnFacets(threads), [threads]);
+  const activeSearchOpen = isMobile ? Boolean(mobileChrome?.searchOpen) : searchOpen;
+  const activeSearchQuery = isMobile ? (mobileChrome?.searchQuery ?? '') : searchQuery;
+  const effectiveSearchQuery = activeSearchOpen ? activeSearchQuery : '';
 
-  const effectiveSearchQuery = searchOpen ? searchQuery : '';
+  const resolveThreadTitle = useCallback(
+    (thread: UnifiedThread) => formatThreadDisplayTitle(thread.title, t),
+    [t],
+  );
 
-  const visibleThreads = useMemo(
+  const [timeCutoffTick, setTimeCutoffTick] = useState(0);
+
+  // One shared cutoff timestamp across status pills, the visible list, and open filter submenus,
+  // refreshed whenever inputs, status filter, submenu visibility, or a time-range expiry tick change.
+  const filterNow = useMemo(
+    () => Date.now(),
+    [threads, filter, filters, effectiveSearchQuery, menuOpen, openSubmenu, timeCutoffTick],
+  );
+
+  // When a time-range filter (`6h`/`12h`/`24h`/`72h`) is active, wake once at the earliest
+  // in-range thread's expiry so pill counts and list rows drop stale items silently while idle.
+  useEffect(() => {
+    const rangeMs = TIME_RANGE_OPTIONS.find((o) => o.value === filters.timeRange)?.ms ?? null;
+    if (rangeMs == null) return;
+    const cutoff = filterNow - rangeMs;
+    let earliestTs = Number.POSITIVE_INFINITY;
+    for (const th of threads) {
+      const ts = getThreadRecencyTimestamp(th);
+      if (ts >= cutoff && ts < earliestTs) {
+        earliestTs = ts;
+      }
+    }
+    if (!Number.isFinite(earliestTs)) return;
+    const delayMs = Math.min(Math.max(1, earliestTs + rangeMs - filterNow + 1), 2_147_483_647);
+    const timer = window.setTimeout(() => {
+      setTimeCutoffTick((n) => n + 1);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [threads, filters.timeRange, filterNow]);
+
+  // Scope status pill counts (`Need you`, `Running`) to the same active filter/search slice
+  // that `visibleThreads` filters from, so a pill's count always matches what clicking it shows.
+  const baseFilteredThreads = useMemo(
     () =>
       filterThreads(threads, {
-        statusFilter: filter,
+        statusFilter: 'all',
         filters,
         searchQuery: effectiveSearchQuery,
-        resolveTitle: (thread) => formatThreadDisplayTitle(thread.title, t),
+        now: filterNow,
+        resolveTitle: resolveThreadTitle,
       }),
-    [threads, filter, filters, effectiveSearchQuery, t],
+    [threads, filters, effectiveSearchQuery, filterNow, resolveThreadTitle],
   );
+
+  const needsYouCount = useMemo(
+    () => baseFilteredThreads.filter((th) => th.needsYou).length,
+    [baseFilteredThreads],
+  );
+  const runningCount = useMemo(
+    () => baseFilteredThreads.filter((th) => th.running).length,
+    [baseFilteredThreads],
+  );
+
+  const visibleThreads = useMemo(() => {
+    if (filter === 'needs_you') return baseFilteredThreads.filter((th) => th.needsYou);
+    if (filter === 'running') return baseFilteredThreads.filter((th) => th.running);
+    return baseFilteredThreads;
+  }, [baseFilteredThreads, filter]);
+
+  const projectFacets = useMemo(() => {
+    if (!menuOpen || openSubmenu !== 'project') return [];
+    const matching = filterThreads(threads, {
+      statusFilter: filter,
+      filters: { ...filters, project: 'all' },
+      searchQuery: effectiveSearchQuery,
+      now: filterNow,
+      resolveTitle: resolveThreadTitle,
+    });
+    const facets = listProjectFacets(matching);
+    if (filters.project !== 'all' && !facets.some((proj) => proj.key === filters.project)) {
+      const selected = listProjectFacets(threads).find((proj) => proj.key === filters.project);
+      const zeroEntry = {
+        key: filters.project,
+        label:
+          selected?.label ?? (filters.project === NO_PROJECT_KEY ? 'No Project' : filters.project),
+        count: 0,
+        fullPath: selected?.fullPath ?? null,
+      };
+      const noProjectIdx =
+        filters.project === NO_PROJECT_KEY
+          ? -1
+          : facets.findIndex((proj) => proj.key === NO_PROJECT_KEY);
+      if (noProjectIdx >= 0) {
+        facets.splice(noProjectIdx, 0, zeroEntry);
+      } else {
+        facets.push(zeroEntry);
+      }
+    }
+    return facets;
+  }, [menuOpen, openSubmenu, threads, filter, filters, effectiveSearchQuery, filterNow, resolveThreadTitle]);
+
+  const waitingCounts = useMemo(() => {
+    if (!menuOpen || openSubmenu !== 'waiting') {
+      return { anything: 0, user: 0, schedule: 0 };
+    }
+    return countWaitingOnFacets(
+      filterThreads(threads, {
+        statusFilter: filter,
+        filters: { ...filters, waitingOn: 'all' },
+        searchQuery: effectiveSearchQuery,
+        now: filterNow,
+        resolveTitle: resolveThreadTitle,
+      }),
+    );
+  }, [menuOpen, openSubmenu, threads, filter, filters, effectiveSearchQuery, filterNow, resolveThreadTitle]);
 
   const pinnedThreads = useMemo(
     () => (statusMode === 'active' ? visibleThreads.filter((th) => th.pinned) : []),
@@ -1188,8 +1286,6 @@ export function ThreadSidebar({
         }}
         onKeyDown={(e) => {
           if (contextMenuThreadId) return;
-          const activeSearchOpen = isMobile ? Boolean(mobileChrome?.searchOpen) : searchOpen;
-          const activeSearchQuery = isMobile ? (mobileChrome?.searchQuery ?? '') : searchQuery;
           handleThreadListKeyDown(e, {
             onEscape: activeSearchOpen
               ? () => {
