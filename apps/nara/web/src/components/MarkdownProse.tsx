@@ -340,6 +340,8 @@ function DiagramBlock({ className, lang, source }: { className?: string; lang: s
       {svg ? (
         <div
           className="nara-code-diagram"
+          // What a selection across the diagram quotes or copies: a drawing has no text of its own.
+          data-diagram-source={source}
           style={width ? ({ '--nara-diagram-width': `${width}px` } as CSSProperties) : undefined}
           dangerouslySetInnerHTML={{ __html: svg }}
         />

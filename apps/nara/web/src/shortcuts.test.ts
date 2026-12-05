@@ -108,6 +108,11 @@ describe('Nara keyboard shortcuts registry', () => {
     // Composer-owned sendMessage is never dispatched globally.
     expect(matchGlobalShortcutAction(macCmdEnter, defaults, true, { allowPwaAliases: true })).toBeNull();
 
+    // Selection actions answer to a bare key only while text is selected, so the toolbar owns them.
+    const plainR = { key: 'r', code: 'KeyR', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
+    expect(defaults.replyToSelection).toBe('R');
+    expect(matchGlobalShortcutAction(plainR, defaults, true, { allowPwaAliases: true })).toBeNull();
+
     // Active alias exposure stays in sync with runtime dispatch for `/settings/shortcuts`.
     expect(getActivePwaAliasCombos('newThread', defaults, false)).toEqual([]);
     expect(getActivePwaAliasCombos('newThread', defaults, true)).toEqual(['Mod+N']);

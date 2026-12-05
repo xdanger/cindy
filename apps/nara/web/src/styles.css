@@ -4218,6 +4218,99 @@ a.nara-pr-card:focus-visible {
   transform: translate(-50%, 0);
 }
 
+/* ─── Selection toolbar: quick actions for text selected in the transcript ─── */
+.nara-selection-toolbar {
+  position: fixed;
+  /* Over the transcript, under any dialog opened on top of it. */
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-popover);
+  user-select: none;
+  -webkit-user-select: none;
+  animation: nara-selection-toolbar-in 0.12s ease-out;
+}
+
+@keyframes nara-selection-toolbar-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.nara-selection-btn {
+  width: 28px;
+  height: 28px;
+}
+
+/* The label sits on the side away from the selected text. */
+.nara-selection-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(calc(-50% + var(--nara-selection-tip-shift, 0px)));
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px 5px 10px;
+  border-radius: 10px;
+  background: var(--nara-cta-bg);
+  color: var(--nara-cta-fg);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: var(--nara-shadow-popover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.nara-selection-toolbar[data-side='below'] .nara-selection-tip {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+
+.nara-selection-btn:hover .nara-selection-tip,
+.nara-selection-btn:focus-visible .nara-selection-tip {
+  opacity: 1;
+}
+
+.nara-selection-kbd {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  opacity: 0.62;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nara-selection-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .nara-selection-tip {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-selection-toolbar {
+    animation: none;
+  }
+
+  .nara-selection-tip {
+    transition: none;
+  }
+}
+
 .nara-msg-action-meta {
   display: inline-flex;
   align-items: center;

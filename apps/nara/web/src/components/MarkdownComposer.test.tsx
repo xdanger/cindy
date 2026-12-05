@@ -237,6 +237,57 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
     expect(p.textContent).toBe('hello ');
   });
 
+  // Basis: Reply on text selected in the transcript quotes it through `insertQuote`; the reader then
+  //   types straight away, so the caret must land on a plain line under the quote, not inside it.
+  // Coverage gap: no test drives the composer handle to add blocks to an existing draft.
+  // Minimal failing input: a draft with text, then two quotes in a row (which would read back from
+  //   Markdown as one quote unless kept apart), then typing.
+  // Tier: unit (jsdom + real Tiptap, shares this file's editor setup).
+  it('adds a reply quote under the draft and leaves the caret on a plain line below it', async () => {
+    const received: string[] = [];
+    let handle: MarkdownComposerHandle | null = null;
+    function Harness() {
+      const ref = useRef<MarkdownComposerHandle | null>(null);
+      const [val, setVal] = useState('note');
+      useLayoutEffect(() => {
+        handle = ref.current;
+      });
+      return (
+        <MarkdownComposer
+          ref={ref}
+          value={val}
+          onChange={(next) => {
+            received.push(next);
+            setVal(next);
+          }}
+        />
+      );
+    }
+
+    root.render(<Harness />);
+    await flushUi();
+    const editorEl = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
+    const editor = editorEl?.editor;
+    expect(editor).toBeTruthy();
+
+    expect(handle!.insertQuote('first **bold**\n\nsecond')).toBe(true);
+    await flushUi();
+    expect(received.at(-1)).toBe('note\n> first **bold**\n> second\n');
+    expect(editorEl!.querySelector('blockquote strong')?.textContent).toBe('bold');
+    const caret = editor.state.selection.$from;
+    expect(caret.depth).toBe(1);
+    expect(caret.parent.type.name).toBe('paragraph');
+    expect(caret.parent.content.size).toBe(0);
+
+    expect(handle!.insertQuote('again')).toBe(true);
+    editor.commands.insertContent('my reply');
+    await flushUi();
+    expect(received.at(-1)).toBe('note\n> first **bold**\n> second\n\n> again\nmy reply');
+    expect(editorEl!.querySelectorAll('blockquote')).toHaveLength(2);
+
+    expect(handle!.insertQuote('   ')).toBe(false);
+  });
+
   it('keeps ImageLightbox Escape handling working without re-running effect on parent re-renders', async () => {
     let closeCalls = 0;
     let triggerRerender: (() => void) | null = null;
