@@ -33,6 +33,7 @@ import {
 import { extractFileExt, formatAttachmentBytes } from '../attachments';
 import { downloadDesktopMedia, downloadResolvedUrl } from '../desktopMedia';
 import { SOURCE_CHUNK_LINES, highlightSource, languageForFile, type SourceLine } from '../fileHighlight';
+import { sourceTokenNodes } from './SourceTokens';
 import {
   FILE_PREVIEW_MAX_BYTES,
   FilePreviewGoneError,
@@ -190,25 +191,7 @@ const SourceChunk = memo(function SourceChunk({
         // so one left undrawn off screen does not renumber the lines after it.
         style={i === start ? { counterReset: `nara-src-line ${start}` } : undefined}
       >
-        {colored
-          ? colored.map((token, tokenIndex) =>
-              token.color || token.italic || token.bold || token.underline ? (
-                <span
-                  key={tokenIndex}
-                  style={{
-                    color: token.color,
-                    fontStyle: token.italic ? 'italic' : undefined,
-                    fontWeight: token.bold ? 600 : undefined,
-                    textDecoration: token.underline ? 'underline' : undefined,
-                  }}
-                >
-                  {token.content}
-                </span>
-              ) : (
-                token.content
-              ),
-            )
-          : lines[i]}
+        {colored ? sourceTokenNodes(colored) : lines[i]}
       </div>,
     );
   }

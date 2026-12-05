@@ -4443,6 +4443,32 @@ a.nara-pr-card:focus-visible {
   -webkit-overflow-scrolling: touch;
 }
 
+.nara-code-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* A `mermaid` block drawn as its diagram. */
+.nara-code-diagram {
+  max-width: 100%;
+  min-width: 0;
+  padding: 14px 13px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Only the diagram itself: icons inside one are SVGs too, sized by Mermaid. */
+.nara-code-diagram > svg {
+  display: block;
+  max-width: 100%;
+  /* A wide diagram shrinks to the column only while its labels stay readable, then scrolls. */
+  min-width: calc(var(--nara-diagram-width, 0px) * 0.6);
+  height: auto;
+  margin-inline: auto;
+}
+
 /* Rounded GFM Tables (matching amp_thread.png!) */
 .nara-table-wrap {
   margin: 1em 0;

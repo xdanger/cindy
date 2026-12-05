@@ -41,7 +41,7 @@ import { FilePreviewModal } from './components/FilePreviewModal';
 import { FileTabPreview } from './components/FilePreviewPane';
 import { MarkdownProse } from './components/MarkdownProse';
 import { resolveDesktopMediaTarget, type DesktopMediaContext } from './desktopMedia';
-import { SOURCE_CHUNK_LINES, highlightSource, languageForFile, type SourceLine } from './fileHighlight';
+import { SOURCE_CHUNK_LINES, highlightSource, languageForFence, languageForFile, type SourceLine } from './fileHighlight';
 import {
   FILE_PREVIEW_MAX_BYTES,
   HTML_PREVIEW_MAX_BYTES,
@@ -154,8 +154,29 @@ describe('reading a file for its drawing', () => {
     ['run', '#!/bin/zsh\necho hi\n', 'bash'],
     ['LICENSE', 'MIT License\n', null],
     ['data.unknownext', '#! not an interpreter', null],
+    ['constructor', '', null],
   ])('colours %s as the language its name or first line gives', (fileName, text, language) => {
     expect(languageForFile(fileName, text)).toBe(language);
+  });
+
+  // A code block names its language however its writer likes; a name that is no language at
+  // all (including one that happens to be a property of every object) leaves the block plain.
+  it.each([
+    ['typescript', 'typescript'],
+    ['TS', 'typescript'],
+    ['ts{1,3}', 'typescript'],
+    ['py', 'python'],
+    ['Shell', 'bash'],
+    ['c++', 'cpp'],
+    ['yml', 'yaml'],
+    ['dockerfile', 'docker'],
+    ['index.ts', 'typescript'],
+    ['.ts', 'typescript'],
+    ['text', null],
+    ['constructor', null],
+    ['', null],
+  ])('colours a code block named %j as %s', (name, language) => {
+    expect(languageForFence(name)).toBe(language);
   });
 
   it('keeps a comment coloured as a comment past the end of the chunk it opens in', async () => {

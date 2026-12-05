@@ -1,8 +1,20 @@
-import { Fragment, createContext, memo, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  Fragment,
+  createContext,
+  memo,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type Ref,
+} from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { getSchema } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
-import { Check, Copy, Image as ImageIcon } from 'lucide-react';
+import { Check, Copy, Image as ImageIcon, Loader2 } from 'lucide-react';
 import {
   RAW_NARA_IMAGE_SRC_PROP,
   RAW_NARA_LINK_HREF_PROP,
@@ -12,8 +24,10 @@ import {
   type DesktopMediaContext,
 } from '../desktopMedia';
 import { categorizeAttachment } from '../attachments';
+import { languageForFence } from '../fileHighlight';
 import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
+import { mermaidNaturalWidth, useMermaidSvg } from '../mermaidDiagram';
 import { resolveInternalNaraLink } from '../router';
 import {
   createMarkdownComposerExtensions,
@@ -35,6 +49,7 @@ import {
   type LightboxImageTarget,
 } from './DesktopMediaViews';
 import { NaraLink } from './NaraLink';
+import { sourceTokenNodes, useSourceColors, type ColoredLine } from './SourceTokens';
 
 export interface MarkdownMediaContext extends DesktopMediaContext {
   visible?: boolean;
@@ -180,35 +195,174 @@ export const USER_MARKDOWN_MAX_QUOTE_DEPTH = 16;
 const BASE_REMARK_PLUGINS = MARKDOWN_SYNTAX_PLUGINS;
 const DESKTOP_REMARK_PLUGINS = [...MARKDOWN_SYNTAX_PLUGINS, remarkPreserveDesktopDestinations];
 
-function CodeBlock({ className, children }: { className?: string; children: string }) {
+/** The text is still being written: a diagram in it waits until its source stops changing. */
+const MarkdownWritingContext = createContext(false);
+
+/**
+ * Called when a block changes height on its own, after the text was drawn: a diagram taking the
+ * place of its source. It is given the block and how much taller it became, in px (negative when
+ * shorter), before the change is painted. A transcript uses it to keep the reader where they are.
+ */
+export const MarkdownResizedContext = createContext<((block: HTMLElement, grewBy: number) => void) | null>(null);
+
+/** How long a diagram's source must stay unchanged, in a text being written, before it is drawn. */
+const DIAGRAM_SETTLE_MS = 400;
+
+const isDiagramFence = (lang: string): boolean => /^(?:mermaid|mmd)$/i.test(lang);
+
+function CodeFrame({ lang, source, busy = false, frameRef, children }: {
+  lang: string;
+  source: string;
+  busy?: boolean;
+  frameRef?: Ref<HTMLDivElement>;
+  children: ReactNode;
+}) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
-  const langMatch = /language-([^\s]+)/.exec(className || '');
-  const lang = langMatch?.[1] || 'text';
 
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(children).then(() => {
+    void navigator.clipboard?.writeText(source).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     });
   };
 
   return (
-    <div className="nara-code-block">
+    <div ref={frameRef} className="nara-code-block">
       <div className="nara-code-head">
-        <span>{lang}</span>
+        <span className="nara-code-lang">
+          {lang}
+          {busy && (
+            <span className="nara-spin" aria-hidden="true">
+              <Loader2 size={11} />
+            </span>
+          )}
+        </span>
         <button type="button" className="nara-code-copy" onClick={handleCopy}>
           {copied ? <Check size={12} /> : <Copy size={12} />}
           <span>{copied ? t('codeBlock.copied') : t('codeBlock.copy')}</span>
         </button>
       </div>
-      <div className="nara-code-body">
-        <pre>
-          <code className={className}>{children}</code>
-        </pre>
-      </div>
+      {children}
     </div>
   );
+}
+
+/** One line of a code block. A line whose text and colours are unchanged is not drawn again. */
+const CodeLine = memo(function CodeLine({ text, colored, first }: {
+  text: string;
+  colored: ColoredLine | undefined;
+  first: boolean;
+}) {
+  return (
+    <>
+      {first ? null : '\n'}
+      {colored && colored.text === text ? sourceTokenNodes(colored.tokens) : text}
+    </>
+  );
+});
+
+function sameLines(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((line, index) => line === b[index]);
+}
+
+/** Lines of a code block that are coloured; a longer block is plain after them, as one run of text. */
+const CODE_BLOCK_COLOR_MAX_LINES = 2_000;
+
+function SourceBlock({ className, lang, source }: { className?: string; lang: string; source: string }) {
+  const language = useMemo(() => languageForFence(lang), [lang]);
+  const split = useMemo(() => {
+    const all = source.split('\n');
+    if (all.length <= CODE_BLOCK_COLOR_MAX_LINES) return { lines: all, rest: '' };
+    return {
+      lines: all.slice(0, CODE_BLOCK_COLOR_MAX_LINES),
+      rest: `\n${all.slice(CODE_BLOCK_COLOR_MAX_LINES).join('\n')}`,
+    };
+  }, [source]);
+  // Once a block being written is past the coloured lines, only its plain rest grows: the
+  // coloured lines stay the same list, so they are not coloured again at every step.
+  const linesRef = useRef(split.lines);
+  if (
+    linesRef.current !== split.lines &&
+    !(split.rest && sameLines(linesRef.current, split.lines))
+  ) {
+    linesRef.current = split.lines;
+  }
+  const lines = linesRef.current;
+  const { rest } = split;
+  const colored = useSourceColors(lines, language);
+  return (
+    <CodeFrame lang={lang} source={source}>
+      <div className="nara-code-body">
+        <pre>
+          <code className={className}>
+            {language ? (
+              <>
+                {lines.map((line, index) => (
+                  <CodeLine key={index} text={line} colored={colored[index]} first={index === 0} />
+                ))}
+                {rest}
+              </>
+            ) : (
+              source
+            )}
+          </code>
+        </pre>
+      </div>
+    </CodeFrame>
+  );
+}
+
+/** A `mermaid` block drawn as its diagram; its source shows until, and whenever, it cannot be. */
+function DiagramBlock({ className, lang, source }: { className?: string; lang: string; source: string }) {
+  const writing = useContext(MarkdownWritingContext);
+  const { svg, busy } = useMermaidSvg(source, writing ? DIAGRAM_SETTLE_MS : 0);
+  // A wide diagram in a narrow column shrinks only so far, then scrolls sideways (see the CSS).
+  const width = useMemo(() => (svg ? mermaidNaturalWidth(svg) : null), [svg]);
+  const resized = useContext(MarkdownResizedContext);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const heightRef = useRef<number | null>(null);
+  const reportedRef = useRef<string | null>(null);
+  // After every draw of this block: its height is noted, and a diagram newly on screen is reported
+  // with the height it added to what was there before.
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    const height = frame.offsetHeight;
+    const before = heightRef.current;
+    heightRef.current = height;
+    if (svg === reportedRef.current) return;
+    reportedRef.current = svg;
+    if (svg) resized?.(frame, before === null ? 0 : height - before);
+  });
+  return (
+    <CodeFrame lang={lang} source={source} busy={busy} frameRef={frameRef}>
+      {svg ? (
+        <div
+          className="nara-code-diagram"
+          style={width ? ({ '--nara-diagram-width': `${width}px` } as CSSProperties) : undefined}
+          dangerouslySetInnerHTML={{ __html: svg }}
+        />
+      ) : (
+        <div className="nara-code-body">
+          <pre>
+            <code className={className}>{source}</code>
+          </pre>
+        </div>
+      )}
+    </CodeFrame>
+  );
+}
+
+function CodeBlock({ className, diagrams = true, children }: {
+  className?: string;
+  /** Whether a `mermaid` block is drawn. Off for a message someone sent, which stays as inert as its images. */
+  diagrams?: boolean;
+  children: string;
+}) {
+  const lang = /language-([^\s]+)/.exec(className || '')?.[1] || 'text';
+  const Block = diagrams && isDiagramFence(lang) ? DiagramBlock : SourceBlock;
+  return <Block className={className} lang={lang} source={children} />;
 }
 
 const BASE_MARKDOWN_COMPONENTS: Components = {
@@ -466,13 +620,15 @@ export function MarkdownProse({
 
   return (
     <div className="nara-prose">
-      {blocks.map((block, index) => (
-        <Fragment key={block.start}>
-          {/* The line break the reader puts between two blocks of one text. */}
-          {index > 0 ? '\n' : null}
-          <MarkdownBlockView text={block.text} desktop={Boolean(executorId)} components={components} />
-        </Fragment>
-      ))}
+      <MarkdownWritingContext.Provider value={streaming}>
+        {blocks.map((block, index) => (
+          <Fragment key={block.start}>
+            {/* The line break the reader puts between two blocks of one text. */}
+            {index > 0 ? '\n' : null}
+            <MarkdownBlockView text={block.text} desktop={Boolean(executorId)} components={components} />
+          </Fragment>
+        ))}
+      </MarkdownWritingContext.Provider>
     </div>
   );
 }
@@ -841,7 +997,7 @@ function renderComposerNode(node: PMNode, key: string): ReactNode {
       const language = typeof node.attrs.language === 'string' ? node.attrs.language.trim() : '';
       const langToken = language.split(/\s+/)[0] ?? '';
       return (
-        <CodeBlock key={key} className={langToken ? `language-${langToken}` : undefined}>
+        <CodeBlock key={key} className={langToken ? `language-${langToken}` : undefined} diagrams={false}>
           {node.textContent}
         </CodeBlock>
       );

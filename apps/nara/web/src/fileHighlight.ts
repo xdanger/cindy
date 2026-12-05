@@ -168,15 +168,19 @@ const LANGUAGE_BY_INTERPRETER: ReadonlyArray<[RegExp, string]> = [
   [/^lua$/, 'lua'],
 ];
 
+/** A table's own entry: a name such as `constructor` is not one. */
+const own = <T,>(table: Readonly<Record<string, T>>, key: string): T | undefined =>
+  Object.hasOwn(table, key) ? table[key] : undefined;
+
 /**
  * The language a file is coloured as: by its name, then its extension, then the interpreter its
  * first line names. Null when none is known, and the file is shown plain.
  */
 export function languageForFile(fileName: string, text = ''): string | null {
   const lower = fileName.toLowerCase();
-  const byName = LANGUAGE_BY_NAME[lower] ?? (lower.startsWith('dockerfile.') ? 'docker' : undefined);
+  const byName = own(LANGUAGE_BY_NAME, lower) ?? (lower.startsWith('dockerfile.') ? 'docker' : undefined);
   if (byName) return byName;
-  const byExt = LANGUAGE_BY_EXT[extractFileExt(lower)];
+  const byExt = own(LANGUAGE_BY_EXT, extractFileExt(lower));
   if (byExt) return byExt;
   if (!text.startsWith('#!')) return null;
   const firstLine = text.slice(2, text.indexOf('\n') < 0 ? 200 : Math.min(text.indexOf('\n'), 200));
@@ -185,6 +189,32 @@ export function languageForFile(fileName: string, text = ''): string | null {
   // `#!/usr/bin/env -S node --flag` names the interpreter after `env` and its options.
   const interpreter = command === 'env' ? (words.slice(1).find((word) => !word.startsWith('-')) ?? '') : command;
   return LANGUAGE_BY_INTERPRETER.find(([pattern]) => pattern.test(interpreter))?.[1] ?? null;
+}
+
+/** Names people give a code block that are neither a grammar's name nor a file extension. */
+const LANGUAGE_BY_FENCE_NAME: Readonly<Record<string, string>> = {
+  shell: 'bash', shellscript: 'bash', console: 'bash',
+  'c++': 'cpp', 'c#': 'csharp', objc: 'objective-c', objectivec: 'objective-c',
+  golang: 'go', node: 'javascript', py3: 'python', python3: 'python',
+  terraform: 'hcl', pwsh: 'powershell', ps: 'powershell', protobuf: 'proto',
+  yml: 'yaml', htm: 'html', plist: 'xml',
+};
+
+/**
+ * The language a Markdown code block is coloured as, from the name after its opening fence: a
+ * grammar's own name, a common nickname, a file name or an extension. Null when none is known.
+ */
+export function languageForFence(name: string): string | null {
+  const lower = /^[a-z0-9+#._-]+/.exec(name.trim().toLowerCase())?.[0];
+  if (!lower) return null;
+  if (own(GRAMMARS, lower)) return lower;
+  // `index.ts` and `Dockerfile` read as file names; a bare `ts` or `.ts` as an extension.
+  return (
+    own(LANGUAGE_BY_FENCE_NAME, lower) ??
+    languageForFile(lower) ??
+    own(LANGUAGE_BY_EXT, lower.startsWith('.') ? lower : `.${lower}`) ??
+    null
+  );
 }
 
 /** A run of text in one colour. No colour means the text colour. */
