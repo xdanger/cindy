@@ -4832,11 +4832,9 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
       expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
 
-      // 4. Returning to 'visible' still remembers `detectedSuspendWhileHidden`, runs full recovery,
-      // and advances suspendWakeEpoch.
       // 4. Returning to foreground still triggers full recovery because `detectedSuspendWhileHidden`
       // was preserved, without advancing `suspendWakeEpoch` for a normal 30s/60s Chrome hidden
-      // timer throttle (only confirmed OS sleep >=120s, freeze, or bfcache advances the epoch).
+      // timer throttle (only confirmed OS sleep >=90s, freeze, or bfcache advances the epoch).
       env.resetHostPeer('siena');
       env.setVisibility('visible');
       expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(1);
@@ -4881,23 +4879,25 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeOnlineWake + 1);
       expect(controller.checkSuspendWake()).toBe(epochBeforeOnlineWake + 1);
 
-      // 4d. While hidden, a genuine long OS sleep (>= 120s) advances `suspendWakeEpoch` via
-      // `checkSuspendWake()` without forcing a hidden reconnect, whereas a 60s hidden throttle does not.
+      // 4d. While hidden, a genuine OS sleep (>= 90s, e.g. 115s iPhone Safari lock screen) advances
+      // `suspendWakeEpoch` via `checkSuspendWake()` without forcing a hidden reconnect, whereas a
+      // 60s Chrome hidden timer throttle does not.
       await vi.advanceTimersByTimeAsync(2_000);
       env.setVisibility('hidden');
       const epochBeforeHiddenThrottle = controller.getSuspendWakeEpoch();
       const replaceCountBeforeHiddenSleep = fakeAnSocket.replaceRelayConnection.mock.calls.length;
       vi.setSystemTime(Date.now() + 60_000);
       expect(controller.checkSuspendWake()).toBe(epochBeforeHiddenThrottle);
-      vi.setSystemTime(Date.now() + 130_000);
+      vi.setSystemTime(Date.now() + 115_000);
       expect(controller.checkSuspendWake()).toBe(epochBeforeHiddenThrottle + 1);
       expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(replaceCountBeforeHiddenSleep);
       env.setVisibility('visible');
       await vi.advanceTimersByTimeAsync(2_000);
 
-      // 4e. Apply the hidden-gap threshold (120s) consistently when `visibilitychange` fires before
+      // 4e. Apply the hidden-gap threshold (90s) consistently when `visibilitychange` fires before
       // any watchdog tick: a 30s hidden gap (indistinguishable from Chrome's 60s background throttle)
-      // does not advance `suspendWakeEpoch`, whereas a 130s hidden sleep does.
+      // does not advance `suspendWakeEpoch`, whereas a 115s hidden sleep (production 2026-12-05
+      // 115.864s iPhone Safari SYNC_OFFLINE) does.
       env.setVisibility('hidden');
       const epochBeforeDirectVisThrottle = controller.getSuspendWakeEpoch();
       vi.setSystemTime(Date.now() + 30_000);
@@ -4907,7 +4907,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
 
       env.setVisibility('hidden');
       const epochBeforeDirectVisSleep = controller.getSuspendWakeEpoch();
-      vi.setSystemTime(Date.now() + 130_000);
+      vi.setSystemTime(Date.now() + 115_000);
       env.setVisibility('visible');
       expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeDirectVisSleep + 1);
       await vi.advanceTimersByTimeAsync(2_000);
