@@ -644,11 +644,12 @@ export function ActivityGroup({
     return () => window.clearTimeout(timer);
   }, [revealNonce, revealWaiting]);
 
-  // Auto-collapse as soon as tool execution finishes so completed turns stay compact.
+  // Auto-collapse as soon as tool execution finishes so completed turns stay compact. A group the
+  // rhythm strip was asked to show stays open until the page has landed on it.
   if (running !== prevRunning) {
     setPrevRunning(running);
     setJustSettled(prevRunning && !running && visible);
-    if (prevRunning && !running && expanded) {
+    if (prevRunning && !running && expanded && revealNonce === undefined) {
       setExpanded(false);
     }
   }

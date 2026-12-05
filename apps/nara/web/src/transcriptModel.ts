@@ -414,24 +414,36 @@ function looksLikeShellCommand(text: string): boolean {
   );
 }
 
+/** The line an engine puts in a command's result when the command exits with a failure. */
+const COMMAND_EXIT_FAILED = /^Command exited with code [1-9]\d*/m;
+
 /**
- * Whether a result's text says the call failed. Only an explicit signal counts: the engine's
- * failure marker, a structured error, a result that opens with an error, and for a tool whose
- * result is not content (a command, an edit) a failing exit line. An output that merely mentions
- * an error further down is not a failure. The decision is the one the computer makes for the
- * lines it projects, so a step reads the same before and after its details are loaded.
+ * Whether a result says the call failed, beyond a structured error flag. Only an explicit signal
+ * counts: the engine's failure marker, a record that says so, a result that opens with an error,
+ * and for a tool whose result is not content (a command, an edit) a failing exit line. An output
+ * that merely mentions an error further down is not a failure, and neither is an exit line in a
+ * file being read. The decision is the one the computer makes for the lines it projects, on the
+ * result as it reads it, so a step reads the same before and after its details are loaded.
  */
-function resultTextFailed(text: string | undefined, toolName?: string, input?: unknown): boolean {
-  if (!text) return false;
-  return toolName
-    ? isToolResultFailureLike(describeToolUse(toolName, input), text)
-    : isContentToolFailureLike({ body: '', secondaryBody: text });
+function resultSaysFailed(
+  result: { outputText: string; resultPreview?: string },
+  call?: { step: Pick<ActivityStep, 'category'>; rawToolName?: string; rawInput?: unknown },
+): boolean {
+  const preview = result.resultPreview ?? result.outputText;
+  // A result with no call to go with it is read as a command's would be, as it always was.
+  if (!call || call.step.category === 'command') {
+    if (COMMAND_EXIT_FAILED.test(result.outputText)) return true;
+  }
+  return call?.rawToolName
+    ? isToolResultFailureLike(describeToolUse(call.rawToolName, call.rawInput), preview)
+    : isContentToolFailureLike({ body: '', secondaryBody: preview });
 }
 
+/** A result's text for display, and whether the result carries a structured error flag. */
 function extractToolOutputText(raw: unknown): { text: string; isError: boolean } {
   const parsed = parseContent(raw);
   if (typeof parsed === 'string') {
-    return { text: parsed.trim(), isError: /^Command exited with code [1-9]\d*/m.test(parsed) };
+    return { text: parsed.trim(), isError: false };
   }
   if (Array.isArray(parsed)) {
     const parts: string[] = [];
@@ -450,7 +462,7 @@ function extractToolOutputText(raw: unknown): { text: string; isError: boolean }
     const joined = parts.join('\n');
     return {
       text: joined || formatJsonOrText(parsed) || '',
-      isError: isError || /Command exited with code [1-9]\d*/.test(joined),
+      isError,
     };
   }
   const obj = asRecord(parsed);
@@ -458,10 +470,7 @@ function extractToolOutputText(raw: unknown): { text: string; isError: boolean }
     const isError = obj.isError === true || obj.is_error === true || Boolean(obj.error);
     const candidate = obj.output ?? obj.result ?? obj.content ?? obj.text ?? obj.stdout ?? obj.stderr;
     if (typeof candidate === 'string') {
-      return {
-        text: candidate.trim(),
-        isError: isError || /Command exited with code [1-9]\d*/.test(candidate),
-      };
+      return { text: candidate.trim(), isError };
     }
     if (candidate !== undefined) {
       return { text: formatJsonOrText(candidate) ?? '', isError };
@@ -2596,15 +2605,13 @@ export function buildTranscriptItems(
           recordGroupTimestamp(currentGroup, ev.timestampMs, ev.clock ?? 'host', true);
         }
         targetEntry.step.outputText = ev.outputText;
-        targetEntry.step.isError =
-          ev.isError ||
-          resultTextFailed(ev.resultPreview ?? ev.outputText, targetEntry.rawToolName, targetEntry.rawInput);
+        targetEntry.step.isError = ev.isError || resultSaysFailed(ev, targetEntry);
         targetEntry.step.running = false;
         appendGroupMedia(targetEntry.group, media);
       } else {
         const group = ensureGroup(ev.key, false);
         recordGroupTimestamp(group, ev.timestampMs, ev.clock ?? 'host');
-        const failed = ev.isError || resultTextFailed(ev.resultPreview ?? ev.outputText);
+        const failed = ev.isError || resultSaysFailed(ev);
         group.steps.push({
           id: ev.key,
           category: 'other',

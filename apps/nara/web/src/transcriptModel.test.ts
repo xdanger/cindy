@@ -105,6 +105,8 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     ['a read that was refused', read, 'Permission denied: /repo/run.log', true],
     ['a command whose output ends on a failing exit line', bash, 'tests ran\nExit code: 1', true],
     ['a file whose content holds an exit line', read, 'tests ran\nExit code: 1', false],
+    ['a command the engine reports as exited with a failure', bash, 'x\nCommand exited with code 2', true],
+    ['a log being read that holds an engine exit line', read, 'x\nCommand exited with code 2', false],
     ['a task that came back failed', { toolName: 'Task', input: { prompt: 'check' } }, 'failed', true],
     ['a result whose record says it did not go through', bash, { ok: false, result: 'quota exceeded' }, true],
     ['a result whose record says it went through', bash, { ok: true, result: 'failed' }, false],

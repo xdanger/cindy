@@ -10,6 +10,8 @@
 //   Minimal failing input: a click on the second cluster of a closed fold.
 //   A phase that is still reading its steps when another is asked for must not scroll the page
 //   to itself afterwards. Minimal failing input: a reveal withdrawn before the read returns.
+//   A phase asked for while it runs must still be open when the page lands on it; minimal failing
+//   input: the phase ends before its steps are read, and the page landed on a closed header.
 // Tier: unit (real component, real rows from the transcript builder)
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -234,6 +236,57 @@ describe('TurnFold', () => {
       // Asked for again, with its steps already read, it lands once and says so.
       renderGroup({ nonce: 2, done });
       act(() => void vi.advanceTimersByTime(1000));
+      expect(scrolled).toHaveBeenCalledTimes(1);
+      expect(done).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a phase open until the page has landed on it, even if the phase ends meanwhile', async () => {
+    vi.useFakeTimers();
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    try {
+      let load!: (result: { messages: RawMessage[]; complete: boolean }) => void;
+      const onLoad = vi.fn(() => new Promise<{ messages: RawMessage[]; complete: boolean }>((resolve) => void (load = resolve)));
+      const summary = {
+        key: 'h1',
+        firstMessageId: 't1-use',
+        lastMessageId: 't1-result',
+        startedAtMs: T0,
+        endedAtMs: T0 + 1000,
+        isStreaming: true,
+        messageCount: 2,
+        toolCount: 1,
+        revision: 'r1',
+      };
+      const done = vi.fn();
+      const renderGroup = (running: boolean) =>
+        act(() => {
+          root.render(
+            <I18nProvider>
+              <ActivityGroup
+                steps={[]}
+                running={running}
+                deferredWork={{ key: 'h1', summary }}
+                onLoadWorkDetails={onLoad}
+                reveal={{ nonce: 1, done }}
+              />
+            </I18nProvider>,
+          );
+        });
+      renderGroup(true);
+      // The phase ends while its steps are still being read: a finished group closes itself, but
+      // not one the strip was asked to show.
+      renderGroup(false);
+      await act(async () => {
+        load({ messages: tool('t1', 10, false, { content: 'boom', is_error: true }), complete: true });
+        await Promise.resolve();
+      });
+      act(() => void vi.advanceTimersByTime(1000));
+      expect(container.querySelectorAll('[data-step-state="error"]')).toHaveLength(1);
       expect(scrolled).toHaveBeenCalledTimes(1);
       expect(done).toHaveBeenCalledTimes(1);
     } finally {
