@@ -57,7 +57,9 @@ vi.mock('mermaid', () => ({
       mermaidCalls.waiting.splice(0).forEach((resolve) => resolve());
       if (source.includes('broken')) throw new Error('parse');
     },
-    render: async (id: string, source: string) => ({ svg: `<svg id="${id}" data-source="${source.length}"></svg>` }),
+    render: async (id: string, source: string) => ({
+      svg: `<svg id="${id}" width="100%" style="max-width: 640px;" data-source="${source.length}"></svg>`,
+    }),
   },
 }));
 
@@ -594,6 +596,8 @@ describe('Code blocks in Markdown', () => {
     );
   /** Moves the clock, and lets every promise already settled run its course. */
   const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  /** Longer than a diagram waits for its source to settle. */
+  const DIAGRAM_SETTLED_MS = 1_000;
   const diagram = () => container.querySelector('.nara-code-diagram svg');
   const shownSource = () => container.querySelector('.nara-code-body code')?.textContent ?? null;
 
@@ -609,6 +613,10 @@ describe('Code blocks in Markdown', () => {
     await act(() => reached);
     await pass(0);
     expect(diagram() !== null).toBe(drawn);
+    // The width it was drawn for is kept, so a narrow column scrolls it instead of shrinking it away.
+    expect(container.querySelector<HTMLElement>('.nara-code-diagram')?.style.getPropertyValue('--nara-diagram-width')).toBe(
+      drawn ? '640px' : undefined,
+    );
     expect(shownSource()).toBe(drawn ? null : source);
     expect(container.querySelector('.nara-code-head .nara-spin')).toBeNull();
     // Either way the block keeps its name and its copy button.
@@ -617,22 +625,37 @@ describe('Code blocks in Markdown', () => {
   });
 
   it.each([
-    // A diagram can name a picture to fetch: a message someone sent stays as inert as its images.
-    ['in a user message', () => renderUserMessage('```mermaid\nflowchart LR\n  A --> B\n```')],
+    // A message someone sent stays as inert as its images.
+    [
+      'in a user message',
+      () =>
+        root.render(
+          <I18nProvider>
+            <TranscriptItemRow
+              item={{ kind: 'user', key: 'u-1', text: '```mermaid\nflowchart LR\n  A --> B\n```' }}
+              executorId="exec-1"
+              executorOnline
+              visible
+            />
+          </I18nProvider>,
+        ),
+    ],
+    // The browser would fetch the picture itself, from wherever the source says.
+    [
+      'that asks for a picture',
+      () => root.render(<MarkdownProse text={'```mermaid\nflowchart LR\n  A --> B\n  A@{ img: "./assets/a.png" }\n```'} />),
+    ],
     // Past its size limit Mermaid draws a notice instead of failing, which would hide the source.
     [
       'longer than Mermaid reads',
-      () => {
-        draw(`\`\`\`mermaid\nflowchart LR\n${'  A --> B\n'.repeat(5_100)}\`\`\`\n`);
-        return container;
-      },
+      () => root.render(<MarkdownProse text={`\`\`\`mermaid\nflowchart LR\n${'  A --> B\n'.repeat(5_100)}\`\`\`\n`} />),
     ],
   ])('leaves a mermaid block %s as its source and never hands it to Mermaid', async (_name, show) => {
-    const shown = show();
-    await pass(0);
-    expect(shown.querySelector('.nara-code-body code')?.textContent).toContain('flowchart LR\n  A --> B');
-    expect(shown.querySelector('.nara-code-diagram')).toBeNull();
-    expect(shown.querySelector('.nara-spin')).toBeNull();
+    act(show);
+    await pass(DIAGRAM_SETTLED_MS);
+    expect(shownSource()).toContain('flowchart LR\n  A --> B');
+    expect(container.querySelector('.nara-code-diagram')).toBeNull();
+    expect(container.querySelector('.nara-spin')).toBeNull();
     expect(mermaidCalls.parsed).toEqual([]);
   });
 

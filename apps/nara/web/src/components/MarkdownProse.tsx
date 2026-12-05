@@ -1,4 +1,4 @@
-import { Fragment, createContext, memo, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, createContext, memo, useContext, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { getSchema } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
@@ -15,7 +15,7 @@ import { categorizeAttachment } from '../attachments';
 import { languageForFence } from '../fileHighlight';
 import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
-import { useMermaidSvg } from '../mermaidDiagram';
+import { mermaidNamesPicture, mermaidNaturalWidth, useMermaidSvg } from '../mermaidDiagram';
 import { resolveInternalNaraLink } from '../router';
 import {
   createMarkdownComposerExtensions,
@@ -242,12 +242,16 @@ const CodeLine = memo(function CodeLine({ text, colored, first }: {
   );
 });
 
+function sameLines(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((line, index) => line === b[index]);
+}
+
 /** Lines of a code block that are coloured; a longer block is plain after them, as one run of text. */
 const CODE_BLOCK_COLOR_MAX_LINES = 2_000;
 
 function SourceBlock({ className, lang, source }: { className?: string; lang: string; source: string }) {
   const language = useMemo(() => languageForFence(lang), [lang]);
-  const { lines, rest } = useMemo(() => {
+  const split = useMemo(() => {
     const all = source.split('\n');
     if (all.length <= CODE_BLOCK_COLOR_MAX_LINES) return { lines: all, rest: '' };
     return {
@@ -255,6 +259,17 @@ function SourceBlock({ className, lang, source }: { className?: string; lang: st
       rest: `\n${all.slice(CODE_BLOCK_COLOR_MAX_LINES).join('\n')}`,
     };
   }, [source]);
+  // Once a block being written is past the coloured lines, only its plain rest grows: the
+  // coloured lines stay the same list, so they are not coloured again at every step.
+  const linesRef = useRef(split.lines);
+  if (
+    linesRef.current !== split.lines &&
+    !(split.rest && sameLines(linesRef.current, split.lines))
+  ) {
+    linesRef.current = split.lines;
+  }
+  const lines = linesRef.current;
+  const { rest } = split;
   const colored = useSourceColors(lines, language);
   return (
     <CodeFrame lang={lang} source={source}>
@@ -282,10 +297,16 @@ function SourceBlock({ className, lang, source }: { className?: string; lang: st
 function DiagramBlock({ className, lang, source }: { className?: string; lang: string; source: string }) {
   const writing = useContext(MarkdownWritingContext);
   const { svg, busy } = useMermaidSvg(source, writing ? DIAGRAM_SETTLE_MS : 0);
+  // A wide diagram in a narrow column shrinks only so far, then scrolls sideways (see the CSS).
+  const width = useMemo(() => (svg ? mermaidNaturalWidth(svg) : null), [svg]);
   return (
     <CodeFrame lang={lang} source={source} busy={busy}>
       {svg ? (
-        <div className="nara-code-diagram" dangerouslySetInnerHTML={{ __html: svg }} />
+        <div
+          className="nara-code-diagram"
+          style={width ? ({ '--nara-diagram-width': `${width}px` } as CSSProperties) : undefined}
+          dangerouslySetInnerHTML={{ __html: svg }}
+        />
       ) : (
         <div className="nara-code-body">
           <pre>
@@ -300,14 +321,15 @@ function DiagramBlock({ className, lang, source }: { className?: string; lang: s
 function CodeBlock({ className, diagrams = true, children }: {
   className?: string;
   /**
-   * Whether a `mermaid` block is drawn. Off for a message someone sent: a diagram can name a
-   * picture to fetch, and reading a message must not reach out to an address its sender chose.
+   * Whether a `mermaid` block is drawn. Off for a message someone sent, which stays as inert as
+   * its images. A diagram that asks for a picture is never drawn: the browser would fetch it
+   * directly, past the device's media route, and a relative path would go to the site's server.
    */
   diagrams?: boolean;
   children: string;
 }) {
   const lang = /language-([^\s]+)/.exec(className || '')?.[1] || 'text';
-  const Block = diagrams && isDiagramFence(lang) ? DiagramBlock : SourceBlock;
+  const Block = diagrams && isDiagramFence(lang) && !mermaidNamesPicture(children) ? DiagramBlock : SourceBlock;
   return <Block className={className} lang={lang} source={children} />;
 }
 

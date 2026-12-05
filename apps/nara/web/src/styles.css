@@ -4462,6 +4462,8 @@ a.nara-pr-card:focus-visible {
 .nara-code-diagram svg {
   display: block;
   max-width: 100%;
+  /* A wide diagram shrinks to the column only while its labels stay readable, then scrolls. */
+  min-width: calc(var(--nara-diagram-width, 0px) * 0.6);
   height: auto;
   margin-inline: auto;
 }

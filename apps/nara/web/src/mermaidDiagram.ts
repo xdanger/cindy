@@ -60,6 +60,23 @@ function useDarkTheme(): boolean {
  */
 const MERMAID_MAX_SOURCE_CHARS = 50_000;
 
+/**
+ * Whether a diagram's source asks for a picture: an image node (`img:`), or markup or a style in
+ * a label that loads one. Mermaid has the browser fetch such a picture itself while it lays the
+ * diagram out, from whatever address the source gives and, for a relative path, from the site
+ * the page came from. Where that must not happen, the caller shows the source instead.
+ */
+export function mermaidNamesPicture(source: string): boolean {
+  return /<\s*(?:img|image|picture|source|video|audio|object|embed|iframe|link)\b|\bimg\s*:|\burl\s*\(/i.test(source);
+}
+
+/** The width Mermaid drew a diagram for, in px, read from the SVG it returned. */
+export function mermaidNaturalWidth(svg: string): number | null {
+  const width = /^<svg\b[^>]*\bstyle="[^"]*\bmax-width:\s*([\d.]+)px/.exec(svg)?.[1];
+  const value = width ? Number(width) : Number.NaN;
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
 // Mermaid keeps one global configuration, so diagrams are drawn one at a time.
 let mermaidQueue: Promise<unknown> = Promise.resolve();
 // Each drawing gets its own element id: Mermaid removes whatever already carries the id it is
