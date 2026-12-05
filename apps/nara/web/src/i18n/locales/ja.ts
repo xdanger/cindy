@@ -15,6 +15,7 @@ const ja: MessageCatalog = {
   'nav.automations': '自動化',
   'nav.automationsWithShortcut': '自動化（{shortcut}）',
   'nav.status': 'ステータス',
+  'nav.usage': '使用量',
   'nav.statusWithShortcut': 'ステータス（{shortcut}）',
   'nav.preferencesWithShortcut': '設定（{shortcut}）',
   'nav.showSidebar': 'サイドバーを表示（{shortcut}）',
@@ -567,9 +568,8 @@ const ja: MessageCatalog = {
   'settings.tab.general': '一般',
   'settings.tab.appearance': '外観',
   'settings.tab.shortcuts': 'ショートカット',
-  'settings.tab.usage': '使用量',
 
-  // Settings → Usage
+  // Usage
   'usage.quotaAria': '残りのクォータ',
   'usage.window.week': '今週',
   'usage.window.month': '今月',

@@ -75,7 +75,7 @@ const FINISHED_PHASES: Phase[] = [
       edit('apps/nara/web/src/providerUsageStore.ts'),
       edit('apps/nara/web/src/providerUsageStore.test.ts'),
       bash('pnpm --filter @cindy/nara test', '624 passed'),
-      ['browser', { action: 'open', url: 'http://127.0.0.1:5173/settings/usage?demo=1' }, 'opened'],
+      ['browser', { action: 'open', url: 'http://127.0.0.1:5173/usage?demo=1' }, 'opened'],
     ],
   },
   {

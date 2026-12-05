@@ -13,6 +13,7 @@ import { SESSION_SYNC_CHANNEL, type SharedTaskHostState } from '@cindy/device-li
 import { normalizeTaskTags, reconcileTaskTags, type TaskTag } from '@cindy/maker-shared';
 import {
   Activity,
+  Gauge,
   AlertCircle,
   AlertTriangle,
   Clock,
@@ -27,6 +28,7 @@ import {
   Sun,
   Users,
 } from 'lucide-react';
+import { OverlayPanelModal } from './components/OverlayPanelModal';
 import { api } from './api';
 import { randomUuid } from './net/browserCrypto';
 import {
@@ -470,7 +472,7 @@ const LAZY_VIEWS = [
   LoginView,
 ];
 
-type NavSection ='buddy' | 'threads' | 'automations' | 'status' | 'settings';
+type NavSection = 'buddy' | 'threads' | 'automations' | 'status' | 'settings' | 'usage';
 
 function buildBuddyCanonicalStub(buddy: BuddyProfile): UnifiedThread | null {
   if (!buddy.canonicalThreadId || !buddy.canonicalSessionId) return null;
@@ -641,7 +643,9 @@ export function App() {
           ? 'status'
           : route.kind === 'settings'
             ? 'settings'
-            : 'threads';
+            : route.kind === 'usage'
+              ? 'usage'
+              : 'threads';
   const statusTab: StatusTab = route.kind === 'status' ? route.tab : 'devices';
   const settingsSection: SettingsSection = route.kind === 'settings' ? route.section : 'general';
 
@@ -7697,6 +7701,22 @@ export function App() {
 
         <button
           type="button"
+          className={`nara-account-item ${navSection === 'usage' ? 'active' : ''}`}
+          onClick={() => {
+            setAccountOpen(false);
+            setNewThreadOpen(false);
+            setNewThreadExecutorId(null);
+            setNewThreadWorkingDir(null);
+            if (isMobile) setMobileDrawerOpen(false);
+            navigate({ kind: 'usage' });
+          }}
+        >
+          <Gauge size={14} />
+          <span className="nara-account-item-label">{t('nav.usage')}</span>
+        </button>
+
+        <button
+          type="button"
           className={`nara-account-item ${navSection === 'settings' ? 'active' : ''}`}
           title={preferencesMenuTitle}
           onClick={() => {
@@ -8484,11 +8504,27 @@ export function App() {
         />
       )}
 
+      {route.kind === 'usage' && (
+        <OverlayPanelModal
+          title={t('nav.usage')}
+          titleIcon={<Gauge size={16} />}
+          navAriaLabel={t('nav.usage')}
+          items={[]}
+          activeId=""
+          activeTitle={t('nav.usage')}
+          closeLabel={t('overlay.close')}
+          testId="nara-usage-modal"
+          onSelect={() => {}}
+          onClose={closeOverlayPanel}
+        >
+          <UsageSettings runners={runners} auth={auth} />
+        </OverlayPanelModal>
+      )}
+
       {/* Floating Amp-style Settings Overlay Menu */}
       {route.kind === 'settings' && (
         <SettingsView
           section={settingsSection}
-          usagePanel={<UsageSettings runners={runners} auth={auth} />}
           theme={theme}
           palette={palette}
           textSize={textSize}

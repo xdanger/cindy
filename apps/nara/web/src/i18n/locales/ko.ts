@@ -15,6 +15,7 @@ const ko: MessageCatalog = {
   'nav.automations': '자동화',
   'nav.automationsWithShortcut': '자동화 ({shortcut})',
   'nav.status': '상태',
+  'nav.usage': '사용량',
   'nav.statusWithShortcut': '상태 ({shortcut})',
   'nav.preferencesWithShortcut': '설정 ({shortcut})',
   'nav.showSidebar': '사이드바 표시 ({shortcut})',
@@ -567,9 +568,8 @@ const ko: MessageCatalog = {
   'settings.tab.general': '일반',
   'settings.tab.appearance': '외관',
   'settings.tab.shortcuts': '단축키',
-  'settings.tab.usage': '사용량',
 
-  // Settings → Usage
+  // Usage
   'usage.quotaAria': '남은 할당량',
   'usage.window.week': '이번 주',
   'usage.window.month': '이번 달',

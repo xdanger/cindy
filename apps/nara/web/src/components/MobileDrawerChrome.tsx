@@ -38,7 +38,7 @@ export function SidebarToggleButton({
 
 export interface MobileDrawerChromeProps {
   title: string;
-  navSection: 'buddy' | 'threads' | 'automations' | 'status' | 'settings';
+  navSection: 'buddy' | 'threads' | 'automations' | 'status' | 'settings' | 'usage';
   buddies: BuddyProfile[];
   activeBuddyId: string | null;
   initials: string;

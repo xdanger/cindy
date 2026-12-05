@@ -24,6 +24,7 @@ export interface OverlayPanelModalProps<T extends string = string> {
   title: string;
   titleIcon?: ReactNode;
   navAriaLabel: string;
+  /** Leave empty for a single-page panel: it has no section list, only a title and its content. */
   items: readonly OverlayPanelNavItem<T>[];
   activeId: T;
   activeTitle: string;
@@ -227,7 +228,7 @@ export function OverlayPanelModal<T extends string = string>({
       <div
         ref={panelRef}
         tabIndex={-1}
-        className="nara-overlay-panel"
+        className={`nara-overlay-panel ${items.length === 0 ? 'single' : ''}`}
         onKeyDown={handlePanelKeyDown}
       >
         <aside className="nara-overlay-nav">
@@ -257,6 +258,7 @@ export function OverlayPanelModal<T extends string = string>({
             </div>
           </div>
 
+          {items.length > 0 && (
           <div
             className="nara-overlay-nav-list"
             role="tablist"
@@ -293,13 +295,21 @@ export function OverlayPanelModal<T extends string = string>({
               );
             })}
           </div>
+          )}
 
           {sidebarFooter && <div className="nara-overlay-nav-foot">{sidebarFooter}</div>}
         </aside>
 
         <div className="nara-overlay-content">
           <div className="nara-overlay-content-head">
-            <h3 className="nara-overlay-content-title">{activeTitle}</h3>
+            <h3 className="nara-overlay-content-title">
+              {items.length === 0 && titleIcon && (
+                <span className="nara-overlay-nav-title-icon" aria-hidden="true">
+                  {titleIcon}
+                </span>
+              )}
+              {activeTitle}
+            </h3>
             <div className="nara-overlay-content-head-right">
               <button
                 type="button"
@@ -316,8 +326,8 @@ export function OverlayPanelModal<T extends string = string>({
           <div
             ref={bodyScrollRef}
             className="nara-overlay-body"
-            role="tabpanel"
-            aria-label={activeTitle}
+            role={items.length > 0 ? 'tabpanel' : undefined}
+            aria-label={items.length > 0 ? activeTitle : undefined}
           >
             {children}
           </div>

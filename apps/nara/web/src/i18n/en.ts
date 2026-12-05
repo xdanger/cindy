@@ -13,6 +13,7 @@ export const en = {
   'nav.automations': 'Automations',
   'nav.automationsWithShortcut': 'Automations ({shortcut})',
   'nav.status': 'Status',
+  'nav.usage': 'Usage',
   'nav.statusWithShortcut': 'Status ({shortcut})',
   'nav.preferencesWithShortcut': 'Settings ({shortcut})',
   'nav.showSidebar': 'Show sidebar ({shortcut})',
@@ -506,9 +507,8 @@ export const en = {
   'settings.tab.general': 'General',
   'settings.tab.appearance': 'Appearance',
   'settings.tab.shortcuts': 'Shortcuts',
-  'settings.tab.usage': 'Usage',
 
-  // Settings → Usage
+  // Usage
   'usage.quotaAria': 'Remaining quota',
   'usage.window.week': 'Week',
   'usage.window.month': 'Month',

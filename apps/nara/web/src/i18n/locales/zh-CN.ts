@@ -15,6 +15,7 @@ const zhCN: MessageCatalog = {
   'nav.automations': '自动化',
   'nav.automationsWithShortcut': '自动化（{shortcut}）',
   'nav.status': '状态',
+  'nav.usage': '用量',
   'nav.statusWithShortcut': '状态（{shortcut}）',
   'nav.preferencesWithShortcut': '设置（{shortcut}）',
   'nav.showSidebar': '展开侧栏（{shortcut}）',
@@ -508,9 +509,8 @@ const zhCN: MessageCatalog = {
   'settings.tab.general': '通用',
   'settings.tab.appearance': '外观',
   'settings.tab.shortcuts': '快捷键',
-  'settings.tab.usage': '用量',
 
-  // Settings → Usage
+  // Usage
   'usage.quotaAria': '剩余配额',
   'usage.window.week': '本周',
   'usage.window.month': '本月',

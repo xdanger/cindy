@@ -15,6 +15,7 @@ const ptPT: MessageCatalog = {
   'nav.automations': 'Automatizações',
   'nav.automationsWithShortcut': 'Automatizações ({shortcut})',
   'nav.status': 'Estado',
+  'nav.usage': 'Utilização',
   'nav.statusWithShortcut': 'Estado ({shortcut})',
   'nav.preferencesWithShortcut': 'Definições ({shortcut})',
   'nav.showSidebar': 'Mostrar barra lateral ({shortcut})',
@@ -567,9 +568,8 @@ const ptPT: MessageCatalog = {
   'settings.tab.general': 'Geral',
   'settings.tab.appearance': 'Aspeto',
   'settings.tab.shortcuts': 'Atalhos',
-  'settings.tab.usage': 'Utilização',
 
-  // Settings → Usage
+  // Usage
   'usage.quotaAria': 'Quota restante',
   'usage.window.week': 'Semana',
   'usage.window.month': 'Mês',

@@ -11,10 +11,10 @@ import { THREAD_CHAT_TAB_ID } from './threadTabs';
 import type { BuddyProfile } from './types';
 
 export type StatusTab = 'devices' | 'sync' | 'push' | 'logs';
-export type SettingsSection = 'general' | 'appearance' | 'shortcuts' | 'usage';
+export type SettingsSection = 'general' | 'appearance' | 'shortcuts';
 
 export const STATUS_TABS: readonly StatusTab[] = ['devices', 'sync', 'push', 'logs'];
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'appearance', 'shortcuts', 'usage'];
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'appearance', 'shortcuts'];
 
 export const NARA_HASH_ANCHOR_JUMP_EVENT = 'nara:hash-anchor-jump';
 
@@ -154,8 +154,12 @@ function isValidInternalNaraPathSegments(segments: readonly string[]): boolean {
   if (head === 'settings') {
     return (
       segments.length === 1 ||
-      (segments.length === 2 && isSettingsSection(segments[1]!.toLowerCase()))
+      (segments.length === 2 &&
+        (isSettingsSection(segments[1]!.toLowerCase()) || isLegacyUsagePath(segments)))
     );
+  }
+  if (head === 'usage') {
+    return segments.length === 1;
   }
   if (head === 'threads' || head === 'thread') {
     return (
@@ -304,13 +308,14 @@ export type NaraRoute =
   | { kind: 'threads'; statusMode: 'active' | 'archived'; threadId?: string; tabId?: string; workerId?: string }
   | { kind: 'automations'; scheduleId?: string }
   | { kind: 'status'; tab: StatusTab }
-  | { kind: 'settings'; section: SettingsSection };
+  | { kind: 'settings'; section: SettingsSection }
+  | { kind: 'usage' };
 
 export type WorkspaceRoute = Extract<NaraRoute, { kind: 'buddy' | 'threads' | 'automations' }>;
-export type OverlayRoute = Extract<NaraRoute, { kind: 'status' | 'settings' }>;
+export type OverlayRoute = Extract<NaraRoute, { kind: 'status' | 'settings' | 'usage' }>;
 
 export function isOverlayRoute(route: NaraRoute): route is OverlayRoute {
-  return route.kind === 'status' || route.kind === 'settings';
+  return route.kind === 'status' || route.kind === 'settings' || route.kind === 'usage';
 }
 
 export function isWorkspaceRoute(route: NaraRoute): route is WorkspaceRoute {
@@ -366,6 +371,15 @@ function encodeSeg(value: string): string {
 
 function isStatusTab(value: string): value is StatusTab {
   return (STATUS_TABS as readonly string[]).includes(value);
+}
+
+/** Usage used to be a Settings section; links to `/settings/usage` still open it. */
+function isLegacyUsagePath(segments: readonly string[]): boolean {
+  return (
+    segments.length === 2 &&
+    segments[0]!.toLowerCase() === 'settings' &&
+    segments[1]!.toLowerCase() === 'usage'
+  );
 }
 
 function isSettingsSection(value: string): value is SettingsSection {
@@ -476,6 +490,11 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     };
   }
 
+  // /usage (and the former /settings/usage)
+  if (head === 'usage' || isLegacyUsagePath(segments)) {
+    return { kind: 'usage' };
+  }
+
   // /settings | /settings/:section
   if (head === 'settings') {
     const rawSection = (segments[1] ?? '').toLowerCase();
@@ -577,6 +596,9 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
     case 'settings':
       pathname = `/settings/${route.section}`;
       break;
+    case 'usage':
+      pathname = '/usage';
+      break;
   }
 
   const qs = outParams.toString();
@@ -610,6 +632,8 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
       return b.kind === 'status' && a.tab === b.tab;
     case 'settings':
       return b.kind === 'settings' && a.section === b.section;
+    case 'usage':
+      return true;
   }
 }
 

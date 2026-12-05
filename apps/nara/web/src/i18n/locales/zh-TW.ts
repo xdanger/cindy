@@ -15,6 +15,7 @@ const zhTW: MessageCatalog = {
   'nav.automations': '自動化',
   'nav.automationsWithShortcut': '自動化（{shortcut}）',
   'nav.status': '狀態',
+  'nav.usage': '用量',
   'nav.statusWithShortcut': '狀態（{shortcut}）',
   'nav.preferencesWithShortcut': '設定（{shortcut}）',
   'nav.showSidebar': '展開側邊欄（{shortcut}）',
@@ -567,9 +568,8 @@ const zhTW: MessageCatalog = {
   'settings.tab.general': '一般',
   'settings.tab.appearance': '外觀',
   'settings.tab.shortcuts': '快捷鍵',
-  'settings.tab.usage': '用量',
 
-  // Settings → Usage
+  // Usage
   'usage.quotaAria': '剩餘配額',
   'usage.window.week': '本週',
   'usage.window.month': '本月',
