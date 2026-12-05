@@ -2,7 +2,7 @@ import type { RichCallRequest } from '@cindy/maker-shared/rich-answer';
 import type { AnswerPluginCallOutcome } from './net/browserRuntime';
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import type { SharedTaskHostCommand } from '@cindy/device-link';
-import type { SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
+import type { PrIdentity, SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
 import type { OrcaCollaborationSettings, OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import type { NaraSerializedAttachment } from './attachments';
 import {
@@ -18,6 +18,7 @@ import {
 import { createDemoRuntime, parseDemoScenario } from './dev/demoRuntime';
 import type { PendingThreadCreation } from './pendingThreadCreation';
 import type { ThreadPrEntry } from './prStatus';
+import type { PrDetailKind, PrDetails } from './prDetails';
 import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
 import type { UsageOverview } from './providerUsage';
 import type { HistoryWorkReference } from './historyView';
@@ -332,6 +333,14 @@ export const api = {
     skipStatusFor?: readonly string[],
     signal?: AbortSignal,
   ): Promise<ThreadPrEntry[]> => runtime.getThreadPrStatus(threadId, skipStatusFor, signal),
+
+  getPrDetails: (
+    threadId: string,
+    ref: PrIdentity,
+    kinds: readonly PrDetailKind[],
+    refresh = false,
+    headSha: string | null = null,
+  ): Promise<PrDetails> => runtime.getPrDetails(threadId, ref, kinds, refresh, headSha),
 
   executeTaskTags: (executorId: string, request: TaskTagRequest): Promise<TaskTagResult> =>
     runtime.executeTaskTags(executorId, request),

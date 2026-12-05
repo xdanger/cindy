@@ -316,3 +316,79 @@ export function demoThreadPrEntries(sessionId: string, read: number, now: number
     return { ref, status };
   });
 }
+
+const DEMO_CHECK_NAMES: Array<[workflow: string, job: string]> = [
+  ['nara-ci', 'nara-ci'],
+  ['', 'Greptile Review'],
+  ['CI', 'check'],
+  ['CodeQL', 'Analyze (javascript-typescript)'],
+  ['CodeQL', 'Analyze (actions)'],
+  ['Code scanning results', 'CodeQL'],
+  ['CI', 'typecheck'],
+  ['CI', 'unit (1/4)'],
+  ['CI', 'unit (2/4)'],
+  ['CI', 'unit (3/4)'],
+  ['CI', 'unit (4/4)'],
+  ['CI', 'test-hygiene'],
+  ['', 'DCO'],
+  ['CI', 'i18n'],
+];
+
+/**
+ * What the computer would answer for one kind of a demo request's details, shaped like GitHub's
+ * own rows and matching the counts the card shows at this read.
+ */
+export function demoPrDetailAnswer(prNumber: number, kind: string, read: number, now: number): unknown {
+  const pr = DEMO_PRS.find((item) => item.number === prNumber);
+  if (!pr) return { ok: false, errorCode: 'not-found' };
+  const status = (pr.later ?? []).reduce<Partial<OkStatus>>(
+    (acc, [fromRead, change]) => (read >= fromRead ? { ...acc, ...change } : acc),
+    pr.status,
+  );
+  const repo = 'https://github.com/xdanger/cindy';
+  if (kind === 'checks') {
+    const counts = status.checks ?? checks(0, 0);
+    const states = [
+      ...Array<string>(counts.failed).fill('FAILURE'),
+      ...Array.from({ length: counts.pending }, (_, index) => (index * 2 < counts.pending ? 'IN_PROGRESS' : 'QUEUED')),
+      ...Array<string>(counts.passed).fill('SUCCESS'),
+      ...Array<string>(counts.skipped).fill('SKIPPED'),
+    ];
+    return {
+      ok: true,
+      items: states.map((state, index) => {
+        const [workflow, job] = DEMO_CHECK_NAMES[index % DEMO_CHECK_NAMES.length]!;
+        const done = state !== 'IN_PROGRESS' && state !== 'QUEUED';
+        const startedAt = now - (4 * 60_000 + index * 23_000);
+        return {
+          __typename: 'CheckRun',
+          id: `demo-check-${prNumber}-${index}`,
+          databaseId: prNumber * 100 + index,
+          name: job,
+          status: done ? 'COMPLETED' : state,
+          conclusion: done ? state : null,
+          startedAt: state === 'QUEUED' ? null : new Date(startedAt).toISOString(),
+          completedAt: done ? new Date(startedAt + 38_000 + index * 17_000).toISOString() : null,
+          detailsUrl: workflow ? `${repo}/actions/runs/${prNumber}${index}` : 'https://example.invalid/review',
+          checkSuite: { id: `demo-suite-${index}`, workflowRun: workflow ? { workflow: { name: workflow } } : null },
+        };
+      }),
+    };
+  }
+  if (kind === 'reviews') {
+    const verdict = status.reviewDecision === 'APPROVED' || status.reviewDecision === 'CHANGES_REQUESTED';
+    return {
+      ok: true,
+      items: [
+        { id: 'r0', state: 'COMMENTED', submittedAt: new Date(now - 50 * 60_000).toISOString(), author: { login: 'greptile-apps' } },
+        ...(verdict
+          ? [
+              { id: 'r1', state: status.reviewDecision, submittedAt: new Date(now - 20 * 60_000).toISOString(), author: { login: 'mia-chen' } },
+              { id: 'r2', state: 'APPROVED', submittedAt: new Date(now - 30 * 60_000).toISOString(), author: { login: 'kenji' } },
+            ]
+          : []),
+      ],
+    };
+  }
+  return { ok: false, errorCode: 'INVALID_KIND' };
+}

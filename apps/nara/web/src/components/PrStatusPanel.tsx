@@ -1,60 +1,20 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import {
-  ArrowDown,
-  Check,
-  CircleAlert,
-  CircleCheck,
-  CircleDashed,
-  CircleHelp,
-  Eye,
-  GitMerge,
-  GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft,
-  MessageSquare,
-  TriangleAlert,
-  X,
-  type LucideIcon,
-} from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { MessageSquare } from 'lucide-react';
 import { prNumberLabel, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
-import { translatePlural, useI18n, type MessageKey } from '../i18n';
-import {
-  prCardTitle,
-  resolvePrHeadline,
-  type OkPrStatus,
-  type PrHeadline,
-  type ThreadPrEntry,
-} from '../prStatus';
+import { useI18n } from '../i18n';
+import { prCardTitle, resolvePrHeadline, type ThreadPrEntry } from '../prStatus';
 import { resolveHorizontalScrollEdges } from '../responsive';
-
-const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
-
-const HEADLINE_KEYS: Readonly<Record<PrHeadline['key'], MessageKey | [one: MessageKey, many: MessageKey]>> = {
-  merged: 'thread.pr.headline.merged',
-  closed: 'thread.pr.headline.closed',
-  checksFailed: ['thread.pr.headline.checksFailedOne', 'thread.pr.headline.checksFailedMany'],
-  conflict: 'thread.pr.headline.conflict',
-  changesRequested: 'thread.pr.headline.changesRequested',
-  checksRunning: ['thread.pr.headline.checksRunningOne', 'thread.pr.headline.checksRunningMany'],
-  threadsOpen: ['thread.pr.headline.threadsOpenOne', 'thread.pr.headline.threadsOpenMany'],
-  draft: 'thread.pr.headline.draft',
-  ready: 'thread.pr.headline.ready',
-  behind: 'thread.pr.headline.behind',
-  reviewRequired: 'thread.pr.headline.reviewRequired',
-  checksPassed: 'thread.pr.headline.checksPassed',
-  open: 'thread.pr.headline.open',
-  unavailable: 'thread.pr.headline.unavailable',
-};
-
-/**
- * One-shot motion through the Web Animations API, so it cannot replay when the transcript returns
- * from `display: none` (the chat tab stays mounted).
- */
-function playOnce(el: HTMLElement | null, keyframes: Keyframe[], duration: number): void {
-  if (!el || typeof el.animate !== 'function') return;
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-  el.animate(keyframes, { duration, easing: EASE_OUT });
-}
+import { PrHoverCard, usePrHoverCard } from './PrHoverCard';
+import {
+  ChecksMeter,
+  EASE_OUT,
+  HEADLINE_ICONS,
+  StateGlyph,
+  playOnce,
+  prChecksLabel,
+  prHeadlineText,
+  reducedMotion,
+} from './PrStatusParts';
 
 /** Plays its entrance when it replaces an earlier value, never for the value a row first shows. */
 function Swap({ className, animate, children }: { className: string; animate: boolean; children: ReactNode }) {
@@ -78,118 +38,31 @@ function Swap({ className, animate, children }: { className: string; animate: bo
   );
 }
 
-function StateGlyph({ status, pending, animate }: { status: OkPrStatus | null; pending: boolean; animate: boolean }) {
-  const state = status?.status ?? 'unknown';
-  const Icon =
-    state === 'merged'
-      ? GitMerge
-      : state === 'closed'
-        ? GitPullRequestClosed
-        : state === 'draft'
-          ? GitPullRequestDraft
-          : GitPullRequest;
-  const ref = useRef<HTMLSpanElement>(null);
-  const rippleRef = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    if (!animate) return;
-    playOnce(
-      ref.current,
-      [
-        { opacity: 0, transform: 'scale(0.6)' },
-        { opacity: 1, transform: 'scale(1)' },
-      ],
-      420,
-    );
-    playOnce(
-      rippleRef.current,
-      [
-        { opacity: 0.5, transform: 'scale(1)' },
-        { opacity: 0, transform: 'scale(1.9)' },
-      ],
-      620,
-    );
-  }, []);
-  return (
-    <span className="nara-pr-glyph" data-state={state} aria-hidden="true">
-      <span ref={rippleRef} className="nara-pr-glyph-ripple" />
-      {pending && <span className="nara-pr-glyph-orbit" />}
-      <span ref={ref} className="nara-pr-glyph-icon">
-        <Icon size={13} strokeWidth={2} />
-      </span>
-    </span>
-  );
-}
-
-/**
- * Check results as one bar, a segment in its own colour for each kind that has any: passed,
- * skipped, failed, then the ones still running, which carry a moving light.
- */
-function ChecksMeter({ status, label }: { status: OkPrStatus; label: string }) {
-  const checks = status.checks;
-  if (!checks || checks.total <= 0) return null;
-  const parts: Array<[kind: string, count: number]> = [
-    ['passed', checks.passed],
-    ['skipped', checks.skipped],
-    ['failed', checks.failed],
-    ['pending', checks.pending],
-  ];
-  return (
-    <span className="nara-pr-meter" role="img" aria-label={label} title={label}>
-      {parts.filter(([, count]) => count > 0).map(([kind, count]) => (
-        <span
-          key={kind}
-          className="nara-pr-meter-part"
-          data-kind={kind}
-          style={{ flexGrow: Math.max(0, count) }}
-        >
-          {kind === 'pending' && <span className="nara-pr-meter-sheen" />}
-        </span>
-      ))}
-    </span>
-  );
-}
-
-/** The headline as a mark on the card. States the border and glyph already show need none. */
-const HEADLINE_ICONS: Readonly<Partial<Record<PrHeadline['key'], LucideIcon>>> = {
-  checksFailed: X,
-  conflict: TriangleAlert,
-  changesRequested: CircleAlert,
-  checksRunning: CircleDashed,
-  threadsOpen: MessageSquare,
-  ready: CircleCheck,
-  behind: ArrowDown,
-  reviewRequired: Eye,
-  checksPassed: Check,
-  unavailable: CircleHelp,
-};
-
-function reducedMotion(): boolean {
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-}
-
 /**
  * One request as a card that leaves for its page. The border and glyph say what state it is in,
  * the bottom edge shows its checks, and one or two marks say what matters about it now; the words
- * for all of it are in the hover text and the card's name.
+ * for all of it are in the card's name and in the panel that opens from it.
  */
 function PrCard({
   entry,
   idPrefix,
   animateEnter,
+  expanded,
+  hoverProps,
 }: {
   entry: ThreadPrEntry;
   /** What goes before the number when a number alone does not say which request this is. */
   idPrefix: string;
   animateEnter: boolean;
+  /** Whether this card's panel is open. */
+  expanded: boolean;
+  hoverProps: HTMLAttributes<HTMLElement>;
 }) {
   const { t, locale } = useI18n();
   const { ref } = entry;
   const status = entry.status?.ok ? entry.status : null;
   const headline = resolvePrHeadline(entry.status);
-  const headlineKeys = HEADLINE_KEYS[headline.key];
-  const headlineText = Array.isArray(headlineKeys)
-    ? translatePlural(locale, headline.count ?? 0, headlineKeys[0], headlineKeys[1])
-    : t(headlineKeys);
+  const headlineText = prHeadlineText(headline, locale, t);
   const checks = status?.checks ?? null;
   const live = status?.status === 'open' || status?.status === 'draft';
   const pending = live && (checks?.pending ?? 0) > 0;
@@ -201,31 +74,12 @@ function PrCard({
   const unresolved = status?.unresolvedCount ?? 0;
   const HeadlineIcon = HEADLINE_ICONS[headline.key];
 
-  const checksLabel = checks
-    ? (
-        [
-          ['thread.pr.checks.failed', checks.failed],
-          ['thread.pr.checks.running', checks.pending],
-          ['thread.pr.checks.passed', checks.passed],
-          ['thread.pr.checks.skipped', checks.skipped],
-        ] as Array<[MessageKey, number]>
-      )
-        .filter(([, count]) => count > 0)
-        .map(([label, count]) => `${t(label)} ${count}`)
-        .join(' · ')
-    : '';
-  const branch = status?.branch?.trim();
-  const baseBranch = status?.baseBranch?.trim();
+  const checksLabel = prChecksLabel(checks, t);
   const facts = [
     headlineText,
     checksLabel,
     unresolved > 0 && headline.key !== 'threadsOpen' ? `${t('thread.pr.threads')} ${unresolved}` : '',
   ].filter(Boolean);
-  const hoverText = [
-    title,
-    `${repo}${number}${branch ? ` · ${branch}${baseBranch ? ` → ${baseBranch}` : ''}` : ''}`,
-    facts.join(' · '),
-  ].join('\n');
 
   // Values that replace earlier ones animate in; the ones a card is first drawn with do not.
   const seenRef = useRef(false);
@@ -267,7 +121,7 @@ function PrCard({
                 className="nara-pr-card-mark"
                 animate={seenRef.current}
               >
-                <span data-tone={headline.tone} title={headlineText}>
+                <span data-tone={headline.tone}>
                   <HeadlineIcon size={12} strokeWidth={2.3} aria-hidden="true" />
                   {headline.count !== undefined && <span>{headline.count}</span>}
                 </span>
@@ -275,7 +129,7 @@ function PrCard({
             )}
             {unresolved > 0 && headline.key !== 'threadsOpen' && (
               <span className="nara-pr-card-mark">
-                <span data-tone="wait" title={t('thread.pr.threads')}>
+                <span data-tone="wait">
                   <MessageSquare size={12} strokeWidth={2.2} aria-hidden="true" />
                   <span>{unresolved}</span>
                 </span>
@@ -291,7 +145,8 @@ function PrCard({
     className: 'nara-pr-card',
     'data-pr-key': prStatusKey(ref),
     'data-state': status?.status ?? 'unknown',
-    title: hoverText,
+    'aria-expanded': expanded,
+    ...hoverProps,
   };
   return url ? (
     <a
@@ -325,6 +180,14 @@ function PrCard({
  */
 export function PrStatusPanel({ threadId, entries }: { threadId: string; entries: readonly ThreadPrEntry[] }) {
   const { t } = useI18n();
+  const hover = usePrHoverCard(threadId);
+  const hoverEntry = hover.target ? entries.find((entry) => prStatusKey(entry.ref) === hover.target?.key) : undefined;
+  // A request unlinked while its panel is open takes the panel with it.
+  const orphaned = hover.target !== null && !hoverEntry;
+  const dismissHover = hover.dismiss;
+  useEffect(() => {
+    if (orphaned) dismissHover();
+  }, [orphaned, dismissHover]);
   // Cards drawn when a task opens are simply there; a request that turns up later arrives.
   const [armedFor, setArmedFor] = useState<string | null>(null);
   useEffect(() => {
@@ -400,15 +263,33 @@ export function PrStatusPanel({ threadId, entries }: { threadId: string; entries
     >
       {/* Keyed by task, so one task's sideways scroll is not carried into the next. */}
       <div key={threadId} ref={stripRef} className="nara-pr-strip" onScroll={syncEdges}>
-        {entries.map((entry) => (
-          <PrCard
-            key={`${threadId}:${prStatusKey(entry.ref)}`}
-            entry={entry}
-            idPrefix={idPrefixFor(entry)}
-            animateEnter={armedFor === threadId}
-          />
-        ))}
+        {entries.map((entry) => {
+          const key = prStatusKey(entry.ref);
+          return (
+            <PrCard
+              key={`${threadId}:${key}`}
+              entry={entry}
+              idPrefix={idPrefixFor(entry)}
+              animateEnter={armedFor === threadId}
+              expanded={hover.target?.key === key}
+              hoverProps={hover.cardProps(key)}
+            />
+          );
+        })}
       </div>
+      {hover.target && hoverEntry && (
+        <PrHoverCard
+          key={hover.target.key}
+          threadId={threadId}
+          entry={hoverEntry}
+          anchor={hover.target.el}
+          rested={hover.target.rested}
+          leaving={hover.leaving}
+          panelRef={hover.panelRef}
+          onDismiss={hover.dismiss}
+          {...hover.panelProps}
+        />
+      )}
     </section>
   );
 }
