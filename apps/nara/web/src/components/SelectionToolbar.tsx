@@ -416,15 +416,17 @@ export function SelectionToolbar({ rootRef, active, canReply, onReply, onCopied 
       if (!topmost || !el.contains(topmost)) return;
       const action = SELECTION_ACTIONS.find((entry) => matchesShortcut(event, entry.combo, isMac));
       if (!action || (action.id === 'replyToSelection' && !canReply)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      // A selection just extended from the keyboard has not reached the toolbar yet.
+      // A selection just changed from the keyboard has not reached the toolbar yet.
       const root = rootRef.current;
       const fresh = root ? readSelectionTarget(root, null) : null;
-      if (fresh && !sameTarget(fresh, targetRef.current)) {
+      if (!sameTarget(fresh, targetRef.current)) {
         targetRef.current = fresh;
         setTarget(fresh);
       }
+      // With the selection gone the key is an ordinary key again.
+      if (!fresh) return;
+      event.preventDefault();
+      event.stopPropagation();
       void run(action.id);
     };
     window.addEventListener('keydown', onKeyDown, true);
