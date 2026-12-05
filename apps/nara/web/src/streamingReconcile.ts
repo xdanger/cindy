@@ -39,6 +39,14 @@ function nextSeq(prev: StreamingState): number {
 }
 
 /**
+ * A final event without `isFullText` confirms one already-streamed text block, so it must not
+ * be appended as another delta. It may only extend the streamed text (a lost delta tail).
+ */
+function mergeFinalText(current: string, final: string): string {
+  return !current || final.startsWith(current) ? final : current;
+}
+
+/**
  * Appends or updates a live assistant text delta while preserving exact event order
  * relative to preceding and subsequent tool calls or reasoning blocks.
  * When `persistId` matches an existing text block, updates that block in place without
@@ -46,14 +54,14 @@ function nextSeq(prev: StreamingState): number {
  */
 export function applyStreamingText(
   prev: StreamingState,
-  opts: { chunk: string; full: boolean; persistId?: string | null; now?: number },
+  opts: { chunk: string; full: boolean; final?: boolean; persistId?: string | null; now?: number },
 ): StreamingState {
   const now = opts.now ?? Date.now();
   const persistId = opts.persistId ?? null;
+  const merge = (current: string): string =>
+    opts.full ? opts.chunk : opts.final ? mergeFinalText(current, opts.chunk) : current + opts.chunk;
   const nextText =
-    opts.full || (persistId && prev.persistId && prev.persistId !== persistId)
-      ? opts.chunk
-      : prev.text + opts.chunk;
+    persistId && prev.persistId && prev.persistId !== persistId ? opts.chunk : merge(prev.text);
   const timeline: LiveStreamingEntry[] = [...(prev.timeline ?? [])];
   let seq = nextSeq(prev);
 
@@ -67,7 +75,7 @@ export function applyStreamingText(
   if (existingByIdIdx >= 0) {
     const existing = timeline[existingByIdIdx]!;
     if (existing.kind === 'text') {
-      const updatedText = opts.full ? opts.chunk : existing.text + opts.chunk;
+      const updatedText = merge(existing.text);
       timeline[existingByIdIdx] = {
         ...existing,
         text: updatedText,
@@ -81,7 +89,7 @@ export function applyStreamingText(
       last?.kind === 'text' && (!persistId || !last.persistId || last.persistId === persistId);
 
     if (canUpdateLast && last.kind === 'text') {
-      const updatedText = opts.full ? opts.chunk : last.text + opts.chunk;
+      const updatedText = merge(last.text);
       timeline[timeline.length - 1] = {
         ...last,
         text: updatedText,

@@ -349,7 +349,8 @@ export class ThreadLiveStateStore {
       if (ev.type === 'text' && typeof ev.data?.text === 'string') {
         const chunk = ev.data.text;
         const full = Boolean(ev.data.isFullText);
-        entry.streaming = applyStreamingText(entry.streaming, { chunk, full, persistId });
+        const final = ev.data.isFinal === true;
+        entry.streaming = applyStreamingText(entry.streaming, { chunk, full, final, persistId });
         entry.inTurn = true;
       } else if (
         ev.type === 'thinking' &&
