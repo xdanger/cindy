@@ -408,8 +408,11 @@ export const api = {
   clearThreadAttention: (threadKey: string, stillViewing?: () => boolean): Promise<void> =>
     runtime.clearThreadAttention(threadKey, stillViewing),
 
-  listRunners: (): Promise<{ runners: RunnerDevice[]; directoryConfirmed?: boolean }> =>
-    runtime.listRunners(),
+  listRunners: (): Promise<{
+    runners: RunnerDevice[];
+    directoryConfirmed?: boolean;
+    interruptedBySuspend?: boolean;
+  }> => runtime.listRunners(),
 
   renameRunner: (deviceId: string, name: string): Promise<{ deviceId: string; name: string }> =>
     runtime.renameRunner(deviceId, name),

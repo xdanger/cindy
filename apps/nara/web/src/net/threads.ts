@@ -65,11 +65,14 @@ export interface ThreadControllerPort {
     devices: readonly RunnerDevice[],
     sinceEpoch: number,
   ): RunnerDevice[];
+  hasNewerOnlinePresence?(deviceId: string, sinceEpoch: number): boolean;
   getLatestDirectorySnapshot?(): {
+    seq?: number;
     runners: RunnerDevice[];
     directoryConfirmed: boolean;
     directoryComplete: boolean;
     presenceEpoch: number;
+    suspendWakeEpoch?: number;
   } | null;
   getSuspendWakeEpoch?(): number;
   checkSuspendWake?(): number;
@@ -395,6 +398,11 @@ export class BrowserThreadAggregator {
   private readonly runnerMaxSyncedLimit = new Map<string, number>();
   private readonly threadWriteSeq = new Map<string, number>();
   private readonly pendingForceRefreshKeys = new Map<string, number>();
+  private readonly pendingGlobalForceByStatus = new Map<
+    'active' | 'archived',
+    { seq: number; appliedRunnerIds: Set<string> }
+  >();
+  private readonly lastForcedRunnerAttemptSeq = new Map<string, number>();
   private directorySnapshotSeq = 0;
   private lastDirectorySnapshot: {
     seq: number;
@@ -402,6 +410,7 @@ export class BrowserThreadAggregator {
     directoryConfirmed: boolean;
     directoryComplete: boolean;
     presenceEpoch: number;
+    suspendWakeEpoch: number;
   } | null = null;
   private patchPushSeq = 0;
   private generation = 0;
@@ -444,6 +453,8 @@ export class BrowserThreadAggregator {
     this.runnerMaxSyncedLimit.clear();
     this.threadWriteSeq.clear();
     this.pendingForceRefreshKeys.clear();
+    this.pendingGlobalForceByStatus.clear();
+    this.lastForcedRunnerAttemptSeq.clear();
     this.directorySnapshotSeq = 0;
     this.lastDirectorySnapshot = null;
     this.patchPushSeq = 0;
@@ -1193,6 +1204,9 @@ export class BrowserThreadAggregator {
       opts.onlyRunnerIds && opts.onlyRunnerIds.length > 0 ? new Set(opts.onlyRunnerIds) : null;
     const force = opts.force === true;
     const startGen = this.generation;
+    const requestStartSeq = ++this.nextRunnerSyncSeq;
+    const suspendEpochBeforeList =
+      this.controller.checkSuspendWake?.() ?? this.controller.getSuspendWakeEpoch?.() ?? 0;
 
     let runners: RunnerDevice[];
     let directoryConfirmed: boolean;
@@ -1221,10 +1235,224 @@ export class BrowserThreadAggregator {
     } else {
       const directorySeq = ++this.directorySnapshotSeq;
       runners = await this.controller.listDevices();
+      if (this.generation !== startGen) {
+        return {
+          response: {
+            threads: [],
+            buddies: [],
+            counts: { total: 0, running: 0, needsYou: 0 },
+            runners: [],
+            errors: [],
+            unhealthyRunners: [],
+            directoryConfirmed: false,
+            directoryComplete: false,
+          },
+          authoritativeRunnerIds: [],
+          hasAuthoritativeUpdate: false,
+        };
+      }
       const listMeta = getDeviceListSnapshotMeta(runners);
       directoryConfirmed = listMeta?.directoryConfirmed ?? true;
       directoryComplete = listMeta?.allDirectoriesConfirmed ?? directoryConfirmed;
       listPresenceEpoch = listMeta?.presenceEpoch ?? 0;
+      const suspendEpochAfterList =
+        this.controller.checkSuspendWake?.() ?? this.controller.getSuspendWakeEpoch?.() ?? 0;
+      if (suspendEpochAfterList !== suspendEpochBeforeList) {
+        // OS/browser sleep occurred while `listDevices()` was in flight. Preserve the pre-read
+        // directory snapshot unless a separate confirmed directory read completed after
+        // `cachedDirectory` was captured (including a confirmed empty roster), and avoid
+        // launching runner polls into dying pre-sleep sockets whose post-wake teardown
+        // (`LINK_NOT_OPEN`) would appear post-wake once per-runner `suspendEpochBeforeOp` baselines.
+        const latestCachedDirectory = this.controller.getLatestDirectorySnapshot
+          ? this.controller.getLatestDirectorySnapshot()
+          : this.lastDirectorySnapshot;
+        const currentReadSeq = this.controller.getLatestDirectorySnapshot
+          ? listMeta?.seq
+          : directorySeq;
+        const supersededBySeparateRead =
+          latestCachedDirectory !== null &&
+          latestCachedDirectory.directoryConfirmed &&
+          latestCachedDirectory.seq !== undefined &&
+          latestCachedDirectory.seq !== currentReadSeq &&
+          (cachedDirectory?.seq === undefined || latestCachedDirectory.seq > cachedDirectory.seq);
+        const preservedDirectory = supersededBySeparateRead
+          ? latestCachedDirectory
+          : cachedDirectory &&
+              (cachedDirectory.runners.length > 0 || cachedDirectory.directoryConfirmed)
+            ? cachedDirectory
+            : null;
+        const preservedRunners = preservedDirectory
+          ? (this.controller.reconcileDevicesWithLivePresence?.(
+              preservedDirectory.runners,
+              preservedDirectory.presenceEpoch,
+            ) ?? preservedDirectory.runners.map((r) => ({ ...r })))
+          : [];
+        const preservedById = new Map(preservedRunners.map((r) => [r.deviceId, r]));
+        const confirmedInCurrentSuspendEpoch =
+          supersededBySeparateRead &&
+          preservedDirectory !== null &&
+          preservedDirectory.directoryConfirmed &&
+          (preservedDirectory.suspendWakeEpoch === undefined ||
+            preservedDirectory.suspendWakeEpoch === suspendEpochAfterList);
+        if (preservedDirectory && preservedDirectory.directoryConfirmed) {
+          // Only infer absence-based offline cleanup from a separate complete directory confirmed
+          // in the current post-wake suspend epoch AND without newer online presence for that runner.
+          const missingMeansOffline =
+            confirmedInCurrentSuspendEpoch && preservedDirectory.directoryComplete;
+          const isAbsentOffline = (id: string): boolean =>
+            missingMeansOffline &&
+            !this.controller.hasNewerOnlinePresence?.(id, preservedDirectory.presenceEpoch);
+          for (const id of [...this.runnerBackoff.keys()]) {
+            const r = preservedById.get(id);
+            if ((!r && isAbsentOffline(id)) || (r && (!r.online || !r.remoteControlEnabled))) {
+              this.runnerBackoff.delete(id);
+            }
+          }
+          for (const id of [...this.runnerMetaBackoff.keys()]) {
+            const r = preservedById.get(id);
+            if ((!r && isAbsentOffline(id)) || (r && (!r.online || !r.remoteControlEnabled))) {
+              this.runnerMetaBackoff.delete(id);
+            }
+          }
+          for (const id of [...this.runnerMetaFreshUntil.keys()]) {
+            const r = preservedById.get(id);
+            if ((!r && isAbsentOffline(id)) || (r && (!r.online || !r.remoteControlEnabled))) {
+              this.runnerMetaFreshUntil.delete(id);
+            }
+          }
+          for (const key of [...this.pendingForceRefreshKeys.keys()]) {
+            const sep = key.lastIndexOf('::');
+            const id = sep > 0 ? key.slice(0, sep) : key;
+            const r = preservedById.get(id);
+            if ((!r && isAbsentOffline(id)) || (r && (!r.online || !r.remoteControlEnabled))) {
+              this.pendingForceRefreshKeys.delete(key);
+            }
+          }
+          for (const thread of this.cache.values()) {
+            const runner = preservedById.get(thread.executorId);
+            if (runner) {
+              thread.executorName = runner.name;
+              thread.executorOnline = runner.online && runner.remoteControlEnabled;
+              if (!thread.executorOnline) thread.running = false;
+            } else if (isAbsentOffline(thread.executorId)) {
+              thread.executorOnline = false;
+              thread.running = false;
+            }
+          }
+          for (const buddy of this.buddyCache.values()) {
+            const runner = preservedById.get(buddy.executorId);
+            if (runner) {
+              buddy.executorName = runner.name;
+              buddy.executorOnline = runner.online && runner.remoteControlEnabled;
+              if (!buddy.executorOnline) buddy.running = false;
+            } else if (isAbsentOffline(buddy.executorId)) {
+              buddy.executorOnline = false;
+              buddy.running = false;
+            }
+          }
+        }
+        const now = this.nowFn();
+        const scopedOnlyRunnerIds = onlyRunnerSet
+          ? [...onlyRunnerSet].filter((id) => !targetExecutorId || id === targetExecutorId)
+          : null;
+        const retryScopeRunnerIds =
+          scopedOnlyRunnerIds ?? (targetExecutorId ? [targetExecutorId] : null);
+        if (force) {
+          const forceSeq = requestStartSeq;
+          const forceRunnerIds = new Set<string>();
+          let armedGlobalForce = false;
+          if (scopedOnlyRunnerIds) {
+            for (const id of scopedOnlyRunnerIds) {
+              if ((this.lastForcedRunnerAttemptSeq.get(`${id}::${status}`) ?? 0) > forceSeq) {
+                continue;
+              }
+              forceRunnerIds.add(id);
+            }
+          } else if (targetExecutorId) {
+            if ((this.lastForcedRunnerAttemptSeq.get(`${targetExecutorId}::${status}`) ?? 0) <= forceSeq) {
+              forceRunnerIds.add(targetExecutorId);
+            }
+          } else {
+            const existingGlobal = this.pendingGlobalForceByStatus.get(status);
+            if (!existingGlobal || existingGlobal.seq < forceSeq) {
+              const appliedRunnerIds = new Set<string>();
+              const statusSuffix = `::${status}`;
+              for (const [key, attemptedSeq] of this.lastForcedRunnerAttemptSeq.entries()) {
+                if (attemptedSeq > forceSeq && key.endsWith(statusSuffix)) {
+                  appliedRunnerIds.add(key.slice(0, -statusSuffix.length));
+                }
+              }
+              this.pendingGlobalForceByStatus.set(status, {
+                seq: forceSeq,
+                appliedRunnerIds,
+              });
+              armedGlobalForce = true;
+            }
+          }
+          for (const id of forceRunnerIds) {
+            const syncKey = `${id}::${status}`;
+            this.pendingForceRefreshKeys.set(
+              syncKey,
+              Math.max(this.pendingForceRefreshKeys.get(syncKey) ?? 0, forceSeq),
+            );
+            this.runnerMetaFreshUntil.delete(id);
+            this.runnerMetaBackoff.delete(id);
+          }
+          if (forceRunnerIds.size > 0 || armedGlobalForce) {
+            this.runnerCooldownOverrideEpoch += 1;
+          }
+        }
+        const unhealthyRunners: RunnerSyncError[] = [];
+        for (const [id, existingBackoff] of this.runnerBackoff.entries()) {
+          if (targetExecutorId && id !== targetExecutorId) continue;
+          const runner = preservedById.get(id);
+          unhealthyRunners.push({
+            executorId: id,
+            executorName: runner?.name ?? existingBackoff.executorName,
+            error: existingBackoff.lastError,
+            ...(existingBackoff.lastErrorCode ? { errorCode: existingBackoff.lastErrorCode } : {}),
+            ...(now < existingBackoff.nextRetryAt ? { retryAt: existingBackoff.nextRetryAt } : {}),
+          });
+        }
+        const threads = this.getCachedSnapshot(status, targetExecutorId);
+        const buddies = mergeBuddiesAcrossRunners(
+          [...this.buddyCache.values()].filter(
+            (b) => !targetExecutorId || b.executorId === targetExecutorId,
+          ),
+        );
+        const counts = {
+          total: threads.length,
+          running: threads.filter((t) => t.running).length,
+          needsYou: threads.filter((t) => t.needsYou).length,
+        };
+        return {
+          response: {
+            threads,
+            buddies,
+            counts,
+            runners: preservedRunners,
+            errors: [],
+            unhealthyRunners,
+            directoryConfirmed:
+              confirmedInCurrentSuspendEpoch && preservedDirectory
+                ? preservedDirectory.directoryConfirmed
+                : false,
+            directoryComplete:
+              confirmedInCurrentSuspendEpoch && preservedDirectory
+                ? preservedDirectory.directoryComplete
+                : false,
+            ...(scopedOnlyRunnerIds === null || scopedOnlyRunnerIds.length > 0
+              ? { interruptedBySuspend: true }
+              : {}),
+            ...(preservedDirectory === null ? { runnersUnresolved: true } : {}),
+            ...(retryScopeRunnerIds && retryScopeRunnerIds.length > 0
+              ? { interruptedRunnerIds: retryScopeRunnerIds }
+              : {}),
+          },
+          authoritativeRunnerIds: [],
+          hasAuthoritativeUpdate: false,
+        };
+      }
       if (
         this.generation === startGen &&
         (this.lastDirectorySnapshot === null || directorySeq >= this.lastDirectorySnapshot.seq)
@@ -1236,6 +1464,7 @@ export class BrowserThreadAggregator {
             directoryConfirmed,
             directoryComplete,
             presenceEpoch: listPresenceEpoch,
+            suspendWakeEpoch: suspendEpochAfterList,
           };
         } else if (this.lastDirectorySnapshot) {
           // A newer directory refresh failed outright: invalidate confirmation on the older
@@ -1328,6 +1557,29 @@ export class BrowserThreadAggregator {
     const activeRunners = onlyRunnerSet
       ? eligibleRunners.filter((r) => onlyRunnerSet.has(r.deviceId))
       : eligibleRunners;
+    const pendingGlobalForce = this.pendingGlobalForceByStatus.get(status);
+    if (pendingGlobalForce) {
+      for (const runner of activeRunners) {
+        const syncKey = `${runner.deviceId}::${status}`;
+        if (
+          pendingGlobalForce.appliedRunnerIds.has(runner.deviceId) ||
+          (this.lastForcedRunnerAttemptSeq.get(syncKey) ?? 0) > pendingGlobalForce.seq
+        ) {
+          pendingGlobalForce.appliedRunnerIds.add(runner.deviceId);
+          continue;
+        }
+        pendingGlobalForce.appliedRunnerIds.add(runner.deviceId);
+        this.pendingForceRefreshKeys.set(
+          syncKey,
+          Math.max(this.pendingForceRefreshKeys.get(syncKey) ?? 0, pendingGlobalForce.seq),
+        );
+        this.runnerMetaFreshUntil.delete(runner.deviceId);
+        this.runnerMetaBackoff.delete(runner.deviceId);
+      }
+      if (!onlyRunnerSet && !targetExecutorId && directoryComplete) {
+        this.pendingGlobalForceByStatus.delete(status);
+      }
+    }
     const errors: RunnerSyncError[] = [];
     const unhealthyRunners: RunnerSyncError[] = [];
     const authoritativeRunnerIds: string[] = [];
@@ -1367,6 +1619,12 @@ export class BrowserThreadAggregator {
             retryAt: existingBackoff.nextRetryAt,
           });
           return;
+        }
+        if (effectiveForce) {
+          this.lastForcedRunnerAttemptSeq.set(
+            syncKey,
+            Math.max(this.lastForcedRunnerAttemptSeq.get(syncKey) ?? 0, requestStartSeq),
+          );
         }
         let syncRegistered = false;
         let hadPriorInFlightSync = false;
