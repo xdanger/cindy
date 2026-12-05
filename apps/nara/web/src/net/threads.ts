@@ -307,7 +307,18 @@ const SUSPEND_INTERRUPTIBLE_CODES = new Set([
 
 function isSuspendInterruptibleSyncError(errorCode: string | undefined, message: string): boolean {
   const text = message.trim().toLowerCase();
-  // Never mask explicit auth, permission, remote-disabled, protocol, or backpressure failures.
+  // Pre-write deadline expirations (`client.ts`, `listingReadCoalescer.ts`, `invokeScheduler.ts`,
+  // `sessionRouting.ts`) report `code: 'BACKPRESSURE'` solely because the timer fired before
+  // socket write/dispatch; when `suspendWakeEpoch` also advanced, the request expired while OS/iOS
+  // froze JS, not from real send-queue saturation (e.g. `backlog is full` / `buffer is full` /
+  // `queue is full` / `AGENT_NET_TRANSPORT_BACKPRESSURE`).
+  const isPreWriteTimerExpiration =
+    text.includes('expired before socket write') ||
+    text.includes('expired before dispatch') ||
+    text.includes('expired before session dispatch') ||
+    text.includes('timed out before socket write');
+  // Never mask explicit auth, permission, remote-disabled, protocol, or send-queue saturation failures
+  // — even when wrapped inside an outer transport code such as `LINK_NOT_OPEN`.
   if (
     text.includes('access_revoked') ||
     text.includes('unauthorized') ||
@@ -316,8 +327,7 @@ function isSuspendInterruptibleSyncError(errorCode: string | undefined, message:
     text.includes('remote_disabled') ||
     text.includes('remote control is disabled') ||
     text.includes('channel_not_allowed') ||
-    text.includes('backpressure') ||
-    text.includes('expired before socket write') ||
+    (text.includes('backpressure') && !isPreWriteTimerExpiration) ||
     text.includes('agent_net_session_backlog') ||
     text.includes('agent_net_session_frame_too_large') ||
     text.includes('agent_net_session_frame_invalid') ||
@@ -328,7 +338,13 @@ function isSuspendInterruptibleSyncError(errorCode: string | undefined, message:
   }
   const normalizedCode = (errorCode ?? '').trim().toUpperCase();
   if (normalizedCode) {
+    if (normalizedCode === 'BACKPRESSURE') {
+      return isPreWriteTimerExpiration;
+    }
     return SUSPEND_INTERRUPTIBLE_CODES.has(normalizedCode);
+  }
+  if (isPreWriteTimerExpiration) {
+    return true;
   }
   return (
     text.includes('timeout') ||

@@ -1740,6 +1740,125 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(remoteDisabledRes.response.errors[0]?.errorCode).toBe('REMOTE_DISABLED');
   });
 
+  // Basis: Production 2026-12-05T17:00:51.824Z (`ba1432be1a`, iPhone Safari `status:online`,
+  // `SYNC_BACKPRESSURE`, `durationMs: 164571`): a pre-sleep queued invoke expired across a 164.5s
+  // iOS sleep before socket write / session dispatch (`code: 'BACKPRESSURE'`), which was excluded
+  // from suspend interruption even though `suspendWakeEpoch` advanced.
+  // Coverage gap: prior suspend tests never exercised pre-write timer `BACKPRESSURE` vs real
+  // send-queue saturation `BACKPRESSURE` (`backlog is full` / `buffer is full`) or non-sleep pre-write expiry.
+  // Minimal failing input: `invoke` throws `BACKPRESSURE` (`request expired before socket write` /
+  // `invoke expired before session dispatch`) while `suspendWakeEpoch` advances -> `interruptedBySuspend: true`,
+  // zero errors, zero backoff; unchanged epoch still reports `BACKPRESSURE`; real queue saturation
+  // (`Agent-Net session send backlog is full`) is never masked even when `suspendWakeEpoch` advances.
+  // Tier: unit
+  it('treats suspend-expired pre-write BACKPRESSURE as interrupted while still reporting non-sleep and queue-saturation BACKPRESSURE', async () => {
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    let suspendEpoch = 0;
+    let mode:
+      | 'sleep-expired-before-write'
+      | 'sleep-expired-before-dispatch'
+      | 'sleep-expired-before-session-dispatch'
+      | 'sleep-auth-timeout-before-write'
+      | 'no-sleep-expired-before-write'
+      | 'sleep-real-backlog'
+      | 'sleep-scheduler-queue-full'
+      | 'sleep-wrapped-transport-backpressure' = 'sleep-expired-before-write';
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      getSuspendWakeEpoch: () => suspendEpoch,
+      checkSuspendWake: () => suspendEpoch,
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel !== 'local-db:sessions:list') return [];
+        if (mode === 'sleep-expired-before-write') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('request expired before socket write within 12000ms'), {
+            code: 'BACKPRESSURE',
+          });
+        }
+        if (mode === 'sleep-expired-before-dispatch') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('remote invoke expired before dispatch'), {
+            code: 'BACKPRESSURE',
+          });
+        }
+        if (mode === 'sleep-expired-before-session-dispatch') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('invoke expired before session dispatch'), {
+            code: 'BACKPRESSURE',
+          });
+        }
+        if (mode === 'sleep-auth-timeout-before-write') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('relay authentication timed out before socket write'), {
+            code: 'BACKPRESSURE',
+          });
+        }
+        if (mode === 'no-sleep-expired-before-write') {
+          throw Object.assign(new Error('request expired before socket write within 12000ms'), {
+            code: 'BACKPRESSURE',
+          });
+        }
+        if (mode === 'sleep-scheduler-queue-full') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('local remote invoke queue is full'), {
+            code: 'BACKPRESSURE',
+          });
+        }
+        if (mode === 'sleep-wrapped-transport-backpressure') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('AGENT_NET_TRANSPORT_BACKPRESSURE'), {
+            code: 'LINK_NOT_OPEN',
+          });
+        }
+        suspendEpoch += 1;
+        throw Object.assign(new Error('Agent-Net session send backlog is full'), {
+          code: 'BACKPRESSURE',
+        });
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => 10_000);
+
+    // 1. Pre-write timer expirations when suspendWakeEpoch advanced -> interrupted, zero errors, zero backoff.
+    for (const nextMode of [
+      'sleep-expired-before-write',
+      'sleep-expired-before-dispatch',
+      'sleep-expired-before-session-dispatch',
+      'sleep-auth-timeout-before-write',
+    ] as const) {
+      mode = nextMode;
+      const res = await agg.syncAllDetailed({ status: 'active' });
+      expect(res.response.interruptedBySuspend).toBe(true);
+      expect(res.response.interruptedRunnerIds).toEqual(['dev-1']);
+      expect(res.response.errors).toEqual([]);
+      expect(res.response.unhealthyRunners).toEqual([]);
+    }
+
+    // 2. Pre-write expiration WITHOUT a suspend epoch advance must still report BACKPRESSURE and back off.
+    mode = 'no-sleep-expired-before-write';
+    const nonSleepRes = await agg.syncAllDetailed({ status: 'active' });
+    expect(nonSleepRes.response.interruptedBySuspend).toBeUndefined();
+    expect(nonSleepRes.response.errors).toHaveLength(1);
+    expect(nonSleepRes.response.errors[0]?.errorCode).toBe('BACKPRESSURE');
+    expect(nonSleepRes.response.unhealthyRunners).toHaveLength(1);
+
+    // 3. Real send-queue saturation BACKPRESSURE (including wrapped inside an outer transport code)
+    // must NEVER be masked even if suspendWakeEpoch advanced.
+    for (const [nextMode, expectedCode] of [
+      ['sleep-real-backlog', 'BACKPRESSURE'],
+      ['sleep-scheduler-queue-full', 'BACKPRESSURE'],
+      ['sleep-wrapped-transport-backpressure', 'LINK_NOT_OPEN'],
+    ] as const) {
+      mode = nextMode;
+      const backlogRes = await agg.syncAllDetailed({ status: 'active', force: true });
+      expect(backlogRes.response.interruptedBySuspend).toBeUndefined();
+      expect(backlogRes.response.errors).toHaveLength(1);
+      expect(backlogRes.response.errors[0]?.errorCode).toBe(expectedCode);
+    }
+  });
+
   // Basis: when one runner is interrupted by suspend while sibling runners succeeded (or genuinely
   // failed into backoff), targeted retry via `onlyRunnerIds` must avoid re-fetching directories and
   // repeating `sessions:list` on already-healthy runners while returning the full merged snapshot
