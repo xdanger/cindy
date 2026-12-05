@@ -237,7 +237,7 @@ const DEMO_PRS: DemoPr[] = [
     title: 'feat(nara): show provider quotas and usage in settings',
     branch: 'feat/nara-provider-usage',
     seenMinutesAgo: 4,
-    status: { checks: checks(5, 9), unresolvedCount: 3, mergeState: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' },
+    status: { checks: checks(5, 9), unresolvedCount: 3, commentCount: 11, mergeState: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' },
     later: [
       [2, { checks: checks(9, 4, 1), unresolvedCount: 3 }],
       [5, { status: 'merged', checks: checks(13, 0, 0, 1), unresolvedCount: 0 }],
@@ -255,7 +255,7 @@ const DEMO_PRS: DemoPr[] = [
     title: 'feat(nara): 任务行悬停信息卡片与一键归档',
     branch: 'feat/nara-thread-hover-card',
     seenMinutesAgo: 15,
-    status: { checks: checks(3, 0), unresolvedCount: 2, mergeState: 'BLOCKED', reviewDecision: 'CHANGES_REQUESTED' },
+    status: { checks: checks(3, 0), unresolvedCount: 2, commentCount: 6, mergeState: 'BLOCKED', reviewDecision: 'CHANGES_REQUESTED' },
     later: [[1, { unresolvedCount: 0, mergeState: 'CLEAN', reviewDecision: 'APPROVED' }]],
   },
   {

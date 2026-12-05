@@ -73,6 +73,18 @@ export function prStatusSignature(status: PrStatusResult | null): string {
 }
 
 /**
+ * How many comments a request has, when its computer can say. A computer too old to count them
+ * sends none, and a count below the open review threads cannot be right: either way the card shows
+ * only what it knows for certain.
+ */
+export function prCommentCount(status: OkPrStatus): number | null {
+  const total = status.commentCount;
+  if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) return null;
+  if (status.unresolvedCount != null && total < status.unresolvedCount) return null;
+  return total;
+}
+
+/**
  * Applies a fresh read over what is shown. A request whose status could not be read this time
  * keeps its last known one: a merged request must not fall back to looking unknown. A request the
  * computer says is gone, or cannot read at all, does not keep a status it no longer has.

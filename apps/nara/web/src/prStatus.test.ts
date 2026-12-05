@@ -15,6 +15,7 @@ import {
   mergedPrKeys,
   prActivityAt,
   prCardTitle,
+  prCommentCount,
   resolvePrHeadline,
   selectSessionPrRefs,
   sortPrEntries,
@@ -105,6 +106,36 @@ describe('mergePrEntries', () => {
     expect(second[0]!.changedAt).toBe(3_000);
     // The stamp is kept until the next change.
     expect(mergePrEntries(second, [{ ref: ref(1), status: passed }], 4_000)[0]!.changedAt).toBe(3_000);
+  });
+
+  it('does not move a request to the front for a new comment, or for a computer that starts counting', () => {
+    const first = mergePrEntries([], [{ ref: ref(1), status: ok(1) }], 1_000);
+    const counted = mergePrEntries(first, [{ ref: ref(1), status: ok(1, { commentCount: 4 }) }], 2_000);
+    expect(counted[0]!.changedAt).toBeUndefined();
+    expect(mergePrEntries(counted, [{ ref: ref(1), status: ok(1, { commentCount: 5 }) }], 3_000)[0]!.changedAt).toBeUndefined();
+  });
+});
+
+describe('prCommentCount', () => {
+  const count = (patch: Partial<Extract<PrStatusResult, { ok: true }>>) =>
+    prCommentCount(ok(1, patch) as Extract<PrStatusResult, { ok: true }>);
+
+  it('is unknown when the computer is too old to count, or cannot', () => {
+    expect(count({})).toBeNull();
+    expect(count({ commentCount: null })).toBeNull();
+  });
+
+  it('gives the count, zero included', () => {
+    expect(count({ commentCount: 0 })).toBe(0);
+    expect(count({ commentCount: 12, unresolvedCount: 2 })).toBe(12);
+    expect(count({ commentCount: 3, unresolvedCount: null })).toBe(3);
+  });
+
+  it('rejects a count that cannot be right', () => {
+    expect(count({ commentCount: -1 })).toBeNull();
+    expect(count({ commentCount: 1.5 })).toBeNull();
+    expect(count({ commentCount: '4' as never })).toBeNull();
+    expect(count({ commentCount: 1, unresolvedCount: 2 })).toBeNull();
   });
 });
 

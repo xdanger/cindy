@@ -15,7 +15,7 @@ import { ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, Minus, X }
 import { prNumberLabel, sessionPrUrl } from '@cindy/maker-shared';
 import { useI18n, type MessageKey } from '../i18n';
 import type { PrCheckItem, PrCheckState, PrDetails, PrReviewer } from '../prDetails';
-import { resolvePrHeadline, type OkPrStatus, type PrTone, type ThreadPrEntry } from '../prStatus';
+import { prCommentCount, resolvePrHeadline, type OkPrStatus, type PrTone, type ThreadPrEntry } from '../prStatus';
 import { formatActivityDuration } from '../transcriptModel';
 import { usePrDetails } from '../usePrDetails';
 import { ChecksMeter, HEADLINE_ICONS, StateGlyph, prChecksLabel, prHeadlineText } from './PrStatusParts';
@@ -290,12 +290,13 @@ function approvalState(
 }
 
 function Sections({ status, details, loading }: { status: OkPrStatus; details: PrDetails | null; loading: boolean }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const checks = status.checks ?? null;
   const rows = details?.checks ?? null;
   const now = useNow(rows?.some((check) => check.state === 'running') === true);
   const checksLabel = prChecksLabel(checks, t);
   const unresolved = status.unresolvedCount;
+  const comments = prCommentCount(status);
   const reviewers = details?.reviewers ?? null;
   const approval = approvalState(status, reviewers);
   const none = <span className="nara-pr-pop-value" data-tone="none">—</span>;
@@ -334,7 +335,12 @@ function Sections({ status, details, loading }: { status: OkPrStatus; details: P
       <section className="nara-pr-pop-section">
         <div className="nara-pr-pop-row-head">
           <span className="nara-pr-pop-label">{t('thread.pr.detail.comments')}</span>
-          {unresolved == null ? (
+          {comments != null ? (
+            <span className="nara-pr-pop-value" data-tone={unresolved ? 'wait' : undefined}>
+              {comments.toLocaleString(locale)}
+              {unresolved ? ` · ${t('thread.pr.detail.unresolved', { count: unresolved })}` : null}
+            </span>
+          ) : unresolved == null ? (
             none
           ) : unresolved > 0 ? (
             <span className="nara-pr-pop-value" data-tone="wait">
