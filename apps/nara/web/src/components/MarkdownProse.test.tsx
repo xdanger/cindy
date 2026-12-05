@@ -57,6 +57,12 @@ vi.mock('mermaid', () => ({
       mermaidCalls.waiting.splice(0).forEach((resolve) => resolve());
       if (source.includes('broken')) throw new Error('parse');
     },
+    mermaidAPI: {
+      // What Mermaid parsed: a node written `PICTURE` stands for an image node however spelled.
+      getDiagramFromText: async (source: string) => ({
+        db: { getData: () => ({ nodes: source.includes('PICTURE') ? [{ img: 'a.png' }] : [{}] }) },
+      }),
+    },
     render: async (id: string, source: string) => ({
       svg: `<svg id="${id}" width="100%" style="max-width: 640px;" data-source="${source.length}"></svg>`,
     }),
@@ -81,7 +87,7 @@ vi.hoisted(() => {
 import { highlightSource } from '../fileHighlight';
 import { I18nProvider, loadLocaleCatalog } from '../i18n';
 import type { TranscriptItem } from '../transcriptModel';
-import { MarkdownProse } from './MarkdownProse';
+import { MarkdownProse, MarkdownResizedContext } from './MarkdownProse';
 import { NaraLinkNavigationProvider } from './NaraLink';
 import { TranscriptItemRow } from './ThreadView';
 
@@ -604,9 +610,20 @@ describe('Code blocks in Markdown', () => {
   it.each([
     ['draws a mermaid block as its diagram', 'flowchart LR\n  A --> B', true],
     ['shows the source of a mermaid block that cannot be drawn', 'flowchart LR\n  broken', false],
+    // The text check does not see this one; what Mermaid parsed does.
+    ['shows the source of a mermaid block whose parsed nodes ask for a picture', 'flowchart LR\n  PICTURE', false],
   ])('%s', async (_name, source, drawn) => {
     const reached = mermaidCalls.called();
-    draw(`Before\n\n\`\`\`mermaid\n${source}\n\`\`\`\n`);
+    const resized = vi.fn();
+    act(() =>
+      root.render(
+        <I18nProvider>
+          <MarkdownResizedContext.Provider value={resized}>
+            <MarkdownProse text={`Before\n\n\`\`\`mermaid\n${source}\n\`\`\`\n`} />
+          </MarkdownResizedContext.Provider>
+        </I18nProvider>,
+      ),
+    );
     // Until the diagram is ready the source is readable, and the block says it is working.
     expect(shownSource()).toBe(source);
     expect(container.querySelector('.nara-code-head .nara-spin')).not.toBeNull();
@@ -619,6 +636,9 @@ describe('Code blocks in Markdown', () => {
     );
     expect(shownSource()).toBe(drawn ? null : source);
     expect(container.querySelector('.nara-code-head .nara-spin')).toBeNull();
+    // The transcript is told when, and only when, the block changed height by being drawn: that
+    // call is what keeps a reader at the end of a reply whose last block is a diagram.
+    expect(resized).toHaveBeenCalledTimes(drawn ? 1 : 0);
     // Either way the block keeps its name and its copy button.
     expect(container.querySelector('.nara-code-lang')?.textContent).toBe('mermaid');
     expect(container.querySelector('.nara-code-copy')).not.toBeNull();
@@ -641,10 +661,12 @@ describe('Code blocks in Markdown', () => {
         ),
     ],
     // The browser would fetch the picture itself, from wherever the source says.
-    [
-      'that asks for a picture',
-      () => root.render(<MarkdownProse text={'```mermaid\nflowchart LR\n  A --> B\n  A@{ img: "./assets/a.png" }\n```'} />),
-    ],
+    ...['A@{ img: "./assets/a.png" }', 'A@{ "img": "https://example.com/a.png" }', 'A["<img src=a.png>"]'].map(
+      (node): [string, () => void] => [
+        `that asks for a picture with ${node}`,
+        () => root.render(<MarkdownProse text={`\`\`\`mermaid\nflowchart LR\n  A --> B\n  ${node}\n\`\`\``} />),
+      ],
+    ),
     // Past its size limit Mermaid draws a notice instead of failing, which would hide the source.
     [
       'longer than Mermaid reads',

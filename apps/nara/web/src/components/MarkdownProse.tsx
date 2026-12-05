@@ -1,4 +1,15 @@
-import { Fragment, createContext, memo, useContext, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import {
+  Fragment,
+  createContext,
+  memo,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { getSchema } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
@@ -15,7 +26,7 @@ import { categorizeAttachment } from '../attachments';
 import { languageForFence } from '../fileHighlight';
 import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
-import { mermaidNamesPicture, mermaidNaturalWidth, useMermaidSvg } from '../mermaidDiagram';
+import { mermaidNaturalWidth, useMermaidSvg } from '../mermaidDiagram';
 import { resolveInternalNaraLink } from '../router';
 import {
   createMarkdownComposerExtensions,
@@ -186,6 +197,12 @@ const DESKTOP_REMARK_PLUGINS = [...MARKDOWN_SYNTAX_PLUGINS, remarkPreserveDeskto
 /** The text is still being written: a diagram in it waits until its source stops changing. */
 const MarkdownWritingContext = createContext(false);
 
+/**
+ * Called when a block changes height on its own, after the text was drawn: a diagram taking the
+ * place of its source. A transcript following its end uses it to stay there.
+ */
+export const MarkdownResizedContext = createContext<(() => void) | null>(null);
+
 /** How long a diagram's source must stay unchanged, in a text being written, before it is drawn. */
 const DIAGRAM_SETTLE_MS = 400;
 
@@ -299,6 +316,10 @@ function DiagramBlock({ className, lang, source }: { className?: string; lang: s
   const { svg, busy } = useMermaidSvg(source, writing ? DIAGRAM_SETTLE_MS : 0);
   // A wide diagram in a narrow column shrinks only so far, then scrolls sideways (see the CSS).
   const width = useMemo(() => (svg ? mermaidNaturalWidth(svg) : null), [svg]);
+  const resized = useContext(MarkdownResizedContext);
+  useLayoutEffect(() => {
+    if (svg) resized?.();
+  }, [svg, resized]);
   return (
     <CodeFrame lang={lang} source={source} busy={busy}>
       {svg ? (
@@ -320,16 +341,12 @@ function DiagramBlock({ className, lang, source }: { className?: string; lang: s
 
 function CodeBlock({ className, diagrams = true, children }: {
   className?: string;
-  /**
-   * Whether a `mermaid` block is drawn. Off for a message someone sent, which stays as inert as
-   * its images. A diagram that asks for a picture is never drawn: the browser would fetch it
-   * directly, past the device's media route, and a relative path would go to the site's server.
-   */
+  /** Whether a `mermaid` block is drawn. Off for a message someone sent, which stays as inert as its images. */
   diagrams?: boolean;
   children: string;
 }) {
   const lang = /language-([^\s]+)/.exec(className || '')?.[1] || 'text';
-  const Block = diagrams && isDiagramFence(lang) && !mermaidNamesPicture(children) ? DiagramBlock : SourceBlock;
+  const Block = diagrams && isDiagramFence(lang) ? DiagramBlock : SourceBlock;
   return <Block className={className} lang={lang} source={children} />;
 }
 

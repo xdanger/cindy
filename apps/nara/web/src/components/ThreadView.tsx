@@ -185,7 +185,7 @@ import {
   type RichAnswerHost,
 } from '../richAnswerHost';
 import { AssistantBody, assistantPlainText } from './AssistantBody';
-import { UserMessageMarkdown, type MarkdownMediaContext } from './MarkdownProse';
+import { MarkdownResizedContext, UserMessageMarkdown, type MarkdownMediaContext } from './MarkdownProse';
 import { ToolMediaStrip } from './DesktopMediaViews';
 import { MessageActionBar } from './MessageActionBar';
 import { AgentMessage } from './AgentMessage';
@@ -3754,6 +3754,13 @@ export function ThreadView({
       !loadingMessages,
     signal: `${prSignal}|${turnsEnded}`,
   });
+  // A diagram drawn in place of its source makes the reply taller with no new text; a viewer
+  // following the reply stays at its end.
+  const handleReplyResized = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || !isChatTabActiveRef.current || locatingHashTargetRef.current) return;
+    if (nearBottomRef.current) setScrollTopProgrammatically(el, el.scrollHeight);
+  }, [setScrollTopProgrammatically]);
   // A request that turns up while the viewer follows the reply must not land below the fold.
   const prRowCount = prEntries.length;
   useEffect(() => {
@@ -4774,6 +4781,7 @@ export function ThreadView({
             onTouchCancel={handleTranscriptTouchEnd}
           >
             <RichAnswerHostProvider value={answerHost}>
+            <MarkdownResizedContext.Provider value={handleReplyResized}>
             <div className="nara-thread-column">
               {hasMoreOlder && !loadingOlder && !loadingMessages && transcriptItems.length > 0 && autoBackfillPaused && (
                 <div className="nara-load-older-wrap">
@@ -4823,6 +4831,7 @@ export function ThreadView({
                   messages are cleared. */}
               <PrStatusPanel threadId={activeThread.id} entries={prEntries} />
             </div>
+            </MarkdownResizedContext.Provider>
             </RichAnswerHostProvider>
           </div>
 

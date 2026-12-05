@@ -61,13 +61,32 @@ function useDarkTheme(): boolean {
 const MERMAID_MAX_SOURCE_CHARS = 50_000;
 
 /**
- * Whether a diagram's source asks for a picture: an image node (`img:`), or markup or a style in
- * a label that loads one. Mermaid has the browser fetch such a picture itself while it lays the
- * diagram out, from whatever address the source gives and, for a relative path, from the site
- * the page came from. Where that must not happen, the caller shows the source instead.
+ * Whether a diagram's source asks for a picture, as far as its text tells: an image node
+ * (`img:`), or markup or a style in a label that loads one. Mermaid has the browser fetch such a
+ * picture itself while it lays the diagram out, from whatever address the source gives and, for a
+ * relative path, from the site the page came from: past the device's media route either way. A
+ * diagram that asks for one is not drawn and reads as its source.
+ *
+ * This is the first of three checks. Image nodes are also looked for in what Mermaid parsed (a
+ * quoted or escaped key reads the same there), and labels are stripped of picture markup when
+ * drawn. A style written to slip past this one can still name an address; that reaches no further
+ * than a Markdown picture in the same text already does.
  */
-export function mermaidNamesPicture(source: string): boolean {
-  return /<\s*(?:img|image|picture|source|video|audio|object|embed|iframe|link)\b|\bimg\s*:|\burl\s*\(/i.test(source);
+function namesPicture(source: string): boolean {
+  return /<\s*(?:img|image|picture|source|video|audio|object|embed|iframe|link)\b|\bimg\b\s*["']?\s*:|\burl\s*\(/i.test(source);
+}
+
+/** Markup a label may not carry: each of these loads something from an address the label gives. */
+const LABEL_FORBIDDEN_TAGS = ['style', 'img', 'image', 'picture', 'source', 'video', 'audio', 'object', 'embed', 'iframe', 'link'];
+
+/** Whether any node of a parsed diagram is an image node. */
+function hasPictureNode(diagram: unknown): boolean {
+  try {
+    const db = (diagram as { db?: { getData?: () => { nodes?: readonly { img?: unknown }[] } } }).db;
+    return Boolean(db?.getData?.().nodes?.some((node) => Boolean(node?.img)));
+  } catch {
+    return false;
+  }
 }
 
 /** The width Mermaid drew a diagram for, in px, read from the SVG it returned. */
@@ -91,8 +110,10 @@ async function drawMermaid(mermaid: Mermaid, id: string, source: string, dark: b
     securityLevel: 'strict',
     theme: dark ? 'dark' : 'default',
     suppressErrorRendering: true,
+    dompurifyConfig: { FORBID_TAGS: LABEL_FORBIDDEN_TAGS },
   });
   await mermaid.parse(source);
+  if (hasPictureNode(await mermaid.mermaidAPI.getDiagramFromText(source))) throw new Error('picture');
   return (await mermaid.render(id, source)).svg;
 }
 
@@ -120,7 +141,7 @@ export function useMermaidSvg(text: string, settleMs = 0): MermaidDrawing {
     const done = (svg: string | null) => {
       if (alive) setDrawn({ text, dark, svg });
     };
-    if (!source || source.length > MERMAID_MAX_SOURCE_CHARS) {
+    if (!source || source.length > MERMAID_MAX_SOURCE_CHARS || namesPicture(source)) {
       done(null);
       return;
     }

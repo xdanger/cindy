@@ -4459,7 +4459,8 @@ a.nara-pr-card:focus-visible {
   -webkit-overflow-scrolling: touch;
 }
 
-.nara-code-diagram svg {
+/* Only the diagram itself: icons inside one are SVGs too, sized by Mermaid. */
+.nara-code-diagram > svg {
   display: block;
   max-width: 100%;
   /* A wide diagram shrinks to the column only while its labels stay readable, then scrolls. */
