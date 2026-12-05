@@ -132,7 +132,9 @@ export function useOrcaTeam({
           inFlightRefreshRef.current.delete(targetLeadId);
           trailingRefreshRef.current.delete(targetLeadId);
           setLoadingLeadId((prev) => (prev === targetLeadId ? null : prev));
-          setFailedLeadId((prev) => (ok ? (prev === targetLeadId ? null : prev) : targetLeadId));
+          // A Lead the user has left asks again when it is reopened, so only the open one is marked.
+          if (ok) setFailedLeadId((prev) => (prev === targetLeadId ? null : prev));
+          else if (leadIdRef.current === targetLeadId) setFailedLeadId(targetLeadId);
         }
         return ok;
       })();

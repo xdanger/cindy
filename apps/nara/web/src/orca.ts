@@ -374,25 +374,32 @@ export function buildRosterWorkerThreads(
 /**
  * The thread a `?worker=` route shows among a Lead's Worker threads: the one the roster names.
  *
- * Without a roster, a synced Worker thread with that session stands in only when
- * `trustSyncedThreads` says the Lead's device cannot be asked. The Lead keeps a session of its
- * own for a Worker that runs on another device, and only the roster tells that one apart from
- * the conversation itself, so while the roster is on its way there is nothing to show yet.
+ * Without a roster, and only when `leadUnreachable` says there is none to wait for, a synced
+ * thread stands in if it says for itself that it is this Lead's Worker on another device. A
+ * Worker thread on the Lead's own device does not: the Lead keeps a session there for each
+ * Worker that runs elsewhere, and only the roster tells that one apart from a conversation.
  */
 export function resolveWorkerViewThread(
   leadThread: Pick<UnifiedThread, 'executorId'>,
   workerThreads: readonly UnifiedThread[],
   selectedWorker: OrcaTeamWorker | null,
   requestedWorkerId: string | null | undefined,
-  trustSyncedThreads: boolean,
+  leadUnreachable: boolean,
 ): UnifiedThread | null {
   if (selectedWorker) {
     const key = resolveWorkerThreadKey(leadThread.executorId, selectedWorker);
     return workerThreads.find((thread) => thread.id === key) ?? null;
   }
   const req = requestedWorkerId?.trim();
-  if (!req || !trustSyncedThreads) return null;
-  return workerThreads.find((thread) => thread.sessionId === req) ?? null;
+  if (!req || !leadUnreachable) return null;
+  return (
+    workerThreads.find(
+      (thread) =>
+        thread.sessionId === req &&
+        thread.orcaRemoteLead != null &&
+        thread.orcaRemoteLead.releasedAt == null,
+    ) ?? null
+  );
 }
 
 export function loadCollapsedOrcaLeads(): Set<string> {

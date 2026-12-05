@@ -1719,10 +1719,15 @@ export function App() {
   // The conversation on screen. With a Worker shown in place of its Lead that is the Worker:
   // the Lead stays mounted underneath but is not being read.
   const getViewedThreadId = useCallback((): string | null => {
-    const routeThreadId = getRouteChatThreadId();
     const workerView = orcaWorkerViewRef.current;
-    if (workerView && workerView.leadThreadId === routeThreadId) return workerView.workerThreadId;
-    return routeThreadId;
+    const cur = routeRef.current;
+    if (workerView && (cur.kind === 'threads' || cur.kind === 'buddy')) {
+      // The Worker covers the Lead whichever of the Lead's tabs is open underneath.
+      const routeThreadId =
+        cur.threadId ?? (cur.kind === 'buddy' ? activeThreadIdRef.current : null);
+      if (routeThreadId === workerView.leadThreadId) return workerView.workerThreadId;
+    }
+    return getRouteChatThreadId();
   }, [getRouteChatThreadId]);
 
   const syncActiveAttentionSnapshot = useCallback(
@@ -5127,7 +5132,12 @@ export function App() {
       activeThread.status === 'active' &&
       !activeThread.isBuddyThread
     ) {
-      next.push(attachOrcaWorkers(activeThread, activeLeadWorkerThreads));
+      // A Worker on another device was listed on its own while its Lead was not; it is a child row now.
+      const workerIds = new Set(activeLeadWorkerThreads.map((worker) => worker.id));
+      return [
+        ...next.filter((th) => !workerIds.has(th.id)),
+        attachOrcaWorkers(activeThread, activeLeadWorkerThreads),
+      ];
     }
     return next;
   }, [activeThread, orcaTeam.rosterLoaded, statusMode, nonBuddyThreads, activeLeadWorkerThreads]);
@@ -5157,17 +5167,24 @@ export function App() {
     orcaWorkerViewOpen && activeThread
       ? { leadThreadId: activeThread.id, workerThreadId: orcaWorkerViewThreadId }
       : null;
+  // The route's Worker can turn up after the route did; the route-change pass has run by then.
   useEffect(() => {
-    if (orcaWorkerViewThreadId && document.visibilityState === 'visible') {
+    if (
+      orcaWorkerViewThreadId &&
+      getViewedThreadId() === orcaWorkerViewThreadId &&
+      document.visibilityState === 'visible'
+    ) {
       void closeThreadNotifications(orcaWorkerViewThreadId);
     }
-  }, [orcaWorkerViewThreadId]);
+  }, [orcaWorkerViewThreadId, getViewedThreadId]);
 
   // A `?worker=` that names nobody on the team, such as a Worker archived since the link was
   // made, falls back to the Lead. The roster here may be the stale one, so that waits for a
   // roster asked for after the link was opened; a request that fails leaves the link alone.
+  // Under Settings or Status the URL is the overlay's, so it waits for the workspace to be back.
   const unresolvedWorkerRouteKey =
     orcaWorkerViewOpen &&
+    !isOverlayOpen &&
     activeThread &&
     !orcaWorkerViewThread &&
     orcaTeam.rosterLoaded &&
@@ -6622,7 +6639,7 @@ export function App() {
     [handleOpenThreadById, openOrcaWorker, resolveSenderTarget],
   );
 
-  const threadsNeedsYouCount = nonBuddyThreads.filter((th) => th.needsYou).length;
+  const threadsNeedsYouCount = sidebarThreads.filter((th) => th.needsYou).length;
   const buddiesNeedsYouCount = buddies.filter((b) => b.needsYou).length;
   const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount;
   const automationsAlertCount = schedules.filter((s) => s.unreadFailedCount > 0).length;

@@ -331,9 +331,9 @@ describe('Orca collaboration projection and routing helpers', () => {
 
   // Test value:
   // - Production entry & observable result: `buildRosterWorkerThreads` (the open Lead's child rows), `resolveWorkerViewThread` (the conversation a `?worker=` route shows) and `formatOrcaWorkerRowTitle` (a child row's title).
-  // - Rule basis: the roster is the host's word on who is on the team, so it lists a Worker this browser has not synced, marks one that finished, failed, or cannot be reached, and is what the Lead row's own running / needs-you state is summed from; a synced Worker thread stands in for it only while the Lead's device cannot be asked, because the Lead's own session for a cross-device Worker is not that Worker's conversation.
+  // - Rule basis: the roster is the host's word on who is on the team, so it lists a Worker this browser has not synced, marks one that finished, failed, or cannot be reached, and is what the Lead row's own running / needs-you state is summed from; without it only a synced thread that names this Lead as its remote Lead stands in, and only while the Lead's device cannot be asked, because the Lead's own session for a cross-device Worker is not that Worker's conversation.
   // - Coverage gap: Workers used to be pills beside an embedded conversation; nothing covered them as rows or the route falling back to synced threads.
-  // - Minimal failing input: a roster with an unsynced same-device Worker (`status: 'done'`) and a cross-device one (`reachable: false`); a Lead row projected as needing the user through a Worker the roster no longer lists must stop saying so; resolving `?worker=s-proxy` against the synced stand-in `dev-a::s-proxy` must find nothing while the roster is on its way.
+  // - Minimal failing input: a roster with an unsynced same-device Worker (`status: 'done'`) and a cross-device one (`reachable: false`); a Lead row projected as needing the user through a Worker the roster no longer lists must stop saying so; resolving `?worker=s-proxy` against the synced stand-in `dev-a::s-proxy` must find nothing, with the roster on its way or the Lead unreachable, while the synced `dev-b::s-real-b` that names its Lead opens once the Lead is unreachable.
   // - Tier: unit
   it('lists the open Lead\'s roster as Worker rows and resolves the row a route names', () => {
     const lead = makeThread({ id: 'dev-a::lead-1', orcaRole: 'lead' });
@@ -396,10 +396,23 @@ describe('Orca collaboration projection and routing helpers', () => {
     expect(resolveWorkerViewThread(lead, rows, remote, 's-proxy', false)?.id).toBe('dev-b::s-real-b');
     expect(resolveWorkerViewThread(lead, rows, null, 's-gone', false)).toBeNull();
     expect(resolveWorkerViewThread(lead, rows, null, undefined, true)).toBeNull();
-    // Synced threads alone: the Lead's own session for the cross-device Worker is not opened as
-    // that Worker while the roster can still be asked, only once the Lead's device cannot be.
-    const synced = [makeThread({ id: 'dev-a::s-proxy', sessionId: 's-proxy', orcaRole: 'worker' })];
+    // Synced threads alone: the Lead's own session for the cross-device Worker is never opened
+    // as that Worker; the Worker's thread on its own device is, once the Lead cannot be asked.
+    const synced = [
+      makeThread({ id: 'dev-a::s-proxy', orcaRole: 'worker' }),
+      makeThread({
+        id: 'dev-b::s-real-b',
+        orcaRemoteLead: {
+          leadDeviceId: 'dev-a',
+          leadSessionId: 'lead-1',
+          workerLabel: 'remote-dev',
+          releasedAt: null,
+        },
+      }),
+    ];
     expect(resolveWorkerViewThread(lead, synced, null, 's-proxy', false)).toBeNull();
-    expect(resolveWorkerViewThread(lead, synced, null, 's-proxy', true)?.id).toBe('dev-a::s-proxy');
+    expect(resolveWorkerViewThread(lead, synced, null, 's-proxy', true)).toBeNull();
+    expect(resolveWorkerViewThread(lead, synced, null, 's-real-b', false)).toBeNull();
+    expect(resolveWorkerViewThread(lead, synced, null, 's-real-b', true)?.id).toBe('dev-b::s-real-b');
   });
 });
