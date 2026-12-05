@@ -19,6 +19,7 @@ import {
 } from '@cindy/maker-shared/orca-team';
 import {
   TASK_TAG_PRESETS,
+  type PrIdentity,
   type SessionDeleteTarget,
   type TaskTag,
   type TaskTagRequest,
@@ -99,9 +100,11 @@ import {
   DEMO_WORK_FOLD_SESSION_ID,
   buildDemoWorkFoldMessages,
   buildDemoWorkScript,
+  demoPrDetailAnswer,
   demoThreadPrEntries,
 } from './demoWorkFold';
 import type { ThreadPrEntry } from '../prStatus';
+import { EMPTY_PR_DETAILS, normalizePrDetail, type PrDetailKind, type PrDetails } from '../prDetails';
 import type { ProviderUsageDeviceRead } from '../net/providerUsageRead';
 import type { UsageOverview } from '../providerUsage';
 
@@ -2994,6 +2997,22 @@ export class DemoNaraRuntime {
     const step = this.demoPrReads.get(threadId) ?? 0;
     this.demoPrReads.set(threadId, step + 1);
     return demoThreadPrEntries(rec.thread.sessionId ?? '', step, Date.now());
+  }
+
+  async getPrDetails(
+    threadId: string,
+    ref: PrIdentity,
+    kinds: readonly PrDetailKind[],
+    _refresh = false,
+  ): Promise<PrDetails> {
+    // Long enough to see the rows being waited for.
+    await new Promise((resolve) => window.setTimeout(resolve, 700));
+    const read = Math.max(0, (this.demoPrReads.get(threadId) ?? 1) - 1);
+    return Object.assign(
+      {},
+      EMPTY_PR_DETAILS,
+      ...kinds.map((kind) => normalizePrDetail(ref, kind, demoPrDetailAnswer(ref.prNumber, kind, read, Date.now()))),
+    ) as PrDetails;
   }
 
   async abortThread(threadId: string): Promise<null> {

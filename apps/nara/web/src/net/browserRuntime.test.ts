@@ -3857,6 +3857,66 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    // Basis: protocol-compatibility. A request's details come over `git-context:github-read`, whose
+    //   handler on the computer rejects any other shape of request; and server-channel-review: one
+    //   kind failing must not cost the others, and a GitLab request, which the computer cannot
+    //   answer, must not be asked at all.
+    // Coverage gap: new runtime method; nothing covered what it sends.
+    // Minimal failing input: `pr` sent as an identity object instead of `{ repo, number }` (rejected
+    //   as INVALID_PR); a thrown checks read leaving the reviewers unread.
+    // Tier: unit
+    it('reads a request’s details as one GitHub read per kind and keeps the kinds that answered', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      const invokeCalls: Array<{ deviceId: string; channel: string; args: unknown[] }> = [];
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (deviceId, channel, args = []) => {
+        invokeCalls.push({ deviceId, channel, args });
+        const kind = (args[0] as { args: { kind: string } }).args.kind;
+        if (kind === 'checks') throw new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED');
+        return {
+          ok: true,
+          kind,
+          items: [{ id: 'r1', state: 'APPROVED', submittedAt: '2026-12-04T10:00:00Z', author: { login: 'mia' } }],
+        };
+      });
+
+      const ref = { provider: 'github' as const, host: 'github.com', owner: 'acme', repo: 'app', prNumber: 7 };
+      expect(await rt.getPrDetails('dev-1::s1', ref, ['checks', 'reviews'], true)).toEqual({
+        checks: null,
+        reviewers: [{ login: 'mia', verdict: 'approved' }],
+      });
+      expect(invokeCalls).toEqual(
+        ['checks', 'reviews'].map((kind) => ({
+          deviceId: 'dev-1',
+          channel: 'git-context:github-read',
+          args: [
+            {
+              method: 'get_pr_details',
+              args: { pr: { repo: 'acme/app', number: 7 }, kind, limit: 100, freshness: 'refresh' },
+            },
+          ],
+        })),
+      );
+
+      invokeCalls.length = 0;
+      await rt.getPrDetails('dev-1::s1', ref, ['reviews']);
+      expect((invokeCalls[0]!.args[0] as { args: object }).args).toEqual({
+        pr: { repo: 'acme/app', number: 7 },
+        kind: 'reviews',
+        limit: 100,
+      });
+
+      invokeCalls.length = 0;
+      expect(
+        await rt.getPrDetails('dev-1::s1', { ...ref, provider: 'gitlab', host: 'gitlab.com' }, ['checks', 'reviews']),
+      ).toEqual({ checks: null, reviewers: null });
+      expect(invokeCalls).toEqual([]);
+
+      rt.dispose();
+    });
+
     // Basis: Nara thread context menu actions must invoke allowlisted device-link channels (fixing the legacy disallowed `local-db:sessions:patch` bug in archiveThread).
     // Coverage gap: prior runtime tests did not verify `archiveThread`, `patchThreadMeta`, `deleteThread`, `regenerateThreadTitle`, `getWorktreeRemovalPreview`, `executeTaskTags`, `moveThreadToProject`, or `invokeSharedTaskHost`.
     // Minimal failing input: calling `archiveThread` previously invoked `local-db:sessions:patch` (rejected with CHANNEL_NOT_ALLOWED by Desktop) instead of `local-db:sessions:patch-meta`.

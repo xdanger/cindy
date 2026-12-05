@@ -3704,12 +3704,16 @@ button.nara-activity-file:disabled .nara-activity-file-name {
 
 /* Pull request cards. One row under the conversation, a fixed height however many requests the
    task has gathered. A card's border and glyph carry its state, a coloured bar its checks. */
-.nara-pr-panel {
+.nara-pr-panel,
+.nara-pr-pop {
   --pr-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --pr-good: var(--nara-green);
   --pr-bad: var(--nara-red);
   --pr-wait: var(--nara-amber);
   --pr-done: var(--nara-tag-purple);
+}
+
+.nara-pr-panel {
   min-width: 0;
 }
 
@@ -3793,22 +3797,26 @@ button.nara-activity-file:disabled .nara-activity-file-name {
     box-shadow 0.24s ease;
 }
 
-.nara-pr-card[data-state='open'] {
+.nara-pr-card[data-state='open'],
+.nara-pr-pop[data-state='open'] {
   --pr-state: var(--pr-good);
 }
 
-.nara-pr-card[data-state='merged'] {
+.nara-pr-card[data-state='merged'],
+.nara-pr-pop[data-state='merged'] {
   --pr-state: var(--pr-done);
 }
 
-.nara-pr-card[data-state='closed'] {
+.nara-pr-card[data-state='closed'],
+.nara-pr-pop[data-state='closed'] {
   --pr-state: var(--pr-bad);
 }
 
 /* Pointing at a card brightens its edge and lets a soft glow in its own colour fall off around it.
    Nothing moves and the surface keeps its colour. */
 a.nara-pr-card:hover,
-a.nara-pr-card:focus-visible {
+a.nara-pr-card:focus-visible,
+.nara-pr-card[aria-expanded='true'] {
   border-color: color-mix(in srgb, var(--pr-state) 72%, var(--nara-border));
   box-shadow:
     0 1px 2px color-mix(in srgb, var(--pr-state) 12%, transparent),
@@ -3993,10 +4001,400 @@ a.nara-pr-card:focus-visible {
   }
 }
 
+/* The panel a card opens: the request's whole title, where it stands, and what is behind the
+   card's counts. It hangs above its card, or below when there is no room above. */
+.nara-pr-pop {
+  --pr-state: var(--nara-fg-muted);
+  position: fixed;
+  z-index: 110;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 12px 12px 10px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 14px;
+  background: var(--nara-elevated);
+  box-shadow:
+    var(--nara-shadow-popover),
+    0 12px 24px rgb(0 0 0 / 0.06),
+    0 24px 48px rgb(0 0 0 / 0.05);
+  color: var(--nara-fg);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  transform-origin: 24px 100%;
+  animation: nara-pr-pop-in 0.2s var(--pr-ease);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 45%, transparent) transparent;
+}
+
+.nara-pr-pop[data-place='below'] {
+  transform-origin: 24px 0;
+  animation-name: nara-pr-pop-in-below;
+}
+
+@keyframes nara-pr-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.98);
+  }
+}
+
+@keyframes nara-pr-pop-in-below {
+  from {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.98);
+  }
+}
+
+.nara-pr-pop-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.nara-pr-pop-head > .nara-pr-glyph {
+  margin-top: 1px;
+}
+
+.nara-pr-pop-heading {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.nara-pr-pop-title {
+  color: var(--nara-fg);
+  font-size: 0.875rem;
+  font-weight: 550;
+  line-height: 1.38;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.nara-pr-pop-title > svg {
+  display: inline-block;
+  margin-left: 3px;
+  color: var(--nara-fg-muted);
+  vertical-align: -1px;
+  opacity: 0.7;
+  transition:
+    opacity 0.16s ease,
+    transform 0.2s var(--pr-ease);
+}
+
+a.nara-pr-pop-title:hover,
+a.nara-pr-pop-title:focus-visible {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
+}
+
+a.nara-pr-pop-title:hover > svg,
+a.nara-pr-pop-title:focus-visible > svg {
+  opacity: 1;
+  transform: translate(1px, -1px);
+}
+
+.nara-pr-pop a:focus-visible {
+  border-radius: 4px;
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 2px;
+}
+
+.nara-pr-pop-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop-id {
+  flex: 0 0 auto;
+  max-width: 60%;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-pr-pop-branch {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 5px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  white-space: nowrap;
+}
+
+.nara-pr-pop-branch > span:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-pr-pop-base {
+  flex: 0 0 auto;
+  opacity: 0.75;
+}
+
+.nara-pr-pop-headline {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 1px;
+  color: var(--nara-fg-secondary);
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop [data-tone='good'] {
+  color: var(--pr-good);
+}
+
+.nara-pr-pop [data-tone='bad'] {
+  color: var(--pr-bad);
+}
+
+.nara-pr-pop [data-tone='wait'] {
+  color: var(--pr-wait);
+}
+
+.nara-pr-pop [data-tone='done'] {
+  color: var(--pr-done);
+}
+
+.nara-pr-pop [data-tone='none'] {
+  color: var(--nara-fg-muted);
+  opacity: 0.6;
+}
+
+.nara-pr-pop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--nara-border);
+}
+
+.nara-pr-pop-row-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 18px;
+}
+
+.nara-pr-pop-label {
+  flex: 0 0 auto;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop-row-head > .nara-pr-meter {
+  max-width: none;
+}
+
+.nara-pr-pop-value {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--nara-fg-secondary);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-pr-pop-note {
+  color: var(--nara-fg-secondary);
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop-list,
+.nara-pr-pop-reviewers {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nara-pr-pop-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -6px;
+}
+
+/* Many checks scroll inside their own section; the ones that need attention are at the top, and
+   the height cuts a row in half so it is plain there are more. */
+.nara-pr-pop-checks {
+  max-height: 195px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 45%, transparent) transparent;
+}
+
+.nara-pr-pop-check,
+.nara-pr-pop-reviewers > li {
+  animation: nara-pr-pop-row-in 0.28s var(--pr-ease) backwards;
+  animation-delay: calc(var(--i, 0) * 22ms);
+}
+
+@keyframes nara-pr-pop-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+.nara-pr-pop-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 7px;
+  color: var(--nara-fg);
+  text-decoration: none;
+}
+
+.nara-pr-pop-check[data-state='skipped'] {
+  color: var(--nara-fg-muted);
+}
+
+a.nara-pr-pop-check {
+  transition: background-color 0.14s ease;
+}
+
+a.nara-pr-pop-check:hover,
+a.nara-pr-pop-check:focus-visible {
+  background: var(--nara-hover);
+}
+
+.nara-pr-pop-check-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-pr-pop-check[data-state='passed'] > .nara-pr-pop-check-icon {
+  color: var(--pr-good);
+}
+
+.nara-pr-pop-check[data-state='failed'] > .nara-pr-pop-check-icon {
+  color: var(--pr-bad);
+}
+
+.nara-pr-pop-check[data-state='running'] > .nara-pr-pop-check-icon,
+.nara-pr-pop-check[data-state='queued'] > .nara-pr-pop-check-icon {
+  color: var(--pr-wait);
+}
+
+/* A check in flight: a short arc going round, the same light the card's glyph carries. */
+.nara-pr-pop-spin {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 1.6px solid color-mix(in srgb, currentColor 26%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: nara-activity-orbit 1.1s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite;
+}
+
+.nara-pr-pop-check-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-pr-pop-check-time {
+  flex: 0 0 auto;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Rows being read: as many faint bars as there are checks to come, a light passing over them. */
+.nara-pr-pop-skeleton {
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-pr-pop-skeleton > span {
+  position: relative;
+  height: 26px;
+}
+
+.nara-pr-pop-skeleton > span::before {
+  content: '';
+  position: absolute;
+  top: 9px;
+  left: 0;
+  width: var(--w, 50%);
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(
+      90deg,
+      transparent 30%,
+      color-mix(in srgb, var(--nara-fg-muted) 22%, transparent) 50%,
+      transparent 70%
+    )
+    0 0 / 220% 100%,
+    color-mix(in srgb, var(--nara-fg-muted) 14%, transparent);
+  animation: nara-pr-pop-shimmer 1.5s linear infinite;
+  animation-delay: calc(var(--i) * 90ms);
+}
+
+@keyframes nara-pr-pop-shimmer {
+  from {
+    background-position:
+      120% 0,
+      0 0;
+  }
+  to {
+    background-position:
+      -100% 0,
+      0 0;
+  }
+}
+
+.nara-pr-pop-reviewers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.nara-pr-pop-reviewers > li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop-reviewers > li > span {
+  overflow: hidden;
+  color: var(--nara-fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nara-pr-panel *,
   .nara-pr-panel *::before,
-  .nara-pr-panel *::after {
+  .nara-pr-panel *::after,
+  .nara-pr-pop,
+  .nara-pr-pop *,
+  .nara-pr-pop *::before,
+  .nara-pr-pop *::after {
     animation: none !important;
     transition: none !important;
   }
@@ -4009,6 +4407,9 @@ a.nara-pr-card:focus-visible {
 @media (forced-colors: active) {
   .nara-pr-meter-part {
     forced-color-adjust: none;
+  }
+  .nara-pr-pop {
+    border: 1px solid CanvasText;
   }
 }
 

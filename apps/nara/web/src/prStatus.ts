@@ -58,7 +58,7 @@ function isUnclearFailure(status: PrStatusResult | null): boolean {
 }
 
 /** Everything a card draws from a status; two statuses with the same signature look the same. */
-function statusSignature(status: PrStatusResult | null): string {
+export function prStatusSignature(status: PrStatusResult | null): string {
   if (!status?.ok) return status ? `!${status.reason}` : '';
   const checks = status.checks;
   return [
@@ -93,7 +93,7 @@ export function mergePrEntries(
     }
     // Measured against the last status the computer actually gave: a first answer, or one that
     // follows a failed read, is where watching starts, not a change.
-    const changed = before?.status?.ok === true && statusSignature(before.status) !== statusSignature(entry.status);
+    const changed = before?.status?.ok === true && prStatusSignature(before.status) !== prStatusSignature(entry.status);
     return { ref: entry.ref, status: entry.status, ...(changed ? { changedAt: now } : kept) };
   });
 }
