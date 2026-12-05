@@ -7137,15 +7137,17 @@ a.nara-pr-pop-check:focus-visible {
 }
 
 /* The step in hand: a light inside its ring that breathes while the agent works on it, and rests
-   lit when the agent stops. Opacity and transform only, on an HTML box. */
+   lit when the agent stops. Drawn as a border so it survives forced colors. Opacity and transform
+   only, on an HTML box. */
 .nara-plan-step-light {
   position: absolute;
   inset: 0;
   width: 6px;
   height: 6px;
   margin: auto;
+  box-sizing: border-box;
+  border: 3px solid currentColor;
   border-radius: 50%;
-  background: currentColor;
   box-shadow: 0 0 5px color-mix(in srgb, currentColor 60%, transparent);
 }
 
