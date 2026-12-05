@@ -7831,6 +7831,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           'v2-disabled',
           expect.anything(),
           expect.any(Number),
+          undefined,
         );
         // Known V2 peer returning an UNSIGNED legacy link-accept is rejected fail-closed.
         await expect(controller3.ensureLink('v2-unsigned')).rejects.toMatchObject({
