@@ -2829,6 +2829,8 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     newerOnlinePresenceByDevice.set('dev-a', 6);
     const newerPresencePreserved = await agg.syncAllDetailed({ status: 'active' });
     expect(newerPresencePreserved.response.interruptedBySuspend).toBe(true);
+    expect(newerPresencePreserved.response.runners.map((r) => r.deviceId)).toEqual(['dev-a']);
+    expect(newerPresencePreserved.response.runners[0]?.online).toBe(true);
     expect(
       newerPresencePreserved.response.threads.find((t) => t.executorId === 'dev-a')?.executorOnline,
     ).toBe(true);

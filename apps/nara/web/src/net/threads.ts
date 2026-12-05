@@ -1281,12 +1281,37 @@ export class BrowserThreadAggregator {
               (cachedDirectory.runners.length > 0 || cachedDirectory.directoryConfirmed)
             ? cachedDirectory
             : null;
-        const preservedRunners = preservedDirectory
-          ? (this.controller.reconcileDevicesWithLivePresence?.(
-              preservedDirectory.runners,
-              preservedDirectory.presenceEpoch,
-            ) ?? preservedDirectory.runners.map((r) => ({ ...r })))
-          : [];
+        const preservedSourceRunners = preservedDirectory
+          ? (() => {
+              const base = preservedDirectory.runners.map((r) => ({ ...r }));
+              if (supersededBySeparateRead && this.controller.hasNewerOnlinePresence) {
+                const seen = new Set(base.map((r) => r.deviceId));
+                for (const candidate of [
+                  ...(cachedDirectory?.runners ?? []),
+                  ...(this.lastDirectorySnapshot?.runners ?? []),
+                ]) {
+                  if (seen.has(candidate.deviceId)) continue;
+                  if (
+                    this.controller.hasNewerOnlinePresence(
+                      candidate.deviceId,
+                      preservedDirectory.presenceEpoch,
+                    )
+                  ) {
+                    seen.add(candidate.deviceId);
+                    base.push({ ...candidate, online: true, remoteControlEnabled: true });
+                  }
+                }
+              }
+              return base;
+            })()
+          : null;
+        const preservedRunners =
+          preservedDirectory && preservedSourceRunners
+            ? (this.controller.reconcileDevicesWithLivePresence?.(
+                preservedSourceRunners,
+                preservedDirectory.presenceEpoch,
+              ) ?? preservedSourceRunners)
+            : [];
         const preservedById = new Map(preservedRunners.map((r) => [r.deviceId, r]));
         const confirmedInCurrentSuspendEpoch =
           supersededBySeparateRead &&
