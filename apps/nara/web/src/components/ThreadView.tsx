@@ -4241,12 +4241,7 @@ export function ThreadView({
         onPreviewImage={setLightboxImage}
         onOpenFile={handleOpenFile}
         onOpenAutomationById={onOpenAutomationById}
-        // Inside the collaboration panel the Lead is the thread beside this one.
-        onOpenSender={
-          onOpenMessageSender && !(embedded && item.kind === 'user' && item.sender?.kind === 'lead')
-            ? handleOpenSender
-            : undefined
-        }
+        onOpenSender={onOpenMessageSender ? handleOpenSender : undefined}
         senderHome={
           item.kind === 'user' && item.sender
             ? resolveMessageSenderHome?.(activeThread, item.sender)
@@ -4573,7 +4568,7 @@ export function ThreadView({
       onNavigateHash={handleThreadHashNavigate}
       resolveHashHref={resolveThreadHashHref}
     >
-      {embedded ? null : isMobile ? (
+      {isMobile ? (
         <>
           {/* Amp-style Mobile Thread Header */}
           <header className="nara-mobile-topbar">

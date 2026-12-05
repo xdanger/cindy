@@ -6,7 +6,9 @@
  *   so navigating directly from Lead A to Lead B never leaks A's workers or routes messages
  *   to the wrong team.
  * - Roster fetches coalesce to at most one in-flight RPC per Lead plus one trailing refresh.
- * - `done` acknowledgements fire only when the panel AND the browser tab are foreground-visible.
+ * - The Worker on screen is the one the `?worker=` route names, and only that one; a mutation
+ *   moves the route after the roster that contains its Worker has arrived.
+ * - `done` acknowledgements fire only when that Worker AND the browser tab are foreground-visible.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -28,9 +30,10 @@ export interface UseOrcaTeamResult {
   isLead: boolean;
   workers: OrcaTeamWorker[];
   loading: boolean;
+  /** The host has answered for this Lead, so `workers` is its team and not just "not known yet". */
+  rosterLoaded: boolean;
   settings: OrcaCollaborationSettings;
   selectedWorker: OrcaTeamWorker | null;
-  selectWorker: (worker: OrcaTeamWorker) => void;
   refreshWorkers: () => Promise<void>;
   enableTeam: (targetLeadThreadId: string, options: OrcaEnableTeamOptions) => Promise<OrcaTeamMutationResult>;
   disableTeam: (targetLeadThreadId: string) => Promise<void>;
@@ -47,13 +50,14 @@ function readDocumentVisible(): boolean {
 export function useOrcaTeam({
   leadThread,
   routeWorkerId,
-  panelVisible,
+  workerVisible,
   controllerOnline,
   onSyncRouteWorkerId,
 }: {
   leadThread: UnifiedThread | null;
   routeWorkerId?: string | null;
-  panelVisible: boolean;
+  /** The Worker the route names is what the user is looking at (not under an overlay). */
+  workerVisible: boolean;
   controllerOnline: boolean;
   onSyncRouteWorkerId?: (workerSessionId: string | null) => void;
 }): UseOrcaTeamResult {
@@ -74,10 +78,6 @@ export function useOrcaTeam({
     executorId: null,
     value: DEFAULT_ORCA_COLLABORATION_SETTINGS,
   });
-  const [localSelected, setLocalSelected] = useState<{
-    leadThreadId: string | null;
-    workerSessionId: string | null;
-  }>({ leadThreadId: null, workerSessionId: null });
   const [docVisible, setDocVisible] = useState<boolean>(readDocumentVisible);
 
   const leadIdRef = useRef<string | null>(leadThreadId);
@@ -85,6 +85,7 @@ export function useOrcaTeam({
   const inFlightRefreshRef = useRef<Map<string, Promise<OrcaTeamWorker[]>>>(new Map());
   const trailingRefreshRef = useRef<Set<string>>(new Set());
   const ackedDoneRef = useRef<Set<string>>(new Set());
+  const focusedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -145,6 +146,7 @@ export function useOrcaTeam({
       ? settingsState.value
       : DEFAULT_ORCA_COLLABORATION_SETTINGS;
   const loading = Boolean(isLead && leadThreadId && loadingLeadId === leadThreadId);
+  const rosterLoaded = Boolean(isLead && leadThreadId && roster.leadThreadId === leadThreadId);
 
   // Reset selection & fetch when active Lead thread changes
   useEffect(() => {
@@ -184,17 +186,30 @@ export function useOrcaTeam({
     });
   }, [leadThreadId, isLead, leadOnline, fetchWorkersCoalesced]);
 
-  const scopedLocalSelection =
-    localSelected.leadThreadId === leadThreadId ? localSelected.workerSessionId : null;
-  const effectiveHint = routeWorkerId || scopedLocalSelection;
   const selectedWorker = useMemo(
-    () => resolveSelectedWorker(workers, effectiveHint),
-    [workers, effectiveHint],
+    () => resolveSelectedWorker(workers, routeWorkerId),
+    [workers, routeWorkerId],
   );
 
-  // Auto-acknowledge `done` status ONLY when panel AND browser tab are visibly in foreground
+  // Tell the host which Worker the user turned to, once per Worker opened.
+  const selectedWorkerId = selectedWorker?.workerId ?? null;
+  const selectedWorkerFocused = selectedWorker?.focused ?? false;
   useEffect(() => {
-    if (!panelVisible || !docVisible || !leadThreadId || !leadOnline || !selectedWorker) return;
+    const key = leadThreadId && selectedWorkerId ? `${leadThreadId}:${selectedWorkerId}` : null;
+    if (focusedKeyRef.current === key) return;
+    if (!key || !leadThreadId || !selectedWorkerId) {
+      focusedKeyRef.current = null;
+      return;
+    }
+    if (!leadOnline) return;
+    focusedKeyRef.current = key;
+    if (selectedWorkerFocused) return;
+    void api.switchOrcaWorkerFocus(leadThreadId, selectedWorkerId).catch(() => undefined);
+  }, [leadThreadId, leadOnline, selectedWorkerId, selectedWorkerFocused]);
+
+  // Auto-acknowledge `done` status ONLY when the Worker AND browser tab are visibly in foreground
+  useEffect(() => {
+    if (!workerVisible || !docVisible || !leadThreadId || !leadOnline || !selectedWorker) return;
     if (selectedWorker.status !== 'done') return;
     const ackKey = `${leadThreadId}:${selectedWorker.workerId}`;
     if (ackedDoneRef.current.has(ackKey)) return;
@@ -202,7 +217,7 @@ export function useOrcaTeam({
     void api.acknowledgeOrcaWorkerDone(leadThreadId, selectedWorker.workerId).catch(() => {
       ackedDoneRef.current.delete(ackKey);
     });
-  }, [panelVisible, docVisible, leadThreadId, leadOnline, selectedWorker]);
+  }, [workerVisible, docVisible, leadThreadId, leadOnline, selectedWorker]);
 
   useEffect(() => {
     if (!leadThreadId) return;
@@ -213,18 +228,6 @@ export function useOrcaTeam({
     }
   }, [leadThreadId, workers]);
 
-  const selectWorker = useCallback(
-    (worker: OrcaTeamWorker) => {
-      if (!leadThreadId) return;
-      setLocalSelected({ leadThreadId, workerSessionId: worker.sessionId });
-      onSyncRouteWorkerId?.(worker.sessionId);
-      if (leadOnline) {
-        void api.switchOrcaWorkerFocus(leadThreadId, worker.workerId).catch(() => undefined);
-      }
-    },
-    [leadThreadId, leadOnline, onSyncRouteWorkerId],
-  );
-
   const refreshWorkers = useCallback(async () => {
     if (!leadThreadId || !isLead) return;
     await fetchWorkersCoalesced(leadThreadId, { silent: true });
@@ -234,14 +237,10 @@ export function useOrcaTeam({
     async (targetLeadThreadId: string, options: OrcaEnableTeamOptions) => {
       const result = await api.enableOrcaTeam(targetLeadThreadId, options);
       if (leadIdRef.current === targetLeadThreadId) {
-        if (result.workerSessionId) {
-          setLocalSelected({
-            leadThreadId: targetLeadThreadId,
-            workerSessionId: result.workerSessionId,
-          });
+        await fetchWorkersCoalesced(targetLeadThreadId, { silent: true });
+        if (result.workerSessionId && leadIdRef.current === targetLeadThreadId) {
           onSyncRouteWorkerId?.(result.workerSessionId);
         }
-        await fetchWorkersCoalesced(targetLeadThreadId, { silent: true });
       }
       return result;
     },
@@ -253,7 +252,6 @@ export function useOrcaTeam({
       await api.disableOrcaTeam(targetLeadThreadId);
       if (leadIdRef.current === targetLeadThreadId) {
         setRoster({ leadThreadId: targetLeadThreadId, list: [] });
-        setLocalSelected({ leadThreadId: targetLeadThreadId, workerSessionId: null });
         onSyncRouteWorkerId?.(null);
       }
     },
@@ -264,14 +262,10 @@ export function useOrcaTeam({
     async (targetLeadThreadId: string, options: OrcaCreateWorkerOptions) => {
       const result = await api.createOrcaWorker(targetLeadThreadId, options);
       if (leadIdRef.current === targetLeadThreadId) {
-        if (result.workerSessionId) {
-          setLocalSelected({
-            leadThreadId: targetLeadThreadId,
-            workerSessionId: result.workerSessionId,
-          });
+        await fetchWorkersCoalesced(targetLeadThreadId, { silent: true });
+        if (result.workerSessionId && leadIdRef.current === targetLeadThreadId) {
           onSyncRouteWorkerId?.(result.workerSessionId);
         }
-        await fetchWorkersCoalesced(targetLeadThreadId, { silent: true });
       }
       return result;
     },
@@ -294,15 +288,9 @@ export function useOrcaTeam({
         leadIdRef.current === targetLeadThreadId && selectedWorker?.workerId === workerId;
       await api.archiveOrcaWorker(targetLeadThreadId, workerId);
       if (leadIdRef.current !== targetLeadThreadId) return;
-      const nextList = await fetchWorkersCoalesced(targetLeadThreadId, { silent: true });
-      if (leadIdRef.current === targetLeadThreadId && archivingSelected) {
-        const fallback = nextList[0] ?? null;
-        setLocalSelected({
-          leadThreadId: targetLeadThreadId,
-          workerSessionId: fallback?.sessionId ?? null,
-        });
-        onSyncRouteWorkerId?.(fallback?.sessionId ?? null);
-      }
+      // Its conversation is gone from the team, so the user is back with the Lead.
+      if (archivingSelected) onSyncRouteWorkerId?.(null);
+      await fetchWorkersCoalesced(targetLeadThreadId, { silent: true });
     },
     [selectedWorker, fetchWorkersCoalesced, onSyncRouteWorkerId],
   );
@@ -311,9 +299,9 @@ export function useOrcaTeam({
     isLead,
     workers,
     loading,
+    rosterLoaded,
     settings,
     selectedWorker,
-    selectWorker,
     refreshWorkers,
     enableTeam,
     disableTeam,

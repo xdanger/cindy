@@ -679,7 +679,9 @@ export function filterThreads(
       if (q) {
         const proj = deriveThreadProject(t);
         const displayTitle = opts.resolveTitle ? opts.resolveTitle(t) : t.title;
-        const hay = `${displayTitle} ${t.title} ${t.preview ?? ''} ${proj.label} ${t.workingDir ?? ''}`.toLowerCase();
+        // A Lead's Workers are rows under it, so a search for one finds its Lead.
+        const workersText = (t.orcaWorkers ?? []).map((w) => `${w.title} ${w.preview ?? ''}`).join(' ');
+        const hay = `${displayTitle} ${t.title} ${t.preview ?? ''} ${proj.label} ${t.workingDir ?? ''} ${workersText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
 

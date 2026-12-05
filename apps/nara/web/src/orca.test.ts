@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import {
+  buildRosterWorkerThreads,
   buildSyntheticWorkerThread,
   formatOrcaWorkerPillLabel,
+  formatOrcaWorkerRowTitle,
   parseOrcaRemoteLead,
   projectSidebarThreadsWithOrca,
   resolveOrcaLeadThreadKeyForWorker,
@@ -10,6 +12,7 @@ import {
   resolveMessageSenderHome,
   resolveMessageSenderTarget,
   resolveWorkerThreadKey,
+  resolveWorkerViewThread,
 } from './orca';
 import type { RunnerDevice, UnifiedThread } from './types';
 
@@ -57,8 +60,8 @@ function makeWorker(overrides: Partial<OrcaTeamWorker> = {}): OrcaTeamWorker {
 
 describe('Orca collaboration projection and routing helpers', () => {
   // Test value:
-  // - Production entry & observable result: `projectSidebarThreadsWithOrca` filters same-device and bound cross-device Orca workers out of Nara's sidebar while aggregating worker running/needsYou/count onto the Lead row.
-  // - Rule basis: Desktop parity (workers live in the Lead's right collaboration panel, never as standalone left-sidebar rows).
+  // - Production entry & observable result: `projectSidebarThreadsWithOrca` takes same-device and bound cross-device Orca workers out of the sidebar's top level and hands them to their Lead as its child rows, while aggregating worker running/needsYou/count onto the Lead row (what a collapsed Lead shows) and keeping the Lead's own state beside it (what an expanded one shows).
+  // - Rule basis: a Worker is listed once, under its Lead, never as a standalone sidebar row.
   // - Coverage gap: Previously Nara had no worker filtering or status aggregation in `App.tsx`.
   // - Minimal failing input: Lead + active same-device worker (`running: true`) + active cross-device `orcaRemoteLead` worker (`needsYou: true`) + released remote worker + orphaned remote worker.
   // - Tier: unit
@@ -142,6 +145,12 @@ describe('Orca collaboration projection and routing helpers', () => {
     // Proxy + real remote session count once (localWorker + boundRemoteWorker = 2, not 3).
     expect(projectedLead.orcaWorkerCount).toBe(2);
     expect(projectedLead.orcaAttentionWorkerId).toBe('worker-remote');
+    // The same two Workers are the Lead's child rows, and the Lead itself is neither running nor waiting.
+    expect(projectedLead.orcaWorkers?.map((t) => t.id).sort()).toEqual([
+      'dev-a::worker-local',
+      'dev-b::worker-remote',
+    ]);
+    expect(projectedLead.orcaLeadOwn).toEqual({ running: false, needsYou: false });
 
     // Archived mode retains archived Worker history rows so they remain discoverable.
     const archivedProjected = projectSidebarThreadsWithOrca([archivedLocalWorker], 'archived');
@@ -202,7 +211,10 @@ describe('Orca collaboration projection and routing helpers', () => {
 
     expect(resolveSelectedWorker([localWorker, remoteWorker], 's-real-b')?.workerId).toBe('w2');
     expect(resolveSelectedWorker([localWorker, remoteWorker], 'art')?.workerId).toBe('w1');
-    expect(resolveSelectedWorker([localWorker, remoteWorker], undefined)?.workerId).toBe('w2');
+    // Without a Worker in the route the Lead is what shows: nothing is picked for the user,
+    // not even the Worker the host has focused, and a Worker no longer on the team is nobody.
+    expect(resolveSelectedWorker([localWorker, remoteWorker], undefined)).toBeNull();
+    expect(resolveSelectedWorker([localWorker, remoteWorker], 's-archived')).toBeNull();
 
     expect(formatOrcaWorkerPillLabel(localWorker)).toBe('美术');
     expect(formatOrcaWorkerPillLabel(remoteWorker)).toBe('developer-2');
@@ -253,7 +265,7 @@ describe('Orca collaboration projection and routing helpers', () => {
     ).toBe('dev-a::lead-1');
   });
   // Test value:
-  // - Production entry & observable result: `resolveMessageSenderTarget`, which decides whether the link on a message another agent sent selects a Worker in the Lead's panel, opens a thread, or is not shown.
+  // - Production entry & observable result: `resolveMessageSenderTarget`, which decides whether the link on a message another agent sent opens a Worker under its Lead, opens a thread, or is not shown.
   // - Rule basis: a cross-device Worker is addressed by `executionDevice.deviceId::remoteSessionId` (same rule as `resolveWorkerThreadKey`), which is also where the files its report names are read; a sender the host did not name gets no link.
   // - Coverage gap: sender links are new; nothing covered matching a stamped sender against the roster.
   // - Minimal failing input: a Worker sender `{ sessionId: 's-proxy' }` whose roster entry runs on `dev-b`; resolving it to `dev-a::s-proxy` would read its files off the Lead's device.
@@ -309,5 +321,48 @@ describe('Orca collaboration projection and routing helpers', () => {
       projectDir: null,
     });
     expect(resolveMessageSenderHome(lead, null, () => undefined)).toBeUndefined();
+  });
+
+  // Test value:
+  // - Production entry & observable result: `buildRosterWorkerThreads` (the open Lead's child rows), `resolveWorkerViewThread` (the conversation a `?worker=` route shows) and `formatOrcaWorkerRowTitle` (a child row's title).
+  // - Rule basis: the roster is the host's word on who is on the team, so it lists a Worker this browser has not synced and marks one that finished, failed, or cannot be reached; a `?worker=` route written while the Lead's device was reachable still opens from the synced Worker threads when it is not.
+  // - Coverage gap: Workers used to be pills beside an embedded conversation; nothing covered them as rows or the route falling back to synced threads.
+  // - Minimal failing input: a roster with an unsynced same-device Worker (`status: 'done'`) and a cross-device one (`reachable: false`); resolving `?worker=s-real-b` with no roster record must still find `dev-b::s-real-b`.
+  // - Tier: unit
+  it('lists the open Lead\'s roster as Worker rows and resolves the row a route names', () => {
+    const lead = makeThread({ id: 'dev-a::lead-1', orcaRole: 'lead' });
+    const done = makeWorker({ workerId: 'w1', sessionId: 's-w1', status: 'done' });
+    const remote = makeWorker({
+      workerId: 'w2',
+      sessionId: 's-proxy',
+      executionDevice: {
+        deviceId: 'dev-b',
+        remoteSessionId: 's-real-b',
+        deviceName: 'Linux Box',
+        reachable: false,
+      },
+    });
+    const syncedRemote = makeThread({ id: 'dev-b::s-real-b', title: 'Renamed by the user', preview: 'latest' });
+
+    const rows = buildRosterWorkerThreads(
+      lead,
+      [done, remote],
+      (id) => (id === syncedRemote.id ? syncedRemote : undefined),
+      [],
+    );
+
+    expect(rows.map((t) => [t.id, t.orcaWorkerState, t.preview])).toEqual([
+      ['dev-a::s-w1', 'done', null],
+      ['dev-b::s-real-b', 'unreachable', 'latest'],
+    ]);
+    expect(rows.map((t) => formatOrcaWorkerRowTitle(t.title))).toEqual([
+      'developer',
+      'Renamed by the user',
+    ]);
+
+    expect(resolveWorkerViewThread(lead, rows, remote, 's-proxy')?.id).toBe('dev-b::s-real-b');
+    expect(resolveWorkerViewThread(lead, rows, null, 's-real-b')?.id).toBe('dev-b::s-real-b');
+    expect(resolveWorkerViewThread(lead, rows, null, 's-gone')).toBeNull();
+    expect(resolveWorkerViewThread(lead, rows, null, undefined)).toBeNull();
   });
 });

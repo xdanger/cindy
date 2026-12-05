@@ -16374,7 +16374,7 @@ a.nara-pr-card:focus-visible {
   word-break: break-word;
 }
 
-/* ─── Orca Collaboration Split Panel & Worker Controls ────────────────────── */
+/* ─── Orca Collaboration: Worker conversation pane & Lead controls ────────── */
 
 .nara-thread-split {
   display: flex;
@@ -16386,7 +16386,8 @@ a.nara-pr-card:focus-visible {
   overflow: hidden;
 }
 
-.nara-thread-primary-pane {
+.nara-thread-primary-pane,
+.nara-orca-worker-pane {
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
@@ -16395,265 +16396,63 @@ a.nara-pr-card:focus-visible {
   overflow: hidden;
 }
 
-.nara-thread-split.has-collab .nara-thread-primary-pane {
-  min-width: 320px;
-}
-
-.nara-collab-resizer {
-  position: relative;
-  width: 1px;
-  flex-shrink: 0;
-  background: var(--nara-border);
-  cursor: col-resize;
-  transition: background 0.14s ease;
-}
-
-.nara-collab-resizer::after {
-  content: '';
-  position: absolute;
-  inset: 0 -4px;
-  z-index: 6;
-}
-
-.nara-collab-resizer:hover,
-.nara-collab-resizer.active {
-  background: var(--nara-border-strong);
-}
-
-.nara-collab-pane {
-  display: flex;
-  flex-direction: column;
-  flex: 0 0 auto;
-  min-width: 320px;
-  max-width: 65%;
-  min-height: 0;
-  overflow: hidden;
+.nara-orca-worker-pane {
   background: var(--nara-surface);
 }
 
-.nara-collab-pane.is-mobile {
-  flex: 1 1 100%;
-  width: 100%;
-  min-width: 0;
-  max-width: none;
-}
-
-.nara-orca-panel {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--nara-surface);
-}
-
-.nara-orca-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 40px;
-  padding: 0 10px 0 12px;
-  border-bottom: 1px solid var(--nara-border);
-  flex-shrink: 0;
-}
-
-.nara-orca-panel.is-mobile .nara-orca-header {
-  height: calc(46px + var(--nara-safe-top));
-  padding: var(--nara-safe-top) max(10px, var(--nara-safe-right)) 0 max(10px, var(--nara-safe-left));
-}
-
-.nara-orca-header-left,
-.nara-orca-header-right {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.nara-orca-header-title {
+/* The way back to the Lead, ahead of the Worker's own tab. */
+.nara-orca-crumb {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: 28px;
+  min-width: 0;
+  max-width: 200px;
+  padding: 0 4px;
+  border-radius: 7px;
+  color: var(--nara-fg-secondary);
   font-size: 0.8125rem;
-  font-weight: 550;
-  color: var(--nara-fg);
-  white-space: nowrap;
+  transition: color 0.12s ease;
 }
 
-.nara-orca-header-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--nara-subtle);
-  color: var(--nara-fg-secondary);
-  font-size: 0.6875rem;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.nara-orca-pill-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--nara-border);
-  flex-shrink: 0;
-  min-width: 0;
-}
-
-.nara-orca-add-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
-  border: 1px solid var(--nara-border);
-  background: transparent;
-  color: var(--nara-fg-secondary);
-  flex-shrink: 0;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-
-.nara-orca-add-btn:hover:not(:disabled) {
-  background: var(--nara-hover);
-  border-color: var(--nara-border-strong);
+.nara-orca-crumb:hover {
   color: var(--nara-fg);
 }
 
-.nara-orca-add-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
+.nara-orca-crumb:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
 }
 
-.nara-orca-pills-scroll {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.nara-orca-pills-scroll::-webkit-scrollbar {
-  display: none;
-}
-
-.nara-orca-pill-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
+.nara-orca-crumb svg {
   flex-shrink: 0;
-  border-radius: 999px;
-  background: var(--nara-subtle);
-  border: 1px solid transparent;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  color: var(--nara-fg-muted);
 }
 
-.nara-orca-pill-wrap:hover {
-  border-color: var(--nara-border-strong);
-}
-
-.nara-orca-pill-wrap.active {
-  background: var(--nara-cta-bg);
-  border-color: transparent;
-}
-
-.nara-orca-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--nara-fg-secondary);
-  font-size: 0.75rem;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.nara-orca-pill-wrap.active .nara-orca-pill {
-  color: var(--nara-cta-fg);
-  padding-right: 4px;
-}
-
-.nara-orca-pill-label {
-  max-width: 112px;
+.nara-orca-crumb-title {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.nara-orca-pill-glyph {
+.nara-orca-crumb-sep {
   flex-shrink: 0;
-  opacity: 0.82;
-}
-
-.nara-orca-pill-glyph.running {
-  color: var(--nara-green);
-  opacity: 1;
-}
-
-.nara-orca-pill-wrap.active .nara-orca-pill-glyph.running {
-  color: var(--nara-cta-fg);
-}
-
-.nara-orca-pill-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  flex-shrink: 0;
-}
-
-.nara-orca-pill-dot.needs {
-  background: var(--nara-amber);
-}
-
-.nara-orca-pill-dot.done {
-  background: var(--nara-green);
-}
-
-.nara-orca-pill-dot.error {
-  background: var(--nara-red);
-}
-
-.nara-orca-pill-offline {
+  margin-right: 2px;
   color: var(--nara-fg-muted);
-  flex-shrink: 0;
 }
 
-.nara-orca-pill-more {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  margin-right: 3px;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--nara-cta-fg);
-  opacity: 0.72;
-  cursor: pointer;
-  transition: opacity 0.14s ease, background 0.14s ease;
+.nara-tabbar-leading:has(.nara-orca-crumb) {
+  min-width: 0;
+  flex-shrink: 1;
 }
 
-.nara-orca-pill-more:hover {
-  opacity: 1;
-  background: rgba(255, 255, 255, 0.14);
+.nara-tabbar-leading:has(.nara-orca-crumb) .nara-tabbar-sep {
+  display: none;
 }
 
 .nara-orca-menu-anchor {
   position: relative;
+  display: inline-flex;
 }
 
 .nara-orca-popover-menu {
@@ -16670,11 +16469,6 @@ a.nara-pr-card:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-.nara-orca-popover-menu.pill-menu {
-  top: calc(100% + 5px);
-  right: 0;
 }
 
 .nara-orca-menu-item {
@@ -16694,33 +16488,16 @@ a.nara-pr-card:focus-visible {
   transition: background 0.12s ease;
 }
 
-.nara-orca-menu-item:hover {
+.nara-orca-menu-item:hover:not(:disabled) {
   background: var(--nara-hover);
+}
+
+.nara-orca-menu-item:disabled {
+  cursor: not-allowed;
 }
 
 .nara-orca-menu-item.danger {
   color: var(--nara-red);
-}
-
-.nara-orca-body {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.nara-orca-offline-banner {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--nara-border);
-  background: var(--nara-subtle);
-  color: var(--nara-fg-secondary);
-  font-size: 0.75rem;
-  flex-shrink: 0;
 }
 
 .nara-orca-empty {
@@ -16736,63 +16513,177 @@ a.nara-pr-card:focus-visible {
   text-align: center;
 }
 
-.nara-orca-empty-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 4px;
+.nara-thread-meta-icon.orca {
+  color: var(--nara-fg-muted);
 }
 
-.nara-orca-toggle-btn {
-  position: relative;
+/* ─── Orca Lead → Worker tree in the thread list ──────────────────────────── */
+
+.nara-thread-list {
+  --nara-row-pad-x: 8px;
+  --nara-row-pad-y: 6px;
+  --nara-tree-indent: 24px;
+}
+
+.nara-sidebar.is-mobile .nara-thread-list {
+  --nara-row-pad-x: 10px;
+  --nara-row-pad-y: 8px;
+  --nara-tree-indent: 26px;
+}
+
+.nara-thread-tree,
+.nara-thread-children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.nara-thread-tree {
+  /* From the foot of the Lead's icon to the foot of its row, which the trunk rises through. */
+  --nara-tree-stem: calc(var(--nara-row-pad-y) - 2px);
+}
+
+.nara-thread-tree.lead-has-preview {
+  --nara-tree-stem: calc(var(--nara-row-pad-y) + 14px);
+}
+
+.nara-thread-children.is-entering {
+  animation: nara-thread-children-in 0.16s ease-out;
+}
+
+@keyframes nara-thread-children-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* Workers: count and fold control at the end of the Lead's title line. */
+.nara-thread-row-wrap.has-tree .nara-thread-title-row {
+  padding-right: 34px;
+}
+
+.nara-thread-tree-toggle {
+  position: absolute;
+  top: calc(var(--nara-row-pad-y) - 1px);
+  right: 4px;
+  height: 22px;
+  min-width: 32px;
+  padding: 0 4px 0 6px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 7px;
-  border: 1px solid var(--nara-border);
-  background: transparent;
-  color: var(--nara-fg-secondary);
-  font-size: 0.75rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-
-.nara-orca-toggle-btn:hover {
-  background: var(--nara-hover);
-  border-color: var(--nara-border-strong);
-  color: var(--nara-fg);
-}
-
-.nara-orca-toggle-btn.active {
-  background: var(--nara-selected);
-  border-color: var(--nara-border-strong);
-  color: var(--nara-fg);
-}
-
-.nara-orca-toggle-count {
+  justify-content: flex-end;
+  gap: 2px;
+  color: var(--nara-fg-muted);
   font-size: 0.6875rem;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
+  transition: color 0.12s ease;
 }
 
-.nara-orca-toggle-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
+.nara-thread-tree-toggle:hover {
+  color: var(--nara-fg);
 }
 
-.nara-orca-toggle-dot.needs {
-  background: var(--nara-amber);
+.nara-thread-tree-toggle:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
 }
 
-.nara-orca-toggle-dot.running {
+.nara-thread-tree-toggle svg {
+  flex-shrink: 0;
+  transition: transform 0.2s ease-out;
+}
+
+.nara-thread-tree-toggle.collapsed svg {
+  transform: rotate(-90deg);
+}
+
+.nara-sidebar.is-mobile .nara-thread-row-wrap.has-tree .nara-thread-title-row {
+  padding-right: 40px;
+}
+
+.nara-sidebar.is-mobile .nara-thread-tree-toggle {
+  top: 4px;
+  height: 28px;
+  min-width: 40px;
+  font-size: 0.75rem;
+}
+
+/* The quick archive action sits beside the fold control instead of under it. */
+.nara-thread-row-wrap.has-tree > .nara-thread-row-action {
+  right: 36px;
+}
+
+.nara-thread-row-wrap.has-tree.has-action:hover .nara-thread-title-row {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 74px), transparent calc(100% - 54px));
+  mask-image: linear-gradient(to right, #000 calc(100% - 74px), transparent calc(100% - 54px));
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nara-thread-row-wrap.has-tree.has-action:hover .nara-thread-title-row {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+/* Worker rows hang off a trunk dropped from the Lead's icon: ├─ for each, └─ for the last. */
+.nara-thread-child-wrap {
+  --nara-tree-x: calc(var(--nara-row-pad-x) + 7.5px);
+  --nara-tree-branch-y: calc(var(--nara-row-pad-y) + 10px);
+  padding-left: var(--nara-tree-indent);
+}
+
+.nara-thread-child-wrap::before,
+.nara-thread-child-wrap::after {
+  content: '';
+  position: absolute;
+  background: var(--nara-border-strong);
+  pointer-events: none;
+}
+
+.nara-thread-child-wrap::before {
+  left: var(--nara-tree-x);
+  top: -1px;
+  bottom: 0;
+  width: 1px;
+}
+
+.nara-thread-child-wrap:first-child::before {
+  top: calc(-1px - var(--nara-tree-stem));
+}
+
+.nara-thread-child-wrap:last-child::before {
+  bottom: auto;
+  height: calc(var(--nara-tree-branch-y) + 2px);
+}
+
+.nara-thread-child-wrap:first-child:last-child::before {
+  height: calc(var(--nara-tree-branch-y) + 2px + var(--nara-tree-stem));
+}
+
+.nara-thread-child-wrap::after {
+  left: calc(var(--nara-tree-x) + 1px);
+  top: var(--nara-tree-branch-y);
+  width: calc(var(--nara-tree-indent) - var(--nara-tree-x) - 3px);
+  height: 1px;
+}
+
+.nara-thread-child-wrap .nara-thread-row:not(.active) .nara-thread-title {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-thread-badge-dot.done {
   background: var(--nara-green);
 }
 
-.nara-thread-meta-icon.orca {
-  color: var(--nara-fg-muted);
+@media (forced-colors: active) {
+  .nara-thread-child-wrap::before,
+  .nara-thread-child-wrap::after {
+    background: CanvasText;
+  }
 }
 
 /* Orca Start / Create / Edit Worker Modal (extends .nara-action-modal) */
@@ -17006,14 +16897,15 @@ a.nara-pr-card:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nara-collab-resizer,
-  .nara-orca-add-btn,
-  .nara-orca-pill-wrap,
-  .nara-orca-pill-more,
-  .nara-orca-toggle-btn,
+  .nara-orca-crumb,
+  .nara-thread-tree-toggle,
+  .nara-thread-tree-toggle svg,
   .nara-orca-role-chip,
   .nara-orca-task-box {
     transition: none;
+  }
+  .nara-thread-children.is-entering {
+    animation: none;
   }
 }
 

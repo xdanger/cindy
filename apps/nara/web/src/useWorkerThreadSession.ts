@@ -474,7 +474,7 @@ export function useWorkerThreadSession({
   // collaboration pane has rendered fresh history and the user is at the tail.
   useEffect(() => {
     const gate = readReceiptGateRef.current;
-    const scroller = document.querySelector<HTMLElement>('.nara-collab-pane .nara-thread-scroll');
+    const scroller = document.querySelector<HTMLElement>('.nara-orca-worker-pane .nara-thread-scroll');
     const isTailVisible = () =>
       !coveredRef.current &&
       scroller !== null &&
