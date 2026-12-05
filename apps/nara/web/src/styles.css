@@ -13705,6 +13705,18 @@ a.nara-pr-card:focus-visible {
   max-width: 100%;
 }
 
+/* Single-page panel (no section list): the content header carries the title. */
+.nara-overlay-content-title .nara-overlay-nav-title-icon {
+  margin-right: 8px;
+  vertical-align: -3px;
+}
+
+@media (min-width: 768px) {
+  .nara-overlay-panel.single .nara-overlay-nav {
+    display: none;
+  }
+}
+
 /* Medium desktop / tablet split-window (768px - 960px) */
 @media (max-width: 960px) and (min-width: 768px) {
   .nara-overlay-panel-backdrop {

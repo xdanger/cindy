@@ -15,6 +15,7 @@ const ptBR: MessageCatalog = {
   'nav.automations': 'Automações',
   'nav.automationsWithShortcut': 'Automações ({shortcut})',
   'nav.status': 'Status',
+  'nav.usage': 'Uso',
   'nav.statusWithShortcut': 'Status ({shortcut})',
   'nav.preferencesWithShortcut': 'Configurações ({shortcut})',
   'nav.showSidebar': 'Mostrar barra lateral ({shortcut})',
@@ -567,9 +568,8 @@ const ptBR: MessageCatalog = {
   'settings.tab.general': 'Geral',
   'settings.tab.appearance': 'Aparência',
   'settings.tab.shortcuts': 'Atalhos',
-  'settings.tab.usage': 'Uso',
 
-  // Settings → Usage
+  // Usage
   'usage.quotaAria': 'Cota restante',
   'usage.window.week': 'Semana',
   'usage.window.month': 'Mês',

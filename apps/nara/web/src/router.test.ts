@@ -95,7 +95,7 @@ describe('Nara URL router', () => {
       { route: { kind: 'settings', section: 'general' }, expected: '/settings/general' },
       { route: { kind: 'settings', section: 'appearance' }, expected: '/settings/appearance' },
       { route: { kind: 'settings', section: 'shortcuts' }, expected: '/settings/shortcuts' },
-      { route: { kind: 'settings', section: 'usage' }, expected: '/settings/usage' },
+      { route: { kind: 'usage' }, expected: '/usage' },
     ];
 
     for (const { route, expected } of cases) {
@@ -114,6 +114,7 @@ describe('Nara URL router', () => {
     );
     expect(parseNaraUrl('/status')).toEqual({ kind: 'status', tab: 'devices' });
     expect(parseNaraUrl('/settings')).toEqual({ kind: 'settings', section: 'general' });
+    expect(parseNaraUrl('/settings/usage')).toEqual({ kind: 'usage' });
     expect(parseNaraUrl('/unknown/path')).toEqual({ kind: 'root' });
   });
 

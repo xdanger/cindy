@@ -15,6 +15,7 @@ const de: MessageCatalog = {
   'nav.automations': 'Automatisierungen',
   'nav.automationsWithShortcut': 'Automatisierungen ({shortcut})',
   'nav.status': 'Status',
+  'nav.usage': 'Nutzung',
   'nav.statusWithShortcut': 'Status ({shortcut})',
   'nav.preferencesWithShortcut': 'Einstellungen ({shortcut})',
   'nav.showSidebar': 'Seitenleiste einblenden ({shortcut})',
@@ -567,9 +568,8 @@ const de: MessageCatalog = {
   'settings.tab.general': 'Allgemein',
   'settings.tab.appearance': 'Darstellung',
   'settings.tab.shortcuts': 'Tastenkürzel',
-  'settings.tab.usage': 'Nutzung',
 
-  // Settings → Usage
+  // Usage
   'usage.quotaAria': 'Verbleibendes Kontingent',
   'usage.window.week': 'Woche',
   'usage.window.month': 'Monat',

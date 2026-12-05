@@ -15,6 +15,7 @@ const zhHansLzh: MessageCatalog = {
   'nav.automations': '自运',
   'nav.automationsWithShortcut': '自运（{shortcut}）',
   'nav.status': '机况',
+  'nav.usage': '耗用',
   'nav.statusWithShortcut': '机况（{shortcut}）',
   'nav.preferencesWithShortcut': '规制（{shortcut}）',
   'nav.showSidebar': '展侧栏（{shortcut}）',
@@ -567,9 +568,8 @@ const zhHansLzh: MessageCatalog = {
   'settings.tab.general': '常规',
   'settings.tab.appearance': '仪容',
   'settings.tab.shortcuts': '捷键',
-  'settings.tab.usage': '耗用',
 
-  // Settings → Usage
+  // Usage
   'usage.quotaAria': '所余限额',
   'usage.window.week': '是周',
   'usage.window.month': '是月',
