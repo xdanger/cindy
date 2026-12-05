@@ -284,6 +284,7 @@ export function PrStatusPanel({ threadId, entries }: { threadId: string; entries
           entry={hoverEntry}
           anchor={hover.target.el}
           rested={hover.target.rested}
+          leaving={hover.leaving}
           panelRef={hover.panelRef}
           onDismiss={hover.dismiss}
           {...hover.panelProps}

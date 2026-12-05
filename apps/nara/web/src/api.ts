@@ -339,7 +339,8 @@ export const api = {
     ref: PrIdentity,
     kinds: readonly PrDetailKind[],
     refresh = false,
-  ): Promise<PrDetails> => runtime.getPrDetails(threadId, ref, kinds, refresh),
+    headSha: string | null = null,
+  ): Promise<PrDetails> => runtime.getPrDetails(threadId, ref, kinds, refresh, headSha),
 
   executeTaskTags: (executorId: string, request: TaskTagRequest): Promise<TaskTagResult> =>
     runtime.executeTaskTags(executorId, request),

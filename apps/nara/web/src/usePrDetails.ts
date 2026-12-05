@@ -3,7 +3,7 @@ import { prStatusKey } from '@cindy/maker-shared';
 import { api } from './api';
 import { EMPTY_PR_DETAILS, hasPrDetails, type PrDetailKind, type PrDetails } from './prDetails';
 import { prStatusSignature, type ThreadPrEntry } from './prStatus';
-import { threadPrCache } from './threadPrStatusCache';
+import { threadPrCache, type CachedPrDetails } from './threadPrStatusCache';
 
 /** The computer answers detail reads from a cache of a minute; asking sooner returns the same. */
 const FRESH_MS = 60_000;
@@ -28,6 +28,14 @@ export function prDetailKinds(entry: ThreadPrEntry): PrDetailKind[] {
   return kinds;
 }
 
+/**
+ * Whether what is held was read of the commit the request is at now. Checks belong to a commit:
+ * after a push, the rows held are the previous commit's and must not be shown as this one's.
+ */
+function sameCommit(held: CachedPrDetails, signature: string, headSha: string | null): boolean {
+  return held.signature === signature || (headSha !== null && held.headSha === headSha);
+}
+
 /** One read per request at a time, shared by whoever asks. Never rejects. */
 function readPrDetails(
   threadId: string,
@@ -35,22 +43,22 @@ function readPrDetails(
   entry: ThreadPrEntry,
   kinds: readonly PrDetailKind[],
   signature: string,
+  headSha: string | null,
   refresh: boolean,
 ): Promise<void> {
   const pending = inflight.get(key);
   if (pending) return pending;
   const startedIn = threadPrCache.generation;
   const read = api
-    .getPrDetails(threadId, entry.ref, kinds, refresh)
+    .getPrDetails(threadId, entry.ref, kinds, refresh, headSha)
     // The computer is away or too old to answer: the card keeps showing its counts.
     .catch(() => EMPTY_PR_DETAILS)
     .then((next) => {
       if (startedIn !== threadPrCache.generation) return;
       const held = cache.get(key);
-      // A kind that was asked for and could not be read keeps what was last known of it, but only
-      // while the request stands as it did then: after a push, the rows held are another commit's.
-      // A kind not asked for has nothing to show.
-      const before = held?.signature === signature ? held.details : EMPTY_PR_DETAILS;
+      // A kind that was asked for and could not be read keeps what was last known of it, unless
+      // that was another commit's. A kind not asked for has nothing to show.
+      const before = held && sameCommit(held, signature, headSha) ? held.details : EMPTY_PR_DETAILS;
       const keep = <K extends keyof PrDetails>(kind: PrDetailKind, field: K): PrDetails[K] =>
         kinds.includes(kind) ? (next[field] ?? before[field]) : null;
       cache.delete(key);
@@ -60,6 +68,7 @@ function readPrDetails(
           reviewers: keep('reviews', 'reviewers'),
         },
         signature,
+        headSha,
         fetchedAt: Date.now(),
         failed: !hasPrDetails(next),
       });
@@ -97,6 +106,7 @@ export function usePrDetails(
   const kindsKey = kinds.join(',');
   const settled = entry?.status?.ok === true && entry.status.status !== 'open' && entry.status.status !== 'draft';
   const observed = entry?.status ?? null;
+  const headSha = (observed?.ok && observed.headSha) || null;
   const [, setRevision] = useState(0);
 
   useEffect(() => {
@@ -115,6 +125,7 @@ export function usePrDetails(
           entry,
           kinds,
           signature,
+          headSha,
           cached !== undefined && cached.signature !== signature,
         );
         setRevision((n) => n + 1);
@@ -130,7 +141,9 @@ export function usePrDetails(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadId, key, signature, kindsKey, settled, looking, observed]);
 
-  const cached = key ? cache.get(key) : undefined;
+  const held = key ? cache.get(key) : undefined;
+  // What was read of an earlier commit is not shown while this one's is on its way.
+  const cached = held && sameCommit(held, signature, headSha) ? held : undefined;
   return {
     details: cached?.details ?? null,
     loading: kinds.length > 0 && (!cached || inflight.has(key)),

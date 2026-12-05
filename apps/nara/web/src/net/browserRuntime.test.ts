@@ -3879,12 +3879,14 @@ describe('BrowserNaraRuntime & review regressions', () => {
         return {
           ok: true,
           kind,
+          // A push since the card's status: of no account to who has reviewed.
+          head_sha: 'newer',
           items: [{ id: 'r1', state: 'APPROVED', submittedAt: '2026-12-04T10:00:00Z', author: { login: 'mia' } }],
         };
       });
 
       const ref = { provider: 'github' as const, host: 'github.com', owner: 'acme', repo: 'app', prNumber: 7 };
-      expect(await rt.getPrDetails('dev-1::s1', ref, ['checks', 'reviews'], true)).toEqual({
+      expect(await rt.getPrDetails('dev-1::s1', ref, ['checks', 'reviews'], true, 'abc')).toEqual({
         checks: null,
         reviewers: [{ login: 'mia', verdict: 'approved' }],
       });
@@ -3928,7 +3930,20 @@ describe('BrowserNaraRuntime & review regressions', () => {
         { pr: { repo: 'acme/app', number: 7 }, kind: 'reviews', limit: 100, after: 'c1' },
       ]);
 
+      // Checks the computer read of a newer commit than the card shows are not this commit's.
+      vi.mocked(rt.controller.invoke).mockResolvedValue({
+        ok: true,
+        head_sha: 'newer',
+        items: [{ __typename: 'CheckRun', id: 'c1', name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+      });
+      expect((await rt.getPrDetails('dev-1::s1', ref, ['checks'], false, 'abc')).checks).toBeNull();
+      expect((await rt.getPrDetails('dev-1::s1', ref, ['checks'], false, 'newer')).checks).toHaveLength(1);
+
       invokeCalls.length = 0;
+      vi.mocked(rt.controller.invoke).mockImplementation(async (deviceId, channel, args = []) => {
+        invokeCalls.push({ deviceId, channel, args });
+        return { ok: true, items: [] };
+      });
       expect(
         await rt.getPrDetails('dev-1::s1', { ...ref, provider: 'gitlab', host: 'gitlab.com' }, ['checks', 'reviews']),
       ).toEqual({ checks: null, reviewers: null });

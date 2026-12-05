@@ -3010,6 +3010,7 @@ export class DemoNaraRuntime {
     ref: PrIdentity,
     kinds: readonly PrDetailKind[],
     _refresh = false,
+    _headSha: string | null = null,
   ): Promise<PrDetails> {
     // Long enough to see the rows being waited for.
     await new Promise((resolve) => window.setTimeout(resolve, 700));

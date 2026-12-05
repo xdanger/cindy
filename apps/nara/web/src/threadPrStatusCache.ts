@@ -10,6 +10,8 @@ export interface CachedPrDetails {
   details: PrDetails;
   /** The status the request showed when these details were read. */
   signature: string;
+  /** The commit the request's branch was at then, when the status said. */
+  headSha: string | null;
   fetchedAt: number;
   /** The read taught nothing: it is tried again sooner than a read that answered. */
   failed: boolean;

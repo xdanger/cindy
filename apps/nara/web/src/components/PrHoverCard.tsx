@@ -14,7 +14,7 @@ import { createPortal } from 'react-dom';
 import { ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, Minus, X } from 'lucide-react';
 import { prNumberLabel, sessionPrUrl } from '@cindy/maker-shared';
 import { useI18n, type MessageKey } from '../i18n';
-import { currentPrChecks, type PrCheckItem, type PrCheckState, type PrDetails, type PrReviewer } from '../prDetails';
+import type { PrCheckItem, PrCheckState, PrDetails, PrReviewer } from '../prDetails';
 import { resolvePrHeadline, type OkPrStatus, type PrTone, type ThreadPrEntry } from '../prStatus';
 import { formatActivityDuration } from '../transcriptModel';
 import { usePrDetails } from '../usePrDetails';
@@ -28,7 +28,8 @@ const CLOSE_DELAY_MS = 160;
 const WARM_WINDOW_MS = 400;
 /**
  * A panel opened without that rest (the pointer moved on from another card, or focus arrived)
- * waits this long before asking the computer for anything: a sweep along the row reads nothing.
+ * waits this long, with the pointer or focus still on it, before asking the computer for
+ * anything: a sweep along the row reads nothing.
  */
 const READ_DWELL_MS = 200;
 /** A click this soon after a touch began is that touch's tap. */
@@ -59,10 +60,13 @@ const panelLinks = (panel: HTMLElement | null): HTMLElement[] =>
  *
  * The panel hangs off the end of the page, out of the card's place in the tab order, so Tab is
  * carried across by hand: from the card into the panel's links, and from its last link on to
- * whatever follows the card. Escape from inside the panel returns to the card.
+ * whatever follows the card. Escape from inside the panel returns to the card. While the keyboard
+ * is on the card or in the panel, the pointer wandering off does not take the panel away.
  */
 export function usePrHoverCard(resetKey: string) {
   const [target, setTarget] = useState<PrHoverTarget | null>(null);
+  // On its way out: neither the pointer nor focus is on the card or its panel.
+  const [leaving, setLeaving] = useState(false);
   const targetRef = useRef<PrHoverTarget | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const openTimer = useRef<number | null>(null);
@@ -70,6 +74,8 @@ export function usePrHoverCard(resetKey: string) {
   const closedAt = useRef(0);
   const touchAt = useRef(0);
   const quietFocus = useRef(false);
+  // The keyboard is on the card or in its panel, having come by Tab.
+  const keyboardHere = useRef(false);
 
   const clear = (timer: { current: number | null }) => {
     if (timer.current !== null) window.clearTimeout(timer.current);
@@ -80,14 +86,31 @@ export function usePrHoverCard(resetKey: string) {
     clear(closeTimer);
     if (targetRef.current && !next) closedAt.current = Date.now();
     targetRef.current = next;
+    keyboardHere.current = false;
     setTarget(next);
+    setLeaving(false);
   }, []);
   const dismiss = useCallback(() => show(null), [show]);
+  const stay = useCallback(() => {
+    clear(closeTimer);
+    setLeaving(false);
+  }, []);
   const closeSoon = useCallback(() => {
     clear(openTimer);
     clear(closeTimer);
-    if (targetRef.current) closeTimer.current = window.setTimeout(dismiss, CLOSE_DELAY_MS);
+    if (!targetRef.current) return;
+    setLeaving(true);
+    closeTimer.current = window.setTimeout(dismiss, CLOSE_DELAY_MS);
   }, [dismiss]);
+  /** The pointer left: the panel goes, unless the keyboard is what holds it open. */
+  const pointerLeft = (event: ReactPointerEvent<HTMLElement>) => {
+    if (event.pointerType === 'mouse' && !keyboardHere.current) closeSoon();
+  };
+  /** Focus left for somewhere that is neither the card nor its panel. */
+  const focusLeft = () => {
+    keyboardHere.current = false;
+    closeSoon();
+  };
 
   // Another task's cards are other requests.
   useEffect(() => dismiss, [resetKey, dismiss]);
@@ -124,7 +147,7 @@ export function usePrHoverCard(resetKey: string) {
     onPointerEnter: (event: ReactPointerEvent<HTMLElement>) => {
       if (event.pointerType !== 'mouse') return;
       const el = event.currentTarget;
-      clear(closeTimer);
+      stay();
       clear(openTimer);
       if (targetRef.current?.key === key) return;
       const warm = targetRef.current !== null || Date.now() - closedAt.current < WARM_WINDOW_MS;
@@ -133,9 +156,7 @@ export function usePrHoverCard(resetKey: string) {
         openTimer.current = window.setTimeout(() => el.isConnected && show({ key, el, rested: true }), OPEN_DELAY_MS);
       }
     },
-    onPointerLeave: (event: ReactPointerEvent<HTMLElement>) => {
-      if (event.pointerType === 'mouse') closeSoon();
-    },
+    onPointerLeave: pointerLeft,
     onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
       touchAt.current = event.pointerType === 'mouse' ? 0 : Date.now();
     },
@@ -155,18 +176,17 @@ export function usePrHoverCard(resetKey: string) {
     onFocus: (event: ReactFocusEvent<HTMLElement>) => {
       const el = event.currentTarget;
       if (quietFocus.current || typeof el.matches !== 'function' || !el.matches(':focus-visible')) return;
-      clear(closeTimer);
+      stay();
       if (targetRef.current?.key !== key) show({ key, el, rested: false });
+      keyboardHere.current = true;
     },
     onBlur: (event: ReactFocusEvent<HTMLElement>) => {
-      if (!panelRef.current?.contains(event.relatedTarget as Node | null)) closeSoon();
+      if (!panelRef.current?.contains(event.relatedTarget as Node | null)) focusLeft();
     },
   });
   const panelProps = {
-    onPointerEnter: () => clear(closeTimer),
-    onPointerLeave: (event: ReactPointerEvent<HTMLElement>) => {
-      if (event.pointerType === 'mouse') closeSoon();
-    },
+    onPointerEnter: stay,
+    onPointerLeave: pointerLeft,
     onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
       const card = targetRef.current?.el;
       if (event.key !== 'Tab' || !card) return;
@@ -179,15 +199,15 @@ export function usePrHoverCard(resetKey: string) {
       quietFocus.current = true;
       card.focus();
       quietFocus.current = false;
-      if (event.shiftKey) clear(closeTimer);
-      else closeSoon();
+      if (event.shiftKey) stay();
+      else focusLeft();
     },
     onBlur: (event: ReactFocusEvent<HTMLElement>) => {
       const to = event.relatedTarget as Node | null;
-      if (!panelRef.current?.contains(to) && !targetRef.current?.el.contains(to)) closeSoon();
+      if (!panelRef.current?.contains(to) && !targetRef.current?.el.contains(to)) focusLeft();
     },
   };
-  return { target, panelRef, cardProps, panelProps, dismiss };
+  return { target, leaving, panelRef, cardProps, panelProps, dismiss };
 }
 
 /** A clock that ticks only while something on show is counting. */
@@ -272,7 +292,7 @@ function approvalState(
 function Sections({ status, details, loading }: { status: OkPrStatus; details: PrDetails | null; loading: boolean }) {
   const { t } = useI18n();
   const checks = status.checks ?? null;
-  const rows = details?.checks ? currentPrChecks(details.checks, checks?.total) : null;
+  const rows = details?.checks ?? null;
   const now = useNow(rows?.some((check) => check.state === 'running') === true);
   const checksLabel = prChecksLabel(checks, t);
   const unresolved = status.unresolvedCount;
@@ -374,6 +394,7 @@ export function PrHoverCard({
   entry,
   anchor,
   rested,
+  leaving,
   panelRef,
   onDismiss,
   onPointerEnter,
@@ -385,6 +406,7 @@ export function PrHoverCard({
   entry: ThreadPrEntry;
   anchor: HTMLElement;
   rested: boolean;
+  leaving: boolean;
   panelRef: { current: HTMLDivElement | null };
   onDismiss: () => void;
   onPointerEnter: () => void;
@@ -393,14 +415,15 @@ export function PrHoverCard({
   onBlur: (event: ReactFocusEvent<HTMLElement>) => void;
 }) {
   const { t, locale } = useI18n();
-  // Mounted anew for each card, so this is how long this card's panel has been open.
+  // Mounted anew for each card, so this counts the rest on this card's panel. Leaving starts the
+  // count over: the panel outlives the pointer by a moment, and must not read in that moment.
   const [looking, setLooking] = useState(rested);
   useEffect(() => {
-    if (looking) return;
+    if (looking || leaving) return;
     const timer = window.setTimeout(() => setLooking(true), READ_DWELL_MS);
     return () => window.clearTimeout(timer);
-  }, [looking]);
-  const { details, loading } = usePrDetails(threadId, entry, looking);
+  }, [looking, leaving]);
+  const { details, loading } = usePrDetails(threadId, entry, looking && !leaving);
   const { ref } = entry;
   const status = entry.status?.ok ? entry.status : null;
   const headline = resolvePrHeadline(entry.status);

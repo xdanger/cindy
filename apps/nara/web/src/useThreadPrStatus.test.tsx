@@ -388,8 +388,9 @@ describe('PrStatusPanel', () => {
 // Coverage gap: new panel; nothing covered when it opens or when it reads.
 // Minimal failing input: a pointer crossing a card for 100 ms opening its panel and reading; a
 //   second look ten seconds later reading again; a tap on a phone following the card's link; a
-//   sweep along the row from an open panel reading every card it crosses; a push followed by a
-//   failed read listing the previous commit's checks; Tab from a focused card skipping its panel.
+//   sweep along the row from an open panel reading every card it crosses, or the one it left the
+//   row from; a push listing the previous commit's checks while or after the new read; Tab from a
+//   focused card skipping its panel; the pointer leaving a panel the keyboard is in closing it.
 // Tier: unit (fake timers, the device read replaced by a fake)
 describe('PrStatusPanel details', () => {
   let container: HTMLDivElement;
@@ -405,6 +406,7 @@ describe('PrStatusPanel details', () => {
         title: 'feat(app): add the thing and everything that goes with it',
         htmlUrl: 'https://evil.example/phish',
         baseBranch: 'main',
+        headSha: 'abc123',
         checks: { total: 3, failed: 0, passed: 2, pending: 1, skipped: 0 },
         ...patch,
       },
@@ -478,7 +480,7 @@ describe('PrStatusPanel details', () => {
     expect(getPrDetails).not.toHaveBeenCalled();
     await advance(30);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
-    expect(getPrDetails.mock.calls[0]).toEqual(['dev::s1', open().ref, ['checks', 'reviews'], false]);
+    expect(getPrDetails.mock.calls[0]).toEqual(['dev::s1', open().ref, ['checks', 'reviews'], false, 'abc123']);
     expect(card().getAttribute('aria-expanded')).toBe('true');
 
     // The whole title, and the way to the request's page: built from its identity.
@@ -546,6 +548,8 @@ describe('PrStatusPanel details', () => {
     // The computer's cached answer would predate the change.
     expect(getPrDetails.mock.calls[1]![3]).toBe(true);
     expect(panel()!.querySelector('.nara-pr-pop-value')!.textContent).toBe('3/3');
+    // The commit is the same, so its checks stayed on show while they were read again.
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
 
     // A status read that looks the same (a queued check started) is still the cue to look again
     // once the details are over a minute old, without asking the computer to bypass its cache.
@@ -560,11 +564,18 @@ describe('PrStatusPanel details', () => {
     expect(getPrDetails).toHaveBeenCalledTimes(3);
     expect(getPrDetails.mock.calls[2]![3]).toBe(false);
 
-    // A push, and the read that follows fails: the rows held are the previous commit's and go.
-    getPrDetails.mockRejectedValue(new Error('offline'));
+    // A push: the rows held are the previous commit's, and go at once, before the new read answers.
+    let fail!: (error: Error) => void;
+    getPrDetails.mockReturnValue(new Promise((_resolve, reject) => (fail = reject)));
     render([open({ ...same, headSha: 'f00d' })]);
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(4);
+    expect(getPrDetails.mock.calls[3]![4]).toBe('f00d');
+    expect(panel()!.querySelector('.nara-pr-pop-check')).toBeNull();
+    expect(panel()!.querySelector('.nara-pr-pop-skeleton')).not.toBeNull();
+    // And they do not come back when that read fails.
+    fail(new Error('offline'));
+    await advance(0);
     expect(panel()!.querySelector('.nara-pr-pop-check')).toBeNull();
     expect(panel()!.querySelector('.nara-pr-pop-note')!.textContent).toBe('Passed 3');
   });
@@ -579,11 +590,22 @@ describe('PrStatusPanel details', () => {
     await advance(400);
     expect(getPrDetails).toHaveBeenCalledTimes(1);
 
-    // Across the second card to the third: each panel shows at once, but only the one rested on reads.
+    // Onto the second card and off the row: its panel shows at once and outlives the pointer by
+    // a moment, and in neither does it read.
     pointer(cards()[0]!, 'pointerout');
     pointer(cards()[1]!, 'pointerover');
-    await advance(80);
+    await advance(100);
     expect(panel()!.getAttribute('aria-label')).toContain('#8');
+    pointer(cards()[1]!, 'pointerout');
+    await advance(150);
+    expect(panel()).not.toBeNull();
+    await advance(150);
+    expect(panel()).toBeNull();
+    expect(getPrDetails).toHaveBeenCalledTimes(1);
+
+    // Back across the second card to the third: only the one rested on reads.
+    pointer(cards()[1]!, 'pointerover');
+    await advance(80);
     pointer(cards()[1]!, 'pointerout');
     pointer(cards()[2]!, 'pointerover');
     await advance(150);
@@ -618,6 +640,11 @@ describe('PrStatusPanel details', () => {
     expect(document.activeElement).toBe(links[0]);
     await advance(500);
     expect(panel()).not.toBeNull();
+    // The pointer wandering off does not take the panel from under the keyboard.
+    pointer(panel()!, 'pointerover');
+    pointer(panel()!, 'pointerout');
+    await advance(500);
+    expect(document.activeElement).toBe(links[0]);
     // Back from the first link stops on the card; on from the last one leaves from the card, so
     // the key itself moves to what follows it.
     expect(key(links[0]!, { key: 'Tab', shiftKey: true }).defaultPrevented).toBe(true);

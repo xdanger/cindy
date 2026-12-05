@@ -1,17 +1,17 @@
 // Basis: the panel a request's card opens lists the checks behind the card's counts, so the two
-//   must sort every state the same way and count a re-run job once (the rule the computer applies
-//   in `summarizeChecks`); and a link is built from the request's identity or stays inside its
+//   must sort every state the same way (the rule the computer applies in `summarizeChecks`), and
+//   the list must never leave out a failure (github-status-and-associations: over-report rather
+//   than hide); and a link is built from the request's identity or stays inside its
 //   repository, never wherever the computer's answer points (the card's own rule).
 // Coverage gap: new module; nothing covered how GitHub's rows become the panel's rows.
-// Minimal failing input: a CANCELLED run listed as running; a superseded run listed beside its
-//   re-run; a failed run hidden because another workflow of the same name ran later; a check
+// Minimal failing input: a CANCELLED run listed as running; a failed run hidden because another
+//   workflow of the same name ran later; rows of a newer commit than the one asked about; a check
 //   whose `detailsUrl` is another site becoming a link; a later plain comment wiping out an
 //   approval; the first hundred rows of more, or rows the computer could only partly read, shown
 //   as the whole list.
 // Tier: unit (pure functions)
 import { describe, expect, it } from 'vitest';
 import {
-  currentPrChecks,
   normalizePrChecks,
   normalizePrDetail,
   normalizePrReviewers,
@@ -82,34 +82,20 @@ describe('normalizePrChecks', () => {
     expect(checks.find((check) => check.name === 'CI')!.startedAt).toBeUndefined();
   });
 
-  it('leaves out an earlier run of a job run again, keeps every job of a matrix, and hides nothing the card counts', () => {
-    const suite = (id: string, workflow: string | null) => ({
-      id,
-      workflowRun: workflow ? { workflow: { name: workflow } } : null,
-    });
+  it('lists every run, since two workflows that share a name cannot be told from one job run twice', () => {
+    const suite = (id: string) => ({ id, workflowRun: { workflow: { name: 'CI' } } });
     const checks = normalizePrChecks(ref, [
-      run('unit', 'COMPLETED', 'CANCELLED', { databaseId: 10, checkSuite: suite('old', 'CI') }),
-      run('unit', 'IN_PROGRESS', null, { databaseId: 20, checkSuite: suite('new', 'CI') }),
+      run('unit', 'COMPLETED', 'FAILURE', { databaseId: 10, checkSuite: suite('one') }),
+      run('unit', 'COMPLETED', 'SUCCESS', { databaseId: 20, checkSuite: suite('two') }),
       run('shard', 'COMPLETED', 'SUCCESS', { databaseId: 30 }),
       run('shard', 'COMPLETED', 'FAILURE', { databaseId: 31 }),
-      // Two services each reporting a check called `scan`: no workflow, so neither replaces the other.
-      run('scan', 'COMPLETED', 'FAILURE', { databaseId: 40, checkSuite: suite('app-a', null) }),
-      run('scan', 'COMPLETED', 'SUCCESS', { databaseId: 41, checkSuite: suite('app-b', null) }),
     ]);
-    const shown = (total: number | null) => currentPrChecks(checks, total).map((check) => [check.state, check.name]);
-    // The card counts five: the cancelled run was replaced.
-    expect(shown(5)).toEqual([
+    expect(checks.map((check) => [check.state, check.name])).toEqual([
       ['failed', 'CI / shard'],
-      ['failed', 'scan'],
-      ['running', 'CI / unit'],
+      ['failed', 'CI / unit'],
       ['passed', 'CI / shard'],
-      ['passed', 'scan'],
+      ['passed', 'CI / unit'],
     ]);
-    // The card counts six, so the two `CI / unit` runs are two workflows that share a name: the
-    // cancelled one is a check of its own and is listed. The same when the count is unknown.
-    expect(shown(6)).toContainEqual(['failed', 'CI / unit']);
-    expect(shown(6)).toHaveLength(6);
-    expect(shown(null)).toHaveLength(6);
   });
 
   it('links a check only to a page inside the request’s own repository', () => {
@@ -166,6 +152,15 @@ describe('readPrDetailRows', () => {
     ]);
     expect(await read).toEqual([1, 2, 3]);
     expect(asked).toEqual([undefined, 'c1']);
+  });
+
+  it('gives nothing when the computer answers for another commit than the one asked about', async () => {
+    const answer = { ok: true, items: [1], has_more: false, head_sha: 'new' };
+    expect(await readPrDetailRows(async () => answer, 'old')).toBeNull();
+    expect(await readPrDetailRows(async () => answer, 'new')).toEqual([1]);
+    // Nobody said which commit: the rows are taken as they come.
+    expect(await readPrDetailRows(async () => answer)).toEqual([1]);
+    expect(await readPrDetailRows(async () => ({ ok: true, items: [1] }), 'old')).toEqual([1]);
   });
 
   it.each([
