@@ -15,12 +15,17 @@ import {
   type ActivityStep,
   type TranscriptToolMedia,
 } from '../transcriptModel';
+import { observeWorkSteps, rememberWorkDetails } from '../turnFold';
 
 /** Must cover the `.nara-activity-body` collapse transition in styles.css. */
 const COLLAPSE_MS = 300;
 /** Must cover the `[data-activity-settled]` animations in styles.css. */
 const SETTLE_MS = 700;
 const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
+/** Lets the fold around the group and the group's own list finish opening before scrolling to it. */
+const REVEAL_SETTLE_MS = 360;
+/** Must cover the `[data-located]` animation in styles.css. */
+const LOCATED_MS = 1600;
 
 type StepState = 'running' | 'error' | 'done' | 'pending';
 
@@ -287,6 +292,8 @@ export function ActivityGroup({
   renderHydratedMedia,
   headless = false,
   fileLinks,
+  rhythmKey,
+  reveal,
 }: {
   steps: readonly ActivityStep[];
   running: boolean;
@@ -312,9 +319,26 @@ export function ActivityGroup({
   headless?: boolean;
   /** When given, a step's file becomes a link that opens it. */
   fileLinks?: ActivityFileLinks;
+  /** Names the group to the work fold's rhythm strip, which draws the steps read here. */
+  rhythmKey?: string;
+  /**
+   * A new `nonce` opens the group and scrolls to its failed step, or to its start; `done` is
+   * called once it has. A reveal that is withdrawn first never scrolls.
+   */
+  reveal?: { nonce: number; done?: () => void };
 }) {
   const { t, locale } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [seenReveal, setSeenReveal] = useState<number>();
+  const [doneReveal, setDoneReveal] = useState<number>();
+  if (reveal && reveal.nonce !== seenReveal) {
+    setSeenReveal(reveal.nonce);
+    if (!expanded) setExpanded(true);
+  }
+  const revealNonce = reveal && reveal.nonce !== doneReveal ? reveal.nonce : undefined;
+  const revealDoneRef = useRef(reveal?.done);
+  revealDoneRef.current = reveal?.done;
   const [expandedStepIds, setExpandedStepIds] = useState<ReadonlySet<string>>(() => new Set());
   const [prevRunning, setPrevRunning] = useState(running);
   // Set only for a run this component watched finish on screen, so history never plays the settle motion.
@@ -582,6 +606,44 @@ export function ActivityGroup({
     return extraLive.length > 0 ? [...loadedDetails.steps, ...extraLive] : loadedDetails.steps;
   }, [expanded, loadedDetails, loadedPreview, deferredKey, steps, running]);
 
+  // The steps read on opening are what the fold's rhythm strip was missing: the saved ones only,
+  // since a call that is not saved yet reaches the strip on its own.
+  const readSteps = loadedDetails && loadedDetails.key === deferredKey ? loadedDetails.steps : null;
+  const readRevision = loadedDetails?.revision ?? '';
+  // Whole only when the read covered the group as it is saved now, after it finished.
+  const readComplete = hasCurrentLoadedDetails && !running;
+  useEffect(() => {
+    if (rhythmKey && readSteps) rememberWorkDetails(rhythmKey, readSteps, readRevision, readComplete);
+  }, [rhythmKey, readSteps, readRevision, readComplete]);
+  // So are the steps shown here as they go by, before the turn has a fold to draw them on: the
+  // computer's lines, or on a computer that sends none, the latest saved steps it lets through.
+  const passingSteps =
+    steps.length > 0 ? steps : loadedPreview && loadedPreview.key === deferredKey ? loadedPreview.steps : null;
+  useEffect(() => {
+    if (rhythmKey && deferredKey && passingSteps) observeWorkSteps(rhythmKey, passingSteps);
+  }, [rhythmKey, deferredKey, passingSteps]);
+
+  // A reveal waits for the steps it may have to read, then lands on the failed one.
+  const revealWaiting =
+    revealNonce !== undefined && expanded && canLoadDeferred && !hasCurrentLoadedDetails && !detailsError;
+  useEffect(() => {
+    if (revealNonce === undefined || revealWaiting) return;
+    const timer = window.setTimeout(() => {
+      setDoneReveal(revealNonce);
+      revealDoneRef.current?.();
+      const root = rootRef.current;
+      if (!root) return;
+      const failed = root.querySelector<HTMLElement>('[data-step-state="error"] > .nara-activity-row');
+      const target = failed ?? root.querySelector<HTMLElement>('.nara-activity-header') ?? root;
+      const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+      target.scrollIntoView?.({ block: failed ? 'center' : 'start', behavior: calm ? 'auto' : 'smooth' });
+      target.setAttribute('data-located', '');
+      // The tint outlives this effect: it fades on its own clock wherever the group goes next.
+      window.setTimeout(() => target.removeAttribute('data-located'), LOCATED_MS);
+    }, REVEAL_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [revealNonce, revealWaiting]);
+
   // Auto-collapse as soon as tool execution finishes so completed turns stay compact.
   if (running !== prevRunning) {
     setPrevRunning(running);
@@ -725,6 +787,7 @@ export function ActivityGroup({
 
   return (
     <div
+      ref={rootRef}
       className="nara-activity-group"
       data-activity-running={running ? 'true' : 'false'}
       data-activity-headless={headless && running ? 'true' : undefined}

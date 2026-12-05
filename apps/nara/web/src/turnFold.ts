@@ -213,12 +213,36 @@ export function buildTranscriptRows(items: readonly TranscriptItem[], inTurn: bo
   return rows;
 }
 
-/** How much a step changes: thinking, looking, acting, editing. Drawn as the height of its tick. */
-export type WorkBeatLevel = 1 | 2 | 3 | 4;
+/**
+ * How much a step changes: thinking, looking, acting, editing. Drawn as the height and ink of its
+ * tick. `0` is a step known only by count: the computer said the phase took it, not what it was.
+ */
+export type WorkBeatLevel = 0 | 1 | 2 | 3 | 4;
 
 export interface WorkBeat {
   level: WorkBeatLevel;
   error: boolean;
+}
+
+/** Steps per level: unknown, thinking, looking, acting, editing. */
+export type WorkBeatCounts = [number, number, number, number, number];
+
+/** One group of steps in a fold: what its cluster of ticks draws and what its card says. */
+export interface WorkPhase {
+  /** Key of the group of steps, which is what a click on the cluster opens. */
+  key: string;
+  /** The narration that led into these steps, else the first thought among them. */
+  headline?: string;
+  /** One beat per step, the ones known only by count first. */
+  beats: WorkBeat[];
+  counts: WorkBeatCounts;
+  failed: number;
+  /** The first step that failed, as its row reads. */
+  firstFailure?: Pick<ActivityStep, 'verb' | 'verbKey' | 'target' | 'targetFileCount'>;
+  /** Names of the files the steps changed, each once, in order. */
+  files: string[];
+  running: boolean;
+  durationMs?: number;
 }
 
 function beatLevel(step: ActivityStep): WorkBeatLevel {
@@ -235,16 +259,321 @@ function beatLevel(step: ActivityStep): WorkBeatLevel {
   }
 }
 
-function sampleBeats(steps: readonly ActivityStep[], count: number): WorkBeat[] {
+/*
+ * What each group of steps is known to have done, kept for as long as the page lives. A running
+ * group only ever carries its latest few steps, and a finished one that was read as history
+ * carries none until it is opened; without this the strip would forget steps it had drawn.
+ *
+ * Only the few facts a tick and a card need are kept, never a step's input or output. An entry
+ * belongs to one group in one task on one computer. It holds two views of the same calls: the
+ * steps read from the group's details, as last read, and the lines seen going by while it ran.
+ * Both name a call by the saved message it came from, so one call is never counted twice and a
+ * line that reports a failure after the read still marks the step.
+ */
+interface StepFact {
+  level: WorkBeatLevel;
+  error: boolean;
+  /** The saved message the step came from, where known. */
+  source?: string;
+  /** Paths of the files a finished, successful edit changed. */
+  files?: readonly string[];
+  /** Paths an edit was asked to change and did not: it failed, or never came back. */
+  unchanged?: readonly string[];
+  /** How a failed step's row reads. */
+  label?: NonNullable<WorkPhase['firstFailure']>;
+  /** The opening of a thought. */
+  thought?: string;
+}
+
+interface StepMemory {
+  read: Map<string, StepFact>;
+  seen: Map<string, StepFact>;
+  /** The saved state a full read of the finished group covered: there, no step is a count alone. */
+  completeRevision?: string;
+}
+
+const MEMORY_LIMIT = 600;
+/** A phase known only by its count draws from at most this many dots, however long it ran. */
+const COUNTED_BEATS_LIMIT = 240;
+const stepMemory = new Map<string, StepMemory>();
+const memoryListeners = new Set<() => void>();
+let memoryVersion = 0;
+
+function factOf(step: ActivityStep): StepFact {
+  const level = beatLevel(step);
+  const error = step.isError === true;
+  // A call that has not come back, or never did, changed nothing that can be vouched for.
+  const succeeded = !error && !step.running && step.outputText !== undefined;
+  const asked = level === 4 ? (step.changedFiles ?? (step.filePath ? [step.filePath] : [])) : [];
+  const thought = level === 1 && step.target ? headlineOf(step.target) : undefined;
+  return {
+    level,
+    error,
+    ...(step.sourceKey ? { source: step.sourceKey } : {}),
+    ...(asked.length > 0 ? (succeeded ? { files: asked } : { unchanged: asked }) : {}),
+    ...(error
+      ? {
+          label: {
+            verb: step.verb,
+            ...(step.verbKey ? { verbKey: step.verbKey } : {}),
+            target: step.target.slice(0, 160),
+            ...(step.targetFileCount !== undefined ? { targetFileCount: step.targetFileCount } : {}),
+          },
+        }
+      : {}),
+    ...(thought ? { thought } : {}),
+  };
+}
+
+/** Names a group of steps in the memory: `scope` is the task and the computer it runs on. */
+export function workMemoryKey(scope: string, itemKey: string): string {
+  return `${scope}\0${itemKey}`;
+}
+
+function memoryOf(key: string): StepMemory {
+  let memory = stepMemory.get(key);
+  if (memory) {
+    stepMemory.delete(key);
+  } else {
+    memory = { read: new Map(), seen: new Map() };
+    if (stepMemory.size >= MEMORY_LIMIT) stepMemory.delete(stepMemory.keys().next().value!);
+  }
+  stepMemory.set(key, memory);
+  return memory;
+}
+
+function memoryChanged(): void {
+  memoryVersion += 1;
+  for (const listener of memoryListeners) listener();
+}
+
+/**
+ * A group of steps was opened and read: its ticks no longer stand for a count alone. `revision`
+ * is the saved state that was read; `complete` says the read covered a finished group in full.
+ */
+export function rememberWorkDetails(
+  key: string,
+  steps: readonly ActivityStep[],
+  revision: string,
+  complete: boolean,
+): void {
+  if (steps.length === 0) return;
+  const memory = memoryOf(key);
+  memory.read = new Map(steps.map((step) => [step.id, factOf(step)]));
+  memory.completeRevision = complete ? revision : undefined;
+  if (complete) memory.seen = new Map();
+  memoryChanged();
+}
+
+/** Messages of a task were deleted: nothing remembered of its steps can be vouched for. */
+export function forgetWorkMemory(scope: string): void {
+  const prefix = workMemoryKey(scope, '');
+  let forgot = false;
+  for (const key of [...stepMemory.keys()]) {
+    if (key.startsWith(prefix)) forgot = stepMemory.delete(key) || forgot;
+  }
+  if (forgot) memoryChanged();
+}
+
+export function subscribeWorkMemory(listener: () => void): () => void {
+  memoryListeners.add(listener);
+  return () => memoryListeners.delete(listener);
+}
+
+export function workMemoryVersion(): number {
+  return memoryVersion;
+}
+
+export function resetWorkMemory(): void {
+  stepMemory.clear();
+  memoryVersion += 1;
+}
+
+/** Keeps the steps the computer has named; the rest are for the caller to draw while they are there. */
+function seeSteps(memory: StepMemory, steps: readonly ActivityStep[]): StepFact[] {
+  const unnamed: StepFact[] = [];
+  for (const step of steps) {
+    const fact = factOf(step);
+    if (fact.source) memory.seen.set(step.id, fact);
+    else unnamed.push(fact);
+  }
+  return unnamed;
+}
+
+/**
+ * Steps of a group were shown as they went by, outside a fold: a turn's first group stands alone
+ * until there is something to fold, and what it showed must not be a count once it is folded.
+ */
+export function observeWorkSteps(key: string, steps: readonly ActivityStep[]): void {
+  if (steps.length > 0) seeSteps(memoryOf(key), steps);
+}
+
+/** What is known of a group's steps, and how many of its calls are known only by count. */
+function knownFacts(item: ActivityItem, scope: string): { facts: StepFact[]; counted: number } {
+  const summary = item.deferredWork?.summary;
+  if (!summary) return { facts: item.steps.map(factOf), counted: 0 };
+  const key = workMemoryKey(scope, item.key);
+  // A group read as history with nothing to count is still one beat of work.
+  if (item.steps.length === 0 && !stepMemory.has(key)) return { facts: [], counted: Math.max(1, summary.toolCount) };
+  const memory = memoryOf(key);
+  // A step the computer has not named yet is drawn while it is there, and not remembered.
+  const unnamed = seeSteps(memory, item.steps);
+  const facts = [...memory.read.values()];
+  const readBySource = new Map<string, number>();
+  facts.forEach((fact, index) => {
+    if (fact.source) readBySource.set(fact.source, index);
+  });
+  for (const fact of memory.seen.values()) {
+    const index = readBySource.get(fact.source!);
+    if (index === undefined) {
+      facts.push(fact);
+      continue;
+    }
+    // The same call, read earlier: a line seen since may know how it ended.
+    const read = facts[index]!;
+    if (fact.error && !read.error) {
+      facts[index] = {
+        ...read,
+        error: true,
+        files: undefined,
+        unchanged: read.files ?? read.unchanged,
+        ...(fact.label ? { label: fact.label } : {}),
+      };
+    } else if (!read.error && !read.files && fact.files) {
+      facts[index] = { ...read, files: fact.files, unchanged: undefined };
+    }
+  }
+  facts.push(...unnamed);
+  if (!item.running && memory.completeRevision === summary.revision) return { facts, counted: 0 };
+  // One call can be drawn as several steps, so calls are counted by the message they came from.
+  const calls = new Set<string>();
+  let unsourced = 0;
+  for (const fact of facts) {
+    if (fact.level === 1) continue;
+    if (fact.source) calls.add(fact.source);
+    else unsourced += 1;
+  }
+  const counted = Math.max(0, summary.toolCount - calls.size - unsourced);
+  return { facts, counted: facts.length + counted === 0 ? 1 : counted };
+}
+
+/** Shows each path by its name, with as much of its folder as tells it from the others. */
+function fileNames(paths: readonly string[]): string[] {
+  const parts = paths.map((path) => path.split(/[\\/]+/).filter(Boolean));
+  const names = [...paths];
+  let clashing = paths.map((_path, index) => index);
+  for (let depth = 1; clashing.length > 0; depth += 1) {
+    const sharing = new Map<string, number[]>();
+    for (const index of clashing) {
+      const name = parts[index]!.slice(-depth).join('/') || paths[index]!;
+      names[index] = name;
+      const group = sharing.get(name);
+      if (group) group.push(index);
+      else sharing.set(name, [index]);
+    }
+    // Only names that still read alike go a folder deeper, and only while they have one to add.
+    clashing = [...sharing.values()]
+      .filter((group) => group.length > 1)
+      .flat()
+      .filter((index) => parts[index]!.length > depth);
+  }
+  return names;
+}
+
+/** Markdown emphasis and code marks around a run of text; whatever is inside is kept as written. */
+const INLINE_MARKS =
+  /`([^`]+)`|\*\*([^*]+)\*\*|~~([^~]+)~~|(^|[^\w*])\*([^*\s][^*]*)\*(?![\w*])|(^|[^\w_])__?([^_\s][^_]*)__?(?!\w)/g;
+
+/** The opening of a narration as one plain line. */
+function headlineOf(text: string): string | undefined {
+  const line = text
+    .split('\n')
+    .map((part) =>
+      part
+        .replace(/^\s*(?:#{1,6}|[-*+>]|\d+[.)])\s+/, '')
+        .replace(
+          INLINE_MARKS,
+          (_match, code, bold, struck, beforeStar, star, beforeBar, bar) =>
+            code ?? bold ?? struck ?? (star !== undefined ? `${beforeStar}${star}` : `${beforeBar}${bar}`),
+        )
+        .trim(),
+    )
+    .find(Boolean);
+  if (!line) return undefined;
+  return line.length > 140 ? `${line.slice(0, 139).trimEnd()}…` : line;
+}
+
+/**
+ * What each group of steps in a fold did, in order. `scope` names the task and the computer it
+ * runs on, so what is remembered of one task's steps is never drawn for another's.
+ */
+export function summarizeWorkPhases(children: readonly WorkFoldChild[], scope = ''): WorkPhase[] {
+  const phases: WorkPhase[] = [];
+  let narration: string | undefined;
+  for (const { item } of children) {
+    if (item.kind === 'assistant') {
+      narration = headlineOf(item.text) ?? narration;
+      continue;
+    }
+    const { facts, counted } = knownFacts(item, scope);
+    if (facts.length + counted === 0) {
+      narration = undefined;
+      continue;
+    }
+    const counts: WorkBeatCounts = [counted, 0, 0, 0, 0];
+    const beats: WorkBeat[] = Array.from({ length: Math.min(counted, COUNTED_BEATS_LIMIT) }, () => ({
+      level: 0,
+      error: false,
+    }));
+    const paths = new Set<string>();
+    const unchanged = new Set<string>();
+    let failed = 0;
+    let firstFailure: WorkPhase['firstFailure'];
+    let thought: string | undefined;
+    for (const fact of facts) {
+      counts[fact.level] += 1;
+      beats.push({ level: fact.level, error: fact.error });
+      if (fact.error) {
+        failed += 1;
+        firstFailure ??= fact.label;
+      }
+      fact.files?.forEach((path) => paths.add(path));
+      fact.unchanged?.forEach((path) => unchanged.add(path));
+      thought ??= fact.thought;
+    }
+    // The computer lists a file once its call has come back, whether or not the call worked: one
+    // that a step here is known to have left unchanged is not a file this phase changed.
+    for (const artifact of item.deferredWork?.summary.artifacts ?? []) {
+      if (artifact.source !== 'tool' || artifact.exclude || artifact.ready === false) continue;
+      if (artifact.path && !unchanged.has(artifact.path)) paths.add(artifact.path);
+    }
+    const headline = narration ?? thought;
+    phases.push({
+      key: item.key,
+      ...(headline ? { headline } : {}),
+      beats,
+      counts,
+      failed,
+      ...(firstFailure ? { firstFailure } : {}),
+      files: fileNames([...paths]),
+      running: item.running,
+      ...(!item.running && item.durationMs !== undefined ? { durationMs: item.durationMs } : {}),
+    });
+    narration = undefined;
+  }
+  return phases;
+}
+
+function sampleBeats(source: readonly WorkBeat[], count: number): WorkBeat[] {
   const beats: WorkBeat[] = [];
   for (let i = 0; i < count; i += 1) {
-    const from = Math.floor((i * steps.length) / count);
-    const to = Math.max(from + 1, Math.floor(((i + 1) * steps.length) / count));
-    let level: WorkBeatLevel = 1;
+    const from = Math.floor((i * source.length) / count);
+    const to = Math.max(from + 1, Math.floor(((i + 1) * source.length) / count));
+    let level: WorkBeatLevel = 0;
     let error = false;
-    for (const step of steps.slice(from, to)) {
-      level = Math.max(level, beatLevel(step)) as WorkBeatLevel;
-      error ||= step.isError === true;
+    for (const beat of source.slice(from, to)) {
+      level = Math.max(level, beat.level) as WorkBeatLevel;
+      error ||= beat.error;
     }
     beats.push({ level, error });
   }
@@ -252,25 +581,21 @@ function sampleBeats(steps: readonly ActivityStep[], count: number): WorkBeat[] 
 }
 
 /**
- * The rhythm of a fold's work: one cluster of ticks per group of steps, one tick per step. Past
- * `maxBeats` steps, neighbouring steps share a tick that takes the strongest of them.
+ * Lays a fold's rhythm out as clusters of ticks: one cluster per group of steps, one tick per
+ * step. Past `maxBeats` steps, neighbouring steps share a tick that takes the strongest of them;
+ * with more groups than ticks, the whole fold is one cluster.
  */
-export function buildWorkBeats(children: readonly WorkFoldChild[], maxBeats: number): WorkBeat[][] {
-  const groups: ActivityStep[][] = [];
-  let total = 0;
-  for (const child of children) {
-    if (child.item.kind !== 'activity' || child.item.steps.length === 0) continue;
-    groups.push(child.item.steps);
-    total += child.item.steps.length;
-  }
+export function layoutWorkBeats(phases: readonly WorkPhase[], maxBeats: number): WorkBeat[][] {
+  const groups = phases.map((phase) => phase.beats);
+  const total = groups.reduce((sum, beats) => sum + beats.length, 0);
   if (total === 0) return [];
   const cap = Math.max(1, maxBeats);
-  if (total <= cap) return groups.map((steps) => sampleBeats(steps, steps.length));
+  if (total <= cap) return groups.map((beats) => [...beats]);
   if (groups.length > cap) return [sampleBeats(groups.flat(), cap)];
   // One tick per group first, then the rest of the budget by size, largest remainder first, so
   // the strip never draws more than `cap` ticks.
   const spare = cap - groups.length;
-  const shares = groups.map((steps) => ((steps.length - 1) * spare) / (total - groups.length));
+  const shares = groups.map((beats) => ((beats.length - 1) * spare) / (total - groups.length));
   const counts = shares.map((share) => 1 + Math.floor(share));
   let left = cap - counts.reduce((sum, count) => sum + count, 0);
   const byRemainder = shares
@@ -282,11 +607,12 @@ export function buildWorkBeats(children: readonly WorkFoldChild[], maxBeats: num
     counts[index]! += 1;
     left -= 1;
   }
-  return groups.map((steps, index) => sampleBeats(steps, Math.min(steps.length, counts[index]!)));
+  return groups.map((beats, index) => sampleBeats(beats, Math.min(beats.length, counts[index]!)));
 }
 
-export function collectWorkSteps(children: readonly WorkFoldChild[]): ActivityStep[] {
-  return children.flatMap((child) => (child.item.kind === 'activity' ? child.item.steps : []));
+/** The rhythm of a fold's work, straight from its children. */
+export function buildWorkBeats(children: readonly WorkFoldChild[], maxBeats: number, scope = ''): WorkBeat[][] {
+  return layoutWorkBeats(summarizeWorkPhases(children, scope), maxBeats);
 }
 
 /**

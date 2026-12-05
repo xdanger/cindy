@@ -227,6 +227,7 @@ import {
   reconcileBuddyAttentionAfterTerminalThreadPatch,
 } from './net/buddies';
 import { makeThreadKey, parseThreadKey } from './net/threads';
+import { forgetWorkMemory } from './turnFold';
 import {
   formatNaraUrl,
   isOverlayRoute,
@@ -4685,6 +4686,8 @@ export function App() {
         }
 
         if (channel === 'local-db:messages:deleted' && threadKey) {
+          // Whichever task is on screen, what the rhythm strip remembers of this one is now stale.
+          forgetWorkMemory(threadKey);
           if (threadKey === activeThreadIdRef.current) {
             clearOlderSpinnerTimer();
             olderLoadSeqRef.current += 1;

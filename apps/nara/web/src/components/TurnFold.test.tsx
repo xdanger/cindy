@@ -5,6 +5,11 @@
 //   on screen in each state.
 // Minimal failing input: a running fold with two finished and two current children. Collapsed, the
 //   page must hold exactly the two current ones.
+// Rhythm strip (2026-12-05): a cluster of ticks opens its phase and the legend's failed entry
+//   leads to the failure; before, the strip was a picture and a failed step had to be hunted for.
+//   Minimal failing input: a click on the second cluster of a closed fold.
+//   A phase that is still reading its steps when another is asked for must not scroll the page
+//   to itself afterwards. Minimal failing input: a reveal withdrawn before the read returns.
 // Tier: unit (real component, real rows from the transcript builder)
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -40,7 +45,7 @@ const say = (id: string, seconds: number): RawMessage => ({
   content: `note ${id}`,
   createdAt: T0 + seconds * 1000,
 });
-const tool = (id: string, seconds: number, open = false): RawMessage[] => [
+const tool = (id: string, seconds: number, open = false, result: unknown = 'ok'): RawMessage[] => [
   {
     id: `${id}-use`,
     toolUseId: id,
@@ -50,7 +55,7 @@ const tool = (id: string, seconds: number, open = false): RawMessage[] => [
   },
   ...(open
     ? []
-    : [{ id: `${id}-result`, toolUseId: id, role: 'tool_result', content: 'ok', createdAt: T0 + seconds * 1000 + 500 }]),
+    : [{ id: `${id}-result`, toolUseId: id, role: 'tool_result', content: result, createdAt: T0 + seconds * 1000 + 500 }]),
 ];
 const request: RawMessage = { id: 'u1', clientId: 'u1', role: 'user', content: 'go', createdAt: T0 };
 
@@ -75,8 +80,12 @@ describe('TurnFold', () => {
             expanded={expanded}
             onToggle={onToggle}
             visible
-            renderChild={(child, liveTail) => (
-              <div data-child={child.item.key} data-live-tail={liveTail ? 'true' : undefined} />
+            renderChild={(child, liveTail, reveal) => (
+              <div
+                data-child={child.item.key}
+                data-live-tail={liveTail ? 'true' : undefined}
+                data-reveal={reveal ? 'true' : undefined}
+              />
             )}
             renderMedia={() => null}
           />
@@ -136,6 +145,101 @@ describe('TurnFold', () => {
     render(fold, false);
     expect(header().textContent).toContain('Worked for');
     expect(shownChildren()).toEqual(['b', 'act-t2-use']);
+  });
+
+  it('opens the phase whose cluster is clicked, and leads from the legend to the phase that failed', () => {
+    const fold = foldOf(
+      [
+        request,
+        say('a', 5),
+        ...tool('t1', 10),
+        ...tool('t2', 12),
+        say('b', 60),
+        ...tool('t3', 70, false, { content: 'boom', is_error: true }),
+        ...tool('t4', 72),
+        say('answer', 125),
+      ],
+      false,
+    );
+    const revealed = () =>
+      [...container.querySelectorAll<HTMLElement>('[data-reveal]')].map((el) => el.dataset.child);
+    render(fold, false);
+    const clusters = container.querySelectorAll<HTMLButtonElement>('button.nara-fold-beat-cluster');
+    expect([...clusters].map((cluster) => cluster.children.length)).toEqual([2, 2]);
+    expect(clusters[1]!.querySelectorAll('[data-error]')).toHaveLength(1);
+
+    act(() => clusters[0]!.click());
+    expect(onToggle).toHaveBeenCalledWith(fold.key);
+    render(fold, true);
+    expect(revealed()).toEqual(['act-t1-use']);
+
+    // Opened, the first line counts the steps by kind; its failed entry goes to the failure.
+    const overview = container.querySelector('.nara-fold-overview')!;
+    expect(overview.textContent).toContain('4 steps');
+    expect(overview.textContent).toContain('Acting 4');
+    onToggle.mockReset();
+    act(() => overview.querySelector<HTMLButtonElement>('button')!.click());
+    expect(revealed()).toEqual(['act-t3-use']);
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+
+  it('lands on a phase only while it is still the one asked for', async () => {
+    vi.useFakeTimers();
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    try {
+      const loads: Array<(result: { messages: RawMessage[]; complete: boolean }) => void> = [];
+      const onLoad = vi.fn(
+        () => new Promise<{ messages: RawMessage[]; complete: boolean }>((resolve) => void loads.push(resolve)),
+      );
+      const summary = {
+        key: 'h1',
+        firstMessageId: 't1-use',
+        lastMessageId: 't1-result',
+        startedAtMs: T0,
+        endedAtMs: T0 + 1000,
+        isStreaming: false,
+        messageCount: 2,
+        toolCount: 1,
+        revision: 'r1',
+      };
+      const done = vi.fn();
+      const renderGroup = (reveal?: { nonce: number; done: () => void }) =>
+        act(() => {
+          root.render(
+            <I18nProvider>
+              <ActivityGroup
+                steps={[]}
+                running={false}
+                deferredWork={{ key: 'h1', summary }}
+                onLoadWorkDetails={onLoad}
+                reveal={reveal}
+              />
+            </I18nProvider>,
+          );
+        });
+      // Asked for, the phase opens and starts reading its steps.
+      renderGroup({ nonce: 1, done });
+      expect(onLoad).toHaveBeenCalledTimes(1);
+      // Another phase is asked for before the read returns: this one must not pull the page back.
+      renderGroup();
+      await act(async () => {
+        loads[0]!({ messages: tool('t1', 10), complete: true });
+        await Promise.resolve();
+      });
+      act(() => void vi.advanceTimersByTime(1000));
+      expect(container.querySelectorAll('.nara-activity-item')).toHaveLength(1);
+      expect(scrolled).not.toHaveBeenCalled();
+      expect(done).not.toHaveBeenCalled();
+      // Asked for again, with its steps already read, it lands once and says so.
+      renderGroup({ nonce: 2, done });
+      act(() => void vi.advanceTimersByTime(1000));
+      expect(scrolled).toHaveBeenCalledTimes(1);
+      expect(done).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      vi.useRealTimers();
+    }
   });
 
   it('draws live steps without their own header only while they run', () => {

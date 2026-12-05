@@ -94,6 +94,7 @@ import {
 import { randomUuid } from '../net/browserCrypto';
 import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../net/browserRuntime';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
+import { makeThreadKey } from '../net/threads';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { StreamingState } from '../streamingReconcile';
 import type { StatusTab } from '../router';
@@ -122,7 +123,13 @@ import {
   type TranscriptItem,
   type TranscriptToolMedia,
 } from '../transcriptModel';
-import { buildTranscriptRows, findWorkFoldKeyForClientId, type WorkFoldChild } from '../turnFold';
+import {
+  buildTranscriptRows,
+  findWorkFoldKeyForClientId,
+  forgetWorkMemory,
+  workMemoryKey,
+  type WorkFoldChild,
+} from '../turnFold';
 import { derivePrSignal } from '../prStatus';
 import { useThreadPrStatus } from '../useThreadPrStatus';
 import { fileTabForTarget, resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
@@ -132,7 +139,7 @@ import { ActivityGroup, type ActivityFileLinks } from './ActivityGroup';
 import { PlanDock } from './PlanDock';
 import { FilePreviewModal } from './FilePreviewModal';
 import { FileGlyph, FileTabPreview } from './FilePreviewPane';
-import { TurnFold } from './TurnFold';
+import { TurnFold, type WorkReveal } from './TurnFold';
 import { PrStatusPanel } from './PrStatusPanel';
 import {
   CollapsedInteractionBar,
@@ -388,6 +395,7 @@ export const TranscriptItemRow = memo(
     visible,
     inFold = false,
     headless = false,
+    reveal,
     streaming = false,
     showActionBar = false,
     alwaysShowActionBar = false,
@@ -419,6 +427,8 @@ export const TranscriptItemRow = memo(
     inFold?: boolean;
     /** Live steps under a running work fold, which already heads them. */
     headless?: boolean;
+    /** The fold's rhythm strip asked for this group of steps; a new `nonce` opens and shows it. */
+    reveal?: WorkReveal;
     /** This assistant reply may still receive text. */
     streaming?: boolean;
     showActionBar?: boolean;
@@ -607,6 +617,8 @@ export const TranscriptItemRow = memo(
             )}
             headless={headless}
             fileLinks={fileLinks}
+            rhythmKey={workMemoryKey(makeThreadKey(executorId, sessionId ?? ''), item.key)}
+            reveal={reveal}
           />
           {!inFold && item.media && item.media.length > 0 && (
             <ToolMediaStrip
@@ -700,6 +712,7 @@ export const TranscriptItemRow = memo(
       prev.visible !== next.visible ||
       prev.inFold !== next.inFold ||
       prev.headless !== next.headless ||
+      prev.reveal?.nonce !== next.reveal?.nonce ||
       prev.streaming !== next.streaming ||
       prev.showActionBar !== next.showActionBar ||
       prev.alwaysShowActionBar !== next.alwaysShowActionBar ||
@@ -1173,6 +1186,15 @@ export function ThreadView({
   const composerBoxRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const queueMenuRef = useRef<HTMLDivElement | null>(null);
+  // The task and the computer it runs on: what the rhythm strip remembers of its steps stays with
+  // it, and goes when its messages are deleted.
+  const workScope = makeThreadKey(activeThread.executorId, activeThread.sessionId ?? '');
+  const forgottenWorkRevRef = useRef(workDetailsInvalidationRev);
+  useEffect(() => {
+    if (forgottenWorkRevRef.current === workDetailsInvalidationRev) return;
+    forgottenWorkRevRef.current = workDetailsInvalidationRev;
+    forgetWorkMemory(workScope);
+  }, [workDetailsInvalidationRev, workScope]);
   const activeThreadIdRef = useRef<string>(activeThread.id);
   activeThreadIdRef.current = activeThread.id;
   const dragDepthRef = useRef(0);
@@ -4243,7 +4265,13 @@ export function ThreadView({
     expandedWorkKeys,
   ]);
 
-  const renderTranscriptItem = (item: TranscriptItem, idx: number, inFold: boolean, headless = false) => {
+  const renderTranscriptItem = (
+    item: TranscriptItem,
+    idx: number,
+    inFold: boolean,
+    headless = false,
+    reveal?: WorkReveal,
+  ) => {
     const clientId = item.kind === 'user' || item.kind === 'assistant' ? item.clientId : undefined;
     const copyLinkText =
       clientId && messageOrigin
@@ -4262,6 +4290,7 @@ export function ThreadView({
         visible={isChatTabActive}
         inFold={inFold}
         headless={headless}
+        reveal={reveal}
         streaming={idx === transcriptActionMeta.growingAssistantIndex}
         showActionBar={transcriptActionMeta.showBar[idx]}
         alwaysShowActionBar={idx === transcriptActionMeta.lastCompletedAssistantIndex}
@@ -4287,8 +4316,8 @@ export function ThreadView({
       />
     );
   };
-  const renderWorkChild = (child: WorkFoldChild, liveTail: boolean) =>
-    renderTranscriptItem(child.item, child.index, true, liveTail);
+  const renderWorkChild = (child: WorkFoldChild, liveTail: boolean, reveal?: WorkReveal) =>
+    renderTranscriptItem(child.item, child.index, true, liveTail, reveal);
   const renderWorkMedia = (media: readonly TranscriptToolMedia[], cacheScope: string) => (
     <ToolMediaStrip
       key={cacheScope}
@@ -4837,6 +4866,7 @@ export function ThreadView({
                       expanded={expandedWorkKeys.has(row.key)}
                       onToggle={toggleWorkFold}
                       visible={isChatTabActive}
+                      scope={workScope}
                       renderChild={renderWorkChild}
                       renderMedia={renderWorkMedia}
                     />
