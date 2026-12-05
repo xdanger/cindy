@@ -1819,13 +1819,16 @@ function installHostClientMode(): boolean {
         }
         return;
       }
-      if (channel === 'skillhub:usage-analytics-refreshed') {
+      if (channel === 'skillhub:usage-analytics-refreshed' || channel === SKILLHUB_LOCAL_STATE_CHANGED) {
         const current = projectWindowOwnerStamp();
         const stamp = ownerStamp as Partial<typeof current> | undefined;
         if (!isAppSessionBoundaryPending() && current?.dataOwnerId && stamp?.dataOwnerId === current.dataOwnerId
           && stamp.ownerGeneration === current.ownerGeneration) {
           for (const win of BrowserWindow.getAllWindows()) {
-            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, {});
+            if (isTrustedAppRendererWindow(win)) {
+              if (channel === SKILLHUB_LOCAL_STATE_CHANGED) win.webContents.send(channel);
+              else win.webContents.send(channel, {});
+            }
           }
         }
         return;
@@ -3575,7 +3578,7 @@ setRemotePluginManagementServices({
   },
 });
 registerGhostIpc();
-registerPluginMarketIpc();
+registerPluginMarketIpc({ hostAttached: hostClientMode });
 configurePluginIdleUpgradeGate({
   // Single-plugin updates only restart that plugin, never the whole Cindy app.
   // Only app-level account/auth transitions block all plugins; per-plugin busy
