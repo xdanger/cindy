@@ -139,6 +139,7 @@ import { OrcaLeadMenu } from './components/OrcaLeadMenu';
 import {
   attachOrcaWorkers,
   buildRosterWorkerThreads,
+  listSyncedWorkerThreads,
   isOrcaLeadThread,
   isOrcaWorkerThread,
   parseOrcaRemoteLead,
@@ -2901,6 +2902,19 @@ export function App() {
     [isChatTranscriptVisibleFor, loadMessagesForThread],
   );
 
+  // A turn's end reconciles the thread's history at once, except for a Lead under a Worker's
+  // conversation: nobody is reading it, so it is read when it is shown again.
+  const reconcileHistoryOnTurnEnd = useCallback(
+    (threadId: string, reason: string) => {
+      if (orcaWorkerViewRef.current?.leadThreadId === threadId) {
+        scheduleCoalescedHistoryRefresh(threadId, reason);
+        return;
+      }
+      void loadMessagesForThread(threadId, reason, { silent: true });
+    },
+    [loadMessagesForThread, scheduleCoalescedHistoryRefresh],
+  );
+
   // Flush any history-view invalidation deferred while the chat tab was hidden (e.g. Terminal/Files tab).
   useEffect(() => {
     if (!activeThreadId || !isChatTranscriptVisibleFor(activeThreadId)) return;
@@ -4796,12 +4810,12 @@ export function App() {
             livePlanRewritesRef.current = [];
             clearAwaitingTurnStart();
             markInputProjectionTurnIdle(threadKey);
-            void loadMessagesForThread(threadKey, 'maker:status-idle', { silent: true });
+            reconcileHistoryOnTurnEnd(threadKey, 'maker:status-idle');
           } else if (ev.type === 'done' || ev.type === 'error') {
             livePlanRewritesRef.current = [];
             clearAwaitingTurnStart();
             markInputProjectionTurnIdle(threadKey);
-            void loadMessagesForThread(threadKey, `maker:${ev.type}`, { silent: true });
+            reconcileHistoryOnTurnEnd(threadKey, `maker:${ev.type}`);
           }
         }
       }
@@ -4815,6 +4829,7 @@ export function App() {
     getNotificationContext,
     loadMessagesForThread,
     markInputProjectionTurnIdle,
+    reconcileHistoryOnTurnEnd,
     resolveThreadNotificationMeta,
     scheduleCoalescedHistoryRefresh,
     scheduleThreadsSync,
@@ -5114,31 +5129,29 @@ export function App() {
         runners,
       );
     }
-    return nonBuddyThreads.find((th) => th.id === activeThread.id)?.orcaWorkers ?? EMPTY_THREADS;
+    const synced = listSyncedWorkerThreads(activeThread.id, nonBuddyThreads);
+    return synced.length > 0 ? synced : EMPTY_THREADS;
   }, [activeThread, activeIsOrcaLead, orcaTeam.rosterLoaded, orcaTeam.workers, threadById, runners, nonBuddyThreads]);
   const sidebarThreads = useMemo(() => {
     if (!activeThread || !orcaTeam.rosterLoaded || statusMode !== 'active') return nonBuddyThreads;
-    let listed = false;
-    const next = nonBuddyThreads.map((th) => {
-      if (th.id !== activeThread.id) return th;
-      listed = true;
-      return attachOrcaWorkers(th, activeLeadWorkerThreads);
-    });
+    const listed = nonBuddyThreads.some((th) => th.id === activeThread.id);
     // A Lead opened from a link can be older than the pages of the list loaded so far. Its row
     // is the only way to its Workers, so it is listed while it is open.
-    if (
+    const appended =
       !listed &&
       activeLeadWorkerThreads.length > 0 &&
       activeThread.status === 'active' &&
-      !activeThread.isBuddyThread
-    ) {
-      // A Worker on another device was listed on its own while its Lead was not; it is a child row now.
-      const workerIds = new Set(activeLeadWorkerThreads.map((worker) => worker.id));
-      return [
-        ...next.filter((th) => !workerIds.has(th.id)),
-        attachOrcaWorkers(activeThread, activeLeadWorkerThreads),
-      ];
+      !activeThread.isBuddyThread;
+    if (!listed && !appended) return nonBuddyThreads;
+    // A Worker on another device is listed on its own while its Lead is offline or not loaded;
+    // under the Lead's row it is a child row, and only that.
+    const workerIds = new Set(activeLeadWorkerThreads.map((worker) => worker.id));
+    const next: UnifiedThread[] = [];
+    for (const th of nonBuddyThreads) {
+      if (th.id === activeThread.id) next.push(attachOrcaWorkers(th, activeLeadWorkerThreads));
+      else if (!workerIds.has(th.id)) next.push(th);
     }
+    if (appended) next.push(attachOrcaWorkers(activeThread, activeLeadWorkerThreads));
     return next;
   }, [activeThread, orcaTeam.rosterLoaded, statusMode, nonBuddyThreads, activeLeadWorkerThreads]);
   const orcaWorkerViewThread = useMemo(

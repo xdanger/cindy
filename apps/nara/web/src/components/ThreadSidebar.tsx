@@ -458,7 +458,7 @@ export function ThreadSidebar({
     const unreachable = worker.orcaWorkerState === 'unreachable' || !worker.executorOnline;
     const iconClass = [
       'nara-thread-icon-wrap',
-      worker.running ? 'running' : '',
+      worker.running && !unreachable ? 'running' : '',
       worker.needsYou ? 'needs-you' : '',
       unreachable ? 'offline' : '',
     ]
@@ -506,10 +506,10 @@ export function ThreadSidebar({
           title={isMobile ? displayTitle : undefined}
         >
           <div className={iconClass}>
-            {worker.running ? (
-              <span className="nara-working-light" aria-hidden="true" />
-            ) : unreachable ? (
+            {unreachable ? (
               <WifiOff size={12} strokeWidth={1.85} />
+            ) : worker.running ? (
+              <span className="nara-working-light" aria-hidden="true" />
             ) : (
               <Diamond size={11} strokeWidth={1.75} />
             )}
@@ -707,7 +707,7 @@ export function ThreadSidebar({
         type="button"
         className={`nara-thread-row ${active ? 'active' : ''} ${isContextOpen ? 'context-open' : ''}`}
         aria-describedby={hoverShown ? threadHoverCardId(thread.id) : undefined}
-        aria-current={thread.id === selectedThreadId ? 'true' : undefined}
+        aria-current={active ? 'true' : undefined}
         onClick={() => {
           // The Worker asking for the user is out of sight under a collapsed Lead: go to it.
           if (attentionWorker) onSelectWorker?.(thread, attentionWorker);

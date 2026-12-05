@@ -372,6 +372,25 @@ export function buildRosterWorkerThreads(
 }
 
 /**
+ * A Lead's Workers as far as the synced thread list knows them: its child rows, and any Worker
+ * on another device that the list shows on its own because the Lead's device is offline or the
+ * Lead is not on the pages loaded so far.
+ */
+export function listSyncedWorkerThreads(
+  leadThreadId: string,
+  sidebarThreads: readonly UnifiedThread[],
+): UnifiedThread[] {
+  const children = sidebarThreads.find((thread) => thread.id === leadThreadId)?.orcaWorkers ?? [];
+  const onTheirOwn = sidebarThreads.filter(
+    (thread) =>
+      thread.status === 'active' &&
+      thread.orcaRemoteLead != null &&
+      resolveOrcaLeadThreadKeyForWorker(thread) === leadThreadId,
+  );
+  return [...children, ...onTheirOwn];
+}
+
+/**
  * The thread a `?worker=` route shows among a Lead's Worker threads: the one the roster names.
  *
  * Without a roster, and only when `leadUnreachable` says there is none to wait for, a synced

@@ -274,6 +274,7 @@ describe('Thread list keyboard navigation', () => {
     expect(threadRows()).toHaveLength(1);
     const foldedLead = threadRows()[0]!;
     expect(foldedLead.classList.contains('active')).toBe(true);
+    expect(foldedLead.getAttribute('aria-current')).toBe('true');
     expect(foldedLead.querySelector('.nara-thread-badge-dot.needs')).not.toBeNull();
     expect(localStorage.getItem('nara_orca_collapsed_leads')).toBe('["lead"]');
 
