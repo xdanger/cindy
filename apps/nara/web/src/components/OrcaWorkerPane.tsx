@@ -136,7 +136,7 @@ export function OrcaWorkerPane({
   leadThread,
   worker,
   workerThread,
-  loading,
+  pending,
   threadById,
   runners,
   controllerOnline,
@@ -158,7 +158,8 @@ export function OrcaWorkerPane({
   worker: OrcaTeamWorker | null;
   /** Null until the route's Worker is found on the team. */
   workerThread: UnifiedThread | null;
-  loading: boolean;
+  /** Why `workerThread` is still null: the team is on its way, could not be fetched, or cannot be asked. */
+  pending: 'loading' | 'unavailable' | 'offline';
   threadById: ReadonlyMap<string, UnifiedThread>;
   runners: readonly RunnerDevice[];
   controllerOnline: boolean;
@@ -250,7 +251,7 @@ export function OrcaWorkerPane({
             <div className={isMobile ? 'nara-mobile-topbar-left' : 'nara-tabbar-leading'}>{header}</div>
           </header>
           <div className="nara-orca-empty" role="status">
-            {loading || (controllerOnline && leadThread.executorOnline) ? (
+            {pending === 'loading' ? (
               <>
                 <span className="nara-spin" aria-hidden="true">
                   <Loader2 size={15} />
@@ -260,7 +261,9 @@ export function OrcaWorkerPane({
             ) : (
               <>
                 <WifiOff size={15} aria-hidden="true" />
-                <span>{t('orca.panel.workerOffline')}</span>
+                <span>
+                  {t(pending === 'offline' ? 'orca.panel.workerOffline' : 'orca.panel.workerUnavailable')}
+                </span>
               </>
             )}
           </div>
@@ -328,6 +331,7 @@ export function OrcaWorkerPane({
           onArchiveToggle={async () => {
             if (canManage && worker) setConfirmArchiveWorker(worker);
           }}
+          archiveDisabled={!canManage}
           onResolveInteraction={workerSession.onResolveInteraction}
           // The Lead is the conversation this one is shown in place of.
           onOpenMessageSender={(thread, sender) =>

@@ -1067,6 +1067,7 @@ const zhTW: MessageCatalog = {
   'orca.panel.title': "協同",
   'orca.panel.loading': "正在載入 Worker…",
   'orca.panel.workerOffline': "Worker 所在裝置已離線",
+  'orca.panel.workerUnavailable': "無法載入此 Worker",
   'orca.action.start': "開啟協同",
   'orca.action.stop': "結束協同",
   'orca.action.stopConfirmTitle': "結束協同？",

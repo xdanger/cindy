@@ -1069,6 +1069,7 @@ const zhCN: MessageCatalog = {
   'orca.panel.title': "协同",
   'orca.panel.loading': "正在加载 Worker…",
   'orca.panel.workerOffline': "Worker 所在设备已离线",
+  'orca.panel.workerUnavailable': "无法加载此 Worker",
   'orca.action.start': "开启协同",
   'orca.action.stop': "结束协同",
   'orca.action.stopConfirmTitle': "结束协同？",

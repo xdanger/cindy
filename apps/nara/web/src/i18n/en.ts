@@ -1067,6 +1067,7 @@ export const en = {
   'orca.panel.title': "Collaboration",
   'orca.panel.loading': "Loading Workers…",
   'orca.panel.workerOffline': "Worker device is offline",
+  'orca.panel.workerUnavailable': "Couldn't load this Worker",
   'orca.action.start': "Start Collaboration",
   'orca.action.stop': "End Collaboration",
   'orca.action.stopConfirmTitle': "End collaboration?",

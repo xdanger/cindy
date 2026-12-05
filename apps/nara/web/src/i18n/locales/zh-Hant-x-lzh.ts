@@ -1067,6 +1067,7 @@ const zhHantLzh: MessageCatalog = {
   'orca.panel.title': "協同",
   'orca.panel.loading': "方載 Worker…",
   'orca.panel.workerOffline': "Worker 所在之機已離線",
+  'orca.panel.workerUnavailable': "此 Worker 未能載",
   'orca.action.start': "啟協同",
   'orca.action.stop': "罷協同",
   'orca.action.stopConfirmTitle': "罷此協同乎？",

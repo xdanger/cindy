@@ -1067,6 +1067,7 @@ const es: MessageCatalog = {
   'orca.panel.title': "Colaboración",
   'orca.panel.loading': "Cargando Workers…",
   'orca.panel.workerOffline': "El dispositivo del Worker está sin conexión",
+  'orca.panel.workerUnavailable': "No se pudo cargar este Worker",
   'orca.action.start': "Iniciar colaboración",
   'orca.action.stop': "Finalizar colaboración",
   'orca.action.stopConfirmTitle': "¿Finalizar la colaboración?",

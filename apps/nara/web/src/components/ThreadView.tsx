@@ -934,6 +934,7 @@ export function ThreadView({
   onRetryPendingCreation,
   onDismissPendingCreation,
   onArchiveToggle,
+  archiveDisabled,
   onResolveInteraction,
   threadSchedules,
   onToggleSchedulePause,
@@ -1046,6 +1047,8 @@ export function ThreadView({
   onRetryPendingCreation?: () => void;
   onDismissPendingCreation?: () => void;
   onArchiveToggle: () => Promise<void>;
+  /** Archiving is not possible right now; the action stays in place, disabled. */
+  archiveDisabled?: boolean;
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
   threadSchedules?: readonly UnifiedSchedule[];
   onToggleSchedulePause?: (schedule: UnifiedSchedule) => Promise<void>;
@@ -4616,6 +4619,7 @@ export function ThreadView({
               <button
                 type="button"
                 className="nara-icon-btn nara-mobile-icon-btn"
+                disabled={archiveDisabled}
                 onClick={() => void onArchiveToggle()}
                 title={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
                 aria-label={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
@@ -4696,6 +4700,7 @@ export function ThreadView({
             <button
               type="button"
               className="nara-icon-btn"
+              disabled={archiveDisabled}
               onClick={() => void onArchiveToggle()}
               title={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
               aria-label={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}

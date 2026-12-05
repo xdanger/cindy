@@ -233,7 +233,7 @@ describe('Thread list keyboard navigation', () => {
       title: 'Ship the tree',
       orcaRole: 'lead',
       needsYou: true,
-      orcaLeadOwn: { running: false, needsYou: false },
+      orcaLeadOwn: { running: false, needsYou: false, waitingOn: 'none', pendingInteractionCount: 0 },
       orcaAttentionWorkerId: 'w-2',
       orcaWorkers: [idle, waiting],
     });

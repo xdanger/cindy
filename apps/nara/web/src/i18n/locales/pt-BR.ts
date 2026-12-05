@@ -1067,6 +1067,7 @@ const ptBR: MessageCatalog = {
   'orca.panel.title': "Colaboração",
   'orca.panel.loading': "Carregando Workers…",
   'orca.panel.workerOffline': "O dispositivo do Worker está offline",
+  'orca.panel.workerUnavailable': "Não foi possível carregar este Worker",
   'orca.action.start': "Iniciar colaboração",
   'orca.action.stop': "Encerrar colaboração",
   'orca.action.stopConfirmTitle': "Encerrar colaboração?",

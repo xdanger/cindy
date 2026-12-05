@@ -1067,6 +1067,7 @@ const ko: MessageCatalog = {
   'orca.panel.title': "협업",
   'orca.panel.loading': "Worker 불러오는 중…",
   'orca.panel.workerOffline': "Worker 기기가 오프라인입니다",
+  'orca.panel.workerUnavailable': "이 Worker를 불러올 수 없습니다",
   'orca.action.start': "협업 시작",
   'orca.action.stop': "협업 종료",
   'orca.action.stopConfirmTitle': "협업을 종료할까요?",

@@ -137,6 +137,7 @@ import type { OrcaWorkerModalMode } from './components/OrcaWorkerModal';
 import { orcaWorkerSlotState } from '@cindy/maker-shared/orca-team';
 import { OrcaLeadMenu } from './components/OrcaLeadMenu';
 import {
+  attachOrcaWorkers,
   buildRosterWorkerThreads,
   isOrcaLeadThread,
   isOrcaWorkerThread,
@@ -1695,7 +1696,8 @@ export function App() {
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
-  const getViewedThreadId = useCallback((): string | null => {
+  // The thread whose chat the route puts in the main pane, shown or not.
+  const getRouteChatThreadId = useCallback((): string | null => {
     const cur = routeRef.current;
     let candidateId: string | null = null;
     if (cur.kind === 'threads') {
@@ -1710,6 +1712,18 @@ export function App() {
     if (tabsEntry && tabsEntry.activeTabId !== THREAD_CHAT_TAB_ID) return null;
     return candidateId;
   }, []);
+  // Updated later in render: the Lead whose Worker is shown in its place, and that Worker's thread.
+  const orcaWorkerViewRef = useRef<{ leadThreadId: string; workerThreadId: string | null } | null>(
+    null,
+  );
+  // The conversation on screen. With a Worker shown in place of its Lead that is the Worker:
+  // the Lead stays mounted underneath but is not being read.
+  const getViewedThreadId = useCallback((): string | null => {
+    const routeThreadId = getRouteChatThreadId();
+    const workerView = orcaWorkerViewRef.current;
+    if (workerView && workerView.leadThreadId === routeThreadId) return workerView.workerThreadId;
+    return routeThreadId;
+  }, [getRouteChatThreadId]);
 
   const syncActiveAttentionSnapshot = useCallback(
     (items: readonly UnifiedThread[], buddyList?: readonly BuddyProfile[]) => {
@@ -1925,7 +1939,8 @@ export function App() {
 
   useEffect(() => {
     const gate = readReceiptGateRef.current;
-    const viewedId = getViewedThreadId();
+    // The Lead's visit carries on under a Worker's conversation; being hidden holds its receipt back.
+    const viewedId = getRouteChatThreadId();
     // Scrolled up or covered by the mobile drawer / a Worker's conversation, the latest reply is not what the user sees.
     const scroller =
       document.querySelector<HTMLElement>('.nara-thread-primary-pane .nara-thread-scroll') ??
@@ -2007,7 +2022,7 @@ export function App() {
     route,
     activeThreadId,
     threadTabsByThread,
-    getViewedThreadId,
+    getRouteChatThreadId,
     hasRenderedMessages,
     loadingMessages,
     historyLoadsRev,
@@ -5098,11 +5113,23 @@ export function App() {
   }, [activeThread, activeIsOrcaLead, orcaTeam.rosterLoaded, orcaTeam.workers, threadById, runners, nonBuddyThreads]);
   const sidebarThreads = useMemo(() => {
     if (!activeThread || !orcaTeam.rosterLoaded || statusMode !== 'active') return nonBuddyThreads;
-    return nonBuddyThreads.map((th) =>
-      th.id === activeThread.id
-        ? { ...th, orcaWorkers: activeLeadWorkerThreads, orcaWorkerCount: activeLeadWorkerThreads.length }
-        : th,
-    );
+    let listed = false;
+    const next = nonBuddyThreads.map((th) => {
+      if (th.id !== activeThread.id) return th;
+      listed = true;
+      return attachOrcaWorkers(th, activeLeadWorkerThreads);
+    });
+    // A Lead opened from a link can be older than the pages of the list loaded so far. Its row
+    // is the only way to its Workers, so it is listed while it is open.
+    if (
+      !listed &&
+      activeLeadWorkerThreads.length > 0 &&
+      activeThread.status === 'active' &&
+      !activeThread.isBuddyThread
+    ) {
+      next.push(attachOrcaWorkers(activeThread, activeLeadWorkerThreads));
+    }
+    return next;
   }, [activeThread, orcaTeam.rosterLoaded, statusMode, nonBuddyThreads, activeLeadWorkerThreads]);
   const orcaWorkerViewThread = useMemo(
     () =>
@@ -5112,13 +5139,33 @@ export function App() {
             activeLeadWorkerThreads,
             orcaTeam.selectedWorker,
             routeWorkerIdForActiveThread,
+            !orcaTeam.rosterLoaded && !orcaLeadOnline,
           )
         : null,
-    [orcaWorkerViewOpen, activeThread, activeLeadWorkerThreads, orcaTeam.selectedWorker, routeWorkerIdForActiveThread],
+    [
+      orcaWorkerViewOpen,
+      activeThread,
+      activeLeadWorkerThreads,
+      orcaTeam.selectedWorker,
+      orcaTeam.rosterLoaded,
+      orcaLeadOnline,
+      routeWorkerIdForActiveThread,
+    ],
   );
+  const orcaWorkerViewThreadId = orcaWorkerViewThread?.id ?? null;
+  orcaWorkerViewRef.current =
+    orcaWorkerViewOpen && activeThread
+      ? { leadThreadId: activeThread.id, workerThreadId: orcaWorkerViewThreadId }
+      : null;
+  useEffect(() => {
+    if (orcaWorkerViewThreadId && document.visibilityState === 'visible') {
+      void closeThreadNotifications(orcaWorkerViewThreadId);
+    }
+  }, [orcaWorkerViewThreadId]);
 
   // A `?worker=` that names nobody on the team, such as a Worker archived since the link was
-  // made, falls back to the Lead, after one fresh look at the roster in case it is stale here.
+  // made, falls back to the Lead. The roster here may be the stale one, so that waits for a
+  // roster asked for after the link was opened; a request that fails leaves the link alone.
   const unresolvedWorkerRouteKey =
     orcaWorkerViewOpen &&
     activeThread &&
@@ -5128,22 +5175,41 @@ export function App() {
     orcaLeadOnline
       ? `${activeThread.id}::${routeWorkerIdForActiveThread}`
       : null;
-  const [recheckedWorkerRouteKey, setRecheckedWorkerRouteKey] = useState<string | null>(null);
+  const [missingWorkerRouteKey, setMissingWorkerRouteKey] = useState<string | null>(null);
+  const recheckingWorkerRouteKeyRef = useRef<string | null>(null);
   const refreshOrcaWorkers = orcaTeam.refreshWorkers;
+  const orcaRosterWorkers = orcaTeam.workers;
   useEffect(() => {
-    if (!unresolvedWorkerRouteKey) return;
-    if (recheckedWorkerRouteKey === unresolvedWorkerRouteKey) {
+    if (!unresolvedWorkerRouteKey) {
+      recheckingWorkerRouteKeyRef.current = null;
+      setMissingWorkerRouteKey(null);
+      return;
+    }
+    if (missingWorkerRouteKey === unresolvedWorkerRouteKey) {
       syncActiveThreadWorkerInUrl(null);
       return;
     }
-    let cancelled = false;
-    void refreshOrcaWorkers().finally(() => {
-      if (!cancelled) setRecheckedWorkerRouteKey(unresolvedWorkerRouteKey);
+    // One look per link; after a failed one, the next roster to arrive (`orcaRosterWorkers`) looks again.
+    if (recheckingWorkerRouteKeyRef.current === unresolvedWorkerRouteKey) return;
+    recheckingWorkerRouteKeyRef.current = unresolvedWorkerRouteKey;
+    const key = unresolvedWorkerRouteKey;
+    void refreshOrcaWorkers().then((ok) => {
+      if (ok) setMissingWorkerRouteKey(key);
+      else if (recheckingWorkerRouteKeyRef.current === key) recheckingWorkerRouteKeyRef.current = null;
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [unresolvedWorkerRouteKey, recheckedWorkerRouteKey, refreshOrcaWorkers, syncActiveThreadWorkerInUrl]);
+  }, [
+    unresolvedWorkerRouteKey,
+    missingWorkerRouteKey,
+    orcaRosterWorkers,
+    refreshOrcaWorkers,
+    syncActiveThreadWorkerInUrl,
+  ]);
+  // Why the route's Worker is not on screen yet.
+  const orcaWorkerPending: 'loading' | 'unavailable' | 'offline' = !orcaLeadOnline
+    ? 'offline'
+    : orcaTeam.rosterFailed
+      ? 'unavailable'
+      : 'loading';
 
   const orcaAtWorkerLimit =
     orcaWorkerSlotState(orcaTeam.workers, orcaTeam.settings) === 'hard';
@@ -8225,7 +8291,7 @@ export function App() {
                   leadThread={activeThread}
                   worker={orcaTeam.selectedWorker}
                   workerThread={orcaWorkerViewThread}
-                  loading={orcaTeam.loading}
+                  pending={orcaWorkerPending}
                   threadById={threadById}
                   runners={runners}
                   controllerOnline={controller?.status === 'online'}

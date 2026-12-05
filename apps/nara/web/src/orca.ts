@@ -148,30 +148,43 @@ export function projectSidebarThreadsWithOrca(
       continue;
     }
 
-    const anyWorkerRunning = boundWorkers.some((w) => w.running);
-    const attentionWorker = boundWorkers.find((w) => w.needsYou) ?? null;
-    const extraPending = boundWorkers.reduce(
-      (sum, w) => sum + (w.pendingInteractionCount || 0),
-      0,
+    result.push(
+      attachOrcaWorkers(t, boundWorkers, Math.max(t.orcaWorkerCount ?? 0, boundWorkers.length)),
     );
-
-    result.push({
-      ...t,
-      running: t.running || anyWorkerRunning,
-      needsYou: t.needsYou || Boolean(attentionWorker),
-      waitingOn:
-        t.needsYou || attentionWorker
-          ? 'user'
-          : t.waitingOn,
-      pendingInteractionCount: t.pendingInteractionCount + extraPending,
-      orcaWorkerCount: Math.max(t.orcaWorkerCount ?? 0, boundWorkers.length),
-      orcaAttentionWorkerId: attentionWorker ? attentionWorker.sessionId : null,
-      orcaWorkers: boundWorkers,
-      orcaLeadOwn: { running: t.running, needsYou: t.needsYou },
-    });
   }
 
   return result;
+}
+
+/**
+ * A Lead row carrying `workers` as its child rows, with their state summed onto it. Whatever
+ * list the Lead's rows are drawn from is the list its own running / needs-you state reflects.
+ */
+export function attachOrcaWorkers(
+  lead: UnifiedThread,
+  workers: UnifiedThread[],
+  workerCount: number = workers.length,
+): UnifiedThread {
+  const own = lead.orcaLeadOwn ?? {
+    running: lead.running,
+    needsYou: lead.needsYou,
+    waitingOn: lead.waitingOn,
+    pendingInteractionCount: lead.pendingInteractionCount,
+  };
+  const attentionWorker = workers.find((w) => w.needsYou) ?? null;
+  return {
+    ...lead,
+    running: own.running || workers.some((w) => w.running),
+    needsYou: own.needsYou || Boolean(attentionWorker),
+    waitingOn: own.needsYou || attentionWorker ? 'user' : own.waitingOn,
+    pendingInteractionCount:
+      own.pendingInteractionCount +
+      workers.reduce((sum, w) => sum + (w.pendingInteractionCount || 0), 0),
+    orcaWorkerCount: workerCount,
+    orcaAttentionWorkerId: attentionWorker ? attentionWorker.sessionId : null,
+    orcaWorkers: workers,
+    orcaLeadOwn: own,
+  };
 }
 
 /**
@@ -359,22 +372,26 @@ export function buildRosterWorkerThreads(
 }
 
 /**
- * The thread a `?worker=` route shows among a Lead's Worker threads: the roster's match when the
- * roster has one, otherwise the Worker thread with that session, which is all a browser that
- * cannot reach the Lead's device has to go on.
+ * The thread a `?worker=` route shows among a Lead's Worker threads: the one the roster names.
+ *
+ * Without a roster, a synced Worker thread with that session stands in only when
+ * `trustSyncedThreads` says the Lead's device cannot be asked. The Lead keeps a session of its
+ * own for a Worker that runs on another device, and only the roster tells that one apart from
+ * the conversation itself, so while the roster is on its way there is nothing to show yet.
  */
 export function resolveWorkerViewThread(
   leadThread: Pick<UnifiedThread, 'executorId'>,
   workerThreads: readonly UnifiedThread[],
   selectedWorker: OrcaTeamWorker | null,
   requestedWorkerId: string | null | undefined,
+  trustSyncedThreads: boolean,
 ): UnifiedThread | null {
   if (selectedWorker) {
     const key = resolveWorkerThreadKey(leadThread.executorId, selectedWorker);
     return workerThreads.find((thread) => thread.id === key) ?? null;
   }
   const req = requestedWorkerId?.trim();
-  if (!req) return null;
+  if (!req || !trustSyncedThreads) return null;
   return workerThreads.find((thread) => thread.sessionId === req) ?? null;
 }
 

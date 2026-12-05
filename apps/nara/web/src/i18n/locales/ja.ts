@@ -1067,6 +1067,7 @@ const ja: MessageCatalog = {
   'orca.panel.title': "協調",
   'orca.panel.loading': "Worker を読み込み中…",
   'orca.panel.workerOffline': "Worker のデバイスはオフラインです",
+  'orca.panel.workerUnavailable': "この Worker を読み込めませんでした",
   'orca.action.start': "協調を開始",
   'orca.action.stop': "協調を終了",
   'orca.action.stopConfirmTitle': "協調を終了しますか？",

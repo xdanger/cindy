@@ -6,6 +6,8 @@
  *   so navigating directly from Lead A to Lead B never leaks A's workers or routes messages
  *   to the wrong team.
  * - Roster fetches coalesce to at most one in-flight RPC per Lead plus one trailing refresh.
+ *   Nothing retries a failed one on a timer; the next roster event, reconnect, or Worker the
+ *   user opens asks again.
  * - The Worker on screen is the one the `?worker=` route names, and only that one; a mutation
  *   moves the route after the roster that contains its Worker has arrived.
  * - `done` acknowledgements fire only when that Worker AND the browser tab are foreground-visible.
@@ -32,9 +34,12 @@ export interface UseOrcaTeamResult {
   loading: boolean;
   /** The host has answered for this Lead, so `workers` is its team and not just "not known yet". */
   rosterLoaded: boolean;
+  /** The last roster request for this Lead failed, so what is shown may be out of date. */
+  rosterFailed: boolean;
   settings: OrcaCollaborationSettings;
   selectedWorker: OrcaTeamWorker | null;
-  refreshWorkers: () => Promise<void>;
+  /** Resolves true once a roster requested after this call has arrived. */
+  refreshWorkers: () => Promise<boolean>;
   enableTeam: (targetLeadThreadId: string, options: OrcaEnableTeamOptions) => Promise<OrcaTeamMutationResult>;
   disableTeam: (targetLeadThreadId: string) => Promise<void>;
   createWorker: (targetLeadThreadId: string, options: OrcaCreateWorkerOptions) => Promise<OrcaTeamMutationResult>;
@@ -71,6 +76,7 @@ export function useOrcaTeam({
     list: [],
   });
   const [loadingLeadId, setLoadingLeadId] = useState<string | null>(null);
+  const [failedLeadId, setFailedLeadId] = useState<string | null>(null);
   const [settingsState, setSettingsState] = useState<{
     executorId: string | null;
     value: OrcaCollaborationSettings;
@@ -82,7 +88,7 @@ export function useOrcaTeam({
 
   const leadIdRef = useRef<string | null>(leadThreadId);
   leadIdRef.current = leadThreadId;
-  const inFlightRefreshRef = useRef<Map<string, Promise<OrcaTeamWorker[]>>>(new Map());
+  const inFlightRefreshRef = useRef<Map<string, Promise<boolean>>>(new Map());
   const trailingRefreshRef = useRef<Set<string>>(new Set());
   const ackedDoneRef = useRef<Set<string>>(new Set());
   const focusedKeyRef = useRef<string | null>(null);
@@ -95,7 +101,7 @@ export function useOrcaTeam({
   }, []);
 
   const fetchWorkersCoalesced = useCallback(
-    async (targetLeadId: string, opts?: { silent?: boolean }): Promise<OrcaTeamWorker[]> => {
+    async (targetLeadId: string, opts?: { silent?: boolean }): Promise<boolean> => {
       const existing = inFlightRefreshRef.current.get(targetLeadId);
       if (existing) {
         trailingRefreshRef.current.add(targetLeadId);
@@ -106,13 +112,12 @@ export function useOrcaTeam({
         setLoadingLeadId(targetLeadId);
       }
 
-      const run = (async (): Promise<OrcaTeamWorker[]> => {
-        let latestList: OrcaTeamWorker[] = [];
+      const run = (async (): Promise<boolean> => {
+        let ok = false;
         try {
           do {
             trailingRefreshRef.current.delete(targetLeadId);
             const list = await api.listOrcaWorkers(targetLeadId);
-            latestList = list;
             if (leadIdRef.current === targetLeadId) {
               setRoster({ leadThreadId: targetLeadId, list });
             }
@@ -120,14 +125,16 @@ export function useOrcaTeam({
             trailingRefreshRef.current.has(targetLeadId) &&
             leadIdRef.current === targetLeadId
           );
+          ok = true;
         } catch {
           // Keep existing scoped state on transient network failure
         } finally {
           inFlightRefreshRef.current.delete(targetLeadId);
           trailingRefreshRef.current.delete(targetLeadId);
           setLoadingLeadId((prev) => (prev === targetLeadId ? null : prev));
+          setFailedLeadId((prev) => (ok ? (prev === targetLeadId ? null : prev) : targetLeadId));
         }
-        return latestList;
+        return ok;
       })();
 
       inFlightRefreshRef.current.set(targetLeadId, run);
@@ -147,6 +154,7 @@ export function useOrcaTeam({
       : DEFAULT_ORCA_COLLABORATION_SETTINGS;
   const loading = Boolean(isLead && leadThreadId && loadingLeadId === leadThreadId);
   const rosterLoaded = Boolean(isLead && leadThreadId && roster.leadThreadId === leadThreadId);
+  const rosterFailed = Boolean(isLead && leadThreadId && failedLeadId === leadThreadId);
 
   // Reset selection & fetch when active Lead thread changes
   useEffect(() => {
@@ -171,6 +179,14 @@ export function useOrcaTeam({
         .catch(() => undefined);
     }
   }, [leadThreadId, leadExecutorId, isLead, leadOnline, fetchWorkersCoalesced, settingsState.executorId]);
+
+  // A Worker opened while the team is still unknown asks for it again: after a failed request
+  // nothing else would, and the Worker cannot be shown without it.
+  useEffect(() => {
+    if (!routeWorkerId || !leadThreadId || !isLead || !leadOnline || rosterLoaded) return;
+    if (inFlightRefreshRef.current.has(leadThreadId)) return;
+    void fetchWorkersCoalesced(leadThreadId);
+  }, [routeWorkerId, leadThreadId, isLead, leadOnline, rosterLoaded, fetchWorkersCoalesced]);
 
   // Silent coalesced refresh on `orca-workers-changed` or leader promotion
   useEffect(() => {
@@ -229,8 +245,8 @@ export function useOrcaTeam({
   }, [leadThreadId, workers]);
 
   const refreshWorkers = useCallback(async () => {
-    if (!leadThreadId || !isLead) return;
-    await fetchWorkersCoalesced(leadThreadId, { silent: true });
+    if (!leadThreadId || !isLead) return false;
+    return fetchWorkersCoalesced(leadThreadId, { silent: true });
   }, [leadThreadId, isLead, fetchWorkersCoalesced]);
 
   const enableTeam = useCallback(
@@ -300,6 +316,7 @@ export function useOrcaTeam({
     workers,
     loading,
     rosterLoaded,
+    rosterFailed,
     settings,
     selectedWorker,
     refreshWorkers,
