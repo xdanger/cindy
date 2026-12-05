@@ -131,6 +131,7 @@ import {
   EMPTY_PR_DETAILS,
   PR_DETAIL_PAGE,
   normalizePrDetail,
+  readPrDetailRows,
   type PrDetailKind,
   type PrDetails,
 } from '../prDetails';
@@ -7253,18 +7254,22 @@ export class BrowserNaraRuntime {
       const answers = await Promise.all(
         [...new Set(kinds)].map(async (kind) => {
           try {
-            const answer = await this.controller.invoke(parsed.executorId, 'git-context:github-read', [
-              {
-                method: 'get_pr_details',
-                args: {
-                  pr: { repo: `${pr.owner}/${pr.repo}`, number: pr.prNumber },
-                  kind,
-                  limit: PR_DETAIL_PAGE,
-                  ...(refresh ? { freshness: 'refresh' } : {}),
+            // The computer reads the whole kind once and hands it over a page at a time: only the
+            // first page may ask it to look afresh, or the later ones would not follow from it.
+            const rows = await readPrDetailRows((after) =>
+              this.controller.invoke(parsed.executorId, 'git-context:github-read', [
+                {
+                  method: 'get_pr_details',
+                  args: {
+                    pr: { repo: `${pr.owner}/${pr.repo}`, number: pr.prNumber },
+                    kind,
+                    limit: PR_DETAIL_PAGE,
+                    ...(after ? { after } : refresh ? { freshness: 'refresh' } : {}),
+                  },
                 },
-              },
-            ]);
-            return normalizePrDetail(pr, kind, answer);
+              ]),
+            );
+            return normalizePrDetail(pr, kind, rows);
           } catch {
             // An older computer, another account's task, or the link dropping: this kind is unknown.
             return {};

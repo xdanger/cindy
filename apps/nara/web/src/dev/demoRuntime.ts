@@ -104,7 +104,13 @@ import {
   demoThreadPrEntries,
 } from './demoWorkFold';
 import type { ThreadPrEntry } from '../prStatus';
-import { EMPTY_PR_DETAILS, normalizePrDetail, type PrDetailKind, type PrDetails } from '../prDetails';
+import {
+  EMPTY_PR_DETAILS,
+  normalizePrDetail,
+  readPrDetailRows,
+  type PrDetailKind,
+  type PrDetails,
+} from '../prDetails';
 import type { ProviderUsageDeviceRead } from '../net/providerUsageRead';
 import type { UsageOverview } from '../providerUsage';
 
@@ -3008,11 +3014,16 @@ export class DemoNaraRuntime {
     // Long enough to see the rows being waited for.
     await new Promise((resolve) => window.setTimeout(resolve, 700));
     const read = Math.max(0, (this.demoPrReads.get(threadId) ?? 1) - 1);
-    return Object.assign(
-      {},
-      EMPTY_PR_DETAILS,
-      ...kinds.map((kind) => normalizePrDetail(ref, kind, demoPrDetailAnswer(ref.prNumber, kind, read, Date.now()))),
-    ) as PrDetails;
+    const answers = await Promise.all(
+      kinds.map(async (kind) =>
+        normalizePrDetail(
+          ref,
+          kind,
+          await readPrDetailRows(async () => demoPrDetailAnswer(ref.prNumber, kind, read, Date.now())),
+        ),
+      ),
+    );
+    return Object.assign({}, EMPTY_PR_DETAILS, ...answers) as PrDetails;
   }
 
   async abortThread(threadId: string): Promise<null> {

@@ -387,7 +387,9 @@ describe('PrStatusPanel', () => {
 //   which cannot hover, must still reach the panel without being sent off to GitHub first.
 // Coverage gap: new panel; nothing covered when it opens or when it reads.
 // Minimal failing input: a pointer crossing a card for 100 ms opening its panel and reading; a
-//   second look ten seconds later reading again; a tap on a phone following the card's link.
+//   second look ten seconds later reading again; a tap on a phone following the card's link; a
+//   sweep along the row from an open panel reading every card it crosses; a push followed by a
+//   failed read listing the previous commit's checks; Tab from a focused card skipping its panel.
 // Tier: unit (fake timers, the device read replaced by a fake)
 describe('PrStatusPanel details', () => {
   let container: HTMLDivElement;
@@ -408,9 +410,11 @@ describe('PrStatusPanel details', () => {
       },
     };
   };
+  // The clock every test here starts from, so a running check's elapsed time is exact.
+  const T0 = Date.UTC(2026, 11, 4, 10);
   const details: PrDetails = {
     checks: [
-      { id: 'c1', name: 'Review bot', state: 'running', startedAt: Date.now() - 125_000 },
+      { id: 'c1', name: 'Review bot', state: 'running', startedAt: T0 - 125_000 },
       { id: 'c2', name: 'CI / check', state: 'passed', startedAt: 0, completedAt: 76_000, url: 'https://github.com/acme/app/actions/runs/1' },
       { id: 'c3', name: 'CI / lint', state: 'passed', startedAt: 0, completedAt: 44_000 },
     ],
@@ -444,7 +448,7 @@ describe('PrStatusPanel details', () => {
   beforeEach(() => {
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     localStorage.setItem('nara_locale', 'en');
-    vi.useFakeTimers();
+    vi.useFakeTimers({ now: T0 });
     clearThreadPrStatusCache();
     getPrDetails.mockReset();
     getPrDetails.mockResolvedValue(details);
@@ -542,6 +546,96 @@ describe('PrStatusPanel details', () => {
     // The computer's cached answer would predate the change.
     expect(getPrDetails.mock.calls[1]![3]).toBe(true);
     expect(panel()!.querySelector('.nara-pr-pop-value')!.textContent).toBe('3/3');
+
+    // A status read that looks the same (a queued check started) is still the cue to look again
+    // once the details are over a minute old, without asking the computer to bypass its cache.
+    const same = { checks: { total: 3, failed: 0, passed: 3, pending: 0, skipped: 0 } };
+    await advance(30_000);
+    render([open(same)]);
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(2);
+    await advance(31_000);
+    render([open(same)]);
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(3);
+    expect(getPrDetails.mock.calls[2]![3]).toBe(false);
+
+    // A push, and the read that follows fails: the rows held are the previous commit's and go.
+    getPrDetails.mockRejectedValue(new Error('offline'));
+    render([open({ ...same, headSha: 'f00d' })]);
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(4);
+    expect(panel()!.querySelector('.nara-pr-pop-check')).toBeNull();
+    expect(panel()!.querySelector('.nara-pr-pop-note')!.textContent).toBe('Passed 3');
+  });
+
+  it('reads nothing for cards the pointer only crosses on its way from an open panel', async () => {
+    const first = open();
+    const second: ThreadPrEntry = { ref: { ...first.ref, id: 'r2', prNumber: 8 } as SessionPrRef, status: first.status };
+    const third: ThreadPrEntry = { ref: { ...first.ref, id: 'r3', prNumber: 9 } as SessionPrRef, status: first.status };
+    render([first, second, third]);
+    const cards = () => [...container.querySelectorAll<HTMLElement>('.nara-pr-card')];
+    pointer(cards()[0]!, 'pointerover');
+    await advance(400);
+    expect(getPrDetails).toHaveBeenCalledTimes(1);
+
+    // Across the second card to the third: each panel shows at once, but only the one rested on reads.
+    pointer(cards()[0]!, 'pointerout');
+    pointer(cards()[1]!, 'pointerover');
+    await advance(80);
+    expect(panel()!.getAttribute('aria-label')).toContain('#8');
+    pointer(cards()[1]!, 'pointerout');
+    pointer(cards()[2]!, 'pointerover');
+    await advance(150);
+    expect(getPrDetails).toHaveBeenCalledTimes(1);
+    await advance(100);
+    expect(getPrDetails).toHaveBeenCalledTimes(2);
+    expect(getPrDetails.mock.calls[1]![1]).toEqual(third.ref);
+  });
+
+  it('carries Tab from a focused card into its panel and back out, and Escape back to the card', async () => {
+    render([open()]);
+    const after = document.createElement('button');
+    container.appendChild(after);
+    const key = (el: Element, init: KeyboardEventInit) => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      act(() => {
+        el.dispatchEvent(event);
+      });
+      return event;
+    };
+    act(() => card().focus());
+    expect(panel()).not.toBeNull();
+    await advance(250);
+    expect(getPrDetails).toHaveBeenCalledTimes(1);
+
+    const links = [...panel()!.querySelectorAll<HTMLAnchorElement>('a[href]')];
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      'https://github.com/acme/app/pull/7',
+      'https://github.com/acme/app/actions/runs/1',
+    ]);
+    expect(key(card(), { key: 'Tab' }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(links[0]);
+    await advance(500);
+    expect(panel()).not.toBeNull();
+    // Back from the first link stops on the card; on from the last one leaves from the card, so
+    // the key itself moves to what follows it.
+    expect(key(links[0]!, { key: 'Tab', shiftKey: true }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(card());
+    expect(panel()).not.toBeNull();
+    act(() => links[1]!.focus());
+    expect(key(links[1]!, { key: 'Tab' }).defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(card());
+    act(() => after.focus());
+    await advance(200);
+    expect(panel()).toBeNull();
+
+    act(() => card().focus());
+    key(card(), { key: 'Tab' });
+    expect(panel()!.contains(document.activeElement)).toBe(true);
+    key(document.activeElement!, { key: 'Escape' });
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(card());
   });
 
   it('opens on a tap instead of leaving, since a touch cannot hover; a mouse click still leaves', async () => {
@@ -576,6 +670,18 @@ describe('PrStatusPanel details', () => {
     expect(getPrDetails).toHaveBeenCalledTimes(1);
     pointer(card(), 'pointerout');
     await advance(300);
+    // It is asked again after twenty seconds, for a merged request as for an open one.
+    render([open({ status: 'merged' })]);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails).toHaveBeenCalledTimes(2);
+    pointer(card(), 'pointerout');
+    await advance(21_000);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails).toHaveBeenCalledTimes(3);
+    pointer(card(), 'pointerout');
+    await advance(300);
 
     const mr = open();
     render([{ ref: { ...mr.ref, provider: 'gitlab', host: 'gitlab.com' } as SessionPrRef, status: { ...(mr.status as Ok), provider: 'gitlab', host: 'gitlab.com' } }]);
@@ -584,6 +690,6 @@ describe('PrStatusPanel details', () => {
     expect(panel()!.querySelector('.nara-pr-pop-title')!.getAttribute('href')).toBe(
       'https://gitlab.com/acme/app/-/merge_requests/7',
     );
-    expect(getPrDetails).toHaveBeenCalledTimes(1);
+    expect(getPrDetails).toHaveBeenCalledTimes(3);
   });
 });

@@ -3863,7 +3863,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
     //   answer, must not be asked at all.
     // Coverage gap: new runtime method; nothing covered what it sends.
     // Minimal failing input: `pr` sent as an identity object instead of `{ repo, number }` (rejected
-    //   as INVALID_PR); a thrown checks read leaving the reviewers unread.
+    //   as INVALID_PR); a thrown checks read leaving the reviewers unread; a second page asked for
+    //   with `freshness: 'refresh'`, which makes the computer read again and reject the cursor.
     // Tier: unit
     it('reads a request’s details as one GitHub read per kind and keeps the kinds that answered', async () => {
       const sharedIdb = createSharedInMemoryIdb();
@@ -3907,6 +3908,25 @@ describe('BrowserNaraRuntime & review regressions', () => {
         kind: 'reviews',
         limit: 100,
       });
+
+      // More reviews than one answer holds: the rest is asked for by cursor, and a later verdict
+      // on the second page is the one that counts.
+      invokeCalls.length = 0;
+      vi.mocked(rt.controller.invoke).mockImplementation(async (deviceId, channel, args = []) => {
+        invokeCalls.push({ deviceId, channel, args });
+        const review = (id: string, state: string, at: string) => ({ id, state, submittedAt: at, author: { login: 'mia' } });
+        return (args[0] as { args: { after?: string } }).args.after
+          ? { ok: true, items: [review('r2', 'CHANGES_REQUESTED', '2026-12-04T11:00:00Z')], has_more: false, next_cursor: 'c2' }
+          : { ok: true, items: [review('r1', 'APPROVED', '2026-12-04T10:00:00Z')], has_more: true, next_cursor: 'c1' };
+      });
+      expect(await rt.getPrDetails('dev-1::s1', ref, ['reviews'], true)).toEqual({
+        checks: null,
+        reviewers: [{ login: 'mia', verdict: 'changesRequested' }],
+      });
+      expect(invokeCalls.map((call) => (call.args[0] as { args: object }).args)).toEqual([
+        { pr: { repo: 'acme/app', number: 7 }, kind: 'reviews', limit: 100, freshness: 'refresh' },
+        { pr: { repo: 'acme/app', number: 7 }, kind: 'reviews', limit: 100, after: 'c1' },
+      ]);
 
       invokeCalls.length = 0;
       expect(

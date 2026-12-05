@@ -4,11 +4,20 @@
 //   repository, never wherever the computer's answer points (the card's own rule).
 // Coverage gap: new module; nothing covered how GitHub's rows become the panel's rows.
 // Minimal failing input: a CANCELLED run listed as running; a superseded run listed beside its
-//   re-run; a check whose `detailsUrl` is another site becoming a link; a later plain comment
-//   wiping out an approval.
+//   re-run; a failed run hidden because another workflow of the same name ran later; a check
+//   whose `detailsUrl` is another site becoming a link; a later plain comment wiping out an
+//   approval; the first hundred rows of more, or rows the computer could only partly read, shown
+//   as the whole list.
 // Tier: unit (pure functions)
 import { describe, expect, it } from 'vitest';
-import { normalizePrChecks, normalizePrDetail, normalizePrReviewers, prRepoUrl } from './prDetails';
+import {
+  currentPrChecks,
+  normalizePrChecks,
+  normalizePrDetail,
+  normalizePrReviewers,
+  prRepoUrl,
+  readPrDetailRows,
+} from './prDetails';
 
 const ref = { owner: 'Acme', repo: 'app', prNumber: 7 };
 
@@ -73,18 +82,34 @@ describe('normalizePrChecks', () => {
     expect(checks.find((check) => check.name === 'CI')!.startedAt).toBeUndefined();
   });
 
-  it('keeps only the newest run of a job that was run again, and every job of a matrix', () => {
+  it('leaves out an earlier run of a job run again, keeps every job of a matrix, and hides nothing the card counts', () => {
+    const suite = (id: string, workflow: string | null) => ({
+      id,
+      workflowRun: workflow ? { workflow: { name: workflow } } : null,
+    });
     const checks = normalizePrChecks(ref, [
-      run('unit', 'COMPLETED', 'CANCELLED', { databaseId: 10, checkSuite: { id: 'old', workflowRun: { workflow: { name: 'CI' } } } }),
-      run('unit', 'IN_PROGRESS', null, { databaseId: 20, checkSuite: { id: 'new', workflowRun: { workflow: { name: 'CI' } } } }),
+      run('unit', 'COMPLETED', 'CANCELLED', { databaseId: 10, checkSuite: suite('old', 'CI') }),
+      run('unit', 'IN_PROGRESS', null, { databaseId: 20, checkSuite: suite('new', 'CI') }),
       run('shard', 'COMPLETED', 'SUCCESS', { databaseId: 30 }),
       run('shard', 'COMPLETED', 'FAILURE', { databaseId: 31 }),
+      // Two services each reporting a check called `scan`: no workflow, so neither replaces the other.
+      run('scan', 'COMPLETED', 'FAILURE', { databaseId: 40, checkSuite: suite('app-a', null) }),
+      run('scan', 'COMPLETED', 'SUCCESS', { databaseId: 41, checkSuite: suite('app-b', null) }),
     ]);
-    expect(checks.map((check) => [check.state, check.name])).toEqual([
+    const shown = (total: number | null) => currentPrChecks(checks, total).map((check) => [check.state, check.name]);
+    // The card counts five: the cancelled run was replaced.
+    expect(shown(5)).toEqual([
       ['failed', 'CI / shard'],
+      ['failed', 'scan'],
       ['running', 'CI / unit'],
       ['passed', 'CI / shard'],
+      ['passed', 'scan'],
     ]);
+    // The card counts six, so the two `CI / unit` runs are two workflows that share a name: the
+    // cancelled one is a check of its own and is listed. The same when the count is unknown.
+    expect(shown(6)).toContainEqual(['failed', 'CI / unit']);
+    expect(shown(6)).toHaveLength(6);
+    expect(shown(null)).toHaveLength(6);
   });
 
   it('links a check only to a page inside the request’s own repository', () => {
@@ -124,10 +149,41 @@ describe('normalizePrReviewers', () => {
   });
 });
 
+describe('readPrDetailRows', () => {
+  const pages = (answers: unknown[]) => {
+    const asked: Array<string | undefined> = [];
+    const read = readPrDetailRows(async (after) => {
+      asked.push(after);
+      return answers[asked.length - 1];
+    });
+    return { asked, read };
+  };
+
+  it('follows the computer’s cursor to the last page', async () => {
+    const { asked, read } = pages([
+      { ok: true, items: [1, 2], has_more: true, next_cursor: 'c1' },
+      { ok: true, items: [3], has_more: false, next_cursor: 'c2' },
+    ]);
+    expect(await read).toEqual([1, 2, 3]);
+    expect(asked).toEqual([undefined, 'c1']);
+  });
+
+  it.each([
+    ['refused', [{ ok: false, errorCode: 'no-token' }]],
+    ['only partly read', [{ ok: true, items: [], partial: true, errors: ['boom'] }]],
+    ['lost between pages', [{ ok: true, items: [1], has_more: true, next_cursor: 'c1' }, { ok: false, errorCode: 'RESYNC_REQUIRED' }]],
+    ['longer than three pages', Array.from({ length: 4 }, (_, n) => ({ ok: true, items: [n], has_more: true, next_cursor: `c${n}` }))],
+  ])('gives nothing rather than part of a list that was %s', async (_name, answers) => {
+    const { asked, read } = pages(answers);
+    expect(await read).toBeNull();
+    expect(asked.length).toBeLessThanOrEqual(3);
+  });
+});
+
 describe('normalizePrDetail', () => {
-  it('reads an answer the computer could not give as unknown, not as empty', () => {
-    expect(normalizePrDetail(ref, 'checks', { ok: true, items: [] })).toEqual({ checks: [] });
-    expect(normalizePrDetail(ref, 'checks', { ok: false, errorCode: 'no-token' })).toEqual({ checks: null });
+  it('keeps rows that could not be read as unknown, not as empty', () => {
+    expect(normalizePrDetail(ref, 'checks', [])).toEqual({ checks: [] });
+    expect(normalizePrDetail(ref, 'checks', null)).toEqual({ checks: null });
     expect(normalizePrDetail(ref, 'reviews', null)).toEqual({ reviewers: null });
   });
 });

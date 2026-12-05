@@ -11,6 +11,8 @@ export interface CachedPrDetails {
   /** The status the request showed when these details were read. */
   signature: string;
   fetchedAt: number;
+  /** The read taught nothing: it is tried again sooner than a read that answered. */
+  failed: boolean;
 }
 
 /**

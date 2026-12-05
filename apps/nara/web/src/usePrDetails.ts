@@ -46,12 +46,13 @@ function readPrDetails(
     .catch(() => EMPTY_PR_DETAILS)
     .then((next) => {
       if (startedIn !== threadPrCache.generation) return;
-      const before = cache.get(key)?.details ?? EMPTY_PR_DETAILS;
-      // A kind that was asked for and could not be read keeps what was last known of it; a kind
-      // not asked for has nothing to show.
+      const held = cache.get(key);
+      // A kind that was asked for and could not be read keeps what was last known of it, but only
+      // while the request stands as it did then: after a push, the rows held are another commit's.
+      // A kind not asked for has nothing to show.
+      const before = held?.signature === signature ? held.details : EMPTY_PR_DETAILS;
       const keep = <K extends keyof PrDetails>(kind: PrDetailKind, field: K): PrDetails[K] =>
         kinds.includes(kind) ? (next[field] ?? before[field]) : null;
-      const now = Date.now();
       cache.delete(key);
       cache.set(key, {
         details: {
@@ -59,7 +60,8 @@ function readPrDetails(
           reviewers: keep('reviews', 'reviewers'),
         },
         signature,
-        fetchedAt: hasPrDetails(next) ? now : now - FRESH_MS + FAILED_RETRY_MS,
+        fetchedAt: Date.now(),
+        failed: !hasPrDetails(next),
       });
       if (cache.size > MAX_CACHED_REQUESTS) {
         const oldest = cache.keys().next().value;
@@ -74,35 +76,39 @@ function readPrDetails(
 }
 
 /**
- * The details behind one request's counts, read only while somebody is looking at them: pass the
- * request while its panel is open and null once it closes.
+ * The details behind one request's counts, read only while somebody is looking at them: `looking`
+ * is true while the request's panel is open and has been rested on. What was read before is
+ * returned either way.
  *
  * Reads when the panel opens, unless what is held is under a minute old, and again when the
  * request's status changes under the open panel. That second read asks the computer to look
- * afresh, since its own cached answer would predate the change. There is no timer: the card's
- * status is what says something moved.
+ * afresh, since its own cached answer would predate the change. There is no timer: each status
+ * the card reads is the cue, and one that reads the same as before (a queued check started, a
+ * second approval) still lets details older than a minute be read again.
  */
 export function usePrDetails(
   threadId: string,
   entry: ThreadPrEntry | null,
+  looking = true,
 ): { details: PrDetails | null; loading: boolean } {
   const key = entry ? `${threadId}\n${prStatusKey(entry.ref)}` : '';
   const signature = entry ? prStatusSignature(entry.status) : '';
   const kinds = entry ? prDetailKinds(entry) : [];
   const kindsKey = kinds.join(',');
   const settled = entry?.status?.ok === true && entry.status.status !== 'open' && entry.status.status !== 'draft';
+  const observed = entry?.status ?? null;
   const [, setRevision] = useState(0);
 
   useEffect(() => {
-    if (!entry || !key || !kindsKey) return;
+    if (!entry || !key || !kindsKey || !looking) return;
     let disposed = false;
     void (async () => {
       // A read already on its way may have been asked for an earlier status: let it land, then
       // look once more.
       for (let round = 0; round < 2 && !disposed; round += 1) {
         const cached = cache.get(key);
-        const age = cached ? Date.now() - cached.fetchedAt : Infinity;
-        if (cached && cached.signature === signature && age < (settled ? SETTLED_FRESH_MS : FRESH_MS)) return;
+        const freshFor = cached?.failed ? FAILED_RETRY_MS : settled ? SETTLED_FRESH_MS : FRESH_MS;
+        if (cached && cached.signature === signature && Date.now() - cached.fetchedAt < freshFor) return;
         const read = readPrDetails(
           threadId,
           key,
@@ -119,9 +125,10 @@ export function usePrDetails(
     return () => {
       disposed = true;
     };
-    // `entry` and `kinds` are covered by the key, the signature and the kinds asked for.
+    // `entry` and `kinds` are covered by the key, the signature and the kinds asked for; `observed`
+    // is a new object for every status the card reads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadId, key, signature, kindsKey, settled]);
+  }, [threadId, key, signature, kindsKey, settled, looking, observed]);
 
   const cached = key ? cache.get(key) : undefined;
   return {

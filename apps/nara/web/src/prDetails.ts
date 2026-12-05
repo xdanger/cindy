@@ -18,6 +18,8 @@ export interface PrCheckItem {
   completedAt?: number;
   /** Only an address inside the request's own repository; anything else is dropped. */
   url?: string;
+  /** By its names, an earlier run of a job that has run again since. See `currentPrChecks`. */
+  superseded?: true;
 }
 
 export interface PrReviewer {
@@ -35,6 +37,8 @@ export const EMPTY_PR_DETAILS: PrDetails = { checks: null, reviewers: null };
 
 /** The computer sends at most this many rows of a kind in one answer. */
 export const PR_DETAIL_PAGE = 100;
+/** A request with more rows of a kind than this many answers hold shows its counts instead. */
+const MAX_DETAIL_PAGES = 3;
 
 type Row = Record<string, unknown>;
 
@@ -90,8 +94,9 @@ const CHECK_ORDER: Readonly<Record<PrCheckState, number>> = { failed: 0, running
 
 /**
  * The checks on the request's head: what needs attention first, then what is still going, then
- * what is done. A job run again leaves its earlier run behind on the same commit; only the newest
- * run of a job is kept, as on the card's counts.
+ * what is done. A job run again leaves its earlier run behind on the same commit. The computer
+ * tells such runs apart by ids these rows do not carry, so here they are only marked, by workflow
+ * and job name, and `currentPrChecks` decides whether the marks can be trusted.
  */
 export function normalizePrChecks(ref: PrIdentity, raw: unknown): PrCheckItem[] {
   if (!Array.isArray(raw)) return [];
@@ -137,7 +142,8 @@ export function normalizePrChecks(ref: PrIdentity, raw: unknown): PrCheckItem[] 
     });
   }
   // Runs of one job in two suites: the suite holding the newest run is the current one. Several
-  // runs of one name inside a single suite (a matrix) are separate jobs and all stay.
+  // runs of one name inside a single suite (a matrix) are separate jobs. A run with no workflow
+  // or no suite cannot be told from another service's check of the same name and is never marked.
   const newestSuite = new Map<string, { suite: string; runId: number }>();
   const suitesOf = new Map<string, Set<string>>();
   for (const run of runs) {
@@ -147,12 +153,26 @@ export function normalizePrChecks(ref: PrIdentity, raw: unknown): PrCheckItem[] 
   }
   for (const run of runs) {
     const superseded =
-      run.suite !== '' && (suitesOf.get(run.job)?.size ?? 0) > 1 && newestSuite.get(run.job)?.suite !== run.suite;
-    if (!superseded) items.push(run.item);
+      run.suite !== '' &&
+      !run.job.startsWith('\u0000') &&
+      (suitesOf.get(run.job)?.size ?? 0) > 1 &&
+      newestSuite.get(run.job)?.suite !== run.suite;
+    items.push(superseded ? { ...run.item, superseded: true } : run.item);
   }
   return items.sort(
     (a, b) => CHECK_ORDER[a.state] - CHECK_ORDER[b.state] || a.name.localeCompare(b.name, 'en') || a.id.localeCompare(b.id, 'en'),
   );
+}
+
+/**
+ * The checks to list beside a card that counts `total` of them. Two workflows may share a name, so
+ * a run marked as superseded might be another workflow's only run, and hiding it could hide a
+ * failure. The card's count comes from the computer, which knows the workflows apart: the marked
+ * runs are left out only when what remains is exactly that many, and all are listed otherwise.
+ */
+export function currentPrChecks(checks: readonly PrCheckItem[], total: number | null | undefined): readonly PrCheckItem[] {
+  const current = checks.filter((check) => !check.superseded);
+  return current.length === checks.length || current.length === total ? current : checks;
 }
 
 /**
@@ -182,12 +202,30 @@ export function normalizePrReviewers(raw: unknown): PrReviewer[] {
     .sort((a, b) => Number(b.verdict === 'changesRequested') - Number(a.verdict === 'changesRequested'));
 }
 
-/** Turns the computer's answer for one kind into what the request's panel shows; null if it failed. */
-export function normalizePrDetail(ref: PrIdentity, kind: PrDetailKind, answer: unknown): Partial<PrDetails> {
-  const items = isRow(answer) && answer.ok === true && Array.isArray(answer.items) ? answer.items : null;
+/**
+ * Every row of one kind, an answer at a time. Null when the computer could not read it all, or
+ * there is more of it than is worth carrying: rows that are not the whole list would be shown as
+ * the whole list, a failed check or a later verdict missing among them.
+ */
+export async function readPrDetailRows(readPage: (after?: string) => Promise<unknown>): Promise<unknown[] | null> {
+  const rows: unknown[] = [];
+  let after: string | undefined;
+  for (let page = 0; page < MAX_DETAIL_PAGES; page += 1) {
+    const answer = await readPage(after);
+    if (!isRow(answer) || answer.ok !== true || answer.partial === true || !Array.isArray(answer.items)) return null;
+    rows.push(...answer.items);
+    if (answer.has_more !== true) return rows;
+    if (typeof answer.next_cursor !== 'string' || !answer.next_cursor) return null;
+    after = answer.next_cursor;
+  }
+  return null;
+}
+
+/** Turns the rows read for one kind into what the request's panel shows; null rows stay unknown. */
+export function normalizePrDetail(ref: PrIdentity, kind: PrDetailKind, rows: unknown[] | null): Partial<PrDetails> {
   return kind === 'checks'
-    ? { checks: items && normalizePrChecks(ref, items) }
-    : { reviewers: items && normalizePrReviewers(items) };
+    ? { checks: rows && normalizePrChecks(ref, rows) }
+    : { reviewers: rows && normalizePrReviewers(rows) };
 }
 
 /** Whether a read taught anything; one that taught nothing is asked again sooner. */
