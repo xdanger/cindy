@@ -1039,4 +1039,237 @@ describe('Thread list keyboard navigation', () => {
     expect(groups[3]!.querySelector('button.nara-group-new-thread-btn')).toBeNull();
     expect(groups[4]!.querySelector('button.nara-group-new-thread-btn')).toBeNull();
   });
+
+  // Test value:
+  // - Production entry & observable result: `ThreadSidebar` status strip pills (`Need you`, `Running`)
+  //   and `Filters` submenu facet counts (`Project`, `Waiting On`) must reflect the active filters and
+  //   search query so a pill count always matches the exact number of rows shown when switching to it.
+  // - Bug / rule basis: User-reported mismatch where `Need you` showed `1` while `24h` filter was active,
+  //   yet clicking `Need you` rendered an empty list because the needing-you thread was older than 24h.
+  // - Coverage gap: Existing `ThreadSidebar.test.tsx` tests never asserted status pill counts or submenu
+  //   facet counts under active time-range, project, waiting-on, or search filters.
+  // - Minimal failing input: A `needsYou` thread updated 48h ago plus a `running` thread updated 1h ago
+  //   rendered with `filters.timeRange = '24h'`; previously `Need you` showed `1` while switching to
+  //   `filter='needs_you'` yielded 0 rows.
+  // - Tier: unit
+  it('scopes status pill counts and filter facet counts to active filters and search', () => {
+    const now = Date.UTC(2026, 11, 5, 12, 0, 0);
+    const HOUR = 60 * 60 * 1000;
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+
+    try {
+      const threads = [
+        makeThread({
+          id: 't-old-needs',
+          title: 'Older waiting approval',
+          projectName: 'legacy',
+          projectDir: '/work/legacy',
+          workingDir: '/work/legacy',
+          needsYou: true,
+          waitingOn: 'user',
+          updatedAt: now - 48 * HOUR,
+        }),
+        makeThread({
+          id: 't-recent-running',
+          title: 'Web or client version first?',
+          projectName: 'ruk.ai',
+          projectDir: '/work/ruk.ai',
+          workingDir: '/work/ruk.ai',
+          running: true,
+          updatedAt: now - 1 * HOUR,
+        }),
+        makeThread({
+          id: 't-recent-needs-other',
+          title: 'Needs review in cindy',
+          projectName: 'cindy',
+          projectDir: '/work/cindy',
+          workingDir: '/work/cindy',
+          needsYou: true,
+          waitingOn: 'user',
+          updatedAt: now - 2 * HOUR,
+        }),
+        makeThread({
+          id: 't-recent-schedule',
+          title: 'Scheduled digest',
+          projectName: 'ruk.ai',
+          projectDir: '/work/ruk.ai',
+          workingDir: '/work/ruk.ai',
+          waitingOn: 'schedule',
+          updatedAt: now - 3 * HOUR,
+        }),
+        makeThread({
+          id: 't-recent-noproject',
+          title: 'Quick question',
+          projectName: null,
+          projectDir: null,
+          workingDir: null,
+          updatedAt: now - 4 * HOUR,
+        }),
+      ];
+
+      const readPillCounts = () => {
+        const pills = Array.from(container.querySelectorAll<HTMLButtonElement>('button.nara-status-btn'));
+        const needsBtn = pills[0]!;
+        const runningBtn = pills[1]!;
+        return {
+          needsCount: Number(needsBtn.querySelector('.nara-status-count')?.textContent ?? '-1'),
+          hasNeedsDot: Boolean(needsBtn.querySelector('.nara-needs-dot')),
+          runningCount: Number(runningBtn.querySelector('.nara-status-count')?.textContent ?? '-1'),
+          hasRunningDot: Boolean(runningBtn.querySelector('.nara-running-dot')),
+        };
+      };
+
+      const countVisibleRows = () => container.querySelectorAll('button.nara-thread-row').length;
+
+      // 1. 24h filter: excludes the 48h-old `needsYou` thread; counts must match what switching shows
+      const cases = [
+        {
+          name: '24h time range',
+          filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' as const },
+          searchOpen: false,
+          searchQuery: '',
+          expectedNeeds: 1,
+          expectedRunning: 1,
+        },
+        {
+          name: '24h + project ruk.ai (0 needsYou, 1 running)',
+          filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' as const, project: 'ruk.ai' },
+          searchOpen: false,
+          searchQuery: '',
+          expectedNeeds: 0,
+          expectedRunning: 1,
+        },
+        {
+          name: '24h + waitingOn schedule (0 needsYou, 0 running)',
+          filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' as const, waitingOn: 'schedule' as const },
+          searchOpen: false,
+          searchQuery: '',
+          expectedNeeds: 0,
+          expectedRunning: 0,
+        },
+        {
+          name: 'search query matching only ruk.ai running thread',
+          filters: { ...DEFAULT_THREAD_FILTERS },
+          searchOpen: true,
+          searchQuery: 'client version',
+          expectedNeeds: 0,
+          expectedRunning: 1,
+        },
+      ];
+
+      for (const tc of cases) {
+        renderThreadSidebar({
+          threads,
+          filter: 'all',
+          filters: tc.filters,
+          searchOpen: tc.searchOpen,
+          searchQuery: tc.searchQuery,
+        });
+        const pillState = readPillCounts();
+        expect(pillState.needsCount, tc.name).toBe(tc.expectedNeeds);
+        expect(pillState.hasNeedsDot, tc.name).toBe(tc.expectedNeeds > 0);
+        expect(pillState.runningCount, tc.name).toBe(tc.expectedRunning);
+        expect(pillState.hasRunningDot, tc.name).toBe(tc.expectedRunning > 0);
+
+        // Switching to `needs_you` must display the exact number shown on the pill
+        renderThreadSidebar({
+          threads,
+          filter: 'needs_you',
+          filters: tc.filters,
+          searchOpen: tc.searchOpen,
+          searchQuery: tc.searchQuery,
+        });
+        expect(countVisibleRows(), `${tc.name} -> needs_you`).toBe(tc.expectedNeeds);
+
+        // Switching to `running` must display the exact number shown on the pill
+        renderThreadSidebar({
+          threads,
+          filter: 'running',
+          filters: tc.filters,
+          searchOpen: tc.searchOpen,
+          searchQuery: tc.searchQuery,
+        });
+        expect(countVisibleRows(), `${tc.name} -> running`).toBe(tc.expectedRunning);
+      }
+
+      // 2. Filters -> Waiting On & Project submenu counts respect active 24h filter and preserve an
+      //    active zero-match selected project before `No Project`.
+      renderThreadSidebar({
+        threads,
+        filter: 'all',
+        filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h', project: 'legacy' },
+      });
+      expect(readPillCounts()).toEqual({
+        needsCount: 0,
+        hasNeedsDot: false,
+        runningCount: 0,
+        hasRunningDot: false,
+      });
+
+      const filterTrigger = container.querySelector<HTMLButtonElement>('button.nara-filter-trigger')!;
+      act(() => {
+        filterTrigger.click();
+      });
+
+      // Open Waiting On submenu under `24h + project=legacy`: 0 matching threads
+      const menuRows = Array.from(container.querySelectorAll<HTMLButtonElement>('.nara-filter-row'));
+      const waitingRow = menuRows.find((btn) => btn.textContent?.includes('Waiting'))!;
+      act(() => {
+        waitingRow.click();
+      });
+      const waitingSubCounts = Array.from(
+        container.querySelectorAll<HTMLElement>('.nara-filter-submenu .nara-filter-sub-count'),
+      ).map((el) => Number(el.textContent));
+      expect(waitingSubCounts).toEqual([0, 0, 0]);
+
+      // Open Project submenu under `24h` (ignoring `project=legacy` itself): shows `ruk.ai` (2),
+      // `cindy` (1), selected `legacy` (0) kept ahead of `No Project` (1)
+      const projectRow = menuRows.find((btn) => btn.textContent?.includes('Project'))!;
+      act(() => {
+        projectRow.click();
+      });
+      const projectSubRows = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.nara-filter-submenu-projects .nara-filter-sub-row'),
+      ).slice(1); // skip "All Projects"
+      expect(
+        projectSubRows.map((btn) => [
+          btn.querySelector('.nara-filter-sub-text')?.textContent,
+          Number(btn.querySelector('.nara-filter-sub-count')?.textContent),
+          btn.getAttribute('aria-checked'),
+        ]),
+      ).toEqual([
+        ['ruk.ai', 2, 'false'],
+        ['cindy', 1, 'false'],
+        ['legacy', 0, 'true'],
+        ['No project', 1, 'false'],
+      ]);
+
+      // 3. When a thread ages past the 24h cutoff while idle, the pill count drops silently before
+      //    switching status, and switching to `needs_you` matches the updated count.
+      const sameFilters = { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' as const };
+      renderThreadSidebar({
+        threads,
+        filter: 'all',
+        filters: sameFilters,
+      });
+      expect(readPillCounts().needsCount).toBe(1);
+
+      act(() => {
+        vi.advanceTimersByTime(22 * HOUR + 1);
+      });
+      expect(readPillCounts().needsCount).toBe(0);
+      expect(readPillCounts().hasNeedsDot).toBe(false);
+
+      renderThreadSidebar({
+        threads,
+        filter: 'needs_you',
+        filters: sameFilters,
+      });
+      expect(readPillCounts().needsCount).toBe(0);
+      expect(countVisibleRows()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
