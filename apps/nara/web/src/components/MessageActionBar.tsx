@@ -22,6 +22,7 @@ import {
 } from '../threadContextMenuModel';
 import type { TranscriptTurnUsage } from '../transcriptModel';
 import { isImeComposing } from './ComposerPickers';
+import { useMinuteClock } from '../useMinuteClock';
 
 export function formatTurnCostMoney(money: UsageCostMoney): string {
   const symbol = money.currency === 'CNY' ? '¥' : '$';
@@ -157,6 +158,22 @@ export interface MessageActionBarProps {
   onCopiedLink?: (ok: boolean) => void;
 }
 
+/** Subscribes to the shared clock only while a timestamp is shown; formats against live wall time. */
+function MessageRelativeTime({ createdAtMs, leading }: { createdAtMs: number; leading: boolean }) {
+  const { locale, t, tp } = useI18n();
+  useMinuteClock();
+  const absTime = useMemo(() => formatAbsoluteMessageTime(createdAtMs, locale), [createdAtMs, locale]);
+  return (
+    <time
+      className={`nara-msg-action-meta ${leading ? 'is-leading' : ''}`}
+      dateTime={new Date(createdAtMs).toISOString()}
+      title={absTime}
+    >
+      {formatRelativeMessageTime(createdAtMs, t, tp)}
+    </time>
+  );
+}
+
 export function MessageActionBar({
   align,
   copyText,
@@ -175,7 +192,6 @@ export function MessageActionBar({
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuCoords, setMenuCoords] = useState<Point | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const copyTimerRef = useRef<number | null>(null);
   const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -187,15 +203,6 @@ export function MessageActionBar({
       }
     };
   }, []);
-
-  // Periodically refresh relative time while mounted (1 minute granularity).
-  useEffect(() => {
-    if (createdAtMs === undefined) return;
-    const interval = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 60_000);
-    return () => window.clearInterval(interval);
-  }, [createdAtMs]);
 
   useLayoutEffect(() => {
     if (!menuOpen) {
@@ -301,14 +308,6 @@ export function MessageActionBar({
     }
   };
 
-  const relTime = useMemo(
-    () => (createdAtMs !== undefined ? formatRelativeMessageTime(createdAtMs, t, tp, nowMs) : null),
-    [createdAtMs, t, tp, nowMs],
-  );
-  const absTime = useMemo(
-    () => (createdAtMs !== undefined ? formatAbsoluteMessageTime(createdAtMs, locale) : undefined),
-    [createdAtMs, locale],
-  );
   const usageDisplay = useMemo(
     () => (align === 'left' ? buildUsageDisplay(usage, t) : null),
     [align, usage, t],
@@ -374,16 +373,10 @@ export function MessageActionBar({
     </button>
   ) : null;
 
-  const timeEl = relTime ? (
-    <time
-      key="time"
-      className={`nara-msg-action-meta ${align === 'right' ? 'is-leading' : ''}`}
-      dateTime={createdAtMs !== undefined ? new Date(createdAtMs).toISOString() : undefined}
-      title={absTime}
-    >
-      {relTime}
-    </time>
-  ) : null;
+  const timeEl =
+    createdAtMs !== undefined ? (
+      <MessageRelativeTime key="time" createdAtMs={createdAtMs} leading={align === 'right'} />
+    ) : null;
 
   const usageEl = usageDisplay ? (
     <span key="usage" className="nara-msg-action-meta is-usage" title={usageDisplay.tooltip}>

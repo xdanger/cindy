@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { UnifiedSchedule } from '../types';
 import { formatAutomationDisplayName, useI18n } from '../i18n';
+import { useMinuteClock } from '../useMinuteClock';
 import {
   formatRelativeScheduleTime,
   formatScheduleCadence,
@@ -103,6 +104,8 @@ export function AutomationsSidebar({
 
   const hideSidebarLabel = t('nav.hideSidebar', { shortcut: shortcuts.toggleSidebar });
   const translateFn = t as (k: string, p?: Record<string, string | number>) => string;
+  // Schedule times can be in the future, so format against the live wall time; the clock only re-renders.
+  useMinuteClock();
 
   return (
     <aside className={`nara-sidebar ${isMobile ? 'is-mobile' : ''}`} aria-label={t('automations.title')}>
