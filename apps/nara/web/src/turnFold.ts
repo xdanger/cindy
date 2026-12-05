@@ -350,6 +350,8 @@ function memoryChanged(): void {
 /**
  * A group of steps was opened and read: its ticks no longer stand for a count alone. `revision`
  * is the saved state that was read; `complete` says the read covered a finished group in full.
+ * A full read is the whole truth and replaces what was read before. A partial one may have come
+ * back shorter than the last (a page, a time budget), so it only adds to it.
  */
 export function rememberWorkDetails(
   key: string,
@@ -359,9 +361,12 @@ export function rememberWorkDetails(
 ): void {
   if (steps.length === 0) return;
   const memory = memoryOf(key);
-  memory.read = new Map(steps.map((step) => [step.id, factOf(step)]));
+  if (complete) {
+    memory.read = new Map();
+    memory.seen = new Map();
+  }
+  for (const step of steps) memory.read.set(step.id, factOf(step));
   memory.completeRevision = complete ? revision : undefined;
-  if (complete) memory.seen = new Map();
   memoryChanged();
 }
 
@@ -389,15 +394,25 @@ export function resetWorkMemory(): void {
   memoryVersion += 1;
 }
 
-/** Keeps the steps the computer has named; the rest are for the caller to draw while they are there. */
-function seeSteps(memory: StepMemory, steps: readonly ActivityStep[]): StepFact[] {
+/**
+ * Keeps the steps the computer has named; the rest (`unnamed`) are for the caller to draw while
+ * they are there. `learned` says whether any of it would change what the strip draws.
+ */
+function seeSteps(memory: StepMemory, steps: readonly ActivityStep[]): { unnamed: StepFact[]; learned: boolean } {
   const unnamed: StepFact[] = [];
+  let learned = false;
   for (const step of steps) {
     const fact = factOf(step);
-    if (fact.source) memory.seen.set(step.id, fact);
-    else unnamed.push(fact);
+    if (!fact.source) {
+      unnamed.push(fact);
+      continue;
+    }
+    const known = memory.seen.get(step.id);
+    learned ||=
+      !known || known.level !== fact.level || known.error !== fact.error || Boolean(known.files) !== Boolean(fact.files);
+    memory.seen.set(step.id, fact);
   }
-  return unnamed;
+  return { unnamed, learned };
 }
 
 /**
@@ -405,7 +420,7 @@ function seeSteps(memory: StepMemory, steps: readonly ActivityStep[]): StepFact[
  * until there is something to fold, and what it showed must not be a count once it is folded.
  */
 export function observeWorkSteps(key: string, steps: readonly ActivityStep[]): void {
-  if (steps.length > 0) seeSteps(memoryOf(key), steps);
+  if (steps.length > 0 && seeSteps(memoryOf(key), steps).learned) memoryChanged();
 }
 
 /** What is known of a group's steps, and how many of its calls are known only by count. */
@@ -417,7 +432,7 @@ function knownFacts(item: ActivityItem, scope: string): { facts: StepFact[]; cou
   if (item.steps.length === 0 && !stepMemory.has(key)) return { facts: [], counted: Math.max(1, summary.toolCount) };
   const memory = memoryOf(key);
   // A step the computer has not named yet is drawn while it is there, and not remembered.
-  const unnamed = seeSteps(memory, item.steps);
+  const { unnamed } = seeSteps(memory, item.steps);
   const facts = [...memory.read.values()];
   const readBySource = new Map<string, number>();
   facts.forEach((fact, index) => {
