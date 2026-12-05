@@ -54,6 +54,12 @@ function useDarkTheme(): boolean {
   return dark;
 }
 
+/**
+ * Mermaid's own limit on a diagram's source. Past it Mermaid draws a notice in place of the
+ * diagram instead of failing, so such a source is never handed over and stays readable as text.
+ */
+const MERMAID_MAX_SOURCE_CHARS = 50_000;
+
 // Mermaid keeps one global configuration, so diagrams are drawn one at a time.
 let mermaidQueue: Promise<unknown> = Promise.resolve();
 // Each drawing gets its own element id: Mermaid removes whatever already carries the id it is
@@ -63,6 +69,7 @@ let drawings = 0;
 async function drawMermaid(mermaid: Mermaid, id: string, source: string, dark: boolean): Promise<string> {
   mermaid.initialize({
     startOnLoad: false,
+    maxTextSize: MERMAID_MAX_SOURCE_CHARS,
     // Labels are sanitized and cannot carry scripts, links or raw HTML.
     securityLevel: 'strict',
     theme: dark ? 'dark' : 'default',
@@ -96,7 +103,7 @@ export function useMermaidSvg(text: string, settleMs = 0): MermaidDrawing {
     const done = (svg: string | null) => {
       if (alive) setDrawn({ text, dark, svg });
     };
-    if (!source) {
+    if (!source || source.length > MERMAID_MAX_SOURCE_CHARS) {
       done(null);
       return;
     }

@@ -154,6 +154,7 @@ describe('reading a file for its drawing', () => {
     ['run', '#!/bin/zsh\necho hi\n', 'bash'],
     ['LICENSE', 'MIT License\n', null],
     ['data.unknownext', '#! not an interpreter', null],
+    ['constructor', '', null],
   ])('colours %s as the language its name or first line gives', (fileName, text, language) => {
     expect(languageForFile(fileName, text)).toBe(language);
   });
@@ -169,6 +170,8 @@ describe('reading a file for its drawing', () => {
     ['c++', 'cpp'],
     ['yml', 'yaml'],
     ['dockerfile', 'docker'],
+    ['index.ts', 'typescript'],
+    ['.ts', 'typescript'],
     ['text', null],
     ['constructor', null],
     ['', null],

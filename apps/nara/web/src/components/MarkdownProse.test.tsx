@@ -616,6 +616,26 @@ describe('Code blocks in Markdown', () => {
     expect(container.querySelector('.nara-code-copy')).not.toBeNull();
   });
 
+  it.each([
+    // A diagram can name a picture to fetch: a message someone sent stays as inert as its images.
+    ['in a user message', () => renderUserMessage('```mermaid\nflowchart LR\n  A --> B\n```')],
+    // Past its size limit Mermaid draws a notice instead of failing, which would hide the source.
+    [
+      'longer than Mermaid reads',
+      () => {
+        draw(`\`\`\`mermaid\nflowchart LR\n${'  A --> B\n'.repeat(5_100)}\`\`\`\n`);
+        return container;
+      },
+    ],
+  ])('leaves a mermaid block %s as its source and never hands it to Mermaid', async (_name, show) => {
+    const shown = show();
+    await pass(0);
+    expect(shown.querySelector('.nara-code-body code')?.textContent).toContain('flowchart LR\n  A --> B');
+    expect(shown.querySelector('.nara-code-diagram')).toBeNull();
+    expect(shown.querySelector('.nara-spin')).toBeNull();
+    expect(mermaidCalls.parsed).toEqual([]);
+  });
+
   it('draws a mermaid block being written only once its source has stopped changing', async () => {
     const source = 'flowchart LR\n  A --> B\n  B --> C';
     for (let end = 14; end < source.length; end += 6) {
@@ -662,5 +682,13 @@ describe('Code blocks in Markdown', () => {
     expect(colouredWords()).toContain('let');
     expect(firstLine.every((span) => container.contains(span))).toBe(true);
     expect(shownSource()).toBe('const first = 1;\nlet second = 2;');
+
+    // A very long block is coloured for its opening and plain after it, still whole as text.
+    const long = Array.from({ length: 2_003 }, (_, index) => `const v${index} = ${index};`).join('\n');
+    draw(`${fence(long)}\n\`\`\``);
+    expect(shownSource()).toBe(long);
+    const code = container.querySelector('.nara-code-body code')!;
+    expect(code.lastChild?.nodeType).toBe(Node.TEXT_NODE);
+    expect(code.lastChild?.textContent).toBe('\nconst v2000 = 2000;\nconst v2001 = 2001;\nconst v2002 = 2002;');
   });
 });

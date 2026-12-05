@@ -242,20 +242,35 @@ const CodeLine = memo(function CodeLine({ text, colored, first }: {
   );
 });
 
+/** Lines of a code block that are coloured; a longer block is plain after them, as one run of text. */
+const CODE_BLOCK_COLOR_MAX_LINES = 2_000;
+
 function SourceBlock({ className, lang, source }: { className?: string; lang: string; source: string }) {
   const language = useMemo(() => languageForFence(lang), [lang]);
-  const lines = useMemo(() => source.split('\n'), [source]);
+  const { lines, rest } = useMemo(() => {
+    const all = source.split('\n');
+    if (all.length <= CODE_BLOCK_COLOR_MAX_LINES) return { lines: all, rest: '' };
+    return {
+      lines: all.slice(0, CODE_BLOCK_COLOR_MAX_LINES),
+      rest: `\n${all.slice(CODE_BLOCK_COLOR_MAX_LINES).join('\n')}`,
+    };
+  }, [source]);
   const colored = useSourceColors(lines, language);
   return (
     <CodeFrame lang={lang} source={source}>
       <div className="nara-code-body">
         <pre>
           <code className={className}>
-            {language
-              ? lines.map((line, index) => (
+            {language ? (
+              <>
+                {lines.map((line, index) => (
                   <CodeLine key={index} text={line} colored={colored[index]} first={index === 0} />
-                ))
-              : source}
+                ))}
+                {rest}
+              </>
+            ) : (
+              source
+            )}
           </code>
         </pre>
       </div>
@@ -282,9 +297,17 @@ function DiagramBlock({ className, lang, source }: { className?: string; lang: s
   );
 }
 
-function CodeBlock({ className, children }: { className?: string; children: string }) {
+function CodeBlock({ className, diagrams = true, children }: {
+  className?: string;
+  /**
+   * Whether a `mermaid` block is drawn. Off for a message someone sent: a diagram can name a
+   * picture to fetch, and reading a message must not reach out to an address its sender chose.
+   */
+  diagrams?: boolean;
+  children: string;
+}) {
   const lang = /language-([^\s]+)/.exec(className || '')?.[1] || 'text';
-  const Block = isDiagramFence(lang) ? DiagramBlock : SourceBlock;
+  const Block = diagrams && isDiagramFence(lang) ? DiagramBlock : SourceBlock;
   return <Block className={className} lang={lang} source={children} />;
 }
 
@@ -920,7 +943,7 @@ function renderComposerNode(node: PMNode, key: string): ReactNode {
       const language = typeof node.attrs.language === 'string' ? node.attrs.language.trim() : '';
       const langToken = language.split(/\s+/)[0] ?? '';
       return (
-        <CodeBlock key={key} className={langToken ? `language-${langToken}` : undefined}>
+        <CodeBlock key={key} className={langToken ? `language-${langToken}` : undefined} diagrams={false}>
           {node.textContent}
         </CodeBlock>
       );
