@@ -592,6 +592,24 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(thinkingAct.running).toBe(false);
       expect(thinkingAct.durationMs).toBe(14_000);
     }
+
+    // 4. Redacted / omitted-display thinking rows carry no readable text and must not render as JSON
+    const placeholderItems = buildTranscriptItems([
+      { id: 'u1', role: 'user', content: 'Think about it', createdAt: t0 },
+      {
+        id: 'th-omitted',
+        role: 'thinking',
+        content: { kind: 'thinking', text: '', durationMs: 0 },
+        createdAt: t0 + 1_000,
+      },
+      {
+        id: 'th-redacted',
+        role: 'thinking',
+        content: { kind: 'thinking', text: '', durationMs: 0, isRedacted: true },
+        createdAt: t0 + 2_000,
+      },
+    ]);
+    expect(placeholderItems.map((item) => item.kind)).toEqual(['user']);
   });
 
   // Basis: Live streaming must preserve chronological order across progress text, thinking, and tools,
