@@ -2,7 +2,7 @@ import { Fragment, createContext, memo, useContext, useMemo, useRef, useState, t
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { getSchema } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
-import { Check, Copy, Image as ImageIcon } from 'lucide-react';
+import { Check, Copy, Image as ImageIcon, Loader2 } from 'lucide-react';
 import {
   RAW_NARA_IMAGE_SRC_PROP,
   RAW_NARA_LINK_HREF_PROP,
@@ -12,8 +12,10 @@ import {
   type DesktopMediaContext,
 } from '../desktopMedia';
 import { categorizeAttachment } from '../attachments';
+import { languageForFence } from '../fileHighlight';
 import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
+import { useMermaidSvg } from '../mermaidDiagram';
 import { resolveInternalNaraLink } from '../router';
 import {
   createMarkdownComposerExtensions,
@@ -35,6 +37,7 @@ import {
   type LightboxImageTarget,
 } from './DesktopMediaViews';
 import { NaraLink } from './NaraLink';
+import { sourceTokenNodes, useSourceColors, type ColoredLine } from './SourceTokens';
 
 export interface MarkdownMediaContext extends DesktopMediaContext {
   visible?: boolean;
@@ -180,14 +183,25 @@ export const USER_MARKDOWN_MAX_QUOTE_DEPTH = 16;
 const BASE_REMARK_PLUGINS = MARKDOWN_SYNTAX_PLUGINS;
 const DESKTOP_REMARK_PLUGINS = [...MARKDOWN_SYNTAX_PLUGINS, remarkPreserveDesktopDestinations];
 
-function CodeBlock({ className, children }: { className?: string; children: string }) {
+/** The text is still being written: a diagram in it waits until its source stops changing. */
+const MarkdownWritingContext = createContext(false);
+
+/** How long a diagram's source must stay unchanged, in a text being written, before it is drawn. */
+const DIAGRAM_SETTLE_MS = 400;
+
+const isDiagramFence = (lang: string): boolean => /^(?:mermaid|mmd)$/i.test(lang);
+
+function CodeFrame({ lang, source, busy = false, children }: {
+  lang: string;
+  source: string;
+  busy?: boolean;
+  children: ReactNode;
+}) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
-  const langMatch = /language-([^\s]+)/.exec(className || '');
-  const lang = langMatch?.[1] || 'text';
 
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(children).then(() => {
+    void navigator.clipboard?.writeText(source).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     });
@@ -196,19 +210,82 @@ function CodeBlock({ className, children }: { className?: string; children: stri
   return (
     <div className="nara-code-block">
       <div className="nara-code-head">
-        <span>{lang}</span>
+        <span className="nara-code-lang">
+          {lang}
+          {busy && (
+            <span className="nara-spin" aria-hidden="true">
+              <Loader2 size={11} />
+            </span>
+          )}
+        </span>
         <button type="button" className="nara-code-copy" onClick={handleCopy}>
           {copied ? <Check size={12} /> : <Copy size={12} />}
           <span>{copied ? t('codeBlock.copied') : t('codeBlock.copy')}</span>
         </button>
       </div>
-      <div className="nara-code-body">
-        <pre>
-          <code className={className}>{children}</code>
-        </pre>
-      </div>
+      {children}
     </div>
   );
+}
+
+/** One line of a code block. A line whose text and colours are unchanged is not drawn again. */
+const CodeLine = memo(function CodeLine({ text, colored, first }: {
+  text: string;
+  colored: ColoredLine | undefined;
+  first: boolean;
+}) {
+  return (
+    <>
+      {first ? null : '\n'}
+      {colored && colored.text === text ? sourceTokenNodes(colored.tokens) : text}
+    </>
+  );
+});
+
+function SourceBlock({ className, lang, source }: { className?: string; lang: string; source: string }) {
+  const language = useMemo(() => languageForFence(lang), [lang]);
+  const lines = useMemo(() => source.split('\n'), [source]);
+  const colored = useSourceColors(lines, language);
+  return (
+    <CodeFrame lang={lang} source={source}>
+      <div className="nara-code-body">
+        <pre>
+          <code className={className}>
+            {language
+              ? lines.map((line, index) => (
+                  <CodeLine key={index} text={line} colored={colored[index]} first={index === 0} />
+                ))
+              : source}
+          </code>
+        </pre>
+      </div>
+    </CodeFrame>
+  );
+}
+
+/** A `mermaid` block drawn as its diagram; its source shows until, and whenever, it cannot be. */
+function DiagramBlock({ className, lang, source }: { className?: string; lang: string; source: string }) {
+  const writing = useContext(MarkdownWritingContext);
+  const { svg, busy } = useMermaidSvg(source, writing ? DIAGRAM_SETTLE_MS : 0);
+  return (
+    <CodeFrame lang={lang} source={source} busy={busy}>
+      {svg ? (
+        <div className="nara-code-diagram" dangerouslySetInnerHTML={{ __html: svg }} />
+      ) : (
+        <div className="nara-code-body">
+          <pre>
+            <code className={className}>{source}</code>
+          </pre>
+        </div>
+      )}
+    </CodeFrame>
+  );
+}
+
+function CodeBlock({ className, children }: { className?: string; children: string }) {
+  const lang = /language-([^\s]+)/.exec(className || '')?.[1] || 'text';
+  const Block = isDiagramFence(lang) ? DiagramBlock : SourceBlock;
+  return <Block className={className} lang={lang} source={children} />;
 }
 
 const BASE_MARKDOWN_COMPONENTS: Components = {
@@ -466,13 +543,15 @@ export function MarkdownProse({
 
   return (
     <div className="nara-prose">
-      {blocks.map((block, index) => (
-        <Fragment key={block.start}>
-          {/* The line break the reader puts between two blocks of one text. */}
-          {index > 0 ? '\n' : null}
-          <MarkdownBlockView text={block.text} desktop={Boolean(executorId)} components={components} />
-        </Fragment>
-      ))}
+      <MarkdownWritingContext.Provider value={streaming}>
+        {blocks.map((block, index) => (
+          <Fragment key={block.start}>
+            {/* The line break the reader puts between two blocks of one text. */}
+            {index > 0 ? '\n' : null}
+            <MarkdownBlockView text={block.text} desktop={Boolean(executorId)} components={components} />
+          </Fragment>
+        ))}
+      </MarkdownWritingContext.Provider>
     </div>
   );
 }

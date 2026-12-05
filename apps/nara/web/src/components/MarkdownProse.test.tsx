@@ -12,10 +12,20 @@
 // would have failed a test.
 // Minimal failing input: a long reply followed by "```ts\na\n\nb\n```" arriving in
 // pieces, compared after each piece with the same text drawn whole.
+//
+// Basis (code blocks): a `mermaid` block in a document or a reply showed its source and never its
+// diagram, and no code block was coloured. A `mermaid` block is now drawn, and any other block is
+// coloured by the file viewer's highlighter.
+// Coverage gap: nothing drew a code block past its copy button, so neither the diagram, the
+// return to source when one cannot be drawn, nor what happens while a block is still being
+// written (drawn or coloured again at every step) would have failed a test.
+// Minimal failing input: "```mermaid\nflowchart LR\n  A --> B\n```"; the same block arriving a
+// line at a time; a "```ts" block gaining a line.
+// Tier: unit (jsdom). Mermaid itself is replaced: it measures text, which jsdom cannot.
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Counts the Markdown handed to the reader; the reader itself is the real one.
 const markdownRead = vi.hoisted(() => ({ chars: 0 }));
@@ -28,6 +38,28 @@ vi.mock('react-markdown', async (importOriginal) => {
   };
   return { ...actual, default: Counted };
 });
+
+// Mermaid's part: a source holding "broken" cannot be read, any other is drawn. `called` lets a
+// test wait for the library to be reached, which the first time involves loading it.
+const mermaidCalls = vi.hoisted(() => {
+  const state = {
+    parsed: [] as string[],
+    waiting: [] as (() => void)[],
+    called: (): Promise<void> => new Promise<void>((resolve) => state.waiting.push(resolve)),
+  };
+  return state;
+});
+vi.mock('mermaid', () => ({
+  default: {
+    initialize: () => {},
+    parse: async (source: string) => {
+      mermaidCalls.parsed.push(source);
+      mermaidCalls.waiting.splice(0).forEach((resolve) => resolve());
+      if (source.includes('broken')) throw new Error('parse');
+    },
+    render: async (id: string, source: string) => ({ svg: `<svg id="${id}" data-source="${source.length}"></svg>` }),
+  },
+}));
 
 vi.hoisted(() => {
   const store = new Map<string, string>();
@@ -44,6 +76,7 @@ vi.hoisted(() => {
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
 });
 
+import { highlightSource } from '../fileHighlight';
 import { I18nProvider, loadLocaleCatalog } from '../i18n';
 import type { TranscriptItem } from '../transcriptModel';
 import { MarkdownProse } from './MarkdownProse';
@@ -531,5 +564,103 @@ describe('A long assistant reply while it streams', () => {
     expect(redrawn).toBe(redraws);
     // Each update reads the block being written, not the reply from its start.
     expect(readWhileStreaming).toBeLessThan(readIfWhole * share);
+  });
+});
+
+describe('Code blocks in Markdown', () => {
+  let container: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers();
+    mermaidCalls.parsed.length = 0;
+    container = document.createElement('div');
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  });
+
+  const draw = (text: string, streaming = false) =>
+    act(() =>
+      root.render(
+        <I18nProvider>
+          <MarkdownProse text={text} streaming={streaming} />
+        </I18nProvider>,
+      ),
+    );
+  /** Moves the clock, and lets every promise already settled run its course. */
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const diagram = () => container.querySelector('.nara-code-diagram svg');
+  const shownSource = () => container.querySelector('.nara-code-body code')?.textContent ?? null;
+
+  it.each([
+    ['draws a mermaid block as its diagram', 'flowchart LR\n  A --> B', true],
+    ['shows the source of a mermaid block that cannot be drawn', 'flowchart LR\n  broken', false],
+  ])('%s', async (_name, source, drawn) => {
+    const reached = mermaidCalls.called();
+    draw(`Before\n\n\`\`\`mermaid\n${source}\n\`\`\`\n`);
+    // Until the diagram is ready the source is readable, and the block says it is working.
+    expect(shownSource()).toBe(source);
+    expect(container.querySelector('.nara-code-head .nara-spin')).not.toBeNull();
+    await act(() => reached);
+    await pass(0);
+    expect(diagram() !== null).toBe(drawn);
+    expect(shownSource()).toBe(drawn ? null : source);
+    expect(container.querySelector('.nara-code-head .nara-spin')).toBeNull();
+    // Either way the block keeps its name and its copy button.
+    expect(container.querySelector('.nara-code-lang')?.textContent).toBe('mermaid');
+    expect(container.querySelector('.nara-code-copy')).not.toBeNull();
+  });
+
+  it('draws a mermaid block being written only once its source has stopped changing', async () => {
+    const source = 'flowchart LR\n  A --> B\n  B --> C';
+    for (let end = 14; end < source.length; end += 6) {
+      draw(`\`\`\`mermaid\n${source.slice(0, end)}`, true);
+      await pass(399);
+    }
+    draw(`\`\`\`mermaid\n${source}\n\`\`\``, true);
+    await pass(399);
+    // Every step is a diagram Mermaid could read; none was handed to it.
+    expect(mermaidCalls.parsed).toEqual([]);
+    expect(shownSource()).toBe(source);
+    const reached = mermaidCalls.called();
+    await pass(1);
+    await act(() => reached);
+    await pass(0);
+    expect(mermaidCalls.parsed).toEqual([source]);
+    expect(diagram()).not.toBeNull();
+  });
+
+  it('colours a code block, keeps lines coloured while it grows, and colours again no more than once per interval', async () => {
+    const colouredWords = () =>
+      Array.from(container.querySelectorAll('.nara-code-body code span[style]'), (span) => span.textContent);
+    // The grammar is loaded ahead, so the block's own colouring needs no file from here on.
+    vi.useRealTimers();
+    await highlightSource({ lang: 'typescript', lines: [''], signal: new AbortController().signal, onChunk: () => {} });
+    vi.useFakeTimers();
+
+    const fence = (code: string) => `\`\`\`ts\n${code}`;
+    draw(`${fence('const first = 1;')}\n\`\`\`\n\n\`\`\`text\nconst plain = 1;\n\`\`\`\n`, true);
+    await pass(0);
+    expect(colouredWords()).toContain('const');
+    expect(colouredWords()).not.toContain('plain');
+    // Selecting or copying the block gives the code as written.
+    expect(shownSource()).toBe('const first = 1;');
+    expect(mermaidCalls.parsed).toEqual([]);
+
+    const firstLine = Array.from(container.querySelectorAll('.nara-code-body code span[style]'));
+    draw(fence('const first = 1;\nlet second = 2;'), true);
+    await pass(149);
+    // The new line waits for its turn; the line above it is the same one, still coloured.
+    expect(colouredWords()).not.toContain('let');
+    expect(firstLine.every((span) => container.contains(span))).toBe(true);
+    await pass(1);
+    expect(colouredWords()).toContain('let');
+    expect(firstLine.every((span) => container.contains(span))).toBe(true);
+    expect(shownSource()).toBe('const first = 1;\nlet second = 2;');
   });
 });

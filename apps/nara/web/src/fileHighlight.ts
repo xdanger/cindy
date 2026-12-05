@@ -187,6 +187,29 @@ export function languageForFile(fileName: string, text = ''): string | null {
   return LANGUAGE_BY_INTERPRETER.find(([pattern]) => pattern.test(interpreter))?.[1] ?? null;
 }
 
+/** Names people give a code block that are neither a grammar's name nor a file extension. */
+const LANGUAGE_BY_FENCE_NAME: Readonly<Record<string, string>> = {
+  shell: 'bash', shellscript: 'bash', console: 'bash',
+  'c++': 'cpp', 'c#': 'csharp', objc: 'objective-c', objectivec: 'objective-c',
+  golang: 'go', node: 'javascript', py3: 'python', python3: 'python',
+  terraform: 'hcl', pwsh: 'powershell', ps: 'powershell', protobuf: 'proto',
+  yml: 'yaml', htm: 'html', plist: 'xml',
+};
+
+const own = <T,>(table: Readonly<Record<string, T>>, key: string): T | undefined =>
+  Object.hasOwn(table, key) ? table[key] : undefined;
+
+/**
+ * The language a Markdown code block is coloured as, from the name after its opening fence: a
+ * grammar's own name, a common nickname, a file name or an extension. Null when none is known.
+ */
+export function languageForFence(name: string): string | null {
+  const lower = /^[a-z0-9+#._-]+/.exec(name.trim().toLowerCase())?.[0];
+  if (!lower) return null;
+  if (own(GRAMMARS, lower)) return lower;
+  return own(LANGUAGE_BY_FENCE_NAME, lower) ?? own(LANGUAGE_BY_NAME, lower) ?? own(LANGUAGE_BY_EXT, `.${lower}`) ?? null;
+}
+
 /** A run of text in one colour. No colour means the text colour. */
 export interface SourceToken {
   content: string;
