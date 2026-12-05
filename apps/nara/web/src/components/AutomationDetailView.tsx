@@ -13,6 +13,7 @@ import {
 import { api } from '../api';
 import type { RunScheduleNowResult, ScheduleRunEntry, UnifiedSchedule } from '../types';
 import { formatAutomationDisplayName, useI18n } from '../i18n';
+import { useMinuteClock } from '../useMinuteClock';
 import {
   formatAbsoluteScheduleTime,
   formatRelativeScheduleTime,
@@ -60,6 +61,8 @@ export function AutomationDetailView({
 }) {
   const { t, locale } = useI18n();
   const translateFn = t as (k: string, p?: Record<string, string | number>) => string;
+  // Schedule times can be in the future, so format against the live wall time; the clock only re-renders.
+  useMinuteClock();
   const [runsState, setRunsState] = useState<ScopedRunsState>({
     scheduleId: null,
     items: [],
