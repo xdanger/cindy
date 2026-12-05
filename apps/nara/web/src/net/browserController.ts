@@ -150,7 +150,9 @@ const APP_VERSION = '0.9.0-web';
 const DEFAULT_MEDIA_RETRY_DELAY_MS = 500;
 const VISIBLE_SUSPEND_EPOCH_THRESHOLD_MS = 10_000;
 const FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS = 20_000;
-const HIDDEN_SUSPEND_EPOCH_THRESHOLD_MS = 120_000;
+// Chrome's Intensive Wake Up Throttling caps hidden timers at 60s; 90s preserves a 50% margin
+// above 60s throttling while catching iOS/macOS background suspensions under 2 minutes.
+const HIDDEN_SUSPEND_EPOCH_THRESHOLD_MS = 90_000;
 const HIDDEN_SUSPEND_CHECK_INTERVAL_MS = 5_000;
 const FOREGROUND_RESUME_DEDUP_MS = 1_000;
 const HIDDEN_RELAY_PROBE_DEDUP_MS = 15_000;
@@ -2584,7 +2586,7 @@ export class BrowserNaraController {
       this.wasFrozen ||
       this.detectedSuspendWhileHidden ||
       suspendGapMs >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS;
-    // Apply the 120s hidden-gap threshold only when THIS leader tab actually went hidden (where
+    // Apply the 90s hidden-gap threshold only when THIS leader tab actually went hidden (where
     // Chrome may throttle timers to 60s). If the leader stayed visible and another tab sent
     // `notifyForegroundResume()`, apply the 10s visible-tab stall threshold so sleep evidence is
     // not discarded when resetting `lastSuspendTickAt`.
