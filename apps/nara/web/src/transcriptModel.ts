@@ -1602,13 +1602,14 @@ function flattenMessage(
 
   if (role === 'thinking') {
     const obj = asRecord(parsed);
+    // A structured row without readable text is a redacted or omitted-display placeholder; the
+    // desktop app hides those too, so never fall back to dumping the record as JSON.
     const text =
       typeof parsed === 'string'
         ? parsed.trim()
-        : readString(obj?.thinking) ??
-          readString(obj?.text) ??
-          formatJsonOrText(parsed) ??
-          '';
+        : obj
+          ? readString(obj.thinking) ?? readString(obj.text) ?? ''
+          : formatJsonOrText(parsed) ?? '';
     if (!text) return [];
     const finishedAtMs = parseMessageTimestamp(obj?.finishedAt) ?? undefined;
     const durationMs =
