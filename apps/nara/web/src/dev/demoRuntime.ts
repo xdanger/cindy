@@ -92,6 +92,7 @@ import type {
   WorktreeRemovalPreflight,
 } from '../types';
 import { sortUnifiedSchedules } from '../schedules';
+import { DEMO_ATTACHMENTS_SESSION_ID, buildDemoAttachmentMessages } from './demoAttachments';
 import { readDemoProviderUsage, readDemoUsageOverview } from './demoProviderUsage';
 import type { RichCallRequest, RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import { DEMO_RICH_ANSWER } from './demoRichAnswer';
@@ -288,6 +289,8 @@ const DEMO_FILE_TEXT: Readonly<Record<string, string>> = {
   ].join('\n'),
   'release-notes.txt': 'Draft notes\n\nThe relay now pads every frame, so a watcher on the wire can no longer tell a keystroke from a file chunk by size alone. Nothing changes for people using the app.\n',
   'architecture.zip': 'PK\u0003\u0004 demo archive',
+  '走查记录.md': '# 走查记录\n\n- 登录页主按钮对比度不足\n- 设置页分组间距不一致\n',
+  'issues.csv': 'id,page,issue\n1,login,Primary button contrast below AA\n2,settings,Uneven group spacing\n',
   // Long enough that the viewer keeps only the lines near the view in the page.
   'relay.log': Array.from(
     { length: 20_000 },
@@ -1357,6 +1360,38 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 45 * DAY + 12_000,
       },
     ],
+  });
+
+  // Messages sent with attachments: mixed image sizes, files, and images that cannot be shown.
+  addRecord({
+    thread: {
+      id: `runner-studio::${DEMO_ATTACHMENTS_SESSION_ID}`,
+      sessionId: DEMO_ATTACHMENTS_SESSION_ID,
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Screenshots and files in a message',
+      preview: '第一张已读到，另外两张需要你确认。',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 32 * 60 * 1000,
+      updatedAt: now - 2 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: buildDemoAttachmentMessages(now),
   });
 
   // 9. Archived thread

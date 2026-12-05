@@ -243,6 +243,7 @@ const ja: MessageCatalog = {
   'composer.imageLoading': '画像を読み込み中…',
   'composer.imageDownload': '画像をダウンロード',
   'composer.imageOpenOriginal': '元の画像を開く',
+  'composer.imageStrip': '画像',
   'composer.attachDownload': '{name} をダウンロード',
   'composer.attachDownloading': 'ダウンロード中…',
   'composer.attachDownloadFailed': 'ダウンロード失敗・再試行',

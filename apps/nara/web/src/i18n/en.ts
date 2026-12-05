@@ -182,6 +182,7 @@ export const en = {
   'composer.imageLoading': 'Loading image…',
   'composer.imageDownload': 'Download image',
   'composer.imageOpenOriginal': 'Open original',
+  'composer.imageStrip': 'Images',
   'composer.attachDownload': 'Download {name}',
   'composer.attachDownloading': 'Downloading…',
   'composer.attachDownloadFailed': 'Download failed, try again',

@@ -243,6 +243,7 @@ const de: MessageCatalog = {
   'composer.imageLoading': 'Bild wird geladen…',
   'composer.imageDownload': 'Bild herunterladen',
   'composer.imageOpenOriginal': 'Original öffnen',
+  'composer.imageStrip': 'Bilder',
   'composer.attachDownload': '{name} herunterladen',
   'composer.attachDownloading': 'Wird heruntergeladen…',
   'composer.attachDownloadFailed': 'Download fehlgeschlagen, erneut versuchen',

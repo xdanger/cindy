@@ -6871,10 +6871,19 @@ a.nara-pr-card:focus-visible {
 }
 
 /* ─── Transcript User Message Attachments & Lightbox ─────────────────────── */
+/* A bubble that carries attachments frames them: the inset equals the gap between tiles, and the
+   tile radius is the bubble's minus that inset, so the corners stay concentric. */
 .nara-msg-user-bubble.has-attachments {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  padding: 6px;
+  --nara-media-radius: 6px;
+  --nara-media-ink: var(--nara-user-bubble-fg);
+}
+
+.nara-msg-user-bubble.has-attachments > .nara-msg-user-text {
+  padding: 2px 8px 4px;
 }
 
 .nara-msg-user-text {
@@ -6947,9 +6956,18 @@ a.nara-pr-card:focus-visible {
 }
 
 .nara-msg-attachments {
+  --nara-media-ink: var(--nara-fg);
+  --nara-media-well: color-mix(in srgb, var(--nara-media-ink) 6%, transparent);
+  --nara-media-ring: color-mix(in srgb, var(--nara-media-ink) 12%, transparent);
+  --nara-media-ring-strong: color-mix(in srgb, var(--nara-media-ink) 32%, transparent);
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+}
+
+.nara-msg-user-bubble .nara-msg-attachments {
+  --nara-media-ink: var(--nara-user-bubble-fg);
 }
 
 .nara-msg-images-grid {
@@ -6958,45 +6976,279 @@ a.nara-pr-card:focus-visible {
   gap: 6px;
 }
 
-.nara-msg-image-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border-radius: 10px;
-  overflow: hidden;
-  border: 1px solid var(--nara-border);
-  background: var(--nara-subtle);
-  cursor: zoom-in;
-  max-width: 220px;
-  max-height: 180px;
-  transition: border-color 0.12s ease, opacity 0.12s ease;
+/* Sent images: every tile in a message shares one height and one row, so screenshots of any size
+   line up as a strip that keeps its height while they load. Only the width follows the image;
+   a crowded row narrows its tiles first and scrolls sideways only once they reach their minimum. */
+.nara-msg-media-strip {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  /* A row that scrolls shows a thin bar on hover, so a mouse without sideways scroll can drag it.
+     Room for the bar is always kept under the tiles and folded into the gap below, so the row is
+     the same height whether or not it scrolls and whether or not the bar takes space. */
+  --nara-media-bar: 4px;
+  align-items: flex-start;
+  box-sizing: border-box;
+  height: calc(var(--nara-media-h, 104px) + var(--nara-media-bar));
+  margin-bottom: calc(-1 * var(--nara-media-bar));
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  /* Chromium ignores ::-webkit-scrollbar while scrollbar-width/color are set. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+  border-radius: var(--nara-media-radius, 8px);
 }
 
-.nara-msg-image-btn:hover {
-  border-color: var(--nara-border-strong);
+.nara-msg-media-strip::-webkit-scrollbar {
+  height: var(--nara-media-bar);
+}
+
+.nara-msg-media-strip::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nara-msg-media-strip::-webkit-scrollbar-thumb {
+  background: var(--nara-media-ring-strong);
+  border-radius: 999px;
+}
+
+@media (hover: hover) {
+  .nara-msg-media-strip::-webkit-scrollbar-thumb {
+    background: transparent;
+  }
+
+  .nara-msg-media-strip:hover::-webkit-scrollbar-thumb,
+  .nara-msg-media-strip:focus-visible::-webkit-scrollbar-thumb,
+  .nara-msg-media-strip:has(:focus-visible)::-webkit-scrollbar-thumb {
+    background: var(--nara-media-ring-strong);
+  }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .nara-msg-media-strip {
+    --nara-media-bar: 8px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--nara-media-ring-strong) transparent;
+  }
+}
+
+.nara-msg-media-strip.can-scroll-left:not(.can-scroll-right) {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 28px);
+  mask-image: linear-gradient(to right, transparent, #000 28px);
+}
+
+.nara-msg-media-strip.can-scroll-right:not(.can-scroll-left) {
+  -webkit-mask-image: linear-gradient(to left, transparent, #000 28px);
+  mask-image: linear-gradient(to left, transparent, #000 28px);
+}
+
+.nara-msg-media-strip.can-scroll-left.can-scroll-right {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+}
+
+/* The edge fades would eat the ends of the focus ring; the bar below shows where the row is. */
+.nara-msg-media-strip.nara-msg-media-strip:focus-visible {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.nara-msg-image-slot {
+  position: relative;
+  display: block;
+  flex: 0 1 auto;
+  /* A tile gives up at most a quarter of its width before the row scrolls instead. */
+  min-width: min(100%, calc(var(--nara-media-h, 104px) * var(--nara-media-ratio, 1.3333) * 0.75));
+  max-width: 100%;
+  height: var(--nara-media-h, 104px);
+  width: calc(var(--nara-media-h, 104px) * var(--nara-media-ratio, 1.3333));
+  /* The minimum moves with the width, or it would snap the tile wider before the width eases. */
+  transition:
+    width 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    min-width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nara-msg-image-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--nara-media-radius, 8px);
+  overflow: hidden;
+  background: var(--nara-media-well);
+  cursor: zoom-in;
+}
+
+/* A hairline over the image separates it from the bubble whether the screenshot is light or dark. */
+.nara-msg-image-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--nara-media-ring);
+  pointer-events: none;
+  transition: box-shadow 0.16s ease;
+}
+
+.nara-msg-image-btn:hover:not(:disabled)::after {
+  box-shadow: inset 0 0 0 1px var(--nara-media-ring-strong);
+}
+
+/* The strip clips what leaves its box, so focus is drawn inside the tile, and inside the strip. */
+.nara-msg-media-strip:focus-visible,
+.nara-msg-image-btn:focus-visible,
+.nara-msg-image-slot.is-placeholder > button:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
 }
 
 .nara-msg-image-btn.is-loading {
-  width: 88px;
-  height: 72px;
   cursor: default;
+}
+
+.nara-msg-image-btn.is-pending::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    color-mix(in srgb, var(--nara-media-ink) 13%, transparent) 50%,
+    transparent 80%
+  );
+  transform: translateX(-100%);
+  animation: nara-media-sheen 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
+}
+
+@keyframes nara-media-sheen {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* Without motion the sheen rests across the tile, so a loading image still reads as loading. */
+@media (prefers-reduced-motion: reduce) {
+  .nara-msg-image-btn.is-pending::before {
+    transform: none;
+    animation: none;
+  }
 }
 
 .nara-msg-image-img {
   display: block;
-  max-width: 220px;
-  max-height: 180px;
-  width: auto;
-  height: auto;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
+  object-position: center;
+  opacity: 0;
+  transition: opacity 0.24s ease;
+}
+
+.nara-msg-image-btn.is-ready .nara-msg-image-img {
+  opacity: 1;
+}
+
+/* An image shown before comes back without the fade, so reopening a conversation does not blink. */
+.nara-msg-image-btn.is-recalled .nara-msg-image-img {
+  transition: none;
+}
+
+.nara-msg-image-btn.is-top .nara-msg-image-img {
+  object-position: center top;
+}
+
+/* An image too small to fill the tile keeps its own size instead of being blown up. */
+.nara-msg-image-btn.is-natural .nara-msg-image-img {
+  box-sizing: border-box;
+  padding: 10px;
+  object-fit: scale-down;
 }
 
 .nara-msg-image-skeleton {
-  display: inline-flex;
+  position: absolute;
+  inset: 0;
+  display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--nara-fg-muted);
+  color: color-mix(in srgb, var(--nara-media-ink) 40%, transparent);
+}
+
+/* The glyph waits a moment, so an image that arrives at once never flashes it. */
+.nara-msg-image-btn.is-pending .nara-msg-image-skeleton {
+  animation: nara-media-skeleton-in 0.2s ease 0.18s both;
+}
+
+@keyframes nara-media-skeleton-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-msg-image-btn.is-pending .nara-msg-image-skeleton {
+    animation: none;
+  }
+}
+
+/* An image that cannot be shown keeps its place in the strip as a tile naming the file. */
+.nara-msg-image-slot.is-placeholder > .nara-msg-attach-chip {
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  padding: 10px;
+  border: 0;
+  border-radius: var(--nara-media-radius, 8px);
+  background: var(--nara-media-well);
+  box-shadow: inset 0 0 0 1px var(--nara-media-ring);
+  color: color-mix(in srgb, var(--nara-media-ink) 76%, transparent);
+  font-size: 0.6875rem;
+  line-height: 1.3;
+  text-align: center;
+  transition: box-shadow 0.16s ease;
+}
+
+.nara-msg-image-slot.is-placeholder > button.nara-msg-attach-chip:hover:not(:disabled) {
+  background: var(--nara-media-well);
+  box-shadow: inset 0 0 0 1px var(--nara-media-ring-strong);
+  color: color-mix(in srgb, var(--nara-media-ink) 76%, transparent);
+}
+
+.nara-msg-image-slot.is-placeholder .nara-msg-attach-chip-name {
+  display: -webkit-box;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.nara-msg-image-slot.is-placeholder .nara-msg-attach-chip-retry {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+}
+
+.nara-msg-image-slot.is-placeholder > .nara-msg-attach-chip-retry-btn {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  border: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--nara-media-ink) 72%, transparent);
+  transition: color 0.16s ease;
+}
+
+.nara-msg-image-slot.is-placeholder > .nara-msg-attach-chip-retry-btn:hover {
+  background: transparent;
+  color: var(--nara-media-ink);
 }
 
 .nara-msg-files-row {
@@ -7017,13 +7269,6 @@ a.nara-pr-card:focus-visible {
   background: color-mix(in srgb, var(--nara-surface) 72%, transparent);
   font-size: 0.75rem;
   color: var(--nara-fg);
-}
-
-.nara-msg-image-slot {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
 }
 
 .nara-msg-attach-chip.is-fallback {
@@ -7121,6 +7366,36 @@ a.nara-pr-card:focus-visible {
 
 .nara-msg-attach-chip-action.is-error {
   color: var(--nara-red, #dc2626);
+}
+
+/* Files sent with a message sit in the same recessed wells as its images. */
+.nara-msg-attachments > .nara-msg-files-row > .nara-msg-attach-chip {
+  height: 28px;
+  padding: 0 9px;
+  border-color: transparent;
+  border-radius: var(--nara-media-radius, 8px);
+  background: var(--nara-media-well);
+  box-shadow: inset 0 0 0 1px var(--nara-media-ring);
+  color: var(--nara-media-ink);
+  transition: box-shadow 0.16s ease;
+}
+
+.nara-msg-attachments > .nara-msg-files-row > .nara-msg-attach-chip.is-downloadable:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--nara-media-well);
+  box-shadow: inset 0 0 0 1px var(--nara-media-ring-strong);
+  color: var(--nara-media-ink);
+}
+
+.nara-msg-attachments > .nara-msg-files-row > .nara-msg-attach-chip.is-downloadable.is-error {
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nara-red, #dc2626) 50%, transparent);
+}
+
+.nara-msg-attachments > .nara-msg-files-row .nara-msg-attach-chip-icon,
+.nara-msg-attachments > .nara-msg-files-row .nara-msg-attach-chip-size,
+.nara-msg-attachments > .nara-msg-files-row .nara-msg-attach-chip-action:not(.is-done):not(.is-error) {
+  color: color-mix(in srgb, var(--nara-media-ink) 72%, transparent);
 }
 
 .nara-md-image-slot {
@@ -12786,7 +13061,10 @@ a.nara-pr-card:focus-visible {
   .nara-attach-thumb-trigger,
   .nara-attach-remove,
   .nara-attach-btn,
-  .nara-msg-image-btn,
+  .nara-msg-image-btn::after,
+  .nara-msg-image-img,
+  .nara-msg-image-slot,
+  .nara-msg-image-slot.is-placeholder > .nara-msg-attach-chip,
   .nara-md-image-btn,
   .nara-md-file-link,
   .nara-msg-attach-chip.is-downloadable,
