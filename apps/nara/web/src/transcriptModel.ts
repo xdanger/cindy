@@ -29,6 +29,8 @@ import {
   type HistoryWorkSummary,
 } from './historyView';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
+import { messageContentToPreview } from '@cindy/maker-shared/message-normalize';
+import { isContentToolFailureLike, isToolResultFailureLike } from '@cindy/maker-shared/message-presentation';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import {
   classifyAskUserCard,
@@ -104,6 +106,13 @@ export interface ActivityStep {
   monoTarget: boolean;
   /** Path of the one file this step read or changed, as the tool received it; the row opens it. */
   filePath?: string;
+  /** Every path the step changed, when it changed more than one and so has no single file to open. */
+  changedFiles?: readonly string[];
+  /**
+   * The saved message the step came from, as the computer names it. A step read from a group's
+   * details and the line the computer projected for the same call carry the same one.
+   */
+  sourceKey?: string;
   toolUseId?: string;
   inputText?: string;
   outputText?: string;
@@ -405,13 +414,24 @@ function looksLikeShellCommand(text: string): boolean {
   );
 }
 
+/**
+ * Whether a result's text says the call failed. Only an explicit signal counts: the engine's
+ * failure marker, a structured error, a result that opens with an error, and for a tool whose
+ * result is not content (a command, an edit) a failing exit line. An output that merely mentions
+ * an error further down is not a failure. The decision is the one the computer makes for the
+ * lines it projects, so a step reads the same before and after its details are loaded.
+ */
+function resultTextFailed(text: string | undefined, toolName?: string, input?: unknown): boolean {
+  if (!text) return false;
+  return toolName
+    ? isToolResultFailureLike(describeToolUse(toolName, input), text)
+    : isContentToolFailureLike({ body: '', secondaryBody: text });
+}
+
 function extractToolOutputText(raw: unknown): { text: string; isError: boolean } {
   const parsed = parseContent(raw);
   if (typeof parsed === 'string') {
-    const isError =
-      /Command exited with code [1-9]\d*/.test(parsed) ||
-      /^Error:/m.test(parsed);
-    return { text: parsed.trim(), isError };
+    return { text: parsed.trim(), isError: /^Command exited with code [1-9]\d*/m.test(parsed) };
   }
   if (Array.isArray(parsed)) {
     const parts: string[] = [];
@@ -616,6 +636,7 @@ export function describeToolCall(opts: {
     const isWrite = lower.includes('write');
     let target = filePath ? basenameOf(filePath) : '';
     let changedPath = filePath;
+    let changedFiles: string[] | undefined;
     let removed = acpKind === 'delete';
     if (!target && Array.isArray(inp?.changes) && inp.changes.length > 0) {
       const first = asRecord(inp.changes[0]);
@@ -631,6 +652,12 @@ export function describeToolCall(opts: {
           described.kind === 'fileChange' && described.changes.length === 1 ? described.changes[0] : undefined;
         changedPath = only ? (only.movePath ?? only.path) : null;
         removed ||= only?.action === 'delete';
+        if (described.kind === 'fileChange' && !only) {
+          changedFiles = described.changes
+            .filter((change) => change.action !== 'delete')
+            .map((change) => change.movePath ?? change.path)
+            .filter(Boolean);
+        }
       }
     }
     return {
@@ -642,6 +669,7 @@ export function describeToolCall(opts: {
       monoTarget: false,
       // A deleted file has nothing left to open.
       filePath: !removed && changedPath ? changedPath : undefined,
+      ...(changedFiles?.length ? { changedFiles } : {}),
       toolUseId: opts.toolUseId,
       inputText: formatJsonOrText(inp),
       running: opts.running,
@@ -892,6 +920,8 @@ type FlatEvent =
   | {
       kind: 'thinking';
       key: string;
+      /** The saved message the thought came from, as the computer names it. */
+      sourceKey?: string;
       text: string;
       running?: boolean;
       timestampMs?: number;
@@ -905,6 +935,8 @@ type FlatEvent =
       key: string;
       step: ActivityStep;
       rawToolName?: string;
+      /** What the tool was called with: how its result reads depends on what it was asked. */
+      rawInput?: unknown;
       timestampMs?: number;
       clock?: TimestampClock;
       localAtMs?: number;
@@ -916,6 +948,8 @@ type FlatEvent =
       outputText: string;
       isError: boolean;
       rawResult?: unknown;
+      /** The result as the computer reads it when it decides whether the call failed. */
+      resultPreview?: string;
       timestampMs?: number;
       clock?: TimestampClock;
     };
@@ -1576,6 +1610,7 @@ function flattenMessage(
       {
         kind: 'thinking',
         key,
+        ...(msg.clientId ? { sourceKey: msg.clientId } : {}),
         text,
         ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
@@ -1597,8 +1632,12 @@ function flattenMessage(
       {
         kind: 'tool_use',
         key,
-        step: describeToolCall({ id: key, toolName, input, acpKind, toolUseId }),
+        step: {
+          ...describeToolCall({ id: key, toolName, input, acpKind, toolUseId }),
+          ...(msg.clientId ? { sourceKey: msg.clientId } : {}),
+        },
         rawToolName: toolName,
+        rawInput: input,
       },
     ];
   }
@@ -1615,6 +1654,7 @@ function flattenMessage(
         outputText: text,
         isError,
         rawResult: parsed,
+        resultPreview: messageContentToPreview(msg.content),
       },
     ];
   }
@@ -1748,6 +1788,7 @@ function flattenMessage(
           key: bKey,
           step: describeToolCall({ id: bKey, toolName, input: obj.input ?? null, acpKind, toolUseId }),
           rawToolName: toolName,
+          rawInput: obj.input ?? null,
         });
       } else if (obj.type === 'tool_result') {
         const toolUseId = readString(obj.tool_use_id) ?? readString(obj.toolUseId) ?? undefined;
@@ -1759,6 +1800,7 @@ function flattenMessage(
           outputText: text,
           isError,
           rawResult: obj,
+          resultPreview: messageContentToPreview(obj),
         });
       } else {
         unrecognizedItems.push({ key: bKey, item: obj });
@@ -1792,6 +1834,7 @@ function flattenMessage(
           key,
           step: describeToolCall({ id: key, toolName, input: obj.input ?? null, acpKind, toolUseId }),
           rawToolName: toolName,
+          rawInput: obj.input ?? null,
         },
       ];
     }
@@ -2054,6 +2097,7 @@ export function buildTranscriptItems(
               key: entry.key,
               step,
               rawToolName: entry.tool.name,
+              rawInput: parsedInput,
               ...(atMs !== undefined ? { timestampMs: atMs, clock: 'local' as const } : {}),
             },
           });
@@ -2226,6 +2270,7 @@ export function buildTranscriptItems(
             key: `live-tool-${idx}`,
             step,
             rawToolName: tool.name,
+            rawInput: parsedInput,
             ...(ts !== undefined ? { timestampMs: ts, clock: 'local' as const } : {}),
           });
         });
@@ -2273,10 +2318,15 @@ export function buildTranscriptItems(
   const items: TranscriptItem[] = [];
   const stepByToolUseId = new Map<
     string,
-    { step: ActivityStep; group: PendingActivityGroup; rawToolName?: string }
+    { step: ActivityStep; group: PendingActivityGroup; rawToolName?: string; rawInput?: unknown }
   >();
   let currentGroup: PendingActivityGroup | null = null;
-  let lastToolStep: { step: ActivityStep; group: PendingActivityGroup; rawToolName?: string } | null = null;
+  let lastToolStep: {
+    step: ActivityStep;
+    group: PendingActivityGroup;
+    rawToolName?: string;
+    rawInput?: unknown;
+  } | null = null;
 
   const recordClockTimestamp = (range: ClockRange, ts?: number, isEnd = false) => {
     if (ts === undefined || !Number.isFinite(ts)) return;
@@ -2506,6 +2556,7 @@ export function buildTranscriptItems(
       const preview = collapseSingleLine(ev.text);
       group.steps.push({
         id: ev.key,
+        ...(ev.sourceKey ? { sourceKey: ev.sourceKey } : {}),
         category: 'thinking',
         verb: ev.running ? 'Thinking' : 'Thought',
         verbKey: ev.running ? 'thinking' : 'thought',
@@ -2523,7 +2574,7 @@ export function buildTranscriptItems(
         recordGroupTimestamp(group, ev.localAtMs, 'local');
       }
       group.steps.push(ev.step);
-      const entry = { step: ev.step, group, rawToolName: ev.rawToolName };
+      const entry = { step: ev.step, group, rawToolName: ev.rawToolName, rawInput: ev.rawInput };
       if (ev.step.toolUseId) {
         stepByToolUseId.set(ev.step.toolUseId, entry);
       }
@@ -2545,21 +2596,24 @@ export function buildTranscriptItems(
           recordGroupTimestamp(currentGroup, ev.timestampMs, ev.clock ?? 'host', true);
         }
         targetEntry.step.outputText = ev.outputText;
-        targetEntry.step.isError = ev.isError;
+        targetEntry.step.isError =
+          ev.isError ||
+          resultTextFailed(ev.resultPreview ?? ev.outputText, targetEntry.rawToolName, targetEntry.rawInput);
         targetEntry.step.running = false;
         appendGroupMedia(targetEntry.group, media);
       } else {
         const group = ensureGroup(ev.key, false);
         recordGroupTimestamp(group, ev.timestampMs, ev.clock ?? 'host');
+        const failed = ev.isError || resultTextFailed(ev.resultPreview ?? ev.outputText);
         group.steps.push({
           id: ev.key,
           category: 'other',
-          verb: ev.isError ? 'Error' : 'Result',
-          verbKey: ev.isError ? 'error' : 'result',
+          verb: failed ? 'Error' : 'Result',
+          verbKey: failed ? 'error' : 'result',
           target: collapseSingleLine(ev.outputText).slice(0, 120),
           monoTarget: true,
           outputText: ev.outputText,
-          isError: ev.isError,
+          isError: failed,
         });
         appendGroupMedia(group, media);
       }

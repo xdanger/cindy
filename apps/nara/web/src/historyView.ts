@@ -369,6 +369,7 @@ function summarizeLineDescriptor(
   target: string;
   targetFileCount?: number;
   filePath?: string;
+  changedFiles?: string[];
   monoTarget: boolean;
 } {
   switch (descriptor.kind) {
@@ -398,7 +399,19 @@ function summarizeLineDescriptor(
       const first = descriptor.changes[0];
       const target =
         count === 1 && first ? (first.fileName || first.path || '').slice(0, 140) : '';
-      const filePath = count === 1 && first ? first.path?.trim() || undefined : undefined;
+      // A moved file now lives at its destination, and a deleted one has nothing left to open.
+      const filePath =
+        count === 1 && first && first.action !== 'delete'
+          ? (first.movePath ?? first.path)?.trim() || undefined
+          : undefined;
+      // Past the first few, a line's changes are empty shells that only keep the count.
+      const changedFiles =
+        count > 1
+          ? descriptor.changes
+              .filter((change) => change.action !== 'delete')
+              .map((change) => (change.movePath ?? change.path)?.trim() ?? '')
+              .filter(Boolean)
+          : [];
       return {
         category: 'edit',
         verb: 'Edited',
@@ -406,6 +419,7 @@ function summarizeLineDescriptor(
         target,
         ...(count > 1 ? { targetFileCount: count } : {}),
         ...(filePath ? { filePath } : {}),
+        ...(changedFiles.length > 0 ? { changedFiles } : {}),
         monoTarget: count === 1 && Boolean(target),
       };
     }
@@ -473,11 +487,14 @@ export function historyWorkLinesToActivitySteps(
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (!line || typeof line !== 'object') continue;
+    // A line is keyed by the saved message it came from; a call shown as several lines adds a suffix.
+    const source = typeof line.key === 'string' ? line.key.replace(/:action:\d+$/, '') : '';
     if (line.kind === 'thinking') {
       const text = typeof line.text === 'string' ? line.text.trim() : '';
       if (!text) continue;
       steps.push({
         id: `${keyPrefix}:line:${line.key || i}`,
+        ...(source ? { sourceKey: source } : {}),
         category: 'thinking',
         verb: 'Thought',
         verbKey: 'thought',
@@ -499,6 +516,8 @@ export function historyWorkLinesToActivitySteps(
         target: `${summary.target}${repeatSuffix}`.trim(),
         ...(summary.targetFileCount !== undefined ? { targetFileCount: summary.targetFileCount } : {}),
         ...(summary.filePath ? { filePath: summary.filePath } : {}),
+        ...(summary.changedFiles ? { changedFiles: summary.changedFiles } : {}),
+        ...(source ? { sourceKey: source } : {}),
         monoTarget: summary.monoTarget,
         running: line.status === 'running',
         ...(line.hasError ? { isError: true } : {}),
