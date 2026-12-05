@@ -75,7 +75,8 @@ function namesPicture(source: string): boolean {
   return (
     /<\s*(?:img|image|picture|source|video|audio|object|embed|iframe|link)\b/i.test(source) ||
     /^\s*(?:style|classDef|linkStyle)\b.*\burl\s*\(/im.test(source) ||
-    /\bstyle\s*=\s*["'][^"']*\burl\s*\(/i.test(source) ||
+    // A style attribute in a label, quoted or not.
+    /\bstyle\s*=[^>]*\burl\s*\(/i.test(source) ||
     /\$sprite\s*=/i.test(source)
   );
 }
@@ -174,7 +175,8 @@ export function useMermaidSvg(text: string, settleMs = 0): MermaidDrawing {
           } catch {
             // Common slips in model-written diagrams have deterministic repairs.
             const repaired = repair(source);
-            if (!repaired || repaired === source) throw new Error('diagram');
+            // A repair adds quotes, and may carry a source past the limit it was under.
+            if (!repaired || repaired === source || repaired.length > MERMAID_MAX_SOURCE_CHARS) throw new Error('diagram');
             done(await drawMermaid(mermaid, id, repaired, dark));
           }
         })

@@ -9,6 +9,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type Ref,
 } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { getSchema } from '@tiptap/core';
@@ -199,19 +200,21 @@ const MarkdownWritingContext = createContext(false);
 
 /**
  * Called when a block changes height on its own, after the text was drawn: a diagram taking the
- * place of its source. A transcript following its end uses it to stay there.
+ * place of its source. It is given the block and how much taller it became, in px (negative when
+ * shorter), before the change is painted. A transcript uses it to keep the reader where they are.
  */
-export const MarkdownResizedContext = createContext<(() => void) | null>(null);
+export const MarkdownResizedContext = createContext<((block: HTMLElement, grewBy: number) => void) | null>(null);
 
 /** How long a diagram's source must stay unchanged, in a text being written, before it is drawn. */
 const DIAGRAM_SETTLE_MS = 400;
 
 const isDiagramFence = (lang: string): boolean => /^(?:mermaid|mmd)$/i.test(lang);
 
-function CodeFrame({ lang, source, busy = false, children }: {
+function CodeFrame({ lang, source, busy = false, frameRef, children }: {
   lang: string;
   source: string;
   busy?: boolean;
+  frameRef?: Ref<HTMLDivElement>;
   children: ReactNode;
 }) {
   const { t } = useI18n();
@@ -225,7 +228,7 @@ function CodeFrame({ lang, source, busy = false, children }: {
   };
 
   return (
-    <div className="nara-code-block">
+    <div ref={frameRef} className="nara-code-block">
       <div className="nara-code-head">
         <span className="nara-code-lang">
           {lang}
@@ -317,11 +320,23 @@ function DiagramBlock({ className, lang, source }: { className?: string; lang: s
   // A wide diagram in a narrow column shrinks only so far, then scrolls sideways (see the CSS).
   const width = useMemo(() => (svg ? mermaidNaturalWidth(svg) : null), [svg]);
   const resized = useContext(MarkdownResizedContext);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const heightRef = useRef<number | null>(null);
+  const reportedRef = useRef<string | null>(null);
+  // After every draw of this block: its height is noted, and a diagram newly on screen is reported
+  // with the height it added to what was there before.
   useLayoutEffect(() => {
-    if (svg) resized?.();
-  }, [svg, resized]);
+    const frame = frameRef.current;
+    if (!frame) return;
+    const height = frame.offsetHeight;
+    const before = heightRef.current;
+    heightRef.current = height;
+    if (svg === reportedRef.current) return;
+    reportedRef.current = svg;
+    if (svg) resized?.(frame, before === null ? 0 : height - before);
+  });
   return (
-    <CodeFrame lang={lang} source={source} busy={busy}>
+    <CodeFrame lang={lang} source={source} busy={busy} frameRef={frameRef}>
       {svg ? (
         <div
           className="nara-code-diagram"

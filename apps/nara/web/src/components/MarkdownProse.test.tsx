@@ -646,7 +646,7 @@ describe('Code blocks in Markdown', () => {
     expect(container.querySelector('.nara-code-head .nara-spin')).toBeNull();
     // The transcript is told when, and only when, the block changed height by being drawn: that
     // call is what keeps a reader at the end of a reply whose last block is a diagram.
-    expect(resized).toHaveBeenCalledTimes(drawn ? 1 : 0);
+    expect(resized.mock.calls).toEqual(drawn ? [[container.querySelector('.nara-code-block'), 0]] : []);
     // Either way the block keeps its name and its copy button.
     expect(container.querySelector('.nara-code-lang')?.textContent).toBe('mermaid');
     expect(container.querySelector('.nara-code-copy')).not.toBeNull();
@@ -669,7 +669,11 @@ describe('Code blocks in Markdown', () => {
         ),
     ],
     // The browser would fetch the picture itself, from wherever the source says.
-    ...['A["<img src=a.png>"]', 'style A fill:url(https://example.com/a.svg#p)'].map(
+    ...[
+      'A["<img src=a.png>"]',
+      'style A fill:url(https://example.com/a.svg#p)',
+      'A["<span style=background-image:url(/a.png)>x</span>"]',
+    ].map(
       (node): [string, () => void] => [
         `that asks for a picture with ${node}`,
         () => root.render(<MarkdownProse text={`\`\`\`mermaid\nflowchart LR\n  A --> B\n  ${node}\n\`\`\``} />),

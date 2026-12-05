@@ -3754,13 +3754,23 @@ export function ThreadView({
       !loadingMessages,
     signal: `${prSignal}|${turnsEnded}`,
   });
-  // A diagram drawn in place of its source makes the reply taller with no new text; a viewer
-  // following the reply stays at its end.
-  const handleReplyResized = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el || !isChatTabActiveRef.current || locatingHashTargetRef.current) return;
-    if (nearBottomRef.current) setScrollTopProgrammatically(el, el.scrollHeight);
-  }, [setScrollTopProgrammatically]);
+  // A diagram drawn in place of its source changes the reply's height with no new text. A viewer
+  // following the reply stays at its end; one reading further up keeps the lines in view where
+  // they are when the diagram is above them (the transcript has no scroll anchoring of its own).
+  const handleReplyResized = useCallback(
+    (block: HTMLElement, grewBy: number) => {
+      const el = scrollRef.current;
+      if (!el || !isChatTabActiveRef.current || locatingHashTargetRef.current) return;
+      if (nearBottomRef.current) {
+        setScrollTopProgrammatically(el, el.scrollHeight);
+        return;
+      }
+      if (grewBy === 0) return;
+      const wasAbove = block.getBoundingClientRect().bottom - grewBy <= el.getBoundingClientRect().top;
+      if (wasAbove) setScrollTopProgrammatically(el, el.scrollTop + grewBy);
+    },
+    [setScrollTopProgrammatically],
+  );
   // A request that turns up while the viewer follows the reply must not land below the fold.
   const prRowCount = prEntries.length;
   useEffect(() => {
