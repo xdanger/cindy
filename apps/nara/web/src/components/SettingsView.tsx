@@ -70,6 +70,7 @@ const CATEGORY_LABEL_KEYS: Readonly<Record<ShortcutCategory, MessageKey>> = {
   navigation: 'shortcuts.cat.navigation',
   threads: 'shortcuts.cat.threads',
   composer: 'shortcuts.cat.composer',
+  selection: 'shortcuts.cat.selection',
   general: 'shortcuts.cat.general',
 };
 

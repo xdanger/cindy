@@ -188,6 +188,7 @@ import { AssistantBody, assistantPlainText } from './AssistantBody';
 import { MarkdownResizedContext, UserMessageMarkdown, type MarkdownMediaContext } from './MarkdownProse';
 import { ToolMediaStrip } from './DesktopMediaViews';
 import { MessageActionBar } from './MessageActionBar';
+import { SelectionToolbar } from './SelectionToolbar';
 import { AgentMessage } from './AgentMessage';
 import { sameMessageSender, type TranscriptMessageSender } from '../messageSender';
 import type { MessageSenderHome } from '../orca';
@@ -3817,6 +3818,20 @@ export function ThreadView({
     onOpenMessageSenderRef.current?.(activeThreadRef.current, sender);
   }, []);
 
+  const handleReplyToSelection = useCallback(
+    (markdown: string) => composerRef.current?.insertQuote(markdown) ?? false,
+    [],
+  );
+
+  const handleSelectionCopied = useCallback((kind: 'markdown' | 'styled', ok: boolean) => {
+    onToastRef.current?.(
+      tRef.current(
+        !ok ? 'selection.copyFailed' : kind === 'styled' ? 'selection.copiedStyled' : 'selection.copiedMarkdown',
+      ),
+      ok ? 'info' : 'error',
+    );
+  }, []);
+
   const handleMessageLinkCopied = useCallback((ok: boolean) => {
     onToastRef.current?.(
       tRef.current(ok ? 'messageActionBar.linkCopied' : 'messageActionBar.copyLinkFailed'),
@@ -5606,6 +5621,13 @@ export function ThreadView({
         );
       })()}
 
+      <SelectionToolbar
+        rootRef={scrollRef}
+        active={!covered && isChatTabActive}
+        canReply={activeThread.executorOnline && !composerLocked && !hideComposerForInteraction}
+        onReply={handleReplyToSelection}
+        onCopied={handleSelectionCopied}
+      />
       <ImageLightbox target={lightboxImage} onClose={() => setLightboxImage(null)} />
       {filePreview && (
         <NaraHashLinkProvider

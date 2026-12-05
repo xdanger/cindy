@@ -6,7 +6,7 @@
  */
 import type { MessageKey } from './i18n';
 
-export type ShortcutCategory = 'navigation' | 'threads' | 'composer' | 'general';
+export type ShortcutCategory = 'navigation' | 'threads' | 'composer' | 'selection' | 'general';
 
 export type ShortcutActionId =
   | 'toggleSidebar'
@@ -20,7 +20,31 @@ export type ShortcutActionId =
   | 'searchThreads'
   | 'closeTab'
   | 'sendMessage'
+  | 'replyToSelection'
+  | 'copySelectionMarkdown'
+  | 'copySelectionStyled'
   | 'cycleTheme';
+
+/** Shortcuts that act on text selected in the transcript, and only while some is selected. */
+export type SelectionShortcutActionId =
+  | 'replyToSelection'
+  | 'copySelectionMarkdown'
+  | 'copySelectionStyled';
+
+/** Shortcuts handled where they apply (the composer, a selection), never by the global dispatcher. */
+export type LocalShortcutActionId = 'sendMessage' | SelectionShortcutActionId;
+export type GlobalShortcutActionId = Exclude<ShortcutActionId, LocalShortcutActionId>;
+
+const LOCAL_SHORTCUT_IDS: ReadonlySet<ShortcutActionId> = new Set<LocalShortcutActionId>([
+  'sendMessage',
+  'replyToSelection',
+  'copySelectionMarkdown',
+  'copySelectionStyled',
+]);
+
+function isGlobalShortcutId(id: ShortcutActionId): id is GlobalShortcutActionId {
+  return !LOCAL_SHORTCUT_IDS.has(id);
+}
 
 export interface ShortcutDefinition {
   id: ShortcutActionId;
@@ -40,6 +64,7 @@ export const SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = [
   'navigation',
   'threads',
   'composer',
+  'selection',
   'general',
 ];
 
@@ -143,6 +168,33 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     descKey: 'shortcuts.action.sendMessage.desc',
     defaultCombo: 'Mod+Enter',
     allowInInput: true,
+    editable: false,
+  },
+  {
+    id: 'replyToSelection',
+    category: 'selection',
+    labelKey: 'selection.reply',
+    descKey: 'selection.replyDesc',
+    defaultCombo: 'R',
+    allowInInput: false,
+    editable: false,
+  },
+  {
+    id: 'copySelectionMarkdown',
+    category: 'selection',
+    labelKey: 'selection.copyMarkdown',
+    descKey: 'selection.copyMarkdownDesc',
+    defaultCombo: 'C',
+    allowInInput: false,
+    editable: false,
+  },
+  {
+    id: 'copySelectionStyled',
+    category: 'selection',
+    labelKey: 'selection.copyStyled',
+    descKey: 'selection.copyStyledDesc',
+    defaultCombo: 'S',
+    allowInInput: false,
     editable: false,
   },
   {
@@ -308,8 +360,9 @@ export interface ShortcutMatchOptions {
 }
 
 /**
- * Matches a global keydown event to a shortcut action (excluding `sendMessage`,
- * which is handled directly by the composer). Primary bindings always take
+ * Matches a global keydown event to a shortcut action (excluding the ones handled where they
+ * apply: `sendMessage` by the composer, the selection actions by the selection toolbar).
+ * Primary bindings always take
  * precedence over `pwaAliasCombos`; if any primary binding claims the combo,
  * no PWA alias may steal it even when the primary action is suppressed in inputs.
  */
@@ -318,7 +371,7 @@ export function matchGlobalShortcutAction(
   bindings: ShortcutBindings,
   isMac: boolean,
   options: ShortcutMatchOptions = {},
-): Exclude<ShortcutActionId, 'sendMessage'> | null {
+): GlobalShortcutActionId | null {
   const actual = eventToCombo(event, isMac, false);
   if (!actual) return null;
 
@@ -328,7 +381,7 @@ export function matchGlobalShortcutAction(
   for (const def of SHORTCUT_DEFINITIONS) {
     if (normalizeCombo(bindings[def.id]) !== actual) continue;
     claimedByPrimary = true;
-    if (def.id === 'sendMessage') continue;
+    if (!isGlobalShortcutId(def.id)) continue;
     if (inInput && !def.allowInInput) continue;
     return def.id;
   }
@@ -338,7 +391,7 @@ export function matchGlobalShortcutAction(
   }
 
   for (const def of SHORTCUT_DEFINITIONS) {
-    if (def.id === 'sendMessage') continue;
+    if (!isGlobalShortcutId(def.id)) continue;
     if (inInput && !def.allowInInput) continue;
     if (def.pwaAliasCombos?.some((alias) => normalizeCombo(alias) === actual)) {
       return def.id;
