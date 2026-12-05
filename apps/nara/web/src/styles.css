@@ -7012,8 +7012,7 @@ a.nara-pr-pop-check:focus-visible {
   flex-shrink: 0;
 }
 
-.nara-plan-ring-track,
-.nara-plan-step-track {
+.nara-plan-ring-track {
   stroke: var(--nara-border-strong);
 }
 
@@ -7123,22 +7122,53 @@ a.nara-pr-pop-check:focus-visible {
   box-sizing: content-box;
 }
 
-.nara-plan-step-arc {
-  stroke: var(--nara-accent);
+.nara-plan-step-icon.is-current {
+  position: relative;
+  color: var(--nara-accent);
 }
 
-.nara-plan-step-spin {
-  display: inline-flex;
-  width: 14px;
-  height: 14px;
+.nara-plan-step-icon.is-current::before {
+  content: "";
+  width: 10.5px;
+  height: 10.5px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  box-sizing: content-box;
 }
 
-.nara-plan-step-icon.is-running .nara-plan-step-spin {
-  animation: nara-spin 1.1s linear infinite;
+/* The step in hand: a light inside its ring that breathes while the agent works on it, and rests
+   lit when the agent stops. Drawn as a border so it survives forced colors. Opacity and transform
+   only, on an HTML box. */
+.nara-plan-step-light {
+  position: absolute;
+  inset: 0;
+  width: 6px;
+  height: 6px;
+  margin: auto;
+  box-sizing: border-box;
+  border: 3px solid currentColor;
+  border-radius: 50%;
+  box-shadow: 0 0 5px color-mix(in srgb, currentColor 60%, transparent);
+}
+
+.nara-plan-step-icon.is-running .nara-plan-step-light {
+  animation: nara-plan-step-breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes nara-plan-step-breathe {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.6);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nara-plan-step-icon.is-running .nara-plan-step-spin {
+  .nara-plan-step-icon.is-running .nara-plan-step-light {
     animation: none;
   }
   .nara-plan-ring-fill,

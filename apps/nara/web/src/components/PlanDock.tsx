@@ -52,12 +52,7 @@ function StepIcon({ status, running }: { status: AgentPlanTodo['status']; runnin
   if (status === 'in_progress') {
     return (
       <span className={`nara-plan-step-icon is-current ${running ? 'is-running' : ''}`} aria-hidden="true">
-        <span className="nara-plan-step-spin">
-          <svg width={14} height={14} viewBox="0 0 14 14" fill="none">
-            <circle className="nara-plan-step-track" cx={7} cy={7} r={5.25} strokeWidth={1.5} />
-            <path className="nara-plan-step-arc" d="M7 1.75a5.25 5.25 0 0 1 5.25 5.25" strokeWidth={1.5} strokeLinecap="round" />
-          </svg>
-        </span>
+        <span className="nara-plan-step-light" />
       </span>
     );
   }
