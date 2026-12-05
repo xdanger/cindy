@@ -4,7 +4,7 @@
 // Minimal failing input: a range starting mid-way through a formatted phrase, a list or a code block, where a plain copy of the range loses the surrounding formatting, and a code block whose header controls sit inside the range.
 // Tier: unit
 import { afterEach, describe, expect, it } from 'vitest';
-import { quoteMarkdown, readSelectionContent } from './selectionContent';
+import { isSelectionLeftOut, quoteMarkdown, readSelectionContent } from './selectionContent';
 
 const TRANSCRIPT = `
 <div class="nara-msg-assistant"><div class="nara-prose">
@@ -160,6 +160,19 @@ describe('readSelectionContent', () => {
   ])('%s', (_name, html, from, to, expected) => {
     const root = mount(html);
     expect(readSelectionContent(select(root, from, to), root).markdown).toBe(expected);
+  });
+
+  it('keeps the indentation and blank lines of code in the plain text', () => {
+    const root = mount('<pre><code>    if x:\n\n\n        y()\n</code></pre>');
+    expect(readSelectionContent(select(root, '    if', 'y()'), root).text).toBe('    if x:\n\n\n        y()');
+  });
+
+  it('finds nothing to read in a selection made inside a control', () => {
+    const root = mount('<div class="nara-code-head"><span>python</span></div><pre><code>x = 1</code></pre>');
+    const range = select(root, 'python', 'python');
+    expect(isSelectionLeftOut(range, root)).toBe(true);
+    expect(readSelectionContent(range, root)).toEqual({ markdown: '', html: '', text: '' });
+    expect(isSelectionLeftOut(select(root, 'x = 1', 'x = 1'), root)).toBe(false);
   });
 
   it('reads only the part inside the transcript when the selection runs past its end', () => {

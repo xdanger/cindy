@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { createPortal } from 'react-dom';
 import { ClipboardType, Copy, Reply, type LucideIcon } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
-import { clampRangeTo, readSelectionContent } from '../selectionContent';
+import { clampRangeTo, isSelectionLeftOut, readSelectionContent } from '../selectionContent';
 import {
   SHORTCUT_DEFINITIONS,
   detectIsMac,
@@ -110,11 +110,14 @@ function unionRect(rects: readonly DOMRect[]): Box {
 function isClippedByPane(root: Element, node: Node, rect: Box): boolean {
   let el = node.nodeType === 1 ? (node as Element) : node.parentElement;
   while (el && el !== root) {
-    if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) {
+    // Only a box that clips on an axis hides what overflows it on that axis.
+    const style = window.getComputedStyle(el);
+    const clipsX = style.overflowX !== 'visible' && el.scrollWidth > el.clientWidth + 1;
+    const clipsY = style.overflowY !== 'visible' && el.scrollHeight > el.clientHeight + 1;
+    if (clipsX || clipsY) {
       const pane = el.getBoundingClientRect();
-      if (rect.right < pane.left || rect.left > pane.right || rect.bottom < pane.top || rect.top > pane.bottom) {
-        return true;
-      }
+      if (clipsX && (rect.right < pane.left || rect.left > pane.right)) return true;
+      if (clipsY && (rect.bottom < pane.top || rect.top > pane.bottom)) return true;
     }
     el = el.parentElement;
   }
@@ -137,6 +140,7 @@ function readSelectionTarget(root: Element, pointer: Point | null): SelectionTar
 
   const live = selection.getRangeAt(0);
   const range = clampRangeTo(live, root);
+  if (isSelectionLeftOut(range, root)) return null;
   const rects = visibleRects(range);
   if (rects.length === 0) return null;
   const backward =

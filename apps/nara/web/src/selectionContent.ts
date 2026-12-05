@@ -66,6 +66,22 @@ function isLeftOut(el: Element): boolean {
   return userSelect === 'none';
 }
 
+/**
+ * Whether the selection lies wholly inside something that is never copied, such as the header
+ * of a code block: there is then nothing in it to quote or copy.
+ */
+export function isSelectionLeftOut(range: Range, boundary: Element): boolean {
+  const common = range.commonAncestorContainer;
+  let el = isElement(common) ? common : common.parentElement;
+  // A drawn diagram is read as its source, wherever in the drawing the selection is.
+  if (el?.closest(`[${DIAGRAM_SOURCE_ATTR}]`)) return false;
+  while (el && el !== boundary) {
+    if (isLeftOut(el)) return true;
+    el = el.parentElement;
+  }
+  return false;
+}
+
 function keepsLineBreaks(el: Element | null): boolean {
   if (!el) return false;
   if (el.closest('pre')) return true;
@@ -490,10 +506,20 @@ function plainHtml(node: Node, preformatted = false): string {
 
 // ─── Plain text ──────────────────────────────────────────────────────────────
 
+// Stand-ins for the white space of a code block, which the tidying below must leave alone.
+const CODE_NEWLINE = '\uE000';
+const CODE_SPACE = '\uE001';
+const CODE_TAB = '\uE002';
+
 function plainText(content: Node): string {
   let out = '';
-  const walk = (node: Node) => {
+  const endsLine = () => out.endsWith('\n') || out.endsWith(CODE_NEWLINE);
+  const walk = (node: Node, inCode: boolean) => {
     if (isText(node)) {
+      if (inCode) {
+        out += node.data.replace(/\n/g, CODE_NEWLINE).replace(/ /g, CODE_SPACE).replace(/\t/g, CODE_TAB);
+        return;
+      }
       // Source line breaks between table rows or list items are not content.
       const parent = node.parentNode;
       const between =
@@ -509,18 +535,22 @@ function plainText(content: Node): string {
       return;
     }
     const block = BLOCK_TAGS.has(tag) || tag === 'TR';
-    if (block && out && !out.endsWith('\n')) out += '\n';
+    if (block && out && !endsLine()) out += '\n';
     if ((tag === 'TD' || tag === 'TH') && node.previousSibling) out += '\t';
-    node.childNodes.forEach(walk);
-    if (block && !out.endsWith('\n')) out += '\n';
+    node.childNodes.forEach((child) => walk(child, inCode || tag === 'PRE'));
+    if (block && !endsLine()) out += '\n';
   };
-  walk(content);
+  walk(content, false);
   return out
     .split('\n')
     .map((line) => line.trimEnd())
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .trim()
+    .replaceAll(CODE_NEWLINE, '\n')
+    .replaceAll(CODE_SPACE, ' ')
+    .replaceAll(CODE_TAB, '\t')
+    .replace(/^\n+|\n+$/g, '');
 }
 
 // ─── Entry ───────────────────────────────────────────────────────────────────
@@ -536,6 +566,8 @@ export function readSelectionContent(range: Range, boundary: Element): Selection
     const pre = diagramSource(diagram, doc);
     return { markdown: fencedCode(pre), html: plainHtml(pre), text: pre.textContent ?? '' };
   }
+
+  if (isSelectionLeftOut(clamped, boundary)) return { markdown: '', html: '', text: '' };
 
   const fragment = doc.createDocumentFragment();
   if (isText(common)) {
