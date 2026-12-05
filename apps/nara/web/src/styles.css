@@ -6927,6 +6927,7 @@ a.nara-pr-card:focus-visible {
   }
 
   .nara-msg-media-strip:hover::-webkit-scrollbar-thumb,
+  .nara-msg-media-strip:focus-visible::-webkit-scrollbar-thumb,
   .nara-msg-media-strip:has(:focus-visible)::-webkit-scrollbar-thumb {
     background: var(--nara-media-ring-strong);
   }
@@ -6955,6 +6956,12 @@ a.nara-pr-card:focus-visible {
   mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
 }
 
+/* The edge fades would eat the ends of the focus ring; the bar below shows where the row is. */
+.nara-msg-media-strip.nara-msg-media-strip:focus-visible {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
 .nara-msg-image-slot {
   position: relative;
   display: block;
@@ -6964,7 +6971,10 @@ a.nara-pr-card:focus-visible {
   max-width: 100%;
   height: var(--nara-media-h, 104px);
   width: calc(var(--nara-media-h, 104px) * var(--nara-media-ratio, 1.3333));
-  transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  /* The minimum moves with the width, or it would snap the tile wider before the width eases. */
+  transition:
+    width 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    min-width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nara-msg-image-btn {
@@ -6995,7 +7005,8 @@ a.nara-pr-card:focus-visible {
   box-shadow: inset 0 0 0 1px var(--nara-media-ring-strong);
 }
 
-/* The strip clips what leaves its box, so focus is drawn inside the tile. */
+/* The strip clips what leaves its box, so focus is drawn inside the tile, and inside the strip. */
+.nara-msg-media-strip:focus-visible,
 .nara-msg-image-btn:focus-visible,
 .nara-msg-image-slot.is-placeholder > button:focus-visible {
   outline: 2px solid var(--nara-ring);

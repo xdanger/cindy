@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import {
   AlertCircle,
   Check,
@@ -36,6 +43,7 @@ import {
 import { useI18n, type MessageKey } from '../i18n';
 import {
   mediaSizeKey,
+  mediaStripScrollTarget,
   mediaTileHeight,
   recallMediaSize,
   rememberMediaSize,
@@ -1412,12 +1420,31 @@ function MessageMediaStrip({
   cacheScope?: string;
   onOpen: (target: LightboxImageTarget) => void;
 }) {
+  const { t } = useI18n();
   const tileHeight = mediaTileHeight(images.length);
   const strip = useHorizontalScrollStrip<HTMLDivElement>(String(images.length), { wheel: false });
+  // A row that scrolls is a tab stop of its own: its tiles may all be names that cannot take focus,
+  // and then the arrow keys are the only way to reach the ones past the edge.
+  const scrollable = strip.edges.left || strip.edges.right;
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const row = event.currentTarget;
+    const left = mediaStripScrollTarget(event.key, row);
+    if (left === null) return;
+    event.preventDefault();
+    const still =
+      event.repeat || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    row.scrollTo({ left, behavior: still ? 'auto' : 'smooth' });
+  };
   return (
     <div
       ref={strip.ref}
       onScroll={strip.onScroll}
+      role={scrollable ? 'group' : undefined}
+      aria-label={scrollable ? t('composer.imageStrip') : undefined}
+      tabIndex={scrollable ? 0 : undefined}
+      onKeyDown={scrollable ? onKeyDown : undefined}
       className={`nara-msg-media-strip ${strip.edgeClassName}`}
       style={{ '--nara-media-h': `${tileHeight}px` } as CSSProperties}
     >

@@ -242,6 +242,7 @@ const ko: MessageCatalog = {
   'composer.imageLoading': '이미지 불러오는 중…',
   'composer.imageDownload': '이미지 다운로드',
   'composer.imageOpenOriginal': '원본 열기',
+  'composer.imageStrip': '이미지',
   'composer.attachDownload': '{name} 다운로드',
   'composer.attachDownloading': '다운로드 중…',
   'composer.attachDownloadFailed': '다운로드 실패, 다시 시도',

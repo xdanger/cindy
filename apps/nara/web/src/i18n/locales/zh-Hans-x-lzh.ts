@@ -242,6 +242,7 @@ const zhHansLzh: MessageCatalog = {
   'composer.imageLoading': '方载图…',
   'composer.imageDownload': '下取此图',
   'composer.imageOpenOriginal': '启视原图',
+  'composer.imageStrip': '图',
   'composer.attachDownload': '下取 {name}',
   'composer.attachDownloading': '方下取…',
   'composer.attachDownloadFailed': '下取未成，请再试',

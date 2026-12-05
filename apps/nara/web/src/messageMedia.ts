@@ -59,6 +59,27 @@ export function resolveMediaTileGeometry(
   return { ratio, fit: 'cover', anchor: aspect < MIN_RATIO ? 'top' : 'center' };
 }
 
+/**
+ * Where a focused row scrolls to when a key is pressed, or null when the key does not move it.
+ * Browsers disagree on whether arrow keys scroll a focused row sideways, so the row answers them
+ * itself: half of what is visible per press, which brings in new tiles and keeps some in view.
+ */
+export function mediaStripScrollTarget(
+  key: string,
+  row: { scrollLeft: number; clientWidth: number; scrollWidth: number },
+): number | null {
+  const max = Math.max(0, row.scrollWidth - row.clientWidth);
+  const step = Math.max(1, row.clientWidth / 2);
+  let target: number;
+  if (key === 'ArrowRight') target = row.scrollLeft + step;
+  else if (key === 'ArrowLeft') target = row.scrollLeft - step;
+  else if (key === 'Home') target = 0;
+  else if (key === 'End') target = max;
+  else return null;
+  target = clamp(target, 0, max);
+  return Math.abs(target - row.scrollLeft) < 1 ? null : target;
+}
+
 /** Stands in for a long inline image so remembering its size does not keep its bytes alive. */
 function compactUrl(url: string): string {
   if (url.length <= 512) return url;

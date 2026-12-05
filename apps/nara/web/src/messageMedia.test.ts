@@ -3,12 +3,14 @@
 //   tile now shares one height, and only its width and crop follow the image.
 // Coverage gap: new module; no test covered which shape a tile takes for an image of a given size.
 // Minimal failing input: a 64×64 icon must sit at its own size instead of being blown up to fill
-//   the tile; a phone screenshot must keep its top when cropped; a banner must not stretch the row.
+//   the tile; a phone screenshot must keep its top when cropped; a banner must not stretch the row;
+//   a row of ten names with focus on it must move on ArrowRight, or the last names stay out of reach.
 // Tier: unit (pure functions)
 import { describe, expect, it } from 'vitest';
 import {
   MEDIA_TILE_DEFAULT_RATIO,
   mediaSizeKey,
+  mediaStripScrollTarget,
   mediaTileHeight,
   recallMediaSize,
   rememberMediaSize,
@@ -39,6 +41,28 @@ describe('mediaTileHeight', () => {
     expect(mediaTileHeight(1)).toBeGreaterThan(mediaTileHeight(2));
     expect(mediaTileHeight(2)).toBeGreaterThan(mediaTileHeight(3));
     expect(mediaTileHeight(12)).toBe(mediaTileHeight(3));
+  });
+});
+
+describe('mediaStripScrollTarget', () => {
+  const row = { scrollLeft: 0, clientWidth: 400, scrollWidth: 1000 };
+
+  it('moves half of what is visible per arrow key and stops at either end', () => {
+    expect(mediaStripScrollTarget('ArrowRight', row)).toBe(200);
+    expect(mediaStripScrollTarget('ArrowRight', { ...row, scrollLeft: 500 })).toBe(600);
+    expect(mediaStripScrollTarget('ArrowLeft', { ...row, scrollLeft: 120 })).toBe(0);
+  });
+
+  it('jumps to either end', () => {
+    expect(mediaStripScrollTarget('End', row)).toBe(600);
+    expect(mediaStripScrollTarget('Home', { ...row, scrollLeft: 600 })).toBe(0);
+  });
+
+  it('leaves a key that would not move the row to the page', () => {
+    expect(mediaStripScrollTarget('ArrowLeft', row)).toBeNull();
+    expect(mediaStripScrollTarget('ArrowRight', { ...row, scrollLeft: 600 })).toBeNull();
+    expect(mediaStripScrollTarget('ArrowDown', row)).toBeNull();
+    expect(mediaStripScrollTarget('ArrowRight', { ...row, scrollWidth: 400 })).toBeNull();
   });
 });
 

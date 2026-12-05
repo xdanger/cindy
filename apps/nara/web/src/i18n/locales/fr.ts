@@ -242,6 +242,7 @@ const fr: MessageCatalog = {
   'composer.imageLoading': 'Chargement de l’image…',
   'composer.imageDownload': 'Télécharger l’image',
   'composer.imageOpenOriginal': 'Ouvrir l’original',
+  'composer.imageStrip': 'Images',
   'composer.attachDownload': 'Télécharger {name}',
   'composer.attachDownloading': 'Téléchargement…',
   'composer.attachDownloadFailed': 'Échec du téléchargement, réessayez',
