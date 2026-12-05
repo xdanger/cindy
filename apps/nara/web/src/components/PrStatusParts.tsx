@@ -85,7 +85,7 @@ export function StateGlyph({ status, pending, animate }: { status: OkPrStatus | 
   return (
     <span className="nara-pr-glyph" data-state={state} aria-hidden="true">
       <span ref={rippleRef} className="nara-pr-glyph-ripple" />
-      {pending && <span className="nara-pr-glyph-orbit" />}
+      {pending && <span className="nara-pr-glyph-breath" />}
       <span ref={ref} className="nara-pr-glyph-icon">
         <Icon size={13} strokeWidth={2} />
       </span>
