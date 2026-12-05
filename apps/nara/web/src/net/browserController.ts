@@ -115,10 +115,12 @@ export interface BrowserControllerEvent {
 }
 
 export interface DeviceListSnapshotMeta {
+  seq?: number;
   directoryConfirmed: boolean;
   /** True only when every applicable directory source (Device-Link, plus Agent-Net when active) succeeded. */
   allDirectoriesConfirmed?: boolean;
   presenceEpoch: number;
+  interruptedBySuspend?: boolean;
 }
 
 const deviceListMetaByResult = new WeakMap<readonly RunnerDevice[], DeviceListSnapshotMeta>();
@@ -486,6 +488,7 @@ export class BrowserNaraController {
     directoryConfirmed: boolean;
     directoryComplete: boolean;
     presenceEpoch: number;
+    suspendWakeEpoch: number;
   } | null = null;
   private partialV2RenameEpoch = 0;
   private readonly partialV2Renames = new Map<string, { name: string; epoch: number }>();
@@ -646,6 +649,13 @@ export class BrowserNaraController {
     return peerLinkRtt !== null ? { rttMs: peerLinkRtt } : null;
   }
 
+  hasNewerOnlinePresence(deviceId: string, sinceEpoch: number): boolean {
+    const entry = this.presenceById.get(deviceId);
+    return Boolean(
+      entry && entry.epoch > sinceEpoch && entry.snap.online && entry.snap.remoteControlEnabled,
+    );
+  }
+
   reconcileDevicesWithLivePresence(
     devices: readonly RunnerDevice[],
     sinceEpoch: number,
@@ -761,17 +771,21 @@ export class BrowserNaraController {
 
   /** Returns the latest directory snapshot from any `listDevices()` caller (threads, schedules, etc.). */
   getLatestDirectorySnapshot(): {
+    seq?: number;
     runners: RunnerDevice[];
     directoryConfirmed: boolean;
     directoryComplete: boolean;
     presenceEpoch: number;
+    suspendWakeEpoch?: number;
   } | null {
     if (!this.lastDirectorySnapshot) return null;
     return {
+      seq: this.lastDirectorySnapshot.seq,
       runners: this.lastDirectorySnapshot.runners.map((r) => ({ ...r })),
       directoryConfirmed: this.lastDirectorySnapshot.directoryConfirmed,
       directoryComplete: this.lastDirectorySnapshot.directoryComplete,
       presenceEpoch: this.lastDirectorySnapshot.presenceEpoch,
+      suspendWakeEpoch: this.lastDirectorySnapshot.suspendWakeEpoch,
     };
   }
 
@@ -2836,9 +2850,43 @@ export class BrowserNaraController {
     }
   }
 
+  private applyAgentNetDirectoryRevoked(startGen: number, selfListedInDeviceLink: boolean): void {
+    if (this.startGeneration !== startGen) return;
+    this.agentNetRefused = true;
+    const liveSocket = this.agentNetSocket;
+    const relayAlreadyActive =
+      !liveSocket && !this.primaryEncrypted && this.status === 'online';
+    const prev = this.effectiveIssue();
+    const nextDetail =
+      relayAlreadyActive && selfListedInDeviceLink
+        ? 'agent-net-rejoin-unavailable'
+        : 'agent-net-revoked';
+    this.agentNetRevokedIssue = {
+      kind: 'device-removed',
+      detail: nextDetail,
+      at: Date.now(),
+    };
+    const nextIssue = this.effectiveIssue();
+    if (
+      (nextIssue?.kind ?? null) !== (prev?.kind ?? null) ||
+      (nextIssue?.detail ?? null) !== (prev?.detail ?? null)
+    ) {
+      this.emit({ type: 'issue', data: nextIssue });
+    }
+    // Close any live revoked Agent-Net socket so RoutedDeviceLinkClient immediately
+    // falls back to the Device Link relay instead of continuing to route on the revoked socket.
+    if (liveSocket) {
+      this.agentNetSocket = null;
+      liveSocket.close(1006);
+    }
+  }
+
   async listDevices(): Promise<RunnerDevice[]> {
     const startGen = this.startGeneration;
     const directorySeq = ++this.directorySnapshotSeq;
+    // Check for any pending wake jump BEFORE capturing presence/online/connection epochs so a
+    // post-wake direct `listDevices()` call does not compare against pre-restart epochs.
+    const listSuspendEpoch = this.checkSuspendWake();
     const byId = new Map<string, RunnerDevice>();
     const freshDirectoryIds = new Set<string>();
     const selfId = this.auth.deviceId;
@@ -2891,6 +2939,30 @@ export class BrowserNaraController {
             })
         : Promise.resolve({ ok: false as const, directory: [], revoked: false as const }),
     ]);
+
+    // Check for OS/browser sleep immediately after the directory fetches settle, BEFORE mutating
+    // non-revocation issue state, peer caches, `lastDirectorySnapshot`, or emitting `devices`.
+    // Still honor explicit Agent-Net `DEVICE_REVOKED` so a revoked socket never keeps routing.
+    if (this.checkSuspendWake() !== listSuspendEpoch) {
+      if (anResult.revoked) {
+        const selfListed =
+          dlResult.ok && dlResult.devices.some((d) => Boolean(d?.deviceId && d.deviceId === selfId));
+        this.applyAgentNetDirectoryRevoked(startGen, selfListed);
+      }
+      const preserved = this.lastDirectorySnapshot
+        ? this.reconcileDevicesWithLivePresence(
+            this.lastDirectorySnapshot.runners,
+            this.lastDirectorySnapshot.presenceEpoch,
+          )
+        : [];
+      return attachDeviceListSnapshotMeta(preserved, {
+        seq: directorySeq,
+        directoryConfirmed: false,
+        allDirectoriesConfirmed: false,
+        presenceEpoch: this.presenceEpoch,
+        interruptedBySuspend: true,
+      });
+    }
 
     const directoryConfirmed = dlResult.ok || anResult.ok;
     const allDirectoriesConfirmed = dlResult.ok && (!agentNetDirectoryExpected || anResult.ok);
@@ -2968,34 +3040,8 @@ export class BrowserNaraController {
     }
 
     // 2. Agent-Net signed directory (authoritative for encrypted-only devices)
-    if (anResult.revoked && this.startGeneration === startGen) {
-      this.agentNetRefused = true;
-      const liveSocket = this.agentNetSocket;
-      const relayAlreadyActive =
-        !liveSocket && !this.primaryEncrypted && this.status === 'online';
-      const prev = this.effectiveIssue();
-      const nextDetail =
-        relayAlreadyActive && dlResult.ok && selfListedInDeviceLink
-          ? 'agent-net-rejoin-unavailable'
-          : 'agent-net-revoked';
-      this.agentNetRevokedIssue = {
-        kind: 'device-removed',
-        detail: nextDetail,
-        at: Date.now(),
-      };
-      const nextIssue = this.effectiveIssue();
-      if (
-        (nextIssue?.kind ?? null) !== (prev?.kind ?? null) ||
-        (nextIssue?.detail ?? null) !== (prev?.detail ?? null)
-      ) {
-        this.emit({ type: 'issue', data: nextIssue });
-      }
-      // Close any live revoked Agent-Net socket so RoutedDeviceLinkClient immediately
-      // falls back to the Device Link relay instead of continuing to route on the revoked socket.
-      if (liveSocket) {
-        this.agentNetSocket = null;
-        liveSocket.close(1006);
-      }
+    if (anResult.revoked) {
+      this.applyAgentNetDirectoryRevoked(startGen, dlResult.ok && selfListedInDeviceLink);
     }
     if (anResult.ok) {
       this.lastDirectorySuccessAt = Date.now();
@@ -3107,6 +3153,7 @@ export class BrowserNaraController {
           directoryConfirmed,
           directoryComplete: allDirectoriesConfirmed,
           presenceEpoch: snapshotPresenceEpoch,
+          suspendWakeEpoch: listSuspendEpoch,
         };
       } else {
         this.lastDirectorySnapshot = null;
@@ -3123,6 +3170,7 @@ export class BrowserNaraController {
       });
     }
     return attachDeviceListSnapshotMeta(devices, {
+      seq: directorySeq,
       directoryConfirmed,
       allDirectoriesConfirmed,
       presenceEpoch: snapshotPresenceEpoch,

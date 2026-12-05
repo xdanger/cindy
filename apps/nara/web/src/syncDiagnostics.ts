@@ -105,14 +105,14 @@ export function shouldSkipScheduledThreadsSync(input: {
   visibilityState: DocumentVisibilityState | undefined;
   controllerOnline: boolean;
 }): boolean {
-  const { reason, runnerIds, visibleOnly, requirePrimaryOnline, visibilityState, controllerOnline } = input;
-  const isTargeted = Boolean(runnerIds && runnerIds.length > 0);
-  const needsPrimaryOnline = requirePrimaryOnline ?? (reason === 'suspend-wake' && isTargeted);
+  const { reason, visibleOnly, requirePrimaryOnline, visibilityState, controllerOnline } = input;
+  const isSuspendWake = reason === 'suspend-wake';
+  const needsPrimaryOnline = requirePrimaryOnline ?? isSuspendWake;
   if (needsPrimaryOnline && !controllerOnline) {
     return true;
   }
   const needsVisible =
-    visibleOnly ?? (isBackgroundPushSyncReason(reason) || (reason === 'suspend-wake' && isTargeted));
+    visibleOnly ?? (isBackgroundPushSyncReason(reason) || isSuspendWake);
   if (needsVisible && visibilityState !== 'visible') {
     return true;
   }
@@ -339,13 +339,12 @@ export class CoalescedSyncScheduler {
 
   private requestGuards(
     reason: string,
-    runnerIds?: readonly string[] | null,
+    _runnerIds?: readonly string[] | null,
   ): CoalescedSyncRunMeta {
-    const isTargeted = Boolean(runnerIds && runnerIds.length > 0);
-    const isTargetedSuspendWake = reason === 'suspend-wake' && isTargeted;
+    const isSuspendWake = reason === 'suspend-wake';
     return {
-      visibleOnly: isBackgroundPushSyncReason(reason) || isTargetedSuspendWake,
-      requirePrimaryOnline: isTargetedSuspendWake,
+      visibleOnly: isBackgroundPushSyncReason(reason) || isSuspendWake,
+      requirePrimaryOnline: isSuspendWake,
     };
   }
 

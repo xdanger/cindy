@@ -322,6 +322,8 @@ export interface ThreadsResponse {
   directoryComplete?: boolean;
   /** True when at least one online runner's sync was interrupted mid-flight by OS sleep/freeze. */
   interruptedBySuspend?: boolean;
+  /** True when an interrupted directory read had no confirmed snapshot to preserve. */
+  runnersUnresolved?: boolean;
   /** Online runner IDs whose read-only sync was interrupted mid-flight by OS sleep/freeze. */
   interruptedRunnerIds?: string[];
   /** Provenance of the tab/leader attempt that executed this sync. */
@@ -744,6 +746,8 @@ export interface SchedulesResponse {
   errors: RunnerSyncError[];
   /** True only when all applicable device directory sources succeeded for this snapshot. */
   directoryComplete?: boolean;
+  /** True when the directory read was interrupted mid-flight by OS sleep/freeze before polling runners. */
+  interruptedBySuspend?: boolean;
 }
 
 export interface RunScheduleNowResult {

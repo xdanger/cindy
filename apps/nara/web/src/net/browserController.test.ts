@@ -5022,6 +5022,134 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     expect(controller.getLatestDirectorySnapshot()).toBeNull();
   });
 
+  // Basis: When OS/browser sleep advances `suspendWakeEpoch` while `listDevices()` is pending,
+  // `BrowserNaraController.listDevices()` must return an explicitly interrupted snapshot preserving
+  // `lastDirectorySnapshot` without emitting a stale `devices` event or false `device-removed`,
+  // while still honoring an explicit Agent-Net `DEVICE_REVOKED` by closing the revoked socket.
+  // Coverage gap: Prior `listDevices()` tests never advanced `suspendWakeEpoch` while directory
+  // fetches were pending.
+  // Minimal failing input: Seed confirmed `[dl-1]`, start a pending `listDevices()`, advance
+  // `suspendWakeEpoch` before the fetches settle -> returns `{ interruptedBySuspend: true,
+  // directoryConfirmed: false, allDirectoriesConfirmed: false }`, preserves `[dl-1]`, emits no
+  // `devices` event, and still closes `agentNetSocket` + emits `device-removed` on `DEVICE_REVOKED`.
+  // Tier: unit
+  it('short-circuits listDevices on suspend while preserving cache and honoring DEVICE_REVOKED', async () => {
+    const controller = makeLiveController();
+    const events: Array<{ type: string; data: unknown }> = [];
+    controller.onEvent((ev) => events.push(ev));
+
+    const fakeAgentNetSocket = {
+      close: vi.fn(),
+      peerSnapshot: vi.fn(() => null),
+      supports: vi.fn(() => true),
+      knowsPeer: vi.fn(() => true),
+    };
+    const internal = controller as unknown as {
+      status: string;
+      primaryEncrypted: boolean;
+      suspendWakeEpoch: number;
+      agentNetSocket: { close: ReturnType<typeof vi.fn> } | null;
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> } | null;
+    };
+    internal.status = 'online';
+    internal.primaryEncrypted = true;
+    internal.agentNetSocket = fakeAgentNetSocket;
+    internal.officialFetch = vi.fn(async () => ({
+      devices: [{ deviceId: 'dl-1', name: 'DL', online: true, remoteControlEnabled: true }],
+    }));
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [
+        {
+          certificate: { deviceId: 'an-1' },
+          name: 'AN',
+          online: true,
+          remoteControlEnabled: true,
+        },
+      ]),
+      request: vi.fn(),
+    };
+
+    // 1. Seed a confirmed directory snapshot.
+    const seeded = await controller.listDevices();
+    expect(seeded.map((r) => r.deviceId).sort()).toEqual(['an-1', 'dl-1']);
+    expect(controller.getLatestDirectorySnapshot()?.runners.map((r) => r.deviceId).sort()).toEqual([
+      'an-1',
+      'dl-1',
+    ]);
+    events.length = 0;
+
+    // 2. Suspend occurs while `listDevices()` is pending (both fetches later fail or return stale):
+    // must preserve the pre-sleep snapshot, emit no `devices` or `issue` event, and flag interrupted.
+    let resolveDl!: (value: { devices: Array<Record<string, unknown>> }) => void;
+    let rejectAn!: (err: Error) => void;
+    internal.officialFetch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDl = resolve;
+        }),
+    );
+    internal.agentNetApi.directory.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectAn = reject;
+        }),
+    );
+    const interruptedPromise = controller.listDevices();
+    internal.suspendWakeEpoch += 1;
+    // Empty DL response (missing self) + failed Agent-Net must NOT emit device-removed or wipe cache.
+    resolveDl({ devices: [] });
+    rejectAn(new Error('network timeout'));
+    const interrupted = await interruptedPromise;
+    expect(getDeviceListSnapshotMeta(interrupted)).toMatchObject({
+      interruptedBySuspend: true,
+      directoryConfirmed: false,
+      allDirectoriesConfirmed: false,
+    });
+    expect(interrupted.map((r) => r.deviceId).sort()).toEqual(['an-1', 'dl-1']);
+    expect(controller.getLatestDirectorySnapshot()?.runners.map((r) => r.deviceId).sort()).toEqual([
+      'an-1',
+      'dl-1',
+    ]);
+    expect(events.filter((e) => e.type === 'devices')).toEqual([]);
+    expect(events.filter((e) => e.type === 'issue')).toEqual([]);
+    expect(fakeAgentNetSocket.close).not.toHaveBeenCalled();
+
+    // 3. Explicit Agent-Net `DEVICE_REVOKED` during a sleep-interrupted `listDevices()` must still
+    // close the revoked Agent-Net socket and emit `device-removed` while preserving the roster.
+    let resolveDlRevoked!: (value: { devices: Array<Record<string, unknown>> }) => void;
+    let rejectAnRevoked!: (err: Error) => void;
+    internal.officialFetch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDlRevoked = resolve;
+        }),
+    );
+    internal.agentNetApi.directory.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectAnRevoked = reject;
+        }),
+    );
+    const revokedPromise = controller.listDevices();
+    internal.suspendWakeEpoch += 1;
+    resolveDlRevoked({ devices: [] });
+    rejectAnRevoked(Object.assign(new Error('DEVICE_REVOKED'), { code: 'DEVICE_REVOKED' }));
+    const revokedRes = await revokedPromise;
+    expect(getDeviceListSnapshotMeta(revokedRes)).toMatchObject({
+      interruptedBySuspend: true,
+      directoryConfirmed: false,
+      allDirectoriesConfirmed: false,
+    });
+    expect(revokedRes.map((r) => r.deviceId).sort()).toEqual(['an-1', 'dl-1']);
+    expect(events.filter((e) => e.type === 'devices')).toEqual([]);
+    expect(fakeAgentNetSocket.close).toHaveBeenCalledWith(1006);
+    expect(internal.agentNetSocket).toBeNull();
+    expect(events.some((e) => e.type === 'issue' && (e.data as { kind?: string })?.kind === 'device-removed')).toBe(
+      true,
+    );
+  });
+
   // Basis: Device-Link reliable transport already collects passive peer-to-peer ACK srttMs
   // exposed via `routedClient.getPeerLinkSnapshots()`; `BrowserNaraController` must surface that
   // passive RTT for open Device-Link peers (and refresh it in `reconcileDevicesWithLivePresence`

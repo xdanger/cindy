@@ -473,7 +473,7 @@ describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
       }),
     ).toBe(true);
 
-    // Targeted suspend-wake retries skip when hidden or primary offline, but widened global passes run.
+    // Standalone suspend-wake retries (both targeted and global) skip when hidden or primary offline.
     expect(
       shouldSkipScheduledThreadsSync({
         reason: 'suspend-wake',
@@ -487,6 +487,24 @@ describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
         reason: 'suspend-wake',
         runnerIds: null,
         visibilityState: 'visible',
+        controllerOnline: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSkipScheduledThreadsSync({
+        reason: 'suspend-wake',
+        runnerIds: null,
+        visibilityState: 'hidden',
+        controllerOnline: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSkipScheduledThreadsSync({
+        reason: 'suspend-wake',
+        runnerIds: null,
+        visibleOnly: false,
+        requirePrimaryOnline: false,
+        visibilityState: 'hidden',
         controllerOnline: false,
       }),
     ).toBe(false);
@@ -678,6 +696,59 @@ describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
       await externalRun;
       await vi.advanceTimersByTimeAsync(200);
       expect(calls).toHaveLength(7);
+
+      // Standalone global `suspend-wake` keeps both guards (`visibleOnly` & `requirePrimaryOnline`)
+      // so hiding the tab or disconnecting during debounce skips it.
+      scheduler.request('suspend-wake', false, null);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls[7]).toEqual({
+        reason: 'suspend-wake',
+        runnerIds: null,
+        visibleOnly: true,
+        requirePrimaryOnline: true,
+      });
+      expect(
+        shouldSkipScheduledThreadsSync({
+          reason: calls[7]!.reason,
+          runnerIds: calls[7]!.runnerIds,
+          visibleOnly: calls[7]!.visibleOnly,
+          requirePrimaryOnline: calls[7]!.requirePrimaryOnline,
+          visibilityState: 'hidden',
+          controllerOnline: true,
+        }),
+      ).toBe(true);
+      expect(
+        shouldSkipScheduledThreadsSync({
+          reason: calls[7]!.reason,
+          runnerIds: calls[7]!.runnerIds,
+          visibleOnly: calls[7]!.visibleOnly,
+          requirePrimaryOnline: calls[7]!.requirePrimaryOnline,
+          visibilityState: 'visible',
+          controllerOnline: false,
+        }),
+      ).toBe(true);
+
+      // Coalescing a global `suspend-wake` with an independently runnable global request (`presence`)
+      // clears both guards so the merged global sync still executes.
+      scheduler.request('suspend-wake', false, null);
+      scheduler.request('presence', false);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls[8]).toEqual({
+        reason: 'presence',
+        runnerIds: null,
+        visibleOnly: false,
+        requirePrimaryOnline: false,
+      });
+      expect(
+        shouldSkipScheduledThreadsSync({
+          reason: calls[8]!.reason,
+          runnerIds: calls[8]!.runnerIds,
+          visibleOnly: calls[8]!.visibleOnly,
+          requirePrimaryOnline: calls[8]!.requirePrimaryOnline,
+          visibilityState: 'hidden',
+          controllerOnline: false,
+        }),
+      ).toBe(false);
 
       scheduler.dispose();
     } finally {

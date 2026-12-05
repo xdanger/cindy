@@ -4424,7 +4424,12 @@ export class BrowserNaraRuntime {
             },
           },
         );
-        if (!executorId && !normalizedOnlyRunners && Array.isArray(res.runners)) {
+        if (
+          !executorId &&
+          !normalizedOnlyRunners &&
+          Array.isArray(res.runners) &&
+          !res.runnersUnresolved
+        ) {
           this.cachedRunners = res.runners.map((r) => ({ ...r }));
         }
         return { ...res, syncProvenance: attemptProvenance };
@@ -4462,7 +4467,7 @@ export class BrowserNaraRuntime {
   ): Promise<ThreadsResponse> {
     const startGen = this.scopeGeneration;
     const currentCooldownEpoch = this.aggregator.getRunnerCooldownOverrideEpoch();
-    const currentSuspendEpoch = this.controller.getSuspendWakeEpoch();
+    const currentSuspendEpoch = this.controller.checkSuspendWake();
     const onlyKey =
       onlyRunnerIds && onlyRunnerIds.length > 0 ? [...new Set(onlyRunnerIds)].sort().join(',') : '*';
     const inflightKey = `${startGen}:${status}:${limit}:${executorId ?? '*'}:${onlyKey}:${force ? '1' : '0'}`;
@@ -4535,21 +4540,26 @@ export class BrowserNaraRuntime {
         this.scopeGeneration === startGen
           ? this.applyRecentRenamesToThreadsResponse(rawRes, startRenameEpoch, executorId)
           : rawRes;
+      const unresolvedInterruptedRunners = res.runnersUnresolved === true;
+      const effectiveRes =
+        unresolvedInterruptedRunners && onlyKey === '*' && this.cachedRunners.length > 0
+          ? { ...res, runners: this.cachedRunners.map((r) => ({ ...r })) }
+          : res;
       if (
         startScope &&
         this.scopeGeneration === startGen &&
         this.activeScope === startScope &&
         !executorId
       ) {
-        if (onlyKey === '*') {
-          this.cachedRunners = res.runners.map((r) => ({ ...r }));
+        if (onlyKey === '*' && !unresolvedInterruptedRunners) {
+          this.cachedRunners = effectiveRes.runners.map((r) => ({ ...r }));
         }
         if (hasAuthoritativeUpdate) {
           this.hydratedStatuses.add(status);
           const persistedRes =
             onlyKey !== '*' && this.cachedRunners.length > 0
-              ? { ...res, runners: this.cachedRunners.map((r) => ({ ...r })) }
-              : res;
+              ? { ...effectiveRes, runners: this.cachedRunners.map((r) => ({ ...r })) }
+              : effectiveRes;
           const snapFpKey = `${startScope}::${status}`;
           const snapFp = computeThreadsSnapshotFingerprint(persistedRes);
           if (this.lastPersistedSnapshotFp.get(snapFpKey) !== snapFp) {
@@ -4606,7 +4616,7 @@ export class BrowserNaraRuntime {
           }
         }
       }
-      return { ...res, authoritative: hasAuthoritativeUpdate };
+      return { ...effectiveRes, authoritative: hasAuthoritativeUpdate };
     })().finally(() => {
       if (this.inFlightListThreads.get(inflightKey)?.promise === work) {
         this.inFlightListThreads.delete(inflightKey);
@@ -7451,6 +7461,31 @@ export class BrowserNaraRuntime {
           if (this.scopeGeneration !== startGen) {
             return { schedules: [], errors: [], directoryComplete: false };
           }
+          if (listMeta?.interruptedBySuspend) {
+            const fallbackRunners =
+              runners.length > 0 ? runners : this.cachedRunners.filter((r) => !r.isSelf);
+            const fallbackById = new Map(fallbackRunners.map((r) => [r.deviceId, r]));
+            const merged: UnifiedSchedule[] = [];
+            for (const [deviceId, list] of this.schedulesCacheByDevice.entries()) {
+              const runner = fallbackById.get(deviceId);
+              if (!runner) continue;
+              const online = Boolean(runner.online && runner.remoteControlEnabled);
+              for (const item of list) {
+                merged.push({
+                  ...item,
+                  executorName: runner.name,
+                  executorOnline: online,
+                  running: online ? item.running : false,
+                });
+              }
+            }
+            return {
+              schedules: sortUnifiedSchedules(merged),
+              errors: [],
+              directoryComplete: false,
+              interruptedBySuspend: true,
+            };
+          }
           const runnerById = new Map(runners.map((r) => [r.deviceId, r]));
           const onlineRunners = runners.filter(
             (r) =>
@@ -7949,7 +7984,11 @@ export class BrowserNaraRuntime {
     });
   }
 
-  async listRunners(): Promise<{ runners: RunnerDevice[]; directoryConfirmed?: boolean }> {
+  async listRunners(): Promise<{
+    runners: RunnerDevice[];
+    directoryConfirmed?: boolean;
+    interruptedBySuspend?: boolean;
+  }> {
     return this.runOrProxy(
       'listRunners',
       [],
@@ -7957,19 +7996,29 @@ export class BrowserNaraRuntime {
         const startGen = this.scopeGeneration;
         const startRenameEpoch = this.renameEpoch;
         const rawRunners = await this.controller.listDevices();
-        const directoryConfirmed = getDeviceListSnapshotMeta(rawRunners)?.directoryConfirmed ?? true;
+        const listMeta = getDeviceListSnapshotMeta(rawRunners);
+        const directoryConfirmed = listMeta?.directoryConfirmed ?? true;
+        const interruptedBySuspend = listMeta?.interruptedBySuspend === true;
         if (this.scopeGeneration !== startGen) {
           throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
         }
+        const effectiveRunners =
+          interruptedBySuspend && rawRunners.length === 0
+            ? this.cachedRunners.map((r) => ({ ...r }))
+            : rawRunners;
         const overrides = this.collectRenameOverrides(startRenameEpoch);
-        if (overrides.size === 0) {
-          return { runners: rawRunners, directoryConfirmed };
-        }
-        const runners = rawRunners.map((r) => {
-          const nextName = overrides.get(r.deviceId);
-          return nextName ? { ...r, name: nextName } : r;
-        });
-        return { runners, directoryConfirmed };
+        const runners =
+          overrides.size === 0
+            ? effectiveRunners
+            : effectiveRunners.map((r) => {
+                const nextName = overrides.get(r.deviceId);
+                return nextName ? { ...r, name: nextName } : r;
+              });
+        return {
+          runners,
+          directoryConfirmed: interruptedBySuspend ? false : directoryConfirmed,
+          ...(interruptedBySuspend ? { interruptedBySuspend: true } : {}),
+        };
       },
       { retryOnFailover: true },
     );
