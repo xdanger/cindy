@@ -1,5 +1,6 @@
 /**
- * Orca collaboration (Lead + Workers) projection, routing, and panel state helpers for Nara.
+ * Orca collaboration (Lead + Workers) projection and routing helpers for Nara. A Lead's Workers
+ * are its child rows in the thread list; opening one shows its conversation in place of the Lead's.
  */
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from './net/threads';
@@ -8,12 +9,9 @@ import type { TranscriptMessageSender } from './messageSender';
 
 export { parseOrcaRemoteLead };
 
-export const DEFAULT_ORCA_PANEL_WIDTH = 460;
-export const MIN_ORCA_PANEL_WIDTH = 320;
-export const MAX_ORCA_PANEL_WIDTH = 860;
-
-const PANEL_WIDTH_STORAGE_KEY = 'nara_orca_panel_width';
-const PANEL_COLLAPSED_STORAGE_KEY = 'nara_orca_panel_collapsed';
+const COLLAPSED_LEADS_STORAGE_KEY = 'nara_orca_collapsed_leads';
+/** Collapsed Leads are remembered per browser; the oldest drop off past this many. */
+const MAX_COLLAPSED_LEADS = 200;
 
 export function isOrcaLeadThread(
   thread: Pick<UnifiedThread, 'orcaRole'> | null | undefined,
@@ -71,6 +69,8 @@ function matchesRemoteWorkerProxy(
  * 3. Aggregates active worker `running`, `needsYou`, `pendingInteractionCount`, deduplicated
  *    worker count (avoiding double-counting cross-device proxy + remote rows), and first
  *    attention-needing worker session onto the owning Lead row.
+ * 4. Hands the Lead those same Workers as `orcaWorkers` (newest first, as the host lists them)
+ *    and its own state as `orcaLeadOwn`, for the list to draw them as the Lead's child rows.
  */
 export function projectSidebarThreadsWithOrca(
   threads: readonly UnifiedThread[],
@@ -132,7 +132,9 @@ export function projectSidebarThreadsWithOrca(
     const localWorkers = (localWorkersByLeadId.get(t.id) ?? []).filter(
       (lw) => !remoteLabels || !matchesRemoteWorkerProxy(lw, remoteLabels),
     );
-    const boundWorkers = [...localWorkers, ...remoteWorkers];
+    const boundWorkers = [...localWorkers, ...remoteWorkers].sort(
+      (a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id),
+    );
 
     if (boundWorkers.length === 0) {
       if (t.orcaRole === 'lead') {
@@ -146,28 +148,43 @@ export function projectSidebarThreadsWithOrca(
       continue;
     }
 
-    const anyWorkerRunning = boundWorkers.some((w) => w.running);
-    const attentionWorker = boundWorkers.find((w) => w.needsYou) ?? null;
-    const extraPending = boundWorkers.reduce(
-      (sum, w) => sum + (w.pendingInteractionCount || 0),
-      0,
+    result.push(
+      attachOrcaWorkers(t, boundWorkers, Math.max(t.orcaWorkerCount ?? 0, boundWorkers.length)),
     );
-
-    result.push({
-      ...t,
-      running: t.running || anyWorkerRunning,
-      needsYou: t.needsYou || Boolean(attentionWorker),
-      waitingOn:
-        t.needsYou || attentionWorker
-          ? 'user'
-          : t.waitingOn,
-      pendingInteractionCount: t.pendingInteractionCount + extraPending,
-      orcaWorkerCount: Math.max(t.orcaWorkerCount ?? 0, boundWorkers.length),
-      orcaAttentionWorkerId: attentionWorker ? attentionWorker.sessionId : null,
-    });
   }
 
   return result;
+}
+
+/**
+ * A Lead row carrying `workers` as its child rows, with their state summed onto it. Whatever
+ * list the Lead's rows are drawn from is the list its own running / needs-you state reflects.
+ */
+export function attachOrcaWorkers(
+  lead: UnifiedThread,
+  workers: UnifiedThread[],
+  workerCount: number = workers.length,
+): UnifiedThread {
+  const own = lead.orcaLeadOwn ?? {
+    running: lead.running,
+    needsYou: lead.needsYou,
+    waitingOn: lead.waitingOn,
+    pendingInteractionCount: lead.pendingInteractionCount,
+  };
+  const attentionWorker = workers.find((w) => w.needsYou) ?? null;
+  return {
+    ...lead,
+    running: own.running || workers.some((w) => w.running),
+    needsYou: own.needsYou || Boolean(attentionWorker),
+    waitingOn: own.needsYou || attentionWorker ? 'user' : own.waitingOn,
+    pendingInteractionCount:
+      own.pendingInteractionCount +
+      workers.reduce((sum, w) => sum + (w.pendingInteractionCount || 0), 0),
+    orcaWorkerCount: workerCount,
+    orcaAttentionWorkerId: attentionWorker ? attentionWorker.sessionId : null,
+    orcaWorkers: workers,
+    orcaLeadOwn: own,
+  };
 }
 
 /**
@@ -203,23 +220,20 @@ export function getOrcaWorkerRouteIds(worker: OrcaTeamWorker): string[] {
 }
 
 /**
- * Resolves which Worker should be selected given an explicit `?worker=` route hint.
+ * The Worker a `?worker=` route names, or null when the route names none or one that is not on
+ * the roster. Nothing is picked on the user's behalf: without a Worker the Lead is what shows.
  */
 export function resolveSelectedWorker(
   workers: readonly OrcaTeamWorker[],
   requestedWorkerId?: string | null,
 ): OrcaTeamWorker | null {
-  if (workers.length === 0) return null;
   const req = requestedWorkerId?.trim();
-  if (req) {
-    const matched = workers.find((w) => getOrcaWorkerRouteIds(w).includes(req));
-    if (matched) return matched;
-  }
-  return workers.find((w) => w.focused) ?? workers[0] ?? null;
+  if (!req) return null;
+  return workers.find((w) => getOrcaWorkerRouteIds(w).includes(req)) ?? null;
 }
 
 /**
- * Concise pill label for a Worker in the collaboration strip.
+ * Concise name for a Worker, for places that have its roster record.
  */
 export function formatOrcaWorkerPillLabel(
   worker: Pick<OrcaTeamWorker, 'role' | 'label'>,
@@ -313,52 +327,119 @@ export function buildSyntheticWorkerThread(
   };
 }
 
-export function clampOrcaPanelWidth(width: number, viewportWidth?: number): number {
-  const maxByViewport =
-    viewportWidth && Number.isFinite(viewportWidth) && viewportWidth > 0
-      ? Math.max(MIN_ORCA_PANEL_WIDTH, Math.floor(viewportWidth * 0.62))
-      : MAX_ORCA_PANEL_WIDTH;
-  return Math.max(
-    MIN_ORCA_PANEL_WIDTH,
-    Math.min(Math.min(MAX_ORCA_PANEL_WIDTH, maxByViewport), Math.round(width)),
+const GENERATED_WORKER_TITLE_PREFIX = 'Worker · ';
+
+/**
+ * A Worker row's title under its Lead. The host names a Worker's thread `Worker · <role>`; the
+ * row already sits among the Lead's Workers, so only the role is left. A title the user gave it
+ * stays as written.
+ */
+export function formatOrcaWorkerRowTitle(title: string | null | undefined): string {
+  const trimmed = title?.trim() ?? '';
+  if (trimmed.length > GENERATED_WORKER_TITLE_PREFIX.length && trimmed.startsWith(GENERATED_WORKER_TITLE_PREFIX)) {
+    return trimmed.slice(GENERATED_WORKER_TITLE_PREFIX.length);
+  }
+  return trimmed;
+}
+
+/**
+ * The open Lead's Workers as threads, in roster order. The roster is the host's word on who is
+ * on the team, so it replaces what the synced thread list implied, and it covers a Worker whose
+ * thread this browser has not synced yet.
+ */
+export function buildRosterWorkerThreads(
+  leadThread: UnifiedThread,
+  workers: readonly OrcaTeamWorker[],
+  getThread: (threadId: string) => UnifiedThread | undefined,
+  runners: readonly RunnerDevice[],
+): UnifiedThread[] {
+  return workers.map((worker) => ({
+    ...buildSyntheticWorkerThread(
+      leadThread,
+      worker,
+      getThread(resolveWorkerThreadKey(leadThread.executorId, worker)),
+      runners,
+    ),
+    orcaWorkerState:
+      worker.executionDevice?.reachable === false
+        ? 'unreachable'
+        : worker.status === 'error'
+          ? 'error'
+          : worker.status === 'done'
+            ? 'done'
+            : null,
+  }));
+}
+
+/**
+ * A Lead's Workers as far as the synced thread list knows them: its child rows, and any Worker
+ * on another device that the list shows on its own because the Lead's device is offline or the
+ * Lead is not on the pages loaded so far.
+ */
+export function listSyncedWorkerThreads(
+  leadThreadId: string,
+  sidebarThreads: readonly UnifiedThread[],
+): UnifiedThread[] {
+  const children = sidebarThreads.find((thread) => thread.id === leadThreadId)?.orcaWorkers ?? [];
+  const onTheirOwn = sidebarThreads.filter(
+    (thread) =>
+      thread.status === 'active' &&
+      thread.orcaRemoteLead != null &&
+      resolveOrcaLeadThreadKeyForWorker(thread) === leadThreadId,
+  );
+  return [...children, ...onTheirOwn];
+}
+
+/**
+ * The thread a `?worker=` route shows among a Lead's Worker threads: the one the roster names.
+ *
+ * Without a roster, and only when `leadUnreachable` says there is none to wait for, a synced
+ * thread stands in if it says for itself that it is this Lead's Worker on another device. A
+ * Worker thread on the Lead's own device does not: the Lead keeps a session there for each
+ * Worker that runs elsewhere, and only the roster tells that one apart from a conversation.
+ */
+export function resolveWorkerViewThread(
+  leadThread: Pick<UnifiedThread, 'executorId'>,
+  workerThreads: readonly UnifiedThread[],
+  selectedWorker: OrcaTeamWorker | null,
+  requestedWorkerId: string | null | undefined,
+  leadUnreachable: boolean,
+): UnifiedThread | null {
+  if (selectedWorker) {
+    const key = resolveWorkerThreadKey(leadThread.executorId, selectedWorker);
+    return workerThreads.find((thread) => thread.id === key) ?? null;
+  }
+  const req = requestedWorkerId?.trim();
+  if (!req || !leadUnreachable) return null;
+  return (
+    workerThreads.find(
+      (thread) =>
+        thread.sessionId === req &&
+        thread.orcaRemoteLead != null &&
+        thread.orcaRemoteLead.releasedAt == null,
+    ) ?? null
   );
 }
 
-export function loadOrcaPanelWidth(): number {
-  if (typeof localStorage === 'undefined') return DEFAULT_ORCA_PANEL_WIDTH;
+export function loadCollapsedOrcaLeads(): Set<string> {
+  if (typeof localStorage === 'undefined') return new Set();
   try {
-    const raw = Number(localStorage.getItem(PANEL_WIDTH_STORAGE_KEY));
-    if (Number.isFinite(raw) && raw >= MIN_ORCA_PANEL_WIDTH && raw <= MAX_ORCA_PANEL_WIDTH) {
-      return raw;
-    }
+    const parsed: unknown = JSON.parse(localStorage.getItem(COLLAPSED_LEADS_STORAGE_KEY) ?? '[]');
+    return new Set(
+      Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [],
+    );
   } catch {
-    // Ignore storage read failures
+    return new Set();
   }
-  return DEFAULT_ORCA_PANEL_WIDTH;
 }
 
-export function saveOrcaPanelWidth(width: number): void {
+export function saveCollapsedOrcaLeads(leadThreadIds: ReadonlySet<string>): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(PANEL_WIDTH_STORAGE_KEY, String(clampOrcaPanelWidth(width)));
-  } catch {
-    // Ignore storage write failures
-  }
-}
-
-export function loadOrcaPanelCollapsed(): boolean {
-  if (typeof localStorage === 'undefined') return false;
-  try {
-    return localStorage.getItem(PANEL_COLLAPSED_STORAGE_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function saveOrcaPanelCollapsed(collapsed: boolean): void {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    localStorage.setItem(PANEL_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+    localStorage.setItem(
+      COLLAPSED_LEADS_STORAGE_KEY,
+      JSON.stringify([...leadThreadIds].slice(-MAX_COLLAPSED_LEADS)),
+    );
   } catch {
     // Ignore storage write failures
   }
@@ -366,8 +447,8 @@ export function saveOrcaPanelCollapsed(collapsed: boolean): void {
 
 /**
  * The thread of the agent that sent a message into `thread`, and the Worker it is when it
- * belongs to this Lead's roster (it then opens in the collaboration panel, and a Worker on
- * another device is addressed there). Null when the host named no sending task.
+ * belongs to this Lead's roster (it then opens under its Lead, and a Worker on another device
+ * is addressed there). Null when the host named no sending task.
  *
  * @param workers the roster of `thread` when it is the Lead on screen
  */

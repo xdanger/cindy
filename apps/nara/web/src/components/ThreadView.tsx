@@ -934,6 +934,7 @@ export function ThreadView({
   onRetryPendingCreation,
   onDismissPendingCreation,
   onArchiveToggle,
+  archiveDisabled,
   onResolveInteraction,
   threadSchedules,
   onToggleSchedulePause,
@@ -1046,6 +1047,8 @@ export function ThreadView({
   onRetryPendingCreation?: () => void;
   onDismissPendingCreation?: () => void;
   onArchiveToggle: () => Promise<void>;
+  /** Archiving is not possible right now; the action stays in place, disabled. */
+  archiveDisabled?: boolean;
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
   threadSchedules?: readonly UnifiedSchedule[];
   onToggleSchedulePause?: (schedule: UnifiedSchedule) => Promise<void>;
@@ -4241,12 +4244,7 @@ export function ThreadView({
         onPreviewImage={setLightboxImage}
         onOpenFile={handleOpenFile}
         onOpenAutomationById={onOpenAutomationById}
-        // Inside the collaboration panel the Lead is the thread beside this one.
-        onOpenSender={
-          onOpenMessageSender && !(embedded && item.kind === 'user' && item.sender?.kind === 'lead')
-            ? handleOpenSender
-            : undefined
-        }
+        onOpenSender={onOpenMessageSender ? handleOpenSender : undefined}
         senderHome={
           item.kind === 'user' && item.sender
             ? resolveMessageSenderHome?.(activeThread, item.sender)
@@ -4573,7 +4571,7 @@ export function ThreadView({
       onNavigateHash={handleThreadHashNavigate}
       resolveHashHref={resolveThreadHashHref}
     >
-      {embedded ? null : isMobile ? (
+      {isMobile ? (
         <>
           {/* Amp-style Mobile Thread Header */}
           <header className="nara-mobile-topbar">
@@ -4621,6 +4619,7 @@ export function ThreadView({
               <button
                 type="button"
                 className="nara-icon-btn nara-mobile-icon-btn"
+                disabled={archiveDisabled}
                 onClick={() => void onArchiveToggle()}
                 title={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
                 aria-label={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
@@ -4701,6 +4700,7 @@ export function ThreadView({
             <button
               type="button"
               className="nara-icon-btn"
+              disabled={archiveDisabled}
               onClick={() => void onArchiveToggle()}
               title={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
               aria-label={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}

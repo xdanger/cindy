@@ -16,6 +16,7 @@ import {
   Search,
   SquarePen,
   Users,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
@@ -53,6 +54,7 @@ import {
 } from '../threadFilters';
 import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
+import { formatOrcaWorkerRowTitle, loadCollapsedOrcaLeads, saveCollapsedOrcaLeads } from '../orca';
 
 const TIME_RANGE_LABEL_KEYS: Record<TimeRangeFilter, MessageKey> = {
   all: 'threads.filter.time.all',
@@ -158,6 +160,7 @@ export function ThreadSidebar({
   onStatusModeChange,
   onShowOlder,
   onSelectThread,
+  onSelectWorker,
   onPrefetchThread,
   onNewThread,
   onNewThreadForProject,
@@ -200,6 +203,8 @@ export function ThreadSidebar({
   onStatusModeChange: (next: 'active' | 'archived') => void;
   onShowOlder: () => void;
   onSelectThread: (thread: UnifiedThread) => void;
+  /** Opens one of a Lead's Workers, which are its child rows. */
+  onSelectWorker?: (lead: UnifiedThread, worker: UnifiedThread) => void;
   /** The user is likely to open this thread next (hover dwell, keyboard focus, or press). */
   onPrefetchThread?: (thread: UnifiedThread) => void;
   onNewThread: () => void;
@@ -290,6 +295,24 @@ export function ThreadSidebar({
       } catch {
         // Ignore storage quota errors
       }
+      return next;
+    });
+  }, []);
+
+  const [collapsedLeads, setCollapsedLeads] = useState<Set<string>>(loadCollapsedOrcaLeads);
+  // Workers slide in only under a Lead the user just opened, not on every list render.
+  const [openedLeadId, setOpenedLeadId] = useState<string | null>(null);
+  const toggleLeadCollapsed = useCallback((leadThreadId: string) => {
+    setCollapsedLeads((prev) => {
+      const next = new Set(prev);
+      if (next.has(leadThreadId)) {
+        next.delete(leadThreadId);
+        setOpenedLeadId(leadThreadId);
+      } else {
+        next.add(leadThreadId);
+        setOpenedLeadId(null);
+      }
+      saveCollapsedOrcaLeads(next);
       return next;
     });
   }, []);
@@ -430,8 +453,118 @@ export function ThreadSidebar({
     }
   };
 
+  const renderWorkerRow = (lead: UnifiedThread, worker: UnifiedThread) => {
+    const active = worker.id === selectedThreadId;
+    const unreachable = worker.orcaWorkerState === 'unreachable' || !worker.executorOnline;
+    const iconClass = [
+      'nara-thread-icon-wrap',
+      worker.running && !unreachable ? 'running' : '',
+      worker.needsYou ? 'needs-you' : '',
+      unreachable ? 'offline' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const displayTitle =
+      formatOrcaWorkerRowTitle(worker.title) || formatThreadDisplayTitle(worker.title, t);
+    const hoverShown = hoverEnabled && hover?.threadId === worker.id;
+    if (hoverShown && hover) {
+      hoverCard = (
+        <ThreadHoverCard
+          thread={worker}
+          displayTitle={displayTitle}
+          scheduleHint=""
+          anchor={hover.anchor}
+        />
+      );
+    }
+    return (
+      <div
+        key={worker.id}
+        role="listitem"
+        className="nara-thread-row-wrap nara-thread-child-wrap"
+        onPointerEnter={(e) => {
+          onRowPointerEnter(e, worker.id);
+          if (e.pointerType === 'mouse') prefetchIntent.schedule(worker);
+        }}
+        onPointerLeave={() => {
+          dismissHover();
+          prefetchIntent.cancel();
+        }}
+        onPointerDown={dismissHover}
+      >
+        <button
+          type="button"
+          className={`nara-thread-row ${active ? 'active' : ''}`}
+          aria-current={active ? 'true' : undefined}
+          aria-describedby={hoverShown ? threadHoverCardId(worker.id) : undefined}
+          onClick={() => onSelectWorker?.(lead, worker)}
+          onPointerDown={(e) => {
+            if (e.button === 0) prefetchIntent.now(worker);
+          }}
+          onFocus={() => prefetchIntent.schedule(worker)}
+          onBlur={prefetchIntent.cancel}
+          title={isMobile ? displayTitle : undefined}
+        >
+          <div className={iconClass}>
+            {unreachable ? (
+              <WifiOff size={12} strokeWidth={1.85} />
+            ) : worker.running ? (
+              <span className="nara-working-light" aria-hidden="true" />
+            ) : (
+              <Diamond size={11} strokeWidth={1.75} />
+            )}
+            {worker.needsYou ? (
+              <span className="nara-thread-badge-dot needs" />
+            ) : worker.orcaWorkerState === 'error' ? (
+              <span className="nara-thread-badge-dot failed" />
+            ) : worker.orcaWorkerState === 'done' && !active ? (
+              <span className="nara-thread-badge-dot done" />
+            ) : null}
+          </div>
+          <div className="nara-thread-body">
+            <div className="nara-thread-title-row">
+              <div className="nara-thread-title">{displayTitle}</div>
+            </div>
+            {worker.preview && <div className="nara-thread-preview">{worker.preview}</div>}
+          </div>
+        </button>
+      </div>
+    );
+  };
+
   const renderThreadRow = (thread: UnifiedThread) => {
-    const active = thread.id === selectedThreadId;
+    const workers = onSelectWorker ? (thread.orcaWorkers ?? []) : [];
+    const hasTree = workers.length > 0;
+    const treeCollapsed = hasTree && collapsedLeads.has(thread.id);
+    // A collapsed Lead stands in for its Workers: it carries their state and their selection.
+    const active =
+      thread.id === selectedThreadId ||
+      (treeCollapsed && workers.some((worker) => worker.id === selectedThreadId));
+    const rowRunning = hasTree && !treeCollapsed && thread.orcaLeadOwn ? thread.orcaLeadOwn.running : thread.running;
+    const rowNeedsYou =
+      hasTree && !treeCollapsed && thread.orcaLeadOwn ? thread.orcaLeadOwn.needsYou : thread.needsYou;
+    const workersLabel = t('orca.sidebar.collabBadge', { count: workers.length });
+    const withWorkers = (row: ReactNode) =>
+      hasTree ? (
+        <div
+          key={thread.id}
+          role="listitem"
+          className={`nara-thread-tree ${thread.preview ? 'lead-has-preview' : ''}`}
+        >
+          {row}
+          {!treeCollapsed && (
+            <div
+              role="list"
+              aria-label={workersLabel}
+              className={`nara-thread-children ${openedLeadId === thread.id ? 'is-entering' : ''}`}
+            >
+              {workers.map((worker) => renderWorkerRow(thread, worker))}
+            </div>
+          )}
+        </div>
+      ) : (
+        row
+      );
     const isRenaming = renamingThreadId === thread.id;
     const isContextOpen = contextMenuThreadId === thread.id;
     const isSnoozed =
@@ -453,10 +586,10 @@ export function ThreadSidebar({
       boundSchedules.length > 0 || Boolean(thread.isAutomationThread) || thread.waitingOn === 'schedule';
     const iconClass = [
       'nara-thread-icon-wrap',
-      thread.running ? 'running' : '',
-      thread.needsYou ? 'needs-you' : '',
-      !thread.running && hasActiveSchedule ? 'scheduled-active' : '',
-      !thread.running && hasPausedOnlySchedule ? 'scheduled-paused' : '',
+      rowRunning ? 'running' : '',
+      rowNeedsYou ? 'needs-you' : '',
+      !rowRunning && hasActiveSchedule ? 'scheduled-active' : '',
+      !rowRunning && hasPausedOnlySchedule ? 'scheduled-paused' : '',
       !thread.executorOnline ? 'offline' : '',
     ]
       .filter(Boolean)
@@ -466,19 +599,19 @@ export function ThreadSidebar({
       ? displayTitle
       : t('threads.offlineTooltip', { title: displayTitle, device: thread.executorName });
     if (isRenaming) {
-      return (
+      return withWorkers(
         <div
           key={thread.id}
-          role="listitem"
+          role={hasTree ? undefined : 'listitem'}
           className={`nara-thread-row editing ${active ? 'active' : ''}`}
         >
           <div className={iconClass}>
-            {thread.running ? (
+            {rowRunning ? (
               <span className="nara-working-light" aria-hidden="true" />
             ) : (
               <Diamond size={13} strokeWidth={1.75} />
             )}
-            {thread.needsYou && <span className="nara-thread-badge-dot needs" />}
+            {rowNeedsYou && <span className="nara-thread-badge-dot needs" />}
           </div>
           <div className="nara-thread-body">
             <InlineThreadRename
@@ -489,7 +622,7 @@ export function ThreadSidebar({
               onError={onRenameError}
             />
           </div>
-        </div>
+        </div>,
       );
     }
 
@@ -531,6 +664,10 @@ export function ThreadSidebar({
             : null
         : null;
     const archiveBlocked = archiveAction === 'archive' && thread.running;
+    const attentionWorker =
+      treeCollapsed && thread.orcaAttentionWorkerId
+        ? workers.find((worker) => worker.sessionId === thread.orcaAttentionWorkerId)
+        : undefined;
     const archiveLabel = archiveBlocked
       ? t('threadMenu.archiveRunningBlocked')
       : t(archiveAction === 'unarchive' ? 'threadMenu.unarchive' : 'threadMenu.archive');
@@ -545,11 +682,11 @@ export function ThreadSidebar({
         />
       );
     }
-    return (
+    const row = (
       <div
         key={thread.id}
-        role="listitem"
-        className={`nara-thread-row-wrap ${archiveAction ? 'has-action' : ''}`}
+        role={hasTree ? undefined : 'listitem'}
+        className={`nara-thread-row-wrap ${archiveAction ? 'has-action' : ''} ${hasTree ? 'has-tree' : ''}`}
         onPointerEnter={(e) => {
           onRowPointerEnter(e, thread.id);
           if (e.pointerType === 'mouse') prefetchIntent.schedule(thread);
@@ -570,7 +707,12 @@ export function ThreadSidebar({
         type="button"
         className={`nara-thread-row ${active ? 'active' : ''} ${isContextOpen ? 'context-open' : ''}`}
         aria-describedby={hoverShown ? threadHoverCardId(thread.id) : undefined}
-        onClick={() => onSelectThread(thread)}
+        aria-current={active ? 'true' : undefined}
+        onClick={() => {
+          // The Worker asking for the user is out of sight under a collapsed Lead: go to it.
+          if (attentionWorker) onSelectWorker?.(thread, attentionWorker);
+          else onSelectThread(thread);
+        }}
         onPointerDown={(e) => {
           if (e.button === 0) prefetchIntent.now(thread);
         }}
@@ -584,14 +726,14 @@ export function ThreadSidebar({
         title={isMobile ? tooltip : undefined}
       >
         <div className={iconClass}>
-          {thread.running ? (
+          {rowRunning ? (
             <span className="nara-working-light" aria-hidden="true" />
           ) : isScheduledRow ? (
             <Clock size={13} strokeWidth={1.85} />
           ) : (
             <Diamond size={13} strokeWidth={1.75} />
           )}
-          {thread.needsYou ? (
+          {rowNeedsYou ? (
             <span className="nara-thread-badge-dot needs" />
           ) : hasScheduleFailed ? (
             <span className="nara-thread-badge-dot failed" />
@@ -603,15 +745,8 @@ export function ThreadSidebar({
               {displayTitle}
             </div>
             <ThreadTagDots tags={thread.tags} />
-            {thread.orcaRole === 'lead' && (
-              <span
-                className="nara-thread-meta-icon orca"
-                title={
-                  (thread.orcaWorkerCount ?? 0) > 0
-                    ? t('orca.sidebar.collabBadge', { count: thread.orcaWorkerCount ?? 0 })
-                    : t('orca.panel.title')
-                }
-              >
+            {thread.orcaRole === 'lead' && !hasTree && (
+              <span className="nara-thread-meta-icon orca" title={t('orca.panel.title')}>
                 <Users size={11} strokeWidth={1.9} />
               </span>
             )}
@@ -640,9 +775,27 @@ export function ThreadSidebar({
           {archiveAction === 'unarchive' ? <ArchiveRestore size={14} /> : <Archive size={14} />}
         </button>
       )}
+      {hasTree && (
+        <button
+          type="button"
+          className={`nara-thread-tree-toggle ${treeCollapsed ? 'collapsed' : ''}`}
+          aria-expanded={!treeCollapsed}
+          title={workersLabel}
+          aria-label={workersLabel}
+          onClick={() => {
+            dismissHover();
+            toggleLeadCollapsed(thread.id);
+          }}
+        >
+          <span className="nara-thread-tree-count">{workers.length}</span>
+          <ChevronDown size={12} strokeWidth={1.9} aria-hidden="true" />
+        </button>
+      )}
       </div>
     );
+    return withWorkers(row);
   };
+
 
   const waitingOptions: Array<{ value: WaitingOnFilter; label: string; count?: number }> = [
     { value: 'all', label: t(WAITING_ON_LABEL_KEYS.all) },
