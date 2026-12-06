@@ -160,9 +160,10 @@ const FOREGROUND_RESUME_DEDUP_MS = 1_000;
 const HIDDEN_RELAY_PROBE_DEDUP_MS = 15_000;
 /**
  * Bounded wait for an in-flight relay/legacy reconnect before sending `link-open` (mirrors
- * Mobile's `ensureOnlineForRequest`, sized for cross-border WebSocket handshake latency).
+ * Mobile's `ensureOnlineForRequest`, sized for cross-border mobile `/proxy/ws-ticket` + WebSocket
+ * handshake latency after foreground resume).
  */
-const CONNECT_READY_TIMEOUT_MS = 5_000;
+const CONNECT_READY_TIMEOUT_MS = 12_000;
 /** The Device Link request timeout a link-open waits by default; re-sends share this one budget. */
 const LINK_OPEN_BUDGET_MS = 30_000;
 /** Max redial retries inside one `openLink` budget when a stale Agent-Net session drops mid-handshake. */
@@ -2635,6 +2636,14 @@ export class BrowserNaraController {
 
     if (status === 'online') {
       if (observedSuspend) {
+        if (!confirmedOsSleep) {
+          // `recoverStaleOnlineConnections()` actively invalidates all peer links, replaces the
+          // Agent-Net relay uplink, and restarts the compatibility legacy connection. Advance
+          // `suspendWakeEpoch` (matching `handleVisibleSuspendWake`) so any pre-resume in-flight
+          // sync aborted by this teardown settles as `interruptedBySuspend` instead of emitting
+          // false `SYNC_OFFLINE`/`SYNC_LINK_CLOSED` errors and poisoning `runnerBackoff` for 15s.
+          this.suspendWakeEpoch += 1;
+        }
         this.lastForegroundRestartAt = now;
         this.lastForegroundResumeAt = now;
         this.log(
@@ -3465,9 +3474,16 @@ export class BrowserNaraController {
     let work!: Promise<LinkAcceptPayload>;
     work = (async () => {
       let invalidatedReason: string | undefined;
+      let resolveAttemptInvalidated!: () => void;
+      const attemptInvalidated = new Promise<void>((resolve) => {
+        resolveAttemptInvalidated = resolve;
+      });
       const onInvalidated = (reason?: string) => {
-        if (!isCurrentAttempt() && reason !== undefined && invalidatedReason === undefined) {
-          invalidatedReason = reason;
+        if (!isCurrentAttempt()) {
+          if (reason !== undefined && invalidatedReason === undefined) {
+            invalidatedReason = reason;
+          }
+          resolveAttemptInvalidated();
         }
       };
       const makeInvalidatedError = () => {
@@ -3485,11 +3501,20 @@ export class BrowserNaraController {
           code: 'LINK_NOT_OPEN',
         });
       };
+      const totalMonotonicDeadline = performance.now() + LINK_OPEN_BUDGET_MS;
+      const totalWallDeadline = Date.now() + LINK_OPEN_BUDGET_MS;
       this.watchPeerLinkInvalidated(deviceId, onInvalidated, true);
       let accepted: LinkAcceptPayload;
       try {
-        if (this.agentNetSocket && !this.agentNetRefused) {
-          await this.agentNetSocket.connectSession?.(deviceId)?.catch(() => false);
+        const initialDial = this.awaitAgentNetConnectSessionWithinBudget(
+          deviceId,
+          totalMonotonicDeadline,
+          totalWallDeadline,
+          attemptInvalidated,
+          isCurrentAttempt,
+        );
+        if (initialDial) {
+          await initialDial;
         }
         if (!isCurrentAttempt()) {
           throw makeInvalidatedError();
@@ -3501,7 +3526,19 @@ export class BrowserNaraController {
           undoStrayOpen,
           onSessionTried,
           commitAccepted,
+          totalMonotonicDeadline,
+          totalWallDeadline,
+          attemptInvalidated,
         );
+      } catch (err) {
+        const errCode = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+        if (
+          !isCurrentAttempt() &&
+          (errCode === 'LINK_NOT_OPEN' || errCode === 'INVOKE_TIMEOUT' || errCode === 'NOT_CONNECTED')
+        ) {
+          throw makeInvalidatedError();
+        }
+        throw err;
       } finally {
         this.watchPeerLinkInvalidated(deviceId, onInvalidated, false);
       }
@@ -3623,10 +3660,12 @@ export class BrowserNaraController {
     undoStrayOpen?: () => void,
     onSessionTried?: (session: unknown) => void,
     commitAccepted?: (accepted: LinkAcceptPayload) => void,
+    budgetMs = LINK_OPEN_BUDGET_MS,
   ): Promise<LinkAcceptPayload> {
     const payload = this.buildLinkOpenPayload(deviceId);
-    const monotonicDeadline = performance.now() + LINK_OPEN_BUDGET_MS;
-    const wallDeadline = Date.now() + LINK_OPEN_BUDGET_MS;
+    const effectiveBudgetMs = Math.max(1, Math.min(LINK_OPEN_BUDGET_MS, budgetMs));
+    const monotonicDeadline = performance.now() + effectiveBudgetMs;
+    const wallDeadline = Date.now() + effectiveBudgetMs;
     const remainingBudgetMs = (): number =>
       Math.min(monotonicDeadline - performance.now(), wallDeadline - Date.now());
     let attemptAborted = false;
@@ -3681,7 +3720,7 @@ export class BrowserNaraController {
             code: 'INVOKE_TIMEOUT',
           }),
         );
-      }, LINK_OPEN_BUDGET_MS);
+      }, effectiveBudgetMs);
     });
     deadlineExceeded.catch(() => undefined);
     // Track the exact Agent-Net carrier onto which this attempt actually writes its `link-open`.
@@ -4738,6 +4777,66 @@ export class BrowserNaraController {
    * `openLink` fails with `NOT_CONNECTED` while the underlying carrier is mid-reconnect (or after
    * a usable replacement route has just become ready) does it wait/retry within a bounded budget.
    */
+  /**
+   * Awaits a preliminary `AgentNetSocket.connectSession()` bounded by the shared `ensureLink`
+   * deadline and peer invalidation. Rejects with pre-dispatch `NOT_CONNECTED` (never
+   * `INVOKE_TIMEOUT`) if the overall 30s deadline elapses while the dial is still pending, and
+   * settles immediately if the attempt is invalidated (e.g. peer revoked or closed).
+   */
+  private awaitAgentNetConnectSessionWithinBudget(
+    deviceId: string,
+    totalMonotonicDeadline: number,
+    totalWallDeadline: number,
+    attemptInvalidated: Promise<void>,
+    isCurrentAttempt: () => boolean,
+  ): Promise<void> | undefined {
+    if (!this.agentNetSocket || this.agentNetRefused) return undefined;
+    const rawConnect = this.agentNetSocket.connectSession?.(deviceId);
+    if (!rawConnect) return undefined;
+    const dialBudgetMs = Math.min(
+      totalMonotonicDeadline - performance.now(),
+      totalWallDeadline - Date.now(),
+    );
+    if (dialBudgetMs <= 0) {
+      rawConnect.catch(() => false);
+      return Promise.reject(
+        Object.assign(new Error('not connected to relay'), {
+          code: 'NOT_CONNECTED',
+        }),
+      );
+    }
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(dialTimer);
+        if (err) reject(err);
+        else resolve();
+      };
+      const dialTimer = setTimeout(() => {
+        finish(
+          Object.assign(new Error('not connected to relay'), {
+            code: 'NOT_CONNECTED',
+          }),
+        );
+      }, dialBudgetMs);
+      void attemptInvalidated.then(() => {
+        if (!isCurrentAttempt()) {
+          finish(
+            Object.assign(new Error('Control link attempt superseded or closed'), {
+              code: 'LINK_NOT_OPEN',
+            }),
+          );
+        }
+      });
+      rawConnect.then(
+        () => finish(),
+        () => finish(),
+      );
+    });
+  }
+
   private async openLinkWaitingForReconnect(
     client: PeerLinks,
     deviceId: string,
@@ -4745,10 +4844,23 @@ export class BrowserNaraController {
     undoStrayOpen?: () => void,
     onSessionTried?: (session: unknown) => void,
     commitAccepted?: (accepted: LinkAcceptPayload) => void,
+    totalMonotonicDeadline = performance.now() + LINK_OPEN_BUDGET_MS,
+    totalWallDeadline = Date.now() + LINK_OPEN_BUDGET_MS,
+    attemptInvalidated: Promise<void> = new Promise<void>(() => undefined),
   ): Promise<LinkAcceptPayload> {
     const deadline = Date.now() + CONNECT_READY_TIMEOUT_MS;
     let readyRetries = 0;
     for (;;) {
+      const openBudgetMs = Math.min(
+        LINK_OPEN_BUDGET_MS,
+        totalMonotonicDeadline - performance.now(),
+        totalWallDeadline - Date.now(),
+      );
+      if (openBudgetMs <= 0) {
+        throw Object.assign(new Error('not connected to relay'), {
+          code: 'NOT_CONNECTED',
+        });
+      }
       try {
         return await this.openLinkAcrossReplacedConnections(
           client,
@@ -4757,6 +4869,7 @@ export class BrowserNaraController {
           undoStrayOpen,
           onSessionTried,
           commitAccepted,
+          openBudgetMs,
         );
       } catch (error) {
         const code =
@@ -4764,7 +4877,11 @@ export class BrowserNaraController {
         if (code !== 'NOT_CONNECTED' || !isCurrentAttempt()) {
           throw error;
         }
-        const remainingMs = deadline - Date.now();
+        const remainingMs = Math.min(
+          deadline - Date.now(),
+          totalMonotonicDeadline - performance.now(),
+          totalWallDeadline - Date.now(),
+        );
         if (remainingMs <= 0) {
           throw error;
         }
@@ -4778,9 +4895,20 @@ export class BrowserNaraController {
           continue;
         }
         readyRetries = 0;
+        const invalidatedRace = attemptInvalidated.then(() => 'invalidated' as const);
         try {
           if (!step.canWakeViaAgentNet && !step.canWakeViaCompatLegacy) {
-            await step.target.waitUntilOnline(remainingMs);
+            const waitOnline = step.target.waitUntilOnline(remainingMs).then(() => 'online' as const);
+            const winner = await Promise.race([waitOnline, invalidatedRace]);
+            if (winner === 'invalidated') {
+              waitOnline.catch(() => undefined);
+              if (!isCurrentAttempt()) {
+                throw Object.assign(new Error('Control link attempt superseded or closed'), {
+                  code: 'LINK_NOT_OPEN',
+                });
+              }
+              await waitOnline;
+            }
           } else if (step.canWakeViaCompatLegacy) {
             const waitedTarget = step.target;
             let onCompatReady!: () => void;
@@ -4795,8 +4923,8 @@ export class BrowserNaraController {
             this.watchCompatLegacyOnline(onCompatReady, true);
             const waitOnline = step.target.waitUntilOnline(remainingMs).then(() => 'primary' as const);
             try {
-              const winner = await Promise.race([waitOnline, compatReady]);
-              if (winner === 'compat-legacy') {
+              const winner = await Promise.race([waitOnline, compatReady, invalidatedRace]);
+              if (winner === 'compat-legacy' || winner === 'invalidated') {
                 waitOnline.catch(() => undefined);
                 if (!isCurrentAttempt()) {
                   throw Object.assign(new Error('Control link attempt superseded or closed'), {
@@ -4821,8 +4949,15 @@ export class BrowserNaraController {
             this.watchAgentNetPeerReady(deviceId, onPeerReady, true);
             const waitOnline = step.target.waitUntilOnline(remainingMs).then(() => 'legacy' as const);
             try {
-              const winner = await Promise.race([waitOnline, peerReady]);
-              if (winner === 'agent-net') {
+              const winner = await Promise.race([waitOnline, peerReady, invalidatedRace]);
+              if (winner === 'invalidated') {
+                waitOnline.catch(() => undefined);
+                if (!isCurrentAttempt()) {
+                  throw Object.assign(new Error('Control link attempt superseded or closed'), {
+                    code: 'LINK_NOT_OPEN',
+                  });
+                }
+              } else if (winner === 'agent-net') {
                 waitOnline.catch(() => undefined);
                 if (!isCurrentAttempt()) {
                   throw Object.assign(new Error('Control link attempt superseded or closed'), {
@@ -4830,7 +4965,16 @@ export class BrowserNaraController {
                   });
                 }
                 if (!this.agentNetSocket?.session?.(deviceId)) {
-                  await this.agentNetSocket?.connectSession?.(deviceId)?.catch(() => false);
+                  const wakeDial = this.awaitAgentNetConnectSessionWithinBudget(
+                    deviceId,
+                    totalMonotonicDeadline,
+                    totalWallDeadline,
+                    attemptInvalidated,
+                    isCurrentAttempt,
+                  );
+                  if (wakeDial) {
+                    await wakeDial;
+                  }
                 }
               }
             } finally {

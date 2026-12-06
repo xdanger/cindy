@@ -12,6 +12,7 @@ import {
 } from './browserController';
 import { createBrowserTransportModeProof, deriveIdentityFromSeed, signText } from './browserCrypto';
 import { createBrowserCoreTransport } from './browserTransport';
+import { BrowserThreadAggregator } from './threads';
 
 // Pass-through by default; a test swaps in an in-memory transport to hand over Agent-Net connections.
 vi.mock('./browserTransport', async (importOriginal) => {
@@ -4832,13 +4833,15 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       expect(fakeAnSocket.relayStalled).toHaveBeenCalledTimes(1);
       expect(fakeAnSocket.replaceRelayConnection).not.toHaveBeenCalled();
 
-      // 4. Returning to foreground still triggers full recovery because `detectedSuspendWhileHidden`
-      // was preserved, without advancing `suspendWakeEpoch` for a normal 30s/60s Chrome hidden
-      // timer throttle (only confirmed OS sleep >=90s, freeze, or bfcache advances the epoch).
+      // 4. Returning to foreground triggers full recovery (`recoverStaleOnlineConnections`:
+      // `replaceRelayConnection` + `invalidateAllPeerLinks` + legacy restart) because
+      // `detectedSuspendWhileHidden` was preserved, and advances `suspendWakeEpoch` so any
+      // pre-resume in-flight sync aborted by this teardown settles as `interruptedBySuspend`
+      // instead of emitting false `SYNC_OFFLINE` errors and poisoning `runnerBackoff` for 15s.
       env.resetHostPeer('siena');
       env.setVisibility('visible');
       expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(1);
-      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeHiddenGap);
+      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeHiddenGap + 1);
       await controller.ensureLink('siena');
       expect(env.getHostLinkOpenCount('siena')).toBe(2);
 
@@ -4894,15 +4897,29 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       env.setVisibility('visible');
       await vi.advanceTimersByTimeAsync(2_000);
 
-      // 4e. Apply the hidden-gap threshold (90s) consistently when `visibilitychange` fires before
-      // any watchdog tick: a 30s hidden gap (indistinguishable from Chrome's 60s background throttle)
-      // does not advance `suspendWakeEpoch`, whereas a 115s hidden sleep (production 2026-12-05
-      // 115.864s iPhone Safari SYNC_OFFLINE) does.
+      // 4e. Foreground return via `visibilitychange` before any watchdog tick:
+      // - A short <20s hidden gap does NOT tear down connections and does NOT advance `suspendWakeEpoch`.
+      // - A >=20s hidden gap while `status === 'online'` executes `recoverStaleOnlineConnections()`
+      //   and advances `suspendWakeEpoch` once (preventing self-inflicted teardown aborts from
+      //   emitting false `SYNC_OFFLINE`/`SYNC_LINK_CLOSED` errors).
+      // - A >=90s hidden sleep (production 2026-12-05 115.864s iPhone Safari SYNC_OFFLINE) advances
+      //   `suspendWakeEpoch` once (not twice) while recovering connections.
       env.setVisibility('hidden');
-      const epochBeforeDirectVisThrottle = controller.getSuspendWakeEpoch();
+      const epochBeforeShortHiddenVis = controller.getSuspendWakeEpoch();
+      const replaceBeforeShortHiddenVis = fakeAnSocket.replaceRelayConnection.mock.calls.length;
+      vi.setSystemTime(Date.now() + 15_000);
+      env.setVisibility('visible');
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(replaceBeforeShortHiddenVis);
+      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeShortHiddenVis);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      env.setVisibility('hidden');
+      const epochBeforeDirectVisRecover = controller.getSuspendWakeEpoch();
+      const replaceBeforeDirectVisRecover = fakeAnSocket.replaceRelayConnection.mock.calls.length;
       vi.setSystemTime(Date.now() + 30_000);
       env.setVisibility('visible');
-      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeDirectVisThrottle);
+      expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(replaceBeforeDirectVisRecover + 1);
+      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeDirectVisRecover + 1);
       await vi.advanceTimersByTimeAsync(2_000);
 
       env.setVisibility('hidden');
@@ -4925,6 +4942,263 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await vi.advanceTimersByTimeAsync(2_000);
       env.setVisibility('visible');
       expect(fakeAnSocket.replaceRelayConnection).toHaveBeenCalledTimes(7);
+    } finally {
+      await controller.stop();
+      openBindingsSpy.mockRestore();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: Production 2026-12-06T11:14:49Z (`8c697b13cd`, iPhone Safari `visibility:visible`,
+  // `durationMs=94590`, `SYNC_OFFLINE` on two runners `184ms` before the fresh foreground sync):
+  // when a hidden suspension was split across two <90s gaps (setting `detectedSuspendWhileHidden`
+  // and resetting `lastSuspendTickAt`) or fell in 20–89s, `handleForegroundResume()` executed
+  // `recoverStaleOnlineConnections()` (actively invalidating peer links and restarting relays)
+  // without advancing `suspendWakeEpoch`, causing `BrowserThreadAggregator.syncAllDetailed()` to
+  // emit false `SYNC_OFFLINE` errors and poison `runnerBackoff` for 15s.
+  // Coverage gap: no test drove an in-flight `BrowserThreadAggregator.syncAllDetailed()` across
+  // `handleForegroundResume()`'s online teardown on a split/sub-90s hidden gap, nor verified that
+  // a non-online 30s hidden return still preserves `suspendWakeEpoch`.
+  // Minimal failing input: start `syncAllDetailed()` while `ensureLink()` is in flight, hide tab,
+  // simulate two 45s hidden gaps, return to visible -> teardown aborts the pre-resume sync as
+  // `interruptedBySuspend` with 0 errors and 0 `runnerBackoff` poisoning.
+  // Tier: unit
+  it('classifies pre-resume sync aborted by foreground-resume teardown as interrupted without poisoning backoff', async () => {
+    vi.useFakeTimers();
+    const env = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+      reliableTransport: true,
+    });
+    const controller = makeLiveController();
+    const { openBindingsSpy, createTransport } = installFakeAgentNetPrimary(env, controller);
+    try {
+      vi.setSystemTime(new Date('2026-12-06T11:13:14.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      const transport = await createTransport();
+      transport.connectedRelay('siena', { emitOnlinePresence: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const runner = makeRunner({ deviceId: 'siena', name: 'Siena' });
+      vi.spyOn(controller, 'listDevices').mockResolvedValue([runner]);
+      // Hold `link-open` so `syncAllDetailed()` stays in flight inside `ensureLink('siena')`
+      // when the phone locks / backgrounds and wakes back to foreground.
+      env.loseNextLinkOpens(1);
+      const aggregator = new BrowserThreadAggregator(controller, () => Date.now());
+      const preSleepSync = aggregator.syncAllDetailed({ status: 'active' });
+      await vi.advanceTimersByTimeAsync(100);
+
+      // Split 90s hidden sleep (45s + 45s): neither individual gap reaches 90s, yet
+      // `detectedSuspendWhileHidden` triggers `recoverStaleOnlineConnections()` on wake.
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 45_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      vi.setSystemTime(Date.now() + 45_000);
+      env.setVisibility('visible');
+
+      const abortedResult = await preSleepSync;
+      expect(abortedResult.response.interruptedBySuspend).toBe(true);
+      expect(abortedResult.response.interruptedRunnerIds).toEqual(['siena']);
+      expect(abortedResult.response.errors).toEqual([]);
+      expect(abortedResult.response.unhealthyRunners).toEqual([]);
+
+      // Immediate foreground `visibility:visible` sync (180ms later) must NOT be blocked by a 15s
+      // `runnerBackoff` and must sync `siena` cleanly.
+      await vi.advanceTimersByTimeAsync(200);
+      const freshSync = await aggregator.syncAllDetailed({ status: 'active' });
+      expect(freshSync.response.errors).toEqual([]);
+      expect(freshSync.response.unhealthyRunners).toEqual([]);
+      expect(freshSync.authoritativeRunnerIds).toEqual(['siena']);
+
+      // When `status !== 'online'` (no `recoverStaleOnlineConnections()` teardown), a 30s hidden
+      // return still requires confirmed OS sleep (>=90s/freeze/persisted) to advance `suspendWakeEpoch`.
+      await vi.advanceTimersByTimeAsync(2_000);
+      const clientStatusSpy = vi
+        .spyOn(
+          (controller as unknown as { client: { getStatus: () => string } }).client,
+          'getStatus',
+        )
+        .mockReturnValue('connecting');
+      const epochBeforeOfflineReturn = controller.getSuspendWakeEpoch();
+      env.setVisibility('hidden');
+      vi.setSystemTime(Date.now() + 30_000);
+      env.setVisibility('visible');
+      expect(controller.getSuspendWakeEpoch()).toBe(epochBeforeOfflineReturn);
+      clientStatusSpy.mockRestore();
+    } finally {
+      await controller.stop();
+      openBindingsSpy.mockRestore();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: Production 2026-12-06T11:03:26Z & 11:15:03Z (`8c697b13cd`, iPhone Safari SG->CN
+  // `visibility:visible`): after `recoverStaleOnlineConnections()` called
+  // `legacy.restartConnection('foreground-resume')`, all 3 legacy UUID runners failed together
+  // with `SYNC_NOT_CONNECTED` because `CONNECT_READY_TIMEOUT_MS` (5s) expired before cross-border
+  // mobile `/proxy/ws-ticket` + WebSocket handshake finished.
+  // Coverage gap: prior legacy-reconnect tests released held sockets after 100ms (<5s); none
+  // verified reconnects completing in 6–11s or failing cleanly after 12s.
+  // Minimal failing input: hold `compatLegacy` reconnect socket for 8s after `foreground-resume`,
+  // invoke `ensureLink('legacy-uuid-runner')` -> previously rejected with `NOT_CONNECTED` at 5s;
+  // now resolves cleanly at 8s, while a stuck connecting socket still rejects at 12s.
+  // Tier: unit
+  it('waits up to 12s for reconnecting compat legacy relay after foreground resume before failing NOT_CONNECTED', async () => {
+    vi.useFakeTimers();
+    const env = installInMemoryRelayEnv('visible', {
+      requireLinkReadyForInvoke: true,
+      enableCoreWasm: true,
+      reliableTransport: true,
+    });
+    const controller = makeLiveController();
+    const { fakeAnSocket, openBindingsSpy } = installFakeAgentNetPrimary(env, controller);
+    try {
+      vi.setSystemTime(new Date('2026-12-06T11:14:49.000Z'));
+      await controller.start();
+      await env.flushMicrotasks();
+      const routed = (controller as unknown as {
+        routedClient: {
+          legacyConnection: () => {
+            getStatus: () => string;
+            restartConnection: (reason?: string) => void;
+          } | null;
+        } | null;
+      }).routedClient!;
+      const legacy = routed.legacyConnection()!;
+      expect(legacy.getStatus()).toBe('online');
+
+      fakeAnSocket.knowsPeer.mockImplementation((peer: string) => peer !== 'legacy-uuid-runner');
+      fakeAnSocket.supports.mockImplementation((peer: string) => peer !== 'legacy-uuid-runner');
+      fakeAnSocket.connectSession.mockResolvedValue(false);
+
+      // 1. Slow cross-border legacy reconnect (8s > old 5s budget, < new 12s budget) succeeds.
+      env.setHoldSocketOpens(true);
+      legacy.restartConnection('foreground-resume');
+      expect(legacy.getStatus()).toBe('connecting');
+
+      let slowReconnectResult: unknown;
+      void controller
+        .ensureLink('legacy-uuid-runner')
+        .then((v) => (slowReconnectResult = v), (e) => (slowReconnectResult = e));
+      await vi.advanceTimersByTimeAsync(7_500);
+      expect(slowReconnectResult).toBeUndefined();
+
+      env.releaseHeldSocketOpens();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await env.flushMicrotasks();
+      expect(slowReconnectResult).toMatchObject({ appVersion: expect.any(String) });
+
+      // 2. Permanently stalled connecting legacy socket still fails cleanly with NOT_CONNECTED at 12s.
+      env.resetHostPeer('legacy-uuid-runner');
+      env.setHoldSocketOpens(true);
+      legacy.restartConnection('foreground-resume');
+      (
+        controller as unknown as { invalidateAllPeerLinks: (opts: { preserveTopics: boolean }) => void }
+      ).invalidateAllPeerLinks({ preserveTopics: false });
+      expect(legacy.getStatus()).toBe('connecting');
+
+      let stalledErr: unknown;
+      void controller
+        .ensureLink('legacy-uuid-runner')
+        .then((v) => (stalledErr = v), (e) => (stalledErr = e));
+      await vi.advanceTimersByTimeAsync(11_500);
+      expect(stalledErr).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await env.flushMicrotasks();
+      expect(stalledErr).toMatchObject({ code: 'NOT_CONNECTED' });
+
+      // 3. Reconnect wait and subsequent `link-open` share one 30s total budget so a slow
+      // reconnect + silent link-open never exceeds the 35s cross-tab RPC timeout.
+      env.releaseHeldSocketOpens();
+      await env.flushMicrotasks();
+      expect(legacy.getStatus()).toBe('online');
+
+      env.setHoldSocketOpens(true);
+      legacy.restartConnection('foreground-resume');
+      expect(legacy.getStatus()).toBe('connecting');
+      env.loseNextLinkOpens(1);
+
+      let sharedBudgetErr: unknown;
+      void controller
+        .ensureLink('legacy-uuid-runner')
+        .then((v) => (sharedBudgetErr = v), (e) => (sharedBudgetErr = e));
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(sharedBudgetErr).toBeUndefined();
+      // Legacy finishes reconnecting at 8s; link-open is silently dropped and only has 22s left.
+      env.releaseHeldSocketOpens();
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(sharedBudgetErr).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_500);
+      await env.flushMicrotasks();
+      expect(sharedBudgetErr).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+
+      // 4. Initial `connectSession()` dial time is also charged against the shared 30s budget.
+      fakeAnSocket.connectSession.mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 7_000)),
+      );
+      env.loseNextLinkOpens(1);
+
+      let dialBudgetErr: unknown;
+      void controller
+        .ensureLink('legacy-uuid-runner')
+        .then((v) => (dialBudgetErr = v), (e) => (dialBudgetErr = e));
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(dialBudgetErr).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_500);
+      await env.flushMicrotasks();
+      expect(dialBudgetErr).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+
+      // 5. Peer revocation arriving while `openLinkWaitingForReconnect()` is awaiting legacy
+      // readiness must settle IMMEDIATELY with `ACCESS_REVOKED` (without waiting out the
+      // remaining 11s reconnect timer).
+      env.setHoldSocketOpens(true);
+      legacy.restartConnection('foreground-resume');
+      expect(legacy.getStatus()).toBe('connecting');
+      let revokedDuringReconnectErr: unknown;
+      void controller
+        .ensureLink('legacy-uuid-runner')
+        .then((v) => (revokedDuringReconnectErr = v), (e) => (revokedDuringReconnectErr = e));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(revokedDuringReconnectErr).toBeUndefined();
+      (
+        controller as unknown as {
+          invalidatePeerLink: (id: string, opts?: { preserveTopics?: boolean; closeReason?: string }) => boolean;
+        }
+      ).invalidatePeerLink('legacy-uuid-runner', { preserveTopics: false, closeReason: 'revoked' });
+      await env.flushMicrotasks();
+      expect(revokedDuringReconnectErr).toMatchObject({ code: 'ACCESS_REVOKED' });
+
+      // 6. A pending `connectSession()` dial is strictly bounded by the shared 30s deadline
+      // (rejecting with pre-dispatch `NOT_CONNECTED`, never `INVOKE_TIMEOUT`, while still pending)
+      // and also settles immediately with `ACCESS_REVOKED` on revocation.
+      fakeAnSocket.connectSession.mockImplementationOnce(() => new Promise<boolean>(() => undefined));
+      let pendingDialDeadlineErr: unknown;
+      void controller
+        .ensureLink('legacy-uuid-runner')
+        .then((v) => (pendingDialDeadlineErr = v), (e) => (pendingDialDeadlineErr = e));
+      await vi.advanceTimersByTimeAsync(29_500);
+      expect(pendingDialDeadlineErr).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await env.flushMicrotasks();
+      expect(pendingDialDeadlineErr).toMatchObject({ code: 'NOT_CONNECTED' });
+
+      fakeAnSocket.connectSession.mockImplementationOnce(() => new Promise<boolean>(() => undefined));
+      let revokedDuringDialErr: unknown;
+      void controller
+        .ensureLink('legacy-uuid-runner')
+        .then((v) => (revokedDuringDialErr = v), (e) => (revokedDuringDialErr = e));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(revokedDuringDialErr).toBeUndefined();
+      (
+        controller as unknown as {
+          invalidatePeerLink: (id: string, opts?: { preserveTopics?: boolean; closeReason?: string }) => boolean;
+        }
+      ).invalidatePeerLink('legacy-uuid-runner', { preserveTopics: false, closeReason: 'revoked' });
+      await env.flushMicrotasks();
+      expect(revokedDuringDialErr).toMatchObject({ code: 'ACCESS_REVOKED' });
     } finally {
       await controller.stop();
       openBindingsSpy.mockRestore();
