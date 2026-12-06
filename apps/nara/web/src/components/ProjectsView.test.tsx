@@ -2,7 +2,8 @@
 /**
  * 测试价值
  * - 生产入口与可观察结果：挂载真实的 `ProjectsView` 与 `NewProjectModal`，验证「项目」页的
- *   总览、详情操作（改名／静音／移除）以及新建项目对话框（逐级浏览、新建文件夹、添加）
+ *   总览、详情操作（改名／静音／移除）以及新建项目对话框（先定文件夹：输入路径或选建议、
+ *   可当场新建；再填项目名）
  *   各自向设备发出的请求，以及完成后页面的去向。
  * - Bug／规则依据：项目是「某台设备上的一个目录」，所有写操作都必须落到该设备的该目录；
  *   仍有进行中任务的项目不可移除（移除后它仍会因任务而出现）。
@@ -34,7 +35,7 @@ import { api } from '../api';
 import { I18nProvider } from '../i18n';
 import { buildProjects, makeProjectId, type ProjectSummary } from '../projects';
 import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from '../types';
-import { NewProjectModal } from './NewProjectModal';
+import { NewProjectModal, splitTypedPath } from './NewProjectModal';
 import { ProjectsView } from './ProjectsView';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -117,6 +118,7 @@ describe('Projects page', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -312,17 +314,27 @@ describe('Projects page', () => {
     expect(alert()?.getAttribute('title')).toBeNull();
   });
 
-  it('walks the device\'s folders, makes a new one, and adds it as a project', async () => {
-    const folders: Record<string, string[]> = { '/Users/dev': ['Work'], '/Users/dev/Work': [], '/Users/dev/Work/fresh': [] };
+  it('finds the folder by typing its path or picking a suggestion, then asks for the project\'s name', async () => {
+    vi.useFakeTimers();
+    const folders: Record<string, string[]> = { '/Users/dev': ['.cache', 'Work', 'Notes'], '/Users/dev/Work': ['app'], '/Users/dev/Work/fresh': [] };
     const list = vi.spyOn(api, 'listRunnerDirectory').mockImplementation(async (_deviceId, path) => {
       const resolved = path === '~' ? '/Users/dev' : path;
+      if (resolved === '/Users/dev/Locked') {
+        throw new Error("[IPC_ERROR] [FS_BROWSE_FAILED] list dir failed: EACCES: permission denied, scandir '/Users/dev/Locked'");
+      }
+      if (!folders[resolved]) {
+        throw new Error("[IPC_ERROR] [FS_BROWSE_FAILED] list dir failed: ENOENT: no such file or directory, scandir");
+      }
       return {
         path: resolved,
         parent: resolved === '/Users/dev' ? '/Users' : resolved.slice(0, resolved.lastIndexOf('/')),
-        entries: (folders[resolved] ?? []).map((name) => ({ name, path: `${resolved}/${name}` })),
+        entries: folders[resolved].map((name) => ({ name, path: `${resolved}/${name}` })),
       };
     });
-    const mkdir = vi.spyOn(api, 'createRunnerDirectory').mockImplementation(async (_deviceId, path) => path);
+    const mkdir = vi.spyOn(api, 'createRunnerDirectory').mockImplementation(async (_deviceId, path) => {
+      folders[path] = [];
+      return path;
+    });
     const save = vi.spyOn(api, 'saveRunnerProject').mockResolvedValue({ dir: '/Users/dev/Work/fresh' });
     const onCreated = vi.fn();
     act(() => {
@@ -332,34 +344,148 @@ describe('Projects page', () => {
         </I18nProvider>,
       );
     });
-    await flush();
+    // The device is asked once typing rests.
+    const settle = async () => {
+      act(() => void vi.advanceTimersByTime(200));
+      await flush();
+    };
+    await settle();
 
-    // Browsing starts in that device's home folder.
-    expect(list).toHaveBeenLastCalledWith('dev-mac', '~');
-    const option = (name: string) =>
-      [...container.querySelectorAll<HTMLElement>('.nara-new-project-folders [role="option"]')].find(
-        (row) => row.textContent === name,
+    const path = () => container.querySelector<HTMLInputElement>('.nara-new-project-path input')!;
+    const options = () =>
+      [...container.querySelectorAll<HTMLElement>('.nara-new-project-folders [role="option"]')].map((row) =>
+        `${row.getAttribute('aria-selected') === 'true' ? '>' : ''}${row.textContent}`,
       );
-    await click(option('Work'));
-    expect(list).toHaveBeenLastCalledWith('dev-mac', '/Users/dev/Work');
+    const press = async (key: string) => {
+      act(() => void path().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+      await settle();
+    };
+    const primary = () => container.querySelector<HTMLButtonElement>('.nara-action-modal-footer .nara-btn-primary')!;
 
-    await click(byLabel('New folder'));
-    const folderInput = container.querySelector<HTMLInputElement>('.nara-new-project-folder-form input')!;
-    // The new folder goes inside the one shown, never beside or above it.
-    type(folderInput, '../reports');
-    await submit(folderInput.form);
-    expect(folderInput.getAttribute('aria-invalid')).toBe('true');
+    // The first step is only about the folder: one field, holding a path, starting at home.
+    expect(list).toHaveBeenLastCalledWith('dev-mac', '~');
+    expect(path().value).toBe('~/');
+    expect(container.querySelectorAll('.nara-action-modal-body input')).toHaveLength(1);
+    // Hidden folders wait behind the rest.
+    expect(options()).toEqual(['Work', 'Notes', '.cache']);
+    expect(primary().textContent).toBe('Next');
+
+    // Typing narrows the suggestions and lights the first; Enter goes into it.
+    type(path(), '~/wo');
+    expect(options()).toEqual(['>Work', 'New folder “wo”']);
+    expect(primary().disabled).toBe(true);
+    await press('Enter');
+    expect(path().value).toBe('~/Work/');
+    expect(list).toHaveBeenLastCalledWith('dev-mac', '/Users/dev/Work');
+    expect(options()).toEqual(['app']);
+
+    // A name that is not there can be made, but only by choosing to.
+    type(path(), '~/Work/fresh');
+    expect(options()).toEqual(['New folder “fresh”']);
+    await press('Enter');
     expect(mkdir).not.toHaveBeenCalled();
-    type(folderInput, 'fresh');
-    await submit(folderInput.form);
+    await press('ArrowDown');
+    expect(options()).toEqual(['>New folder “fresh”']);
+    // Editing the path lets go of the choice: it has to be made again for the new name.
+    type(path(), '~/Work/fresh2');
+    type(path(), '~/Work/fresh');
+    expect(options()).toEqual(['New folder “fresh”']);
+    await press('ArrowDown');
+    await press('Enter');
     expect(mkdir).toHaveBeenCalledWith('dev-mac', '/Users/dev/Work/fresh');
-    expect(list).toHaveBeenLastCalledWith('dev-mac', '/Users/dev/Work/fresh');
+    // The new folder is then opened like any other.
+    await settle();
+    expect(path().value).toBe('~/Work/fresh/');
+    // The keyboard stays in the field, so Enter can carry on from here.
+    expect(document.activeElement).toBe(path());
+    expect(options()).toEqual([]);
+    expect(container.querySelector('.nara-popover-empty')?.textContent).toBe('No folders here');
+
+    // A path the device does not have cannot be confirmed.
+    type(path(), '~/Nope/');
+    await settle();
+    expect(container.querySelector('.nara-popover-empty')?.textContent).toBe('No such folder');
+    expect(primary().disabled).toBe(true);
+    // A folder that is there but cannot be read is not called missing.
+    type(path(), '~/Locked/');
+    await settle();
+    expect(container.querySelector('.nara-popover-empty')).toBeNull();
+    expect(container.querySelector('.nara-new-project-folders [role="alert"]')?.textContent).toBe(
+      'That didn’t work. Try again.',
+    );
+    expect(primary().disabled).toBe(true);
+    // Nor is an emptied field taken to mean the home folder it would list.
+    type(path(), '');
+    await settle();
+    expect(options()).toEqual(['Work', 'Notes', '.cache']);
+    expect(primary().disabled).toBe(true);
+    type(path(), '~/Work/fresh/');
+    await settle();
+
+    // Enter on a whole path confirms it; only then is the project's name asked for.
+    await press('Enter');
+    expect(container.querySelector('.nara-new-project-path')).toBeNull();
+    expect(container.querySelector('.nara-new-project-chosen')?.textContent).toBe('~/Work/freshMacBook');
+    const name = container.querySelector<HTMLInputElement>('.nara-new-project-name')!;
+    expect(document.activeElement).toBe(name);
+    expect(name.placeholder).toBe('fresh');
+    expect(primary().textContent).toBe('Add “fresh”');
+
+    // Going back keeps the folder that was found.
+    await click(container.querySelector('.nara-action-modal-footer .nara-btn-ghost'));
+    expect(path().value).toBe('~/Work/fresh/');
+    await click(primary());
 
     type(container.querySelector<HTMLInputElement>('.nara-new-project-name')!, ' Fresh start ');
-    const add = container.querySelector<HTMLButtonElement>('.nara-action-modal-footer .nara-btn-primary')!;
-    expect(add.textContent).toBe('Add “fresh”');
-    await click(add);
+    expect(primary().textContent).toBe('Add “Fresh start”');
+    await click(primary());
     expect(save).toHaveBeenCalledWith('dev-mac', { dir: '/Users/dev/Work/fresh', create: true, name: 'Fresh start' });
     expect(onCreated).toHaveBeenCalledWith(idOf('/Users/dev/Work/fresh'), 'dev-mac');
+    vi.useRealTimers();
+  });
+
+  it('reads a typed path the way the device does', async () => {
+    expect(splitTypedPath('~/', false)).toEqual({ dir: '~', filter: '' });
+    expect(splitTypedPath('~/Work/ci', false)).toEqual({ dir: '~/Work', filter: 'ci' });
+    expect(splitTypedPath('/', false)).toEqual({ dir: '/', filter: '' });
+    expect(splitTypedPath('/srv', false)).toEqual({ dir: '/', filter: 'srv' });
+    // A bare name is looked for at home.
+    expect(splitTypedPath('Work', false)).toEqual({ dir: '~', filter: 'Work' });
+    expect(splitTypedPath('', false)).toEqual({ dir: '~', filter: '' });
+    // Only Windows separates folders with `\`; elsewhere it is part of a name.
+    expect(splitTypedPath('C:\\Work\\', true)).toEqual({ dir: 'C:\\Work', filter: '' });
+    expect(splitTypedPath('C:\\', true)).toEqual({ dir: 'C:\\', filter: '' });
+    expect(splitTypedPath('~/reports\\2026', true)).toEqual({ dir: '~/reports', filter: '2026' });
+    expect(splitTypedPath('~/reports\\2026', false)).toEqual({ dir: '~', filter: 'reports\\2026' });
+
+    // On Linux `work` and `Work` are two folders: the one typed in full is the one Enter opens.
+    vi.useFakeTimers();
+    vi.spyOn(api, 'listRunnerDirectory').mockResolvedValue({
+      path: '/home/dev',
+      parent: '/home',
+      entries: ['Work', 'work', 'workshop'].map((name) => ({ name, path: `/home/dev/${name}` })),
+    });
+    const linux = [{ ...RUNNERS[0]!, platform: 'linux' }];
+    const catalogs = new Map([
+      ['dev-mac', { ...CATALOGS.get('dev-mac')!, settings: { ...CATALOGS.get('dev-mac')!.settings!, platform: 'linux' } }],
+    ]);
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <NewProjectModal runners={linux} catalogs={catalogs} onClose={vi.fn()} onCreated={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    act(() => void vi.advanceTimersByTime(200));
+    await flush();
+    const options = () =>
+      [...container.querySelectorAll<HTMLElement>('.nara-new-project-folders [role="option"]')].map((row) =>
+        `${row.getAttribute('aria-selected') === 'true' ? '>' : ''}${row.textContent}`,
+      );
+    type(container.querySelector<HTMLInputElement>('.nara-new-project-path input')!, '~/work');
+    expect(options()).toEqual(['>work', 'Work', 'workshop']);
+    // A name with a backslash is one folder there, and can be made as one.
+    type(container.querySelector<HTMLInputElement>('.nara-new-project-path input')!, '~/a\\b');
+    expect(options()).toEqual(['New folder “a\\b”']);
   });
 });
