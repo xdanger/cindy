@@ -319,13 +319,18 @@ import {
 import {
   CoalescedSyncScheduler,
   INITIAL_SYNC_DIAGNOSTICS,
+  advanceHeartbeatTick,
+  createHeartbeatBackoffState,
   getActiveSyncErrorCount,
   isCleanThreadsSyncResult,
   mergePartialRunners,
   pushSyncRun,
   pushTraceEvent,
+  recordHeartbeatDirectoryOutcome,
+  resolveThreadsSyncOutcome,
   shouldSkipScheduledThreadsSync,
   shouldSyncOnAuthEvent,
+  type HeartbeatBackoffState,
   type SyncDiagnosticsState,
 } from './syncDiagnostics';
 import {
@@ -1375,6 +1380,7 @@ export function App() {
   limitPerRunnerRef.current = limitPerRunner;
   const diagSeqRef = useRef<number>(1);
   const threadsSyncSeqRef = useRef<number>(0);
+  const heartbeatBackoffRef = useRef<HeartbeatBackoffState>(createHeartbeatBackoffState());
   const messageLoadSeqRef = useRef<number>(0);
   const threadOpenEpochRef = useRef<number>(0);
   const threadFreshRevisionRef = useRef<number>(0);
@@ -2162,6 +2168,9 @@ export function App() {
       onlyRunnerIds?: readonly string[] | null,
     ) => {
       const isTargetedRetry = Boolean(onlyRunnerIds && onlyRunnerIds.length > 0);
+      if (force) {
+        heartbeatBackoffRef.current = createHeartbeatBackoffState();
+      }
       if (!isTargetedRetry) {
         syncSchedulerRef.current?.absorbPendingTargeted();
       }
@@ -2335,6 +2344,12 @@ export function App() {
             onlineRunners: onlineCount,
           });
         }
+        if (!isTargetedRetry && !res.interruptedBySuspend) {
+          heartbeatBackoffRef.current = recordHeartbeatDirectoryOutcome(
+            heartbeatBackoffRef.current,
+            res.directoryConfirmed !== false,
+          );
+        }
         setSyncDiag((prev) =>
           pushSyncRun(prev, {
             id: runId,
@@ -2343,10 +2358,12 @@ export function App() {
             startedAt,
             finishedAt,
             durationMs: finishedAt - startedAt,
-            outcome: res.interruptedBySuspend ? 'interrupted' : 'ok',
+            outcome: resolveThreadsSyncOutcome(res),
             threadCount: res.threads.length,
             runnerCount: res.runners.length,
             onlineRunnerCount: onlineCount,
+            ...(res.directoryConfirmed !== undefined ? { directoryConfirmed: res.directoryConfirmed } : {}),
+            ...(res.directoryComplete !== undefined ? { directoryComplete: res.directoryComplete } : {}),
             runnerErrors: res.errors,
             unhealthyRunners: res.unhealthyRunners ?? res.errors,
             ...(res.interruptedRunnerIds ? { interruptedRunnerIds: res.interruptedRunnerIds } : {}),
@@ -2390,6 +2407,12 @@ export function App() {
         if (seq === threadsSyncSeqRef.current) {
           cleanSyncedStatusesRef.current.delete(targetMode);
           setLoadingStatusSwitch(false);
+          if (!isTargetedRetry) {
+            heartbeatBackoffRef.current = recordHeartbeatDirectoryOutcome(
+              heartbeatBackoffRef.current,
+              false,
+            );
+          }
         }
         const finishedAt = Date.now();
         const message = err instanceof Error ? err.message : String(err);
@@ -2452,6 +2475,14 @@ export function App() {
           })
         ) {
           return Promise.resolve();
+        }
+        if (meta?.heartbeatOnly) {
+          const navOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+          const decision = advanceHeartbeatTick(heartbeatBackoffRef.current, navOnline);
+          heartbeatBackoffRef.current = decision.nextState;
+          if (!decision.shouldRun) {
+            return Promise.resolve();
+          }
         }
         return runThreadsSyncNow(reason, undefined, undefined, false, runnerIds);
       },
@@ -3576,6 +3607,7 @@ export function App() {
     if (!auth?.authenticated) return;
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return;
+      heartbeatBackoffRef.current = createHeartbeatBackoffState();
       scheduleThreadsSync('visibility:visible');
       scheduleSchedulesSync(false);
       const curId = activeThreadIdRef.current;
@@ -3587,12 +3619,17 @@ export function App() {
       }
     };
     const onOnline = () => {
+      heartbeatBackoffRef.current = createHeartbeatBackoffState();
       scheduleThreadsSync('network:online');
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('online', onOnline);
     const heartbeat = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && tabLeadershipRef.current === 'leader') {
+      if (
+        document.visibilityState === 'visible' &&
+        tabLeadershipRef.current === 'leader' &&
+        !syncSchedulerRef.current?.isFullSyncBusy()
+      ) {
         scheduleThreadsSync('heartbeat:30s');
       }
     }, 30_000);
@@ -3942,6 +3979,7 @@ export function App() {
           );
           needsThreadResubscribeRef.current = true;
         } else {
+          heartbeatBackoffRef.current = createHeartbeatBackoffState();
           scheduleThreadsSync('status:online', true);
           scheduleSchedulesSync(true);
           if (needsThreadResubscribeRef.current) {
