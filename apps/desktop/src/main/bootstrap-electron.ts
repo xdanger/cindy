@@ -217,6 +217,7 @@ function throwAuthAccountIpcError(error: unknown): never {
     case 'ACCOUNT_REAUTH_REQUIRED':
     case 'REGION_MISMATCH':
     case 'CREDENTIAL_STORE_UNAVAILABLE':
+    case 'SUBAGENT_BOUNDARY_BLOCKED':
     case 'AUTH_FLOW_SUPERSEDED':
       throwIpcError(code, message);
     default:
@@ -684,6 +685,7 @@ import {
   installPowerEventDiagnostics,
   installWindowResponsivenessDiagnostics,
 } from './powerWakeDiagnostics';
+import { onPowerMonitorEvent } from './powerMonitorHub.js';
 import {
   broadcastVoiceInputPowerState,
   installVoiceInputPowerRelease,
@@ -800,7 +802,7 @@ import { initAnalyticsSettingsService, noteAuthColdStartState, onAnalyticsPermis
 import { initCrashDiagnosisService } from './crash-diagnosis';
 import { initLogUploadService, scheduleStartupBackfill } from './log-upload';
 import { initPerformanceTraceService } from './performance-trace';
-import { createOpenLogsMenuItem, openLogsDirectory } from './logSupport';
+import { createOpenLogsMenuItem, openLogsDirectory, openSubagentRunsDirectory } from './logSupport';
 import { sidebarWindowExpansion } from './sidebarWindowExpansion';
 import { registerSidebarWindowExpansionIpc } from './sidebarWindowExpansionIpc';
 import { registerWindowMaximizedStateIpc } from './windowMaximizedStateIpc';
@@ -2653,6 +2655,8 @@ async function teardownGhostProjectionBoundary(reason: string): Promise<void> {
  * that block is deliberately non-fatal; this one must abort the handover.
  */
 class PiSubagentAccountBoundaryError extends Error {
+  readonly code = 'SUBAGENT_BOUNDARY_BLOCKED' as const;
+
   constructor(
     reason: string,
     override readonly cause?: unknown,
@@ -3059,7 +3063,16 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
           // credentials from the outgoing account, and those cannot be revoked
           // the way the proxy token can. Escalate to a verified kill rather than
           // logging and handing the account over.
-          { hostPid: process.pid, killUnresponsiveRunners: true },
+          {
+            hostPid: process.pid,
+            killUnresponsiveRunners: true,
+            onCorruptRunRecovered: (event) => {
+              piSubagentLog.warn(
+                `backed up and recovered dead corrupt PI Subagent status on ${reason}: `
+                + `runId=${event.runId} reason=${event.reason} sizeBytes=${event.sizeBytes} backup=${event.backupFileName}`,
+              );
+            },
+          },
         ).catch((err: unknown) => {
           throw new PiSubagentAccountBoundaryError(reason, err);
         });
@@ -4921,19 +4934,25 @@ function handleProviderModelScreenUnlock(): void {
   void requestProviderModelAutoRefresh('screen-unlock');
 }
 
+let disposeUpdatePresentationPowerListeners: (() => void) | null = null;
+
 function initializeUpdatePresentationRecovery(): void {
   if (!updatePresentationRecovery || updatePresentationRecoveryInitialized) return;
   updatePresentationRecoveryInitialized = true;
-  powerMonitor.on('lock-screen', handleUpdatePresentationLock);
-  powerMonitor.on('unlock-screen', handleUpdatePresentationUnlock);
+  const stopLock = onPowerMonitorEvent('lock-screen', handleUpdatePresentationLock);
+  const stopUnlock = onPowerMonitorEvent('unlock-screen', handleUpdatePresentationUnlock);
+  disposeUpdatePresentationPowerListeners = () => {
+    stopLock();
+    stopUnlock();
+  };
   updatePresentationRecovery.arm();
   updatePresentationLog.info('armed one-shot update window recovery');
 }
 
 function disposeUpdatePresentationRecovery(): void {
   if (!updatePresentationRecoveryInitialized) return;
-  powerMonitor.removeListener('lock-screen', handleUpdatePresentationLock);
-  powerMonitor.removeListener('unlock-screen', handleUpdatePresentationUnlock);
+  disposeUpdatePresentationPowerListeners?.();
+  disposeUpdatePresentationPowerListeners = null;
   updatePresentationRecovery?.dispose();
   updatePresentationRecoveryInitialized = false;
 }
@@ -8022,7 +8041,14 @@ const registerIpcHandlers = () => {
       return authManager.getAuthState();
     }
     await authManager.waitForSessionInvalidation();
-    return authManager.enterLocalMode();
+    try {
+      return await authManager.enterLocalMode();
+    } catch (error) {
+      if (error instanceof PiSubagentAccountBoundaryError) {
+        throwIpcError(error.code, error.message);
+      }
+      throw error;
+    }
   });
 
   ipcMain.handle('auth:exit-local', async () => {
@@ -9835,6 +9861,14 @@ const registerIpcHandlers = () => {
   ipcMain.handle('app:open-logs-dir', (event): Promise<{ success: boolean }> => {
     assertTrustedAppRendererEvent(event);
     return openLogsDirectory();
+  });
+
+  // Login recovery: open the local PI Subagent runs directory in the OS file manager
+  // so users can inspect or back up damaged run state without guessing paths.
+  // The sender cannot choose a path.
+  ipcMain.handle('app:open-subagent-runs-dir', (event): Promise<{ success: boolean }> => {
+    assertTrustedAppRendererEvent(event);
+    return openSubagentRunsDirectory();
   });
 
   // Settings → Cindy Make: open Cindy's private managed-tool directory.
@@ -12354,17 +12388,17 @@ app.on('ready', async () => {
 
   // 睡醒白屏取证:suspend/resume/lock/unlock 全部落日志,给 renderer 侧
   // render-watchdog 的漂移/无帧日志提供时间锚点。
-  installPowerEventDiagnostics({ powerMonitor });
+  const stopPowerEventDiagnostics = installPowerEventDiagnostics({ powerMonitor });
   // 睡眠状态写进 run marker:睡眠中被系统重启(如 Windows 更新)结束的进程,下次启动不报
   // 「上次意外退出」(issue #10071)。
-  powerMonitor.on('suspend', noteSystemSuspend);
-  powerMonitor.on('resume', noteSystemResume);
+  const stopNoteSystemSuspend = onPowerMonitorEvent('suspend', noteSystemSuspend);
+  const stopNoteSystemResume = onPowerMonitorEvent('resume', noteSystemResume);
   // device-link:睡前主动断开 relay,对端立即看到离线(唤醒重建见下方 resume)。
-  powerMonitor.on('suspend', handleDeviceLinkSystemSuspend);
+  const stopDeviceLinkSystemSuspend = onPowerMonitorEvent('suspend', handleDeviceLinkSystemSuspend);
 
   // 挂起/锁屏时通知 renderer 释放语音输入的保活麦克风(用户已离开,再占着采集
   // 设备只剩隐私指示灯常亮和 idle-sleep assertion 的代价)。
-  installVoiceInputPowerRelease({
+  const stopVoiceInputPowerRelease = installVoiceInputPowerRelease({
     powerMonitor,
     releaseActiveShortcut: releaseActiveGlobalVoiceInputShortcut,
     broadcast: (channel, payload) => {
@@ -12378,7 +12412,7 @@ app.on('ready', async () => {
   });
 
   // ── System resume: refresh tokens after sleep/hibernate ──
-  powerMonitor.on('resume', () => {
+  const stopSystemResume = onPowerMonitorEvent('resume', () => {
     authCredentialRecovery.request();
     authManager.handleResume();
     handleProviderModelSystemResume();
@@ -12402,17 +12436,42 @@ app.on('ready', async () => {
     }
   });
   onQuit('network-recovery-connectivity-signals', stopConnectivitySignals, 'sync');
-  powerMonitor.on('unlock-screen', handleProviderModelScreenUnlock);
-  powerMonitor.on('lock-screen', notifyPluginIdleScreenLocked);
-  powerMonitor.on('lock-screen', authCredentialRecovery.onScreenLock);
-  powerMonitor.on('unlock-screen', authCredentialRecovery.onScreenUnlock);
+  const stopProviderModelScreenUnlock = onPowerMonitorEvent(
+    'unlock-screen',
+    handleProviderModelScreenUnlock,
+  );
+  const stopPluginIdleScreenLocked = onPowerMonitorEvent(
+    'lock-screen',
+    notifyPluginIdleScreenLocked,
+  );
+  const stopAuthCredentialScreenLock = onPowerMonitorEvent(
+    'lock-screen',
+    authCredentialRecovery.onScreenLock,
+  );
+  const stopAuthCredentialScreenUnlock = onPowerMonitorEvent(
+    'unlock-screen',
+    authCredentialRecovery.onScreenUnlock,
+  );
   onQuit(
     'auth-credential-recovery',
     () => {
       authCredentialRecovery.dispose();
-      powerMonitor.removeListener('lock-screen', notifyPluginIdleScreenLocked);
-      powerMonitor.removeListener('lock-screen', authCredentialRecovery.onScreenLock);
-      powerMonitor.removeListener('unlock-screen', authCredentialRecovery.onScreenUnlock);
+      stopProviderModelScreenUnlock();
+      stopPluginIdleScreenLocked();
+      stopAuthCredentialScreenLock();
+      stopAuthCredentialScreenUnlock();
+    },
+    'sync',
+  );
+  onQuit(
+    'bootstrap-power-monitor',
+    () => {
+      stopPowerEventDiagnostics();
+      stopNoteSystemSuspend();
+      stopNoteSystemResume();
+      stopDeviceLinkSystemSuspend();
+      stopVoiceInputPowerRelease();
+      stopSystemResume();
     },
     'sync',
   );
@@ -13134,5 +13193,5 @@ function startReadyWorktreeMaintenance(): void {
 }
 
 onQuit('cloud-login-window', () => cloudLoginWindowLifecycle.destroy(), 'sync');
-onQuit('remote-desktop-viewer', () => remoteDesktopViewerWindows.reset(), 'sync');
+onQuit('remote-desktop-viewer', () => remoteDesktopViewerWindows.dispose(), 'sync');
 onQuit('device-terminal', () => deviceTerminalWindows.reset(), 'sync');

@@ -5167,6 +5167,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openLogsDir: (): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('app:open-logs-dir'),
 
+  // Open <userData>/pi-agent-home/runtime/pi-subagent-runs in the OS file manager (login recovery).
+  openSubagentRunsDir: (): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke('app:open-subagent-runs-dir'),
+
   // Open <userData>/cindy-make/tools in the OS file manager (Settings → Cindy Make).
   openCindyMakeToolsDir: (): Promise<{ success: boolean }> =>
     ipcRenderer.invoke('app:open-cindy-make-tools-dir'),
@@ -6603,8 +6607,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('git-context:github-setup:connection'),
     githubSetupStatus: (): Promise<import('../shared/githubSetup').GithubSetupState> =>
       ipcRenderer.invoke('git-context:github-setup:status'),
-    startGithubSetup: (): Promise<import('../shared/githubSetup').GithubSetupState> =>
-      ipcRenderer.invoke('git-context:github-setup:start'),
+    startGithubSetup: (
+      options?: import('../shared/githubSetup').GithubSetupStartOptions,
+    ): Promise<import('../shared/githubSetup').GithubSetupState> =>
+      options === undefined
+        ? ipcRenderer.invoke('git-context:github-setup:start')
+        : ipcRenderer.invoke('git-context:github-setup:start', options),
     cancelGithubSetup: (): Promise<import('../shared/githubSetup').GithubSetupState> =>
       ipcRenderer.invoke('git-context:github-setup:cancel'),
     onGithubConnected: fanOutGithubConnected,

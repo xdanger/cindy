@@ -11629,6 +11629,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "登入之服暫不可用",
       "AUTH_REQUEST_FAILED": "登入請求未成，請再試",
       "CREDENTIAL_STORE_UNAVAILABLE": "登入儲存不可用，請觀解決之法",
+      "SUBAGENT_BOUNDARY_BLOCKED": "後台子役之態未明，請觀解決之法",
       "BROWSER_OPEN_FAILED": "瀏覽器無從開啟，請再試",
       "BROWSER_OPEN_TIMEOUT": "瀏覽器未及時啟動，請再試",
       "NETWORK_ERROR": "網路連線未成，請檢查網路",
@@ -11662,6 +11663,17 @@
       "intro": "登入服務暫限請求次數。此與本機憑證儲存之異，乃兩事也。",
       "guidance": "請稍待再取驗證碼。重新啟動、重新安裝或切換網路，皆不保解除限制。",
       "support": "稍待之後仍無法登入，請將記錄私下寄予 feedback@cindy.app，並附作業系統、Cindy 版本、出錯時間及下方錯誤碼。請勿公開發布記錄。"
+    },
+    "subagentBoundary": {
+      "title": "後台子役狀態有異",
+      "subtitle": "恐有子役尚在奔走，或其狀籍已損，Cindy 暫止易號。",
+      "intro": "為護汝之卷帙與符信，Cindy 凡登入或略過登入之先，必核本機後台子役悉已止息。",
+      "stepRetry": "少候在役者畢功，或重啟 Cindy 再試。",
+      "stepBackup": "若起於驟宕斷電之後，可啟下方子役目錄，先將損毀之子役目錄另存遷出，而後復試。",
+      "stepSupport": "若猶見阻，請以日誌私寄 feedback@cindy.app，並具系統、Cindy 版本、事發之時與下述誤碼。",
+      "preserveData": "遷出之前務必另存為備，切勿徑刪；舊卷仍全於本機。",
+      "openDir": "啟子役目錄",
+      "openDirFailed": "未能啟後台子役目錄。"
     },
     "signup": {
       "title": "尚無 Cindy 名籍",
@@ -20149,6 +20161,10 @@
           "install": {
             "hint": "點此連 GitHub",
             "aria": "PR #{{number}} 狀態不可用：連 GitHub"
+          },
+          "refresh": {
+            "hint": "點擊重授 GitHub 組織之權",
+            "aria": "PR #{{number}} 須 SAML SSO 授權：重授 GitHub 組織之權"
           }
         },
         "setup": {
@@ -20157,7 +20173,7 @@
           "cancel": "罷",
           "retry": "再試",
           "done": "畢",
-          "openBrowser": "啟 GitHub 授權",
+          "openBrowser": "錄碼並啟 GitHub",
           "deviceCode": "一次性裝置碼",
           "copyCode": "錄裝置碼",
           "copied": "已錄",
@@ -20206,6 +20222,11 @@
             },
             "error": {
               "title": "連線未竟"
+            },
+            "refresh": {
+              "title": "重授 GitHub 之權",
+              "description": "重授此機 GitHub CLI，以通組織 SAML SSO 或更權界，舊有 Git 設不改。",
+              "descriptionOrg": "為組織 {{org}} 重授此機 GitHub CLI（SAML SSO），舊有 Git 設不改。"
             }
           },
           "errors": {
@@ -20287,7 +20308,10 @@
             "cliDescription": "可沿用本機登入；個人通知等 GitHub App 不支援的功能仍需要此方式。",
             "disconnect": "中斷 GitHub App 連線",
             "repositories": "正在關注 {{count}} 個儲存庫"
-          }
+          },
+          "refresh": "重新授權",
+          "ssoHint": "若訪啟 SAML SSO 之組織倉庫，授權頁須並點該組織旁 Authorize。",
+          "ssoHintOrg": "於 GitHub 授權頁見 {{org}} 旁 Authorize，須並點之，再允 GitHub CLI。"
         },
         "unresolved": "{{count}} 條未決之 review 評論",
         "checksFailed": "{{count}} 項查驗未成",
@@ -20346,7 +20370,8 @@
           "notFound": "MR 不存，或今之名籍無權柄覽之"
         },
         "merge": "合併",
-        "conflicts": "有衝突"
+        "conflicts": "有衝突",
+        "ghSsoRequired": "此組織須 GitHub SAML SSO 授權，今憑證未允，無從察 PR 狀"
       }
     },
     "schedule": {
