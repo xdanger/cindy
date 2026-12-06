@@ -319,7 +319,12 @@ describe('Projects page', () => {
     const folders: Record<string, string[]> = { '/Users/dev': ['.cache', 'Work', 'Notes'], '/Users/dev/Work': ['app'], '/Users/dev/Work/fresh': [] };
     const list = vi.spyOn(api, 'listRunnerDirectory').mockImplementation(async (_deviceId, path) => {
       const resolved = path === '~' ? '/Users/dev' : path;
-      if (!folders[resolved]) throw new Error('[IPC_ERROR] [FS_BROWSE_FAILED] list dir failed: ENOENT');
+      if (resolved === '/Users/dev/Locked') {
+        throw new Error("[IPC_ERROR] [FS_BROWSE_FAILED] list dir failed: EACCES: permission denied, scandir '/Users/dev/Locked'");
+      }
+      if (!folders[resolved]) {
+        throw new Error("[IPC_ERROR] [FS_BROWSE_FAILED] list dir failed: ENOENT: no such file or directory, scandir");
+      }
       return {
         path: resolved,
         parent: resolved === '/Users/dev' ? '/Users' : resolved.slice(0, resolved.lastIndexOf('/')),
@@ -381,11 +386,18 @@ describe('Projects page', () => {
     expect(mkdir).not.toHaveBeenCalled();
     await press('ArrowDown');
     expect(options()).toEqual(['>New folder “fresh”']);
+    // Editing the path lets go of the choice: it has to be made again for the new name.
+    type(path(), '~/Work/fresh2');
+    type(path(), '~/Work/fresh');
+    expect(options()).toEqual(['New folder “fresh”']);
+    await press('ArrowDown');
     await press('Enter');
     expect(mkdir).toHaveBeenCalledWith('dev-mac', '/Users/dev/Work/fresh');
     // The new folder is then opened like any other.
     await settle();
     expect(path().value).toBe('~/Work/fresh/');
+    // The keyboard stays in the field, so Enter can carry on from here.
+    expect(document.activeElement).toBe(path());
     expect(options()).toEqual([]);
     expect(container.querySelector('.nara-popover-empty')?.textContent).toBe('No folders here');
 
@@ -393,6 +405,19 @@ describe('Projects page', () => {
     type(path(), '~/Nope/');
     await settle();
     expect(container.querySelector('.nara-popover-empty')?.textContent).toBe('No such folder');
+    expect(primary().disabled).toBe(true);
+    // A folder that is there but cannot be read is not called missing.
+    type(path(), '~/Locked/');
+    await settle();
+    expect(container.querySelector('.nara-popover-empty')).toBeNull();
+    expect(container.querySelector('.nara-new-project-folders [role="alert"]')?.textContent).toBe(
+      'That didn’t work. Try again.',
+    );
+    expect(primary().disabled).toBe(true);
+    // Nor is an emptied field taken to mean the home folder it would list.
+    type(path(), '');
+    await settle();
+    expect(options()).toEqual(['Work', 'Notes', '.cache']);
     expect(primary().disabled).toBe(true);
     type(path(), '~/Work/fresh/');
     await settle();

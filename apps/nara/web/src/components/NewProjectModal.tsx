@@ -86,8 +86,8 @@ export function NewProjectModal({
   const homeRef = useRef<string | null>(null);
   const [listing, setListing] = useState<{ dir: string; data: RunnerDirectoryListing } | null>(null);
   const [failed, setFailed] = useState<{ dir: string; message: string } | null>(null);
-  /** The row the arrow keys moved to, for the text it was moved under. */
-  const [picked, setPicked] = useState<{ text: string; index: number } | null>(null);
+  /** The row the arrow keys moved to; any edit to the path lets go of it. */
+  const [picked, setPicked] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState<'folder' | 'project' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -116,6 +116,7 @@ export function NewProjectModal({
   useEffect(() => {
     setStep('folder');
     setText('~/');
+    setPicked(null);
     setHome(null);
     homeRef.current = null;
     setListing(null);
@@ -124,15 +125,19 @@ export function NewProjectModal({
   }, [deviceId]);
 
   const { dir, filter } = splitTypedPath(text);
-  const display = (path: string) =>
-    home && (path === home || path.startsWith(withSeparator(home))) ? `~${path.slice(home.length)}` : path;
+  const display = (path: string) => {
+    if (!home || !(path === home || path.startsWith(withSeparator(home)))) return path;
+    const rest = path.slice(withSeparator(home).length);
+    return rest ? `~${separatorOf(home)}${rest}` : '~';
+  };
 
   useEffect(() => {
     if (!deviceId) return;
     const request = (requestRef.current += 1);
     // `~` is spelled out once the device has said where it is, so every device reads it alike.
     const known = homeRef.current;
-    const asked = known && /^~(?=$|[\\/])/.test(dir) ? `${known}${dir.slice(1)}` : dir;
+    const asked =
+      known && /^~(?=$|[\\/])/.test(dir) ? (dir === '~' ? known : `${withSeparator(known)}${dir.slice(2)}`) : dir;
     const read = (quiet: boolean) =>
       api.listRunnerDirectory(deviceId, asked).then(
         (data) => {
@@ -152,6 +157,8 @@ export function NewProjectModal({
         },
         (err: unknown) => {
           if (requestRef.current !== request || quiet) return;
+          // What the folder held before says nothing once the device cannot read it.
+          setListing((shown) => (shown?.dir === dir ? null : shown));
           setFailed({ dir, message: err instanceof Error ? err.message : String(err) });
         },
       );
@@ -165,8 +172,13 @@ export function NewProjectModal({
   }, [deviceId, dir]);
 
   const current = listing?.dir === dir ? listing.data : null;
-  const notFound = !current && failed?.dir === dir ? failed.message : null;
-  const loading = Boolean(deviceId) && !current && !notFound;
+  const device = devices.find((runner) => runner.deviceId === deviceId);
+  // Only there can `work` be made beside `Work`.
+  const caseSensitive = projectPlatform(device, catalogs.get(deviceId)) === 'linux';
+  const unread = !current && failed?.dir === dir ? failed.message : null;
+  // The device words a path that is not there, or is not a folder, with the system's own code.
+  const notFound = unread !== null && /\bENOENT\b|\bENOTDIR\b/.test(unread);
+  const loading = Boolean(deviceId) && !current && unread === null;
 
   const rows = useMemo<Row[]>(() => {
     if (!current) return [];
@@ -184,15 +196,19 @@ export function NewProjectModal({
       : (current.drives ?? []).map(
           (drive): Row => ({ kind: 'drive', id: `drive:${drive.path}`, name: drive.name, path: drive.path, current: drive.current }),
         );
-    const exists = current.entries.some((entry) => entry.name.toLowerCase() === needle);
+    const wanted = filter.trim();
+    const exists = current.entries.some((entry) =>
+      caseSensitive ? entry.name === wanted : entry.name.toLowerCase() === wanted.toLowerCase(),
+    );
     const create: Row[] =
       isFolderName(filter.trim()) && !exists ? [{ kind: 'create', id: 'create', name: filter.trim() }] : [];
     return [...drives, ...folders, ...create];
-  }, [current, filter]);
+  }, [current, filter, caseSensitive]);
 
   // Typing a name lights its first match, so Enter goes into it; making a folder is always chosen.
   const firstMatch = filter !== '' && rows[0]?.kind === 'folder' ? 0 : -1;
-  const active = picked?.text === text && picked.index < rows.length ? picked.index : firstMatch;
+  const pickedIndex = picked === null ? -1 : rows.findIndex((row) => row.id === picked);
+  const active = pickedIndex >= 0 ? pickedIndex : firstMatch;
   const activeRow = active >= 0 ? rows[active] : undefined;
   const rowDomId = (index: number) => `nara-new-project-row-${index}`;
 
@@ -206,12 +222,18 @@ export function NewProjectModal({
   }, [step, deviceId]);
 
   /** The folder the path names outright, once the device has confirmed it; a buddy's own never is. */
-  const chosen = current && !filter && !isTeammateProjectPath(current.path) ? current.path : null;
+  const chosen =
+    current && text.trim() !== '' && !filter && !isTeammateProjectPath(current.path) ? current.path : null;
   const here = chosen ? formatWorkdirDisplay(chosen) : null;
 
-  const openFolder = (path: string) => {
+  const editPath = (next: string) => {
     setError(null);
-    setText(withSeparator(display(path)));
+    setPicked(null);
+    setText(next);
+  };
+
+  const openFolder = (path: string) => {
+    editPath(withSeparator(display(path)));
     pathRef.current?.focus();
   };
 
@@ -242,7 +264,7 @@ export function NewProjectModal({
       event.preventDefault();
       const delta = event.key === 'ArrowDown' ? 1 : -1;
       const next = active < 0 ? (delta > 0 ? 0 : rows.length - 1) : (active + delta + rows.length) % rows.length;
-      setPicked({ text, index: next });
+      setPicked(rows[next]!.id);
     } else if (event.key === 'Enter') {
       event.preventDefault();
       if (activeRow) activate(activeRow);
@@ -264,15 +286,13 @@ export function NewProjectModal({
         create: true,
         ...(trimmed ? { name: trimmed } : {}),
       });
-      const runner = runners.find((candidate) => candidate.deviceId === deviceId);
-      onCreated(makeProjectId(deviceId, added, projectPlatform(runner, catalogs.get(deviceId))), deviceId);
+      onCreated(makeProjectId(deviceId, added, projectPlatform(device, catalogs.get(deviceId))), deviceId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(null);
     }
   };
 
-  const device = devices.find((runner) => runner.deviceId === deviceId);
   const parent = current?.parent ?? null;
 
   return (
@@ -314,7 +334,8 @@ export function NewProjectModal({
                     ref={pathRef}
                     className="nara-input"
                     value={text}
-                    disabled={busy !== null}
+                    // Read-only rather than disabled, so the keyboard is still here when it is done.
+                    readOnly={busy !== null}
                     spellCheck={false}
                     autoCapitalize="off"
                     autoCorrect="off"
@@ -325,10 +346,7 @@ export function NewProjectModal({
                     aria-expanded={rows.length > 0}
                     aria-controls="nara-new-project-folders"
                     aria-activedescendant={active >= 0 ? rowDomId(active) : undefined}
-                    onChange={(e) => {
-                      setError(null);
-                      setText(e.target.value);
-                    }}
+                    onChange={(e) => editPath(e.target.value)}
                     onKeyDown={onPathKeyDown}
                   />
                   {(loading || busy === 'folder') && <span className="nara-working-light" aria-hidden="true" />}
@@ -382,9 +400,9 @@ export function NewProjectModal({
                   </button>
                 ))}
                 {notFound ? (
-                  <div className="nara-popover-empty" title={notFound}>
-                    {t('projects.browse.notFound')}
-                  </div>
+                  <div className="nara-popover-empty">{t('projects.browse.notFound')}</div>
+                ) : unread !== null ? (
+                  <ProjectError message={unread} />
                 ) : (
                   current && rows.length === 0 && <div className="nara-popover-empty">{t('projects.browse.empty')}</div>
                 )}
