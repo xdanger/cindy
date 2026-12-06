@@ -341,6 +341,8 @@ export function StatusView({
     switch (outcome) {
       case 'ok':
         return t('status.sync.outcome.ok');
+      case 'degraded':
+        return t('status.sync.outcome.degraded');
       case 'error':
         return t('status.sync.outcome.error');
       case 'running':
@@ -828,11 +830,13 @@ export function StatusView({
                       ? 'err'
                       : run.outcome === 'running'
                         ? 'busy'
-                        : run.outcome === 'coalesced' ||
-                            run.outcome === 'stale-dropped' ||
-                            run.outcome === 'interrupted'
-                          ? 'muted'
-                          : 'ok';
+                        : run.outcome === 'degraded'
+                          ? 'warn'
+                          : run.outcome === 'coalesced' ||
+                              run.outcome === 'stale-dropped' ||
+                              run.outcome === 'interrupted'
+                            ? 'muted'
+                            : 'ok';
                   const dur = run.durationMs ?? 0;
                   const heightPct =
                     run.outcome === 'running'
@@ -924,11 +928,21 @@ export function StatusView({
                       ? 'err'
                       : run.outcome === 'running'
                         ? 'busy'
-                        : run.outcome === 'coalesced' ||
-                            run.outcome === 'stale-dropped' ||
-                            run.outcome === 'interrupted'
-                          ? 'muted'
-                          : 'ok';
+                        : run.outcome === 'degraded'
+                          ? 'warn'
+                          : run.outcome === 'coalesced' ||
+                              run.outcome === 'stale-dropped' ||
+                              run.outcome === 'interrupted'
+                            ? 'muted'
+                            : 'ok';
+                  const degradedDetail =
+                    run.outcome === 'degraded'
+                      ? run.directoryConfirmed === false
+                        ? t('status.sync.directoryUnreachable')
+                        : run.directoryComplete === false
+                          ? t('status.sync.directoryPartial')
+                          : null
+                      : null;
                   return (
                     <div key={run.id} className="nara-diag-row">
                       <span className="nara-diag-time">{formatClock(run.startedAt)}</span>
@@ -945,6 +959,9 @@ export function StatusView({
                         {hasRunnerErr ? ` · ${t('status.tab.errCount', { count: run.runnerErrors!.length })}` : ''}
                       </span>
                       {run.error && <div className="nara-diag-row-err">{run.error}</div>}
+                      {!run.error && degradedDetail && (
+                        <div className="nara-diag-row-warn">{degradedDetail}</div>
+                      )}
                       {hasRunnerErr && (
                         <div className="nara-diag-row-err">
                           {run.runnerErrors!.map((e) => `${e.executorName}: ${e.error}`).join(' | ')}

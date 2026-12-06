@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CoalescedSyncScheduler,
+  HEARTBEAT_BACKOFF_MAX_SKIPS,
   INITIAL_SYNC_DIAGNOSTICS,
+  advanceHeartbeatTick,
+  createHeartbeatBackoffState,
   getActiveSyncErrorCount,
   isBackgroundPushSyncReason,
   isCleanThreadsSyncResult,
   pushSyncRun,
+  recordHeartbeatDirectoryOutcome,
+  resolveThreadsSyncOutcome,
   shouldSkipScheduledThreadsSync,
   shouldSyncOnAuthEvent,
 } from './syncDiagnostics';
@@ -754,5 +759,195 @@ describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // Basis: Under weak networks where directory fetches time out, marking the run `degraded`
+  // surfaces honest diagnostics instead of a green `Done` badge without inflating errorCount.
+  // Coverage gap: Prior tests did not cover `resolveThreadsSyncOutcome`, `'degraded'` in
+  // `pushSyncRun`, or adaptive heartbeat backoff on consecutive unconfirmed directories.
+  // Minimal failing input: directoryConfirmed=false sync run followed by heartbeat ticks.
+  // Tier: unit
+  it('classifies partial/unconfirmed directory syncs as degraded and preserves top-level error on total directory failure', () => {
+    expect(
+      resolveThreadsSyncOutcome({
+        interruptedBySuspend: true,
+        directoryConfirmed: false,
+        directoryComplete: false,
+      }),
+    ).toBe('interrupted');
+    expect(
+      resolveThreadsSyncOutcome({
+        directoryConfirmed: false,
+        directoryComplete: false,
+      }),
+    ).toBe('degraded');
+    expect(
+      resolveThreadsSyncOutcome({
+        directoryConfirmed: true,
+        directoryComplete: false,
+      }),
+    ).toBe('degraded');
+    expect(
+      resolveThreadsSyncOutcome({
+        directoryConfirmed: true,
+        directoryComplete: true,
+      }),
+    ).toBe('ok');
+
+    let diag = INITIAL_SYNC_DIAGNOSTICS;
+    diag = pushSyncRun(diag, {
+      id: 1,
+      target: 'threads',
+      reason: 'heartbeat:30s',
+      startedAt: 1000,
+      finishedAt: 1100,
+      durationMs: 100,
+      outcome: 'error',
+      error: 'RPC failed',
+    });
+    expect(diag.errorCount).toBe(1);
+    expect(diag.lastThreadsError).toBe('RPC failed');
+
+    // Total directory failure (`directoryConfirmed: false`) does not clear prior top-level error
+    // and does not inflate errorCount when there are no per-runner errors.
+    diag = pushSyncRun(diag, {
+      id: 2,
+      target: 'threads',
+      reason: 'heartbeat:30s',
+      startedAt: 2000,
+      finishedAt: 14005,
+      durationMs: 12005,
+      outcome: 'degraded',
+      directoryConfirmed: false,
+      directoryComplete: false,
+      runnerErrors: [],
+      unhealthyRunners: [
+        { executorId: 'dev-a', executorName: 'Mac', error: 'DEVICE_OFFLINE' },
+      ],
+    });
+    expect(diag.errorCount).toBe(1);
+    expect(diag.lastThreadsError).toBe('RPC failed');
+    expect(diag.lastRunnerErrors.map((e) => e.executorId)).toEqual(['dev-a']);
+
+    // Partial directory (`directoryConfirmed: true`, `directoryComplete: false`) clears top-level
+    // error while still keeping unresolved unhealthy runners.
+    diag = pushSyncRun(diag, {
+      id: 3,
+      target: 'threads',
+      reason: 'heartbeat:30s',
+      startedAt: 3000,
+      finishedAt: 3500,
+      durationMs: 500,
+      outcome: 'degraded',
+      directoryConfirmed: true,
+      directoryComplete: false,
+      runnerErrors: [],
+      unhealthyRunners: [
+        { executorId: 'dev-a', executorName: 'Mac', error: 'DEVICE_OFFLINE' },
+      ],
+    });
+    expect(diag.lastThreadsError).toBeNull();
+    expect(diag.lastRunnerErrors.map((e) => e.executorId)).toEqual(['dev-a']);
+  });
+
+  it('backs off heartbeat ticks on consecutive unconfirmed directories, skips offline, and resets on recovery', () => {
+    let state = createHeartbeatBackoffState();
+
+    // Offline ticks are always skipped without mutating failure count.
+    const offlineTick = advanceHeartbeatTick(state, false);
+    expect(offlineTick.shouldRun).toBe(false);
+    expect(offlineTick.nextState).toEqual(state);
+
+    // Healthy state runs immediately.
+    expect(advanceHeartbeatTick(state, true).shouldRun).toBe(true);
+
+    // First failure -> skip 1 tick (60s effective cadence).
+    state = recordHeartbeatDirectoryOutcome(state, false);
+    let step = advanceHeartbeatTick(state, true);
+    expect(step.shouldRun).toBe(false);
+    state = step.nextState;
+    step = advanceHeartbeatTick(state, true);
+    expect(step.shouldRun).toBe(true);
+    state = step.nextState;
+
+    // Repeated failures cap at HEARTBEAT_BACKOFF_MAX_SKIPS (3 skips -> 120s effective cadence).
+    state = recordHeartbeatDirectoryOutcome(state, false);
+    state = recordHeartbeatDirectoryOutcome(state, false);
+    state = recordHeartbeatDirectoryOutcome(state, false);
+    expect(state.consecutiveFailures).toBe(HEARTBEAT_BACKOFF_MAX_SKIPS);
+    expect(state.remainingSkips).toBe(HEARTBEAT_BACKOFF_MAX_SKIPS);
+    for (let i = 0; i < HEARTBEAT_BACKOFF_MAX_SKIPS; i += 1) {
+      step = advanceHeartbeatTick(state, true);
+      expect(step.shouldRun).toBe(false);
+      state = step.nextState;
+    }
+    expect(advanceHeartbeatTick(state, true).shouldRun).toBe(true);
+
+    // Confirmed directory immediately resets backoff to normal 30s cadence.
+    state = recordHeartbeatDirectoryOutcome(state, false);
+    expect(state.remainingSkips).toBeGreaterThan(0);
+    state = recordHeartbeatDirectoryOutcome(state, true);
+    expect(state).toEqual({ consecutiveFailures: 0, remainingSkips: 0 });
+    expect(advanceHeartbeatTick(state, true).shouldRun).toBe(true);
+  });
+
+  it('marks queued heartbeat-only runs with heartbeatOnly=true and clears it when non-heartbeat triggers coalesce', async () => {
+    const dispatches: Array<{ reason: string; heartbeatOnly: boolean }> = [];
+    let releaseFirst: (() => void) | null = null;
+    const scheduler = new CoalescedSyncScheduler({
+      debounceMs: 100,
+      run: async (reason, _runnerIds, meta) => {
+        dispatches.push({ reason, heartbeatOnly: Boolean(meta?.heartbeatOnly) });
+        if (dispatches.length === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+      },
+    });
+
+    scheduler.request('bootstrap', true);
+    expect(scheduler.isBusy()).toBe(true);
+    expect(scheduler.isFullSyncBusy()).toBe(true);
+    // Queue a heartbeat behind the active sync -> trailing dispatch keeps heartbeatOnly=true.
+    scheduler.request('heartbeat:30s');
+    releaseFirst!();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dispatches).toEqual([
+      { reason: 'bootstrap', heartbeatOnly: false },
+      { reason: 'heartbeat:30s', heartbeatOnly: true },
+    ]);
+
+    // Targeted runner sync marks isBusy()=true but isFullSyncBusy()=false so full heartbeats can queue behind it.
+    let releaseTargeted: (() => void) | null = null;
+    const targetedScheduler = new CoalescedSyncScheduler({
+      debounceMs: 100,
+      run: async () => {
+        await new Promise<void>((resolve) => {
+          releaseTargeted = resolve;
+        });
+      },
+    });
+    targetedScheduler.request('push:session', true, ['dev-a']);
+    expect(targetedScheduler.isBusy()).toBe(true);
+    expect(targetedScheduler.isFullSyncBusy()).toBe(false);
+    releaseTargeted!();
+    await Promise.resolve();
+    targetedScheduler.dispose();
+
+    // When visibility:visible coalesces with heartbeat:30s, heartbeatOnly becomes false so recovery runs.
+    scheduler.request('heartbeat:30s');
+    scheduler.request('visibility:visible');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dispatches[2]).toEqual({ reason: 'visibility:visible', heartbeatOnly: false });
+
+    // Order reversed (visibility:visible then heartbeat:30s) still clears heartbeatOnly.
+    scheduler.request('visibility:visible');
+    scheduler.request('heartbeat:30s');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dispatches[3]).toEqual({ reason: 'heartbeat:30s', heartbeatOnly: false });
+
+    scheduler.dispose();
   });
 });

@@ -120,7 +120,68 @@ export function shouldSkipScheduledThreadsSync(input: {
 }
 
 export type SyncTarget = 'threads' | 'messages';
-export type SyncOutcome = 'running' | 'ok' | 'interrupted' | 'coalesced' | 'stale-dropped' | 'error';
+export type SyncOutcome =
+  | 'running'
+  | 'ok'
+  | 'degraded'
+  | 'interrupted'
+  | 'coalesced'
+  | 'stale-dropped'
+  | 'error';
+
+export function resolveThreadsSyncOutcome(
+  res: Pick<ThreadsResponse, 'interruptedBySuspend' | 'directoryConfirmed' | 'directoryComplete'>,
+): 'interrupted' | 'degraded' | 'ok' {
+  if (res.interruptedBySuspend) return 'interrupted';
+  if (res.directoryConfirmed === false || res.directoryComplete === false) return 'degraded';
+  return 'ok';
+}
+
+export const HEARTBEAT_BACKOFF_MAX_SKIPS = 3;
+
+export interface HeartbeatBackoffState {
+  consecutiveFailures: number;
+  remainingSkips: number;
+}
+
+export function createHeartbeatBackoffState(): HeartbeatBackoffState {
+  return { consecutiveFailures: 0, remainingSkips: 0 };
+}
+
+export function recordHeartbeatDirectoryOutcome(
+  state: HeartbeatBackoffState,
+  directoryConfirmed: boolean,
+): HeartbeatBackoffState {
+  if (directoryConfirmed) {
+    return state.consecutiveFailures === 0 && state.remainingSkips === 0
+      ? state
+      : { consecutiveFailures: 0, remainingSkips: 0 };
+  }
+  const consecutiveFailures = Math.min(state.consecutiveFailures + 1, HEARTBEAT_BACKOFF_MAX_SKIPS);
+  return {
+    consecutiveFailures,
+    remainingSkips: consecutiveFailures,
+  };
+}
+
+export function advanceHeartbeatTick(
+  state: HeartbeatBackoffState,
+  navigatorOnline: boolean,
+): { shouldRun: boolean; nextState: HeartbeatBackoffState } {
+  if (!navigatorOnline) {
+    return { shouldRun: false, nextState: state };
+  }
+  if (state.remainingSkips > 0) {
+    return {
+      shouldRun: false,
+      nextState: {
+        consecutiveFailures: state.consecutiveFailures,
+        remainingSkips: state.remainingSkips - 1,
+      },
+    };
+  }
+  return { shouldRun: true, nextState: state };
+}
 
 export interface SyncRunRecord {
   id: number;
@@ -134,6 +195,8 @@ export interface SyncRunRecord {
   runnerCount?: number;
   onlineRunnerCount?: number;
   messageCount?: number;
+  directoryConfirmed?: boolean;
+  directoryComplete?: boolean;
   runnerErrors?: RunnerSyncError[];
   /** Current online runners still unhealthy (fresh errors + runners cooling down). */
   unhealthyRunners?: RunnerSyncError[];
@@ -222,7 +285,7 @@ export function pushSyncRun(
   const isError = record.outcome === 'error' || (record.runnerErrors?.length ?? 0) > 0;
   const nextLastThreadsError =
     record.target === 'threads'
-      ? record.outcome === 'ok'
+      ? record.outcome === 'ok' || (record.outcome === 'degraded' && record.directoryConfirmed !== false)
         ? null
         : record.outcome === 'error'
           ? (record.error ?? translate(getActiveLocale(), 'status.sync.unknownError'))
@@ -230,7 +293,7 @@ export function pushSyncRun(
       : state.lastThreadsError;
   const nextLastRunnerErrors =
     record.target === 'threads'
-      ? record.outcome === 'ok'
+      ? record.outcome === 'ok' || record.outcome === 'degraded'
         ? (record.unhealthyRunners ?? record.runnerErrors ?? [])
         : record.outcome === 'interrupted'
           ? mergeInterruptedRunnerErrors(
@@ -286,6 +349,8 @@ export interface CoalescedSyncRunMeta {
   visibleOnly: boolean;
   /** True only when every request coalesced into this run requires the primary relay to be online. */
   requirePrimaryOnline: boolean;
+  /** True only when every request coalesced into this run was a periodic `heartbeat:30s` tick. */
+  heartbeatOnly: boolean;
 }
 
 export interface CoalescedSyncSchedulerOptions {
@@ -305,19 +370,26 @@ export interface CoalescedSyncSchedulerOptions {
  */
 export class CoalescedSyncScheduler {
   private inFlight = false;
+  private inFlightTargeted = false;
   private externalInFlightCount = 0;
   private externalGeneration = 0;
   private pendingReason: string | null = null;
   private pendingRunnerIds: Set<string> | null = null;
   private pendingVisibleOnly = false;
   private pendingRequirePrimaryOnline = false;
+  private pendingHeartbeatOnly = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
   constructor(private readonly opts: CoalescedSyncSchedulerOptions) {}
 
-  private isBusy(): boolean {
+  isBusy(): boolean {
     return this.inFlight || this.externalInFlightCount > 0;
+  }
+
+  /** True when a full (non-targeted) sync is already running. */
+  isFullSyncBusy(): boolean {
+    return this.externalInFlightCount > 0 || (this.inFlight && !this.inFlightTargeted);
   }
 
   private mergePendingScope(hadPending: boolean, runnerIds?: readonly string[] | null): void {
@@ -345,6 +417,7 @@ export class CoalescedSyncScheduler {
     return {
       visibleOnly: isBackgroundPushSyncReason(reason) || isSuspendWake,
       requirePrimaryOnline: isSuspendWake,
+      heartbeatOnly: reason === 'heartbeat:30s',
     };
   }
 
@@ -358,6 +431,7 @@ export class CoalescedSyncScheduler {
     return {
       visibleOnly: this.pendingVisibleOnly && incoming.visibleOnly,
       requirePrimaryOnline: this.pendingRequirePrimaryOnline && incoming.requirePrimaryOnline,
+      heartbeatOnly: this.pendingHeartbeatOnly && incoming.heartbeatOnly,
     };
   }
 
@@ -369,10 +443,12 @@ export class CoalescedSyncScheduler {
     const followUpRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
     const followUpVisibleOnly = this.pendingVisibleOnly;
     const followUpRequirePrimaryOnline = this.pendingRequirePrimaryOnline;
+    const followUpHeartbeatOnly = this.pendingHeartbeatOnly;
     this.pendingReason = null;
     this.pendingRunnerIds = null;
     this.pendingVisibleOnly = false;
     this.pendingRequirePrimaryOnline = false;
+    this.pendingHeartbeatOnly = false;
     this.opts.onQueueChange?.(null);
     // Schedule trailing follow-up on next debounce window so rapid post-sync bursts also merge.
     this.request(followUp, false, followUpRunnerIds);
@@ -381,6 +457,9 @@ export class CoalescedSyncScheduler {
     }
     if (!followUpRequirePrimaryOnline) {
       this.pendingRequirePrimaryOnline = false;
+    }
+    if (!followUpHeartbeatOnly) {
+      this.pendingHeartbeatOnly = false;
     }
   }
 
@@ -423,6 +502,7 @@ export class CoalescedSyncScheduler {
       const mergedGuards = this.mergePendingGuards(hadPending, reason, runnerIds);
       this.pendingVisibleOnly = mergedGuards.visibleOnly;
       this.pendingRequirePrimaryOnline = mergedGuards.requirePrimaryOnline;
+      this.pendingHeartbeatOnly = mergedGuards.heartbeatOnly;
       this.pendingReason = reason;
       this.mergePendingScope(hadPending, runnerIds);
       this.opts.onQueueChange?.(this.pendingReason);
@@ -445,6 +525,7 @@ export class CoalescedSyncScheduler {
       this.pendingRunnerIds = null;
       this.pendingVisibleOnly = false;
       this.pendingRequirePrimaryOnline = false;
+      this.pendingHeartbeatOnly = false;
       if (hadPending) {
         this.opts.onQueueChange?.(null);
       }
@@ -457,6 +538,7 @@ export class CoalescedSyncScheduler {
       const mergedGuards = this.mergePendingGuards(true, reason, runnerIds);
       this.pendingVisibleOnly = mergedGuards.visibleOnly;
       this.pendingRequirePrimaryOnline = mergedGuards.requirePrimaryOnline;
+      this.pendingHeartbeatOnly = mergedGuards.heartbeatOnly;
       this.pendingReason = reason;
       this.mergePendingScope(true, runnerIds);
       this.opts.onQueueChange?.(this.pendingReason);
@@ -466,6 +548,7 @@ export class CoalescedSyncScheduler {
     const initialGuards = this.mergePendingGuards(false, reason, runnerIds);
     this.pendingVisibleOnly = initialGuards.visibleOnly;
     this.pendingRequirePrimaryOnline = initialGuards.requirePrimaryOnline;
+    this.pendingHeartbeatOnly = initialGuards.heartbeatOnly;
     this.pendingReason = reason;
     this.mergePendingScope(false, runnerIds);
     this.opts.onQueueChange?.(this.pendingReason);
@@ -477,11 +560,13 @@ export class CoalescedSyncScheduler {
       const nextMeta: CoalescedSyncRunMeta = {
         visibleOnly: this.pendingVisibleOnly,
         requirePrimaryOnline: this.pendingRequirePrimaryOnline,
+        heartbeatOnly: this.pendingHeartbeatOnly,
       };
       this.pendingReason = null;
       this.pendingRunnerIds = null;
       this.pendingVisibleOnly = false;
       this.pendingRequirePrimaryOnline = false;
+      this.pendingHeartbeatOnly = false;
       this.opts.onQueueChange?.(null);
       void this.execute(next, nextRunnerIds, nextMeta);
     }, this.opts.debounceMs);
@@ -494,10 +579,12 @@ export class CoalescedSyncScheduler {
   ): Promise<void> {
     if (this.disposed) return;
     this.inFlight = true;
+    this.inFlightTargeted = Boolean(runnerIds && runnerIds.length > 0);
     try {
       await this.opts.run(reason, runnerIds, meta);
     } finally {
       this.inFlight = false;
+      this.inFlightTargeted = false;
       this.flushPendingIfIdle();
     }
   }
@@ -519,6 +606,7 @@ export class CoalescedSyncScheduler {
     this.pendingRunnerIds = null;
     this.pendingVisibleOnly = false;
     this.pendingRequirePrimaryOnline = false;
+    this.pendingHeartbeatOnly = false;
     this.opts.onCoalesced?.(absorbed);
     this.opts.onQueueChange?.(null);
     return true;
@@ -534,5 +622,6 @@ export class CoalescedSyncScheduler {
     this.pendingRunnerIds = null;
     this.pendingVisibleOnly = false;
     this.pendingRequirePrimaryOnline = false;
+    this.pendingHeartbeatOnly = false;
   }
 }

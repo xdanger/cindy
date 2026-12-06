@@ -11576,6 +11576,10 @@ a.nara-pr-pop-check:focus-visible {
   animation: nara-dot-pulse 1.2s ease-in-out infinite;
 }
 
+.nara-spark-bar.warn {
+  background: var(--nara-amber);
+}
+
 .nara-spark-bar.err {
   background: var(--nara-red);
 }
@@ -11849,6 +11853,11 @@ a.nara-pr-pop-check:focus-visible {
   background: color-mix(in srgb, var(--nara-amber) 14%, transparent);
 }
 
+.nara-diag-badge.warn {
+  color: var(--nara-amber);
+  background: color-mix(in srgb, var(--nara-amber) 14%, transparent);
+}
+
 .nara-diag-badge.err {
   color: var(--nara-red);
   background: color-mix(in srgb, var(--nara-red) 14%, transparent);
@@ -11881,6 +11890,14 @@ a.nara-pr-pop-check:focus-visible {
 .nara-diag-row-err {
   width: 100%;
   color: var(--nara-red);
+  font-size: 0.6875rem;
+  padding-top: 2px;
+  word-break: break-word;
+}
+
+.nara-diag-row-warn {
+  width: 100%;
+  color: var(--nara-amber);
   font-size: 0.6875rem;
   padding-top: 2px;
   word-break: break-word;

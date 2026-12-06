@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthApiError } from '@cindy/auth-client';
 import { loadLocaleCatalog, setActiveLocaleForTests } from '../i18n';
-import { BrowserAuth } from './browserAuth';
+import { AUTH_REQUEST_TIMEOUT_MS, BrowserAuth } from './browserAuth';
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -826,5 +826,71 @@ describe('BrowserAuth social login & multi-region flows', () => {
     expect(calledUrls).toEqual(['https://runcindy.com/proxy/cn/auth/api/auth/sso/discovery']);
 
     await auth.logout();
+  });
+
+  // Basis: Slow weak-network SSO discovery (>15s) previously aborted at CindyAuthClient's 15s default.
+  // Coverage gap: Prior tests never verified BrowserAuth configures AUTH_REQUEST_TIMEOUT_MS (25s).
+  // Minimal failing input: discoverSso response takes 18s (succeeds) vs hangs past 25s (times out).
+  // Tier: unit
+  it('allows slow weak-network auth requests up to AUTH_REQUEST_TIMEOUT_MS before timing out', async () => {
+    vi.useFakeTimers();
+    try {
+      const auth = new BrowserAuth();
+      await auth.setRegion('cn');
+
+      // 18s slow response exceeds the old 15s default but completes within AUTH_REQUEST_TIMEOUT_MS (25s).
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((_input: string | URL, init?: RequestInit) => {
+          return new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              resolve(
+                new Response(
+                  JSON.stringify({
+                    region: 'cn',
+                    orgName: 'XD',
+                    connections: [{ connectionId: 'conn-xd', protocol: 'oidc', connectionName: 'Feishu' }],
+                  }),
+                  { status: 200, headers: { 'content-type': 'application/json' } },
+                ),
+              );
+            }, 18_000);
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer);
+                reject(new DOMException('Aborted', 'AbortError'));
+              },
+              { once: true },
+            );
+          });
+        }),
+      );
+
+      const slowDiscovery = auth.discoverSso('xd');
+      await vi.advanceTimersByTimeAsync(18_000);
+      await expect(slowDiscovery).resolves.toMatchObject({ orgName: 'XD', region: 'cn' });
+
+      // Hanging request aborts cleanly at AUTH_REQUEST_TIMEOUT_MS with REQUEST_TIMEOUT.
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((_input: string | URL, init?: RequestInit) => {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError')),
+              { once: true },
+            );
+          });
+        }),
+      );
+
+      const timedOut = auth.discoverSso('xd').catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(AUTH_REQUEST_TIMEOUT_MS);
+      const err = await timedOut;
+      expect(err).toMatchObject({ code: 'REQUEST_TIMEOUT' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

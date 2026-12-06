@@ -6168,8 +6168,8 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         fx5.dropSession(session, handlers);
         await fx5.env.flushMicrotasks();
         // Replacement channel connects at t=1s, sits in sessionWait for 1.5s, then drops;
-        // a second replacement connects at t=5.5s without negotiating a session:
-        // total recovery wait across routeWait + redial wait must still reject at 6s instead of
+        // a second replacement connects at t=10.5s without negotiating a session:
+        // total recovery wait across routeWait + redial wait must still reject at 11s instead of
         // handing an unready route to routeSessionPeers.openLink() with a fresh grace wait.
         await vi.advanceTimersByTimeAsync(1_000);
         fx5.transport.connectedRelay('sess-peer');
@@ -6180,7 +6180,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         fx5.deliverPresence(true);
         await vi.advanceTimersByTimeAsync(1_500);
         fx5.transport.disconnected('sess-peer', { emitOfflinePresence: true });
-        await vi.advanceTimersByTimeAsync(3_000);
+        await vi.advanceTimersByTimeAsync(8_000);
         fx5.transport.connectedRelay('sess-peer');
         await vi.advanceTimersByTimeAsync(1_000);
         await vanishedExpect;
@@ -6397,7 +6397,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           fx5d.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
         ).toHaveLength(1);
         fx5d.transport.disconnected('sess-peer', { emitOfflinePresence: true });
-        await vi.advanceTimersByTimeAsync(2_500);
+        await vi.advanceTimersByTimeAsync(7_000);
         await fallbackDropExpect;
         // Canceling the dropped raw Device-Link handshake must stay local and never send a
         // link-close frame into AgentNetSocket.route() (which would trigger an immediate dial()
@@ -6471,8 +6471,8 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         ).toHaveLength(0);
         expect(writeSettled).toBe(false);
 
-        // Even after the 6s recovery budget expires without a session, session recovery state stays intact.
-        await vi.advanceTimersByTimeAsync(2_000);
+        // Even after the 11s recovery budget expires without a session, session recovery state stays intact.
+        await vi.advanceTimersByTimeAsync(7_000);
         await reopenExpect;
         expect(
           fx5e.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
@@ -6538,7 +6538,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         expect(
           fx5e2.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
         ).toHaveLength(0);
-        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.advanceTimersByTimeAsync(7_000);
         await writeExpect;
         expect(writeSettled).toBe(true);
         await expect(reopenPromise).resolves.toMatchObject({ appVersion: expect.any(String) });
@@ -7501,9 +7501,9 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         await fx1.env.flushMicrotasks();
         expect(session2.open).toHaveBeenCalledTimes(1);
 
-        // session2 drops immediately: only 1.5s of the 6s budget remains, so advancing 2s must settle.
+        // session2 drops immediately: only 6.5s of the 11s budget remains, so advancing 7s must settle.
         fx1.dropSession(session2, h2);
-        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.advanceTimersByTimeAsync(7_000);
         await openExpect;
       } finally {
         await fx1.cleanup();
@@ -7543,13 +7543,13 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         failWrite!({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'dropped' } });
         await fx2.env.flushMicrotasks();
 
-        // Replacement channel stays live without a session; write expires at 5s and 6s recovery
-        // wait finishes at 6s, falling back to unanswered raw Device Link. Dropping the channel
+        // Replacement channel stays live without a session; write expires at 5s and 11s recovery
+        // wait finishes at 11s, falling back to unanswered raw Device Link. Dropping the channel
         // must wake immediately and reject DEVICE_OFFLINE (not wait out the 30s deadline).
         fx2.transport.connectedRelay('sess-peer');
         const reopenPromise = fx2.controller.ensureLink('sess-peer');
         const reopenExpect = expect(reopenPromise).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
-        await vi.advanceTimersByTimeAsync(6_500);
+        await vi.advanceTimersByTimeAsync(11_500);
         await writeExpect;
         expect(
           fx2.rawSentEnvelopes.filter((env) => env.kind === 'link-open' && env.dst === 'sess-peer'),
