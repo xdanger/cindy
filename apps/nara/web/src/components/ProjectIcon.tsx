@@ -63,7 +63,11 @@ function useProjectImage(icon: string | null, deviceId: string, dir: string): st
     let live = true;
     let pending = imageCache.get(wanted);
     if (!pending) {
-      pending = api.getRunnerProjectIconImage(deviceId, dir).catch(() => null);
+      pending = api.getRunnerProjectIconImage(deviceId, dir).catch(() => {
+        // A read that failed is asked again the next time the icon is shown.
+        imageCache.delete(wanted);
+        return null;
+      });
       imageCache.set(wanted, pending);
     }
     void pending.then((src) => {

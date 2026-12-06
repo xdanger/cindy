@@ -371,6 +371,17 @@ function isAbsoluteDevicePath(path: string): boolean {
   return path.startsWith('/') || path.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(path);
 }
 
+/**
+ * Whether a device answered that it does not have the channel at all: it either refuses the
+ * channel or, allowing it without a handler, reports that wrapped in IPC_ERROR. Anchored at the
+ * start, so an error that merely quotes such text further in is not mistaken for it.
+ */
+function deviceLacksChannel(err: unknown): boolean {
+  return /^\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]|^\[(?:IPC_ERROR\] \[)?NOT_FOUND\] no local IPC handler\b/.test(
+    err instanceof Error ? err.message : '',
+  );
+}
+
 const WORKDIR_ERROR_KEYS = {
   REMOTE_WORKDIR_INVALID: 'runtime.errWorkdirInvalid',
   REMOTE_WORKDIR_NOT_FOUND: 'runtime.errWorkdirNotFound',
@@ -4734,13 +4745,8 @@ export class BrowserNaraRuntime {
       return (typeof stat?.resolvedPath === 'string' && stat.resolvedPath.trim()) || workingDir;
     } catch (err) {
       const message = err instanceof Error ? err.message : '';
-      // A device too old to know the channel is left to judge the path as typed. It either
-      // refuses the channel or, allowing it without a handler, reports that wrapped in IPC_ERROR.
-      if (
-        /^\[CHANNEL_NOT_ALLOWED\]|^\[(?:IPC_ERROR\] \[)?NOT_FOUND\] no local IPC handler\b/.test(message)
-      ) {
-        return workingDir;
-      }
+      // A device too old to know the channel is left to judge the path as typed.
+      if (deviceLacksChannel(err)) return workingDir;
       // The device reached the path and could not read it.
       if (message.includes('[FS_BROWSE_FAILED]')) {
         throw new Error(translateRuntime('runtime.errWorkdirUnavailable'));
@@ -7523,11 +7529,14 @@ export class BrowserNaraRuntime {
           if (!row || typeof row !== 'object') continue;
           const { path, lastUsedAt, exists } = row as Record<string, unknown>;
           // A buddy's own folder is the device's bookkeeping, not a project the user made.
-          if (typeof path !== 'string' || !path.trim() || exists === false || isTeammateProjectPath(path)) {
-            continue;
-          }
+          if (typeof path !== 'string' || !path.trim() || isTeammateProjectPath(path)) continue;
           const usedAt = typeof lastUsedAt === 'string' ? Date.parse(lastUsedAt) : NaN;
-          directories.push({ path, lastUsedAt: Number.isFinite(usedAt) ? usedAt : null });
+          directories.push({
+            path,
+            lastUsedAt: Number.isFinite(usedAt) ? usedAt : null,
+            // A folder that is gone or unmounted stays listed until it is taken off the list.
+            exists: exists !== false,
+          });
         }
         return { deviceId, directories, settings };
       },
@@ -7542,9 +7551,7 @@ export class BrowserNaraRuntime {
         await this.controller.invoke<unknown>(deviceId, PROJECT_ALIASES_GET_CHANNEL, []),
       );
     } catch (err) {
-      if (/^\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]/.test(err instanceof Error ? err.message : '')) {
-        return null;
-      }
+      if (deviceLacksChannel(err)) return null;
       throw err;
     }
   }
@@ -7581,18 +7588,33 @@ export class BrowserNaraRuntime {
   }
 
   /**
-   * Takes a directory off the device's project list and drops its name and icon. Its tasks and
-   * files stay; a directory that still has active tasks keeps showing as their project.
+   * Takes a directory off the device's project list. Its tasks and files stay, so the device is
+   * asked first whether tasks are still active there: such a project would keep showing.
    */
   async removeRunnerProject(deviceId: string, dir: string): Promise<void> {
     return this.runOrProxy('removeRunnerProject', [deviceId, dir], async () => {
-      const stamp = (await this.readProjectSettings(deviceId))?.ownerStamp;
-      if (stamp) {
-        await this.controller.invoke(deviceId, PROJECT_SETTINGS_SET_CHANNEL, [
-          { projectKey: `local:${dir}`, field: 'profile', value: { name: '', icon: null }, ...stamp },
-        ]);
+      const active = await this.controller
+        .invoke<unknown>(deviceId, 'local-db:sessions:project-archive', [
+          { operation: 'preview', directory: dir, action: 'archive' },
+        ])
+        .catch((err: unknown) => {
+          // A device without the check takes the page's word for it.
+          if (deviceLacksChannel(err)) return [];
+          throw err;
+        });
+      if (Array.isArray(active) && active.length > 0) {
+        throw new Error(translateRuntime('projects.removeBlocked'));
       }
       await this.controller.invoke(deviceId, 'local-db:recent-workdirs:remove', [{ path: dir }]);
+      // Off the list already; a name or icon that cannot be cleared is only a leftover.
+      const stamp = (await this.readProjectSettings(deviceId).catch(() => null))?.ownerStamp;
+      if (stamp) {
+        await this.controller
+          .invoke(deviceId, PROJECT_SETTINGS_SET_CHANNEL, [
+            { projectKey: `local:${dir}`, field: 'profile', value: { name: '', icon: null }, ...stamp },
+          ])
+          .catch(() => undefined);
+      }
       void this.deviceConfigs.refreshWorkdirs(deviceId).catch(() => undefined);
       void this.deviceConfigs.refreshProjectAliases(deviceId).catch(() => undefined);
     });
@@ -7627,6 +7649,7 @@ export class BrowserNaraRuntime {
             path: entry.path as string,
           })),
           ...(drives.length > 0 ? { drives } : {}),
+          ...(res.drivesPending === true ? { drivesPending: true } : {}),
         };
       },
       { retryOnFailover: true },

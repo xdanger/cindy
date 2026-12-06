@@ -22,7 +22,7 @@ const SETTINGS_VERSION_CREATE = 6;
 const SETTINGS_VERSION_MUTE = 9;
 
 export interface ProjectSummary {
-  /** `<deviceId>::<dir>`, the id a project's URL carries. */
+  /** `<deviceId>::<slug>`, the id a project's URL carries; the directory itself stays out of it. */
   id: string;
   deviceId: string;
   deviceName: string;
@@ -37,6 +37,8 @@ export interface ProjectSummary {
   muted: boolean;
   /** On the device's project list, as opposed to only implied by threads that ran there. */
   listed: boolean;
+  /** The device no longer finds the directory (moved, deleted or unmounted). */
+  folderMissing: boolean;
   canRename: boolean;
   canMute: boolean;
   /** Its active threads, most recently active first. */
@@ -48,13 +50,40 @@ export interface ProjectSummary {
   activity: number[];
 }
 
-export function makeProjectId(deviceId: string, dir: string): string {
-  return makeThreadKey(deviceId, dir);
+/** A short, stable stand-in for a directory, so a shared link does not spell out a local path. */
+function projectSlug(comparisonKey: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < comparisonKey.length; i += 1) {
+    const ch = comparisonKey.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 
-export function parseProjectId(id: string): { deviceId: string; dir: string } | null {
-  const parsed = parseThreadKey(id);
-  return parsed ? { deviceId: parsed.executorId, dir: parsed.sessionId } : null;
+/**
+ * The id of the project at `dir` on a device; null when `dir` cannot name one. `platform` is the
+ * device's, so two spellings the device treats as one directory share an id.
+ */
+export function makeProjectId(deviceId: string, dir: string, platform: string): string | null {
+  const comparison = projectAliasComparisonKey(`local:${dir}`, platform);
+  return comparison ? makeThreadKey(deviceId, projectSlug(comparison)) : null;
+}
+
+/** The device a project id belongs to. */
+export function projectDeviceId(id: string): string | null {
+  return parseThreadKey(id)?.executorId ?? null;
+}
+
+/** The platform a device compares its directories by. */
+export function projectPlatform(
+  runner: RunnerDevice | undefined,
+  catalog: RunnerProjectCatalog | undefined,
+): string {
+  return catalog?.settings?.platform ?? runner?.platform ?? '';
 }
 
 /** Whether the device can list a new directory as a project. */
@@ -84,12 +113,12 @@ export function buildProjects(input: {
   const projectFor = (deviceId: string, dir: string, deviceName?: string): ProjectSummary | null => {
     const runner = runnerById.get(deviceId);
     const catalog = catalogs.get(deviceId);
-    const platform = catalog?.settings?.platform ?? runner?.platform ?? '';
+    const platform = projectPlatform(runner, catalog);
     const projectKey = `local:${dir}`;
+    const id = makeProjectId(deviceId, dir, platform);
     const comparison = projectAliasComparisonKey(projectKey, platform);
-    if (!comparison) return null;
-    const key = `${deviceId}\u0000${comparison}`;
-    let project = byKey.get(key);
+    if (!id || !comparison) return null;
+    let project = byKey.get(id);
     if (!project) {
       const settings = catalog?.settings ?? undefined;
       const version = settings?.settingsVersion ?? 0;
@@ -98,16 +127,17 @@ export function buildProjects(input: {
           (row) => projectAliasComparisonKey(row.projectKey, platform) === comparison,
         )?.alias ?? null;
       project = {
-        id: makeProjectId(deviceId, dir),
+        id,
         deviceId,
         deviceName: runner?.name ?? deviceName ?? deviceId,
-        deviceOnline: runner?.online ?? false,
+        deviceOnline: Boolean(runner?.online && runner.remoteControlEnabled),
         dir,
         name: alias ?? extractProjectBasename(dir) ?? dir,
         alias,
         icon: resolveProjectIcon(settings, projectKey),
         muted: resolveProjectNotificationsMuted(settings, projectKey),
         listed: false,
+        folderMissing: false,
         canRename: version >= SETTINGS_VERSION_NAME,
         canMute: version >= SETTINGS_VERSION_MUTE,
         threads: [],
@@ -116,19 +146,21 @@ export function buildProjects(input: {
         lastActiveAt: null,
         activity: new Array<number>(PROJECT_ACTIVITY_DAYS).fill(0),
       };
-      byKey.set(key, project);
+      byKey.set(id, project);
     }
     return project;
   };
 
   for (const [deviceId, catalog] of catalogs) {
+    // A list read for a device this account no longer has says nothing about its projects.
+    if (!runnerById.has(deviceId)) continue;
     for (const entry of catalog.directories) {
       const project = projectFor(deviceId, entry.path);
       if (!project) continue;
       project.listed = true;
+      project.folderMissing = !entry.exists;
       // The device's spelling wins over one recovered from a thread.
       project.dir = entry.path;
-      project.id = makeProjectId(deviceId, entry.path);
       project.lastActiveAt = Math.max(project.lastActiveAt ?? 0, entry.lastUsedAt ?? 0) || null;
     }
   }

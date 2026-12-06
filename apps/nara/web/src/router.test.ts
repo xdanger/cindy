@@ -91,13 +91,9 @@ describe('Nara URL router', () => {
       },
       { route: { kind: 'projects' }, expected: '/projects' },
       {
-        // A project is a directory on a device; the directory travels as a query value.
-        route: { kind: 'projects', projectId: 'dev-mac::/Users/dev/Work/my app' },
-        expected: '/projects/dev-mac?dir=%2FUsers%2Fdev%2FWork%2Fmy+app',
-      },
-      {
-        route: { kind: 'projects', projectId: 'dev-win::C:\\Work\\Game' },
-        expected: '/projects/dev-win?dir=C%3A%5CWork%5CGame',
+        // A project's URL carries a slug of its directory, never the directory itself.
+        route: { kind: 'projects', projectId: 'dev-mac::1x2y3z' },
+        expected: '/projects/dev-mac/1x2y3z',
       },
       { route: { kind: 'status', tab: 'sync' }, expected: '/status/sync' },
       { route: { kind: 'status', tab: 'push' }, expected: '/status/push' },
@@ -299,8 +295,8 @@ describe('Nara URL router', () => {
         hash: '',
       },
       {
-        href: 'https://runcindy.com/projects/dev-1?dir=%2Fwork%2Fapp',
-        route: { kind: 'projects', projectId: 'dev-1::/work/app' },
+        href: 'https://runcindy.com/projects/dev-1/1x2y3z',
+        route: { kind: 'projects', projectId: 'dev-1::1x2y3z' },
         hash: '',
       },
       {
@@ -388,7 +384,8 @@ describe('Nara URL router', () => {
       '/status/report.txt',
       '/threads/notes.md',
       '/automations/cron.json',
-      '/projects/dev-1/work/app',
+      '/projects/dev-1',
+      '/projects/dev-1/work/app/src',
       '/buddies/readme.md',
       'threads/dev-1/sess-1',
       'mailto:hi@runcindy.com',

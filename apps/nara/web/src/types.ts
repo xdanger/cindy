@@ -293,7 +293,7 @@ export interface RunnerProjectOption {
 export interface RunnerProjectCatalog {
   deviceId: string;
   /** Directories the device lists as projects, most recently used first. */
-  directories: Array<{ path: string; lastUsedAt: number | null }>;
+  directories: Array<{ path: string; lastUsedAt: number | null; exists: boolean }>;
   /** Names, icons and mutes by the device's own project key; null from a device without them. */
   settings: import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot | null;
 }
@@ -306,6 +306,8 @@ export interface RunnerDirectoryListing {
   entries: Array<{ name: string; path: string }>;
   /** Windows drive roots, to move between them. */
   drives?: Array<{ name: string; path: string; current: boolean }>;
+  /** The device is still finding its drives; asking again shortly returns them. */
+  drivesPending?: boolean;
 }
 
 export interface SaveRunnerProjectInput {

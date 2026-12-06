@@ -197,7 +197,7 @@ import {
 } from './appearance';
 import { preloadRichAnswer } from './components/AssistantBody';
 import { lazyView, preloadLazyViews } from './lazyView';
-import { parseProjectId } from './projects';
+import { projectDeviceId } from './projects';
 import { useProjects } from './useProjects';
 import { UpdateNoticeButton } from './components/UpdateNoticeButton';
 import { AnnouncementStack } from './components/AnnouncementStack';
@@ -4977,6 +4977,7 @@ export function App() {
     effectiveBackgroundRoute.kind === 'projects' ? (effectiveBackgroundRoute.projectId ?? null) : null;
   const projectsPage = useProjects({
     enabled: workspaceNavSection === 'projects',
+    scope: authScopeKey,
     runners,
     threads,
   });
@@ -8147,6 +8148,7 @@ export function App() {
             <ProjectsView
               projects={projectsPage.projects}
               selectedProjectId={selectedProjectId}
+              selectedDevice={projectsPage.deviceState(projectDeviceId(selectedProjectId ?? '') ?? '')}
               loading={projectsPage.loading}
               canCreate={projectsPage.canCreate}
               isMobile={isMobile}
@@ -8751,12 +8753,12 @@ export function App() {
         <NewProjectModal
           runners={runners}
           catalogs={projectsPage.catalogs}
-          initialDeviceId={parseProjectId(selectedProjectId ?? '')?.deviceId}
+          initialDeviceId={projectDeviceId(selectedProjectId ?? '')}
           onClose={() => setNewProjectOpen(false)}
           onCreated={(projectId, deviceId) => {
             setNewProjectOpen(false);
             projectsPage.reload(deviceId);
-            navigate({ kind: 'projects', projectId });
+            navigate(projectId ? { kind: 'projects', projectId } : { kind: 'projects' });
           }}
         />
       )}

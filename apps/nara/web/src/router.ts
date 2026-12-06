@@ -172,7 +172,7 @@ function isValidInternalNaraPathSegments(segments: readonly string[]): boolean {
     return segments.length === 1 || segments.length === 3;
   }
   if (head === 'projects' || head === 'project') {
-    return segments.length === 1 || segments.length === 2;
+    return segments.length === 1 || segments.length === 3;
   }
   if (head === 'buddies' || head === 'buddy') {
     if (segments.length === 1) return true;
@@ -310,7 +310,7 @@ export type NaraRoute =
   | { kind: 'buddy'; buddyId: string; threadId?: string; tabId?: string; workerId?: string }
   | { kind: 'threads'; statusMode: 'active' | 'archived'; threadId?: string; tabId?: string; workerId?: string }
   | { kind: 'automations'; scheduleId?: string }
-  /** `projectId` is `<executorId>::<directory on that device>`. */
+  /** `projectId` is `<executorId>::<project slug>`; see `projectSlug` in `projects.ts`. */
   | { kind: 'projects'; projectId?: string }
   | { kind: 'status'; tab: StatusTab }
   | { kind: 'settings'; section: SettingsSection }
@@ -494,14 +494,11 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     return { kind: 'automations' };
   }
 
-  // /projects | /projects/:executorId?dir=<directory>
-  // The directory is a query value because it is itself a path: its slashes would otherwise
-  // have to survive as `%2F` inside one segment, which proxies are free to decode.
+  // /projects | /projects/:executorId/:projectSlug
   if (head === 'projects' || head === 'project') {
-    const executorId = segments[1] ?? '';
-    const dir = new URLSearchParams(search).get('dir') ?? '';
-    if (executorId && dir) {
-      return { kind: 'projects', projectId: makeThreadKey(executorId, dir) };
+    const rest = segments.slice(1);
+    if (rest.length >= 2 && rest[0] && rest[1]) {
+      return { kind: 'projects', projectId: makeThreadKey(rest[0], rest[1]) };
     }
     return { kind: 'projects' };
   }
@@ -618,8 +615,7 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
     case 'projects': {
       const parsed = route.projectId ? parseThreadKey(route.projectId) : null;
       if (parsed) {
-        pathname = `/projects/${encodeSeg(parsed.executorId)}`;
-        outParams.set('dir', parsed.sessionId);
+        pathname = `/projects/${encodeSeg(parsed.executorId)}/${encodeSeg(parsed.sessionId)}`;
       } else {
         pathname = '/projects';
       }

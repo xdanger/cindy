@@ -3,13 +3,14 @@
  * - 生产入口与可观察结果：`buildProjects` 是「项目」页唯一的数据来源，决定页面上出现哪些项目、
  *   各自的名称、图标、静音状态、任务数与活跃度；`filterProjects` 决定搜索结果。
  * - Bug／规则依据：桌面端没有项目表，项目由「登记目录 + 任务所在目录 + 按项目键存放的设置」
- *   拼成，且工作区（worktree）任务归属主仓库、Windows 路径大小写不敏感。
+ *   拼成，且工作区（worktree）任务归属主仓库、Windows 路径大小写不敏感；项目链接可分享，
+ *   其中不得带出本机路径；目录已不存在的项目仍须可见（否则无从移除）。
  * - 现有覆盖缺口：新模块。
  * - 最小失败输入：见各用例。
  * - tier：unit
  */
 import { describe, expect, it } from 'vitest';
-import { buildProjects, filterProjects, makeProjectId, parseProjectId, PROJECT_ACTIVITY_DAYS } from './projects';
+import { buildProjects, filterProjects, makeProjectId, projectDeviceId, PROJECT_ACTIVITY_DAYS } from './projects';
 import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from './types';
 
 const DAY = 86_400_000;
@@ -79,8 +80,8 @@ describe('projects', () => {
           'dev-mac',
           catalog('dev-mac', {
             directories: [
-              { path: '/work/app', lastUsedAt: NOW - 5 * DAY },
-              { path: '/work/idle', lastUsedAt: NOW - 9 * DAY },
+              { path: '/work/app', lastUsedAt: NOW - 5 * DAY, exists: true },
+              { path: '/work/idle', lastUsedAt: NOW - 9 * DAY, exists: true },
             ],
             settings: {
               platform: 'darwin',
@@ -115,7 +116,8 @@ describe('projects', () => {
     ]);
     const app = projects[0]!;
     expect(app).toMatchObject({
-      id: 'dev-mac::/work/app',
+      id: makeProjectId('dev-mac', '/work/app', 'darwin'),
+      folderMissing: false,
       deviceName: 'MacBook',
       deviceOnline: true,
       alias: 'The App',
@@ -142,7 +144,7 @@ describe('projects', () => {
         [
           'dev-win',
           catalog('dev-win', {
-            directories: [{ path: 'C:/Work/Game', lastUsedAt: null }],
+            directories: [{ path: 'C:/Work/Game', lastUsedAt: null, exists: true }],
             settings: {
               platform: 'win32',
               settingsSupported: true,
@@ -156,8 +158,11 @@ describe('projects', () => {
       threads: [thread('w1', { executorId: 'dev-win', projectDir: 'c:\\work\\game' })],
     });
     expect(rest).toEqual([]);
-    expect(project).toMatchObject({ id: 'dev-win::C:/Work/Game', dir: 'C:/Work/Game', name: 'Game' });
+    expect(project).toMatchObject({ dir: 'C:/Work/Game', name: 'Game' });
     expect(project!.threads).toHaveLength(1);
+    // Either spelling of the directory leads to the same link.
+    expect(project!.id).toBe(makeProjectId('dev-win', 'c:\\work\\game', 'win32'));
+    expect(project!.id).toBe(makeProjectId('dev-win', 'C:/Work/Game', 'win32'));
   });
 
   it('still shows an unreachable device\'s projects from its threads, without settings to edit', () => {
@@ -183,8 +188,8 @@ describe('projects', () => {
       now: NOW,
       runners: [runner('dev-mac', { name: 'MacBook' }), runner('dev-box', { name: 'Build Box' })],
       catalogs: new Map([
-        ['dev-mac', catalog('dev-mac', { directories: [{ path: '/work/app', lastUsedAt: 2 }] })],
-        ['dev-box', catalog('dev-box', { directories: [{ path: '/srv/site', lastUsedAt: 1 }] })],
+        ['dev-mac', catalog('dev-mac', { directories: [{ path: '/work/app', lastUsedAt: 2, exists: true }] })],
+        ['dev-box', catalog('dev-box', { directories: [{ path: '/srv/site', lastUsedAt: 1, exists: true }] })],
       ]),
       threads: [],
     });
@@ -192,7 +197,34 @@ describe('projects', () => {
     expect(filterProjects(projects, 'APP').map((project) => project.dir)).toEqual(['/work/app']);
     expect(filterProjects(projects, '/srv').map((project) => project.dir)).toEqual(['/srv/site']);
     expect(filterProjects(projects, 'build').map((project) => project.dir)).toEqual(['/srv/site']);
-    expect(parseProjectId(makeProjectId('dev-mac', '/work/a::b'))).toEqual({ deviceId: 'dev-mac', dir: '/work/a::b' });
-    expect(parseProjectId('nope')).toBeNull();
+  });
+
+  it('gives a project a link that names its device but not its directory', () => {
+    const id = makeProjectId('dev-mac', '/Users/someone/Secret Client/app', 'darwin')!;
+    expect(projectDeviceId(id)).toBe('dev-mac');
+    expect(id).toMatch(/^dev-mac::[a-z0-9]+$/);
+    expect(id).toBe(makeProjectId('dev-mac', '/Users/someone/Secret Client/app/', 'darwin'));
+    expect(id).not.toBe(makeProjectId('dev-mac', '/Users/someone/Secret Client/api', 'darwin'));
+    expect(id).not.toBe(makeProjectId('dev-box', '/Users/someone/Secret Client/app', 'darwin'));
+    expect(makeProjectId('dev-mac', '   ', 'darwin')).toBeNull();
+    expect(projectDeviceId('nope')).toBeNull();
+  });
+
+  it('keeps a listed project whose folder is gone, and drops lists read for devices no longer here', () => {
+    const projects = buildProjects({
+      now: NOW,
+      runners: [runner('dev-mac', { remoteControlEnabled: false })],
+      catalogs: new Map([
+        ['dev-mac', catalog('dev-mac', { directories: [{ path: '/Volumes/usb/app', lastUsedAt: 1, exists: false }] })],
+        // Read under an account that has since signed out.
+        ['dev-other', catalog('dev-other', { directories: [{ path: '/work/theirs', lastUsedAt: 2, exists: true }] })],
+      ]),
+      threads: [],
+    });
+    expect(projects.map((project) => [project.dir, project.listed, project.folderMissing])).toEqual([
+      ['/Volumes/usb/app', true, true],
+    ]);
+    // A device that is on but not open to remote control cannot be told to change anything.
+    expect(projects[0]!.deviceOnline).toBe(false);
   });
 });

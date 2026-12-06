@@ -32,7 +32,7 @@ vi.hoisted(() => {
 
 import { api } from '../api';
 import { I18nProvider } from '../i18n';
-import { buildProjects, type ProjectSummary } from '../projects';
+import { buildProjects, makeProjectId, type ProjectSummary } from '../projects';
 import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from '../types';
 import { NewProjectModal } from './NewProjectModal';
 import { ProjectsView } from './ProjectsView';
@@ -63,8 +63,8 @@ const CATALOGS = new Map<string, RunnerProjectCatalog>([
     {
       deviceId: 'dev-mac',
       directories: [
-        { path: '/work/app', lastUsedAt: NOW - 60_000 },
-        { path: '/work/idle', lastUsedAt: NOW - 3_600_000 },
+        { path: '/work/app', lastUsedAt: NOW - 60_000, exists: true },
+        { path: '/work/idle', lastUsedAt: NOW - 3_600_000, exists: true },
       ],
       settings: {
         platform: 'darwin',
@@ -76,6 +76,7 @@ const CATALOGS = new Map<string, RunnerProjectCatalog>([
     },
   ],
 ]);
+const idOf = (dir: string) => makeProjectId('dev-mac', dir, 'darwin')!;
 const THREADS: UnifiedThread[] = [
   {
     id: 'dev-mac::t1',
@@ -186,7 +187,7 @@ describe('Projects page', () => {
     type(container.querySelector<HTMLInputElement>('.nara-projects-search input')!, 'idle');
     expect(rows()).toHaveLength(1);
     await click(rows()[0]);
-    expect(onSelectProject).toHaveBeenCalledWith(expect.objectContaining({ id: 'dev-mac::/work/idle' }));
+    expect(onSelectProject).toHaveBeenCalledWith(expect.objectContaining({ id: idOf('/work/idle') }));
 
     await click(byLabel('New project'));
     expect(onNewProject).toHaveBeenCalledTimes(1);
@@ -197,7 +198,7 @@ describe('Projects page', () => {
     const onChanged = vi.fn();
     const onOpenThread = vi.fn();
     const onNewThread = vi.fn();
-    renderView('dev-mac::/work/app', { onChanged, onOpenThread, onNewThread });
+    renderView(idOf('/work/app'), { onChanged, onOpenThread, onNewThread });
 
     expect(container.querySelector('.nara-auto-header-title')?.textContent).toBe('The App');
 
@@ -225,7 +226,7 @@ describe('Projects page', () => {
     const remove = vi.spyOn(api, 'removeRunnerProject').mockResolvedValue(undefined);
     const onChanged = vi.fn();
     const onShowOverview = vi.fn();
-    renderView('dev-mac::/work/idle', { onChanged, onShowOverview });
+    renderView(idOf('/work/idle'), { onChanged, onShowOverview });
 
     await click(byLabel('Remove project'));
     expect(remove).not.toHaveBeenCalled();
@@ -236,12 +237,40 @@ describe('Projects page', () => {
     expect(onShowOverview).toHaveBeenCalledTimes(1);
   });
 
-  it('says so when the project in the URL is on no device', () => {
-    renderView('dev-mac::/work/gone');
-    expect(container.querySelector('.nara-route-fallback-title')?.textContent).toBe(
-      'This project is no longer on that device',
-    );
+  it('says a linked project is gone only once its device has answered', () => {
+    const title = () => container.querySelector('.nara-route-fallback-title')?.textContent;
+    renderView(idOf('/work/gone'), { selectedDevice: 'pending' });
+    expect(title()).toBe('Loading projects…');
+    renderView(idOf('/work/gone'), { selectedDevice: 'unreachable' });
+    expect(title()).toBe('That device can’t be reached right now');
+    renderView(idOf('/work/gone'), { selectedDevice: 'answered' });
+    expect(title()).toBe('This project is no longer on that device');
     expect(container.querySelector('.nara-projects-table-row')).toBeNull();
+  });
+
+  it('keeps a project whose folder is gone removable, and words a device\'s bare error code plainly', async () => {
+    projects = buildProjects({
+      runners: RUNNERS,
+      threads: [],
+      catalogs: new Map([
+        ['dev-mac', { ...CATALOGS.get('dev-mac')!, directories: [{ path: '/work/gone', lastUsedAt: null, exists: false }] }],
+      ]),
+      now: NOW,
+    });
+    vi.spyOn(api, 'removeRunnerProject').mockRejectedValue(new Error('[IPC_ERROR] [INTERNAL] disk I/O error'));
+    renderView(idOf('/work/gone'));
+
+    const chip = container.querySelector('.nara-project-facts .nara-meta-project');
+    expect(chip?.classList.contains('is-missing')).toBe(true);
+    expect(chip?.getAttribute('title')).toBe('This folder is no longer on that device');
+    // Nothing can be started in a folder that is not there.
+    expect(byLabel('New thread in gone')?.disabled).toBe(true);
+
+    await click(byLabel('Remove project'));
+    await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
+    const alert = container.querySelector('.nara-action-modal [role="alert"]');
+    expect(alert?.textContent).toBe('That didn’t work. Try again.');
+    expect(alert?.getAttribute('title')).toBe('[IPC_ERROR] [INTERNAL] disk I/O error');
   });
 
   it('walks the device\'s folders, makes a new one, and adds it as a project', async () => {
@@ -287,6 +316,6 @@ describe('Projects page', () => {
     expect(add.textContent).toBe('Add “fresh”');
     await click(add);
     expect(save).toHaveBeenCalledWith('dev-mac', { dir: '/Users/dev/Work/fresh', create: true, name: 'Fresh start' });
-    expect(onCreated).toHaveBeenCalledWith('dev-mac::/Users/dev/Work/fresh', 'dev-mac');
+    expect(onCreated).toHaveBeenCalledWith(idOf('/Users/dev/Work/fresh'), 'dev-mac');
   });
 });

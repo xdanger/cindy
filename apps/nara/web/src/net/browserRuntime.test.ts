@@ -4081,7 +4081,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
         ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 3 },
       };
       const calls: Array<{ channel: string; args: unknown[] }> = [];
-      let settingsSupported = true;
+      let settingsSupported: true | 'refused' | 'unhandled' = true;
+      let activeThreads: Array<{ id: string }> = [];
       vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
         calls.push({ channel, args });
         switch (channel) {
@@ -4093,8 +4094,17 @@ describe('BrowserNaraRuntime & review regressions', () => {
               { path: '/Users/dev/undated', exists: true },
             ];
           case 'sidebar-settings:get-project-aliases':
-            if (!settingsSupported) throw new Error('[CHANNEL_NOT_ALLOWED] sidebar-settings:get-project-aliases');
+            if (settingsSupported === 'refused') {
+              throw new Error('[CHANNEL_NOT_ALLOWED] sidebar-settings:get-project-aliases');
+            }
+            if (settingsSupported === 'unhandled') {
+              throw new Error(
+                "[IPC_ERROR] [NOT_FOUND] no local IPC handler for channel 'sidebar-settings:get-project-aliases'",
+              );
+            }
             return snapshot;
+          case 'local-db:sessions:project-archive':
+            return activeThreads;
           case 'sidebar-settings:set-project-info':
             return { ...snapshot, createdProjectKey: 'local:/Users/dev/new app' };
           case 'fs:list-dir':
@@ -4102,6 +4112,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
               resolvedPath: '/Users/dev',
               parent: '/Users',
               entries: [{ name: 'app', kind: 'dir', path: '/Users/dev/app' }, { name: 7 }],
+              drivesPending: true,
             };
           case 'fs:stat-path':
             return { kind: 'dir', resolvedPath: '/Users/dev/new app' };
@@ -4114,10 +4125,11 @@ describe('BrowserNaraRuntime & review regressions', () => {
       const sent = (channel: string) => calls.filter((call) => call.channel === channel).map((call) => call.args);
 
       const catalog = await rt.getRunnerProjectCatalog('dev-1');
-      // Folders that are gone and a buddy's own folder are not projects to show.
+      // A buddy's own folder is not a project to show; a folder that is gone still is, flagged.
       expect(catalog.directories).toEqual([
-        { path: '/Users/dev/app', lastUsedAt: Date.parse('2026-12-01T00:00:00.000Z') },
-        { path: '/Users/dev/undated', lastUsedAt: null },
+        { path: '/Users/dev/app', lastUsedAt: Date.parse('2026-12-01T00:00:00.000Z'), exists: true },
+        { path: '/Users/dev/gone', lastUsedAt: Date.parse('2026-11-01T00:00:00.000Z'), exists: false },
+        { path: '/Users/dev/undated', lastUsedAt: null, exists: true },
       ]);
       expect(catalog.settings).toMatchObject({
         platform: 'darwin',
@@ -4131,6 +4143,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         path: '/Users/dev',
         parent: '/Users',
         entries: [{ name: 'app', path: '/Users/dev/app' }],
+        drivesPending: true,
       });
       // Symlinks are resolved on the way: Desktop only lists a directory under its real path.
       expect(sent('fs:list-dir')).toEqual([[{ path: '~', canonicalDirectory: true }]]);
@@ -4177,12 +4190,28 @@ describe('BrowserNaraRuntime & review regressions', () => {
         ],
       ]);
 
+      // The device, not this page's possibly stale thread list, says whether tasks are still
+      // active there; while they are, nothing is removed.
       calls.length = 0;
+      activeThreads = [{ id: 's1' }];
+      await expect(rt.removeRunnerProject('dev-1', '/Users/dev/app')).rejects.toThrow(
+        'Archive its threads before removing',
+      );
+      expect(sent('local-db:sessions:project-archive')).toEqual([
+        [{ operation: 'preview', directory: '/Users/dev/app', action: 'archive' }],
+      ]);
+      expect(sent('local-db:recent-workdirs:remove')).toEqual([]);
+      expect(sent('sidebar-settings:set-project-info')).toEqual([]);
+
+      // It leaves the list first, so a name that cannot be cleared never strands a nameless entry.
+      calls.length = 0;
+      activeThreads = [];
       await rt.removeRunnerProject('dev-1', '/Users/dev/app');
-      expect(calls.slice(0, 3).map((call) => call.channel)).toEqual([
+      expect(calls.slice(0, 4).map((call) => call.channel)).toEqual([
+        'local-db:sessions:project-archive',
+        'local-db:recent-workdirs:remove',
         'sidebar-settings:get-project-aliases',
         'sidebar-settings:set-project-info',
-        'local-db:recent-workdirs:remove',
       ]);
       expect(sent('sidebar-settings:set-project-info')[0]).toEqual([
         {
@@ -4200,7 +4229,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       // A device that predates project settings still lists its directories; it just cannot
       // be told to change one.
-      settingsSupported = false;
+      settingsSupported = 'refused';
+      expect((await rt.getRunnerProjectCatalog('dev-1')).settings).toBeNull();
+      settingsSupported = 'unhandled';
       expect((await rt.getRunnerProjectCatalog('dev-1')).settings).toBeNull();
       await expect(rt.saveRunnerProject('dev-1', { dir: '/Users/dev/app', name: 'X' })).rejects.toThrow(
         'Update Cindy on that device to manage its projects.',

@@ -18,6 +18,7 @@ import { filterProjects, type ProjectSummary } from '../projects';
 import { formatRelativeScheduleTime } from '../schedules';
 import { useMinuteClock } from '../useMinuteClock';
 import { formatWorkdirDisplay, isImeComposing } from './ComposerPickers';
+import { ProjectError } from './ProjectError';
 import { ProjectIcon } from './ProjectIcon';
 import { useModalFocusScope } from './ThreadActionModals';
 
@@ -101,11 +102,7 @@ function RemoveProjectModal({
           <p className="nara-action-modal-desc">
             {t('projects.removeModal.body', { device: project.deviceName })}
           </p>
-          {error && (
-            <div className="nara-action-modal-err" role="alert">
-              {error}
-            </div>
-          )}
+          {error && <ProjectError message={error} />}
         </div>
         <div className="nara-action-modal-footer">
           <button ref={cancelRef} type="button" className="nara-btn-ghost" disabled={busy} onClick={onClose}>
@@ -188,9 +185,6 @@ function ProjectDetail({
   const muteLabel = project.muted ? t('projects.unmute') : t('projects.mute');
   const removeLabel = project.threads.length > 0 ? t('projects.removeBlocked') : t('projects.remove');
   const lastActive = formatRelativeScheduleTime(project.lastActiveAt, translate, now);
-  const activityLabel = t('projects.activityLabel', {
-    count: project.activity.reduce((sum, count) => sum + count, 0),
-  });
 
   const title = renaming ? (
     <form
@@ -283,7 +277,7 @@ function ProjectDetail({
       <button
         type="button"
         className="nara-icon-btn"
-        disabled={!online}
+        disabled={!online || project.folderMissing}
         onClick={() => onNewThread(project)}
         title={whenOffline(t('threads.newThreadInProject', { project: project.name }))}
         aria-label={t('threads.newThreadInProject', { project: project.name })}
@@ -312,14 +306,13 @@ function ProjectDetail({
 
       <div className="nara-auto-detail-scroll">
         <div className="nara-auto-detail-column">
-          {error && (
-            <div className="nara-action-modal-err" role="alert">
-              {error}
-            </div>
-          )}
+          {error && <ProjectError message={error} />}
 
           <section className="nara-auto-section nara-project-facts">
-            <span className="nara-meta-chip nara-meta-project" title={project.dir}>
+            <span
+              className={`nara-meta-chip nara-meta-project${project.folderMissing ? ' is-missing' : ''}`}
+              title={project.folderMissing ? t('projects.folderMissing') : project.dir}
+            >
               <FolderClosed size={12} style={{ flexShrink: 0 }} />
               <span className="nara-project-path">{formatWorkdirDisplay(project.dir).shortPath}</span>
             </span>
@@ -338,7 +331,7 @@ function ProjectDetail({
               <h2 className="nara-auto-section-title">{t('projects.activity')}</h2>
             </div>
             <div className="nara-project-activity-card">
-              <ProjectActivity activity={project.activity} label={activityLabel} />
+              <ProjectActivity activity={project.activity} label={t('projects.activityLabel')} />
               <div className="nara-project-stats">
                 <span>{tp(project.threads.length, 'projects.threadCountOne', 'projects.threadCountOther')}</span>
                 {project.runningCount > 0 && (
@@ -416,6 +409,7 @@ function ProjectDetail({
 export function ProjectsView({
   projects,
   selectedProjectId,
+  selectedDevice = 'answered',
   loading,
   canCreate,
   isMobile = false,
@@ -429,6 +423,11 @@ export function ProjectsView({
 }: {
   projects: readonly ProjectSummary[];
   selectedProjectId: string | null;
+  /**
+   * How far the selected project's device is from having answered: only a device that has
+   * `answered` can say a project is gone.
+   */
+  selectedDevice?: 'answered' | 'pending' | 'unreachable';
   loading: boolean;
   canCreate: boolean;
   isMobile?: boolean;
@@ -491,8 +490,8 @@ export function ProjectsView({
     );
   }
 
-  // A project in the URL that no device lists (yet) says so instead of showing someone else's list.
-  const missing = selectedProjectId !== null && !loading;
+  // A project in the URL that is not listed says why instead of showing every other project.
+  const missing = selectedProjectId !== null;
 
   return (
     <div className="nara-auto-detail-shell">
@@ -516,10 +515,23 @@ export function ProjectsView({
         <div className="nara-auto-detail-column nara-projects-column">
           {missing ? (
             <div className="nara-route-fallback">
-              <div className="nara-route-fallback-title">{t('projects.missing')}</div>
-              <button type="button" className="nara-btn-secondary" onClick={onShowOverview}>
-                {t('projects.overview')}
-              </button>
+              <div className="nara-route-fallback-title">
+                {selectedDevice === 'pending' && (
+                  <span className="nara-working-light" aria-hidden="true" />
+                )}
+                {t(
+                  selectedDevice === 'answered'
+                    ? 'projects.missing'
+                    : selectedDevice === 'pending'
+                      ? 'projects.loading'
+                      : 'projects.unreachable',
+                )}
+              </div>
+              {selectedDevice !== 'pending' && (
+                <button type="button" className="nara-btn-secondary" onClick={onShowOverview}>
+                  {t('projects.overview')}
+                </button>
+              )}
             </div>
           ) : (
             <>
@@ -546,7 +558,6 @@ export function ProjectsView({
                 <div className="nara-projects-table" role="list">
                   {visible.map((project) => {
                     const lastActive = formatRelativeScheduleTime(project.lastActiveAt, translate, now);
-                    const total = project.activity.reduce((sum, count) => sum + count, 0);
                     return (
                       <button
                         key={project.id}
@@ -580,10 +591,7 @@ export function ProjectsView({
                           <MessageSquare size={13} strokeWidth={1.85} aria-hidden="true" />
                           {project.threads.length}
                         </span>
-                        <ProjectActivity
-                          activity={project.activity}
-                          label={t('projects.activityLabel', { count: total })}
-                        />
+                        <ProjectActivity activity={project.activity} label={t('projects.activityLabel')} />
                         <span className="nara-projects-table-time">{lastActive ?? ''}</span>
                       </button>
                     );

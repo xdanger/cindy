@@ -3603,7 +3603,7 @@ export class DemoNaraRuntime {
     const state = this.demoProjectsOf(deviceId);
     return {
       deviceId,
-      directories: state.directories.map((entry) => ({ ...entry })),
+      directories: state.directories.map((entry) => ({ ...entry, exists: state.folders.has(entry.path) })),
       settings: {
         platform: 'darwin',
         settingsSupported: true,

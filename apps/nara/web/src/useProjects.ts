@@ -4,99 +4,176 @@ import { buildProjects, canCreateProjects, type ProjectSummary } from './project
 import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from './types';
 import { useMinuteClock } from './useMinuteClock';
 
-/** How soon a device that failed to answer is asked again. */
+/** How soon a device that failed to answer is asked once more; after that the minute tick asks. */
 const RETRY_MS = 5_000;
 
+interface Loaded {
+  /** The account these lists were read under. */
+  scope: string;
+  catalogs: ReadonlyMap<string, RunnerProjectCatalog>;
+}
+
 /**
- * Projects across the user's online devices. A device never announces a change to its project
+ * Projects across the devices the user can reach. A device never announces a change to its project
  * list, so while `enabled` each one is read again every minute and whenever its settings move.
  */
 export function useProjects({
   enabled,
+  scope,
   runners,
   threads,
 }: {
   enabled: boolean;
+  /** The signed-in account; what was read under another one is dropped. */
+  scope: string;
   runners: readonly RunnerDevice[];
   threads: readonly UnifiedThread[];
 }): {
   projects: ProjectSummary[];
+  /** The list each device last answered with; a device missing here has not answered yet. */
   catalogs: ReadonlyMap<string, RunnerProjectCatalog>;
-  /** Until every online device has answered once. */
+  /** Until every reachable device has answered once. */
   loading: boolean;
   canCreate: boolean;
+  /**
+   * Whether a device's list can be trusted to say a project is gone: `pending` while a read the
+   * page is waiting on is out, `unreachable` when the device cannot be asked at all.
+   */
+  deviceState: (deviceId: string) => 'answered' | 'pending' | 'unreachable';
+  /** Reads a device's list again after a change made here. */
   reload: (deviceId: string) => void;
 } {
-  const [catalogs, setCatalogs] = useState<ReadonlyMap<string, RunnerProjectCatalog>>(() => new Map());
-  const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
-  const [retry, setRetry] = useState(0);
-  const inFlightRef = useRef(new Set<string>());
-  const retryTimerRef = useRef<number | null>(null);
+  const [loaded, setLoaded] = useState<Loaded>(() => ({ scope, catalogs: new Map() }));
+  /** Devices whose list is being read again because of a change made here. */
+  const [refreshing, setRefreshing] = useState<ReadonlySet<string>>(() => new Set());
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  /** Reads under way per device; `again` asks for one more read once it settles. */
+  const inFlightRef = useRef(new Map<string, { again: boolean }>());
+  /** Devices whose last read failed, mapped to the pending early retry (null once it has run). */
+  const retryRef = useRef(new Map<string, number | null>());
   const now = useMinuteClock();
 
-  const onlineIds = useMemo(
+  const reachableIds = useMemo(
     () =>
       runners
-        .filter((runner) => runner.online)
+        .filter((runner) => runner.online && runner.remoteControlEnabled)
         .map((runner) => runner.deviceId)
         .sort()
         .join('\u0000'),
     [runners],
   );
 
-  const reload = useCallback((deviceId: string) => {
-    if (inFlightRef.current.has(deviceId)) return;
-    inFlightRef.current.add(deviceId);
+  /** `changed` says the device's list is known to have moved, as opposed to a routine look. */
+  const read = useCallback((deviceId: string, changed = false) => {
+    const pending = inFlightRef.current.get(deviceId);
+    if (pending) {
+      // The read under way may predate the change that asked for this one.
+      if (changed) pending.again = true;
+      return;
+    }
+    const entry = { again: false };
+    const startedScope = scopeRef.current;
+    inFlightRef.current.set(deviceId, entry);
     api
       .getRunnerProjectCatalog(deviceId)
       .then(
         (catalog) => {
-          setCatalogs((prev) => new Map(prev).set(deviceId, catalog));
-          setAnswered((prev) => (prev.has(deviceId) ? prev : new Set(prev).add(deviceId)));
+          if (scopeRef.current !== startedScope) return;
+          const timer = retryRef.current.get(deviceId);
+          if (timer != null) window.clearTimeout(timer);
+          retryRef.current.delete(deviceId);
+          setLoaded((prev) => ({
+            scope: startedScope,
+            catalogs: new Map(prev.scope === startedScope ? prev.catalogs : []).set(deviceId, catalog),
+          }));
         },
         // The device keeps its last list, and its threads still show its projects, until it answers.
         () => {
-          retryTimerRef.current ??= window.setTimeout(() => {
-            retryTimerRef.current = null;
-            setRetry((count) => count + 1);
-          }, RETRY_MS);
+          if (scopeRef.current !== startedScope || retryRef.current.has(deviceId)) return;
+          retryRef.current.set(
+            deviceId,
+            window.setTimeout(() => {
+              retryRef.current.set(deviceId, null);
+              if (enabledRef.current && scopeRef.current === startedScope) read(deviceId);
+            }, RETRY_MS),
+          );
         },
       )
-      .finally(() => inFlightRef.current.delete(deviceId));
+      .finally(() => {
+        if (scopeRef.current !== startedScope) return;
+        if (inFlightRef.current.get(deviceId) === entry) inFlightRef.current.delete(deviceId);
+        if (entry.again) {
+          read(deviceId);
+          return;
+        }
+        setRefreshing((prev) => {
+          if (!prev.has(deviceId)) return prev;
+          const next = new Set(prev);
+          next.delete(deviceId);
+          return next;
+        });
+      });
   }, []);
 
+  const reload = useCallback(
+    (deviceId: string) => {
+      setRefreshing((prev) => (prev.has(deviceId) ? prev : new Set(prev).add(deviceId)));
+      read(deviceId, true);
+    },
+    [read],
+  );
+
+  // Another account: nothing read or pending for the last one carries over.
   useEffect(
     () => () => {
-      if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
+      for (const timer of retryRef.current.values()) if (timer !== null) window.clearTimeout(timer);
+      retryRef.current.clear();
+      inFlightRef.current.clear();
+      setRefreshing(new Set());
     },
-    [],
+    [scope],
   );
 
   useEffect(() => {
     if (!enabled) return;
-    for (const deviceId of onlineIds ? onlineIds.split('\u0000') : []) reload(deviceId);
-  }, [enabled, onlineIds, now, retry, reload]);
+    for (const deviceId of reachableIds ? reachableIds.split('\u0000') : []) read(deviceId);
+  }, [enabled, scope, reachableIds, now, read]);
 
   useEffect(() => {
     if (!enabled) return;
     return api.subscribeEvents((event) => {
       if (event.type !== 'device-config') return;
       const { deviceId, domains } = event.data;
-      if (domains.includes('projectAliases') || domains.includes('workdirs')) reload(deviceId);
+      if (domains.includes('projectAliases') || domains.includes('workdirs')) read(deviceId, true);
     });
-  }, [enabled, reload]);
+  }, [enabled, read]);
 
+  const catalogs = useMemo<ReadonlyMap<string, RunnerProjectCatalog>>(
+    () => (loaded.scope === scope ? loaded.catalogs : new Map()),
+    [loaded, scope],
+  );
   const projects = useMemo(
     () => (enabled ? buildProjects({ runners, threads, catalogs, now }) : []),
     [enabled, runners, threads, catalogs, now],
   );
-  const online = onlineIds ? onlineIds.split('\u0000') : [];
+  const reachable = reachableIds ? reachableIds.split('\u0000') : [];
+  const deviceState = useCallback(
+    (deviceId: string) => {
+      const asked = reachableIds.split('\u0000').includes(deviceId);
+      if (refreshing.has(deviceId) || (asked && !catalogs.has(deviceId))) return 'pending' as const;
+      return catalogs.has(deviceId) ? ('answered' as const) : ('unreachable' as const);
+    },
+    [reachableIds, refreshing, catalogs],
+  );
   return {
     projects,
     catalogs,
-    loading: online.some((deviceId) => !answered.has(deviceId)),
-    canCreate: online.some((deviceId) => canCreateProjects(catalogs.get(deviceId))),
+    loading: reachable.some((deviceId) => !catalogs.has(deviceId)),
+    canCreate: reachable.some((deviceId) => canCreateProjects(catalogs.get(deviceId))),
+    deviceState,
     reload,
   };
 }

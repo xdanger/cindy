@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, FolderClosed, FolderPlus, HardDrive, X } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
-import { canCreateProjects, makeProjectId } from '../projects';
+import { canCreateProjects, makeProjectId, projectPlatform } from '../projects';
 import type { RunnerDevice, RunnerDirectoryListing, RunnerProjectCatalog } from '../types';
 import { DevicePicker, formatWorkdirDisplay, isImeComposing } from './ComposerPickers';
+import { ProjectError } from './ProjectError';
 import { useModalFocusScope } from './ThreadActionModals';
 
 /** Joins a child name onto a device path with that path's own separator. */
@@ -12,6 +13,9 @@ function childPath(parent: string, name: string): string {
   const sep = parent.includes('\\') && !parent.includes('/') ? '\\' : '/';
   return parent.endsWith(sep) ? `${parent}${name}` : `${parent}${sep}${name}`;
 }
+
+/** How long a Windows device gets to finish finding its drives before the list is read once more. */
+const DRIVES_RETRY_MS = 1_500;
 
 /**
  * Adds a folder on one of the user's devices as a project. The folder is picked by walking that
@@ -28,11 +32,16 @@ export function NewProjectModal({
   catalogs: ReadonlyMap<string, RunnerProjectCatalog>;
   initialDeviceId?: string | null;
   onClose: () => void;
-  onCreated: (projectId: string, deviceId: string) => void;
+  /** `projectId` is null when the new project cannot be addressed; the overview still lists it. */
+  onCreated: (projectId: string | null, deviceId: string) => void;
 }) {
   const { t } = useI18n();
   const devices = useMemo(
-    () => runners.filter((runner) => runner.online && canCreateProjects(catalogs.get(runner.deviceId))),
+    () =>
+      runners.filter(
+        (runner) =>
+          runner.online && runner.remoteControlEnabled && canCreateProjects(catalogs.get(runner.deviceId)),
+      ),
     [runners, catalogs],
   );
   const [deviceId, setDeviceId] = useState(
@@ -65,6 +74,17 @@ export function NewProjectModal({
         if (requestRef.current !== request) return;
         setListing(next);
         setLoadingPath(null);
+        if (!next.drivesPending) return;
+        // Its drives were still being found: fill them in quietly, once, if nothing else was opened.
+        window.setTimeout(() => {
+          if (requestRef.current !== request) return;
+          api.listRunnerDirectory(onDevice, next.path).then(
+            (again) => {
+              if (requestRef.current === request) setListing(again);
+            },
+            () => undefined,
+          );
+        }, DRIVES_RETRY_MS);
       },
       (err: unknown) => {
         if (requestRef.current !== request) return;
@@ -114,7 +134,8 @@ export function NewProjectModal({
         create: true,
         ...(trimmed ? { name: trimmed } : {}),
       });
-      onCreated(makeProjectId(deviceId, dir), deviceId);
+      const runner = runners.find((candidate) => candidate.deviceId === deviceId);
+      onCreated(makeProjectId(deviceId, dir, projectPlatform(runner, catalogs.get(deviceId))), deviceId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(null);
@@ -152,8 +173,11 @@ export function NewProjectModal({
                   runners={devices}
                   value={deviceId}
                   open={devicePickerOpen}
-                  onOpenChange={setDevicePickerOpen}
-                  onSelect={setDeviceId}
+                  // A folder being made or added belongs to the device it was started on.
+                  onOpenChange={(next) => setDevicePickerOpen(next && busy === null)}
+                  onSelect={(next) => {
+                    if (busy === null) setDeviceId(next);
+                  }}
                 />
                 <span className="nara-new-project-here" title={listing?.path}>
                   <FolderClosed size={14} aria-hidden="true" />
@@ -165,7 +189,7 @@ export function NewProjectModal({
                 <button
                   type="button"
                   className="nara-icon-btn"
-                  disabled={!listing?.parent || loading}
+                  disabled={!listing?.parent || loading || busy !== null}
                   onClick={() => listing?.parent && open(listing.parent)}
                   title={t('projects.browse.up')}
                   aria-label={t('projects.browse.up')}
@@ -175,7 +199,7 @@ export function NewProjectModal({
                 <button
                   type="button"
                   className={`nara-icon-btn ${newFolder !== null ? 'active' : ''}`}
-                  disabled={!listing || loading}
+                  disabled={!listing || loading || busy !== null}
                   onClick={() => setNewFolder((value) => (value === null ? '' : null))}
                   title={t('projects.browse.newFolder')}
                   aria-label={t('projects.browse.newFolder')}
@@ -224,6 +248,7 @@ export function NewProjectModal({
                     role="option"
                     aria-selected={drive.current}
                     className={`nara-popover-row${drive.current ? ' is-selected' : ''}`}
+                    disabled={busy !== null}
                     onClick={() => open(drive.path)}
                   >
                     <span className="nara-popover-row-icon">
@@ -241,6 +266,7 @@ export function NewProjectModal({
                     role="option"
                     aria-selected={false}
                     className="nara-popover-row"
+                    disabled={busy !== null}
                     onClick={() => open(entry.path)}
                   >
                     <span className="nara-popover-row-icon">
@@ -268,11 +294,7 @@ export function NewProjectModal({
             </>
           )}
 
-          {error && (
-            <div className="nara-action-modal-err" role="alert">
-              {error}
-            </div>
-          )}
+          {error && <ProjectError message={error} />}
         </div>
 
         <div className="nara-action-modal-footer">
