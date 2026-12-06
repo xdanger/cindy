@@ -331,10 +331,13 @@ const DISCOVER_SSO_RPC_TIMEOUT_MS = AUTH_REQUEST_TIMEOUT_MS * 2 + 5_000;
 const REFRESH_WITH_ROTATION_RETRY_MS = AUTH_REQUEST_TIMEOUT_MS * 2;
 const OFFICIAL_FETCH_WITH_REFRESH_MS = 18_000 * 2 + REFRESH_WITH_ROTATION_RETRY_MS;
 const LIST_RUNNERS_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 5_000;
-// Directory read (with 401 refresh + rotation retry) + 30s link open + 30s runner invoke + slack.
-const LIST_SCHEDULES_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 30_000 + 30_000 + 5_000;
+// `DeviceLinkClient` allows up to 10s send-admission wait before first socket write + 30s response.
+const RUNNER_INVOKE_BUDGET_MS = 40_000;
+// Directory read (with 401 refresh + rotation retry) + 30s link open + 40s runner invoke + slack.
+const LIST_SCHEDULES_RPC_TIMEOUT_MS =
+  OFFICIAL_FETCH_WITH_REFRESH_MS + 30_000 + RUNNER_INVOKE_BUDGET_MS + 5_000;
 // Also covers sequential Buddy session hydration (`local-db:sessions:get-many`) after `sessions:list`.
-const LIST_THREADS_RPC_TIMEOUT_MS = LIST_SCHEDULES_RPC_TIMEOUT_MS + 30_000;
+const LIST_THREADS_RPC_TIMEOUT_MS = LIST_SCHEDULES_RPC_TIMEOUT_MS + RUNNER_INVOKE_BUDGET_MS;
 // Cold enrollment (with 401 refresh + rotation retry) + 10s directory + 10s Agent-Net PATCH + 18s Device-Link PATCH + slack.
 const RENAME_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 5_000;
 // Device-Link rejoin (with 401 refresh + rotation retry) + 18s Agent-Net enrollment + slack.
