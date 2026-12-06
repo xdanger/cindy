@@ -4082,7 +4082,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       };
       const calls: Array<{ channel: string; args: unknown[] }> = [];
       let settingsSupported: true | 'refused' | 'unhandled' = true;
-      let activeThreads: Array<{ id: string }> = [];
+      let activeThreads: Array<{ id: string }> | 'unhandled' = [];
       vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
         calls.push({ channel, args });
         switch (channel) {
@@ -4104,6 +4104,9 @@ describe('BrowserNaraRuntime & review regressions', () => {
             }
             return snapshot;
           case 'local-db:sessions:project-archive':
+            if (activeThreads === 'unhandled') {
+              throw new Error('[CHANNEL_NOT_ALLOWED] local-db:sessions:project-archive');
+            }
             return activeThreads;
           case 'sidebar-settings:set-project-info':
             return { ...snapshot, createdProjectKey: 'local:/Users/dev/new app' };
@@ -4195,11 +4198,16 @@ describe('BrowserNaraRuntime & review regressions', () => {
       calls.length = 0;
       activeThreads = [{ id: 's1' }];
       await expect(rt.removeRunnerProject('dev-1', '/Users/dev/app')).rejects.toThrow(
-        'Archive its threads before removing',
+        '[PROJECT_HAS_ACTIVE_THREADS]',
       );
       expect(sent('local-db:sessions:project-archive')).toEqual([
         [{ operation: 'preview', directory: '/Users/dev/app', action: 'archive' }],
       ]);
+      // A device that cannot say is not taken to mean "none".
+      activeThreads = 'unhandled';
+      await expect(rt.removeRunnerProject('dev-1', '/Users/dev/app')).rejects.toThrow(
+        '[PROJECT_DEVICE_OUTDATED]',
+      );
       expect(sent('local-db:recent-workdirs:remove')).toEqual([]);
       expect(sent('sidebar-settings:set-project-info')).toEqual([]);
 
@@ -4234,7 +4242,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       settingsSupported = 'unhandled';
       expect((await rt.getRunnerProjectCatalog('dev-1')).settings).toBeNull();
       await expect(rt.saveRunnerProject('dev-1', { dir: '/Users/dev/app', name: 'X' })).rejects.toThrow(
-        'Update Cindy on that device to manage its projects.',
+        '[PROJECT_DEVICE_OUTDATED]',
       );
 
       rt.dispose();

@@ -257,7 +257,10 @@ describe('Projects page', () => {
       ]),
       now: NOW,
     });
-    vi.spyOn(api, 'removeRunnerProject').mockRejectedValue(new Error('[IPC_ERROR] [INTERNAL] disk I/O error'));
+    const remove = vi
+      .spyOn(api, 'removeRunnerProject')
+      .mockRejectedValueOnce(new Error('[IPC_ERROR] [INTERNAL] disk I/O error'))
+      .mockRejectedValueOnce(new Error('[PROJECT_HAS_ACTIVE_THREADS]'));
     renderView(idOf('/work/gone'));
 
     const chip = container.querySelector('.nara-project-facts .nara-meta-project');
@@ -268,9 +271,15 @@ describe('Projects page', () => {
 
     await click(byLabel('Remove project'));
     await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
-    const alert = container.querySelector('.nara-action-modal [role="alert"]');
-    expect(alert?.textContent).toBe('That didn’t work. Try again.');
-    expect(alert?.getAttribute('title')).toBe('[IPC_ERROR] [INTERNAL] disk I/O error');
+    const alert = () => container.querySelector('.nara-action-modal [role="alert"]');
+    expect(alert()?.textContent).toBe('That didn’t work. Try again.');
+    expect(alert()?.getAttribute('title')).toBe('[IPC_ERROR] [INTERNAL] disk I/O error');
+
+    // The device found tasks still active there that this page had not loaded.
+    await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(alert()?.textContent).toBe('Archive its threads before removing');
+    expect(alert()?.getAttribute('title')).toBeNull();
   });
 
   it('walks the device\'s folders, makes a new one, and adds it as a project', async () => {
@@ -306,6 +315,11 @@ describe('Projects page', () => {
 
     await click(byLabel('New folder'));
     const folderInput = container.querySelector<HTMLInputElement>('.nara-new-project-folder-form input')!;
+    // The new folder goes inside the one shown, never beside or above it.
+    type(folderInput, '../reports');
+    await submit(folderInput.form);
+    expect(folderInput.getAttribute('aria-invalid')).toBe('true');
+    expect(mkdir).not.toHaveBeenCalled();
     type(folderInput, 'fresh');
     await submit(folderInput.form);
     expect(mkdir).toHaveBeenCalledWith('dev-mac', '/Users/dev/Work/fresh');

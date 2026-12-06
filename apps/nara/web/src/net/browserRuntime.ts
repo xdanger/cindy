@@ -246,6 +246,7 @@ import {
   shouldRefreshSchedulesForEvent,
   sortUnifiedSchedules,
 } from '../schedules';
+import { PROJECT_DEVICE_OUTDATED, PROJECT_HAS_ACTIVE_THREADS } from '../projects';
 
 export {
   extractVisibleWorkdirs,
@@ -7564,7 +7565,7 @@ export class BrowserNaraRuntime {
     return this.runOrProxy('saveRunnerProject', [deviceId, input], async () => {
       // The device refuses a write that does not carry the stamp of its current account.
       const stamp = (await this.readProjectSettings(deviceId))?.ownerStamp;
-      if (!stamp) throw new Error(translateRuntime('runtime.errProjectSettingsUnsupported'));
+      if (!stamp) throw new Error(PROJECT_DEVICE_OUTDATED);
       const value: Record<string, unknown> = {};
       if (input.name !== undefined) value.name = input.name.trim();
       if (input.muted !== undefined) value.notificationsMuted = input.muted;
@@ -7598,13 +7599,11 @@ export class BrowserNaraRuntime {
           { operation: 'preview', directory: dir, action: 'archive' },
         ])
         .catch((err: unknown) => {
-          // A device without the check takes the page's word for it.
-          if (deviceLacksChannel(err)) return [];
-          throw err;
+          // Without the device's word that the project is idle, nothing is removed.
+          throw deviceLacksChannel(err) ? new Error(PROJECT_DEVICE_OUTDATED) : err;
         });
-      if (Array.isArray(active) && active.length > 0) {
-        throw new Error(translateRuntime('projects.removeBlocked'));
-      }
+      if (!Array.isArray(active)) throw new Error('Unexpected project-archive response');
+      if (active.length > 0) throw new Error(PROJECT_HAS_ACTIVE_THREADS);
       await this.controller.invoke(deviceId, 'local-db:recent-workdirs:remove', [{ path: dir }]);
       // Off the list already; a name or icon that cannot be cleared is only a leftover.
       const stamp = (await this.readProjectSettings(deviceId).catch(() => null))?.ownerStamp;

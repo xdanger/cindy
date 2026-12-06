@@ -7,6 +7,13 @@ import { useMinuteClock } from './useMinuteClock';
 /** How soon a device that failed to answer is asked once more; after that the minute tick asks. */
 const RETRY_MS = 5_000;
 
+function without(set: ReadonlySet<string>, item: string): ReadonlySet<string> {
+  if (!set.has(item)) return set;
+  const next = new Set(set);
+  next.delete(item);
+  return next;
+}
+
 interface Loaded {
   /** The account these lists were read under. */
   scope: string;
@@ -32,7 +39,7 @@ export function useProjects({
   projects: ProjectSummary[];
   /** The list each device last answered with; a device missing here has not answered yet. */
   catalogs: ReadonlyMap<string, RunnerProjectCatalog>;
-  /** Until every reachable device has answered once. */
+  /** Until every reachable device has answered or failed to. */
   loading: boolean;
   canCreate: boolean;
   /**
@@ -46,6 +53,8 @@ export function useProjects({
   const [loaded, setLoaded] = useState<Loaded>(() => ({ scope, catalogs: new Map() }));
   /** Devices whose list is being read again because of a change made here. */
   const [refreshing, setRefreshing] = useState<ReadonlySet<string>>(() => new Set());
+  /** Devices whose last read failed; what they answered before may no longer hold. */
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const enabledRef = useRef(enabled);
@@ -85,6 +94,7 @@ export function useProjects({
           const timer = retryRef.current.get(deviceId);
           if (timer != null) window.clearTimeout(timer);
           retryRef.current.delete(deviceId);
+          setFailed((prev) => without(prev, deviceId));
           setLoaded((prev) => ({
             scope: startedScope,
             catalogs: new Map(prev.scope === startedScope ? prev.catalogs : []).set(deviceId, catalog),
@@ -92,7 +102,9 @@ export function useProjects({
         },
         // The device keeps its last list, and its threads still show its projects, until it answers.
         () => {
-          if (scopeRef.current !== startedScope || retryRef.current.has(deviceId)) return;
+          if (scopeRef.current !== startedScope) return;
+          setFailed((prev) => (prev.has(deviceId) ? prev : new Set(prev).add(deviceId)));
+          if (retryRef.current.has(deviceId)) return;
           retryRef.current.set(
             deviceId,
             window.setTimeout(() => {
@@ -109,12 +121,7 @@ export function useProjects({
           read(deviceId);
           return;
         }
-        setRefreshing((prev) => {
-          if (!prev.has(deviceId)) return prev;
-          const next = new Set(prev);
-          next.delete(deviceId);
-          return next;
-        });
+        setRefreshing((prev) => without(prev, deviceId));
       });
   }, []);
 
@@ -133,6 +140,7 @@ export function useProjects({
       retryRef.current.clear();
       inFlightRef.current.clear();
       setRefreshing(new Set());
+      setFailed(new Set());
     },
     [scope],
   );
@@ -163,15 +171,17 @@ export function useProjects({
   const deviceState = useCallback(
     (deviceId: string) => {
       const asked = reachableIds.split('\u0000').includes(deviceId);
-      if (refreshing.has(deviceId) || (asked && !catalogs.has(deviceId))) return 'pending' as const;
+      if (refreshing.has(deviceId)) return 'pending' as const;
+      if (failed.has(deviceId)) return 'unreachable' as const;
+      if (asked && !catalogs.has(deviceId)) return 'pending' as const;
       return catalogs.has(deviceId) ? ('answered' as const) : ('unreachable' as const);
     },
-    [reachableIds, refreshing, catalogs],
+    [reachableIds, refreshing, failed, catalogs],
   );
   return {
     projects,
     catalogs,
-    loading: reachable.some((deviceId) => !catalogs.has(deviceId)),
+    loading: reachable.some((deviceId) => !catalogs.has(deviceId) && !failed.has(deviceId)),
     canCreate: reachable.some((deviceId) => canCreateProjects(catalogs.get(deviceId))),
     deviceState,
     reload,

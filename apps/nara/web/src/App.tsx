@@ -4982,6 +4982,10 @@ export function App() {
     threads,
   });
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  // A project is made of active threads; arriving from the archive would show every project empty.
+  useEffect(() => {
+    if (workspaceNavSection === 'projects' && statusMode !== 'active') setStatusMode('active');
+  }, [workspaceNavSection, statusMode]);
 
   const activeBuddy = useMemo(() => {
     if (effectiveBackgroundRoute.kind === 'buddy') {
@@ -7538,7 +7542,11 @@ export function App() {
       setMobileDrawerOpen(false);
     },
     onToggleSearch: () => {
-      if (workspaceNavSection !== 'threads' && workspaceNavSection !== 'automations') {
+      if (
+        workspaceNavSection !== 'threads' &&
+        workspaceNavSection !== 'automations' &&
+        workspaceNavSection !== 'projects'
+      ) {
         navigate({ kind: 'threads', statusMode });
       }
       setSearchOpen((v) => {

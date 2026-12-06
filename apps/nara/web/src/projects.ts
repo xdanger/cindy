@@ -21,6 +21,18 @@ const SETTINGS_VERSION_NAME = 2;
 const SETTINGS_VERSION_CREATE = 6;
 const SETTINGS_VERSION_MUTE = 9;
 
+/**
+ * What a project action can fail with that the page has words for. The runtime throws these as
+ * the whole message, so they survive the hop from the tab that holds the connection.
+ */
+export const PROJECT_HAS_ACTIVE_THREADS = '[PROJECT_HAS_ACTIVE_THREADS]';
+export const PROJECT_DEVICE_OUTDATED = '[PROJECT_DEVICE_OUTDATED]';
+export const PROJECT_ERROR_KEYS = {
+  [PROJECT_HAS_ACTIVE_THREADS]: 'projects.removeBlocked',
+  [PROJECT_DEVICE_OUTDATED]: 'runtime.errProjectSettingsUnsupported',
+} as const;
+export type ProjectErrorCode = keyof typeof PROJECT_ERROR_KEYS;
+
 export interface ProjectSummary {
   /** `<deviceId>::<slug>`, the id a project's URL carries; the directory itself stays out of it. */
   id: string;

@@ -52,8 +52,6 @@ const FALLBACK_RUNTIME_MESSAGES: Partial<Record<MessageKey, string>> = {
     'The remote project path is not a folder. Choose a project directory.',
   'runtime.errWorkdirUnavailable':
     'The remote project directory is unavailable. Reconnect the network drive and try again.',
-  'runtime.errProjectSettingsUnsupported': 'Update Cindy on that device to manage its projects.',
-  'projects.removeBlocked': 'Archive its threads before removing',
 };
 
 export function registerRuntimeI18nBridge(bridge: RuntimeI18nBridge): void {

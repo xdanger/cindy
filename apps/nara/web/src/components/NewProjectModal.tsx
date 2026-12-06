@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, FolderClosed, FolderPlus, HardDrive, X } from 'lucide-react';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import { canCreateProjects, makeProjectId, projectPlatform } from '../projects';
@@ -12,6 +13,11 @@ import { useModalFocusScope } from './ThreadActionModals';
 function childPath(parent: string, name: string): string {
   const sep = parent.includes('\\') && !parent.includes('/') ? '\\' : '/';
   return parent.endsWith(sep) ? `${parent}${name}` : `${parent}${sep}${name}`;
+}
+
+/** A new folder is made inside the folder shown, so its name is one path component. */
+function isFolderName(name: string): boolean {
+  return name !== '' && name !== '.' && name !== '..' && !/[\\/]/.test(name);
 }
 
 /** How long a Windows device gets to finish finding its drives before the list is read once more. */
@@ -58,10 +64,17 @@ export function NewProjectModal({
   const newFolderRef = useRef<HTMLInputElement | null>(null);
   const requestRef = useRef(0);
   useModalFocusScope(modalRef, () => {
-    if (devicePickerOpen || busy) return;
-    if (newFolder !== null) setNewFolder(null);
+    if (busy) return;
+    if (devicePickerOpen) setDevicePickerOpen(false);
+    else if (newFolder !== null) setNewFolder(null);
     else onClose();
   });
+
+  // A device that went away takes its folders with it; browsing moves to one still here.
+  useEffect(() => {
+    if (busy || devices.some((runner) => runner.deviceId === deviceId)) return;
+    setDeviceId(devices[0]?.deviceId ?? '');
+  }, [devices, deviceId, busy]);
 
   const open = (path: string, onDevice = deviceId) => {
     if (!onDevice) return;
@@ -110,7 +123,7 @@ export function NewProjectModal({
 
   const createFolder = async () => {
     const folder = (newFolder ?? '').trim();
-    if (!listing || !folder || busy) return;
+    if (!listing || !isFolderName(folder) || busy) return;
     setBusy('folder');
     setError(null);
     try {
@@ -124,7 +137,7 @@ export function NewProjectModal({
   };
 
   const createProject = async () => {
-    if (!listing || busy) return;
+    if (!listing || !addable || busy) return;
     setBusy('project');
     setError(null);
     try {
@@ -143,6 +156,8 @@ export function NewProjectModal({
   };
 
   const here = listing ? formatWorkdirDisplay(listing.path) : null;
+  // A buddy's own folder is the device's bookkeeping; it never shows as a project.
+  const addable = listing !== null && !isTeammateProjectPath(listing.path);
   const loading = loadingPath !== null;
 
   return (
@@ -229,6 +244,7 @@ export function NewProjectModal({
                       className="nara-input"
                       value={newFolder}
                       disabled={busy !== null}
+                      aria-invalid={newFolder.trim() !== '' && !isFolderName(newFolder.trim())}
                       placeholder={t('projects.browse.newFolder')}
                       aria-label={t('projects.browse.newFolder')}
                       onChange={(e) => setNewFolder(e.target.value)}
@@ -304,7 +320,7 @@ export function NewProjectModal({
           <button
             type="button"
             className="nara-btn-primary"
-            disabled={!listing || loading || busy !== null}
+            disabled={!addable || loading || busy !== null}
             onClick={() => void createProject()}
           >
             {busy === 'project' && <span className="nara-working-light" aria-hidden="true" />}

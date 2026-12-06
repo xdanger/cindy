@@ -18440,6 +18440,10 @@ a.nara-pr-pop-check:focus-visible {
   max-width: 100%;
 }
 
+.nara-new-project-folder-form .nara-input[aria-invalid='true'] {
+  border-color: var(--nara-red);
+}
+
 .nara-project-facts .nara-meta-chip.is-missing {
   color: var(--nara-red);
   text-decoration: line-through;

@@ -161,7 +161,9 @@ describe('useProjects', () => {
       reads[0]!.reject(new Error('timeout'));
       reads[1]!.resolve(catalog('dev-good', '/work/app'));
     });
-    expect(page.loading).toBe(true);
+    // A device that failed to answer is not waited on, and not taken to have no projects.
+    expect(page.loading).toBe(false);
+    expect(page.deviceState('dev-bad')).toBe('unreachable');
 
     act(() => vi.advanceTimersByTime(5_000));
     expect(reads.slice(2).map((read) => read.deviceId)).toEqual(['dev-bad']);
