@@ -796,6 +796,10 @@ const zhHansLzh: MessageCatalog = {
   'runtime.errControllerNotStarted': '远控客户端尚未就绪，请先登录。',
 
   // Captcha Modal
+  'runtime.errWorkdirInvalid': '远程案目录无效，请重择案目录。',
+  'runtime.errWorkdirNotFound': '远程案目录不存，请重择案目录。',
+  'runtime.errWorkdirNotDirectory': '远程案路径非卷匣，请重择案目录。',
+  'runtime.errWorkdirUnavailable': '远程案目录不可访问，请复网络盘连接而后再试。',
   'captcha.title': '安全验证',
   'captcha.cancel': '罢',
   'captcha.invalidUrl': '认证服务器地址无效，未能加载安全验证。',

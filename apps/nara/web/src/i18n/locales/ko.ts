@@ -796,6 +796,10 @@ const ko: MessageCatalog = {
   'runtime.errControllerNotStarted': '원격 클라이언트가 아직 준비되지 않았습니다. 먼저 로그인하세요.',
 
   // Captcha Modal
+  'runtime.errWorkdirInvalid': '원격 프로젝트 경로가 올바르지 않습니다. 프로젝트 폴더를 다시 선택하세요.',
+  'runtime.errWorkdirNotFound': '원격 프로젝트 폴더가 없습니다. 프로젝트 폴더를 다시 선택하세요.',
+  'runtime.errWorkdirNotDirectory': '원격 프로젝트 경로가 폴더가 아닙니다. 프로젝트 폴더를 다시 선택하세요.',
+  'runtime.errWorkdirUnavailable': '원격 프로젝트 폴더에 접근할 수 없습니다. 네트워크 드라이브를 다시 연결한 후 재시도하세요.',
   'captcha.title': '보안 확인',
   'captcha.cancel': '취소',
   'captcha.invalidUrl': '인증 서버 URL이 유효하지 않아 보안 확인을 불러올 수 없습니다.',

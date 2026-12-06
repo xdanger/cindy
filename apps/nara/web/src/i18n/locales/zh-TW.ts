@@ -796,6 +796,10 @@ const zhTW: MessageCatalog = {
   'runtime.errControllerNotStarted': '遠控用戶端尚未就緒，請先登入。',
 
   // Captcha Modal
+  'runtime.errWorkdirInvalid': '遠端專案目錄無效，請重新選擇專案目錄。',
+  'runtime.errWorkdirNotFound': '遠端專案目錄不存在，請重新選擇專案目錄。',
+  'runtime.errWorkdirNotDirectory': '遠端專案路徑不是資料夾，請重新選擇專案目錄。',
+  'runtime.errWorkdirUnavailable': '無法存取遠端專案目錄，請恢復網路磁碟機連線後重試。',
   'captcha.title': '安全驗證',
   'captcha.cancel': '取消',
   'captcha.invalidUrl': '認證伺服器網址無效，無法載入安全驗證。',

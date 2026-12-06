@@ -356,6 +356,27 @@ function refusedBeforeRunning(err: unknown): boolean {
   return ANSWER_CALL_REFUSED_BEFORE_RUNNING.test(err instanceof Error ? err.message : '');
 }
 
+/** POSIX root, Windows drive, or UNC: a path the device opens as written. */
+function isAbsoluteDevicePath(path: string): boolean {
+  return path.startsWith('/') || path.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(path);
+}
+
+const WORKDIR_ERROR_KEYS = {
+  REMOTE_WORKDIR_INVALID: 'runtime.errWorkdirInvalid',
+  REMOTE_WORKDIR_NOT_FOUND: 'runtime.errWorkdirNotFound',
+  REMOTE_WORKDIR_NOT_DIRECTORY: 'runtime.errWorkdirNotDirectory',
+  REMOTE_WORKDIR_UNAVAILABLE: 'runtime.errWorkdirUnavailable',
+} as const;
+
+/** Desktop reports a rejected working directory as `[IPC_ERROR] [REMOTE_WORKDIR_*] <English text>`. */
+function localizeWorkingDirError(err: unknown): unknown {
+  const code = /\[(REMOTE_WORKDIR_[A-Z_]+)\]/.exec(err instanceof Error ? err.message : '')?.[1];
+  const key = code ? WORKDIR_ERROR_KEYS[code as keyof typeof WORKDIR_ERROR_KEYS] : undefined;
+  if (!key || !(err instanceof Error)) return err;
+  err.message = translateRuntime(key);
+  return err;
+}
+
 /** The request reached the link but its outcome is not known: the plugin tool may or may not have run. */
 export type AnswerPluginCallOutcome = RichPluginCallResult | { ok: false; message: ''; unconfirmed: true };
 const ANSWER_PLUGIN_CALL_UNCONFIRMED: AnswerPluginCallOutcome = { ok: false, message: '', unconfirmed: true };
@@ -4656,8 +4677,12 @@ export class BrowserNaraRuntime {
   async createThread(
     payload: CreateThreadPayload,
   ): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
+    const typedWorkingDir = payload.workingDir?.trim() ?? '';
     const createTimeoutMs =
-      120_000 + Math.max(60_000, attachmentInvokeTimeoutMs(payload.attachments ?? [])) + 15_000;
+      (typedWorkingDir && !isAbsoluteDevicePath(typedWorkingDir) ? RUNNER_INVOKE_BUDGET_MS : 0) +
+      120_000 +
+      Math.max(60_000, attachmentInvokeTimeoutMs(payload.attachments ?? [])) +
+      15_000;
     return this.runOrProxy(
       'createThread',
       [payload],
@@ -4673,12 +4698,40 @@ export class BrowserNaraRuntime {
     );
   }
 
+  /**
+   * Desktop opens `workingDir` exactly as written, so a path it would have to interpret (`~/x`,
+   * a relative one) is first expanded by the device against its own home directory. Whether the
+   * directory can be used stays `maker:create-session`'s call: it also knows the device's SSH hosts.
+   */
+  private async resolveCreateWorkingDir(executorId: string, workingDir: string): Promise<string> {
+    if (!workingDir || isAbsoluteDevicePath(workingDir)) return workingDir;
+    try {
+      const stat = await this.controller.invoke<Record<string, unknown>>(executorId, 'fs:stat-path', [
+        { path: workingDir },
+      ]);
+      return (typeof stat?.resolvedPath === 'string' && stat.resolvedPath.trim()) || workingDir;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      // A device too old to know the channel is left to judge the path as typed. It either
+      // refuses the channel or, allowing it without a handler, reports that wrapped in IPC_ERROR.
+      if (
+        /^\[CHANNEL_NOT_ALLOWED\]|^\[(?:IPC_ERROR\] \[)?NOT_FOUND\] no local IPC handler\b/.test(message)
+      ) {
+        return workingDir;
+      }
+      // The device reached the path and could not read it.
+      if (message.includes('[FS_BROWSE_FAILED]')) {
+        throw new Error(translateRuntime('runtime.errWorkdirUnavailable'));
+      }
+      throw err;
+    }
+  }
+
   private async createThreadLocal(
     payload: CreateThreadPayload,
   ): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
     const executorId = payload.executorId.trim();
     if (!executorId) throw new Error(translateRuntime('runtime.errSelectDevice'));
-    const workingDir = payload.workingDir?.trim() ?? '';
     const agentKind = payload.agentKind?.trim() || 'claude-code';
     const model = payload.model?.trim() || undefined;
     const providerId = payload.providerId?.trim() || undefined;
@@ -4711,6 +4764,14 @@ export class BrowserNaraRuntime {
         });
       }
     };
+    // Resolved only now, so a Stop pressed while the device is being asked counts against this
+    // send, whatever the device then answers.
+    const workingDir = await this.resolveCreateWorkingDir(
+      executorId,
+      payload.workingDir?.trim() ?? '',
+    ).finally(() => {
+      if (requestedThreadId) assertNotStopped(requestedThreadId);
+    });
     const createPayload: Record<string, unknown> = {
       ...(requestedSessionId ? { id: requestedSessionId } : {}),
       agentKind,
@@ -4722,9 +4783,11 @@ export class BrowserNaraRuntime {
       ...(permissionMode ? { permissionMode } : {}),
       ...(workingDir ? { workingDir, workspaceKind: 'project' } : { workspaceKind: 'dialogue' }),
     };
-    const created = (await this.controller.invoke<Record<string, unknown>>(executorId, 'maker:create-session', [
-      createPayload,
-    ])) as Record<string, unknown>;
+    const created = (await this.controller
+      .invoke<Record<string, unknown>>(executorId, 'maker:create-session', [createPayload])
+      .catch((err: unknown) => {
+        throw localizeWorkingDirError(err);
+      })) as Record<string, unknown>;
     const sessionId =
       (typeof created?.sessionId === 'string' && created.sessionId) ||
       (typeof created?.id === 'string' && created.id) ||

@@ -796,6 +796,10 @@ const es: MessageCatalog = {
   'runtime.errControllerNotStarted': 'El cliente remoto aún no está listo. Inicia sesión primero.',
 
   // Captcha Modal
+  'runtime.errWorkdirInvalid': 'La ruta del proyecto remoto no es válida. Vuelve a elegir el directorio del proyecto.',
+  'runtime.errWorkdirNotFound': 'El directorio del proyecto remoto ya no existe. Elígelo de nuevo.',
+  'runtime.errWorkdirNotDirectory': 'La ruta del proyecto remoto no es una carpeta. Elige un directorio de proyecto.',
+  'runtime.errWorkdirUnavailable': 'El directorio del proyecto remoto no está disponible. Vuelve a conectar la unidad de red e inténtalo de nuevo.',
   'captcha.title': 'Verificación de seguridad',
   'captcha.cancel': 'Cancelar',
   'captcha.invalidUrl': 'URL del servidor de autenticación no válida; no se puede cargar la verificación.',

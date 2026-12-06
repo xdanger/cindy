@@ -735,6 +735,10 @@ export const en = {
   'runtime.errControllerNotStarted': 'Remote client is not ready yet. Sign in first.',
 
   // Captcha Modal
+  'runtime.errWorkdirInvalid': 'The remote project path is invalid. Choose the project directory again.',
+  'runtime.errWorkdirNotFound': 'The remote project directory does not exist. Choose it again.',
+  'runtime.errWorkdirNotDirectory': 'The remote project path is not a folder. Choose a project directory.',
+  'runtime.errWorkdirUnavailable': 'The remote project directory is unavailable. Reconnect the network drive and try again.',
   'captcha.title': 'Security verification',
   'captcha.cancel': 'Cancel',
   'captcha.invalidUrl': 'Invalid auth server URL; unable to load verification.',

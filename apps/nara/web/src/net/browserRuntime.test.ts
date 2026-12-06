@@ -3952,6 +3952,110 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    // Basis: protocol-compatibility. Desktop's `maker:create-session` opens `workingDir` exactly as
+    //   written and rejects what it cannot open, while `fs:stat-path` is the channel that expands
+    //   `~` against that computer's home directory.
+    // Coverage gap: createThread tests only passed absolute directories.
+    // Minimal failing input: `workingDir: '~/.dotfiles'`, an existing directory, forwarded
+    //   verbatim and rejected as `[IPC_ERROR] [REMOTE_WORKDIR_NOT_FOUND]`.
+    // Tier: unit
+    it('has the computer resolve a typed working directory before creating a thread in it', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      const calls: Array<{ channel: string; args: unknown[] }> = [];
+      let stat: (() => unknown) | null = () => ({ kind: 'dir', resolvedPath: '/Users/dev/.dotfiles' });
+      let unknownChannel = '[CHANNEL_NOT_ALLOWED] fs:stat-path';
+      let create: () => unknown = () => ({ sessionId: 's-new' });
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
+        calls.push({ channel, args });
+        if (channel === 'fs:stat-path') {
+          if (!stat) throw new Error(unknownChannel);
+          return stat();
+        }
+        if (channel === 'maker:create-session') return create();
+        return null;
+      });
+      const createdIn = () =>
+        (calls.find((c) => c.channel === 'maker:create-session')?.args[0] as { workingDir?: string } | undefined)
+          ?.workingDir;
+
+      await rt.createThread({ executorId: 'dev-1', workingDir: '~/.dotfiles' });
+      expect(calls.map((c) => c.channel)).toEqual(['fs:stat-path', 'maker:create-session']);
+      expect(calls[0]!.args).toEqual([{ path: '~/.dotfiles' }]);
+      expect(createdIn()).toBe('/Users/dev/.dotfiles');
+
+      // An absolute path needs no interpreting, so it costs no extra round trip.
+      calls.length = 0;
+      await rt.createThread({ executorId: 'dev-1', workingDir: '/Users/dev/.dotfiles' });
+      expect(calls.map((c) => c.channel)).toEqual(['maker:create-session']);
+
+      // The computer only expands the path. Whether it can be used is still session creation's
+      // call, which also knows that computer's SSH hosts.
+      calls.length = 0;
+      stat = () => ({ kind: 'missing', resolvedPath: '/home/dev/on-ssh-host' });
+      await rt.createThread({ executorId: 'dev-1', workingDir: '~/on-ssh-host' });
+      expect(createdIn()).toBe('/home/dev/on-ssh-host');
+
+      // Stop pressed while the computer is still being asked: no session is created for it.
+      calls.length = 0;
+      let answerStat: (value: unknown) => void = () => undefined;
+      stat = () => new Promise((resolve) => (answerStat = resolve));
+      const stopped = rt
+        .createThread({ executorId: 'dev-1', sessionId: 'pre-gen-1', workingDir: '~/.dotfiles' })
+        .catch((err) => err);
+      await vi.waitFor(() => expect(calls.map((c) => c.channel)).toEqual(['fs:stat-path']));
+      await rt.abortThread('dev-1::pre-gen-1');
+      calls.length = 0;
+      answerStat({ kind: 'dir', resolvedPath: '/Users/dev/.dotfiles' });
+      expect(await stopped).toMatchObject({ code: 'CANCELLED_BY_STOP' });
+      expect(createdIn()).toBeUndefined();
+
+
+      // A lookup the computer could not carry out is not a licence to send the path as typed:
+      // Desktop would open a relative one against whatever directory it happens to run in.
+      calls.length = 0;
+      stat = () => {
+        throw new Error('[IPC_ERROR] [FS_BROWSE_FAILED] stat failed: EACCES /Users/dev/[CHANNEL_NOT_ALLOWED]');
+      };
+      await expect(rt.createThread({ executorId: 'dev-1', workingDir: 'repo' })).rejects.toThrow(
+        'The remote project directory is unavailable. Reconnect the network drive and try again.',
+      );
+      expect(createdIn()).toBeUndefined();
+      stat = () => {
+        throw new Error('Device link timed out');
+      };
+      await expect(rt.createThread({ executorId: 'dev-1', workingDir: 'repo' })).rejects.toThrow('timed out');
+      expect(createdIn()).toBeUndefined();
+
+      // A computer too old to answer `fs:stat-path` still gets the path, and its own refusal is
+      // shown in words instead of codes.
+      calls.length = 0;
+      stat = null;
+      create = () => {
+        throw Object.assign(
+          new Error('[IPC_ERROR] [REMOTE_WORKDIR_NOT_FOUND] Remote working directory does not exist.'),
+          { code: 'IPC_ERROR', deviceAnswered: true },
+        );
+      };
+      const refusal = await rt.createThread({ executorId: 'dev-1', workingDir: '~/.dotfiles' }).catch((err) => err);
+      expect(createdIn()).toBe('~/.dotfiles');
+      expect(refusal).toMatchObject({
+        message: 'The remote project directory does not exist. Choose it again.',
+        code: 'IPC_ERROR',
+      });
+
+      // The same goes for one that allows the channel but has nothing registered to answer it.
+      calls.length = 0;
+      unknownChannel = "[IPC_ERROR] [NOT_FOUND] no local IPC handler for channel 'fs:stat-path'";
+      create = () => ({ sessionId: 's-old' });
+      await rt.createThread({ executorId: 'dev-1', workingDir: '~/.dotfiles' });
+      expect(createdIn()).toBe('~/.dotfiles');
+
+      rt.dispose();
+    });
+
     // Basis: Nara thread context menu actions must invoke allowlisted device-link channels (fixing the legacy disallowed `local-db:sessions:patch` bug in archiveThread).
     // Coverage gap: prior runtime tests did not verify `archiveThread`, `patchThreadMeta`, `deleteThread`, `regenerateThreadTitle`, `getWorktreeRemovalPreview`, `executeTaskTags`, `moveThreadToProject`, or `invokeSharedTaskHost`.
     // Minimal failing input: calling `archiveThread` previously invoked `local-db:sessions:patch` (rejected with CHANNEL_NOT_ALLOWED by Desktop) instead of `local-db:sessions:patch-meta`.
