@@ -988,7 +988,7 @@
 | `maker:lsp-mode:set` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `maker:machine:status` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:maker-memory:reset` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
-| `maker:maker-memory:set-enabled` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
+| `maker:maker-memory:set-enabled` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:mark-orca-role` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
 | `maker:mcp-apps:v1` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、BrowserWindow.getFocusedWindow、shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `mcp-apps/ipc.ts` |
 | `maker:mcp:custom:create` | invoke | contract | — | 0 | `maker-ipc/mcpHandlers.ts` |
@@ -999,12 +999,12 @@
 | `maker:mcp:duplicates:choose` | invoke | contract | — | 0 | `maker-ipc/mcpHandlers.ts` |
 | `maker:mcp:duplicates:list` | invoke | contract | — | 1 | `maker-ipc/mcpHandlers.ts` |
 | `maker:memory:get` | invoke | contract | — | 3 | `maker-ipc/register.ts` |
-| `maker:memory:get-settings` | invoke | A（记忆、学习与钩子） | — | 2 | `bootstrap-electron.ts` |
-| `maker:memory:get-settings-state` | invoke | A（记忆、学习与钩子） | — | 1 | `bootstrap-electron.ts` |
-| `maker:memory:preserve-legacy-maker-disabled` | invoke | A（记忆、学习与钩子） | — | 0 | `bootstrap-electron.ts` |
+| `maker:memory:get-settings` | invoke | contract | — | 2 | `maker-host/memory-settings-bootstrap.ts` |
+| `maker:memory:get-settings-state` | invoke | contract | — | 1 | `maker-host/memory-settings-bootstrap.ts` |
+| `maker:memory:preserve-legacy-maker-disabled` | invoke | contract | — | 0 | `maker-host/memory-settings-bootstrap.ts` |
 | `maker:memory:reset` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
-| `maker:memory:reset-settings` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
-| `maker:memory:set` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
+| `maker:memory:reset-settings` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:memory:set` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:memory:tidy-run` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:memory:tidy-set-cadence` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:memory:tidy-status` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
@@ -1537,7 +1537,7 @@
 | `sidebar-tab-window:presentation-ready` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `sidebar-tab-window/ipc.ts` |
 | `sidebar-tab-window:renderer-ready` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 1 | `sidebar-tab-window/ipc.ts` |
 | `sidebar-tab-window:teardown-done` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `sidebar-tab-window/ipc.ts` |
-| `skillhub:cancel-install` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:cancel-install` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:cancel-publish` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:compare-published` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:delete-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
@@ -1550,15 +1550,16 @@
 | `skillhub:get-usage-diagnosis-context` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:get-usage-summary` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:has-snapshot` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:import-local` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:import-local` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:info` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:install` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:install` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:list-categories` | invoke | contract | — | 1 | `skillhub/registerIpc.ts` |
 | `skillhub:list-children` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:list-market` | invoke | contract | — | 1 | `skillhub/registerIpc.ts` |
 | `skillhub:list-published-versions` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:list-user-teams` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:pick-local` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:pick-destination` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:pick-local` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:publish` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-published-file` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-raw` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
@@ -1803,7 +1804,7 @@
 | `worktree:provisioning:retry` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:removal-preview` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:restore-for-session` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:restore-status` | invoke | A（git 与工作树） | — | 15 | `worktree/index.ts` |
+| `worktree:restore-status` | invoke | contract | — | 15 | `worktree/index.ts` |
 | `worktree:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `worktree/index.ts` |
 | `worktree:set-auto-cleanup-policy` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:storage-overview` | invoke | contract | — | 0 | `worktree/index.ts` |
