@@ -289,6 +289,35 @@ export interface RunnerProjectOption {
   name: string;
 }
 
+/** What one device knows about its projects: the directories it lists and their settings. */
+export interface RunnerProjectCatalog {
+  deviceId: string;
+  /** Directories the device lists as projects, most recently used first. */
+  directories: Array<{ path: string; lastUsedAt: number | null }>;
+  /** Names, icons and mutes by the device's own project key; null from a device without them. */
+  settings: import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot | null;
+}
+
+/** One folder on a device, as shown while choosing where a project lives. */
+export interface RunnerDirectoryListing {
+  /** Absolute path on the device, with symlinks resolved. */
+  path: string;
+  parent: string | null;
+  entries: Array<{ name: string; path: string }>;
+  /** Windows drive roots, to move between them. */
+  drives?: Array<{ name: string; path: string; current: boolean }>;
+}
+
+export interface SaveRunnerProjectInput {
+  /** Directory on the device. */
+  dir: string;
+  /** Lists `dir` as a project; it must already exist there. */
+  create?: boolean;
+  /** Empty restores the name derived from the directory. */
+  name?: string;
+  muted?: boolean;
+}
+
 export interface RunnerSyncError {
   executorId: string;
   executorName: string;

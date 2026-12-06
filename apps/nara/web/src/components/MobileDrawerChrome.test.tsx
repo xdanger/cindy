@@ -71,6 +71,7 @@ function makeDockProps(overrides: Partial<MobileDrawerChromeProps> = {}): Mobile
     onSelectBuddies: vi.fn(),
     onSelectThreads: vi.fn(),
     onSelectAutomations: vi.fn(),
+    onSelectProjects: vi.fn(),
     onToggleAccount: vi.fn(),
     onCloseDrawer: vi.fn(),
     onToggleSearch: vi.fn(),
@@ -101,7 +102,7 @@ describe('MobileDrawerDock', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders Threads, Buddies, and Automations without Status and routes Buddies taps', () => {
+  it('renders Threads, Buddies, Automations, and Projects without Status and routes their taps', () => {
     const props = makeDockProps({ navSection: 'buddy' });
     act(() => {
       root.render(
@@ -118,6 +119,7 @@ describe('MobileDrawerDock', () => {
       'Threads',
       'Buddies',
       'Automations',
+      'Projects',
     ]);
     expect(tabs[1]?.getAttribute('aria-current')).toBe('page');
     expect(tabs.some((tab) => tab.textContent?.includes('Status'))).toBe(false);
@@ -126,6 +128,10 @@ describe('MobileDrawerDock', () => {
       tabs[1]?.click();
     });
     expect(props.onSelectBuddies).toHaveBeenCalledTimes(1);
+    act(() => {
+      tabs[3]?.click();
+    });
+    expect(props.onSelectProjects).toHaveBeenCalledTimes(1);
   });
 
   it('omits the Buddies tab when no buddies are available', () => {
@@ -141,7 +147,7 @@ describe('MobileDrawerDock', () => {
     const labels = [...container.querySelectorAll<HTMLButtonElement>('.nara-mobile-dock-tab')].map(
       (tab) => tab.textContent?.trim(),
     );
-    expect(labels).toEqual(['Threads', 'Automations']);
+    expect(labels).toEqual(['Threads', 'Automations', 'Projects']);
   });
 
   it('prioritizes needs-you over running on Buddies and failed over running on Automations with accessible descriptions', () => {

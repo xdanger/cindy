@@ -39,8 +39,11 @@ import type {
   RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
+  RunnerDirectoryListing,
   RunnerProjectAliasesSnapshot,
+  RunnerProjectCatalog,
   RunnerProjectOption,
+  SaveRunnerProjectInput,
   RunnerRemoteCatalogsResult,
   RunScheduleNowResult,
   ScheduleRunEntry,
@@ -450,6 +453,24 @@ export const api = {
 
   getRunnerWorkdirs: (deviceId: string): Promise<string[]> =>
     runtime.getRunnerWorkdirs(deviceId),
+
+  getRunnerProjectCatalog: (deviceId: string): Promise<RunnerProjectCatalog> =>
+    runtime.getRunnerProjectCatalog(deviceId),
+
+  saveRunnerProject: (deviceId: string, input: SaveRunnerProjectInput): Promise<{ dir: string }> =>
+    runtime.saveRunnerProject(deviceId, input),
+
+  removeRunnerProject: (deviceId: string, dir: string): Promise<void> =>
+    runtime.removeRunnerProject(deviceId, dir),
+
+  listRunnerDirectory: (deviceId: string, path: string): Promise<RunnerDirectoryListing> =>
+    runtime.listRunnerDirectory(deviceId, path),
+
+  createRunnerDirectory: (deviceId: string, path: string): Promise<string> =>
+    runtime.createRunnerDirectory(deviceId, path),
+
+  getRunnerProjectIconImage: (deviceId: string, dir: string): Promise<string | null> =>
+    runtime.getRunnerProjectIconImage(deviceId, dir),
 
   peekCachedRunnerProjectAliases: (deviceId: string): RunnerProjectAliasesSnapshot | null =>
     runtime.peekCachedRunnerProjectAliases(deviceId),

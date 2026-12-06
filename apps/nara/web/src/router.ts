@@ -171,6 +171,9 @@ function isValidInternalNaraPathSegments(segments: readonly string[]): boolean {
   if (head === 'automations' || head === 'automation') {
     return segments.length === 1 || segments.length === 3;
   }
+  if (head === 'projects' || head === 'project') {
+    return segments.length === 1 || segments.length === 2;
+  }
   if (head === 'buddies' || head === 'buddy') {
     if (segments.length === 1) return true;
     if (segments[1] === 'cindy' || segments[1] === BUILTIN_CINDY_BUDDY_ID) {
@@ -244,7 +247,7 @@ export function doesUrlTargetThread(
 /**
  * Resolves `rawHref` as an internal Nara SPA route when it points to the current
  * web app origin and matches a known SPA route shape (`/` or `/threads`, `/buddies`,
- * `/automations`, `/status`, `/settings`).
+ * `/automations`, `/projects`, `/status`, `/settings`).
  *
  * Returns `null` for cross-origin URLs, non-HTTP(S) schemes, hash-only fragments,
  * bare relative paths, invalid route suffixes (e.g. `/settings/config.json`), and
@@ -307,11 +310,16 @@ export type NaraRoute =
   | { kind: 'buddy'; buddyId: string; threadId?: string; tabId?: string; workerId?: string }
   | { kind: 'threads'; statusMode: 'active' | 'archived'; threadId?: string; tabId?: string; workerId?: string }
   | { kind: 'automations'; scheduleId?: string }
+  /** `projectId` is `<executorId>::<directory on that device>`. */
+  | { kind: 'projects'; projectId?: string }
   | { kind: 'status'; tab: StatusTab }
   | { kind: 'settings'; section: SettingsSection }
   | { kind: 'usage' };
 
-export type WorkspaceRoute = Extract<NaraRoute, { kind: 'buddy' | 'threads' | 'automations' }>;
+export type WorkspaceRoute = Extract<
+  NaraRoute,
+  { kind: 'buddy' | 'threads' | 'automations' | 'projects' }
+>;
 export type OverlayRoute = Extract<NaraRoute, { kind: 'status' | 'settings' | 'usage' }>;
 
 export function isOverlayRoute(route: NaraRoute): route is OverlayRoute {
@@ -319,7 +327,12 @@ export function isOverlayRoute(route: NaraRoute): route is OverlayRoute {
 }
 
 export function isWorkspaceRoute(route: NaraRoute): route is WorkspaceRoute {
-  return route.kind === 'buddy' || route.kind === 'threads' || route.kind === 'automations';
+  return (
+    route.kind === 'buddy' ||
+    route.kind === 'threads' ||
+    route.kind === 'automations' ||
+    route.kind === 'projects'
+  );
 }
 
 /**
@@ -481,6 +494,18 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     return { kind: 'automations' };
   }
 
+  // /projects | /projects/:executorId?dir=<directory>
+  // The directory is a query value because it is itself a path: its slashes would otherwise
+  // have to survive as `%2F` inside one segment, which proxies are free to decode.
+  if (head === 'projects' || head === 'project') {
+    const executorId = segments[1] ?? '';
+    const dir = new URLSearchParams(search).get('dir') ?? '';
+    if (executorId && dir) {
+      return { kind: 'projects', projectId: makeThreadKey(executorId, dir) };
+    }
+    return { kind: 'projects' };
+  }
+
   // /status | /status/:tab
   if (head === 'status') {
     const rawTab = (segments[1] ?? '').toLowerCase();
@@ -590,6 +615,16 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
       }
       break;
     }
+    case 'projects': {
+      const parsed = route.projectId ? parseThreadKey(route.projectId) : null;
+      if (parsed) {
+        pathname = `/projects/${encodeSeg(parsed.executorId)}`;
+        outParams.set('dir', parsed.sessionId);
+      } else {
+        pathname = '/projects';
+      }
+      break;
+    }
     case 'status':
       pathname = `/status/${route.tab}`;
       break;
@@ -628,6 +663,8 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
       );
     case 'automations':
       return b.kind === 'automations' && (a.scheduleId ?? null) === (b.scheduleId ?? null);
+    case 'projects':
+      return b.kind === 'projects' && (a.projectId ?? null) === (b.projectId ?? null);
     case 'status':
       return b.kind === 'status' && a.tab === b.tab;
     case 'settings':

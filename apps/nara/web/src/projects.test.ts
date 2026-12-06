@@ -1,0 +1,198 @@
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：`buildProjects` 是「项目」页唯一的数据来源，决定页面上出现哪些项目、
+ *   各自的名称、图标、静音状态、任务数与活跃度；`filterProjects` 决定搜索结果。
+ * - Bug／规则依据：桌面端没有项目表，项目由「登记目录 + 任务所在目录 + 按项目键存放的设置」
+ *   拼成，且工作区（worktree）任务归属主仓库、Windows 路径大小写不敏感。
+ * - 现有覆盖缺口：新模块。
+ * - 最小失败输入：见各用例。
+ * - tier：unit
+ */
+import { describe, expect, it } from 'vitest';
+import { buildProjects, filterProjects, makeProjectId, parseProjectId, PROJECT_ACTIVITY_DAYS } from './projects';
+import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from './types';
+
+const DAY = 86_400_000;
+const NOW = 20_000 * DAY + 12 * 3_600_000;
+
+function runner(deviceId: string, patch: Partial<RunnerDevice> = {}): RunnerDevice {
+  return {
+    deviceId,
+    name: deviceId,
+    online: true,
+    remoteControlEnabled: true,
+    busy: false,
+    platform: 'darwin',
+    appVersion: '1.0.0',
+    lastSeenAt: NOW,
+    transport: 'agent-net',
+    path: null,
+    rttMs: null,
+    linked: true,
+    isSelf: false,
+    ...patch,
+  };
+}
+
+function thread(id: string, patch: Partial<UnifiedThread>): UnifiedThread {
+  return {
+    id: `dev-mac::${id}`,
+    sessionId: id,
+    executorId: 'dev-mac',
+    executorName: 'MacBook',
+    executorOnline: true,
+    title: id,
+    preview: null,
+    workingDir: null,
+    projectDir: null,
+    projectName: null,
+    agentKind: 'claude-code',
+    model: null,
+    status: 'active',
+    pinned: false,
+    running: false,
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: NOW - DAY,
+    updatedAt: NOW - DAY,
+    ...patch,
+  };
+}
+
+function catalog(deviceId: string, patch: Partial<RunnerProjectCatalog> = {}): RunnerProjectCatalog {
+  return {
+    deviceId,
+    directories: [],
+    settings: { platform: 'darwin', aliases: [], settingsSupported: true, settingsVersion: 10, icons: {} },
+    ...patch,
+  };
+}
+
+describe('projects', () => {
+  it('joins a device\'s listed directories, their settings, and the threads that ran there', () => {
+    const projects = buildProjects({
+      now: NOW,
+      runners: [runner('dev-mac', { name: 'MacBook' })],
+      catalogs: new Map([
+        [
+          'dev-mac',
+          catalog('dev-mac', {
+            directories: [
+              { path: '/work/app', lastUsedAt: NOW - 5 * DAY },
+              { path: '/work/idle', lastUsedAt: NOW - 9 * DAY },
+            ],
+            settings: {
+              platform: 'darwin',
+              settingsSupported: true,
+              settingsVersion: 10,
+              aliases: [{ projectKey: 'local:/work/app', alias: 'The App' }],
+              icons: { 'local:/work/app': 'symbol:Rocket:blue' },
+              mutedProjects: ['local:/work/app'],
+            },
+          }),
+        ],
+      ]),
+      threads: [
+        // A task in a worktree counts toward the repository it was cut from.
+        thread('t1', { workingDir: '/work/app/.worktrees/feat', projectDir: null, running: true, updatedAt: NOW }),
+        thread('t2', { projectDir: '/work/app', needsYou: true, createdAt: NOW - 3 * DAY, updatedAt: NOW - 2 * DAY }),
+        // Only its threads say this directory is a project.
+        thread('t3', { projectDir: '/work/side', projectName: 'side/quest', updatedAt: NOW - DAY }),
+        // None of these belong to a project on the device's own disk.
+        thread('chat', { workingDir: '/tmp/chat', workspaceKind: 'dialogue' }),
+        thread('buddy', { projectDir: '/work/app', isBuddyThread: true }),
+        thread('ssh', { projectDir: '/work/app', remoteHostId: 'box' }),
+        thread('worker', { projectDir: '/work/app', orcaRole: 'worker' }),
+        thread('old', { projectDir: '/work/app', status: 'archived' }),
+      ],
+    });
+
+    expect(projects.map((project) => [project.name, project.dir, project.listed, project.threads.length])).toEqual([
+      ['The App', '/work/app', true, 2],
+      ['side/quest', '/work/side', false, 1],
+      ['idle', '/work/idle', true, 0],
+    ]);
+    const app = projects[0]!;
+    expect(app).toMatchObject({
+      id: 'dev-mac::/work/app',
+      deviceName: 'MacBook',
+      deviceOnline: true,
+      alias: 'The App',
+      icon: 'symbol:Rocket:blue',
+      muted: true,
+      canRename: true,
+      canMute: true,
+      runningCount: 1,
+      needsYouCount: 1,
+      lastActiveAt: NOW,
+    });
+    expect(app.threads.map((item) => item.sessionId)).toEqual(['t1', 't2']);
+    // Today (t1), yesterday (t1 created), two and three days ago (t2 updated, created).
+    expect(app.activity).toHaveLength(PROJECT_ACTIVITY_DAYS);
+    expect(app.activity.slice(-4)).toEqual([1, 1, 1, 1]);
+    expect(projects[2]).toMatchObject({ alias: null, icon: null, muted: false, lastActiveAt: NOW - 9 * DAY });
+  });
+
+  it('matches Windows directories whatever their case, and keeps the device\'s spelling', () => {
+    const [project, ...rest] = buildProjects({
+      now: NOW,
+      runners: [runner('dev-win', { platform: 'win32' })],
+      catalogs: new Map([
+        [
+          'dev-win',
+          catalog('dev-win', {
+            directories: [{ path: 'C:/Work/Game', lastUsedAt: null }],
+            settings: {
+              platform: 'win32',
+              settingsSupported: true,
+              settingsVersion: 10,
+              aliases: [{ projectKey: 'local:c:/work/game', alias: 'Game' }],
+              icons: {},
+            },
+          }),
+        ],
+      ]),
+      threads: [thread('w1', { executorId: 'dev-win', projectDir: 'c:\\work\\game' })],
+    });
+    expect(rest).toEqual([]);
+    expect(project).toMatchObject({ id: 'dev-win::C:/Work/Game', dir: 'C:/Work/Game', name: 'Game' });
+    expect(project!.threads).toHaveLength(1);
+  });
+
+  it('still shows an unreachable device\'s projects from its threads, without settings to edit', () => {
+    const [project] = buildProjects({
+      now: NOW,
+      runners: [runner('dev-mac', { online: false })],
+      catalogs: new Map(),
+      threads: [thread('t1', { projectDir: '/work/app', updatedAt: NOW + DAY })],
+    });
+    expect(project).toMatchObject({
+      name: 'app',
+      deviceOnline: false,
+      listed: false,
+      canRename: false,
+      canMute: false,
+      // A device whose clock runs ahead never makes a project active "in the future".
+      lastActiveAt: NOW,
+    });
+  });
+
+  it('finds projects by name, directory, or device, and round-trips their ids', () => {
+    const projects = buildProjects({
+      now: NOW,
+      runners: [runner('dev-mac', { name: 'MacBook' }), runner('dev-box', { name: 'Build Box' })],
+      catalogs: new Map([
+        ['dev-mac', catalog('dev-mac', { directories: [{ path: '/work/app', lastUsedAt: 2 }] })],
+        ['dev-box', catalog('dev-box', { directories: [{ path: '/srv/site', lastUsedAt: 1 }] })],
+      ]),
+      threads: [],
+    });
+    expect(filterProjects(projects, '  ').map((project) => project.dir)).toEqual(['/work/app', '/srv/site']);
+    expect(filterProjects(projects, 'APP').map((project) => project.dir)).toEqual(['/work/app']);
+    expect(filterProjects(projects, '/srv').map((project) => project.dir)).toEqual(['/srv/site']);
+    expect(filterProjects(projects, 'build').map((project) => project.dir)).toEqual(['/srv/site']);
+    expect(parseProjectId(makeProjectId('dev-mac', '/work/a::b'))).toEqual({ deviceId: 'dev-mac', dir: '/work/a::b' });
+    expect(parseProjectId('nope')).toBeNull();
+  });
+});

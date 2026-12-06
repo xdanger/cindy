@@ -1,0 +1,292 @@
+// @vitest-environment jsdom
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：挂载真实的 `ProjectsView` 与 `NewProjectModal`，验证「项目」页的
+ *   总览、详情操作（改名／静音／移除）以及新建项目对话框（逐级浏览、新建文件夹、添加）
+ *   各自向设备发出的请求，以及完成后页面的去向。
+ * - Bug／规则依据：项目是「某台设备上的一个目录」，所有写操作都必须落到该设备的该目录；
+ *   仍有进行中任务的项目不可移除（移除后它仍会因任务而出现）。
+ * - 现有覆盖缺口：新页面。
+ * - 最小失败输入：见各用例。
+ * - tier：unit
+ */
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The runtime module reads its device id from storage as soon as it is imported.
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { api } from '../api';
+import { I18nProvider } from '../i18n';
+import { buildProjects, type ProjectSummary } from '../projects';
+import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from '../types';
+import { NewProjectModal } from './NewProjectModal';
+import { ProjectsView } from './ProjectsView';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const NOW = Date.now();
+const RUNNERS: RunnerDevice[] = [
+  {
+    deviceId: 'dev-mac',
+    name: 'MacBook',
+    online: true,
+    remoteControlEnabled: true,
+    busy: false,
+    platform: 'darwin',
+    appVersion: '1.0.0',
+    lastSeenAt: NOW,
+    transport: 'agent-net',
+    path: null,
+    rttMs: null,
+    linked: true,
+    isSelf: false,
+  },
+];
+const CATALOGS = new Map<string, RunnerProjectCatalog>([
+  [
+    'dev-mac',
+    {
+      deviceId: 'dev-mac',
+      directories: [
+        { path: '/work/app', lastUsedAt: NOW - 60_000 },
+        { path: '/work/idle', lastUsedAt: NOW - 3_600_000 },
+      ],
+      settings: {
+        platform: 'darwin',
+        settingsSupported: true,
+        settingsVersion: 10,
+        aliases: [{ projectKey: 'local:/work/app', alias: 'The App' }],
+        icons: {},
+      },
+    },
+  ],
+]);
+const THREADS: UnifiedThread[] = [
+  {
+    id: 'dev-mac::t1',
+    sessionId: 't1',
+    executorId: 'dev-mac',
+    executorName: 'MacBook',
+    executorOnline: true,
+    title: 'Ship the thing',
+    preview: 'Almost there',
+    workingDir: '/work/app',
+    projectDir: '/work/app',
+    projectName: 'app',
+    agentKind: 'claude-code',
+    model: null,
+    status: 'active',
+    pinned: false,
+    running: true,
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: NOW - 120_000,
+    updatedAt: NOW - 60_000,
+  },
+];
+
+describe('Projects page', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let projects: ProjectSummary[];
+
+  beforeEach(() => {
+    projects = buildProjects({ runners: RUNNERS, threads: THREADS, catalogs: CATALOGS, now: NOW });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  const flush = async () => {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  };
+  const click = async (target: Element | null | undefined) => {
+    if (!target) throw new Error('Missing element to click');
+    act(() => (target as HTMLElement).click());
+    await flush();
+  };
+  const type = (input: HTMLInputElement, value: string) => {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  const byLabel = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const submit = async (form: HTMLFormElement | null | undefined) => {
+    if (!form) throw new Error('Missing form');
+    act(() => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flush();
+  };
+
+  function renderView(selectedProjectId: string | null, handlers: Partial<Parameters<typeof ProjectsView>[0]> = {}) {
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ProjectsView
+            projects={projects}
+            selectedProjectId={selectedProjectId}
+            loading={false}
+            canCreate
+            onShowOverview={vi.fn()}
+            onSelectProject={vi.fn()}
+            onNewProject={vi.fn()}
+            onOpenThread={vi.fn()}
+            onNewThread={vi.fn()}
+            onChanged={vi.fn()}
+            {...handlers}
+          />
+        </I18nProvider>,
+      );
+    });
+  }
+
+  it('lists every project with where it lives, searches them, and opens one', async () => {
+    const onSelectProject = vi.fn();
+    const onNewProject = vi.fn();
+    renderView(null, { onSelectProject, onNewProject });
+
+    const rows = () => [...container.querySelectorAll<HTMLElement>('.nara-projects-table-row')];
+    expect(rows().map((row) => row.querySelector('.nara-projects-table-title')?.textContent)).toEqual([
+      'The App',
+      'idle',
+    ]);
+    expect(rows()[0]!.querySelector('.nara-projects-table-sub')?.textContent).toBe('MacBook · /work/app');
+    expect(rows()[0]!.querySelector('.nara-projects-table-count')?.textContent).toBe('1');
+    // A project with a task in flight breathes; an idle one shows nothing.
+    expect(rows()[0]!.querySelector('.nara-working-light')).not.toBeNull();
+    expect(rows()[1]!.querySelector('.nara-working-light')).toBeNull();
+
+    type(container.querySelector<HTMLInputElement>('.nara-projects-search input')!, 'idle');
+    expect(rows()).toHaveLength(1);
+    await click(rows()[0]);
+    expect(onSelectProject).toHaveBeenCalledWith(expect.objectContaining({ id: 'dev-mac::/work/idle' }));
+
+    await click(byLabel('New project'));
+    expect(onNewProject).toHaveBeenCalledTimes(1);
+  });
+
+  it('renames and mutes a project on its device, and opens its threads', async () => {
+    const save = vi.spyOn(api, 'saveRunnerProject').mockResolvedValue({ dir: '/work/app' });
+    const onChanged = vi.fn();
+    const onOpenThread = vi.fn();
+    const onNewThread = vi.fn();
+    renderView('dev-mac::/work/app', { onChanged, onOpenThread, onNewThread });
+
+    expect(container.querySelector('.nara-auto-header-title')?.textContent).toBe('The App');
+
+    await click(byLabel('Rename'));
+    const input = container.querySelector<HTMLInputElement>('.nara-project-rename-input')!;
+    expect(input.value).toBe('The App');
+    type(input, '  Renamed ');
+    await submit(input.form);
+    expect(save).toHaveBeenLastCalledWith('dev-mac', { dir: '/work/app', name: 'Renamed' });
+    expect(onChanged).toHaveBeenLastCalledWith('dev-mac');
+
+    await click(byLabel('Mute notifications'));
+    expect(save).toHaveBeenLastCalledWith('dev-mac', { dir: '/work/app', muted: true });
+
+    // Removing it would not make it go away while a task still runs there.
+    expect(byLabel('Remove project')?.disabled).toBe(true);
+
+    await click(container.querySelector('.nara-project-thread-row'));
+    expect(onOpenThread).toHaveBeenCalledWith('dev-mac::t1');
+    await click(byLabel('New thread in The App'));
+    expect(onNewThread).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'dev-mac', dir: '/work/app' }));
+  });
+
+  it('removes a project that has no active threads only after it is confirmed', async () => {
+    const remove = vi.spyOn(api, 'removeRunnerProject').mockResolvedValue(undefined);
+    const onChanged = vi.fn();
+    const onShowOverview = vi.fn();
+    renderView('dev-mac::/work/idle', { onChanged, onShowOverview });
+
+    await click(byLabel('Remove project'));
+    expect(remove).not.toHaveBeenCalled();
+    expect(container.querySelector('#nara-remove-project-title')?.textContent).toBe('Remove “idle”?');
+    await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
+    expect(remove).toHaveBeenCalledWith('dev-mac', '/work/idle');
+    expect(onChanged).toHaveBeenCalledWith('dev-mac');
+    expect(onShowOverview).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so when the project in the URL is on no device', () => {
+    renderView('dev-mac::/work/gone');
+    expect(container.querySelector('.nara-route-fallback-title')?.textContent).toBe(
+      'This project is no longer on that device',
+    );
+    expect(container.querySelector('.nara-projects-table-row')).toBeNull();
+  });
+
+  it('walks the device\'s folders, makes a new one, and adds it as a project', async () => {
+    const folders: Record<string, string[]> = { '/Users/dev': ['Work'], '/Users/dev/Work': [], '/Users/dev/Work/fresh': [] };
+    const list = vi.spyOn(api, 'listRunnerDirectory').mockImplementation(async (_deviceId, path) => {
+      const resolved = path === '~' ? '/Users/dev' : path;
+      return {
+        path: resolved,
+        parent: resolved === '/Users/dev' ? '/Users' : resolved.slice(0, resolved.lastIndexOf('/')),
+        entries: (folders[resolved] ?? []).map((name) => ({ name, path: `${resolved}/${name}` })),
+      };
+    });
+    const mkdir = vi.spyOn(api, 'createRunnerDirectory').mockImplementation(async (_deviceId, path) => path);
+    const save = vi.spyOn(api, 'saveRunnerProject').mockResolvedValue({ dir: '/Users/dev/Work/fresh' });
+    const onCreated = vi.fn();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <NewProjectModal runners={RUNNERS} catalogs={CATALOGS} onClose={vi.fn()} onCreated={onCreated} />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    // Browsing starts in that device's home folder.
+    expect(list).toHaveBeenLastCalledWith('dev-mac', '~');
+    const option = (name: string) =>
+      [...container.querySelectorAll<HTMLElement>('.nara-new-project-folders [role="option"]')].find(
+        (row) => row.textContent === name,
+      );
+    await click(option('Work'));
+    expect(list).toHaveBeenLastCalledWith('dev-mac', '/Users/dev/Work');
+
+    await click(byLabel('New folder'));
+    const folderInput = container.querySelector<HTMLInputElement>('.nara-new-project-folder-form input')!;
+    type(folderInput, 'fresh');
+    await submit(folderInput.form);
+    expect(mkdir).toHaveBeenCalledWith('dev-mac', '/Users/dev/Work/fresh');
+    expect(list).toHaveBeenLastCalledWith('dev-mac', '/Users/dev/Work/fresh');
+
+    type(container.querySelector<HTMLInputElement>('.nara-new-project-name')!, ' Fresh start ');
+    const add = container.querySelector<HTMLButtonElement>('.nara-action-modal-footer .nara-btn-primary')!;
+    expect(add.textContent).toBe('Add “fresh”');
+    await click(add);
+    expect(save).toHaveBeenCalledWith('dev-mac', { dir: '/Users/dev/Work/fresh', create: true, name: 'Fresh start' });
+    expect(onCreated).toHaveBeenCalledWith('dev-mac::/Users/dev/Work/fresh', 'dev-mac');
+  });
+});
