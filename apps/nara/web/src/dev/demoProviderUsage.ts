@@ -60,6 +60,46 @@ const PROVIDERS: Record<string, Record<string, unknown>[]> = {
   ],
 };
 
+const ANTIGRAVITY = {
+  key: '_root__cindy-antigravity-acp:agy',
+  providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+};
+
+/** Remaining % of: Gemini weekly, Gemini 5h, Claude/GPT weekly, Claude/GPT 5h. */
+function antigravityMember(
+  id: string,
+  identity: string,
+  now: number,
+  remaining: [number, number, number, number],
+  running: number,
+): Record<string, unknown> {
+  const window = (label: string, left: number, minutes: number, resetIn: number | null) => ({
+    label,
+    remainingPercent: left,
+    windowMinutes: minutes,
+    ...(resetIn !== null ? { resetsAt: now + resetIn } : {}),
+  });
+  return {
+    id,
+    identity,
+    paused: false,
+    running,
+    status: 'ready',
+    plan: 'Google AI Ultra',
+    usage: {
+      plugin: {
+        updatedAt: now - 3 * MIN,
+        windows: [
+          window('Gemini Models · weekly', remaining[0], 10_080, 5 * DAY + 2 * HOUR),
+          window('Gemini Models · 5h', remaining[1], 300, 3 * HOUR + 10 * MIN),
+          window('Claude and GPT models · weekly', remaining[2], 10_080, remaining[2] < 100 ? 6 * DAY : null),
+          window('Claude and GPT models · 5h', remaining[3], 300, remaining[3] < 100 ? 4 * HOUR : null),
+        ],
+      },
+    },
+  };
+}
+
 function claudeWork(now: number, running: number): Record<string, unknown> {
   return {
     id: 'default',
@@ -87,6 +127,28 @@ function claudeWork(now: number, running: number): Record<string, unknown> {
 function demoInvoke(now: number): UsageInvoke {
   return async (deviceId, channel, args) => {
     const request = (args[0] ?? {}) as { providerId?: string };
+    if (channel === 'maker:list-plugin-engines' && deviceId === 'runner-studio') {
+      return [
+        {
+          key: ANTIGRAVITY.key,
+          providerId: ANTIGRAVITY.providerId,
+          name: 'Google Gemini',
+          reportsUsage: true,
+          availability: { state: 'available' },
+          accounts: { methods: [{ id: 'google', kind: 'browser' }] },
+        },
+      ];
+    }
+    if (channel === 'maker:subscription-accounts' && request.providerId === ANTIGRAVITY.providerId) {
+      return {
+        providerId: ANTIGRAVITY.providerId,
+        configured: true,
+        accounts: [
+          antigravityMember('default', 'gemini@acme.dev', now, [96, 94, 100, 100], 2),
+          antigravityMember('cindy-demo-agy-2', 'research@acme.dev', now, [72, 41, 88, 100], 0),
+        ],
+      };
+    }
     if (channel === 'maker:subscription-accounts') {
       if (request.providerId === 'anthropic' && deviceId === 'runner-studio') {
         return {

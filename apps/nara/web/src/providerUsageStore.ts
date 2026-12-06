@@ -20,7 +20,7 @@ import {
   type UsageAccount,
   type UsageOverview,
 } from './providerUsage';
-import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
+import { PLUGIN_ENGINE_LIST_FAILED, type ProviderUsageDeviceRead } from './net/providerUsageRead';
 
 export const USAGE_POLL_MS = 180_000;
 export const USAGE_OVERVIEW_POLL_MS = 300_000;
@@ -40,6 +40,7 @@ const USAGE_PUSH_CHANNELS: ReadonlySet<string> = new Set([
   'usage:xai-provider-rate-limit-changed',
   'subscription-accounts:changed',
   'maker:provider:changed',
+  'maker:plugin-engines:changed',
 ]);
 
 export function isUsagePushChannel(channel: string): boolean {
@@ -477,8 +478,9 @@ function withRetainedFailures(
 ): ProviderUsageDeviceRead {
   if (!previous || read.failedProviderIds.length === 0) return read;
   const failed = new Set(read.failedProviderIds);
+  const pluginsFailed = failed.has(PLUGIN_ENGINE_LIST_FAILED);
   const kept = previous.accounts
-    .filter((account) => failed.has(account.providerId))
+    .filter((account) => failed.has(account.providerId) || (pluginsFailed && account.family === 'plugin'))
     .map((account) => ({ ...account, lastSeenAtMs: account.lastSeenAtMs ?? previous.readAtMs }));
   return kept.length > 0 ? { ...read, accounts: [...read.accounts, ...kept] } : read;
 }

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { CircleAlert, CloudOff, Coins, LogOut, Monitor, RotateCcw, Sparkles, Wallet } from 'lucide-react';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { formatLocalizedList, formatLocalizedNumber, useI18n, type SupportedLocale } from '../i18n';
 import { modernLocaleOf } from '../i18n/locales';
@@ -138,9 +139,10 @@ function formatDay(isoDay: string, locale: SupportedLocale): string {
   }
 }
 
-function FamilyLogo({ family, brand }: { family: UsageFamily; brand: string }) {
+function FamilyLogo({ family, brand, providerId }: { family: UsageFamily; brand: string; providerId: string }) {
   if (family === 'claude') return <ModelBrandIcon kind="anthropic" size={15} />;
   if (family === 'codex') return <ModelBrandIcon kind="openai" size={15} />;
+  if (family === 'plugin' && isAntigravityProviderId(providerId)) return <ModelBrandIcon kind="antigravity" size={15} />;
   return <span className="nara-usage-monogram">{[...brand.trim()][0]?.toUpperCase() ?? '?'}</span>;
 }
 
@@ -191,6 +193,14 @@ function ResetCell({ resetsAtMs, nowMs, urgent }: { resetsAtMs: number | null; n
   );
 }
 
+/** "5h", "15m", "1d": the shortest exact unit; whole hours when the length is unknown. */
+function formatWindowLength(minutes: number, locale: SupportedLocale): string {
+  if (minutes <= 0) return formatUnit(1, 'hour', locale);
+  if (minutes % 1440 === 0) return formatUnit(minutes / 1440, 'day', locale);
+  if (minutes % 60 === 0) return formatUnit(minutes / 60, 'hour', locale);
+  return formatUnit(minutes, 'minute', locale);
+}
+
 function WindowRow({ window, nowMs }: { window: UsageWindow; nowMs: number }) {
   const { t, locale } = useI18n();
   const remaining = remainingPercent(window);
@@ -198,12 +208,12 @@ function WindowRow({ window, nowMs }: { window: UsageWindow; nowMs: number }) {
   const pace = evenPaceRemaining(window, nowMs);
   const name =
     window.kind === 'scoped'
-      ? (window.label ?? '')
+      ? (window.label ?? formatWindowLength(window.windowMinutes, locale))
       : window.kind === 'week'
         ? t('usage.window.week')
         : window.kind === 'month'
           ? t(window.label === 'code' ? 'usage.window.monthCode' : 'usage.window.month')
-          : formatUnit(Math.max(1, Math.round(window.windowMinutes / 60)), 'hour', locale);
+          : formatWindowLength(window.windowMinutes, locale);
   const percent = formatPercent(remaining, locale);
   return (
     <div className={`nara-usage-row ${level}`}>
@@ -227,6 +237,8 @@ function AccountCard({ account, nowMs }: { account: UsageAccount; nowMs: number 
   const { t, locale } = useI18n();
   const stale = account.lastSeenAtMs != null;
   const subtitle = [account.label, account.identity].filter(Boolean).join(' · ');
+  // A plugin limit that covers only some models names them, even once the other groups' windows lapse.
+  const grouped = account.windows.some((window) => window.group);
   const binding = bindingWindow(account);
   const level = binding ? usageLevel(remainingPercent(binding)) : 'normal';
   const statusText =
@@ -271,7 +283,7 @@ function AccountCard({ account, nowMs }: { account: UsageAccount; nowMs: number 
     <article className={`nara-usage-card ${stale ? 'stale' : ''}`} data-level={level}>
       <header className="nara-usage-card-head">
         <span className="nara-usage-logo" aria-hidden="true">
-          <FamilyLogo family={account.family} brand={account.brand} />
+          <FamilyLogo family={account.family} brand={account.brand} providerId={account.providerId} />
         </span>
         <div className="nara-usage-card-id">
           <div className="nara-usage-card-title">
@@ -301,8 +313,15 @@ function AccountCard({ account, nowMs }: { account: UsageAccount; nowMs: number 
 
       {account.windows.length > 0 ? (
         <div className="nara-usage-rows">
-          {account.windows.map((window) => (
-            <WindowRow key={window.id} window={window} nowMs={nowMs} />
+          {account.windows.map((window, index) => (
+            <Fragment key={window.id}>
+              {grouped && window.group && window.group !== account.windows[index - 1]?.group && (
+                <span className="nara-usage-group" title={window.group}>
+                  {window.group}
+                </span>
+              )}
+              <WindowRow window={window} nowMs={nowMs} />
+            </Fragment>
           ))}
         </div>
       ) : (
