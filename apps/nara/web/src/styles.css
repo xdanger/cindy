@@ -12548,6 +12548,18 @@ a.nara-pr-pop-check:focus-visible {
   min-width: 0;
 }
 
+.nara-usage-group {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-usage-group:not(:first-child) {
+  margin-top: 3px;
+}
+
 .nara-usage-card.stale .nara-usage-rows {
   opacity: 0.6;
 }

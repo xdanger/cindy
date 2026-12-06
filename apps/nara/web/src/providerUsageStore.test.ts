@@ -11,7 +11,7 @@
  * - 实测耗时：单独运行 < 1s。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
+import { PLUGIN_ENGINE_LIST_FAILED, type ProviderUsageDeviceRead } from './net/providerUsageRead';
 import type { UsageAccount, UsageOverview } from './providerUsage';
 import {
   ProviderUsageStore,
@@ -541,8 +541,37 @@ describe('ProviderUsageStore', () => {
     expect(store.getSnapshot().accounts).toMatchObject([{ lastSeenAtMs: firstReadAt }]);
   });
 
+  it('keeps plugin engine cards when the engine list cannot be read, and only those', async () => {
+    const { store, pending } = harness();
+    const plugin: UsageAccount = {
+      ...card('mac'),
+      id: 'mac:acp-plugin:agy',
+      family: 'plugin',
+      providerId: 'acp-plugin:agy',
+      accountKeys: ['plugin:agy|identity:a@x.io'],
+    };
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    for (const read of pending.splice(0)) {
+      read.resolve({ deviceId: 'mac', accounts: [card('mac'), plugin], failedProviderIds: [], readAtMs: Date.now() });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    const firstReadAt = Date.now();
+
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    for (const read of pending.splice(0)) {
+      read.resolve({ deviceId: 'mac', accounts: [], failedProviderIds: [PLUGIN_ENGINE_LIST_FAILED], readAtMs: Date.now() });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(store.getSnapshot().accounts.map((a) => [a.providerId, a.lastSeenAtMs])).toEqual([
+      ['acp-plugin:agy', firstReadAt],
+    ]);
+  });
+
   it('treats only quota and account-list pushes as change notifications', () => {
     expect(isUsagePushChannel('usage:claude-subscription-changed')).toBe(true);
+    expect(isUsagePushChannel('maker:plugin-engines:changed')).toBe(true);
     expect(isUsagePushChannel('subscription-accounts:changed')).toBe(true);
     // Per-turn cost and token ticks fire constantly and say nothing about remaining quota.
     expect(isUsagePushChannel('usage:message-turn-cost')).toBe(false);

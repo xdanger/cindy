@@ -24,7 +24,7 @@ import {
   usageLevel,
   type UsageAccount,
 } from '../providerUsage';
-import { readDeviceProviderUsage, type UsageInvoke } from './providerUsageRead';
+import { PLUGIN_ENGINE_LIST_FAILED, readDeviceProviderUsage, type UsageInvoke } from './providerUsageRead';
 
 const NOW = Date.UTC(2026, 11, 3, 12, 0, 0);
 const HOUR = 3_600_000;
@@ -42,7 +42,11 @@ const oauth = (id: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-function recorder(handler: (channel: string, args: unknown[]) => unknown): {
+/** Runners list no plugin engines unless a test is about them (`plugins: true`). */
+function recorder(
+  handler: (channel: string, args: unknown[]) => unknown,
+  { plugins = false }: { plugins?: boolean } = {},
+): {
   invoke: UsageInvoke;
   calls: Array<[string, unknown[]]>;
 } {
@@ -50,6 +54,7 @@ function recorder(handler: (channel: string, args: unknown[]) => unknown): {
   return {
     calls,
     invoke: async (_deviceId, channel, args) => {
+      if (!plugins && channel === 'maker:list-plugin-engines') return [];
       calls.push([channel, args]);
       return handler(channel, args);
     },
@@ -425,5 +430,277 @@ describe('parseUsageOverview', () => {
     ['a malformed answer', 'nope'],
   ])('reads %s as no overview', (_name, raw) => {
     expect(parseUsageOverview(raw)).toBeNull();
+  });
+});
+
+describe('plugin engine accounts (Antigravity and the like)', () => {
+  const AGY = { key: '_root__cindy-antigravity-acp:agy', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy' };
+  const engine = (extra: Record<string, unknown> = {}) => ({
+    ...AGY,
+    name: 'Google Gemini',
+    reportsUsage: true,
+    availability: { state: 'available' },
+    accounts: { methods: [{ id: 'google' }] },
+    ...extra,
+  });
+  const windows = (geminiWeekLeft: number) => [
+    { label: 'Gemini Models · weekly', remainingPercent: geminiWeekLeft, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 },
+    { label: 'Gemini Models · 5h', remainingPercent: 96, resetsAt: NOW + 3 * HOUR, windowMinutes: 300 },
+    { label: 'Claude and GPT models · weekly', remainingPercent: 100, windowMinutes: 10_080 },
+    { label: 'Claude and GPT models · 5h', remainingPercent: 100, windowMinutes: 300 },
+    { label: 'Old · 5h', remainingPercent: 0, resetsAt: NOW - HOUR, windowMinutes: 300 },
+  ];
+  const member = (id: string, identity: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    identity,
+    paused: false,
+    running: 0,
+    status: 'ready',
+    plan: 'Google AI Ultra',
+    usage: { plugin: { updatedAt: NOW - 60_000, windows: windows(90) } },
+    ...extra,
+  });
+  const agyPool = (accounts: Record<string, unknown>[]) => ({ providerId: AGY.providerId, configured: true, accounts });
+
+  it('lists every signed-in account of the engine pool, grouped by the models each limit covers', async () => {
+    const { invoke, calls } = recorder((channel) => {
+      if (channel === 'maker:list-plugin-engines') return [engine()];
+      if (channel === 'maker:subscription-accounts') {
+        return agyPool([
+          member('default', 'alex@example.com', { running: 2 }),
+          member('cindy-2', 'Sam@example.org'),
+          member('cindy-3', 'paused@example.org', { paused: true }),
+        ]);
+      }
+      throw notAllowed(channel);
+    }, { plugins: true });
+
+    const result = await read(invoke, []);
+
+    expect(calls).toEqual([
+      ['maker:list-plugin-engines', [{ includeIcons: false }]],
+      ['maker:subscription-accounts', [{ action: 'read', providerId: AGY.providerId }]],
+    ]);
+    expect(result.failedProviderIds).toEqual([]);
+    expect(result.accounts.map((a) => [a.id, a.identity, a.plan, a.running, a.brand, a.family])).toEqual([
+      [`mac:${AGY.providerId}`, 'alex@example.com', 'AI Ultra', 2, 'Antigravity', 'plugin'],
+      [`mac:${AGY.providerId}:account:cindy-2`, 'Sam@example.org', 'AI Ultra', 0, 'Antigravity', 'plugin'],
+    ]);
+    // Each group runs shortest window first; an expired window is dropped.
+    expect(result.accounts[0]!.windows.map((w) => [w.group, w.kind, w.usedPercent])).toEqual([
+      ['Gemini Models', 'session', 4],
+      ['Gemini Models', 'week', 10],
+      ['Claude and GPT models', 'session', 0],
+      ['Claude and GPT models', 'week', 0],
+    ]);
+    expect(result.accounts[0]!.updatedAtMs).toBe(NOW - 60_000);
+  });
+
+  it('reads an engine without accounts of its own once, and skips engines that cannot report', async () => {
+    const plain = { key: 'other:eng', providerId: 'acp-plugin:other:eng', name: 'Other' };
+    const { invoke, calls } = recorder((channel, args) => {
+      if (channel === 'maker:list-plugin-engines') {
+        return [
+          engine({ accounts: undefined, ...plain, reportsUsage: true }),
+          engine({ key: 'off:a', providerId: 'acp-plugin:off:a', suspended: true }),
+          engine({ key: 'mute:a', providerId: 'acp-plugin:mute:a', reportsUsage: false }),
+          engine({ key: 'gone:a', providerId: 'acp-plugin:gone:a', availability: { state: 'unavailable' } }),
+          engine({ key: 'agy~x', providerId: 'acp-plugin:agy~x', accountProviderOf: AGY.key, accounts: undefined }),
+        ];
+      }
+      if (channel === 'maker:get-plugin-engine-usage' && args[0] === plain.key) {
+        return { updatedAt: NOW, windows: [{ label: 'monthly', remainingPercent: 40, windowMinutes: 43_200 }] };
+      }
+      throw notAllowed(channel);
+    }, { plugins: true });
+
+    const result = await read(invoke, []);
+
+    expect(calls.map(([channel]) => channel)).toEqual(['maker:list-plugin-engines', 'maker:get-plugin-engine-usage']);
+    expect(result.accounts.map((a) => [a.brand, a.pooled, a.windows.map((w) => [w.kind, w.usedPercent])])).toEqual([
+      ['Other', false, [['month', 60]]],
+    ]);
+  });
+
+  it('marks the engines as failed when their list cannot be read, but not on a runner without the channel', async () => {
+    const failing = await read(
+      recorder((channel) => {
+        if (channel === 'maker:list-plugin-engines') throw new Error('[TIMEOUT] slow');
+        throw notAllowed(channel);
+      }, { plugins: true }).invoke,
+      [],
+    );
+    expect(failing.failedProviderIds).toEqual([PLUGIN_ENGINE_LIST_FAILED]);
+
+    const old = await read(recorder((channel) => Promise.reject(notAllowed(channel)), { plugins: true }).invoke, []);
+    expect(old.failedProviderIds).toEqual([]);
+  });
+
+  it('merges one login signed in on two computers, never two logins or two plugins', async () => {
+    const answer = (accounts: Record<string, unknown>[], key = AGY.key, providerId = AGY.providerId) =>
+      recorder((channel) => {
+        if (channel === 'maker:list-plugin-engines') return [engine({ key, providerId })];
+        if (channel === 'maker:subscription-accounts') return { providerId, configured: true, accounts };
+        throw notAllowed(channel);
+      }, { plugins: true }).invoke;
+    const mac = await read(answer([member('default', 'alex@example.com')]), [], 'mac');
+    const mini = await read(answer([member('default', 'ALEX@example.com'), member('cindy-2', 'sam@example.org')]), [], 'mini');
+    const other = await read(
+      answer([member('default', 'alex@example.com')], 'other:agy', 'acp-plugin:other:agy'),
+      [],
+      'mini',
+    );
+
+    const merged = mergeUsageAccounts([...mac.accounts, ...mini.accounts, ...other.accounts]);
+
+    expect(merged.map((a) => [a.providerId, a.identity, a.devices.map((d) => d.id)])).toEqual([
+      [AGY.providerId, 'alex@example.com', ['mac', 'mini']],
+      [AGY.providerId, 'sam@example.org', ['mini']],
+      ['acp-plugin:other:agy', 'alex@example.com', ['mini']],
+    ]);
+    expect(groupUsageAccounts(merged).map((group) => group.family)).toEqual(['plugin']);
+  });
+
+  it('reads an account taken out into its own provider, and knows it is the same login elsewhere', async () => {
+    const detached = { key: `${AGY.key}~s1`, providerId: `${AGY.providerId}~s1` };
+    const mac = await read(
+      recorder((channel, args) => {
+        if (channel === 'maker:list-plugin-engines') return [engine(), engine({ ...detached, accountProviderOf: AGY.key })];
+        if (channel === 'maker:subscription-accounts') {
+          const { providerId } = args[0] as { providerId: string };
+          return providerId === AGY.providerId
+            ? agyPool([member('default', 'a@x.io')])
+            : { providerId, configured: true, accounts: [member('cindy-2', 'sam@example.org')] };
+        }
+        throw notAllowed(channel);
+      }, { plugins: true }).invoke,
+      [],
+      'mac',
+    );
+    expect(mac.accounts.map((a) => [a.providerId, a.identity])).toEqual([
+      [AGY.providerId, 'a@x.io'],
+      [detached.providerId, 'sam@example.org'],
+    ]);
+
+    const mini = await read(
+      recorder((channel) => {
+        if (channel === 'maker:list-plugin-engines') return [engine()];
+        if (channel === 'maker:subscription-accounts') return agyPool([member('default', 'sam@example.org')]);
+        throw notAllowed(channel);
+      }, { plugins: true }).invoke,
+      [],
+      'mini',
+    );
+    const merged = mergeUsageAccounts([...mac.accounts, ...mini.accounts]);
+    expect(merged.map((a) => [a.identity, a.devices.map((d) => d.id)])).toEqual([
+      ['a@x.io', ['mac']],
+      ['sam@example.org', ['mac', 'mini']],
+    ]);
+  });
+
+  it('matches plugin logins by the runner fingerprint before the shown name', async () => {
+    const pool = (accounts: Record<string, unknown>[]) =>
+      recorder((channel) => {
+        if (channel === 'maker:list-plugin-engines') return [engine()];
+        if (channel === 'maker:subscription-accounts') return agyPool(accounts);
+        throw notAllowed(channel);
+      }, { plugins: true }).invoke;
+    const mac = await read(pool([member('default', 'Work', { accountKey: 'fp-a' })]), [], 'mac');
+    const mini = await read(
+      pool([member('default', 'Work', { accountKey: 'fp-b' }), member('cindy-2', '', { accountKey: 'fp-a' })]),
+      [],
+      'mini',
+    );
+
+    const merged = mergeUsageAccounts([...mac.accounts, ...mini.accounts]);
+
+    expect(merged.map((a) => a.devices.map((d) => d.id))).toEqual([['mac', 'mini'], ['mini']]);
+  });
+
+  it('falls back to the engine reading on a runner that cannot read plugin account pools', async () => {
+    const { invoke, calls } = recorder((channel) => {
+      if (channel === 'maker:list-plugin-engines') return [engine()];
+      if (channel === 'maker:subscription-accounts') {
+        throw Object.assign(new Error('[INVALID_PARAMS] provider'), { code: 'INVALID_PARAMS' });
+      }
+      if (channel === 'maker:get-plugin-engine-usage') return { updatedAt: NOW, windows: windows(70) };
+      throw notAllowed(channel);
+    }, { plugins: true });
+
+    const result = await read(invoke, []);
+
+    expect(calls.map(([channel]) => channel)).toEqual([
+      'maker:list-plugin-engines',
+      'maker:subscription-accounts',
+      'maker:get-plugin-engine-usage',
+    ]);
+    expect(result.failedProviderIds).toEqual([]);
+    expect(result.accounts.map((a) => [a.brand, a.pooled, a.windows.length])).toEqual([['Antigravity', false, 4]]);
+  });
+
+  it('never merges plugin readings on matching windows alone, even of one engine', async () => {
+    const single = (key: string) =>
+      recorder((channel) => {
+        if (channel === 'maker:list-plugin-engines') {
+          return [engine({ key, providerId: `acp-plugin:${key}`, accounts: undefined })];
+        }
+        if (channel === 'maker:get-plugin-engine-usage') return { updatedAt: NOW, windows: windows(70) };
+        throw notAllowed(channel);
+      }, { plugins: true }).invoke;
+    const mac = await read(single('one:a'), [], 'mac');
+    const mini = await read(single('two:b'), [], 'mini');
+    const pc = await read(single('one:a'), [], 'pc');
+
+    expect(mergeUsageAccounts([...mac.accounts, ...mini.accounts, ...pc.accounts])).toHaveLength(3);
+  });
+
+  it('lets the runner fingerprint match one login across plugin installs, and keeps one pool\'s logins apart', async () => {
+    const pool = (key: string, accounts: Record<string, unknown>[]) =>
+      recorder((channel) => {
+        // No sign-in methods: the pool still describes the original login.
+        if (channel === 'maker:list-plugin-engines') {
+          return [engine({ key, providerId: `acp-plugin:${key}`, accounts: { methods: [] } })];
+        }
+        if (channel === 'maker:subscription-accounts') return { providerId: `acp-plugin:${key}`, configured: true, accounts };
+        throw notAllowed(channel);
+      }, { plugins: true }).invoke;
+    const mac = await read(pool('_root__agy:agy', [member('default', 'Alex', { accountKey: 'fp-a' })]), [], 'mac');
+    const mini = await read(
+      pool('_local__agy:agy', [member('default', 'alex@example.com', { accountKey: 'fp-a' }), member('cindy-2', 'Alex')]),
+      [],
+      'mini',
+    );
+    const twins = await read(pool('_root__agy:agy', [member('default', 'Work'), member('cindy-2', 'Work')]), [], 'pc');
+    const otherWork = await read(pool('_root__agy:agy', [member('default', 'Work @ Home')]), [], 'laptop');
+    const otherWork2 = await read(pool('_root__agy:agy', [member('default', 'Work @ Home')]), [], 'studio');
+
+    const merged = mergeUsageAccounts([...mac.accounts, ...mini.accounts, ...twins.accounts, ...otherWork.accounts, ...otherWork2.accounts]);
+
+    // A shown name is not a login, even one with an "@" in it.
+    expect(merged.map((a) => a.devices.map((d) => d.id))).toEqual([
+      ['mac', 'mini'],
+      ['mini'],
+      ['pc'],
+      ['pc'],
+      ['laptop'],
+      ['studio'],
+    ]);
+  });
+
+  it('falls back to the engine reading when an older runner cannot find the plugin pool', async () => {
+    const result = await read(
+      recorder((channel) => {
+        if (channel === 'maker:list-plugin-engines') return [engine()];
+        if (channel === 'maker:subscription-accounts') throw new Error('[IPC_ERROR] Account not found');
+        if (channel === 'maker:get-plugin-engine-usage') {
+          return { updatedAt: NOW, windows: [{ label: 'Gemini Models · daily', remainingPercent: 50, resetsAt: NOW + HOUR }] };
+        }
+        throw notAllowed(channel);
+      }, { plugins: true }).invoke,
+      [],
+    );
+
+    expect(result.failedProviderIds).toEqual([]);
+    expect(result.accounts[0]!.windows).toMatchObject([{ kind: 'scoped', label: null, windowMinutes: 1440, group: 'Gemini Models' }]);
   });
 });
