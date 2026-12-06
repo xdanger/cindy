@@ -5,24 +5,78 @@
 import type { BinarySocket } from '@cindy/agent-net/portable';
 import type { WsLike } from '@cindy/device-link';
 
+/**
+ * HTTP timeout for Device Link `/proxy/ws-ticket` minting (`DeviceLinkClient` arms its WebSocket
+ * handshake timer only after `openProxiedDeviceLinkWebSocket` resolves, so 20s gives slow weak
+ * links a full HTTP budget without letting blackholed fetches wedge reconnect indefinitely).
+ */
+export const WS_TICKET_TIMEOUT_MS = 20_000;
+/**
+ * `PortableUplink.open()` enforces a 10s total handshake timer starting as soon as
+ * `createProxiedBinarySocket()` returns and calls `wrapper.close()` (which aborts the ticket
+ * fetch) on expiry. Match that 10s ceiling so slow 7-9s tickets can still complete their upgrade
+ * while standalone callers still have a hard bound.
+ */
+export const AGENT_NET_WS_TICKET_TIMEOUT_MS = 10_000;
+
 async function plantWsTicket(
   authorization: string,
   service: 'device-link' | 'agent-net',
+  opts?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<string | null> {
-  const res = await fetch('/proxy/ws-ticket', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ authorization, service }),
-  });
-  if (!res.ok) {
-    throw new Error(`WS_TICKET_${res.status}`);
+  const defaultTimeoutMs =
+    service === 'agent-net' ? AGENT_NET_WS_TICKET_TIMEOUT_MS : WS_TICKET_TIMEOUT_MS;
+  const timeoutMs = opts?.timeoutMs ?? defaultTimeoutMs;
+  const external = opts?.signal;
+  if (external?.aborted) {
+    throw new Error('WS_TICKET_ABORTED');
+  }
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const onExternalAbort = () => controller?.abort();
+  if (external && controller) {
+    external.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  if (controller && timeoutMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
   }
   try {
-    const data = (await res.json()) as { ticketId?: unknown };
-    return typeof data?.ticketId === 'string' && data.ticketId ? data.ticketId : null;
-  } catch {
-    return null;
+    const res = await fetch('/proxy/ws-ticket', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ authorization, service }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) {
+      throw new Error(`WS_TICKET_${res.status}`);
+    }
+    try {
+      const data = (await res.json()) as { ticketId?: unknown };
+      return typeof data?.ticketId === 'string' && data.ticketId ? data.ticketId : null;
+    } catch (jsonError) {
+      if (timedOut || external?.aborted || controller?.signal.aborted) {
+        throw jsonError;
+      }
+      return null;
+    }
+  } catch (error) {
+    if (timedOut) {
+      throw new Error('WS_TICKET_TIMEOUT');
+    }
+    if (external?.aborted) {
+      throw new Error('WS_TICKET_ABORTED');
+    }
+    throw error;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (external && controller) {
+      external.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -47,6 +101,7 @@ export function createProxiedBinarySocket(wsUrl: string, headers: Record<string,
   let closed = false;
   let readyState = 0; // CONNECTING
   const pendingSends: Array<string | Uint8Array> = [];
+  const ticketAbort = typeof AbortController === 'function' ? new AbortController() : null;
 
   const wrapper: BinarySocket = {
     get readyState() {
@@ -75,6 +130,7 @@ export function createProxiedBinarySocket(wsUrl: string, headers: Record<string,
       closed = true;
       readyState = 3;
       pendingSends.length = 0;
+      ticketAbort?.abort();
       try {
         inner?.close();
       } catch {
@@ -86,7 +142,9 @@ export function createProxiedBinarySocket(wsUrl: string, headers: Record<string,
   const authHeader = headers.authorization ?? headers.Authorization ?? '';
   void (async () => {
     try {
-      const ticketId = await plantWsTicket(authHeader, 'agent-net');
+      const ticketId = await plantWsTicket(authHeader, 'agent-net', {
+        signal: ticketAbort?.signal,
+      });
       if (closed) return;
       const ws = new WebSocket(appendWsTicketQuery(wsUrl, ticketId));
       ws.binaryType = 'arraybuffer';
@@ -130,12 +188,21 @@ export function createProxiedBinarySocket(wsUrl: string, headers: Record<string,
 export async function openProxiedDeviceLinkWebSocket(
   wsUrl: string,
   headers?: Record<string, string>,
-  opts?: { beforeOpen?: () => void },
+  opts?: { beforeOpen?: () => void; signal?: AbortSignal; timeoutMs?: number },
 ): Promise<WsLike> {
+  if (opts?.signal?.aborted) {
+    throw new Error('WS_TICKET_ABORTED');
+  }
   const authHeader = headers?.authorization ?? headers?.Authorization ?? '';
   let ticketId: string | null = null;
   if (authHeader) {
-    ticketId = await plantWsTicket(authHeader, 'device-link');
+    ticketId = await plantWsTicket(authHeader, 'device-link', {
+      signal: opts?.signal,
+      timeoutMs: opts?.timeoutMs,
+    });
+  }
+  if (opts?.signal?.aborted) {
+    throw new Error('WS_TICKET_ABORTED');
   }
   opts?.beforeOpen?.();
   const ws = new WebSocket(appendWsTicketQuery(wsUrl, ticketId));

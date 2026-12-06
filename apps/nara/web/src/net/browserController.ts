@@ -66,7 +66,7 @@ import {
   uploadExtForName,
   type NaraSerializedAttachment,
 } from '../attachments';
-import type { BrowserAuth } from './browserAuth';
+import { AUTH_REQUEST_TIMEOUT_MS, type BrowserAuth } from './browserAuth';
 import {
   MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,
   buildRemoteThumbCacheKey,
@@ -170,10 +170,10 @@ const LINK_OPEN_BUDGET_MS = 30_000;
 const MAX_AGENT_NET_SESSION_DROP_RETRIES = 2;
 /**
  * Bounded wait for Agent-Net's scheduled redial after a stale session drops mid-handshake
- * (well above REDIAL_FIRST_MS 1s + Noise/session handshake, while preventing a silently-vanished
- * runner from stalling `syncAllDetailed()` for the full 30s link-open budget).
+ * (covers REDIAL_FIRST_MS 1s + 9.5s Noise handshake + session attach, while preventing a
+ * silently-vanished runner from stalling `syncAllDetailed()` for the full 30s link-open budget).
  */
-const AGENT_NET_SESSION_DROP_RECOVERY_WAIT_MS = 6_000;
+const AGENT_NET_SESSION_DROP_RECOVERY_WAIT_MS = 11_000;
 
 function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work;
@@ -239,7 +239,20 @@ const CONTROLLER_CAPABILITIES = [
 ];
 
 const AGENT_NET_NODE_SENTINEL_TOKEN = 'agent-net-browser-node';
-const LEGACY_FALLBACK_TOKEN_TIMEOUT_MS = 15_000;
+/** Covers initial `/api/auth/refresh` plus one rotated-token retry in `BrowserAuth.refreshAccessToken()`. */
+const AUTH_TOKEN_WAIT_TIMEOUT_MS = AUTH_REQUEST_TIMEOUT_MS * 2;
+const LEGACY_FALLBACK_TOKEN_TIMEOUT_MS = AUTH_TOKEN_WAIT_TIMEOUT_MS;
+/**
+ * Default timeout for control-plane official HTTP calls (including `/api/device-link/devices`
+ * and `/api/agent-net/enroll`). Sized for slow weak-network downloads of large device rosters
+ * (~20-30 KB over 4 KB/s + cross-border RTT).
+ */
+const OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS = 18_000;
+/**
+ * Timeout for Agent-Net signed `/directory` reads. Matches `PortableAgentNetClient.request()`'s
+ * internal 10s ceiling (up from 8s so callers never abort prematurely before the client's own cap).
+ */
+const DIRECTORY_FETCH_TIMEOUT_MS = 10_000;
 
 let compiledCorePromise: Promise<WebAssembly.Module> | null = null;
 
@@ -794,6 +807,61 @@ export class BrowserNaraController {
     return `${window.location.origin}/proxy/${this.auth.getRegion()}/${service}`;
   }
 
+  /**
+   * Bounds caller waiting on `BrowserAuth` token reads/refreshes without aborting the underlying
+   * `/api/auth/refresh` HTTP request, so a late rotated refresh token can still persist safely.
+   */
+  private awaitBoundedToken(
+    work: Promise<string | null>,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    }
+    return new Promise<string | null>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(signal!.reason ?? new DOMException('Aborted', 'AbortError'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(
+          Object.assign(new Error('Authentication request timed out'), {
+            code: 'REQUEST_TIMEOUT',
+          }),
+        );
+      }, AUTH_TOKEN_WAIT_TIMEOUT_MS);
+      work.then(
+        (token) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(token);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        },
+      );
+    });
+  }
+
   private async officialFetch<T>(
     service: 'device-link' | 'agent-net',
     apiPath: string,
@@ -809,7 +877,7 @@ export class BrowserNaraController {
     const baseUrl = this.proxyBase(service);
     const makeRequest = async (token: string) => {
       opts.assertCurrent?.();
-      const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? 12_000);
+      const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS);
       const signal = opts.signal ? AbortSignal.any([timeoutSignal, opts.signal]) : timeoutSignal;
       return fetch(`${baseUrl}${apiPath}`, {
         method: opts.method ?? 'GET',
@@ -823,7 +891,7 @@ export class BrowserNaraController {
       });
     };
 
-    let token = await this.auth.getAccessToken();
+    let token = await this.awaitBoundedToken(this.auth.getAccessToken(), opts.signal);
     opts.assertCurrent?.();
     if (!token) {
       throw Object.assign(new Error(translateRuntime('runtime.errNotSignedIn')), {
@@ -834,7 +902,7 @@ export class BrowserNaraController {
     let response = await makeRequest(token);
     opts.assertCurrent?.();
     if (response.status === 401) {
-      token = await this.auth.refreshAccessToken();
+      token = await this.awaitBoundedToken(this.auth.refreshAccessToken(), opts.signal);
       opts.assertCurrent?.();
       if (!token) {
         throw Object.assign(new Error(translateRuntime('runtime.errSessionExpired')), {
@@ -987,7 +1055,7 @@ export class BrowserNaraController {
             reportRevocation: true,
             ...(forceRejoin ? { rejoin: true } : {}),
           },
-          timeoutMs: 12_000,
+          timeoutMs: OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS,
           signal: opts?.signal,
           assertCurrent,
         },
@@ -1284,7 +1352,7 @@ export class BrowserNaraController {
       transferCodec: browserTransferCodec,
       peerResetReadRetry: true,
       peerFailurePolicy: 'isolate-peer',
-      timing: { pingIntervalMs: 15_000 },
+      timing: { pingIntervalMs: 15_000, getTokenTimeoutMs: AUTH_TOKEN_WAIT_TIMEOUT_MS },
       logger: {
         debug: () => undefined,
         info: (...args) => this.log('info', args.map(String).join(' ')),
@@ -2933,7 +3001,7 @@ export class BrowserNaraController {
         }),
       agentNetDirectoryExpected
         ? this.agentNetApi!
-            .directory(AbortSignal.timeout(8_000))
+            .directory(AbortSignal.timeout(DIRECTORY_FETCH_TIMEOUT_MS))
             .then((directory) => ({ ok: true as const, directory, revoked: false as const }))
             .catch((error) => {
               const code =
@@ -3256,7 +3324,7 @@ export class BrowserNaraController {
     }
 
     let v2Updated = false;
-    const directory = await api.directory(AbortSignal.timeout(8_000));
+    const directory = await api.directory(AbortSignal.timeout(DIRECTORY_FETCH_TIMEOUT_MS));
     assertCurrent();
     if (directory.some((entry) => entry.certificate.deviceId === id)) {
       try {
@@ -5606,7 +5674,7 @@ export class BrowserNaraController {
     let flight = this.directoryDiscoveryInFlight;
     if (!flight) {
       const runDirectoryOnce = async (): Promise<boolean> => {
-        const directory = await api.directory(AbortSignal.timeout(8_000));
+        const directory = await api.directory(AbortSignal.timeout(DIRECTORY_FETCH_TIMEOUT_MS));
         if (this.startGeneration !== startGen) return false;
         for (const entry of directory) {
           if (verifyAgentNetCertificate(rootKey, entry.certificate)) {

@@ -1565,7 +1565,7 @@ async function handleProxyRequestInner(
           method: 'GET',
           headers: { authorization: authHeader, accept: 'application/json' },
           redirect: 'manual',
-          signal: AbortSignal.timeout(5_000),
+          signal: AbortSignal.timeout(8_000),
         });
         if (verifyRes.status === 401 || verifyRes.status === 403) {
           return jsonResponse(401, { error: 'Invalid or expired account token' });
@@ -1779,7 +1779,7 @@ async function handleProxyRequestInner(
           method: 'GET',
           headers: { authorization: authHeader, accept: 'application/json' },
           redirect: 'manual',
-          signal: AbortSignal.timeout(5_000),
+          signal: AbortSignal.timeout(8_000),
         });
         if (verifyRes.status === 401 || verifyRes.status === 403) {
           return jsonResponse(401, { error: 'Invalid or expired account token' });

@@ -6424,7 +6424,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(hubInvokeSpy).toHaveBeenCalledWith(
         'rejoinDevice',
         [{ region: 'cn', userId: 'user-a' }],
-        undefined,
+        { timeoutMs: 109_000 },
       );
 
       // If `device-removed` arrives while `syncFromLeader()` is in flight (before a mirror exists),

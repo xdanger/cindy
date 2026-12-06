@@ -26,6 +26,12 @@ const STORAGE_DEVICE_ID = 'nara_browser_device_id_v1';
 const STORAGE_REGION = 'nara_region_v1';
 const STORAGE_SESSION_PREFIX = 'nara_auth_session_v1_';
 const BROWSER_AUTH_TIMEOUT_MS = 5 * 60_000;
+/**
+ * Per-request HTTP timeout for Cindy auth API calls (SSO discovery, token refresh, code exchange).
+ * Sized above the 15s desktop default so slow cross-border or satellite Wi-Fi links finish TLS +
+ * JSON round-trips instead of failing prematurely, while staying below TabSyncHub's 35s RPC limit.
+ */
+export const AUTH_REQUEST_TIMEOUT_MS = 25_000;
 
 export const REGION_PUBLIC_ENDPOINTS: Readonly<
   Record<
@@ -254,6 +260,7 @@ export class BrowserAuth {
       deviceId: this.deviceId,
       clientType: 'desktop',
       locale: locale ?? (region === 'cn' ? 'zh-CN' : 'en-US'),
+      timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
       fetch: createBrowserAuthFetch(),
     });
   }

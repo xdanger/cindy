@@ -65,7 +65,7 @@ import {
   type NaraPersistImageRef,
   type NaraSerializedAttachment,
 } from '../attachments';
-import { BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
+import { AUTH_REQUEST_TIMEOUT_MS, BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
 import {
   beginModelNameCacheSignOut,
   clearAllScopedModelNameCache,
@@ -322,6 +322,23 @@ const THREAD_PREFETCH_WARMUP_FALLBACK_DELAY_MS = 300;
 
 const ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS =
   (resolveRemoteInvokeTimeoutMs(RICH_ANSWER_CALL_CHANNEL) ?? 330_000) + 15_000;
+/**
+ * Standby-tab RPC budgets sized above the leader's sequential weak-network deadlines so follower
+ * tabs do not discard valid in-flight leader work at TabSyncHub's 35s default.
+ */
+const DISCOVER_SSO_RPC_TIMEOUT_MS = AUTH_REQUEST_TIMEOUT_MS * 2 + 5_000;
+// `BrowserAuth.refreshAccessToken()` may retry once if another tab rotates the stored token.
+const REFRESH_WITH_ROTATION_RETRY_MS = AUTH_REQUEST_TIMEOUT_MS * 2;
+const OFFICIAL_FETCH_WITH_REFRESH_MS = 18_000 * 2 + REFRESH_WITH_ROTATION_RETRY_MS;
+const LIST_RUNNERS_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 5_000;
+// Directory read (with 401 refresh + rotation retry) + 30s link open + 30s runner invoke + slack.
+const LIST_SCHEDULES_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 30_000 + 30_000 + 5_000;
+// Also covers sequential Buddy session hydration (`local-db:sessions:get-many`) after `sessions:list`.
+const LIST_THREADS_RPC_TIMEOUT_MS = LIST_SCHEDULES_RPC_TIMEOUT_MS + 30_000;
+// Cold enrollment (with 401 refresh + rotation retry) + 10s directory + 10s Agent-Net PATCH + 18s Device-Link PATCH + slack.
+const RENAME_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 5_000;
+// Device-Link rejoin (with 401 refresh + rotation retry) + 18s Agent-Net enrollment + slack.
+const REJOIN_DEVICE_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 18_000 + 5_000;
 
 /**
  * Refusals the device raises before it resolves or runs the tool (see Desktop's
@@ -3737,6 +3754,7 @@ export class BrowserNaraRuntime {
   discoverSso(org: string): Promise<SsoDiscovery> {
     return this.runOrProxy('discoverSso', [org], () => this.auth.discoverSso(org), {
       retryOnFailover: true,
+      timeoutMs: DISCOVER_SSO_RPC_TIMEOUT_MS,
     });
   }
 
@@ -4419,6 +4437,7 @@ export class BrowserNaraRuntime {
             ),
           {
             retryOnFailover: true,
+            timeoutMs: LIST_THREADS_RPC_TIMEOUT_MS,
             onAttempt: (prov) => {
               attemptProvenance = prov;
             },
@@ -7588,7 +7607,7 @@ export class BrowserNaraRuntime {
           }
         }
       },
-      { retryOnFailover: true },
+      { retryOnFailover: true, timeoutMs: LIST_SCHEDULES_RPC_TIMEOUT_MS },
     );
   }
 
@@ -7642,7 +7661,7 @@ export class BrowserNaraRuntime {
         }
         return full;
       },
-      { retryOnFailover: true },
+      { retryOnFailover: true, timeoutMs: LIST_SCHEDULES_RPC_TIMEOUT_MS },
     );
   }
 
@@ -8020,7 +8039,7 @@ export class BrowserNaraRuntime {
           ...(interruptedBySuspend ? { interruptedBySuspend: true } : {}),
         };
       },
-      { retryOnFailover: true },
+      { retryOnFailover: true, timeoutMs: LIST_RUNNERS_RPC_TIMEOUT_MS },
     );
   }
 
@@ -8045,8 +8064,11 @@ export class BrowserNaraRuntime {
     }
     if (this.getTabLeadership() !== 'leader') {
       if (this.tabHub.hasChannel()) {
-        return this.runOrProxy('rejoinDevice', [initiatingScope], () =>
-          this.rejoinDevice(initiatingScope, opts),
+        return this.runOrProxy(
+          'rejoinDevice',
+          [initiatingScope],
+          () => this.rejoinDevice(initiatingScope, opts),
+          { timeoutMs: REJOIN_DEVICE_RPC_TIMEOUT_MS },
         );
       }
       throw Object.assign(new Error('Switch to the active tab to rejoin this device'), {
@@ -8069,8 +8091,11 @@ export class BrowserNaraRuntime {
   async renameRunner(deviceId: string, name: string): Promise<{ deviceId: string; name: string }> {
     if (this.getTabLeadership() !== 'leader') {
       if (this.tabHub.hasChannel()) {
-        return this.runOrProxy('renameRunner', [deviceId, name], () =>
-          this.renameRunner(deviceId, name),
+        return this.runOrProxy(
+          'renameRunner',
+          [deviceId, name],
+          () => this.renameRunner(deviceId, name),
+          { timeoutMs: RENAME_RUNNER_RPC_TIMEOUT_MS },
         );
       }
       throw Object.assign(new Error('Switch to the active tab to rename devices'), { code: 'STANDBY_TAB' });

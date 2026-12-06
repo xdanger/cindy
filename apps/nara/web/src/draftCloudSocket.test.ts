@@ -1502,4 +1502,224 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
       { timeout: 3_000 },
     );
   });
+
+  // Basis: Blackholed `/proxy/ws-ticket` fetches or half-open WebSocket upgrades on weak networks
+  // previously left `DraftCloudSocket` stuck in `connecting = true` forever and triggered spurious
+  // `forceRefresh` OAuth calls on timeout.
+  // Coverage gap: Prior DraftCloudSocket tests never exercised ticket timeout, connect timeout, or
+  // close-time abort of an in-flight ticket fetch.
+  // Minimal failing input: fetch hangs until aborted, then WebSocket stays CONNECTING past timeout.
+  // Tier: unit
+  it('recovers from hanging ws-ticket and WebSocket connect timeouts without forcing OAuth refresh', async () => {
+    vi.useFakeTimers();
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const scope = 'cn:u-timeout';
+      const threadScope = 'cn:u-timeout:thread';
+      const ntStore = new NewThreadDraftStore({
+        tabId: 'tab-timeout',
+        channelName: 'nt-timeout-test',
+        disableIndexedDb: true,
+      });
+      const tdStore = new ThreadDraftSyncStore({
+        tabId: 'tab-timeout',
+        channelName: 'td-timeout-test',
+      });
+      const refreshFlags: boolean[] = [];
+      const authProvider = async (opts?: { forceRefresh?: boolean }) => {
+        refreshFlags.push(Boolean(opts?.forceRefresh));
+        return {
+          token: 'tok-timeout',
+          region: 'cn' as const,
+          accountScope: scope,
+        };
+      };
+
+      let fetchCall = 0;
+      const abortedSignals: boolean[] = [];
+      const fetchFn = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+        fetchCall += 1;
+        if (fetchCall === 1) {
+          // First attempt hangs until wsTicketTimeoutMs aborts it.
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                abortedSignals.push(true);
+                reject(new DOMException('Aborted', 'AbortError'));
+              },
+              { once: true },
+            );
+          });
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true, ticketId: `ticket-${fetchCall}` }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      }) as unknown as typeof fetch;
+
+      const createdSockets: Array<{
+        ws: DraftCloudWebSocketLike & { readyState: number };
+        closedWith: Array<{ code?: number; reason?: string }>;
+      }> = [];
+      const webSocketFactory = vi.fn((_url: string): DraftCloudWebSocketLike => {
+        const closedWith: Array<{ code?: number; reason?: string }> = [];
+        const ws: DraftCloudWebSocketLike & { readyState: number } = {
+          readyState: 0,
+          onopen: null,
+          onmessage: null,
+          onclose: null,
+          onerror: null,
+          send: vi.fn(),
+          close: vi.fn((code?: number, reason?: string) => {
+            closedWith.push({ code, reason });
+          }),
+        };
+        createdSockets.push({ ws, closedWith });
+        return ws;
+      });
+
+      const sock = new DraftCloudSocket({
+        clientId: 'client-timeout',
+        newThreadStore: ntStore,
+        threadStore: tdStore,
+        authProvider,
+        fetchFn,
+        webSocketFactory,
+        wsTicketTimeoutMs: 500,
+        wsConnectTimeoutMs: 800,
+      });
+      disposables.push(sock, ntStore, tdStore);
+
+      sock.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(abortedSignals).toEqual([true]);
+      // Ticket timeout must NOT force an OAuth refresh.
+      expect(refreshFlags).toEqual([false]);
+      expect(createdSockets).toHaveLength(0);
+
+      // Reconnect timer fires at exact 1000ms (zero jitter) and opens socket #1, which hangs in CONNECTING.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(createdSockets).toHaveLength(1);
+      expect(refreshFlags).toEqual([false, false]);
+
+      // Connect timeout fires at 800ms, closes socket #1 with 4008, and schedules reconnect without forceRefresh.
+      await vi.advanceTimersByTimeAsync(800);
+      expect(createdSockets[0]!.closedWith).toEqual([{ code: 4008, reason: 'Connect timeout' }]);
+
+      // Next reconnect fires at exact 2000ms (zero jitter) and opens socket #2 with full connect budget left.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(createdSockets).toHaveLength(2);
+      expect(refreshFlags).toEqual([false, false, false]);
+      createdSockets[1]!.ws.readyState = 1;
+      createdSockets[1]!.ws.onopen?.({});
+      expect(sock.isConnected(scope)).toBe(true);
+    } finally {
+      randomSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: `CindyAuthClient.refresh()` intentionally runs without an HTTP abort timer so late
+  // rotated refresh tokens still persist; `DraftCloudSocket` must bound its own wait on
+  // `authProvider` so a stalled refresh cannot permanently wedge `connecting = true`.
+  // Coverage gap: Prior tests only mocked an immediate `authProvider` and stalled `/proxy/ws-ticket`.
+  // Minimal failing input: first `authProvider()` promise never resolves, second resolves cleanly.
+  // Tier: unit
+  it('unblocks on stalled authProvider, avoids stacking duplicate lookups, and connects once refresh completes', async () => {
+    vi.useFakeTimers();
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const scope = 'cn:u-auth-stall';
+      const threadScope = 'cn:u-auth-stall:thread';
+      const ntStore = new NewThreadDraftStore({
+        tabId: 'tab-auth-stall',
+        channelName: 'nt-auth-stall-test',
+        disableIndexedDb: true,
+      });
+      const tdStore = new ThreadDraftSyncStore({
+        tabId: 'tab-auth-stall',
+        channelName: 'td-auth-stall-test',
+      });
+      let authCalls = 0;
+      let resolveFirstAuth!: (
+        val: { token: string; region: 'cn'; accountScope: string } | null,
+      ) => void;
+      const authProvider = vi.fn(async (opts?: { forceRefresh?: boolean }) => {
+        authCalls += 1;
+        expect(Boolean(opts?.forceRefresh)).toBe(false);
+        if (authCalls === 1) {
+          return new Promise<{ token: string; region: 'cn'; accountScope: string } | null>(
+            (resolve) => {
+              resolveFirstAuth = resolve;
+            },
+          );
+        }
+        return {
+          token: 'tok-recovered',
+          region: 'cn' as const,
+          accountScope: scope,
+        };
+      });
+      const fetchFn = vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ ok: true, ticketId: 'ticket-recovered' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        ),
+      ) as unknown as typeof fetch;
+      const createdSockets: Array<DraftCloudWebSocketLike & { readyState: number }> = [];
+      const webSocketFactory = vi.fn((_url: string): DraftCloudWebSocketLike => {
+        const ws: DraftCloudWebSocketLike & { readyState: number } = {
+          readyState: 0,
+          onopen: null,
+          onmessage: null,
+          onclose: null,
+          onerror: null,
+          send: vi.fn(),
+          close: vi.fn(),
+        };
+        createdSockets.push(ws);
+        return ws;
+      });
+
+      const sock = new DraftCloudSocket({
+        clientId: 'client-auth-stall',
+        newThreadStore: ntStore,
+        threadStore: tdStore,
+        authProvider,
+        fetchFn,
+        webSocketFactory,
+        wsAuthTimeoutMs: 600,
+      });
+      disposables.push(sock, ntStore, tdStore);
+
+      sock.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(authCalls).toBe(1);
+      expect(fetchFn).not.toHaveBeenCalled();
+
+      // Even if online/visibility triggers another connect attempt while the first lookup is still
+      // pending, DraftCloudSocket does not invoke authProvider a second time or stack waiters.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(authCalls).toBe(1);
+      expect(createdSockets).toHaveLength(0);
+
+      // Once the late first auth lookup resolves, its single completion handler resumes immediately,
+      // reads the now-cached token, mints the ticket, and opens the WebSocket cleanly.
+      resolveFirstAuth({ token: 'tok-late', region: 'cn', accountScope: scope });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(authCalls).toBe(2);
+      expect(createdSockets).toHaveLength(1);
+      createdSockets[0]!.readyState = 1;
+      createdSockets[0]!.onopen?.({});
+      expect(sock.isConnected(scope)).toBe(true);
+    } finally {
+      randomSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

@@ -26,7 +26,11 @@ import {
 
 const PROLOGUE = 'cindy/agent-net/device-link/2';
 const SEND_PACKET_SIZE = 1350 - 33;
-const CONNECT_TIMEOUT_MS = 5_000;
+// High-RTT / lossy relay links (e.g. cross-border cellular or in-flight Wi-Fi) need >5s to finish
+// a 2-RTT Noise handshake plus retransmissions; 9.5s nearly doubles the window while staying
+// strictly below `AgentNetSocket.adopt()`'s 10s `REDIAL_TAKEOVER_MS` so simultaneous dials are
+// never mistaken for a fresh redial.
+const CONNECT_TIMEOUT_MS = 9_500;
 const DRAIN_TIMEOUT_MS = 2_000;
 const DATA = 0x44;
 const CONTROL = 0x43;
