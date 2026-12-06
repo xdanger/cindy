@@ -796,6 +796,10 @@ const ptBR: MessageCatalog = {
   'runtime.errControllerNotStarted': 'O cliente remoto ainda não está pronto. Entre primeiro.',
 
   // Captcha Modal
+  'runtime.errWorkdirInvalid': 'O caminho do projeto remoto é inválido. Escolha o diretório do projeto novamente.',
+  'runtime.errWorkdirNotFound': 'O diretório do projeto remoto não existe mais. Escolha-o novamente.',
+  'runtime.errWorkdirNotDirectory': 'O caminho do projeto remoto não é uma pasta. Escolha um diretório de projeto.',
+  'runtime.errWorkdirUnavailable': 'O diretório do projeto remoto está indisponível. Reconecte a unidade de rede e tente novamente.',
   'captcha.title': 'Verificação de segurança',
   'captcha.cancel': 'Cancelar',
   'captcha.invalidUrl': 'URL do servidor de autenticação inválida; não foi possível carregar a verificação.',

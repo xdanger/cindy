@@ -796,6 +796,10 @@ const zhHantLzh: MessageCatalog = {
   'runtime.errControllerNotStarted': '遠控用戶端尚未就緒，請先登入。',
 
   // Captcha Modal
+  'runtime.errWorkdirInvalid': '遠端案目錄無效，請重擇案目錄。',
+  'runtime.errWorkdirNotFound': '遠端案目錄不存，請重擇案目錄。',
+  'runtime.errWorkdirNotDirectory': '遠端案路徑非卷匣，請重擇案目錄。',
+  'runtime.errWorkdirUnavailable': '遠端案目錄不可存取，請復網路盤連線而後再試。',
   'captcha.title': '安全驗證',
   'captcha.cancel': '罷',
   'captcha.invalidUrl': '認證伺服器網址無效，未能載入安全驗證。',

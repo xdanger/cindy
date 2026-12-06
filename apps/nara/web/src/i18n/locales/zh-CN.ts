@@ -737,6 +737,10 @@ const zhCN: MessageCatalog = {
   'runtime.errControllerNotStarted': '远控客户端尚未就绪，请先登录。',
 
   // Captcha Modal
+  'runtime.errWorkdirInvalid': '远程项目目录无效，请重新选择项目目录。',
+  'runtime.errWorkdirNotFound': '远程项目目录不存在，请重新选择项目目录。',
+  'runtime.errWorkdirNotDirectory': '远程项目路径不是文件夹，请重新选择项目目录。',
+  'runtime.errWorkdirUnavailable': '远程项目目录不可访问，请恢复网络盘连接后重试。',
   'captcha.title': '安全验证',
   'captcha.cancel': '取消',
   'captcha.invalidUrl': '认证服务地址无效，无法加载人机验证。',

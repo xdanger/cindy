@@ -796,6 +796,10 @@ const ja: MessageCatalog = {
   'runtime.errControllerNotStarted': 'リモートクライアントの準備ができていません。先にログインしてください。',
 
   // Captcha Modal
+  'runtime.errWorkdirInvalid': 'リモートプロジェクトのパスが無効です。プロジェクトディレクトリを選び直してください。',
+  'runtime.errWorkdirNotFound': 'リモートプロジェクトのディレクトリが見つかりません。選び直してください。',
+  'runtime.errWorkdirNotDirectory': 'リモートプロジェクトのパスはディレクトリではありません。プロジェクトディレクトリを選び直してください。',
+  'runtime.errWorkdirUnavailable': 'リモートプロジェクトのディレクトリにアクセスできません。ネットワークドライブを再接続してから、もう一度お試しください。',
   'captcha.title': 'セキュリティ認証',
   'captcha.cancel': 'キャンセル',
   'captcha.invalidUrl': '認証サーバーの URL が無効なため、認証を読み込めません。',

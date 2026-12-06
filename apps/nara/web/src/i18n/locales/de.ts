@@ -796,6 +796,10 @@ const de: MessageCatalog = {
   'runtime.errControllerNotStarted': 'Remote-Client ist noch nicht bereit. Melde dich zuerst an.',
 
   // Captcha Modal
+  'runtime.errWorkdirInvalid': 'Der entfernte Projektpfad ist ungültig. Wähle das Projektverzeichnis erneut aus.',
+  'runtime.errWorkdirNotFound': 'Das entfernte Projektverzeichnis existiert nicht mehr. Wähle es erneut aus.',
+  'runtime.errWorkdirNotDirectory': 'Der entfernte Projektpfad ist kein Ordner. Wähle ein Projektverzeichnis aus.',
+  'runtime.errWorkdirUnavailable': 'Das entfernte Projektverzeichnis ist nicht verfügbar. Verbinde das Netzlaufwerk erneut und versuch es noch einmal.',
   'captcha.title': 'Sicherheitsprüfung',
   'captcha.cancel': 'Abbrechen',
   'captcha.invalidUrl': 'Ungültige Auth-Server-URL; Prüfung konnte nicht geladen werden.',

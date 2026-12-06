@@ -796,6 +796,10 @@ const fr: MessageCatalog = {
   'runtime.errControllerNotStarted': 'Le client distant n’est pas encore prêt. Connectez-vous d’abord.',
 
   // Captcha Modal
+  'runtime.errWorkdirInvalid': 'Le chemin du projet distant est invalide. Choisissez à nouveau le répertoire du projet.',
+  'runtime.errWorkdirNotFound': 'Le répertoire du projet distant n\'existe plus. Choisissez-le à nouveau.',
+  'runtime.errWorkdirNotDirectory': 'Le chemin du projet distant n\'est pas un dossier. Choisissez un répertoire de projet.',
+  'runtime.errWorkdirUnavailable': 'Le répertoire du projet distant est indisponible. Reconnectez le lecteur réseau et réessayez.',
   'captcha.title': 'Vérification de sécurité',
   'captcha.cancel': 'Annuler',
   'captcha.invalidUrl': 'URL du serveur d’authentification non valide ; impossible de charger la vérification.',
