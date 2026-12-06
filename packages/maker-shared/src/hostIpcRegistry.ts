@@ -33,6 +33,7 @@ import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
 import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
+import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
@@ -60,6 +61,7 @@ import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscript
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { PLUGIN_AUTHOR_IPC } from './hostIpcEntries/pluginAuthor.js';
 import { PLUGIN_MARKET_IPC } from './hostIpcEntries/pluginMarket.js';
+import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
 
@@ -149,6 +151,8 @@ export interface HostIpcEntry {
   readonly contractVersion: number;
   readonly audience: readonly HostIpcAudience[];
   readonly access: HostIpcAccess;
+  /** On a write channel, only these first-argument actions are safe to read or replay. */
+  readonly readActions?: readonly string[];
   readonly sender: HostIpcSenderKind;
   /** Positional renderer arguments, checked on the Host before the handler runs. */
   readonly params: readonly HostIpcSchema[];
@@ -220,6 +224,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'git-worktree': GIT_WORKTREE_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
   'maker-binary-version': MAKER_BINARY_VERSION_IPC,
+  'maker-bot-group-outbox': MAKER_BOT_GROUP_OUTBOX_IPC,
   'maker-browser': MAKER_BROWSER_IPC,
   'maker-compaction': MAKER_COMPACTION_IPC,
   'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
@@ -243,6 +248,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-usage': MAKER_USAGE_IPC,
   'plugin-author': PLUGIN_AUTHOR_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
+  'provider-catalog': PROVIDER_CATALOG_IPC,
   'remote-ssh': REMOTE_SSH_IPC,
   skillhub: SKILLHUB_IPC,
 };
@@ -293,6 +299,15 @@ export function hostIpcFingerprint(entry: HostIpcEntry): string {
     params: entry.params,
     result: entry.result,
   }));
+}
+
+export function hostIpcAccessForArgs(entry: HostIpcEntry, args: readonly unknown[]): HostIpcAccess {
+  if (entry.access === 'write' && entry.readActions?.length) {
+    const action = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
+      ? (args[0] as { action?: unknown }).action : undefined;
+    if (typeof action === 'string' && entry.readActions.includes(action)) return 'read';
+  }
+  return entry.access;
 }
 
 function isJsonValue(value: unknown, depth = 0): boolean {
