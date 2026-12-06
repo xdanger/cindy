@@ -4712,8 +4712,13 @@ export class BrowserNaraRuntime {
       return (typeof stat?.resolvedPath === 'string' && stat.resolvedPath.trim()) || workingDir;
     } catch (err) {
       const message = err instanceof Error ? err.message : '';
-      // A device too old to know the channel is left to judge the path as typed.
-      if (/^\[(?:CHANNEL_NOT_ALLOWED|NOT_FOUND)\]/.test(message)) return workingDir;
+      // A device too old to know the channel is left to judge the path as typed. It either
+      // refuses the channel or, allowing it without a handler, reports that wrapped in IPC_ERROR.
+      if (
+        /^\[CHANNEL_NOT_ALLOWED\]|^\[(?:IPC_ERROR\] \[)?NOT_FOUND\] no local IPC handler\b/.test(message)
+      ) {
+        return workingDir;
+      }
       // The device reached the path and could not read it.
       if (message.includes('[FS_BROWSE_FAILED]')) {
         throw new Error(translateRuntime('runtime.errWorkdirUnavailable'));

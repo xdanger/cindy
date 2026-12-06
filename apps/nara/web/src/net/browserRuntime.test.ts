@@ -3966,11 +3966,12 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       const calls: Array<{ channel: string; args: unknown[] }> = [];
       let stat: (() => unknown) | null = () => ({ kind: 'dir', resolvedPath: '/Users/dev/.dotfiles' });
+      let unknownChannel = '[CHANNEL_NOT_ALLOWED] fs:stat-path';
       let create: () => unknown = () => ({ sessionId: 's-new' });
       vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
         calls.push({ channel, args });
         if (channel === 'fs:stat-path') {
-          if (!stat) throw new Error('[CHANNEL_NOT_ALLOWED] fs:stat-path');
+          if (!stat) throw new Error(unknownChannel);
           return stat();
         }
         if (channel === 'maker:create-session') return create();
@@ -4044,6 +4045,13 @@ describe('BrowserNaraRuntime & review regressions', () => {
         message: 'The remote project directory does not exist. Choose it again.',
         code: 'IPC_ERROR',
       });
+
+      // The same goes for one that allows the channel but has nothing registered to answer it.
+      calls.length = 0;
+      unknownChannel = "[IPC_ERROR] [NOT_FOUND] no local IPC handler for channel 'fs:stat-path'";
+      create = () => ({ sessionId: 's-old' });
+      await rt.createThread({ executorId: 'dev-1', workingDir: '~/.dotfiles' });
+      expect(createdIn()).toBe('~/.dotfiles');
 
       rt.dispose();
     });
