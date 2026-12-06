@@ -3712,14 +3712,19 @@ export class BrowserNaraController {
         resolve(entry);
       }
     };
+    let anyLinkOpenDispatched = false;
+    const makeBudgetExpiredError = () =>
+      anyLinkOpenDispatched
+        ? Object.assign(new Error('Control link open timed out'), {
+            code: 'INVOKE_TIMEOUT',
+          })
+        : Object.assign(new Error('not connected to relay'), {
+            code: 'NOT_CONNECTED',
+          });
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const deadlineExceeded = new Promise<never>((_resolve, reject) => {
       deadlineTimer = setTimeout(() => {
-        reject(
-          Object.assign(new Error('Control link open timed out'), {
-            code: 'INVOKE_TIMEOUT',
-          }),
-        );
+        reject(makeBudgetExpiredError());
       }, effectiveBudgetMs);
     });
     deadlineExceeded.catch(() => undefined);
@@ -4076,9 +4081,7 @@ export class BrowserNaraController {
         }
         const remainingBeforeSendMs = remainingBudgetMs();
         if (remainingBeforeSendMs <= 0) {
-          throw Object.assign(new Error('Control link open timed out'), {
-            code: 'INVOKE_TIMEOUT',
-          });
+          throw makeBudgetExpiredError();
         }
         let attemptWroteToAgentNet = false;
         let writtenConnectionId: number | undefined;
@@ -4159,6 +4162,7 @@ export class BrowserNaraController {
         let attempt!: Promise<LinkAcceptPayload>;
         try {
           dispatched = true;
+          anyLinkOpenDispatched = true;
           if (willRouteToSession && sessionBeforeAttempt !== null) {
             onSessionTried?.(sessionBeforeAttempt);
           }

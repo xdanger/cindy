@@ -5054,7 +5054,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       reliableTransport: true,
     });
     const controller = makeLiveController();
-    const { fakeAnSocket, openBindingsSpy } = installFakeAgentNetPrimary(env, controller);
+    const { fakeAnSocket, openBindingsSpy, createTransport } = installFakeAgentNetPrimary(env, controller);
     try {
       vi.setSystemTime(new Date('2026-12-06T11:14:49.000Z'));
       await controller.start();
@@ -5199,6 +5199,28 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       ).invalidatePeerLink('legacy-uuid-runner', { preserveTopics: false, closeReason: 'revoked' });
       await env.flushMicrotasks();
       expect(revokedDuringDialErr).toMatchObject({ code: 'ACCESS_REVOKED' });
+
+      // 7. If the shared 30s budget expires during pre-dispatch session-route grace (before
+      // `client.openLink()` is ever called), reject with `NOT_CONNECTED` instead of `INVOKE_TIMEOUT`.
+      const transport = await createTransport();
+      fakeAnSocket.pathTo.mockReturnValue('relay');
+      fakeAnSocket.knowsPeer.mockImplementation(() => true);
+      fakeAnSocket.supports.mockImplementation(() => true);
+      fakeAnSocket.connectSession.mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 28_000)),
+      );
+      let preDispatchGraceErr: unknown;
+      void controller
+        .ensureLink('siena-grace-expire')
+        .then((v) => (preDispatchGraceErr = v), (e) => (preDispatchGraceErr = e));
+      await vi.advanceTimersByTimeAsync(27_500);
+      // Peer connects on relay 500ms before dial finishes -> 4s relay session-route grace exceeds remaining 2s.
+      transport.connectedRelay('siena-grace-expire', { emitOnlinePresence: false });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(preDispatchGraceErr).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2_500);
+      await env.flushMicrotasks();
+      expect(preDispatchGraceErr).toMatchObject({ code: 'NOT_CONNECTED' });
     } finally {
       await controller.stop();
       openBindingsSpy.mockRestore();
