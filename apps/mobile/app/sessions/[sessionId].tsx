@@ -790,6 +790,8 @@ import {
   historyWindowGapKey,
 } from '@/session/historyWindowGap';
 import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
+import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
+import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
   commitMobileStreamingPrefixItems,
   type MobileStreamingRenderPrefixCache,
@@ -1745,6 +1747,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [searchOpen, setSearchOpen] = useSessionHistorySearch(
     readRouteParam(params.openSearch), readRouteParam(params.openSearchRequest));
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const pendingQuestionJump = useRef<{ deviceId: string; sessionId: string; clientId: string } | null>(null);
   const [menuInitialView, setMenuInitialView] = useState<SessionMenuView>('menu');
   const [sideChatsOpen, setSideChatsOpen] = useState(false);
   const [sideChatClosing, setSideChatClosing] = useState(false);
@@ -3653,6 +3656,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [voiceState]);
   const openSessionMenu = useCallback((view: SessionMenuView = 'menu') => {
     sideChatMenuPendingRef.current.pending = false;
+    pendingQuestionJump.current = null;
     setMenuInitialView(view);
     setSettingsOpen(true);
   }, []);
@@ -5469,6 +5473,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : attachCompanionStartedTasks(renderWindow.items),
     [companionChat, deviceId, isMessageListStreaming, renderWindow.items],
   );
+  const myQuestions = useMemo(
+    () => settingsOpen && currentSession?.orcaRole !== 'worker' ? deriveMyQuestions(renderItems) : [],
+    [settingsOpen, currentSession?.orcaRole, renderItems],
+  );
   const renderItemsStructureKey = useMemo(
     () => ({}),
     [pendingQuestionIds, optimisticUsers, historyView.snapshot, errorTailClientId, activeErrorClientId, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, sessionId, taskUpdates],
@@ -6129,6 +6137,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     askInSideChat,
   };
   const handleSessionMenuClosed = useCallback(() => {
+    const question = pendingQuestionJump.current;
+    pendingQuestionJump.current = null;
+    if (question && question.sessionId === sessionId && question.deviceId === deviceId) {
+      jumpToMessage(question.clientId);
+    }
     const action = consumePendingSideChatMenuAction(sideChatMenuPendingRef.current, sideChatMenuTargetRef.current);
     if (action === 'create') {
       sideChatMenuTargetRef.current.askInSideChat();
@@ -6139,7 +6152,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSessionSearchPendingOpen(false);
       setSearchOpen(true);
     }
-  }, [sessionSearchPendingOpen]);
+  }, [sessionSearchPendingOpen, deviceId, sessionId, jumpToMessage]);
   const selectSlashCommand = useCallback((command: MobileSlashCommand) => {
     // 点选 agent-skill 时记录名字+会话 id:palette 关闭后 slashCommands 被清,发送侧
     // 凭此 ref 识别「用户明确选中的 skill」;sid 绑定防止切换会话后旧点选残留。
@@ -7658,7 +7671,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSending(false);
       return;
     }
-    const sessionRefsAtSend = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand
+    const rawSessionRefsAtSend = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand
       ? extractMobileSessionReferences(text, remoteSessionStore.getSessionDeviceId)
       : [];
     const dispatchBlockedAtSend = outboxDispatchBlockedNow();
@@ -7899,7 +7912,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const permissionModeAtSend = permissionModeOrAsk(currentSession.permissionMode);
           const item = buildOutboxItem({
             clientId: outboxClientId!, sessionId, text, quotesEncoded: quotesEncodedAtSend,
-            sessionRefs: sessionRefsAtSend, agentReferences: agentReferencesAtSend,
+            sessionRefs: rawSessionRefsAtSend, agentReferences: agentReferencesAtSend,
             pastedTextRanges: pastedTextRangesAtSend, slashCommandRanges: slashCommandRangesAtSend ?? [],
             ...(replyQuoteAtSend ? { replyQuote: replyQuoteAtSend } : {}),
             permissionModeAtSend, planModeAtSend, readyAttachments, readyPreviews,
@@ -8060,6 +8073,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ...(original.sessionRefs && original.sessionRefs.length > 0
               ? { sessionRefs: [...original.sessionRefs] }
               : {}),
+            sessionRefDevices: original.sessionRefDevices,
           };
           updated = await prepareMobileQueuedSessionReferences(
             updatedDraft,
@@ -8124,6 +8138,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     updated.sessionRefs,
                     updated.trustedSessionReferenceContexts,
                     updated.workingDir,
+                    updated.sessionRefDevices ?? (original.sessionRefDevices ? {} : undefined),
                   );
                   applyProjectionIfCurrent(projection, projectionEpochAtRequestStart);
                 } catch (fallbackErr) {
@@ -12925,6 +12940,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             providerName={formatProviderAccountLabel(menuAccountProvider)}
             modelLabel={sessionModelDisplayName}
             messageOnly={sessionManagedByHost}
+            myQuestions={{
+              questions: myQuestions,
+              current: questions => currentMyQuestion(questions, timelineItems,
+                messageReadingPosition(deviceId, sessionId).read()),
+              hasOlder: canLoadEarlierHistory,
+              loadingEarlier: historyView.snapshot.ready ? historyView.view.isLoadingOlder() : loadingEarlier,
+              onLoadEarlier: () => void loadEarlierMessages(),
+              onJump: clientId => {
+                if (!deviceId || pendingQuestionJump.current) return;
+                pendingQuestionJump.current = { deviceId, sessionId, clientId };
+                setSettingsOpen(false);
+              },
+            }}
             onOpenSearch={() => {
               setSessionSearchPendingOpen(true);
               setSettingsOpen(false);
