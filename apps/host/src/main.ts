@@ -109,6 +109,8 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import WebSocket from 'ws';
 import { createHostWebSocketAgent, hostOutbound } from './outbound.mjs';
+import { DownloadError } from '../../desktop/src/main/downloader/types.js';
+import { createDownloader } from '../../desktop/src/main/downloader/service.js';
 import { getDefaultVoiceInputSettings } from '../../desktop/src/shared/voiceInputData.ts';
 import { DEFAULT_APPEARANCE_SETTINGS } from '../../desktop/src/shared/appearanceSettings.ts';
 import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
@@ -199,7 +201,7 @@ import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHos
 import { readAdoptedSessionState } from './credentials/session.mjs';
 import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError, refreshHostSession } from './auth/refresh.mjs';
 import { configureHostOwner, readClaudeSubscriptionState } from './agent/claude-auth.mjs';
-import { attachAgentsToMakerMemory, type createHostMemoryManager } from './agent/memory.mjs';
+import { attachAgentsToMakerMemory, refreshHostMakerMemorySettings, type createHostMemoryManager } from './agent/memory.js';
 import { createHostAgentGraph } from './agent/runtime.js';
 import { createHostPiKernelManager, createHostPiKernelProvider } from './agent/pi-kernel.js';
 import { createHostReviewContextResolver } from './agent/review-context.js';
@@ -736,11 +738,14 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
     getPlugins: () => plugins, refreshPlugins: () => pluginGateway?.refresh(),
     setState: state => { runtime.coexistence = state; },
     onInputReleased() {
+      publishMemorySettingsChanged();
+      void agentGraph?.refreshNativeMemoryAfterHold().catch(error => hostLog.warn('native memory reapply postponed', { error }));
       refreshCompanionRuntime?.();
       // A Pi receipt retry held while the desktop used the profile runs now (agent/usage-recording.ts).
       usageRecording.onProfileReleased();
       recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
       modelAccess?.resumeAfterProfileHold();
+      recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
@@ -1759,9 +1764,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       reviewOneShot: (...args) => memoryReview?.reviewOneShot(...args) ?? Promise.resolve(null),
     } });
     makerMemory = memory.manager;
-    // Flip the flag before the agents are built: their runtimeConfig snapshots it
-    // at construction, and native-agent syncoff needs the agents that do not exist yet.
-    if (makerMemory.isEnabled()) await makerMemory.enable({ skipAgentSync: true });
     mcpRuntime = createHostMcpRuntime({ appServerIds: pluginGateway.appServerIds,
       getRemoteMcpBridgeToken: providerConfig.remoteBridgeToken });
     const hostModelRequestPolicy = createRuntimeModelRequestProxyPolicy({
@@ -1798,6 +1800,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     ownerMcpDuplicates = createHostMcpDuplicateChoices(pluginGateway.customMcp, {
       assertWritable: () => assertHostIpcWritable(),
     });
+    refreshHostMakerMemorySettings(makerMemory, dataDir, ownerId);
     agentGraph = createHostAgentGraph({
       deviceLink: () => deviceLink,
       appVersion: layout.version,
@@ -1837,6 +1840,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
       // Coexistence plan A: reading a login state writes nothing the desktop shares (agent/runtime.ts).
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
+      profileHoldGeneration: inputQueue.profileHoldGeneration,
       assertWritable: () => {
         if (isAppSessionBoundaryPending()) {
           throwIpcError('OWNER_CHANGED', 'Active account is switching');
@@ -2078,6 +2082,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   });
   runtime.state = 'ready';
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
+  recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
   runtime.unavailable = null;
   telegram?.start();
   if (agentGraph && toolOwnerCurrent()) void ownerOrca.restoreReportQueues();
@@ -2265,6 +2270,10 @@ const touchUserSend = createHostTouchUserSend({
   broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
 });
 const inputQueue = createInputQueue({
+  beforeProfileReopen: () => {
+    const ownerId = getActiveAppSession().dataOwnerId;
+    if (makerMemory && ownerId) refreshHostMakerMemorySettings(makerMemory, profileDir, ownerId);
+  },
   beforeGoalStop: (id: string) => hostGoal.beforeStop(id),
   goalInputIdle: (id: string) => hostGoal.inputIdle(id),
   retireGoals: () => { hostGoal.retire(); },
@@ -2747,9 +2756,13 @@ function writeProfileAppearance(patch: unknown) {
 let recoverNativeSkillUninstalls: ReturnType<typeof import('./skills/skillhub-uninstall.js').createSkillhubUninstall>['recover'] | undefined;
 let nativeSkillHandoff: ReturnType<typeof import('./skills/skillhub-uninstall.js').createSkillhubUninstall>['handoff'] | undefined;
 let nativeSkillDraining: ReturnType<typeof import('./skills/skillhub-uninstall.js').createSkillhubUninstall>['isDraining'] | undefined;
+let recoverSkillInstalls: ReturnType<typeof import('./skills/skillhub-install.js').createSkillhubInstall>['recover'] | undefined;
+let drainSkillInstalls: (() => Promise<void>) | undefined;
+const downloadSkillPackage = createDownloader();
 async function withNativeSkillHandoff<T>(transition: () => T, kind: 'owner' | 'profile' = 'owner'): Promise<T> {
-  if (nativeSkillHandoff) return nativeSkillHandoff(kind, transition, stopGuardedGhostSnapshotWrites);
-  await stopGuardedGhostSnapshotWrites();
+  const stopWriters = async () => { await Promise.all([stopGuardedGhostSnapshotWrites(), drainSkillInstalls?.()]); };
+  if (nativeSkillHandoff) return nativeSkillHandoff(kind, transition, stopWriters);
+  await stopWriters();
   return transition();
 }
 async function beginHostOwnerHandoff(): Promise<() => void> {
@@ -2762,7 +2775,7 @@ async function beginHostOwnerHandoff(): Promise<() => void> {
     throw error;
   }
 }
-const reportSkillRecoveryError = () => hostLog.warn('Skill uninstall recovery remains pending');
+const reportSkillRecoveryError = () => hostLog.warn('Skill install or uninstall recovery remains pending');
 
 const hostGoal = createHostGoalRuntime({
   input: {
@@ -2787,7 +2800,6 @@ const hostGoal = createHostGoalRuntime({
   }),
   logger: createLogger('goal-host'),
 });
-
 const ipcLog = createLogger('host-ipc');
 /** `pluginApiBaseUrl` of the current endpoint manifest; empty when the manifest has none. */
 const pluginMarketBaseUrl = () => {
@@ -2842,6 +2854,13 @@ const commitClientProvisionalSession = createHostProvisionalSessionCommit({
   ...taskWriteAdmission,
   drafts: sessionDraftPorts,
 });
+function publishMemorySettingsChanged() {
+  const owner = getActiveDataOwnerPushStamp();
+  if (owner.dataOwnerId && !isAppSessionBoundaryPending()) {
+    eventHub.publish({ type: 'settings_changed', domain: 'memory', value: owner });
+  }
+}
+
 const companionProfilePorts: Omit<HostCompanionProfilePorts, 'onChanged'> & {
   readProviderViews: () => Promise<ProviderView[]>;
 } = {
@@ -2874,6 +2893,7 @@ const botDirectory = createHostBotProfiles({
     ipcLog.warn('provider projection unavailable while reading companion directory', { error: String(error) });
   },
 });
+
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -2890,6 +2910,23 @@ const ipcRoute = createSkillhubHostIpcRoute({
       profileDir,
       manifestBaseUrl: () => process.env.XDT_CDN_BASE_URL?.trim() || readAuthEndpoints(resolveHostRegion()).cdnBaseUrl,
     }),
+    memorySettings: {
+      ...taskWriteAdmission,
+      profileDir,
+      onChanged: publishMemorySettingsChanged,
+      getRuntime: () => {
+        const graph = agentGraph;
+        if (!graph || !makerMemory) return null;
+        const restart = graph.deferredCodexRestart;
+        return { maker: graph.maker, manager: makerMemory, codex: {
+          setMemory: (enabled, options) => graph.codex?.setMemory(enabled, options)
+            ?? Promise.resolve({ effective: 'next-session' }),
+          schedule: (reason, apply) => restart.schedule(reason, apply),
+          isPending: () => restart.isPending(),
+          flushBeforeLocalCodexSessionStart: () => restart.flushBeforeLocalCodexSessionStart(),
+        } };
+      },
+    },
     getSshPool: () => hostSshPool,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
@@ -2910,6 +2947,13 @@ const ipcRoute = createSkillhubHostIpcRoute({
       registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },
       registerUninstallHandoff: (handoff, draining) => { nativeSkillHandoff = handoff; nativeSkillDraining = draining; },
       getProjectSkillMaker: () => agentGraph?.maker,
+      registerInstallRecovery: (recovery, drain) => { recoverSkillInstalls = recovery; drainSkillInstalls = drain; },
+      installProgress: ({ document, owner }, progress) => eventHub.publishNativeProgress({ document, ownerStamp: owner, progress }),
+      installDownload: (options, check) => downloadSkillPackage({ ...options,
+        request: (url, init) => hostOutbound.guardedOutboundFetch(url, { ...init, credentials: 'omit' }, () => {
+          try { check(); }
+          catch { throw new DownloadError('URL_POLICY', 'Skill download authorization changed'); }
+        }) }),
       onUninstallRecoveryError: reportSkillRecoveryError,
       getMaker: () => {
         if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
@@ -4128,6 +4172,7 @@ const accountSwitcher = createHostAccountSwitcher({
       releaseBoundary();
       if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
         recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
+        recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       }
     }
   },
@@ -4139,6 +4184,7 @@ const accountSwitcher = createHostAccountSwitcher({
       releaseBoundary();
       if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
         recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
+        recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       }
     }
   },
