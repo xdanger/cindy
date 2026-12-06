@@ -1,6 +1,6 @@
 import { createElement, useEffect, useState } from 'react';
 import { projectSymbolDrawing, type ProjectSymbolName } from '@cindy/maker-shared/project-symbol-icons';
-import { api } from '../api';
+import { loadProjectImage } from '../projectImages';
 
 const COLORS = [
   'red',
@@ -53,31 +53,21 @@ export function generatedProjectIdentity(name: string): { letters: string; color
   return { letters, color: GENERATED_COLORS[index]! };
 }
 
-const imageCache = new Map<string, Promise<string | null>>();
-
 function useProjectImage(icon: string | null, deviceId: string, dir: string): string | null {
-  const wanted = icon?.startsWith('cindy-media://') ? `${deviceId}\u0000${dir}\u0000${icon}` : null;
+  const wanted = icon?.startsWith('cindy-media://') ? icon : null;
   const [loaded, setLoaded] = useState<{ key: string; src: string | null } | null>(null);
+  const key = wanted ? `${deviceId}\u0000${dir}\u0000${wanted}` : null;
   useEffect(() => {
-    if (!wanted) return;
+    if (!wanted || !key) return;
     let live = true;
-    let pending = imageCache.get(wanted);
-    if (!pending) {
-      pending = api.getRunnerProjectIconImage(deviceId, dir).catch(() => {
-        // A read that failed is asked again the next time the icon is shown.
-        imageCache.delete(wanted);
-        return null;
-      });
-      imageCache.set(wanted, pending);
-    }
-    void pending.then((src) => {
-      if (live) setLoaded({ key: wanted, src });
+    void loadProjectImage(deviceId, dir, wanted).then((src) => {
+      if (live) setLoaded({ key, src });
     });
     return () => {
       live = false;
     };
-  }, [wanted, deviceId, dir]);
-  return wanted && loaded?.key === wanted ? loaded.src : null;
+  }, [wanted, key, deviceId, dir]);
+  return key && loaded?.key === key ? loaded.src : null;
 }
 
 export function ProjectIcon({

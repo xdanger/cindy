@@ -1019,6 +1019,7 @@ const ptPT: MessageCatalog = {
   'projects.activityLabel': 'Atividade dos tópicos nos últimos 14 dias',
   'projects.threads': 'Tópicos',
   'projects.noThreads': 'Sem tópicos ativos',
+  'projects.threadsPartial': 'Só são apresentados os tópicos mais recentes deste dispositivo',
   'projects.threadCountOne': '{count} tópico',
   'projects.threadCountOther': '{count} tópicos',
   'projects.runningCount': '{count} em execução',

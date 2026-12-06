@@ -71,7 +71,7 @@ describe('useProjects', () => {
   let reads: Array<{ deviceId: string; resolve: (value: RunnerProjectCatalog) => void; reject: (err: Error) => void }>;
 
   function Probe(props: { scope: string; runners: RunnerDevice[] }) {
-    page = useProjects({ enabled: true, scope: props.scope, runners: props.runners, threads: [] });
+    page = useProjects({ enabled: true, scope: props.scope, runners: props.runners, threads: [], threadLimit: 200 });
     return null;
   }
   const render = (scope: string, runners: RunnerDevice[]) => act(() => root.render(<Probe scope={scope} runners={runners} />));

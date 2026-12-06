@@ -1019,6 +1019,7 @@ export const en = {
   'projects.activityLabel': 'Thread activity over the last 14 days',
   'projects.threads': 'Threads',
   'projects.noThreads': 'No active threads',
+  'projects.threadsPartial': 'Only the most recent threads on this device are shown',
   'projects.threadCountOne': '{count} thread',
   'projects.threadCountOther': '{count} threads',
   'projects.runningCount': '{count} running',

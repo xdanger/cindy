@@ -18444,6 +18444,10 @@ a.nara-pr-pop-check:focus-visible {
   border-color: var(--nara-red);
 }
 
+.nara-project-threads-partial {
+  padding: 10px 2px 0;
+}
+
 .nara-project-facts .nara-meta-chip.is-missing {
   color: var(--nara-red);
   text-decoration: line-through;

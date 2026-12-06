@@ -1021,6 +1021,7 @@ const zhCN: MessageCatalog = {
   'projects.activityLabel': '最近 14 天的任务活跃度',
   'projects.threads': '任务',
   'projects.noThreads': '暂无进行中的任务',
+  'projects.threadsPartial': '这里只显示这台设备上最近的任务',
   'projects.threadCountOne': '{count} 个任务',
   'projects.threadCountOther': '{count} 个任务',
   'projects.runningCount': '{count} 个运行中',

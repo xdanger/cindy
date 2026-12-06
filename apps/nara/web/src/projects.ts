@@ -25,10 +25,8 @@ const SETTINGS_VERSION_MUTE = 9;
  * What a project action can fail with that the page has words for. The runtime throws these as
  * the whole message, so they survive the hop from the tab that holds the connection.
  */
-export const PROJECT_HAS_ACTIVE_THREADS = '[PROJECT_HAS_ACTIVE_THREADS]';
 export const PROJECT_DEVICE_OUTDATED = '[PROJECT_DEVICE_OUTDATED]';
 export const PROJECT_ERROR_KEYS = {
-  [PROJECT_HAS_ACTIVE_THREADS]: 'projects.removeBlocked',
   [PROJECT_DEVICE_OUTDATED]: 'runtime.errProjectSettingsUnsupported',
 } as const;
 export type ProjectErrorCode = keyof typeof PROJECT_ERROR_KEYS;
@@ -55,6 +53,11 @@ export interface ProjectSummary {
   canMute: boolean;
   /** Its active threads, most recently active first. */
   threads: UnifiedThread[];
+  /**
+   * Its device has more active threads than were loaded, so `threads` and the counts made from
+   * them may be short of older ones.
+   */
+  threadsPartial: boolean;
   runningCount: number;
   needsYouCount: number;
   lastActiveAt: number | null;
@@ -116,8 +119,14 @@ export function buildProjects(input: {
   threads: readonly UnifiedThread[];
   catalogs: ReadonlyMap<string, RunnerProjectCatalog>;
   now: number;
+  /** How many threads were asked of each device; one that returned that many may have more. */
+  threadLimit?: number;
 }): ProjectSummary[] {
-  const { runners, threads, catalogs, now } = input;
+  const { runners, threads, catalogs, now, threadLimit = Infinity } = input;
+  const loadedByDevice = new Map<string, number>();
+  for (const thread of threads) {
+    loadedByDevice.set(thread.executorId, (loadedByDevice.get(thread.executorId) ?? 0) + 1);
+  }
   const runnerById = new Map(runners.map((runner) => [runner.deviceId, runner]));
   const today = Math.floor(now / DAY_MS);
   const byKey = new Map<string, ProjectSummary>();
@@ -153,6 +162,7 @@ export function buildProjects(input: {
         canRename: version >= SETTINGS_VERSION_NAME,
         canMute: version >= SETTINGS_VERSION_MUTE,
         threads: [],
+        threadsPartial: (loadedByDevice.get(deviceId) ?? 0) >= threadLimit,
         runningCount: 0,
         needsYouCount: 0,
         lastActiveAt: null,

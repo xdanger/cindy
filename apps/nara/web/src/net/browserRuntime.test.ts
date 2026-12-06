@@ -4082,7 +4082,6 @@ describe('BrowserNaraRuntime & review regressions', () => {
       };
       const calls: Array<{ channel: string; args: unknown[] }> = [];
       let settingsSupported: true | 'refused' | 'unhandled' = true;
-      let activeThreads: Array<{ id: string }> | 'unhandled' = [];
       vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
         calls.push({ channel, args });
         switch (channel) {
@@ -4103,11 +4102,6 @@ describe('BrowserNaraRuntime & review regressions', () => {
               );
             }
             return snapshot;
-          case 'local-db:sessions:project-archive':
-            if (activeThreads === 'unhandled') {
-              throw new Error('[CHANNEL_NOT_ALLOWED] local-db:sessions:project-archive');
-            }
-            return activeThreads;
           case 'sidebar-settings:set-project-info':
             return { ...snapshot, createdProjectKey: 'local:/Users/dev/new app' };
           case 'fs:list-dir':
@@ -4193,42 +4187,12 @@ describe('BrowserNaraRuntime & review regressions', () => {
         ],
       ]);
 
-      // The device, not this page's possibly stale thread list, says whether tasks are still
-      // active there; while they are, nothing is removed.
+      // Removing only takes the directory off the list, as Desktop does for another device's
+      // project: its tasks stay, and so do the name and icon stored for it.
       calls.length = 0;
-      activeThreads = [{ id: 's1' }];
-      await expect(rt.removeRunnerProject('dev-1', '/Users/dev/app')).rejects.toThrow(
-        '[PROJECT_HAS_ACTIVE_THREADS]',
-      );
-      expect(sent('local-db:sessions:project-archive')).toEqual([
-        [{ operation: 'preview', directory: '/Users/dev/app', action: 'archive' }],
-      ]);
-      // A device that cannot say is not taken to mean "none".
-      activeThreads = 'unhandled';
-      await expect(rt.removeRunnerProject('dev-1', '/Users/dev/app')).rejects.toThrow(
-        '[PROJECT_DEVICE_OUTDATED]',
-      );
-      expect(sent('local-db:recent-workdirs:remove')).toEqual([]);
-      expect(sent('sidebar-settings:set-project-info')).toEqual([]);
-
-      // It leaves the list first, so a name that cannot be cleared never strands a nameless entry.
-      calls.length = 0;
-      activeThreads = [];
       await rt.removeRunnerProject('dev-1', '/Users/dev/app');
-      expect(calls.slice(0, 4).map((call) => call.channel)).toEqual([
-        'local-db:sessions:project-archive',
+      expect(calls.map((call) => call.channel).filter((channel) => !channel.endsWith(':list'))).toEqual([
         'local-db:recent-workdirs:remove',
-        'sidebar-settings:get-project-aliases',
-        'sidebar-settings:set-project-info',
-      ]);
-      expect(sent('sidebar-settings:set-project-info')[0]).toEqual([
-        {
-          projectKey: 'local:/Users/dev/app',
-          field: 'profile',
-          value: { name: '', icon: null },
-          dataOwnerId: 'owner-1',
-          ownerGeneration: 3,
-        },
       ]);
       expect(sent('local-db:recent-workdirs:remove')).toEqual([[{ path: '/Users/dev/app' }]]);
 

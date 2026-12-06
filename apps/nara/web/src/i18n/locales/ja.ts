@@ -1019,6 +1019,7 @@ const ja: MessageCatalog = {
   'projects.activityLabel': '過去 14 日間のスレッドのアクティビティ',
   'projects.threads': 'スレッド',
   'projects.noThreads': '進行中のスレッドはありません',
+  'projects.threadsPartial': 'このデバイスの最近のスレッドのみ表示しています',
   'projects.threadCountOne': '{count} 件のスレッド',
   'projects.threadCountOther': '{count} 件のスレッド',
   'projects.runningCount': '{count} 件実行中',

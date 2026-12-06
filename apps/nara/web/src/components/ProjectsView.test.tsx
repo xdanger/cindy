@@ -222,6 +222,36 @@ describe('Projects page', () => {
     expect(onNewThread).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'dev-mac', dir: '/work/app' }));
   });
 
+  it('keeps a save that is still on its way with the project it was started for', async () => {
+    let fail: (err: Error) => void = () => undefined;
+    vi.spyOn(api, 'saveRunnerProject').mockImplementation(
+      () => new Promise((_resolve, reject) => (fail = reject)),
+    );
+    renderView(idOf('/work/app'));
+    await click(byLabel('Mute notifications'));
+
+    // The user moves on to another project before the device answers, then it refuses.
+    renderView(idOf('/work/idle'));
+    expect(byLabel('Mute notifications')?.disabled).toBe(false);
+    await act(async () => {
+      fail(new Error('[IPC_ERROR] [PRECONDITION_FAILED] Project owner changed'));
+      await Promise.resolve();
+    });
+    expect(container.querySelector('.nara-auto-header-title')?.textContent).toBe('idle');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('marks counts as a floor when a device has more threads than were loaded', () => {
+    projects = buildProjects({ runners: RUNNERS, threads: THREADS, catalogs: CATALOGS, now: NOW, threadLimit: 1 });
+    renderView(null);
+    const counts = [...container.querySelectorAll('.nara-projects-table-count')].map((cell) => cell.textContent);
+    expect(counts).toEqual(['1+', '0']);
+    renderView(idOf('/work/app'));
+    expect(container.querySelector('.nara-project-threads-partial')?.textContent).toBe(
+      'Only the most recent threads on this device are shown',
+    );
+  });
+
   it('removes a project that has no active threads only after it is confirmed', async () => {
     const remove = vi.spyOn(api, 'removeRunnerProject').mockResolvedValue(undefined);
     const onChanged = vi.fn();
@@ -260,7 +290,7 @@ describe('Projects page', () => {
     const remove = vi
       .spyOn(api, 'removeRunnerProject')
       .mockRejectedValueOnce(new Error('[IPC_ERROR] [INTERNAL] disk I/O error'))
-      .mockRejectedValueOnce(new Error('[PROJECT_HAS_ACTIVE_THREADS]'));
+      .mockRejectedValueOnce(new Error('[PROJECT_DEVICE_OUTDATED]'));
     renderView(idOf('/work/gone'));
 
     const chip = container.querySelector('.nara-project-facts .nara-meta-project');
@@ -275,10 +305,10 @@ describe('Projects page', () => {
     expect(alert()?.textContent).toBe('That didn’t work. Try again.');
     expect(alert()?.getAttribute('title')).toBe('[IPC_ERROR] [INTERNAL] disk I/O error');
 
-    // The device found tasks still active there that this page had not loaded.
+    // A failure the page has words for is named instead.
     await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
     expect(remove).toHaveBeenCalledTimes(2);
-    expect(alert()?.textContent).toBe('Archive its threads before removing');
+    expect(alert()?.textContent).toBe('Update Cindy on that device to manage its projects.');
     expect(alert()?.getAttribute('title')).toBeNull();
   });
 

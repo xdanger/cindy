@@ -246,7 +246,7 @@ import {
   shouldRefreshSchedulesForEvent,
   sortUnifiedSchedules,
 } from '../schedules';
-import { PROJECT_DEVICE_OUTDATED, PROJECT_HAS_ACTIVE_THREADS } from '../projects';
+import { PROJECT_DEVICE_OUTDATED } from '../projects';
 
 export {
   extractVisibleWorkdirs,
@@ -7589,33 +7589,13 @@ export class BrowserNaraRuntime {
   }
 
   /**
-   * Takes a directory off the device's project list. Its tasks and files stay, so the device is
-   * asked first whether tasks are still active there: such a project would keep showing.
+   * Takes a directory off the device's project list, as Desktop does when it removes a project on
+   * another device: tasks, files, and the name and icon stored for the directory all stay.
    */
   async removeRunnerProject(deviceId: string, dir: string): Promise<void> {
     return this.runOrProxy('removeRunnerProject', [deviceId, dir], async () => {
-      const active = await this.controller
-        .invoke<unknown>(deviceId, 'local-db:sessions:project-archive', [
-          { operation: 'preview', directory: dir, action: 'archive' },
-        ])
-        .catch((err: unknown) => {
-          // Without the device's word that the project is idle, nothing is removed.
-          throw deviceLacksChannel(err) ? new Error(PROJECT_DEVICE_OUTDATED) : err;
-        });
-      if (!Array.isArray(active)) throw new Error('Unexpected project-archive response');
-      if (active.length > 0) throw new Error(PROJECT_HAS_ACTIVE_THREADS);
       await this.controller.invoke(deviceId, 'local-db:recent-workdirs:remove', [{ path: dir }]);
-      // Off the list already; a name or icon that cannot be cleared is only a leftover.
-      const stamp = (await this.readProjectSettings(deviceId).catch(() => null))?.ownerStamp;
-      if (stamp) {
-        await this.controller
-          .invoke(deviceId, PROJECT_SETTINGS_SET_CHANNEL, [
-            { projectKey: `local:${dir}`, field: 'profile', value: { name: '', icon: null }, ...stamp },
-          ])
-          .catch(() => undefined);
-      }
       void this.deviceConfigs.refreshWorkdirs(deviceId).catch(() => undefined);
-      void this.deviceConfigs.refreshProjectAliases(deviceId).catch(() => undefined);
     });
   }
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
+import { clearProjectImages } from './projectImages';
 import { buildProjects, canCreateProjects, type ProjectSummary } from './projects';
 import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from './types';
 import { useMinuteClock } from './useMinuteClock';
@@ -29,12 +30,15 @@ export function useProjects({
   scope,
   runners,
   threads,
+  threadLimit,
 }: {
   enabled: boolean;
   /** The signed-in account; what was read under another one is dropped. */
   scope: string;
   runners: readonly RunnerDevice[];
   threads: readonly UnifiedThread[];
+  /** How many threads each device was asked for. */
+  threadLimit: number;
 }): {
   projects: ProjectSummary[];
   /** The list each device last answered with; a device missing here has not answered yet. */
@@ -139,6 +143,7 @@ export function useProjects({
       for (const timer of retryRef.current.values()) if (timer !== null) window.clearTimeout(timer);
       retryRef.current.clear();
       inFlightRef.current.clear();
+      clearProjectImages();
       setRefreshing(new Set());
       setFailed(new Set());
     },
@@ -164,8 +169,8 @@ export function useProjects({
     [loaded, scope],
   );
   const projects = useMemo(
-    () => (enabled ? buildProjects({ runners, threads, catalogs, now }) : []),
-    [enabled, runners, threads, catalogs, now],
+    () => (enabled ? buildProjects({ runners, threads, catalogs, now, threadLimit }) : []),
+    [enabled, runners, threads, catalogs, now, threadLimit],
   );
   const reachable = reachableIds ? reachableIds.split('\u0000') : [];
   const deviceState = useCallback(

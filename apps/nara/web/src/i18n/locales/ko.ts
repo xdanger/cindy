@@ -1019,6 +1019,7 @@ const ko: MessageCatalog = {
   'projects.activityLabel': '최근 14일간 스레드 활동',
   'projects.threads': '스레드',
   'projects.noThreads': '진행 중인 스레드가 없습니다',
+  'projects.threadsPartial': '이 기기의 최근 스레드만 표시됩니다',
   'projects.threadCountOne': '스레드 {count}개',
   'projects.threadCountOther': '스레드 {count}개',
   'projects.runningCount': '{count}개 실행 중',

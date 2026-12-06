@@ -1019,6 +1019,7 @@ const fr: MessageCatalog = {
   'projects.activityLabel': 'Activité des fils sur les 14 derniers jours',
   'projects.threads': 'Fils',
   'projects.noThreads': 'Aucun fil actif',
+  'projects.threadsPartial': 'Seuls les fils les plus récents de cet appareil sont affichés',
   'projects.threadCountOne': '{count} fil',
   'projects.threadCountOther': '{count} fils',
   'projects.runningCount': '{count} en cours',

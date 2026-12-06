@@ -1019,6 +1019,7 @@ const de: MessageCatalog = {
   'projects.activityLabel': 'Thread-Aktivität der letzten 14 Tage',
   'projects.threads': 'Threads',
   'projects.noThreads': 'Keine aktiven Threads',
+  'projects.threadsPartial': 'Es werden nur die neuesten Threads dieses Geräts angezeigt',
   'projects.threadCountOne': '{count} Thread',
   'projects.threadCountOther': '{count} Threads',
   'projects.runningCount': '{count} laufen',

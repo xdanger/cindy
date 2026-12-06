@@ -1019,6 +1019,7 @@ const zhTW: MessageCatalog = {
   'projects.activityLabel': '最近 14 天的任務活躍度',
   'projects.threads': '任務',
   'projects.noThreads': '尚無進行中的任務',
+  'projects.threadsPartial': '這裡只顯示這台裝置上最近的任務',
   'projects.threadCountOne': '{count} 個任務',
   'projects.threadCountOther': '{count} 個任務',
   'projects.runningCount': '{count} 個執行中',

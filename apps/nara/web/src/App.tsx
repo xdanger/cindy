@@ -474,6 +474,8 @@ const ThreadTagManagerModal = lazyView(
 );
 
 const EMPTY_THREADS: UnifiedThread[] = [];
+/** The most threads a device is asked for; the sidebar starts with fewer. */
+const MAX_THREADS_PER_RUNNER = 200;
 
 /** Idle preload order: what a signed-in user is most likely to open first comes first. */
 const LAZY_VIEWS = [
@@ -2474,6 +2476,17 @@ export function App() {
       }
     },
     [appendLog, subscribeActiveThread, syncActiveAttentionSnapshot],
+  );
+
+  /** Asks every device for as many threads as it gives, instead of the first page. */
+  const showOlderThreads = useCallback(
+    (reason: string) => {
+      setLimitPerRunner(MAX_THREADS_PER_RUNNER);
+      limitPerRunnerRef.current = MAX_THREADS_PER_RUNNER;
+      const work = () => runThreadsSyncNow(reason, statusModeRef.current, MAX_THREADS_PER_RUNNER);
+      void (syncSchedulerRef.current ? syncSchedulerRef.current.trackExternal(work) : work());
+    },
+    [runThreadsSyncNow],
   );
 
   useEffect(() => {
@@ -4980,12 +4993,20 @@ export function App() {
     scope: authScopeKey,
     runners,
     threads,
+    threadLimit: limitPerRunner,
   });
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  // A project is made of active threads; arriving from the archive would show every project empty.
+  // A project is made of active threads: arriving from the archive would show every project
+  // empty, and the sidebar's first page of threads would leave out older ones, so Projects asks
+  // each device for as many as it gives.
   useEffect(() => {
-    if (workspaceNavSection === 'projects' && statusMode !== 'active') setStatusMode('active');
-  }, [workspaceNavSection, statusMode]);
+    if (workspaceNavSection !== 'projects') return;
+    if (statusMode !== 'active') {
+      setStatusMode('active');
+      return;
+    }
+    if (limitPerRunnerRef.current < MAX_THREADS_PER_RUNNER) showOlderThreads('projects');
+  }, [workspaceNavSection, statusMode, showOlderThreads]);
 
   const activeBuddy = useMemo(() => {
     if (effectiveBackgroundRoute.kind === 'buddy') {
@@ -7680,7 +7701,7 @@ export function App() {
         }
         canCreateThread={onlineRunnerCount > 0}
         onlineRunnerIds={onlineRunnerIds}
-        hasMoreOlder={limitPerRunner < 200 && nonBuddyThreads.length >= 20}
+        hasMoreOlder={limitPerRunner < MAX_THREADS_PER_RUNNER && nonBuddyThreads.length >= 20}
         shortcuts={{
           toggleSidebar: displayShortcuts.toggleSidebar,
           searchThreads: displayShortcuts.searchThreads,
@@ -7711,13 +7732,7 @@ export function App() {
           setStatusMode(nextMode);
           navigate({ kind: 'threads', statusMode: nextMode });
         }}
-        onShowOlder={() => {
-          const nextLimit = 200;
-          setLimitPerRunner(nextLimit);
-          limitPerRunnerRef.current = nextLimit;
-          const work = () => runThreadsSyncNow('show-older', statusMode, nextLimit);
-          void (syncSchedulerRef.current ? syncSchedulerRef.current.trackExternal(work) : work());
-        }}
+        onShowOlder={() => showOlderThreads('show-older')}
         onPrefetchThread={(thread) => {
           void api.prefetchThreadMessages(thread.id);
         }}

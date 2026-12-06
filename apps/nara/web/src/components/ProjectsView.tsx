@@ -145,12 +145,6 @@ function ProjectDetail({
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setRenaming(false);
-    setError(null);
-    setRemoving(false);
-  }, [project.id]);
-
-  useEffect(() => {
     if (renaming) nameInputRef.current?.select();
   }, [renaming]);
 
@@ -388,6 +382,11 @@ function ProjectDetail({
                 ))}
               </div>
             )}
+            {project.threadsPartial && (
+              <div className="nara-project-fact-muted nara-project-threads-partial">
+                {t('projects.threadsPartial')}
+              </div>
+            )}
           </section>
         </div>
       </div>
@@ -478,6 +477,8 @@ export function ProjectsView({
     return (
       <div className="nara-auto-detail-shell">
         <ProjectDetail
+          // A save still on its way belongs to the project it was started for.
+          key={selected.id}
           project={selected}
           now={now}
           onOpenThread={onOpenThread}
@@ -590,6 +591,7 @@ export function ProjectsView({
                         >
                           <MessageSquare size={13} strokeWidth={1.85} aria-hidden="true" />
                           {project.threads.length}
+                          {project.threadsPartial && project.threads.length > 0 ? '+' : ''}
                         </span>
                         <ProjectActivity activity={project.activity} label={t('projects.activityLabel')} />
                         <span className="nara-projects-table-time">{lastActive ?? ''}</span>

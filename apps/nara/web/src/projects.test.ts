@@ -128,6 +128,8 @@ describe('projects', () => {
       runningCount: 1,
       needsYouCount: 1,
       lastActiveAt: NOW,
+      // Fewer threads came back than were asked for, so none are missing.
+      threadsPartial: false,
     });
     expect(app.threads.map((item) => item.sessionId)).toEqual(['t1', 't2']);
     // Today (t1), yesterday (t1 created), two and three days ago (t2 updated, created).

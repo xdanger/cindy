@@ -1019,6 +1019,7 @@ const es: MessageCatalog = {
   'projects.activityLabel': 'Actividad de los hilos en los últimos 14 días',
   'projects.threads': 'Hilos',
   'projects.noThreads': 'Sin hilos activos',
+  'projects.threadsPartial': 'Solo se muestran los hilos más recientes de este dispositivo',
   'projects.threadCountOne': '{count} hilo',
   'projects.threadCountOther': '{count} hilos',
   'projects.runningCount': '{count} en ejecución',

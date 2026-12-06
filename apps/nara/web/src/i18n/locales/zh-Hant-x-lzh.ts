@@ -1019,6 +1019,7 @@ const zhHantLzh: MessageCatalog = {
   'projects.activityLabel': '近十四日差事之動靜',
   'projects.threads': '差事',
   'projects.noThreads': '今無在辦之差事',
+  'projects.threadsPartial': '此處唯列此機近日之差事',
   'projects.threadCountOne': '差事 {count} 件',
   'projects.threadCountOther': '差事 {count} 件',
   'projects.runningCount': '{count} 件方行',
