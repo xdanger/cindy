@@ -18440,10 +18440,6 @@ a.nara-pr-pop-check:focus-visible {
   max-width: 100%;
 }
 
-.nara-new-project-folder-form .nara-input[aria-invalid='true'] {
-  border-color: var(--nara-red);
-}
-
 .nara-project-threads-partial {
   padding: 10px 2px 0;
 }
@@ -18580,19 +18576,40 @@ a.nara-pr-pop-check:focus-visible {
   min-width: 0;
 }
 
-.nara-new-project-here {
+.nara-new-project-path {
+  position: relative;
   flex: 1;
   min-width: 0;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 0 4px;
-  font-size: 0.8125rem;
-  color: var(--nara-fg-secondary);
 }
 
-/* A long path loses its start, not the folder being looked at. */
-.nara-new-project-here-path {
+.nara-new-project-path .nara-input {
+  width: 100%;
+  padding-right: 28px;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+}
+
+.nara-new-project-path .nara-working-light {
+  position: absolute;
+  right: 10px;
+}
+
+.nara-new-project-chosen {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nara-new-project-chosen .nara-meta-chip {
+  max-width: 100%;
+}
+
+/* A long path loses its start, not the folder that was chosen. */
+.nara-new-project-chosen-path {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -18610,14 +18627,11 @@ a.nara-pr-pop-check:focus-visible {
   border-radius: 10px;
 }
 
-.nara-new-project-folder-form {
-  cursor: default;
-}
-
-.nara-new-project-folder-form .nara-input {
-  flex: 1;
-  min-width: 0;
-  height: 28px;
+.nara-new-project-label {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--nara-fg-secondary);
 }
 
 .nara-new-project-name {
