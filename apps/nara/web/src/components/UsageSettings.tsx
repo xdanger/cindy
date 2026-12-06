@@ -215,6 +215,8 @@ function WindowRow({ window, nowMs }: { window: UsageWindow; nowMs: number }) {
           ? t(window.label === 'code' ? 'usage.window.monthCode' : 'usage.window.month')
           : formatWindowLength(window.windowMinutes, locale);
   const percent = formatPercent(remaining, locale);
+  // The group heading beside the rows is not tied to the meter; say it in the meter's own name.
+  const spokenName = window.group ? `${window.group} · ${name}` : name;
   return (
     <div className={`nara-usage-row ${level}`}>
       <span className="nara-usage-row-name" title={name}>
@@ -224,7 +226,7 @@ function WindowRow({ window, nowMs }: { window: UsageWindow; nowMs: number }) {
         remaining={remaining / 100}
         level={level}
         pace={pace}
-        label={t('usage.windowLeft', { window: name, percent })}
+        label={t('usage.windowLeft', { window: spokenName, percent })}
         paceTitle={pace !== null ? t('usage.pace', { percent: formatPercent(pace * 100, locale) }) : undefined}
       />
       <span className="nara-usage-row-value">{percent}</span>

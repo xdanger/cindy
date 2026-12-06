@@ -679,6 +679,8 @@ function pluginCore(engine: UsagePluginEngine, usage: unknown, nowMs: number): A
   };
 }
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 /** Engine instance segment of an account key; colon-free so `keyKind` keeps it whole. */
 function pluginKeyScope(engine: UsagePluginEngine): string {
   return engine.baseKey.replace(/:/g, '/');
@@ -733,7 +735,7 @@ export function pluginPoolUsage(
         // Already scoped to the plugin by the runner, so the same login matches across installs.
         ...(verified ? [`plugin-verified:${verified}`] : []),
         // A plugin may show a name ("Work") instead of an address; only an address identifies a login.
-        ...(identity?.includes('@') ? [`plugin-identity:${scope}:${identity.toLowerCase()}`] : []),
+        ...(identity && EMAIL_RE.test(identity) ? [`plugin-identity:${scope}:${identity.toLowerCase()}`] : []),
       ],
     };
   });

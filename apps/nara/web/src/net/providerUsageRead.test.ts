@@ -671,12 +671,20 @@ describe('plugin engine accounts (Antigravity and the like)', () => {
       'mini',
     );
     const twins = await read(pool('_root__agy:agy', [member('default', 'Work'), member('cindy-2', 'Work')]), [], 'pc');
-    const otherWork = await read(pool('_root__agy:agy', [member('default', 'Work')]), [], 'laptop');
+    const otherWork = await read(pool('_root__agy:agy', [member('default', 'Work @ Home')]), [], 'laptop');
+    const otherWork2 = await read(pool('_root__agy:agy', [member('default', 'Work @ Home')]), [], 'studio');
 
-    const merged = mergeUsageAccounts([...mac.accounts, ...mini.accounts, ...twins.accounts, ...otherWork.accounts]);
+    const merged = mergeUsageAccounts([...mac.accounts, ...mini.accounts, ...twins.accounts, ...otherWork.accounts, ...otherWork2.accounts]);
 
-    // A shown name is not a login: neither "Work" on one computer nor "Work" on another merges.
-    expect(merged.map((a) => a.devices.map((d) => d.id))).toEqual([['mac', 'mini'], ['mini'], ['pc'], ['pc'], ['laptop']]);
+    // A shown name is not a login, even one with an "@" in it.
+    expect(merged.map((a) => a.devices.map((d) => d.id))).toEqual([
+      ['mac', 'mini'],
+      ['mini'],
+      ['pc'],
+      ['pc'],
+      ['laptop'],
+      ['studio'],
+    ]);
   });
 
   it('falls back to the engine reading when an older runner cannot find the plugin pool', async () => {
