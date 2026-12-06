@@ -444,15 +444,48 @@ describe('Projects page', () => {
     vi.useRealTimers();
   });
 
-  it('reads a typed path as a folder to look in and the start of a name inside it', () => {
-    expect(splitTypedPath('~/')).toEqual({ dir: '~', filter: '' });
-    expect(splitTypedPath('~/Work/ci')).toEqual({ dir: '~/Work', filter: 'ci' });
-    expect(splitTypedPath('/')).toEqual({ dir: '/', filter: '' });
-    expect(splitTypedPath('/srv')).toEqual({ dir: '/', filter: 'srv' });
-    expect(splitTypedPath('C:\\Work\\')).toEqual({ dir: 'C:\\Work', filter: '' });
-    expect(splitTypedPath('C:\\')).toEqual({ dir: 'C:\\', filter: '' });
+  it('reads a typed path the way the device does', async () => {
+    expect(splitTypedPath('~/', false)).toEqual({ dir: '~', filter: '' });
+    expect(splitTypedPath('~/Work/ci', false)).toEqual({ dir: '~/Work', filter: 'ci' });
+    expect(splitTypedPath('/', false)).toEqual({ dir: '/', filter: '' });
+    expect(splitTypedPath('/srv', false)).toEqual({ dir: '/', filter: 'srv' });
     // A bare name is looked for at home.
-    expect(splitTypedPath('Work')).toEqual({ dir: '~', filter: 'Work' });
-    expect(splitTypedPath('')).toEqual({ dir: '~', filter: '' });
+    expect(splitTypedPath('Work', false)).toEqual({ dir: '~', filter: 'Work' });
+    expect(splitTypedPath('', false)).toEqual({ dir: '~', filter: '' });
+    // Only Windows separates folders with `\`; elsewhere it is part of a name.
+    expect(splitTypedPath('C:\\Work\\', true)).toEqual({ dir: 'C:\\Work', filter: '' });
+    expect(splitTypedPath('C:\\', true)).toEqual({ dir: 'C:\\', filter: '' });
+    expect(splitTypedPath('~/reports\\2026', true)).toEqual({ dir: '~/reports', filter: '2026' });
+    expect(splitTypedPath('~/reports\\2026', false)).toEqual({ dir: '~', filter: 'reports\\2026' });
+
+    // On Linux `work` and `Work` are two folders: the one typed in full is the one Enter opens.
+    vi.useFakeTimers();
+    vi.spyOn(api, 'listRunnerDirectory').mockResolvedValue({
+      path: '/home/dev',
+      parent: '/home',
+      entries: ['Work', 'work', 'workshop'].map((name) => ({ name, path: `/home/dev/${name}` })),
+    });
+    const linux = [{ ...RUNNERS[0]!, platform: 'linux' }];
+    const catalogs = new Map([
+      ['dev-mac', { ...CATALOGS.get('dev-mac')!, settings: { ...CATALOGS.get('dev-mac')!.settings!, platform: 'linux' } }],
+    ]);
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <NewProjectModal runners={linux} catalogs={catalogs} onClose={vi.fn()} onCreated={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    act(() => void vi.advanceTimersByTime(200));
+    await flush();
+    const options = () =>
+      [...container.querySelectorAll<HTMLElement>('.nara-new-project-folders [role="option"]')].map((row) =>
+        `${row.getAttribute('aria-selected') === 'true' ? '>' : ''}${row.textContent}`,
+      );
+    type(container.querySelector<HTMLInputElement>('.nara-new-project-path input')!, '~/work');
+    expect(options()).toEqual(['>work', 'Work', 'workshop']);
+    // A name with a backslash is one folder there, and can be made as one.
+    type(container.querySelector<HTMLInputElement>('.nara-new-project-path input')!, '~/a\\b');
+    expect(options()).toEqual(['New folder “a\\b”']);
   });
 });

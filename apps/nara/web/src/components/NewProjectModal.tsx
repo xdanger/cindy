@@ -19,17 +19,21 @@ function withSeparator(path: string): string {
   return path.endsWith(sep) ? path : `${path}${sep}`;
 }
 
-/** A new folder is made inside the folder shown, so its name is one path component. */
-function isFolderName(name: string): boolean {
-  return name !== '' && name !== '.' && name !== '..' && !/[\\/]/.test(name);
+/**
+ * A new folder is made inside the folder shown, so its name is one path component. Only Windows
+ * reads `\` as a separator; elsewhere it is a character a name may hold.
+ */
+function isFolderName(name: string, windows: boolean): boolean {
+  return name !== '' && name !== '.' && name !== '..' && !(windows ? /[\\/]/ : /\//).test(name);
 }
 
 /**
  * Reads a typed path as the folder to look in and the start of a name inside it: `~/Work/ci` looks
  * in `~/Work` for folders starting with `ci`. A bare name is looked for in the home folder.
+ * `windows` says whether the device also separates folders with `\`.
  */
-export function splitTypedPath(text: string): { dir: string; filter: string } {
-  const cut = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'));
+export function splitTypedPath(text: string, windows: boolean): { dir: string; filter: string } {
+  const cut = windows ? Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\')) : text.lastIndexOf('/');
   if (cut < 0) return { dir: '~', filter: text === '~' ? '' : text };
   const head = text.slice(0, cut);
   const sep = text[cut]!;
@@ -124,7 +128,12 @@ export function NewProjectModal({
     setError(null);
   }, [deviceId]);
 
-  const { dir, filter } = splitTypedPath(text);
+  const device = devices.find((runner) => runner.deviceId === deviceId);
+  const platform = projectPlatform(device, catalogs.get(deviceId));
+  // The device's platform decides how a path is read: what separates folders, and whether case tells names apart.
+  const windows = platform === 'win32' || (home !== null && separatorOf(home) === '\\');
+  const caseSensitive = platform === 'linux';
+  const { dir, filter } = splitTypedPath(text, windows);
   const display = (path: string) => {
     if (!home || !(path === home || path.startsWith(withSeparator(home)))) return path;
     const rest = path.slice(withSeparator(home).length);
@@ -137,7 +146,11 @@ export function NewProjectModal({
     // `~` is spelled out once the device has said where it is, so every device reads it alike.
     const known = homeRef.current;
     const asked =
-      known && /^~(?=$|[\\/])/.test(dir) ? (dir === '~' ? known : `${withSeparator(known)}${dir.slice(2)}`) : dir;
+      known && (windows ? /^~(?=$|[\\/])/ : /^~(?=$|\/)/).test(dir)
+        ? dir === '~'
+          ? known
+          : `${withSeparator(known)}${dir.slice(2)}`
+        : dir;
     const read = (quiet: boolean) =>
       api.listRunnerDirectory(deviceId, asked).then(
         (data) => {
@@ -172,9 +185,6 @@ export function NewProjectModal({
   }, [deviceId, dir]);
 
   const current = listing?.dir === dir ? listing.data : null;
-  const device = devices.find((runner) => runner.deviceId === deviceId);
-  // Only there can `work` be made beside `Work`.
-  const caseSensitive = projectPlatform(device, catalogs.get(deviceId)) === 'linux';
   const unread = !current && failed?.dir === dir ? failed.message : null;
   // The device words a path that is not there, or is not a folder, with the system's own code.
   const notFound = unread !== null && /\bENOENT\b|\bENOTDIR\b/.test(unread);
@@ -184,9 +194,13 @@ export function NewProjectModal({
     if (!current) return [];
     const needle = filter.toLowerCase();
     const named = current.entries.filter((entry) => entry.name.toLowerCase().includes(needle));
-    // Names that start with what was typed come first; hidden folders wait behind the rest.
-    const rank = (entryName: string) =>
-      (entryName.toLowerCase().startsWith(needle) ? 0 : 2) + (entryName.startsWith('.') && !needle.startsWith('.') ? 1 : 0);
+    // The name typed in full comes first (as typed, where case tells names apart), then names
+    // that start with it; hidden folders wait behind the rest.
+    const rank = (entryName: string) => {
+      if (filter && entryName === filter) return -2;
+      if (filter && !caseSensitive && entryName.toLowerCase() === needle) return -1;
+      return (entryName.toLowerCase().startsWith(needle) ? 0 : 2) + (entryName.startsWith('.') && !needle.startsWith('.') ? 1 : 0);
+    };
     const folders = named
       .map((entry, index) => ({ entry, index }))
       .sort((a, b) => rank(a.entry.name) - rank(b.entry.name) || a.index - b.index)
@@ -201,9 +215,9 @@ export function NewProjectModal({
       caseSensitive ? entry.name === wanted : entry.name.toLowerCase() === wanted.toLowerCase(),
     );
     const create: Row[] =
-      isFolderName(filter.trim()) && !exists ? [{ kind: 'create', id: 'create', name: filter.trim() }] : [];
+      isFolderName(wanted, windows) && !exists ? [{ kind: 'create', id: 'create', name: wanted }] : [];
     return [...drives, ...folders, ...create];
-  }, [current, filter, caseSensitive]);
+  }, [current, filter, caseSensitive, windows]);
 
   // Typing a name lights its first match, so Enter goes into it; making a folder is always chosen.
   const firstMatch = filter !== '' && rows[0]?.kind === 'folder' ? 0 : -1;
