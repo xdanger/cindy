@@ -11691,6 +11691,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "The sign-in service is temporarily unavailable.",
       "AUTH_REQUEST_FAILED": "The sign-in request failed. Try again.",
       "CREDENTIAL_STORE_UNAVAILABLE": "Sign-in storage is unavailable. View solutions.",
+      "SUBAGENT_BOUNDARY_BLOCKED": "Background subtask status could not be confirmed. View solutions.",
       "BROWSER_OPEN_FAILED": "Could not open the browser. Try again.",
       "BROWSER_OPEN_TIMEOUT": "The browser did not start in time. Try again.",
       "NETWORK_ERROR": "Could not connect. Check your network and try again.",
@@ -11724,6 +11725,17 @@
       "intro": "The sign-in service is temporarily limiting requests. This is separate from a local credential-storage error.",
       "guidance": "Wait before requesting another code. Restarting, reinstalling, or changing networks does not guarantee that the limit will be lifted.",
       "support": "If this continues after waiting, privately send logs to feedback@cindy.app with your OS, Cindy version, error time, and the code below. Do not post logs publicly."
+    },
+    "subagentBoundary": {
+      "title": "Background subtask needs attention",
+      "subtitle": "Cindy paused switching accounts because a background subtask may still be running or its status file was damaged.",
+      "intro": "To protect your data and credentials, Cindy confirms that local background subtasks have stopped before switching accounts or entering local mode.",
+      "stepRetry": "Wait a moment for any active background subtask to finish, or restart Cindy and try again.",
+      "stepBackup": "If this started after a crash or power loss, open the background subtask folder, back up any damaged run folder to another location, and move it out before retrying.",
+      "stepSupport": "If this still blocks sign-in, privately send logs to feedback@cindy.app with your OS, Cindy version, error time, and the code below.",
+      "preserveData": "Do not delete folders before backing them up. Your tasks and transcripts remain preserved on disk.",
+      "openDir": "Open subtask folder",
+      "openDirFailed": "Could not open the background subtask folder."
     },
     "signup": {
       "title": "No Cindy account yet",
@@ -20275,6 +20287,10 @@
           "install": {
             "hint": "Click to connect GitHub",
             "aria": "PR #{{number}} status unavailable: connect GitHub"
+          },
+          "refresh": {
+            "hint": "Click to refresh GitHub organization authorization",
+            "aria": "PR #{{number}} requires SAML SSO authorization: refresh GitHub authorization"
           }
         },
         "setup": {
@@ -20283,7 +20299,7 @@
           "cancel": "Cancel",
           "retry": "Try again",
           "done": "Done",
-          "openBrowser": "Open GitHub to authorize",
+          "openBrowser": "Copy code and open GitHub",
           "deviceCode": "Device code",
           "copyCode": "Copy code",
           "copied": "Copied",
@@ -20332,6 +20348,11 @@
             },
             "error": {
               "title": "Connection not completed"
+            },
+            "refresh": {
+              "title": "Refresh GitHub authorization",
+              "description": "Re-authorize GitHub CLI to grant SAML SSO organization access or updated permissions while keeping your existing Git configuration.",
+              "descriptionOrg": "Re-authorize GitHub CLI for {{org}} (SAML SSO) while keeping your existing Git configuration."
             }
           },
           "errors": {
@@ -20413,7 +20434,10 @@
             "cliDescription": "Keep using your local sign-in. Personal notifications and other features unsupported by GitHub Apps still require it.",
             "disconnect": "Disconnect GitHub App",
             "repositories": "Repositories watched: {{count}}"
-          }
+          },
+          "refresh": "Refresh authorization",
+          "ssoHint": "For organizations enforcing SAML SSO, click Authorize next to that organization on GitHub’s authorization page.",
+          "ssoHintOrg": "On GitHub’s authorization page, click Authorize next to {{org}} (SAML SSO), then approve GitHub CLI."
         },
         "unresolved": "Unresolved review threads: {{count}}",
         "checksFailed": "Failed checks: {{count}}",
@@ -20472,7 +20496,8 @@
           "notFound": "MR not found, or the current account cannot view it"
         },
         "merge": "Merge",
-        "conflicts": "Conflicts"
+        "conflicts": "Conflicts",
+        "ghSsoRequired": "This organization enforces GitHub SAML SSO, so PR status is unavailable until authorized"
       }
     },
     "schedule": {
