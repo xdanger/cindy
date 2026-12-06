@@ -3063,6 +3063,9 @@
       "title": "Info",
       "description": "Laufzeitversionen der App und der integrierten Agents.",
       "appVersionLabel": "App-Version",
+      "desktopClientVersionLabel": "Version des Desktop-Clients",
+      "hostVersionLabel": "{{name}}-Version im Hintergrunddienst",
+      "hostHarnessUpdateUnavailable": "Der Cindy-Hintergrunddienst verwaltet Engine-Updates. Diese Version unterstützt keine Updates über den Desktop-Client.",
       "claudeCodeVersionLabel": "Claude Code-Version",
       "codexVersionLabel": "Codex-Version",
       "piVersionLabel": "Pi-Version",
@@ -11775,6 +11778,7 @@
       "updating": "Cindy wird aktualisiert…",
       "updateDone": "Update abgeschlossen, Neustart in Kürze…",
       "checkingEnv": "Laufzeitumgebung wird geprüft…",
+      "hostManagedEngines": "Der Cindy-Hintergrunddienst verwaltet die Engines.",
       "waking": "Cindy wird aufgeweckt…",
       "envFailed": "Einrichtung der Umgebung fehlgeschlagen — zum Wiederholen klicken"
     },
@@ -17091,7 +17095,6 @@
       },
       "credentialSwitchDeferred": "Modellanbieter gewechselt — wird nach Abschluss der aktuellen Aufgabe wirksam.",
       "effortRuntimeDirty": "Die Denkintensität wird noch aktualisiert. Warte kurz und sende dann erneut.",
-      "tooManyTaskReferences": "Pro Nachricht sind bis zu {{max}} Aufgabenverweise möglich. Entferne die überzähligen Links.",
       "steerNotSent": "Nachricht nicht gesendet. Das Einbringen ist vorübergehend nicht verfügbar; dein Entwurf wurde beibehalten.",
       "credentialSwitchApplied": "Der Wechsel des Modellanbieters ist jetzt wirksam.",
       "credentialSwitchFailed": "Wechsel des Modellanbieters fehlgeschlagen. Wähle das Modell erneut.",
@@ -21131,7 +21134,10 @@
         "finishSendToFeishu": "Ergebnis an FeishuBot senden",
         "finishSendToWecomGroup": "Ergebnis an WeCom-Gruppe senden",
         "configWecomGroup": "WeCom-Gruppenbenachrichtigungen konfigurieren",
-        "configFeishu": "FeishuBot konfigurieren"
+        "configFeishu": "FeishuBot konfigurieren",
+        "finishSendToGroup": "An Cindy-Gruppe senden",
+        "groupPickerPlaceholder": "Gruppe auswählen",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "Ausführungssitzung",
@@ -21768,6 +21774,26 @@
       "singlePrompt": "Untersuche diese blockierte Automatisierung, ermittle die Ursache und verfügbare Lösungen:\n\nAutomatisierung: {{name}}\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder die Automatisierung neu startest.",
       "multiPrompt_one": "Untersuche diese blockierte Automatisierung, ermittle die Ursache und verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder die Automatisierung neu startest.",
       "multiPrompt_other": "Untersuche diese {{count}} blockierten Automatisierungen, fasse gemeinsame sowie einzelne Ursachen zusammen und ermittle verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder sie neu startest."
+    },
+    "groupConfirm": "Künftige Ergebnisse an {{name}} senden",
+    "groupUnavailable": "Die Ergebnisse bleiben auf diesem Computer. Prüfe die Gruppenverbindung und den Mitgliederzugriff.",
+    "groupConfirmChanged": "Die Automatisierung oder ihre Gruppenverknüpfung wurde geändert. Öffne die Details erneut, um sie zu bestätigen.",
+    "groupDeliveryBadge": "Sendet als {{sender}} an {{name}}",
+    "groupDelivery": {
+      "SILENT": "Stiller Lauf, nicht an die Gruppe gesendet",
+      "boundGroup": "die mit {{name}} verknüpfte Cindy-Gruppe",
+      "sent": "An Cindy-Gruppe gesendet",
+      "failed": "Nicht an Cindy-Gruppe gesendet. {{reason}}",
+      "unknown": "Zustellung unbekannt. Prüfe die Gruppe.",
+      "CONFIRM": "Nicht freigegeben oder Gruppenverknüpfung geändert. Bestätige den Versand in den Details.",
+      "CONNECTION": "Die Verbindung zur Cindy-Gruppe ist nicht verfügbar.",
+      "GROUP_UNAVAILABLE": "Die Zielgruppe ist archiviert, aufgelöst oder nicht verfügbar.",
+      "NOT_GROUP_MEMBER": "Der ausgewählte Freund ist nicht Mitglied dieser Gruppe.",
+      "ASSISTANT_DISABLED": "@Cindy ist in dieser Gruppe deaktiviert.",
+      "BOT_UNAVAILABLE": "Der ausgewählte Freund kann von diesem Computer aus nicht senden.",
+      "RATE_LIMITED": "Zu viele Nachrichten in kurzer Zeit.",
+      "UNKNOWN": "Die Zustellung konnte nicht bestätigt werden.",
+      "FAILED": "Der Gruppendienst hat die Nachricht abgelehnt."
     }
   },
   "issueTracker": {
