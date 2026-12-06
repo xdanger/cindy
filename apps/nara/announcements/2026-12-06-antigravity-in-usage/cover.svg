@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#181632"/>
+      <stop offset="55%" stop-color="#25264F"/>
+      <stop offset="100%" stop-color="#142A3F"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(210 120) scale(240 150)">
+      <stop offset="0%" stop-color="#4C8DF6" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#4C8DF6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(500 110) rotate(-12) scale(200 130)">
+      <stop offset="0%" stop-color="#34A86A" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#34A86A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4C8DF6"/>
+      <stop offset="50%" stop-color="#A78BFA"/>
+      <stop offset="100%" stop-color="#F2A65A"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Back card: an existing subscription account, dimmed -->
+  <rect x="380" y="52" width="220" height="136" rx="18" fill="url(#glass)" fill-opacity="0.6" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.25"/>
+  <rect x="400" y="72" width="26" height="26" rx="8" fill="#FFFFFF" fill-opacity="0.1"/>
+  <rect x="436" y="78" width="60" height="7" rx="3.5" fill="#FFFFFF" fill-opacity="0.35"/>
+  <rect x="400" y="124" width="180" height="7" rx="3.5" fill="#FFFFFF" fill-opacity="0.08"/>
+  <rect x="400" y="124" width="128" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.4"/>
+  <rect x="400" y="150" width="180" height="7" rx="3.5" fill="#FFFFFF" fill-opacity="0.08"/>
+  <rect x="400" y="150" width="70" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.4"/>
+
+  <!-- Front card: a plugin engine account with two model groups -->
+  <rect x="52" y="28" width="336" height="184" rx="18" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.25"/>
+  <rect x="74" y="48" width="30" height="30" rx="9" fill="#FFFFFF" fill-opacity="0.14"/>
+  <path d="M89 53C90.2 59.4 92.6 61.8 99 63C92.6 64.2 90.2 66.6 89 73C87.8 66.6 85.4 64.2 79 63C85.4 61.8 87.8 59.4 89 53Z" fill="url(#spark)"/>
+  <rect x="114" y="52" width="82" height="8" rx="4" fill="#FFFFFF" fill-opacity="0.7"/>
+  <rect x="114" y="67" width="50" height="6" rx="3" fill="#FFFFFF" fill-opacity="0.28"/>
+  <circle cx="358" cy="63" r="5" fill="#34D399"/>
+  <circle cx="358" cy="63" r="9" stroke="#34D399" stroke-opacity="0.35" stroke-width="1.5"/>
+
+  <!-- Group one -->
+  <rect x="74" y="96" width="64" height="5" rx="2.5" fill="#8DB8FA" fill-opacity="0.75"/>
+  <rect x="74" y="110" width="292" height="7" rx="3.5" fill="#FFFFFF" fill-opacity="0.12"/>
+  <rect x="74" y="110" width="270" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.9"/>
+  <rect x="246" y="105" width="3" height="17" rx="1.5" fill="#FFFFFF"/>
+  <rect x="74" y="130" width="292" height="7" rx="3.5" fill="#FFFFFF" fill-opacity="0.12"/>
+  <rect x="74" y="130" width="236" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.9"/>
+  <rect x="200" y="125" width="3" height="17" rx="1.5" fill="#FFFFFF"/>
+
+  <!-- Group two -->
+  <rect x="74" y="156" width="92" height="5" rx="2.5" fill="#F2A65A" fill-opacity="0.75"/>
+  <rect x="74" y="170" width="292" height="7" rx="3.5" fill="#FFFFFF" fill-opacity="0.12"/>
+  <rect x="74" y="170" width="196" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.9"/>
+  <rect x="290" y="165" width="3" height="17" rx="1.5" fill="#FFFFFF"/>
+  <rect x="74" y="190" width="292" height="7" rx="3.5" fill="#D6A038" fill-opacity="0.22"/>
+  <rect x="74" y="190" width="48" height="7" rx="3.5" fill="#D6A038"/>
+  <rect x="160" y="185" width="3" height="17" rx="1.5" fill="#FFFFFF"/>
+
+  <!-- Plugin piece docking into the card -->
+  <g transform="translate(470 196)">
+    <path d="M-22 -14H-8a6 6 0 1 1 12 0H18V0a6 6 0 1 1 0 12V26H-22V12a6 6 0 1 0 0-12Z" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="1.25" stroke-linejoin="round"/>
+  </g>
+</svg>
