@@ -75,8 +75,11 @@ import type {
   RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
+  RunnerDirectoryListing,
   RunnerProjectAliasesSnapshot,
+  RunnerProjectCatalog,
   RunnerProjectOption,
+  SaveRunnerProjectInput,
   RunnerRemoteCatalogsResult,
   RunScheduleNowResult,
   ScheduleRunEntry,
@@ -116,6 +119,21 @@ import type { ProviderUsageDeviceRead } from '../net/providerUsageRead';
 import type { UsageOverview } from '../providerUsage';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login';
+
+interface DemoDeviceProjects {
+  directories: Array<{ path: string; lastUsedAt: number }>;
+  folders: Set<string>;
+  aliases: Map<string, string>;
+  icons: Map<string, string>;
+  muted: Set<string>;
+}
+
+/** The demo devices' home is `/workspace`: `~` and relative paths resolve against it. */
+function demoAbsolutePath(path: string): string {
+  const trimmed = path.trim();
+  const joined = trimmed.startsWith('/') ? trimmed : `/workspace/${trimmed.replace(/^~\/?/, '')}`;
+  return joined.replace(/\/+$/, '') || '/';
+}
 
 export function parseDemoScenario(search: string): DemoScenario | null {
   const params = new URLSearchParams(search);
@@ -2184,6 +2202,18 @@ export class DemoNaraRuntime {
         return this.getRunnerMeta(args[0] as string, args[1] as { onlyStale?: boolean } | undefined);
       case 'getRunnerProjectAliases':
         return this.getRunnerProjectAliases(args[0] as string);
+      case 'getRunnerProjectCatalog':
+        return this.getRunnerProjectCatalog(args[0] as string);
+      case 'saveRunnerProject':
+        return this.saveRunnerProject(args[0] as string, args[1] as SaveRunnerProjectInput);
+      case 'removeRunnerProject':
+        return this.removeRunnerProject(args[0] as string, args[1] as string);
+      case 'listRunnerDirectory':
+        return this.listRunnerDirectory(args[0] as string, args[1] as string);
+      case 'createRunnerDirectory':
+        return this.createRunnerDirectory(args[0] as string, args[1] as string);
+      case 'getRunnerProjectIconImage':
+        return this.getRunnerProjectIconImage(args[0] as string, args[1] as string);
       case 'resolveInteraction':
         return this.resolveInteraction(args[0] as string, args[1] as string, args[2]);
       case 'getThreadModelSwitchIntent':
@@ -3530,6 +3560,128 @@ export class DemoNaraRuntime {
     return [...seen.values()];
   }
 
+  /** Each demo device keeps its own project list and folder tree, so project edits show up. */
+  private demoProjects = new Map<string, DemoDeviceProjects>();
+
+  private demoProjectsOf(deviceId: string): DemoDeviceProjects {
+    let state = this.demoProjects.get(deviceId);
+    if (!state) {
+      const day = 86_400_000;
+      const listed =
+        deviceId === 'runner-linux'
+          ? ['/workspace/cindy', '/workspace/runcindy-docs']
+          : ['/workspace/cindy', '/workspace/design-system', '/workspace/runcindy-docs'];
+      state = {
+        directories: listed.map((path, index) => ({ path, lastUsedAt: Date.now() - index * day })),
+        folders: new Set([
+          ...listed,
+          '/workspace/caocao-3d',
+          '/workspace/playground',
+          '/workspace/playground/sketches',
+          '/workspace/notes',
+        ]),
+        aliases: new Map(deviceId === 'runner-studio' ? [['/workspace/runcindy-docs', 'RunCindy docs']] : []),
+        icons: new Map(
+          deviceId === 'runner-studio'
+            ? [
+                ['/workspace/cindy', 'symbol:Sparkles:purple'],
+                ['/workspace/design-system', 'symbol:Palette:pink'],
+                ['/workspace/caocao-3d', '🐎'],
+              ]
+            : [],
+        ),
+        muted: new Set(),
+      };
+      this.demoProjects.set(deviceId, state);
+    }
+    return state;
+  }
+
+  // Reads answer from this tab's own fixture: a tab still waiting to learn whether it leads would
+  // otherwise hold the page's first read until the RPC times out.
+  async getRunnerProjectCatalog(deviceId: string): Promise<RunnerProjectCatalog> {
+    const state = this.demoProjectsOf(deviceId);
+    return {
+      deviceId,
+      directories: state.directories.map((entry) => ({ ...entry, exists: state.folders.has(entry.path) })),
+      settings: {
+        platform: 'darwin',
+        settingsSupported: true,
+        settingsVersion: 10,
+        creationRoot: '/workspace',
+        aliases: [...state.aliases].map(([dir, alias]) => ({ projectKey: `local:${dir}`, alias })),
+        icons: Object.fromEntries([...state.icons].map(([dir, icon]) => [`local:${dir}`, icon])),
+        mutedProjects: [...state.muted].map((dir) => `local:${dir}`),
+      },
+    };
+  }
+
+  async saveRunnerProject(deviceId: string, input: SaveRunnerProjectInput): Promise<{ dir: string }> {
+    if (this.isFollowerProxy()) return this.tabHub.callRpc('saveRunnerProject', [deviceId, input]);
+    const state = this.demoProjectsOf(deviceId);
+    const dir = input.dir;
+    if (input.create) {
+      if (!state.folders.has(dir)) throw new Error('[IPC_ERROR] [INVALID_PARAMS] working_dir is not a directory.');
+      state.directories = [
+        { path: dir, lastUsedAt: Date.now() },
+        ...state.directories.filter((entry) => entry.path !== dir),
+      ];
+    }
+    if (input.name !== undefined) {
+      const name = input.name.trim();
+      if (name) state.aliases.set(dir, name);
+      else state.aliases.delete(dir);
+      for (const rec of this.records.values()) {
+        if (rec.thread.executorId !== deviceId) continue;
+        if ((rec.thread.projectDir ?? rec.thread.workingDir) !== dir) continue;
+        rec.thread.projectName = name || dir.split('/').pop() || dir;
+      }
+    }
+    if (input.muted !== undefined) {
+      if (input.muted) state.muted.add(dir);
+      else state.muted.delete(dir);
+    }
+    this.emit({ type: 'threads-changed', data: { reason: 'demo-project-saved' } });
+    return { dir };
+  }
+
+  async removeRunnerProject(deviceId: string, dir: string): Promise<void> {
+    if (this.isFollowerProxy()) return this.tabHub.callRpc('removeRunnerProject', [deviceId, dir]);
+    const state = this.demoProjectsOf(deviceId);
+    state.directories = state.directories.filter((entry) => entry.path !== dir);
+    state.aliases.delete(dir);
+    state.icons.delete(dir);
+  }
+
+  async listRunnerDirectory(deviceId: string, path: string): Promise<RunnerDirectoryListing> {
+    const { folders } = this.demoProjectsOf(deviceId);
+    const resolved = demoAbsolutePath(path);
+    if (resolved !== '/' && resolved !== '/workspace' && !folders.has(resolved)) {
+      throw new Error('[IPC_ERROR] [FS_BROWSE_FAILED] list dir failed: ENOENT');
+    }
+    const prefix = resolved === '/' ? '/' : `${resolved}/`;
+    const names = new Set<string>(resolved === '/' ? ['workspace'] : []);
+    for (const folder of folders) {
+      if (folder.startsWith(prefix)) names.add(folder.slice(prefix.length).split('/')[0]!);
+    }
+    return {
+      path: resolved,
+      parent: resolved === '/' ? null : resolved.slice(0, resolved.lastIndexOf('/')) || '/',
+      entries: [...names].sort().map((name) => ({ name, path: `${prefix}${name}` })),
+    };
+  }
+
+  async createRunnerDirectory(deviceId: string, path: string): Promise<string> {
+    if (this.isFollowerProxy()) return this.tabHub.callRpc('createRunnerDirectory', [deviceId, path]);
+    const resolved = demoAbsolutePath(path);
+    this.demoProjectsOf(deviceId).folders.add(resolved);
+    return resolved;
+  }
+
+  async getRunnerProjectIconImage(_deviceId: string, _dir: string): Promise<string | null> {
+    return null;
+  }
+
   async invokeSharedTaskHost<T = unknown>(
     executorId: string,
     command: SharedTaskHostCommand,
@@ -3623,10 +3775,7 @@ export class DemoNaraRuntime {
   ): Promise<RunnerMetaResponse> {
     const hasAntigravity = deviceId !== 'runner-linux';
     return {
-      workdirs:
-        deviceId === 'runner-linux'
-          ? ['/workspace/cindy', '/workspace/runcindy-docs']
-          : ['/workspace/cindy', '/workspace/design-system', '/workspace/runcindy-docs'],
+      workdirs: this.demoProjectsOf(deviceId).directories.map((entry) => entry.path),
       agents: [
         { id: 'claude-code', name: 'Claude Code' },
         { id: 'codex', name: 'Codex' },

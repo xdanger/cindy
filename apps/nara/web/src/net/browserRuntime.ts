@@ -141,6 +141,13 @@ import {
   type RichCallRequest,
   type RichPluginCallResult,
 } from '@cindy/maker-shared/rich-answer';
+import {
+  PROJECT_ALIASES_GET_CHANNEL,
+  PROJECT_SETTINGS_SET_CHANNEL,
+  parseHostProjectAliasesSnapshot,
+  type HostProjectAliasesSnapshot,
+} from '@cindy/maker-shared/project-alias-sync';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
   applyTurnCostPatchToMessages,
@@ -210,7 +217,10 @@ import type {
   RunnerDevice,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
+  RunnerDirectoryListing,
+  RunnerProjectCatalog,
   RunnerProjectOption,
+  SaveRunnerProjectInput,
   RunnerRemoteCatalogsResult,
   RunnerSyncError,
   RunScheduleNowResult,
@@ -236,6 +246,7 @@ import {
   shouldRefreshSchedulesForEvent,
   sortUnifiedSchedules,
 } from '../schedules';
+import { PROJECT_DEVICE_OUTDATED } from '../projects';
 
 export {
   extractVisibleWorkdirs,
@@ -359,6 +370,17 @@ function refusedBeforeRunning(err: unknown): boolean {
 /** POSIX root, Windows drive, or UNC: a path the device opens as written. */
 function isAbsoluteDevicePath(path: string): boolean {
   return path.startsWith('/') || path.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(path);
+}
+
+/**
+ * Whether a device answered that it does not have the channel at all: it either refuses the
+ * channel or, allowing it without a handler, reports that wrapped in IPC_ERROR. Anchored at the
+ * start, so an error that merely quotes such text further in is not mistaken for it.
+ */
+function deviceLacksChannel(err: unknown): boolean {
+  return /^\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]|^\[(?:IPC_ERROR\] \[)?NOT_FOUND\] no local IPC handler\b/.test(
+    err instanceof Error ? err.message : '',
+  );
 }
 
 const WORKDIR_ERROR_KEYS = {
@@ -2455,6 +2477,18 @@ export class BrowserNaraRuntime {
         return this.getRunnerWorkdirs(args[0] as string);
       case 'getRunnerProjectAliases':
         return this.getRunnerProjectAliases(args[0] as string);
+      case 'getRunnerProjectCatalog':
+        return this.getRunnerProjectCatalog(args[0] as string);
+      case 'saveRunnerProject':
+        return this.saveRunnerProject(args[0] as string, args[1] as SaveRunnerProjectInput);
+      case 'removeRunnerProject':
+        return this.removeRunnerProject(args[0] as string, args[1] as string);
+      case 'listRunnerDirectory':
+        return this.listRunnerDirectory(args[0] as string, args[1] as string);
+      case 'createRunnerDirectory':
+        return this.createRunnerDirectory(args[0] as string, args[1] as string);
+      case 'getRunnerProjectIconImage':
+        return this.getRunnerProjectIconImage(args[0] as string, args[1] as string);
       case 'getRunnerRemoteCatalogs':
         return this.getRunnerRemoteCatalogs(args[0] as string);
       case 'listSlashCommands':
@@ -4712,13 +4746,8 @@ export class BrowserNaraRuntime {
       return (typeof stat?.resolvedPath === 'string' && stat.resolvedPath.trim()) || workingDir;
     } catch (err) {
       const message = err instanceof Error ? err.message : '';
-      // A device too old to know the channel is left to judge the path as typed. It either
-      // refuses the channel or, allowing it without a handler, reports that wrapped in IPC_ERROR.
-      if (
-        /^\[CHANNEL_NOT_ALLOWED\]|^\[(?:IPC_ERROR\] \[)?NOT_FOUND\] no local IPC handler\b/.test(message)
-      ) {
-        return workingDir;
-      }
+      // A device too old to know the channel is left to judge the path as typed.
+      if (deviceLacksChannel(err)) return workingDir;
       // The device reached the path and could not read it.
       if (message.includes('[FS_BROWSE_FAILED]')) {
         throw new Error(translateRuntime('runtime.errWorkdirUnavailable'));
@@ -7484,6 +7513,154 @@ export class BrowserNaraRuntime {
       const workdirs = await this.getRunnerWorkdirs(deviceId).catch(() => []);
       return this.aggregator.getRunnerProjectOptions(deviceId, workdirs);
     });
+  }
+
+  /** Reads what the device knows about its projects. Both reads are live; nothing is cached here. */
+  async getRunnerProjectCatalog(deviceId: string): Promise<RunnerProjectCatalog> {
+    return this.runOrProxy(
+      'getRunnerProjectCatalog',
+      [deviceId],
+      async () => {
+        const [rawDirs, settings] = await Promise.all([
+          this.controller.invoke<unknown>(deviceId, 'local-db:recent-workdirs:list', []),
+          this.readProjectSettings(deviceId),
+        ]);
+        const directories: RunnerProjectCatalog['directories'] = [];
+        for (const row of Array.isArray(rawDirs) ? rawDirs : []) {
+          if (!row || typeof row !== 'object') continue;
+          const { path, lastUsedAt, exists } = row as Record<string, unknown>;
+          // A buddy's own folder is the device's bookkeeping, not a project the user made.
+          if (typeof path !== 'string' || !path.trim() || isTeammateProjectPath(path)) continue;
+          const usedAt = typeof lastUsedAt === 'string' ? Date.parse(lastUsedAt) : NaN;
+          directories.push({
+            path,
+            lastUsedAt: Number.isFinite(usedAt) ? usedAt : null,
+            // A folder that is gone or unmounted stays listed until it is taken off the list.
+            exists: exists !== false,
+          });
+        }
+        return { deviceId, directories, settings };
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  /** Null from a device that predates project settings; its directories are still listed. */
+  private async readProjectSettings(deviceId: string): Promise<HostProjectAliasesSnapshot | null> {
+    try {
+      return parseHostProjectAliasesSnapshot(
+        await this.controller.invoke<unknown>(deviceId, PROJECT_ALIASES_GET_CHANNEL, []),
+      );
+    } catch (err) {
+      if (deviceLacksChannel(err)) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Writes a project's settings on the device, listing the directory as a project first when
+   * `create` is set. Resolves to the directory as the device spells it.
+   */
+  async saveRunnerProject(deviceId: string, input: SaveRunnerProjectInput): Promise<{ dir: string }> {
+    return this.runOrProxy('saveRunnerProject', [deviceId, input], async () => {
+      // The device refuses a write that does not carry the stamp of its current account.
+      const stamp = (await this.readProjectSettings(deviceId))?.ownerStamp;
+      if (!stamp) throw new Error(PROJECT_DEVICE_OUTDATED);
+      const value: Record<string, unknown> = {};
+      if (input.name !== undefined) value.name = input.name.trim();
+      if (input.muted !== undefined) value.notificationsMuted = input.muted;
+      const reply = parseHostProjectAliasesSnapshot(
+        await this.controller.invoke<unknown>(deviceId, PROJECT_SETTINGS_SET_CHANNEL, [
+          {
+            projectKey: `local:${input.dir}`,
+            field: 'profile',
+            value,
+            create: input.create === true,
+            ...stamp,
+          },
+        ]),
+      );
+      // The device announces changed settings itself, but never a newly listed directory.
+      if (input.create) void this.deviceConfigs.refreshWorkdirs(deviceId).catch(() => undefined);
+      void this.deviceConfigs.refreshProjectAliases(deviceId).catch(() => undefined);
+      const created = reply?.createdProjectKey;
+      return { dir: created?.startsWith('local:') ? created.slice(6) : input.dir };
+    });
+  }
+
+  /**
+   * Takes a directory off the device's project list, as Desktop does when it removes a project on
+   * another device: tasks, files, and the name and icon stored for the directory all stay.
+   */
+  async removeRunnerProject(deviceId: string, dir: string): Promise<void> {
+    return this.runOrProxy('removeRunnerProject', [deviceId, dir], async () => {
+      await this.controller.invoke(deviceId, 'local-db:recent-workdirs:remove', [{ path: dir }]);
+      void this.deviceConfigs.refreshWorkdirs(deviceId).catch(() => undefined);
+    });
+  }
+
+  /** Lists the folders inside `path` on the device; `~` is that device's home directory. */
+  async listRunnerDirectory(deviceId: string, path: string): Promise<RunnerDirectoryListing> {
+    return this.runOrProxy(
+      'listRunnerDirectory',
+      [deviceId, path],
+      async () => {
+        const res = await this.controller.invoke<Record<string, unknown>>(deviceId, 'fs:list-dir', [
+          { path, canonicalDirectory: true },
+        ]);
+        const resolved = typeof res?.resolvedPath === 'string' ? res.resolvedPath : '';
+        if (!resolved) throw new Error('Unexpected fs:list-dir response');
+        const named = (rows: unknown): Array<Record<string, unknown>> =>
+          (Array.isArray(rows) ? rows : []).filter(
+            (row): row is Record<string, unknown> =>
+              Boolean(row) && typeof row.name === 'string' && typeof row.path === 'string',
+          );
+        const drives = named(res.drives).map((drive) => ({
+          name: drive.name as string,
+          path: drive.path as string,
+          current: drive.current === true,
+        }));
+        return {
+          path: resolved,
+          parent: typeof res.parent === 'string' ? res.parent : null,
+          entries: named(res.entries).map((entry) => ({
+            name: entry.name as string,
+            path: entry.path as string,
+          })),
+          ...(drives.length > 0 ? { drives } : {}),
+          ...(res.drivesPending === true ? { drivesPending: true } : {}),
+        };
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  /** Creates `path` on the device (and any missing parents) and resolves to it. */
+  async createRunnerDirectory(deviceId: string, path: string): Promise<string> {
+    return this.runOrProxy('createRunnerDirectory', [deviceId, path], async () => {
+      await this.controller.invoke(deviceId, 'fs:mkdir-p', [{ path }]);
+      const stat = await this.controller.invoke<Record<string, unknown>>(deviceId, 'fs:stat-path', [
+        { path, canonicalDirectory: true },
+      ]);
+      return (typeof stat?.resolvedPath === 'string' && stat.resolvedPath) || path;
+    });
+  }
+
+  /** The uploaded image a project uses as its icon, as a data URL; null when it has none. */
+  async getRunnerProjectIconImage(deviceId: string, dir: string): Promise<string | null> {
+    return this.runOrProxy(
+      'getRunnerProjectIconImage',
+      [deviceId, dir],
+      async () => {
+        const image = await this.controller.invoke<unknown>(
+          deviceId,
+          'sidebar-settings:get-project-icon-image',
+          [{ projectKey: `local:${dir}` }],
+        );
+        return typeof image === 'string' && image.startsWith('data:image/') ? image : null;
+      },
+      { retryOnFailover: true },
+    );
   }
 
   async invokeSharedTaskHost<T = unknown>(

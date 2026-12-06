@@ -4056,6 +4056,162 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    // Basis: protocol-compatibility. Desktop keeps no project table: a project is a listed
+    //   directory plus settings stored by project key, every settings write must carry the
+    //   account stamp of the device's latest snapshot, and a listed directory is taken off the
+    //   list by path. Shapes follow Desktop's `projectInfoCore.ts` / `recentWorkdirsCore.ts` /
+    //   `fsBrowse/core.ts` and what Mobile's project sheet sends.
+    // Coverage gap: new runtime methods; nothing covered what they send.
+    // Minimal failing input: a rename sent without `dataOwnerId` / `ownerGeneration`, which the
+    //   device refuses as `PRECONDITION_FAILED`.
+    // Tier: unit
+    it('reads and edits a device\'s projects through the channels Desktop exposes', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      const snapshot = {
+        platform: 'darwin',
+        settingsSupported: true,
+        settingsVersion: 10,
+        creationRoot: '/Users/dev/Projects',
+        aliases: [{ projectKey: 'local:/Users/dev/app', alias: 'App' }],
+        icons: { 'local:/Users/dev/app': 'symbol:Rocket' },
+        mutedProjects: ['local:/Users/dev/app'],
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 3 },
+      };
+      const calls: Array<{ channel: string; args: unknown[] }> = [];
+      let settingsSupported: true | 'refused' | 'unhandled' = true;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
+        calls.push({ channel, args });
+        switch (channel) {
+          case 'local-db:recent-workdirs:list':
+            return [
+              { path: '/Users/dev/app', lastUsedAt: '2026-12-01T00:00:00.000Z', exists: true },
+              { path: '/Users/dev/gone', lastUsedAt: '2026-11-01T00:00:00.000Z', exists: false },
+              { path: '/Users/dev/Library/Cindy/owners/o1/bots/nora/workspace', lastUsedAt: '2026-11-02T00:00:00.000Z', exists: true },
+              { path: '/Users/dev/undated', exists: true },
+            ];
+          case 'sidebar-settings:get-project-aliases':
+            if (settingsSupported === 'refused') {
+              throw new Error('[CHANNEL_NOT_ALLOWED] sidebar-settings:get-project-aliases');
+            }
+            if (settingsSupported === 'unhandled') {
+              throw new Error(
+                "[IPC_ERROR] [NOT_FOUND] no local IPC handler for channel 'sidebar-settings:get-project-aliases'",
+              );
+            }
+            return snapshot;
+          case 'sidebar-settings:set-project-info':
+            return { ...snapshot, createdProjectKey: 'local:/Users/dev/new app' };
+          case 'fs:list-dir':
+            return {
+              resolvedPath: '/Users/dev',
+              parent: '/Users',
+              entries: [{ name: 'app', kind: 'dir', path: '/Users/dev/app' }, { name: 7 }],
+              drivesPending: true,
+            };
+          case 'fs:stat-path':
+            return { kind: 'dir', resolvedPath: '/Users/dev/new app' };
+          case 'sidebar-settings:get-project-icon-image':
+            return 'data:image/png;base64,AAAA';
+          default:
+            return null;
+        }
+      });
+      const sent = (channel: string) => calls.filter((call) => call.channel === channel).map((call) => call.args);
+
+      const catalog = await rt.getRunnerProjectCatalog('dev-1');
+      // A buddy's own folder is not a project to show; a folder that is gone still is, flagged.
+      expect(catalog.directories).toEqual([
+        { path: '/Users/dev/app', lastUsedAt: Date.parse('2026-12-01T00:00:00.000Z'), exists: true },
+        { path: '/Users/dev/gone', lastUsedAt: Date.parse('2026-11-01T00:00:00.000Z'), exists: false },
+        { path: '/Users/dev/undated', lastUsedAt: null, exists: true },
+      ]);
+      expect(catalog.settings).toMatchObject({
+        platform: 'darwin',
+        settingsVersion: 10,
+        aliases: [{ projectKey: 'local:/Users/dev/app', alias: 'App' }],
+        icons: { 'local:/Users/dev/app': 'symbol:Rocket' },
+        mutedProjects: ['local:/Users/dev/app'],
+      });
+
+      expect(await rt.listRunnerDirectory('dev-1', '~')).toEqual({
+        path: '/Users/dev',
+        parent: '/Users',
+        entries: [{ name: 'app', path: '/Users/dev/app' }],
+        drivesPending: true,
+      });
+      // Symlinks are resolved on the way: Desktop only lists a directory under its real path.
+      expect(sent('fs:list-dir')).toEqual([[{ path: '~', canonicalDirectory: true }]]);
+
+      expect(await rt.createRunnerDirectory('dev-1', '/Users/dev/new app')).toBe('/Users/dev/new app');
+      expect(sent('fs:mkdir-p')).toEqual([[{ path: '/Users/dev/new app' }]]);
+
+      calls.length = 0;
+      expect(
+        await rt.saveRunnerProject('dev-1', { dir: '/Users/dev/new app', create: true, name: '  New  ' }),
+      ).toEqual({ dir: '/Users/dev/new app' });
+      await rt.saveRunnerProject('dev-1', { dir: '/Users/dev/app', muted: false });
+      await rt.saveRunnerProject('dev-1', { dir: '/Users/dev/app', name: '' });
+      expect(sent('sidebar-settings:set-project-info')).toEqual([
+        [
+          {
+            projectKey: 'local:/Users/dev/new app',
+            field: 'profile',
+            value: { name: 'New' },
+            create: true,
+            dataOwnerId: 'owner-1',
+            ownerGeneration: 3,
+          },
+        ],
+        [
+          {
+            projectKey: 'local:/Users/dev/app',
+            field: 'profile',
+            value: { notificationsMuted: false },
+            create: false,
+            dataOwnerId: 'owner-1',
+            ownerGeneration: 3,
+          },
+        ],
+        [
+          {
+            projectKey: 'local:/Users/dev/app',
+            field: 'profile',
+            value: { name: '' },
+            create: false,
+            dataOwnerId: 'owner-1',
+            ownerGeneration: 3,
+          },
+        ],
+      ]);
+
+      // Removing only takes the directory off the list, as Desktop does for another device's
+      // project: its tasks stay, and so do the name and icon stored for it.
+      calls.length = 0;
+      await rt.removeRunnerProject('dev-1', '/Users/dev/app');
+      expect(calls.map((call) => call.channel).filter((channel) => !channel.endsWith(':list'))).toEqual([
+        'local-db:recent-workdirs:remove',
+      ]);
+      expect(sent('local-db:recent-workdirs:remove')).toEqual([[{ path: '/Users/dev/app' }]]);
+
+      expect(await rt.getRunnerProjectIconImage('dev-1', '/Users/dev/app')).toBe('data:image/png;base64,AAAA');
+      expect(sent('sidebar-settings:get-project-icon-image')).toEqual([[{ projectKey: 'local:/Users/dev/app' }]]);
+
+      // A device that predates project settings still lists its directories; it just cannot
+      // be told to change one.
+      settingsSupported = 'refused';
+      expect((await rt.getRunnerProjectCatalog('dev-1')).settings).toBeNull();
+      settingsSupported = 'unhandled';
+      expect((await rt.getRunnerProjectCatalog('dev-1')).settings).toBeNull();
+      await expect(rt.saveRunnerProject('dev-1', { dir: '/Users/dev/app', name: 'X' })).rejects.toThrow(
+        '[PROJECT_DEVICE_OUTDATED]',
+      );
+
+      rt.dispose();
+    });
+
     // Basis: Nara thread context menu actions must invoke allowlisted device-link channels (fixing the legacy disallowed `local-db:sessions:patch` bug in archiveThread).
     // Coverage gap: prior runtime tests did not verify `archiveThread`, `patchThreadMeta`, `deleteThread`, `regenerateThreadTitle`, `getWorktreeRemovalPreview`, `executeTaskTags`, `moveThreadToProject`, or `invokeSharedTaskHost`.
     // Minimal failing input: calling `archiveThread` previously invoked `local-db:sessions:patch` (rejected with CHANNEL_NOT_ALLOWED by Desktop) instead of `local-db:sessions:patch-meta`.

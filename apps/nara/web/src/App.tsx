@@ -17,6 +17,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Clock,
+  Folders,
   Laptop,
   Loader2,
   LogOut,
@@ -196,6 +197,8 @@ import {
 } from './appearance';
 import { preloadRichAnswer } from './components/AssistantBody';
 import { lazyView, preloadLazyViews } from './lazyView';
+import { projectDeviceId } from './projects';
+import { useProjects } from './useProjects';
 import { UpdateNoticeButton } from './components/UpdateNoticeButton';
 import { AnnouncementStack } from './components/AnnouncementStack';
 import { AnnouncementModal } from './components/AnnouncementModal';
@@ -427,6 +430,15 @@ const AutomationDetailView = lazyView(
   () => import('./components/AutomationDetailView'),
   (mod) => mod.AutomationDetailView,
 );
+const ProjectsSidebar = lazyView(
+  () => import('./components/ProjectsSidebar'),
+  (mod) => mod.ProjectsSidebar,
+);
+const ProjectsView = lazyView(() => import('./components/ProjectsView'), (mod) => mod.ProjectsView);
+const NewProjectModal = lazyView(
+  () => import('./components/NewProjectModal'),
+  (mod) => mod.NewProjectModal,
+);
 const loadOrcaWorkerPane = () => import('./components/OrcaWorkerPane');
 const OrcaWorkerPane = lazyView(loadOrcaWorkerPane, (mod) => mod.OrcaWorkerPane);
 const OrcaEndCollabConfirm = lazyView(loadOrcaWorkerPane, (mod) => mod.OrcaEndCollabConfirm);
@@ -462,6 +474,8 @@ const ThreadTagManagerModal = lazyView(
 );
 
 const EMPTY_THREADS: UnifiedThread[] = [];
+/** The most threads a device is asked for; the sidebar starts with fewer. */
+const MAX_THREADS_PER_RUNNER = 200;
 
 /** Idle preload order: what a signed-in user is most likely to open first comes first. */
 const LAZY_VIEWS = [
@@ -475,10 +489,12 @@ const LAZY_VIEWS = [
   StatusView,
   AutomationsSidebar,
   AutomationDetailView,
+  ProjectsSidebar,
+  ProjectsView,
   LoginView,
 ];
 
-type NavSection = 'buddy' | 'threads' | 'automations' | 'status' | 'settings' | 'usage';
+type NavSection = 'buddy' | 'threads' | 'automations' | 'projects' | 'status' | 'settings' | 'usage';
 
 function buildBuddyCanonicalStub(buddy: BuddyProfile): UnifiedThread | null {
   if (!buddy.canonicalThreadId || !buddy.canonicalSessionId) return null;
@@ -645,7 +661,9 @@ export function App() {
       ? 'buddy'
       : route.kind === 'automations'
         ? 'automations'
-        : route.kind === 'status'
+        : route.kind === 'projects'
+          ? 'projects'
+          : route.kind === 'status'
           ? 'status'
           : route.kind === 'settings'
             ? 'settings'
@@ -2458,6 +2476,17 @@ export function App() {
       }
     },
     [appendLog, subscribeActiveThread, syncActiveAttentionSnapshot],
+  );
+
+  /** Asks every device for as many threads as it gives, instead of the first page. */
+  const showOlderThreads = useCallback(
+    (reason: string) => {
+      setLimitPerRunner(MAX_THREADS_PER_RUNNER);
+      limitPerRunnerRef.current = MAX_THREADS_PER_RUNNER;
+      const work = () => runThreadsSyncNow(reason, statusModeRef.current, MAX_THREADS_PER_RUNNER);
+      void (syncSchedulerRef.current ? syncSchedulerRef.current.trackExternal(work) : work());
+    },
+    [runThreadsSyncNow],
   );
 
   useEffect(() => {
@@ -4949,12 +4978,35 @@ export function App() {
     [threads, pendingCreationsById, statusMode, scheduleIndex],
   );
   const effectiveBackgroundRoute = resolveBackgroundWorkspaceRoute(route, backgroundRoute, statusMode);
-  const workspaceNavSection: 'buddy' | 'threads' | 'automations' =
+  const workspaceNavSection: 'buddy' | 'threads' | 'automations' | 'projects' =
     effectiveBackgroundRoute.kind === 'buddy'
       ? 'buddy'
       : effectiveBackgroundRoute.kind === 'automations'
         ? 'automations'
-        : 'threads';
+        : effectiveBackgroundRoute.kind === 'projects'
+          ? 'projects'
+          : 'threads';
+  const selectedProjectId =
+    effectiveBackgroundRoute.kind === 'projects' ? (effectiveBackgroundRoute.projectId ?? null) : null;
+  const projectsPage = useProjects({
+    enabled: workspaceNavSection === 'projects',
+    scope: authScopeKey,
+    runners,
+    threads,
+    threadLimit: limitPerRunner,
+  });
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  // A project is made of active threads: arriving from the archive would show every project
+  // empty, and the sidebar's first page of threads would leave out older ones, so Projects asks
+  // each device for as many as it gives.
+  useEffect(() => {
+    if (workspaceNavSection !== 'projects') return;
+    if (statusMode !== 'active') {
+      setStatusMode('active');
+      return;
+    }
+    if (limitPerRunnerRef.current < MAX_THREADS_PER_RUNNER) showOlderThreads('projects');
+  }, [workspaceNavSection, statusMode, showOlderThreads]);
 
   const activeBuddy = useMemo(() => {
     if (effectiveBackgroundRoute.kind === 'buddy') {
@@ -5992,6 +6044,11 @@ export function App() {
             setAccountOpen(false);
             if (isMobile) setMobileDrawerOpen(false);
             navigate({ kind: 'automations' });
+            break;
+          case 'goProjects':
+            setAccountOpen(false);
+            if (isMobile) setMobileDrawerOpen(false);
+            navigate({ kind: 'projects' });
             break;
           case 'openPreferences':
             setAccountOpen(false);
@@ -7389,6 +7446,7 @@ export function App() {
     goBuddy: formatShortcutForDisplay(shortcutBindings.goBuddy, isMac),
     goThreads: formatShortcutForDisplay(shortcutBindings.goThreads, isMac),
     goAutomations: formatShortcutForDisplay(shortcutBindings.goAutomations, isMac),
+    goProjects: formatShortcutForDisplay(shortcutBindings.goProjects, isMac),
     goStatus: formatShortcutForDisplay(shortcutBindings.goStatus, isMac),
     openPreferences: formatShortcutForDisplay(shortcutBindings.openPreferences, isMac),
     openShortcuts: formatShortcutForDisplay(shortcutBindings.openShortcuts, isMac),
@@ -7398,6 +7456,7 @@ export function App() {
   };
   const threadsRailTitle = t('nav.threadsWithShortcut', { shortcut: displayShortcuts.goThreads });
   const automationsRailTitle = t('nav.automationsWithShortcut', { shortcut: displayShortcuts.goAutomations });
+  const projectsRailTitle = t('nav.projectsWithShortcut', { shortcut: displayShortcuts.goProjects });
   const statusMenuTitle = `${t('nav.statusWithShortcut', { shortcut: displayShortcuts.goStatus })} · ${
     activeSyncErrors > 0
       ? t('account.statusBadgeError', { count: activeSyncErrors })
@@ -7430,7 +7489,9 @@ export function App() {
         ? activeBuddy.name
         : workspaceNavSection === 'automations'
           ? t('automations.title')
-          : t('threads.title'),
+          : workspaceNavSection === 'projects'
+            ? t('projects.title')
+            : t('threads.title'),
     navSection,
     buddies,
     activeBuddyId: activeBuddy?.id ?? null,
@@ -7490,13 +7551,23 @@ export function App() {
       setAccountOpen(false);
       navigate({ kind: 'automations' });
     },
+    onSelectProjects: () => {
+      setSearchQuery('');
+      setSearchOpen(false);
+      setAccountOpen(false);
+      navigate({ kind: 'projects' });
+    },
     onToggleAccount: () => setAccountOpen((v) => !v),
     onCloseDrawer: () => {
       setAccountOpen(false);
       setMobileDrawerOpen(false);
     },
     onToggleSearch: () => {
-      if (workspaceNavSection !== 'threads' && workspaceNavSection !== 'automations') {
+      if (
+        workspaceNavSection !== 'threads' &&
+        workspaceNavSection !== 'automations' &&
+        workspaceNavSection !== 'projects'
+      ) {
         navigate({ kind: 'threads', statusMode });
       }
       setSearchOpen((v) => {
@@ -7569,6 +7640,31 @@ export function App() {
         onCancelRenameThread={() => setRenamingThreadId(null)}
         onRenameError={(msg) => showToast(msg, 'error')}
       />
+    ) : workspaceNavSection === 'projects' ? (
+      <ProjectsSidebar
+        projects={projectsPage.projects}
+        selectedProjectId={selectedProjectId}
+        loading={projectsPage.loading}
+        canCreate={projectsPage.canCreate}
+        shortcuts={{ toggleSidebar: displayShortcuts.toggleSidebar }}
+        isMobile={isMobile}
+        mobileChrome={isMobile ? mobileChrome : undefined}
+        sidebarBottomSlot={sidebarBottomSlot}
+        onToggleSidebar={() => setSidebarOpen(false)}
+        onShowOverview={() => {
+          navigate({ kind: 'projects' });
+          if (isMobile) setMobileDrawerOpen(false);
+        }}
+        onSelectProject={(project) => {
+          navigate({ kind: 'projects', projectId: project.id });
+          if (isMobile) {
+            setSearchQuery('');
+            setSearchOpen(false);
+            setMobileDrawerOpen(false);
+          }
+        }}
+        onNewProject={() => setNewProjectOpen(true)}
+      />
     ) : workspaceNavSection === 'automations' ? (
       <AutomationsSidebar
         schedules={schedules}
@@ -7605,7 +7701,7 @@ export function App() {
         }
         canCreateThread={onlineRunnerCount > 0}
         onlineRunnerIds={onlineRunnerIds}
-        hasMoreOlder={limitPerRunner < 200 && nonBuddyThreads.length >= 20}
+        hasMoreOlder={limitPerRunner < MAX_THREADS_PER_RUNNER && nonBuddyThreads.length >= 20}
         shortcuts={{
           toggleSidebar: displayShortcuts.toggleSidebar,
           searchThreads: displayShortcuts.searchThreads,
@@ -7636,13 +7732,7 @@ export function App() {
           setStatusMode(nextMode);
           navigate({ kind: 'threads', statusMode: nextMode });
         }}
-        onShowOlder={() => {
-          const nextLimit = 200;
-          setLimitPerRunner(nextLimit);
-          limitPerRunnerRef.current = nextLimit;
-          const work = () => runThreadsSyncNow('show-older', statusMode, nextLimit);
-          void (syncSchedulerRef.current ? syncSchedulerRef.current.trackExternal(work) : work());
-        }}
+        onShowOlder={() => showOlderThreads('show-older')}
         onPrefetchThread={(thread) => {
           void api.prefetchThreadMessages(thread.id);
         }}
@@ -7945,6 +8035,16 @@ export function App() {
 
             <button
               type="button"
+              className={`nara-rail-btn ${workspaceNavSection === 'projects' ? 'active' : ''}`}
+              onClick={() => navigate({ kind: 'projects' })}
+              title={projectsRailTitle}
+              aria-label={projectsRailTitle}
+            >
+              <Folders size={18} />
+            </button>
+
+            <button
+              type="button"
               className="nara-rail-btn"
               disabled={onlineRunnerCount === 0}
               onClick={() => {
@@ -8067,7 +8167,30 @@ export function App() {
               )}
             </div>
           )}
-          {workspaceNavSection === 'automations' ? (
+          {workspaceNavSection === 'projects' ? (
+            <ProjectsView
+              projects={projectsPage.projects}
+              selectedProjectId={selectedProjectId}
+              selectedDevice={projectsPage.deviceState(projectDeviceId(selectedProjectId ?? '') ?? '')}
+              loading={projectsPage.loading}
+              canCreate={projectsPage.canCreate}
+              isMobile={isMobile}
+              leadingControl={sidebarToggleControl}
+              onShowOverview={() => navigate({ kind: 'projects' })}
+              onSelectProject={(project) => navigate({ kind: 'projects', projectId: project.id })}
+              onNewProject={() => setNewProjectOpen(true)}
+              onOpenThread={(threadId) =>
+                navigate({ kind: 'threads', statusMode: 'active', threadId })
+              }
+              onNewThread={(project) => {
+                if (!onlineRunnerIds.has(project.deviceId)) return;
+                setNewThreadExecutorId(project.deviceId);
+                setNewThreadWorkingDir(project.dir);
+                setNewThreadOpen(true);
+              }}
+              onChanged={projectsPage.reload}
+            />
+          ) : workspaceNavSection === 'automations' ? (
             <AutomationDetailView
               schedule={selectedAutomation}
               scheduleNotFound={selectedAutomationNotFound}
@@ -8646,6 +8769,20 @@ export function App() {
           onResetAllShortcuts={handleResetAllShortcuts}
           onRecordingChange={handleRecordingChange}
           onClose={closeOverlayPanel}
+        />
+      )}
+
+      {newProjectOpen && (
+        <NewProjectModal
+          runners={runners}
+          catalogs={projectsPage.catalogs}
+          initialDeviceId={projectDeviceId(selectedProjectId ?? '')}
+          onClose={() => setNewProjectOpen(false)}
+          onCreated={(projectId, deviceId) => {
+            setNewProjectOpen(false);
+            projectsPage.reload(deviceId);
+            navigate(projectId ? { kind: 'projects', projectId } : { kind: 'projects' });
+          }}
         />
       )}
 

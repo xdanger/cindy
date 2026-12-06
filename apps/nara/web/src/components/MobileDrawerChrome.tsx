@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { Clock, MessageSquare, PanelLeftOpen, Search, SquarePen, Users, X } from 'lucide-react';
+import { Clock, Folders, MessageSquare, PanelLeftOpen, Search, SquarePen, Users, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { resolveHorizontalScrollEdges, type HorizontalScrollEdges } from '../responsive';
 import type { BuddyProfile } from '../types';
@@ -38,7 +38,7 @@ export function SidebarToggleButton({
 
 export interface MobileDrawerChromeProps {
   title: string;
-  navSection: 'buddy' | 'threads' | 'automations' | 'status' | 'settings' | 'usage';
+  navSection: 'buddy' | 'threads' | 'automations' | 'projects' | 'status' | 'settings' | 'usage';
   buddies: BuddyProfile[];
   activeBuddyId: string | null;
   initials: string;
@@ -58,6 +58,7 @@ export interface MobileDrawerChromeProps {
   onSelectBuddies: () => void;
   onSelectThreads: () => void;
   onSelectAutomations: () => void;
+  onSelectProjects: () => void;
   onToggleAccount: () => void;
   onCloseDrawer: () => void;
   onToggleSearch: () => void;
@@ -169,6 +170,7 @@ export function MobileDrawerDock({
   onSelectBuddies,
   onSelectThreads,
   onSelectAutomations,
+  onSelectProjects,
   onToggleSearch,
   onSearchChange,
   onCloseSearch,
@@ -188,6 +190,7 @@ export function MobileDrawerDock({
   | 'onSelectBuddies'
   | 'onSelectThreads'
   | 'onSelectAutomations'
+  | 'onSelectProjects'
   | 'onToggleSearch'
   | 'onSearchChange'
   | 'onCloseSearch'
@@ -411,6 +414,18 @@ export function MobileDrawerDock({
             ) : null}
           </span>
           <span className="nara-mobile-dock-tab-label">{t('nav.automations')}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`nara-mobile-dock-tab ${navSection === 'projects' ? 'active' : ''}`}
+          onClick={onSelectProjects}
+          aria-current={navSection === 'projects' ? 'page' : undefined}
+        >
+          <span className="nara-mobile-dock-tab-icon">
+            <Folders size={18} />
+          </span>
+          <span className="nara-mobile-dock-tab-label">{t('nav.projects')}</span>
         </button>
       </div>
 

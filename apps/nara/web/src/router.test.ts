@@ -89,6 +89,12 @@ describe('Nara URL router', () => {
         route: { kind: 'automations', scheduleId: 'dev-mac::sch-daily' },
         expected: '/automations/dev-mac/sch-daily',
       },
+      { route: { kind: 'projects' }, expected: '/projects' },
+      {
+        // A project's URL carries a slug of its directory, never the directory itself.
+        route: { kind: 'projects', projectId: 'dev-mac::1x2y3z' },
+        expected: '/projects/dev-mac/1x2y3z',
+      },
       { route: { kind: 'status', tab: 'sync' }, expected: '/status/sync' },
       { route: { kind: 'status', tab: 'push' }, expected: '/status/push' },
       { route: { kind: 'status', tab: 'logs' }, expected: '/status/logs' },
@@ -289,6 +295,11 @@ describe('Nara URL router', () => {
         hash: '',
       },
       {
+        href: 'https://runcindy.com/projects/dev-1/1x2y3z',
+        route: { kind: 'projects', projectId: 'dev-1::1x2y3z' },
+        hash: '',
+      },
+      {
         href: 'https://runcindy.com/status/sync',
         route: { kind: 'status', tab: 'sync' },
         hash: '',
@@ -373,6 +384,8 @@ describe('Nara URL router', () => {
       '/status/report.txt',
       '/threads/notes.md',
       '/automations/cron.json',
+      '/projects/dev-1',
+      '/projects/dev-1/work/app/src',
       '/buddies/readme.md',
       'threads/dev-1/sess-1',
       'mailto:hi@runcindy.com',

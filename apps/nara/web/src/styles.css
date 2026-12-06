@@ -18244,3 +18244,394 @@ a.nara-pr-pop-check:focus-visible {
     transition: none;
   }
 }
+
+/* ─── Projects ────────────────────────────────────────────────────────────── */
+/* A project's icon: the device's symbol, letters, emoji or image, or generated initials. */
+.nara-project-icon {
+  --project-tint: var(--nara-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 24%;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+  color: color-mix(in srgb, var(--project-tint) 80%, var(--nara-fg));
+  background: color-mix(in srgb, var(--project-tint) 14%, transparent);
+  overflow: hidden;
+  user-select: none;
+}
+
+.nara-project-icon[data-color='red'] { --project-tint: var(--nara-tag-red); }
+.nara-project-icon[data-color='orange'] { --project-tint: var(--nara-tag-orange); }
+.nara-project-icon[data-color='yellow'] { --project-tint: var(--nara-tag-yellow); }
+.nara-project-icon[data-color='green'] { --project-tint: var(--nara-tag-green); }
+.nara-project-icon[data-color='blue'] { --project-tint: var(--nara-tag-blue); }
+.nara-project-icon[data-color='purple'] { --project-tint: var(--nara-tag-purple); }
+.nara-project-icon[data-color='gray'] { --project-tint: var(--nara-tag-gray); }
+.nara-project-icon[data-color='pink'] { --project-tint: var(--nara-tag-pink); }
+.nara-project-icon[data-color='coral'] { --project-tint: var(--nara-tag-coral); }
+.nara-project-icon[data-color='teal'] { --project-tint: var(--nara-tag-teal); }
+.nara-project-icon[data-color='indigo'] { --project-tint: var(--nara-tag-indigo); }
+.nara-project-icon[data-color='white'] {
+  --project-tint: var(--nara-fg-secondary);
+  border: 1px solid var(--nara-border);
+}
+
+.nara-project-icon.is-emoji {
+  background: var(--nara-subtle);
+  font-size: 1em;
+  font-weight: 400;
+}
+
+.nara-project-icon.is-image {
+  background: none;
+}
+
+.nara-project-icon.is-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.nara-project-row {
+  align-items: center;
+}
+
+.nara-project-row .nara-working-light,
+.nara-project-row .nara-needs-dot {
+  margin-left: auto;
+}
+
+/* Threads touched per day. Quiet days keep a stub so the fourteen slots stay readable. */
+.nara-project-spark {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 68px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.nara-project-spark-bar {
+  flex: 1;
+  min-height: 2px;
+  border-radius: 1.5px;
+  background: var(--nara-border-strong);
+}
+
+.nara-project-spark-bar.has-activity {
+  background: color-mix(in srgb, var(--nara-green) 78%, transparent);
+}
+
+.nara-projects-column {
+  gap: 14px;
+}
+
+.nara-projects-search .nara-search-input {
+  width: 100%;
+  height: 36px;
+}
+
+.nara-projects-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-projects-table-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 11px 10px;
+  border-radius: 10px;
+  text-align: left;
+  color: var(--nara-fg);
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.nara-projects-table-row + .nara-projects-table-row {
+  box-shadow: 0 -1px 0 var(--nara-border);
+}
+
+.nara-projects-table-row:hover {
+  background: var(--nara-hover);
+}
+
+.nara-projects-table-row:focus-visible {
+  outline: 2px solid var(--nara-focus-ring, var(--nara-accent));
+  outline-offset: -2px;
+}
+
+.nara-projects-table-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nara-projects-table-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.nara-projects-table-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-projects-table-muted {
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+.nara-projects-table-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-projects-table-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: 44px;
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-projects-table-time,
+.nara-project-fact-muted {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-projects-table-time {
+  width: 64px;
+  text-align: right;
+}
+
+.nara-project-facts {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.nara-project-facts .nara-meta-chip {
+  max-width: 100%;
+}
+
+.nara-new-project-folder-form .nara-input[aria-invalid='true'] {
+  border-color: var(--nara-red);
+}
+
+.nara-project-threads-partial {
+  padding: 10px 2px 0;
+}
+
+.nara-project-facts .nara-meta-chip.is-missing {
+  color: var(--nara-red);
+  text-decoration: line-through;
+}
+
+.nara-project-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-project-activity-card {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--nara-border);
+  border-radius: 12px;
+}
+
+.nara-project-activity-card .nara-project-spark {
+  width: 168px;
+  height: 44px;
+  gap: 4px;
+}
+
+.nara-project-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  font-size: 0.8125rem;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-project-stat-running,
+.nara-project-stat-needs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nara-project-thread-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--nara-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.nara-project-thread-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 14px;
+  text-align: left;
+  color: var(--nara-fg);
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.nara-project-thread-row + .nara-project-thread-row {
+  box-shadow: 0 -1px 0 var(--nara-border);
+}
+
+.nara-project-thread-row:hover {
+  background: var(--nara-hover);
+}
+
+.nara-project-thread-glyph {
+  width: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-project-thread-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-project-thread-title {
+  font-size: 0.84375rem;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-project-thread-preview {
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-project-rename {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nara-project-rename-input {
+  width: min(260px, 40vw);
+  height: 28px;
+}
+
+.nara-new-project-modal {
+  width: min(520px, calc(100vw - 32px));
+}
+
+.nara-new-project-modal .nara-action-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nara-new-project-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nara-new-project-here {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 4px;
+  font-size: 0.8125rem;
+  color: var(--nara-fg-secondary);
+}
+
+/* A long path loses its start, not the folder being looked at. */
+.nara-new-project-here-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+/* A fixed height, so walking between folders of different sizes does not resize the dialog. */
+.nara-new-project-folders {
+  height: min(300px, 42vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--nara-border);
+  border-radius: 10px;
+}
+
+.nara-new-project-folder-form {
+  cursor: default;
+}
+
+.nara-new-project-folder-form .nara-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+}
+
+.nara-new-project-name {
+  width: 100%;
+}
+
+@media (max-width: 720px) {
+  .nara-projects-table-row .nara-project-spark,
+  .nara-projects-table-count {
+    display: none;
+  }
+
+  .nara-project-activity-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
