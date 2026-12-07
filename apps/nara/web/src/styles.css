@@ -2217,6 +2217,20 @@ button:disabled {
   overflow: visible;
 }
 
+/* Idle icons are one element each: the text color showing through the rest pose's shape. */
+.nara-thread-crystal.is-resting {
+  background-color: currentColor;
+  -webkit-mask: var(--nara-thread-crystal-rest) center / 100% 100% no-repeat;
+  mask: var(--nara-thread-crystal-rest) center / 100% 100% no-repeat;
+}
+
+@media (forced-colors: active) {
+  .nara-thread-crystal.is-resting {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+}
+
 .nara-thread-crystal line {
   stroke-linecap: round;
 }

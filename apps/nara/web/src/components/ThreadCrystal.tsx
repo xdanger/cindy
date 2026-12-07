@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import {
   CRYSTAL_REST_FRAME,
   CRYSTAL_VIEW_BOX,
   crystalFrame,
   crystalPoseAt,
+  crystalRestMarkup,
   restingCrystal,
   turnCrystal,
   type CrystalFrame,
@@ -101,11 +102,62 @@ function drawFrame(svg: SVGSVGElement, frame: CrystalFrame) {
   });
 }
 
+/** The idle icon's shape, published once for the stylesheet to mask with. */
+if (typeof document !== 'undefined') {
+  document.documentElement.style.setProperty(
+    '--nara-thread-crystal-rest',
+    `url("data:image/svg+xml,${encodeURIComponent(crystalRestMarkup())}")`,
+  );
+}
+
 /**
  * The thread icon. It sits still at rest and turns while `running`; color comes from the
  * surrounding text color.
  */
 export function ThreadCrystal({ running = false, size = 16 }: { running?: boolean; size?: number }) {
+  const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, () => false);
+  const turning = running && !reducedMotion;
+  // A thread already working when its icon appears is mid-turn; one that starts later eases in.
+  const [midTurn, setMidTurn] = useState(turning);
+  const [moving, setMoving] = useState(turning);
+  if (turning && !moving) setMoving(true);
+  // Asking for less motion mid-turn stops it where it is instead of coasting to a stop.
+  if (reducedMotion && moving) setMoving(false);
+
+  if (!moving) {
+    return (
+      <span
+        className="nara-thread-crystal is-resting"
+        style={{ width: size, height: size }}
+        aria-hidden="true"
+      />
+    );
+  }
+  return (
+    <TurningCrystal
+      turning={turning}
+      size={size}
+      midTurn={midTurn}
+      onRest={() => {
+        setMidTurn(false);
+        setMoving(false);
+      }}
+    />
+  );
+}
+
+/** The crystal as edges that can move. Mounted only from when it starts turning until it is back at rest. */
+function TurningCrystal({
+  turning,
+  size,
+  midTurn,
+  onRest,
+}: {
+  turning: boolean;
+  size: number;
+  midTurn: boolean;
+  onRest: () => void;
+}) {
   // Each edge fades along its own length, so each needs a gradient of its own to point at.
   const fadeId = `nara-crystal-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
   const svgRef = useRef<SVGSVGElement>(null);
@@ -113,8 +165,8 @@ export function ThreadCrystal({ running = false, size = 16 }: { running?: boolea
   const painterRef = useRef<Painter | null>(null);
   const visibleRef = useRef(false);
   const mountedRef = useRef(false);
-  const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, () => false);
-  const turning = running && !reducedMotion;
+  const onRestRef = useRef(onRest);
+  onRestRef.current = onRest;
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -127,19 +179,17 @@ export function ThreadCrystal({ running = false, size = 16 }: { running?: boolea
       if (next.motion.phase === 'rest') {
         drawFrame(svg, CRYSTAL_REST_FRAME);
         stopPainting(paint);
+        onRestRef.current();
         return;
       }
       drawFrame(svg, crystalFrame(next.yaw, next.calm));
     });
-    if (reducedMotion) {
-      motionRef.current = restingCrystal();
-    } else {
-      // A thread already working when its row appears is mid-turn, not starting up.
-      motionRef.current =
-        firstRun && turning ? { phase: 'turning' } : turnCrystal(motionRef.current, turning, performance.now());
-    }
+    motionRef.current =
+      firstRun && midTurn && turning
+        ? { phase: 'turning' }
+        : turnCrystal(motionRef.current, turning, performance.now());
     if (visibleRef.current) startPainting(paint);
-  }, [turning, reducedMotion]);
+  }, [turning, midTurn]);
 
   useEffect(() => {
     const svg = svgRef.current;

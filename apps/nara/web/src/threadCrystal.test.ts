@@ -15,6 +15,7 @@ import {
   CRYSTAL_STEP,
   crystalFrame,
   crystalPoseAt,
+  crystalRestMarkup,
   restingCrystal,
   turnCrystal,
   type CrystalMotion,
@@ -95,6 +96,29 @@ describe('crystalFrame', () => {
     expect(Math.max(...levels) - Math.min(...levels)).toBeGreaterThan(0.1);
   });
 
+  it('thins an edge once both facets beside it face away from the camera', () => {
+    // Seen in perspective, an edge near the rim can be hidden while its facets still lean
+    // toward the picture plane.
+    for (let i = 0; i < 48; i++) {
+      const frame = crystalFrame((i / 48) * CRYSTAL_STEP, 0);
+      const widest = Math.max(...frame.edges.map((edge) => edge.width));
+      const thinnest = Math.min(...frame.edges.map((edge) => edge.width));
+      expect(widest).toBeCloseTo(0.95, 2);
+      expect(thinnest).toBeCloseTo(0.75, 2);
+    }
+    // At this angle the edge from the back-right corner up to the top is behind the frame.
+    expect(crystalFrame(0.7, 0).edges[7]!.width).toBeLessThan(0.8);
+  });
+
+  it('describes the rest pose as a standalone picture for idle icons', () => {
+    const markup = crystalRestMarkup();
+    expect(markup.match(/<line /g)).toHaveLength(CRYSTAL_EDGE_COUNT);
+    expect(markup.match(/<linearGradient /g)).toHaveLength(CRYSTAL_EDGE_COUNT);
+    expect(markup).not.toContain('polygon');
+    const edge = CRYSTAL_REST_FRAME.edges[0]!;
+    expect(markup).toContain(`x1="${edge.x1}" y1="${edge.y1}" x2="${edge.x2}" y2="${edge.y2}"`);
+  });
+
   it('looks the same one step on', () => {
     const strengths = (yaw: number) =>
       crystalFrame(yaw, 0)
@@ -173,6 +197,24 @@ describe('turning', () => {
     const resumed = crystalPoseAt(rejoining, 1_300).yaw;
     // Same pose as where the stop had got to, possibly a whole number of steps away.
     expect(offRest(resumed - midStop)).toBeLessThan(1e-9);
+  });
+
+  it('keeps the outline as firm as it was when a start or stop is cut short', () => {
+    // Stopped 1 ms after starting: the outline has not let go yet, and must not drop out.
+    const joining = turnCrystal(restingCrystal(), true, 5_000);
+    const settling = turnCrystal(joining, false, 5_001);
+    expect(crystalPoseAt(settling, 5_001).calm).toBeCloseTo(crystalPoseAt(joining, 5_001).calm, 9);
+    expect(crystalPoseAt(settling, 5_001).calm).toBeGreaterThan(0.99);
+    // Restarted while landing: the outline is partly firm, and lets go from there.
+    const landing = turnCrystal({ phase: 'turning' }, false, 8_000);
+    if (landing.phase !== 'settling') throw new Error('expected a settling crystal');
+    const late = 8_000 + landing.duration - 200;
+    const before = crystalPoseAt(landing, late).calm;
+    expect(before).toBeGreaterThan(0.2);
+    expect(before).toBeLessThan(1);
+    const rejoining = turnCrystal(landing, true, late);
+    expect(crystalPoseAt(rejoining, late).calm).toBeCloseTo(before, 9);
+    expect(crystalPoseAt(rejoining, late + 2_000).calm).toBe(0);
   });
 
   it('ignores a start while turning and a stop while resting', () => {

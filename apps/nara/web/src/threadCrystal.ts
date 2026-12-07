@@ -148,11 +148,25 @@ export function crystalFrame(yaw: number, calm: number): CrystalFrame {
       (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]),
     ]);
   });
+  // How squarely each facet faces the camera, which is close enough for the view to be in
+  // perspective: positive when its outside is toward the viewer.
+  const facings = FACETS.map(([ia, ib, ic], index) => {
+    const a = world[ia]!;
+    const b = world[ib]!;
+    const c = world[ic]!;
+    const toCamera = unit([
+      -(a[0] + b[0] + c[0]) / 3,
+      -(a[1] + b[1] + c[1]) / 3,
+      CAMERA - (a[2] + b[2] + c[2]) / 3,
+    ]);
+    const normal = normals[index]!;
+    return normal[0] * toCamera[0] + normal[1] * toCamera[1] + normal[2] * toCamera[2];
+  });
 
   const edges = EDGES.map(({ ends, facets }) => {
     const [from, to] = ends;
-    const facingA = normals[facets[0]]![2];
-    const facingB = normals[facets[1]]![2];
+    const facingA = facings[facets[0]]!;
+    const facingB = facings[facets[1]]!;
     // Eased across the moment an edge passes behind the frame, so nothing pops.
     const near = smoothstep(-0.12, 0.12, Math.max(facingA, facingB));
     const outline = calm * smoothstep(0, 0.04, -facingA * facingB);
@@ -178,7 +192,7 @@ export function crystalFrame(yaw: number, calm: number): CrystalFrame {
     const c = screen[ic]!;
     const normal = normals[index]!;
     const glint = Math.max(0, normal[0] * GLINT[0] + normal[1] * GLINT[1] + normal[2] * GLINT[2]);
-    const sheen = smoothstep(0, 0.15, normal[2]) * (0.03 + 0.32 * glint ** 30);
+    const sheen = smoothstep(0, 0.15, facings[index]!) * (0.03 + 0.32 * glint ** 30);
     return {
       points: `${a[0]},${a[1]} ${b[0]},${b[1]} ${c[0]},${c[1]}`,
       opacity: round((1 - calm) * sheen, 3),
@@ -191,6 +205,24 @@ export function crystalFrame(yaw: number, calm: number): CrystalFrame {
 export const CRYSTAL_REST_FRAME: CrystalFrame = crystalFrame(0, 1);
 
 /**
+ * The rest pose as a standalone SVG whose opacity is the icon's shape. Most thread icons are
+ * idle, so they are drawn as one element masked by this instead of a tree of edges each.
+ */
+export function crystalRestMarkup(): string {
+  const size = CRYSTAL_VIEW_BOX;
+  const fades = CRYSTAL_REST_FRAME.edges.map(
+    (edge, i) =>
+      `<linearGradient id="e${i}" gradientUnits="userSpaceOnUse" x1="${edge.x1}" y1="${edge.y1}" x2="${edge.x2}" y2="${edge.y2}">` +
+      `<stop offset="0" stop-opacity="${edge.opacity1}"/><stop offset="1" stop-opacity="${edge.opacity2}"/></linearGradient>`,
+  );
+  const lines = CRYSTAL_REST_FRAME.edges.map(
+    (edge, i) =>
+      `<line x1="${edge.x1}" y1="${edge.y1}" x2="${edge.x2}" y2="${edge.y2}" stroke="url(#e${i})" stroke-width="${edge.width}" stroke-linecap="round"/>`,
+  );
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}"><defs>${fades.join('')}</defs>${lines.join('')}</svg>`;
+}
+
+/**
  * Every turning crystal follows one clock, so they turn together and one that leaves the screen
  * and comes back has not lost its place.
  */
@@ -201,8 +233,15 @@ function clockYaw(now: number): number {
 export type CrystalMotion =
   | { phase: 'rest' }
   | { phase: 'turning' }
-  | { phase: 'joining'; start: number; lead: number }
-  | { phase: 'settling'; start: number; from: number; distance: number; duration: number };
+  | { phase: 'joining'; start: number; lead: number; calm: number }
+  | {
+      phase: 'settling';
+      start: number;
+      from: number;
+      distance: number;
+      duration: number;
+      calm: number;
+    };
 
 export function restingCrystal(): CrystalMotion {
   return { phase: 'rest' };
@@ -223,7 +262,7 @@ export function crystalPoseAt(
       if (elapsed >= JOIN_MS) return { yaw: clockYaw(now), calm: 0, motion: { phase: 'turning' } };
       return {
         yaw: clockYaw(now) - motion.lead * (1 - elapsed / JOIN_MS) ** 2,
-        calm: 1 - smoothstep(0, CALM_MS, elapsed),
+        calm: motion.calm * (1 - smoothstep(0, CALM_MS, elapsed)),
         motion,
       };
     }
@@ -232,7 +271,9 @@ export function crystalPoseAt(
       if (elapsed >= motion.duration) return { yaw: 0, calm: 1, motion: { phase: 'rest' } };
       return {
         yaw: motion.from + motion.distance * (1 - (1 - elapsed / motion.duration) ** 2),
-        calm: smoothstep(motion.duration - CALM_MS, motion.duration, elapsed),
+        calm:
+          motion.calm +
+          (1 - motion.calm) * smoothstep(motion.duration - CALM_MS, motion.duration, elapsed),
         motion,
       };
     }
@@ -240,11 +281,12 @@ export function crystalPoseAt(
 }
 
 /**
- * Start or stop turning from wherever the crystal is. Starting eases onto the shared clock;
- * stopping coasts forward to the next rest pose at a steady deceleration.
+ * Start or stop turning from wherever the crystal is, and however firm its outline is by then.
+ * Starting eases onto the shared clock; stopping coasts forward to the next rest pose at a
+ * steady deceleration.
  */
 export function turnCrystal(motion: CrystalMotion, turning: boolean, now: number): CrystalMotion {
-  const { yaw } = crystalPoseAt(motion, now);
+  const { yaw, calm } = crystalPoseAt(motion, now);
   if (turning) {
     if (motion.phase === 'turning' || motion.phase === 'joining') return motion;
     // How far the clock is from this pose, taken from the range that eases in from between a
@@ -252,10 +294,17 @@ export function turnCrystal(motion: CrystalMotion, turning: boolean, now: number
     const slowest = -(SPEED * JOIN_MS) / 2;
     const gap = clockYaw(now) - yaw - slowest;
     const lead = slowest + (gap - Math.floor(gap / CRYSTAL_STEP) * CRYSTAL_STEP);
-    return { phase: 'joining', start: now, lead };
+    return { phase: 'joining', start: now, lead, calm };
   }
   if (motion.phase === 'rest' || motion.phase === 'settling') return motion;
   const target = Math.ceil((yaw + SETTLE_MIN) / CRYSTAL_STEP) * CRYSTAL_STEP;
   const distance = target - yaw;
-  return { phase: 'settling', start: now, from: yaw, distance, duration: (2 * distance) / SPEED };
+  return {
+    phase: 'settling',
+    start: now,
+    from: yaw,
+    distance,
+    duration: (2 * distance) / SPEED,
+    calm,
+  };
 }
