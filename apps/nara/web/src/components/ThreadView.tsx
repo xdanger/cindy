@@ -39,6 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { lazyView } from '../lazyView';
 import {
   NARA_HASH_ANCHOR_JUMP_EVENT,
   doesUrlTargetThread,
@@ -341,6 +342,21 @@ function claimWithdrawalConsumption(
   consumedWithdrawalIds.add(withdrawalId);
   clearPendingWithdrawal(scope, threadId, clientId);
   return true;
+}
+
+const RemoteDesktopPane = lazyView(
+  () => import('./RemoteDesktopPane'),
+  (mod) => mod.RemoteDesktopPane,
+);
+
+/**
+ * Computers have a screen to show; phones, tablets and browsers do not offer theirs. A computer
+ * whose system is not known yet is listed as `desktop`.
+ */
+function isDesktopPlatform(platform: string | undefined): boolean {
+  return (
+    platform === 'darwin' || platform === 'win32' || platform === 'linux' || platform === 'desktop'
+  );
 }
 
 function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?: number }) {
@@ -4337,9 +4353,29 @@ export function ThreadView({
   );
 
   const activeFeatureLabel = activeFeatureTab ? featureTabLabel(activeFeatureTab, t) : null;
+  const remoteDesktopAction = (compact: boolean) =>
+    onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform) ? (
+      <button
+        type="button"
+        className={compact ? 'nara-icon-btn nara-mobile-icon-btn' : 'nara-icon-btn'}
+        disabled={!activeThread.executorOnline}
+        onClick={() => onOpenFeatureTab({ id: 'remote-desktop', kind: 'remote-desktop' })}
+        title={t('thread.tab.remoteDesktop')}
+        aria-label={t('thread.tab.remoteDesktop')}
+      >
+        <Monitor size={compact ? 16 : 14} />
+      </button>
+    ) : null;
   const renderedFeaturePanel =
     activeFeatureTab && activeFeatureTab.kind !== 'file'
-      ? renderFeatureTab?.(activeFeatureTab, activeThread)
+      ? (renderFeatureTab?.(activeFeatureTab, activeThread) ??
+        (activeFeatureTab.kind === 'remote-desktop' ? (
+          <RemoteDesktopPane
+            deviceId={activeThread.executorId}
+            online={activeThread.executorOnline}
+            active={!covered}
+          />
+        ) : null))
       : null;
 
   // A file tab stays as it was left (scroll, source or preview) once it has been shown; one that
@@ -4648,6 +4684,7 @@ export function ThreadView({
             </div>
 
             <div className="nara-mobile-topbar-right">
+              {remoteDesktopAction(true)}
               {headerExtraAction}
               {threadSchedules &&
                 threadSchedules.length > 0 &&
@@ -4754,6 +4791,7 @@ export function ThreadView({
               covered={covered}
               onOpenStatus={onOpenDeviceStatus}
             />
+            {remoteDesktopAction(false)}
             {headerExtraAction}
             <button
               type="button"

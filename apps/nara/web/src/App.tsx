@@ -6000,6 +6000,8 @@ export function App() {
     if (!auth?.authenticated) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (isRecordingShortcutRef.current || activeAnnouncementRef.current !== null) return;
+      // Keys typed into a remote desktop belong to that computer, whatever they are bound to here.
+      if (e.target instanceof Element && e.target.closest('.nara-rd-content')) return;
       const actionId = matchGlobalShortcutAction(e, shortcutBindings, isMac, {
         inInput: isEditableEventTarget(e.target),
         allowPwaAliases: allowPwaShortcutAliases,

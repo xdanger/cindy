@@ -1,7 +1,11 @@
 import type { RichCallRequest } from '@cindy/maker-shared/rich-answer';
 import type { AnswerPluginCallOutcome } from './net/browserRuntime';
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
-import type { SharedTaskHostCommand } from '@cindy/device-link';
+import type {
+  DesktopVideoIceConfig,
+  RemoteDesktopRequest,
+  SharedTaskHostCommand,
+} from '@cindy/device-link';
 import type { PrIdentity, SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
 import type { OrcaCollaborationSettings, OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import type { NaraSerializedAttachment } from './attachments';
@@ -360,6 +364,12 @@ export const api = {
     executorId: string,
     command: SharedTaskHostCommand,
   ): Promise<T> => runtime.invokeSharedTaskHost<T>(executorId, command),
+
+  remoteDesktopRequest: <T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T> =>
+    runtime.remoteDesktopRequest<T>(deviceId, request),
+
+  remoteDesktopIce: (deviceId: string): Promise<DesktopVideoIceConfig> =>
+    runtime.remoteDesktopIce(deviceId),
 
   listSchedules: (
     force = false,

@@ -45,6 +45,10 @@ import {
   type PushPayload,
   type Topic,
   type WsWireGuard,
+  REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+  remoteDesktopVideoIcePath,
+  resolveDesktopVideoIceConfig,
+  type DesktopVideoIceConfig,
 } from '@cindy/device-link';
 import {
   AgentNetSessionLinks,
@@ -5994,12 +5998,26 @@ export class BrowserNaraController {
     return 'primary';
   }
 
+  /**
+   * TURN servers for a remote desktop picture from `peerDeviceId`, from the same account-scoped
+   * endpoint Mobile and Desktop viewers use. Any failure leaves the public STUN servers.
+   */
+  loadRemoteDesktopIce(peerDeviceId: string): Promise<DesktopVideoIceConfig> {
+    return resolveDesktopVideoIceConfig(() =>
+      this.officialFetch<unknown>('device-link', remoteDesktopVideoIcePath(peerDeviceId), {
+        timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+      }),
+    );
+  }
+
   async invoke<T = unknown>(
     deviceId: string,
     channel: string,
     args: unknown[] = [],
     opts?: {
       timeoutMs?: number;
+      /** Gives up sooner than the channel's own budget, for a call that is only useful in time. */
+      maxTimeoutMs?: number;
       beforeDispatch?: () => void;
       /** Checked immediately before any initial wire write or deferred/retry transmission. */
       preSend?: () => void;
@@ -6030,10 +6048,14 @@ export class BrowserNaraController {
     opts?.beforeDispatch?.();
     opts?.checkCarrier?.(this.classifyOutboundCarrier(deviceId));
     const defaultTimeoutMs = resolveRemoteInvokeTimeoutMs(channel, args, 'desktop');
-    const timeoutMs =
+    const raisedTimeoutMs =
       typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
         ? Math.max(defaultTimeoutMs ?? 0, opts.timeoutMs)
         : defaultTimeoutMs;
+    const timeoutMs =
+      typeof opts?.maxTimeoutMs === 'number' && Number.isFinite(opts.maxTimeoutMs) && opts.maxTimeoutMs > 0
+        ? Math.min(raisedTimeoutMs ?? opts.maxTimeoutMs, opts.maxTimeoutMs)
+        : raisedTimeoutMs;
     const linkEpochBeforeInvoke = this.peerLinkEpochs.get(deviceId) ?? 0;
     const payload = { channel, args };
     const carrierWrapped = Boolean(opts?.checkCarrier && this.carrierWrappedClients.has(client));

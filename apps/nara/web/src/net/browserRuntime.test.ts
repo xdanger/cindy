@@ -4280,6 +4280,25 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    // Basis: a device ends a remote desktop lease 12s after its last renewal, while the channel's
+    // own budget (59s) is sized for a slow first video offer.
+    // Tier: unit
+    it('gives up a remote desktop heartbeat in time for the next one and leaves other requests their budget', async () => {
+      const rt = stubAuthedRuntime(createSharedInMemoryIdb(), { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+      const invoke = vi.spyOn(rt.controller, 'invoke').mockResolvedValue({ controlling: true });
+
+      await rt.remoteDesktopRequest('dev-1', { op: 'heartbeat', lease: 'lease-1' });
+      await rt.remoteDesktopRequest('dev-1', { op: 'capabilities' });
+
+      expect(invoke.mock.calls).toEqual([
+        ['dev-1', 'device-link:remote-desktop:v1', [{ op: 'heartbeat', lease: 'lease-1' }], { maxTimeoutMs: 5000 }],
+        ['dev-1', 'device-link:remote-desktop:v1', [{ op: 'capabilities' }], undefined],
+      ]);
+
+      rt.dispose();
+    });
+
     // Basis: Nara thread context menu actions must invoke allowlisted device-link channels (fixing the legacy disallowed `local-db:sessions:patch` bug in archiveThread).
     // Coverage gap: prior runtime tests did not verify `archiveThread`, `patchThreadMeta`, `deleteThread`, `regenerateThreadTitle`, `getWorktreeRemovalPreview`, `executeTaskTags`, `moveThreadToProject`, or `invokeSharedTaskHost`.
     // Minimal failing input: calling `archiveThread` previously invoked `local-db:sessions:patch` (rejected with CHANNEL_NOT_ALLOWED by Desktop) instead of `local-db:sessions:patch-meta`.
