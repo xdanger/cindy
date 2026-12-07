@@ -808,11 +808,14 @@ export interface CachedRemoteMediaEntry {
   url: string;
   mimeType: string;
   size: number;
+  /** Optional override for bytes retained in browser memory (defaults to 0 for http(s) URLs). */
+  retainedBytes?: number;
   revoke?: () => void;
   expiresAt?: number;
 }
 
 const MAX_REMOTE_THUMB_CACHE_ENTRIES = 128;
+const MAX_REMOTE_THUMB_CACHE_BYTES = 48 * 1024 * 1024;
 const MAX_REMOTE_VIDEO_CACHE_ENTRIES = 16;
 const MAX_REMOTE_VIDEO_CACHE_BYTES = 96 * 1024 * 1024;
 
@@ -869,15 +872,19 @@ export function isMediaPreflightUnsupportedError(error: unknown): boolean {
 
 interface RemoteMediaSlot {
   entry: CachedRemoteMediaEntry;
+  bytes: number;
   pins: number;
   evicted: boolean;
   revoked: boolean;
+  /** Present when an oversized (> maxTotalBytes) entry is tracked only while actively leased. */
+  oversizedKey?: string;
 }
 
 interface RemoteMediaInFlight {
   promise: Promise<RemoteMediaSlot | null>;
   controller: AbortController;
   consumers: number;
+  settledSlot: RemoteMediaSlot | null;
 }
 
 export interface AcquiredRemoteMediaEntry {
@@ -893,6 +900,7 @@ export interface AcquiredRemoteMediaEntry {
  */
 export class RemoteMediaCache {
   private readonly entries = new Map<string, RemoteMediaSlot>();
+  private readonly oversizedLeased = new Map<string, RemoteMediaSlot>();
   private readonly inFlight = new Map<string, RemoteMediaInFlight>();
   private readonly maxEntries: number;
   private readonly maxTotalBytes: number;
@@ -905,14 +913,18 @@ export class RemoteMediaCache {
   }
 
   private revokeSlotIfUnpinned(slot: RemoteMediaSlot): void {
-    if (slot.pins <= 0 && slot.evicted && !slot.revoked) {
-      slot.revoked = true;
-      slot.entry.revoke?.();
+    if (slot.pins <= 0 && slot.evicted) {
+      if (slot.oversizedKey && this.oversizedLeased.get(slot.oversizedKey) === slot) {
+        this.oversizedLeased.delete(slot.oversizedKey);
+      }
+      if (!slot.revoked) {
+        slot.revoked = true;
+        slot.entry.revoke?.();
+      }
     }
   }
 
-  private pinSlot(slot: RemoteMediaSlot): AcquiredRemoteMediaEntry {
-    slot.pins += 1;
+  private adoptPin(slot: RemoteMediaSlot): AcquiredRemoteMediaEntry {
     let released = false;
     return {
       entry: slot.entry,
@@ -925,20 +937,56 @@ export class RemoteMediaCache {
     };
   }
 
+  private pinSlot(slot: RemoteMediaSlot): AcquiredRemoteMediaEntry {
+    slot.pins += 1;
+    return this.adoptPin(slot);
+  }
+
+  private entryBytes(entry: CachedRemoteMediaEntry): number {
+    // Only charge the byte budget for payloads actually retained in browser memory:
+    // - presigned http(s) URLs keep only the URL string (bounded by `maxEntries` & `expiresAt`);
+    // - `data:` URLs retain the base64-encoded string in JS memory, so charge their encoded length
+    //   while keeping `entry.size` in decoded bytes for caller size checks;
+    // - `blob:` / revocable entries retain the Blob payload (`entry.size`).
+    if (typeof entry.retainedBytes === 'number' && Number.isFinite(entry.retainedBytes)) {
+      return Math.max(0, entry.retainedBytes);
+    }
+    if (!entry.revoke && /^https?:\/\//i.test(entry.url)) {
+      return 0;
+    }
+    if (!entry.revoke && /^data:/i.test(entry.url)) {
+      return Math.max(0, entry.url.length);
+    }
+    return Math.max(0, entry.size);
+  }
+
   private getSlot(key: string): RemoteMediaSlot | null {
     const slot = this.entries.get(key);
-    if (!slot) return null;
-    if (slot.entry.expiresAt !== undefined && Date.now() >= slot.entry.expiresAt) {
+    if (slot) {
+      if (slot.entry.expiresAt !== undefined && Date.now() >= slot.entry.expiresAt) {
+        this.entries.delete(key);
+        this.totalBytes = Math.max(0, this.totalBytes - slot.bytes);
+        slot.evicted = true;
+        this.revokeSlotIfUnpinned(slot);
+        return null;
+      }
+      // Touch LRU order
       this.entries.delete(key);
-      this.totalBytes = Math.max(0, this.totalBytes - Math.max(0, slot.entry.size));
-      slot.evicted = true;
-      this.revokeSlotIfUnpinned(slot);
+      this.entries.set(key, slot);
+      return slot;
+    }
+    const oversized = this.oversizedLeased.get(key);
+    if (!oversized) return null;
+    if (
+      oversized.revoked ||
+      oversized.pins <= 0 ||
+      (oversized.entry.expiresAt !== undefined && Date.now() >= oversized.entry.expiresAt)
+    ) {
+      this.oversizedLeased.delete(key);
+      this.revokeSlotIfUnpinned(oversized);
       return null;
     }
-    // Touch LRU order
-    this.entries.delete(key);
-    this.entries.set(key, slot);
-    return slot;
+    return oversized;
   }
 
   get(key: string): CachedRemoteMediaEntry | null {
@@ -948,6 +996,24 @@ export class RemoteMediaCache {
   acquire(key: string): AcquiredRemoteMediaEntry | null {
     const slot = this.getSlot(key);
     return slot ? this.pinSlot(slot) : null;
+  }
+
+  /**
+   * Stores `entry` under `key` (subject to entry/byte budgets) with an initial pin held until
+   * `releaseBase()` is called, plus a `cloneLease()` factory so multi-waiter callers (such as
+   * follower-tab RPC coalescing) can hand each waiter an independent lease even for oversized
+   * unstored entries.
+   */
+  storeWithLeases(
+    key: string,
+    entry: CachedRemoteMediaEntry,
+  ): { cloneLease: () => AcquiredRemoteMediaEntry; releaseBase: () => void } {
+    const slot = this.set(key, entry);
+    const base = this.pinSlot(slot);
+    return {
+      cloneLease: () => this.pinSlot(slot),
+      releaseBase: base.release,
+    };
   }
 
   /**
@@ -966,11 +1032,18 @@ export class RemoteMediaCache {
     if (!activeFlight) return null;
 
     activeFlight.consumers += 1;
+    if (activeFlight.settledSlot) {
+      activeFlight.settledSlot.pins += 1;
+    }
     let decremented = false;
-    const leave = () => {
+    const leave = (claimed: boolean) => {
       if (decremented) return;
       decremented = true;
       activeFlight.consumers = Math.max(0, activeFlight.consumers - 1);
+      if (!claimed && activeFlight.settledSlot) {
+        activeFlight.settledSlot.pins = Math.max(0, activeFlight.settledSlot.pins - 1);
+        this.revokeSlotIfUnpinned(activeFlight.settledSlot);
+      }
       if (activeFlight.consumers === 0 && this.inFlight.get(key) === activeFlight) {
         this.inFlight.delete(key);
         activeFlight.controller.abort(
@@ -980,22 +1053,26 @@ export class RemoteMediaCache {
     };
 
     if (!consumerSignal) {
+      let claimed = false;
       try {
         const slot = await activeFlight.promise;
-        return slot ? this.pinSlot(slot) : null;
+        if (!slot) return null;
+        claimed = true;
+        leave(true);
+        return this.adoptPin(slot);
       } finally {
-        leave();
+        if (!claimed) leave(false);
       }
     }
 
     return new Promise<AcquiredRemoteMediaEntry | null>((resolve, reject) => {
       if (consumerSignal.aborted) {
-        leave();
+        leave(false);
         reject(consumerSignal.reason ?? new DOMException('Aborted', 'AbortError'));
         return;
       }
       const onAbort = () => {
-        leave();
+        leave(false);
         reject(consumerSignal.reason ?? new DOMException('Aborted', 'AbortError'));
       };
       consumerSignal.addEventListener('abort', onAbort, { once: true });
@@ -1003,70 +1080,25 @@ export class RemoteMediaCache {
         (slot) => {
           consumerSignal.removeEventListener('abort', onAbort);
           if (consumerSignal.aborted) {
-            leave();
+            leave(false);
             reject(consumerSignal.reason ?? new DOMException('Aborted', 'AbortError'));
             return;
           }
-          leave();
-          resolve(slot ? this.pinSlot(slot) : null);
+          if (!slot) {
+            leave(false);
+            resolve(null);
+            return;
+          }
+          leave(true);
+          resolve(this.adoptPin(slot));
         },
         (error) => {
           consumerSignal.removeEventListener('abort', onAbort);
-          leave();
+          leave(false);
           reject(error);
         },
       );
     });
-  }
-
-  async getOrLoad(
-    key: string,
-    load: () => Promise<CachedRemoteMediaEntry>,
-  ): Promise<CachedRemoteMediaEntry> {
-    const cached = this.getSlot(key);
-    if (cached) return cached.entry;
-
-    const existing = this.inFlight.get(key);
-    if (existing) {
-      existing.consumers += 1;
-      try {
-        const slot = await existing.promise;
-        if (!slot) throw new Error('Cache cleared while loading');
-        return slot.entry;
-      } finally {
-        existing.consumers = Math.max(0, existing.consumers - 1);
-      }
-    }
-
-    const gen = this.generation;
-    const controller = new AbortController();
-    const flight: RemoteMediaInFlight = {
-      controller,
-      consumers: 1,
-      promise: Promise.resolve(null),
-    };
-    flight.promise = load()
-      .then((entry) => {
-        if (this.generation !== gen) {
-          entry.revoke?.();
-          return { entry, pins: 0, evicted: true, revoked: true };
-        }
-        return this.set(key, entry);
-      })
-      .finally(() => {
-        if (this.inFlight.get(key) === flight) {
-          this.inFlight.delete(key);
-        }
-      });
-
-    this.inFlight.set(key, flight);
-    try {
-      const slot = await flight.promise;
-      if (!slot) throw new Error('Cache cleared while loading');
-      return slot.entry;
-    } finally {
-      flight.consumers = Math.max(0, flight.consumers - 1);
-    }
   }
 
   /**
@@ -1089,15 +1121,22 @@ export class RemoteMediaCache {
       const created: RemoteMediaInFlight = {
         controller,
         consumers: 0,
+        settledSlot: null,
         promise: Promise.resolve(null),
       };
       created.promise = load(controller.signal)
         .then((entry) => {
-          if (this.generation !== gen || controller.signal.aborted) {
+          if (this.generation !== gen || controller.signal.aborted || created.consumers === 0) {
             entry.revoke?.();
             return null;
           }
-          return this.set(key, entry);
+          const slot = this.set(key, entry);
+          // Pre-pin once per active waiter at insertion so a concurrently settling load cannot
+          // evict and revoke the blob before waiters receive their leases, and an oversized
+          // unstored entry revokes cleanly if the last waiter cancels before claiming it.
+          slot.pins += created.consumers;
+          created.settledSlot = slot;
+          return slot;
         })
         .finally(() => {
           if (this.inFlight.get(key) === created) {
@@ -1112,11 +1151,18 @@ export class RemoteMediaCache {
 
     const activeFlight = flight;
     activeFlight.consumers += 1;
+    if (activeFlight.settledSlot) {
+      activeFlight.settledSlot.pins += 1;
+    }
     let decremented = false;
-    const leave = () => {
+    const leave = (claimed: boolean) => {
       if (decremented) return;
       decremented = true;
       activeFlight.consumers = Math.max(0, activeFlight.consumers - 1);
+      if (!claimed && activeFlight.settledSlot) {
+        activeFlight.settledSlot.pins = Math.max(0, activeFlight.settledSlot.pins - 1);
+        this.revokeSlotIfUnpinned(activeFlight.settledSlot);
+      }
       if (activeFlight.consumers === 0 && this.inFlight.get(key) === activeFlight) {
         this.inFlight.delete(key);
         activeFlight.controller.abort(
@@ -1126,23 +1172,26 @@ export class RemoteMediaCache {
     };
 
     if (!consumerSignal) {
+      let claimed = false;
       try {
         const slot = await activeFlight.promise;
         if (!slot) throw new DOMException('Aborted', 'AbortError');
-        return this.pinSlot(slot);
+        claimed = true;
+        leave(true);
+        return this.adoptPin(slot);
       } finally {
-        leave();
+        if (!claimed) leave(false);
       }
     }
 
     return new Promise<AcquiredRemoteMediaEntry>((resolve, reject) => {
       if (consumerSignal.aborted) {
-        leave();
+        leave(false);
         reject(consumerSignal.reason ?? new DOMException('Aborted', 'AbortError'));
         return;
       }
       const onAbort = () => {
-        leave();
+        leave(false);
         reject(consumerSignal.reason ?? new DOMException('Aborted', 'AbortError'));
       };
       consumerSignal.addEventListener('abort', onAbort, { once: true });
@@ -1150,20 +1199,21 @@ export class RemoteMediaCache {
         (slot) => {
           consumerSignal.removeEventListener('abort', onAbort);
           if (consumerSignal.aborted) {
-            leave();
+            leave(false);
             reject(consumerSignal.reason ?? new DOMException('Aborted', 'AbortError'));
             return;
           }
-          leave();
           if (!slot) {
+            leave(false);
             reject(new DOMException('Aborted', 'AbortError'));
             return;
           }
-          resolve(this.pinSlot(slot));
+          leave(true);
+          resolve(this.adoptPin(slot));
         },
         (error) => {
           consumerSignal.removeEventListener('abort', onAbort);
-          leave();
+          leave(false);
           reject(error);
         },
       );
@@ -1173,16 +1223,39 @@ export class RemoteMediaCache {
   private set(key: string, entry: CachedRemoteMediaEntry): RemoteMediaSlot {
     const prev = this.entries.get(key);
     if (prev) {
-      this.totalBytes = Math.max(0, this.totalBytes - Math.max(0, prev.entry.size));
+      this.entries.delete(key);
+      this.totalBytes = Math.max(0, this.totalBytes - prev.bytes);
       if (prev.entry.url !== entry.url) {
         prev.evicted = true;
         this.revokeSlotIfUnpinned(prev);
       }
     }
-    const slot: RemoteMediaSlot = { entry, pins: 0, evicted: false, revoked: false };
-    this.entries.delete(key);
+    const prevOversized = this.oversizedLeased.get(key);
+    if (prevOversized) {
+      this.oversizedLeased.delete(key);
+      if (prevOversized.entry.url !== entry.url) {
+        this.revokeSlotIfUnpinned(prevOversized);
+      }
+    }
+    const bytes = this.entryBytes(entry);
+    if (bytes > this.maxTotalBytes) {
+      // Do not evict existing thumbnails or retain an oversized single entry (e.g. a 60 MiB
+      // un-transcodable GIF) after its viewers unmount; keep it discoverable only while leased
+      // so concurrent/returning viewers share one allocation until the last lease releases.
+      const slot: RemoteMediaSlot = {
+        entry,
+        bytes,
+        pins: 0,
+        evicted: true,
+        revoked: false,
+        oversizedKey: key,
+      };
+      this.oversizedLeased.set(key, slot);
+      return slot;
+    }
+    const slot: RemoteMediaSlot = { entry, bytes, pins: 0, evicted: false, revoked: false };
     this.entries.set(key, slot);
-    this.totalBytes += Math.max(0, entry.size);
+    this.totalBytes += bytes;
     while (
       this.entries.size > this.maxEntries ||
       (this.entries.size > 1 && this.totalBytes > this.maxTotalBytes)
@@ -1192,7 +1265,7 @@ export class RemoteMediaCache {
       const oldest = this.entries.get(oldestKey);
       this.entries.delete(oldestKey);
       if (oldest) {
-        this.totalBytes = Math.max(0, this.totalBytes - Math.max(0, oldest.entry.size));
+        this.totalBytes = Math.max(0, this.totalBytes - oldest.bytes);
         oldest.evicted = true;
         this.revokeSlotIfUnpinned(oldest);
       }
@@ -1202,11 +1275,17 @@ export class RemoteMediaCache {
 
   delete(key: string): void {
     const existing = this.entries.get(key);
-    if (!existing) return;
-    this.entries.delete(key);
-    this.totalBytes = Math.max(0, this.totalBytes - Math.max(0, existing.entry.size));
-    existing.evicted = true;
-    this.revokeSlotIfUnpinned(existing);
+    if (existing) {
+      this.entries.delete(key);
+      this.totalBytes = Math.max(0, this.totalBytes - existing.bytes);
+      existing.evicted = true;
+      this.revokeSlotIfUnpinned(existing);
+    }
+    const oversized = this.oversizedLeased.get(key);
+    if (oversized) {
+      this.oversizedLeased.delete(key);
+      this.revokeSlotIfUnpinned(oversized);
+    }
   }
 
   clear(): void {
@@ -1220,13 +1299,22 @@ export class RemoteMediaCache {
       this.revokeSlotIfUnpinned(slot);
     }
     this.entries.clear();
+    for (const slot of this.oversizedLeased.values()) {
+      slot.evicted = true;
+      this.revokeSlotIfUnpinned(slot);
+    }
+    this.oversizedLeased.clear();
     this.totalBytes = 0;
   }
 }
 
 export const remoteMediaCache = getOrCreateShellSingleton(
   'remoteMediaCache',
-  () => new RemoteMediaCache(),
+  () =>
+    new RemoteMediaCache({
+      maxEntries: MAX_REMOTE_THUMB_CACHE_ENTRIES,
+      maxTotalBytes: MAX_REMOTE_THUMB_CACHE_BYTES,
+    }),
 );
 
 export const remoteVideoCache = getOrCreateShellSingleton(
@@ -1248,12 +1336,17 @@ export function buildRemoteThumbCacheKey(
   deviceId: string,
   url: string,
   cacheVersion?: string,
+  sha256?: string,
 ): string {
   const isMutablePath = url.startsWith('xdt-file://') || url.startsWith('xdt-audio://');
-  if (isMutablePath && cacheVersion) {
-    return `${deviceId}::thumb::v=${cacheVersion}::${url}`;
-  }
-  return `${deviceId}::thumb::${url}`;
+  const trimmedSha = typeof sha256 === 'string' ? sha256.trim() : '';
+  return JSON.stringify([
+    deviceId,
+    'thumb',
+    isMutablePath && cacheVersion ? cacheVersion : '',
+    trimmedSha,
+    url,
+  ]);
 }
 
 export function buildRemoteVideoCacheKey(

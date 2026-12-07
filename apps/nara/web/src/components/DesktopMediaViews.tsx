@@ -106,32 +106,59 @@ export function useRemoteDesktopImage(opts: {
     cacheVersion,
     hostRef,
   } = opts;
-  const cacheKey = fetchUrl ? buildRemoteThumbCacheKey(executorId, fetchUrl, cacheVersion) : null;
+  const cacheKey = fetchUrl
+    ? buildRemoteThumbCacheKey(executorId, fetchUrl, cacheVersion, sha256)
+    : null;
   const [inView, setInView] = useState(
     () => typeof IntersectionObserver === 'undefined',
   );
   const [retryNonce, setRetryNonce] = useState(0);
-  const [resolvedUrl, setResolvedUrl] = useState<string | null>(() => {
-    if (!enabled || !fetchUrl) return null;
+  const [resolved, setResolved] = useState<{
+    url: string | null;
+    source: 'sent-cache' | 'remote' | 'direct' | null;
+  }>(() => {
+    if (!enabled || !fetchUrl) return { url: null, source: null };
     const cached = sentMediaPreviewCache.lookup(fetchUrl, sha256);
-    if (cached) return cached.url;
+    if (cached) return { url: cached.url, source: 'sent-cache' };
     const cachedRemote = cacheKey ? remoteMediaCache.get(cacheKey) : null;
-    if (cachedRemote) return cachedRemote.url;
-    if (DIRECT_IMAGE_URL_RE.test(fetchUrl)) return fetchUrl;
-    return null;
+    // Only pre-populate non-revocable entries during render; revocable blob: URLs must be
+    // acquired with a lease in the effect so an eviction between render and commit still reloads.
+    if (cachedRemote && !cachedRemote.revoke) return { url: cachedRemote.url, source: 'remote' };
+    if (DIRECT_IMAGE_URL_RE.test(fetchUrl)) return { url: fetchUrl, source: 'direct' };
+    return { url: null, source: null };
   });
+  const resolvedUrl = resolved.url;
   const resolvedForKeyRef = useRef<string | null>(
-    resolvedUrl && cacheKey ? cacheKey : null,
+    resolved.url && cacheKey ? cacheKey : null,
   );
+  const decodeFailedKeyRef = useRef<string | null>(null);
+  const autoRetriedKeyRef = useRef<string | null>(null);
+  const leaseRef = useRef<{ key: string; release: () => void } | null>(null);
+  const [isRevocable, setIsRevocable] = useState(false);
   const [failed, setFailed] = useState(false);
 
-  // Track viewport intersection while unresolved so offscreen rows do not burst-fetch.
+  const releaseActiveLease = useCallback(() => {
+    const active = leaseRef.current;
+    if (!active) return;
+    leaseRef.current = null;
+    active.release();
+    setIsRevocable(false);
+    if (resolvedForKeyRef.current === active.key) {
+      resolvedForKeyRef.current = null;
+      setResolved({ url: null, source: null });
+    }
+  }, []);
+
+  useEffect(() => releaseActiveLease, [releaseActiveLease]);
+
+  // Track viewport intersection while unresolved or holding a revocable blob lease so offscreen
+  // rows do not burst-fetch and release revocable leases when scrolled out of view.
   useEffect(() => {
     if (!enabled || !visible) {
       if (typeof IntersectionObserver !== 'undefined') setInView(false);
       return;
     }
-    if (resolvedUrl && !failed) return;
+    if (resolvedUrl && !failed && !isRevocable) return;
     if (typeof IntersectionObserver === 'undefined') {
       setInView(true);
       return;
@@ -149,42 +176,102 @@ export function useRemoteDesktopImage(opts: {
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [enabled, visible, resolvedUrl, failed, hostRef]);
+  }, [enabled, visible, resolvedUrl, failed, isRevocable, hostRef]);
 
+  // Manage cache/direct resolution and revocable blob lease lifetime independently of
+  // `executorOnline` so connectivity flaps never drop an already-displayed visible image.
   useEffect(() => {
     if (!enabled) {
+      releaseActiveLease();
       resolvedForKeyRef.current = null;
-      setResolvedUrl(null);
+      decodeFailedKeyRef.current = null;
+      autoRetriedKeyRef.current = null;
+      setResolved({ url: null, source: null });
+      setIsRevocable(false);
       setFailed(false);
       return;
     }
     if (!fetchUrl || !cacheKey) {
+      releaseActiveLease();
       resolvedForKeyRef.current = null;
-      setResolvedUrl(null);
+      decodeFailedKeyRef.current = null;
+      autoRetriedKeyRef.current = null;
+      setResolved({ url: null, source: null });
+      setIsRevocable(false);
       setFailed(true);
+      return;
+    }
+    if (leaseRef.current && leaseRef.current.key !== cacheKey) {
+      releaseActiveLease();
+    }
+    if (resolvedForKeyRef.current !== null && resolvedForKeyRef.current !== cacheKey) {
+      resolvedForKeyRef.current = null;
+      setResolved({ url: null, source: null });
+      setIsRevocable(false);
+      setFailed(false);
+    }
+    if (decodeFailedKeyRef.current !== null && decodeFailedKeyRef.current !== cacheKey) {
+      decodeFailedKeyRef.current = null;
+      setFailed(false);
+    }
+    if (autoRetriedKeyRef.current !== null && autoRetriedKeyRef.current !== cacheKey) {
+      autoRetriedKeyRef.current = null;
+    }
+    if (decodeFailedKeyRef.current === cacheKey) {
       return;
     }
     const cached = sentMediaPreviewCache.lookup(fetchUrl, sha256);
     if (cached) {
+      releaseActiveLease();
       resolvedForKeyRef.current = cacheKey;
-      setResolvedUrl(cached.url);
+      setResolved({ url: cached.url, source: 'sent-cache' });
+      setIsRevocable(false);
       setFailed(false);
       return;
     }
-    const cachedRemote = remoteMediaCache.get(cacheKey);
-    if (cachedRemote) {
-      resolvedForKeyRef.current = cacheKey;
-      setResolvedUrl(cachedRemote.url);
-      setFailed(false);
-      return;
+    if (visible && inView) {
+      if (leaseRef.current?.key === cacheKey) {
+        return;
+      }
+      const cachedRemote = remoteMediaCache.acquire(cacheKey);
+      if (cachedRemote) {
+        resolvedForKeyRef.current = cacheKey;
+        setResolved({ url: cachedRemote.entry.url, source: 'remote' });
+        setFailed(false);
+        if (cachedRemote.entry.revoke) {
+          leaseRef.current = { key: cacheKey, release: cachedRemote.release };
+          setIsRevocable(true);
+          return;
+        }
+        setIsRevocable(false);
+        cachedRemote.release();
+        return;
+      }
+    } else {
+      releaseActiveLease();
+      const cachedNonRevocable = remoteMediaCache.get(cacheKey);
+      if (cachedNonRevocable && !cachedNonRevocable.revoke) {
+        resolvedForKeyRef.current = cacheKey;
+        setResolved({ url: cachedNonRevocable.url, source: 'remote' });
+        setIsRevocable(false);
+        setFailed(false);
+        return;
+      }
     }
     if (DIRECT_IMAGE_URL_RE.test(fetchUrl)) {
+      releaseActiveLease();
       resolvedForKeyRef.current = cacheKey;
-      setResolvedUrl(fetchUrl);
+      setResolved({ url: fetchUrl, source: 'direct' });
+      setIsRevocable(false);
       setFailed(false);
       return;
     }
-    if (resolvedForKeyRef.current === cacheKey && !failed) {
+  }, [enabled, visible, inView, fetchUrl, cacheKey, sha256, retryNonce, releaseActiveLease]);
+
+  // Fetch remote media only when unresolved, visible, in view, and executor is online.
+  useEffect(() => {
+    if (!enabled || !fetchUrl || !cacheKey) return;
+    if (resolvedForKeyRef.current === cacheKey || decodeFailedKeyRef.current === cacheKey) {
       return;
     }
     if (!isFetchableDesktopMediaUrl(fetchUrl)) {
@@ -200,7 +287,6 @@ export function useRemoteDesktopImage(opts: {
     }
 
     const controller = new AbortController();
-    let revoke: (() => void) | undefined;
     let active = true;
     setFailed(false);
 
@@ -216,9 +302,15 @@ export function useRemoteDesktopImage(opts: {
           res.revoke?.();
           return;
         }
-        revoke = res.revoke;
+        releaseActiveLease();
+        if (res.revoke) {
+          leaseRef.current = { key: cacheKey, release: res.revoke };
+          setIsRevocable(true);
+        } else {
+          setIsRevocable(false);
+        }
         resolvedForKeyRef.current = cacheKey;
-        setResolvedUrl(res.url);
+        setResolved({ url: res.url, source: 'remote' });
         setFailed(false);
       })
       .catch(() => {
@@ -230,29 +322,61 @@ export function useRemoteDesktopImage(opts: {
     return () => {
       active = false;
       controller.abort();
-      if (revoke) {
-        revoke();
-        if (resolvedForKeyRef.current === cacheKey) {
-          resolvedForKeyRef.current = null;
-          setResolvedUrl(null);
-        }
-      }
     };
-  }, [enabled, executorId, executorOnline, visible, inView, fetchUrl, cacheKey, sha256, cacheVersion, retryNonce]);
+  }, [enabled, executorId, executorOnline, visible, inView, fetchUrl, cacheKey, sha256, cacheVersion, retryNonce, releaseActiveLease]);
 
   const retry = useCallback(() => {
+    releaseActiveLease();
     if (cacheKey) {
       remoteMediaCache.delete(cacheKey);
     }
     resolvedForKeyRef.current = null;
-    setResolvedUrl(null);
+    decodeFailedKeyRef.current = null;
+    autoRetriedKeyRef.current = null;
+    setResolved({ url: null, source: null });
+    setIsRevocable(false);
     setFailed(false);
     setRetryNonce((n) => n + 1);
-  }, [cacheKey]);
+  }, [cacheKey, releaseActiveLease]);
 
   const markFailed = useCallback(() => {
     setFailed(true);
-  }, []);
+    if (!cacheKey) return;
+    const isRemoteDesktopMedia =
+      Boolean(fetchUrl) &&
+      isFetchableDesktopMediaUrl(fetchUrl!) &&
+      !DIRECT_IMAGE_URL_RE.test(fetchUrl!);
+    if (!isRemoteDesktopMedia) return;
+
+    // Allow one immediate silent refetch for expiring presigned HTTP(S) URLs OR an unleased
+    // `sentMediaPreviewCache` blob that was evicted/revoked before a lazy <img> decoded it.
+    // Deterministic decode failures on leased remote `blob:` / `data:` URLs (or a second failure)
+    // stay failed until the user triggers an explicit `retry()`.
+    const isExpiredPresignedUrl =
+      resolved.source === 'remote' &&
+      Boolean(resolved.url) &&
+      /^https?:\/\//i.test(resolved.url!);
+    const isEvictedSentPreview =
+      resolved.source === 'sent-cache' &&
+      sentMediaPreviewCache.lookup(fetchUrl!, sha256)?.url !== resolved.url;
+
+    if ((isExpiredPresignedUrl || isEvictedSentPreview) && autoRetriedKeyRef.current !== cacheKey) {
+      autoRetriedKeyRef.current = cacheKey;
+      releaseActiveLease();
+      if (isExpiredPresignedUrl && remoteMediaCache.get(cacheKey)?.url === resolved.url) {
+        remoteMediaCache.delete(cacheKey);
+      }
+      if (resolvedForKeyRef.current === cacheKey) {
+        resolvedForKeyRef.current = null;
+      }
+      setResolved({ url: null, source: null });
+      setRetryNonce((n) => n + 1);
+      return;
+    }
+
+    decodeFailedKeyRef.current = cacheKey;
+    releaseActiveLease();
+  }, [cacheKey, fetchUrl, releaseActiveLease, resolved, sha256]);
 
   return { resolvedUrl, failed, retry, markFailed };
 }
@@ -286,10 +410,58 @@ export function DesktopMarkdownImage({
 }) {
   const { t } = useI18n();
   const hostRef = useRef<HTMLSpanElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const isDirect = Boolean(directUrl);
   const effectivePreviewUrl = directUrl ?? (autoPreview ? (previewFetchUrl ?? fetchUrl ?? null) : null);
   const lightboxSourceUrl = directUrl ?? fetchUrl ?? previewFetchUrl ?? null;
   const label = alt.trim() || fileName;
+  const [measuredFootprint, setMeasuredFootprint] = useState<{
+    key: string;
+    aspectWidth: number;
+    aspectHeight: number;
+    preferredWidth: number;
+  } | null>(null);
+  const measureImgBox = useCallback(
+    (img: HTMLImageElement | null) => {
+      if (!img || !effectivePreviewUrl) return;
+      const rect = img.getBoundingClientRect();
+      const renderedWidth = Math.round(rect.width || img.clientWidth || 0);
+      const renderedHeight = Math.round(rect.height || img.clientHeight || 0);
+      const aspectWidth =
+        renderedWidth > 0 && renderedHeight > 0
+          ? renderedWidth
+          : Math.round(img.naturalWidth || 0);
+      const aspectHeight =
+        renderedWidth > 0 && renderedHeight > 0
+          ? renderedHeight
+          : Math.round(img.naturalHeight || 0);
+      if (aspectWidth <= 0 || aspectHeight <= 0) return;
+      // Preserve the actual rendered box (which reflects `.nara-md-image-img`, `.nara-prose img`,
+      // and `.rich-answer-media img` CSS sizing) with `max-width: 100%` + `aspect-ratio` so
+      // releasing offscreen leases neither shifts layout nor clips wide images on resize.
+      const preferredWidth = Math.max(1, aspectWidth);
+      setMeasuredFootprint((prev) =>
+        prev &&
+        prev.key === effectivePreviewUrl &&
+        prev.aspectWidth === aspectWidth &&
+        prev.aspectHeight === aspectHeight &&
+        prev.preferredWidth === preferredWidth
+          ? prev
+          : { key: effectivePreviewUrl, aspectWidth, aspectHeight, preferredWidth },
+      );
+    },
+    [effectivePreviewUrl],
+  );
+  const handleImageLoad = useCallback(
+    (event: React.SyntheticEvent<HTMLImageElement>) => {
+      measureImgBox(event.currentTarget);
+    },
+    [measureImgBox],
+  );
+  const activeFootprint =
+    measuredFootprint && effectivePreviewUrl && measuredFootprint.key === effectivePreviewUrl
+      ? measuredFootprint
+      : null;
 
   const { resolvedUrl, failed, retry, markFailed } = useRemoteDesktopImage({
     fetchUrl: effectivePreviewUrl,
@@ -300,6 +472,20 @@ export function DesktopMarkdownImage({
     cacheVersion,
     hostRef,
   });
+
+  // Track rendered-size changes while the image is mounted (e.g. pane widened after initial load)
+  // so scrolling offscreen reserves the image's current layout footprint instead of a stale one.
+  useEffect(() => {
+    const img = imgRef.current;
+    if (!resolvedUrl || failed || !img || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      measureImgBox(img);
+    });
+    ro.observe(img);
+    return () => {
+      ro.disconnect();
+    };
+  }, [resolvedUrl, failed, measureImgBox]);
 
   // Unverified out-of-workdir or non-image local paths require an explicit user click.
   if (!isDirect && !autoPreview) {
@@ -407,6 +593,18 @@ export function DesktopMarkdownImage({
       <span ref={hostRef} className="nara-md-image-slot">
         <span
           className={`nara-md-image-placeholder ${executorOnline ? 'is-loading' : 'is-offline'}`}
+          style={
+            activeFootprint
+              ? {
+                  width: `${activeFootprint.preferredWidth}px`,
+                  maxWidth: '100%',
+                  height: 'auto',
+                  minHeight: 0,
+                  aspectRatio: `${activeFootprint.aspectWidth} / ${activeFootprint.aspectHeight}`,
+                  justifyContent: 'center',
+                }
+              : undefined
+          }
           title={executorOnline ? t('composer.imageLoading') : t('composer.attachOffline')}
           aria-label={executorOnline ? t('composer.imageLoading') : `${label} — ${t('composer.attachOffline')}`}
         >
@@ -440,11 +638,13 @@ export function DesktopMarkdownImage({
     return (
       <span ref={hostRef} className="nara-md-image-slot">
         <img
+          ref={imgRef}
           src={resolvedUrl}
           alt={alt}
           className="nara-md-image-img"
           loading="lazy"
           referrerPolicy={isDirect ? 'no-referrer' : undefined}
+          onLoad={handleImageLoad}
           onError={markFailed}
         />
       </span>
@@ -461,11 +661,13 @@ export function DesktopMarkdownImage({
         aria-label={label}
       >
         <img
+          ref={imgRef}
           src={resolvedUrl}
           alt={alt}
           className="nara-md-image-img"
           loading="lazy"
           referrerPolicy={isDirect ? 'no-referrer' : undefined}
+          onLoad={handleImageLoad}
           onError={markFailed}
         />
       </button>

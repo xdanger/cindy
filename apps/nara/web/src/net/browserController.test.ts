@@ -11,6 +11,7 @@ import {
   overlayPresenceOnDirectory,
 } from './browserController';
 import { createBrowserTransportModeProof, deriveIdentityFromSeed, signText } from './browserCrypto';
+import { buildRemoteThumbCacheKey, remoteMediaCache } from './browserMedia';
 import { createBrowserCoreTransport } from './browserTransport';
 import { BrowserThreadAggregator } from './threads';
 
@@ -780,9 +781,15 @@ describe('BrowserNaraController device naming & rename', () => {
     expect(inline2.url).toBe(inline1.url);
     expect(inline3.url).toBe(inline1.url);
     expect(invokeSpy).toHaveBeenCalledTimes(1);
-    expect(invokeSpy).toHaveBeenCalledWith('an-peer', 'device-link:media:fetch', [
-      { url: 'cindy-media://sha256/abc.png', thumbnail: true },
-    ]);
+    expect(invokeSpy).toHaveBeenCalledWith(
+      'an-peer',
+      'device-link:media:fetch',
+      [{ url: 'cindy-media://sha256/abc.png', prepareOnly: true, thumbnail: true }],
+      expect.objectContaining({
+        beforeDispatch: expect.any(Function),
+        preSend: expect.any(Function),
+      }),
+    );
     expect(internal.officialFetch).not.toHaveBeenCalled();
 
     // 2. Non-Agent-Net ossKey on an Agent-Net peer fails closed without calling legacy presign-get
@@ -1159,6 +1166,1355 @@ describe('BrowserNaraController device naming & rename', () => {
       expect(gifRes.mimeType).toContain('image/gif');
       expect(await createdBlobs[2]!.text()).toBe('GIF8');
       expect(internal.officialFetch).not.toHaveBeenCalled();
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  // Basis: Thumbnail fetches (default `thumbnail: true`) must send `prepareOnly: true` so current
+  // Desktop hosts (>= #16218) return `inlineBase64` (<= 1 MiB) or `transferRequired: true` (> 1 MiB)
+  // for non-thumbnailable media (e.g. GIFs) instead of uploading to plaintext OSS for 60s+, stream
+  // via `FILE_PEER_CHANNEL` with opt-in WebP preview while preserving full-res `thumbnail: false`
+  // reads without `preview`, fall back cleanly on legacy peers without redundant rescue loops on
+  // non-session Agent-Net peers, and still rescue pre-#16218 hosts throwing
+  // `AGENT_NET_ENCRYPTED_MEDIA_TARGET_REQUIRED`.
+  // Coverage gap: prior tests sent `{ url, thumbnail: true }` without `prepareOnly` and did not cover
+  // `prepareOnly: true + thumbnail: true` `transferRequired`, `filePeer` `open.preview`, or
+  // non-redundant fail-closed handling after `transferRequired`.
+  // Minimal failing input: Agent-Net peer replying `transferRequired: true` to a large GIF thumbnail.
+  // Tier: unit
+  it('uses prepareOnly + filePeer preview for thumbnail fetches without triggering plaintext OSS uploads', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean } | null;
+      sessionLinks: { ownsOutbound: (id: string) => boolean; available: (id: string) => boolean } | null;
+      routedClient: {
+        isLinkReady: (id: string) => boolean;
+        needsLinkRecovery: (id: string) => boolean;
+        getReliableSendQueueDepth: (id: string) => number;
+      };
+    };
+    internal.agentNetSocket = {
+      knowsPeer: (id) => id === 'an-session-peer' || id === 'an-dl-peer',
+      supports: (id) => id === 'an-session-peer' || id === 'an-dl-peer',
+    };
+    internal.sessionLinks = {
+      ownsOutbound: (id) => id === 'an-session-peer',
+      available: (id) => id === 'an-session-peer' || id === 'an-dl-peer',
+    };
+    internal.routedClient = {
+      isLinkReady: (id) => id === 'an-dl-peer',
+      needsLinkRecovery: () => false,
+      getReliableSendQueueDepth: () => 0,
+    };
+    internal.officialFetch = vi.fn(async (_service: string, path: string) => {
+      if (path === '/api/device-link/media/presign-get') {
+        return { getUrl: 'https://oss.example/signed/legacy-large.gif' };
+      }
+      return {};
+    });
+
+    const createdBlobs: Blob[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return `blob:thumb-prepare-${createdBlobs.length}`;
+    });
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const openRequests: Array<Record<string, unknown>> = [];
+      const mediaFetchCalls: Array<{ dev: string; req: Record<string, unknown> }> = [];
+
+      vi.spyOn(controller, 'invoke').mockImplementation(async (dev, channel, args, invokeOpts) => {
+        invokeOpts?.beforeDispatch?.();
+        invokeOpts?.preSend?.();
+        if (channel === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          mediaFetchCalls.push({ dev, req });
+          if (req.url === 'cindy-media://blobs/large.gif' && req.prepareOnly === true) {
+            return {
+              ossKey: '',
+              mimeType: 'image/gif',
+              size: 1_720_686,
+              transferRequired: true,
+            };
+          }
+          if (req.url === 'cindy-media://blobs/small.gif' && req.prepareOnly === true && req.thumbnail === true) {
+            return {
+              ossKey: '',
+              mimeType: 'image/gif',
+              size: 4,
+              inlineBase64: btoa('GIF8'),
+            };
+          }
+          if (req.url === 'cindy-media://blobs/full-photo.png' && req.prepareOnly === true && !req.thumbnail) {
+            return {
+              ossKey: '',
+              mimeType: 'image/png',
+              size: 6,
+              transferRequired: true,
+            };
+          }
+          if (dev === 'an-dl-peer' && req.url === 'cindy-media://blobs/dl-large.gif') {
+            if (req.prepareOnly === true) {
+              return { ossKey: '', mimeType: 'image/gif', size: 2_000_000, transferRequired: true };
+            }
+            return { ossKey: 'cindy/device-link/user/plain.gif', mimeType: 'image/gif', size: 2_000_000 };
+          }
+          if (dev === 'legacy-peer' && req.url === 'cindy-media://blobs/legacy-large.gif') {
+            if (req.prepareOnly === true) {
+              return { ossKey: '', mimeType: 'image/gif', size: 2_000_000, transferRequired: true };
+            }
+            return { ossKey: 'cindy/device-link/user/legacy-large.gif', mimeType: 'image/gif', size: 2_000_000 };
+          }
+          if (req.url === 'cindy-media://blobs/pre16218.gif') {
+            if (req.thumbnail === true) {
+              throw new Error('AGENT_NET_ENCRYPTED_MEDIA_TARGET_REQUIRED');
+            }
+            if (req.prepareOnly === true) {
+              return { ossKey: '', mimeType: 'image/gif', size: 4, inlineBase64: btoa('OLDG') };
+            }
+          }
+          throw new Error(`Unexpected media:fetch ${dev} ${JSON.stringify(req)}`);
+        }
+        if (channel === 'device-link:file-peer') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          if (req.action === 'caps') return { version: 1, streamTransport: true };
+          if (req.action === 'stream-open') return { connection: 'conn-preview-1' };
+          if (req.action === 'open') {
+            openRequests.push(req);
+            if (req.url === 'cindy-media://blobs/large.gif') {
+              return { ticket: 't-gif', size: 6, mimeType: 'image/gif', version: 'v1' };
+            }
+            if (req.url === 'cindy-media://blobs/full-photo.png') {
+              return { ticket: 't-png', size: 6, mimeType: 'image/png', version: 'v1' };
+            }
+          }
+          if (req.action === 'stream-read') {
+            if (req.offset === 0) return req.ticket === 't-gif' ? btoa('GIFDAT') : btoa('PNGDAT');
+            return '';
+          }
+          if (req.action === 'close') return { ok: true };
+        }
+        throw new Error(`Unexpected invoke: ${dev} ${channel} ${JSON.stringify(args)}`);
+      });
+
+      // 1. Large GIF thumbnail streams directly via filePeer with preview hint, zero OSS upload
+      const largeGif = await controller.fetchRemoteMedia(
+        'an-session-peer',
+        'cindy-media://blobs/large.gif',
+        { thumbnail: true },
+      );
+      expect(largeGif.mimeType).toBe('image/gif');
+      expect(await createdBlobs[0]!.text()).toBe('GIFDAT');
+      expect(openRequests[0]).toEqual({
+        action: 'open',
+        connection: 'conn-preview-1',
+        url: 'cindy-media://blobs/large.gif',
+        preview: { maxWidth: 1024, format: 'webp' },
+      });
+      expect(
+        mediaFetchCalls.filter((c) => c.req.url === 'cindy-media://blobs/large.gif'),
+      ).toEqual([
+        {
+          dev: 'an-session-peer',
+          req: { url: 'cindy-media://blobs/large.gif', prepareOnly: true, thumbnail: true },
+        },
+      ]);
+      expect(internal.officialFetch).not.toHaveBeenCalled();
+
+      // 2. Small inline GIF thumbnail returns data URL in 1 prepareOnly RPC, zero OSS upload
+      const smallGif = await controller.fetchRemoteMedia(
+        'an-session-peer',
+        'cindy-media://blobs/small.gif',
+        { thumbnail: true },
+      );
+      expect(smallGif.url).toBe(`data:image/gif;base64,${btoa('GIF8')}`);
+      expect(smallGif.mimeType).toBe('image/gif');
+      expect(smallGif.size).toBe(4);
+
+      // 3. Full-res fetch (thumbnail: false) omits `preview` on filePeer open
+      const fullPng = await controller.fetchRemoteMedia(
+        'an-session-peer',
+        'cindy-media://blobs/full-photo.png',
+        { thumbnail: false },
+      );
+      expect(fullPng.mimeType).toBe('image/png');
+      expect(await createdBlobs[1]!.text()).toBe('PNGDAT');
+      expect(openRequests[1]).toEqual({
+        action: 'open',
+        connection: 'conn-preview-1',
+        url: 'cindy-media://blobs/full-photo.png',
+      });
+
+      // 4. Non-session, non-encrypted Agent-Net peer fails closed BEFORE even the initial prepareOnly RPC
+      await expect(
+        controller.fetchRemoteMedia('an-dl-peer', 'cindy-media://blobs/dl-large.gif', {
+          thumbnail: true,
+        }),
+      ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      expect(mediaFetchCalls.filter((c) => c.dev === 'an-dl-peer')).toEqual([]);
+
+      // 5. Legacy Device-Link peer seeing transferRequired falls back to OSS upload (omitting thumbnail to avoid re-render) + presign-get
+      const legacyGif = await controller.fetchRemoteMedia(
+        'legacy-peer',
+        'cindy-media://blobs/legacy-large.gif',
+        { thumbnail: true },
+      );
+      expect(legacyGif.url).toBe('https://oss.example/signed/legacy-large.gif');
+      expect(
+        mediaFetchCalls.filter((c) => c.dev === 'legacy-peer'),
+      ).toEqual([
+        {
+          dev: 'legacy-peer',
+          req: { url: 'cindy-media://blobs/legacy-large.gif', prepareOnly: true, thumbnail: true },
+        },
+        {
+          dev: 'legacy-peer',
+          req: { url: 'cindy-media://blobs/legacy-large.gif' },
+        },
+      ]);
+
+      // 6. Pre-#16218 host rejecting thumbnail+prepareOnly with TARGET_REQUIRED rescues via prepareOnly without thumbnail
+      const pre16218Gif = await controller.fetchRemoteMedia(
+        'an-session-peer',
+        'cindy-media://blobs/pre16218.gif',
+        { thumbnail: true },
+      );
+      expect(pre16218Gif.mimeType).toBe('image/gif');
+      expect(await createdBlobs[2]!.text()).toBe('OLDG');
+      expect(
+        mediaFetchCalls.filter((c) => c.req.url === 'cindy-media://blobs/pre16218.gif'),
+      ).toEqual([
+        {
+          dev: 'an-session-peer',
+          req: { url: 'cindy-media://blobs/pre16218.gif', prepareOnly: true, thumbnail: true },
+        },
+        {
+          dev: 'an-session-peer',
+          req: { url: 'cindy-media://blobs/pre16218.gif', prepareOnly: true },
+        },
+      ]);
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  // Basis: Cached thumbnail transfers share the per-device filePeer queue with explicit downloads,
+  // so `remoteMediaCache.acquireOrLoad` must keep a transfer alive when one of multiple viewers
+  // leaves, yet cancel the transfer and release the queue as soon as the last viewer leaves.
+  // Also, a recoverable filePeer failure on a known Agent-Net peer must not fall back to an
+  // upload-capable `media:fetch` RPC that could publish plaintext bytes to OSS.
+  // Coverage gap: prior tests ran thumbnail cache loads with `runFetch(undefined)`, preventing
+  // last-viewer cancellation from freeing `filePeerQueues`, and did not test filePeer error fail-closed.
+  // Minimal failing input: viewer aborts a stalled GIF thumbnail while an explicit download waits behind it.
+  // Tier: unit
+  it('cancels thumbnail filePeer transfers when the last viewer leaves and refuses upload fallback on filePeer errors', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean } | null;
+      sessionLinks: { ownsOutbound: (id: string) => boolean; available: (id: string) => boolean } | null;
+      routedClient: {
+        isLinkReady: (id: string) => boolean;
+        needsLinkRecovery: (id: string) => boolean;
+        getReliableSendQueueDepth: (id: string) => number;
+      };
+    };
+    internal.agentNetSocket = {
+      knowsPeer: (id) => id === 'an-cancel-peer' || id === 'an-fp-fail-peer',
+      supports: (id) => id === 'an-cancel-peer' || id === 'an-fp-fail-peer',
+    };
+    internal.sessionLinks = {
+      ownsOutbound: (id) => id === 'an-cancel-peer' || id === 'an-fp-fail-peer',
+      available: (id) => id === 'an-cancel-peer' || id === 'an-fp-fail-peer',
+    };
+    internal.routedClient = {
+      isLinkReady: () => false,
+      needsLinkRecovery: () => false,
+      getReliableSendQueueDepth: () => 0,
+    };
+    internal.officialFetch = vi.fn();
+
+    const createdBlobs: Blob[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return `blob:thumb-cancel-${createdBlobs.length}`;
+    });
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      let releaseSharedThumbRead!: (v: string) => void;
+      let markAbandonedReading!: () => void;
+      const abandonedReading = new Promise<void>((resolve) => {
+        markAbandonedReading = resolve;
+      });
+      let explicitOpened = false;
+      const closedConns: string[] = [];
+      const failPeerMediaCalls: Array<Record<string, unknown>> = [];
+      let connSeq = 0;
+
+      vi.spyOn(controller, 'invoke').mockImplementation(async (dev, channel, args) => {
+        if (channel === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          if (dev === 'an-fp-fail-peer') {
+            failPeerMediaCalls.push(req);
+            if (req.prepareOnly === true) {
+              return { ossKey: '', mimeType: 'image/gif', size: 2_000_000, transferRequired: true };
+            }
+            throw new Error('UPLOAD_RPC_MUST_NOT_BE_SENT');
+          }
+          if (req.prepareOnly === true) {
+            return { ossKey: '', mimeType: 'image/gif', size: 2_000_000, transferRequired: true };
+          }
+          throw new Error(`Unexpected media:fetch ${JSON.stringify(req)}`);
+        }
+        if (channel === 'device-link:file-peer') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          if (req.action === 'caps') return { version: 1, streamTransport: true };
+          if (dev === 'an-fp-fail-peer') {
+            if (req.action === 'stream-open') return { connection: 'conn-fail' };
+            if (req.action === 'open') return { ticket: 't-fail', size: 6, mimeType: 'image/gif' };
+            if (req.action === 'stream-read') throw new Error('FILE_PEER_BLOCK');
+            if (req.action === 'close') return { ok: true };
+          }
+          if (req.action === 'stream-open') return { connection: `conn-c-${++connSeq}` };
+          if (req.action === 'open') {
+            const u = String(req.url ?? '');
+            if (u.includes('shared.gif')) return { ticket: 't-shared', size: 6, mimeType: 'image/gif' };
+            if (u.includes('abandoned.gif')) return { ticket: 't-abandoned', size: 6, mimeType: 'image/gif' };
+            if (u.includes('explicit.bin')) {
+              explicitOpened = true;
+              return { ticket: 't-explicit', size: 4, mimeType: 'application/octet-stream' };
+            }
+          }
+          if (req.action === 'stream-read') {
+            if (req.ticket === 't-shared') {
+              if (req.offset === 0) {
+                return new Promise<string>((resolve) => {
+                  releaseSharedThumbRead = resolve;
+                });
+              }
+              return '';
+            }
+            if (req.ticket === 't-abandoned') {
+              markAbandonedReading();
+              return new Promise<string>(() => {
+                // Intentionally never settles unless aborted by last viewer leaving.
+              });
+            }
+            if (req.ticket === 't-explicit') {
+              return req.offset === 0 ? btoa('DONE') : '';
+            }
+          }
+          if (req.action === 'close' && typeof req.connection === 'string') {
+            closedConns.push(req.connection);
+            return { ok: true };
+          }
+        }
+        throw new Error(`Unexpected invoke: ${dev} ${channel} ${JSON.stringify(args)}`);
+      });
+
+      // 1. Two viewers share one thumbnail transfer: first viewer aborting does NOT cancel the second
+      const ac1 = new AbortController();
+      const ac2 = new AbortController();
+      const p1 = controller.fetchRemoteMedia('an-cancel-peer', 'cindy-media://blobs/shared.gif', {
+        thumbnail: true,
+        signal: ac1.signal,
+      });
+      const p2 = controller.fetchRemoteMedia('an-cancel-peer', 'cindy-media://blobs/shared.gif', {
+        thumbnail: true,
+        signal: ac2.signal,
+      });
+      await vi.waitFor(() => {
+        expect(releaseSharedThumbRead).toBeTypeOf('function');
+      });
+      ac1.abort();
+      await expect(p1).rejects.toMatchObject({ name: 'AbortError' });
+      releaseSharedThumbRead(btoa('SHARED'));
+      const res2 = await p2;
+      expect(res2.mimeType).toBe('image/gif');
+      expect(await createdBlobs[0]!.text()).toBe('SHARED');
+
+      // 2. Last viewer aborting an abandoned thumbnail frees filePeerQueues for an explicit download
+      const abandonedAc = new AbortController();
+      const abandonedPromise = controller.fetchRemoteMedia(
+        'an-cancel-peer',
+        'cindy-media://blobs/abandoned.gif',
+        { thumbnail: true, signal: abandonedAc.signal },
+      );
+      await abandonedReading;
+      const explicitPromise = controller.fetchRemoteMedia(
+        'an-cancel-peer',
+        'cindy-media://blobs/explicit.bin',
+        { thumbnail: false },
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(explicitOpened).toBe(false);
+      abandonedAc.abort();
+      await expect(abandonedPromise).rejects.toMatchObject({ name: 'AbortError' });
+      const explicitRes = await explicitPromise;
+      expect(explicitOpened).toBe(true);
+      expect(await createdBlobs[1]!.text()).toBe('DONE');
+      expect(explicitRes.size).toBe(4);
+      expect(closedConns).toContain('conn-c-2');
+
+      // 3. Recoverable filePeer error on a known Agent-Net peer without encrypted media client must NOT issue an upload-capable RPC
+      await expect(
+        controller.fetchRemoteMedia('an-fp-fail-peer', 'cindy-media://blobs/fail.gif', {
+          thumbnail: true,
+        }),
+      ).rejects.toThrow('FILE_PEER_BLOCK');
+      expect(failPeerMediaCalls).toEqual([
+        { url: 'cindy-media://blobs/fail.gif', prepareOnly: true, thumbnail: true },
+      ]);
+      expect(internal.officialFetch).not.toHaveBeenCalled();
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  // Basis: (1) Known Agent-Net peers on Agent-Net with encrypted media identity must preserve the
+  // encrypted upload fallback when `streamTransport` is unavailable (while Device-Link-routed
+  // Agent-Net peers still fail closed before upload); (2) non-cancellable thumbnail `media:fetch`
+  // RPCs must stay coalesced across scroll-away/scroll-back until the host RPC settles; and
+  // (3) thumbnail `maxBytes` must be enforced on `openedFile.size` (preview size) rather than the
+  // larger original `transferRequired.size`.
+  // Coverage gap: prior tests did not cover Agent-Net non-streamTransport fallback, scroll-away
+  // coalescing of non-cancellable thumbnail RPCs, or preview-vs-original `maxBytes` enforcement.
+  // Minimal failing input: each scenario exercised deterministically on BrowserNaraController.
+  // Tier: unit
+  it('preserves encrypted fallback without streamTransport, coalesces non-cancellable thumbnail RPCs, and checks preview maxBytes on open', async () => {
+    const { controller } = makeControllerHarness();
+    const legacyConn = { id: 'legacy-conn' };
+    const primaryConn = { id: 'primary-conn' };
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { request: ReturnType<typeof vi.fn> } | null;
+      agentNetIdentity: { deviceId: string; transportKey: string } | null;
+      agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean } | null;
+      sessionLinks: { ownsOutbound: (id: string) => boolean; available: (id: string) => boolean } | null;
+      routedClient: {
+        isLinkReady: (id: string) => boolean;
+        needsLinkRecovery: (id: string) => boolean;
+        getReliableSendQueueDepth: (id: string) => number;
+        connectionFor: (id: string) => unknown;
+        legacyConnection: () => unknown;
+      };
+    };
+    internal.agentNetApi = { request: vi.fn(async () => ({})) };
+    internal.agentNetIdentity = { deviceId: 'self-browser', transportKey: 'self-key' };
+    internal.agentNetSocket = {
+      knowsPeer: (id) =>
+        id === 'an-no-stream-peer' || id === 'an-legacy-routed-peer' || id === 'an-preview-budget-peer',
+      supports: (id) => id === 'an-no-stream-peer' || id === 'an-preview-budget-peer',
+    };
+    internal.sessionLinks = {
+      ownsOutbound: (id) => id === 'an-no-stream-peer' || id === 'an-preview-budget-peer',
+      available: (id) => id === 'an-no-stream-peer' || id === 'an-preview-budget-peer',
+    };
+    internal.routedClient = {
+      isLinkReady: () => true,
+      needsLinkRecovery: () => false,
+      getReliableSendQueueDepth: () => 0,
+      connectionFor: (id) => (id === 'an-legacy-routed-peer' ? legacyConn : primaryConn),
+      legacyConnection: () => legacyConn,
+    };
+    internal.officialFetch = vi.fn(async (_service: string, path: string) => {
+      if (path === '/api/device-link/media/presign-get') {
+        return { getUrl: 'https://oss.example/signed/coalesced.gif' };
+      }
+      return {};
+    });
+
+    const createdBlobs: Blob[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return `blob:round2-${createdBlobs.length}`;
+    });
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      let resolveSlowLegacyRpc!: (v: Record<string, unknown>) => void;
+      let slowLegacyRpcCalls = 0;
+      const legacyRoutedCalls: Array<Record<string, unknown>> = [];
+      const noStreamCalls: Array<Record<string, unknown>> = [];
+      const streamReadTickets: string[] = [];
+      const closedConns: string[] = [];
+      let connSeq = 0;
+
+      vi.spyOn(controller, 'invoke').mockImplementation(async (dev, channel, args, invokeOpts) => {
+        invokeOpts?.beforeDispatch?.();
+        invokeOpts?.preSend?.();
+        if (channel === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          if (dev === 'an-no-stream-peer') {
+            noStreamCalls.push(req);
+            if (req.prepareOnly === true) {
+              return { ossKey: '', mimeType: 'image/png', size: 2_000_000, transferRequired: true };
+            }
+            // Returns a plaintext key here so resolveOssKey proves the upload fallback WAS reached
+            // (real Agent-Net hosts return an `an-media://` reference which resolveOssKey decrypts).
+            return { ossKey: 'legacy/unexpected-plain.png', mimeType: 'image/png', size: 2_000_000 };
+          }
+          if (dev === 'an-legacy-routed-peer') {
+            legacyRoutedCalls.push(req);
+            if (req.prepareOnly === true) {
+              return { ossKey: '', mimeType: 'image/gif', size: 2_000_000, transferRequired: true };
+            }
+            throw new Error('UPLOAD_RPC_MUST_NOT_BE_SENT_ON_LEGACY_ROUTE');
+          }
+          if (dev === 'legacy-coalesce-peer') {
+            slowLegacyRpcCalls += 1;
+            return new Promise<Record<string, unknown>>((resolve) => {
+              resolveSlowLegacyRpc = resolve;
+            });
+          }
+          if (dev === 'an-preview-budget-peer' && req.prepareOnly === true) {
+            return { ossKey: '', mimeType: 'image/png', size: 10_000_000, transferRequired: true };
+          }
+          throw new Error(`Unexpected media:fetch ${dev} ${JSON.stringify(req)}`);
+        }
+        if (channel === 'device-link:file-peer') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          if (req.action === 'caps') {
+            return { version: 1, streamTransport: dev === 'an-preview-budget-peer' };
+          }
+          if (req.action === 'stream-open') return { connection: `conn-r2-${++connSeq}` };
+          if (req.action === 'open') {
+            const u = String(req.url ?? '');
+            if (u.includes('big-photo.png')) {
+              return { ticket: 't-small-preview', size: 4, mimeType: 'image/webp', preview: true };
+            }
+            if (u.includes('big-anim.gif')) {
+              return { ticket: 't-oversize-gif', size: 10_000_000, mimeType: 'image/gif' };
+            }
+          }
+          if (req.action === 'stream-read') {
+            streamReadTickets.push(String(req.ticket ?? ''));
+            if (req.ticket === 't-small-preview') return req.offset === 0 ? btoa('WEBP') : '';
+          }
+          if (req.action === 'close' && typeof req.connection === 'string') {
+            closedConns.push(req.connection);
+            return { ok: true };
+          }
+        }
+        throw new Error(`Unexpected invoke: ${dev} ${channel} ${JSON.stringify(args)}`);
+      });
+
+      // 1a. On-session Agent-Net peer lacking streamTransport preserves upload fallback (without thumbnail re-render)
+      await expect(
+        controller.fetchRemoteMedia('an-no-stream-peer', 'cindy-media://blobs/full.png', {
+          thumbnail: false,
+        }),
+      ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      expect(noStreamCalls).toEqual([
+        { url: 'cindy-media://blobs/full.png', prepareOnly: true },
+        { url: 'cindy-media://blobs/full.png' },
+      ]);
+
+      // 1b. Known Agent-Net peer already on an active legacy Device Link fails closed BEFORE even the initial prepareOnly RPC
+      await expect(
+        controller.fetchRemoteMedia('an-legacy-routed-peer', 'cindy-media://blobs/secret.gif', {
+          thumbnail: true,
+        }),
+      ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      expect(legacyRoutedCalls).toEqual([]);
+
+      // 2. Non-cancellable legacy thumbnail RPC stays coalesced when last viewer scrolls away and back
+      const acAway = new AbortController();
+      const firstView = controller.fetchRemoteMedia(
+        'legacy-coalesce-peer',
+        'cindy-media://blobs/slow.gif',
+        { thumbnail: true, signal: acAway.signal },
+      );
+      await vi.waitFor(() => {
+        expect(slowLegacyRpcCalls).toBe(1);
+      });
+      acAway.abort();
+      await expect(firstView).rejects.toMatchObject({ name: 'AbortError' });
+
+      const returnView = controller.fetchRemoteMedia(
+        'legacy-coalesce-peer',
+        'cindy-media://blobs/slow.gif',
+        { thumbnail: true },
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(slowLegacyRpcCalls).toBe(1);
+      resolveSlowLegacyRpc({
+        ossKey: 'legacy/coalesced.gif',
+        mimeType: 'image/gif',
+        size: 1024,
+      });
+      const coalescedRes = await returnView;
+      expect(coalescedRes.url).toBe('https://oss.example/signed/coalesced.gif');
+      expect(slowLegacyRpcCalls).toBe(1);
+
+      // 3a. Thumbnail maxBytes checks opened preview size (4B WebP preview of 10MB PNG succeeds under 1MB cap)
+      const previewRes = await controller.fetchRemoteMedia(
+        'an-preview-budget-peer',
+        'cindy-media://blobs/big-photo.png',
+        { thumbnail: true, maxBytes: 1_000_000 },
+      );
+      expect(previewRes.mimeType).toBe('image/webp');
+      expect(await createdBlobs[0]!.text()).toBe('WEBP');
+
+      // 3b. Oversized non-thumbnailable GIF rejects on opened size BEFORE any stream-read and closes conn
+      await expect(
+        controller.fetchRemoteMedia('an-preview-budget-peer', 'cindy-media://blobs/big-anim.gif', {
+          thumbnail: true,
+          maxBytes: 1_000_000,
+        }),
+      ).rejects.toMatchObject({ code: 'MEDIA_EXCEEDS_MAX_BYTES', size: 10_000_000 });
+      expect(streamReadTickets).not.toContain('t-oversize-gif');
+      expect(closedConns).toContain('conn-r2-2');
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  // Basis: (1) Encrypted upload fallback must re-verify the live route both after a filePeer
+  // failure and via `beforeDispatch` on upload-capable RPCs (blocking mid-queue session drops);
+  // (2) mutable `xdt-file://` thumbnail RPC coalescing must key on `cacheVersion` so a new
+  // revision never joins an older revision's in-flight RPC; (3) `FILE_PEER_BUSY` must retry
+  // once after 400 ms and remain recoverable; and (4) abort racing with RPC fulfillment must
+  // still DELETE a one-off encrypted media object when no waiter consumes it.
+  // Coverage gap: prior tests did not exercise mid-transfer session drops, `beforeDispatch` on
+  // upload RPCs, `cacheVersion` RPC coalescing isolation, `FILE_PEER_BUSY`, or same-turn
+  // fulfill+abort cleanup.
+  // Minimal failing input: each race/error simulated deterministically on BrowserNaraController.
+  // Tier: unit
+  it('rechecks live encrypted route at dispatch, isolates cacheVersion RPC coalescing, retries FILE_PEER_BUSY, and cleans up fulfill+abort races', async () => {
+    const { controller } = makeControllerHarness();
+    const legacyConn = { id: 'legacy-conn' };
+    const primaryConn = { id: 'primary-conn' };
+    let sessionAlive = true;
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: { request: ReturnType<typeof vi.fn> } | null;
+      agentNetIdentity: { deviceId: string; transportKey: string } | null;
+      agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean } | null;
+      sessionLinks: { ownsOutbound: (id: string) => boolean; available: (id: string) => boolean } | null;
+      routedClient: {
+        isLinkReady: (id: string) => boolean;
+        needsLinkRecovery: (id: string) => boolean;
+        getReliableSendQueueDepth: (id: string) => number;
+        connectionFor: (id: string) => unknown;
+        legacyConnection: () => unknown;
+      };
+    };
+    const deleteCalls: string[] = [];
+    internal.agentNetApi = {
+      request: vi.fn(async (method: string, path: string) => {
+        if (method === 'DELETE') deleteCalls.push(path);
+        return {};
+      }),
+    };
+    internal.agentNetIdentity = { deviceId: 'self-browser', transportKey: 'self-key' };
+    internal.agentNetSocket = {
+      knowsPeer: (id) =>
+        id === 'an-drop-peer' || id === 'an-drop-dispatch-peer' || id === 'an-busy-peer',
+      supports: (id) =>
+        id === 'an-drop-peer' || id === 'an-drop-dispatch-peer'
+          ? sessionAlive
+          : id === 'an-busy-peer',
+    };
+    internal.sessionLinks = {
+      ownsOutbound: (id) =>
+        id === 'an-drop-peer' || id === 'an-drop-dispatch-peer'
+          ? sessionAlive
+          : id === 'an-busy-peer',
+      available: (id) =>
+        id === 'an-drop-peer' || id === 'an-drop-dispatch-peer'
+          ? sessionAlive
+          : id === 'an-busy-peer',
+    };
+    internal.routedClient = {
+      isLinkReady: () => true,
+      needsLinkRecovery: () => false,
+      getReliableSendQueueDepth: () => 0,
+      connectionFor: (id) => {
+        if (id === 'an-drop-peer' || id === 'an-drop-dispatch-peer') {
+          return sessionAlive ? primaryConn : legacyConn;
+        }
+        return primaryConn;
+      },
+      legacyConnection: () => legacyConn,
+    };
+    internal.officialFetch = vi.fn(async (_service: string, path: string, opts?: { body?: { key?: string } }) => {
+      if (path === '/api/device-link/media/presign-get') {
+        return { getUrl: `https://oss.example/signed/${opts?.body?.key ?? 'x'}` };
+      }
+      return {};
+    });
+
+    const createdBlobs: Blob[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return `blob:round3-${createdBlobs.length}`;
+    });
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const dropMediaCalls: Array<Record<string, unknown>> = [];
+      let revCalls = 0;
+      const revResolvers: Array<(v: Record<string, unknown>) => void> = [];
+      let busyOpenAttempts = 0;
+      let capturedBeforeDispatch: (() => void) | undefined;
+      let resolveRaceUpload!: (v: Record<string, unknown>) => void;
+
+      vi.spyOn(controller, 'invoke').mockImplementation(async (dev, channel, args, opts) => {
+        if (channel === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          if (dev === 'an-drop-peer') {
+            dropMediaCalls.push(req);
+            if (req.prepareOnly === true) {
+              return { ossKey: '', mimeType: 'image/gif', size: 2_000_000, transferRequired: true };
+            }
+            capturedBeforeDispatch = opts?.beforeDispatch;
+            throw new Error('UPLOAD_RPC_MUST_NOT_BE_SENT_AFTER_SESSION_DROP');
+          }
+          if (dev === 'an-busy-peer') {
+            if (req.prepareOnly === true) {
+              return { ossKey: '', mimeType: 'image/gif', size: 2_000_000, transferRequired: true };
+            }
+            capturedBeforeDispatch = opts?.beforeDispatch;
+            opts?.beforeDispatch?.();
+            return { ossKey: 'legacy/not-expected', mimeType: 'image/gif', size: 2_000_000 };
+          }
+          if (dev === 'legacy-rev-peer') {
+            revCalls += 1;
+            return new Promise<Record<string, unknown>>((resolve) => {
+              revResolvers.push(resolve);
+            });
+          }
+          if (dev === 'legacy-race-peer') {
+            return new Promise<Record<string, unknown>>((resolve) => {
+              resolveRaceUpload = resolve;
+            });
+          }
+        }
+        if (channel === 'device-link:file-peer') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          if (req.action === 'caps') return { version: 1, streamTransport: true };
+          if (dev === 'an-drop-peer' && req.action === 'stream-open') {
+            // Simulate Agent-Net session dropping onto Device Link while transfer is starting
+            sessionAlive = false;
+            throw new Error('FILE_PEER_UNAVAILABLE');
+          }
+          if (dev === 'an-busy-peer') {
+            if (req.action === 'stream-open') {
+              busyOpenAttempts += 1;
+              if (busyOpenAttempts === 1) {
+                throw Object.assign(new Error('[FILE_PEER_BUSY] host slots full'), {
+                  code: 'FILE_PEER_BUSY',
+                });
+              }
+              return { connection: 'conn-busy-ok' };
+            }
+            if (req.action === 'open') {
+              return { ticket: 't-busy', size: 4, mimeType: 'image/gif' };
+            }
+            if (req.action === 'stream-read') {
+              return req.offset === 0 ? btoa('BUSY') : '';
+            }
+            if (req.action === 'close') return { ok: true };
+          }
+        }
+        throw new Error(`Unexpected invoke: ${dev} ${channel} ${JSON.stringify(args)}`);
+      });
+
+      // 1a. Mid-transfer session drop re-checks live route and fails closed without sending upload RPC
+      await expect(
+        controller.fetchRemoteMedia('an-drop-peer', 'cindy-media://blobs/drop.gif', {
+          thumbnail: true,
+        }),
+      ).rejects.toThrow('FILE_PEER_UNAVAILABLE');
+      expect(dropMediaCalls).toEqual([
+        { url: 'cindy-media://blobs/drop.gif', prepareOnly: true, thumbnail: true },
+      ]);
+      expect(capturedBeforeDispatch).toBeUndefined();
+
+      // 1b. Upload-capable fallback passes `beforeDispatch` so a route flip during ensureLink/retry fails closed
+      sessionAlive = true;
+      let busyDropPhase = false;
+      vi.mocked(controller.invoke).mockImplementationOnce(async () => ({
+        ossKey: '',
+        mimeType: 'image/gif',
+        size: 2_000_000,
+        transferRequired: true,
+      }));
+      vi.mocked(controller.invoke).mockImplementationOnce(async () => ({
+        version: 1,
+        streamTransport: false,
+      }));
+      vi.mocked(controller.invoke).mockImplementationOnce(async (_dev, _ch, _args, opts) => {
+        busyDropPhase = true;
+        capturedBeforeDispatch = opts?.beforeDispatch;
+        // Simulate Agent-Net session dropping onto legacy Device Link while ensureLink runs
+        sessionAlive = false;
+        opts?.beforeDispatch?.();
+        return { ossKey: 'legacy/must-not-reach', mimeType: 'image/gif', size: 2_000_000 };
+      });
+      await expect(
+        controller.fetchRemoteMedia('an-drop-dispatch-peer', 'cindy-media://blobs/drop-at-dispatch.gif', {
+          thumbnail: true,
+        }),
+      ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      expect(busyDropPhase).toBe(true);
+      expect(capturedBeforeDispatch).toBeTypeOf('function');
+
+      // 2. Mutable xdt-file:// thumbnails isolate coalescing by cacheVersion
+      const rev1A = controller.fetchRemoteMedia(
+        'legacy-rev-peer',
+        'xdt-file://open?path=%2Fwork%2Fchart.png',
+        { thumbnail: true, cacheVersion: 'rev-1' },
+      );
+      const rev2 = controller.fetchRemoteMedia(
+        'legacy-rev-peer',
+        'xdt-file://open?path=%2Fwork%2Fchart.png',
+        { thumbnail: true, cacheVersion: 'rev-2' },
+      );
+      await vi.waitFor(() => {
+        expect(revCalls).toBe(2);
+      });
+      revResolvers[0]!({ ossKey: 'rev-1.png', mimeType: 'image/png', size: 100 });
+      revResolvers[1]!({ ossKey: 'rev-2.png', mimeType: 'image/png', size: 100 });
+      const [resRev1, resRev2] = await Promise.all([rev1A, rev2]);
+      expect(resRev1.url).toBe('https://oss.example/signed/rev-1.png');
+      expect(resRev2.url).toBe('https://oss.example/signed/rev-2.png');
+
+      // 3. FILE_PEER_BUSY retries once after 400 ms and succeeds without falling back to OSS
+      vi.useFakeTimers();
+      try {
+        const busyPromise = controller.fetchRemoteMedia(
+          'an-busy-peer',
+          'cindy-media://blobs/busy.gif',
+          { thumbnail: true },
+        );
+        await vi.advanceTimersByTimeAsync(450);
+        const busyRes = await busyPromise;
+        expect(busyOpenAttempts).toBe(2);
+        expect(await createdBlobs[0]!.text()).toBe('BUSY');
+        expect(busyRes.mimeType).toBe('image/gif');
+      } finally {
+        vi.useRealTimers();
+      }
+
+      // 4. Same-turn fulfill + abort race still DELETEs one-off encrypted an-media object once
+      const raceAc = new AbortController();
+      const racePromise = controller.fetchRemoteMedia(
+        'legacy-race-peer',
+        'xdt-file://open?path=%2Fwork%2Frace.html',
+        { thumbnail: false, signal: raceAc.signal },
+      );
+      await vi.waitFor(() => {
+        expect(resolveRaceUpload).toBeTypeOf('function');
+      });
+      const fakeHeader = 'a'.repeat(64);
+      const oneOffKey = `agent-net-v3/00000000-0000-4000-8000-000000000001/net-1/-/00000000-0000-4000-8000-000000000088/${fakeHeader}/text%2Fhtml`;
+      // Fulfill and immediately abort in the same synchronous turn before microtasks run
+      resolveRaceUpload({ ossKey: oneOffKey, mimeType: 'text/html', size: 12 });
+      raceAc.abort();
+      await expect(racePromise).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.waitFor(() => {
+        expect(deleteCalls).toEqual(['/media/00000000-0000-4000-8000-000000000088']);
+      });
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  // Basis: (1) Initial thumbnail `prepareOnly` RPC must enforce the encrypted-route guard via
+  // `beforeDispatch` (even when the link was not ready before `ensureLink`); (2) concurrent and
+  // cached thumbnail callers with different `maxBytes` caps must enforce each caller's cap
+  // independently without poisoning or bypassing limits; and (3) revocable `blob:` thumbnails must
+  // stay pinned in `remoteMediaCache` across cache eviction until every viewer calls `revoke()`.
+  // Coverage gap: prior tests released the cache lease before returning to callers, shared one
+  // cache key across different `maxBytes` limits, and did not test `beforeDispatch` on the initial
+  // `prepareOnly` RPC when a legacy link activates during `ensureLink`.
+  // Minimal failing input: each scenario exercised deterministically on BrowserNaraController.
+  // Tier: unit
+  it('guards initial thumbnail RPC via beforeDispatch, isolates per-caller maxBytes, and leases streamed thumbnail blob URLs across cache eviction', async () => {
+    const { controller } = makeControllerHarness();
+    const legacyConn = { id: 'legacy-conn' };
+    const primaryConn = { id: 'primary-conn' };
+    let legacyLinkReady = false;
+    let routeOnLegacy = false;
+    const internal = controller as unknown as {
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean } | null;
+      sessionLinks: { ownsOutbound: (id: string) => boolean; available: (id: string) => boolean } | null;
+      routedClient: {
+        isLinkReady: (id: string) => boolean;
+        needsLinkRecovery: (id: string) => boolean;
+        getReliableSendQueueDepth: (id: string) => number;
+        connectionFor: (id: string) => unknown;
+        legacyConnection: () => unknown;
+      };
+    };
+    internal.agentNetSocket = {
+      knowsPeer: (id) => id === 'an-init-legacy-peer' || id === 'an-lease-peer',
+      supports: (id) => (id === 'an-init-legacy-peer' ? !routeOnLegacy : id === 'an-lease-peer'),
+    };
+    internal.sessionLinks = {
+      ownsOutbound: (id) => id === 'an-lease-peer',
+      available: (id) => id === 'an-lease-peer',
+    };
+    internal.routedClient = {
+      isLinkReady: (id) => (id === 'an-init-legacy-peer' ? legacyLinkReady : true),
+      needsLinkRecovery: () => false,
+      getReliableSendQueueDepth: () => 0,
+      connectionFor: (id) => (id === 'an-init-legacy-peer' && routeOnLegacy ? legacyConn : primaryConn),
+      legacyConnection: () => legacyConn,
+    };
+    internal.officialFetch = vi.fn();
+
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => {
+      const u = `blob:lease-${createdUrls.length + 1}`;
+      createdUrls.push(u);
+      return u;
+    });
+    URL.revokeObjectURL = vi.fn((u: string) => {
+      revokedUrls.push(u);
+    });
+
+    try {
+      let connSeq = 0;
+      let leasePrepareCalls = 0;
+      vi.spyOn(controller, 'invoke').mockImplementation(async (dev, channel, args, opts) => {
+        if (dev === 'an-init-legacy-peer' && channel === 'device-link:media:fetch') {
+          // Simulate ensureLink falling onto an unauthenticated legacy Device Link before dispatch
+          routeOnLegacy = true;
+          legacyLinkReady = true;
+          opts?.beforeDispatch?.();
+          return { ossKey: '', mimeType: 'image/gif', size: 4, inlineBase64: btoa('LEAK') };
+        }
+        if (dev === 'an-lease-peer' && channel === 'device-link:media:fetch') {
+          leasePrepareCalls += 1;
+          return { ossKey: '', mimeType: 'image/gif', size: 4_000, transferRequired: true };
+        }
+        if (dev === 'an-lease-peer' && channel === 'device-link:file-peer') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          if (req.action === 'caps') return { version: 1, streamTransport: true };
+          if (req.action === 'stream-open') return { connection: `conn-l-${++connSeq}` };
+          if (req.action === 'open') {
+            return { ticket: 't-lease', size: 4_000, mimeType: 'image/gif' };
+          }
+          if (req.action === 'stream-read') {
+            return req.offset === 0 ? btoa('A'.repeat(4_000)) : '';
+          }
+          if (req.action === 'close') return { ok: true };
+        }
+        throw new Error(`Unexpected invoke: ${dev} ${channel} ${JSON.stringify(args)}`);
+      });
+
+      // 1. Initial prepareOnly RPC enforces beforeDispatch after ensureLink falls onto legacy route
+      await expect(
+        controller.fetchRemoteMedia('an-init-legacy-peer', 'cindy-media://blobs/tiny.gif', {
+          thumbnail: true,
+        }),
+      ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+
+      // 2. Concurrent bounded (1 KiB) and unrestricted viewers on 4 KiB GIF enforce limits independently
+      //    (bounded fails with MEDIA_EXCEEDS_MAX_BYTES without failing the unrestricted viewer)
+      const boundedPromise = controller.fetchRemoteMedia(
+        'an-lease-peer',
+        'cindy-media://blobs/2mb.gif',
+        { thumbnail: true, maxBytes: 1_000 },
+      );
+      const unrestrictedPromise = controller.fetchRemoteMedia(
+        'an-lease-peer',
+        'cindy-media://blobs/2mb.gif',
+        { thumbnail: true },
+      );
+      const [boundedSettled, unrestrictedRes] = await Promise.all([
+        boundedPromise.catch((e) => e),
+        unrestrictedPromise,
+      ]);
+      expect(boundedSettled).toMatchObject({ code: 'MEDIA_EXCEEDS_MAX_BYTES', size: 4_000 });
+      expect(unrestrictedRes.url).toBe('blob:lease-1');
+      expect(unrestrictedRes.revoke).toBeTypeOf('function');
+
+      // 2b. Later bounded caller hitting cache still rejects on size > maxBytes
+      await expect(
+        controller.fetchRemoteMedia('an-lease-peer', 'cindy-media://blobs/2mb.gif', {
+          thumbnail: true,
+          maxBytes: 1_000,
+        }),
+      ).rejects.toMatchObject({ code: 'MEDIA_EXCEEDS_MAX_BYTES', size: 4_000 });
+
+      // 2c. Later viewer within budget gets cache hit (0 new RPCs) with its own lease
+      const callsBeforeCacheHit = leasePrepareCalls;
+      const cacheHitRes = await controller.fetchRemoteMedia(
+        'an-lease-peer',
+        'cindy-media://blobs/2mb.gif',
+        { thumbnail: true, maxBytes: 5_000 },
+      );
+      expect(leasePrepareCalls).toBe(callsBeforeCacheHit);
+      expect(cacheHitRes.url).toBe('blob:lease-1');
+      expect(cacheHitRes.revoke).toBeTypeOf('function');
+
+      // 3. Evicting the entry from remoteMediaCache does NOT revoke the blob URL while viewers hold leases
+      remoteMediaCache.delete(buildRemoteThumbCacheKey('an-lease-peer', 'cindy-media://blobs/2mb.gif'));
+      expect(revokedUrls).toEqual([]);
+      unrestrictedRes.revoke?.();
+      expect(revokedUrls).toEqual([]);
+      cacheHitRes.revoke?.();
+      expect(revokedUrls).toEqual(['blob:lease-1']);
+
+      // 4. Understated inline prepared.size caches the validated decoded size so subsequent bounded cache hits reject
+      vi.mocked(controller.invoke).mockResolvedValueOnce({
+        ossKey: '',
+        mimeType: 'image/webp',
+        size: 10,
+        inlineBase64: btoa('B'.repeat(1_200)),
+      });
+      const inlineThumb = await controller.fetchRemoteMedia(
+        'an-lease-peer',
+        'cindy-media://blobs/understated.png',
+        { thumbnail: true },
+      );
+      expect(inlineThumb.size).toBe(1_200);
+      await expect(
+        controller.fetchRemoteMedia('an-lease-peer', 'cindy-media://blobs/understated.png', {
+          thumbnail: true,
+          maxBytes: 1_000,
+        }),
+      ).rejects.toMatchObject({ code: 'MEDIA_EXCEEDS_MAX_BYTES', size: 1_200 });
+
+      // 5. Transient Agent-Net init failure putting primary on legacy relay (primaryEncrypted=false,
+      //    agentNetSocket=null, legacyConnection=null) still blocks directory-known peers before dispatch
+      const { controller: fallbackCtrl } = makeControllerHarness();
+      const fbInternal = fallbackCtrl as unknown as {
+        primaryEncrypted: boolean;
+        agentNetSocket: null;
+        knownAgentNetPeerIds: Set<string>;
+        routedClient: {
+          isLinkReady: () => boolean;
+          connectionFor: () => unknown;
+          legacyConnection: () => null;
+        };
+      };
+      fbInternal.primaryEncrypted = false;
+      fbInternal.agentNetSocket = null;
+      fbInternal.knownAgentNetPeerIds.add('an-dir-peer');
+      let fbLinkReady = false;
+      fbInternal.routedClient = {
+        isLinkReady: () => fbLinkReady,
+        connectionFor: () => ({ id: 'unencrypted-primary' }),
+        legacyConnection: () => null,
+      };
+      const fbInvokeSpy = vi.spyOn(fallbackCtrl, 'invoke').mockImplementation(async (_d, _c, _a, opts) => {
+        expect(opts?.preSend).toBeTypeOf('function');
+        opts?.preSend?.();
+        opts?.beforeDispatch?.();
+        return { ossKey: '', mimeType: 'image/gif', size: 4, inlineBase64: btoa('LEAK') };
+      });
+      // When link not yet ready, preSend/beforeDispatch blocks before wire write
+      await expect(
+        fallbackCtrl.fetchRemoteMedia('an-dir-peer', 'cindy-media://blobs/secret-tiny.gif', {
+          thumbnail: true,
+        }),
+      ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      // When link is already active on unencrypted primary, invoke() still runs so any in-progress
+      // link handshake/probe can finish first, then preSend/beforeDispatch rejects before wire write.
+      fbInvokeSpy.mockClear();
+      fbLinkReady = true;
+      await expect(
+        fallbackCtrl.fetchRemoteMedia('an-dir-peer', 'cindy-media://blobs/secret-tiny.gif', {
+          thumbnail: true,
+        }),
+      ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      expect(fbInvokeSpy).toHaveBeenCalledTimes(1);
+
+      // If an in-progress handshake promotes the peer onto an encrypted Agent-Net session before
+      // dispatch (even though `isLinkReady` was already true), fetchRemoteMedia succeeds instead of
+      // rejecting prematurely before `ensureLink`.
+      let promoteToEncryptedSession = false;
+      (fbInternal as unknown as {
+        sessionLinks: { ownsOutbound: () => boolean; available: () => boolean };
+      }).sessionLinks = {
+        ownsOutbound: () => promoteToEncryptedSession,
+        available: () => promoteToEncryptedSession,
+      };
+      fbInvokeSpy.mockImplementationOnce(async (_d, _c, _a, opts) => {
+        promoteToEncryptedSession = true;
+        opts?.preSend?.();
+        opts?.beforeDispatch?.();
+        return { ossKey: '', mimeType: 'image/webp', size: 4, inlineBase64: btoa('SAFE') };
+      });
+      const promotedThumb = await fallbackCtrl.fetchRemoteMedia(
+        'an-dir-peer',
+        'cindy-media://blobs/promoted-safe.gif',
+        { thumbnail: true },
+      );
+      expect(promotedThumb.url).toBe(`data:image/webp;base64,${btoa('SAFE')}`);
+
+      // 6. Oversized original (>128 MiB) on an Agent-Net peer lacking streamTransport rejects BEFORE upload fallback
+      const { controller: hugeCtrl } = makeControllerHarness();
+      const hugeInternal = hugeCtrl as unknown as {
+        primaryEncrypted: boolean;
+        agentNetApi: { request: ReturnType<typeof vi.fn> };
+        agentNetIdentity: { deviceId: string; transportKey: string };
+        agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean };
+        sessionLinks: { ownsOutbound: (id: string) => boolean; available: (id: string) => boolean };
+        routedClient: {
+          isLinkReady: () => boolean;
+          connectionFor: () => unknown;
+          legacyConnection: () => null;
+        };
+      };
+      hugeInternal.primaryEncrypted = true;
+      hugeInternal.agentNetApi = { request: vi.fn(async () => ({})) };
+      hugeInternal.agentNetIdentity = { deviceId: 'self-b', transportKey: 'k' };
+      hugeInternal.agentNetSocket = { knowsPeer: () => true, supports: () => true };
+      hugeInternal.sessionLinks = { ownsOutbound: () => true, available: () => true };
+      hugeInternal.routedClient = {
+        isLinkReady: () => true,
+        connectionFor: () => ({ id: 'enc-primary' }),
+        legacyConnection: () => null,
+      };
+      const hugeMediaCalls: Array<Record<string, unknown>> = [];
+      vi.spyOn(hugeCtrl, 'invoke').mockImplementation(async (_d, ch, args) => {
+        if (ch === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          hugeMediaCalls.push(req);
+          if (req.prepareOnly === true) {
+            return {
+              ossKey: '',
+              mimeType: 'image/gif',
+              size: 140 * 1024 * 1024,
+              transferRequired: true,
+            };
+          }
+          throw new Error('OVERSIZED_UPLOAD_MUST_NOT_BE_REQUESTED');
+        }
+        if (ch === 'device-link:file-peer') return { version: 1, streamTransport: false };
+        throw new Error(`Unexpected invoke: ${ch}`);
+      });
+      await expect(
+        hugeCtrl.fetchRemoteMedia('an-huge-peer', 'cindy-media://blobs/140mb.gif', {
+          thumbnail: true,
+        }),
+      ).rejects.toThrow('MEDIA_TOO_LARGE_FOR_BROWSER');
+      expect(hugeMediaCalls).toEqual([
+        { url: 'cindy-media://blobs/140mb.gif', prepareOnly: true, thumbnail: true },
+      ]);
+
+      // 7. Retiring an abandoned encrypted upload RPC before deleting its one-off key prevents a
+      // returning viewer in the settlement microtask window from joining the deleting ossKey.
+      remoteMediaCache.clear();
+      const { controller: raceCtrl } = makeControllerHarness();
+      const raceInternal = raceCtrl as unknown as {
+        primaryEncrypted: boolean;
+        agentNetApi: { request: ReturnType<typeof vi.fn> };
+        agentNetIdentity: { deviceId: string; transportKey: string };
+        agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean };
+        sessionLinks: { ownsOutbound: (id: string) => boolean; available: (id: string) => boolean };
+        routedClient: {
+          isLinkReady: () => boolean;
+          connectionFor: () => unknown;
+          legacyConnection: () => null;
+        };
+      };
+      const deletedMediaIds: string[] = [];
+      raceInternal.primaryEncrypted = true;
+      raceInternal.agentNetApi = {
+        request: vi.fn(async (method: string, path: string) => {
+          if (method === 'DELETE' && path.startsWith('/media/')) {
+            deletedMediaIds.push(decodeURIComponent(path.slice('/media/'.length)));
+          }
+          return { deleted: true };
+        }),
+      };
+      raceInternal.agentNetIdentity = { deviceId: 'self-race', transportKey: 'k' };
+      raceInternal.agentNetSocket = { knowsPeer: () => true, supports: () => true };
+      raceInternal.sessionLinks = { ownsOutbound: () => true, available: () => true };
+      raceInternal.routedClient = {
+        isLinkReady: () => true,
+        connectionFor: () => ({ id: 'enc-race' }),
+        legacyConnection: () => null,
+      };
+      const oneOffHex = 'a'.repeat(64);
+      const deletingObjId = '00000000-0000-4000-8000-000000000077';
+      const deletingKey = `agent-net-v3/00000000-0000-4000-8000-000000000001/net-1/-/${deletingObjId}/${oneOffHex}/image%2Fgif`;
+      let uploadCount = 0;
+      let resolveFirstUpload!: (v: Record<string, unknown>) => void;
+      vi.spyOn(raceCtrl, 'invoke').mockImplementation(async (_d, ch, args) => {
+        if (ch === 'device-link:file-peer') return { version: 1, streamTransport: false };
+        if (ch === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          if (req.prepareOnly === true) {
+            return { ossKey: '', mimeType: 'image/gif', size: 2048, transferRequired: true };
+          }
+          uploadCount += 1;
+          if (uploadCount === 1) {
+            return new Promise((r) => {
+              resolveFirstUpload = r;
+            });
+          }
+          return {
+            ossKey: '',
+            mimeType: 'image/gif',
+            size: 3,
+            inlineBase64: btoa('GIF'),
+          };
+        }
+        throw new Error(`Unexpected invoke: ${ch}`);
+      });
+
+      const abandonCtrl = new AbortController();
+      const abandonedFetch = raceCtrl.fetchRemoteMedia('an-retire-peer', 'xdt-file:///tmp/retire.gif', {
+        thumbnail: true,
+        signal: abandonCtrl.signal,
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(uploadCount).toBe(1);
+      abandonCtrl.abort(new DOMException('Scrolled away', 'AbortError'));
+      await expect(abandonedFetch).rejects.toThrow();
+
+      // Resolve the abandoned upload and immediately re-request in the next microtask (where a
+      // deferred `.finally()` would still have left the deleting flight in the map).
+      resolveFirstUpload({ ossKey: deletingKey, mimeType: 'image/gif', size: 2048 });
+      const returningFetch = Promise.resolve().then(() =>
+        raceCtrl.fetchRemoteMedia('an-retire-peer', 'xdt-file:///tmp/retire.gif', {
+          thumbnail: true,
+        }),
+      );
+      const returningRes = await returningFetch;
+      expect(deletedMediaIds).toEqual([deletingObjId]);
+      expect(uploadCount).toBe(2);
+      expect(returningRes.url).toBe(`data:image/gif;base64,${btoa('GIF')}`);
+
+      // 8. Abandoned thumbnail RPCs cancel before their first wire write (while already-written
+      // RPCs stay coalesced), and carrier-bound preSend rejects a legacy-queued invoke even if
+      // `routedClient.connectionFor(deviceId)` later switches to the encrypted primary.
+      remoteMediaCache.clear();
+      const { controller: preWriteCtrl } = makeControllerHarness();
+      const preWriteInternal = preWriteCtrl as unknown as {
+        primaryEncrypted: boolean;
+        agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean };
+        routedClient: {
+          isLinkReady: () => boolean;
+          connectionFor: () => unknown;
+          legacyConnection: () => null;
+        };
+      };
+      preWriteInternal.primaryEncrypted = true;
+      preWriteInternal.agentNetSocket = { knowsPeer: () => true, supports: () => true };
+      preWriteInternal.routedClient = {
+        isLinkReady: () => true,
+        connectionFor: () => ({ id: 'enc-primary' }),
+        legacyConnection: () => null,
+      };
+      let capturedPreSend: (() => void) | undefined;
+      let capturedOnWritten: (() => void) | undefined;
+      let resolvePreWriteRpc!: (v: Record<string, unknown>) => void;
+      let preWriteInvokeCount = 0;
+      vi.spyOn(preWriteCtrl, 'invoke').mockImplementation(async (_d, ch, _a, opts) => {
+        if (ch !== 'device-link:media:fetch') throw new Error(`Unexpected: ${ch}`);
+        preWriteInvokeCount += 1;
+        capturedPreSend = opts?.preSend;
+        capturedOnWritten = opts?.onRequestWritten;
+        if (preWriteInvokeCount === 1) {
+          return new Promise((r, reject) => {
+            resolvePreWriteRpc = (v) => {
+              try {
+                opts?.preSend?.();
+                r(v);
+              } catch (err) {
+                reject(err);
+              }
+            };
+          });
+        }
+        opts?.onRequestWritten?.();
+        return { ossKey: '', mimeType: 'image/webp', size: 4, inlineBase64: btoa('WEBP') };
+      });
+
+      const cancelBeforeWrite = new AbortController();
+      const pendingPreWrite = preWriteCtrl.fetchRemoteMedia(
+        'an-prewrite-peer',
+        'cindy-media://blobs/prewrite.gif',
+        { thumbnail: true, signal: cancelBeforeWrite.signal },
+      );
+      await new Promise((r) => setTimeout(r, 0));
+      cancelBeforeWrite.abort(new DOMException('Left before write', 'AbortError'));
+      await expect(pendingPreWrite).rejects.toThrow();
+      // Firing preSend after the last waiter left (and before onRequestWritten) must abort!
+      expect(() => capturedPreSend?.()).toThrow(/Aborted/);
+      resolvePreWriteRpc({ ossKey: '', mimeType: 'image/webp', size: 4, inlineBase64: btoa('LATE') });
+      await new Promise((r) => setTimeout(r, 0));
+      // Subsequent viewer starts cleanly instead of joining the aborted unwritten flight
+      const freshAfterAbort = await preWriteCtrl.fetchRemoteMedia(
+        'an-prewrite-peer',
+        'cindy-media://blobs/prewrite.gif',
+        { thumbnail: true },
+      );
+      expect(preWriteInvokeCount).toBe(2);
+      expect(capturedOnWritten).toBeTypeOf('function');
+      expect(freshAfterAbort.url).toBe(`data:image/webp;base64,${btoa('WEBP')}`);
+
+      // 8a. Aborting synchronously on an already-open link decrements `waiters` immediately in the
+      // abort listener so `ensureLink()`'s continuation sees `waiters === 0` before dispatching.
+      remoteMediaCache.clear();
+      const { controller: syncAbortCtrl } = makeControllerHarness();
+      const syncAbortInternal = syncAbortCtrl as unknown as {
+        primaryEncrypted: boolean;
+        agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean };
+        routedClient: {
+          isLinkReady: () => boolean;
+          connectionFor: () => unknown;
+          legacyConnection: () => null;
+        };
+        ensureLink: ReturnType<typeof vi.fn>;
+        client: { invoke: ReturnType<typeof vi.fn> };
+      };
+      syncAbortInternal.primaryEncrypted = true;
+      syncAbortInternal.agentNetSocket = { knowsPeer: () => true, supports: () => true };
+      syncAbortInternal.routedClient = {
+        isLinkReady: () => true,
+        connectionFor: () => ({ id: 'enc-primary' }),
+        legacyConnection: () => null,
+      };
+      syncAbortInternal.ensureLink = vi.fn(() => Promise.resolve({ capabilities: [] }));
+      const syncClientInvoke = vi.fn(async () => ({
+        ok: true,
+        result: { ossKey: '', mimeType: 'image/webp', size: 4, inlineBase64: btoa('LATE') },
+      }));
+      syncAbortInternal.client = { invoke: syncClientInvoke };
+      const syncAbortAc = new AbortController();
+      const syncAbortPromise = syncAbortCtrl.fetchRemoteMedia(
+        'an-sync-abort-peer',
+        'cindy-media://blobs/sync-abort.gif',
+        { thumbnail: true, signal: syncAbortAc.signal },
+      );
+      // Abort synchronously BEFORE ensureLink()'s resolved microtask continuation runs!
+      syncAbortAc.abort(new DOMException('Left immediately', 'AbortError'));
+      await expect(syncAbortPromise).rejects.toMatchObject({ name: 'AbortError' });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(syncClientInvoke).not.toHaveBeenCalled();
     } finally {
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
@@ -9453,6 +10809,362 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           writable: true,
           value: origLocalStorage,
         });
+        vi.useRealTimers();
+      }
+    });
+
+    // Basis: Production `routed.invoke` wrapper must bind each queued media fetch to the concrete
+    // transport selected at enqueue time (so a legacy-queued invoke cannot be authorized by a later
+    // switch to encrypted primary), stateless plaintext socket guard must block unauthorized
+    // `device-link:media:fetch` replays without touching unrelated invokes whose args mention the
+    // channel name, and `requireBoundedPreflight` thumbnails must omit `thumbnail: true` on
+    // `prepareOnly` so pre-#16218 hosts cannot perform an unbounded upload.
+    // Coverage gap: prior tests did not exercise the production `routed.invoke` wrapper, plaintext
+    // wire replay blocking, channel-vs-argument matching, or bounded-preflight thumbnail prepareOnly.
+    // Minimal failing input: live `BrowserNaraController` queueing media fetch on legacy, replaying
+    // an unauthorized media frame on a plaintext socket, and requesting a bounded-preflight thumbnail.
+    // Tier: unit
+    it('binds media preSend to the selected carrier in production routed.invoke, blocks plaintext media replays by channel, and keeps bounded-preflight thumbnails bounded', async () => {
+      vi.useFakeTimers();
+      remoteMediaCache.clear();
+      const origCreateObjectURL = URL.createObjectURL;
+      const origRevokeObjectURL = URL.revokeObjectURL;
+      let blobSeq = 0;
+      URL.createObjectURL = vi.fn(() => `blob:live-bound-${++blobSeq}`);
+      URL.revokeObjectURL = vi.fn();
+
+      const env = installInMemoryRelayEnv('visible');
+      let currentIsLegacy = true;
+      let queuedLegacyPreSend: (() => void) | undefined;
+      let rejectLegacyInvoke!: (err: unknown) => void;
+      const legacyCloseSpy = vi.fn();
+      const fakeLegacyConn = {
+        getStatus: () => 'online',
+        isLinkReady: () => true,
+        getReliableSendQueueDepth: () => 1,
+        closeLink: legacyCloseSpy,
+        invoke: vi.fn(
+          (
+            _dst: string,
+            _payload: unknown,
+            _t?: number,
+            opts?: { preSend?: () => void },
+          ) => {
+            queuedLegacyPreSend = opts?.preSend;
+            return new Promise((_res, rej) => {
+              rejectLegacyInvoke = rej;
+            });
+          },
+        ),
+      };
+      let primaryInvokeCalls = 0;
+      const superInvokeSpy = vi
+        .spyOn(RoutedDeviceLinkClient.prototype, 'invoke')
+        .mockImplementation(function (this: RoutedDeviceLinkClient, dst, payload, timeoutMs, options) {
+          if (currentIsLegacy) {
+            return fakeLegacyConn.invoke(dst, payload, timeoutMs, options) as never;
+          }
+          primaryInvokeCalls += 1;
+          options?.preSend?.();
+          return Promise.resolve({
+            ok: true,
+            result: { ossKey: '', mimeType: 'image/gif', size: 3, inlineBase64: btoa('GIF') },
+          });
+        });
+
+      const liveCtrl = makeLiveController();
+      try {
+        await liveCtrl.start();
+        await env.flushMicrotasks();
+        const liveInternal = liveCtrl as unknown as {
+          primaryEncrypted: boolean;
+          knownAgentNetPeerIds: Set<string>;
+          authenticatedPeerAgentNetMode: Map<string, boolean>;
+          linkedDevices: Map<string, { accepted: unknown; topics: Set<string> }>;
+          rehydrateTopics: Map<string, Set<string>>;
+          remoteDisabledClosedPeers: Set<string>;
+          agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean } | null;
+          routedClient: RoutedDeviceLinkClient | null;
+          ensureLink: ReturnType<typeof vi.fn>;
+          guardPlaintextMediaSocket: <T extends { send: (data: string) => void }>(
+            ws: T,
+            resolveConn: () => unknown,
+            isCurrent: () => boolean,
+          ) => T;
+        };
+        const routed = liveInternal.routedClient!;
+        let agentNetSupported = false;
+        liveInternal.primaryEncrypted = true;
+        liveInternal.knownAgentNetPeerIds.add('an-live-bound-peer');
+        liveInternal.authenticatedPeerAgentNetMode.set('an-live-bound-peer', false);
+        liveInternal.agentNetSocket = {
+          knowsPeer: (id: string) => id === 'an-live-bound-peer',
+          supports: () => agentNetSupported,
+          session: () => null,
+          canConnectSession: () => false,
+          connectSession: async () => false,
+          pathTo: () => null,
+          peerSnapshot: () => null,
+          relayStalled: () => undefined,
+          close: () => undefined,
+        } as never;
+        liveInternal.ensureLink = vi.fn(async () => ({ capabilities: [] }));
+        vi.spyOn(routed, 'legacyConnection').mockReturnValue(fakeLegacyConn as never);
+        vi.spyOn(routed, 'connectionFor').mockImplementation(
+          () => (currentIsLegacy ? (fakeLegacyConn as never) : routed),
+        );
+
+        // (1) Production `routed.invoke` wrapper binds `'legacy'` when queued while fallback-authenticated,
+        // so withdrawing fallback auth AND switching `connectionFor` to encrypted primary still rejects
+        // the queued legacy invoke via `preSend`.
+        const boundFetch = liveCtrl.fetchRemoteMedia('an-live-bound-peer', 'cindy-media://blobs/bound.gif', {
+          thumbnail: true,
+        });
+        await env.flushMicrotasks();
+        expect(fakeLegacyConn.invoke).toHaveBeenCalledTimes(1);
+        expect(queuedLegacyPreSend).toBeTypeOf('function');
+
+        agentNetSupported = true;
+        liveInternal.authenticatedPeerAgentNetMode.set('an-live-bound-peer', true);
+        currentIsLegacy = false;
+
+        let legacyWritten = false;
+        let preSendErr: unknown = null;
+        try {
+          queuedLegacyPreSend!();
+          legacyWritten = true;
+        } catch (err) {
+          preSendErr = err;
+        }
+        expect(legacyWritten).toBe(false);
+        expect(preSendErr).toBeInstanceOf(Error);
+        expect((preSendErr as Error).message).toBe('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+        rejectLegacyInvoke(preSendErr);
+        const recovered = await boundFetch;
+        expect(primaryInvokeCalls).toBe(1);
+        expect(recovered.url).toBe('blob:live-bound-1');
+        recovered.revoke?.();
+
+        // (2) Stateless plaintext wire guard blocks unauthorized `device-link:media:fetch` reliable
+        // replays, retires the carrier while preserving topics & recovery eligibility, and NEVER
+        // blocks unrelated invokes whose argument text mentions `device-link:media:fetch`.
+        const rawSendSpy = vi.fn();
+        const plaintextWs = liveInternal.guardPlaintextMediaSocket(
+          { send: rawSendSpy },
+          () => routed,
+          () => true,
+        );
+        const dlProto = Object.getPrototypeOf(RoutedDeviceLinkClient.prototype);
+        const dlProtoDepthSpy = vi
+          .spyOn(dlProto, 'getReliableSendQueueDepth')
+          .mockReturnValue(1);
+        const dlProtoCloseSpy = vi
+          .spyOn(dlProto, 'closeLink')
+          .mockImplementation(() => undefined);
+
+        // (2a) Unrelated chat invoke mentioning `"device-link:media:fetch"` in args passes through!
+        const chatMentionFrame = JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke',
+          id: 'req-chat-1',
+          dst: 'an-live-bound-peer',
+          payload: {
+            __cindyDeviceLinkTransport: { version: 1, streamId: 's-1', seq: 4, baseSeq: 1 },
+            data: JSON.stringify({
+              channel: 'maker:input:enqueue',
+              args: [{ text: 'debugging device-link:media:fetch replay' }],
+            }),
+          },
+        });
+        plaintextWs.send(chatMentionFrame);
+        expect(rawSendSpy).toHaveBeenCalledTimes(1);
+        expect(dlProtoCloseSpy).not.toHaveBeenCalled();
+
+        // (2b) Unauthorized initial reliable `device-link:media:fetch` (never written before) is blocked
+        // with 0 bytes sent WITHOUT closing the peer link so unrelated pending frames are undisturbed;
+        // once a previously written reliable media frame (`seq: 6`) is replayed after fallback auth is
+        // withdrawn, the guard blocks the replay (0 bytes sent) AND retires the active carrier cleanly.
+        liveInternal.linkedDevices.set('an-live-bound-peer', {
+          accepted: { capabilities: [] },
+          topics: new Set(['sessions']),
+        });
+        const initialUnwrittenMediaFrame = JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke',
+          id: 'req-media-5',
+          dst: 'an-live-bound-peer',
+          payload: {
+            __cindyDeviceLinkTransport: { version: 1, streamId: 's-1', seq: 5, baseSeq: 1 },
+            data: JSON.stringify({
+              channel: 'device-link:media:fetch',
+              args: [{ url: 'cindy-media://blobs/secret.gif', prepareOnly: true }],
+            }),
+          },
+        });
+        expect(() => plaintextWs.send(initialUnwrittenMediaFrame)).toThrow(
+          'AGENT_NET_ENCRYPTED_MEDIA_REQUIRED',
+        );
+        expect(rawSendSpy).toHaveBeenCalledTimes(1);
+        await env.flushMicrotasks();
+        expect(dlProtoCloseSpy).not.toHaveBeenCalled();
+
+        // A second distinct request reusing rolled-back `seq: 5` with a different envelope ID must
+        // NOT be misclassified as a replay of `req-media-5` or close the peer link.
+        const reusedSeqFrame = JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke',
+          id: 'req-media-5-new',
+          dst: 'an-live-bound-peer',
+          payload: {
+            __cindyDeviceLinkTransport: { version: 1, streamId: 's-1', seq: 5, baseSeq: 1 },
+            data: JSON.stringify({
+              channel: 'device-link:media:fetch',
+              args: [{ url: 'cindy-media://blobs/secret-2.gif', prepareOnly: true }],
+            }),
+          },
+        });
+        expect(() => plaintextWs.send(reusedSeqFrame)).toThrow(
+          'AGENT_NET_ENCRYPTED_MEDIA_REQUIRED',
+        );
+        expect(rawSendSpy).toHaveBeenCalledTimes(1);
+        await env.flushMicrotasks();
+        expect(dlProtoCloseSpy).not.toHaveBeenCalled();
+
+        // Authorize initial write of `seq: 6` under fallback-authenticated mode, then withdraw fallback
+        // auth and replay `seq: 6`: replay is blocked AND retires the unauthorized plaintext carrier.
+        agentNetSupported = false;
+        liveInternal.authenticatedPeerAgentNetMode.set('an-live-bound-peer', false);
+        const mediaReplayFrame = JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke',
+          id: 'req-media-6',
+          dst: 'an-live-bound-peer',
+          payload: {
+            __cindyDeviceLinkTransport: { version: 1, streamId: 's-1', seq: 6, baseSeq: 1 },
+            data: JSON.stringify({
+              channel: 'device-link:media:fetch',
+              args: [{ url: 'cindy-media://blobs/secret.gif', prepareOnly: true }],
+            }),
+          },
+        });
+        plaintextWs.send(mediaReplayFrame);
+        expect(rawSendSpy).toHaveBeenCalledTimes(2);
+        agentNetSupported = true;
+        liveInternal.authenticatedPeerAgentNetMode.set('an-live-bound-peer', true);
+        expect(() => plaintextWs.send(mediaReplayFrame)).toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+        expect(rawSendSpy).toHaveBeenCalledTimes(2);
+        await env.flushMicrotasks();
+        expect(dlProtoCloseSpy).toHaveBeenCalledWith('an-live-bound-peer', 'transport-timeout');
+        expect(liveInternal.linkedDevices.has('an-live-bound-peer')).toBe(false);
+        expect(liveInternal.rehydrateTopics.get('an-live-bound-peer')?.has('sessions')).toBe(true);
+        expect(liveInternal.remoteDisabledClosedPeers.has('an-live-bound-peer')).toBe(true);
+
+        // Stale plaintext socket (`isCurrent() === false`, e.g., during logout before stop())
+        // must fail closed on media writes with 0 rawSend calls while leaving non-media frames untouched.
+        const staleRawSendSpy = vi.fn();
+        const staleWs = liveInternal.guardPlaintextMediaSocket(
+          { send: staleRawSendSpy },
+          () => routed,
+          () => false,
+        );
+        staleWs.send(chatMentionFrame);
+        expect(staleRawSendSpy).toHaveBeenCalledTimes(1);
+        expect(() => staleWs.send(mediaReplayFrame)).toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+        expect(staleRawSendSpy).toHaveBeenCalledTimes(1);
+
+        dlProtoDepthSpy.mockRestore();
+        dlProtoCloseSpy.mockRestore();
+
+        // (3) `requireBoundedPreflight: true` with `thumbnail: true` omits `thumbnail: true` from
+        // `prepareOnly` so pre-#16218 hosts cannot fall through to an unbounded upload.
+        remoteMediaCache.clear();
+        const preflightPayloads: Array<Record<string, unknown>> = [];
+        const preflightInvokeSpy = vi
+          .spyOn(liveCtrl, 'invoke')
+          .mockImplementation(async (_d, ch, args) => {
+            if (ch === 'device-link:file-peer') {
+              return { version: 1, streamTransport: true };
+            }
+            if (ch === 'device-link:media:fetch') {
+              const req = (args?.[0] ?? {}) as Record<string, unknown>;
+              preflightPayloads.push(req);
+              return { ossKey: '', mimeType: 'image/webp', size: 4, inlineBase64: btoa('WEBP') };
+            }
+            throw new Error(`Unexpected: ${ch}`);
+          });
+        const boundedThumb = await liveCtrl.fetchRemoteMedia(
+          'an-live-bound-peer',
+          'cindy-media://blobs/bounded-preflight.png',
+          { thumbnail: true, requireBoundedPreflight: true },
+        );
+        expect(preflightPayloads).toEqual([
+          { url: 'cindy-media://blobs/bounded-preflight.png', prepareOnly: true },
+        ]);
+        boundedThumb.revoke?.();
+        preflightInvokeSpy.mockRestore();
+
+        // (4) When `requireBoundedPreflight: true` + `thumbnail: true` gets `transferRequired` and
+        // `filePeer` streaming is unavailable, the upload fallback requests `thumbnail: true` because
+        // `prepareOnly` deliberately omitted it (allowing a small inline WebP reply instead of a full upload).
+        remoteMediaCache.clear();
+        const fallbackPreflightPayloads: Array<Record<string, unknown>> = [];
+        const fallbackPreflightSpy = vi
+          .spyOn(liveCtrl, 'invoke')
+          .mockImplementation(async (_d, ch, args) => {
+            if (ch === 'device-link:file-peer') {
+              return { version: 1, streamTransport: false };
+            }
+            if (ch === 'device-link:media:fetch') {
+              const req = (args?.[0] ?? {}) as Record<string, unknown>;
+              fallbackPreflightPayloads.push(req);
+              if (req.prepareOnly === true) {
+                return { ossKey: '', mimeType: 'image/png', size: 2_000_000, transferRequired: true };
+              }
+              return { ossKey: '', mimeType: 'image/webp', size: 4, inlineBase64: btoa('SMOL') };
+            }
+            throw new Error(`Unexpected: ${ch}`);
+          });
+        const boundedFallbackThumb = await liveCtrl.fetchRemoteMedia(
+          'legacy-bounded-fallback-peer',
+          'cindy-media://blobs/bounded-fallback.png',
+          { thumbnail: true, requireBoundedPreflight: true },
+        );
+        expect(fallbackPreflightPayloads).toEqual([
+          { url: 'cindy-media://blobs/bounded-fallback.png', prepareOnly: true },
+          { url: 'cindy-media://blobs/bounded-fallback.png', thumbnail: true },
+        ]);
+        expect(boundedFallbackThumb.url).toBe(`data:image/webp;base64,${btoa('SMOL')}`);
+        fallbackPreflightSpy.mockRestore();
+
+        // (5) `requireBoundedPreflight: true` inline replies check actual base64 byte length BEFORE
+        // decoding, even when the host understates `size` and `includeThumbnail` is false.
+        const understatedSpy = vi.spyOn(liveCtrl, 'invoke').mockImplementation(async (_d, ch) => {
+          if (ch === 'device-link:file-peer') return { version: 1, streamTransport: true };
+          if (ch === 'device-link:media:fetch') {
+            return {
+              ossKey: '',
+              mimeType: 'image/png',
+              size: 10,
+              inlineBase64: btoa('X'.repeat(1_200)),
+            };
+          }
+          throw new Error(`Unexpected: ${ch}`);
+        });
+        await expect(
+          liveCtrl.fetchRemoteMedia('legacy-bounded-fallback-peer', 'cindy-media://blobs/understated-preflight.png', {
+            thumbnail: true,
+            requireBoundedPreflight: true,
+            maxBytes: 1_000,
+          }),
+        ).rejects.toMatchObject({ code: 'MEDIA_EXCEEDS_MAX_BYTES', size: 1_200 });
+        understatedSpy.mockRestore();
+      } finally {
+        superInvokeSpy.mockRestore();
+        await liveCtrl.stop();
+        env.restore();
+        remoteMediaCache.clear();
+        URL.createObjectURL = origCreateObjectURL;
+        URL.revokeObjectURL = origRevokeObjectURL;
         vi.useRealTimers();
       }
     });

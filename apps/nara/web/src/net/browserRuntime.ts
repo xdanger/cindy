@@ -3,7 +3,15 @@
  * and `BrowserThreadAggregator` into one event-emitting facade for the React UI.
  */
 import { translateRuntime } from '../i18n/runtimeBridge';
-import { createMediaPreflightUnsupportedError } from './browserMedia';
+import {
+  buildRemoteThumbCacheKey,
+  createMediaExceedsMaxBytesError,
+  createMediaPreflightUnsupportedError,
+  remoteMediaCache,
+  remoteVideoCache,
+  sentMediaPreviewCache,
+  type AcquiredRemoteMediaEntry,
+} from './browserMedia';
 import {
   buildSharedTaskInvitationLink,
   confirmRemoteSessionDeletion,
@@ -1283,6 +1291,20 @@ export class BrowserNaraRuntime {
       }
       this.mirroredAppState = null;
       this.latestRemoteIssue = null;
+      const nextScope = state.authenticated ? resolveAuthCacheScope(state) : null;
+      if (state.authenticated) {
+        // Activate the scope synchronously BEFORE publishing `auth` so synchronous listeners
+        // handling the new account can never acquire the previous account's cached media.
+        if (nextScope && (nextScope !== this.activeScope || nextScope !== this.activeMediaScope)) {
+          void this.activateScope(nextScope);
+        }
+      } else if (!this.auth.hasPersistedSession()) {
+        // Definitive logout: invalidate media caches synchronously BEFORE notifying auth listeners.
+        this.scopeActivationSeq += 1;
+        this.pendingScopeActivation = null;
+        this.activeMediaScope = null;
+        this.clearMediaCaches();
+      }
       this.emit({ type: 'auth', data: state });
       if (state.authenticated) {
         if (!this.auth.isSessionCachedOnly()) {
@@ -1293,10 +1315,6 @@ export class BrowserNaraRuntime {
             void this.controller.start();
           }
           this.tabHub.announceLeaderReady();
-        }
-        const nextScope = resolveAuthCacheScope(state);
-        if (nextScope && nextScope !== this.activeScope) {
-          void this.activateScope(nextScope);
         }
       } else {
         this.clearBackgroundAuthRetry(true);
@@ -1577,7 +1595,7 @@ export class BrowserNaraRuntime {
           const hydrated = this.auth.hydratePersistedSession();
           if (hydrated?.authenticated) {
             const scope = resolveAuthCacheScope(hydrated);
-            if (scope && scope !== this.activeScope) {
+            if (scope && (scope !== this.activeScope || scope !== this.activeMediaScope)) {
               await this.activateScope(scope);
             }
             if (this.tabLeader.getState() !== 'leader') return;
@@ -1599,7 +1617,7 @@ export class BrowserNaraRuntime {
         this.latestRemoteIssue = null;
         if (this.auth.getState().authenticated) {
           const scope = this.getCurrentScope();
-          if (scope && scope !== this.activeScope) {
+          if (scope && (scope !== this.activeScope || scope !== this.activeMediaScope)) {
             await this.activateScope(scope);
           }
           if (!this.auth.isSessionCachedOnly()) {
@@ -1755,6 +1773,7 @@ export class BrowserNaraRuntime {
     }
     if (!this.isFollowerProxy()) return null;
     const startInvalidationGen = this.authInvalidationGen;
+    const startMediaScopeGen = this.mediaScopeGeneration;
     const startLeaderId = this.tabLeader.getLeaderTabId();
     const preSyncSeqs = this.liveThreads.snapshotEventSeqs();
     const preSyncIssueSeq = this.remoteIssueSeq;
@@ -1769,21 +1788,68 @@ export class BrowserNaraRuntime {
       ) {
         return null;
       }
+      // If a newer auth event already switched this tab to a different account scope while
+      // `getFullSyncState` was in flight, discard this stale snapshot BEFORE calling
+      // `activateScope()` so it cannot cancel the newer account's activation.
+      const nextScope = full.state.auth.authenticated
+        ? resolveAuthCacheScope(full.state.auth)
+        : null;
+      if (this.mediaScopeGeneration !== startMediaScopeGen && this.activeMediaScope !== nextScope) {
+        return null;
+      }
       // Activate the account scope BEFORE hydrating mirrored live/config snapshots so
       // `activateScope()`'s `clearMemoryCaches()` cannot wipe the fresh state just fetched.
       let switchedScope = false;
       if (full.state.auth.authenticated) {
-        const nextScope = resolveAuthCacheScope(full.state.auth);
-        if (nextScope && nextScope !== this.activeScope) {
-          switchedScope = true;
-          await this.activateScope(nextScope);
+        if (nextScope && (nextScope !== this.activeScope || nextScope !== this.activeMediaScope)) {
+          switchedScope = nextScope !== this.activeScope;
+          const activated = await this.activateScope(nextScope);
+          if (!activated) {
+            return null;
+          }
         }
         if (
           !this.isFollowerProxy() ||
           this.authInvalidationGen !== startInvalidationGen ||
-          (startLeaderId && this.tabLeader.getLeaderTabId() !== startLeaderId)
+          (startLeaderId && this.tabLeader.getLeaderTabId() !== startLeaderId) ||
+          (nextScope && (this.activeScope !== nextScope || this.activeMediaScope !== nextScope))
         ) {
           return null;
+        }
+      } else {
+        const prevScope = this.activeScope;
+        const prevMediaScope = this.activeMediaScope;
+        const prevRegion = prevScope ? prevScope.split(':')[0] : this.auth.getRegion();
+        const prevMediaRegion = prevMediaScope ? prevMediaScope.split(':')[0] : prevRegion;
+        const sameRegion =
+          (!prevScope || prevRegion === full.state.auth.region) &&
+          (!prevMediaScope || prevMediaRegion === full.state.auth.region);
+        this.authInvalidationGen += 1;
+        this.auth.syncRegionFromStorage(
+          full.state.auth.region,
+          full.state.auth.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+        );
+        const definitiveLogout = !this.auth.hasPersistedSession();
+        if (definitiveLogout || !sameRegion) {
+          this.latestRemoteIssue = null;
+          resetSlashCommandCache();
+          // A full-sync unauthenticated snapshot does not identify which account logged out (e.g.,
+          // after a missed region switch or overlapping A -> B switch + B logout), and the leader
+          // already purges the logged-out account's persisted storage on logout. Clear all in-memory
+          // state and media caches here without deleting `prevScope`'s persisted drafts/IndexedDB.
+          switchedScope = prevScope !== null;
+          this.scopeGeneration += 1;
+          this.activeScope = null;
+          this.hydrationPromise = null;
+          this.aggregator.clear();
+          this.clearMemoryCaches();
+          draftCloudSocket.disconnect();
+          if (definitiveLogout && this.auth.getState().authenticated) {
+            // Clear stale in-memory auth credentials (e.g. a demoted former leader) AFTER clearing
+            // `activeScope` so `auth.onChange` cannot purge another account's persisted storage and
+            // a later promotion to leader will not revive the signed-out session.
+            this.auth.clearLocalSession();
+          }
         }
       }
       // Preserve any live push events that arrived during `getFullSyncState` or `activateScope`:
@@ -1873,12 +1939,19 @@ export class BrowserNaraRuntime {
       }
       if (ev.data.authenticated) {
         const nextScope = resolveAuthCacheScope(ev.data);
-        if (nextScope && nextScope !== this.activeScope) {
+        if (nextScope && (nextScope !== this.activeScope || nextScope !== this.activeMediaScope)) {
           this.latestRemoteIssue = null;
           resetSlashCommandCache();
           void this.activateScope(nextScope);
         }
       } else {
+        const prevRegion = prevScope ? prevScope.split(':')[0] : this.auth.getRegion();
+        const prevMediaScope = this.activeMediaScope;
+        const prevMediaRegion = prevMediaScope ? prevMediaScope.split(':')[0] : prevRegion;
+        const sameRegion =
+          (!prevScope || prevRegion === ev.data.region) &&
+          (!prevMediaScope || prevMediaRegion === ev.data.region);
+        const sameAccount = !prevScope || prevMediaScope === null || prevMediaScope === prevScope;
         this.latestRemoteIssue = null;
         resetSlashCommandCache();
         this.authInvalidationGen += 1;
@@ -1887,14 +1960,15 @@ export class BrowserNaraRuntime {
           ev.data.skipSessionRestore ? { skipSessionRestore: true } : undefined,
         );
         const definitiveLogout = !this.auth.hasPersistedSession();
-        if (definitiveLogout) {
+        if (definitiveLogout || !sameRegion) {
+          const nextMirrored = this.mirroredAppState;
           this.scopeGeneration += 1;
           this.activeScope = null;
           this.hydrationPromise = null;
           this.aggregator.clear();
           this.clearMemoryCaches();
           draftCloudSocket.disconnect();
-          if (prevScope) {
+          if (definitiveLogout && sameRegion && sameAccount && prevScope) {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
             clearScopedThreadProjectFilters(prevScope);
@@ -1905,6 +1979,12 @@ export class BrowserNaraRuntime {
               prevScope,
               () => !this.auth.hasPersistedSession() && this.activeScope !== prevScope,
             );
+          }
+          if (definitiveLogout && this.auth.getState().authenticated) {
+            this.auth.clearLocalSession();
+            if (nextMirrored) {
+              this.mirroredAppState = nextMirrored;
+            }
           }
         }
       }
@@ -2525,7 +2605,53 @@ export class BrowserNaraRuntime {
     }
   }
 
-  private clearMemoryCaches(): void {
+  private scopeActivationSeq = 0;
+  private pendingScopeActivation: {
+    scope: string | null;
+    seq: number;
+    promise: Promise<boolean>;
+  } | null = null;
+  private mediaScopeGeneration = 0;
+  private activeMediaScope: string | null = null;
+  private readonly followerThumbInFlight = new Map<
+    string,
+    {
+      scopeGen: number;
+      controller: AbortController;
+      consumers: number;
+      settledHandle: { cloneLease: () => AcquiredRemoteMediaEntry; releaseBase: () => void } | null;
+      promise: Promise<{ cloneLease: () => AcquiredRemoteMediaEntry; releaseBase: () => void } | null>;
+    }
+  >();
+
+  /**
+   * Synchronously invalidates cross-account media caches and in-flight follower thumbnail RPCs.
+   * Called before any `await` on scope switch so a newly published auth event can never read the
+   * previous account's thumbnail/video blobs during IndexedDB flush.
+   */
+  private clearMediaCaches(): void {
+    this.mediaScopeGeneration += 1;
+    for (const flight of this.followerThumbInFlight.values()) {
+      flight.controller.abort(new DOMException('Scope cleared', 'AbortError'));
+      if (flight.settledHandle) {
+        const handle = flight.settledHandle;
+        flight.settledHandle = null;
+        handle.releaseBase();
+      }
+    }
+    this.followerThumbInFlight.clear();
+    remoteMediaCache.clear();
+    remoteVideoCache.clear();
+    sentMediaPreviewCache.clear();
+  }
+
+  private clearMemoryCaches(opts?: { preserveMediaCaches?: boolean }): void {
+    if (!opts?.preserveMediaCaches) {
+      this.scopeActivationSeq += 1;
+      this.pendingScopeActivation = null;
+      this.activeMediaScope = null;
+      this.clearMediaCaches();
+    }
     this.usageProviderLists.clear();
     this.usageProviderListGen.clear();
     this.confirmedThreadSubscriptions.clear();
@@ -2783,30 +2909,60 @@ export class BrowserNaraRuntime {
     scheduleWrite();
   }
 
-  private async activateScope(scope: string | null): Promise<void> {
-    if (scope === this.activeScope && (scope === null || this.hydrationPromise !== null)) {
-      await this.hydrationPromise;
-      return;
+  private activateScope(scope: string | null): Promise<boolean> {
+    if (
+      this.pendingScopeActivation &&
+      this.pendingScopeActivation.scope === scope &&
+      this.pendingScopeActivation.seq === this.scopeActivationSeq &&
+      this.activeMediaScope === scope
+    ) {
+      return this.pendingScopeActivation.promise;
     }
-    const prevScope = this.activeScope;
-    if (prevScope && prevScope !== scope) {
-      await this.localCache.flushPendingWrites(prevScope);
-      this.aggregator.clear();
+    const activationSeq = ++this.scopeActivationSeq;
+    if (scope !== this.activeMediaScope) {
+      this.activeMediaScope = scope;
+      this.clearMediaCaches();
     }
-    this.scopeGeneration += 1;
-    const gen = this.scopeGeneration;
-    this.activeScope = scope;
-    this.activeScopeModelNameGens = scope
-      ? { scope, gens: readModelNameInvalidationGenerations(scope) }
-      : null;
-    this.clearMemoryCaches();
-    if (!scope) {
-      this.hydrationPromise = null;
-      return;
-    }
-    const promise = this.hydrateFromLocalCache(scope, gen);
-    this.hydrationPromise = promise;
-    await promise;
+    const run = (async (): Promise<boolean> => {
+      try {
+        if (scope === this.activeScope && (scope === null || this.hydrationPromise !== null)) {
+          await this.hydrationPromise;
+          return this.scopeActivationSeq === activationSeq;
+        }
+        const prevScope = this.activeScope;
+        if (prevScope && prevScope !== scope) {
+          await this.localCache.flushPendingWrites(prevScope);
+          if (this.scopeActivationSeq !== activationSeq) {
+            return false;
+          }
+          this.aggregator.clear();
+        }
+        if (this.scopeActivationSeq !== activationSeq) {
+          return false;
+        }
+        this.scopeGeneration += 1;
+        const gen = this.scopeGeneration;
+        this.activeScope = scope;
+        this.activeScopeModelNameGens = scope
+          ? { scope, gens: readModelNameInvalidationGenerations(scope) }
+          : null;
+        this.clearMemoryCaches({ preserveMediaCaches: true });
+        if (!scope) {
+          this.hydrationPromise = null;
+          return true;
+        }
+        const promise = this.hydrateFromLocalCache(scope, gen);
+        this.hydrationPromise = promise;
+        await promise;
+        return this.scopeActivationSeq === activationSeq;
+      } finally {
+        if (this.pendingScopeActivation?.seq === activationSeq) {
+          this.pendingScopeActivation = null;
+        }
+      }
+    })();
+    this.pendingScopeActivation = { scope, seq: activationSeq, promise: run };
+    return run;
   }
 
   private async hydrateFromLocalCache(scope: string, gen: number): Promise<void> {
@@ -3509,7 +3665,10 @@ export class BrowserNaraRuntime {
             }
             return;
           }
-          if (restoredScope && restoredScope !== this.activeScope) {
+          if (
+            restoredScope &&
+            (restoredScope !== this.activeScope || restoredScope !== this.activeMediaScope)
+          ) {
             await this.activateScope(restoredScope);
           }
           if (!this.auth.isSessionCachedOnly() && this.tabLeader.getState() === 'leader') {
@@ -3688,7 +3847,10 @@ export class BrowserNaraRuntime {
     }
     await this.initPromise;
     const currentScope = this.getCurrentScope();
-    if (currentScope && currentScope !== this.activeScope) {
+    if (
+      currentScope &&
+      (currentScope !== this.activeScope || currentScope !== this.activeMediaScope)
+    ) {
       await this.activateScope(currentScope);
     }
     this.syncDraftCloudSocket();
@@ -6385,65 +6547,247 @@ export class BrowserNaraRuntime {
       signal?: AbortSignal;
     },
   ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number }> {
+    opts?.signal?.throwIfAborted();
     if (!this.isFollowerProxy()) {
       return this.runTrackedLeaderOp(() => this.controller.fetchRemoteMedia(deviceId, url, opts));
     }
+    const useThumbnail = opts?.thumbnail !== false;
+    const explicitMaxBytes =
+      typeof opts?.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
+        ? opts.maxBytes
+        : null;
+    const baseThumbCacheKey = useThumbnail
+      ? buildRemoteThumbCacheKey(deviceId, url, opts?.cacheVersion, opts?.sha256)
+      : null;
+    if (baseThumbCacheKey) {
+      const cached = remoteMediaCache.acquire(baseThumbCacheKey);
+      if (cached) {
+        if (explicitMaxBytes !== null && cached.entry.size > explicitMaxBytes) {
+          cached.release();
+          throw createMediaExceedsMaxBytesError(cached.entry.size, explicitMaxBytes);
+        }
+        if (cached.entry.revoke) {
+          return {
+            url: cached.entry.url,
+            mimeType: cached.entry.mimeType,
+            size: cached.entry.size,
+            revoke: cached.release,
+          };
+        }
+        cached.release();
+        return {
+          url: cached.entry.url,
+          mimeType: cached.entry.mimeType,
+          size: cached.entry.size,
+        };
+      }
+    }
+    const cacheKey =
+      baseThumbCacheKey && explicitMaxBytes === null && !opts?.requireBoundedPreflight
+        ? baseThumbCacheKey
+        : null;
+    const mediaScopeGen = this.mediaScopeGeneration;
+
     // Use a distinct RPC name when bounded preflight is required so a draining older leader
     // rejects with UNKNOWN_RPC instead of ignoring `maxBytes`/`requireBoundedPreflight`.
     const rpcMethod = opts?.requireBoundedPreflight
       ? 'fetchRemoteMediaBlobBounded'
       : 'fetchRemoteMediaBlob';
-    let transferred: { blob: Blob; mimeType: string; size: number };
-    try {
-      transferred = await this.runOrProxy<{ blob: Blob; mimeType: string; size: number }>(
-        rpcMethod,
-        [
-          deviceId,
-          url,
-          {
-            thumbnail: opts?.thumbnail,
-            sha256: opts?.sha256,
-            cacheVersion: opts?.cacheVersion,
-            ...(opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
-            ...(opts?.requireBoundedPreflight !== undefined
-              ? { requireBoundedPreflight: opts.requireBoundedPreflight }
-              : {}),
-          },
-        ],
-        async () => {
-          const res = await this.controller.fetchRemoteMedia(deviceId, url, opts);
-          try {
-            const fetched = await fetch(res.url, { signal: opts?.signal });
-            if (!fetched.ok) {
-              throw new Error(`Failed to fetch remote media (${fetched.status})`);
+    const proxyBlobFetch = async (signal?: AbortSignal) => {
+      let transferred: { blob: Blob; mimeType: string; size: number };
+      try {
+        transferred = await this.runOrProxy<{ blob: Blob; mimeType: string; size: number }>(
+          rpcMethod,
+          [
+            deviceId,
+            url,
+            {
+              thumbnail: opts?.thumbnail,
+              sha256: opts?.sha256,
+              cacheVersion: opts?.cacheVersion,
+              ...(opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+              ...(opts?.requireBoundedPreflight !== undefined
+                ? { requireBoundedPreflight: opts.requireBoundedPreflight }
+                : {}),
+            },
+          ],
+          async () => {
+            const res = await this.controller.fetchRemoteMedia(deviceId, url, {
+              ...opts,
+              signal,
+            });
+            try {
+              const fetched = await fetch(res.url, { signal });
+              if (!fetched.ok) {
+                throw new Error(`Failed to fetch remote media (${fetched.status})`);
+              }
+              const blob = await fetched.blob();
+              return { blob, mimeType: res.mimeType, size: res.size };
+            } finally {
+              res.revoke?.();
             }
-            const blob = await fetched.blob();
-            return { blob, mimeType: res.mimeType, size: res.size };
-          } finally {
-            res.revoke?.();
-          }
-        },
-        { timeoutMs: 90_000, signal: opts?.signal, retryOnFailover: true },
-      );
-    } catch (error) {
-      const code =
-        error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
-      const msg = error instanceof Error ? error.message : String(error ?? '');
-      if (
-        opts?.requireBoundedPreflight &&
-        (code === 'UNKNOWN_RPC' || /Unknown cross-tab RPC method/i.test(msg))
-      ) {
-        throw createMediaPreflightUnsupportedError();
+          },
+          { timeoutMs: 90_000, signal, retryOnFailover: true },
+        );
+      } catch (error) {
+        const code =
+          error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+        const msg = error instanceof Error ? error.message : String(error ?? '');
+        if (
+          opts?.requireBoundedPreflight &&
+          (code === 'UNKNOWN_RPC' || /Unknown cross-tab RPC method/i.test(msg))
+        ) {
+          throw createMediaPreflightUnsupportedError();
+        }
+        throw error;
       }
-      throw error;
-    }
-    const objectUrl = URL.createObjectURL(transferred.blob);
-    return {
-      url: objectUrl,
-      mimeType: transferred.mimeType,
-      size: transferred.size,
-      revoke: () => URL.revokeObjectURL(objectUrl),
+      signal?.throwIfAborted();
+      if (this.mediaScopeGeneration !== mediaScopeGen) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+      const effectiveSize = Math.max(transferred.size, transferred.blob.size);
+      if (explicitMaxBytes !== null && effectiveSize > explicitMaxBytes) {
+        throw createMediaExceedsMaxBytesError(effectiveSize, explicitMaxBytes);
+      }
+      const objectUrl = URL.createObjectURL(transferred.blob);
+      return {
+        url: objectUrl,
+        mimeType: transferred.mimeType,
+        size: effectiveSize,
+        revoke: () => URL.revokeObjectURL(objectUrl),
+      };
     };
+
+    if (cacheKey) {
+      // Coalesce follower-tab thumbnail RPCs independently of `remoteMediaCache.inFlight` so
+      // mid-RPC promotion to leader (`runOrProxy` local fallback -> `controller.fetchRemoteMedia`)
+      // never deadlocks waiting on its own key, while still caching the settled blob locally so
+      // offscreen lease release does not repeat cross-tab transfers on scroll-back.
+      let flight = this.followerThumbInFlight.get(cacheKey);
+      if (flight && flight.scopeGen !== mediaScopeGen) {
+        flight = undefined;
+      }
+      if (!flight) {
+        const controller = new AbortController();
+        const created = {
+          scopeGen: mediaScopeGen,
+          controller,
+          consumers: 0,
+          settledHandle: null as { cloneLease: () => AcquiredRemoteMediaEntry; releaseBase: () => void } | null,
+          promise: Promise.resolve(null as { cloneLease: () => AcquiredRemoteMediaEntry; releaseBase: () => void } | null),
+        };
+        created.promise = proxyBlobFetch(controller.signal)
+          .then((entry) => {
+            if (
+              this.mediaScopeGeneration !== mediaScopeGen ||
+              controller.signal.aborted ||
+              created.consumers === 0
+            ) {
+              entry.revoke?.();
+              return null;
+            }
+            const handle = remoteMediaCache.storeWithLeases(cacheKey, entry);
+            // Hold the base pin on `created` until every active waiter claims its own lease or cancels.
+            created.settledHandle = handle;
+            return handle;
+          })
+          .finally(() => {
+            if (this.followerThumbInFlight.get(cacheKey) === created) {
+              this.followerThumbInFlight.delete(cacheKey);
+            }
+          });
+        created.promise.catch(() => undefined);
+        this.followerThumbInFlight.set(cacheKey, created);
+        flight = created;
+      }
+
+      const activeFlight = flight;
+      activeFlight.consumers += 1;
+      let left = false;
+      const leave = () => {
+        if (left) return;
+        left = true;
+        activeFlight.consumers = Math.max(0, activeFlight.consumers - 1);
+        if (activeFlight.consumers === 0) {
+          if (this.followerThumbInFlight.get(cacheKey) === activeFlight) {
+            this.followerThumbInFlight.delete(cacheKey);
+          }
+          if (activeFlight.settledHandle) {
+            const handle = activeFlight.settledHandle;
+            activeFlight.settledHandle = null;
+            handle.releaseBase();
+          } else {
+            activeFlight.controller.abort(
+              opts?.signal?.reason ?? new DOMException('Aborted', 'AbortError'),
+            );
+          }
+        }
+      };
+
+      const acquired = await new Promise<AcquiredRemoteMediaEntry>((resolve, reject) => {
+        const signal = opts?.signal;
+        if (signal?.aborted) {
+          leave();
+          reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const onAbort = () => {
+          leave();
+          reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        activeFlight.promise.then(
+          (handle) => {
+            signal?.removeEventListener('abort', onAbort);
+            if (signal?.aborted) {
+              leave();
+              reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            if (!handle || this.mediaScopeGeneration !== mediaScopeGen) {
+              leave();
+              reject(
+                this.mediaScopeGeneration !== mediaScopeGen
+                  ? Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' })
+                  : new DOMException('Aborted', 'AbortError'),
+              );
+              return;
+            }
+            const lease = handle.cloneLease();
+            leave();
+            resolve(lease);
+          },
+          (error) => {
+            signal?.removeEventListener('abort', onAbort);
+            leave();
+            reject(error);
+          },
+        );
+      });
+
+      if (opts?.signal?.aborted || this.mediaScopeGeneration !== mediaScopeGen) {
+        acquired.release();
+        opts?.signal?.throwIfAborted();
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+
+      if (acquired.entry.revoke) {
+        return {
+          url: acquired.entry.url,
+          mimeType: acquired.entry.mimeType,
+          size: acquired.entry.size,
+          revoke: acquired.release,
+        };
+      }
+      acquired.release();
+      return {
+        url: acquired.entry.url,
+        mimeType: acquired.entry.mimeType,
+        size: acquired.entry.size,
+      };
+    }
+
+    return proxyBlobFetch(opts?.signal);
   }
 
   async abortThread(threadId: string): Promise<ThreadInputProjection | null> {
