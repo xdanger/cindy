@@ -1495,6 +1495,70 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt2.dispose();
     });
 
+    it('deleteRunner is bound to the confirming account, fences in-flight syncs, and leaves nothing to rehydrate', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt1 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      const oldMac: RunnerDevice = { ...runner, deviceId: 'dev-2', name: 'Old Mac' };
+      let oldMacOnline = true;
+      let holdSessions = false;
+      let resolveSessions!: (val: unknown[]) => void;
+
+      vi.spyOn(rt1.controller, 'listDevices').mockImplementation(async () => [
+        runner,
+        { ...oldMac, online: oldMacOnline, remoteControlEnabled: oldMacOnline },
+      ]);
+      vi.spyOn(rt1.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(rt1.controller, 'subscribe').mockResolvedValue(undefined);
+      const deleteDevice = vi
+        .spyOn(rt1.controller, 'deleteDevice')
+        .mockResolvedValue({ deviceId: 'dev-2', deleted: true });
+      vi.spyOn(rt1.controller, 'invoke').mockImplementation(async (deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          if (holdSessions && deviceId === 'dev-1') {
+            return new Promise((resolve) => {
+              resolveSessions = resolve;
+            });
+          }
+          return [{ id: `s-${deviceId}`, title: `Task on ${deviceId}`, workingDir: '/work', updatedAt: 5000, createdAt: 4000 }];
+        }
+        if (channel === 'local-db:bots:list') return [{ id: 'bot-1', name: 'Helper', status: 'active' }];
+        return [];
+      });
+
+      await rt1.bootstrap();
+      const initial = await rt1.listThreads('active', 80, undefined, true);
+      expect(initial.threads.map((t) => t.executorId).sort()).toEqual(['dev-1', 'dev-2']);
+
+      // A request confirmed under another account never reaches the controller.
+      await expect(rt1.deleteRunner('dev-2', { region: 'cn', userId: 'user-b' })).rejects.toMatchObject({
+        code: 'SESSION_CHANGED',
+      });
+      expect(deleteDevice).not.toHaveBeenCalled();
+
+      // A sync that read the roster before the delete must not bring the device back.
+      oldMacOnline = false;
+      holdSessions = true;
+      const inFlightSync = rt1.listThreads('active', 80, undefined, true);
+      await new Promise((r) => setTimeout(r, 10));
+      await expect(rt1.deleteRunner('dev-2')).resolves.toEqual({ deviceId: 'dev-2', deleted: true });
+      resolveSessions([{ id: 's-dev-1', title: 'Task on dev-1', workingDir: '/work', updatedAt: 5000, createdAt: 4000 }]);
+      const synced = await inFlightSync;
+      expect(synced.runners.map((r) => r.deviceId)).toEqual(['dev-1']);
+      expect(synced.threads.map((t) => t.executorId)).toEqual(['dev-1']);
+      expect(synced.buddies.every((b) => b.executorId !== 'dev-2')).toBe(true);
+
+      await rt1.flushCache();
+      rt1.dispose();
+
+      const rt2 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt2.bootstrap();
+      const hydrated = rt2.getCachedThreads('active');
+      expect(hydrated?.runners.map((r) => r.deviceId)).toEqual(['dev-1']);
+      expect(hydrated?.threads.map((t) => t.executorId)).toEqual(['dev-1']);
+      expect(hydrated?.buddies.every((b) => b.executorId !== 'dev-2')).toBe(true);
+      rt2.dispose();
+    });
+
     it('resolves primary getRunnerMeta without waiting on slow sibling runners, loads sibling & shared catalogs via getRunnerRemoteCatalogs, and forwards agentDeviceId on createThread', async () => {
       const sharedIdb = createSharedInMemoryIdb();
       const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });

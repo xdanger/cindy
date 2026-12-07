@@ -2522,7 +2522,7 @@ export class DemoNaraRuntime {
 
     return {
       threads: all,
-      buddies,
+      buddies: buddies.filter((b) => this.runners.some((r) => r.deviceId === b.executorId)),
       counts: {
         total: all.length,
         running: all.filter((t) => t.running).length,
@@ -3791,6 +3791,7 @@ export class DemoNaraRuntime {
     for (const [key, rec] of this.records) {
       if (rec.thread.executorId === deviceId) this.records.delete(key);
     }
+    this.schedules = this.schedules.filter((s) => s.executorId !== deviceId);
   }
 
   async getRunnerMeta(

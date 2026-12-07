@@ -312,32 +312,114 @@ describe('BrowserNaraController device naming & rename', () => {
     expect(internal.presenceById.get('siena-dev')?.snap.selfName).toBe('Siena');
   });
 
-  it('deletes a device through Device Link and keeps a directory read started earlier from bringing it back', async () => {
+  type DeleteInternals = {
+    officialFetch: ReturnType<typeof vi.fn>;
+    agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> } | null;
+    presenceById: Map<string, { snap: PresenceSnapshot; epoch: number }>;
+    knownAgentNetPeers: Map<string, unknown>;
+  };
+
+  it('deletes from Device Link first, then the verified Agent-Net member, like desktop', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
-      officialFetch: ReturnType<typeof vi.fn>;
-      presenceById: Map<string, { snap: PresenceSnapshot; epoch: number }>;
+    const internal = controller as unknown as DeleteInternals;
+    const calls: string[] = [];
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [{ certificate: { deviceId: 'old-mac' } }]),
+      request: vi.fn(async (method: string, path: string) => {
+        calls.push(`agent-net ${method} ${path}`);
+        return { deviceId: 'old-mac', deleted: true };
+      }),
     };
-    let releaseList!: (value: unknown) => void;
-    internal.officialFetch = vi.fn((_service: string, _path: string, init?: { method?: string }) => {
-      if (init?.method === 'DELETE') return Promise.resolve({ deviceId: 'old-mac', deleted: true });
-      return new Promise((resolve) => {
-        releaseList = resolve;
-      });
+    internal.officialFetch = vi.fn(async (_service: string, path: string, init?: { method?: string }) => {
+      calls.push(`device-link ${init?.method} ${path}`);
+      return { deviceId: 'old-mac', deleted: true };
     });
     internal.presenceById.set('old-mac', {
       snap: makePresence({ deviceId: 'old-mac', deviceName: 'Old Mac', online: false }),
       epoch: 0,
     });
 
-    const listing = controller.listDevices();
     await expect(controller.deleteDevice(' old-mac ')).resolves.toEqual({ deviceId: 'old-mac', deleted: true });
-    expect(internal.officialFetch).toHaveBeenCalledWith(
-      'device-link',
-      '/api/device-link/devices/old-mac',
-      expect.objectContaining({ method: 'DELETE' }),
-    );
+    expect(calls).toEqual([
+      'device-link DELETE /api/device-link/devices/old-mac',
+      'agent-net DELETE /devices/old-mac',
+    ]);
     expect(internal.presenceById.has('old-mac')).toBe(false);
+  });
+
+  it('removes an Agent-Net-only device when Device Link has no row for it', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as DeleteInternals;
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [{ certificate: { deviceId: 'v2-only' } }]),
+      request: vi.fn(async () => ({ deviceId: 'v2-only', deleted: true })),
+    };
+    internal.officialFetch = vi.fn(async () => {
+      throw Object.assign(new Error('NOT_FOUND'), { status: 404, code: 'NOT_FOUND' });
+    });
+    await expect(controller.deleteDevice('v2-only')).resolves.toEqual({ deviceId: 'v2-only', deleted: true });
+    expect(internal.agentNetApi.request).toHaveBeenCalledTimes(1);
+    expect(internal.agentNetApi.request).toHaveBeenCalledWith('DELETE', '/devices/v2-only');
+  });
+
+  it('never revokes the Agent-Net member when Device Link refuses, and reports a half-finished delete', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as DeleteInternals;
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [{ certificate: { deviceId: 'siena' } }]),
+      request: vi.fn(async () => ({ deviceId: 'siena', deleted: true })),
+    };
+    internal.presenceById.set('siena', { snap: makePresence({ deviceId: 'siena', online: true }), epoch: 0 });
+
+    internal.officialFetch = vi.fn(async () => {
+      throw Object.assign(new Error('ALREADY_EXISTS: device is online'), { status: 409, code: 'ALREADY_EXISTS' });
+    });
+    await expect(controller.deleteDevice('siena')).rejects.toMatchObject({ code: 'DEVICE_ONLINE' });
+
+    internal.officialFetch = vi.fn(async () => {
+      throw Object.assign(new Error('HTTP_503'), { status: 503, code: 'HTTP_503' });
+    });
+    await expect(controller.deleteDevice('siena')).rejects.toMatchObject({ status: 503 });
+
+    internal.officialFetch = vi.fn(async () => ({ deviceId: 'siena', deleted: false }));
+    await expect(controller.deleteDevice('siena')).resolves.toEqual({ deviceId: 'siena', deleted: false });
+    expect(internal.agentNetApi.request).not.toHaveBeenCalled();
+    expect(internal.presenceById.has('siena')).toBe(true);
+
+    internal.officialFetch = vi.fn(async () => ({ deviceId: 'siena', deleted: true }));
+    internal.agentNetApi.request = vi.fn(async () => {
+      throw Object.assign(new Error('timeout'), { code: 'TIMEOUT' });
+    });
+    await expect(controller.deleteDevice('siena')).rejects.toMatchObject({ code: 'DELETE_PARTIAL' });
+  });
+
+  it('keeps a directory read started before a delete from bringing the device back', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as DeleteInternals;
+    let releaseList!: (value: unknown) => void;
+    let releaseDirectory!: (value: unknown) => void;
+    let deleting = false;
+    internal.agentNetApi = {
+      directory: vi.fn(() =>
+        deleting
+          ? Promise.resolve([{ certificate: { deviceId: 'old-mac' } }])
+          : new Promise((resolve) => {
+              releaseDirectory = resolve;
+            }),
+      ),
+      request: vi.fn(async () => ({ deviceId: 'old-mac', deleted: true })),
+    };
+    internal.officialFetch = vi.fn((_service: string, _path: string, init?: { method?: string }) => {
+      if (init?.method === 'DELETE') return Promise.resolve({ deviceId: 'old-mac', deleted: true });
+      return new Promise((resolve) => {
+        releaseList = resolve;
+      });
+    });
+
+    const listing = controller.listDevices();
+    deleting = true;
+    await expect(controller.deleteDevice('old-mac')).resolves.toEqual({ deviceId: 'old-mac', deleted: true });
+    deleting = false;
 
     releaseList({
       devices: [
@@ -345,34 +427,17 @@ describe('BrowserNaraController device naming & rename', () => {
         { deviceId: 'siena', name: 'Siena', online: true, remoteControlEnabled: true },
       ],
     });
+    releaseDirectory([{ certificate: { deviceId: 'old-mac' }, name: 'Old Mac', online: false }]);
     const devices = await listing;
     expect(devices.map((d) => d.deviceId)).toEqual(['siena']);
+    expect(internal.knownAgentNetPeers.has('old-mac')).toBe(false);
 
     // A read that starts after the delete reports whatever the server returns (e.g. the device rejoined).
+    internal.agentNetApi.directory = vi.fn(async () => []);
     internal.officialFetch = vi.fn(async () => ({
       devices: [{ deviceId: 'old-mac', name: 'Old Mac', online: true, remoteControlEnabled: true }],
     }));
     expect((await controller.listDevices()).map((d) => d.deviceId)).toEqual(['old-mac']);
-  });
-
-  it('maps a 409 delete rejection to DEVICE_ONLINE and leaves local state alone when nothing was deleted', async () => {
-    const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
-      officialFetch: ReturnType<typeof vi.fn>;
-      presenceById: Map<string, { snap: PresenceSnapshot; epoch: number }>;
-    };
-    internal.presenceById.set('siena', {
-      snap: makePresence({ deviceId: 'siena', online: true }),
-      epoch: 0,
-    });
-    internal.officialFetch = vi.fn(async () => {
-      throw Object.assign(new Error('ALREADY_EXISTS: device is online'), { status: 409, code: 'ALREADY_EXISTS' });
-    });
-    await expect(controller.deleteDevice('siena')).rejects.toMatchObject({ code: 'DEVICE_ONLINE' });
-
-    internal.officialFetch = vi.fn(async () => ({ deviceId: 'siena', deleted: false }));
-    await expect(controller.deleteDevice('siena')).resolves.toEqual({ deviceId: 'siena', deleted: false });
-    expect(internal.presenceById.has('siena')).toBe(true);
   });
 
   it('skips Agent-Net PATCH for Device Link-only devices absent from directory, and supports V2-only 404 on Device Link', async () => {

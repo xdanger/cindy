@@ -3179,6 +3179,11 @@ export class BrowserNaraController {
       });
     }
 
+    // A directory read that began before a delete must not bring the deleted device back,
+    // neither into the roster nor into peer caches such as Agent-Net certificates.
+    const deletedSinceListStart = (deviceId: string): boolean =>
+      (this.recentDeviceDeletes.get(deviceId) ?? 0) > listDeleteEpoch;
+
     const directoryConfirmed = dlResult.ok || anResult.ok;
     const allDirectoriesConfirmed = dlResult.ok && (!agentNetDirectoryExpected || anResult.ok);
 
@@ -3190,6 +3195,7 @@ export class BrowserNaraController {
     if (dlResult.ok) {
       for (const d of dlResult.devices) {
         if (!d?.deviceId) continue;
+        if (deletedSinceListStart(d.deviceId)) continue;
         if (d.deviceId === selfId) selfListedInDeviceLink = true;
         freshDirectoryIds.add(d.deviceId);
         const online = Boolean(d.online);
@@ -3262,6 +3268,7 @@ export class BrowserNaraController {
       this.lastDirectorySuccessAt = Date.now();
       for (const entry of anResult.directory) {
         const id = entry.certificate.deviceId;
+        if (deletedSinceListStart(id)) continue;
         this.knownAgentNetPeers.set(id, entry.certificate);
         freshDirectoryIds.add(id);
         const existing = byId.get(id);
@@ -3347,9 +3354,8 @@ export class BrowserNaraController {
     }
 
     if (this.deviceDeleteEpoch !== listDeleteEpoch) {
-      // A directory read that began before a delete must not bring the deleted device back.
-      for (const [id, epoch] of this.recentDeviceDeletes.entries()) {
-        if (epoch > listDeleteEpoch) byId.delete(id);
+      for (const id of byId.keys()) {
+        if (deletedSinceListStart(id)) byId.delete(id);
       }
     }
 
@@ -3568,8 +3574,9 @@ export class BrowserNaraController {
   }
 
   /**
-   * Removes an offline device from the account. The official endpoint updates both the Device-Link
-   * and Agent-Net directories; it answers 409 while the device is online.
+   * Removes an offline device from the account. Device Link and Agent-Net keep separate records, so
+   * this follows the desktop order: Device Link first (it refuses online devices with 409), then the
+   * verified Agent-Net member. An Agent-Net-only device is removed when Device Link reports 404.
    */
   async deleteDevice(
     deviceId: string,
@@ -3580,17 +3587,52 @@ export class BrowserNaraController {
     const startGen = this.startGeneration;
     const startRegion = this.auth.getRegion();
     const startUserId = this.auth.getUserId();
-    const assertCurrent = () => {
+    const assertAccountCurrent = () => {
       assertExternalCurrent?.();
-      if (
-        this.startGeneration !== startGen ||
-        this.auth.getRegion() !== startRegion ||
-        this.auth.getUserId() !== startUserId
-      ) {
+      if (this.auth.getRegion() !== startRegion || this.auth.getUserId() !== startUserId) {
         throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
       }
     };
+    const assertCurrent = () => {
+      assertAccountCurrent();
+      if (this.startGeneration !== startGen) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+
     assertCurrent();
+    let api = this.agentNetApi;
+    if (!api && !this.agentNetRefused) {
+      if (!startUserId) {
+        throw Object.assign(new Error('Agent-Net is unavailable'), { code: 'AGENT_NET_UNAVAILABLE' });
+      }
+      try {
+        const member = await this.ensureAgentNetMemberSingleFlight(startRegion, startUserId, startGen);
+        assertCurrent();
+        api = member.api;
+      } catch (error) {
+        assertCurrent();
+        throw Object.assign(new Error('Agent-Net is unavailable'), {
+          code: 'AGENT_NET_UNAVAILABLE',
+          cause: error,
+        });
+      }
+    }
+    let deleteEncryptedMember = false;
+    if (api) {
+      const directory = await api.directory(AbortSignal.timeout(DIRECTORY_FETCH_TIMEOUT_MS));
+      assertCurrent();
+      deleteEncryptedMember = directory.some((entry) => entry.certificate.deviceId === id);
+    }
+    const deleteAgentNetMember = async (): Promise<{ deviceId?: string; deleted?: boolean } | null> => {
+      const removed = (await api!.request('DELETE', `/devices/${encodeURIComponent(id)}`)) as {
+        deviceId?: string;
+        deleted?: boolean;
+      } | null;
+      assertAccountCurrent();
+      return removed;
+    };
+
     let result: { deviceId?: string; deleted?: boolean } | null;
     try {
       result = await this.officialFetch<{ deviceId?: string; deleted?: boolean }>(
@@ -3598,15 +3640,33 @@ export class BrowserNaraController {
         `/api/device-link/devices/${encodeURIComponent(id)}`,
         { method: 'DELETE', assertCurrent },
       );
+      assertAccountCurrent();
     } catch (error) {
-      if (error && typeof error === 'object' && (error as { status?: unknown }).status === 409) {
+      assertAccountCurrent();
+      const status = error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+      const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+      if (status === 409) {
         throw Object.assign(new Error('Device is online'), { code: 'DEVICE_ONLINE', cause: error });
       }
-      throw error;
+      // Agent-Net enrollment does not require a Device Link row: only its explicit absence lets the
+      // verified Agent-Net member go on its own. Denials and outages stop before revocation.
+      if (!deleteEncryptedMember || status !== 404 || code !== 'NOT_FOUND') throw error;
+      result = await deleteAgentNetMember();
+      deleteEncryptedMember = false;
     }
-    assertCurrent();
     const deleted = result?.deleted === true && (result.deviceId ?? id) === id;
     if (!deleted) return { deviceId: id, deleted: false };
+    if (deleteEncryptedMember) {
+      try {
+        await deleteAgentNetMember();
+      } catch (error) {
+        // Device Link already removed it; retrying finds Device Link at 404 and finishes Agent-Net.
+        throw Object.assign(new Error('Device removed from Device Link, but Agent-Net removal failed'), {
+          code: 'DELETE_PARTIAL',
+          cause: error,
+        });
+      }
+    }
 
     this.recentDeviceDeletes.set(id, ++this.deviceDeleteEpoch);
     this.partialV2Renames.delete(id);

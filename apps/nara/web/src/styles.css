@@ -10922,7 +10922,8 @@ a.nara-pr-pop-check:focus-visible {
   padding: 0 8px;
   border: none;
   border-radius: 6px;
-  background: var(--nara-red);
+  /* Fixed red in both themes: dark mode's lighter --nara-red is too pale behind white text. */
+  background: #dc2626;
   color: #ffffff;
   font-size: 0.6875rem;
   font-weight: 500;

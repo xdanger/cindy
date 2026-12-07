@@ -3845,7 +3845,10 @@ export function App() {
         const targetId = event.data.deviceId;
         setRunners((prev) => prev.filter((r) => r.deviceId !== targetId));
         setThreads((prev) => prev.filter((th) => th.executorId !== targetId));
-        setBuddies((prev) => prev.filter((b) => b.executorId !== targetId));
+        // Buddies merged across devices carry the primary device's id, so rebuild them from the
+        // remaining per-device profiles instead of filtering the merged list.
+        const cachedBuddies = api.getCachedThreads(statusModeRef.current)?.buddies;
+        setBuddies((prev) => cachedBuddies ?? prev.filter((b) => b.executorId !== targetId));
         setSchedules((prev) => prev.filter((s) => s.executorId !== targetId));
         return;
       }

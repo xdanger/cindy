@@ -84,6 +84,8 @@ function mapDeleteErrorKey(error: unknown): string {
   if (error && typeof error === 'object') {
     const err = error as { code?: unknown; status?: unknown };
     if (err.code === 'DEVICE_ONLINE') return 'status.devices.deleteErrOnline';
+    if (err.code === 'DELETE_PARTIAL') return 'status.devices.deleteErrPartial';
+    if (err.code === 'AGENT_NET_UNAVAILABLE') return 'status.devices.renameErrAgentNetUnavailable';
     if (err.code === 'STANDBY_TAB') return 'status.devices.deleteErrStandby';
     if (err.code === 'SESSION_CHANGED') return 'status.devices.renameErrSessionChanged';
     if (err.code === 'UNAUTHORIZED' || err.status === 401) return 'status.devices.renameErrUnauthorized';
@@ -199,8 +201,20 @@ export function StatusView({
     setDeleteError(null);
   };
 
+  // A device that comes online (or leaves the list) while its delete is pending can't be deleted.
+  const confirmingDeleteRunner = confirmingDeleteId
+    ? runners.find((r) => r.deviceId === confirmingDeleteId)
+    : undefined;
+  const confirmingDeleteEligible = Boolean(confirmingDeleteRunner && !confirmingDeleteRunner.online);
+  useEffect(() => {
+    if (confirmingDeleteId && !confirmingDeleteEligible && !deleting) {
+      setConfirmingDeleteId(null);
+      setDeleteError(null);
+    }
+  }, [confirmingDeleteId, confirmingDeleteEligible, deleting]);
+
   const commitDelete = async (runner: RunnerDevice) => {
-    if (deleting) return;
+    if (deleting || runner.online) return;
     setDeleting(true);
     setDeleteError(null);
     try {
@@ -587,7 +601,8 @@ export function StatusView({
                     <div className="nara-device-card-grid">
                       {group.items.map((r) => {
                         const isEditing = editingDeviceId === r.deviceId;
-                        const isConfirmingDelete = !isEditing && confirmingDeleteId === r.deviceId;
+                        const isConfirmingDelete =
+                          !isEditing && confirmingDeleteId === r.deviceId && (!r.online || deleting);
                         const isControllable = r.online && r.remoteControlEnabled;
                         const pKey = platformLabelKey(r.platform);
                         const platformLabel = pKey
@@ -658,7 +673,11 @@ export function StatusView({
                                     disabled={deleting}
                                     aria-busy={deleting}
                                     onClick={() => void commitDelete(r)}
-                                    title={t('status.devices.deleteHint')}
+                                    title={t(
+                                      r.deviceId.startsWith('cloud-device-')
+                                        ? 'status.devices.deleteHintCloud'
+                                        : 'status.devices.deleteHint',
+                                    )}
                                   >
                                     {t('status.devices.deleteConfirm')}
                                   </button>
