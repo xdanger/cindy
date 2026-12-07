@@ -1,17 +1,17 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  CRYSTAL_REST_FRAME,
+  CRYSTAL_REST_EDGES,
   CRYSTAL_VIEW_BOX,
-  crystalFrame,
+  crystalEdges,
   crystalPoseAt,
   crystalRestMarkup,
   restingCrystal,
   turnCrystal,
-  type CrystalFrame,
+  type CrystalEdge,
   type CrystalMotion,
 } from '../threadCrystal';
 
-/** A crystal this small moves well under a pixel per frame, so half the display rate is enough. */
+/** An icon this small moves well under a pixel per frame, so half the display rate is enough. */
 const FRAME_MS = 1000 / 30;
 
 type Painter = (now: number) => void;
@@ -44,7 +44,7 @@ function stopPainting(paint: Painter) {
 }
 
 /**
- * Only a crystal on screen is worth a frame; one observer watches them all. Where there is no
+ * Only an icon on screen is worth a frame; one observer watches them all. Where there is no
  * observer there is no screen either, so nothing turns.
  */
 const visibilityListeners = new WeakMap<Element, (visible: boolean) => void>();
@@ -77,11 +77,10 @@ function prefersReducedMotion() {
 
 const ENDS = ['x1', 'y1', 'x2', 'y2'] as const;
 
-function drawFrame(svg: SVGSVGElement, frame: CrystalFrame) {
+function drawEdges(svg: SVGSVGElement, edges: readonly CrystalEdge[]) {
   const fades = svg.querySelectorAll('linearGradient');
   const lines = svg.querySelectorAll('line');
-  const polygons = svg.querySelectorAll('polygon');
-  frame.edges.forEach((edge, i) => {
+  edges.forEach((edge, i) => {
     const fade = fades[i];
     const line = lines[i];
     if (!fade || !line) return;
@@ -93,12 +92,6 @@ function drawFrame(svg: SVGSVGElement, frame: CrystalFrame) {
     line.setAttribute('stroke-width', String(edge.width));
     fade.children[0]?.setAttribute('stop-opacity', String(edge.opacity1));
     fade.children[1]?.setAttribute('stop-opacity', String(edge.opacity2));
-  });
-  frame.facets.forEach((facet, i) => {
-    const polygon = polygons[i];
-    if (!polygon) return;
-    if (facet.opacity > 0) polygon.setAttribute('points', facet.points);
-    polygon.setAttribute('fill-opacity', String(facet.opacity));
   });
 }
 
@@ -149,7 +142,7 @@ export function ThreadCrystal({ running = false, size = 16 }: { running?: boolea
   );
 }
 
-/** The crystal as edges that can move. Mounted only from when it starts turning until it is back at rest. */
+/** The icon as edges that can move. Mounted only from when it starts turning until it is back at rest. */
 function TurningCrystal({
   turning,
   size,
@@ -180,12 +173,12 @@ function TurningCrystal({
       const next = crystalPoseAt(motionRef.current, now);
       motionRef.current = next.motion;
       if (next.motion.phase === 'rest') {
-        drawFrame(svg, CRYSTAL_REST_FRAME);
+        drawEdges(svg, CRYSTAL_REST_EDGES);
         stopPainting(paint);
         onRestRef.current();
         return;
       }
-      drawFrame(svg, crystalFrame(next.yaw, next.calm));
+      drawEdges(svg, crystalEdges(next.turn, next.calm));
     });
     motionRef.current =
       firstRun && midTurn && turning
@@ -228,7 +221,7 @@ function TurningCrystal({
       aria-hidden="true"
     >
       <defs>
-        {CRYSTAL_REST_FRAME.edges.map((edge, index) => (
+        {CRYSTAL_REST_EDGES.map((edge, index) => (
           <linearGradient
             key={index}
             id={`${fadeId}-${index}`}
@@ -243,10 +236,7 @@ function TurningCrystal({
           </linearGradient>
         ))}
       </defs>
-      {CRYSTAL_REST_FRAME.facets.map((facet, index) => (
-        <polygon key={index} points={facet.points} fillOpacity={facet.opacity} />
-      ))}
-      {CRYSTAL_REST_FRAME.edges.map((edge, index) => (
+      {CRYSTAL_REST_EDGES.map((edge, index) => (
         <line
           key={index}
           x1={edge.x1}

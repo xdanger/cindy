@@ -2209,8 +2209,7 @@ button:disabled {
   transition: color 0.3s ease;
 }
 
-/* The thread icon: a hollow frame of edges, each fading toward its far end, over facets that
-   only show as a faint sheen while it turns. */
+/* The thread icon: a hollow frame of edges, each fading toward its far end. */
 .nara-thread-crystal {
   display: block;
   flex-shrink: 0;
@@ -2237,10 +2236,6 @@ button:disabled {
 
 .nara-thread-crystal stop {
   stop-color: currentColor;
-}
-
-.nara-thread-crystal polygon {
-  fill: currentColor;
 }
 
 .nara-thread-glyph {
