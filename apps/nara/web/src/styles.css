@@ -2206,6 +2206,40 @@ button:disabled {
   justify-content: center;
   flex-shrink: 0;
   color: var(--nara-fg-muted);
+  transition: color 0.3s ease;
+}
+
+/* The thread icon. Each facet is one polygon whose opacity is how much light it catches; the
+   hairline stroke overlaps its neighbors so the edges between facets read as polished. */
+.nara-thread-crystal {
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.nara-thread-crystal polygon {
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 0.3;
+  stroke-linejoin: round;
+}
+
+.nara-thread-glyph {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  transition: color 0.3s ease;
+}
+
+.nara-thread-glyph.running {
+  color: var(--nara-green);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-thread-icon-wrap,
+  .nara-thread-glyph {
+    transition: none;
+  }
 }
 
 .nara-thread-icon-wrap.running {
@@ -2230,14 +2264,6 @@ button:disabled {
   border: 1.5px solid var(--nara-shell);
 }
 
-.nara-thread-badge-dot.needs {
-  background: var(--nara-blue);
-}
-
-.nara-thread-badge-dot.running {
-  background: var(--nara-green);
-}
-
 .nara-thread-body {
   flex: 1;
   min-width: 0;
@@ -2257,6 +2283,10 @@ button:disabled {
 
 .nara-thread-row.active .nara-thread-title {
   font-weight: 500;
+}
+
+.nara-thread-row.needs-you .nara-thread-title {
+  font-weight: 650;
 }
 
 .nara-thread-title[data-tag-color] {

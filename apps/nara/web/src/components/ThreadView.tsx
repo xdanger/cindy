@@ -21,7 +21,6 @@ import {
   ChevronDown,
   Clock,
   CornerDownRight,
-  Diamond,
   FileText,
   FolderClosed,
   FolderOpen,
@@ -113,6 +112,7 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
 } from '../types';
+import { ThreadCrystal } from './ThreadCrystal';
 import { ThreadSchedulePopover } from './ThreadSchedulePopover';
 import { DeviceStatusPopover } from './DeviceStatusPopover';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
@@ -4417,11 +4417,9 @@ export function ThreadView({
           onKeyDown={(e) => handleTabKeyDown(e, THREAD_CHAT_TAB_ID)}
           title={formatThreadDisplayTitle(activeThread.title, t)}
         >
-          {activeThread.running ? (
-            <span className="nara-working-light" aria-hidden="true" />
-          ) : (
-            <Diamond size={12} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
-          )}
+          <span className={`nara-thread-glyph ${activeThread.running ? 'running' : ''}`}>
+            <ThreadCrystal running={activeThread.running} size={14} />
+          </span>
           <span className="nara-tab-title">{formatThreadDisplayTitle(activeThread.title, t)}</span>
           {activeThread.needsYou && <span className="nara-needs-dot" />}
         </button>
@@ -4638,12 +4636,10 @@ export function ThreadView({
           <header className="nara-mobile-topbar">
             <div className="nara-mobile-topbar-left">
               {leadingControl}
-              <span className="nara-mobile-topbar-glyph" aria-hidden="true">
-                {activeThread.running ? (
-                  <span className="nara-working-light" />
-                ) : (
-                  <Diamond size={14} style={{ color: 'var(--nara-fg-secondary)' }} />
-                )}
+              <span
+                className={`nara-mobile-topbar-glyph nara-thread-glyph ${activeThread.running ? 'running' : ''}`}
+              >
+                <ThreadCrystal running={activeThread.running} />
               </span>
               <h1 className="nara-mobile-topbar-title" title={formatThreadDisplayTitle(activeThread.title, t)}>
                 {formatThreadDisplayTitle(activeThread.title, t)}

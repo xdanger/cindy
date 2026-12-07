@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useRef, type ReactNode } from 'react';
-import { ChevronRight, Diamond, Loader2, Pencil, WifiOff } from 'lucide-react';
+import { ChevronRight, Loader2, Pencil, WifiOff } from 'lucide-react';
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import type { ComposerSendMode } from '../shortcuts';
 import { formatThreadDisplayTitle, useI18n } from '../i18n';
@@ -15,6 +15,7 @@ import type { StatusTab, ThreadUrlAnchorContext } from '../router';
 import type { RunnerDevice, UnifiedThread } from '../types';
 import { useWorkerThreadSession } from '../useWorkerThreadSession';
 import { useModalFocusScope } from './ThreadActionModals';
+import { ThreadCrystal } from './ThreadCrystal';
 import { ThreadView } from './ThreadView';
 
 function OrcaConfirmDialog({
@@ -236,7 +237,7 @@ export function OrcaWorkerPane({
         title={leadTitle}
         aria-label={leadTitle}
       >
-        <Diamond size={12} aria-hidden="true" />
+        <ThreadCrystal size={14} />
         <span className="nara-orca-crumb-title">{leadTitle}</span>
       </button>
       <ChevronRight size={12} className="nara-orca-crumb-sep" aria-hidden="true" />
