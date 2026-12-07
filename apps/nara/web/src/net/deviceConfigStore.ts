@@ -1127,6 +1127,8 @@ export class DeviceConfigSyncStore {
   ): boolean {
     return (
       this.deps.getScopeGeneration() === startGen &&
+      // A device forgotten after deletion must not be refilled by a read that started earlier.
+      this.devices.get(state.deviceId) === state &&
       state.linkEpoch === startLinkEpoch &&
       this.getDomainVersion(state, domain) === startDomainVersion
     );
