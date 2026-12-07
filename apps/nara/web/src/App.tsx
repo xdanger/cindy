@@ -333,6 +333,7 @@ import {
   resolveThreadsSyncOutcome,
   shouldSkipScheduledThreadsSync,
   shouldSyncOnAuthEvent,
+  shouldSyncOnLinkClosed,
   type HeartbeatBackoffState,
   type SyncDiagnosticsState,
 } from './syncDiagnostics';
@@ -4199,7 +4200,12 @@ export function App() {
       }
 
       if (event.type === 'link-closed') {
-        const info = event.data as { deviceId?: string } | undefined;
+        const info = event.data as { deviceId?: string; payload?: { reason?: unknown } } | undefined;
+        const closeReason =
+          typeof info?.payload?.reason === 'string' && info.payload.reason.length > 0
+            ? info.payload.reason
+            : undefined;
+        const shouldResync = shouldSyncOnLinkClosed(info?.payload);
         if (info?.deviceId) {
           setRunners((prev) =>
             prev.map((r) =>
@@ -4213,10 +4219,14 @@ export function App() {
             at: Date.now(),
             deviceId: info?.deviceId ?? 'unknown',
             channel: 'link-closed',
-            detail: 're-syncing runners',
+            detail: closeReason ?? '—',
           }),
         );
-        scheduleThreadsSync('event:link-closed', false, info?.deviceId ? [info.deviceId] : null);
+        if (shouldResync) {
+          scheduleThreadsSync('event:link-closed', false, info?.deviceId ? [info.deviceId] : null);
+        } else if (info?.deviceId) {
+          syncSchedulerRef.current?.cancelPendingLinkClosedForRunner(info.deviceId);
+        }
         return;
       }
 

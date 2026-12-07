@@ -13,6 +13,7 @@ import {
   resolveThreadsSyncOutcome,
   shouldSkipScheduledThreadsSync,
   shouldSyncOnAuthEvent,
+  shouldSyncOnLinkClosed,
 } from './syncDiagnostics';
 
 describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
@@ -949,5 +950,152 @@ describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
     expect(dispatches[3]).toEqual({ reason: 'heartbeat:30s', heartbeatOnly: false });
 
     scheduler.dispose();
+  });
+
+  // Basis: Production 2026-12-07T06:13:44.837Z (`735a021d66`, `SYNC_TIMEOUT`, `durationMs=30004`,
+  //   `reason="event:link-closed"`): Desktop sent `link-close({ reason: 'shutdown' })` during app
+  //   quit and `App.tsx` unconditionally scheduled `event:link-closed`, dialing back into the
+  //   shutting-down Desktop.
+  // Coverage gap: prior tests did not gate `event:link-closed` re-sync on `transport-timeout`
+  //   per the canonical `packages/device-link/src/protocol.ts` permanent-vs-transient contract.
+  // Minimal failing input: `link-closed` payloads with `reason` in `'shutdown' | 'toggle-off' |
+  //   'revoked' | 'user' | 'unknown' | undefined` vs `'transport-timeout'`.
+  // Tier: unit
+  it('only triggers link-closed re-sync for recoverable transport-timeout resets', async () => {
+    expect(shouldSyncOnLinkClosed({ reason: 'transport-timeout' })).toBe(true);
+
+    for (const payload of [
+      { reason: 'shutdown' },
+      { reason: 'toggle-off' },
+      { reason: 'revoked' },
+      { reason: 'user' },
+      { reason: 'future-unknown-reason' },
+      {},
+      undefined,
+      null,
+      'transport-timeout',
+    ]) {
+      expect(shouldSyncOnLinkClosed(payload)).toBe(false);
+    }
+
+    // Permanent close arriving during the debounce window (or while queued behind an in-flight
+    // sync) must cancel a pending `event:link-closed` target for that runner without dropping
+    // other runners or non-link-closed work, and must recompute reason and dispatch guards.
+    const runs: Array<{
+      reason: string;
+      runnerIds?: string[] | null;
+      meta?: { visibleOnly: boolean; requirePrimaryOnline: boolean; heartbeatOnly: boolean };
+    }> = [];
+    const queueEvents: Array<string | null> = [];
+    const scheduler = new CoalescedSyncScheduler({
+      debounceMs: 180,
+      run: async (reason, runnerIds, meta) => {
+        runs.push({ reason, runnerIds, meta });
+      },
+      onQueueChange: (q) => queueEvents.push(q),
+    });
+
+    // 1. Single debounced `event:link-closed` cancelled by permanent close -> never runs.
+    scheduler.request('event:link-closed', false, ['dev-a']);
+    expect(scheduler.cancelPendingLinkClosedForRunner('dev-a')).toBe(true);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(runs).toEqual([]);
+    expect(queueEvents.at(-1)).toBeNull();
+
+    // 2. Coalesced `event:link-closed` for dev-a + push for dev-b -> cancelling dev-a leaves dev-b.
+    scheduler.request('event:link-closed', false, ['dev-a']);
+    scheduler.request('push:local-db:sessions:patched', false, ['dev-b']);
+    expect(scheduler.cancelPendingLinkClosedForRunner('dev-a')).toBe(true);
+    expect(scheduler.cancelPendingLinkClosedForRunner('dev-b')).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(runs).toEqual([
+      {
+        reason: 'push:local-db:sessions:patched',
+        runnerIds: ['dev-b'],
+        meta: { visibleOnly: true, requirePrimaryOnline: false, heartbeatOnly: false },
+      },
+    ]);
+
+    // 2b. Reverse ordering: push for dev-b followed by `event:link-closed` for dev-a, then
+    //     permanent close for dev-a -> restores the surviving push reason in queue and run history.
+    runs.length = 0;
+    queueEvents.length = 0;
+    scheduler.request('push:local-db:sessions:patched', false, ['dev-b']);
+    scheduler.request('event:link-closed', false, ['dev-a']);
+    expect(queueEvents.at(-1)).toBe('event:link-closed');
+    expect(scheduler.cancelPendingLinkClosedForRunner('dev-a')).toBe(true);
+    expect(queueEvents.at(-1)).toBe('push:local-db:sessions:patched');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(runs).toEqual([
+      {
+        reason: 'push:local-db:sessions:patched',
+        runnerIds: ['dev-b'],
+        meta: { visibleOnly: true, requirePrimaryOnline: false, heartbeatOnly: false },
+      },
+    ]);
+
+    // 2c. Guard restoration: `suspend-wake` for dev-b + `event:link-closed` for dev-a, then
+    //     cancel dev-a -> restores `requirePrimaryOnline: true` on the surviving `suspend-wake`.
+    runs.length = 0;
+    queueEvents.length = 0;
+    scheduler.request('suspend-wake', false, ['dev-b']);
+    scheduler.request('event:link-closed', false, ['dev-a']);
+    expect(scheduler.cancelPendingLinkClosedForRunner('dev-a')).toBe(true);
+    expect(queueEvents.at(-1)).toBe('suspend-wake');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(runs).toEqual([
+      {
+        reason: 'suspend-wake',
+        runnerIds: ['dev-b'],
+        meta: { visibleOnly: true, requirePrimaryOnline: true, heartbeatOnly: false },
+      },
+    ]);
+
+    // 2d. Global heartbeat preservation: global `heartbeat:30s` + `event:link-closed` for dev-a,
+    //     then cancel dev-a -> keeps the global heartbeat with `heartbeatOnly: true`.
+    runs.length = 0;
+    queueEvents.length = 0;
+    scheduler.request('heartbeat:30s');
+    scheduler.request('event:link-closed', false, ['dev-a']);
+    expect(queueEvents.at(-1)).toBe('event:link-closed');
+    expect(scheduler.cancelPendingLinkClosedForRunner('dev-a')).toBe(true);
+    expect(queueEvents.at(-1)).toBe('heartbeat:30s');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(runs).toEqual([
+      {
+        reason: 'heartbeat:30s',
+        runnerIds: null,
+        meta: { visibleOnly: false, requirePrimaryOnline: false, heartbeatOnly: true },
+      },
+    ]);
+
+    // 3. Queued behind an in-flight sync: cancelling before flush prevents trailing reconnect.
+    let releaseBusy!: () => void;
+    const busyRuns: Array<{ reason: string; runnerIds?: string[] | null }> = [];
+    const busyScheduler = new CoalescedSyncScheduler({
+      debounceMs: 180,
+      run: async (reason, runnerIds) => {
+        busyRuns.push({ reason, runnerIds });
+        if (busyRuns.length === 1) {
+          await new Promise<void>((resolve) => {
+            releaseBusy = resolve;
+          });
+        }
+      },
+    });
+    busyScheduler.request('heartbeat:30s', true);
+    busyScheduler.request('event:link-closed', false, ['dev-a']);
+    busyScheduler.request('event:link-closed', false, ['dev-b']);
+    expect(busyScheduler.cancelPendingLinkClosedForRunner('dev-a')).toBe(true);
+    releaseBusy();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(busyRuns).toEqual([
+      { reason: 'heartbeat:30s', runnerIds: null },
+      { reason: 'event:link-closed', runnerIds: ['dev-b'] },
+    ]);
+
+    scheduler.dispose();
+    busyScheduler.dispose();
   });
 });
