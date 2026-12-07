@@ -2622,6 +2622,36 @@ export class BrowserThreadAggregator {
     }
   }
 
+  /** Forgets every thread, buddy, and per-runner cache of a device deleted from the account. */
+  removeRunner(deviceId: string): void {
+    if (this.lastDirectorySnapshot) {
+      this.lastDirectorySnapshot.runners = this.lastDirectorySnapshot.runners.filter(
+        (runner) => runner.deviceId !== deviceId,
+      );
+    }
+    for (const [key, thread] of this.cache) {
+      if (thread.executorId === deviceId) {
+        this.cache.delete(key);
+        this.liveInteractions.delete(key);
+      }
+    }
+    for (const [key, buddy] of this.buddyCache) {
+      if (buddy.executorId === deviceId) this.buddyCache.delete(key);
+    }
+    for (const map of [
+      this.runnerBackoff,
+      this.runnerMetaBackoff,
+      this.runnerMetaFreshUntil,
+      this.runnerMetaVersion,
+      this.lastConnectable,
+      this.runnerAliasesCache,
+      this.runnerRecentWorkdirsCache,
+      this.runnerMaxSyncedLimit,
+    ] as Map<string, unknown>[]) {
+      map.delete(deviceId);
+    }
+  }
+
   applyLocalThreadPatch(
     threadId: string,
     patch: {

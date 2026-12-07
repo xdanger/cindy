@@ -477,6 +477,8 @@ export class BrowserNaraController {
   private statusOnlineEpoch = 0;
   private deviceRenameEpoch = 0;
   private readonly recentDeviceRenames = new Map<string, { name: string; epoch: number }>();
+  private deviceDeleteEpoch = 0;
+  private readonly recentDeviceDeletes = new Map<string, number>();
   private readonly latestSeenAtByDevice = new Map<string, number>();
   private readonly filePeerCaps = new Map<
     string,
@@ -3009,6 +3011,7 @@ export class BrowserNaraController {
     this.latestSeenAtByDevice.clear();
     this.partialV2Renames.clear();
     this.recentDeviceRenames.clear();
+    this.recentDeviceDeletes.clear();
     this.connectedAt.clear();
     this.peerConnectionId.clear();
     this.disconnectedAgentNetPeers.clear();
@@ -3106,6 +3109,7 @@ export class BrowserNaraController {
     const listConnEpoch = this.routedClient?.getConnectionEpoch?.() ?? null;
     const listPartialRenameEpoch = this.partialV2RenameEpoch;
     const listRenameEpoch = this.deviceRenameEpoch;
+    const listDeleteEpoch = this.deviceDeleteEpoch;
 
     // Fetch official Device-Link directory and Agent-Net signed directory in parallel
     // to avoid paying two sequential cross-border RTTs on every sync.
@@ -3342,6 +3346,13 @@ export class BrowserNaraController {
       }
     }
 
+    if (this.deviceDeleteEpoch !== listDeleteEpoch) {
+      // A directory read that began before a delete must not bring the deleted device back.
+      for (const [id, epoch] of this.recentDeviceDeletes.entries()) {
+        if (epoch > listDeleteEpoch) byId.delete(id);
+      }
+    }
+
     const devices = [...byId.values()]
       .filter((d) => !d.isSelf)
       .sort(
@@ -3554,6 +3565,61 @@ export class BrowserNaraController {
     }
 
     return { deviceId: id, name: resolvedName };
+  }
+
+  /**
+   * Removes an offline device from the account. The official endpoint updates both the Device-Link
+   * and Agent-Net directories; it answers 409 while the device is online.
+   */
+  async deleteDevice(
+    deviceId: string,
+    assertExternalCurrent?: () => void,
+  ): Promise<{ deviceId: string; deleted: boolean }> {
+    const id = deviceId.trim();
+    if (!id) throw Object.assign(new Error('deviceId is required'), { code: 'INVALID_PARAMS' });
+    const startGen = this.startGeneration;
+    const startRegion = this.auth.getRegion();
+    const startUserId = this.auth.getUserId();
+    const assertCurrent = () => {
+      assertExternalCurrent?.();
+      if (
+        this.startGeneration !== startGen ||
+        this.auth.getRegion() !== startRegion ||
+        this.auth.getUserId() !== startUserId
+      ) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+    assertCurrent();
+    let result: { deviceId?: string; deleted?: boolean } | null;
+    try {
+      result = await this.officialFetch<{ deviceId?: string; deleted?: boolean }>(
+        'device-link',
+        `/api/device-link/devices/${encodeURIComponent(id)}`,
+        { method: 'DELETE', assertCurrent },
+      );
+    } catch (error) {
+      if (error && typeof error === 'object' && (error as { status?: unknown }).status === 409) {
+        throw Object.assign(new Error('Device is online'), { code: 'DEVICE_ONLINE', cause: error });
+      }
+      throw error;
+    }
+    assertCurrent();
+    const deleted = result?.deleted === true && (result.deviceId ?? id) === id;
+    if (!deleted) return { deviceId: id, deleted: false };
+
+    this.recentDeviceDeletes.set(id, ++this.deviceDeleteEpoch);
+    this.partialV2Renames.delete(id);
+    this.recentDeviceRenames.delete(id);
+    this.presenceById.delete(id);
+    this.knownAgentNetPeers.delete(id);
+    if (this.lastDirectorySnapshot) {
+      this.lastDirectorySnapshot.runners = this.lastDirectorySnapshot.runners.filter(
+        (runner) => runner.deviceId !== id,
+      );
+    }
+    await this.closeDevice(id);
+    return { deviceId: id, deleted: true };
   }
 
   private requireClient(): PeerLinks {

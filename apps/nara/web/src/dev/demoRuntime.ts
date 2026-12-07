@@ -2000,6 +2000,8 @@ export class DemoNaraRuntime {
     } else if (ev.type === 'auth') {
       this.authenticated = ev.data.authenticated;
       this.region = ev.data.region;
+    } else if (ev.type === 'runner-removed') {
+      this.forgetRunner(ev.data.deviceId);
     } else if (ev.type === 'runner-renamed') {
       const target = this.runners.find((r) => r.deviceId === ev.data.deviceId);
       if (target) target.name = ev.data.name;
@@ -2196,6 +2198,8 @@ export class DemoNaraRuntime {
         return this.listRunners();
       case 'renameRunner':
         return this.renameRunner(args[0] as string, args[1] as string);
+      case 'deleteRunner':
+        return this.deleteRunner(args[0] as string);
       case 'rejoinDevice':
         return this.rejoinDevice();
       case 'getRunnerMeta':
@@ -3767,6 +3771,26 @@ export class DemoNaraRuntime {
     }
     this.emit({ type: 'runner-renamed', data: { deviceId, name: trimmed } });
     return { deviceId, name: trimmed };
+  }
+
+  async deleteRunner(deviceId: string): Promise<{ deviceId: string; deleted: boolean }> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('deleteRunner', [deviceId]);
+    }
+    const runner = this.runners.find((r) => r.deviceId === deviceId);
+    if (!runner) throw Object.assign(new Error('Device not found'), { code: 'NOT_FOUND', status: 404 });
+    if (runner.online) throw Object.assign(new Error('Device is online'), { code: 'DEVICE_ONLINE' });
+    this.forgetRunner(deviceId);
+    this.emit({ type: 'runner-removed', data: { deviceId } });
+    return { deviceId, deleted: true };
+  }
+
+  private forgetRunner(deviceId: string): void {
+    const index = this.runners.findIndex((r) => r.deviceId === deviceId);
+    if (index >= 0) this.runners.splice(index, 1);
+    for (const [key, rec] of this.records) {
+      if (rec.thread.executorId === deviceId) this.records.delete(key);
+    }
   }
 
   async getRunnerMeta(

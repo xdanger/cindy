@@ -421,6 +421,72 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(aliasCalls).toBe(2);
   });
 
+  it('removeRunner drops only the deleted device’s threads and buddies', () => {
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => []),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async () => []),
+    };
+    const agg = new BrowserThreadAggregator(controller, () => 10_000);
+    const thread = (executorId: string, sessionId: string) => ({
+      id: `${executorId}::${sessionId}`,
+      sessionId,
+      executorId,
+      executorName: executorId,
+      executorOnline: false,
+      title: sessionId,
+      preview: '',
+      workingDir: null,
+      projectDir: null,
+      projectName: null,
+      agentKind: 'claude-code',
+      model: null,
+      status: 'active' as const,
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none' as const,
+      pendingInteractionCount: 0,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+    });
+    const buddy = (executorId: string) => ({
+      id: `${executorId}::cindy-default`,
+      botId: 'cindy-default',
+      templateId: 'cindy',
+      executorId,
+      executorName: executorId,
+      executorOnline: false,
+      name: `Cindy on ${executorId}`,
+      description: null,
+      avatar: null,
+      avatarColor: null,
+      status: 'active',
+      canonicalSessionId: 'sess-cindy',
+      canonicalThreadId: `${executorId}::sess-cindy`,
+      sessionIds: ['sess-cindy'],
+      lastActivityAt: 2_000,
+      running: false,
+      needsYou: false,
+    });
+    agg.hydrateFromCache({
+      threads: [thread('old-mac', 's1'), thread('old-mac', 's2'), thread('siena', 's3')],
+      runnerMeta: [
+        { deviceId: 'old-mac', buddies: [buddy('old-mac')] },
+        { deviceId: 'siena', buddies: [buddy('siena')] },
+      ],
+    } as never);
+    expect(agg.getCachedSnapshot('active')).toHaveLength(3);
+    expect(agg.getCachedBuddies('old-mac')).toHaveLength(1);
+
+    agg.removeRunner('old-mac');
+
+    expect(agg.getCachedSnapshot('active').map((t) => t.id)).toEqual(['siena::s3']);
+    expect(agg.getCachedBuddies('old-mac')).toHaveLength(0);
+    expect(agg.getCachedBuddies('siena')).toHaveLength(1);
+  });
+
   // Basis: Phase 1 IndexedDB SWR cache hydration for BrowserThreadAggregator — instant display,
   // revalidation past 2-min TTL / push epochs, and non-clobbering of fresher live syncs or pushes.
   // Coverage gap: prior tests only exercised live syncAll(), not hydrateFromCache() / exportRunnerMeta().
