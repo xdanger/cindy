@@ -11,7 +11,13 @@ import {
   overlayPresenceOnDirectory,
 } from './browserController';
 import { createBrowserTransportModeProof, deriveIdentityFromSeed, signText } from './browserCrypto';
-import { buildRemoteThumbCacheKey, remoteMediaCache } from './browserMedia';
+import {
+  buildRemoteThumbCacheKey,
+  computeOfficialAgentNetSlot,
+  remoteMediaCache,
+  uploadBrowserEncryptedMedia,
+  type EncryptedMediaApiPort,
+} from './browserMedia';
 import { createBrowserCoreTransport } from './browserTransport';
 import { BrowserThreadAggregator } from './threads';
 
@@ -2984,6 +2990,421 @@ describe('BrowserNaraController device naming & rename', () => {
       await new Promise((r) => setTimeout(r, 0));
       expect(deletedMedia).toContain('/media/00000000-0000-4000-8000-000000000099');
     } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  it('caps filePeer stream-read pipelining on relay paths and recovers INVOKE_TIMEOUT / BACKPRESSURE via encrypted upload fallback', async () => {
+    const { controller } = makeControllerHarness();
+    const primaryConn = { id: 'primary-conn' };
+    const legacyConn = { id: 'legacy-conn' };
+    let currentPath: 'direct' | 'relay' = 'relay';
+    let hasEncryptedClient = true;
+    const browserIdentity = deriveIdentityFromSeed(
+      'fp-fallback-browser',
+      toBase64Url(new Uint8Array(32).fill(17)),
+      'self-browser',
+    );
+    const desktopIdentity = deriveIdentityFromSeed(
+      'fp-fallback-desktop',
+      toBase64Url(new Uint8Array(32).fill(29)),
+      'desktop-host',
+    );
+    const encryptedObjects = new Map<string, { size: number; data: Uint8Array; written: number }>();
+    let mediaSeq = 1;
+    const encryptedApi: EncryptedMediaApiPort = {
+      certificate: { networkId: 'account:fp-test' },
+      async createMedia(_recipient, size) {
+        const id = `00000000-0000-4000-8000-${String(mediaSeq++).padStart(12, '0')}`;
+        encryptedObjects.set(id, { size, data: new Uint8Array(size), written: 0 });
+        return { id, chunkBytes: 2 * 1024 * 1024 };
+      },
+      async putMediaChunk(id, offset, body) {
+        const entry = encryptedObjects.get(id);
+        if (!entry) throw new Error('NOT_FOUND');
+        entry.data.set(body, offset);
+        entry.written += body.byteLength;
+        return { received: entry.written, complete: entry.written === entry.size };
+      },
+      async withMediaResponse(id, range, consume) {
+        const entry = encryptedObjects.get(id);
+        if (!entry) throw Object.assign(new Error('NOT_FOUND'), { status: 404 });
+        const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+        if (!match) throw new Error('BAD_RANGE');
+        const start = Number(match[1]);
+        const end = Number(match[2]);
+        const response = new Response(entry.data.slice(start, end + 1), {
+          status: 206,
+          headers: {
+            'content-range': `bytes ${start}-${end}/${entry.size}`,
+            'content-type': 'application/octet-stream',
+          },
+        });
+        return consume(response);
+      },
+      async request() {
+        return { deleted: true } as never;
+      },
+    };
+    const internal = controller as unknown as {
+      primaryEncrypted: boolean;
+      agentNetApi: EncryptedMediaApiPort | null;
+      agentNetIdentity: typeof browserIdentity | null;
+      agentNetSocket: {
+        knowsPeer: (id: string) => boolean;
+        supports: (id: string) => boolean;
+        pathTo: (id: string) => 'direct' | 'relay' | null;
+        peerSnapshot: ReturnType<typeof vi.fn>;
+      } | null;
+      sessionLinks: {
+        ownsOutbound: (id: string) => boolean;
+        available: (id: string) => boolean;
+        sessionStreamId: (id: string) => string;
+        invoke: ReturnType<typeof vi.fn>;
+      } | null;
+      routedClient: {
+        isLinkReady: (id: string) => boolean;
+        needsLinkRecovery: (id: string) => boolean;
+        getReliableSendQueueDepth: (id: string) => number;
+        connectionFor: (id: string) => unknown;
+        legacyConnection: () => unknown;
+      };
+    };
+    const syncEncryptedClient = () => {
+      internal.agentNetApi = hasEncryptedClient ? encryptedApi : null;
+      internal.agentNetIdentity = hasEncryptedClient ? browserIdentity : null;
+    };
+    internal.primaryEncrypted = true;
+    syncEncryptedClient();
+    const peerSnapshotSpy = vi.fn(() => ({ path: currentPath }));
+    internal.agentNetSocket = {
+      knowsPeer: () => true,
+      supports: () => true,
+      pathTo: () => currentPath,
+      peerSnapshot: peerSnapshotSpy,
+    };
+
+    const sessionInvoke = vi.fn();
+    internal.sessionLinks = {
+      ownsOutbound: () => true,
+      available: () => true,
+      sessionStreamId: () => 'stream-fp-1',
+      invoke: sessionInvoke,
+    };
+    internal.routedClient = {
+      isLinkReady: () => true,
+      needsLinkRecovery: () => false,
+      getReliableSendQueueDepth: () => 0,
+      connectionFor: () => primaryConn,
+      legacyConnection: () => legacyConn,
+    };
+
+    const createdBlobs: Blob[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return `blob:fp-resilience-${createdBlobs.length}`;
+    });
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const BLOCK_BYTES = 256 * 1024;
+      const TOTAL_BLOCKS = 6;
+      const TOTAL_BYTES = BLOCK_BYTES * TOTAL_BLOCKS;
+      const blockB64 = Buffer.alloc(BLOCK_BYTES, 0x41).toString('base64');
+
+      const measureMaxInFlight = async (
+        path: 'direct' | 'relay',
+        switchToRelayAfterFirst = false,
+      ): Promise<{ maxInFlight: number; afterDropInFlight: number }> => {
+        currentPath = path;
+        let inFlight = 0;
+        let maxInFlight = 0;
+        let afterDropInFlight = 0;
+        let settledBlocks = 0;
+        const pendingReads: Array<{
+          offset: number;
+          resolve: (v: { ok: true; result: string }) => void;
+        }> = [];
+
+        const mediaSpy = vi.spyOn(controller, 'invoke').mockImplementation(async (_d, ch, args) => {
+          if (ch === 'device-link:file-peer') {
+            const req = (args?.[0] ?? {}) as Record<string, unknown>;
+            if (req.action === 'caps') return { version: 1, streamTransport: true };
+          }
+          if (ch === 'device-link:media:fetch') {
+            return { ossKey: '', mimeType: 'video/mp4', size: TOTAL_BYTES, transferRequired: true };
+          }
+          throw new Error(`Unexpected invoke: ${ch}`);
+        });
+        sessionInvoke.mockImplementation(async (_d, payload: { args?: unknown[] }) => {
+          const req = (payload.args?.[0] ?? {}) as Record<string, unknown>;
+          if (req.action === 'stream-open') return { ok: true, result: { connection: `conn-${path}` } };
+          if (req.action === 'open') {
+            return { ok: true, result: { ticket: `t-${path}`, size: TOTAL_BYTES, mimeType: 'video/mp4' } };
+          }
+          if (req.action === 'stream-read') {
+            inFlight += 1;
+            if (inFlight > maxInFlight) maxInFlight = inFlight;
+            if (switchToRelayAfterFirst && settledBlocks >= 2 && inFlight > afterDropInFlight) {
+              afterDropInFlight = inFlight;
+            }
+            return new Promise((resolve) => {
+              pendingReads.push({
+                offset: Number(req.offset),
+                resolve: (res) => {
+                  inFlight -= 1;
+                  resolve(res);
+                },
+              });
+            });
+          }
+          if (req.action === 'close') return { ok: true, result: { ok: true } };
+          throw new Error(`Unexpected session invoke: ${JSON.stringify(req)}`);
+        });
+
+        const fetchPromise = controller.fetchRemoteMedia(
+          `an-pipe-${path}-${switchToRelayAfterFirst ? 'drop' : 'steady'}`,
+          'cindy-media://blobs/clip.mp4',
+          { thumbnail: false },
+        );
+        while (true) {
+          await new Promise((r) => setTimeout(r, 0));
+          if (pendingReads.length === 0) break;
+          const nextRead = pendingReads.shift()!;
+          settledBlocks += 1;
+          if (switchToRelayAfterFirst && settledBlocks === 1) {
+            currentPath = 'relay';
+          }
+          nextRead.resolve({
+            ok: true,
+            result: nextRead.offset >= TOTAL_BYTES ? '' : blockB64,
+          });
+        }
+        const res = await fetchPromise;
+        expect(res.size).toBe(TOTAL_BYTES);
+        res.revoke?.();
+        mediaSpy.mockRestore();
+        return { maxInFlight, afterDropInFlight };
+      };
+
+      expect((await measureMaxInFlight('relay')).maxInFlight).toBe(2);
+      expect((await measureMaxInFlight('direct')).maxInFlight).toBe(4);
+      const adapted = await measureMaxInFlight('direct', true);
+      expect(adapted.maxInFlight).toBe(4);
+      expect(adapted.afterDropInFlight).toBe(2);
+      expect(peerSnapshotSpy).not.toHaveBeenCalled();
+
+      const slot = computeOfficialAgentNetSlot('global', 'https://agent-net.cindy.app');
+      for (const errCode of ['INVOKE_TIMEOUT', 'BACKPRESSURE'] as const) {
+        hasEncryptedClient = true;
+        syncEncryptedClient();
+        const payloadText = `encrypted-video-recovered-after-${errCode}`;
+        const payloadBytes = new TextEncoder().encode(payloadText);
+        const uploaded = await uploadBrowserEncryptedMedia({
+          api: encryptedApi,
+          identity: desktopIdentity,
+          slot,
+          recipientDeviceId: browserIdentity.deviceId,
+          recipientTransportKey: browserIdentity.transportKey,
+          size: payloadBytes.byteLength,
+          contentType: 'video/mp4',
+          read: async (offset, length) => payloadBytes.subarray(offset, offset + length),
+        });
+        const mediaCalls: Array<Record<string, unknown>> = [];
+        const closedConns: string[] = [];
+        const spy = vi.spyOn(controller, 'invoke').mockImplementation(async (_d, ch, args) => {
+          if (ch === 'device-link:file-peer') {
+            return { version: 1, streamTransport: true };
+          }
+          if (ch === 'device-link:media:fetch') {
+            const req = (args?.[0] ?? {}) as Record<string, unknown>;
+            mediaCalls.push(req);
+            if (req.prepareOnly === true) {
+              return { ossKey: '', mimeType: 'video/mp4', size: 13_138_513, transferRequired: true };
+            }
+            return { ossKey: uploaded.key, mimeType: 'video/mp4', size: payloadBytes.byteLength };
+          }
+          throw new Error(`Unexpected invoke: ${ch}`);
+        });
+        sessionInvoke.mockImplementation(async (_d, payload: { args?: unknown[] }) => {
+          const req = (payload.args?.[0] ?? {}) as Record<string, unknown>;
+          if (req.action === 'stream-open') return { ok: true, result: { connection: `conn-${errCode}` } };
+          if (req.action === 'open') {
+            return { ok: true, result: { ticket: `t-${errCode}`, size: 13_138_513, mimeType: 'video/mp4' } };
+          }
+          if (req.action === 'stream-read') {
+            throw Object.assign(new Error(`stream-read ${errCode}`), { code: errCode });
+          }
+          if (req.action === 'close' && typeof req.connection === 'string') {
+            closedConns.push(req.connection);
+            return { ok: true, result: { ok: true } };
+          }
+          throw new Error(`Unexpected session invoke: ${JSON.stringify(req)}`);
+        });
+
+        const blobsBefore = createdBlobs.length;
+        const recovered = await controller.fetchRemoteMedia(
+          `an-stall-${errCode}`,
+          'cindy-media://blobs/video-13m.mp4',
+          {
+            thumbnail: false,
+            maxBytes: 24 * 1024 * 1024,
+          },
+        );
+        expect(closedConns).toContain(`conn-${errCode}`);
+        expect(mediaCalls).toEqual([
+          { url: 'cindy-media://blobs/video-13m.mp4', prepareOnly: true },
+          { url: 'cindy-media://blobs/video-13m.mp4' },
+        ]);
+        expect(recovered.mimeType).toContain('video/mp4');
+        expect(recovered.size).toBe(payloadBytes.byteLength);
+        expect(await createdBlobs[blobsBefore]!.text()).toBe(payloadText);
+        recovered.revoke?.();
+        spy.mockRestore();
+      }
+
+      const plaintextFallbackCalls: Array<Record<string, unknown>> = [];
+      const plaintextFallbackSpy = vi.spyOn(controller, 'invoke').mockImplementation(async (_d, ch, args) => {
+        if (ch === 'device-link:file-peer') return { version: 1, streamTransport: true };
+        if (ch === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          plaintextFallbackCalls.push(req);
+          if (req.prepareOnly === true) {
+            return { ossKey: '', mimeType: 'video/mp4', size: 2_000_000, transferRequired: true };
+          }
+          return { ossKey: 'legacy/plaintext-rejected.mp4', mimeType: 'video/mp4', size: 2_000_000 };
+        }
+        throw new Error(`Unexpected invoke: ${ch}`);
+      });
+      sessionInvoke.mockImplementation(async (_d, payload: { args?: unknown[] }) => {
+        const req = (payload.args?.[0] ?? {}) as Record<string, unknown>;
+        if (req.action === 'stream-open') return { ok: true, result: { connection: 'conn-plain' } };
+        if (req.action === 'open') {
+          return { ok: true, result: { ticket: 't-plain', size: 2_000_000, mimeType: 'video/mp4' } };
+        }
+        if (req.action === 'stream-read') {
+          throw Object.assign(new Error('stream-read INVOKE_TIMEOUT'), { code: 'INVOKE_TIMEOUT' });
+        }
+        if (req.action === 'close') return { ok: true, result: { ok: true } };
+        throw new Error(`Unexpected session invoke: ${JSON.stringify(req)}`);
+      });
+      await expect(
+        controller.fetchRemoteMedia('an-stall-plain', 'cindy-media://blobs/plain-reject.mp4', {
+          thumbnail: false,
+        }),
+      ).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      expect(plaintextFallbackCalls).toEqual([
+        { url: 'cindy-media://blobs/plain-reject.mp4', prepareOnly: true },
+        { url: 'cindy-media://blobs/plain-reject.mp4' },
+      ]);
+      plaintextFallbackSpy.mockRestore();
+
+      hasEncryptedClient = false;
+      syncEncryptedClient();
+      const failClosedCalls: Array<Record<string, unknown>> = [];
+      const failClosedSpy = vi.spyOn(controller, 'invoke').mockImplementation(async (_d, ch, args) => {
+        if (ch === 'device-link:file-peer') return { version: 1, streamTransport: true };
+        if (ch === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          failClosedCalls.push(req);
+          if (req.prepareOnly === true) {
+            return { ossKey: '', mimeType: 'video/mp4', size: 2_000_000, transferRequired: true };
+          }
+          throw new Error('UPLOAD_MUST_NOT_RUN_WITHOUT_ENCRYPTED_CLIENT');
+        }
+        throw new Error(`Unexpected invoke: ${ch}`);
+      });
+      sessionInvoke.mockImplementation(async (_d, payload: { args?: unknown[] }) => {
+        const req = (payload.args?.[0] ?? {}) as Record<string, unknown>;
+        if (req.action === 'stream-open') return { ok: true, result: { connection: 'conn-fc' } };
+        if (req.action === 'open') {
+          return { ok: true, result: { ticket: 't-fc', size: 2_000_000, mimeType: 'video/mp4' } };
+        }
+        if (req.action === 'stream-read') {
+          throw Object.assign(new Error('result stalled for 15000ms'), { code: 'INVOKE_TIMEOUT' });
+        }
+        if (req.action === 'close') return { ok: true, result: { ok: true } };
+        throw new Error(`Unexpected session invoke: ${JSON.stringify(req)}`);
+      });
+      await expect(
+        controller.fetchRemoteMedia('an-stall-no-enc', 'cindy-media://blobs/no-enc.mp4', {
+          thumbnail: false,
+        }),
+      ).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      expect(failClosedCalls).toEqual([{ url: 'cindy-media://blobs/no-enc.mp4', prepareOnly: true }]);
+      failClosedSpy.mockRestore();
+
+      hasEncryptedClient = true;
+      syncEncryptedClient();
+      const oversizePreviewCalls: Array<Record<string, unknown>> = [];
+      const oversizePreviewSpy = vi.spyOn(controller, 'invoke').mockImplementation(async (_d, ch, args) => {
+        if (ch === 'device-link:file-peer') return { version: 1, streamTransport: true };
+        if (ch === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          oversizePreviewCalls.push(req);
+          if (req.prepareOnly === true) {
+            return { ossKey: '', mimeType: 'image/png', size: 30 * 1024 * 1024, transferRequired: true };
+          }
+          throw new Error('UPLOAD_MUST_NOT_RUN_WHEN_ORIGINAL_EXCEEDS_MAX_BYTES');
+        }
+        throw new Error(`Unexpected invoke: ${ch}`);
+      });
+      sessionInvoke.mockImplementation(async (_d, payload: { args?: unknown[] }) => {
+        const req = (payload.args?.[0] ?? {}) as Record<string, unknown>;
+        if (req.action === 'stream-open') return { ok: true, result: { connection: 'conn-ov' } };
+        if (req.action === 'open') {
+          throw Object.assign(new Error('no result within 30000ms'), { code: 'INVOKE_TIMEOUT' });
+        }
+        if (req.action === 'close') return { ok: true, result: { ok: true } };
+        throw new Error(`Unexpected session invoke: ${JSON.stringify(req)}`);
+      });
+      await expect(
+        controller.fetchRemoteMedia('an-stall-preview', 'cindy-media://blobs/huge-photo.png', {
+          thumbnail: true,
+          maxBytes: 1_000_000,
+        }),
+      ).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      expect(oversizePreviewCalls).toEqual([
+        { url: 'cindy-media://blobs/huge-photo.png', prepareOnly: true, thumbnail: true },
+      ]);
+      oversizePreviewSpy.mockRestore();
+
+      const hugeOriginalCalls: Array<Record<string, unknown>> = [];
+      const hugeOriginalSpy = vi.spyOn(controller, 'invoke').mockImplementation(async (_d, ch, args) => {
+        if (ch === 'device-link:file-peer') return { version: 1, streamTransport: true };
+        if (ch === 'device-link:media:fetch') {
+          const req = (args?.[0] ?? {}) as Record<string, unknown>;
+          hugeOriginalCalls.push(req);
+          if (req.prepareOnly === true) {
+            return { ossKey: '', mimeType: 'image/png', size: 150 * 1024 * 1024, transferRequired: true };
+          }
+          throw new Error('UPLOAD_MUST_NOT_RUN_WHEN_ORIGINAL_EXCEEDS_IN_MEMORY_LIMIT');
+        }
+        throw new Error(`Unexpected invoke: ${ch}`);
+      });
+      sessionInvoke.mockImplementation(async (_d, payload: { args?: unknown[] }) => {
+        const req = (payload.args?.[0] ?? {}) as Record<string, unknown>;
+        if (req.action === 'stream-open') return { ok: true, result: { connection: 'conn-bp' } };
+        if (req.action === 'open') {
+          return { ok: false, error: { code: 'BACKPRESSURE', message: 'queue full' } };
+        }
+        if (req.action === 'close') return { ok: true, result: { ok: true } };
+        throw new Error(`Unexpected session invoke: ${JSON.stringify(req)}`);
+      });
+      await expect(
+        controller.fetchRemoteMedia('an-stall-huge-preview', 'cindy-media://blobs/raw-150m.png', {
+          thumbnail: true,
+        }),
+      ).rejects.toMatchObject({ code: 'BACKPRESSURE' });
+      expect(hugeOriginalCalls).toEqual([
+        { url: 'cindy-media://blobs/raw-150m.png', prepareOnly: true, thumbnail: true },
+      ]);
+      hugeOriginalSpy.mockRestore();
+    } finally {
+      remoteMediaCache.clear();
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
