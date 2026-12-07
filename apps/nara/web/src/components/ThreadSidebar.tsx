@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
-  Diamond,
   FolderClosed,
   History,
   ListFilter,
@@ -30,6 +29,7 @@ import {
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from './ComposerPickers';
 import { InlineThreadRename, ThreadTagDots, threadTitleTagColor } from './ThreadContextMenu';
+import { ThreadCrystal } from './ThreadCrystal';
 import { resolveContextMenuAnchor, resolveThreadMenuCapabilities } from '../threadContextMenuModel';
 import { ThreadHoverCard, threadHoverCardId, useThreadHoverCard } from './ThreadHoverCard';
 import {
@@ -592,7 +592,7 @@ export function ThreadSidebar({
       >
         <button
           type="button"
-          className={`nara-thread-row ${active ? 'active' : ''}`}
+          className={`nara-thread-row ${active ? 'active' : ''} ${worker.needsYou ? 'needs-you' : ''}`}
           aria-current={active ? 'true' : undefined}
           aria-describedby={hoverShown ? threadHoverCardId(worker.id) : undefined}
           onClick={() => onSelectWorker?.(lead, worker)}
@@ -606,14 +606,10 @@ export function ThreadSidebar({
           <div className={iconClass}>
             {unreachable ? (
               <WifiOff size={12} strokeWidth={1.85} />
-            ) : worker.running ? (
-              <span className="nara-working-light" aria-hidden="true" />
             ) : (
-              <Diamond size={11} strokeWidth={1.75} />
+              <ThreadCrystal running={worker.running} size={13} />
             )}
-            {worker.needsYou ? (
-              <span className="nara-thread-badge-dot needs" />
-            ) : worker.orcaWorkerState === 'error' ? (
+            {worker.orcaWorkerState === 'error' ? (
               <span className="nara-thread-badge-dot failed" />
             ) : worker.orcaWorkerState === 'done' && !active ? (
               <span className="nara-thread-badge-dot done" />
@@ -704,12 +700,7 @@ export function ThreadSidebar({
           className={`nara-thread-row editing ${active ? 'active' : ''}`}
         >
           <div className={iconClass}>
-            {rowRunning ? (
-              <span className="nara-working-light" aria-hidden="true" />
-            ) : (
-              <Diamond size={13} strokeWidth={1.75} />
-            )}
-            {rowNeedsYou && <span className="nara-thread-badge-dot needs" />}
+            <ThreadCrystal running={rowRunning} />
           </div>
           <div className="nara-thread-body">
             <InlineThreadRename
@@ -803,7 +794,7 @@ export function ThreadSidebar({
       >
       <button
         type="button"
-        className={`nara-thread-row ${active ? 'active' : ''} ${isContextOpen ? 'context-open' : ''}`}
+        className={`nara-thread-row ${active ? 'active' : ''} ${rowNeedsYou ? 'needs-you' : ''} ${isContextOpen ? 'context-open' : ''}`}
         aria-describedby={hoverShown ? threadHoverCardId(thread.id) : undefined}
         aria-current={active ? 'true' : undefined}
         onClick={() => {
@@ -824,18 +815,12 @@ export function ThreadSidebar({
         title={isMobile ? tooltip : undefined}
       >
         <div className={iconClass}>
-          {rowRunning ? (
-            <span className="nara-working-light" aria-hidden="true" />
-          ) : isScheduledRow ? (
+          {isScheduledRow && !rowRunning ? (
             <Clock size={13} strokeWidth={1.85} />
           ) : (
-            <Diamond size={13} strokeWidth={1.75} />
+            <ThreadCrystal running={rowRunning} />
           )}
-          {rowNeedsYou ? (
-            <span className="nara-thread-badge-dot needs" />
-          ) : hasScheduleFailed ? (
-            <span className="nara-thread-badge-dot failed" />
-          ) : null}
+          {hasScheduleFailed && !rowNeedsYou && <span className="nara-thread-badge-dot failed" />}
         </div>
         <div className="nara-thread-body">
           <div className="nara-thread-title-row">

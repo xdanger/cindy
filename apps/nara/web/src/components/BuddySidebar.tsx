@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Diamond, MessageCircle, PanelLeftClose } from 'lucide-react';
+import { MessageCircle, PanelLeftClose } from 'lucide-react';
 import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import {
@@ -8,6 +8,7 @@ import {
   type MobileDrawerChromeProps,
 } from './MobileDrawerChrome';
 import { InlineThreadRename } from './ThreadContextMenu';
+import { ThreadCrystal } from './ThreadCrystal';
 import { resolveContextMenuAnchor } from '../threadContextMenuModel';
 import { handleThreadListKeyDown } from '../threadListNavigation';
 
@@ -169,12 +170,7 @@ export function BuddySidebar({
                   className={`nara-thread-row editing ${active ? 'active' : ''}`}
                 >
                   <div className={iconClass}>
-                    {thread.running ? (
-                      <span className="nara-working-light" aria-hidden="true" />
-                    ) : (
-                      <Diamond size={13} strokeWidth={1.75} />
-                    )}
-                    {thread.needsYou && <span className="nara-thread-badge-dot needs" />}
+                    <ThreadCrystal running={thread.running} />
                   </div>
                   <div className="nara-thread-body">
                     <InlineThreadRename
@@ -193,7 +189,7 @@ export function BuddySidebar({
                 key={thread.id}
                 type="button"
                 role="listitem"
-                className={`nara-thread-row ${active ? 'active' : ''} ${isContextOpen ? 'context-open' : ''}`}
+                className={`nara-thread-row ${active ? 'active' : ''} ${thread.needsYou ? 'needs-you' : ''} ${isContextOpen ? 'context-open' : ''}`}
                 onClick={() => onSelectThread(thread)}
                 onContextMenu={(e) => {
                   if (!onThreadContextMenu) return;
@@ -204,14 +200,11 @@ export function BuddySidebar({
                 title={displayTitle}
               >
                 <div className={iconClass}>
-                  {thread.running ? (
-                    <span className="nara-working-light" aria-hidden="true" />
-                  ) : isMain ? (
+                  {isMain && !thread.running ? (
                     <MessageCircle size={13} strokeWidth={1.85} />
                   ) : (
-                    <Diamond size={13} strokeWidth={1.75} />
+                    <ThreadCrystal running={thread.running} />
                   )}
-                  {thread.needsYou && <span className="nara-thread-badge-dot needs" />}
                 </div>
                 <div className="nara-thread-body">
                   <div className="nara-thread-title">{displayTitle}</div>
