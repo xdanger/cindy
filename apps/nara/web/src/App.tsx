@@ -3841,6 +3841,25 @@ export function App() {
         return;
       }
 
+      if (event.type === 'runner-removed') {
+        const targetId = event.data.deviceId;
+        const activeThreads =
+          statusModeRef.current === 'active'
+            ? threadsRef.current
+            : (api.getCachedThreads('active')?.threads ?? []);
+        const nextThreads = activeThreads.filter((th) => th.executorId !== targetId);
+        // Merged buddies carry only the primary device's id; drop the obvious ones now and let the
+        // resync below return the leader's rebuilt roster.
+        const nextBuddies = buddiesRef.current.filter((b) => b.executorId !== targetId);
+        setRunners((prev) => prev.filter((r) => r.deviceId !== targetId));
+        setThreads((prev) => prev.filter((th) => th.executorId !== targetId));
+        setBuddies((prev) => prev.filter((b) => b.executorId !== targetId));
+        setSchedules((prev) => prev.filter((s) => s.executorId !== targetId));
+        syncActiveAttentionSnapshot(nextThreads, nextBuddies);
+        scheduleThreadsSync('runner-removed', true);
+        return;
+      }
+
       if (event.type === 'runner-renamed') {
         const { deviceId: targetId, name: nextName } = event.data;
         setRunners((prev) =>
@@ -4937,6 +4956,7 @@ export function App() {
     scheduleThreadsSync,
     setThreadActiveAttention,
     subscribeActiveThread,
+    syncActiveAttentionSnapshot,
     updatePendingCreations,
   ]);
 
@@ -8709,6 +8729,17 @@ export function App() {
               }
               throw error;
             }
+          }}
+          deleteScope={
+            auth?.authenticated && auth.user?.id ? { region: auth.region, userId: auth.user.id } : null
+          }
+          onDeleteRunner={async (deviceId, scope) => {
+            const result = await api.deleteRunner(deviceId, scope);
+            if (!result.deleted) {
+              throw Object.assign(new Error('Device was not deleted'), { code: 'NOT_DELETED' });
+            }
+            showToast(t('status.devices.deleted'));
+            handleRefreshRunners();
           }}
           onForceSync={() => {
             const work = () => runThreadsSyncNow('debug:manual', undefined, undefined, true);

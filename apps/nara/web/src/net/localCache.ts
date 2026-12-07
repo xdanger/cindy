@@ -1173,6 +1173,22 @@ export class NaraLocalCache {
     }
   }
 
+  /** Forgets the cached metadata (aliases, workdirs, buddies) of a device deleted from the account. */
+  async deleteRunnerMeta(scope: string, deviceId: string): Promise<boolean> {
+    if (!scope || !deviceId) return false;
+    const token = this.captureEpoch(scope);
+    const db = await this.openDb();
+    if (!db || !this.isEpochCurrent(scope, token)) return false;
+    try {
+      const tx = db.transaction(STORE_RUNNER_META, 'readwrite');
+      tx.objectStore(STORE_RUNNER_META).delete(makeScopedKey(scope, deviceId));
+      await waitForTransaction(tx);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async putRunnerMeta(
     scope: string,
     deviceId: string,

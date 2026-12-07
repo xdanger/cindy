@@ -24,6 +24,7 @@ import {
 import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
 import { formatLocalizedClock, useI18n } from '../i18n';
 import type { StatusTab } from '../router';
+import type { AuthRegion } from '@cindy/auth-client';
 import { getActiveSyncErrorCount, type SyncDiagnosticsState } from '../syncDiagnostics';
 import type { DiagnosticsReporterStatus } from '../diagnosticsReporter';
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
@@ -80,6 +81,19 @@ function mapRenameErrorKey(error: unknown): string {
   return 'status.devices.renameFailed';
 }
 
+function mapDeleteErrorKey(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const err = error as { code?: unknown; status?: unknown };
+    if (err.code === 'DEVICE_ONLINE') return 'status.devices.deleteErrOnline';
+    if (err.code === 'DELETE_PARTIAL') return 'status.devices.deleteErrPartial';
+    if (err.code === 'AGENT_NET_UNAVAILABLE') return 'status.devices.renameErrAgentNetUnavailable';
+    if (err.code === 'STANDBY_TAB') return 'status.devices.deleteErrStandby';
+    if (err.code === 'SESSION_CHANGED') return 'status.devices.renameErrSessionChanged';
+    if (err.code === 'UNAUTHORIZED' || err.status === 401) return 'status.devices.renameErrUnauthorized';
+  }
+  return 'status.devices.deleteFailed';
+}
+
 export function StatusView({
   tab,
   onTabChange,
@@ -93,6 +107,8 @@ export function StatusView({
   rejoiningDevice = false,
   rejoinDeviceError = null,
   onRenameRunner,
+  deleteScope = null,
+  onDeleteRunner,
   onRejoinDevice,
   onForceSync,
   onClearSyncDiag,
@@ -111,6 +127,9 @@ export function StatusView({
   rejoiningDevice?: boolean;
   rejoinDeviceError?: string | null;
   onRenameRunner: (deviceId: string, name: string) => Promise<void>;
+  /** Account the Devices list belongs to; a delete is bound to the one shown when it was confirmed. */
+  deleteScope?: { region: AuthRegion; userId: string } | null;
+  onDeleteRunner: (deviceId: string, scope: { region: AuthRegion; userId: string }) => Promise<void>;
   onRejoinDevice?: () => void | Promise<void>;
   onForceSync: () => void;
   onClearSyncDiag: () => void;
@@ -126,6 +145,14 @@ export function StatusView({
   const [editingName, setEditingName] = useState('');
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState<{
+    deviceId: string;
+    scope: { region: AuthRegion; userId: string };
+  } | null>(null);
+  const confirmingDeleteId = confirmingDelete?.deviceId ?? null;
+  const deleteScopeKey = deleteScope ? `${deleteScope.region}:${deleteScope.userId}` : '';
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const imeComposingRef = useRef(false);
   const renameButtonRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -171,8 +198,55 @@ export function StatusView({
     renameButtonRefs.current.get(focusId)?.focus();
   }, [editingDeviceId]);
 
+  const startDelete = (runner: RunnerDevice) => {
+    if (deleting || renaming || !deleteScope) return;
+    setConfirmingDelete({ deviceId: runner.deviceId, scope: deleteScope });
+    setDeleteError(null);
+  };
+
+  const cancelDelete = () => {
+    if (deleting) return;
+    setConfirmingDelete(null);
+    setDeleteError(null);
+  };
+
+  // A device that comes online (or leaves the list) while its delete is pending can't be deleted.
+  const confirmingDeleteRunner = confirmingDeleteId
+    ? runners.find((r) => r.deviceId === confirmingDeleteId)
+    : undefined;
+  const confirmingDeleteEligible = Boolean(
+    confirmingDeleteRunner &&
+      !confirmingDeleteRunner.online &&
+      confirmingDelete &&
+      `${confirmingDelete.scope.region}:${confirmingDelete.scope.userId}` === deleteScopeKey,
+  );
+  useEffect(() => {
+    if (confirmingDelete && !confirmingDeleteEligible && !deleting) {
+      setConfirmingDelete(null);
+      setDeleteError(null);
+    }
+  }, [confirmingDelete, confirmingDeleteEligible, deleting]);
+
+  const commitDelete = async (runner: RunnerDevice) => {
+    if (deleting || runner.online || !confirmingDelete || !confirmingDeleteEligible) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await onDeleteRunner(runner.deviceId, confirmingDelete.scope);
+      setConfirmingDelete(null);
+    } catch (error) {
+      setDeleteError(t(mapDeleteErrorKey(error) as Parameters<typeof t>[0]));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const startRename = (runner: RunnerDevice) => {
     if (renaming || !canRename) return;
+    if (!deleting) {
+      setConfirmingDelete(null);
+      setDeleteError(null);
+    }
     imeComposingRef.current = false;
     pendingFocusDeviceIdRef.current = null;
     setEditingDeviceId(runner.deviceId);
@@ -541,6 +615,8 @@ export function StatusView({
                     <div className="nara-device-card-grid">
                       {group.items.map((r) => {
                         const isEditing = editingDeviceId === r.deviceId;
+                        const isConfirmingDelete =
+                          !isEditing && confirmingDeleteId === r.deviceId && (!r.online || deleting);
                         const isControllable = r.online && r.remoteControlEnabled;
                         const pKey = platformLabelKey(r.platform);
                         const platformLabel = pKey
@@ -576,7 +652,7 @@ export function StatusView({
                         return (
                           <article
                             key={r.deviceId}
-                            className={`nara-device-card ${cardStateClass} ${isEditing ? 'is-editing' : ''}`}
+                            className={`nara-device-card ${cardStateClass} ${isEditing ? 'is-editing' : ''} ${isConfirmingDelete ? 'is-confirming-delete' : ''}`}
                             title={isEditing ? undefined : detailTooltip}
                           >
                             {/* Tier 1: Protocol / Route glyph + Rename trigger */}
@@ -603,8 +679,48 @@ export function StatusView({
                                   </>
                                 )}
                               </span>
-                              {!isEditing && (
+                              {isConfirmingDelete ? (
                                 <div className="nara-device-card-actions">
+                                  <button
+                                    type="button"
+                                    className="nara-device-delete-confirm"
+                                    disabled={deleting}
+                                    aria-busy={deleting}
+                                    onClick={() => void commitDelete(r)}
+                                    aria-describedby={`nara-device-delete-note-${r.deviceId}`}
+                                    title={t(
+                                      r.deviceId.startsWith('cloud-device-')
+                                        ? 'status.devices.deleteHintCloud'
+                                        : 'status.devices.deleteHint',
+                                    )}
+                                  >
+                                    {t('status.devices.deleteConfirm')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="nara-icon-btn nara-device-action-btn"
+                                    disabled={deleting}
+                                    onClick={cancelDelete}
+                                    title={t('status.devices.deleteCancel')}
+                                    aria-label={t('status.devices.deleteCancel')}
+                                  >
+                                    <X size={13} />
+                                  </button>
+                                </div>
+                              ) : !isEditing && (
+                                <div className="nara-device-card-actions">
+                                  {!r.online && (
+                                    <button
+                                      type="button"
+                                      className="nara-icon-btn nara-device-action-btn nara-device-delete-trigger"
+                                      disabled={deleting || renaming}
+                                      onClick={() => startDelete(r)}
+                                      title={t('status.devices.delete')}
+                                      aria-label={t('status.devices.delete')}
+                                    >
+                                      <Trash2 size={12} />
+                                    </button>
+                                  )}
                                   <button
                                     ref={getRenameButtonRef(r.deviceId)}
                                     type="button"
@@ -719,55 +835,76 @@ export function StatusView({
                               </div>
                             )}
 
+                            {isConfirmingDelete && deleteError && (
+                              <div className="nara-runner-rename-error" role="alert">
+                                {deleteError}
+                              </div>
+                            )}
+
                             {/* Tier 3: Visual status glyph + readable state + Latency telemetry */}
-                            <div className="nara-device-card-foot">
-                              <span className={`nara-device-state ${cardStateClass}`} title={statusLabel}>
-                                {r.online ? (
-                                  isControllable ? (
-                                    <>
-                                      <span
-                                        className={`nara-dot ${r.busy ? 'busy pulsing' : 'online'}`}
-                                        aria-hidden="true"
-                                      />
-                                      {r.busy ? (
-                                        <Activity size={12} aria-hidden="true" />
-                                      ) : (
-                                        <Wifi size={12} aria-hidden="true" />
-                                      )}
-                                      <span className="nara-device-state-label">{statusLabel}</span>
-                                    </>
+                            {isConfirmingDelete ? (
+                              <div className="nara-device-card-foot">
+                                <span
+                                  id={`nara-device-delete-note-${r.deviceId}`}
+                                  className="nara-device-delete-note"
+                                >
+                                  {t(
+                                    r.deviceId.startsWith('cloud-device-')
+                                      ? 'status.devices.deleteNoteCloud'
+                                      : 'status.devices.deleteNote',
+                                  )}
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="nara-device-card-foot">
+                                <span className={`nara-device-state ${cardStateClass}`} title={statusLabel}>
+                                  {r.online ? (
+                                    isControllable ? (
+                                      <>
+                                        <span
+                                          className={`nara-dot ${r.busy ? 'busy pulsing' : 'online'}`}
+                                          aria-hidden="true"
+                                        />
+                                        {r.busy ? (
+                                          <Activity size={12} aria-hidden="true" />
+                                        ) : (
+                                          <Wifi size={12} aria-hidden="true" />
+                                        )}
+                                        <span className="nara-device-state-label">{statusLabel}</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <span className="nara-dot warn" aria-hidden="true" />
+                                        <ShieldOff size={12} aria-hidden="true" />
+                                        <span className="nara-device-state-label">{statusLabel}</span>
+                                      </>
+                                    )
                                   ) : (
                                     <>
-                                      <span className="nara-dot warn" aria-hidden="true" />
-                                      <ShieldOff size={12} aria-hidden="true" />
-                                      <span className="nara-device-state-label">{statusLabel}</span>
-                                    </>
-                                  )
-                                ) : (
-                                  <>
-                                    <WifiOff size={12} aria-hidden="true" />
-                                    <span className="nara-device-state-label">
-                                      {lastSeenLabel ?? statusLabel}
-                                    </span>
-                                  </>
-                                )}
-                              </span>
-
-                              <span className="nara-device-telemetry">
-                                {r.online ? (
-                                  <>
-                                    <LatencyBars rttMs={r.rttMs} online={true} />
-                                    {r.rttMs != null && (
-                                      <span className="nara-device-rtt">
-                                        {Math.round(r.rttMs)} ms
+                                      <WifiOff size={12} aria-hidden="true" />
+                                      <span className="nara-device-state-label">
+                                        {lastSeenLabel ?? statusLabel}
                                       </span>
-                                    )}
-                                  </>
-                                ) : r.appVersion ? (
-                                  <span className="nara-device-version">v{r.appVersion}</span>
-                                ) : null}
-                              </span>
-                            </div>
+                                    </>
+                                  )}
+                                </span>
+
+                                <span className="nara-device-telemetry">
+                                  {r.online ? (
+                                    <>
+                                      <LatencyBars rttMs={r.rttMs} online={true} />
+                                      {r.rttMs != null && (
+                                        <span className="nara-device-rtt">
+                                          {Math.round(r.rttMs)} ms
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : r.appVersion ? (
+                                    <span className="nara-device-version">v{r.appVersion}</span>
+                                  ) : null}
+                                </span>
+                              </div>
+                            )}
                           </article>
                         );
                       })}

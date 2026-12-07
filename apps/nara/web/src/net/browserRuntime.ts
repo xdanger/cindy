@@ -317,6 +317,7 @@ export type NaraRuntimeEvent =
       };
     }
   | { type: 'runner-renamed'; data: { deviceId: string; name: string } }
+  | { type: 'runner-removed'; data: { deviceId: string } }
   | BrowserControllerEvent;
 
 const USAGE_PROVIDER_LIST_TTL_MS = 10 * 60_000;
@@ -359,6 +360,8 @@ const LIST_SCHEDULES_RPC_TIMEOUT_MS =
 const LIST_THREADS_RPC_TIMEOUT_MS = LIST_SCHEDULES_RPC_TIMEOUT_MS + RUNNER_INVOKE_BUDGET_MS;
 // Cold enrollment (with 401 refresh + rotation retry) + 10s directory + 10s Agent-Net PATCH + 18s Device-Link PATCH + slack.
 const RENAME_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 5_000;
+// Enrollment, the signed directory read, then the Device Link and Agent-Net deletes run in sequence.
+const DELETE_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 18_000 + 5_000;
 // Device-Link rejoin (with 401 refresh + rotation retry) + 18s Agent-Net enrollment + slack.
 const REJOIN_DEVICE_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 18_000 + 5_000;
 
@@ -958,6 +961,8 @@ export class BrowserNaraRuntime {
   private hasCompletedInitialBootstrap = false;
   private promotionPromise: Promise<void> | null = null;
   private renameEpoch = 0;
+  private deleteEpoch = 0;
+  private readonly recentDeletes = new Map<string, number>();
   private readonly recentRenames = new Map<string, { name: string; epoch: number }>();
   private readonly inFlightRenames = new Set<string>();
   private readonly schedulesCacheByDevice = new Map<string, UnifiedSchedule[]>();
@@ -2093,6 +2098,14 @@ export class BrowserNaraRuntime {
       this.cachedRunners = this.cachedRunners.map((r) =>
         r.deviceId === ev.data.deviceId ? { ...r, name: ev.data.name } : r,
       );
+    } else if (ev.type === 'runner-removed') {
+      this.recentDeletes.set(ev.data.deviceId, ++this.deleteEpoch);
+      this.cachedRunners = this.cachedRunners.filter((r) => r.deviceId !== ev.data.deviceId);
+      this.mirroredDeviceConfigs.delete(ev.data.deviceId);
+      this.runnerMetaMemCache.delete(ev.data.deviceId);
+      this.deviceConfigs.forgetDevice(ev.data.deviceId);
+      this.purgeRunnerThreadCaches(ev.data.deviceId);
+      this.aggregator.removeRunner(ev.data.deviceId);
     } else if (ev.type === 'user-prefs') {
       const currentScope = this.activeScope ?? this.getCurrentScope();
       if (!ev.data.scope || !currentScope || ev.data.scope !== currentScope) {
@@ -2536,6 +2549,20 @@ export class BrowserNaraRuntime {
         return this.listRunners();
       case 'renameRunner':
         return this.renameRunner(args[0] as string, args[1] as string);
+      case 'deleteRunner': {
+        const scopeArg = args[1] as { region?: unknown; userId?: unknown } | null | undefined;
+        if (
+          !scopeArg ||
+          (scopeArg.region !== 'cn' && scopeArg.region !== 'global') ||
+          typeof scopeArg.userId !== 'string'
+        ) {
+          throw Object.assign(new Error('Delete request is missing its account'), { code: 'INVALID_PARAMS' });
+        }
+        return this.deleteRunner(args[0] as string, {
+          region: scopeArg.region,
+          userId: scopeArg.userId,
+        });
+      }
       case 'rejoinDevice': {
         const scopeArg = args[0];
         const expectedScope =
@@ -4623,6 +4650,41 @@ export class BrowserNaraRuntime {
     return { ...res, runners, threads, buddies };
   }
 
+  /** Keeps a thread sync that started before a device was deleted from bringing it back. */
+  private applyRecentDeletesToThreadsResponse(
+    res: ThreadsResponse,
+    sinceEpoch: number,
+    executorId?: string | null,
+  ): ThreadsResponse {
+    if (this.deleteEpoch === sinceEpoch) return res;
+    const deleted = new Set<string>();
+    for (const [id, epoch] of this.recentDeletes) {
+      if (epoch > sinceEpoch) deleted.add(id);
+    }
+    if (deleted.size === 0) return res;
+    for (const id of deleted) this.aggregator.removeRunner(id);
+    const threads = res.threads.filter((th) => !deleted.has(th.executorId));
+    return {
+      ...res,
+      runners: res.runners.filter((r) => !deleted.has(r.deviceId)),
+      threads,
+      counts: {
+        total: threads.length,
+        running: threads.filter((t) => t.running).length,
+        needsYou: threads.filter((t) => t.needsYou).length,
+      },
+      errors: res.errors.filter((e) => !deleted.has(e.executorId)),
+      ...(res.unhealthyRunners
+        ? { unhealthyRunners: res.unhealthyRunners.filter((e) => !deleted.has(e.executorId)) }
+        : {}),
+      ...(res.interruptedRunnerIds
+        ? { interruptedRunnerIds: res.interruptedRunnerIds.filter((id) => !deleted.has(id)) }
+        : {}),
+      // Buddies are merged across devices, so rebuild them from the remaining per-device profiles.
+      buddies: this.aggregator.getCachedBuddies(executorId),
+    };
+  }
+
   async listThreads(
     status: 'active' | 'archived' = 'active',
     limit = 80,
@@ -4733,6 +4795,7 @@ export class BrowserNaraRuntime {
     }
     const startScope = this.activeScope ?? this.getCurrentScope();
     const startRenameEpoch = this.renameEpoch;
+    const startDeleteEpoch = this.deleteEpoch;
     const startModelSeqByThread = new Map(this.sessionModelMutationSeq);
     let work: Promise<ThreadsResponse> | null = null;
     work = (async () => {
@@ -4777,7 +4840,11 @@ export class BrowserNaraRuntime {
       }
       const res =
         this.scopeGeneration === startGen
-          ? this.applyRecentRenamesToThreadsResponse(rawRes, startRenameEpoch, executorId)
+          ? this.applyRecentDeletesToThreadsResponse(
+              this.applyRecentRenamesToThreadsResponse(rawRes, startRenameEpoch, executorId),
+              startDeleteEpoch,
+              executorId,
+            )
           : rawRes;
       const unresolvedInterruptedRunners = res.runnersUnresolved === true;
       const effectiveRes =
@@ -7090,6 +7157,19 @@ export class BrowserNaraRuntime {
     });
   }
 
+  /** Purges cached transcripts of every thread on a device deleted from the account. */
+  private purgeRunnerThreadCaches(deviceId: string, scopeOverride?: string | null): void {
+    const prefix = `${deviceId}::`;
+    const threadIds = new Set<string>();
+    for (const status of ['active', 'archived'] as const) {
+      for (const thread of this.aggregator.getCachedSnapshot(status, deviceId)) threadIds.add(thread.id);
+    }
+    for (const threadId of this.threadMessagesMemCache.keys()) {
+      if (threadId.startsWith(prefix)) threadIds.add(threadId);
+    }
+    for (const threadId of threadIds) this.purgeDeletedThreadCache(threadId, scopeOverride);
+  }
+
   private purgeDeletedThreadCache(threadId: string, scopeOverride?: string | null): void {
     // Advance fetch/history/live generations first so any in-flight history read or
     // revalidation discards its stale payload instead of repopulating memory or IndexedDB.
@@ -8765,6 +8845,87 @@ export class BrowserNaraRuntime {
     } finally {
       if (id) this.inFlightRenames.delete(id);
     }
+  }
+
+  async deleteRunner(
+    deviceId: string,
+    expectedScope?: { region: AuthRegion; userId: string },
+  ): Promise<{ deviceId: string; deleted: boolean }> {
+    // Bind the request to the account whose device card the user confirmed, even when a standby
+    // tab forwards it and the leader switches account before running it.
+    const authState = this.getStateSnapshot().auth;
+    const initiatingScope =
+      expectedScope ??
+      (authState.authenticated && authState.user?.id
+        ? { region: authState.region, userId: authState.user.id }
+        : undefined);
+    if (!initiatingScope) {
+      throw Object.assign(new Error(translateRuntime('runtime.errNotSignedIn')), {
+        code: 'UNAUTHORIZED',
+        status: 401,
+      });
+    }
+    if (this.getTabLeadership() !== 'leader') {
+      if (this.tabHub.hasChannel()) {
+        return this.runOrProxy(
+          'deleteRunner',
+          [deviceId, initiatingScope],
+          () => this.deleteRunner(deviceId, initiatingScope),
+          { timeoutMs: DELETE_RUNNER_RPC_TIMEOUT_MS },
+        );
+      }
+      throw Object.assign(new Error('Switch to the active tab to delete devices'), { code: 'STANDBY_TAB' });
+    }
+    const startGen = this.scopeGeneration;
+    const startScope = this.activeScope ?? this.getCurrentScope();
+    const assertScopeCurrent = () => {
+      const liveAuth = this.auth.getState();
+      if (
+        this.scopeGeneration !== startGen ||
+        (startScope && this.activeScope !== startScope) ||
+        !liveAuth.authenticated ||
+        liveAuth.region !== initiatingScope.region ||
+        liveAuth.user?.id !== initiatingScope.userId
+      ) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+    assertScopeCurrent();
+    const result = await this.runTrackedLeaderOp(() =>
+      this.controller.deleteDevice(deviceId, assertScopeCurrent),
+    );
+    assertScopeCurrent();
+    if (!result.deleted) return result;
+    const id = result.deviceId;
+    this.recentDeletes.set(id, ++this.deleteEpoch);
+    this.cachedRunners = this.cachedRunners.filter((r) => r.deviceId !== id);
+    this.recentRenames.delete(id);
+    this.runnerMetaMemCache.delete(id);
+    this.mirroredDeviceConfigs.delete(id);
+    this.deviceConfigs.forgetDevice(id);
+    this.schedulesCacheByDevice.delete(id);
+    this.purgeRunnerThreadCaches(id, startScope);
+    this.aggregator.removeRunner(id);
+    if (startScope) {
+      for (const suffix of ['projectAliases', 'agg', 'modal']) {
+        this.lastPersistedRunnerMetaFp.delete(`${startScope}::${id}::${suffix}`);
+      }
+      void this.localCache.deleteRunnerMeta(startScope, id);
+      for (const status of ['active', 'archived'] as const) {
+        const snap = this.buildCachedThreadsSnapshot(status);
+        if (!snap) continue;
+        const fpKey = `${startScope}::${status}`;
+        const nextFp = computeThreadsSnapshotFingerprint(snap);
+        if (this.lastPersistedSnapshotFp.get(fpKey) === nextFp) continue;
+        void this.localCache.putThreadsSnapshot(startScope, status, snap).then((ok) => {
+          if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
+            this.lastPersistedSnapshotFp.set(fpKey, nextFp);
+          }
+        });
+      }
+    }
+    this.emit({ type: 'runner-removed', data: { deviceId: id } });
+    return result;
   }
 
   private persistRunnerMetaCache(

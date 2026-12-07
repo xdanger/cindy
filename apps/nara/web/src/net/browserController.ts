@@ -477,6 +477,8 @@ export class BrowserNaraController {
   private statusOnlineEpoch = 0;
   private deviceRenameEpoch = 0;
   private readonly recentDeviceRenames = new Map<string, { name: string; epoch: number }>();
+  private deviceDeleteEpoch = 0;
+  private readonly recentDeviceDeletes = new Map<string, number>();
   private readonly latestSeenAtByDevice = new Map<string, number>();
   private readonly filePeerCaps = new Map<
     string,
@@ -3009,6 +3011,7 @@ export class BrowserNaraController {
     this.latestSeenAtByDevice.clear();
     this.partialV2Renames.clear();
     this.recentDeviceRenames.clear();
+    this.recentDeviceDeletes.clear();
     this.connectedAt.clear();
     this.peerConnectionId.clear();
     this.disconnectedAgentNetPeers.clear();
@@ -3106,6 +3109,7 @@ export class BrowserNaraController {
     const listConnEpoch = this.routedClient?.getConnectionEpoch?.() ?? null;
     const listPartialRenameEpoch = this.partialV2RenameEpoch;
     const listRenameEpoch = this.deviceRenameEpoch;
+    const listDeleteEpoch = this.deviceDeleteEpoch;
 
     // Fetch official Device-Link directory and Agent-Net signed directory in parallel
     // to avoid paying two sequential cross-border RTTs on every sync.
@@ -3175,6 +3179,11 @@ export class BrowserNaraController {
       });
     }
 
+    // A directory read that began before a delete must not bring the deleted device back,
+    // neither into the roster nor into peer caches such as Agent-Net certificates.
+    const deletedSinceListStart = (deviceId: string): boolean =>
+      (this.recentDeviceDeletes.get(deviceId) ?? 0) > listDeleteEpoch;
+
     const directoryConfirmed = dlResult.ok || anResult.ok;
     const allDirectoriesConfirmed = dlResult.ok && (!agentNetDirectoryExpected || anResult.ok);
 
@@ -3186,6 +3195,7 @@ export class BrowserNaraController {
     if (dlResult.ok) {
       for (const d of dlResult.devices) {
         if (!d?.deviceId) continue;
+        if (deletedSinceListStart(d.deviceId)) continue;
         if (d.deviceId === selfId) selfListedInDeviceLink = true;
         freshDirectoryIds.add(d.deviceId);
         const online = Boolean(d.online);
@@ -3258,6 +3268,7 @@ export class BrowserNaraController {
       this.lastDirectorySuccessAt = Date.now();
       for (const entry of anResult.directory) {
         const id = entry.certificate.deviceId;
+        if (deletedSinceListStart(id)) continue;
         this.knownAgentNetPeers.set(id, entry.certificate);
         freshDirectoryIds.add(id);
         const existing = byId.get(id);
@@ -3339,6 +3350,12 @@ export class BrowserNaraController {
             byId.set(id, { ...cur, name: entry.name });
           }
         }
+      }
+    }
+
+    if (this.deviceDeleteEpoch !== listDeleteEpoch) {
+      for (const id of byId.keys()) {
+        if (deletedSinceListStart(id)) byId.delete(id);
       }
     }
 
@@ -3554,6 +3571,121 @@ export class BrowserNaraController {
     }
 
     return { deviceId: id, name: resolvedName };
+  }
+
+  /**
+   * Removes an offline device from the account. Device Link and Agent-Net keep separate records, so
+   * this follows the desktop order: Device Link first (it refuses online devices with 409), then the
+   * verified Agent-Net member. An Agent-Net-only device is removed when Device Link reports 404.
+   */
+  async deleteDevice(
+    deviceId: string,
+    assertExternalCurrent?: () => void,
+  ): Promise<{ deviceId: string; deleted: boolean }> {
+    const id = deviceId.trim();
+    if (!id) throw Object.assign(new Error('deviceId is required'), { code: 'INVALID_PARAMS' });
+    const startGen = this.startGeneration;
+    const startRegion = this.auth.getRegion();
+    const startUserId = this.auth.getUserId();
+    const assertAccountCurrent = () => {
+      assertExternalCurrent?.();
+      if (this.auth.getRegion() !== startRegion || this.auth.getUserId() !== startUserId) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+    const assertCurrent = () => {
+      assertAccountCurrent();
+      if (this.startGeneration !== startGen) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+
+    assertCurrent();
+    // Without a verified Agent-Net directory the device's encrypted membership could outlive the
+    // Device Link row, so stop before mutating anything.
+    let api = this.agentNetApi;
+    if (!api) {
+      if (this.agentNetRefused || !startUserId) {
+        throw Object.assign(new Error('Agent-Net is unavailable'), { code: 'AGENT_NET_UNAVAILABLE' });
+      }
+      try {
+        const member = await this.ensureAgentNetMemberSingleFlight(startRegion, startUserId, startGen);
+        assertCurrent();
+        api = member.api;
+      } catch (error) {
+        assertCurrent();
+        throw Object.assign(new Error('Agent-Net is unavailable'), {
+          code: 'AGENT_NET_UNAVAILABLE',
+          cause: error,
+        });
+      }
+    }
+    const directory = await api.directory(AbortSignal.timeout(DIRECTORY_FETCH_TIMEOUT_MS));
+    assertCurrent();
+    const member = directory.find((entry) => entry.certificate.deviceId === id);
+    // Agent-Net removal revokes and disconnects even a connected peer, so a device that came
+    // back online after its card rendered offline must be refused before either delete.
+    if (member?.online) throw Object.assign(new Error('Device is online'), { code: 'DEVICE_ONLINE' });
+    let deleteEncryptedMember = Boolean(member);
+    const agentNet = api;
+    const deleteAgentNetMember = async (): Promise<{ deviceId?: string; deleted?: boolean } | null> => {
+      const removed = (await agentNet.request('DELETE', `/devices/${encodeURIComponent(id)}`)) as {
+        deviceId?: string;
+        deleted?: boolean;
+      } | null;
+      assertAccountCurrent();
+      return removed;
+    };
+
+    let result: { deviceId?: string; deleted?: boolean } | null;
+    try {
+      result = await this.officialFetch<{ deviceId?: string; deleted?: boolean }>(
+        'device-link',
+        `/api/device-link/devices/${encodeURIComponent(id)}`,
+        { method: 'DELETE', assertCurrent },
+      );
+      assertAccountCurrent();
+    } catch (error) {
+      assertAccountCurrent();
+      const status = error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+      const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+      if (status === 409) {
+        throw Object.assign(new Error('Device is online'), { code: 'DEVICE_ONLINE', cause: error });
+      }
+      // Agent-Net enrollment does not require a Device Link row: only its explicit absence lets the
+      // verified Agent-Net member go on its own. Denials and outages stop before revocation.
+      if (status !== 404 || code !== 'NOT_FOUND') throw error;
+      // Absent from both directories: an earlier attempt already finished (e.g. its response was
+      // lost), so only the local cleanup below is left.
+      result = deleteEncryptedMember ? await deleteAgentNetMember() : { deviceId: id, deleted: true };
+      deleteEncryptedMember = false;
+    }
+    const deleted = result?.deleted === true && (result.deviceId ?? id) === id;
+    if (!deleted) return { deviceId: id, deleted: false };
+    if (deleteEncryptedMember) {
+      try {
+        await deleteAgentNetMember();
+      } catch (error) {
+        // Device Link already removed it; retrying finds Device Link at 404 and finishes Agent-Net.
+        throw Object.assign(new Error('Device removed from Device Link, but Agent-Net removal failed'), {
+          code: 'DELETE_PARTIAL',
+          cause: error,
+        });
+      }
+    }
+
+    this.recentDeviceDeletes.set(id, ++this.deviceDeleteEpoch);
+    this.partialV2Renames.delete(id);
+    this.recentDeviceRenames.delete(id);
+    this.presenceById.delete(id);
+    this.knownAgentNetPeers.delete(id);
+    if (this.lastDirectorySnapshot) {
+      this.lastDirectorySnapshot.runners = this.lastDirectorySnapshot.runners.filter(
+        (runner) => runner.deviceId !== id,
+      );
+    }
+    await this.closeDevice(id);
+    return { deviceId: id, deleted: true };
   }
 
   private requireClient(): PeerLinks {
