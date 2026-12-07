@@ -356,6 +356,7 @@ function AccountRow({
         ? t('usage.status.signedOut')
         : t('usage.status.unavailable');
   const ago = line.stale ? formatAgo(account.lastSeenAtMs!, nowMs, locale) : null;
+  const resetsAtMs = window?.resetsAtMs ?? null;
   const detailId = `nara-usage-detail-${account.id}`;
   return (
     <>
@@ -366,10 +367,15 @@ function AccountRow({
         aria-controls={detailId}
         aria-label={
           remaining === null
-            ? `${spokenName}: ${reason}`
+            ? [`${spokenName}: ${reason}`, ...(account.running > 0 ? [t('usage.running', { count: account.running })] : [])].join(', ')
             : [
                 t('usage.windowLeft', { window: spokenName, percent: formatPercent(remaining, locale) }),
-                ...(ago ? [t('usage.lastSeen', { time: ago })] : []),
+                ...(ago
+                  ? [t('usage.lastSeen', { time: ago })]
+                  : resetsAtMs !== null && resetsAtMs > nowMs
+                    ? [t('usage.resetsIn', { time: formatCountdown(resetsAtMs - nowMs, t, locale) })]
+                    : []),
+                ...(account.running > 0 ? [t('usage.running', { count: account.running })] : []),
               ].join(', ')
         }
         onClick={onToggle}

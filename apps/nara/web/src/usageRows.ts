@@ -54,12 +54,33 @@ interface Reading {
   recoversTo: number | null;
 }
 
+const WEEK_MINUTES = 10_080;
+
+/**
+ * The window with the least left. Among spent ones the last to reset wins: work is back only
+ * once every one of them has reset, and an unknown reset promises nothing.
+ */
 function least(windows: readonly UsageWindow[]): UsageWindow | null {
   let best: UsageWindow | null = null;
   for (const window of windows) {
-    if (!best || remainingPercent(window) < remainingPercent(best)) best = window;
+    if (!best) {
+      best = window;
+      continue;
+    }
+    const diff = remainingPercent(window) - remainingPercent(best);
+    if (diff < 0) best = window;
+    else if (diff === 0 && remainingPercent(window) <= 0) {
+      if ((window.resetsAtMs ?? Infinity) > (best.resetsAtMs ?? Infinity)) best = window;
+    }
   }
   return best;
+}
+
+/** Resets within the week, so running it dry is a pause rather than the end of the cycle. */
+function isShort(window: UsageWindow): boolean {
+  if (window.kind === 'session') return true;
+  // A plugin's own period ("daily") arrives as a scoped window with a stated length.
+  return window.kind === 'scoped' && window.windowMinutes > 0 && window.windowMinutes < WEEK_MINUTES;
 }
 
 /**
@@ -68,25 +89,33 @@ function least(windows: readonly UsageWindow[]): UsageWindow | null {
  * brings work back (docs/product-rules/model-groups.md, "额度汇总与恢复").
  */
 function readWindows(windows: readonly UsageWindow[]): Reading | null {
-  // A per-model window only binds that model: it speaks up when nothing wider was read.
-  const wide = windows.filter((window) => window.kind !== 'scoped');
-  const used = wide.length > 0 ? wide : windows;
-  const cycle = least(used.filter((window) => window.kind !== 'session'));
-  const short = least(used.filter((window) => window.kind === 'session'));
+  const cycle = least(windows.filter((window) => !isShort(window)));
+  const short = least(windows.filter(isShort));
   if (!cycle) return short ? { window: short, remaining: remainingPercent(short), recoversTo: null } : null;
   const room = remainingPercent(cycle);
   if (short && remainingPercent(short) <= 0 && room > 0) return { window: short, remaining: 0, recoversTo: room };
   return { window: cycle, remaining: room, recoversTo: null };
 }
 
+/** Ranks readings: one that works now, by its room; then one that is back after a reset, by that level. */
+function readingRank(reading: Reading): [number, number] {
+  if (reading.recoversTo === null && reading.remaining > 0) return [2, reading.remaining];
+  return reading.recoversTo !== null ? [1, reading.recoversTo] : [0, 0];
+}
+
 /**
  * The reading that stands for the account. A plugin engine can meter model groups apart; the
- * account works while any group does, so the roomiest speaks for it, except Antigravity, whose
- * Gemini group is the one every Cindy surface shows.
+ * account works while any group does, so a group that works now speaks for it, except
+ * Antigravity, whose Gemini group is the one every Cindy surface shows.
  */
 function readAccount(account: UsageAccount): Reading | null {
+  // Outside plugin engines a scoped window is one model's own limit: it binds only that model,
+  // so it speaks up when nothing account-wide was read.
+  const wide =
+    account.family === 'plugin' ? account.windows : account.windows.filter((window) => window.kind !== 'scoped');
+  const windows = wide.length > 0 ? wide : account.windows;
   const groups = new Map<string, UsageWindow[]>();
-  for (const window of account.windows) {
+  for (const window of windows) {
     const key = window.group ?? '';
     groups.set(key, [...(groups.get(key) ?? []), window]);
   }
@@ -95,11 +124,16 @@ function readAccount(account: UsageAccount): Reading | null {
     if (gemini !== undefined) return readWindows(groups.get(gemini)!);
   }
   let best: Reading | null = null;
-  for (const windows of groups.values()) {
-    const reading = readWindows(windows);
-    if (reading && (!best || (reading.recoversTo ?? reading.remaining) > (best.recoversTo ?? best.remaining))) {
+  for (const members of groups.values()) {
+    const reading = readWindows(members);
+    if (!reading) continue;
+    if (!best) {
       best = reading;
+      continue;
     }
+    const [tier, room] = readingRank(reading);
+    const [bestTier, bestRoom] = readingRank(best);
+    if (tier > bestTier || (tier === bestTier && room > bestRoom)) best = reading;
   }
   return best;
 }
@@ -327,7 +361,8 @@ export function buildUsageVerdict(
   const working =
     reachable.some((line) => !line.blocked && (!usedUp(line) || line.backed)) ||
     // A prepaid balance works without any window to show.
-    every.some((line) => line.remaining === null && !line.stale && line.backed && line.account.status === 'ready');
+    // The single-account readers call any account without a window unavailable, balance or not.
+    every.some((line) => line.remaining === null && !line.stale && line.backed && line.account.status !== 'signed-out');
   const balanceWorks = balance !== null && balance.fill > 0;
   if (!working && throttled.length === 0 && reachable.length > 0) {
     if (balanceWorks) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { UsageAccount, UsageBalance, UsageWindow } from './providerUsage';
+import { singleUsage, xaiUsage, type UsageAccount, type UsageBalance, type UsageWindow } from './providerUsage';
 import { buildUsageRows, buildUsageVerdict, usageLine } from './usageRows';
 
 const NOW = 1_800_000_000_000;
@@ -95,6 +95,33 @@ describe('usageLine', () => {
     expect(usageLine(antigravity)).toMatchObject({ remaining: 8, low: true });
   });
 
+  it('prefers a model group that works now over one waiting on a reset', () => {
+    const grouped = (group: string, kind: UsageWindow['kind'], left: number): UsageWindow => ({
+      ...win(kind, left),
+      id: `${group}:${kind}`,
+      group,
+    });
+    const plugin = account(
+      'Other',
+      [grouped('A', 'session', 0), grouped('A', 'week', 90), grouped('B', 'session', 50), grouped('B', 'week', 60)],
+      { family: 'plugin' },
+    );
+    expect(usageLine(plugin)).toMatchObject({ remaining: 60, blocked: false, recoversTo: null });
+  });
+
+  it('counts a plugin daily limit as a short window of its group', () => {
+    const daily: UsageWindow = { ...win('scoped', 0, 6), id: 'daily', windowMinutes: 1440 };
+    const line = usageLine(account('Other', [daily, win('week', 80)], { family: 'plugin' }));
+    expect(line).toMatchObject({ remaining: 0, recoversTo: 80, blocked: true, low: false });
+    expect(line.window?.resetsAtMs).toBe(NOW + 6 * HOUR);
+  });
+
+  it('shows the last reset when several cycles are spent', () => {
+    const month: UsageWindow = { ...win('month', 0, 100), windowMinutes: 43_200 };
+    expect(usageLine(account('Claude', [win('week', 0, 1), month])).window?.resetsAtMs).toBe(NOW + 100 * HOUR);
+    expect(usageLine(account('Claude', [month, win('week', 0, 1)])).window?.resetsAtMs).toBe(NOW + 100 * HOUR);
+  });
+
   it('reads the account-wide windows before a per-model one', () => {
     const opus: UsageWindow = { ...win('scoped', 5), id: 'scoped:opus', label: 'Opus' };
     expect(usageLine(account('Claude', [win('week', 70), opus]))).toMatchObject({ remaining: 70, low: false });
@@ -168,8 +195,15 @@ describe('buildUsageVerdict', () => {
 
   it('counts a prepaid balance that has no window as something that still works', () => {
     const used = account('Claude', [win('week', 0, 5)]);
-    const prepaid = account('Grok', [], { prepaidUsd: 18, status: 'ready' });
+    // As the production reader projects it: no window means `unavailable`, whatever the balance.
+    const provider = { id: 'xai', name: 'xAI', source: 'builtin', connected: true, models: {}, auth: { method: 'oauth' } };
+    const prepaid = singleUsage(xaiUsage(provider as never, { prepaidBalance: 18, updatedAt: NOW }, NOW), {
+      id: 'd1',
+      name: 'studio',
+    });
+    expect(prepaid).toMatchObject({ status: 'unavailable', prepaidUsd: 18, windows: [] });
     expect(verdict([used, prepaid])).toMatchObject({ kind: 'restore', level: 'error' });
+    expect(verdict([used, account('Grok', [], { prepaidUsd: 18, status: 'signed-out' })])).toMatchObject({ kind: 'none' });
   });
 
   it('has nothing to conclude from offline or unread accounts alone', () => {
