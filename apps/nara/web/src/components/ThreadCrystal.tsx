@@ -1,12 +1,13 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  CRYSTAL_REST_FACES,
+  CRYSTAL_REST_FRAME,
   CRYSTAL_VIEW_BOX,
-  crystalFaces,
-  crystalYawAt,
+  crystalFrame,
+  crystalPoseAt,
+  crystalRestMarkup,
   restingCrystal,
   turnCrystal,
-  type CrystalFace,
+  type CrystalFrame,
   type CrystalMotion,
 } from '../threadCrystal';
 
@@ -74,17 +75,39 @@ function prefersReducedMotion() {
   return window.matchMedia?.(REDUCED_MOTION).matches === true;
 }
 
-function drawFaces(svg: SVGSVGElement, faces: readonly CrystalFace[]) {
-  const polygons = svg.children;
-  for (let i = 0; i < faces.length; i++) {
+const ENDS = ['x1', 'y1', 'x2', 'y2'] as const;
+
+function drawFrame(svg: SVGSVGElement, frame: CrystalFrame) {
+  const fades = svg.querySelectorAll('linearGradient');
+  const lines = svg.querySelectorAll('line');
+  const polygons = svg.querySelectorAll('polygon');
+  frame.edges.forEach((edge, i) => {
+    const fade = fades[i];
+    const line = lines[i];
+    if (!fade || !line) return;
+    for (const end of ENDS) {
+      const value = String(edge[end]);
+      fade.setAttribute(end, value);
+      line.setAttribute(end, value);
+    }
+    line.setAttribute('stroke-width', String(edge.width));
+    fade.children[0]?.setAttribute('stop-opacity', String(edge.opacity1));
+    fade.children[1]?.setAttribute('stop-opacity', String(edge.opacity2));
+  });
+  frame.facets.forEach((facet, i) => {
     const polygon = polygons[i];
-    const face = faces[i]!;
-    if (!polygon) continue;
-    const opacity = String(face.opacity);
-    if (face.opacity > 0) polygon.setAttribute('points', face.points);
-    polygon.setAttribute('fill-opacity', opacity);
-    polygon.setAttribute('stroke-opacity', opacity);
-  }
+    if (!polygon) return;
+    if (facet.opacity > 0) polygon.setAttribute('points', facet.points);
+    polygon.setAttribute('fill-opacity', String(facet.opacity));
+  });
+}
+
+/** The idle icon's shape, published once for the stylesheet to mask with. */
+if (typeof document !== 'undefined') {
+  document.documentElement.style.setProperty(
+    '--nara-thread-crystal-rest',
+    `url("data:image/svg+xml,${encodeURIComponent(crystalRestMarkup())}")`,
+  );
 }
 
 /**
@@ -92,13 +115,61 @@ function drawFaces(svg: SVGSVGElement, faces: readonly CrystalFace[]) {
  * surrounding text color.
  */
 export function ThreadCrystal({ running = false, size = 16 }: { running?: boolean; size?: number }) {
+  const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, () => false);
+  const turning = running && !reducedMotion;
+  // A thread already working when its icon appears is mid-turn; one that starts later eases in.
+  const [midTurn, setMidTurn] = useState(turning);
+  const [moving, setMoving] = useState(turning);
+  if (turning && !moving) setMoving(true);
+  // Asking for less motion mid-turn puts it at rest at once instead of coasting there.
+  if (reducedMotion && moving) {
+    setMoving(false);
+    setMidTurn(false);
+  }
+
+  if (!moving) {
+    return (
+      <span
+        className="nara-thread-crystal is-resting"
+        style={{ width: size, height: size }}
+        aria-hidden="true"
+      />
+    );
+  }
+  return (
+    <TurningCrystal
+      turning={turning}
+      size={size}
+      midTurn={midTurn}
+      onRest={() => {
+        setMidTurn(false);
+        setMoving(false);
+      }}
+    />
+  );
+}
+
+/** The crystal as edges that can move. Mounted only from when it starts turning until it is back at rest. */
+function TurningCrystal({
+  turning,
+  size,
+  midTurn,
+  onRest,
+}: {
+  turning: boolean;
+  size: number;
+  midTurn: boolean;
+  onRest: () => void;
+}) {
+  // Each edge fades along its own length, so each needs a gradient of its own to point at.
+  const fadeId = `nara-crystal-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
   const svgRef = useRef<SVGSVGElement>(null);
   const motionRef = useRef<CrystalMotion>(restingCrystal());
   const painterRef = useRef<Painter | null>(null);
   const visibleRef = useRef(false);
   const mountedRef = useRef(false);
-  const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, () => false);
-  const turning = running && !reducedMotion;
+  const onRestRef = useRef(onRest);
+  onRestRef.current = onRest;
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -106,24 +177,24 @@ export function ThreadCrystal({ running = false, size = 16 }: { running?: boolea
     const firstRun = !mountedRef.current;
     mountedRef.current = true;
     const paint = (painterRef.current ??= (now: number) => {
-      const next = crystalYawAt(motionRef.current, now);
+      const next = crystalPoseAt(motionRef.current, now);
       motionRef.current = next.motion;
       if (next.motion.phase === 'rest') {
-        drawFaces(svg, CRYSTAL_REST_FACES);
+        drawFrame(svg, CRYSTAL_REST_FRAME);
         stopPainting(paint);
+        onRestRef.current();
         return;
       }
-      drawFaces(svg, crystalFaces(next.yaw));
+      drawFrame(svg, crystalFrame(next.yaw, next.calm));
     });
-    if (reducedMotion) {
-      motionRef.current = restingCrystal();
-    } else {
-      // A thread already working when its row appears is mid-turn, not starting up.
-      motionRef.current =
-        firstRun && turning ? { phase: 'turning' } : turnCrystal(motionRef.current, turning, performance.now());
-    }
+    motionRef.current =
+      firstRun && midTurn && turning
+        ? { phase: 'turning' }
+        : turnCrystal(motionRef.current, turning, performance.now());
     if (visibleRef.current) startPainting(paint);
-  }, [turning, reducedMotion]);
+    // Nobody sees an icon coast to a stop off screen, so it goes straight back to its still form.
+    else if (!turning) onRestRef.current();
+  }, [turning, midTurn]);
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -133,8 +204,12 @@ export function ThreadCrystal({ running = false, size = 16 }: { running?: boolea
       const paint = painterRef.current;
       if (!paint) return;
       // Time kept passing while it was out of sight, so the first frame back catches it up.
-      if (visible) startPainting(paint);
-      else stopPainting(paint);
+      if (visible) {
+        startPainting(paint);
+        return;
+      }
+      stopPainting(paint);
+      if (motionRef.current.phase === 'settling') onRestRef.current();
     });
     return () => {
       unwatch();
@@ -152,8 +227,35 @@ export function ThreadCrystal({ running = false, size = 16 }: { running?: boolea
       height={size}
       aria-hidden="true"
     >
-      {CRYSTAL_REST_FACES.map((face, index) => (
-        <polygon key={index} points={face.points} fillOpacity={face.opacity} strokeOpacity={face.opacity} />
+      <defs>
+        {CRYSTAL_REST_FRAME.edges.map((edge, index) => (
+          <linearGradient
+            key={index}
+            id={`${fadeId}-${index}`}
+            gradientUnits="userSpaceOnUse"
+            x1={edge.x1}
+            y1={edge.y1}
+            x2={edge.x2}
+            y2={edge.y2}
+          >
+            <stop offset="0" stopOpacity={edge.opacity1} />
+            <stop offset="1" stopOpacity={edge.opacity2} />
+          </linearGradient>
+        ))}
+      </defs>
+      {CRYSTAL_REST_FRAME.facets.map((facet, index) => (
+        <polygon key={index} points={facet.points} fillOpacity={facet.opacity} />
+      ))}
+      {CRYSTAL_REST_FRAME.edges.map((edge, index) => (
+        <line
+          key={index}
+          x1={edge.x1}
+          y1={edge.y1}
+          x2={edge.x2}
+          y2={edge.y2}
+          stroke={`url(#${fadeId}-${index})`}
+          strokeWidth={edge.width}
+        />
       ))}
     </svg>
   );
