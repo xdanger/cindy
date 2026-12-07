@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#181632"/>
+      <stop offset="55%" stop-color="#29245A"/>
+      <stop offset="100%" stop-color="#15293F"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(440 120) scale(220 150)">
+      <stop offset="0%" stop-color="#7FCF9B" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#7FCF9B" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(170 110) rotate(-12) scale(220 140)">
+      <stop offset="0%" stop-color="#B9A2F5" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#B9A2F5" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Thread list: three rows with small resting crystals -->
+  <rect x="44" y="40" width="250" height="160" rx="18" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="1.25"/>
+  <g stroke="#DFDAEE" stroke-opacity="0.55" stroke-width="1.2" stroke-linejoin="round">
+    <path d="M72 62L79 71L72 82L65 71Z"/>
+    <path d="M72 162L79 171L72 182L65 171Z"/>
+  </g>
+  <g stroke="#7FCF9B" stroke-width="1.4" stroke-linejoin="round">
+    <path d="M72 110L80 120L72 132L64 120Z"/>
+    <path d="M72 110L75 121L72 132M64 120L75 121L80 120" stroke-opacity="0.5"/>
+  </g>
+  <rect x="92" y="66" width="120" height="7" rx="3.5" fill="#FFFFFF" fill-opacity="0.35"/>
+  <rect x="92" y="78" width="80" height="5" rx="2.5" fill="#FFFFFF" fill-opacity="0.15"/>
+  <rect x="92" y="114" width="140" height="7" rx="3.5" fill="#FFFFFF" fill-opacity="0.5"/>
+  <rect x="92" y="126" width="96" height="5" rx="2.5" fill="#FFFFFF" fill-opacity="0.18"/>
+  <rect x="92" y="164" width="150" height="9" rx="4.5" fill="#FFFFFF" fill-opacity="0.85"/>
+  <rect x="92" y="178" width="70" height="5" rx="2.5" fill="#FFFFFF" fill-opacity="0.18"/>
+
+  <!-- Large wireframe crystal mid-turn -->
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#7FCF9B" stroke-opacity="0.28" stroke-width="1.5">
+      <path d="M440 34L478 122L440 206"/>
+      <path d="M402 122L478 122"/>
+    </g>
+    <g stroke="#7FCF9B" stroke-width="2.6">
+      <path d="M440 34L384 118L440 206L500 130Z"/>
+      <path d="M440 34L452 134L440 206"/>
+      <path d="M384 118L452 134L500 130"/>
+    </g>
+    <path d="M440 34L452 134L384 118Z" fill="#7FCF9B" fill-opacity="0.1"/>
+  </g>
+  <!-- Motion arc -->
+  <path d="M362 160C390 184 494 184 520 158" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="2 7"/>
+  <path d="M514 152L521 158L512 162" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
