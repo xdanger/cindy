@@ -42,7 +42,10 @@ function stopPainting(paint: Painter) {
   }
 }
 
-/** Only a crystal on screen is worth a frame; one observer watches them all. */
+/**
+ * Only a crystal on screen is worth a frame; one observer watches them all. Where there is no
+ * observer there is no screen either, so nothing turns.
+ */
 const visibilityListeners = new WeakMap<Element, (visible: boolean) => void>();
 let visibilityObserver: IntersectionObserver | null = null;
 

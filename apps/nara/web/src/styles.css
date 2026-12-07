@@ -2242,12 +2242,23 @@ button:disabled {
   }
 }
 
+.nara-thread-icon-wrap.needs-you {
+  color: var(--nara-blue);
+}
+
+/* Working wins over waiting: the bold title already says the thread needs you. */
 .nara-thread-icon-wrap.running {
   color: var(--nara-green);
 }
 
-.nara-thread-icon-wrap.needs-you {
-  color: var(--nara-blue);
+/* Forced colors paint every crystal alike, so a working one is ringed instead. */
+@media (forced-colors: active) {
+  .nara-thread-icon-wrap.running .nara-thread-crystal,
+  .nara-thread-glyph.running .nara-thread-crystal {
+    outline: 1px solid CanvasText;
+    outline-offset: 1px;
+    border-radius: 999px;
+  }
 }
 
 .nara-thread-icon-wrap.offline {
