@@ -2242,13 +2242,14 @@ button:disabled {
   }
 }
 
-.nara-thread-icon-wrap.needs-you {
-  color: var(--nara-blue);
-}
-
-/* Working wins over waiting: the bold title already says the thread needs you. */
+/* The icon's color is its only state cue, in this order: working, waiting on you, then the
+   schedule tints further down. The bold title already says a working thread needs you. */
 .nara-thread-icon-wrap.running {
   color: var(--nara-green);
+}
+
+.nara-thread-icon-wrap.needs-you:not(.running) {
+  color: var(--nara-blue);
 }
 
 /* Forced colors paint every crystal alike, so a working one is ringed instead. */

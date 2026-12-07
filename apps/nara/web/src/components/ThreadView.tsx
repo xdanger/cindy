@@ -4418,7 +4418,8 @@ export function ThreadView({
           title={formatThreadDisplayTitle(activeThread.title, t)}
         >
           <span className={`nara-thread-glyph ${activeThread.running ? 'running' : ''}`}>
-            <ThreadCrystal running={activeThread.running} size={14} />
+            {/* Keyed so a crystal never carries one thread's turn into the next. */}
+            <ThreadCrystal key={activeThread.id} running={activeThread.running} size={14} />
           </span>
           <span className="nara-tab-title">{formatThreadDisplayTitle(activeThread.title, t)}</span>
           {activeThread.needsYou && <span className="nara-needs-dot" />}
@@ -4639,7 +4640,7 @@ export function ThreadView({
               <span
                 className={`nara-mobile-topbar-glyph nara-thread-glyph ${activeThread.running ? 'running' : ''}`}
               >
-                <ThreadCrystal running={activeThread.running} />
+                <ThreadCrystal key={activeThread.id} running={activeThread.running} />
               </span>
               <h1 className="nara-mobile-topbar-title" title={formatThreadDisplayTitle(activeThread.title, t)}>
                 {formatThreadDisplayTitle(activeThread.title, t)}
