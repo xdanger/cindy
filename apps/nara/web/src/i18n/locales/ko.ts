@@ -535,6 +535,8 @@ const ko: MessageCatalog = {
   'status.devices.deleteCancel': '취소',
   'status.devices.deleteHint': '계정에서 이 기기를 제거하고 원격 연결을 끊습니다. 기기의 세션과 파일은 유지됩니다. 해당 기기에서 “다시 참여”를 선택하면 되돌릴 수 있습니다.',
   'status.devices.deleteHintCloud': '클라우드 Cindy입니다. 삭제하면 Cindy에서 다시 로그인할 때까지 계정과 연결이 끊깁니다. 작업과 파일은 유지됩니다.',
+  'status.devices.deleteNote': '작업과 파일은 유지됩니다',
+  'status.devices.deleteNoteCloud': '다시 로그인하면 복원됩니다',
   'status.devices.deleted': '기기를 삭제했습니다',
   'status.devices.deleteFailed': '기기를 삭제하지 못했습니다',
   'status.devices.deleteErrOnline': '온라인 기기는 아직 삭제할 수 없습니다',

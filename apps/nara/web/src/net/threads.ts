@@ -2650,6 +2650,9 @@ export class BrowserThreadAggregator {
     ] as Map<string, unknown>[]) {
       map.delete(deviceId);
     }
+    for (const status of ['active', 'archived'] as const) {
+      this.runnerMaxSyncedLimit.delete(`${deviceId}::${status}`);
+    }
   }
 
   applyLocalThreadPatch(

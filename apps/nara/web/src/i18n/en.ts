@@ -474,6 +474,8 @@ export const en = {
   'status.devices.deleteCancel': 'Cancel',
   'status.devices.deleteHint': 'Remove this device from your account and disconnect remote access. Its sessions and files are kept. Select Rejoin on that device to bring it back.',
   'status.devices.deleteHintCloud': 'This is a cloud Cindy. Deleting it disconnects it from your account until you sign in to it again from Cindy. Its tasks and files are kept.',
+  'status.devices.deleteNote': 'Tasks and files are kept',
+  'status.devices.deleteNoteCloud': 'Sign in again to restore',
   'status.devices.deleted': 'Device deleted',
   'status.devices.deleteFailed': 'Couldn’t delete device',
   'status.devices.deleteErrOnline': 'Online devices can’t be deleted yet',

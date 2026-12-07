@@ -360,7 +360,8 @@ const LIST_SCHEDULES_RPC_TIMEOUT_MS =
 const LIST_THREADS_RPC_TIMEOUT_MS = LIST_SCHEDULES_RPC_TIMEOUT_MS + RUNNER_INVOKE_BUDGET_MS;
 // Cold enrollment (with 401 refresh + rotation retry) + 10s directory + 10s Agent-Net PATCH + 18s Device-Link PATCH + slack.
 const RENAME_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 5_000;
-const DELETE_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 5_000;
+// Enrollment, the signed directory read, then the Device Link and Agent-Net deletes run in sequence.
+const DELETE_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 18_000 + 5_000;
 // Device-Link rejoin (with 401 refresh + rotation retry) + 18s Agent-Net enrollment + slack.
 const REJOIN_DEVICE_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 18_000 + 5_000;
 
@@ -2098,7 +2099,11 @@ export class BrowserNaraRuntime {
         r.deviceId === ev.data.deviceId ? { ...r, name: ev.data.name } : r,
       );
     } else if (ev.type === 'runner-removed') {
+      this.recentDeletes.set(ev.data.deviceId, ++this.deleteEpoch);
       this.cachedRunners = this.cachedRunners.filter((r) => r.deviceId !== ev.data.deviceId);
+      this.mirroredDeviceConfigs.delete(ev.data.deviceId);
+      this.runnerMetaMemCache.delete(ev.data.deviceId);
+      this.deviceConfigs.forgetDevice(ev.data.deviceId);
       this.aggregator.removeRunner(ev.data.deviceId);
     } else if (ev.type === 'user-prefs') {
       const currentScope = this.activeScope ?? this.getCurrentScope();
@@ -4645,7 +4650,11 @@ export class BrowserNaraRuntime {
   }
 
   /** Keeps a thread sync that started before a device was deleted from bringing it back. */
-  private applyRecentDeletesToThreadsResponse(res: ThreadsResponse, sinceEpoch: number): ThreadsResponse {
+  private applyRecentDeletesToThreadsResponse(
+    res: ThreadsResponse,
+    sinceEpoch: number,
+    executorId?: string | null,
+  ): ThreadsResponse {
     if (this.deleteEpoch === sinceEpoch) return res;
     const deleted = new Set<string>();
     for (const [id, epoch] of this.recentDeletes) {
@@ -4657,7 +4666,8 @@ export class BrowserNaraRuntime {
       ...res,
       runners: res.runners.filter((r) => !deleted.has(r.deviceId)),
       threads: res.threads.filter((th) => !deleted.has(th.executorId)),
-      buddies: (res.buddies ?? []).filter((b) => !deleted.has(b.executorId)),
+      // Buddies are merged across devices, so rebuild them from the remaining per-device profiles.
+      buddies: this.aggregator.getCachedBuddies(executorId),
     };
   }
 
@@ -4819,6 +4829,7 @@ export class BrowserNaraRuntime {
           ? this.applyRecentDeletesToThreadsResponse(
               this.applyRecentRenamesToThreadsResponse(rawRes, startRenameEpoch, executorId),
               startDeleteEpoch,
+              executorId,
             )
           : rawRes;
       const unresolvedInterruptedRunners = res.runnersUnresolved === true;
@@ -8864,6 +8875,8 @@ export class BrowserNaraRuntime {
     this.recentRenames.delete(id);
     this.runnerMetaMemCache.delete(id);
     this.mirroredDeviceConfigs.delete(id);
+    this.deviceConfigs.forgetDevice(id);
+    this.schedulesCacheByDevice.delete(id);
     this.aggregator.removeRunner(id);
     if (startScope) {
       for (const suffix of ['projectAliases', 'agg', 'modal']) {

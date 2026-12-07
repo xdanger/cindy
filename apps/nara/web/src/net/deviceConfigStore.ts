@@ -529,6 +529,12 @@ export class DeviceConfigSyncStore {
     this.activeConsumers.clear();
   }
 
+  /** Drops the cached configuration of a device deleted from the account. */
+  forgetDevice(deviceId: string): void {
+    this.devices.delete(deviceId);
+    this.lastPluginHarnessRefreshAt.delete(deviceId);
+  }
+
   /**
    * Marks a device as actively observed by a visible UI consumer (e.g. open NewThreadModal).
    * Real-time pushes trigger immediate coalesced refreshes only while at least one consumer

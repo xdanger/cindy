@@ -347,6 +347,19 @@ describe('BrowserNaraController device naming & rename', () => {
     expect(internal.presenceById.has('old-mac')).toBe(false);
   });
 
+  it('refuses before either delete when Agent-Net reports the device online', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as DeleteInternals;
+    internal.agentNetApi = {
+      directory: vi.fn(async () => [{ certificate: { deviceId: 'back-online' }, online: true }]),
+      request: vi.fn(),
+    };
+    internal.officialFetch = vi.fn();
+    await expect(controller.deleteDevice('back-online')).rejects.toMatchObject({ code: 'DEVICE_ONLINE' });
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+    expect(internal.agentNetApi.request).not.toHaveBeenCalled();
+  });
+
   it('removes an Agent-Net-only device when Device Link has no row for it', async () => {
     const { controller } = makeControllerHarness();
     const internal = controller as unknown as DeleteInternals;

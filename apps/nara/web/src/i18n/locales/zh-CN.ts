@@ -476,6 +476,8 @@ const zhCN: MessageCatalog = {
   'status.devices.deleteCancel': '取消',
   'status.devices.deleteHint': '将此设备从账号中移除并断开远程连接。设备上的任务和文件会保留，之后在那台设备上点「重新加入」即可回来。',
   'status.devices.deleteHintCloud': '这是一台云端 Cindy。删除后它会与账号断开，直到你在 Cindy 里重新登录它；任务和文件会保留。',
+  'status.devices.deleteNote': '任务和文件会保留',
+  'status.devices.deleteNoteCloud': '重新登录即可恢复',
   'status.devices.deleted': '设备已删除',
   'status.devices.deleteFailed': '删除设备失败',
   'status.devices.deleteErrOnline': '暂不支持删除在线设备',

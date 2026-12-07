@@ -420,8 +420,10 @@ export const api = {
   renameRunner: (deviceId: string, name: string): Promise<{ deviceId: string; name: string }> =>
     runtime.renameRunner(deviceId, name),
 
-  deleteRunner: (deviceId: string): Promise<{ deviceId: string; deleted: boolean }> =>
-    runtime.deleteRunner(deviceId),
+  deleteRunner: (
+    deviceId: string,
+    expectedScope: { region: AuthRegion; userId: string },
+  ): Promise<{ deviceId: string; deleted: boolean }> => runtime.deleteRunner(deviceId, expectedScope),
 
   rejoinDevice: (expectedScope?: {
     region: AuthRegion;

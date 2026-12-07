@@ -535,6 +535,8 @@ const ptBR: MessageCatalog = {
   'status.devices.deleteCancel': 'Cancelar',
   'status.devices.deleteHint': 'Remova este dispositivo da sua conta e desconecte o acesso remoto. Suas sessões e arquivos serão mantidos. Selecione “Reingressar” nesse dispositivo para trazê-lo de volta.',
   'status.devices.deleteHintCloud': 'Este é um Cindy na nuvem. Ao excluí-lo, ele é desconectado da sua conta até você entrar nele novamente pelo Cindy. As tarefas e os arquivos são mantidos.',
+  'status.devices.deleteNote': 'Tarefas e arquivos são mantidos',
+  'status.devices.deleteNoteCloud': 'Entre de novo para restaurar',
   'status.devices.deleted': 'Dispositivo excluído',
   'status.devices.deleteFailed': 'Não foi possível excluir o dispositivo',
   'status.devices.deleteErrOnline': 'Ainda não é possível excluir dispositivos online',

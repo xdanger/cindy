@@ -3622,7 +3622,11 @@ export class BrowserNaraController {
     if (api) {
       const directory = await api.directory(AbortSignal.timeout(DIRECTORY_FETCH_TIMEOUT_MS));
       assertCurrent();
-      deleteEncryptedMember = directory.some((entry) => entry.certificate.deviceId === id);
+      const member = directory.find((entry) => entry.certificate.deviceId === id);
+      // Agent-Net removal revokes and disconnects even a connected peer, so a device that came
+      // back online after its card rendered offline must be refused before either delete.
+      if (member?.online) throw Object.assign(new Error('Device is online'), { code: 'DEVICE_ONLINE' });
+      deleteEncryptedMember = Boolean(member);
     }
     const deleteAgentNetMember = async (): Promise<{ deviceId?: string; deleted?: boolean } | null> => {
       const removed = (await api!.request('DELETE', `/devices/${encodeURIComponent(id)}`)) as {

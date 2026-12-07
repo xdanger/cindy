@@ -535,6 +535,8 @@ const ja: MessageCatalog = {
   'status.devices.deleteCancel': 'キャンセル',
   'status.devices.deleteHint': 'アカウントからこのデバイスを削除し、リモート接続を切断します。デバイス上のセッションとファイルは保持されます。そのデバイスで「再参加」を選ぶと戻せます。',
   'status.devices.deleteHintCloud': 'これはクラウド Cindy です。削除するとアカウントから切断され、Cindy から再ログインするまで使えません。タスクとファイルは保持されます。',
+  'status.devices.deleteNote': 'タスクとファイルは残ります',
+  'status.devices.deleteNoteCloud': '再ログインで戻せます',
   'status.devices.deleted': 'デバイスを削除しました',
   'status.devices.deleteFailed': 'デバイスを削除できませんでした',
   'status.devices.deleteErrOnline': 'オンラインのデバイスはまだ削除できません',

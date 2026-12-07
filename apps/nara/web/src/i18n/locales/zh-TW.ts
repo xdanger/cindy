@@ -535,6 +535,8 @@ const zhTW: MessageCatalog = {
   'status.devices.deleteCancel': '取消',
   'status.devices.deleteHint': '將此裝置從帳號中移除並中斷遠端連線。裝置上的任務和檔案會保留，之後在那台裝置上點「重新加入」即可回來。',
   'status.devices.deleteHintCloud': '這是一台雲端 Cindy。刪除後它會與帳號中斷連線，直到你在 Cindy 中重新登入它；任務和檔案會保留。',
+  'status.devices.deleteNote': '任務和檔案會保留',
+  'status.devices.deleteNoteCloud': '重新登入即可恢復',
   'status.devices.deleted': '裝置已刪除',
   'status.devices.deleteFailed': '刪除裝置失敗',
   'status.devices.deleteErrOnline': '暫不支援刪除線上裝置',

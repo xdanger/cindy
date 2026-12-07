@@ -535,6 +535,8 @@ const es: MessageCatalog = {
   'status.devices.deleteCancel': 'Cancelar',
   'status.devices.deleteHint': 'Elimina este dispositivo de tu cuenta y desconecta el acceso remoto. Se conservan sus sesiones y archivos. Selecciona «Volver a unirse» en ese dispositivo para recuperarlo.',
   'status.devices.deleteHintCloud': 'Este es un Cindy en la nube. Al eliminarlo se desconecta de tu cuenta hasta que vuelvas a iniciar sesión en él desde Cindy. Sus tareas y archivos se conservan.',
+  'status.devices.deleteNote': 'Se conservan tareas y archivos',
+  'status.devices.deleteNoteCloud': 'Reinicia sesión para restaurar',
   'status.devices.deleted': 'Dispositivo eliminado',
   'status.devices.deleteFailed': 'No se pudo eliminar el dispositivo',
   'status.devices.deleteErrOnline': 'Aún no se pueden eliminar dispositivos en línea',

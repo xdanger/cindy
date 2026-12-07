@@ -2199,7 +2199,7 @@ export class DemoNaraRuntime {
       case 'renameRunner':
         return this.renameRunner(args[0] as string, args[1] as string);
       case 'deleteRunner':
-        return this.deleteRunner(args[0] as string);
+        return this.deleteRunner(args[0] as string, args[1] as { region: string; userId: string } | undefined);
       case 'rejoinDevice':
         return this.rejoinDevice();
       case 'getRunnerMeta':
@@ -3773,9 +3773,12 @@ export class DemoNaraRuntime {
     return { deviceId, name: trimmed };
   }
 
-  async deleteRunner(deviceId: string): Promise<{ deviceId: string; deleted: boolean }> {
+  async deleteRunner(
+    deviceId: string,
+    expectedScope?: { region: string; userId: string },
+  ): Promise<{ deviceId: string; deleted: boolean }> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc('deleteRunner', [deviceId]);
+      return this.tabHub.callRpc('deleteRunner', [deviceId, expectedScope]);
     }
     const runner = this.runners.find((r) => r.deviceId === deviceId);
     if (!runner) throw Object.assign(new Error('Device not found'), { code: 'NOT_FOUND', status: 404 });

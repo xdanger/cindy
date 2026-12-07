@@ -535,6 +535,8 @@ const de: MessageCatalog = {
   'status.devices.deleteCancel': 'Abbrechen',
   'status.devices.deleteHint': 'Dieses Gerät aus deinem Konto entfernen und den Fernzugriff trennen. Seine Sitzungen und Dateien bleiben erhalten. Wähle auf dem Gerät „Wieder beitreten“, um es zurückzuholen.',
   'status.devices.deleteHintCloud': 'Dies ist ein Cloud-Cindy. Nach dem Löschen ist es von deinem Konto getrennt, bis du dich in Cindy erneut dort anmeldest. Aufgaben und Dateien bleiben erhalten.',
+  'status.devices.deleteNote': 'Aufgaben und Dateien bleiben',
+  'status.devices.deleteNoteCloud': 'Zum Wiederherstellen anmelden',
   'status.devices.deleted': 'Gerät gelöscht',
   'status.devices.deleteFailed': 'Gerät konnte nicht gelöscht werden',
   'status.devices.deleteErrOnline': 'Online-Geräte können noch nicht gelöscht werden',

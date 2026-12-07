@@ -3843,13 +3843,16 @@ export function App() {
 
       if (event.type === 'runner-removed') {
         const targetId = event.data.deviceId;
+        const nextThreads = threadsRef.current.filter((th) => th.executorId !== targetId);
+        // Merged buddies carry only the primary device's id; drop the obvious ones now and let the
+        // resync below return the leader's rebuilt roster.
+        const nextBuddies = buddiesRef.current.filter((b) => b.executorId !== targetId);
         setRunners((prev) => prev.filter((r) => r.deviceId !== targetId));
         setThreads((prev) => prev.filter((th) => th.executorId !== targetId));
-        // Buddies merged across devices carry the primary device's id, so rebuild them from the
-        // remaining per-device profiles instead of filtering the merged list.
-        const cachedBuddies = api.getCachedThreads(statusModeRef.current)?.buddies;
-        setBuddies((prev) => cachedBuddies ?? prev.filter((b) => b.executorId !== targetId));
+        setBuddies((prev) => prev.filter((b) => b.executorId !== targetId));
         setSchedules((prev) => prev.filter((s) => s.executorId !== targetId));
+        syncActiveAttentionSnapshot(nextThreads, nextBuddies);
+        scheduleThreadsSync('runner-removed', true);
         return;
       }
 
@@ -4949,6 +4952,7 @@ export function App() {
     scheduleThreadsSync,
     setThreadActiveAttention,
     subscribeActiveThread,
+    syncActiveAttentionSnapshot,
     updatePendingCreations,
   ]);
 
@@ -8722,8 +8726,11 @@ export function App() {
               throw error;
             }
           }}
-          onDeleteRunner={async (deviceId) => {
-            const result = await api.deleteRunner(deviceId);
+          deleteScope={
+            auth?.authenticated && auth.user?.id ? { region: auth.region, userId: auth.user.id } : null
+          }
+          onDeleteRunner={async (deviceId, scope) => {
+            const result = await api.deleteRunner(deviceId, scope);
             if (!result.deleted) {
               throw Object.assign(new Error('Device was not deleted'), { code: 'NOT_DELETED' });
             }

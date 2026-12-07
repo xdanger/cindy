@@ -535,6 +535,8 @@ const fr: MessageCatalog = {
   'status.devices.deleteCancel': 'Annuler',
   'status.devices.deleteHint': 'Retirer cet appareil de votre compte et couper l’accès à distance. Ses sessions et fichiers sont conservés. Choisissez « Rejoindre » sur cet appareil pour le rétablir.',
   'status.devices.deleteHintCloud': 'Ceci est un Cindy cloud. Le supprimer le déconnecte de votre compte jusqu’à ce que vous vous y reconnectiez depuis Cindy. Ses tâches et fichiers sont conservés.',
+  'status.devices.deleteNote': 'Tâches et fichiers conservés',
+  'status.devices.deleteNoteCloud': 'Reconnectez-vous pour rétablir',
   'status.devices.deleted': 'Appareil supprimé',
   'status.devices.deleteFailed': 'Impossible de supprimer l’appareil',
   'status.devices.deleteErrOnline': 'Les appareils en ligne ne peuvent pas encore être supprimés',

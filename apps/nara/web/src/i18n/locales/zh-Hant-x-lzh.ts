@@ -535,6 +535,8 @@ const zhHantLzh: MessageCatalog = {
   'status.devices.deleteCancel': '罷',
   'status.devices.deleteHint': '將此裝置自名籍中移除，並中斷遠端連線。裝置上之差事與卷仍存，其後於彼裝置點「重新加入」即可復歸。',
   'status.devices.deleteHintCloud': '此乃雲端 Cindy。刪之則與帳號相離，待於 Cindy 中重登乃復；差事與卷皆存。',
+  'status.devices.deleteNote': '差事與卷仍存',
+  'status.devices.deleteNoteCloud': '重登即復',
   'status.devices.deleted': '裝置已刪',
   'status.devices.deleteFailed': '刪除未成',
   'status.devices.deleteErrOnline': '在線之器暫不可刪',
