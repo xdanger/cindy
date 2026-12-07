@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1836"/>
+      <stop offset="52%" stop-color="#2B2556"/>
+      <stop offset="100%" stop-color="#162744"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(180 120) scale(220 140)">
+      <stop offset="0%" stop-color="#8EC7E4" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#8EC7E4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(470 120) rotate(-14) scale(200 140)">
+      <stop offset="0%" stop-color="#F07A7A" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#F07A7A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- Online device card -->
+  <rect x="56" y="48" width="236" height="144" rx="16" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.2"/>
+  <rect x="76" y="68" width="22" height="14" rx="2.5" stroke="#F2EFF9" stroke-opacity="0.85" stroke-width="1.4"/>
+  <path d="M72 86H102" stroke="#F2EFF9" stroke-opacity="0.85" stroke-width="1.6" stroke-linecap="round"/>
+  <rect x="112" y="69" width="96" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.85"/>
+  <rect x="112" y="81" width="60" height="5" rx="2.5" fill="#DFDAEE" fill-opacity="0.4"/>
+  <path d="M76 104H272" stroke="#FFFFFF" stroke-opacity="0.12"/>
+  <circle cx="80" cy="122" r="3.5" fill="#7FCF9B"/>
+  <circle cx="80" cy="122" r="7" stroke="#7FCF9B" stroke-opacity="0.35" stroke-width="1.2"/>
+  <rect x="92" y="119" width="58" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.6"/>
+  <rect x="76" y="144" width="180" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.3"/>
+  <rect x="76" y="160" width="130" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.24"/>
+
+  <!-- Offline device card, confirming delete -->
+  <rect x="340" y="48" width="244" height="144" rx="16" fill="url(#glass)" fill-opacity="0.7" stroke="#F07A7A" stroke-opacity="0.4" stroke-width="1.2"/>
+  <g opacity="0.55">
+    <rect x="360" y="68" width="22" height="14" rx="2.5" stroke="#F2EFF9" stroke-width="1.4"/>
+    <path d="M356 86H386" stroke="#F2EFF9" stroke-width="1.6" stroke-linecap="round"/>
+    <rect x="396" y="69" width="88" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.8"/>
+    <rect x="396" y="81" width="56" height="5" rx="2.5" fill="#DFDAEE" fill-opacity="0.5"/>
+    <circle cx="364" cy="122" r="3.5" fill="#9A95AE"/>
+    <rect x="376" y="119" width="50" height="6" rx="3" fill="#DFDAEE" fill-opacity="0.5"/>
+  </g>
+  <path d="M360 104H564" stroke="#FFFFFF" stroke-opacity="0.12"/>
+  <!-- Kept-files hint: folder and page shapes -->
+  <path d="M360 152V166H382V154H371L368 151H360Z" stroke="#DFDAEE" stroke-opacity="0.55" stroke-width="1.2" stroke-linejoin="round"/>
+  <rect x="390" y="150" width="14" height="17" rx="2" stroke="#DFDAEE" stroke-opacity="0.55" stroke-width="1.2"/>
+  <!-- Cancel + Delete buttons -->
+  <rect x="470" y="146" width="28" height="24" rx="8" fill="#FFFFFF" fill-opacity="0.1"/>
+  <path d="M480 154L488 162M488 154L480 162" stroke="#F2EFF9" stroke-opacity="0.7" stroke-width="1.4" stroke-linecap="round"/>
+  <rect x="506" y="146" width="58" height="24" rx="8" fill="#E05A5A"/>
+  <rect x="506" y="142" width="58" height="32" rx="11" stroke="#F07A7A" stroke-opacity="0.35" stroke-width="1.2"/>
+  <!-- Trash glyph -->
+  <g stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M527 153H543M531 153V151H539V153M529 153L530 164H540L541 153"/>
+  </g>
+</svg>
