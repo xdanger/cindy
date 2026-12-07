@@ -6954,14 +6954,20 @@ export class BrowserNaraController {
             ? openedFile.mimeType
             : expectedMimeType || 'application/octet-stream';
         const out = new Uint8Array(size);
-        const STREAM_READS_IN_FLIGHT = 4;
+        const STREAM_READS_IN_FLIGHT_DIRECT = 4;
+        const STREAM_READS_IN_FLIGHT_RELAY = 2;
+        const maxInFlight = () =>
+          this.agentNetSocket?.pathTo?.(deviceId) === 'direct'
+            ? STREAM_READS_IN_FLIGHT_DIRECT
+            : STREAM_READS_IN_FLIGHT_RELAY;
         const queue: Array<{ offset: number; bytes: number; data: Promise<unknown> }> = [];
         let next = 0;
         let queuedEnd = false;
 
         const fill = () => {
+          const limit = maxInFlight();
           while (
-            queue.length < STREAM_READS_IN_FLIGHT &&
+            queue.length < limit &&
             !queuedEnd &&
             !signal?.aborted &&
             isSameSession()
@@ -7464,10 +7470,17 @@ export class BrowserNaraController {
       }
     };
 
+    const isFilePeerTransportStallError = (error: unknown): boolean => {
+      if (!error || typeof error !== 'object') return false;
+      const code = (error as { code?: unknown }).code;
+      return code === 'INVOKE_TIMEOUT' || code === 'BACKPRESSURE';
+    };
+
     const isFilePeerRecoverableError = (error: unknown): boolean => {
       if (!error || typeof error !== 'object') return false;
       const err = error as { code?: unknown; message?: unknown };
       if (err.code === 'SESSION_CHANGED' || err.code === 'MEDIA_EXCEEDS_MAX_BYTES') return false;
+      if (isFilePeerTransportStallError(error)) return true;
       const msg = typeof err.message === 'string' ? err.message : '';
       return (
         err.code === 'CHANNEL_NOT_ALLOWED' ||
@@ -7593,12 +7606,14 @@ export class BrowserNaraController {
                   : undefined,
               );
             } catch (error) {
-              // Re-evaluate the live route after the transfer fails (the Agent-Net session may
-              // have dropped while queued) so we never downgrade to an unencrypted upload fallback.
+              const uploadBlockedByOriginalSize =
+                (explicitMaxBytes !== null && declaredSize > explicitMaxBytes) ||
+                (requiresEncryptedMediaNow() && declaredSize > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES);
               if (
                 signal?.aborted ||
                 this.startGeneration !== startGen ||
                 !isFilePeerRecoverableError(error) ||
+                (isFilePeerTransportStallError(error) && uploadBlockedByOriginalSize) ||
                 (requiresEncryptedMediaNow() && !canUseEncryptedUploadFallbackNow())
               ) {
                 throw error;
