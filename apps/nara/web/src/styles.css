@@ -2209,19 +2209,24 @@ button:disabled {
   transition: color 0.3s ease;
 }
 
-/* The thread icon. Each facet is one polygon whose opacity is how much light it catches; the
-   hairline stroke overlaps its neighbors so the edges between facets read as polished. */
+/* The thread icon: a hollow frame of edges, each fading toward its far end, over facets that
+   only show as a faint sheen while it turns. */
 .nara-thread-crystal {
   display: block;
   flex-shrink: 0;
   overflow: visible;
 }
 
+.nara-thread-crystal line {
+  stroke-linecap: round;
+}
+
+.nara-thread-crystal stop {
+  stop-color: currentColor;
+}
+
 .nara-thread-crystal polygon {
   fill: currentColor;
-  stroke: currentColor;
-  stroke-width: 0.3;
-  stroke-linejoin: round;
 }
 
 .nara-thread-glyph {

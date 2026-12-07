@@ -1,12 +1,12 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useSyncExternalStore } from 'react';
 import {
-  CRYSTAL_REST_FACES,
+  CRYSTAL_REST_FRAME,
   CRYSTAL_VIEW_BOX,
-  crystalFaces,
-  crystalYawAt,
+  crystalFrame,
+  crystalPoseAt,
   restingCrystal,
   turnCrystal,
-  type CrystalFace,
+  type CrystalFrame,
   type CrystalMotion,
 } from '../threadCrystal';
 
@@ -74,17 +74,31 @@ function prefersReducedMotion() {
   return window.matchMedia?.(REDUCED_MOTION).matches === true;
 }
 
-function drawFaces(svg: SVGSVGElement, faces: readonly CrystalFace[]) {
-  const polygons = svg.children;
-  for (let i = 0; i < faces.length; i++) {
+const ENDS = ['x1', 'y1', 'x2', 'y2'] as const;
+
+function drawFrame(svg: SVGSVGElement, frame: CrystalFrame) {
+  const fades = svg.querySelectorAll('linearGradient');
+  const lines = svg.querySelectorAll('line');
+  const polygons = svg.querySelectorAll('polygon');
+  frame.edges.forEach((edge, i) => {
+    const fade = fades[i];
+    const line = lines[i];
+    if (!fade || !line) return;
+    for (const end of ENDS) {
+      const value = String(edge[end]);
+      fade.setAttribute(end, value);
+      line.setAttribute(end, value);
+    }
+    line.setAttribute('stroke-width', String(edge.width));
+    fade.children[0]?.setAttribute('stop-opacity', String(edge.opacity1));
+    fade.children[1]?.setAttribute('stop-opacity', String(edge.opacity2));
+  });
+  frame.facets.forEach((facet, i) => {
     const polygon = polygons[i];
-    const face = faces[i]!;
-    if (!polygon) continue;
-    const opacity = String(face.opacity);
-    if (face.opacity > 0) polygon.setAttribute('points', face.points);
-    polygon.setAttribute('fill-opacity', opacity);
-    polygon.setAttribute('stroke-opacity', opacity);
-  }
+    if (!polygon) return;
+    if (facet.opacity > 0) polygon.setAttribute('points', facet.points);
+    polygon.setAttribute('fill-opacity', String(facet.opacity));
+  });
 }
 
 /**
@@ -92,6 +106,8 @@ function drawFaces(svg: SVGSVGElement, faces: readonly CrystalFace[]) {
  * surrounding text color.
  */
 export function ThreadCrystal({ running = false, size = 16 }: { running?: boolean; size?: number }) {
+  // Each edge fades along its own length, so each needs a gradient of its own to point at.
+  const fadeId = `nara-crystal-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
   const svgRef = useRef<SVGSVGElement>(null);
   const motionRef = useRef<CrystalMotion>(restingCrystal());
   const painterRef = useRef<Painter | null>(null);
@@ -106,14 +122,14 @@ export function ThreadCrystal({ running = false, size = 16 }: { running?: boolea
     const firstRun = !mountedRef.current;
     mountedRef.current = true;
     const paint = (painterRef.current ??= (now: number) => {
-      const next = crystalYawAt(motionRef.current, now);
+      const next = crystalPoseAt(motionRef.current, now);
       motionRef.current = next.motion;
       if (next.motion.phase === 'rest') {
-        drawFaces(svg, CRYSTAL_REST_FACES);
+        drawFrame(svg, CRYSTAL_REST_FRAME);
         stopPainting(paint);
         return;
       }
-      drawFaces(svg, crystalFaces(next.yaw));
+      drawFrame(svg, crystalFrame(next.yaw, next.calm));
     });
     if (reducedMotion) {
       motionRef.current = restingCrystal();
@@ -152,8 +168,35 @@ export function ThreadCrystal({ running = false, size = 16 }: { running?: boolea
       height={size}
       aria-hidden="true"
     >
-      {CRYSTAL_REST_FACES.map((face, index) => (
-        <polygon key={index} points={face.points} fillOpacity={face.opacity} strokeOpacity={face.opacity} />
+      <defs>
+        {CRYSTAL_REST_FRAME.edges.map((edge, index) => (
+          <linearGradient
+            key={index}
+            id={`${fadeId}-${index}`}
+            gradientUnits="userSpaceOnUse"
+            x1={edge.x1}
+            y1={edge.y1}
+            x2={edge.x2}
+            y2={edge.y2}
+          >
+            <stop offset="0" stopOpacity={edge.opacity1} />
+            <stop offset="1" stopOpacity={edge.opacity2} />
+          </linearGradient>
+        ))}
+      </defs>
+      {CRYSTAL_REST_FRAME.facets.map((facet, index) => (
+        <polygon key={index} points={facet.points} fillOpacity={facet.opacity} />
+      ))}
+      {CRYSTAL_REST_FRAME.edges.map((edge, index) => (
+        <line
+          key={index}
+          x1={edge.x1}
+          y1={edge.y1}
+          x2={edge.x2}
+          y2={edge.y2}
+          stroke={`url(#${fadeId}-${index})`}
+          strokeWidth={edge.width}
+        />
       ))}
     </svg>
   );

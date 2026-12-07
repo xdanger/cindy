@@ -1,25 +1,28 @@
 /**
- * The thread icon: a six-sided bipyramid crystal that turns about its vertical axis under a fixed
- * light while its thread is working. The outline barely changes as it turns, so the motion reads
- * as light sliding across the facets, not as a spinner.
+ * The thread icon: a hollow, slightly tall octahedron drawn as its twelve edges, which turns
+ * about its vertical axis while its thread is working. Each edge fades from its near end to its
+ * far end, so the frame reads as an object with depth instead of a flat diagram.
  */
 
 const TAU = Math.PI * 2;
-const FOLD = 6;
+const FOLD = 4;
 
 /** Poses this far apart look identical, so any multiple of it is a rest pose. */
 export const CRYSTAL_STEP = TAU / FOLD;
-export const CRYSTAL_FACE_COUNT = FOLD * 2;
+export const CRYSTAL_EDGE_COUNT = FOLD * 3;
+export const CRYSTAL_FACET_COUNT = FOLD * 2;
 export const CRYSTAL_VIEW_BOX = 16;
 
-/** One facet passes the light every two seconds. */
-const STEP_MS = 2000;
+/** One corner passes the front every 2.4 seconds. */
+const STEP_MS = 2400;
 const SPEED = CRYSTAL_STEP / STEP_MS;
 const JOIN_MS = STEP_MS;
 /** Settling always travels at least this far, so a stop never looks like a snap. */
-const SETTLE_MIN = CRYSTAL_STEP / 6;
+const SETTLE_MIN = CRYSTAL_STEP / 9;
+/** How long the outline takes to firm up or let go as the crystal stops or starts. */
+const CALM_MS = 600;
 
-const RADIUS = 0.8;
+const RADIUS = 0.82;
 const TILT = 0.3;
 const CAMERA = 4;
 const SCALE = 7.3;
@@ -28,6 +31,13 @@ const CENTER_Y = 8.5;
 const COS_TILT = Math.cos(TILT);
 const SIN_TILT = Math.sin(TILT);
 
+/** Opacity of an edge end at the very back; the very front is 1. */
+const FAR_OPACITY = 0.2;
+/** Edges on the far side of the frame are seen through it, so they are fainter and thinner. */
+const HIDDEN_OPACITY = 0.5;
+const NEAR_WIDTH = 0.95;
+const HIDDEN_WIDTH = 0.75;
+
 type Vec = readonly [number, number, number];
 
 function unit(v: Vec): Vec {
@@ -35,10 +45,23 @@ function unit(v: Vec): Vec {
   return [v[0] / length, v[1] / length, v[2] / length];
 }
 
+function smoothstep(from: number, to: number, value: number): number {
+  const t = Math.min(1, Math.max(0, (value - from) / (to - from)));
+  return t * t * (3 - 2 * t);
+}
+
+function round(value: number, digits: number): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
 /** From the upper left, a little toward the viewer. */
 const LIGHT = unit([-0.65, 0.7, 0.55]);
-/** Halfway between the light and the viewer: a facet facing this way glints. */
+/** Halfway between the light and the viewer: a facet facing this way catches the light. */
 const GLINT = unit([LIGHT[0], LIGHT[1], LIGHT[2] + 1]);
+
+const TOP = FOLD;
+const BOTTOM = FOLD + 1;
 
 const VERTICES: Vec[] = [
   ...Array.from({ length: FOLD }, (_, i): Vec => {
@@ -49,31 +72,58 @@ const VERTICES: Vec[] = [
   [0, -1, 0],
 ];
 
-/** Wound so a facet turned toward the viewer projects clockwise on screen. */
-const FACES: ReadonlyArray<readonly [number, number, number]> = Array.from(
+/** Facet `2i` is the upper one between corners `i` and `i + 1`; `2i + 1` is the one below it. */
+const FACETS: ReadonlyArray<readonly [number, number, number]> = Array.from(
   { length: FOLD },
   (_, i) => {
     const next = (i + 1) % FOLD;
     return [
-      [i, next, FOLD],
-      [next, i, FOLD + 1],
+      [i, next, TOP],
+      [next, i, BOTTOM],
     ] as const;
   },
 ).flat();
 
-export interface CrystalFace {
+/** Each edge with the two facets that meet along it. */
+const EDGES: ReadonlyArray<{ ends: readonly [number, number]; facets: readonly [number, number] }> =
+  Array.from({ length: FOLD }, (_, i) => {
+    const next = (i + 1) % FOLD;
+    const previous = (i + FOLD - 1) % FOLD;
+    return [
+      { ends: [i, next], facets: [2 * i, 2 * i + 1] },
+      { ends: [i, TOP], facets: [2 * i, 2 * previous] },
+      { ends: [i, BOTTOM], facets: [2 * i + 1, 2 * previous + 1] },
+    ] as const;
+  }).flat();
+
+export interface CrystalEdge {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  /** Opacity at each end; the edge fades evenly between them. */
+  opacity1: number;
+  opacity2: number;
+  width: number;
+}
+
+export interface CrystalFacet {
   /** `points` for an SVG polygon in a 16-unit box. */
   points: string;
-  /** How strongly the facet shows; 0 when it faces away. */
+  /** The faint sheen a facet shows while turning; 0 at rest, when the crystal is hollow. */
   opacity: number;
 }
 
-function round(value: number, digits: number): number {
-  const factor = 10 ** digits;
-  return Math.round(value * factor) / factor;
+export interface CrystalFrame {
+  edges: CrystalEdge[];
+  facets: CrystalFacet[];
 }
 
-export function crystalFaces(yaw: number): CrystalFace[] {
+/**
+ * The crystal at `yaw`. `calm` runs from 0 while turning to 1 at rest: at rest the outline is
+ * drawn at full strength so an idle icon is crisp, and the sheen on the facets is gone.
+ */
+export function crystalFrame(yaw: number, calm: number): CrystalFrame {
   const cosYaw = Math.cos(yaw);
   const sinYaw = Math.sin(yaw);
   const world = VERTICES.map(([x, y, z]): Vec => {
@@ -83,32 +133,62 @@ export function crystalFaces(yaw: number): CrystalFace[] {
   });
   const screen = world.map(([x, y, z]) => {
     const zoom = (SCALE * CAMERA) / (CAMERA - z);
-    return [CENTER_X + x * zoom, CENTER_Y - y * zoom] as const;
+    return [round(CENTER_X + x * zoom, 2), round(CENTER_Y - y * zoom, 2)] as const;
   });
-  return FACES.map(([ia, ib, ic]) => {
+  const depthOpacity = world.map(
+    ([, , z]) => FAR_OPACITY + (1 - FAR_OPACITY) * Math.min(1, Math.max(0, (z + 1) / 2)) ** 1.2,
+  );
+  const normals = FACETS.map(([ia, ib, ic]) => {
+    const a = world[ia]!;
+    const b = world[ib]!;
+    const c = world[ic]!;
+    return unit([
+      (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
+      (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+      (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]),
+    ]);
+  });
+
+  const edges = EDGES.map(({ ends, facets }) => {
+    const [from, to] = ends;
+    const facingA = normals[facets[0]]![2];
+    const facingB = normals[facets[1]]![2];
+    // Eased across the moment an edge passes behind the frame, so nothing pops.
+    const near = smoothstep(-0.12, 0.12, Math.max(facingA, facingB));
+    const outline = calm * smoothstep(0, 0.04, -facingA * facingB);
+    const strength = HIDDEN_OPACITY + (1 - HIDDEN_OPACITY) * near;
+    const end = (index: number) => {
+      const base = depthOpacity[index]! * strength;
+      return round(base + outline * (1 - base), 3);
+    };
+    return {
+      x1: screen[from]![0],
+      y1: screen[from]![1],
+      x2: screen[to]![0],
+      y2: screen[to]![1],
+      opacity1: end(from),
+      opacity2: end(to),
+      width: round(HIDDEN_WIDTH + (NEAR_WIDTH - HIDDEN_WIDTH) * near, 3),
+    };
+  });
+
+  const facets = FACETS.map(([ia, ib, ic], index) => {
     const a = screen[ia]!;
     const b = screen[ib]!;
     const c = screen[ic]!;
-    const points = `${round(a[0], 2)},${round(a[1], 2)} ${round(b[0], 2)},${round(b[1], 2)} ${round(c[0], 2)},${round(c[1], 2)}`;
-    const winding = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
-    if (winding >= 0) return { points, opacity: 0 };
-    const wa = world[ia]!;
-    const wb = world[ib]!;
-    const wc = world[ic]!;
-    const normal = unit([
-      (wb[1] - wa[1]) * (wc[2] - wa[2]) - (wb[2] - wa[2]) * (wc[1] - wa[1]),
-      (wb[2] - wa[2]) * (wc[0] - wa[0]) - (wb[0] - wa[0]) * (wc[2] - wa[2]),
-      (wb[0] - wa[0]) * (wc[1] - wa[1]) - (wb[1] - wa[1]) * (wc[0] - wa[0]),
-    ]);
-    const facing = normal[0] * LIGHT[0] + normal[1] * LIGHT[1] + normal[2] * LIGHT[2];
+    const normal = normals[index]!;
     const glint = Math.max(0, normal[0] * GLINT[0] + normal[1] * GLINT[1] + normal[2] * GLINT[2]);
-    // Facets in shade keep some of the light, so the lower half still reads as facets.
-    const opacity = 0.28 + 0.56 * ((facing + 1) / 2) ** 1.7 + 0.6 * glint ** 30;
-    return { points, opacity: round(Math.min(1, opacity), 3) };
+    const sheen = smoothstep(0, 0.15, normal[2]) * (0.03 + 0.32 * glint ** 30);
+    return {
+      points: `${a[0]},${a[1]} ${b[0]},${b[1]} ${c[0]},${c[1]}`,
+      opacity: round((1 - calm) * sheen, 3),
+    };
   });
+
+  return { edges, facets };
 }
 
-export const CRYSTAL_REST_FACES: readonly CrystalFace[] = crystalFaces(0);
+export const CRYSTAL_REST_FRAME: CrystalFrame = crystalFrame(0, 1);
 
 /**
  * Every turning crystal follows one clock, so they turn together and one that leaves the screen
@@ -129,21 +209,32 @@ export function restingCrystal(): CrystalMotion {
 }
 
 /** Where the crystal is at `now`, and the motion to carry forward once a phase has run out. */
-export function crystalYawAt(motion: CrystalMotion, now: number): { yaw: number; motion: CrystalMotion } {
+export function crystalPoseAt(
+  motion: CrystalMotion,
+  now: number,
+): { yaw: number; calm: number; motion: CrystalMotion } {
   switch (motion.phase) {
     case 'rest':
-      return { yaw: 0, motion };
+      return { yaw: 0, calm: 1, motion };
     case 'turning':
-      return { yaw: clockYaw(now), motion };
+      return { yaw: clockYaw(now), calm: 0, motion };
     case 'joining': {
-      const progress = (now - motion.start) / JOIN_MS;
-      if (progress >= 1) return { yaw: clockYaw(now), motion: { phase: 'turning' } };
-      return { yaw: clockYaw(now) - motion.lead * (1 - progress) ** 2, motion };
+      const elapsed = now - motion.start;
+      if (elapsed >= JOIN_MS) return { yaw: clockYaw(now), calm: 0, motion: { phase: 'turning' } };
+      return {
+        yaw: clockYaw(now) - motion.lead * (1 - elapsed / JOIN_MS) ** 2,
+        calm: 1 - smoothstep(0, CALM_MS, elapsed),
+        motion,
+      };
     }
     case 'settling': {
-      const progress = (now - motion.start) / motion.duration;
-      if (progress >= 1) return { yaw: 0, motion: { phase: 'rest' } };
-      return { yaw: motion.from + motion.distance * (1 - (1 - progress) ** 2), motion };
+      const elapsed = now - motion.start;
+      if (elapsed >= motion.duration) return { yaw: 0, calm: 1, motion: { phase: 'rest' } };
+      return {
+        yaw: motion.from + motion.distance * (1 - (1 - elapsed / motion.duration) ** 2),
+        calm: smoothstep(motion.duration - CALM_MS, motion.duration, elapsed),
+        motion,
+      };
     }
   }
 }
@@ -153,7 +244,7 @@ export function crystalYawAt(motion: CrystalMotion, now: number): { yaw: number;
  * stopping coasts forward to the next rest pose at a steady deceleration.
  */
 export function turnCrystal(motion: CrystalMotion, turning: boolean, now: number): CrystalMotion {
-  const { yaw } = crystalYawAt(motion, now);
+  const { yaw } = crystalPoseAt(motion, now);
   if (turning) {
     if (motion.phase === 'turning' || motion.phase === 'joining') return motion;
     // How far the clock is from this pose, taken from the range that eases in from between a
