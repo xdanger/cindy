@@ -79,6 +79,17 @@ export function shouldSyncOnAuthEvent(input: AuthSyncDecisionInput): boolean {
   return !sameAuthenticatedIdentity || !hasLiveSynced;
 }
 
+/**
+ * Matches the canonical `link-close` wire contract (`packages/device-link/src/protocol.ts`):
+ * only `'transport-timeout'` is a recoverable transient reset that warrants automatic re-sync;
+ * `'shutdown'`, `'toggle-off'`, `'revoked'`, `'user'`, and any unknown or missing reason are
+ * permanent closes and must not trigger an automatic reconnect/sync loop.
+ */
+export function shouldSyncOnLinkClosed(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') return false;
+  return (payload as { reason?: unknown }).reason === 'transport-timeout';
+}
+
 export function isBackgroundPushSyncReason(reason: string): boolean {
   return (
     reason.startsWith('push:') ||
@@ -360,6 +371,11 @@ export interface CoalescedSyncSchedulerOptions {
   onQueueChange?: (queuedReason: string | null) => void;
 }
 
+interface PendingSyncEntry {
+  reason: string;
+  runnerIds: string[] | null;
+}
+
 /**
  * Single-flight + debounced trailing coalescer for silent background thread syncs.
  *
@@ -373,11 +389,7 @@ export class CoalescedSyncScheduler {
   private inFlightTargeted = false;
   private externalInFlightCount = 0;
   private externalGeneration = 0;
-  private pendingReason: string | null = null;
-  private pendingRunnerIds: Set<string> | null = null;
-  private pendingVisibleOnly = false;
-  private pendingRequirePrimaryOnline = false;
-  private pendingHeartbeatOnly = false;
+  private pendingEntries: PendingSyncEntry[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
@@ -392,23 +404,6 @@ export class CoalescedSyncScheduler {
     return this.externalInFlightCount > 0 || (this.inFlight && !this.inFlightTargeted);
   }
 
-  private mergePendingScope(hadPending: boolean, runnerIds?: readonly string[] | null): void {
-    const normalized = runnerIds && runnerIds.length > 0 ? runnerIds : null;
-    if (!normalized) {
-      this.pendingRunnerIds = null;
-      return;
-    }
-    if (!hadPending) {
-      this.pendingRunnerIds = new Set(normalized);
-      return;
-    }
-    if (this.pendingRunnerIds !== null) {
-      for (const id of normalized) {
-        this.pendingRunnerIds.add(id);
-      }
-    }
-  }
-
   private requestGuards(
     reason: string,
     _runnerIds?: readonly string[] | null,
@@ -421,46 +416,69 @@ export class CoalescedSyncScheduler {
     };
   }
 
-  private mergePendingGuards(
-    hadPending: boolean,
-    reason: string,
-    runnerIds?: readonly string[] | null,
-  ): CoalescedSyncRunMeta {
-    const incoming = this.requestGuards(reason, runnerIds);
-    if (!hadPending) return incoming;
+  private appendPendingEntry(reason: string, runnerIds?: readonly string[] | null): void {
+    const normalized = runnerIds && runnerIds.length > 0 ? [...new Set(runnerIds)] : null;
+    const key = `${reason}\0${normalized ? normalized.join(',') : '*'}`;
+    const existingIdx = this.pendingEntries.findIndex(
+      (entry) => `${entry.reason}\0${entry.runnerIds ? entry.runnerIds.join(',') : '*'}` === key,
+    );
+    if (existingIdx >= 0) {
+      this.pendingEntries.splice(existingIdx, 1);
+    }
+    this.pendingEntries.push({ reason, runnerIds: normalized });
+  }
+
+  private derivePendingDispatch(): {
+    reason: string;
+    runnerIds: string[] | null;
+    meta: CoalescedSyncRunMeta;
+  } {
+    const reason = this.pendingEntries[this.pendingEntries.length - 1]!.reason;
+    let runnerIds: string[] | null = [];
+    let visibleOnly = true;
+    let requirePrimaryOnline = true;
+    let heartbeatOnly = true;
+    for (const entry of this.pendingEntries) {
+      const guards = this.requestGuards(entry.reason, entry.runnerIds);
+      visibleOnly = visibleOnly && guards.visibleOnly;
+      requirePrimaryOnline = requirePrimaryOnline && guards.requirePrimaryOnline;
+      heartbeatOnly = heartbeatOnly && guards.heartbeatOnly;
+      if (runnerIds !== null) {
+        if (entry.runnerIds === null) {
+          runnerIds = null;
+        } else {
+          for (const id of entry.runnerIds) {
+            if (!runnerIds.includes(id)) runnerIds.push(id);
+          }
+        }
+      }
+    }
     return {
-      visibleOnly: this.pendingVisibleOnly && incoming.visibleOnly,
-      requirePrimaryOnline: this.pendingRequirePrimaryOnline && incoming.requirePrimaryOnline,
-      heartbeatOnly: this.pendingHeartbeatOnly && incoming.heartbeatOnly,
+      reason,
+      runnerIds,
+      meta: { visibleOnly, requirePrimaryOnline, heartbeatOnly },
     };
   }
 
+  private armDebounceTimer(): void {
+    if (this.timer || this.disposed) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (this.disposed || this.isBusy() || this.pendingEntries.length === 0) return;
+      const { reason, runnerIds, meta } = this.derivePendingDispatch();
+      this.pendingEntries = [];
+      this.opts.onQueueChange?.(null);
+      void this.execute(reason, runnerIds, meta);
+    }, this.opts.debounceMs);
+  }
+
   private flushPendingIfIdle(): void {
-    if (this.disposed || this.isBusy() || this.pendingReason === null || this.timer !== null) {
+    if (this.disposed || this.isBusy() || this.pendingEntries.length === 0 || this.timer !== null) {
       return;
     }
-    const followUp = this.pendingReason;
-    const followUpRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
-    const followUpVisibleOnly = this.pendingVisibleOnly;
-    const followUpRequirePrimaryOnline = this.pendingRequirePrimaryOnline;
-    const followUpHeartbeatOnly = this.pendingHeartbeatOnly;
-    this.pendingReason = null;
-    this.pendingRunnerIds = null;
-    this.pendingVisibleOnly = false;
-    this.pendingRequirePrimaryOnline = false;
-    this.pendingHeartbeatOnly = false;
-    this.opts.onQueueChange?.(null);
-    // Schedule trailing follow-up on next debounce window so rapid post-sync bursts also merge.
-    this.request(followUp, false, followUpRunnerIds);
-    if (!followUpVisibleOnly) {
-      this.pendingVisibleOnly = false;
-    }
-    if (!followUpRequirePrimaryOnline) {
-      this.pendingRequirePrimaryOnline = false;
-    }
-    if (!followUpHeartbeatOnly) {
-      this.pendingHeartbeatOnly = false;
-    }
+    // Schedule trailing follow-up on next debounce window so rapid post-sync bursts also merge,
+    // preserving individual queued entries and their dispatch guards intact.
+    this.armDebounceTimer();
   }
 
   /**
@@ -495,17 +513,11 @@ export class CoalescedSyncScheduler {
 
     const deferBehindBusy = this.inFlight || (this.externalInFlightCount > 0 && !supersedesExternalMode);
     if (deferBehindBusy) {
-      const hadPending = this.pendingReason !== null;
-      if (hadPending) {
+      if (this.pendingEntries.length > 0) {
         this.opts.onCoalesced?.(reason);
       }
-      const mergedGuards = this.mergePendingGuards(hadPending, reason, runnerIds);
-      this.pendingVisibleOnly = mergedGuards.visibleOnly;
-      this.pendingRequirePrimaryOnline = mergedGuards.requirePrimaryOnline;
-      this.pendingHeartbeatOnly = mergedGuards.heartbeatOnly;
-      this.pendingReason = reason;
-      this.mergePendingScope(hadPending, runnerIds);
-      this.opts.onQueueChange?.(this.pendingReason);
+      this.appendPendingEntry(reason, runnerIds);
+      this.opts.onQueueChange?.(this.pendingEntries[this.pendingEntries.length - 1]!.reason);
       return;
     }
 
@@ -514,62 +526,30 @@ export class CoalescedSyncScheduler {
         clearTimeout(this.timer);
         this.timer = null;
       }
-      const hadPending = this.pendingReason !== null;
+      const hadPending = this.pendingEntries.length > 0;
       if (hadPending) {
-        this.opts.onCoalesced?.(this.pendingReason!);
+        this.opts.onCoalesced?.(this.pendingEntries[this.pendingEntries.length - 1]!.reason);
       }
-      const mergedGuards = this.mergePendingGuards(hadPending, reason, runnerIds);
-      this.mergePendingScope(hadPending, runnerIds);
-      const effectiveRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
-      this.pendingReason = null;
-      this.pendingRunnerIds = null;
-      this.pendingVisibleOnly = false;
-      this.pendingRequirePrimaryOnline = false;
-      this.pendingHeartbeatOnly = false;
+      this.appendPendingEntry(reason, runnerIds);
+      const { runnerIds: effectiveRunnerIds, meta } = this.derivePendingDispatch();
+      this.pendingEntries = [];
       if (hadPending) {
         this.opts.onQueueChange?.(null);
       }
-      void this.execute(reason, effectiveRunnerIds, mergedGuards);
+      void this.execute(reason, effectiveRunnerIds, meta);
       return;
     }
 
     if (this.timer) {
       this.opts.onCoalesced?.(reason);
-      const mergedGuards = this.mergePendingGuards(true, reason, runnerIds);
-      this.pendingVisibleOnly = mergedGuards.visibleOnly;
-      this.pendingRequirePrimaryOnline = mergedGuards.requirePrimaryOnline;
-      this.pendingHeartbeatOnly = mergedGuards.heartbeatOnly;
-      this.pendingReason = reason;
-      this.mergePendingScope(true, runnerIds);
-      this.opts.onQueueChange?.(this.pendingReason);
+      this.appendPendingEntry(reason, runnerIds);
+      this.opts.onQueueChange?.(this.pendingEntries[this.pendingEntries.length - 1]!.reason);
       return;
     }
 
-    const initialGuards = this.mergePendingGuards(false, reason, runnerIds);
-    this.pendingVisibleOnly = initialGuards.visibleOnly;
-    this.pendingRequirePrimaryOnline = initialGuards.requirePrimaryOnline;
-    this.pendingHeartbeatOnly = initialGuards.heartbeatOnly;
-    this.pendingReason = reason;
-    this.mergePendingScope(false, runnerIds);
-    this.opts.onQueueChange?.(this.pendingReason);
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      if (this.disposed || this.isBusy()) return;
-      const next = this.pendingReason ?? reason;
-      const nextRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
-      const nextMeta: CoalescedSyncRunMeta = {
-        visibleOnly: this.pendingVisibleOnly,
-        requirePrimaryOnline: this.pendingRequirePrimaryOnline,
-        heartbeatOnly: this.pendingHeartbeatOnly,
-      };
-      this.pendingReason = null;
-      this.pendingRunnerIds = null;
-      this.pendingVisibleOnly = false;
-      this.pendingRequirePrimaryOnline = false;
-      this.pendingHeartbeatOnly = false;
-      this.opts.onQueueChange?.(null);
-      void this.execute(next, nextRunnerIds, nextMeta);
-    }, this.opts.debounceMs);
+    this.appendPendingEntry(reason, runnerIds);
+    this.opts.onQueueChange?.(this.pendingEntries[this.pendingEntries.length - 1]!.reason);
+    this.armDebounceTimer();
   }
 
   private async execute(
@@ -594,34 +574,72 @@ export class CoalescedSyncScheduler {
    * broader direct sync (such as Show Older or manual force refresh) starts outside the scheduler.
    */
   absorbPendingTargeted(): boolean {
-    if (this.disposed || this.pendingReason === null || this.pendingRunnerIds === null) {
+    if (
+      this.disposed ||
+      this.pendingEntries.length === 0 ||
+      this.pendingEntries.some((entry) => entry.runnerIds === null)
+    ) {
       return false;
     }
-    const absorbed = this.pendingReason;
+    const absorbed = this.pendingEntries[this.pendingEntries.length - 1]!.reason;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    this.pendingReason = null;
-    this.pendingRunnerIds = null;
-    this.pendingVisibleOnly = false;
-    this.pendingRequirePrimaryOnline = false;
-    this.pendingHeartbeatOnly = false;
+    this.pendingEntries = [];
     this.opts.onCoalesced?.(absorbed);
     this.opts.onQueueChange?.(null);
     return true;
   }
 
+  /**
+   * Removes any pending `event:link-closed` reconnect target for `deviceId` when a permanent
+   * `link-close` arrives before dispatch, recomputing reason, runner scope, and dispatch guards
+   * from the surviving pending entries.
+   */
+  cancelPendingLinkClosedForRunner(deviceId: string): boolean {
+    if (this.disposed || this.pendingEntries.length === 0) {
+      return false;
+    }
+    const prevReason = this.pendingEntries[this.pendingEntries.length - 1]!.reason;
+    let removed = false;
+    const nextEntries: PendingSyncEntry[] = [];
+    for (const entry of this.pendingEntries) {
+      if (entry.reason === 'event:link-closed' && entry.runnerIds !== null) {
+        const filtered = entry.runnerIds.filter((id) => id !== deviceId);
+        if (filtered.length !== entry.runnerIds.length) {
+          removed = true;
+          if (filtered.length > 0) {
+            nextEntries.push({ reason: entry.reason, runnerIds: filtered });
+          }
+          continue;
+        }
+      }
+      nextEntries.push(entry);
+    }
+    if (!removed) return false;
+    this.pendingEntries = nextEntries;
+    if (this.pendingEntries.length === 0) {
+      if (this.timer) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+      this.opts.onQueueChange?.(null);
+    } else {
+      const nextReason = this.pendingEntries[this.pendingEntries.length - 1]!.reason;
+      if (nextReason !== prevReason) {
+        this.opts.onQueueChange?.(nextReason);
+      }
+    }
+    return true;
+  }
+
   dispose(): void {
     this.disposed = true;
+    this.pendingEntries = [];
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    this.pendingReason = null;
-    this.pendingRunnerIds = null;
-    this.pendingVisibleOnly = false;
-    this.pendingRequirePrimaryOnline = false;
-    this.pendingHeartbeatOnly = false;
   }
 }
