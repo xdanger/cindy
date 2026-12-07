@@ -120,6 +120,8 @@ describe('usageLine', () => {
     const month: UsageWindow = { ...win('month', 0, 100), windowMinutes: 43_200 };
     expect(usageLine(account('Claude', [win('week', 0, 1), month])).window?.resetsAtMs).toBe(NOW + 100 * HOUR);
     expect(usageLine(account('Claude', [month, win('week', 0, 1)])).window?.resetsAtMs).toBe(NOW + 100 * HOUR);
+    // A spent session that outlasts the week's reset is what still blocks work.
+    expect(usageLine(account('Claude', [win('session', 0, 4), win('week', 0, 1)])).window?.resetsAtMs).toBe(NOW + 4 * HOUR);
   });
 
   it('reads the account-wide windows before a per-model one', () => {

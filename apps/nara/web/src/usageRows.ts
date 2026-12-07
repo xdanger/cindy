@@ -93,8 +93,14 @@ function readWindows(windows: readonly UsageWindow[]): Reading | null {
   const short = least(windows.filter(isShort));
   if (!cycle) return short ? { window: short, remaining: remainingPercent(short), recoversTo: null } : null;
   const room = remainingPercent(cycle);
-  if (short && remainingPercent(short) <= 0 && room > 0) return { window: short, remaining: 0, recoversTo: room };
-  return { window: cycle, remaining: room, recoversTo: null };
+  if (room > 0) {
+    return short && remainingPercent(short) <= 0
+      ? { window: short, remaining: 0, recoversTo: room }
+      : { window: cycle, remaining: room, recoversTo: null };
+  }
+  // Nothing is left: work is back when the last spent window resets, short or not.
+  const spent = least(windows.filter((window) => remainingPercent(window) <= 0));
+  return { window: spent ?? cycle, remaining: 0, recoversTo: null };
 }
 
 /** Ranks readings: one that works now, by its room; then one that is back after a reset, by that level. */
