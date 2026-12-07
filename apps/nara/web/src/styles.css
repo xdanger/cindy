@@ -10906,6 +10906,52 @@ a.nara-pr-pop-check:focus-visible {
   color: var(--nara-fg);
 }
 
+.nara-device-delete-trigger {
+  color: var(--nara-fg-secondary);
+  transition: color 0.14s ease;
+}
+
+.nara-device-delete-trigger:not(:disabled):hover,
+.nara-device-delete-trigger:focus-visible {
+  color: var(--nara-red);
+}
+
+.nara-device-delete-confirm {
+  height: 24px;
+  min-width: 52px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: var(--nara-red);
+  color: #ffffff;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.nara-device-delete-confirm:disabled {
+  cursor: progress;
+}
+
+.nara-device-delete-confirm[aria-busy='true'] {
+  animation: nara-device-delete-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes nara-device-delete-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-device-delete-confirm[aria-busy='true'] {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
 .nara-device-card-hero {
   display: flex;
   align-items: flex-start;

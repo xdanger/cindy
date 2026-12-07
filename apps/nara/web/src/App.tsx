@@ -3841,6 +3841,15 @@ export function App() {
         return;
       }
 
+      if (event.type === 'runner-removed') {
+        const targetId = event.data.deviceId;
+        setRunners((prev) => prev.filter((r) => r.deviceId !== targetId));
+        setThreads((prev) => prev.filter((th) => th.executorId !== targetId));
+        setBuddies((prev) => prev.filter((b) => b.executorId !== targetId));
+        setSchedules((prev) => prev.filter((s) => s.executorId !== targetId));
+        return;
+      }
+
       if (event.type === 'runner-renamed') {
         const { deviceId: targetId, name: nextName } = event.data;
         setRunners((prev) =>
@@ -8709,6 +8718,14 @@ export function App() {
               }
               throw error;
             }
+          }}
+          onDeleteRunner={async (deviceId) => {
+            const result = await api.deleteRunner(deviceId);
+            if (!result.deleted) {
+              throw Object.assign(new Error('Device was not deleted'), { code: 'NOT_DELETED' });
+            }
+            showToast(t('status.devices.deleted'));
+            handleRefreshRunners();
           }}
           onForceSync={() => {
             const work = () => runThreadsSyncNow('debug:manual', undefined, undefined, true);

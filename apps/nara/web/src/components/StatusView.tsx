@@ -80,6 +80,17 @@ function mapRenameErrorKey(error: unknown): string {
   return 'status.devices.renameFailed';
 }
 
+function mapDeleteErrorKey(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const err = error as { code?: unknown; status?: unknown };
+    if (err.code === 'DEVICE_ONLINE') return 'status.devices.deleteErrOnline';
+    if (err.code === 'STANDBY_TAB') return 'status.devices.deleteErrStandby';
+    if (err.code === 'SESSION_CHANGED') return 'status.devices.renameErrSessionChanged';
+    if (err.code === 'UNAUTHORIZED' || err.status === 401) return 'status.devices.renameErrUnauthorized';
+  }
+  return 'status.devices.deleteFailed';
+}
+
 export function StatusView({
   tab,
   onTabChange,
@@ -93,6 +104,7 @@ export function StatusView({
   rejoiningDevice = false,
   rejoinDeviceError = null,
   onRenameRunner,
+  onDeleteRunner,
   onRejoinDevice,
   onForceSync,
   onClearSyncDiag,
@@ -111,6 +123,7 @@ export function StatusView({
   rejoiningDevice?: boolean;
   rejoinDeviceError?: string | null;
   onRenameRunner: (deviceId: string, name: string) => Promise<void>;
+  onDeleteRunner: (deviceId: string) => Promise<void>;
   onRejoinDevice?: () => void | Promise<void>;
   onForceSync: () => void;
   onClearSyncDiag: () => void;
@@ -126,6 +139,9 @@ export function StatusView({
   const [editingName, setEditingName] = useState('');
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const imeComposingRef = useRef(false);
   const renameButtonRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -171,8 +187,38 @@ export function StatusView({
     renameButtonRefs.current.get(focusId)?.focus();
   }, [editingDeviceId]);
 
+  const startDelete = (runner: RunnerDevice) => {
+    if (deleting || renaming) return;
+    setConfirmingDeleteId(runner.deviceId);
+    setDeleteError(null);
+  };
+
+  const cancelDelete = () => {
+    if (deleting) return;
+    setConfirmingDeleteId(null);
+    setDeleteError(null);
+  };
+
+  const commitDelete = async (runner: RunnerDevice) => {
+    if (deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await onDeleteRunner(runner.deviceId);
+      setConfirmingDeleteId(null);
+    } catch (error) {
+      setDeleteError(t(mapDeleteErrorKey(error) as Parameters<typeof t>[0]));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const startRename = (runner: RunnerDevice) => {
     if (renaming || !canRename) return;
+    if (!deleting) {
+      setConfirmingDeleteId(null);
+      setDeleteError(null);
+    }
     imeComposingRef.current = false;
     pendingFocusDeviceIdRef.current = null;
     setEditingDeviceId(runner.deviceId);
@@ -541,6 +587,7 @@ export function StatusView({
                     <div className="nara-device-card-grid">
                       {group.items.map((r) => {
                         const isEditing = editingDeviceId === r.deviceId;
+                        const isConfirmingDelete = !isEditing && confirmingDeleteId === r.deviceId;
                         const isControllable = r.online && r.remoteControlEnabled;
                         const pKey = platformLabelKey(r.platform);
                         const platformLabel = pKey
@@ -576,7 +623,7 @@ export function StatusView({
                         return (
                           <article
                             key={r.deviceId}
-                            className={`nara-device-card ${cardStateClass} ${isEditing ? 'is-editing' : ''}`}
+                            className={`nara-device-card ${cardStateClass} ${isEditing ? 'is-editing' : ''} ${isConfirmingDelete ? 'is-confirming-delete' : ''}`}
                             title={isEditing ? undefined : detailTooltip}
                           >
                             {/* Tier 1: Protocol / Route glyph + Rename trigger */}
@@ -603,8 +650,43 @@ export function StatusView({
                                   </>
                                 )}
                               </span>
-                              {!isEditing && (
+                              {isConfirmingDelete ? (
                                 <div className="nara-device-card-actions">
+                                  <button
+                                    type="button"
+                                    className="nara-device-delete-confirm"
+                                    disabled={deleting}
+                                    aria-busy={deleting}
+                                    onClick={() => void commitDelete(r)}
+                                    title={t('status.devices.deleteHint')}
+                                  >
+                                    {t('status.devices.deleteConfirm')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="nara-icon-btn nara-device-action-btn"
+                                    disabled={deleting}
+                                    onClick={cancelDelete}
+                                    title={t('status.devices.deleteCancel')}
+                                    aria-label={t('status.devices.deleteCancel')}
+                                  >
+                                    <X size={13} />
+                                  </button>
+                                </div>
+                              ) : !isEditing && (
+                                <div className="nara-device-card-actions">
+                                  {!r.online && (
+                                    <button
+                                      type="button"
+                                      className="nara-icon-btn nara-device-action-btn nara-device-delete-trigger"
+                                      disabled={deleting || renaming}
+                                      onClick={() => startDelete(r)}
+                                      title={t('status.devices.delete')}
+                                      aria-label={t('status.devices.delete')}
+                                    >
+                                      <Trash2 size={12} />
+                                    </button>
+                                  )}
                                   <button
                                     ref={getRenameButtonRef(r.deviceId)}
                                     type="button"
@@ -716,6 +798,12 @@ export function StatusView({
                             {isEditing && renameError && (
                               <div className="nara-runner-rename-error" role="alert">
                                 {renameError}
+                              </div>
+                            )}
+
+                            {isConfirmingDelete && deleteError && (
+                              <div className="nara-runner-rename-error" role="alert">
+                                {deleteError}
                               </div>
                             )}
 
