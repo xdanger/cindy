@@ -1,11 +1,11 @@
 ---
 title: A Thread Icon That Shows the Work
-summary: Each thread's icon now turns while Cindy works on it, and threads that need you stand out by their bold title.
+summary: Each thread's icon now moves while Cindy works on it, and threads that need you stand out by their bold title.
 ---
 
-Threads on RunCindy Web have a new icon, a small wireframe crystal:
+Threads on RunCindy Web have a new line-drawn icon:
 
-- **Turns while working**: When Cindy is working on a thread, its crystal slowly turns in place of the old green dot, and eases back to rest when the work ends. You'll see it in the thread list, Worker rows, Buddies, and at the top of an open thread. If your system is set to reduce motion, it stays still.
+- **Moves while working**: When Cindy is working on a thread, its icon moves in place of the old green dot, and eases back to rest when the work ends. You'll see it in the thread list, Worker rows, Buddies, and at the top of an open thread. If your system is set to reduce motion, it stays still.
 - **Need you, in bold**: A thread waiting for you now has a bold title instead of a blue dot on its icon.
 
 Also in this update:
