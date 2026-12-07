@@ -22,6 +22,7 @@ import {
 import { deriveIdentityFromSeed } from './browserCrypto';
 import {
   RemoteMediaCache,
+  buildRemoteThumbCacheKey,
   compressBrowserImageForUpload,
   computeOfficialAgentNetSlot,
   encryptedMediaSize,
@@ -476,5 +477,128 @@ describe('browserMedia & client-aligned attachment protocol', () => {
     c2.abort();
     await expect(p2).rejects.toThrow();
     expect(sharedSignal!.aborted).toBe(true);
+
+    // Entries exceeding maxTotalBytes stay alive while leased, do not evict smaller cached entries,
+    // and revoke immediately once their last lease is released.
+    const cache2 = new RemoteMediaCache({ maxEntries: 4, maxTotalBytes: 100 });
+    const revokeSmall = vi.fn();
+    const revokeHuge = vi.fn();
+    const smallLease = await cache2.acquireOrLoad('k-small', async () => ({
+      url: 'blob:small',
+      mimeType: 'image/webp',
+      size: 40,
+      revoke: revokeSmall,
+    }));
+    smallLease.release();
+    const hugeLease = await cache2.acquireOrLoad('k-huge', async () => ({
+      url: 'blob:huge',
+      mimeType: 'image/gif',
+      size: 150,
+      revoke: revokeHuge,
+    }));
+    expect(cache2.get('k-small')?.url).toBe('blob:small');
+    // Oversized entry is discoverable while actively leased so a second viewer shares the same
+    // allocation without reloading, then disappears and revokes on the final lease release.
+    const secondHugeLoad = vi.fn(async () => ({
+      url: 'blob:huge-duplicate',
+      mimeType: 'image/gif',
+      size: 150,
+    }));
+    const hugeLease2 = await cache2.acquireOrLoad('k-huge', secondHugeLoad);
+    expect(secondHugeLoad).not.toHaveBeenCalled();
+    expect(hugeLease2.entry.url).toBe('blob:huge');
+    expect(revokeSmall).not.toHaveBeenCalled();
+    expect(revokeHuge).not.toHaveBeenCalled();
+    hugeLease.release();
+    expect(revokeHuge).not.toHaveBeenCalled();
+    expect(cache2.get('k-huge')?.url).toBe('blob:huge');
+    hugeLease2.release();
+    expect(revokeHuge).toHaveBeenCalledTimes(1);
+    expect(cache2.get('k-huge')).toBeNull();
+
+    // Concurrent settlement race: two 60-byte loads on a 100-byte budget settling in the same turn
+    // must keep the first blob unrevoked until its waiting consumer receives and releases its lease.
+    const raceCache = new RemoteMediaCache({ maxEntries: 4, maxTotalBytes: 100 });
+    const revokeR1 = vi.fn();
+    const revokeR2 = vi.fn();
+    let resolveR1!: (v: { url: string; mimeType: string; size: number; revoke: () => void }) => void;
+    let resolveR2!: (v: { url: string; mimeType: string; size: number; revoke: () => void }) => void;
+    const pR1 = raceCache.acquireOrLoad(
+      'k-r1',
+      () => new Promise((r) => { resolveR1 = r; }),
+    );
+    const pR2 = raceCache.acquireOrLoad(
+      'k-r2',
+      () => new Promise((r) => { resolveR2 = r; }),
+    );
+    resolveR1({ url: 'blob:r1', mimeType: 'image/gif', size: 60, revoke: revokeR1 });
+    resolveR2({ url: 'blob:r2', mimeType: 'image/gif', size: 60, revoke: revokeR2 });
+    const [leaseR1, leaseR2] = await Promise.all([pR1, pR2]);
+    expect(leaseR1.entry.url).toBe('blob:r1');
+    expect(revokeR1).not.toHaveBeenCalled();
+    leaseR1.release();
+    expect(revokeR1).toHaveBeenCalledTimes(1);
+    leaseR2.release();
+    expect(revokeR2).not.toHaveBeenCalled();
+
+    // Presigned http(s) URLs retain only the URL string, so a large remote file's reported `size`
+    // must stay cached without evicting smaller blobs while still preserving `entry.size`.
+    const signedLease = await cache2.acquireOrLoad('k-signed-huge', async () => ({
+      url: 'https://oss.example/signed/60mb.gif',
+      mimeType: 'image/gif',
+      size: 60 * 1024 * 1024,
+      expiresAt: Date.now() + 60_000,
+    }));
+    signedLease.release();
+    expect(cache2.get('k-small')?.url).toBe('blob:small');
+    expect(cache2.get('k-signed-huge')).toMatchObject({
+      url: 'https://oss.example/signed/60mb.gif',
+      size: 60 * 1024 * 1024,
+    });
+
+    // Inline `data:` URLs retain their base64-encoded text in memory, so they must be charged by
+    // encoded URL length (evicting older entries when encoded bytes exceed maxTotalBytes) while
+    // preserving decoded `entry.size` for caller limit checks.
+    const dataCache = new RemoteMediaCache({ maxEntries: 4, maxTotalBytes: 100 });
+    const revokeBase = vi.fn();
+    const baseLease = await dataCache.acquireOrLoad('k-base', async () => ({
+      url: 'blob:base',
+      mimeType: 'image/webp',
+      size: 50,
+      revoke: revokeBase,
+    }));
+    baseLease.release();
+    const encodedDataUrl = `data:image/webp;base64,${'A'.repeat(40)}`; // length 63 > 50 remaining
+    const dataLease = await dataCache.acquireOrLoad('k-data', async () => ({
+      url: encodedDataUrl,
+      mimeType: 'image/webp',
+      size: 30, // decoded bytes would have fit in 50+30=80 <= 100, but 50+63=113 > 100
+    }));
+    dataLease.release();
+    expect(dataCache.get('k-base')).toBeNull();
+    expect(revokeBase).toHaveBeenCalledTimes(1);
+    expect(dataCache.get('k-data')).toMatchObject({ url: encodedDataUrl, size: 30 });
+
+    // Oversized settlement + abort race: revokes immediately when the last waiter aborts at settlement.
+    const revokeOversizeAbort = vi.fn();
+    let resolveOversize!: (v: { url: string; mimeType: string; size: number; revoke: () => void }) => void;
+    const abortOversize = new AbortController();
+    const pOversize = raceCache.acquireOrLoad(
+      'k-oversize-abort',
+      () => new Promise((r) => { resolveOversize = r; }),
+      abortOversize.signal,
+    );
+    resolveOversize({ url: 'blob:oversize-abort', mimeType: 'image/gif', size: 150, revoke: revokeOversizeAbort });
+    abortOversize.abort();
+    await expect(pOversize).rejects.toMatchObject({ name: 'AbortError' });
+    await Promise.resolve();
+    expect(revokeOversizeAbort).toHaveBeenCalledTimes(1);
+
+    // Unambiguous tuple encoding keeps a URL with a digest distinct from a URL ending in `::sha256=...`
+    expect(
+      buildRemoteThumbCacheKey('dev-1', 'xdt-file:///tmp/photo.png', 'v1', 'abc123'),
+    ).not.toBe(
+      buildRemoteThumbCacheKey('dev-1', 'xdt-file:///tmp/photo.png::sha256=abc123', 'v1'),
+    );
   });
 });
