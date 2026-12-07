@@ -121,8 +121,11 @@ export function ThreadCrystal({ running = false, size = 16 }: { running?: boolea
   const [midTurn, setMidTurn] = useState(turning);
   const [moving, setMoving] = useState(turning);
   if (turning && !moving) setMoving(true);
-  // Asking for less motion mid-turn stops it where it is instead of coasting to a stop.
-  if (reducedMotion && moving) setMoving(false);
+  // Asking for less motion mid-turn puts it at rest at once instead of coasting there.
+  if (reducedMotion && moving) {
+    setMoving(false);
+    setMidTurn(false);
+  }
 
   if (!moving) {
     return (
@@ -189,6 +192,8 @@ function TurningCrystal({
         ? { phase: 'turning' }
         : turnCrystal(motionRef.current, turning, performance.now());
     if (visibleRef.current) startPainting(paint);
+    // Nobody sees an icon coast to a stop off screen, so it goes straight back to its still form.
+    else if (!turning) onRestRef.current();
   }, [turning, midTurn]);
 
   useEffect(() => {
@@ -199,8 +204,12 @@ function TurningCrystal({
       const paint = painterRef.current;
       if (!paint) return;
       // Time kept passing while it was out of sight, so the first frame back catches it up.
-      if (visible) startPainting(paint);
-      else stopPainting(paint);
+      if (visible) {
+        startPainting(paint);
+        return;
+      }
+      stopPainting(paint);
+      if (motionRef.current.phase === 'settling') onRestRef.current();
     });
     return () => {
       unwatch();

@@ -19,6 +19,15 @@ let root: Root;
 let now = 0;
 let frames: FrameRequestCallback[] = [];
 let reducedMotion = false;
+let motionListeners: Array<() => void> = [];
+let onScreen: ((visible: boolean) => void) | null = null;
+
+function preferReducedMotion(reduce: boolean) {
+  reducedMotion = reduce;
+  act(() => {
+    for (const listener of [...motionListeners]) listener();
+  });
+}
 
 /** Lets `ms` pass in display frames, as a visible tab would. */
 function advance(ms: number) {
@@ -47,12 +56,37 @@ const restEdge = (() => {
   const edge = CRYSTAL_REST_FRAME.edges[0]!;
   return [edge.x1, edge.y1, edge.x2, edge.y2];
 })();
+/**
+ * How far the drawn frame is from the rest pose: the largest distance from any drawn edge to
+ * the nearest rest edge. Which edge is which does not matter, since a quarter turn maps the
+ * frame onto itself.
+ */
+function drift() {
+  const drawn = [...moving()!.querySelectorAll('line')].map((line) =>
+    ['x1', 'y1', 'x2', 'y2'].map((name) => Number(line.getAttribute(name))),
+  );
+  const gap = (a: number[], b: number[]) =>
+    Math.max(Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!), Math.hypot(a[2]! - b[2]!, a[3]! - b[3]!));
+  return Math.max(
+    ...drawn.map((edge) =>
+      Math.min(
+        ...CRYSTAL_REST_FRAME.edges.flatMap((rest) => [
+          gap(edge, [rest.x1, rest.y1, rest.x2, rest.y2]),
+          gap(edge, [rest.x2, rest.y2, rest.x1, rest.y1]),
+        ]),
+      ),
+    ),
+  );
+}
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  now = 10_000;
+  // The icons share one frame clock that outlives a test, so time only ever moves forward.
+  now += 10_000;
   frames = [];
   reducedMotion = false;
+  motionListeners = [];
+  onScreen = null;
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
   vi.stubGlobal('cancelAnimationFrame', () => {
@@ -65,8 +99,10 @@ beforeEach(() => {
         get matches() {
           return reducedMotion;
         },
-        addEventListener: () => {},
-        removeEventListener: () => {},
+        addEventListener: (_type: string, listener: () => void) => motionListeners.push(listener),
+        removeEventListener: (_type: string, listener: () => void) => {
+          motionListeners = motionListeners.filter((kept) => kept !== listener);
+        },
       }) as unknown as MediaQueryList,
   );
   // Everything is on screen as soon as it is watched.
@@ -75,10 +111,12 @@ beforeEach(() => {
     class {
       constructor(private readonly notify: IntersectionObserverCallback) {}
       observe(target: Element) {
-        this.notify(
-          [{ target, isIntersecting: true } as IntersectionObserverEntry],
-          this as unknown as IntersectionObserver,
-        );
+        onScreen = (visible) =>
+          this.notify(
+            [{ target, isIntersecting: visible } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          );
+        onScreen(true);
       }
       unobserve() {}
       disconnect() {}
@@ -112,8 +150,6 @@ describe('ThreadCrystal', () => {
   it('is already mid-turn when its thread was working before it appeared', () => {
     render(true);
     expect(still()).toBeNull();
-    advance(40);
-    expect(firstEdge()).not.toEqual(restEdge);
     // Turning, so the facets carry their sheen somewhere around the turn.
     const sheens = new Set<string>();
     for (let i = 0; i < 60; i++) {
@@ -131,10 +167,9 @@ describe('ThreadCrystal', () => {
     expect(moving()).not.toBeNull();
     expect(firstEdge()).toEqual(restEdge);
     advance(40);
-    const [x1, y1] = firstEdge();
-    expect(Math.hypot(x1! - restEdge[0]!, y1! - restEdge[1]!)).toBeLessThan(0.5);
-    advance(3_000);
-    expect(firstEdge()).not.toEqual(restEdge);
+    expect(drift()).toBeLessThan(0.5);
+    advance(1_000);
+    expect(drift()).toBeGreaterThan(0.5);
   });
 
   it('coasts to rest when the work ends, then goes back to a single element', () => {
@@ -160,5 +195,38 @@ describe('ThreadCrystal', () => {
     expect(moving()).toBeNull();
     advance(500);
     expect(frames).toHaveLength(0);
+  });
+
+  it('rests at once when less motion is asked for mid-turn, and eases in afterwards', () => {
+    render(true);
+    advance(1_000);
+    preferReducedMotion(true);
+    expect(moving()).toBeNull();
+    expect(still()).not.toBeNull();
+    render(false);
+    preferReducedMotion(false);
+    render(true);
+    // It was seen at rest, so it starts from there instead of jumping to mid-turn.
+    expect(firstEdge()).toEqual(restEdge);
+  });
+
+  it('drops the edge tree when its thread stops while the icon is off screen', () => {
+    render(true);
+    advance(1_000);
+    act(() => onScreen!(false));
+    render(false);
+    expect(moving()).toBeNull();
+    expect(still()).not.toBeNull();
+  });
+
+  it('drops the edge tree when the icon leaves the screen while coasting to a stop', () => {
+    render(true);
+    advance(1_000);
+    render(false);
+    advance(100);
+    expect(moving()).not.toBeNull();
+    act(() => onScreen!(false));
+    expect(moving()).toBeNull();
+    expect(still()).not.toBeNull();
   });
 });

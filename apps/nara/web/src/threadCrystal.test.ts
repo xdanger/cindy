@@ -168,7 +168,7 @@ describe('turning', () => {
   });
 
   it('coasts forward to a rest pose when stopped, firming up the outline as it lands', () => {
-    for (const stopAt of [1, 400, 2_600, 9_999]) {
+    for (const stopAt of [1, 400, 2_133, 2_600, 9_999]) {
       const turning = sample(turnCrystal(restingCrystal(), true, 0), 0, stopAt, 1).motion;
       const settling = turnCrystal(turning, false, stopAt);
       expect(settling.phase).toBe('settling');
@@ -176,6 +176,8 @@ describe('turning', () => {
       const { yaws, calms, motion } = sample(settling, stopAt, stopAt + 7_000);
       expect(motion.phase).toBe('rest');
       expect(yaws[0]).toBeCloseTo(before, 9);
+      // However short the coast, the outline starts as firm as it was at the stop.
+      expect(calms[0]).toBeCloseTo(crystalPoseAt(turning, stopAt).calm, 9);
       const moving = yaws.indexOf(0);
       for (let i = 1; i < moving; i++) {
         expect(yaws[i]!).toBeGreaterThanOrEqual(yaws[i - 1]! - 1e-12);

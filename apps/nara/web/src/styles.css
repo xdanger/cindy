@@ -2271,10 +2271,11 @@ button:disabled {
   color: var(--nara-blue);
 }
 
-/* Forced colors paint every crystal alike, so a working one is ringed instead. */
+/* Forced colors paint every crystal alike, so a working one is ringed instead. The ring goes
+   on the holder: the idle form of the crystal is masked, which would clip it. */
 @media (forced-colors: active) {
-  .nara-thread-icon-wrap.running .nara-thread-crystal,
-  .nara-thread-glyph.running .nara-thread-crystal {
+  .nara-thread-icon-wrap.running,
+  .nara-thread-glyph.running {
     outline: 1px solid CanvasText;
     outline-offset: 1px;
     border-radius: 999px;

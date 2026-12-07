@@ -273,7 +273,8 @@ export function crystalPoseAt(
         yaw: motion.from + motion.distance * (1 - (1 - elapsed / motion.duration) ** 2),
         calm:
           motion.calm +
-          (1 - motion.calm) * smoothstep(motion.duration - CALM_MS, motion.duration, elapsed),
+          (1 - motion.calm) *
+            smoothstep(Math.max(0, motion.duration - CALM_MS), motion.duration, elapsed),
         motion,
       };
     }
