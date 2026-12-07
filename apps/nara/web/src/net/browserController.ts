@@ -45,6 +45,10 @@ import {
   type PushPayload,
   type Topic,
   type WsWireGuard,
+  REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+  remoteDesktopVideoIcePath,
+  resolveDesktopVideoIceConfig,
+  type DesktopVideoIceConfig,
 } from '@cindy/device-link';
 import {
   AgentNetSessionLinks,
@@ -5992,6 +5996,18 @@ export class BrowserNaraController {
       return routedConn === this.routedClient ? 'primary' : 'other';
     }
     return 'primary';
+  }
+
+  /**
+   * TURN servers for a remote desktop picture from `peerDeviceId`, from the same account-scoped
+   * endpoint Mobile and Desktop viewers use. Any failure leaves the public STUN servers.
+   */
+  loadRemoteDesktopIce(peerDeviceId: string): Promise<DesktopVideoIceConfig> {
+    return resolveDesktopVideoIceConfig(() =>
+      this.officialFetch<unknown>('device-link', remoteDesktopVideoIcePath(peerDeviceId), {
+        timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+      }),
+    );
   }
 
   async invoke<T = unknown>(

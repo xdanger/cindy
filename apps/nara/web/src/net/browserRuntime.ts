@@ -25,6 +25,9 @@ import {
   type SharedTaskHostCommand,
   type TaskMigrationView,
   type Topic,
+  REMOTE_DESKTOP_CHANNEL,
+  type DesktopVideoIceConfig,
+  type RemoteDesktopRequest,
 } from '@cindy/device-link';
 import {
   isAsyncQuestionReplyClientId,
@@ -2511,6 +2514,10 @@ export class BrowserNaraRuntime {
         return this.getRunnerProjects(args[0] as string);
       case 'invokeSharedTaskHost':
         return this.invokeSharedTaskHost(args[0] as string, args[1] as SharedTaskHostCommand);
+      case 'remoteDesktopRequest':
+        return this.remoteDesktopRequest(args[0] as string, args[1] as RemoteDesktopRequest);
+      case 'remoteDesktopIce':
+        return this.remoteDesktopIce(args[0] as string);
       case 'listSchedules':
         return this.listSchedules(
           args[0] as boolean | undefined,
@@ -8112,6 +8119,19 @@ export class BrowserNaraRuntime {
       }
       return res;
     });
+  }
+
+  /** One remote desktop request to a device; the viewer in the page owns the lease and media. */
+  async remoteDesktopRequest<T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T> {
+    return this.runOrProxy('remoteDesktopRequest', [deviceId, request], () =>
+      this.controller.invoke<T>(deviceId, REMOTE_DESKTOP_CHANNEL, [request]),
+    );
+  }
+
+  async remoteDesktopIce(deviceId: string): Promise<DesktopVideoIceConfig> {
+    return this.runOrProxy('remoteDesktopIce', [deviceId], () =>
+      this.controller.loadRemoteDesktopIce(deviceId),
+    );
   }
 
   async listSchedules(
