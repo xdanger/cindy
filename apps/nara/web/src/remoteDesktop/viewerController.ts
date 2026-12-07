@@ -324,6 +324,11 @@ export class NaraDesktopViewer {
     void this.connect();
   }
 
+  /** Starts typing into the computer, as a click on the picture does; for focus that came by keyboard. */
+  focusKeyboard(): void {
+    if (this.state.controlling) this.runtime.receive({ type: 'keyboard', enabled: true });
+  }
+
   releaseInput(): void {
     this.runtime.receive({ type: 'releaseInput' });
   }

@@ -155,7 +155,16 @@ export function RemoteDesktopPane({
         </button>
       </div>
       <div ref={rootRef} className="nara-rd-content">
-        <div id="stage" tabIndex={0} aria-label={t('thread.tab.remoteDesktop')}>
+        <div
+          id="stage"
+          tabIndex={0}
+          aria-label={t('thread.tab.remoteDesktop')}
+          // Reached with Tab rather than a click: typing goes to the computer all the same.
+          // Ctrl+Alt+Esc gives the keyboard back to this page.
+          onFocus={(event) => {
+            if (event.target.matches(':focus-visible')) viewerRef.current?.focusKeyboard();
+          }}
+        >
           <div id="bg" aria-hidden="true">
             <canvas id="bg-canvas" />
           </div>
