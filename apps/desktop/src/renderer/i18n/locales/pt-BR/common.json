@@ -10906,27 +10906,7 @@
         "downloadExplanation": "Total acumulado de solicitações de URLs de download. Cada URL de pacote emitida com sucesso conta uma vez, incluindo atualizações, reinstalações e novas tentativas que solicitam uma nova URL. Não é uma contagem de instalações concluídas.",
         "downloadsValue": "{{value}} downloads",
         "usesValue": "{{value}} usos",
-        "usesExplanation": "Total acumulado de chamadas de ferramentas compartilhadas em todas as versões para o público autorizado.",
-        "author": {
-          "title": "Dispositivos ativos",
-          "average": "Média diária dos últimos 7 dias",
-          "caption": "As datas seguem o fuso UTC. Um dispositivo pode aparecer em várias categorias. O total conta cada dispositivo uma vez por dia.",
-          "kind": "Categoria",
-          "below_minimum": "Menos de 5",
-          "suppressed": "Oculto",
-          "unavailable": "Sem dados",
-          "kinds": {
-            "total": "Total",
-            "tool": "Chamadas de ferramentas",
-            "execution": "Execuções",
-            "main-view": "Páginas do plug-in",
-            "panel": "Painéis laterais",
-            "task-view": "Páginas de tarefas",
-            "card-action": "Ações em cartões",
-            "control-point": "Pontos de controle",
-            "engine-turn": "Turnos do motor"
-          }
-        }
+        "usesExplanation": "Total acumulado de chamadas de ferramentas compartilhadas em todas as versões para o público autorizado."
       },
       "contribution": {
         "unreadReview": "Novo resultado do plugin",
@@ -19055,13 +19035,6 @@
       "locateProject": "Localizar projeto",
       "shiftClick": "Shift+clique"
     },
-    "pluginRecommendation": {
-      "title": "Plugins recomendados",
-      "install": "Instalar {{name}}",
-      "mute": "Não recomendar novamente",
-      "muteNamed": "Não recomendar {{name}} novamente",
-      "installed": "Instalado"
-    },
     "ghostSummon": {
       "directiveLabel": "Diretriz anexada para o modelo",
       "legend": "Em destaque = injetado pelo manifesto do plugin · o restante é o modelo fixo do sistema",
@@ -24232,9 +24205,42 @@
         "emailSubject": "Solicitação de reembolso Cindy - {{orderId}}",
         "sendAction": "Enviar solicitação de reembolso",
         "gmailFallbackDescription": "Sua solicitação de reembolso inclui dados do pedido. Abrir o Gmail compartilhará essas informações com o Google. Continuar?",
-        "emailBody": "Olá, gostaria de solicitar o reembolso do pedido abaixo. Vocês podem me ajudar com essa solicitação?\n\nID do pedido: {{orderId}}\nID da transação do provedor: {{providerTransactionId}}\nAplicativo: {{application}}\nForma de pagamento: {{paymentMethod}}\nValor pago: {{amount}}\n\nProblema encontrado:\n(Descreva brevemente o que aconteceu)\n\nObrigado.",
+        "emailBody": "Olá, gostaria de solicitar o reembolso do pedido abaixo. Vocês podem me ajudar com essa solicitação?\n\nID do pedido: {{orderId}}\nID da transação do provedor: {{providerTransactionId}}\nAplicativo: {{application}}\nForma de pagamento: {{paymentMethod}}\nValor pago: {{amount}}\n\nProblema encontrado:\n{{reason}}\n\nObrigado.",
         "fields": {
           "amount": "Valor pago"
+        }
+      },
+      "refundRequest": {
+        "title": "Solicitar reembolso",
+        "progressTitle": "Status do reembolso",
+        "viewAction": "Ver status",
+        "description": "Conte brevemente por que você quer o reembolso. Se aprovado, o valor volta para a forma de pagamento original e avisaremos por e-mail.",
+        "reasonLabel": "Motivo",
+        "reasonPlaceholder": "Por exemplo: comprei por engano, cobrança duplicada, não era o que eu esperava",
+        "submit": "Enviar solicitação",
+        "submitted": "Solicitação de reembolso enviada",
+        "submitFailed": "Não foi possível enviar. Tente novamente mais tarde.",
+        "notAvailable": "No momento, não é possível solicitar reembolso deste pedido",
+        "cancelAction": "Retirar solicitação",
+        "canceled": "Solicitação de reembolso retirada",
+        "cancelFailed": "Não foi possível retirar. Tente novamente mais tarde.",
+        "status": {
+          "SUBMITTED": "Reembolso em análise",
+          "WAITING_INVOICE_VOID": "Aguardando cancelamento da nota",
+          "REFUNDING": "Reembolso em andamento",
+          "REFUNDED": "Reembolsado",
+          "REJECTED": "Reembolso recusado",
+          "ESCALATED": "Em análise manual",
+          "CANCELED": "Retirada"
+        },
+        "statusHint": {
+          "SUBMITTED": "Recebemos sua solicitação e estamos analisando. Enviaremos o resultado por e-mail.",
+          "WAITING_INVOICE_VOID": "Foi emitida uma nota fiscal para este pedido. Ela precisa ser cancelada primeiro e, depois, o reembolso será feito automaticamente.",
+          "REFUNDING": "O reembolso foi iniciado e está sendo processado pelo provedor de pagamento.",
+          "REFUNDED": "O valor foi devolvido para a forma de pagamento original.",
+          "REJECTED": "Esta solicitação não foi aprovada. Se tiver dúvidas, você pode solicitar novamente com mais detalhes.",
+          "ESCALATED": "Uma pessoa da equipe precisa analisar com mais cuidado. Enviaremos o resultado por e-mail.",
+          "CANCELED": "Você retirou esta solicitação."
         }
       },
       "invoice": {
