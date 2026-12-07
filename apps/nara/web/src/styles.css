@@ -12677,45 +12677,109 @@ a.nara-pr-pop-check:focus-visible {
   }
 }
 
-.nara-usage-cards {
+/* One conclusion, then one row per account with every column lined up down the page. */
+.nara-usage-quota {
   display: flex;
   flex-direction: column;
-  gap: 10px;
 }
 
-/* Identity on the left, windows on the right: every account's meters line up down the page. */
-.nara-usage-card {
-  display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
-  grid-template-rows: auto 1fr;
-  grid-template-areas:
-    "head rows"
-    "foot rows";
-  column-gap: 16px;
-  row-gap: 8px;
-  padding: 12px 14px;
-  border: 1px solid var(--nara-border);
-  border-radius: 12px;
-  background: var(--nara-elevated);
-}
-
-.nara-usage-card-head {
-  grid-area: head;
+.nara-usage-verdict {
   display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 13px 14px 6px;
 }
 
-.nara-usage-logo {
-  width: 28px;
-  height: 28px;
+.nara-usage-dot {
+  width: 7px;
+  height: 7px;
   flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--nara-fg-muted);
+}
+
+.nara-usage-verdict .nara-usage-dot {
+  align-self: center;
+}
+
+.nara-usage-verdict.warn .nara-usage-dot,
+.nara-usage-summary.warn .nara-usage-dot {
+  background: var(--nara-amber);
+}
+
+.nara-usage-verdict.error .nara-usage-dot,
+.nara-usage-summary.error .nara-usage-dot {
+  background: var(--nara-red);
+}
+
+.nara-usage-verdict-text {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--nara-fg);
+}
+
+/* All clear stays quiet. */
+.nara-usage-verdict.normal .nara-usage-verdict-text {
+  font-weight: 500;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-usage-verdict-detail {
+  font-size: 0.8125rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-verdict-count {
+  margin-left: auto;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-usage-lines {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 0 8px;
+}
+
+.nara-usage-line {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 210px) minmax(72px, 1fr) 62px 78px 14px;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 30px;
+  padding: 0 14px;
+}
+
+button.nara-usage-line {
+  appearance: none;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.nara-usage-line:focus-visible {
+  outline: 2px solid var(--nara-accent);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+
+.nara-usage-balance {
+  grid-template-columns: 22px minmax(0, 210px) minmax(72px, 1fr) minmax(62px, auto) 78px 14px;
+}
+
+.nara-usage-icon {
+  grid-column: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
-  background: var(--nara-subtle);
   color: var(--nara-fg);
 }
 
@@ -12725,172 +12789,74 @@ a.nara-pr-pop-check:focus-visible {
   line-height: 1;
 }
 
-.nara-usage-card-id {
-  flex: 1;
-  min-width: 0;
+.nara-usage-name {
+  grid-column: 2;
   display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.nara-usage-card-title {
-  display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
 }
 
-.nara-usage-brand {
-  min-width: 0;
+.nara-usage-name-main {
+  flex-shrink: 1;
+  min-width: 40px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.84375rem;
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+.nara-usage-name-sub,
+.nara-usage-name-count {
+  flex-shrink: 9999;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-name-count {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Under a folded provider row: the accounts that are fine recede, the low ones stand out. */
+.nara-usage-account.member .nara-usage-name-main {
+  flex-shrink: 1;
+  font-weight: 400;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-usage-account.member.low .nara-usage-name-main {
   font-weight: 600;
   color: var(--nara-fg);
 }
 
-.nara-usage-plan {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--nara-border);
-  font-size: 0.6875rem;
-  line-height: 1.35;
-  color: var(--nara-fg-muted);
-  white-space: nowrap;
-}
-
-.nara-usage-card-sub {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.71875rem;
-  color: var(--nara-fg-muted);
-}
-
-.nara-usage-card-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.nara-usage-flag {
-  display: inline-flex;
-  color: var(--nara-fg-muted);
-}
-
-.nara-usage-flag.error {
-  color: var(--nara-red);
-}
-
 .nara-usage-running {
   display: inline-flex;
+  align-self: center;
   align-items: center;
   gap: 5px;
-  font-size: 0.71875rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--nara-fg-secondary);
-}
-
-.nara-usage-card-foot {
-  grid-area: foot;
-  align-self: end;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
-  min-width: 0;
-}
-
-.nara-usage-fact {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  font-size: 0.6875rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--nara-fg-muted);
-}
-
-.nara-usage-fact svg {
   flex-shrink: 0;
-}
-
-.nara-usage-fact > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.nara-usage-rows {
-  grid-area: rows;
-  align-self: center;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-width: 0;
-}
-
-.nara-usage-group {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.6875rem;
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
   color: var(--nara-fg-secondary);
 }
 
-.nara-usage-group:not(:first-child) {
-  margin-top: 3px;
-}
-
-.nara-usage-card.stale .nara-usage-rows {
-  opacity: 0.6;
-}
-
-.nara-usage-row {
-  display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) 40px 84px;
-  align-items: center;
-  column-gap: 10px;
-  min-height: 16px;
-}
-
-.nara-usage-row.balance {
-  grid-template-columns: 52px minmax(0, 1fr) auto 84px;
-}
-
-.nara-usage-row-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.71875rem;
-  color: var(--nara-fg-muted);
-}
-
-.nara-usage-row-value {
-  text-align: right;
-  font-size: 0.78125rem;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--nara-fg);
-  white-space: nowrap;
-}
-
-.nara-usage-row.warn .nara-usage-row-value,
-.nara-usage-row.error .nara-usage-row-value {
-  font-weight: 650;
-}
-
-/* A fuel gauge: the fill is what is left and drains toward the left edge. */
+/* A glass tube: the fill is what is left and drains toward the left edge. */
 .nara-usage-meter {
   --nara-usage-meter-color: var(--nara-usage-ink);
+  grid-column: 3;
   position: relative;
   display: block;
-  height: 6px;
+  height: 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--nara-usage-meter-color) 16%, transparent);
+  background: color-mix(in srgb, var(--nara-fg) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nara-fg) 14%, transparent);
 }
 
 .nara-usage-meter.warn {
@@ -12901,13 +12867,38 @@ a.nara-pr-pop-check:focus-visible {
   --nara-usage-meter-color: var(--nara-red);
 }
 
-.nara-usage-meter-fill {
+/* Used up with nothing behind it: no fill left to color, so the rim carries it. */
+.nara-usage-meter.empty {
+  box-shadow: inset 0 0 0 1px var(--nara-red);
+}
+
+.nara-usage-meter-fill,
+.nara-usage-meter-recover {
   position: absolute;
-  inset: 0 auto 0 0;
-  min-width: 0;
+  inset: 1px auto 1px 1px;
+  max-width: calc(100% - 2px);
   border-radius: 999px;
+}
+
+.nara-usage-meter-fill {
+  min-width: 6px;
   background: var(--nara-usage-meter-color);
+  transform-origin: left center;
+  animation: nara-usage-pour 0.6s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Where the bar is back to once the short window resets. */
+.nara-usage-meter-recover {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--nara-fg) 30%, transparent) 0 2px,
+    transparent 2px 5px
+  );
+}
+
+@keyframes nara-usage-pour {
+  from { transform: scaleX(0); }
 }
 
 /* Where an even pace would leave the fill: a longer bar has room to spare. */
@@ -12923,13 +12914,55 @@ a.nara-pr-pop-check:focus-visible {
   transition: left 0.5s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.nara-usage-account.stale .nara-usage-meter,
+.nara-usage-detail.stale .nara-usage-meter {
+  opacity: 0.55;
+}
+
+/* One short tube per account in a folded provider row. */
+.nara-usage-segments {
+  grid-column: 3;
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nara-usage-segments .nara-usage-meter {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.nara-usage-segments .nara-usage-meter-fill {
+  min-width: 4px;
+}
+
+.nara-usage-value,
+.nara-usage-value-title {
+  grid-column: 4;
+  justify-self: end;
+  font-size: 0.9375rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  color: var(--nara-fg);
+  white-space: nowrap;
+}
+
+.nara-usage-value-unit {
+  margin-left: 1px;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+}
+
 .nara-usage-reset {
+  grid-column: 5;
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
   min-width: 0;
-  font-size: 0.71875rem;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
   color: var(--nara-fg-muted);
   white-space: nowrap;
@@ -12946,20 +12979,145 @@ a.nara-pr-pop-check:focus-visible {
   color: var(--nara-fg);
 }
 
-.nara-usage-status {
-  grid-area: rows;
-  align-self: center;
+.nara-usage-account.error .nara-usage-reset.urgent {
+  color: var(--nara-red);
+}
+
+.nara-usage-chevron {
+  grid-column: 6;
+  justify-self: end;
+  color: var(--nara-fg-muted);
+  opacity: 0.4;
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+
+button.nara-usage-line:hover .nara-usage-chevron,
+button.nara-usage-line:focus-visible .nara-usage-chevron,
+button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
+  opacity: 1;
+}
+
+button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
+  transform: rotate(90deg);
+}
+
+/* No reading: the reason sits where the bar would be, never an empty tube. */
+.nara-usage-reason {
+  grid-column: 3 / 6;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: 0.75rem;
   color: var(--nara-fg-muted);
+}
+
+.nara-usage-summary-text {
+  grid-column: 2 / 5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+/* Everything read about one account, its meters in the same column as the rows above. */
+.nara-usage-detail {
+  display: flex;
+  flex-direction: column;
+  padding: 0 0 8px;
+}
+
+.nara-usage-window {
+  min-height: 22px;
+}
+
+.nara-usage-window-name {
+  grid-column: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-window .nara-usage-meter {
+  height: 6px;
+}
+
+.nara-usage-window .nara-usage-value {
+  font-size: 0.78125rem;
+  font-weight: 500;
+}
+
+.nara-usage-window.warn .nara-usage-value,
+.nara-usage-window.error .nara-usage-value {
+  font-weight: 650;
+}
+
+.nara-usage-window .nara-usage-reset {
+  font-size: 0.71875rem;
+}
+
+.nara-usage-group {
+  margin: 4px 14px 0 46px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-usage-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+  margin: 5px 14px 0 46px;
+}
+
+.nara-usage-plan {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border);
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-usage-fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-fact.error {
+  color: var(--nara-red);
+}
+
+.nara-usage-fact svg {
+  flex-shrink: 0;
+}
+
+.nara-usage-fact > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nara-usage-skeleton {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  padding: 16px 14px;
 }
 
 .nara-usage-skeleton-line {
@@ -13243,23 +13401,89 @@ a.nara-pr-pop-check:focus-visible {
 }
 
 @container (max-width: 520px) {
-  .nara-usage-card {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto;
-    grid-template-areas:
-      "head"
-      "rows"
-      "foot";
-    row-gap: 10px;
-  }
-
-  .nara-usage-row {
-    grid-template-columns: 48px minmax(0, 1fr) 38px 84px;
+  /* Too narrow for one line: the name above, its bar and numbers beneath. */
+  .nara-usage-line {
+    grid-template-columns: 18px minmax(0, 1fr) 50px 62px 12px;
     column-gap: 8px;
+    row-gap: 4px;
+    padding-top: 6px;
+    padding-bottom: 6px;
   }
 
-  .nara-usage-row.balance {
-    grid-template-columns: 48px minmax(0, 1fr) auto 84px;
+  .nara-usage-balance {
+    grid-template-columns: 18px minmax(0, 1fr) auto 62px 12px;
+  }
+
+  .nara-usage-icon,
+  .nara-usage-name,
+  .nara-usage-chevron,
+  .nara-usage-summary-text {
+    grid-row: 1;
+  }
+
+  .nara-usage-name {
+    grid-column: 2 / 5;
+  }
+
+  .nara-usage-chevron {
+    grid-column: 5;
+  }
+
+  .nara-usage-meter,
+  .nara-usage-segments {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .nara-usage-value,
+  .nara-usage-value-title {
+    grid-column: 3;
+    grid-row: 2;
+  }
+
+  .nara-usage-reset {
+    grid-column: 4;
+    grid-row: 2;
+  }
+
+  .nara-usage-reason {
+    grid-column: 2 / 5;
+    grid-row: 2;
+  }
+
+  .nara-usage-summary-text {
+    grid-column: 2 / 4;
+  }
+
+  .nara-usage-summary .nara-usage-reset {
+    grid-row: 1;
+  }
+
+  /* A window's name is short, so its row stays on one line. */
+  .nara-usage-window {
+    grid-template-columns: 18px 46px minmax(0, 1fr) 50px 62px 12px;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .nara-usage-window .nara-usage-meter {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .nara-usage-window .nara-usage-value {
+    grid-column: 4;
+    grid-row: 1;
+  }
+
+  .nara-usage-window .nara-usage-reset {
+    grid-column: 5;
+    grid-row: 1;
+  }
+
+  .nara-usage-group,
+  .nara-usage-facts {
+    margin-left: 40px;
   }
 
   .nara-usage-model {
@@ -13275,7 +13499,9 @@ a.nara-pr-pop-check:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .nara-usage-meter-fill,
   .nara-usage-meter-pace,
+  .nara-usage-chevron,
   .nara-usage-bar {
+    animation: none;
     transition: none;
   }
 

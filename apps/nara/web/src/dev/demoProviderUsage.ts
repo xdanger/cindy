@@ -124,6 +124,28 @@ function claudeWork(now: number, running: number): Record<string, unknown> {
   };
 }
 
+/** A Claude login with only its weekly window: enough of them fold into one provider row. */
+function claudeExtra(now: number, id: string, identity: string, used: number, resetIn: number): Record<string, unknown> {
+  return {
+    id,
+    paused: false,
+    running: 0,
+    status: 'ready',
+    identity,
+    accountKey: `claude-${id}`,
+    plan: 'max',
+    planTier: 'max_5x',
+    usage: {
+      claude: {
+        fiveHour: { utilization: Math.min(used, 40), resetsAt: (now + 3 * HOUR) / 1000 },
+        sevenDay: { utilization: used, resetsAt: (now + resetIn) / 1000 },
+        source: 'oauth-endpoint',
+        updatedAt: now - 50_000,
+      },
+    },
+  };
+}
+
 function demoInvoke(now: number): UsageInvoke {
   return async (deviceId, channel, args) => {
     const request = (args[0] ?? {}) as { providerId?: string };
@@ -180,7 +202,17 @@ function demoInvoke(now: number): UsageInvoke {
         };
       }
       if (request.providerId === 'anthropic') {
-        return { providerId: 'anthropic', kind: 'anthropic', configured: true, accounts: [claudeWork(now, 1)] };
+        return {
+          providerId: 'anthropic',
+          kind: 'anthropic',
+          configured: true,
+          accounts: [
+            claudeWork(now, 1),
+            claudeExtra(now, 'siena', 'siena@acme.dev', 0, 3 * DAY + HOUR),
+            claudeExtra(now, 'alex', 'alex@acme.dev', 88, 3 * DAY + 11 * HOUR),
+            claudeExtra(now, 'dash', 'dash@acme.dev', 29, 2 * DAY + 4 * HOUR),
+          ],
+        };
       }
       if (request.providerId === 'openai' && deviceId === 'runner-studio') {
         return {
