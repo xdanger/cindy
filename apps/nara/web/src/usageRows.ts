@@ -118,30 +118,39 @@ function outranks(a: Reading, b: Reading): boolean {
 }
 
 /**
- * The reading that stands for the account. A plugin engine can meter model groups apart; the
- * account works while any group does, so a group that works now speaks for it, except
- * Antigravity, whose Gemini group is the one every Cindy surface shows.
+ * The sets of limits an account can work under. Each named model group is one alternative,
+ * bound by its own windows together with the account-wide ones that carry no group; an account
+ * without named groups has a single set.
  */
-function readAccount(account: UsageAccount): Reading | null {
+function limitSets(account: UsageAccount): UsageWindow[][] {
   // Outside plugin engines a scoped window is one model's own limit: it binds only that model,
   // so it speaks up when nothing account-wide was read.
   const wide =
     account.family === 'plugin' ? account.windows : account.windows.filter((window) => window.kind !== 'scoped');
   const windows = wide.length > 0 ? wide : account.windows;
-  const groups = new Map<string, UsageWindow[]>();
+  const shared = windows.filter((window) => !window.group);
+  const named = new Map<string, UsageWindow[]>();
   for (const window of windows) {
-    const key = window.group ?? '';
-    groups.set(key, [...(groups.get(key) ?? []), window]);
+    if (window.group) named.set(window.group, [...(named.get(window.group) ?? []), window]);
   }
+  if (named.size === 0) return shared.length > 0 ? [shared] : [];
+  // Antigravity's Gemini group is the one every Cindy surface shows.
   if (isAntigravityProviderId(account.providerId)) {
-    const gemini = [...groups.keys()].find((name) => /gemini/i.test(name));
-    if (gemini !== undefined) return readWindows(groups.get(gemini)!);
+    const gemini = [...named.keys()].find((name) => /gemini/i.test(name));
+    if (gemini !== undefined) return [[...shared, ...named.get(gemini)!]];
   }
+  return [...named.values()].map((members) => [...shared, ...members]);
+}
+
+/**
+ * The reading that stands for the account: of the limit sets it can work under, the one that
+ * lets work continue soonest.
+ */
+function readAccount(account: UsageAccount): Reading | null {
   let best: Reading | null = null;
-  for (const members of groups.values()) {
-    const reading = readWindows(members);
-    if (!reading) continue;
-    if (!best || outranks(reading, best)) best = reading;
+  for (const windows of limitSets(account)) {
+    const reading = readWindows(windows);
+    if (reading && (!best || outranks(reading, best))) best = reading;
   }
   return best;
 }

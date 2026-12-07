@@ -126,6 +126,26 @@ describe('usageLine', () => {
     });
   });
 
+  it('binds every model group by the limits that carry no group', () => {
+    const grouped = (group: string, left: number): UsageWindow => ({ ...win('week', left), id: group, group });
+    const read = (shared: UsageWindow, extra: Partial<UsageAccount> = {}) =>
+      usageLine(account('Other', [{ ...shared, id: 'shared' }, grouped('A', 80), grouped('B', 60)], { family: 'plugin', ...extra }));
+    // A spent shared allowance blocks both groups.
+    expect(read(win('week', 0, 30))).toMatchObject({ remaining: 0, low: true, recoversTo: null });
+    // A shared short window that ran dry pauses the roomiest group.
+    expect(read(win('session', 0, 2))).toMatchObject({ remaining: 0, recoversTo: 80, blocked: true });
+    // A tighter shared allowance caps what any group has left.
+    expect(read(win('week', 20))).toMatchObject({ remaining: 20, low: true });
+    expect(read(win('week', 90))).toMatchObject({ remaining: 80, low: false });
+    const gemini = usageLine(
+      account('Antigravity', [{ ...win('week', 0, 30), id: 'shared' }, grouped('Gemini Models', 80)], {
+        family: 'plugin',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      }),
+    );
+    expect(gemini).toMatchObject({ remaining: 0, low: true });
+  });
+
   it('counts a plugin daily limit as a short window of its group', () => {
     const daily: UsageWindow = { ...win('scoped', 0, 6), id: 'daily', windowMinutes: 1440 };
     const line = usageLine(account('Other', [daily, win('week', 80)], { family: 'plugin' }));
