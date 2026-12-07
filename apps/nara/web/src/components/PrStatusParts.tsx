@@ -7,10 +7,6 @@ import {
   CircleDashed,
   CircleHelp,
   Eye,
-  GitMerge,
-  GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft,
   MessageSquare,
   TriangleAlert,
   X,
@@ -19,6 +15,7 @@ import {
 import type { PrChecksSummary } from '@cindy/maker-shared';
 import { translatePlural, type MessageKey, type SupportedLocale } from '../i18n';
 import type { OkPrStatus, PrHeadline } from '../prStatus';
+import { PrGlyph } from './PrGlyph';
 
 /** What a request's card and the panel that opens from it both draw with. */
 
@@ -53,14 +50,6 @@ export function playOnce(el: HTMLElement | null, keyframes: Keyframe[], duration
 
 export function StateGlyph({ status, pending, animate }: { status: OkPrStatus | null; pending: boolean; animate: boolean }) {
   const state = status?.status ?? 'unknown';
-  const Icon =
-    state === 'merged'
-      ? GitMerge
-      : state === 'closed'
-        ? GitPullRequestClosed
-        : state === 'draft'
-          ? GitPullRequestDraft
-          : GitPullRequest;
   const ref = useRef<HTMLSpanElement>(null);
   const rippleRef = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
@@ -85,9 +74,8 @@ export function StateGlyph({ status, pending, animate }: { status: OkPrStatus | 
   return (
     <span className="nara-pr-glyph" data-state={state} aria-hidden="true">
       <span ref={rippleRef} className="nara-pr-glyph-ripple" />
-      {pending && <span className="nara-pr-glyph-breath" />}
       <span ref={ref} className="nara-pr-glyph-icon">
-        <Icon size={13} strokeWidth={2} />
+        <PrGlyph state={status?.status ?? 'open'} working={pending} />
       </span>
     </span>
   );

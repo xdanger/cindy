@@ -4469,28 +4469,17 @@ a.nara-pr-card:focus-visible {
   display: flex;
 }
 
-/* Checks in flight: a halo breathes around the glyph. It stays slow and still in place because the
-   checks bar beside it already carries a moving light. Opacity and transform only. */
-.nara-pr-glyph-breath {
-  position: absolute;
-  inset: -2.5px;
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
-  box-shadow: 0 0 6px color-mix(in srgb, currentColor 55%, transparent);
-  opacity: 0.15;
-  animation: nara-pr-glyph-breathe 2.4s ease-in-out infinite;
+.nara-pr-glyph-figure {
+  display: block;
+  overflow: visible;
+  fill: none;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-@keyframes nara-pr-glyph-breathe {
-  0%,
-  100% {
-    opacity: 0.15;
-    transform: scale(0.94);
-  }
-  50% {
-    opacity: 0.7;
-    transform: scale(1.04);
-  }
+.nara-pr-glyph-figure stop {
+  stop-color: currentColor;
 }
 
 .nara-pr-glyph-ripple {
@@ -4950,7 +4939,6 @@ a.nara-pr-pop-check:focus-visible {
     animation: none !important;
     transition: none !important;
   }
-  .nara-pr-glyph-breath,
   .nara-pr-meter-sheen {
     display: none;
   }
