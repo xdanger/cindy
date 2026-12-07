@@ -10,70 +10,14 @@ import {
   type CrystalEdge,
   type CrystalMotion,
 } from '../threadCrystal';
-
-/** An icon this small moves well under a pixel per frame, so half the display rate is enough. */
-const FRAME_MS = 1000 / 30;
-
-type Painter = (now: number) => void;
-
-const painters = new Set<Painter>();
-let frame: number | null = null;
-let lastPaint = 0;
-
-function tick(now: number) {
-  frame = null;
-  // Allow for the display's own jitter, or every other due frame would be skipped.
-  if (now - lastPaint >= FRAME_MS - 4) {
-    lastPaint = now;
-    for (const paint of [...painters]) paint(now);
-  }
-  if (painters.size > 0) frame = requestAnimationFrame(tick);
-}
-
-function startPainting(paint: Painter) {
-  painters.add(paint);
-  frame ??= requestAnimationFrame(tick);
-}
-
-function stopPainting(paint: Painter) {
-  painters.delete(paint);
-  if (painters.size === 0 && frame !== null) {
-    cancelAnimationFrame(frame);
-    frame = null;
-  }
-}
-
-/**
- * Only an icon on screen is worth a frame; one observer watches them all. Where there is no
- * observer there is no screen either, so nothing turns.
- */
-const visibilityListeners = new WeakMap<Element, (visible: boolean) => void>();
-let visibilityObserver: IntersectionObserver | null = null;
-
-function watchVisibility(element: Element, onChange: (visible: boolean) => void) {
-  if (typeof IntersectionObserver === 'undefined') return () => {};
-  visibilityObserver ??= new IntersectionObserver((entries) => {
-    for (const entry of entries) visibilityListeners.get(entry.target)?.(entry.isIntersecting);
-  });
-  visibilityListeners.set(element, onChange);
-  visibilityObserver.observe(element);
-  return () => {
-    visibilityListeners.delete(element);
-    visibilityObserver?.unobserve(element);
-  };
-}
-
-const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
-
-function subscribeReducedMotion(onChange: () => void) {
-  const query = window.matchMedia?.(REDUCED_MOTION);
-  query?.addEventListener('change', onChange);
-  return () => query?.removeEventListener('change', onChange);
-}
-
-function prefersReducedMotion() {
-  return window.matchMedia?.(REDUCED_MOTION).matches === true;
-}
+import {
+  prefersReducedMotion,
+  startPainting,
+  stopPainting,
+  subscribeReducedMotion,
+  watchVisibility,
+  type Painter,
+} from '../frameClock';
 
 const ENDS = ['x1', 'y1', 'x2', 'y2'] as const;
 
