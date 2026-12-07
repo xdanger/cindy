@@ -11,7 +11,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CRYSTAL_REST_EDGES } from '../threadCrystal';
+import { CRYSTAL_REST_EDGES, crystalEdges, crystalPoseAt } from '../threadCrystal';
 import { ThreadCrystal } from './ThreadCrystal';
 
 let container: HTMLDivElement;
@@ -150,12 +150,13 @@ describe('ThreadCrystal', () => {
   it('is already mid-turn when its thread was working before it appeared', () => {
     render(true);
     expect(still()).toBeNull();
-    // Moving at cruising speed from its first frames, where one that eases in has barely left
-    // the rest pose.
-    advance(40);
-    const first = drift();
-    advance(200);
-    expect(Math.abs(drift() - first)).toBeGreaterThan(0.15);
+    // Its first frame is wherever the shared clock has every working icon, not an ease away
+    // from the rest pose.
+    for (let i = 0; i < 4; i++) {
+      advance(40);
+      const expected = crystalEdges(crystalPoseAt({ phase: 'turning' }, now).turn, 0)[0]!;
+      expect(firstEdge()).toEqual([expected.x1, expected.y1, expected.x2, expected.y2]);
+    }
     // And somewhere in the turn it is well open.
     let widest = 0;
     for (let i = 0; i < 80; i++) {

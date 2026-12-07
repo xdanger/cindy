@@ -80,8 +80,10 @@ export interface CrystalEdge {
 
 /**
  * The icon's edges after turning `turn` radians between x and the fourth axis. `calm` runs from 0
- * while turning to 1 at rest: at rest every edge on the near side of the cube is drawn at full
- * strength, so an idle icon is a crisp cube with only its three back edges faint.
+ * while turning to 1 at rest. At rest the two cubes coincide, and drawing both would lay every
+ * stroke over its twin and wash out the difference between near and far, so the far cube fades
+ * out and the near one is drawn alone: its near edges at full strength and its three back edges
+ * faint, a crisp cube.
  */
 export function crystalEdges(turn: number, calm: number): CrystalEdge[] {
   const cosTurn = Math.cos(turn);
@@ -96,7 +98,11 @@ export function crystalEdges(turn: number, calm: number): CrystalEdge[] {
     const viewY = y * COS_TILT + turnedZ * SIN_TILT;
     const viewZ = -y * SIN_TILT + turnedZ * COS_TILT;
     const zoom = (SCALE * CAMERA) / (CAMERA - viewZ);
-    const depth = Math.min(1, Math.max(-1, FOURTH_DEPTH * turnedW + THIRD_DEPTH * viewZ));
+    // At rest there is one cube, so only ordinary depth is left to tell near from far.
+    const depth = Math.min(
+      1,
+      Math.max(-1, FOURTH_DEPTH * turnedW * (1 - calm) + THIRD_DEPTH * viewZ),
+    );
     return {
       x: round(CENTER_X + viewX * zoom, 2),
       y: round(CENTER_Y - viewY * zoom, 2),
@@ -104,19 +110,22 @@ export function crystalEdges(turn: number, calm: number): CrystalEdge[] {
       opacity: FAR_OPACITY + (1 - FAR_OPACITY) * ((depth + 1) / 2) ** 1.2,
       // 0 for the one corner of the resting cube that is behind all the others.
       near: smoothstep(-0.75, -0.55, viewZ),
+      // 1 for the corners of the cube that stays when the two have closed up, 0 for its twin's.
+      kept: smoothstep(0.3, 0.45, turnedW),
     };
   });
   return EDGES.map(([from, to]) => {
     const a = corners[from]!;
     const b = corners[to]!;
     const firm = calm * Math.min(a.near, b.near);
+    const shown = 1 - calm * (1 - Math.min(a.kept, b.kept));
     return {
       x1: a.x,
       y1: a.y,
       x2: b.x,
       y2: b.y,
-      opacity1: round(a.opacity + firm * (1 - a.opacity), 3),
-      opacity2: round(b.opacity + firm * (1 - b.opacity), 3),
+      opacity1: round(shown * (a.opacity + firm * (1 - a.opacity)), 3),
+      opacity2: round(shown * (b.opacity + firm * (1 - b.opacity)), 3),
       width: round(
         FAR_WIDTH + (NEAR_WIDTH - FAR_WIDTH) * smoothstep(-0.5, 0.3, (a.depth + b.depth) / 2),
         3,
@@ -133,12 +142,13 @@ export const CRYSTAL_REST_EDGES: readonly CrystalEdge[] = crystalEdges(0, 1);
  */
 export function crystalRestMarkup(): string {
   const size = CRYSTAL_VIEW_BOX;
-  const fades = CRYSTAL_REST_EDGES.map(
+  const drawn = CRYSTAL_REST_EDGES.filter((edge) => edge.opacity1 > 0 || edge.opacity2 > 0);
+  const fades = drawn.map(
     (edge, i) =>
       `<linearGradient id="e${i}" gradientUnits="userSpaceOnUse" x1="${edge.x1}" y1="${edge.y1}" x2="${edge.x2}" y2="${edge.y2}">` +
       `<stop offset="0" stop-opacity="${edge.opacity1}"/><stop offset="1" stop-opacity="${edge.opacity2}"/></linearGradient>`,
   );
-  const lines = CRYSTAL_REST_EDGES.map(
+  const lines = drawn.map(
     (edge, i) =>
       `<line x1="${edge.x1}" y1="${edge.y1}" x2="${edge.x2}" y2="${edge.y2}" stroke="url(#e${i})" stroke-width="${edge.width}" stroke-linecap="round"/>`,
   );

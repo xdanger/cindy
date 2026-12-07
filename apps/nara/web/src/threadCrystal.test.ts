@@ -68,25 +68,48 @@ describe('crystalEdges', () => {
     // The eight edges along the fourth axis have no length, and the other twenty-four lie on
     // top of each other in pairs: the twelve edges of a cube.
     const flat = CRYSTAL_REST_EDGES.filter((edge) => length(edge) === 0);
-    const drawn = CRYSTAL_REST_EDGES.filter((edge) => length(edge) > 0);
+    const long = CRYSTAL_REST_EDGES.filter((edge) => length(edge) > 0);
     expect(flat).toHaveLength(8);
-    expect(drawn).toHaveLength(24);
+    expect(long).toHaveLength(24);
+    expect(new Set(placement(long)).size).toBe(12);
+    // Only one of each pair is drawn, or the strokes would stack and every edge read stronger
+    // than it is meant to.
+    const drawn = CRYSTAL_REST_EDGES.filter((edge) => edge.opacity1 > 0 || edge.opacity2 > 0);
+    expect(drawn).toHaveLength(12);
     expect(new Set(placement(drawn)).size).toBe(12);
+    expect(drawn.every((edge) => length(edge) > 0)).toBe(true);
+    const hidden = CRYSTAL_REST_EDGES.filter((edge) => !drawn.includes(edge));
+    expect(hidden.every((edge) => edge.opacity1 === 0 && edge.opacity2 === 0)).toBe(true);
   });
 
   it('draws the resting cube crisply: nine edges at full strength, the three behind it faint', () => {
-    const strongest = new Map<string, number>();
-    for (const edge of CRYSTAL_REST_EDGES) {
-      if (length(edge) === 0) continue;
-      const [where] = placement([edge]);
-      strongest.set(where!, Math.max(strongest.get(where!) ?? 0, Math.min(edge.opacity1, edge.opacity2)));
-    }
-    const strengths = [...strongest.values()];
-    expect(strengths.filter((strength) => strength === 1)).toHaveLength(9);
-    expect(strengths.filter((strength) => strength < 0.5)).toHaveLength(3);
+    const drawn = CRYSTAL_REST_EDGES.filter((edge) => edge.opacity1 > 0 || edge.opacity2 > 0);
+    const full = drawn.filter((edge) => edge.opacity1 === 1 && edge.opacity2 === 1);
+    // Each back edge runs from the far corner, where it is faintest, toward the middle of the
+    // cube, and never gets near full strength.
+    const faint = drawn.filter(
+      (edge) =>
+        Math.min(edge.opacity1, edge.opacity2) < 0.4 && Math.max(edge.opacity1, edge.opacity2) < 0.6,
+    );
+    expect(full).toHaveLength(9);
+    expect(faint).toHaveLength(3);
+    // The three faint ones meet at the corner behind all the others.
+    const corners = faint.flatMap((edge) => [`${edge.x1},${edge.y1}`, `${edge.x2},${edge.y2}`]);
+    expect(corners.filter((corner) => corners.filter((other) => other === corner).length === 3)).toHaveLength(3);
     // Without the firming a resting icon gets, depth alone leaves most of them short of full.
     const loose = crystalEdges(0, 0);
     expect(loose.filter((edge) => edge.opacity1 === 1 && edge.opacity2 === 1).length).toBeLessThan(4);
+  });
+
+  it('brings the second cube in smoothly as the icon lets go of its rest pose', () => {
+    let previous = crystalEdges(0.05, 1);
+    for (let i = 1; i <= 100; i++) {
+      const edges = crystalEdges(0.05, 1 - i / 100);
+      edges.forEach((edge, index) => {
+        expect(Math.abs(edge.opacity1 - previous[index]!.opacity1)).toBeLessThan(0.03);
+      });
+      previous = edges;
+    }
   });
 
   it('opens into two cubes mid-turn and closes into one again a quarter turn on', () => {
@@ -146,9 +169,10 @@ describe('crystalEdges', () => {
 
   it('describes the rest pose as a standalone picture for idle icons', () => {
     const markup = crystalRestMarkup();
-    expect(markup.match(/<line /g)).toHaveLength(CRYSTAL_EDGE_COUNT);
-    expect(markup.match(/<linearGradient /g)).toHaveLength(CRYSTAL_EDGE_COUNT);
-    const edge = CRYSTAL_REST_EDGES[0]!;
+    // Just the cube: the edges that are not drawn at rest are left out.
+    expect(markup.match(/<line /g)).toHaveLength(12);
+    expect(markup.match(/<linearGradient /g)).toHaveLength(12);
+    const edge = CRYSTAL_REST_EDGES.find((candidate) => candidate.opacity1 > 0)!;
     expect(markup).toContain(`x1="${edge.x1}" y1="${edge.y1}" x2="${edge.x2}" y2="${edge.y2}"`);
   });
 });
