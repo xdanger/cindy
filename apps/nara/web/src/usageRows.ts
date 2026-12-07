@@ -103,10 +103,18 @@ function readWindows(windows: readonly UsageWindow[]): Reading | null {
   return { window: spent ?? cycle, remaining: 0, recoversTo: null };
 }
 
-/** Ranks readings: one that works now, by its room; then one that is back after a reset, by that level. */
-function readingRank(reading: Reading): [number, number] {
-  if (reading.recoversTo === null && reading.remaining > 0) return [2, reading.remaining];
-  return reading.recoversTo !== null ? [1, reading.recoversTo] : [0, 0];
+/**
+ * Whether `a` speaks for the account rather than `b`. Model groups run independently, so the one
+ * that lets work continue soonest wins: a group that works now, by its room; otherwise the one
+ * back first, whether it waits on a short window or on its whole cycle; an unknown reset last.
+ */
+function outranks(a: Reading, b: Reading): boolean {
+  const usable = (reading: Reading) => reading.recoversTo === null && reading.remaining > 0;
+  if (usable(a) !== usable(b)) return usable(a);
+  if (usable(a)) return a.remaining > b.remaining;
+  const backAt = (reading: Reading) => reading.window.resetsAtMs ?? Infinity;
+  if (backAt(a) !== backAt(b)) return backAt(a) < backAt(b);
+  return (a.recoversTo ?? 0) > (b.recoversTo ?? 0);
 }
 
 /**
@@ -133,13 +141,7 @@ function readAccount(account: UsageAccount): Reading | null {
   for (const members of groups.values()) {
     const reading = readWindows(members);
     if (!reading) continue;
-    if (!best) {
-      best = reading;
-      continue;
-    }
-    const [tier, room] = readingRank(reading);
-    const [bestTier, bestRoom] = readingRank(best);
-    if (tier > bestTier || (tier === bestTier && room > bestRoom)) best = reading;
+    if (!best || outranks(reading, best)) best = reading;
   }
   return best;
 }

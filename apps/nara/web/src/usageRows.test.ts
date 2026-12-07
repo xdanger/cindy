@@ -109,6 +109,23 @@ describe('usageLine', () => {
     expect(usageLine(plugin)).toMatchObject({ remaining: 60, blocked: false, recoversTo: null });
   });
 
+  it('reads spent model groups by the one that is back first', () => {
+    const grouped = (group: string, hours: number | null): UsageWindow => ({ ...win('week', 0, hours), id: group, group });
+    const read = (windows: UsageWindow[]) => usageLine(account('Other', windows, { family: 'plugin' })).window?.resetsAtMs;
+    expect(read([grouped('A', 100), grouped('B', 1)])).toBe(NOW + HOUR);
+    expect(read([grouped('B', 1), grouped('A', 100)])).toBe(NOW + HOUR);
+    expect(read([grouped('A', null), grouped('B', 1)])).toBe(NOW + HOUR);
+    // A short wait in one group beats a long cycle wait in another.
+    const throttled: UsageWindow[] = [
+      { ...win('session', 0, 2), id: 'C:5h', group: 'C' },
+      { ...win('week', 40), id: 'C:week', group: 'C' },
+    ];
+    expect(usageLine(account('Other', [grouped('A', 100), ...throttled], { family: 'plugin' }))).toMatchObject({
+      remaining: 0,
+      recoversTo: 40,
+    });
+  });
+
   it('counts a plugin daily limit as a short window of its group', () => {
     const daily: UsageWindow = { ...win('scoped', 0, 6), id: 'daily', windowMinutes: 1440 };
     const line = usageLine(account('Other', [daily, win('week', 80)], { family: 'plugin' }));
