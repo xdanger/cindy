@@ -1,0 +1,324 @@
+import { describe, expect, it } from 'vitest';
+import { singleUsage, xaiUsage, type UsageAccount, type UsageBalance, type UsageWindow } from './providerUsage';
+import { buildUsageRows, buildUsageVerdict, usageLine } from './usageRows';
+
+const NOW = 1_800_000_000_000;
+const HOUR = 3_600_000;
+
+function win(kind: UsageWindow['kind'], left: number, resetInHours: number | null = 24): UsageWindow {
+  return {
+    id: kind,
+    kind,
+    label: null,
+    usedPercent: 100 - left,
+    resetsAtMs: resetInHours === null ? null : NOW + resetInHours * HOUR,
+    windowMinutes: kind === 'session' ? 300 : 10_080,
+  };
+}
+
+let seq = 0;
+function account(brand: string, windows: UsageWindow[], extra: Partial<UsageAccount> = {}): UsageAccount {
+  seq += 1;
+  return {
+    id: `a${seq}`,
+    family: brand === 'Codex' ? 'codex' : 'claude',
+    providerId: brand.toLowerCase(),
+    brand,
+    label: `acct-${seq}`,
+    identity: null,
+    plan: null,
+    status: windows.length > 0 ? 'ready' : 'unavailable',
+    windows,
+    credits: null,
+    creditsUnlimited: false,
+    prepaidUsd: null,
+    updatedAtMs: NOW,
+    running: 0,
+    pooled: true,
+    accountKeys: [],
+    devices: [{ id: 'd1', name: 'studio' }],
+    ...extra,
+  };
+}
+
+const balance = (fill: number, level: UsageBalance['level'] = 'normal'): UsageBalance => ({
+  amount: '$10.00',
+  fill,
+  level,
+  resetsAtMs: null,
+});
+
+const verdict = (accounts: UsageAccount[], bal: UsageBalance | null = null) =>
+  buildUsageVerdict(accounts, bal, 'Balance', NOW);
+
+// Test value:
+// - Entry: `usageLine`, `buildUsageVerdict`, `buildUsageRows` — everything the Usage page decides before drawing.
+// - Rule basis: docs/design-rules/macos-menu-bar-quota.md "所有模型页" (verdict first; pool a provider's accounts
+//   past 6 readings; low accounts stay listed, more than two become one line; offline readings never pool).
+// - Coverage gap: the page previously drew one card per account with no conclusion and no folding.
+describe('usageLine', () => {
+  it('calls an account low only when nothing keeps it working', () => {
+    expect(usageLine(account('Claude', [win('week', 12)]))).toMatchObject({ low: true, level: 'warn' });
+    expect(usageLine(account('Claude', [win('week', 80)]))).toMatchObject({ low: false, level: 'normal' });
+    // Credits pay past the window.
+    expect(usageLine(account('Codex', [win('week', 3)], { credits: 500 }))).toMatchObject({ low: false, level: 'normal' });
+    // An unreachable computer's reading says nothing about now.
+    expect(usageLine(account('Claude', [win('week', 3)], { lastSeenAtMs: NOW - HOUR }))).toMatchObject({
+      low: false,
+      stale: true,
+    });
+  });
+
+  it('lets the cycle speak for the account until a short window is spent', () => {
+    expect(usageLine(account('Claude', [win('session', 5, 1), win('week', 80)]))).toMatchObject({
+      remaining: 80,
+      low: false,
+      recoversTo: null,
+    });
+    // Both gone: the week is what blocks work, so its reset is the one shown.
+    const both = usageLine(account('Claude', [win('session', 0, 1), win('week', 0, 50)]));
+    expect(both).toMatchObject({ remaining: 0, low: true, recoversTo: null });
+    expect(both.window?.resetsAtMs).toBe(NOW + 50 * HOUR);
+    // A spent week is not a brief throttle just because the month has room.
+    const month: UsageWindow = { ...win('month', 50), windowMinutes: 43_200 };
+    expect(usageLine(account('Claude', [win('week', 0), month]))).toMatchObject({ low: true, recoversTo: null });
+  });
+
+  it('reads a plugin account by a model group that still works', () => {
+    const grouped = (group: string, left: number): UsageWindow => ({ ...win('week', left), id: group, group });
+    const plugin = account('Other', [grouped('A models', 0), grouped('B models', 80)], { family: 'plugin' });
+    expect(usageLine(plugin)).toMatchObject({ remaining: 80, low: false });
+    const antigravity = account('Antigravity', [grouped('Claude and GPT models', 90), grouped('Gemini Models', 8)], {
+      family: 'plugin',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    expect(usageLine(antigravity)).toMatchObject({ remaining: 8, low: true });
+  });
+
+  it('prefers a model group that works now over one waiting on a reset', () => {
+    const grouped = (group: string, kind: UsageWindow['kind'], left: number): UsageWindow => ({
+      ...win(kind, left),
+      id: `${group}:${kind}`,
+      group,
+    });
+    const plugin = account(
+      'Other',
+      [grouped('A', 'session', 0), grouped('A', 'week', 90), grouped('B', 'session', 50), grouped('B', 'week', 60)],
+      { family: 'plugin' },
+    );
+    expect(usageLine(plugin)).toMatchObject({ remaining: 60, blocked: false, recoversTo: null });
+  });
+
+  it('reads spent model groups by the one that is back first', () => {
+    const grouped = (group: string, hours: number | null): UsageWindow => ({ ...win('week', 0, hours), id: group, group });
+    const read = (windows: UsageWindow[]) => usageLine(account('Other', windows, { family: 'plugin' })).window?.resetsAtMs;
+    expect(read([grouped('A', 100), grouped('B', 1)])).toBe(NOW + HOUR);
+    expect(read([grouped('B', 1), grouped('A', 100)])).toBe(NOW + HOUR);
+    expect(read([grouped('A', null), grouped('B', 1)])).toBe(NOW + HOUR);
+    // A short wait in one group beats a long cycle wait in another.
+    const throttled: UsageWindow[] = [
+      { ...win('session', 0, 2), id: 'C:5h', group: 'C' },
+      { ...win('week', 40), id: 'C:week', group: 'C' },
+    ];
+    expect(usageLine(account('Other', [grouped('A', 100), ...throttled], { family: 'plugin' }))).toMatchObject({
+      remaining: 0,
+      recoversTo: 40,
+    });
+  });
+
+  it('binds every model group by the limits that carry no group', () => {
+    const grouped = (group: string, left: number): UsageWindow => ({ ...win('week', left), id: group, group });
+    const read = (shared: UsageWindow, extra: Partial<UsageAccount> = {}) =>
+      usageLine(account('Other', [{ ...shared, id: 'shared' }, grouped('A', 80), grouped('B', 60)], { family: 'plugin', ...extra }));
+    // A spent shared allowance blocks both groups.
+    expect(read(win('week', 0, 30))).toMatchObject({ remaining: 0, low: true, recoversTo: null });
+    // A shared short window that ran dry pauses the roomiest group.
+    expect(read(win('session', 0, 2))).toMatchObject({ remaining: 0, recoversTo: 80, blocked: true });
+    // A tighter shared allowance caps what any group has left.
+    expect(read(win('week', 20))).toMatchObject({ remaining: 20, low: true });
+    expect(read(win('week', 90))).toMatchObject({ remaining: 80, low: false });
+    const gemini = usageLine(
+      account('Antigravity', [{ ...win('week', 0, 30), id: 'shared' }, grouped('Gemini Models', 80)], {
+        family: 'plugin',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      }),
+    );
+    expect(gemini).toMatchObject({ remaining: 0, low: true });
+  });
+
+  it('counts a plugin daily limit as a short window of its group', () => {
+    const daily: UsageWindow = { ...win('scoped', 0, 6), id: 'daily', windowMinutes: 1440 };
+    const line = usageLine(account('Other', [daily, win('week', 80)], { family: 'plugin' }));
+    expect(line).toMatchObject({ remaining: 0, recoversTo: 80, blocked: true, low: false });
+    expect(line.window?.resetsAtMs).toBe(NOW + 6 * HOUR);
+  });
+
+  it('shows the last reset when several cycles are spent', () => {
+    const month: UsageWindow = { ...win('month', 0, 100), windowMinutes: 43_200 };
+    expect(usageLine(account('Claude', [win('week', 0, 1), month])).window?.resetsAtMs).toBe(NOW + 100 * HOUR);
+    expect(usageLine(account('Claude', [month, win('week', 0, 1)])).window?.resetsAtMs).toBe(NOW + 100 * HOUR);
+    // A spent session that outlasts the week's reset is what still blocks work.
+    expect(usageLine(account('Claude', [win('session', 0, 4), win('week', 0, 1)])).window?.resetsAtMs).toBe(NOW + 4 * HOUR);
+  });
+
+  it('reads the account-wide windows before a per-model one', () => {
+    const opus: UsageWindow = { ...win('scoped', 5), id: 'scoped:opus', label: 'Opus' };
+    expect(usageLine(account('Claude', [win('week', 70), opus]))).toMatchObject({ remaining: 70, low: false });
+    expect(usageLine(account('Claude', [opus]))).toMatchObject({ remaining: 5, low: true });
+  });
+
+  it('treats a spent short window with weekly room as a wait, not as running low', () => {
+    const line = usageLine(account('Claude', [win('session', 0, 1), win('week', 60)]));
+    expect(line).toMatchObject({ low: false, level: 'normal', recoversTo: 60 });
+    // The week itself is gone: that is used up.
+    expect(usageLine(account('Claude', [win('session', 40), win('week', 0)]))).toMatchObject({
+      low: true,
+      level: 'error',
+      recoversTo: null,
+    });
+  });
+});
+
+describe('buildUsageVerdict', () => {
+  it('stays quiet when everything has room', () => {
+    expect(verdict([account('Claude', [win('week', 80)])])).toMatchObject({ kind: 'fineOne', name: 'Claude', count: null });
+    expect(verdict([account('Claude', [win('week', 80)]), account('Codex', [win('week', 70)])])).toMatchObject({
+      kind: 'fineBoth',
+      level: 'normal',
+    });
+    expect(verdict([account('Claude', [win('week', 80)]), account('Codex', [win('week', 70)])], balance(0.5))).toMatchObject({
+      kind: 'fineAll',
+      n: 3,
+    });
+  });
+
+  it('names a single low account and counts several', () => {
+    const fine = account('Codex', [win('week', 70)]);
+    expect(verdict([account('Claude', [win('week', 12)]), fine])).toMatchObject({
+      kind: 'lowOne',
+      level: 'warn',
+      name: 'Claude',
+      count: 2,
+    });
+    // Two accounts of one product are told apart by their own names.
+    const a = account('Claude', [win('week', 5)], { label: 'alex' });
+    const b = account('Claude', [win('week', 20)], { label: 'siena' });
+    expect(verdict([a, b, fine])).toMatchObject({ kind: 'low', level: 'error', n: 2, count: 3 });
+    expect(verdict([a, account('Claude', [win('week', 90)]), fine])).toMatchObject({ kind: 'lowOne', name: 'alex' });
+  });
+
+  it('says when a used-up account is back, and that everything is used up', () => {
+    const used = account('Claude', [win('week', 0, 5)]);
+    const fine = account('Codex', [win('week', 70)]);
+    expect(verdict([used, fine])).toMatchObject({ kind: 'restore', level: 'error', resetsAtMs: NOW + 5 * HOUR });
+    expect(verdict([account('Claude', [win('week', 0, null)]), fine])).toMatchObject({ kind: 'usedOne' });
+    expect(verdict([used, account('Codex', [win('week', 0, 2)])])).toMatchObject({
+      kind: 'none',
+      level: 'error',
+      detail: { kind: 'restore', name: 'Codex', resetsAtMs: NOW + 2 * HOUR },
+    });
+    expect(verdict([used], balance(0.4))).toMatchObject({ kind: 'subscriptionsUsed', detail: { kind: 'balance' } });
+    // A spent Cindy quota that refills first is the recovery to name.
+    const quota: UsageBalance = { ...balance(0, 'error'), resetsAtMs: NOW + HOUR };
+    expect(verdict([used], quota)).toMatchObject({
+      kind: 'none',
+      detail: { kind: 'restore', name: 'Balance', resetsAtMs: NOW + HOUR },
+    });
+    expect(verdict([used], { ...quota, resetsAtMs: NOW + 9 * HOUR })).toMatchObject({
+      detail: { kind: 'restore', name: 'Claude', resetsAtMs: NOW + 5 * HOUR },
+    });
+  });
+
+  it('does not call a credit-backed or briefly throttled account used up', () => {
+    const onCredits = account('Codex', [win('week', 0)], { credits: 100 });
+    expect(verdict([onCredits])).toMatchObject({ kind: 'fineOne', level: 'normal' });
+    const throttled = account('Claude', [win('session', 0, 1), win('week', 60)]);
+    expect(verdict([throttled])).toMatchObject({ kind: 'restore', level: 'normal', resetsAtMs: NOW + HOUR });
+  });
+
+  it('waits rather than giving the all-clear when a limit holds an account back', () => {
+    expect(verdict([account('Claude', [win('session', 0, null), win('week', 60)])])).toMatchObject({ kind: 'waitReset' });
+    expect(verdict([account('Claude', [win('week', 70)], { status: 'limited' })])).toMatchObject({ kind: 'waitReset' });
+  });
+
+  it('counts a prepaid balance that has no window as something that still works', () => {
+    const used = account('Claude', [win('week', 0, 5)]);
+    // As the production reader projects it: no window means `unavailable`, whatever the balance.
+    const provider = { id: 'xai', name: 'xAI', source: 'builtin', connected: true, models: {}, auth: { method: 'oauth' } };
+    const prepaid = singleUsage(xaiUsage(provider as never, { prepaidBalance: 18, updatedAt: NOW }, NOW), {
+      id: 'd1',
+      name: 'studio',
+    });
+    expect(prepaid).toMatchObject({ status: 'unavailable', prepaidUsd: 18, windows: [] });
+    expect(verdict([used, prepaid])).toMatchObject({ kind: 'restore', level: 'error' });
+    expect(verdict([used, account('Grok', [], { prepaidUsd: 18, status: 'signed-out' })])).toMatchObject({ kind: 'none' });
+  });
+
+  it('has nothing to conclude from offline or unread accounts alone', () => {
+    expect(verdict([account('Claude', [win('week', 3)], { lastSeenAtMs: NOW - HOUR })])).toBeNull();
+    expect(verdict([account('Claude', [])])).toBeNull();
+  });
+});
+
+describe('buildUsageRows', () => {
+  const claude = (left: number, extra: Partial<UsageAccount> = {}) => account('Claude', [win('week', left)], extra);
+
+  it('keeps six readings flat and folds a provider at seven', () => {
+    const six = [claude(90), claude(80), claude(70), claude(60), account('Codex', [win('week', 50)])];
+    expect(buildUsageRows(six, balance(0.5), NOW).map((row) => row.kind)).toEqual([
+      'account',
+      'account',
+      'account',
+      'account',
+      'account',
+      'balance',
+    ]);
+    const seven = [...six, account('Codex', [win('week', 40)])];
+    const rows = buildUsageRows(seven, balance(0.5), NOW);
+    // Two Codex accounts are too few to fold.
+    expect(rows.map((row) => row.kind)).toEqual(['pool', 'account', 'account', 'balance']);
+    const pool = rows[0]!.kind === 'pool' ? rows[0]!.pool : null;
+    expect(pool).toMatchObject({ brand: 'Claude', average: 75, level: 'normal', summary: null });
+    expect(pool!.members.map((line) => line.remaining)).toEqual([90, 80, 70, 60]);
+  });
+
+  it('lists up to two low accounts and sums up more, with the first reset', () => {
+    const base = [claude(90), claude(80), claude(70), claude(60), claude(50)];
+    const two = buildUsageRows([...base, claude(12), claude(3)], null, NOW)[0]!;
+    expect(two.kind === 'pool' && two.pool).toMatchObject({ summary: null });
+    expect(two.kind === 'pool' && two.pool.low.map((line) => line.remaining)).toEqual([12, 3]);
+
+    const low = [
+      account('Claude', [win('week', 12, 30)]),
+      account('Claude', [win('week', 3, 9)]),
+      account('Claude', [win('week', 0, 20)]),
+    ];
+    const three = buildUsageRows([...base, ...low], null, NOW)[0]!;
+    expect(three.kind === 'pool' && three.pool.summary).toEqual({
+      n: 3,
+      all: false,
+      used: false,
+      level: 'error',
+      firstResetMs: NOW + 9 * HOUR,
+    });
+  });
+
+  it('never folds an offline reading or an account without one', () => {
+    const offline = claude(48, { lastSeenAtMs: NOW - 3 * HOUR });
+    const unread = account('Claude', []);
+    const rows = buildUsageRows(
+      [claude(90), claude(80), claude(70), claude(60), claude(50), claude(40), offline, unread],
+      null,
+      NOW,
+    );
+    expect(rows.map((row) => row.kind)).toEqual(['pool', 'account', 'account']);
+    expect(rows[0]!.kind === 'pool' && rows[0]!.pool.members).toHaveLength(6);
+    expect(rows.slice(1).map((row) => row.kind === 'account' && row.line.account.id)).toEqual([offline.id, unread.id]);
+  });
+
+  it('colors a large pool by its exact average', () => {
+    const fifteen = Array.from({ length: 15 }, () => claude(10));
+    const row = buildUsageRows(fifteen, null, NOW)[0]!;
+    expect(row.kind === 'pool' && row.pool).toMatchObject({ average: 10, level: 'error' });
+  });
+});
