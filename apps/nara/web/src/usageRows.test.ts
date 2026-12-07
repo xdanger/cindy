@@ -198,6 +198,15 @@ describe('buildUsageVerdict', () => {
       detail: { kind: 'restore', name: 'Codex', resetsAtMs: NOW + 2 * HOUR },
     });
     expect(verdict([used], balance(0.4))).toMatchObject({ kind: 'subscriptionsUsed', detail: { kind: 'balance' } });
+    // A spent Cindy quota that refills first is the recovery to name.
+    const quota: UsageBalance = { ...balance(0, 'error'), resetsAtMs: NOW + HOUR };
+    expect(verdict([used], quota)).toMatchObject({
+      kind: 'none',
+      detail: { kind: 'restore', name: 'Balance', resetsAtMs: NOW + HOUR },
+    });
+    expect(verdict([used], { ...quota, resetsAtMs: NOW + 9 * HOUR })).toMatchObject({
+      detail: { kind: 'restore', name: 'Claude', resetsAtMs: NOW + 5 * HOUR },
+    });
   });
 
   it('does not call a credit-backed or briefly throttled account used up', () => {

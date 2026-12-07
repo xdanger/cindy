@@ -376,7 +376,13 @@ export function buildUsageVerdict(
     if (balanceWorks) {
       return { kind: 'subscriptionsUsed', level: 'error', detail: { kind: 'balance' }, count };
     }
-    const next = nextReset(reachable);
+    // Whatever refills first brings work back, a subscription or the Cindy period quota alike.
+    const refill =
+      balance !== null && balance.resetsAtMs !== null && balance.resetsAtMs > nowMs
+        ? { name: balanceName, resetsAtMs: balance.resetsAtMs }
+        : null;
+    const reset = nextReset(reachable);
+    const next = refill && (!reset || refill.resetsAtMs < reset.resetsAtMs) ? refill : reset;
     return { kind: 'none', level: 'error', detail: next ? { kind: 'restore', ...next } : null, count };
   }
 
