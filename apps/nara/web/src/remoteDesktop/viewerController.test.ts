@@ -127,4 +127,20 @@ describe('NaraDesktopViewer', () => {
     expect(last().error).toBeNull();
     viewer.dispose();
   });
+
+  it('does not win a taken-over connection back by itself', async () => {
+    let taken = false;
+    const { viewer, sent, last } = mountViewer((request) => {
+      if (request.op === 'capabilities') return CAPS;
+      if (request.op === 'start') return { lease: 'lease-3', display: CAPS.displays[0], controlling: true };
+      if (taken && request.op !== 'stop') throw deviceError('DESKTOP_LEASE_EXPIRED');
+      return request.op === 'heartbeat' ? { controlling: true } : { jpeg: null };
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    taken = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(last().error).toBe('disconnected');
+    expect(sent.filter((request) => request.op === 'start')).toHaveLength(1);
+    viewer.dispose();
+  });
 });

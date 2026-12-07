@@ -124,7 +124,7 @@ const fr: MessageCatalog = {
   'remoteDesktop.fullscreen': 'Plein écran',
   'remoteDesktop.exitFullscreen': 'Quitter le plein écran',
   'remoteDesktop.display': 'Écran {index}',
-  'remoteDesktop.compatibility': 'Connexion lente : affichage par captures',
+  'remoteDesktop.compatibility': 'Affichage par captures',
   'remoteDesktop.error.inputUnsupported': 'Cet ordinateur ne peut pas être contrôlé',
   'remoteDesktop.error.idleDisconnected': 'Déconnecté après inactivité',
   'remoteDesktop.error.connectionTimeout': 'Connexion impossible',

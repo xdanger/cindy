@@ -124,7 +124,7 @@ const es: MessageCatalog = {
   'remoteDesktop.fullscreen': 'Pantalla completa',
   'remoteDesktop.exitFullscreen': 'Salir de pantalla completa',
   'remoteDesktop.display': 'Pantalla {index}',
-  'remoteDesktop.compatibility': 'Conexión lenta: se muestran capturas',
+  'remoteDesktop.compatibility': 'Se muestran capturas',
   'remoteDesktop.error.inputUnsupported': 'Este ordenador no se puede controlar',
   'remoteDesktop.error.idleDisconnected': 'Desconectado por inactividad',
   'remoteDesktop.error.connectionTimeout': 'No se pudo conectar',

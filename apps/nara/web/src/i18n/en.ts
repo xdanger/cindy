@@ -122,7 +122,7 @@ export const en = {
   'remoteDesktop.fullscreen': 'Full screen',
   'remoteDesktop.exitFullscreen': 'Exit full screen',
   'remoteDesktop.display': 'Display {index}',
-  'remoteDesktop.compatibility': 'Slow connection: showing screenshots',
+  'remoteDesktop.compatibility': 'Showing screenshots',
   'remoteDesktop.error.inputUnsupported': "This computer can't be controlled",
   'remoteDesktop.error.idleDisconnected': 'Disconnected after inactivity',
   'remoteDesktop.error.connectionTimeout': "Couldn't connect",

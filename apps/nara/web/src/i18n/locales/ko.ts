@@ -124,7 +124,7 @@ const ko: MessageCatalog = {
   'remoteDesktop.fullscreen': '전체 화면',
   'remoteDesktop.exitFullscreen': '전체 화면 종료',
   'remoteDesktop.display': '디스플레이 {index}',
-  'remoteDesktop.compatibility': '연결이 느려 스크린샷으로 표시 중',
+  'remoteDesktop.compatibility': '스크린샷으로 표시 중',
   'remoteDesktop.error.inputUnsupported': '이 컴퓨터는 제어할 수 없습니다',
   'remoteDesktop.error.idleDisconnected': '오랫동안 조작이 없어 연결이 끊겼습니다',
   'remoteDesktop.error.connectionTimeout': '연결하지 못했습니다',

@@ -94,8 +94,19 @@ function failureOf(code: string): ViewerFailure | null {
   const key =
     remoteDesktopFailureKey(code) ??
     (/DESKTOP_(VIEW_ONLY|INPUT_(BUSY|UNAVAILABLE|TIMEOUT))/.test(code) ? 'controlUnavailable' : null);
-  if (key === null) return null;
-  return VIEWER_FAILURES.has(key) ? (key as ViewerFailure) : 'disconnected';
+  if (key !== null) return VIEWER_FAILURES.has(key) ? (key as ViewerFailure) : 'disconnected';
+  // Every tab of this browser reaches the device as one controller, so the device would let a
+  // tab whose lease was taken over resume and push the new one out, back and forth. A lost lease
+  // stays lost until the user asks again.
+  return /DESKTOP_LEASE_EXPIRED/.test(code) ? 'disconnected' : null;
+}
+
+/** A Wayland computer asks its user to share the screen and waits two minutes for the answer. */
+function connectionBudget(caps: RemoteDesktopCapabilities | null): number {
+  return (
+    REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS +
+    (caps?.displays.some((display) => display.id === 'wayland-portal') ? 120_000 : 0)
+  );
 }
 
 export class NaraDesktopViewer {
@@ -165,7 +176,14 @@ export class NaraDesktopViewer {
   }
 
   private publish(patch: Partial<ViewerSnapshot>): void {
+    const previousBudget = connectionBudget(this.state.caps);
     this.state = { ...this.state, ...patch };
+    const budget = connectionBudget(this.state.caps);
+    // Capabilities arrive after the timer starts; restart it only when its budget changes.
+    if (budget !== previousBudget && this.connectionTimer !== null) {
+      clearTimeout(this.connectionTimer);
+      this.connectionTimer = null;
+    }
     const waiting =
       !this.disposed &&
       !this.state.error &&
@@ -178,7 +196,7 @@ export class NaraDesktopViewer {
       this.connectionTimer = setTimeout(() => {
         this.connectionTimer = null;
         this.fail(new Error('DESKTOP_CONNECTION_TIMEOUT'));
-      }, REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS);
+      }, budget);
     }
     if (!this.disposed) this.changed(this.state);
   }

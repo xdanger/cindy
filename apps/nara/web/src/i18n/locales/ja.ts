@@ -124,7 +124,7 @@ const ja: MessageCatalog = {
   'remoteDesktop.fullscreen': 'フルスクリーン',
   'remoteDesktop.exitFullscreen': 'フルスクリーンを終了',
   'remoteDesktop.display': 'ディスプレイ {index}',
-  'remoteDesktop.compatibility': '接続が遅いため、スクリーンショットで表示しています',
+  'remoteDesktop.compatibility': 'スクリーンショットで表示しています',
   'remoteDesktop.error.inputUnsupported': 'このコンピュータは操作できません',
   'remoteDesktop.error.idleDisconnected': '操作がなかったため切断されました',
   'remoteDesktop.error.connectionTimeout': '接続できませんでした',

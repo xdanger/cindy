@@ -124,7 +124,7 @@ const zhCN: MessageCatalog = {
   'remoteDesktop.fullscreen': '全屏',
   'remoteDesktop.exitFullscreen': '退出全屏',
   'remoteDesktop.display': '显示器 {index}',
-  'remoteDesktop.compatibility': '网络较慢，正在以截图显示',
+  'remoteDesktop.compatibility': '正在以截图显示',
   'remoteDesktop.error.inputUnsupported': '这台电脑无法被控制',
   'remoteDesktop.error.idleDisconnected': '长时间未操作，已断开',
   'remoteDesktop.error.connectionTimeout': '连接失败',

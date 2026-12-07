@@ -124,7 +124,7 @@ const zhTW: MessageCatalog = {
   'remoteDesktop.fullscreen': '全螢幕',
   'remoteDesktop.exitFullscreen': '結束全螢幕',
   'remoteDesktop.display': '顯示器 {index}',
-  'remoteDesktop.compatibility': '網路較慢，正以截圖顯示',
+  'remoteDesktop.compatibility': '正以截圖顯示',
   'remoteDesktop.error.inputUnsupported': '這台電腦無法被控制',
   'remoteDesktop.error.idleDisconnected': '長時間未操作，已中斷',
   'remoteDesktop.error.connectionTimeout': '連線失敗',

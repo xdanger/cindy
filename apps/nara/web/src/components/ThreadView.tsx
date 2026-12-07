@@ -349,9 +349,14 @@ const RemoteDesktopPane = lazyView(
   (mod) => mod.RemoteDesktopPane,
 );
 
-/** Computers have a screen to show; phones, tablets and browsers do not offer theirs. */
+/**
+ * Computers have a screen to show; phones, tablets and browsers do not offer theirs. A computer
+ * whose system is not known yet is listed as `desktop`.
+ */
 function isDesktopPlatform(platform: string | undefined): boolean {
-  return platform === 'darwin' || platform === 'win32' || platform === 'linux';
+  return (
+    platform === 'darwin' || platform === 'win32' || platform === 'linux' || platform === 'desktop'
+  );
 }
 
 function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?: number }) {
@@ -4348,6 +4353,19 @@ export function ThreadView({
   );
 
   const activeFeatureLabel = activeFeatureTab ? featureTabLabel(activeFeatureTab, t) : null;
+  const remoteDesktopAction = (compact: boolean) =>
+    onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform) ? (
+      <button
+        type="button"
+        className={compact ? 'nara-icon-btn nara-mobile-icon-btn' : 'nara-icon-btn'}
+        disabled={!activeThread.executorOnline}
+        onClick={() => onOpenFeatureTab({ id: 'remote-desktop', kind: 'remote-desktop' })}
+        title={t('thread.tab.remoteDesktop')}
+        aria-label={t('thread.tab.remoteDesktop')}
+      >
+        <Monitor size={compact ? 16 : 14} />
+      </button>
+    ) : null;
   const renderedFeaturePanel =
     activeFeatureTab && activeFeatureTab.kind !== 'file'
       ? (renderFeatureTab?.(activeFeatureTab, activeThread) ??
@@ -4666,6 +4684,7 @@ export function ThreadView({
             </div>
 
             <div className="nara-mobile-topbar-right">
+              {remoteDesktopAction(true)}
               {headerExtraAction}
               {threadSchedules &&
                 threadSchedules.length > 0 &&
@@ -4772,18 +4791,7 @@ export function ThreadView({
               covered={covered}
               onOpenStatus={onOpenDeviceStatus}
             />
-            {onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform) && (
-              <button
-                type="button"
-                className="nara-icon-btn"
-                disabled={!activeThread.executorOnline}
-                onClick={() => onOpenFeatureTab({ id: 'remote-desktop', kind: 'remote-desktop' })}
-                title={t('thread.tab.remoteDesktop')}
-                aria-label={t('thread.tab.remoteDesktop')}
-              >
-                <Monitor size={14} />
-              </button>
-            )}
+            {remoteDesktopAction(false)}
             {headerExtraAction}
             <button
               type="button"

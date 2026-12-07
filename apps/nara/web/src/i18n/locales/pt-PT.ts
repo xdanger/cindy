@@ -124,7 +124,7 @@ const ptPT: MessageCatalog = {
   'remoteDesktop.fullscreen': 'Ecrã inteiro',
   'remoteDesktop.exitFullscreen': 'Sair do ecrã inteiro',
   'remoteDesktop.display': 'Ecrã {index}',
-  'remoteDesktop.compatibility': 'Ligação lenta: a mostrar capturas de ecrã',
+  'remoteDesktop.compatibility': 'A mostrar capturas de ecrã',
   'remoteDesktop.error.inputUnsupported': 'Este computador não pode ser controlado',
   'remoteDesktop.error.idleDisconnected': 'Desligado por inatividade',
   'remoteDesktop.error.connectionTimeout': 'Não foi possível ligar',

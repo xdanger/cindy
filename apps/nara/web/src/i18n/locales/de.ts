@@ -124,7 +124,7 @@ const de: MessageCatalog = {
   'remoteDesktop.fullscreen': 'Vollbild',
   'remoteDesktop.exitFullscreen': 'Vollbild beenden',
   'remoteDesktop.display': 'Bildschirm {index}',
-  'remoteDesktop.compatibility': 'Langsame Verbindung: Anzeige als Screenshots',
+  'remoteDesktop.compatibility': 'Anzeige als Screenshots',
   'remoteDesktop.error.inputUnsupported': 'Dieser Computer kann nicht gesteuert werden',
   'remoteDesktop.error.idleDisconnected': 'Wegen Inaktivität getrennt',
   'remoteDesktop.error.connectionTimeout': 'Verbindung fehlgeschlagen',

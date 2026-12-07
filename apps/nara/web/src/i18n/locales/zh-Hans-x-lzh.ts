@@ -124,7 +124,7 @@ const zhHansLzh: MessageCatalog = {
   'remoteDesktop.fullscreen': '全屏',
   'remoteDesktop.exitFullscreen': '退全屏',
   'remoteDesktop.display': '显示器 {index}',
-  'remoteDesktop.compatibility': '网缓，以截图示之',
+  'remoteDesktop.compatibility': '以截图示之',
   'remoteDesktop.error.inputUnsupported': '此机不可控',
   'remoteDesktop.error.idleDisconnected': '久无操作，已断',
   'remoteDesktop.error.connectionTimeout': '连接未成',

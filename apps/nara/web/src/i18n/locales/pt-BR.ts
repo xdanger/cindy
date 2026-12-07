@@ -124,7 +124,7 @@ const ptBR: MessageCatalog = {
   'remoteDesktop.fullscreen': 'Tela cheia',
   'remoteDesktop.exitFullscreen': 'Sair da tela cheia',
   'remoteDesktop.display': 'Tela {index}',
-  'remoteDesktop.compatibility': 'Conexão lenta: mostrando capturas de tela',
+  'remoteDesktop.compatibility': 'Mostrando capturas de tela',
   'remoteDesktop.error.inputUnsupported': 'Este computador não pode ser controlado',
   'remoteDesktop.error.idleDisconnected': 'Desconectado por inatividade',
   'remoteDesktop.error.connectionTimeout': 'Não foi possível conectar',

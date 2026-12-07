@@ -6,7 +6,7 @@
  * file only gives it a place to draw and shows what the connection is doing.
  */
 import { useEffect, useRef, useState } from 'react';
-import { Maximize, Minimize, RotateCw } from 'lucide-react';
+import { Images, Maximize, Minimize, RotateCw } from 'lucide-react';
 import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
 import {
@@ -113,15 +113,22 @@ export function RemoteDesktopPane({
   return (
     <div ref={paneRef} className="nara-rd">
       <div className="nara-rd-bar">
-        {state?.ready && (
-          <span
-            className="nara-rd-link"
-            title={state.transport === 'screenshots' ? t('remoteDesktop.compatibility') : undefined}
-          >
-            <LatencyBars rttMs={state.transport === 'screenshots' ? 9999 : state.latency} online />
-            {state.latency !== null && <span className="nara-rd-latency">{state.latency} ms</span>}
-          </span>
-        )}
+        {state?.ready &&
+          (state.transport === 'screenshots' ? (
+            <span
+              className="nara-rd-link"
+              role="img"
+              title={t('remoteDesktop.compatibility')}
+              aria-label={t('remoteDesktop.compatibility')}
+            >
+              <Images size={14} />
+            </span>
+          ) : (
+            <span className="nara-rd-link">
+              <LatencyBars rttMs={state.latency} online />
+              {state.latency !== null && <span className="nara-rd-latency">{state.latency} ms</span>}
+            </span>
+          ))}
         <span className="nara-rd-bar-space" />
         {displays.length > 1 &&
           displays.map((display, index) => (
