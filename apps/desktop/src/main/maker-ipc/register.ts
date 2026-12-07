@@ -352,6 +352,7 @@ import { admitDispatchedPluginEngineTarget, admitPluginEngineSession, admitPlugi
 import { configureForkTargetAdmission } from '../maker-orchestration/fork-request.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import {
+  isPluginEngineEffort,
   isPluginEngineKind,
   parseOfferedPluginEngines,
   PLUGIN_ENGINES_INVOKE,
@@ -474,7 +475,7 @@ import {
   isControllerAccessAllowed,
   remoteControlAccessGeneration,
 } from '../device-link/remoteControlAccess.js';
-import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, isDeviceLinkPeerOnline, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
+import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, getPeerAccessRevision, isAccessRevokedByPeer, isDeviceLinkPeerOnline, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
 import type { AgentMeta, Session as RendererSession } from '../../renderer/lib/ccAgent.types';
 import {
@@ -1371,7 +1372,7 @@ import {
   createOrcaUiAssignmentDispatchClaims,
   createOrcaUiAssignmentHistoryGate,
 } from './orcaUiAssignmentHistoryGate.js';
-import { orcaModelDiscoveryFailure, throwOrcaServiceFailure } from './orcaServiceFailure.js';
+import { orcaModelDiscoveryFailure, revokedWorkerModelAccess, throwOrcaServiceFailure } from './orcaServiceFailure.js';
 import {
   captureOrcaDeliveryBaselines,
   createOrcaTeamService,
@@ -9476,6 +9477,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       selectDraftAgent?: unknown;
       taskProviderId?: unknown;
       modelGroup?: unknown;
+      deviceId?: unknown;
     };
     const hasModelGroup = 'modelGroup' in p && p.modelGroup !== undefined;
     let modelGroup: { type: 'route'; id: string } | null | undefined;
@@ -9500,8 +9502,39 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       return;
     }
+    if (p.agent === 'acp') {
+      if (p.active !== true || p.taskProviderId !== undefined) {
+        throwIpcError('INVALID_PARAMS', 'acp requires active draft without taskProviderId');
+      }
+      if (typeof p.providerId !== 'string' || !pluginEngineKeyFromProviderId(p.providerId.trim())) {
+        throwIpcError('INVALID_PARAMS', 'acp requires a valid plugin engine providerId');
+      }
+      if (typeof p.modelId !== 'string' || !p.modelId.trim()) {
+        throwIpcError('INVALID_PARAMS', 'modelId required');
+      }
+      if (p.effort !== undefined && (typeof p.effort !== 'string' || !isPluginEngineEffort(p.effort))) {
+        throwIpcError('INVALID_PARAMS', 'effort must be a valid plugin engine effort');
+      }
+      let deviceId: string | undefined;
+      if (p.deviceId !== undefined) {
+        if (typeof p.deviceId !== 'string' || !p.deviceId.trim() || p.deviceId.trim().length > 256) {
+          throwIpcError('INVALID_PARAMS', 'deviceId must be a non-empty string of at most 256 chars');
+        }
+        deviceId = p.deviceId.trim();
+      }
+      broadcastToAllWindows(MAKER_PUSH.DRAFT_PREF_APPLY, {
+        agent: 'acp',
+        providerId: p.providerId.trim(),
+        modelId: p.modelId.trim(),
+        active: true,
+        selectDraftAgent: true,
+        ...(p.effort !== undefined ? { effort: p.effort } : {}),
+        ...(deviceId ? { deviceId } : {}),
+      });
+      return;
+    }
     if (p.agent !== 'claude-code' && p.agent !== 'codex' && p.agent !== 'pi') {
-      throwIpcError('INVALID_PARAMS', 'agent must be claude-code|codex|pi');
+      throwIpcError('INVALID_PARAMS', 'agent must be claude-code|codex|pi|acp');
     }
     if (p.providerId !== undefined && typeof p.providerId !== 'string') {
       throwIpcError('INVALID_PARAMS', 'providerId must be string');
@@ -11028,19 +11061,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     providerId?: string | null; model?: string; effort?: unknown; permissionMode?: string | null;
     agentDeviceId?: string | null; fastMode?: boolean | 'ultrafast';
   }) {
-    try {
-      if (target.fastMode) throw new Error('Plugin engines do not support Fast');
-      const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
-      const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : listPluginEngineViews();
-      const admitted = admitDispatchedPluginEngineTarget(
-        target,
-        engines,
-        agentDeviceId ? undefined : readModelDisableOverrides(),
-      );
-      return { ...admitted, agentKind: 'acp' as const, agentDeviceId, providerId: target.providerId!, fastMode: false as const };
-    } catch (error) {
-      throw Object.assign(error instanceof Error ? error : new Error('Plugin engine unavailable'), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
-    }
+    if (target.fastMode) throw new Error('Plugin engines do not support Fast');
+    const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
+    const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : listPluginEngineViews();
+    const admitted = admitDispatchedPluginEngineTarget(
+      target,
+      engines,
+      agentDeviceId ? undefined : readModelDisableOverrides(),
+    );
+    return { ...admitted, agentKind: 'acp' as const, agentDeviceId, providerId: target.providerId!, fastMode: false as const };
   }
 
   async function readUsableAgentDeviceProviders(
@@ -12870,6 +12899,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     promise: ReturnType<typeof readWorkerAgentLocations>;
   } | undefined;
   const readControlledCatalog = createControlledModelCatalogReader({
+    isAccessRevokedByPeer,
     assertCaller: () => {
       const caller = getDeviceLinkInvokeContext();
       if (!caller || caller.sharedTask) throwIpcError('PRECONDITION_FAILED', 'Same-account remote control required');
@@ -13104,6 +13134,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
             return { ...request, ...selected, permissionMode: request.permissionMode };
           } catch (error) {
+            if (request.agentDeviceId && revokedWorkerModelAccess(error)) throw error;
             throwIpcError('PRECONDITION_FAILED', error instanceof Error ? error.message : 'Plugin engine unavailable');
           }
         }
@@ -15483,7 +15514,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertCurrent();
     if (!reply.ok) {
       // Catalog tools distinguish an unsupported or failed read from a successful empty catalog.
-      throw new Error(reply.error?.message || '[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
+      const error = new Error(reply.error?.message || '[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
+      throw Object.assign(error, { code: reply.error?.code });
     }
     return parseOfferedPluginEngines(reply.result);
   }
@@ -19966,6 +19998,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setGhostLibraryExtraDirSync(syncLibraryReadonlyExtraDir);
   setPluginModelPickerPluginEnginesProvider(listPluginEngineViews);
   setGhostAgentModelLocationSources({
+    peerAccessRevision: getPeerAccessRevision,
     listLocations: readWorkerAgentLocations,
     readRemoteViews: (agentDeviceId) => readDeviceProviderViews(remoteBackgroundInvoke, agentDeviceId),
     readRemotePluginEngines,
