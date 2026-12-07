@@ -11,7 +11,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CRYSTAL_REST_FRAME } from '../threadCrystal';
+import { CRYSTAL_REST_EDGES } from '../threadCrystal';
 import { ThreadCrystal } from './ThreadCrystal';
 
 let container: HTMLDivElement;
@@ -53,7 +53,7 @@ const firstEdge = () => {
   return ['x1', 'y1', 'x2', 'y2'].map((name) => Number(line.getAttribute(name)));
 };
 const restEdge = (() => {
-  const edge = CRYSTAL_REST_FRAME.edges[0]!;
+  const edge = CRYSTAL_REST_EDGES[0]!;
   return [edge.x1, edge.y1, edge.x2, edge.y2];
 })();
 /**
@@ -70,7 +70,7 @@ function drift() {
   return Math.max(
     ...drawn.map((edge) =>
       Math.min(
-        ...CRYSTAL_REST_FRAME.edges.flatMap((rest) => [
+        ...CRYSTAL_REST_EDGES.flatMap((rest) => [
           gap(edge, [rest.x1, rest.y1, rest.x2, rest.y2]),
           gap(edge, [rest.x2, rest.y2, rest.x1, rest.y1]),
         ]),
@@ -150,15 +150,19 @@ describe('ThreadCrystal', () => {
   it('is already mid-turn when its thread was working before it appeared', () => {
     render(true);
     expect(still()).toBeNull();
-    // Turning, so the facets carry their sheen somewhere around the turn.
-    const sheens = new Set<string>();
-    for (let i = 0; i < 60; i++) {
+    // Moving at cruising speed from its first frames, where one that eases in has barely left
+    // the rest pose.
+    advance(40);
+    const first = drift();
+    advance(200);
+    expect(Math.abs(drift() - first)).toBeGreaterThan(0.15);
+    // And somewhere in the turn it is well open.
+    let widest = 0;
+    for (let i = 0; i < 80; i++) {
       advance(40);
-      for (const facet of moving()!.querySelectorAll('polygon')) {
-        sheens.add(facet.getAttribute('fill-opacity')!);
-      }
+      widest = Math.max(widest, drift());
     }
-    expect(Math.max(...[...sheens].map(Number))).toBeGreaterThan(0.15);
+    expect(widest).toBeGreaterThan(1.5);
   });
 
   it('eases away from the rest pose when its thread starts working later', () => {
