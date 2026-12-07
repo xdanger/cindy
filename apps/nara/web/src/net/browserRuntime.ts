@@ -4662,10 +4662,23 @@ export class BrowserNaraRuntime {
     }
     if (deleted.size === 0) return res;
     for (const id of deleted) this.aggregator.removeRunner(id);
+    const threads = res.threads.filter((th) => !deleted.has(th.executorId));
     return {
       ...res,
       runners: res.runners.filter((r) => !deleted.has(r.deviceId)),
-      threads: res.threads.filter((th) => !deleted.has(th.executorId)),
+      threads,
+      counts: {
+        total: threads.length,
+        running: threads.filter((t) => t.running).length,
+        needsYou: threads.filter((t) => t.needsYou).length,
+      },
+      errors: res.errors.filter((e) => !deleted.has(e.executorId)),
+      ...(res.unhealthyRunners
+        ? { unhealthyRunners: res.unhealthyRunners.filter((e) => !deleted.has(e.executorId)) }
+        : {}),
+      ...(res.interruptedRunnerIds
+        ? { interruptedRunnerIds: res.interruptedRunnerIds.filter((id) => !deleted.has(id)) }
+        : {}),
       // Buddies are merged across devices, so rebuild them from the remaining per-device profiles.
       buddies: this.aggregator.getCachedBuddies(executorId),
     };

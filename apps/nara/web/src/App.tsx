@@ -3843,7 +3843,11 @@ export function App() {
 
       if (event.type === 'runner-removed') {
         const targetId = event.data.deviceId;
-        const nextThreads = threadsRef.current.filter((th) => th.executorId !== targetId);
+        const activeThreads =
+          statusModeRef.current === 'active'
+            ? threadsRef.current
+            : (api.getCachedThreads('active')?.threads ?? []);
+        const nextThreads = activeThreads.filter((th) => th.executorId !== targetId);
         // Merged buddies carry only the primary device's id; drop the obvious ones now and let the
         // resync below return the leader's rebuilt roster.
         const nextBuddies = buddiesRef.current.filter((b) => b.executorId !== targetId);

@@ -3601,9 +3601,11 @@ export class BrowserNaraController {
     };
 
     assertCurrent();
+    // Without a verified Agent-Net directory the device's encrypted membership could outlive the
+    // Device Link row, so stop before mutating anything.
     let api = this.agentNetApi;
-    if (!api && !this.agentNetRefused) {
-      if (!startUserId) {
+    if (!api) {
+      if (this.agentNetRefused || !startUserId) {
         throw Object.assign(new Error('Agent-Net is unavailable'), { code: 'AGENT_NET_UNAVAILABLE' });
       }
       try {
@@ -3618,18 +3620,16 @@ export class BrowserNaraController {
         });
       }
     }
-    let deleteEncryptedMember = false;
-    if (api) {
-      const directory = await api.directory(AbortSignal.timeout(DIRECTORY_FETCH_TIMEOUT_MS));
-      assertCurrent();
-      const member = directory.find((entry) => entry.certificate.deviceId === id);
-      // Agent-Net removal revokes and disconnects even a connected peer, so a device that came
-      // back online after its card rendered offline must be refused before either delete.
-      if (member?.online) throw Object.assign(new Error('Device is online'), { code: 'DEVICE_ONLINE' });
-      deleteEncryptedMember = Boolean(member);
-    }
+    const directory = await api.directory(AbortSignal.timeout(DIRECTORY_FETCH_TIMEOUT_MS));
+    assertCurrent();
+    const member = directory.find((entry) => entry.certificate.deviceId === id);
+    // Agent-Net removal revokes and disconnects even a connected peer, so a device that came
+    // back online after its card rendered offline must be refused before either delete.
+    if (member?.online) throw Object.assign(new Error('Device is online'), { code: 'DEVICE_ONLINE' });
+    let deleteEncryptedMember = Boolean(member);
+    const agentNet = api;
     const deleteAgentNetMember = async (): Promise<{ deviceId?: string; deleted?: boolean } | null> => {
-      const removed = (await api!.request('DELETE', `/devices/${encodeURIComponent(id)}`)) as {
+      const removed = (await agentNet.request('DELETE', `/devices/${encodeURIComponent(id)}`)) as {
         deviceId?: string;
         deleted?: boolean;
       } | null;
@@ -3654,8 +3654,10 @@ export class BrowserNaraController {
       }
       // Agent-Net enrollment does not require a Device Link row: only its explicit absence lets the
       // verified Agent-Net member go on its own. Denials and outages stop before revocation.
-      if (!deleteEncryptedMember || status !== 404 || code !== 'NOT_FOUND') throw error;
-      result = await deleteAgentNetMember();
+      if (status !== 404 || code !== 'NOT_FOUND') throw error;
+      // Absent from both directories: an earlier attempt already finished (e.g. its response was
+      // lost), so only the local cleanup below is left.
+      result = deleteEncryptedMember ? await deleteAgentNetMember() : { deviceId: id, deleted: true };
       deleteEncryptedMember = false;
     }
     const deleted = result?.deleted === true && (result.deviceId ?? id) === id;

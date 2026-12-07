@@ -360,6 +360,25 @@ describe('BrowserNaraController device naming & rename', () => {
     expect(internal.agentNetApi.request).not.toHaveBeenCalled();
   });
 
+  it('stops before any delete when Agent-Net cannot be checked, and finishes a delete that already landed', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as DeleteInternals & { agentNetRefused: boolean };
+    internal.agentNetApi = null;
+    internal.agentNetRefused = true;
+    internal.officialFetch = vi.fn();
+    await expect(controller.deleteDevice('old-mac')).rejects.toMatchObject({ code: 'AGENT_NET_UNAVAILABLE' });
+    expect(internal.officialFetch).not.toHaveBeenCalled();
+
+    // Gone from both directories (an earlier response was lost): treat it as done.
+    internal.agentNetRefused = false;
+    internal.agentNetApi = { directory: vi.fn(async () => []), request: vi.fn() };
+    internal.officialFetch = vi.fn(async () => {
+      throw Object.assign(new Error('NOT_FOUND'), { status: 404, code: 'NOT_FOUND' });
+    });
+    await expect(controller.deleteDevice('old-mac')).resolves.toEqual({ deviceId: 'old-mac', deleted: true });
+    expect(internal.agentNetApi.request).not.toHaveBeenCalled();
+  });
+
   it('removes an Agent-Net-only device when Device Link has no row for it', async () => {
     const { controller } = makeControllerHarness();
     const internal = controller as unknown as DeleteInternals;
