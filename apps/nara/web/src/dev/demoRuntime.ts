@@ -10,6 +10,8 @@ import {
   SESSION_SYNC_CHANNEL,
   type SharedTaskHostCommand,
   type SharedTaskHostState,
+  type DesktopVideoIceConfig,
+  type RemoteDesktopRequest,
 } from '@cindy/device-link';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import {
@@ -2194,6 +2196,8 @@ export class DemoNaraRuntime {
         return this.getRunnerProjects(args[0] as string);
       case 'invokeSharedTaskHost':
         return this.invokeSharedTaskHost(args[0] as string, args[1] as SharedTaskHostCommand);
+      case 'remoteDesktopRequest':
+        return this.remoteDesktopRequest(args[0] as string, args[1] as RemoteDesktopRequest);
       case 'listRunners':
         return this.listRunners();
       case 'renameRunner':
@@ -3209,6 +3213,11 @@ export class DemoNaraRuntime {
 
   private readonly demoTagsByRunner = new Map<string, TaskTag[]>();
   private readonly demoSharedTasks = new Map<string, { sharedTaskId: string; title: string }>();
+  private demoDesktop: {
+    lease: string;
+    display: { id: string; name: string; width: number; height: number };
+    inputs: number;
+  } | null = null;
 
   private ensureDemoTags(executorId: string): TaskTag[] {
     let list = this.demoTagsByRunner.get(executorId);
@@ -3684,6 +3693,72 @@ export class DemoNaraRuntime {
 
   async getRunnerProjectIconImage(_deviceId: string, _dir: string): Promise<string | null> {
     return null;
+  }
+
+  /** A stand-in computer with two displays and no video: the pane shows its still pictures. */
+  async remoteDesktopRequest<T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('remoteDesktopRequest', [deviceId, request]);
+    }
+    const displays = [
+      { id: 'demo-1', name: 'Built-in Display', width: 1440, height: 900 },
+      { id: 'demo-2', name: 'Studio Display', width: 1920, height: 1080 },
+    ];
+    const reply = (): unknown => {
+      switch (request.op) {
+        case 'capabilities':
+          return {
+            version: 1,
+            enabled: true,
+            canControl: true,
+            autoControl: true,
+            automaticReconnect: true,
+            connectionTakeover: true,
+            platform: 'darwin',
+            displays,
+          };
+        case 'start': {
+          const display = displays.find((d) => d.id === request.displayId) ?? displays[0]!;
+          this.demoDesktop = { lease: `demo-${Date.now()}`, display, inputs: 0 };
+          return { lease: this.demoDesktop.lease, display, controlling: true };
+        }
+        case 'heartbeat':
+        case 'control':
+          return { controlling: true };
+        case 'input':
+          if (this.demoDesktop) this.demoDesktop.inputs += request.events.length;
+          return { ok: true };
+        case 'frame': {
+          const desktop = this.demoDesktop;
+          if (!desktop) return { jpeg: null };
+          const canvas = document.createElement('canvas');
+          canvas.width = desktop.display.width / 2;
+          canvas.height = desktop.display.height / 2;
+          const ctx = canvas.getContext('2d')!;
+          const sky = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+          sky.addColorStop(0, '#1e3a5f');
+          sky.addColorStop(1, '#6b4e8a');
+          ctx.fillStyle = sky;
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.fillStyle = '#ffffffd0';
+          ctx.font = '20px system-ui';
+          ctx.fillText(`${desktop.display.name} · ${desktop.inputs} input events`, 32, 48);
+          return { jpeg: canvas.toDataURL('image/jpeg', 0.7).split(',')[1] };
+        }
+        case 'stop':
+          this.demoDesktop = null;
+          return { ok: true };
+        case 'viewerHidden':
+          return { hidden: request.hidden };
+        default:
+          throw Object.assign(new Error('[IPC_ERROR] DESKTOP_VIDEO_UNAVAILABLE'), { code: 'IPC_ERROR' });
+      }
+    };
+    return reply() as T;
+  }
+
+  async remoteDesktopIce(_deviceId: string): Promise<DesktopVideoIceConfig> {
+    return { kind: 'stun' };
   }
 
   async invokeSharedTaskHost<T = unknown>(

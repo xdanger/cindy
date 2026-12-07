@@ -1,0 +1,130 @@
+// @vitest-environment jsdom
+/**
+ * Tier: unit.
+ * Protects the parts of the browser remote desktop viewer that only Nara has: reading a device's
+ * refusal out of a link error, asking for control with the lease, taking a busy connection over
+ * only when the user retries, and ending the lease on the device when the pane goes away.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RemoteDesktopRequest } from '@cindy/device-link';
+import { NaraDesktopViewer, remoteDesktopErrorCode, type ViewerSnapshot } from './viewerController';
+
+const STAGE_HTML = `
+  <div id="stage"><div id="bg"><canvas id="bg-canvas"></canvas></div>
+  <img id="image"><video id="video"></video><div id="cursor"><img id="cursor-image"></div></div>
+  <textarea id="keyboard-input"></textarea>
+  <div id="mouse-buttons"><button id="mouse-left"></button><button id="mouse-right"></button>
+  <button id="mouse-wheel"><span id="mouse-wheel-grip"></span></button></div>`;
+
+const CAPS = {
+  version: 1,
+  enabled: true,
+  canControl: true,
+  autoControl: true,
+  connectionTakeover: true,
+  platform: 'darwin',
+  displays: [{ id: 'd1', name: 'Built-in', width: 1440, height: 900 }],
+};
+
+function deviceError(code: string): Error {
+  // The shape `BrowserNaraController.invoke` throws for a refusal the device answered with.
+  return Object.assign(new Error(`[IPC_ERROR] ${code}`), { code: 'IPC_ERROR', deviceAnswered: true });
+}
+
+function mountViewer(reply: (request: RemoteDesktopRequest) => unknown) {
+  const sent: RemoteDesktopRequest[] = [];
+  const states: ViewerSnapshot[] = [];
+  const root = document.createElement('div');
+  root.innerHTML = STAGE_HTML;
+  document.body.append(root);
+  const viewer = new NaraDesktopViewer(
+    {
+      request: async <T,>(request: RemoteDesktopRequest) => {
+        sent.push(request);
+        return reply(request) as T;
+      },
+      ice: async () => ({ kind: 'stun' }),
+    },
+    root,
+    (state) => states.push(state),
+    { macKeyboard: false },
+  );
+  return { viewer, sent, states, last: () => states[states.length - 1]! };
+}
+
+describe('remoteDesktopErrorCode', () => {
+  it('reads the code a device put in the message of its IPC error', () => {
+    expect(remoteDesktopErrorCode(deviceError('DESKTOP_BUSY'))).toBe('DESKTOP_BUSY');
+  });
+  it('keeps a link-level code as it is', () => {
+    const error = Object.assign(new Error('[REMOTE_DISABLED] off'), { code: 'REMOTE_DISABLED' });
+    expect(remoteDesktopErrorCode(error)).toBe('REMOTE_DISABLED');
+    expect(remoteDesktopErrorCode(Object.assign(new Error('timed out'), { code: 'INVOKE_TIMEOUT' }))).toBe(
+      'INVOKE_TIMEOUT',
+    );
+  });
+  it('falls back when nothing names a code', () => {
+    expect(remoteDesktopErrorCode(new Error('boom'))).toBe('DESKTOP_UNAVAILABLE');
+    expect(remoteDesktopErrorCode(null)).toBe('DESKTOP_UNAVAILABLE');
+  });
+});
+
+describe('NaraDesktopViewer', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    document.body.innerHTML = '';
+  });
+
+  it('asks for control together with the lease and ends the lease when disposed', async () => {
+    const { viewer, sent } = mountViewer((request) =>
+      request.op === 'capabilities'
+        ? CAPS
+        : request.op === 'start'
+          ? { lease: 'lease-1', display: CAPS.displays[0], controlling: true }
+          : { ok: true },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.find((request) => request.op === 'start')).toMatchObject({
+      op: 'start',
+      displayId: 'd1',
+      control: true,
+    });
+    viewer.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent[sent.length - 1]).toEqual({ op: 'stop', lease: 'lease-1' });
+  });
+
+  it('reports a busy computer and takes over only on retry', async () => {
+    let starts = 0;
+    const { viewer, sent, last } = mountViewer((request) => {
+      if (request.op === 'capabilities') return CAPS;
+      if (request.op === 'start') {
+        if (starts++ === 0) throw deviceError('DESKTOP_BUSY');
+        return { lease: 'lease-2', display: CAPS.displays[0], controlling: true };
+      }
+      return { ok: true };
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(last().error).toBe('connectionBusy');
+    // Left alone it does not push the other viewer out.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sent.filter((request) => request.op === 'start')).toHaveLength(1);
+    viewer.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.filter((request) => request.op === 'start')[1]).toMatchObject({ takeover: true });
+    expect(last().error).toBeNull();
+    viewer.dispose();
+  });
+});

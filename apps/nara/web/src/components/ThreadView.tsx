@@ -39,6 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { lazyView } from '../lazyView';
 import {
   NARA_HASH_ANCHOR_JUMP_EVENT,
   doesUrlTargetThread,
@@ -341,6 +342,16 @@ function claimWithdrawalConsumption(
   consumedWithdrawalIds.add(withdrawalId);
   clearPendingWithdrawal(scope, threadId, clientId);
   return true;
+}
+
+const RemoteDesktopPane = lazyView(
+  () => import('./RemoteDesktopPane'),
+  (mod) => mod.RemoteDesktopPane,
+);
+
+/** Computers have a screen to show; phones, tablets and browsers do not offer theirs. */
+function isDesktopPlatform(platform: string | undefined): boolean {
+  return platform === 'darwin' || platform === 'win32' || platform === 'linux';
 }
 
 function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?: number }) {
@@ -4339,7 +4350,14 @@ export function ThreadView({
   const activeFeatureLabel = activeFeatureTab ? featureTabLabel(activeFeatureTab, t) : null;
   const renderedFeaturePanel =
     activeFeatureTab && activeFeatureTab.kind !== 'file'
-      ? renderFeatureTab?.(activeFeatureTab, activeThread)
+      ? (renderFeatureTab?.(activeFeatureTab, activeThread) ??
+        (activeFeatureTab.kind === 'remote-desktop' ? (
+          <RemoteDesktopPane
+            deviceId={activeThread.executorId}
+            online={activeThread.executorOnline}
+            active={!covered}
+          />
+        ) : null))
       : null;
 
   // A file tab stays as it was left (scroll, source or preview) once it has been shown; one that
@@ -4754,6 +4772,18 @@ export function ThreadView({
               covered={covered}
               onOpenStatus={onOpenDeviceStatus}
             />
+            {onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform) && (
+              <button
+                type="button"
+                className="nara-icon-btn"
+                disabled={!activeThread.executorOnline}
+                onClick={() => onOpenFeatureTab({ id: 'remote-desktop', kind: 'remote-desktop' })}
+                title={t('thread.tab.remoteDesktop')}
+                aria-label={t('thread.tab.remoteDesktop')}
+              >
+                <Monitor size={14} />
+              </button>
+            )}
             {headerExtraAction}
             <button
               type="button"
