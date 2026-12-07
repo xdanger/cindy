@@ -1540,7 +1540,10 @@ describe('BrowserNaraRuntime & review regressions', () => {
       holdSessions = true;
       const inFlightSync = rt1.listThreads('active', 80, undefined, true);
       await new Promise((r) => setTimeout(r, 10));
+      const memCache = (rt1 as unknown as { threadMessagesMemCache: Map<string, unknown> }).threadMessagesMemCache;
+      memCache.set('dev-2::s-old-transcript', { messages: [] });
       await expect(rt1.deleteRunner('dev-2')).resolves.toEqual({ deviceId: 'dev-2', deleted: true });
+      expect([...memCache.keys()].some((key) => key.startsWith('dev-2::'))).toBe(false);
       resolveSessions([{ id: 's-dev-1', title: 'Task on dev-1', workingDir: '/work', updatedAt: 5000, createdAt: 4000 }]);
       const synced = await inFlightSync;
       expect(synced.runners.map((r) => r.deviceId)).toEqual(['dev-1']);

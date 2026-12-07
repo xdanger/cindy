@@ -2104,6 +2104,7 @@ export class BrowserNaraRuntime {
       this.mirroredDeviceConfigs.delete(ev.data.deviceId);
       this.runnerMetaMemCache.delete(ev.data.deviceId);
       this.deviceConfigs.forgetDevice(ev.data.deviceId);
+      this.purgeRunnerThreadCaches(ev.data.deviceId);
       this.aggregator.removeRunner(ev.data.deviceId);
     } else if (ev.type === 'user-prefs') {
       const currentScope = this.activeScope ?? this.getCurrentScope();
@@ -7156,6 +7157,19 @@ export class BrowserNaraRuntime {
     });
   }
 
+  /** Purges cached transcripts of every thread on a device deleted from the account. */
+  private purgeRunnerThreadCaches(deviceId: string, scopeOverride?: string | null): void {
+    const prefix = `${deviceId}::`;
+    const threadIds = new Set<string>();
+    for (const status of ['active', 'archived'] as const) {
+      for (const thread of this.aggregator.getCachedSnapshot(status, deviceId)) threadIds.add(thread.id);
+    }
+    for (const threadId of this.threadMessagesMemCache.keys()) {
+      if (threadId.startsWith(prefix)) threadIds.add(threadId);
+    }
+    for (const threadId of threadIds) this.purgeDeletedThreadCache(threadId, scopeOverride);
+  }
+
   private purgeDeletedThreadCache(threadId: string, scopeOverride?: string | null): void {
     // Advance fetch/history/live generations first so any in-flight history read or
     // revalidation discards its stale payload instead of repopulating memory or IndexedDB.
@@ -8890,6 +8904,7 @@ export class BrowserNaraRuntime {
     this.mirroredDeviceConfigs.delete(id);
     this.deviceConfigs.forgetDevice(id);
     this.schedulesCacheByDevice.delete(id);
+    this.purgeRunnerThreadCaches(id, startScope);
     this.aggregator.removeRunner(id);
     if (startScope) {
       for (const suffix of ['projectAliases', 'agg', 'modal']) {
