@@ -17901,10 +17901,13 @@ a.nara-pr-pop-check:focus-visible {
   }
 }
 
-/* Worker rows hang off a trunk dropped from the Lead's icon: ├─ for each, └─ for the last. */
+/* Worker rows hang off a trunk dropped from the Lead's icon. A branch runs from the trunk to
+   each Worker's icon: ├─ for each, and the trunk itself turns the corner into the last. */
 .nara-thread-child-wrap {
   --nara-tree-x: calc(var(--nara-row-pad-x) + 7.5px);
   --nara-tree-branch-y: calc(var(--nara-row-pad-y) + 10px);
+  /* From the trunk to the edge of the Worker's icon, whose own outline starts 2px further in. */
+  --nara-tree-branch: calc(var(--nara-tree-indent) + var(--nara-row-pad-x) - var(--nara-tree-x) - 1px);
   padding-left: var(--nara-tree-indent);
 }
 
@@ -17912,7 +17915,8 @@ a.nara-pr-pop-check:focus-visible {
 .nara-thread-child-wrap::after {
   content: '';
   position: absolute;
-  background: var(--nara-border-strong);
+  box-sizing: border-box;
+  border: 0 solid var(--nara-border-strong);
   pointer-events: none;
 }
 
@@ -17920,7 +17924,7 @@ a.nara-pr-pop-check:focus-visible {
   left: var(--nara-tree-x);
   top: -1px;
   bottom: 0;
-  width: 1px;
+  border-left-width: 1px;
 }
 
 .nara-thread-child-wrap:first-child::before {
@@ -17929,7 +17933,10 @@ a.nara-pr-pop-check:focus-visible {
 
 .nara-thread-child-wrap:last-child::before {
   bottom: auto;
+  width: calc(var(--nara-tree-branch) + 1px);
   height: calc(var(--nara-tree-branch-y) + 2px);
+  border-bottom-width: 1px;
+  border-bottom-left-radius: 6px;
 }
 
 .nara-thread-child-wrap:first-child:last-child::before {
@@ -17939,8 +17946,12 @@ a.nara-pr-pop-check:focus-visible {
 .nara-thread-child-wrap::after {
   left: calc(var(--nara-tree-x) + 1px);
   top: var(--nara-tree-branch-y);
-  width: calc(var(--nara-tree-indent) - var(--nara-tree-x) - 3px);
-  height: 1px;
+  width: var(--nara-tree-branch);
+  border-top-width: 1px;
+}
+
+.nara-thread-child-wrap:last-child::after {
+  display: none;
 }
 
 .nara-thread-child-wrap .nara-thread-row:not(.active) .nara-thread-title {
@@ -17954,7 +17965,7 @@ a.nara-pr-pop-check:focus-visible {
 @media (forced-colors: active) {
   .nara-thread-child-wrap::before,
   .nara-thread-child-wrap::after {
-    background: CanvasText;
+    border-color: CanvasText;
   }
 }
 

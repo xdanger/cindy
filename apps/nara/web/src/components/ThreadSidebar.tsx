@@ -607,7 +607,7 @@ export function ThreadSidebar({
             {unreachable ? (
               <WifiOff size={12} strokeWidth={1.85} />
             ) : (
-              <ThreadCrystal running={worker.running} size={13} />
+              <ThreadCrystal running={worker.running} />
             )}
             {worker.orcaWorkerState === 'error' ? (
               <span className="nara-thread-badge-dot failed" />
