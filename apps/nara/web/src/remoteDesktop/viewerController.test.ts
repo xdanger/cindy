@@ -300,6 +300,51 @@ describe('NaraDesktopViewer', () => {
     viewer.dispose();
   });
 
+  it('waits out a desktop handing remote desktop over to its daemon, then shows the picture', async () => {
+    let handingOver = true;
+    const { viewer, sent, states, last } = mountViewer((request) => {
+      if (handingOver && request.op !== 'stop') throw deviceError('DESKTOP_DELEGATED_TO_DAEMON');
+      if (request.op === 'capabilities') return { ...CAPS, automaticReconnect: true };
+      if (request.op === 'start') return { lease: 'lease-4', display: CAPS.displays[0], controlling: true };
+      return request.op === 'heartbeat' ? { controlling: true } : { jpeg: null };
+    });
+    const presentFrame = () =>
+      (viewer as unknown as { message(message: Record<string, unknown>): void }).message({
+        type: 'framePresented',
+        epoch: 'lease-4',
+      });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(last()).toMatchObject({ status: 'reconnecting', error: null });
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(sent.filter((request) => request.op === 'capabilities').length).toBeGreaterThan(2);
+    expect(states.every((state) => state.error === null)).toBe(true);
+    handingOver = false;
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(sent.filter((request) => request.op === 'start')).toHaveLength(1);
+    presentFrame();
+    expect(last()).toMatchObject({ error: null, ready: true });
+
+    handingOver = true;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(last()).toMatchObject({ status: 'reconnecting', error: null });
+    handingOver = false;
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(sent.filter((request) => request.op === 'start')[1]).toMatchObject({ resume: true });
+    presentFrame();
+    expect(last()).toMatchObject({ error: null, ready: true });
+    viewer.dispose();
+  });
+
+  it('gives up on a handover that never ends once the connection budget is spent', async () => {
+    const { viewer, last } = mountViewer((request) => {
+      if (request.op !== 'stop') throw deviceError('DESKTOP_DELEGATED_TO_DAEMON');
+      return { ok: true };
+    });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(last().error).toBe('connectionTimeout');
+    viewer.dispose();
+  });
+
   it('does not win a taken-over connection back by itself', async () => {
     let taken = false;
     const { viewer, sent, last } = mountViewer((request) => {
