@@ -36,6 +36,7 @@ import {
   RefreshCw,
   RotateCcw,
   Square,
+  Sparkles,
   SquarePen,
   Terminal,
   TimerOff,
@@ -196,6 +197,7 @@ import {
   type MarkdownComposerHandle,
 } from './MarkdownComposer';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
+import { isCompanionModelRequiredError } from '../companionModelRequired';
 import {
   RichAnswerHostProvider,
   claimRichAnswerSendId,
@@ -662,7 +664,7 @@ export const TranscriptItemRow = memo(
     if (item.kind === 'error') {
       return (
         <div className="nara-msg-error" data-transcript-key={item.key}>
-          {item.text}
+          {isCompanionModelRequiredError(item.text) ? t('thread.companionModelRequired') : item.text}
         </div>
       );
     }
@@ -2257,6 +2259,22 @@ export function ThreadView({
   const modelCatalogRef = useRef(modelCatalog);
   modelCatalogRef.current = modelCatalog;
 
+  const renderCompanionModelChooser = () =>
+    canSwitchModel && modelCatalog.allItems.length > 0 && !hideComposerForInteraction ? (
+      <button
+        type="button"
+        className="nara-input-icon-btn"
+        title={t('thread.companionModelChoose')}
+        aria-label={t('thread.companionModelChoose')}
+        onClick={() => {
+          setPermissionPickerOpen(false);
+          setModelPickerOpen(true);
+        }}
+      >
+        <Sparkles size={13} />
+      </button>
+    ) : null;
+
   const committedModelRoute = useMemo<ThreadModelRoute>(
     () => ({
       agentKind: activeThread.agentKind,
@@ -3845,6 +3863,9 @@ export function ThreadView({
   const recoveryProgress = inputProjection?.autoResumeRecovery ?? (inTurn ? modelRetry : null);
   const recoveryLabel = recoveryProgress ? formatModelRetryProgress(recoveryProgress, t) : null;
   const autoContinueWait = useAutoContinueWait(inputProjection);
+  const inputErrorText = isCompanionModelRequiredError(inputProjection?.error)
+    ? t('thread.companionModelRequired')
+    : (inputProjection?.error ?? '');
   const transcriptRows = useMemo(
     () => buildTranscriptRows(transcriptItems, inTurn),
     [transcriptItems, inTurn],
@@ -5168,14 +5189,17 @@ export function ThreadView({
               data-auto-continue={autoContinueWait?.kind}
             >
               {autoContinueWait ? (
-                <AutoContinueWaitText wait={autoContinueWait} error={inputProjection.error} />
+                <AutoContinueWaitText wait={autoContinueWait} error={inputErrorText} />
               ) : (
                 <span className="nara-input-error-text">
                   <AlertCircle size={14} className="nara-input-error-icon" />
-                  <span>{inputProjection.error}</span>
+                  <span>{inputErrorText}</span>
                 </span>
               )}
               <span className="nara-input-error-actions">
+                {!autoContinueWait &&
+                  isCompanionModelRequiredError(inputProjection.error) &&
+                  renderCompanionModelChooser()}
                 {autoContinueWait && onCancelAutoContinue && activeThread.executorOnline && (
                   <button
                     type="button"
@@ -5505,8 +5529,18 @@ export function ThreadView({
             </div>
           )}
           {(sendError || attachments.notice) && (
-            <div className="nara-msg-error" style={{ marginBottom: hideComposerForInteraction ? 0 : 8 }}>
-              {sendError || attachments.notice}
+            <div
+              className={`nara-msg-error ${isCompanionModelRequiredError(sendError) ? 'nara-input-error-bar' : ''}`}
+              style={{ marginBottom: hideComposerForInteraction ? 0 : 8 }}
+            >
+              {isCompanionModelRequiredError(sendError) ? (
+                <>
+                  <span className="nara-input-error-text">{t('thread.companionModelRequired')}</span>
+                  <span className="nara-input-error-actions">{renderCompanionModelChooser()}</span>
+                </>
+              ) : (
+                sendError || attachments.notice
+              )}
             </div>
           )}
           {taskMoveFence && (

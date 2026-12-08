@@ -10,6 +10,7 @@ import { translateRuntime } from '../i18n/runtimeBridge';
 import {
   AGENT_NET_DEVICE_NAME_MAX_LENGTH,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
@@ -245,6 +246,7 @@ const CONTROLLER_CAPABILITIES = [
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
   CONTROLLER_CAPABILITY_TOOL_RESULT_EVENT_TEXT_OPTIONAL_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
 ];
 
 const AGENT_NET_NODE_SENTINEL_TOKEN = 'agent-net-browser-node';
@@ -2969,7 +2971,11 @@ export class BrowserNaraController {
     }
     this.emit({
       type: 'remote-push',
-      data: { deviceId, channel: payload.channel, payload: payload.payload },
+      data:
+        payload.channel === 'local-db:sessions:activity' &&
+        this.peerSupportsCapability(deviceId, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1) === true
+          ? { deviceId, channel: payload.channel, payload: payload.payload, orcaWorkerActivityHost: true }
+          : { deviceId, channel: payload.channel, payload: payload.payload },
     });
   }
 

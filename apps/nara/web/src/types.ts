@@ -1,4 +1,9 @@
 import type { SessionDeleteTarget, TaskTag } from '@cindy/maker-shared';
+import type {
+  PrCheckDiagnosis,
+  ScheduleFailureKind,
+  ScheduleMissingPlugin,
+} from '@cindy/maker-shared/schedule-model';
 import type { NaraSerializedAttachment } from './attachments';
 import type { ModelRetryProgress } from './modelRetry';
 import type { NetworkRecoveryWait, UsageLimitWait } from './autoContinueWait';
@@ -707,6 +712,7 @@ export interface RemotePushEvent {
   deviceId: string;
   channel: string;
   payload: Record<string, unknown>;
+  orcaWorkerActivityHost?: true;
 }
 
 export type ScheduleStatus = 'active' | 'paused' | 'expired';
@@ -746,6 +752,10 @@ export interface ScheduleRunEntry {
   readAt: number | null;
   failureRecovered?: boolean;
   totalTokens?: number | null;
+  failureKind?: ScheduleFailureKind;
+  preRunBlocked?: true;
+  missingPlugin?: ScheduleMissingPlugin;
+  prCheckDiagnosis?: PrCheckDiagnosis;
 }
 
 export interface UnifiedSchedule {
