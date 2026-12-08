@@ -9210,8 +9210,13 @@ export function App() {
                 const threadAtSend = activeThread;
                 const archiveRevisionAtSend = unarchiveAfterSend.revisionOf(targetId);
                 const scopeAtSend = authScopeKeyRef.current;
+                const sessionGenAtSend = authSessionGenRef.current;
+                const sameSession = () =>
+                  authScopeKeyRef.current === scopeAtSend &&
+                  authSessionGenRef.current === sessionGenAtSend;
                 const res = await api.sendMessage(targetId, text, mode, attachments, opts);
                 if (
+                  sameSession() &&
                   threadAtSend.status === 'archived' &&
                   statusModeRef.current === 'archived' &&
                   activeThreadIdRef.current === targetId &&
@@ -9224,7 +9229,7 @@ export function App() {
                 void unarchiveAfterSend.afterSendAccepted(
                   threadAtSend,
                   archiveRevisionAtSend,
-                  () => authScopeKeyRef.current === scopeAtSend,
+                  sameSession,
                 );
                 const liveEventArrivedDuringSend = liveStreamRevisionRef.current !== revBeforeSend;
                 liveStreamRevisionRef.current += 1;
