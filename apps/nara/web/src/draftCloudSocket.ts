@@ -14,6 +14,7 @@
  */
 import { randomUuid } from './net/browserCrypto';
 import { getOrCreateShellSingleton } from './shellHost';
+import { diagnosticsReporter } from './diagnosticsReporter';
 import {
   matchesDraftAuthScope,
   newThreadDraftStore,
@@ -838,7 +839,16 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         ...(controller ? { signal: controller.signal } : {}),
       });
       if (res.status === 401 || res.status === 403) return { status: 'unauthorized' };
-      if (!res.ok) return { status: 'failed' };
+      if (!res.ok) {
+        diagnosticsReporter.record({
+          level: 'warn',
+          category: 'sync-error',
+          code: 'DRAFT_WS_TICKET_FAILED',
+          message: `Draft sync ticket failed (${res.status})`,
+          meta: { status: res.status },
+        });
+        return { status: 'failed' };
+      }
       const body = (await res.json().catch(() => null)) as { ok?: boolean; ticketId?: string } | null;
       if (!body?.ok || typeof body.ticketId !== 'string' || !body.ticketId) return { status: 'failed' };
       return { status: 'ok', ticketId: body.ticketId, region: auth.region };
@@ -897,6 +907,13 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
           } catch {
             // ignore
           }
+          diagnosticsReporter.record({
+            level: 'warn',
+            category: 'sync-error',
+            code: 'DRAFT_WS_CONNECT_TIMEOUT',
+            message: 'Draft sync WebSocket connect timed out',
+            meta: { timeoutMs: this.wsConnectTimeoutMs },
+          });
           this.scheduleReconnect();
         }, this.wsConnectTimeoutMs);
       }
@@ -962,6 +979,15 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
           if (ev?.code === 4401) {
             this.reconnectAttempts = 0;
           }
+        }
+        if (ev?.code !== 1000 && ev?.code !== 1001) {
+          diagnosticsReporter.record({
+            level: 'warn',
+            category: 'sync-error',
+            code: 'DRAFT_WS_CLOSED',
+            message: 'Draft sync WebSocket closed unexpectedly',
+            meta: { code: ev?.code ?? 0, wasOpen },
+          });
         }
         if (this.sessionGen === gen && this.session?.isLeader) {
           this.scheduleReconnect();

@@ -699,4 +699,57 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
     expect(reporter.getStatus().pendingCount).toBe(3);
     reporter.dispose();
   });
+
+  it('records securitypolicyviolation directives without leaking blocked URI query strings', () => {
+    const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    globalThis.window = {
+      location: { pathname: '/status' },
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window & typeof globalThis;
+    globalThis.document = {
+      visibilityState: 'visible',
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+        docListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Document;
+
+    try {
+      const storage = createMemoryStorage();
+      const reporter = new DiagnosticsReporter({
+        storage,
+        now: () => 1_700_000_000_000,
+        getOnline: () => false,
+      });
+      reporter.setEnabled(true);
+      const cleanup = reporter.installGlobalListeners();
+      for (const fn of docListeners.get('securitypolicyviolation') ?? []) {
+        fn({
+          effectiveDirective: 'connect-src',
+          violatedDirective: 'connect-src',
+          disposition: 'enforce',
+          blockedURI: 'https://evil.example/secret?token=abc',
+        });
+      }
+      expect(reporter.getStatus().pendingCount).toBe(1);
+      cleanup();
+      expect(docListeners.get('securitypolicyviolation')?.size ?? 0).toBe(0);
+      reporter.dispose();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+    }
+  });
 });

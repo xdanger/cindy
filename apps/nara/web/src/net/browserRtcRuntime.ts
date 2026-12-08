@@ -6,6 +6,7 @@ import {
   type AgentNetRtcRuntime,
 } from '@cindy/agent-net/portable';
 import type { AuthRegion } from '@cindy/auth-client';
+import { diagnosticsReporter } from '../diagnosticsReporter';
 
 export interface BrowserRtcRuntimeOptions {
   getAccessToken(): Promise<string | null>;
@@ -121,13 +122,38 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
             res = await fetchOnce(refreshed);
           }
         }
-        if (!res) return DEFAULT_CLOUDFLARE_STUN_SERVERS;
+        if (!res) {
+          diagnosticsReporter.record({
+            level: 'warn',
+            category: 'transport-issue',
+            code: 'TURN_CREDENTIALS_TIMEOUT',
+            message: 'TURN credentials fetch failed or timed out',
+            meta: { region },
+          });
+          return DEFAULT_CLOUDFLARE_STUN_SERVERS;
+        }
         if (res.status === 429) {
           const retryMs = parseRetryAfterMs(res.retryAfter, now());
+          diagnosticsReporter.record({
+            level: 'warn',
+            category: 'transport-issue',
+            code: 'TURN_CREDENTIALS_RATE_LIMITED',
+            message: 'TURN credentials fetch rate limited',
+            meta: { region, status: 429, retryMs },
+          });
           cached = { scope: activeScope, servers: DEFAULT_CLOUDFLARE_STUN_SERVERS, expiresAt: now() + retryMs };
           return DEFAULT_CLOUDFLARE_STUN_SERVERS;
         }
-        if (!res.ok) return DEFAULT_CLOUDFLARE_STUN_SERVERS;
+        if (!res.ok) {
+          diagnosticsReporter.record({
+            level: 'warn',
+            category: 'transport-issue',
+            code: 'TURN_CREDENTIALS_FAILED',
+            message: `TURN credentials fetch returned ${res.status}`,
+            meta: { region, status: res.status },
+          });
+          return DEFAULT_CLOUDFLARE_STUN_SERVERS;
+        }
         const data = res.data;
         const valid = validateAgentNetIceServers(data?.iceServers);
         const servers = valid.length > 0 ? valid : DEFAULT_CLOUDFLARE_STUN_SERVERS;

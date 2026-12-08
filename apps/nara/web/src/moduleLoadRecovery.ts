@@ -4,6 +4,7 @@
  * Thin Shell UI hot-swap before falling back to a full page reload).
  */
 import { getNaraBootConfig, isSafeUiBundleManifest, type NaraShellHost } from './shellHost';
+import { diagnosticsReporter } from './diagnosticsReporter';
 import {
   extractAssetUrlsFromHtml,
   fetchVersionManifest,
@@ -337,6 +338,12 @@ export function installModuleLoadRecovery(
   const handleFailure = (error: unknown): Promise<void> => {
     if (disposed || !isModuleLoadError(error)) return Promise.resolve();
     if (recoveryInFlight) return recoveryInFlight;
+    diagnosticsReporter.record({
+      level: 'warn',
+      category: 'runtime-error',
+      code: 'MODULE_LOAD_RECOVERY',
+      message: 'Triggered stale chunk recovery after module load failure',
+    });
     recoveryInFlight = attemptRecovery().finally(() => {
       recoveryInFlight = null;
     });

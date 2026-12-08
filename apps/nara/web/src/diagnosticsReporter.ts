@@ -1043,6 +1043,27 @@ export class DiagnosticsReporter {
       }
     };
 
+    const onSecurityPolicyViolation = (event: SecurityPolicyViolationEvent) => {
+      const directive =
+        typeof event.effectiveDirective === 'string' && event.effectiveDirective
+          ? event.effectiveDirective
+          : typeof event.violatedDirective === 'string'
+            ? event.violatedDirective
+            : 'unknown';
+      const disposition =
+        typeof event.disposition === 'string' && event.disposition ? event.disposition : 'enforce';
+      this.record({
+        level: 'warn',
+        category: 'runtime-error',
+        code: 'CSP_VIOLATION',
+        message: `CSP violation: ${directive}`,
+        meta: {
+          directive,
+          disposition,
+        },
+      });
+    };
+
     window.addEventListener('error', onError);
     window.addEventListener('unhandledrejection', onRejection);
     window.addEventListener('pagehide', onPageHide);
@@ -1051,6 +1072,7 @@ export class DiagnosticsReporter {
     window.addEventListener('storage', onStorage);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange);
+      document.addEventListener('securitypolicyviolation', onSecurityPolicyViolation);
     }
 
     this.ensurePeriodicTimer();
@@ -1064,6 +1086,7 @@ export class DiagnosticsReporter {
       window.removeEventListener('storage', onStorage);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
+        document.removeEventListener('securitypolicyviolation', onSecurityPolicyViolation);
       }
       this.clearDebounceTimer();
       this.clearPeriodicTimer();

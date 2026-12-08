@@ -4,6 +4,7 @@
  */
 import type { BinarySocket } from '@cindy/agent-net/portable';
 import type { WsLike } from '@cindy/device-link';
+import { diagnosticsReporter } from '../diagnosticsReporter';
 
 /**
  * HTTP timeout for Device Link `/proxy/ws-ticket` minting (`DeviceLinkClient` arms its WebSocket
@@ -53,6 +54,13 @@ async function plantWsTicket(
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (!res.ok) {
+      diagnosticsReporter.record({
+        level: 'warn',
+        category: 'transport-issue',
+        code: `WS_TICKET_${res.status}`,
+        message: `WebSocket ticket request failed (${res.status})`,
+        meta: { service, status: res.status },
+      });
       throw new Error(`WS_TICKET_${res.status}`);
     }
     try {
@@ -66,6 +74,13 @@ async function plantWsTicket(
     }
   } catch (error) {
     if (timedOut) {
+      diagnosticsReporter.record({
+        level: 'warn',
+        category: 'transport-issue',
+        code: 'WS_TICKET_TIMEOUT',
+        message: 'WebSocket ticket request timed out',
+        meta: { service, timeoutMs },
+      });
       throw new Error('WS_TICKET_TIMEOUT');
     }
     if (external?.aborted) {
