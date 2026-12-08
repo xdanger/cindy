@@ -697,7 +697,7 @@ const fr: MessageCatalog = {
   'settings.mcp.outdated': 'Mettez à jour Cindy sur cet appareil pour gérer MCP ici',
   'settings.mcp.unsupported': 'MCP ne peut pas être géré sur cet appareil depuis ici',
   'settings.mcp.changed': 'Vérifiez ce serveur, puis réessayez.',
-  'settings.mcp.insecure': 'L\'enregistrement nécessite une connexion chiffrée de bout en bout avec cet appareil. Réessayez dans un instant.',
+  'settings.mcp.insecure': 'La gestion de MCP nécessite une connexion chiffrée de bout en bout avec cet appareil',
   'settings.mcp.unconfirmed': 'Impossible de confirmer la modification. Vérifiez la liste avant de réessayer.',
   'settings.mcp.unreachable': 'Reconnexion…',
   'settings.mcp.invalidUrl': 'Saisissez une URL http(s) valide',

@@ -1,3 +1,5 @@
+import { randomUuid } from './net/browserCrypto';
+
 export type McpTransport = 'http' | 'sse';
 
 export type DeviceManageCommand =
@@ -45,7 +47,6 @@ export const DEVICE_MANAGE_UNSUPPORTED = 'DEVICE_MANAGE_UNSUPPORTED';
 export const DEVICE_MANAGE_OUTDATED = 'DEVICE_MANAGE_OUTDATED';
 export const DEVICE_MANAGE_INSECURE = 'DEVICE_MANAGE_INSECURE';
 export const DEVICE_MANAGE_INVALID = 'DEVICE_MANAGE_INVALID';
-export const MCP_OPERATION_FAILED = 'MCP_OPERATION_FAILED';
 export const MCP_OPERATION_UNCONFIRMED = 'MCP_OPERATION_UNCONFIRMED';
 export const MCP_SERVER_CHANGED = 'MCP_SERVER_CHANGED';
 
@@ -244,7 +245,7 @@ function isDeviceRefusal(err: unknown): boolean {
 export function createMcpSettingsClient(manage: DeviceManage, options: McpSettingsClientOptions = {}) {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? Date.now;
-  const newId = options.newId ?? (() => crypto.randomUUID());
+  const newId = options.newId ?? randomUuid;
 
   async function listItems(deviceId: string): Promise<DeviceManageItem[]> {
     const items: DeviceManageItem[] = [];
@@ -286,8 +287,9 @@ export function createMcpSettingsClient(manage: DeviceManage, options: McpSettin
       }
       if (result.kind !== 'operation') throw deviceManageError(DEVICE_MANAGE_INVALID);
       if (result.phase === 'succeeded') return;
-      if (result.phase === 'unknown') throw deviceManageError(MCP_OPERATION_UNCONFIRMED);
-      if (result.phase !== 'running' && result.phase !== 'waiting') throw deviceManageError(MCP_OPERATION_FAILED);
+      if (result.phase !== 'running' && result.phase !== 'waiting') {
+        throw deviceManageError(MCP_OPERATION_UNCONFIRMED);
+      }
       if (now() >= deadline) throw deviceManageError(MCP_OPERATION_UNCONFIRMED);
       await sleep(POLL_INTERVAL_MS);
       request = () => manage(deviceId, { operation: 'status', operationId });

@@ -3,7 +3,6 @@ import { createDemoMcpManagement } from './dev/demoMcpManagement';
 import {
   DEVICE_MANAGE_INVALID,
   DEVICE_MANAGE_UNSUPPORTED,
-  MCP_OPERATION_FAILED,
   MCP_OPERATION_UNCONFIRMED,
   MCP_SERVER_CHANGED,
   createMcpSettingsClient,
@@ -184,14 +183,14 @@ describe('createMcpSettingsClient', () => {
     await expect(client.removeToken('device', shown)).rejects.toThrow(MCP_SERVER_CHANGED);
   });
 
-  it('fails when the device reports the operation failed', async () => {
+  it('does not advise a blind retry when the device reports a failure that may have saved', async () => {
     const host = createDemoMcpManagement(0);
     const manage: DeviceManage = async (deviceId, command) =>
       command.operation === 'run'
         ? { kind: 'operation', operationId: command.operationId, phase: 'failed' }
         : host(deviceId, command);
     const client = createMcpSettingsClient(manage, instant);
-    await expect(client.remove('device', (await client.list('device')).servers[0]!)).rejects.toThrow(MCP_OPERATION_FAILED);
+    await expect(client.remove('device', (await client.list('device')).servers[0]!)).rejects.toThrow(MCP_OPERATION_UNCONFIRMED);
   });
 
   it('confirms a write whose reply was lost instead of failing it', async () => {

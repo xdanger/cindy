@@ -636,7 +636,7 @@ const zhCN: MessageCatalog = {
   'settings.mcp.outdated': '请在这台设备上更新 Cindy 后再管理 MCP',
   'settings.mcp.unsupported': '这台设备暂不支持在这里管理 MCP',
   'settings.mcp.changed': '请核对这个服务器后重试。',
-  'settings.mcp.insecure': '保存需要与这台设备建立端到端加密连接，请稍后重试。',
+  'settings.mcp.insecure': '管理 MCP 需要与这台设备建立端到端加密连接',
   'settings.mcp.unconfirmed': '未能确认是否保存成功，请先核对列表再重试。',
   'settings.mcp.unreachable': '正在重新连接…',
   'settings.mcp.invalidUrl': '请输入有效的 http(s) 地址',

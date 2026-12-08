@@ -697,7 +697,7 @@ const ko: MessageCatalog = {
   'settings.mcp.outdated': '여기서 MCP를 관리하려면 이 기기의 Cindy를 업데이트하세요',
   'settings.mcp.unsupported': '이 기기의 MCP는 여기서 관리할 수 없습니다',
   'settings.mcp.changed': '이 서버를 확인한 뒤 다시 시도하세요.',
-  'settings.mcp.insecure': '저장하려면 이 기기와 종단 간 암호화 연결이 필요합니다. 잠시 후 다시 시도하세요.',
+  'settings.mcp.insecure': 'MCP를 관리하려면 이 기기와 종단 간 암호화 연결이 필요합니다',
   'settings.mcp.unconfirmed': '변경 사항을 확인하지 못했습니다. 목록을 확인한 뒤 다시 시도하세요.',
   'settings.mcp.unreachable': '다시 연결하는 중…',
   'settings.mcp.invalidUrl': '올바른 http(s) URL을 입력하세요',

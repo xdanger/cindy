@@ -11762,15 +11762,11 @@ export class BrowserNaraRuntime {
             [{ op: 'command', command: { kind: 'manage', command } }],
             {
               noResultCache: true,
-              ...(command.operation === 'run'
-                ? {
-                    checkCarrier: (carrier) => {
-                      if (!this.controller.isCarrierEndToEndEncrypted(deviceId, carrier)) {
-                        throw deviceManageError(DEVICE_MANAGE_INSECURE);
-                      }
-                    },
-                  }
-                : {}),
+              checkCarrier: (carrier) => {
+                if (!this.controller.isCarrierEndToEndEncrypted(deviceId, carrier)) {
+                  throw deviceManageError(DEVICE_MANAGE_INSECURE);
+                }
+              },
             },
           );
         } catch (err) {

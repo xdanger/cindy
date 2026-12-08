@@ -634,7 +634,7 @@ export const en = {
   'settings.mcp.outdated': 'Update Cindy on this device to manage MCP here',
   'settings.mcp.unsupported': 'MCP can\'t be managed on this device from here',
   'settings.mcp.changed': 'Review this server and try again.',
-  'settings.mcp.insecure': 'Saving needs an end-to-end encrypted connection to this device. Try again shortly.',
+  'settings.mcp.insecure': 'Managing MCP needs an end-to-end encrypted connection to this device',
   'settings.mcp.unconfirmed': 'Couldn\'t confirm the change. Check the list before trying again.',
   'settings.mcp.unreachable': 'Reconnecting…',
   'settings.mcp.invalidUrl': 'Enter a valid http(s) URL',

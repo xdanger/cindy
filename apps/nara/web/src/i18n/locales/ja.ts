@@ -697,7 +697,7 @@ const ja: MessageCatalog = {
   'settings.mcp.outdated': 'ここで MCP を管理するには、このデバイスの Cindy を更新してください',
   'settings.mcp.unsupported': 'このデバイスの MCP はここから管理できません',
   'settings.mcp.changed': 'このサーバーを確認して、もう一度お試しください。',
-  'settings.mcp.insecure': '保存には、このデバイスとのエンドツーエンド暗号化接続が必要です。しばらくしてからもう一度お試しください。',
+  'settings.mcp.insecure': 'MCP の管理には、このデバイスとのエンドツーエンド暗号化接続が必要です',
   'settings.mcp.unconfirmed': '変更を確認できませんでした。一覧を確認してから、もう一度お試しください。',
   'settings.mcp.unreachable': '再接続中…',
   'settings.mcp.invalidUrl': '有効な http(s) URL を入力してください',

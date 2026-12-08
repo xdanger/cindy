@@ -697,7 +697,7 @@ const de: MessageCatalog = {
   'settings.mcp.outdated': 'Aktualisiere Cindy auf diesem Gerät, um MCP hier zu verwalten',
   'settings.mcp.unsupported': 'MCP lässt sich auf diesem Gerät von hier aus nicht verwalten',
   'settings.mcp.changed': 'Prüfe diesen Server und versuch es noch einmal.',
-  'settings.mcp.insecure': 'Zum Speichern ist eine Ende-zu-Ende-verschlüsselte Verbindung zu diesem Gerät nötig. Versuch es gleich noch einmal.',
+  'settings.mcp.insecure': 'Zum Verwalten von MCP ist eine Ende-zu-Ende-verschlüsselte Verbindung zu diesem Gerät nötig',
   'settings.mcp.unconfirmed': 'Die Änderung konnte nicht bestätigt werden. Prüfe die Liste, bevor du es noch einmal versuchst.',
   'settings.mcp.unreachable': 'Verbindung wird wiederhergestellt …',
   'settings.mcp.invalidUrl': 'Gib eine gültige http(s)-URL ein',

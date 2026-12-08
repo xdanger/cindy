@@ -697,7 +697,7 @@ const ptBR: MessageCatalog = {
   'settings.mcp.outdated': 'Atualize o Cindy neste dispositivo para gerenciar MCP aqui',
   'settings.mcp.unsupported': 'Não é possível gerenciar MCP neste dispositivo por aqui',
   'settings.mcp.changed': 'Revise este servidor e tente novamente.',
-  'settings.mcp.insecure': 'Salvar exige uma conexão criptografada de ponta a ponta com este dispositivo. Tente novamente em instantes.',
+  'settings.mcp.insecure': 'Gerenciar MCP exige uma conexão criptografada de ponta a ponta com este dispositivo',
   'settings.mcp.unconfirmed': 'Não foi possível confirmar a alteração. Confira a lista antes de tentar novamente.',
   'settings.mcp.unreachable': 'Reconectando…',
   'settings.mcp.invalidUrl': 'Digite uma URL http(s) válida',

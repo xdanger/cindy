@@ -23,7 +23,7 @@ const TRANSPORTS: readonly McpTransport[] = ['http', 'sse'];
 const TRANSPORT_LABELS: Readonly<Record<McpTransport, string>> = { http: 'HTTP', sse: 'SSE' };
 
 type DeviceState =
-  | { status: 'loading' | 'unsupported' | 'outdated' | 'unreachable' }
+  | { status: 'loading' | 'unsupported' | 'outdated' | 'unreachable' | 'insecure' }
   | { status: 'ready'; servers: McpServer[]; createTicket: string | null };
 
 const ACTION_ERROR_KEYS: Readonly<Record<string, MessageKey>> = {
@@ -99,6 +99,9 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
           if (unmanageable) {
             setState({ status: unmanageable });
             setReconnecting(false);
+          } else if (deviceManageErrorCode(err) === DEVICE_MANAGE_INSECURE) {
+            setState({ status: 'insecure' });
+            setReconnecting(true);
           } else {
             setState((previous) => (previous.status === 'ready' ? previous : { status: 'unreachable' }));
             setReconnecting(true);
@@ -128,7 +131,7 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
     };
   }, [load]);
 
-  const managed = state.status === 'ready' || state.status === 'unreachable';
+  const managed = state.status === 'ready' || state.status === 'unreachable' || state.status === 'insecure';
   useEffect(() => {
     if (!managed) return;
     const timer = window.setInterval(
@@ -208,12 +211,12 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
               onToggle={() => setExpandedId((current) => (current === server.id ? null : server.id))}
               onUpdate={(patch) => void act(server.id, () => client.update(deviceId, server, patch))}
               onSetToken={(reviewed, token) => act(server.id, () => client.setToken(deviceId, reviewed, token))}
-              onRemoveToken={() => void act(server.id, () => client.removeToken(deviceId, server))}
+              onRemoveToken={(reviewed) => void act(server.id, () => client.removeToken(deviceId, reviewed))}
               onSetHeader={(reviewed, name, value) =>
                 act(server.id, () => client.setHeader(deviceId, reviewed, name, value))
               }
               onRemoveHeader={(name) => void act(server.id, () => client.removeHeader(deviceId, server, name))}
-              onDelete={() => void act(server.id, () => client.remove(deviceId, server))}
+              onDelete={(reviewed) => void act(server.id, () => client.remove(deviceId, reviewed))}
             />
           ))}
           <form className="nara-mcp-add" onSubmit={(event) => void submitAdd(event)}>
@@ -256,28 +259,30 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
       {reconnecting && (
         <div className="nara-mcp-note" role="status">
           <span className="nara-mcp-busy-dot" />
-          <span>{t('settings.mcp.unreachable')}</span>
+          <span>{t(state.status === 'insecure' ? 'settings.mcp.insecure' : 'settings.mcp.unreachable')}</span>
         </div>
       )}
     </section>
   );
 }
 
-function ConfirmIconButton({
+function ConfirmIconButton<T>({
   icon,
   label,
   confirmLabel,
+  target,
   disabled,
   onConfirm,
 }: {
   icon: ReactNode;
   label: string;
   confirmLabel: string;
+  target: T;
   disabled: boolean;
-  onConfirm: () => void;
+  onConfirm: (reviewed: T) => void;
 }) {
-  const [confirming, setConfirming] = useState(false);
-  if (!confirming) {
+  const [reviewed, setReviewed] = useState<{ target: T } | null>(null);
+  if (!reviewed) {
     return (
       <button
         type="button"
@@ -285,7 +290,7 @@ function ConfirmIconButton({
         title={label}
         aria-label={label}
         disabled={disabled}
-        onClick={() => setConfirming(true)}
+        onClick={() => setReviewed({ target })}
       >
         {icon}
       </button>
@@ -297,10 +302,10 @@ function ConfirmIconButton({
       className="nara-btn nara-btn-ghost nara-mcp-confirm"
       disabled={disabled}
       autoFocus
-      onBlur={() => setConfirming(false)}
+      onBlur={() => setReviewed(null)}
       onClick={() => {
-        setConfirming(false);
-        onConfirm();
+        setReviewed(null);
+        onConfirm(reviewed.target);
       }}
     >
       {icon}
@@ -329,10 +334,10 @@ function McpServerRow({
   onToggle: () => void;
   onUpdate: (patch: { name?: string; transport?: McpTransport }) => void;
   onSetToken: (reviewed: McpServer, token: string) => Promise<unknown>;
-  onRemoveToken: () => void;
+  onRemoveToken: (reviewed: McpServer) => void;
   onSetHeader: (reviewed: McpServer, name: string, value: string) => Promise<unknown>;
   onRemoveHeader: (name: string) => void;
-  onDelete: () => void;
+  onDelete: (reviewed: McpServer) => void;
 }) {
   const { t } = useI18n();
   const [name, setName] = useState(server.name);
@@ -466,6 +471,7 @@ function McpServerRow({
                     icon={<X size={15} />}
                     label={t('settings.mcp.removeToken')}
                     confirmLabel={t('settings.mcp.removeToken')}
+                    target={server}
                     disabled={disabled}
                     onConfirm={onRemoveToken}
                   />
@@ -528,6 +534,7 @@ function McpServerRow({
               icon={<Trash2 size={14} />}
               label={t('settings.mcp.delete')}
               confirmLabel={t('settings.mcp.confirmDelete')}
+              target={server}
               disabled={disabled}
               onConfirm={onDelete}
             />

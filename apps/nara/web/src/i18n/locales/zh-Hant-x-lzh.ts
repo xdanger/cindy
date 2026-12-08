@@ -697,7 +697,7 @@ const zhHantLzh: MessageCatalog = {
   'settings.mcp.outdated': '請於此機更新 Cindy，方可理 MCP',
   'settings.mcp.unsupported': '此機未可於此理 MCP',
   'settings.mcp.changed': '請核此伺服器而再試。',
-  'settings.mcp.insecure': '存之須與此機端對端加密相連，請稍後再試。',
+  'settings.mcp.insecure': '理 MCP 須與此機端對端加密相連',
   'settings.mcp.unconfirmed': '未知存否，請先核其列，而後再試。',
   'settings.mcp.unreachable': '重連中…',
   'settings.mcp.invalidUrl': '請錄有效之 http(s) 址',
