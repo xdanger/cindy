@@ -7867,6 +7867,31 @@ describe('resend reply older than a known retry', () => {
   });
 });
 
+describe('resend reply listing an input that already ran', () => {
+  it('treats the send as delivered when history has the exact input', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's-1', agentKind: 'claude-code', workingDir: '/w' };
+      if (channel === 'maker:input:enqueue') {
+        return {
+          sessionId: 's-1',
+          pendingQueue: [],
+          unsentInputs: [{ generation: 'gen-1', item: { clientId: 'c-1', text: 'hello' } }],
+        };
+      }
+      if (channel === 'local-db:messages:around-client-id') {
+        return [{ id: 'm-1', clientId: 'c-1', role: 'user', content: 'hello' }];
+      }
+      return null;
+    });
+    try {
+      await expect(runtime.sendMessage('dev-1::s-1', 'hello', 'send', [], { clientId: 'c-1' })).resolves.toBeDefined();
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
 describe('mutateUnsentInput after Stop', () => {
   it('drops a retry that has not reached the computer when the task is stopped', async () => {
     const runtime = new BrowserNaraRuntime();

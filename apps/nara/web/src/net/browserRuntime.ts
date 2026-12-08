@@ -8125,11 +8125,14 @@ export class BrowserNaraRuntime {
       this.emit({ type: 'thread-live-state', data: snap });
       return true;
     }
+    return !this.isQueuedInLiveState(threadId, clientId);
+  }
+
+  private isQueuedInLiveState(threadId: string, clientId: string): boolean {
     const latest = this.liveThreads.getSnapshot(threadId)?.inputProjection;
-    if (latest?.queueInteractionLocks?.some((lock) => lock.startsWith('unsent-retry:'))) return true;
-    return !(
+    return Boolean(
       latest?.pendingQueue.some((entry) => entry.clientId === clientId) ||
-      latest?.steeringQueueClientIds?.includes(clientId)
+        latest?.steeringQueueClientIds?.includes(clientId),
     );
   }
 
@@ -8369,10 +8372,21 @@ export class BrowserNaraRuntime {
         if (!this.publishRetainedInput(threadId, normalized, queued.clientId, enqueueScopeGen)) {
           return this.liveThreads.getSnapshot(threadId)?.inputProjection ?? null;
         }
-        const history = await this.controller
-          .invoke(parsed.executorId, 'local-db:messages:list', [parsed.sessionId, { limit: 15 }])
-          .catch(() => null);
-        if (unwrapMessages(history).some((m) => m.clientId === queued.clientId)) {
+        let inHistory: boolean;
+        try {
+          const around = await this.controller.invoke(
+            parsed.executorId,
+            'local-db:messages:around-client-id',
+            [parsed.sessionId, queued.clientId, { radius: 0 }],
+          );
+          inHistory = unwrapMessages(around).some((m) => m.clientId === queued.clientId);
+        } catch {
+          throw Object.assign(new Error('Send could not be confirmed'), {
+            code: 'TIMEOUT',
+            uncertainDelivery: true,
+          });
+        }
+        if (inHistory || this.isQueuedInLiveState(threadId, queued.clientId)) {
           return this.liveThreads.getSnapshot(threadId)?.inputProjection ?? null;
         }
         throw Object.assign(new Error('Input kept as unsent'), {
