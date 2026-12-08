@@ -196,6 +196,7 @@ describe('ThreadView auto-continue wait', () => {
     });
     expect(toggle?.getAttribute('aria-expanded')).toBe('true');
     expect(errorBar().textContent).toContain('ECONNRESET');
+    expect(errorBar().querySelector('.nara-auto-continue-detail')?.getAttribute('tabindex')).toBe('0');
   });
 
   it('falls back to the error once the network wait expires', () => {
@@ -218,6 +219,7 @@ describe('ThreadView auto-continue wait', () => {
     const bar = errorBar();
     expect(bar.dataset.autoContinue).toBe('usage-limit');
     expect(bar.textContent).toContain('Continues automatically at');
+    expect(bar.querySelector('.nara-auto-continue-time')?.textContent).toMatch(/\d{2}:\d{2}/);
   });
 
   it('cancels the auto-continue through its own action', async () => {

@@ -155,6 +155,8 @@ export interface OrcaEnableTeamOptions {
   workerPermissionMode?: 'auto' | 'bypassPermissions';
   executionDeviceId?: string;
   workingDir?: string;
+  projectPath?: string;
+  workerDialogue?: true;
   agentDeviceId?: string | null;
 }
 
@@ -171,6 +173,8 @@ export interface OrcaCreateWorkerOptions {
   workerPermissionMode?: 'auto' | 'bypassPermissions';
   executionDeviceId?: string;
   workingDir?: string;
+  projectPath?: string;
+  workerDialogue?: true;
   agentDeviceId?: string | null;
 }
 
@@ -186,6 +190,24 @@ export interface OrcaExecutionDeviceOption {
   supported: boolean;
   supportsAgentDevice?: boolean;
   supportsModelGroup?: boolean;
+}
+
+export interface OrcaWorkerProjectSupport {
+  project: boolean;
+  dialogue: boolean;
+}
+
+export interface OrcaWorkerProjectInfo {
+  directory: string;
+  baseRepo: string | null;
+  exists: boolean;
+}
+
+export interface OrcaWorkerProjectContext {
+  recordedDirectory: string;
+  inherited: OrcaWorkerProjectInfo;
+  dialogue: boolean;
+  projects: Array<{ path: string; name: string; missing: boolean }>;
 }
 
 export interface OrcaCollabPolicyResult {

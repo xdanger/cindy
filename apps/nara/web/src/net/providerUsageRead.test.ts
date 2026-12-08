@@ -119,6 +119,59 @@ describe('readDeviceProviderUsage', () => {
     expect(result.accounts[1]!.windows).toEqual([]);
   });
 
+  it('keeps the capacity estimates the runner reports for each signed-in pool member', async () => {
+    const weekly = {
+      poolKey: 'weekly',
+      windowMinutes: 10_080,
+      status: 'ready',
+      fullUsd: 1200,
+      fullTokens: 2_400_000_000,
+      remainingUsd: 600,
+      remainingTokens: 1_200_000_000,
+      remainingPercent: 50,
+      currentWindowUsd: 100,
+      currentWindowTokens: 200_000_000,
+      cacheReadRatio: 0.95,
+      sampleCount: 4,
+      observedDeltaPercent: 16,
+      requiredDeltaPercent: 10,
+      updatedAtMs: NOW,
+    };
+    const { invoke } = recorder(() =>
+      claudePool([
+        claudeMember('work', 'work@acme.dev', { capacity: [weekly, { poolKey: 'weekly', status: 'bogus' }] }),
+        claudeMember('home', 'home@acme.dev', { capacity: 'nope' }),
+        { id: 'old', paused: false, running: 0, status: 'signed-out', identity: 'old@acme.dev', capacity: [weekly] },
+      ]),
+    );
+    const result = await read(invoke, [oauth('anthropic')]);
+
+    expect(
+      result.accounts.map((a) => [a.id, a.capacityPlan, a.capacity?.map((e) => [e.poolKey, e.fullUsd])]),
+    ).toEqual([
+      ['mac:anthropic:account:work', 'max_20x', [['weekly', 1200]]],
+      ['mac:anthropic:account:home', 'max_20x', undefined],
+      ['mac:anthropic:account:old', undefined, undefined],
+    ]);
+
+    const elsewhere = await read(
+      recorder(() => claudePool([claudeMember('work', 'work@acme.dev', { capacity: [{ ...weekly, status: 'warming' }] })]))
+        .invoke,
+      [oauth('anthropic')],
+      'mini',
+    );
+    const fresher = { ...elsewhere.accounts[0]!, updatedAtMs: NOW + HOUR };
+    const [merged] = mergeUsageAccounts([result.accounts[0]!, fresher]);
+    expect(merged!.devices.map((d) => d.id)).toEqual(['mini', 'mac']);
+    expect(merged!.capacity?.map((e) => e.status)).toEqual(['ready']);
+    const [downgraded] = mergeUsageAccounts([result.accounts[0]!, { ...fresher, capacityPlan: 'pro' }]);
+    expect(downgraded!.capacity?.map((e) => e.status)).toEqual(['warming']);
+    const { capacityPlan: _olderPlan, ...older } = result.accounts[0]!;
+    const { capacityPlan: _fresherPlan, ...fresherUnknown } = fresher;
+    const [unconfirmed] = mergeUsageAccounts([older, fresherUnknown]);
+    expect(unconfirmed!.capacity?.map((e) => e.status)).toEqual(['warming']);
+  });
+
   it('falls back to the built-in account channel only when the runner predates account pools', async () => {
     const { invoke, calls } = recorder((channel) => {
       if (channel === 'maker:subscription-accounts') throw notAllowed(channel);
@@ -130,7 +183,9 @@ describe('readDeviceProviderUsage', () => {
       'maker:usage:claude-subscription',
       ['anthropic', false, 'default-subscription-account'],
     ]);
-    expect(result.accounts.map((a) => [a.id, a.plan, a.windows.length])).toEqual([['mac:anthropic', 'Pro', 1]]);
+    expect(result.accounts.map((a) => [a.id, a.plan, a.capacityPlan, a.windows.length])).toEqual([
+      ['mac:anthropic', 'Pro', 'pro', 1],
+    ]);
   });
 
   it('keeps the previous cards of a provider whose pool read failed for another reason', async () => {

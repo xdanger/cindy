@@ -2,6 +2,12 @@ import { useEffect, useState } from 'react';
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@cindy/maker-shared';
 import { api } from './api';
 import { isLivePrEntry, mergePrEntries, mergedPrKeys, sortPrEntries, type ThreadPrEntry } from './prStatus';
+import {
+  arePrReadsUnsupported,
+  notePrReadFailure,
+  onPrReadSupportReset,
+  prReadLinkEpoch,
+} from './prReadSupport';
 import { threadPrCache } from './threadPrStatusCache';
 
 /** The computer answers status reads from a cache of about a minute; asking sooner returns the same. */
@@ -40,6 +46,7 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
   const pending = inflight.get(threadId);
   if (pending) return pending;
   const startedIn = threadPrCache.generation;
+  const linkEpoch = prReadLinkEpoch(threadId);
   const aborter = new AbortController();
   aborters.set(threadId, aborter);
   const read = api
@@ -60,7 +67,10 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
       return true;
     })
     // The computer is away or too old to answer: keep what is shown and ask again at the next cue.
-    .catch(() => false)
+    .catch((error: unknown) => {
+      if (startedIn === threadPrCache.generation) notePrReadFailure(threadId, 'status', error, linkEpoch);
+      return false;
+    })
     .finally(() => {
       if (inflight.get(threadId) === read) inflight.delete(threadId);
       if (aborters.get(threadId) === aborter) aborters.delete(threadId);
@@ -125,12 +135,14 @@ export function useThreadPrStatus({
       // An answer already on its way may have been asked before the cue: let it land, then ask again.
       if (afterCue) await inflight.get(threadId);
       if (disposed || startedIn !== threadPrCache.generation) return;
+      if (arePrReadsUnsupported(threadId, 'status')) return;
       if (document.hidden) {
         cueWaiting = true;
         return;
       }
       const learned = await readThreadPrStatus(threadId, !afterCue);
       if (disposed || startedIn !== threadPrCache.generation) return;
+      if (arePrReadsUnsupported(threadId, 'status')) return;
       if (document.hidden) {
         // Cut short by the page being hidden, or answered into a hidden page: look again on return.
         cueWaiting = true;
@@ -173,8 +185,10 @@ export function useThreadPrStatus({
     start();
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('focus', resume);
+    const stopWatchingSupport = onPrReadSupportReset(threadId, start);
     return () => {
       disposed = true;
+      stopWatchingSupport();
       clearTimer();
       const left = (watchers.get(threadId) ?? 1) - 1;
       if (left > 0) {

@@ -204,6 +204,8 @@ import { phoneDiagnosticRequests, type PhoneDiagnosticSnapshot } from '../phone-
 import { CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1, isScopedPeer } from '@cindy/device-link';
 import { controllerHasTopic, controllerSupports } from '../device-link/subscriptions.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
+import { watchNetworkChanges } from '../device-link/networkChanges.js';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
 import { getControllerName, getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
@@ -15893,6 +15895,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     deviceName: getLocalDeviceDisplayName,
     log,
+    watchConnectivity: (onChange) => {
+      const stopNetworkWatch = watchNetworkChanges(onChange);
+      const stopResumeWatch = onPowerMonitorEvent('resume', onChange);
+      return () => { stopNetworkWatch(); stopResumeWatch(); };
+    },
   };
   botGroupChatServiceHolder = withBotGroupUiMock(withChatServer(createBotGroupChatService(botGroupChatDeps), botGroupChatDeps), botGroupChatDeps);
   unsubscribeCompanionCloudBroadcast?.();
@@ -16277,6 +16284,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (deviceId !== undefined && deviceId !== null && (typeof deviceId !== 'string' || deviceId.length > 200))
       throwIpcError('INVALID_PARAMS', 'Invalid deviceId');
     return companionAvatarCache.resolve({ avatar, deviceId: typeof deviceId === 'string' ? deviceId : null, fetch: fetch === true });
+  });
+  ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_SET_SYNC, async (event, botId: unknown, enabled: unknown, options: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const id = companionBotId(botId);
+    if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled required');
+    const clearCloud = !!options && typeof options === 'object' && (options as { clearCloud?: unknown }).clearCloud === true;
+    currentCompanionHomes();
+    return (await activeCompanionCloud()?.setCloudSync(id, enabled, clearCloud ? { clearCloud } : {})) ?? companionNotEnabled;
   });
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_HOME_CHOICES, async (event, botId: unknown) => {
     assertTrustedAppRendererEvent(event);

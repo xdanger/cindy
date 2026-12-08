@@ -34,11 +34,14 @@ import { messageContentToPreview } from '@cindy/maker-shared/message-normalize';
 import { isContentToolFailureLike, isToolResultFailureLike } from '@cindy/maker-shared/message-presentation';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import {
+  answeredAsyncQuestionRequestId,
   classifyAskUserCard,
   normalizeAskQuestionResponder,
   normalizeAskQuestions,
   normalizeAskSkippedKeys,
+  placeAnsweredAsyncQuestionsAtReplies,
   type AskUserCardClassification,
+  type AsyncQuestionPlacementRole,
 } from '@cindy/maker-shared/interaction';
 import {
   extractPayloadToolResultFiles,
@@ -219,6 +222,9 @@ export type TranscriptItem =
       kind: 'ask_user';
       key: string;
       requestId?: string;
+      answerClientId?: string;
+      answerText?: string;
+      images?: TranscriptUserImage[];
       classification: AskUserCardClassification;
     }
   | {
@@ -910,10 +916,14 @@ type FlatEvent =
     }
   | { kind: 'error'; key: string; text: string; timestampMs?: number; clock?: TimestampClock }
   | { kind: 'task_move'; key: string; divider: TaskMoveDivider; timestampMs?: number; clock?: TimestampClock }
+  | { kind: 'answer_reply'; key: string; timestampMs?: number; clock?: TimestampClock }
   | {
       kind: 'ask_user';
       key: string;
       requestId?: string;
+      answerClientId?: string;
+      answerText?: string;
+      images?: TranscriptUserImage[];
       classification: AskUserCardClassification;
       timestampMs?: number;
       clock?: TimestampClock;
@@ -1467,6 +1477,50 @@ function aggregateRoundTurnUsage(
   };
 }
 
+function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[]): {
+  ordered: readonly RawMessage[];
+  pairedReplies: ReadonlySet<RawMessage>;
+  replyClientIdByRequestId: ReadonlyMap<string, string>;
+} {
+  const fullyShownRequestIds = new Set<string>();
+  const replies: Array<{ msg: RawMessage; requestId: string }> = [];
+  const roles = new Map<RawMessage, AsyncQuestionPlacementRole>();
+  for (const msg of messages) {
+    let role: AsyncQuestionPlacementRole = null;
+    if (msg.role === 'ask_user') {
+      const content = asRecord(parseContent(msg.content));
+      const requestId = readString(content?.requestId);
+      if (content?.status === 'answered' && requestId) {
+        role = { kind: 'answered-ask', requestId };
+        const card = flattenMessage(msg, 0).find((ev) => ev.kind === 'ask_user');
+        if (card?.kind === 'ask_user' && card.classification.unansweredCount === 0) {
+          fullyShownRequestIds.add(requestId);
+        }
+      }
+    } else if (msg.role === 'user') {
+      const requestId = answeredAsyncQuestionRequestId(msg.clientId);
+      if (requestId) {
+        role = { kind: 'answer-reply', requestId };
+        replies.push({ msg, requestId });
+      }
+    }
+    if (role) roles.set(msg, role);
+  }
+  const pairedReplies = new Set<RawMessage>();
+  const replyClientIdByRequestId = new Map<string, string>();
+  for (const { msg, requestId } of replies) {
+    if (!fullyShownRequestIds.has(requestId)) continue;
+    pairedReplies.add(msg);
+    if (!replyClientIdByRequestId.has(requestId)) replyClientIdByRequestId.set(requestId, msg.clientId as string);
+  }
+  const ordered = placeAnsweredAsyncQuestionsAtReplies(
+    messages,
+    (msg) => roles.get(msg) ?? null,
+    (ask, reply) => (reply?.createdAt !== undefined ? { ...ask, createdAt: reply.createdAt } : ask),
+  );
+  return { ordered, pairedReplies, replyClientIdByRequestId };
+}
+
 function flattenMessage(
   msg: RawMessage,
   idx: number,
@@ -1704,11 +1758,14 @@ function flattenMessage(
       answeredBy,
     });
     if (classification.items.length === 0) return [];
+    const images =
+      rawStatus === 'answered' && classification.unansweredCount === 0 ? parseTranscriptUserImages(obj.images) : [];
     return [
       {
         kind: 'ask_user',
         key,
         ...(requestId ? { requestId } : {}),
+        ...(images.length > 0 ? { images } : {}),
         classification,
       },
     ];
@@ -1901,7 +1958,9 @@ export function buildTranscriptItems(
   let hasUserTurnBoundary = false;
   let roundUsageSegments: TranscriptTurnUsage[] = [];
 
-  messages.forEach((msg, idx) => {
+  const { ordered, pairedReplies, replyClientIdByRequestId } = placeAnsweredQuestionsAtReplies(messages);
+  const replyTextByRequestId = new Map<string, string>();
+  ordered.forEach((msg, idx) => {
     const ts = parseMessageTimestamp(msg.createdAt) ?? undefined;
     const msgClientId =
       typeof msg.clientId === 'string' && msg.clientId.trim() ? msg.clientId.trim() : undefined;
@@ -1917,7 +1976,17 @@ export function buildTranscriptItems(
         effectiveMsgUsage = aggregateRoundTurnUsage(roundUsageSegments, rawMsgUsage);
       }
     }
-    const events = flattenMessage(msg, idx, options?.pendingInteractionIds);
+    const pairedReplyRequestId = pairedReplies.has(msg) ? answeredAsyncQuestionRequestId(msg.clientId) : null;
+    let events: FlatEvent[];
+    if (pairedReplyRequestId) {
+      const replyText = flattenMessage(msg, idx).find((ev) => ev.kind === 'user')?.text;
+      if (replyText && !replyTextByRequestId.has(pairedReplyRequestId)) {
+        replyTextByRequestId.set(pairedReplyRequestId, replyText);
+      }
+      events = [{ kind: 'answer_reply', key: msg.id || msg.clientId || `msg-${idx}` }];
+    } else {
+      events = flattenMessage(msg, idx, options?.pendingInteractionIds);
+    }
     let lastAssistantEvent: Extract<FlatEvent, { kind: 'assistant' }> | null = null;
     for (const ev of events) {
       if (ts !== undefined) {
@@ -1926,10 +1995,17 @@ export function buildTranscriptItems(
       } else if (ev.kind === 'thinking' && ev.finishedAtMs !== undefined) {
         ev.clock = 'host';
       }
-      if (ev.kind === 'user') {
-        if (msgClientId) ev.clientId = msgClientId;
-        const delivery = readString(asRecord(msg.agentMeta)?.delivery) ?? undefined;
-        if (delivery) ev.delivery = delivery;
+      if (ev.kind === 'ask_user') {
+        const answerClientId = ev.requestId ? replyClientIdByRequestId.get(ev.requestId) : undefined;
+        if (answerClientId) ev.answerClientId = answerClientId;
+        const answerText = ev.requestId ? replyTextByRequestId.get(ev.requestId) : undefined;
+        if (answerText) ev.answerText = answerText;
+      } else if (ev.kind === 'user' || ev.kind === 'answer_reply') {
+        if (ev.kind === 'user') {
+          if (msgClientId) ev.clientId = msgClientId;
+          const delivery = readString(asRecord(msg.agentMeta)?.delivery) ?? undefined;
+          if (delivery) ev.delivery = delivery;
+        }
         persistedToolByIdSinceUser.clear();
         persistedToolsBySigSinceUser.clear();
         persistedThinkingByIdSinceUser.clear();
@@ -2530,6 +2606,11 @@ export function buildTranscriptItems(
       items.push({ kind: 'task_move', key: ev.key, divider: ev.divider });
       continue;
     }
+    if (ev.kind === 'answer_reply') {
+      flushGroup({ settle: true });
+      lastToolStep = null;
+      continue;
+    }
     if (ev.kind === 'ask_user') {
       flushGroup({ settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
       lastToolStep = null;
@@ -2537,6 +2618,9 @@ export function buildTranscriptItems(
         kind: 'ask_user',
         key: ev.key,
         ...(ev.requestId ? { requestId: ev.requestId } : {}),
+        ...(ev.answerClientId ? { answerClientId: ev.answerClientId } : {}),
+        ...(ev.answerText ? { answerText: ev.answerText } : {}),
+        ...(ev.images ? { images: ev.images } : {}),
         classification: ev.classification,
       });
       continue;
