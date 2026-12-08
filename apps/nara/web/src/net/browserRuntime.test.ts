@@ -7892,6 +7892,56 @@ describe('resend reply listing an input that already ran', () => {
   });
 });
 
+describe('resend reply when history cannot be read', () => {
+  it('stays uncertain instead of reporting the input as not sent', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's-1', agentKind: 'claude-code', workingDir: '/w' };
+      if (channel === 'maker:input:enqueue') {
+        return {
+          sessionId: 's-1',
+          pendingQueue: [],
+          unsentInputs: [{ generation: 'gen-1', item: { clientId: 'c-1', text: 'hello' } }],
+        };
+      }
+      if (channel === 'local-db:messages:around-client-id') throw new Error('[NOT_CONNECTED] link closed');
+      return null;
+    });
+    try {
+      await expect(
+        runtime.sendMessage('dev-1::s-1', 'hello', 'send', [], { clientId: 'c-1' }),
+      ).rejects.toMatchObject({ code: 'DELIVERY_UNCONFIRMED', uncertainDelivery: true });
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('reports not sent when history says the input is missing', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's-1', agentKind: 'claude-code', workingDir: '/w' };
+      if (channel === 'maker:input:enqueue') {
+        return {
+          sessionId: 's-1',
+          pendingQueue: [],
+          unsentInputs: [{ generation: 'gen-1', item: { clientId: 'c-1', text: 'hello' } }],
+        };
+      }
+      if (channel === 'local-db:messages:around-client-id') {
+        throw Object.assign(new Error('[NOT_FOUND] message not found'), { code: 'NOT_FOUND' });
+      }
+      return null;
+    });
+    try {
+      await expect(
+        runtime.sendMessage('dev-1::s-1', 'hello', 'send', [], { clientId: 'c-1' }),
+      ).rejects.toMatchObject({ code: INPUT_RETAINED_UNSENT_ERROR_CODE });
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
 describe('mutateUnsentInput after Stop', () => {
   it('drops a retry that has not reached the computer when the task is stopped', async () => {
     const runtime = new BrowserNaraRuntime();

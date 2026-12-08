@@ -8380,11 +8380,17 @@ export class BrowserNaraRuntime {
             [parsed.sessionId, queued.clientId, { radius: 0 }],
           );
           inHistory = unwrapMessages(around).some((m) => m.clientId === queued.clientId);
-        } catch {
-          throw Object.assign(new Error('Send could not be confirmed'), {
-            code: 'TIMEOUT',
-            uncertainDelivery: true,
-          });
+        } catch (lookupErr) {
+          const notFound =
+            (lookupErr as { code?: unknown } | null)?.code === 'NOT_FOUND' ||
+            /\bNOT_FOUND\b/.test(lookupErr instanceof Error ? lookupErr.message : String(lookupErr));
+          if (!notFound) {
+            throw Object.assign(new Error('Send could not be confirmed'), {
+              code: 'DELIVERY_UNCONFIRMED',
+              uncertainDelivery: true,
+            });
+          }
+          inHistory = false;
         }
         if (inHistory || this.isQueuedInLiveState(threadId, queued.clientId)) {
           return this.liveThreads.getSnapshot(threadId)?.inputProjection ?? null;
