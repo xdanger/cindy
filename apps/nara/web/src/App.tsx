@@ -186,6 +186,12 @@ import {
   removeDeletedMessages,
   unwrapMessages,
 } from './messageOrder';
+import {
+  hasMessageAfterBoundary,
+  historyAfterBoundary,
+  sideChatCreatedAtOf,
+  sideChatHistoryBoundary,
+} from './sideChatHistory';
 import { HomeView } from './components/HomeView';
 import {
   COLOR_BLIND_STORAGE_KEY,
@@ -617,6 +623,7 @@ function synthesizeDeepLinkThread(
         : null,
     orcaRemoteLead: parseOrcaRemoteLead(session?.orcaRemoteLead),
     taskMove: parseThreadTaskMove(session?.taskMove),
+    sideChatCreatedAt: sideChatCreatedAtOf(session),
     status,
     pinned: Boolean(session?.pinned),
     running: false,
@@ -910,6 +917,15 @@ export function App() {
     clearAwaitingTurnStart();
   }, [clearAwaitingTurnStart]);
 
+  const sideChatCreatedAtByThreadRef = useRef(new Map<string, number>());
+  const rememberSideChatCreatedAt = useCallback(
+    (threadId: string, session: Record<string, unknown> | null | undefined): number | undefined => {
+      const createdAt = sideChatCreatedAtOf(session);
+      if (createdAt !== undefined) sideChatCreatedAtByThreadRef.current.set(threadId, createdAt);
+      return createdAt;
+    },
+    [],
+  );
   const applySessionModelFieldsToThread = useCallback(
     (
       targetThreadId: string,
@@ -932,7 +948,8 @@ export function App() {
         'taskMove',
       ] as const;
       const presentFields = modelFields.filter((field) => field in patch);
-      if (presentFields.length === 0) return;
+      const sideChatCreatedAt = rememberSideChatCreatedAt(targetThreadId, patch);
+      if (presentFields.length === 0 && sideChatCreatedAt === undefined) return;
 
       let fieldRevs = sessionModelFieldRevRef.current.get(targetThreadId);
       if (opts?.authoritative) {
@@ -1046,6 +1063,10 @@ export function App() {
             changed = true;
           }
         }
+        if (sideChatCreatedAt !== undefined && next.sideChatCreatedAt !== sideChatCreatedAt) {
+          next.sideChatCreatedAt = sideChatCreatedAt;
+          changed = true;
+        }
         return changed ? next : t;
       };
       // Synchronously update refs so queued model switches drained before React commits
@@ -1068,7 +1089,7 @@ export function App() {
       });
       setDeepLinkThread((prev) => (prev ? patchThread(prev) : prev));
     },
-    [],
+    [rememberSideChatCreatedAt],
   );
 
   const markInputProjectionTurnIdle = useCallback((targetThreadId: string) => {
@@ -1244,6 +1265,7 @@ export function App() {
       deepLinkInFlightRef.current.clear();
       deepLinkFailedKeyRef.current.clear();
       deepLinkCacheCheckedRef.current.clear();
+      sideChatCreatedAtByThreadRef.current.clear();
     }
     // Only retire shared SW notifications when an established signed-in account is actually left.
     if (prevScope && prevScope !== authScopeKey) {
@@ -1994,7 +2016,18 @@ export function App() {
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
   }, []);
-  const hasRenderedMessages = messages.length > 0;
+  const hasRenderedMessages = useMemo(() => {
+    if (messages.length === 0) return false;
+    const viewed = activeThreadId
+      ? (threads.find((t) => t.id === activeThreadId) ??
+        (deepLinkThread?.id === activeThreadId ? deepLinkThread : null) ??
+        { id: activeThreadId })
+      : null;
+    return hasMessageAfterBoundary(
+      messages,
+      sideChatHistoryBoundary(viewed, sideChatCreatedAtByThreadRef.current),
+    );
+  }, [messages, activeThreadId, threads, deepLinkThread]);
   // A drawer, modal or overlay on top of the chat means the user is not reading it.
   const chatCovered =
     (isMobile && mobileDrawerOpen) ||
@@ -3212,6 +3245,10 @@ export function App() {
         (activeThreadRef.current?.id === targetThreadId ? activeThreadRef.current : null) ??
         threadsRef.current.find((t) => t.id === targetThreadId) ??
         (deepLinkThreadRef.current?.id === targetThreadId ? deepLinkThreadRef.current : null);
+      const sideChatBoundary = sideChatHistoryBoundary(activeT, sideChatCreatedAtByThreadRef.current);
+      if (historyAfterBoundary(messagesRef.current, sideChatBoundary).reachedBoundary) {
+        return { loadedCount: 0, hasMoreOlder: false };
+      }
       // Standby windows proxy `loadOlderThreadMessages` through the leader via TabSyncHub,
       // so remote pagination depends on shared connection + runner availability, not leadership.
       const canHitRemote =
@@ -3263,7 +3300,8 @@ export function App() {
         }
         return {
           loadedCount: addedCount,
-          hasMoreOlder: nextHasMore,
+          hasMoreOlder:
+            nextHasMore && !historyAfterBoundary(merged, sideChatBoundary).reachedBoundary,
         };
       } catch (err) {
         if (activeThreadIdRef.current === targetThreadId && olderLoadSeqRef.current === loadSeq) {
@@ -3293,7 +3331,12 @@ export function App() {
     ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }> => {
       const targetThreadId = activeThreadIdRef.current;
       if (!targetThreadId) return { messages: [], complete: true, nextCursor: null };
-      return api.loadThreadWorkDetails(targetThreadId, ref, opts);
+      const page = await api.loadThreadWorkDetails(targetThreadId, ref, opts);
+      const boundary = sideChatHistoryBoundary(
+        activeThreadRef.current?.id === targetThreadId ? activeThreadRef.current : null,
+        sideChatCreatedAtByThreadRef.current,
+      );
+      return { ...page, messages: historyAfterBoundary(page.messages, boundary).messages };
     },
     [],
   );
@@ -3404,6 +3447,7 @@ export function App() {
                 readStartedAtRev: 0,
               });
             }
+            rememberSideChatCreatedAt(thread.id, memCached.session);
             const unwrappedCached = unwrapMessages(memCached.messages);
             const cachedMsgs = mergeMessagesWithPendingCreation(unwrappedCached, pendingForThread);
             const cachedHasMore =
@@ -3668,6 +3712,7 @@ export function App() {
       applySessionModelFieldsToThread,
       loadMessagesForThread,
       navigate,
+      rememberSideChatCreatedAt,
       resetInputProjection,
       resetOlderMessagesState,
       subscribeActiveThread,
@@ -5312,6 +5357,14 @@ export function App() {
   );
   const activeThread = activeThreadId ? threadById.get(activeThreadId) ?? null : null;
   activeThreadRef.current = activeThread;
+  const activeSideChatBoundary = sideChatHistoryBoundary(
+    activeThread,
+    sideChatCreatedAtByThreadRef.current,
+  );
+  const visibleHistory = useMemo(
+    () => historyAfterBoundary(messages, activeSideChatBoundary),
+    [messages, activeSideChatBoundary],
+  );
   const primaryThreadUrlAnchorContext = useMemo<ThreadUrlAnchorContext | undefined>(() => {
     if (
       !activeThread ||
@@ -8798,7 +8851,7 @@ export function App() {
                   featureTabs={activeThreadTabsState.tabs}
                   activeTabId={activeThreadTabId}
                   activeThread={activeThread}
-                  messages={messages}
+                  messages={visibleHistory.messages}
                   streaming={streaming}
                   pendingInteractions={pendingInteractions}
                   pendingInteractionsKnown={pendingInteractionsKnown}
@@ -8809,7 +8862,7 @@ export function App() {
                   modelRetry={liveModelRetry?.threadId === activeThread.id ? liveModelRetry.progress : null}
                   awaitingTurnStart={awaitingTurnStart}
                   loadingMessages={loadingMessages}
-                  hasMoreOlder={hasMoreOlderMessages}
+                  hasMoreOlder={hasMoreOlderMessages && !visibleHistory.reachedBoundary}
                   loadingOlder={loadingOlderMessages}
                   canLoadOlderRemote={
                     controller?.status === 'online' && activeThread.executorOnline

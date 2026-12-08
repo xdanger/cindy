@@ -2529,6 +2529,50 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(agg.getCachedThread('dev-1::lead-1')?.orcaRole).toBe('lead');
   });
 
+  it('records the follow-up history cutoff only from a host creation time', async () => {
+    const controller = {
+      listDevices: vi.fn(async () => [makeRunner('dev-1', 'Mac Studio')]),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            {
+              id: 'follow-up',
+              title: 'Follow-up',
+              source: 'desktop',
+              sideChatPromoted: true,
+              updatedAt: 9_000_000_000_000,
+              createdAt: 8_000_000_000_000,
+            },
+            {
+              id: 'follow-up-undated',
+              title: 'Undated follow-up',
+              source: 'desktop',
+              sideChatPromoted: true,
+              updatedAt: 9_000_000_000_000,
+            },
+            {
+              id: 'ordinary',
+              title: 'Ordinary',
+              source: 'desktop',
+              updatedAt: 9_000_000_000_000,
+              createdAt: 8_000_000_000_000,
+            },
+          ];
+        }
+        return [];
+      }),
+    };
+    const agg = new BrowserThreadAggregator(controller);
+    const res = await agg.syncAll('active', 80);
+    const byId = (id: string) => res.threads.find((t) => t.sessionId === id);
+    expect(byId('follow-up')?.sideChatCreatedAt).toBe(8_000_000_000_000);
+    expect(byId('follow-up-undated')?.createdAt).toBe(9_000_000_000_000);
+    expect(byId('follow-up-undated')?.sideChatCreatedAt).toBeUndefined();
+    expect(byId('ordinary')?.sideChatCreatedAt).toBeUndefined();
+  });
+
   // Basis: Production 2026-12-05T21:23:34.740Z SYNC_LINK_CLOSED (93625b1dfa, hidden Chrome leader,
   // heartbeat:30s, durationMs=187763): when OS sleep occurs while `listDevices()` is in flight,
   // `suspendWakeEpoch` advances before the per-runner loop baselines `suspendEpochBeforeOp`,
