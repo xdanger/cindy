@@ -2500,6 +2500,12 @@ export class BrowserNaraRuntime {
         );
       case 'archiveOrcaWorker':
         return this.archiveOrcaWorker(args[0] as string, args[1] as string);
+      case 'listBackgroundCommands':
+        return this.listBackgroundCommands(args[0] as string);
+      case 'readBackgroundCommandOutput':
+        return this.readBackgroundCommandOutput(args[0] as string, args[1] as string);
+      case 'stopBackgroundCommand':
+        return this.stopBackgroundCommand(args[0] as string, args[1] as string);
       case 'getMessagesAroundClientId':
         return this.getMessagesAroundClientId(
           args[0] as string,
@@ -10196,6 +10202,30 @@ export class BrowserNaraRuntime {
         this.emit({ type: 'threads-changed', data: { reason: 'orca-worker-archive', threadId: leadThreadId } });
       }
     }, { timeoutMs: ORCA_WORKER_ARCHIVE_RPC_TIMEOUT_MS });
+  }
+
+  async listBackgroundCommands(threadId: string): Promise<unknown> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    return this.runOrProxy('listBackgroundCommands', [threadId], () =>
+      this.controller.invoke(parsed.executorId, 'maker:session-background-tasks:list', [parsed.sessionId]),
+    );
+  }
+
+  async readBackgroundCommandOutput(threadId: string, taskId: string): Promise<unknown> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    return this.runOrProxy('readBackgroundCommandOutput', [threadId, taskId], () =>
+      this.controller.invoke(parsed.executorId, 'maker:background-task:output-tail', [parsed.sessionId, taskId]),
+    );
+  }
+
+  async stopBackgroundCommand(threadId: string, taskId: string): Promise<void> {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    return this.runOrProxy('stopBackgroundCommand', [threadId, taskId], async () => {
+      await this.controller.invoke(parsed.executorId, 'maker:agent-task:stop', [parsed.sessionId, taskId]);
+    });
   }
 }
 

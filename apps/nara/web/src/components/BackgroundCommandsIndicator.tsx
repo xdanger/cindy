@@ -1,0 +1,425 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, Server, Square, SquareTerminal } from 'lucide-react';
+import { api } from '../api';
+import {
+  BACKGROUND_COMMAND_OUTPUT_POLL_MS,
+  BackgroundCommandsSync,
+  backgroundCommandOutputMessageKey,
+  backgroundCommandStopErrorKey,
+  backgroundCommandsIndicatorVisible,
+  isBackgroundCommandChannelMissing,
+  lastOutputLine,
+  normalizeBackgroundCommandOutput,
+  outputTailLines,
+  resolveBackgroundCommandSource,
+  sameBackgroundCommands,
+  type BackgroundCommand,
+  type BackgroundCommandOutput,
+} from '../backgroundCommands';
+import { useI18n, type MessageKey } from '../i18n';
+import { formatActivityDuration } from '../transcriptModel';
+import type { RawMessage } from '../types';
+import { isImeComposing } from './ComposerPickers';
+
+const unsupportedExecutors = new Set<string>();
+const outdatedOutputExecutors = new Set<string>();
+const EMPTY: BackgroundCommand[] = [];
+
+function executorOf(threadId: string): string {
+  const sep = threadId.indexOf('::');
+  return sep > 0 ? threadId.slice(0, sep) : threadId;
+}
+
+function useDocumentVisible(): boolean {
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || !document.hidden);
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const update = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
+  return visible;
+}
+
+export function useBackgroundCommands(
+  threadId: string,
+  enabled: boolean,
+): {
+  commands: BackgroundCommand[];
+  supported: boolean;
+  removeCommand: (taskId: string) => void;
+} {
+  const executorId = executorOf(threadId);
+  const documentVisible = useDocumentVisible();
+  const [supported, setSupported] = useState(() => !unsupportedExecutors.has(executorId));
+  const [state, setState] = useState<{ threadId: string; commands: BackgroundCommand[] }>({
+    threadId,
+    commands: EMPTY,
+  });
+  const syncRef = useRef<BackgroundCommandsSync | null>(null);
+
+  useEffect(() => {
+    setSupported(!unsupportedExecutors.has(executorId));
+    const sync = new BackgroundCommandsSync({
+      load: () => api.listBackgroundCommands(threadId),
+      onCommands: (commands) =>
+        setState((prev) =>
+          prev.threadId === threadId && sameBackgroundCommands(prev.commands, commands)
+            ? prev
+            : { threadId, commands },
+        ),
+      onUnsupported: () => {
+        unsupportedExecutors.add(executorId);
+        setSupported(false);
+      },
+    });
+    syncRef.current = sync;
+    const unsubscribe = api.subscribeEvents((event) => {
+      if (event.type !== 'remote-push' || !event.data || typeof event.data !== 'object') return;
+      const push = event.data as { deviceId?: unknown; channel?: unknown; payload?: unknown };
+      if (push.channel !== 'maker:event' || push.deviceId !== executorId) return;
+      const payload = push.payload as { sessionId?: unknown; event?: { type?: unknown } } | null;
+      if (!payload || `${executorId}::${String(payload.sessionId)}` !== threadId) return;
+      if (payload.event?.type === 'agent_task_update') sync.notifyChanged();
+    });
+    return () => {
+      unsubscribe();
+      sync.dispose();
+      if (syncRef.current === sync) syncRef.current = null;
+    };
+  }, [threadId, executorId]);
+
+  const active = enabled && documentVisible && supported;
+  useEffect(() => {
+    syncRef.current?.setActive(active);
+  }, [active, threadId]);
+
+  const removeCommand = useCallback(
+    (taskId: string) => {
+      setState((prev) =>
+        prev.threadId === threadId
+          ? { threadId, commands: prev.commands.filter((cmd) => cmd.taskId !== taskId) }
+          : prev,
+      );
+      syncRef.current?.notifyChanged();
+    },
+    [threadId],
+  );
+
+  return {
+    commands: active && state.threadId === threadId ? state.commands : EMPTY,
+    supported,
+    removeCommand,
+  };
+}
+
+export function useBackgroundCommandOutput(
+  threadId: string,
+  taskId: string,
+  poll: boolean,
+): BackgroundCommandOutput | undefined {
+  const executorId = executorOf(threadId);
+  const documentVisible = useDocumentVisible();
+  const [output, setOutput] = useState<BackgroundCommandOutput | undefined>(() =>
+    outdatedOutputExecutors.has(executorId) ? { ok: false, reason: 'outdated' } : undefined,
+  );
+  const readOnceRef = useRef(false);
+
+  useEffect(() => {
+    if (!documentVisible || outdatedOutputExecutors.has(executorId)) return;
+    if (!poll && readOnceRef.current) return;
+    let disposed = false;
+    let inFlight = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const read = () => {
+      if (inFlight) return;
+      inFlight = true;
+      api
+        .readBackgroundCommandOutput(threadId, taskId)
+        .then((raw) => {
+          if (disposed) return;
+          readOnceRef.current = true;
+          setOutput(normalizeBackgroundCommandOutput(raw, Date.now()));
+        })
+        .catch((err: unknown) => {
+          if (disposed) return;
+          readOnceRef.current = true;
+          if (isBackgroundCommandChannelMissing(err)) {
+            outdatedOutputExecutors.add(executorId);
+            if (timer !== null) clearInterval(timer);
+            timer = null;
+            setOutput({ ok: false, reason: 'outdated' });
+            return;
+          }
+          setOutput((prev) => prev ?? { ok: false, reason: 'unavailable' });
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    read();
+    if (poll) timer = setInterval(read, BACKGROUND_COMMAND_OUTPUT_POLL_MS);
+    return () => {
+      disposed = true;
+      if (timer !== null) clearInterval(timer);
+    };
+  }, [threadId, taskId, executorId, poll, documentVisible]);
+
+  return output;
+}
+
+function useSecondTicker(running: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  return now;
+}
+
+function OutputTail({ text }: { text: string }) {
+  const ref = useRef<HTMLPreElement | null>(null);
+  const pinnedRef = useRef(true);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && pinnedRef.current) el.scrollTop = el.scrollHeight;
+  }, [text]);
+  return (
+    <pre
+      ref={ref}
+      className="nara-bgcmd-output"
+      tabIndex={0}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+      }}
+    >
+      {text}
+    </pre>
+  );
+}
+
+function BackgroundCommandRow({
+  threadId,
+  command,
+  messages,
+  now,
+  canStop,
+  expanded,
+  onToggle,
+  onStopped,
+}: {
+  threadId: string;
+  command: BackgroundCommand;
+  messages: readonly RawMessage[];
+  now: number;
+  canStop: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+  onStopped: (taskId: string) => void;
+}) {
+  const { t, locale } = useI18n();
+  const output = useBackgroundCommandOutput(threadId, command.taskId, expanded);
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState<MessageKey | null>(null);
+  const source = useMemo(
+    () => resolveBackgroundCommandSource(messages, command.toolUseId),
+    [messages, command.toolUseId],
+  );
+  const commandText = source.command ?? command.title ?? '';
+  const title = command.title ?? source.command ?? t('thread.bgCommands.title');
+  const tooltip = source.command && source.command !== title ? `${title}\n${source.command}` : title;
+  const last = output?.ok ? lastOutputLine(output.text) : undefined;
+  const lines = output?.ok ? outputTailLines(output.text) : [];
+  const KindIcon = command.service ? Server : SquareTerminal;
+  const outputId = `nara-bgcmd-output-${command.taskId}`;
+
+  const stop = () => {
+    if (stopping) return;
+    setStopping(true);
+    setStopError(null);
+    api
+      .stopBackgroundCommand(threadId, command.taskId)
+      .then(() => onStopped(command.taskId))
+      .catch((err: unknown) => setStopError(backgroundCommandStopErrorKey(err)))
+      .finally(() => setStopping(false));
+  };
+
+  return (
+    <li className={`nara-bgcmd-row ${expanded ? 'is-expanded' : ''} ${stopping ? 'is-stopping' : ''}`}>
+      <div className="nara-bgcmd-row-head">
+        <KindIcon size={13} className="nara-bgcmd-kind" aria-hidden="true" />
+        <button
+          type="button"
+          className="nara-bgcmd-row-title"
+          onClick={onToggle}
+          title={tooltip}
+          aria-expanded={expanded}
+          aria-controls={outputId}
+          aria-label={`${title} · ${t(expanded ? 'thread.bgCommands.hideOutput' : 'thread.bgCommands.showOutput')}`}
+        >
+          <span className="nara-bgcmd-row-name">{title}</span>
+          <ChevronDown size={12} className="nara-bgcmd-chevron" aria-hidden="true" />
+        </button>
+        {canStop && (
+          <button
+            type="button"
+            className="nara-bgcmd-stop"
+            onClick={stop}
+            aria-disabled={stopping || undefined}
+            title={t(stopping ? 'thread.bgCommands.stopping' : 'thread.bgCommands.stop')}
+            aria-label={t(stopping ? 'thread.bgCommands.stopping' : 'thread.bgCommands.stop')}
+          >
+            <Square size={10} fill="currentColor" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      <div className="nara-bgcmd-row-meta">
+        {command.service && <span>{t('thread.bgCommands.service')}</span>}
+        {command.service && source.startedAtMs !== undefined && <span aria-hidden="true">·</span>}
+        {source.startedAtMs !== undefined && (
+          <span className="nara-bgcmd-elapsed">
+            {t('thread.bgCommands.runningFor', {
+              duration: formatActivityDuration(Math.max(0, now - source.startedAtMs), locale),
+            })}
+          </span>
+        )}
+      </div>
+      {!expanded && last && (
+        <div className="nara-bgcmd-last" title={last}>
+          {last}
+        </div>
+      )}
+      {stopError && (
+        <div className="nara-bgcmd-error" role="alert">
+          {t(stopError)}
+        </div>
+      )}
+      {expanded && (
+        <div className="nara-bgcmd-detail" id={outputId}>
+          {commandText && commandText !== title && (
+            <div className="nara-bgcmd-command" title={commandText}>
+              {commandText}
+            </div>
+          )}
+          {output === undefined ? null : output.ok ? (
+            lines.length > 0 ? (
+              <OutputTail text={lines.join('\n')} />
+            ) : (
+              <div className="nara-bgcmd-note">{t('thread.bgCommands.noOutput')}</div>
+            )
+          ) : (
+            <div className="nara-bgcmd-note">{t(backgroundCommandOutputMessageKey(output))}</div>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+export function BackgroundCommandsIndicator({
+  threadId,
+  executorOnline,
+  messages,
+  canStop,
+  visible,
+  compact = false,
+}: {
+  threadId: string;
+  executorOnline: boolean;
+  messages: readonly RawMessage[];
+  canStop: boolean;
+  visible: boolean;
+  compact?: boolean;
+}) {
+  const { t, tp } = useI18n();
+  const { commands, supported, removeCommand } = useBackgroundCommands(
+    threadId,
+    visible && executorOnline,
+  );
+  const shown = backgroundCommandsIndicatorVisible({ supported, executorOnline, commands });
+  const [open, setOpen] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const now = useSecondTicker(open && shown);
+
+  useEffect(() => {
+    setOpen(false);
+    setExpandedId(null);
+  }, [threadId]);
+
+  useEffect(() => {
+    if (!shown) setOpen(false);
+  }, [shown]);
+
+  useEffect(() => {
+    if (expandedId && !commands.some((cmd) => cmd.taskId === expandedId)) setExpandedId(null);
+  }, [commands, expandedId]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isImeComposing(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open]);
+
+  if (!shown) return null;
+
+  const label = tp(commands.length, 'thread.bgCommands.countOne', 'thread.bgCommands.count', {
+    count: commands.length,
+  });
+
+  return (
+    <div className="nara-bgcmd-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className={`nara-bgcmd-trigger ${compact ? 'is-compact' : ''} ${open ? 'is-open' : ''}`}
+        onClick={() => setOpen((v) => !v)}
+        title={label}
+        aria-label={label}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+      >
+        <SquareTerminal size={compact ? 15 : 13} className="nara-bgcmd-trigger-icon" aria-hidden="true" />
+        <span className="nara-bgcmd-count">{commands.length}</span>
+      </button>
+      {open && (
+        <div className="nara-bgcmd-popover" role="dialog" aria-label={t('thread.bgCommands.title')}>
+          <div className="nara-bgcmd-pop-head">{label}</div>
+          <ul className="nara-bgcmd-list">
+            {commands.map((command) => (
+              <BackgroundCommandRow
+                key={command.taskId}
+                threadId={threadId}
+                command={command}
+                messages={messages}
+                now={now}
+                canStop={canStop}
+                expanded={expandedId === command.taskId}
+                onToggle={() =>
+                  setExpandedId((current) => (current === command.taskId ? null : command.taskId))
+                }
+                onStopped={removeCommand}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -125,6 +125,7 @@ import type {
 import { ThreadCrystal } from './ThreadCrystal';
 import { ThreadSchedulePopover } from './ThreadSchedulePopover';
 import { DeviceStatusPopover } from './DeviceStatusPopover';
+import { BackgroundCommandsIndicator } from './BackgroundCommandsIndicator';
 import { runnerRouteKind } from './deviceVisuals';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
 import {
@@ -4765,6 +4766,14 @@ export function ThreadView({
             </div>
 
             <div className="nara-mobile-topbar-right">
+              <BackgroundCommandsIndicator
+                threadId={activeThread.id}
+                executorOnline={activeThread.executorOnline}
+                messages={messages}
+                canStop={!taskMoveFence}
+                visible={isChatTabActive && !covered}
+                compact={true}
+              />
               {remoteDesktopAction(true)}
               {headerExtraAction}
               {threadSchedules &&
@@ -4838,6 +4847,13 @@ export function ThreadView({
 
           {/* Quiet right-side context metadata */}
           <div className="nara-tabbar-meta">
+            <BackgroundCommandsIndicator
+              threadId={activeThread.id}
+              executorOnline={activeThread.executorOnline}
+              messages={messages}
+              canStop={!taskMoveFence}
+              visible={isChatTabActive && !covered}
+            />
             {threadSchedules &&
               threadSchedules.length > 0 &&
               onToggleSchedulePause &&
