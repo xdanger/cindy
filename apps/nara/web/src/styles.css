@@ -10768,6 +10768,11 @@ a.nara-pr-pop-check:focus-visible {
   white-space: nowrap;
 }
 
+.nara-model-row-desc.is-wrapping {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .nara-model-row-trailing {
   display: inline-flex;
   align-items: center;

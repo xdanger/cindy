@@ -553,6 +553,7 @@ const ja: MessageCatalog = {
   'modelPicker.harness.plugin': 'プラグイン',
   'modelPicker.permission.default': '標準権限',
   'modelPicker.permission.fullAccess': 'フルアクセス',
+  'modelPicker.unavailableOn': '「{device}」の {provider} は現在使えません。',
 
   // Status Page
   'status.kicker': 'ステータス',
