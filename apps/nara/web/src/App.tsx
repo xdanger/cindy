@@ -165,6 +165,7 @@ import {
   OrcaWorkerArchiveKeptError,
   setThreadArchiveStatus,
 } from './orcaWorkerArchive';
+import { createUnarchiveAfterSend } from './unarchiveAfterSend';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import { useOrcaTeam } from './useOrcaTeam';
 import {
@@ -622,6 +623,7 @@ function synthesizeDeepLinkThread(
         ? session.orcaLeadSessionId.trim()
         : null,
     orcaRemoteLead: parseOrcaRemoteLead(session?.orcaRemoteLead),
+    source: typeof session?.source === 'string' && session.source.trim() ? session.source.trim() : null,
     taskMove: parseThreadTaskMove(session?.taskMove),
     sideChatCreatedAt: sideChatCreatedAtOf(session),
     status,
@@ -7755,6 +7757,18 @@ export function App() {
     [findLatestThread, runningMovePrompt],
   );
 
+  const scheduleThreadsSyncRef = useRef(scheduleThreadsSync);
+  scheduleThreadsSyncRef.current = scheduleThreadsSync;
+  const [unarchiveAfterSend] = useState(() =>
+    createUnarchiveAfterSend({
+      readThread: (threadId) => findLatestThread(threadId),
+      writeActive: (threadId) => api.archiveThread(threadId, 'active').then(() => undefined),
+      onActive: (threadId) => patchThreadInUiState(threadId, (th) => ({ ...th, status: 'active' })),
+      onSettled: (thread) =>
+        scheduleThreadsSyncRef.current('unarchive-after-send', true, [thread.executorId]),
+    }),
+  );
+
   const executeArchiveThread = useCallback(
     async (
       thread: UnifiedThread,
@@ -7762,6 +7776,10 @@ export function App() {
       opts?: { discardWorktreeChanges?: true },
     ) => {
       const targetId = thread.id;
+      const scope = authScopeKeyRef.current;
+      const sessionGen = authSessionGenRef.current;
+      await unarchiveAfterSend.noteUserArchiveChange(targetId);
+      if (authScopeKeyRef.current !== scope || authSessionGenRef.current !== sessionGen) return;
       try {
         await setThreadArchiveStatus(thread, nextStatus, opts, api);
       } catch (err) {
@@ -7813,7 +7831,15 @@ export function App() {
       showToast(t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'));
       scheduleThreadsSync('archive-toggle', true, [thread.executorId]);
     },
-    [activeBuddy, leaveActiveThread, patchThreadInUiState, scheduleThreadsSync, showToast, t],
+    [
+      activeBuddy,
+      leaveActiveThread,
+      patchThreadInUiState,
+      scheduleThreadsSync,
+      showToast,
+      t,
+      unarchiveAfterSend,
+    ],
   );
 
   const describeArchiveFailure = useCallback(
@@ -9018,7 +9044,25 @@ export function App() {
                 const targetId = activeThread.id;
                 const wasInTurn = inTurnRef.current;
                 const revBeforeSend = liveStreamRevisionRef.current;
+                const threadAtSend = activeThread;
+                const archiveRevisionAtSend = unarchiveAfterSend.revisionOf(targetId);
+                const scopeAtSend = authScopeKeyRef.current;
                 const res = await api.sendMessage(targetId, text, mode, attachments, opts);
+                if (
+                  threadAtSend.status === 'archived' &&
+                  statusModeRef.current === 'archived' &&
+                  activeThreadIdRef.current === targetId &&
+                  deepLinkThreadRef.current?.id !== targetId
+                ) {
+                  const pinned = findLatestThread(targetId) ?? threadAtSend;
+                  deepLinkThreadRef.current = pinned;
+                  setDeepLinkThread(pinned);
+                }
+                void unarchiveAfterSend.afterSendAccepted(
+                  threadAtSend,
+                  archiveRevisionAtSend,
+                  () => authScopeKeyRef.current === scopeAtSend,
+                );
                 const liveEventArrivedDuringSend = liveStreamRevisionRef.current !== revBeforeSend;
                 liveStreamRevisionRef.current += 1;
                 const accepted = res.inputProjection
