@@ -743,13 +743,19 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
           blockedURI: 'https://localhost/proxy/diagnostics',
         });
         fn({
+          effectiveDirective: 'script-src',
+          violatedDirective: 'script-src',
+          disposition: 'enforce',
+          blockedURI: 'https://localhost/proxy/diagnostics',
+        });
+        fn({
           effectiveDirective: 'connect-src',
           violatedDirective: 'connect-src',
           disposition: 'enforce',
           blockedURI: 'https://evil.example/secret?token=abc',
         });
       }
-      expect(reporter.getStatus().pendingCount).toBe(1);
+      expect(reporter.getStatus().pendingCount).toBe(2);
       let storedKey: string | null = null;
       for (let i = 0; i < storage.length; i += 1) {
         const key = storage.key(i);
@@ -765,9 +771,13 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
       const persisted = JSON.parse(rawStored) as {
         entries: Array<{ event: { code?: string; meta?: Record<string, unknown> } }>;
       };
-      expect(persisted.entries).toHaveLength(1);
-      expect(persisted.entries[0]?.event.code).toBe('CSP_VIOLATION');
+      expect(persisted.entries).toHaveLength(2);
       expect(persisted.entries[0]?.event.meta).toEqual({
+        directive: 'script-src',
+        disposition: 'enforce',
+      });
+      expect(persisted.entries[1]?.event.code).toBe('CSP_VIOLATION');
+      expect(persisted.entries[1]?.event.meta).toEqual({
         directive: 'connect-src',
         disposition: 'enforce',
       });

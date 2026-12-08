@@ -1050,14 +1050,21 @@ export class DiagnosticsReporter {
     };
 
     const onSecurityPolicyViolation = (event: SecurityPolicyViolationEvent) => {
-      if (typeof event.blockedURI === 'string' && event.blockedURI) {
+      const directive =
+        typeof event.effectiveDirective === 'string' && event.effectiveDirective
+          ? event.effectiveDirective
+          : typeof event.violatedDirective === 'string'
+            ? event.violatedDirective
+            : 'unknown';
+      if (directive === 'connect-src' && typeof event.blockedURI === 'string' && event.blockedURI) {
         try {
-          const baseOrigin =
-            typeof window !== 'undefined' && window.location?.origin
-              ? window.location.origin
-              : 'https://localhost';
-          const blockedUrl = new URL(event.blockedURI, baseOrigin);
-          const endpointUrl = new URL(this.endpoint, baseOrigin);
+          const baseUri =
+            (typeof document !== 'undefined' && document.baseURI) ||
+            (typeof window !== 'undefined' && window.location?.href) ||
+            (typeof window !== 'undefined' && window.location?.origin) ||
+            'https://localhost/';
+          const blockedUrl = new URL(event.blockedURI, baseUri);
+          const endpointUrl = new URL(this.endpoint, baseUri);
           if (blockedUrl.origin === endpointUrl.origin && blockedUrl.pathname === endpointUrl.pathname) {
             return;
           }
@@ -1065,12 +1072,6 @@ export class DiagnosticsReporter {
           if (event.blockedURI === this.endpoint) return;
         }
       }
-      const directive =
-        typeof event.effectiveDirective === 'string' && event.effectiveDirective
-          ? event.effectiveDirective
-          : typeof event.violatedDirective === 'string'
-            ? event.violatedDirective
-            : 'unknown';
       const disposition =
         typeof event.disposition === 'string' && event.disposition ? event.disposition : 'enforce';
       this.record({
