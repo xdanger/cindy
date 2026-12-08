@@ -28,13 +28,29 @@ export function createUnsentRetryTracker() {
       threadId: string,
       retry: RetryTarget,
       onConfirmed: () => void,
-    ): { cancel: () => void } {
+    ): {
+      cancel: () => void;
+      settle: (projection: Parameters<typeof isUnsentRetryConfirmed>[0], inHistory: boolean) => void;
+    } {
       const key = `${threadId}\u0000${retry.clientId}`;
       const entry = { threadId, ...retry, onConfirmed };
       retries.set(key, entry);
+      const cancel = () => {
+        if (retries.get(key) === entry) retries.delete(key);
+      };
       return {
-        cancel: () => {
-          if (retries.get(key) === entry) retries.delete(key);
+        cancel,
+        settle: (projection, inHistory) => {
+          if (retries.get(key) !== entry) return;
+          if (isUnsentRetryConfirmed(projection, retry, inHistory)) {
+            retries.delete(key);
+            onConfirmed();
+          } else if (
+            !projection ||
+            projection.unsentInputs?.some((candidate) => candidate.item.clientId === retry.clientId)
+          ) {
+            cancel();
+          }
         },
       };
     },

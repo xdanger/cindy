@@ -9473,13 +9473,11 @@ export function App() {
                   throw err;
                 }
                 applyInputProjection(targetId, proj);
-                unsentRetryTracker.settle(targetId, proj, (clientId) =>
+                retryTracking?.settle(
+                  proj,
                   activeThreadIdRef.current === targetId &&
-                  messagesRef.current.some((m) => Boolean(m.id) && m.clientId === clientId),
+                    messagesRef.current.some((m) => Boolean(m.id) && m.clientId === mutation.clientId),
                 );
-                if (!proj || proj.unsentInputs?.some((entry) => entry.item.clientId === mutation.clientId)) {
-                  retryTracking?.cancel();
-                }
               }}
               onWithdrawQueuedInput={async (targetId, clientId, opts) => {
                 const res = await api.withdrawQueuedInput(targetId, clientId, opts);

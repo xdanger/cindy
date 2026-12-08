@@ -67,6 +67,21 @@ describe('createUnsentRetryTracker', () => {
     expect(onConfirmed).not.toHaveBeenCalled();
   });
 
+  it('settles a reply only against the attempt it answers', () => {
+    const tracker = createUnsentRetryTracker();
+    const older = vi.fn();
+    const newer = vi.fn();
+    const olderAttempt = tracker.begin('t-1', retry, older);
+    tracker.begin('t-1', { clientId: 'u-1', generation: 'gen-2' }, newer);
+    olderAttempt.settle({ pendingQueue: [{ clientId: 'u-1', text: 'lost' }] }, false);
+    expect(older).not.toHaveBeenCalled();
+    expect(newer).not.toHaveBeenCalled();
+    const staleConfirmed = vi.fn();
+    tracker.begin('t-2', retry, staleConfirmed).settle(retained('gen-2'), false);
+    tracker.settle('t-2', { pendingQueue: [{ clientId: 'u-1', text: 'lost' }] }, () => false);
+    expect(staleConfirmed).not.toHaveBeenCalled();
+  });
+
   it('confirms from history when the retried input already ran', () => {
     const tracker = createUnsentRetryTracker();
     const onConfirmed = vi.fn();
