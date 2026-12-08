@@ -134,6 +134,7 @@ export interface DraftSyncStashedDraft {
   attachments: DraftSyncUploadedAttachment[];
   createdAt: number;
   reuploadOnRestore?: boolean;
+  sendClientId?: string;
 }
 
 export interface DraftSyncThreadRecord {
@@ -485,6 +486,9 @@ function parseThreadUpsertInput(
         attachments: stashedAtts,
         createdAt,
         ...(e.reuploadOnRestore === true ? { reuploadOnRestore: true } : {}),
+        ...(typeof e.sendClientId === 'string' && e.sendClientId.trim() && e.sendClientId.length <= 128
+          ? { sendClientId: e.sendClientId.trim() }
+          : {}),
       });
     }
   }

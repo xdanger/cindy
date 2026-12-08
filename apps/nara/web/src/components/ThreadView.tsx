@@ -287,6 +287,7 @@ interface ApplyWithdrawnPromptArgs {
   focusAfter?: boolean;
   fromRecovery?: boolean;
   sendClientId?: string;
+  reuploadOnRestore?: boolean;
 }
 
 // Allows an unmounted ThreadView instance whose in-flight withdrawal finishes late to
@@ -1393,6 +1394,7 @@ export function ThreadView({
   const inFlightSubmissionRef = useRef<{
     scope: string | undefined;
     threadId: string;
+    clientId: string;
     text: string;
     attachmentsKey: string;
   } | null>(null);
@@ -1632,7 +1634,14 @@ export function ThreadView({
     applySyncedDraft(withoutInFlight(threadDraftSync.getDraft(scope, threadId)));
     return threadDraftSync.subscribe(scope, threadId, (remote) => {
       if (activeThreadIdRef.current !== threadId) return;
-      applySyncedDraft(withoutInFlight(remote));
+      const next = withoutInFlight(remote);
+      if (
+        next.text !== draftRef.current ||
+        next.attachments.map((a) => a.path).join('\u0000') !== lastSyncedAttachmentsKeyRef.current
+      ) {
+        invalidatePendingSendRef.current();
+      }
+      applySyncedDraft(next);
     });
   }, [accountScope, activeThread.id, activeThread.executorId]);
 
@@ -3290,7 +3299,8 @@ export function ThreadView({
       mountedRef.current &&
       activeThreadIdRef.current === targetThreadId &&
       accountScopeRef.current === submittedScope;
-    const restoreSubmittedDraft = () => {
+    const submittedFields = submittedScope ? threadDraftSync.getDraft(submittedScope, targetThreadId).fields : undefined;
+    const restoreSubmittedDraft = (keepSendId = true) => {
       if (!mountedRef.current || accountScopeRef.current !== submittedScope) return;
       const viewing = activeThreadIdRef.current === targetThreadId;
       const shared = submittedScope ? threadDraftSync.getDraft(submittedScope, targetThreadId) : null;
@@ -3311,7 +3321,7 @@ export function ThreadView({
                 text: submittedDraft,
                 attachments: submittedAttachments,
                 createdAt: Date.now(),
-                sendClientId: clientId,
+                ...(keepSendId ? { sendClientId: clientId } : { reuploadOnRestore: true }),
               }),
             ),
           },
@@ -3328,7 +3338,7 @@ export function ThreadView({
         attachments: submittedAttachments,
         focusAfter: viewing,
         fromRecovery: sharedChanged,
-        sendClientId: clientId,
+        ...(keepSendId ? { sendClientId: clientId } : { reuploadOnRestore: true }),
       });
       pendingSendClientIdRef.current = viewing && !(sharedChanged && composerHadWork) ? clientId : null;
     };
@@ -3345,14 +3355,22 @@ export function ThreadView({
         submittedScope &&
         sharedAfterSettle &&
         sharedAfterSettle.rev === revBeforeSettle &&
-        isInFlightSubmission(submittedScope, targetThreadId, sharedAfterSettle)
+        sharedAfterSettle.fields?.text.rev === submittedFields?.text.rev &&
+        sharedAfterSettle.fields?.attachments.rev === submittedFields?.attachments.rev
       ) {
-        threadDraftSync.updateDraft(
-          submittedScope,
-          targetThreadId,
-          { text: '', attachments: [] },
-          { immediatePersist: true },
-        );
+        if (isViewingTarget()) {
+          restoreTopStashedOrClear(targetThreadId, targetExecutorId, true, {
+            expectedRev: sharedAfterSettle.rev,
+            scope: submittedScope,
+          });
+        } else {
+          threadDraftSync.updateDraft(
+            submittedScope,
+            targetThreadId,
+            { text: '', attachments: [] },
+            { immediatePersist: true },
+          );
+        }
       }
     };
     setSending(true);
@@ -3363,6 +3381,7 @@ export function ThreadView({
     inFlightSubmissionRef.current = {
       scope: submittedScope,
       threadId: targetThreadId,
+      clientId,
       text: submittedDraft,
       attachmentsKey: ready.map((a) => a.path).join('\u0000'),
     };
@@ -3437,7 +3456,7 @@ export function ThreadView({
           );
         }
       }
-      restoreSubmittedDraft();
+      restoreSubmittedDraft(!retainedUnsent);
       if (retainedUnsent) {
         if (pendingSendClientIdRef.current === clientId) invalidatePendingSend();
         if (viewing) {
@@ -3492,6 +3511,7 @@ export function ThreadView({
             attachments: opts.attachments,
             createdAt: Date.now(),
             ...(opts.sendClientId ? { sendClientId: opts.sendClientId } : {}),
+            ...(opts.reuploadOnRestore ? { reuploadOnRestore: true } : {}),
           };
           const nextStashed = pushStashedDraft(
             stashedDraftsRef.current[opts.threadId] ?? EMPTY_STASHED_DRAFTS,
@@ -4478,16 +4498,23 @@ export function ThreadView({
         .filter((entry) => !visiblePendingSends.includes(entry))
         .map((entry) => entry.clientId),
     );
-    for (const clientId of settled) {
-      if (sendingRef.current && historyClientIds.has(clientId)) {
-        historyConfirmedSendsRef.current.add(`${pendingSendKey}\u0000${clientId}`);
-      }
-    }
     updatePendingSends(pendingSendKey, (list) => {
       const next = list.filter((entry) => !settled.has(entry.clientId));
       return next.length === list.length ? list : next;
     });
-  }, [pendingSendKey, storedPendingSends, visiblePendingSends, historyClientIds, updatePendingSends]);
+  }, [pendingSendKey, storedPendingSends, visiblePendingSends, updatePendingSends]);
+  useEffect(() => {
+    const inFlight = inFlightSubmissionRef.current;
+    if (
+      inFlight &&
+      sendingRef.current &&
+      inFlight.scope === accountScope &&
+      inFlight.threadId === activeThread.id &&
+      historyClientIds.has(inFlight.clientId)
+    ) {
+      historyConfirmedSendsRef.current.add(`${pendingSendKey}\u0000${inFlight.clientId}`);
+    }
+  }, [accountScope, activeThread.id, historyClientIds, pendingSendKey]);
   const queuedPendingSends = inputProjection
     ? visiblePendingSends.filter((entry) => entry.mode === 'enqueue')
     : [];

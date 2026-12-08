@@ -62,7 +62,7 @@ const EMPTY_STREAMING: StreamingState = {
   active: false,
 };
 
-const SCOPE = 'user-1';
+const SCOPE = 'user-optimistic-send';
 const THREAD_A = 'dev-1::s-1';
 const THREAD_B = 'dev-1::s-2';
 
@@ -435,9 +435,51 @@ describe('ThreadView optimistic send', () => {
     renderView({ onSend });
     await flushMicrotasks();
     await clickSend();
-    threadDraftSync.updateDraft(SCOPE, THREAD_A, { stashedDrafts: [] }, { immediatePersist: true });
+    const current = threadDraftSync.getDraft(SCOPE, THREAD_A);
+    const later = Date.now() + 60_000;
+    act(() => {
+      threadDraftSync.applyCloudDraft(SCOPE, THREAD_A, {
+        ...current,
+        stashedDrafts: [],
+        rev: current.rev + 1,
+        updatedAt: later,
+        fields: {
+          ...current.fields,
+          stashedDrafts: { rev: (current.fields?.stashedDrafts.rev ?? 0) + 1, updatedAt: later, senderTabId: 'other-device' },
+        },
+      });
+    });
+    await flushMicrotasks();
+    expect(editor()!.editor!.getText()).toBe('');
     await act(async () => {
       send.resolve();
+    });
+    await flushMicrotasks();
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('');
+    expect(editor()!.editor!.getText()).toBe('');
+  });
+
+  it('settles a send whose history arrived after its queue row, even after switching tasks', async () => {
+    seedDraft('queued then saved');
+    seedDraft('', THREAD_B);
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    renderView({ onSend, inputProjection: projection({ pendingQueue: [{ clientId, text: 'queued then saved' }] }) });
+    await flushMicrotasks();
+    expect(pendingRow()).toBeNull();
+    renderView({
+      onSend,
+      messages: [...HISTORY, { id: 'm-3', clientId, role: 'user', content: 'queued then saved', createdAt: T0 + 2_000 }],
+    });
+    await flushMicrotasks();
+    renderView({ onSend, thread: makeThread({ id: THREAD_B, sessionId: 's-2' }), messages: [] });
+    await flushMicrotasks();
+    await act(async () => {
+      send.reject(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }));
     });
     await flushMicrotasks();
     expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('');
@@ -450,7 +492,7 @@ describe('ThreadView optimistic send', () => {
     renderView({ onSend });
     await flushMicrotasks();
     await clickSend();
-    renderView({ onSend, accountScope: 'user-2' });
+    renderView({ onSend, accountScope: 'user-optimistic-send-2' });
     await flushMicrotasks();
     expect(pendingRow()).toBeNull();
     await act(async () => {
@@ -458,7 +500,7 @@ describe('ThreadView optimistic send', () => {
     });
     await flushMicrotasks();
     expect(editor()!.editor!.getText()).toBe('');
-    expect(threadDraftSync.getDraft('user-2', THREAD_A).text).toBe('');
+    expect(threadDraftSync.getDraft('user-optimistic-send-2', THREAD_A).text).toBe('');
     expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('account one prompt');
   });
 

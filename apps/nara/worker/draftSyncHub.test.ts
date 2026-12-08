@@ -474,14 +474,14 @@ describe('DraftSyncHub Durable Object & Worker live draft sync routes', () => {
           threadId: 'thread-42',
           text: 'Hello from A',
           attachments: [],
-          stashedDrafts: [],
+          stashedDrafts: [{ id: 'st-1', text: 'failed send', attachments: [], createdAt: now, sendClientId: 'send-1' }],
           rev: 1,
           baseServerSeq: 0,
           updatedAt: now,
           fields: {
             text: { rev: 1, updatedAt: now, senderTabId: 'tab-a' },
             attachments: { rev: 0, updatedAt: 0, senderTabId: '' },
-            stashedDrafts: { rev: 0, updatedAt: 0, senderTabId: '' },
+            stashedDrafts: { rev: 1, updatedAt: now, senderTabId: 'tab-a' },
           },
         },
       }),
@@ -491,7 +491,7 @@ describe('DraftSyncHub Durable Object & Worker live draft sync routes', () => {
       type: 'thread-updated',
       senderClientId: 'browser-a',
       threadId: 'thread-42',
-      draft: { text: 'Hello from A' },
+      draft: { text: 'Hello from A', stashedDrafts: [{ id: 'st-1', sendClientId: 'send-1' }] },
     });
 
     // 5. Browser B concurrently adds an attachment on thread-42 while keeping text older -> per-field merge preserves A's text + B's attachment!
