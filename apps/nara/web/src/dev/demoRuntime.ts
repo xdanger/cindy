@@ -4069,7 +4069,9 @@ export class DemoNaraRuntime {
                 ['/workspace/design-system', 'symbol:Palette:pink'],
                 ['/workspace/caocao-3d', '🐎'],
               ]
-            : [],
+            : deviceId === 'runner-mini'
+              ? [['/workspace/design-system', 'text:WW:teal']]
+              : [],
         ),
         muted: new Set(),
       };

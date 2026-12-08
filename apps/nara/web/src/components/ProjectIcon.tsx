@@ -87,14 +87,17 @@ export function ProjectIcon({
   inline?: boolean;
 }) {
   const image = useProjectImage(icon, deviceId, dir);
-  const frame = (color: Color, body: React.ReactNode, extra = '') => (
+  const textScale = (text: string) => (Array.from(text).length < 2 ? 0.64 : 0.57);
+  const frame = (color: Color, body: React.ReactNode, extra = '', inlineScale = 0.64) => (
     <span
       className={`nara-project-icon${extra}${inline ? ' is-inline' : ''}`}
       data-color={color}
       style={{
-        width: size,
+        width: inline && inlineScale < 0.64 ? 'auto' : size,
+        minWidth: size,
         height: size,
-        fontSize: Math.round(size * (inline ? (extra === ' is-emoji' ? 0.86 : 0.5) : 0.42)),
+        paddingInline: inline && inlineScale < 0.64 ? 2 : undefined,
+        fontSize: Math.round(size * (inline ? (extra === ' is-emoji' ? 0.86 : inlineScale) : 0.42)),
       }}
       aria-hidden="true"
     >
@@ -134,11 +137,11 @@ export function ProjectIcon({
   }
 
   const letters = icon ? parseTinted(icon, 'text:') : null;
-  if (letters) return frame(letters.color, letters.body);
+  if (letters) return frame(letters.color, letters.body, '', textScale(letters.body));
 
   // Anything else the device stores as an icon is a single emoji.
   if (icon && !icon.includes(':')) return frame('default', icon, ' is-emoji');
 
   const generated = generatedProjectIdentity(name);
-  return frame(generated.color, generated.letters);
+  return frame(generated.color, generated.letters, '', textScale(generated.letters));
 }

@@ -155,4 +155,19 @@ describe('ThreadSidebar project groups', () => {
     );
     read.mockRestore();
   });
+
+  it('widens lettered icons with two characters instead of clipping them', () => {
+    render({
+      threads: [
+        makeThread({ id: 'a', projectName: 'a', projectDir: '/w/a', projectIcon: 'text:A:teal', updatedAt: 9_000 }),
+        makeThread({ id: 'b', projectName: 'b', projectDir: '/w/b', projectIcon: 'text:WW:teal', updatedAt: 8_000 }),
+        makeThread({ id: 'c', projectName: 'c', projectDir: '/w/c', projectIcon: 'text:项目:teal', updatedAt: 7_000 }),
+      ],
+    });
+    const style = (label: string) => header(label).querySelector<HTMLElement>('.nara-project-icon')!.style;
+    expect([style('a').fontSize, style('b').fontSize, style('c').fontSize]).toEqual(['9px', '8px', '8px']);
+    expect(style('a').width).toBe('14px');
+    expect([style('b').width, style('c').width]).toEqual(['auto', 'auto']);
+    expect(style('c').minWidth).toBe('14px');
+  });
 });
