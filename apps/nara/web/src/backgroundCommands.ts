@@ -6,6 +6,7 @@ import type { RawMessage } from './types';
 
 export const BACKGROUND_COMMANDS_POLL_MS = 15_000;
 export const BACKGROUND_COMMANDS_PUSH_DEBOUNCE_MS = 400;
+export const BACKGROUND_COMMANDS_STALE_AFTER_FAILURES = 2;
 export const BACKGROUND_COMMAND_OUTPUT_POLL_MS = 4_000;
 export const BACKGROUND_COMMAND_OUTPUT_MAX_LINES = 40;
 
@@ -225,6 +226,7 @@ export class BackgroundCommandsSync {
   private inFlight = false;
   private rerun = false;
   private generation = 0;
+  private failures = 0;
 
   constructor(opts: BackgroundCommandsSyncOptions) {
     this.opts = opts;
@@ -254,6 +256,13 @@ export class BackgroundCommandsSync {
     }, this.opts.debounceMs ?? BACKGROUND_COMMANDS_PUSH_DEBOUNCE_MS);
   }
 
+  discardPending(): void {
+    if (!this.active) return;
+    this.generation += 1;
+    if (this.inFlight) this.rerun = true;
+    this.notifyChanged();
+  }
+
   async refresh(): Promise<void> {
     if (!this.active) return;
     if (this.inFlight) {
@@ -265,6 +274,7 @@ export class BackgroundCommandsSync {
     try {
       const raw = await this.opts.load();
       if (generation !== this.generation || !this.active) return;
+      this.failures = 0;
       this.opts.onCommands(normalizeBackgroundCommands(raw));
     } catch (err) {
       if (generation !== this.generation || !this.active) return;
@@ -273,7 +283,10 @@ export class BackgroundCommandsSync {
         this.active = false;
         this.halt();
         this.opts.onUnsupported();
+        return;
       }
+      this.failures += 1;
+      if (this.failures === BACKGROUND_COMMANDS_STALE_AFTER_FAILURES) this.opts.onCommands([]);
     } finally {
       this.inFlight = false;
       const again = this.rerun && this.active;

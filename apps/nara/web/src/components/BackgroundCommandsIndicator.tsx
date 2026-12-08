@@ -141,7 +141,7 @@ export function useBackgroundCommands(
           ? { threadId, commands: prev.commands.filter((cmd) => cmd.taskId !== taskId) }
           : prev,
       );
-      syncRef.current?.notifyChanged();
+      syncRef.current?.discardPending();
     },
     [threadId],
   );
@@ -174,7 +174,7 @@ export function useBackgroundCommandOutput(
       msUntilRecheck(outdatedOutputExecutors, executorId) + 50,
     );
     return () => clearTimeout(timer);
-  }, [outdated, poll, documentVisible, executorId, probe]);
+  }, [outdated, output, poll, documentVisible, executorId]);
 
   useEffect(() => {
     if (knownMissing(outdatedOutputExecutors, executorId)) {

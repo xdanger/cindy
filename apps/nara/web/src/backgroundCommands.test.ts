@@ -292,6 +292,38 @@ describe('BackgroundCommandsSync', () => {
     expect(onCommands).toHaveBeenCalledTimes(1);
   });
 
+  it('clears a snapshot that can no longer be confirmed after repeated failures', async () => {
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce(answer)
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT]'))
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT]'))
+      .mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT]'));
+    const { sync, onCommands } = setup(load);
+    sync.setActive(true);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(onCommands).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(onCommands).toHaveBeenLastCalledWith([]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(onCommands).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a list read issued before a stop and reloads after it', async () => {
+    const resolvers: Array<(value: unknown) => void> = [];
+    const load = vi.fn(() => new Promise((r) => resolvers.push(r)));
+    const { sync, onCommands } = setup(load);
+    sync.setActive(true);
+    sync.discardPending();
+    resolvers[0]!(answer);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onCommands).not.toHaveBeenCalled();
+    expect(load).toHaveBeenCalledTimes(2);
+    resolvers[1]!({ tasks: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onCommands).toHaveBeenLastCalledWith([]);
+  });
+
   it('stops everything on dispose', async () => {
     const load = vi.fn(async () => answer);
     const { sync } = setup(load);
