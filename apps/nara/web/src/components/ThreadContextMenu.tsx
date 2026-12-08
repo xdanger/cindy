@@ -314,7 +314,7 @@ export interface ThreadContextMenuProps {
   onOpenShareModal: (thread: UnifiedThread, state: SharedTaskHostState | null) => void;
   onCopyShareInvite: (thread: UnifiedThread, sharedTaskId: string, title: string) => void;
   onRequestStopSharing: (thread: UnifiedThread, state: SharedTaskHostState | null) => void;
-  onMoveToProject: (thread: UnifiedThread, workingDir: string | null) => void;
+  onMoveToProject: (thread: UnifiedThread, workingDir: string | null, projectName?: string) => void;
   onArchiveToggle: (
     thread: UnifiedThread,
     preflightHint?: WorktreeRemovalPreflight | null,
@@ -1087,8 +1087,7 @@ export function ThreadContextMenu({
                 aria-haspopup="menu"
                 aria-expanded={openSubmenu === 'move'}
                 className={`nara-ctx-item ${openSubmenu === 'move' ? 'highlighted' : ''}`}
-                disabled={caps.writesBlocked || thread.running}
-                title={thread.running ? t('threadMenu.move.runningBlocked') : undefined}
+                disabled={caps.writesBlocked}
                 onMouseEnter={() => activateSubmenu('move')}
                 onMouseLeave={() => scheduleSubmenuClose()}
                 onClick={() => activateSubmenu(openSubmenu === 'move' ? null : 'move', true)}
@@ -1379,7 +1378,7 @@ export function ThreadContextMenu({
                     title={proj.path}
                     onClick={() => {
                       onClose();
-                      onMoveToProject(thread, proj.path);
+                      onMoveToProject(thread, proj.path, proj.name);
                     }}
                   >
                     <span className="nara-ctx-icon">

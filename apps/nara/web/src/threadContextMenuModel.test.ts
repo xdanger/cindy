@@ -132,6 +132,20 @@ describe('threadContextMenuModel', () => {
     expect(
       resolveThreadMenuCapabilities(makeThread({ orcaRole: 'worker' }), { nowMs }).canMoveProject,
     ).toBe(false);
+    expect(
+      resolveThreadMenuCapabilities(
+        makeThread({
+          taskMove: { state: 'moved', deviceId: 'dev-2', deviceName: 'Laptop', sessionId: 'sess-2' },
+        }),
+        { nowMs },
+      ).canMoveProject,
+    ).toBe(false);
+    expect(
+      resolveThreadMenuCapabilities(makeThread({ source: 'review' }), { nowMs }).canMoveProject,
+    ).toBe(false);
+    expect(resolveThreadMenuCapabilities(makeThread({ running: true }), { nowMs }).canMoveProject).toBe(
+      true,
+    );
 
     // Main Buddy chat disallows pin/rename/fork/archive/delete/snooze/tag/share/move.
     const mainBuddy = resolveThreadMenuCapabilities(makeThread({ isBuddyThread: true }), {
