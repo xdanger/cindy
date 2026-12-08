@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 import { singleUsage, xaiUsage, type UsageAccount, type UsageBalance, type UsageWindow } from './providerUsage';
 import { buildUsageRows, buildUsageVerdict, usageLine } from './usageRows';
 
@@ -335,5 +336,110 @@ describe('buildUsageRows', () => {
     const fifteen = Array.from({ length: 15 }, () => claude(10));
     const row = buildUsageRows(fifteen, null, NOW)[0]!;
     expect(row.kind === 'pool' && row.pool).toMatchObject({ average: 10, level: 'error' });
+  });
+});
+
+describe('weighted pools', () => {
+  const readyEst = (overrides: Partial<SubscriptionCapacityEstimate> = {}): SubscriptionCapacityEstimate => ({
+    poolKey: 'weekly',
+    windowMinutes: 10_080,
+    status: 'ready',
+    fullUsd: 1200,
+    fullTokens: 2_400_000_000,
+    remainingUsd: 600,
+    remainingTokens: 1_200_000_000,
+    remainingPercent: 50,
+    currentWindowUsd: 100,
+    currentWindowTokens: 200_000_000,
+    cacheReadRatio: 0.95,
+    sampleCount: 4,
+    observedDeltaPercent: 16,
+    requiredDeltaPercent: 10,
+    updatedAtMs: NOW,
+    ...overrides,
+  });
+  const codexFiller = [account('Codex', [win('week', 50)]), account('Codex', [win('week', 50)])];
+  const claude = (windows: UsageWindow[], extra: Partial<UsageAccount> = {}) => account('Claude', windows, extra);
+  const poolOf = (members: UsageAccount[]) => {
+    const fillers = Array.from({ length: Math.max(0, 7 - members.length - codexFiller.length) }, () =>
+      account('Codex', [win('week', 50)]),
+    );
+    const rows = buildUsageRows([...members, ...codexFiller, ...fillers], null, NOW);
+    const row = rows.find((entry) => entry.kind === 'pool' && entry.pool.brand === members[0]!.brand);
+    if (row?.kind !== 'pool') throw new Error('expected a pool');
+    return row.pool;
+  };
+
+  it('weights heterogeneous plans by their size instead of an equal average', () => {
+    const pool = poolOf([
+      claude([win('week', 100)], { plan: 'Pro' }),
+      claude([win('week', 0)], { plan: 'Max 20×' }),
+      claude([win('week', 0)], { plan: 'Ultra', capacityPlan: 'max_20x' }),
+    ]);
+    expect(pool).toMatchObject({ average: 2, weighted: true, level: 'error' });
+  });
+
+  it('weights by the measured capacity the runner reports', () => {
+    const pool = poolOf([
+      claude([win('week', 0)], { capacity: [readyEst({ fullUsd: 100 })] }),
+      claude([win('week', 0)], { capacity: [readyEst({ fullUsd: 100 })] }),
+      claude([win('week', 100)], { capacity: [readyEst({ fullUsd: 200 })] }),
+    ]);
+    expect(pool.average).toBe(50);
+  });
+
+  it('falls back to an equal share when no account states its capacity', () => {
+    const pool = poolOf([claude([win('week', 90)]), claude([win('week', 60)]), claude([win('week', 30)])]);
+    expect(pool).toMatchObject({ average: 60, weighted: false });
+  });
+
+  it('gives an account of unknown capacity the same share as its calibrated peers', () => {
+    const pool = poolOf([
+      claude([win('week', 100)], { plan: 'Max 20×', capacity: [readyEst({ fullUsd: 1400 })] }),
+      claude([win('week', 0)]),
+      claude([win('week', 50)]),
+    ]);
+    expect(pool.average).toBe(50);
+  });
+
+  it('counts a throttled account by its cycle while another can still run', () => {
+    const pool = poolOf([
+      claude([win('session', 0, 2), win('week', 80, 72)]),
+      claude([win('week', 40)]),
+      claude([win('week', 30)]),
+    ]);
+    expect(pool).toMatchObject({ average: 50, recoversTo: null });
+  });
+
+  it('shows the pool level after the next unlock once every account waits on its short window', () => {
+    const pool = poolOf([
+      claude([win('session', 0, 2), win('week', 90, 72)]),
+      claude([win('session', 0, 2), win('week', 60, 72)]),
+      claude([win('session', 0, 4), win('week', 30, 72)]),
+    ]);
+    expect(pool).toMatchObject({ average: 0, recoversTo: 60 });
+  });
+
+  it('draws no unlock preview when the next reset refills a spent week instead', () => {
+    const pool = poolOf([
+      claude([win('session', 0, 4), win('week', 90, 72)]),
+      claude([win('week', 0, 1)]),
+      claude([win('week', 0, 1)]),
+    ]);
+    expect(pool).toMatchObject({ average: 0, recoversTo: null });
+  });
+
+  it('reads a spent daily plugin limit as a wait, the same way its own row does', () => {
+    const plugin = (windows: UsageWindow[]) =>
+      account('Gemini', windows, { family: 'plugin', providerId: 'acp-plugin:vendor:cli' });
+    const daily: UsageWindow = { ...win('scoped', 0, 6), id: 'daily', windowMinutes: 1_440 };
+    const pool = poolOf([plugin([daily, win('week', 90, 72)]), plugin([win('week', 60)]), plugin([win('week', 60)])]);
+    expect(pool.average).toBe(70);
+    expect(pool.members.find((line) => line.window?.id === 'daily')).toMatchObject({ blocked: true, recoversTo: 90 });
+  });
+
+  it('keeps the last readings rather than reading empty when every window reset before the next poll', () => {
+    const pool = poolOf([claude([win('week', 40, -1)]), claude([win('week', 40, -1)]), claude([win('week', 70, -1)])]);
+    expect(pool).toMatchObject({ average: 50, weighted: false });
   });
 });

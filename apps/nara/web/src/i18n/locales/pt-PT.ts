@@ -696,6 +696,7 @@ const ptPT: MessageCatalog = {
   'usage.pool.used': '{n} esgotadas',
   'usage.pool.nextReset': 'primeira reposição',
   'usage.pool.average': 'Média',
+  'usage.pool.weighted': 'Ponderada pelo tamanho do plano',
   'usage.history.title': 'Últimos 30 dias',
   'usage.history.valueNote': 'A preços de API',
   'usage.history.today': 'Hoje',

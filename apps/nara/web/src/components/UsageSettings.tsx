@@ -442,6 +442,7 @@ function PoolRows({
   const open = expanded.has(pool.id);
   const count = pool.members.length;
   const averaged = count > POOL_MAX_SEGMENTS;
+  const averageLabel = t(pool.weighted ? 'usage.pool.weighted' : 'usage.pool.average');
   const { summary } = pool;
   const listed = open ? pool.members : summary ? [] : pool.low;
   const summaryText = summary
@@ -456,7 +457,7 @@ function PoolRows({
         className={`nara-usage-line nara-usage-pool ${open ? 'open' : ''}`}
         aria-expanded={open}
         aria-label={`${pool.brand}: ${t('usage.verdict.count', { n: count })}, ${t('usage.windowLeft', {
-          window: t('usage.pool.average'),
+          window: averageLabel,
           percent: formatPercent(pool.average, locale),
         })}`}
         onClick={() => toggle(pool.id)}
@@ -474,9 +475,9 @@ function PoolRows({
               remaining={pool.average / 100}
               level={pool.level}
               recoversTo={pool.recoversTo !== null ? pool.recoversTo / 100 : null}
-              empty={pool.average <= 0 && pool.low.length === count}
+              empty={pool.members.every((line) => line.low && (line.remaining ?? 0) <= 0)}
             />
-            <span className="nara-usage-value-title" title={t('usage.pool.average')}>
+            <span className="nara-usage-value-title" title={averageLabel}>
               <PercentValue value={pool.average} />
             </span>
             <span className="nara-usage-reset" />
