@@ -68,6 +68,7 @@ export interface ProviderUsageSnapshot {
   /** Online runners whose latest read failed entirely. */
   unreadableDeviceIds: string[];
   currentByDevice: Readonly<Record<string, readonly UsageAccount[]>>;
+  currentReadAtByDevice: Readonly<Record<string, number>>;
 }
 
 export interface ProviderUsageStoreDeps {
@@ -98,6 +99,7 @@ export const EMPTY_USAGE_SNAPSHOT: ProviderUsageSnapshot = {
   hasOnlineRunner: false,
   unreadableDeviceIds: [],
   currentByDevice: {},
+  currentReadAtByDevice: {},
 };
 
 export class ProviderUsageStore {
@@ -437,6 +439,7 @@ export class ProviderUsageStore {
     const accounts: UsageAccount[] = [];
     const unreadableDeviceIds: string[] = [];
     const currentByDevice: Record<string, UsageAccount[]> = {};
+    const currentReadAtByDevice: Record<string, number> = {};
     let loading = false;
     let hasOnlineRunner = false;
     for (const runner of this.runners) {
@@ -449,6 +452,7 @@ export class ProviderUsageStore {
       if (!state?.read) continue;
       if (runner.online && !state.failed && now - state.read.readAtMs <= USAGE_CURRENT_MS) {
         currentByDevice[runner.deviceId] = state.read.accounts.filter((account) => account.lastSeenAtMs == null);
+        currentReadAtByDevice[runner.deviceId] = state.read.readAtMs;
       }
       const device = { id: runner.deviceId, name: runner.name };
       for (const account of state.read.accounts) {
@@ -472,6 +476,7 @@ export class ProviderUsageStore {
       hasOnlineRunner,
       unreadableDeviceIds,
       currentByDevice,
+      currentReadAtByDevice,
     };
     for (const listener of [...this.listeners]) listener();
   }

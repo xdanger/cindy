@@ -1,6 +1,10 @@
 import type { BalanceAccountUsage } from '@cindy/maker-shared/mixed-balance';
 import { selectPluginWindowsForModel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
-import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
+import {
+  claudeModelFamily,
+  matchScopedWindowForModel,
+  type ClaudeScopedUsageWindow,
+} from '@cindy/maker-shared/subscription-usage';
 import {
   computeWeightedQuotaPool,
   type QuotaPoolMemberInput,
@@ -61,14 +65,43 @@ const REJECTED_CLAIM_WINDOW: Readonly<Record<string, 'fiveHour' | 'sevenDay'>> =
   seven_day: 'sevenDay',
 };
 
-function withRejectedClaim(claude: NonNullable<BalanceAccountUsage['claude']>): BalanceAccountUsage['claude'] {
+type ClaudeUsage = NonNullable<BalanceAccountUsage['claude']>;
+type ClaudeWindow = { utilization?: number | null; resetsAt?: number | null } | null | undefined;
+
+function scopedWindowFor(claude: ClaudeUsage, model: PluginQuotaModelRef): ClaudeWindow {
+  const scoped = (claude.scoped ?? []).flatMap((window): ClaudeScopedUsageWindow[] =>
+    window && typeof window.utilization === 'number'
+      ? [
+          {
+            utilization: window.utilization,
+            resetsAt: window.resetsAt ?? null,
+            modelDisplayName: window.modelDisplayName?.trim() ?? '',
+            modelId: window.modelId ?? null,
+          },
+        ]
+      : [],
+  );
+  return (
+    matchScopedWindowForModel(scoped, model.id) ??
+    (model.displayName ? matchScopedWindowForModel(scoped, model.displayName) : null)
+  );
+}
+
+function isSpentNow(window: ClaudeWindow, nowMs: number): boolean {
+  if (!window || (window.utilization ?? 0) < 100) return false;
+  return window.resetsAt == null || window.resetsAt * 1000 > nowMs;
+}
+
+function withRejectedClaim(claude: ClaudeUsage, model: PluginQuotaModelRef, nowMs: number): ClaudeUsage {
   const raw = claude as Record<string, unknown>;
   const held = raw.rateLimitStatus === 'rejected' || raw.usingOverage === true;
   const key = held ? REJECTED_CLAIM_WINDOW[String(raw.representativeClaim)] : undefined;
   const window = key ? claude[key] : null;
   if (key && window) return { ...claude, [key]: { ...window, utilization: 100 } };
   if (raw.usingOverage !== true) return claude;
-  const spent = [claude.fiveHour, claude.sevenDay].some((entry) => (entry?.utilization ?? 0) >= 100);
+  const spent = [claude.fiveHour, claude.sevenDay, scopedWindowFor(claude, model)].some((entry) =>
+    isSpentNow(entry, nowMs),
+  );
   return spent ? claude : { ...claude, sevenDay: { utilization: 100, resetsAt: null } };
 }
 
@@ -86,14 +119,14 @@ function usageForModel(
     }).windows;
     return applicable.length > 0 ? { plugin: { windows: applicable } } : null;
   }
-  if (usage.claude) return { ...usage, claude: withRejectedClaim(usage.claude) };
+  if (usage.claude) return { ...usage, claude: withRejectedClaim(usage.claude, model, nowMs) };
   return usage;
 }
 
 function memberResetMs(member: WeightedQuotaMemberResult): number | null {
   if (member.usableNowPercent > 0) return member.mainWindow?.resetsAtMs ?? null;
   const spent = (member.levelWindows ?? []).filter((window) => window.remainingPercent <= 0);
-  if (spent.length === 0) return member.shortWindow?.resetsAtMs ?? member.mainWindow?.resetsAtMs ?? null;
+  if (spent.length === 0) return member.mainWindow?.resetsAtMs ?? null;
   if (spent.some((window) => window.resetsAtMs === null)) return null;
   return Math.max(...spent.map((window) => window.resetsAtMs!));
 }

@@ -328,6 +328,29 @@ describe('modelQuota', () => {
     expect(modelQuota(accounts, sonnet, NOW)).toMatchObject({ remaining: 0, resetsAtMs: null });
   });
 
+  it('keeps a spent model scope\'s reset during overage without a claim', () => {
+    const accounts = pooled(claude, [
+      claudeMember('work', {
+        sevenDay: { utilization: 40, resetsAt: sec(NOW + 3 * DAY) },
+        scoped: [{ modelDisplayName: 'Opus', modelId: 'opus', utilization: 100, resetsAt: sec(NOW + 2 * DAY) }],
+        usingOverage: true,
+      }),
+    ]);
+
+    expect(modelQuota(accounts, opus, NOW)).toMatchObject({ remaining: 0, resetsAtMs: NOW + 2 * DAY });
+  });
+
+  it('counts down to the limiting cycle when its share only rounds to nothing', () => {
+    const accounts = pooled(claude, [
+      claudeMember('work', {
+        fiveHour: { utilization: 10, resetsAt: sec(NOW + HOUR) },
+        sevenDay: { utilization: 99.6, resetsAt: sec(NOW + 3 * DAY) },
+      }),
+    ]);
+
+    expect(modelQuota(accounts, sonnet, NOW)).toMatchObject({ remaining: 0, resetsAtMs: NOW + 3 * DAY });
+  });
+
   it('counts a cooling account down to whichever block lifts last', () => {
     const accounts = pooled(claude, [
       {

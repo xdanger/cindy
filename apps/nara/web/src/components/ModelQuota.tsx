@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo, useState } from 'react';
 import { formatLocalizedNumber, useI18n, type SupportedLocale } from '../i18n';
 import { modelQuota, type ModelQuota } from '../modelQuota';
 import type { ModelPickerItem } from '../modelPicker';
-import type { UsageRunner } from '../providerUsageStore';
+import { USAGE_CURRENT_MS, type UsageRunner } from '../providerUsageStore';
 import { ProviderUsageScopeContext, useProviderUsageOf } from '../providerUsageScope';
 import { formatCountdown } from './usageCountdown';
 
@@ -43,7 +43,8 @@ export function useModelQuotas(
     if (!active) return { quotas, nowMs };
     for (const item of items) {
       const deviceId = quotaDeviceOf(item, homeDeviceId);
-      if (!deviceId) continue;
+      const readAtMs = deviceId ? usage.currentReadAtByDevice[deviceId] : undefined;
+      if (!deviceId || readAtMs === undefined || nowMs - readAtMs > USAGE_CURRENT_MS) continue;
       const quota = modelQuota(
         usage.currentByDevice[deviceId],
         { providerId: item.providerId, modelId: item.modelId, displayName: item.displayName },
@@ -52,7 +53,7 @@ export function useModelQuotas(
       if (quota) quotas.set(item.id, quota);
     }
     return { quotas, nowMs };
-  }, [active, items, homeDeviceId, usage.currentByDevice, tick]);
+  }, [active, items, homeDeviceId, usage.currentByDevice, usage.currentReadAtByDevice, tick]);
 }
 
 function formatPercent(value: number, locale: SupportedLocale): string {

@@ -1,25 +1,27 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { buildModelPickerCatalog, selectionForItem, type ModelPickerCatalog } from '../modelPicker';
 import type { ProviderUsageDeviceRead } from '../net/providerUsageRead';
 import { poolUsage, type UsageAccount } from '../providerUsage';
 import type { RunnerMetaResponse } from '../types';
 import { ProviderUsageScopeContext, type ProviderUsageScope } from '../providerUsageScope';
-import { ProviderUsageStore } from '../providerUsageStore';
+import { ProviderUsageStore, USAGE_CURRENT_MS } from '../providerUsageStore';
 import { ModelPicker } from './ModelPicker';
 
 const reads = {
   byDevice: new Map<string, ProviderUsageDeviceRead>(),
   calls: [] as string[],
+  hang: false,
 };
 
 function testStore(): ProviderUsageStore {
   return new ProviderUsageStore({
     readDevice: async (deviceId) => {
       reads.calls.push(deviceId);
+      if (reads.hang) return new Promise<ProviderUsageDeviceRead>(() => {});
       const read = reads.byDevice.get(deviceId);
       if (!read) throw new Error('offline');
       return read;
@@ -148,6 +150,7 @@ describe('ModelPicker shows what each model has left', () => {
     if (!HTMLElement.prototype.scrollTo) HTMLElement.prototype.scrollTo = () => {};
     reads.byDevice.clear();
     reads.calls.length = 0;
+    reads.hang = false;
     store = testStore();
     scope = {
       runners: [{ deviceId: 'studio', name: 'Studio', online: true }],
@@ -214,6 +217,25 @@ describe('ModelPicker shows what each model has left', () => {
     render({ homeDeviceId: null });
     await openPicker();
     expect(container.querySelector('.nara-model-quota')).toBeNull();
+  });
+
+  it('hides a reading that ages out while the picker stays open and the next read is still pending', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    try {
+      reads.byDevice.set('studio', claudeRead('studio', 30, 88));
+      render();
+      await openPicker();
+      expect(row('Sonnet 4.5').querySelector('.nara-model-quota')).not.toBeNull();
+
+      reads.hang = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(USAGE_CURRENT_MS + 30_000);
+      });
+      expect(reads.calls.length).toBeGreaterThan(1);
+      expect(row('Sonnet 4.5').querySelector('.nara-model-quota')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('hides the numbers once the task computer goes offline', async () => {
