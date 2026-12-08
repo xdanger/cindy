@@ -7858,6 +7858,7 @@ export function App() {
         workingDir: moved.workingDir,
         projectDir: moved.workspaceKind === 'dialogue' ? null : moved.projectDir,
         projectName: nextName,
+        projectIcon: moved.workspaceKind === 'dialogue' ? null : (moved.projectIcon ?? null),
         workspaceKind: moved.workspaceKind,
       }));
       showToast(

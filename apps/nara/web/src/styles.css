@@ -19818,6 +19818,11 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   background: none;
 }
 
+.nara-project-icon.is-inline.is-symbol,
+.nara-project-icon.is-inline.is-emoji {
+  background: none;
+}
+
 .nara-project-icon.is-image img {
   width: 100%;
   height: 100%;

@@ -1242,4 +1242,54 @@ describe('DeviceConfigSyncStore', () => {
     expect(await inFlight).toBeNull();
     expect(blockedStore.peekProjectAliases('dev-1')).toBeNull();
   });
+
+  it('keeps project icons with the aliases and reports a change of icon alone', async () => {
+    let icon = 'symbol:Sparkles:purple';
+    const changes: string[][] = [];
+    const store = new DeviceConfigSyncStore({
+      invoke: async <T,>(_deviceId: string, channel: string) => {
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          return {
+            platform: 'darwin',
+            settingsSupported: true,
+            aliases: [],
+            icons: { 'local:/work/cindy': icon },
+          } as T;
+        }
+        return null as T;
+      },
+      listRunners: async () => [makeRunner('dev-1', 'siena')],
+      getCachedRunners: () => [makeRunner('dev-1', 'siena')],
+      getScopeGeneration: () => 1,
+      recordLog: () => undefined,
+      onMetaUpdated: () => undefined,
+      onChanged: (_deviceId, domains) => changes.push([...domains]),
+    });
+
+    const first = await store.fetchProjectAliasesForSync('dev-1', { force: true });
+    expect(first.snapshot?.icons).toEqual([['local:/work/cindy', 'symbol:Sparkles:purple']]);
+    icon = '🐎';
+    const second = await store.fetchProjectAliasesForSync('dev-1', { force: true });
+    expect(second.snapshot?.icons).toEqual([['local:/work/cindy', '🐎']]);
+    expect(changes.filter((domains) => domains.includes('projectAliases'))).toHaveLength(2);
+  });
+
+  it('restores project icons from cached runner metadata', () => {
+    const store = new DeviceConfigSyncStore({
+      invoke: async <T,>() => null as T,
+      listRunners: async () => [makeRunner('dev-1', 'siena')],
+      getCachedRunners: () => [makeRunner('dev-1', 'siena')],
+      getScopeGeneration: () => 1,
+      recordLog: () => undefined,
+      onMetaUpdated: () => undefined,
+      onChanged: () => undefined,
+    });
+    store.hydrateFromCache('dev-1', {
+      workdirs: [],
+      agents: [],
+      providers: [],
+      projectAliases: { platform: 'darwin', aliases: [], icons: [['local:/work/cindy', '🐎']] },
+    });
+    expect(store.peekProjectAliases('dev-1')?.icons).toEqual([['local:/work/cindy', '🐎']]);
+  });
 });

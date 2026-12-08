@@ -235,6 +235,7 @@ export interface UnifiedThread {
   workingDir: string | null;
   projectDir: string | null;
   projectName: string | null;
+  projectIcon?: string | null;
   companionId?: string | null;
   isBuddyThread?: boolean;
   agentKind: string | null;
@@ -303,6 +304,7 @@ export interface MovedThreadProjectResult {
   workingDir: string | null;
   projectDir: string | null;
   projectName: string | null;
+  projectIcon?: string | null;
   workspaceKind: string | null;
 }
 
@@ -720,6 +722,7 @@ export interface NaraProjectOrderSnapshot {
 export interface RunnerProjectAliasesSnapshot {
   platform: string;
   aliases: Array<[string, string]>;
+  icons?: Array<[string, string]>;
 }
 
 export interface RunnerMetaResponse {

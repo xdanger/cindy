@@ -9856,6 +9856,7 @@ export class BrowserNaraRuntime {
         workingDir: patched?.workingDir ?? nextWorkingDir,
         projectDir: patched?.projectDir ?? nextProjectDir,
         projectName: patched?.projectName ?? null,
+        projectIcon: patched?.projectIcon ?? null,
         workspaceKind: patched?.workspaceKind ?? nextWorkspaceKind,
       };
     });

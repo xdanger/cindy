@@ -188,19 +188,29 @@ interface InternalDeviceState {
   remoteCatalogsLive: boolean;
 }
 
+function copyProjectAliasesSnapshot(
+  snapshot: RunnerProjectAliasesSnapshot,
+  platform: string,
+): RunnerProjectAliasesSnapshot {
+  return {
+    platform,
+    aliases: snapshot.aliases.map(([k, v]) => [k, v] as [string, string]),
+    ...(snapshot.icons?.length
+      ? { icons: snapshot.icons.map(([k, v]) => [k, v] as [string, string]) }
+      : {}),
+  };
+}
+
 function projectAliasesSnapshotsEqual(
   a: RunnerProjectAliasesSnapshot | undefined,
   b: RunnerProjectAliasesSnapshot | undefined,
 ): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  if (a.platform !== b.platform || a.aliases.length !== b.aliases.length) return false;
-  for (let i = 0; i < a.aliases.length; i += 1) {
-    if (a.aliases[i]![0] !== b.aliases[i]![0] || a.aliases[i]![1] !== b.aliases[i]![1]) {
-      return false;
-    }
-  }
-  return true;
+  if (a.platform !== b.platform) return false;
+  const pairsEqual = (x: ReadonlyArray<[string, string]>, y: ReadonlyArray<[string, string]>) =>
+    x.length === y.length && x.every(([key, value], i) => key === y[i]![0] && value === y[i]![1]);
+  return pairsEqual(a.aliases, b.aliases) && pairsEqual(a.icons ?? [], b.icons ?? []);
 }
 
 export function extractVisibleWorkdirs(raw: unknown): string[] {
@@ -815,10 +825,10 @@ export class DeviceConfigSyncStore {
       state.workdirsConfirmed = true;
     }
     if (!state.projectAliasesLive && cached.projectAliases) {
-      nextMeta.projectAliases = {
-        platform: cached.projectAliases.platform || 'darwin',
-        aliases: cached.projectAliases.aliases.map(([k, v]) => [k, v] as [string, string]),
-      };
+      nextMeta.projectAliases = copyProjectAliasesSnapshot(
+        cached.projectAliases,
+        cached.projectAliases.platform || 'darwin',
+      );
       state.projectAliasesConfirmed = true;
     }
     if (!state.agentsLive && Array.isArray(cached.agents) && cached.agents.length > 0) {
@@ -987,10 +997,10 @@ export class DeviceConfigSyncStore {
     if (!deviceId) return;
     const state = this.getOrCreate(deviceId);
     if (!opts.live && state.projectAliasesLive) return;
-    const normalized: RunnerProjectAliasesSnapshot = {
-      platform: snapshot.platform || this.runnerPlatformFor(deviceId),
-      aliases: snapshot.aliases.map(([k, v]) => [k, v] as [string, string]),
-    };
+    const normalized = copyProjectAliasesSnapshot(
+      snapshot,
+      snapshot.platform || this.runnerPlatformFor(deviceId),
+    );
     state.tracked = true;
     const changed = !projectAliasesSnapshotsEqual(state.meta.projectAliases, normalized);
     state.meta = { ...state.meta, projectAliases: normalized };
@@ -1218,6 +1228,7 @@ export class DeviceConfigSyncStore {
         return commitSnapshot({
           platform: parsed.platform,
           aliases: [...parsed.aliases.entries()],
+          ...(parsed.icons.size > 0 ? { icons: [...parsed.icons.entries()] } : {}),
         });
       } catch (err) {
         if (isExplicitUnsupportedError(err)) {

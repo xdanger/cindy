@@ -2819,7 +2819,10 @@ export class DemoNaraRuntime {
     executorId?: string | null,
   ): ThreadsResponse {
     const all = Array.from(this.records.values())
-      .map((r) => ({ ...r.thread }))
+      .map((r) => ({
+        ...r.thread,
+        projectIcon: this.demoProjectsOf(r.thread.executorId).icons.get(r.thread.projectDir ?? '') ?? null,
+      }))
       .filter((t) => t.status === status)
       .filter((t) => !executorId || t.executorId === executorId)
       .sort(compareThreadsByRecency)
@@ -3936,6 +3939,7 @@ export class DemoNaraRuntime {
       workingDir: rec.thread.workingDir,
       projectDir: rec.thread.projectDir,
       projectName: rec.thread.projectName,
+      projectIcon: this.demoProjectsOf(rec.thread.executorId).icons.get(workingDir ?? '') ?? null,
       workspaceKind: rec.thread.workspaceKind,
     };
   }

@@ -632,6 +632,7 @@ export class BrowserThreadAggregator {
         this.runnerAliasesCache.set(rm.deviceId, {
           platform: rm.projectAliases.platform || 'darwin',
           aliases: new Map(rm.projectAliases.aliases),
+          icons: new Map(rm.projectAliases.icons ?? []),
         });
         hydrated = true;
       }
@@ -704,6 +705,7 @@ export class BrowserThreadAggregator {
     return {
       platform: aliases.platform,
       aliases: [...aliases.aliases.entries()],
+      ...(aliases.icons.size > 0 ? { icons: [...aliases.icons.entries()] } : {}),
     };
   }
 
@@ -729,6 +731,7 @@ export class BrowserThreadAggregator {
             projectAliases: {
               platform: aliases.platform,
               aliases: [...aliases.aliases.entries()],
+              ...(aliases.icons.size > 0 ? { icons: [...aliases.icons.entries()] } : {}),
             },
           }
         : {}),
@@ -1116,6 +1119,7 @@ export class BrowserThreadAggregator {
           thread.projectName =
             (compKey && aliases ? aliases.aliases.get(compKey) : null) ??
             extractProjectBasename(thread.projectDir);
+          thread.projectIcon = (compKey && aliases?.icons.get(compKey)) || null;
           this.liveTouchedThreads.add(key);
           changed = true;
         }
@@ -2285,6 +2289,7 @@ export class BrowserThreadAggregator {
               workingDir,
               projectDir,
               projectName,
+              projectIcon: (compKey && parsedAliases.icons.get(compKey)) || null,
               companionId,
               isBuddyThread,
               agentKind: typeof row.agentKind === 'string' && row.agentKind.trim() ? row.agentKind : null,
@@ -2877,6 +2882,7 @@ export class BrowserThreadAggregator {
       thread.projectName =
         (compKey && aliases ? aliases.aliases.get(compKey) : null) ??
         extractProjectBasename(thread.projectDir);
+      thread.projectIcon = (compKey && aliases?.icons.get(compKey)) || null;
     }
     if (liveFields.tags !== undefined) {
       thread.tags = liveFields.tags;
