@@ -6347,6 +6347,7 @@ export function ThreadView({
                         : null
                   }
                   homeDeviceName={activeThread.executorName || null}
+                  homeDeviceId={activeThread.executorId || null}
                   currentSource={currentModelSource}
                   open={modelPickerOpen}
                   onOpenChange={(next) => {

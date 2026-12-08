@@ -61,8 +61,8 @@ const PROVIDERS: Record<string, Record<string, unknown>[]> = {
 };
 
 const ANTIGRAVITY = {
-  key: '_root__cindy-antigravity-acp:agy',
-  providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+  key: '_ns__local__antigravity:agy',
+  providerId: 'acp-plugin:_ns__local__antigravity:agy',
 };
 
 /** Remaining % of: Gemini weekly, Gemini 5h, Claude/GPT weekly, Claude/GPT 5h. */
@@ -238,6 +238,13 @@ function demoInvoke(now: number): UsageInvoke {
                       updatedAt: now - 20_000,
                       primary: { usedPercent: 22, windowMinutes: 300, resetsAt: (now + 3 * HOUR + 6 * MIN) / 1000 },
                       secondary: { usedPercent: 91, windowMinutes: 10_080, resetsAt: (now + 1 * DAY + 5 * HOUR) / 1000 },
+                    },
+                    'gpt-6.2-sol': {
+                      limitId: 'gpt-6.2-sol',
+                      limitName: 'GPT-6.2-Sol',
+                      updatedAt: now - 20_000,
+                      primary: { usedPercent: 8, windowMinutes: 300, resetsAt: (now + 4 * HOUR) / 1000 },
+                      secondary: { usedPercent: 36, windowMinutes: 10_080, resetsAt: (now + 4 * DAY) / 1000 },
                     },
                   },
                   credits: { hasCredits: true, unlimited: false, balance: '1250' },

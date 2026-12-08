@@ -518,6 +518,7 @@ const zhCN: MessageCatalog = {
   'modelPicker.harness.plugin': '插件',
   'modelPicker.permission.default': '默认权限',
   'modelPicker.permission.fullAccess': '完全访问',
+  'modelPicker.quotaLeft': '剩余 {percent}',
   'modelPicker.unavailableOn': '「{device}」上的 {provider} 现在用不了。',
 
   // Status Page

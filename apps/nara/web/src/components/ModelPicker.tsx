@@ -32,6 +32,7 @@ import {
 } from '../modelPicker';
 import type { ModelSpeed } from '../types';
 import { isImeComposing, usePopoverViewportLayout } from './ComposerPickers';
+import { ModelQuotaDetail, ModelQuotaMeter, useModelQuotas } from './ModelQuota';
 
 const ANTHROPIC_PATH =
   'M13.827 3.52h3.603L24 20h-3.603l-6.57-16.48zm-7.258 0h3.767L16.906 20h-3.674l-1.343-3.461H5.017l-1.344 3.461H0L6.57 3.52zm4.132 9.876L8.453 7.247 6.205 13.396z';
@@ -247,6 +248,7 @@ export function ModelPicker({
   disabledTitle = null,
   changeCue = null,
   homeDeviceName = null,
+  homeDeviceId = null,
   currentSource = null,
   open: controlledOpen,
   onOpenChange,
@@ -265,6 +267,7 @@ export function ModelPicker({
   /** Emit when the selection changed without the user picking it: a spotlight sweeps the changed part(s) once. */
   changeCue?: ModelChangeCue | null;
   homeDeviceName?: string | null;
+  homeDeviceId?: string | null;
   currentSource?: ListedSourceCurrent | null;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -383,6 +386,7 @@ export function ModelPicker({
   );
 
   const hasModels = catalog.allItems.length > 0;
+  const { quotas, nowMs: quotaNowMs } = useModelQuotas(open && hasModels, listed.allItems, homeDeviceId);
   const layoutDepsKey = `${showOtherModels ? 'other' : 'main'}:${resolved?.item.id ?? ''}:${String(resolved?.speed ?? false)}`;
   const { openUpward, compact, style: popoverStyle } = usePopoverViewportLayout(
     open && hasModels,
@@ -543,6 +547,7 @@ export function ModelPicker({
   const renderModelRow = (item: ModelPickerItem, opts?: { showSource?: boolean }) => {
     const isSelected = resolved?.item.id === item.id;
     const isPreviewing = previewItem?.id === item.id && activeSubmenu === null;
+    const quota = quotas.get(item.id);
     const secondary = item.offline
       ? item.agentDeviceName
         ? `${item.agentDeviceName} · ${t('newThread.shareTemporarilyOffline')}`
@@ -591,6 +596,7 @@ export function ModelPicker({
               {t('newThread.shareTemporarilyOffline')}
             </span>
           )}
+          {quota && <ModelQuotaMeter quota={quota} nowMs={quotaNowMs} />}
           {item.section === 'antigravity' && (
             <span
               className="nara-model-source-chip"
@@ -609,6 +615,7 @@ export function ModelPicker({
     );
   };
 
+  const resolvedQuota = resolved ? (quotas.get(resolved.item.id) ?? null) : null;
   const canSwitchHarness = Boolean(resolved && resolved.item.harnesses.length > 1);
   const hasEffortOptions = Boolean(resolved && resolved.harness.efforts.length > 0);
   const hasSpeedOptions = Boolean(resolved && resolved.harness.supportsFastMode);
@@ -708,6 +715,7 @@ export function ModelPicker({
           device: previewItem.agentDeviceName,
         })
       : t('newThread.modelServedBy', { provider: previewItem.providerName });
+    const previewQuota = quotas.get(previewItem.id) ?? null;
 
     return (
       <div className="nara-model-detail-card">
@@ -735,6 +743,7 @@ export function ModelPicker({
             </span>
           )}
         </div>
+        {previewQuota && <ModelQuotaDetail quota={previewQuota} nowMs={quotaNowMs} />}
       </div>
     );
   };
@@ -1068,6 +1077,12 @@ export function ModelPicker({
                       </>
                     )}
                   </div>
+
+                  {!trimmedQuery && resolvedQuota && (
+                    <div className="nara-model-quota-inline">
+                      <ModelQuotaDetail quota={resolvedQuota} nowMs={quotaNowMs} />
+                    </div>
+                  )}
 
                   {!trimmedQuery && (resolved || hasOtherModelsRow) && (
                     <>
