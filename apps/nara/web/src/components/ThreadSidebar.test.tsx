@@ -28,6 +28,7 @@ import type { BuddyProfile, UnifiedThread } from '../types';
 import { BuddySidebar } from './BuddySidebar';
 import type { MobileDrawerChromeProps } from './MobileDrawerChrome';
 import { ThreadSidebar } from './ThreadSidebar';
+import { workerRowKey } from '../threadRemovalNavigation';
 
 function makeThread(
   overrides: Partial<UnifiedThread> & { id: string; title: string },
@@ -133,8 +134,8 @@ describe('Thread list keyboard navigation', () => {
     return { onSelectThread };
   }
 
-  function threadRows(): HTMLButtonElement[] {
-    return [...container.querySelectorAll<HTMLButtonElement>('button.nara-thread-row')];
+  function threadRows(): HTMLElement[] {
+    return [...container.querySelectorAll<HTMLElement>('a.nara-thread-row, button.nara-thread-row')];
   }
 
   it('moves focus across pinned and grouped rows with ArrowDown/ArrowUp/j/k/Home/End without selecting threads, and skips collapsed groups', () => {
@@ -281,6 +282,132 @@ describe('Thread list keyboard navigation', () => {
     expect(onSelectThread).toHaveBeenLastCalledWith(lead);
     expect(onSelectThread).toHaveBeenCalledTimes(2);
     expect(onSelectWorker).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes the task order it shows, skipping collapsed groups, and withdraws it when unmounted', () => {
+    const threads = [
+      makeThread({ id: 't-pin', title: 'Pinned', pinned: true, updatedAt: 9_000 }),
+      makeThread({ id: 't-a1', title: 'Alpha 1', projectName: 'alpha', projectDir: '/work/alpha', updatedAt: 8_000 }),
+      makeThread({ id: 't-b1', title: 'Beta 1', projectName: 'beta', projectDir: '/work/beta', updatedAt: 7_000 }),
+      makeThread({ id: 't-b2', title: 'Beta 2', projectName: 'beta', projectDir: '/work/beta', updatedAt: 6_000 }),
+    ];
+    localStorage.setItem('nara_collapsed_groups', JSON.stringify(['project:alpha']));
+    const displayedThreadIdsRef: { current: readonly string[] | null } = { current: null };
+
+    renderThreadSidebar({ threads, displayedThreadIdsRef });
+    expect(displayedThreadIdsRef.current).toEqual(['t-pin', 't-b1', 't-b2']);
+    expect(threadRows().map((row) => row.textContent)).toEqual(['Pinned', 'Beta 1', 'Beta 2']);
+
+    renderThreadSidebar({
+      threads,
+      displayedThreadIdsRef,
+      filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+    });
+    expect(displayedThreadIdsRef.current).toEqual(['t-pin', 't-a1', 't-b1', 't-b2']);
+
+    act(() => root.render(<></>));
+    expect(displayedThreadIdsRef.current).toBeNull();
+  });
+
+  it('publishes an unfolded Lead\'s Workers as rows after it, and drops them when folded', () => {
+    const worker = makeThread({ id: 'mac-1::w-1', sessionId: 'w-1', title: 'Worker · dev', orcaRole: 'worker' });
+    const lead = makeThread({ id: 'mac-1::lead', title: 'Lead', orcaRole: 'lead', orcaWorkers: [worker], updatedAt: 9_000 });
+    const other = makeThread({ id: 'mac-1::b', title: 'Other', updatedAt: 1_000 });
+    const displayedThreadIdsRef: { current: readonly string[] | null } = { current: null };
+    renderThreadSidebar({
+      threads: [lead, other],
+      displayedThreadIdsRef,
+      onSelectWorker: () => undefined,
+      filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+    });
+    expect(displayedThreadIdsRef.current).toEqual([lead.id, workerRowKey(lead.id, 'w-1'), other.id]);
+
+    act(() => container.querySelector<HTMLButtonElement>('.nara-thread-tree-toggle')!.click());
+    expect(displayedThreadIdsRef.current).toEqual([lead.id, other.id]);
+  });
+
+  it('links each row to its thread URL and leaves modified or middle clicks to the browser', () => {
+    const worker = makeThread({
+      id: 'mac-1::w-1',
+      sessionId: 'w-1',
+      title: 'Worker · reviewer',
+      orcaRole: 'worker',
+    });
+    const lead = makeThread({
+      id: 'mac-1::lead',
+      title: 'Lead',
+      orcaRole: 'lead',
+      orcaWorkers: [worker],
+    });
+    const archived = makeThread({ id: 'mac-1::old', title: 'Old', status: 'archived' });
+    const onSelectWorker = vi.fn();
+    const { onSelectThread } = renderThreadSidebar({
+      threads: [lead, archived],
+      onSelectWorker,
+      filters: DEFAULT_THREAD_FILTERS,
+      rememberedTabId: (thread) => (thread.id === lead.id ? 'file:/src/a.ts' : undefined),
+    });
+
+    const [leadRow, workerRow, archivedRow] = threadRows();
+    const leadUrl = new URL(leadRow!.getAttribute('href')!, 'https://nara.test');
+    expect(leadUrl.pathname).toBe('/threads/mac-1/lead');
+    expect(leadUrl.searchParams.get('tab')).toBe('file:/src/a.ts');
+    expect(workerRow!.getAttribute('href')).toBe('/threads/mac-1/lead?worker=w-1');
+    expect(archivedRow!.getAttribute('href')).toBe('/threads/mac-1/old?archived=1');
+
+    const click = (row: HTMLElement, init: MouseEventInit) => {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, ...init });
+      act(() => {
+        row.dispatchEvent(event);
+      });
+      return event;
+    };
+
+    for (const init of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }]) {
+      expect(click(leadRow!, init).defaultPrevented).toBe(false);
+    }
+    const middle = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 });
+    act(() => {
+      leadRow!.dispatchEvent(middle);
+    });
+    expect(middle.defaultPrevented).toBe(false);
+    expect(onSelectThread).not.toHaveBeenCalled();
+
+    expect(click(leadRow!, {}).defaultPrevented).toBe(true);
+    expect(onSelectThread).toHaveBeenCalledWith(lead);
+    expect(click(workerRow!, { metaKey: true }).defaultPrevented).toBe(false);
+    expect(onSelectWorker).not.toHaveBeenCalled();
+    expect(click(workerRow!, {}).defaultPrevented).toBe(true);
+    expect(onSelectWorker).toHaveBeenCalledWith(lead, worker);
+
+    archivedRow!.focus();
+    expect(dispatchKey(archivedRow!, ' ').defaultPrevented).toBe(true);
+    expect(onSelectThread).toHaveBeenLastCalledWith(archived);
+    expect(dispatchKey(archivedRow!, ' ', { metaKey: true }).defaultPrevented).toBe(false);
+    expect(onSelectThread).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a row whose thread the device has not created yet out of links, but still opens it in place', () => {
+    const pending = makeThread({ id: 'mac-1::draft', title: 'Draft' });
+    const { onSelectThread } = renderThreadSidebar({
+      threads: [pending],
+      filters: DEFAULT_THREAD_FILTERS,
+      isThreadPendingCreation: (id) => id === pending.id,
+    });
+
+    const [row] = threadRows();
+    expect(row!.hasAttribute('href')).toBe(false);
+    expect(row!.getAttribute('role')).toBe('button');
+    expect(row!.tabIndex).toBe(0);
+
+    act(() => {
+      row!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    });
+    expect(onSelectThread).toHaveBeenCalledTimes(1);
+    row!.focus();
+    expect(dispatchKey(row!, 'Enter').defaultPrevented).toBe(true);
+    expect(onSelectThread).toHaveBeenCalledTimes(2);
+    expect(onSelectThread).toHaveBeenLastCalledWith(pending);
   });
 
   it('moves from group headers and search input into adjacent thread rows without jumping backward at boundaries', () => {
@@ -1119,7 +1246,7 @@ describe('Thread list keyboard navigation', () => {
         };
       };
 
-      const countVisibleRows = () => container.querySelectorAll('button.nara-thread-row').length;
+      const countVisibleRows = () => container.querySelectorAll('a.nara-thread-row').length;
 
       // 1. 24h filter: excludes the 48h-old `needsYou` thread; counts must match what switching shows
       const cases = [

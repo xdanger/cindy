@@ -32,6 +32,8 @@ const BLOCK_TAGS = new Set([
 /** Set on a drawn diagram, holding the source it was drawn from. */
 const DIAGRAM_SOURCE_ATTR = 'data-diagram-source';
 
+const MATH_SOURCE_ATTR = 'data-math-source';
+
 /** Marks a code block of which only a part was selected. Internal to the copy. */
 const PARTIAL_ATTR = 'data-selection-partial';
 
@@ -74,7 +76,7 @@ export function isSelectionLeftOut(range: Range, boundary: Element): boolean {
   const common = range.commonAncestorContainer;
   let el = isElement(common) ? common : common.parentElement;
   // A drawn diagram is read as its source, wherever in the drawing the selection is.
-  if (el?.closest(`[${DIAGRAM_SOURCE_ATTR}]`)) return false;
+  if (el?.closest(`[${DIAGRAM_SOURCE_ATTR}], [${MATH_SOURCE_ATTR}]`)) return false;
   while (el && el !== boundary) {
     if (isLeftOut(el)) return true;
     el = el.parentElement;
@@ -102,6 +104,7 @@ function copyWithin(node: Node, range: Range, doc: Document): Node | null {
   }
   if (!isElement(node) || isLeftOut(node)) return null;
   if (node.hasAttribute(DIAGRAM_SOURCE_ATTR)) return diagramSource(node, doc);
+  if (node.hasAttribute(MATH_SOURCE_ATTR)) return mathSource(node, doc);
   const copy = node.cloneNode(false) as Element;
   if (node.tagName === 'A') {
     copy.setAttribute('href', (node as HTMLAnchorElement).href);
@@ -161,6 +164,17 @@ function diagramSource(diagram: Element, doc: Document): Element {
   const code = doc.createElement('code');
   code.className = 'language-mermaid';
   code.textContent = diagram.getAttribute(DIAGRAM_SOURCE_ATTR) ?? '';
+  pre.appendChild(code);
+  return pre;
+}
+
+function mathSource(math: Element, doc: Document): Node {
+  const tex = math.getAttribute(MATH_SOURCE_ATTR) ?? '';
+  if (math.tagName !== 'DIV') return doc.createTextNode(`$${tex}$`);
+  const pre = doc.createElement('pre');
+  const code = doc.createElement('code');
+  code.className = 'language-math';
+  code.textContent = tex;
   pre.appendChild(code);
   return pre;
 }
@@ -565,6 +579,12 @@ export function readSelectionContent(range: Range, boundary: Element): Selection
   if (diagram && boundary.contains(diagram)) {
     const pre = diagramSource(diagram, doc);
     return { markdown: fencedCode(pre), html: plainHtml(pre), text: pre.textContent ?? '' };
+  }
+  const math = commonEl?.closest(`[${MATH_SOURCE_ATTR}]`);
+  if (math && boundary.contains(math)) {
+    const source = mathSource(math, doc);
+    if (isText(source)) return { markdown: source.data, html: escapeHtml(source.data), text: source.data };
+    return { markdown: fencedCode(source as Element), html: plainHtml(source), text: source.textContent ?? '' };
   }
 
   if (isSelectionLeftOut(clamped, boundary)) return { markdown: '', html: '', text: '' };

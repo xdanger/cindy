@@ -93,6 +93,8 @@ describe('cutting a growing Markdown reply into blocks', () => {
   // Each entry is the reply after HEAD, written as the blocks a cut may fall between.
   it.each<[string, string[]]>([
     ['a fence that is still open keeps its blank lines', ['```ts\nconst a = 1;\n\nconst b = 2;\n']],
+    ['a formula that is still open keeps its blank lines', ['$$\na = 1\n\nb = 2\n']],
+    ['a closed formula with blank lines is one block', ['$$\na = 1\n\nb = 2\n$$\n\n', 'After the formula.\n']],
     [
       'a closed fence with blank lines is one block',
       ['```ts\nconst a = 1;\n\nconst b = 2;\n```\n\n', 'After the fence.\n'],
@@ -246,6 +248,7 @@ describe('cutting a growing Markdown reply into blocks', () => {
       '| - | - |', '| 1 | 2 |', '# heading', '===', '---', '***', '<div>', '</div>', '<!--', '-->', '<pre>',
       '</pre>', '<details>', '**bold** and `code`', '[link](https://example.com)', 'a\\', '  ', '\r',
       'see [ref] and a note[^1]', '[ref]: https://example.com', '[^1]: note', 'items[0]: value',
+      '$$', '$x^2$ and $5', '$$a$$ inline',
     ];
     // Deterministic generator, so a failure can be replayed from its seed.
     const random = (seed: number) => () => {
