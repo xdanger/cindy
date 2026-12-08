@@ -483,8 +483,8 @@ describe('plugin engine accounts (Antigravity and the like)', () => {
     ]);
     expect(result.failedProviderIds).toEqual([]);
     expect(result.accounts.map((a) => [a.id, a.identity, a.plan, a.running, a.brand, a.family])).toEqual([
-      [`mac:${AGY.providerId}`, 'alex@example.com', 'AI Ultra', 2, 'Antigravity', 'plugin'],
-      [`mac:${AGY.providerId}:account:cindy-2`, 'Sam@example.org', 'AI Ultra', 0, 'Antigravity', 'plugin'],
+      [`mac:${AGY.providerId}`, 'alex@example.com', 'AI Ultra', 2, 'Google Gemini', 'plugin'],
+      [`mac:${AGY.providerId}:account:cindy-2`, 'Sam@example.org', 'AI Ultra', 0, 'Google Gemini', 'plugin'],
     ]);
     // Each group runs shortest window first; an expired window is dropped.
     expect(result.accounts[0]!.windows.map((w) => [w.group, w.kind, w.usedPercent])).toEqual([
@@ -635,7 +635,31 @@ describe('plugin engine accounts (Antigravity and the like)', () => {
       'maker:get-plugin-engine-usage',
     ]);
     expect(result.failedProviderIds).toEqual([]);
-    expect(result.accounts.map((a) => [a.brand, a.pooled, a.windows.length])).toEqual([['Antigravity', false, 4]]);
+    expect(result.accounts.map((a) => [a.brand, a.pooled, a.windows.length])).toEqual([['Google Gemini', false, 4]]);
+  });
+
+  it('marks the Antigravity provider Google Gemini by legacy id, legacy name or brand, keeping a custom name', async () => {
+    const LEGACY_ID = { key: 'legacy-agy:cli', providerId: 'acp-plugin:legacy-agy:cli', name: 'Antigravity' };
+    const brandOf = async (extra: Record<string, unknown>) => {
+      const { invoke } = recorder((channel) => {
+        if (channel === 'maker:list-plugin-engines') return [engine({ accounts: undefined, ...extra })];
+        if (channel === 'maker:get-plugin-engine-usage') return { updatedAt: NOW, windows: windows(70) };
+        throw notAllowed(channel);
+      }, { plugins: true });
+      return (await read(invoke, [])).accounts.map((a) => [a.brand, a.harnessBrand]);
+    };
+
+    expect(await brandOf({ name: 'Antigravity' })).toEqual([['Google Gemini', 'antigravity']]);
+    expect(await brandOf({ name: 'Antigravity 2' })).toEqual([['Google Gemini 2', 'antigravity']]);
+    expect(await brandOf({ name: 'Work Gemini' })).toEqual([['Work Gemini', 'antigravity']]);
+    expect(await brandOf(LEGACY_ID)).toEqual([['Google Gemini', 'antigravity']]);
+    expect(await brandOf({ ...LEGACY_ID, name: 'Google Gemini', harnessBrand: 'antigravity' })).toEqual([
+      ['Google Gemini', 'antigravity'],
+    ]);
+    expect(await brandOf({ ...LEGACY_ID, name: 'Work Gemini', harnessBrand: 'antigravity' })).toEqual([
+      ['Work Gemini', 'antigravity'],
+    ]);
+    expect(await brandOf({ ...LEGACY_ID, name: 'Other Engine' })).toEqual([['Other Engine', undefined]]);
   });
 
   it('never merges plugin readings on matching windows alone, even of one engine', async () => {

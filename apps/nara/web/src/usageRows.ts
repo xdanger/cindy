@@ -4,7 +4,6 @@
  * "All models" page (`apps/desktop/src/main/menubar/snapshot.ts`: `quotaVerdict`, `pool`), so
  * both surfaces call the same accounts low and fold the same ones together.
  */
-import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   USAGE_FAMILY_ORDER,
   remainingPercent,
@@ -135,7 +134,7 @@ function limitSets(account: UsageAccount): UsageWindow[][] {
   }
   if (named.size === 0) return shared.length > 0 ? [shared] : [];
   // Antigravity's Gemini group is the one every Cindy surface shows.
-  if (isAntigravityProviderId(account.providerId)) {
+  if (account.harnessBrand === 'antigravity') {
     const gemini = [...named.keys()].find((name) => /gemini/i.test(name));
     if (gemini !== undefined) return [[...shared, ...named.get(gemini)!]];
   }
@@ -189,6 +188,7 @@ export interface UsagePool {
   id: string;
   family: UsageFamily;
   brand: string;
+  harnessBrand?: 'antigravity';
   providerId: string;
   /** Most room first. */
   members: UsageLine[];
@@ -243,6 +243,7 @@ function buildPool(id: string, members: UsageLine[], nowMs: number): UsagePool {
     id,
     family: first.family,
     brand: first.brand,
+    ...(first.harnessBrand ? { harnessBrand: first.harnessBrand } : {}),
     providerId: first.providerId,
     members,
     average,

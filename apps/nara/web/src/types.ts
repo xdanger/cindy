@@ -536,6 +536,7 @@ export interface NaraPluginEngine {
   ghostId?: string;
   providerId: string;
   name: string;
+  harnessBrand?: 'antigravity';
   description?: string;
   iconDataUrl?: string;
   availability: { state: 'available' | 'unavailable' | 'unknown'; message?: string };
@@ -544,6 +545,13 @@ export interface NaraPluginEngine {
   agentDeviceName?: string;
   hidden?: true;
   defaultModelAllowed?: false;
+  hostModelRouting?: {
+    protocols: Array<'openai-responses' | 'openai-chat' | 'anthropic-messages'>;
+    providers?: string[];
+  };
+  hostModelRoutingDeclared?: true;
+  standaloneProvider?: true;
+  hasAccounts?: true;
   models: NaraPluginEngineModel[];
   permissionModes: Array<{ id: string; displayName: string }>;
   defaultPermissionMode: string;
