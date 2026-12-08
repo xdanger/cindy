@@ -23,6 +23,7 @@ import {
   MAX_LIVE_ACTIVITY_STEPS,
   resolveActivityGroupView,
 } from './transcriptModel';
+import { buildTranscriptRows } from './turnFold';
 
 describe('transcriptModel (Amp-style tool activity grouping)', () => {
   beforeAll(async () => {
@@ -2008,5 +2009,126 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     ]);
     const activity = items.find((item) => item.kind === 'activity');
     expect(activity?.kind === 'activity' ? activity.media : undefined).toEqual([{ kind: 'file', url, name }]);
+  });
+
+  describe('answered async questions', () => {
+    const at = (seconds: number) => new Date(Date.UTC(2026, 11, 1, 9, 0, seconds)).toISOString();
+    const answeredAsk = (id: string, requestId: string, createdAt?: string) => ({
+      id,
+      role: 'ask_user',
+      ...(createdAt ? { createdAt } : {}),
+      content: {
+        requestId,
+        questions: [{ id: 'q1', question: 'Ship it?', options: [{ label: 'Yes' }] }],
+        status: 'answered',
+        answers: { q1: 'Yes' },
+      },
+    });
+    const replyClientId = 'question-reply:answered:async-question:abc-1:0:deadbeef';
+
+    it('moves an answered async question card to its reply and hides the reply row', () => {
+      const items = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Plan the release' },
+        answeredAsk('ask-async', 'async-question:abc-1:0'),
+        answeredAsk('ask-sync', 'sync-1'),
+        { id: 'proposal', role: 'assistant', content: 'Here is the proposal.' },
+        { id: 'reply', clientId: replyClientId, role: 'user', content: 'Ship it?\nYes' },
+        { id: 'final', role: 'assistant', content: 'Shipping now.' },
+      ]);
+      expect(items.map((item) => item.key)).toEqual(['u1', 'ask-sync', 'proposal', 'ask-async', 'final']);
+      const moved = items.find((item) => item.key === 'ask-async');
+      expect(moved).toMatchObject({ answerClientId: replyClientId, answerText: 'Ship it?\nYes' });
+      const stayed = items.find((item) => item.key === 'ask-sync');
+      expect(stayed?.kind === 'ask_user' ? stayed.answerClientId : undefined).toBeUndefined();
+    });
+
+    it('keeps the card at its question when the reply is not loaded and shows a reply whose card is on an older page', () => {
+      const cardOnly = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Plan the release' },
+        answeredAsk('ask-async', 'async-question:abc-1:0'),
+        { id: 'proposal', role: 'assistant', content: 'Here is the proposal.' },
+      ]);
+      expect(cardOnly.map((item) => item.key)).toEqual(['u1', 'ask-async', 'proposal']);
+
+      const replyOnly = buildTranscriptItems([
+        { id: 'reply', clientId: replyClientId, role: 'user', content: 'Ship it?\nYes' },
+        { id: 'final', role: 'assistant', content: 'Shipping now.' },
+      ]);
+      expect(replyOnly.map((item) => item.key)).toEqual(['reply', 'final']);
+      expect(replyOnly[0]).toMatchObject({ kind: 'user', clientId: replyClientId, text: 'Ship it?\nYes' });
+    });
+
+    it('carries the answer images onto the moved card', () => {
+      const image = { url: 'xdt-file:///Users/demo/shot.png', mimeType: 'image/png', originalName: 'shot.png' };
+      const ask = answeredAsk('ask-async', 'async-question:abc-1:0');
+      const items = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Plan the release' },
+        { ...ask, content: { ...ask.content, answers: {}, images: [image] } },
+        { id: 'proposal', role: 'assistant', content: 'Here is the proposal.' },
+        { id: 'reply', clientId: replyClientId, role: 'user', content: { text: '', images: [image] } },
+      ]);
+      expect(items.map((item) => item.key)).toEqual(['u1', 'proposal', 'ask-async']);
+      expect(items[2]).toMatchObject({
+        kind: 'ask_user',
+        answerClientId: replyClientId,
+        images: [{ url: image.url, name: 'shot.png', mimeType: 'image/png' }],
+      });
+    });
+
+    it('leaves pending questions to the live panel', () => {
+      const items = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Plan the release' },
+          {
+            id: 'ask-pending',
+            role: 'ask_user',
+            content: {
+              requestId: 'async-question:p:0',
+              questions: [{ id: 'q1', question: 'Ship it?', options: [{ label: 'Yes' }] }],
+              status: 'pending',
+            },
+          },
+          { id: 'proposal', role: 'assistant', content: 'Here is the proposal.' },
+        ],
+        null,
+        true,
+        { pendingInteractionIds: new Set(['async-question:p:0']) },
+      );
+      expect(items.map((item) => item.key)).toEqual(['u1', 'proposal']);
+    });
+
+    it('excludes the wait for the answer from work durations', () => {
+      const items = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Plan the release', createdAt: at(0) },
+        answeredAsk('ask-async', 'async-question:abc-1:0', at(1)),
+        { id: 'n1', role: 'assistant', content: 'Checking the branch.', createdAt: at(2) },
+        { id: 'tu1', toolUseId: 'c1', role: 'tool_use', content: { toolName: 'Bash', input: { command: 'git status' } }, createdAt: at(3) },
+        { id: 'tr1', toolUseId: 'c1', role: 'tool_result', content: 'clean', createdAt: at(5) },
+        { id: 'reply', clientId: replyClientId, role: 'user', content: 'Ship it?\nYes', createdAt: at(50) },
+        { id: 'tu2', toolUseId: 'c2', role: 'tool_use', content: { toolName: 'Bash', input: { command: 'pnpm build' } }, createdAt: at(51) },
+        { id: 'tr2', toolUseId: 'c2', role: 'tool_result', content: 'built', createdAt: at(54) },
+        { id: 'n2', role: 'assistant', content: 'Build passed, tagging.', createdAt: at(55) },
+        { id: 'tu3', toolUseId: 'c3', role: 'tool_use', content: { toolName: 'Bash', input: { command: 'git tag v1' } }, createdAt: at(56) },
+        { id: 'tr3', toolUseId: 'c3', role: 'tool_result', content: 'tagged', createdAt: at(57) },
+        { id: 'final', role: 'assistant', content: 'Shipped.', createdAt: at(58) },
+      ]);
+      expect(items.map((item) => item.kind)).toEqual([
+        'user',
+        'assistant',
+        'activity',
+        'ask_user',
+        'activity',
+        'assistant',
+        'activity',
+        'assistant',
+      ]);
+      const activities = items.filter((item) => item.kind === 'activity');
+      expect(activities.map((item) => (item.kind === 'activity' ? item.durationMs : undefined))).toEqual([
+        2000, 4000, 2000,
+      ]);
+
+      const folds = buildTranscriptRows(items, false).filter((row) => row.kind === 'work');
+      expect(folds.map((row) => (row.kind === 'work' ? row.durationMs : undefined))).toEqual([5000, 7000]);
+    });
   });
 });

@@ -213,9 +213,10 @@ export function derivePrSignal(items: readonly TranscriptItem[]): string {
   const links = new Set<string>();
   let commands = 0;
   for (const item of items) {
-    if (item.kind === 'user' || (item.kind === 'assistant' && !item.isLive)) {
-      if (!item.text.includes('/pull/') && !item.text.includes('/merge_requests/')) continue;
-      for (const match of item.text.matchAll(PR_URL_RE)) {
+    if (item.kind === 'user' || item.kind === 'ask_user' || (item.kind === 'assistant' && !item.isLive)) {
+      const text = item.kind === 'ask_user' ? (item.answerText ?? '') : item.text;
+      if (!text.includes('/pull/') && !text.includes('/merge_requests/')) continue;
+      for (const match of text.matchAll(PR_URL_RE)) {
         const ref = parseSessionPrUrl(match[0].replace(/[.,;:!?]+$/, ''));
         if (ref) links.add(prStatusKey(ref));
       }

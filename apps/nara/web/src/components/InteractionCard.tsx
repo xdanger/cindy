@@ -2199,8 +2199,10 @@ function planStatusKey(status: TranscriptPlanReviewStatus): MessageKey {
  */
 export function TranscriptAskUserCard({
   classification,
+  attachments,
 }: {
   classification: AskUserCardClassification;
+  attachments?: ReactNode;
 }) {
   const { t } = useI18n();
   const isAnswered =
@@ -2261,6 +2263,7 @@ export function TranscriptAskUserCard({
           );
         })}
       </div>
+      {attachments}
     </div>
   );
 }
