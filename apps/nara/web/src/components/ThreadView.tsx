@@ -785,6 +785,19 @@ export const TranscriptItemRow = memo(
         >
           <TranscriptAskUserCard
             classification={item.classification}
+            mediaContext={{
+              executorId,
+              executorOnline,
+              workingDir,
+              projectDir,
+              sessionId,
+              remoteHostId,
+              visible,
+              cacheScope: item.key,
+              onPreviewImage,
+              onPreviewFile: onOpenFile,
+              onOpenSettingsLink,
+            }}
             attachments={
               item.images && (
                 <UserMessageAttachments
@@ -5281,6 +5294,12 @@ export function ThreadView({
                 key={activeInteractionReqId ?? `inter-${resolvedInteractionIndex}`}
                 entry={activeInteractionEntry}
                 threadId={activeThread.id}
+                mediaContext={{
+                  ...fileTabContext,
+                  cacheScope: activeInteractionReqId ?? undefined,
+                  onOpenSettingsLink: handleOpenSettingsLink,
+                  visible: isChatTabActive && !covered && !chatHidden && !lightboxImage && !filePreview,
+                }}
                 queueMeta={
                   pendingInteractions.length > 1
                     ? {

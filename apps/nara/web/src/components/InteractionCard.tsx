@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -68,7 +69,12 @@ import {
   unwrapInteractionRequest,
 } from '../interactionQuestionModel';
 import { isImeComposing } from './ComposerPickers';
-import { MarkdownProse, UserMessageMarkdown } from './MarkdownProse';
+import {
+  MarkdownProse,
+  QuestionMarkdown,
+  UserMessageMarkdown,
+  type MarkdownMediaContext,
+} from './MarkdownProse';
 
 type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string;
 
@@ -89,6 +95,38 @@ function InlineCodeText({ text }: { text: string }) {
       )}
     </>
   );
+}
+
+function optionPreview(option: { preview?: unknown }): string | null {
+  return typeof option.preview === 'string' && option.preview.trim() ? option.preview : null;
+}
+
+const PREVIEW_MARKDOWN_BLOCK_RE = /^ {0,3}(?:```|~~~|#{1,6}\s|[-*+]\s|\d+[.)]\s|>)/;
+const PREVIEW_INLINE_MARKDOWN_RE = /\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|`[^`]+`/;
+const PREVIEW_ART_SCAN_MAX_LINES = 200;
+const PREVIEW_ART_SCAN_MAX_LINE_CHARS = 400;
+
+function isTableDelimiterRow(line: string): boolean {
+  return /^[|:\- ]+$/.test(line) && line.includes('-') && line.includes('|');
+}
+
+function isPreviewArt(preview: string): boolean {
+  const lines = preview.split('\n');
+  if (lines.length < 2 || lines.length > PREVIEW_ART_SCAN_MAX_LINES) return false;
+  let art = false;
+  for (const line of lines) {
+    if (line.length > PREVIEW_ART_SCAN_MAX_LINE_CHARS) return false;
+    const trimmed = line.trim();
+    if (
+      PREVIEW_MARKDOWN_BLOCK_RE.test(line) ||
+      isTableDelimiterRow(trimmed) ||
+      PREVIEW_INLINE_MARKDOWN_RE.test(line)
+    ) {
+      return false;
+    }
+    if (/[\u2500-\u257f]/.test(line) || /^[+|].*[+|]$/.test(trimmed) || /^ {2,}\S/.test(line)) art = true;
+  }
+  return art;
 }
 
 function formatByteSize(bytes: number): string {
@@ -657,6 +695,7 @@ function AskUserInteractionCard({
   submitting,
   error,
   queueMeta,
+  mediaContext,
   onCollapse,
   onSubmit,
 }: {
@@ -665,6 +704,7 @@ function AskUserInteractionCard({
   submitting: boolean;
   error: string | null;
   queueMeta?: InteractionQueueMeta;
+  mediaContext?: MarkdownMediaContext;
   onCollapse?: () => void;
   onSubmit: (decision: unknown) => Promise<boolean>;
 }) {
@@ -1058,7 +1098,13 @@ function AskUserInteractionCard({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.altKey || isImeComposing(e)) return;
-      if (document.querySelector('.nara-modal-backdrop')) return;
+      if (
+        e.target instanceof Element &&
+        e.target.closest('.nara-icard-option-preview, .nara-icard-qtext a, .nara-icard-qtext button')
+      ) {
+        return;
+      }
+      if (document.querySelector('.nara-modal-backdrop, .nara-file-preview-backdrop, .nara-lightbox-backdrop')) return;
       const cardEl = cardRef.current;
       if (!cardEl || !isCardVisible(cardEl)) return;
 
@@ -1336,7 +1382,7 @@ function AskUserInteractionCard({
       >
         <div className="nara-icard-qblock">
           <div className="nara-icard-qtext">
-            <InlineCodeText text={cleanedQuestion} />
+            <QuestionMarkdown text={cleanedQuestion} mediaContext={mediaContext} />
           </div>
 
           {currentOptions.length > 0 ? (
@@ -1353,52 +1399,63 @@ function AskUserInteractionCard({
                   opt.label,
                   opt.recommended,
                 );
+                const preview = optionPreview(opt);
                 return (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    role={currentIsMulti ? 'checkbox' : 'radio'}
-                    aria-checked={selected}
-                    disabled={submitting}
-                    className={`nara-icard-option ${selected ? 'is-selected' : ''} ${
-                      recommended ? 'is-recommended' : ''
-                    }`}
-                    onClick={() => handleOptionClick(opt.label)}
-                  >
-                    <span
-                      className={`nara-icard-indicator ${
-                        currentIsMulti ? 'is-checkbox' : 'is-radio'
-                      } ${selected ? 'is-selected' : ''}`}
-                      aria-hidden="true"
+                  <Fragment key={opt.label}>
+                    <button
+                      type="button"
+                      role={currentIsMulti ? 'checkbox' : 'radio'}
+                      aria-checked={selected}
+                      disabled={submitting}
+                      className={`nara-icard-option ${selected ? 'is-selected' : ''} ${
+                        recommended ? 'is-recommended' : ''
+                      }`}
+                      onClick={() => handleOptionClick(opt.label)}
                     >
-                      {selected &&
-                        (currentIsMulti ? (
-                          <Check size={10} strokeWidth={2.75} />
-                        ) : (
-                          <span className="nara-icard-radio-dot" />
-                        ))}
-                    </span>
-                    <span className="nara-icard-option-copy">
-                      <span className="nara-icard-option-label">
-                        <OptionLabelText
-                          text={displayLabel}
-                          hasDescription={Boolean(opt.description)}
-                        />
-                      </span>
-                      {opt.description && (
-                        <span className="nara-icard-option-desc">{opt.description}</span>
-                      )}
-                    </span>
-                    {recommended && (
                       <span
-                        className="nara-icard-rec-mark"
-                        title={t('thread.interaction.recommended')}
-                        aria-label={t('thread.interaction.recommended')}
+                        className={`nara-icard-indicator ${
+                          currentIsMulti ? 'is-checkbox' : 'is-radio'
+                        } ${selected ? 'is-selected' : ''}`}
+                        aria-hidden="true"
                       >
-                        <Sparkles size={13} aria-hidden="true" />
+                        {selected &&
+                          (currentIsMulti ? (
+                            <Check size={10} strokeWidth={2.75} />
+                          ) : (
+                            <span className="nara-icard-radio-dot" />
+                          ))}
                       </span>
+                      <span className="nara-icard-option-copy">
+                        <span className="nara-icard-option-label">
+                          <OptionLabelText
+                            text={displayLabel}
+                            hasDescription={Boolean(opt.description)}
+                          />
+                        </span>
+                        {opt.description && (
+                          <span className="nara-icard-option-desc">{opt.description}</span>
+                        )}
+                      </span>
+                      {recommended && (
+                        <span
+                          className="nara-icard-rec-mark"
+                          title={t('thread.interaction.recommended')}
+                          aria-label={t('thread.interaction.recommended')}
+                        >
+                          <Sparkles size={13} aria-hidden="true" />
+                        </span>
+                      )}
+                    </button>
+                    {preview && (
+                      <div className="nara-icard-option-preview" tabIndex={0}>
+                        {isPreviewArt(preview) ? (
+                          <pre className="nara-icard-option-preview-text">{preview}</pre>
+                        ) : (
+                          <MarkdownProse text={preview} mediaContext={mediaContext} />
+                        )}
+                      </div>
                     )}
-                  </button>
+                  </Fragment>
                 );
               })}
 
@@ -1906,12 +1963,14 @@ export function InteractionCard({
   entry,
   threadId,
   queueMeta,
+  mediaContext,
   onCollapse,
   onResolve,
 }: {
   entry: PendingInteractionEntry;
   threadId?: string;
   queueMeta?: InteractionQueueMeta;
+  mediaContext?: MarkdownMediaContext;
   onCollapse?: () => void;
   onResolve: (requestId: string, decision: unknown) => Promise<void>;
 }) {
@@ -1968,6 +2027,7 @@ export function InteractionCard({
         submitting={submitting}
         error={error}
         queueMeta={queueMeta}
+        mediaContext={mediaContext}
         onCollapse={onCollapse}
         onSubmit={submit}
       />
@@ -2200,9 +2260,11 @@ function planStatusKey(status: TranscriptPlanReviewStatus): MessageKey {
 export function TranscriptAskUserCard({
   classification,
   attachments,
+  mediaContext,
 }: {
   classification: AskUserCardClassification;
   attachments?: ReactNode;
+  mediaContext?: MarkdownMediaContext;
 }) {
   const { t } = useI18n();
   const isAnswered =
@@ -2226,7 +2288,7 @@ export function TranscriptAskUserCard({
             <div key={item.key || `ask-${idx}`} className="nara-tcard-qa">
               {questionText && (
                 <div className="nara-tcard-question">
-                  <UserMessageMarkdown text={questionText} />
+                  <QuestionMarkdown text={questionText} mediaContext={mediaContext} />
                 </div>
               )}
               {item.status === 'answered' && item.answerItems.length > 0 ? (
