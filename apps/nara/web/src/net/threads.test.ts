@@ -421,6 +421,72 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(aliasCalls).toBe(2);
   });
 
+  it('removeRunner drops only the deleted device’s threads and buddies', () => {
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => []),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async () => []),
+    };
+    const agg = new BrowserThreadAggregator(controller, () => 10_000);
+    const thread = (executorId: string, sessionId: string) => ({
+      id: `${executorId}::${sessionId}`,
+      sessionId,
+      executorId,
+      executorName: executorId,
+      executorOnline: false,
+      title: sessionId,
+      preview: '',
+      workingDir: null,
+      projectDir: null,
+      projectName: null,
+      agentKind: 'claude-code',
+      model: null,
+      status: 'active' as const,
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none' as const,
+      pendingInteractionCount: 0,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+    });
+    const buddy = (executorId: string) => ({
+      id: `${executorId}::cindy-default`,
+      botId: 'cindy-default',
+      templateId: 'cindy',
+      executorId,
+      executorName: executorId,
+      executorOnline: false,
+      name: `Cindy on ${executorId}`,
+      description: null,
+      avatar: null,
+      avatarColor: null,
+      status: 'active',
+      canonicalSessionId: 'sess-cindy',
+      canonicalThreadId: `${executorId}::sess-cindy`,
+      sessionIds: ['sess-cindy'],
+      lastActivityAt: 2_000,
+      running: false,
+      needsYou: false,
+    });
+    agg.hydrateFromCache({
+      threads: [thread('old-mac', 's1'), thread('old-mac', 's2'), thread('siena', 's3')],
+      runnerMeta: [
+        { deviceId: 'old-mac', buddies: [buddy('old-mac')] },
+        { deviceId: 'siena', buddies: [buddy('siena')] },
+      ],
+    } as never);
+    expect(agg.getCachedSnapshot('active')).toHaveLength(3);
+    expect(agg.getCachedBuddies('old-mac')).toHaveLength(1);
+
+    agg.removeRunner('old-mac');
+
+    expect(agg.getCachedSnapshot('active').map((t) => t.id)).toEqual(['siena::s3']);
+    expect(agg.getCachedBuddies('old-mac')).toHaveLength(0);
+    expect(agg.getCachedBuddies('siena')).toHaveLength(1);
+  });
+
   // Basis: Phase 1 IndexedDB SWR cache hydration for BrowserThreadAggregator — instant display,
   // revalidation past 2-min TTL / push epochs, and non-clobbering of fresher live syncs or pushes.
   // Coverage gap: prior tests only exercised live syncAll(), not hydrateFromCache() / exportRunnerMeta().
@@ -1229,6 +1295,171 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect('errorCode' in r4.errors[0]!).toBe(false);
   });
 
+  // Basis: Production 2026-12-04T16:19Z-16:22Z (`fd0c3d2106`, iPhone Safari SG -> CN) emitted
+  // `SYNC_NOT_CONNECTED` on every 30s `heartbeat:30s` because `isLocalControllerNotReadyError`
+  // skipped `runnerBackoff` even when the primary controller was already `'online'` (e.g. Agent-Net
+  // online while the compatibility legacy socket was permanently stopped or unreachable).
+  // Coverage gap: prior backoff tests omitted `getStatusSnapshot()` on `ThreadControllerPort` and
+  // never tested `NOT_CONNECTED` when the primary controller is already `'online'`.
+  // Minimal failing input: `controller.getStatusSnapshot()` returns `{ status: 'online' }` and
+  // `ensureLink()` throws `{ code: 'NOT_CONNECTED', message: 'not connected to relay' }` across two
+  // consecutive sync passes within the 15s backoff window.
+  // Tier: unit
+  it('applies per-runner backoff to NOT_CONNECTED when primary controller is online, while still bypassing backoff while primary is reconnecting or unstarted', async () => {
+    let now = 300_000;
+    let status: string = 'online';
+    let nextFailure: unknown = Object.assign(new Error('not connected to relay'), {
+      code: 'NOT_CONNECTED',
+    });
+    const runners = [makeRunner('legacy-runner', 'Old Mac', true)];
+    const ensureLink = vi.fn(async () => {
+      throw nextFailure;
+    });
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      getStatusSnapshot: () => ({ status }),
+      ensureLink,
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async () => []),
+    };
+    const agg = new BrowserThreadAggregator(controller, () => now);
+
+    // 1. Primary controller is online: NOT_CONNECTED enters 15s backoff so subsequent heartbeats
+    // within cooldown do not hammer the runner or emit repeated SYNC_NOT_CONNECTED errors.
+    const r1 = await agg.syncAll({ status: 'active' });
+    expect(ensureLink).toHaveBeenCalledTimes(1);
+    expect(r1.errors).toEqual([
+      {
+        executorId: 'legacy-runner',
+        executorName: 'Old Mac',
+        error: 'not connected to relay',
+        errorCode: 'NOT_CONNECTED',
+        retryAt: 315_000,
+      },
+    ]);
+    expect(r1.unhealthyRunners).toEqual(r1.errors);
+
+    // Within 15s cooldown: skipped without calling ensureLink again or emitting a duplicate error.
+    now = 310_000;
+    const r2 = await agg.syncAll({ status: 'active' });
+    expect(ensureLink).toHaveBeenCalledTimes(1);
+    expect(r2.errors).toEqual([]);
+    expect(r2.unhealthyRunners).toEqual([
+      {
+        executorId: 'legacy-runner',
+        executorName: 'Old Mac',
+        error: 'not connected to relay',
+        errorCode: 'NOT_CONNECTED',
+        retryAt: 315_000,
+      },
+    ]);
+
+    // After 15s cooldown expires: second failure doubles backoff to 30s.
+    now = 316_000;
+    const r3 = await agg.syncAll({ status: 'active' });
+    expect(ensureLink).toHaveBeenCalledTimes(2);
+    expect(r3.errors[0]!.retryAt).toBe(346_000);
+
+    // 1b. When the compatibility relay recovers while primary stayed online, expiring
+    // NOT_CONNECTED cooldown with a compatibility-route predicate makes only matching runners
+    // immediately eligible, preserves unresolved errors during targeted syncs of other runners
+    // until confirmed recovered, and leaves unrelated NOT_CONNECTED/DEVICE_OFFLINE cooldowns intact.
+    const threeRunners = [
+      makeRunner('legacy-runner', 'Old Mac', true),
+      makeRunner('an-stalled-runner', 'Encrypted Mac', true),
+      makeRunner('offline-runner', 'Sleeping Mac', true),
+    ];
+    (controller.listDevices as ReturnType<typeof vi.fn>).mockResolvedValue(threeRunners);
+    ensureLink.mockImplementation(async (deviceId: string) => {
+      if (deviceId === 'offline-runner') {
+        throw Object.assign(new Error('Target device is offline'), { code: 'DEVICE_OFFLINE' });
+      }
+      if (deviceId === 'an-stalled-runner') {
+        throw Object.assign(new Error('reliable link stalled; pending abandoned'), {
+          code: 'NOT_CONNECTED',
+        });
+      }
+      throw nextFailure;
+    });
+    now = 320_000;
+    await agg.syncAll({ status: 'active' }); // puts an-stalled-runner & offline-runner into 15s backoff (until 335_000)
+    const epochBeforeExpire = agg.getRunnerCooldownOverrideEpoch();
+    const expiredIds = agg.expireBackoffCooldownForErrorCode(
+      'NOT_CONNECTED',
+      (id) => id === 'legacy-runner',
+    );
+    expect(expiredIds).toEqual(['legacy-runner']);
+    expect(agg.getRunnerCooldownOverrideEpoch()).toBe(epochBeforeExpire + 1);
+    // Calling again once cooldown is already expired must NOT bump the global cooldown epoch.
+    expect(
+      agg.expireBackoffCooldownForErrorCode('NOT_CONNECTED', (id) => id === 'legacy-runner'),
+    ).toEqual([]);
+    expect(agg.getRunnerCooldownOverrideEpoch()).toBe(epochBeforeExpire + 1);
+
+    // Targeted sync for another runner still reports legacy-runner as unhealthy (without retryAt)
+    // until a sync of legacy-runner actually confirms recovery.
+    ensureLink.mockClear();
+    now = 320_500;
+    const targetedOther = await agg.syncAll({
+      status: 'active',
+      onlyRunnerIds: ['offline-runner'],
+    });
+    expect(targetedOther.unhealthyRunners).toContainEqual({
+      executorId: 'legacy-runner',
+      executorName: 'Old Mac',
+      error: 'not connected to relay',
+      errorCode: 'NOT_CONNECTED',
+    });
+
+    // Full sync immediately retries only legacy-runner while skipping both an-stalled-runner
+    // (Agent-Net primary NOT_CONNECTED) and offline-runner (DEVICE_OFFLINE).
+    ensureLink.mockClear();
+    now = 321_000; // still within all cooldown windows
+    await agg.syncAll({ status: 'active' });
+    expect(ensureLink).toHaveBeenCalledTimes(1);
+    expect(ensureLink).toHaveBeenCalledWith('legacy-runner');
+
+    // Restore single-runner fixture for cases 2 & 3.
+    (controller.listDevices as ReturnType<typeof vi.fn>).mockResolvedValue(runners);
+    ensureLink.mockImplementation(async () => {
+      throw nextFailure;
+    });
+
+    // 2. Primary controller is reconnecting: NOT_CONNECTED still bypasses runner backoff so the
+    // upcoming `status:online` transition can sync immediately.
+    agg.clear();
+    ensureLink.mockClear();
+    status = 'reconnecting';
+    now = 400_000;
+    const r4 = await agg.syncAll({ status: 'active' });
+    expect(r4.errors).toEqual([
+      {
+        executorId: 'legacy-runner',
+        executorName: 'Old Mac',
+        error: 'not connected to relay',
+        errorCode: 'NOT_CONNECTED',
+      },
+    ]);
+    expect(r4.unhealthyRunners).toEqual([]);
+
+    // 3. Explicit CONTROLLER_NOT_STARTED always bypasses runner backoff even if status reads online.
+    status = 'online';
+    nextFailure = Object.assign(new Error('controller not started'), {
+      code: 'CONTROLLER_NOT_STARTED',
+    });
+    now = 405_000;
+    const r5 = await agg.syncAll({ status: 'active' });
+    expect(r5.errors).toEqual([
+      {
+        executorId: 'legacy-runner',
+        executorName: 'Old Mac',
+        error: 'controller not started',
+        errorCode: 'CONTROLLER_NOT_STARTED',
+      },
+    ]);
+    expect(r5.unhealthyRunners).toEqual([]);
+  });
+
   // Basis: thread context menu mutations (pin, rename, snooze, tags, move project, delete) and push updates must keep BrowserThreadAggregator consistent without waiting for a full resync.
   // Coverage gap: prior tests did not cover title/pinnedAt/snoozedUntil/tags/workspaceKind patches, task-tags:changed reconciliation, or getRunnerProjectOptions deduplication.
   // Minimal failing input: a synced thread patched via local-db:sessions:patched and local-db:task-tags:changed, plus runner workdirs containing duplicates and a teammate project path.
@@ -1541,14 +1772,16 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(recoveredRes.response.interruptedRunnerIds).toBeUndefined();
     expect(recoveredRes.response.threads.map((t) => t.sessionId)).toEqual(['s-1']);
 
-    // 4a. Sleep during `listDevices()` BEFORE `sessions:list` starts must NOT suppress a genuine
-    // post-wake timeout on `sessions:list`.
+    // 4a. Sleep during `listDevices()` short-circuits cleanly as `interruptedBySuspend` instead
+    // of polling runners into dying pre-sleep sockets; a fresh post-wake pass (4c below) still
+    // reports genuine post-wake timeouts.
     mode = 'sleep-during-list-devices';
-    const postWakeFailRes = await agg.syncAllDetailed({ status: 'active' });
-    expect(postWakeFailRes.response.interruptedBySuspend).toBeUndefined();
-    expect(postWakeFailRes.response.errors).toHaveLength(1);
-    expect(postWakeFailRes.response.errors[0]?.errorCode).toBe('INVOKE_TIMEOUT');
-    expect(postWakeFailRes.response.unhealthyRunners).toHaveLength(1);
+    invokeMock.mockClear();
+    const listSleepRes = await agg.syncAllDetailed({ status: 'active' });
+    expect(listSleepRes.response.interruptedBySuspend).toBe(true);
+    expect(listSleepRes.response.errors).toEqual([]);
+    expect(listSleepRes.response.unhealthyRunners).toEqual([]);
+    expect(invokeMock).not.toHaveBeenCalled();
 
     // 4b. Sleep during `ensureLink()` that still succeeds must re-baseline before `sessions:list`,
     // so a genuine post-wake timeout on `sessions:list` is still reported and backed off.
@@ -1573,6 +1806,125 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(remoteDisabledRes.response.interruptedBySuspend).toBeUndefined();
     expect(remoteDisabledRes.response.errors).toHaveLength(1);
     expect(remoteDisabledRes.response.errors[0]?.errorCode).toBe('REMOTE_DISABLED');
+  });
+
+  // Basis: Production 2026-12-05T17:00:51.824Z (`ba1432be1a`, iPhone Safari `status:online`,
+  // `SYNC_BACKPRESSURE`, `durationMs: 164571`): a pre-sleep queued invoke expired across a 164.5s
+  // iOS sleep before socket write / session dispatch (`code: 'BACKPRESSURE'`), which was excluded
+  // from suspend interruption even though `suspendWakeEpoch` advanced.
+  // Coverage gap: prior suspend tests never exercised pre-write timer `BACKPRESSURE` vs real
+  // send-queue saturation `BACKPRESSURE` (`backlog is full` / `buffer is full`) or non-sleep pre-write expiry.
+  // Minimal failing input: `invoke` throws `BACKPRESSURE` (`request expired before socket write` /
+  // `invoke expired before session dispatch`) while `suspendWakeEpoch` advances -> `interruptedBySuspend: true`,
+  // zero errors, zero backoff; unchanged epoch still reports `BACKPRESSURE`; real queue saturation
+  // (`Agent-Net session send backlog is full`) is never masked even when `suspendWakeEpoch` advances.
+  // Tier: unit
+  it('treats suspend-expired pre-write BACKPRESSURE as interrupted while still reporting non-sleep and queue-saturation BACKPRESSURE', async () => {
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    let suspendEpoch = 0;
+    let mode:
+      | 'sleep-expired-before-write'
+      | 'sleep-expired-before-dispatch'
+      | 'sleep-expired-before-session-dispatch'
+      | 'sleep-auth-timeout-before-write'
+      | 'no-sleep-expired-before-write'
+      | 'sleep-real-backlog'
+      | 'sleep-scheduler-queue-full'
+      | 'sleep-wrapped-transport-backpressure' = 'sleep-expired-before-write';
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      getSuspendWakeEpoch: () => suspendEpoch,
+      checkSuspendWake: () => suspendEpoch,
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel !== 'local-db:sessions:list') return [];
+        if (mode === 'sleep-expired-before-write') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('request expired before socket write within 12000ms'), {
+            code: 'BACKPRESSURE',
+          });
+        }
+        if (mode === 'sleep-expired-before-dispatch') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('remote invoke expired before dispatch'), {
+            code: 'BACKPRESSURE',
+          });
+        }
+        if (mode === 'sleep-expired-before-session-dispatch') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('invoke expired before session dispatch'), {
+            code: 'BACKPRESSURE',
+          });
+        }
+        if (mode === 'sleep-auth-timeout-before-write') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('relay authentication timed out before socket write'), {
+            code: 'BACKPRESSURE',
+          });
+        }
+        if (mode === 'no-sleep-expired-before-write') {
+          throw Object.assign(new Error('request expired before socket write within 12000ms'), {
+            code: 'BACKPRESSURE',
+          });
+        }
+        if (mode === 'sleep-scheduler-queue-full') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('local remote invoke queue is full'), {
+            code: 'BACKPRESSURE',
+          });
+        }
+        if (mode === 'sleep-wrapped-transport-backpressure') {
+          suspendEpoch += 1;
+          throw Object.assign(new Error('AGENT_NET_TRANSPORT_BACKPRESSURE'), {
+            code: 'LINK_NOT_OPEN',
+          });
+        }
+        suspendEpoch += 1;
+        throw Object.assign(new Error('Agent-Net session send backlog is full'), {
+          code: 'BACKPRESSURE',
+        });
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => 10_000);
+
+    // 1. Pre-write timer expirations when suspendWakeEpoch advanced -> interrupted, zero errors, zero backoff.
+    for (const nextMode of [
+      'sleep-expired-before-write',
+      'sleep-expired-before-dispatch',
+      'sleep-expired-before-session-dispatch',
+      'sleep-auth-timeout-before-write',
+    ] as const) {
+      mode = nextMode;
+      const res = await agg.syncAllDetailed({ status: 'active' });
+      expect(res.response.interruptedBySuspend).toBe(true);
+      expect(res.response.interruptedRunnerIds).toEqual(['dev-1']);
+      expect(res.response.errors).toEqual([]);
+      expect(res.response.unhealthyRunners).toEqual([]);
+    }
+
+    // 2. Pre-write expiration WITHOUT a suspend epoch advance must still report BACKPRESSURE and back off.
+    mode = 'no-sleep-expired-before-write';
+    const nonSleepRes = await agg.syncAllDetailed({ status: 'active' });
+    expect(nonSleepRes.response.interruptedBySuspend).toBeUndefined();
+    expect(nonSleepRes.response.errors).toHaveLength(1);
+    expect(nonSleepRes.response.errors[0]?.errorCode).toBe('BACKPRESSURE');
+    expect(nonSleepRes.response.unhealthyRunners).toHaveLength(1);
+
+    // 3. Real send-queue saturation BACKPRESSURE (including wrapped inside an outer transport code)
+    // must NEVER be masked even if suspendWakeEpoch advanced.
+    for (const [nextMode, expectedCode] of [
+      ['sleep-real-backlog', 'BACKPRESSURE'],
+      ['sleep-scheduler-queue-full', 'BACKPRESSURE'],
+      ['sleep-wrapped-transport-backpressure', 'LINK_NOT_OPEN'],
+    ] as const) {
+      mode = nextMode;
+      const backlogRes = await agg.syncAllDetailed({ status: 'active', force: true });
+      expect(backlogRes.response.interruptedBySuspend).toBeUndefined();
+      expect(backlogRes.response.errors).toHaveLength(1);
+      expect(backlogRes.response.errors[0]?.errorCode).toBe(expectedCode);
+    }
   });
 
   // Basis: when one runner is interrupted by suspend while sibling runners succeeded (or genuinely
@@ -2175,5 +2527,516 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     });
     expect(changed).toBe(true);
     expect(agg.getCachedThread('dev-1::lead-1')?.orcaRole).toBe('lead');
+  });
+
+  // Basis: Production 2026-12-05T21:23:34.740Z SYNC_LINK_CLOSED (93625b1dfa, hidden Chrome leader,
+  // heartbeat:30s, durationMs=187763): when OS sleep occurs while `listDevices()` is in flight,
+  // `suspendWakeEpoch` advances before the per-runner loop baselines `suspendEpochBeforeOp`,
+  // causing subsequent `ensureLink`/`invoke` calls on dying pre-sleep links to report false-positive
+  // `SYNC_LINK_CLOSED` and poison `runnerBackoff`.
+  // Coverage gap: Prior suspend-interruption tests only advanced `suspendWakeEpoch` during
+  // `ensureLink`/`invoke`, never while `listDevices()` itself was pending.
+  it('short-circuits as interruptedBySuspend when suspendWakeEpoch advances during listDevices()', async () => {
+    const devA: RunnerDevice = {
+      deviceId: 'dev-a',
+      name: 'Mac Studio',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      platform: 'darwin',
+      appVersion: '0.1.151',
+      lastSeenAt: 1000,
+    };
+    const devB: RunnerDevice = {
+      deviceId: 'dev-b',
+      name: 'Mac Mini',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      platform: 'darwin',
+      appVersion: '0.1.151',
+      lastSeenAt: 1000,
+    };
+
+    let suspendEpoch = 0;
+    let pendingWakeOnCheck = false;
+    let sleepDuringList = false;
+    let listReturnsEmptyOnSleep = false;
+    let devBShouldFail = true;
+    let ensureLinkShouldFail = false;
+    let nowMs = 10_000;
+    let controllerDirSeq = 0;
+    let controllerDirSnapshot: {
+      seq: number;
+      runners: RunnerDevice[];
+      directoryConfirmed: boolean;
+      directoryComplete: boolean;
+      presenceEpoch: number;
+      suspendWakeEpoch: number;
+    } | null = null;
+    const newerOnlinePresenceByDevice = new Map<string, number>();
+
+    const listDevicesMock = vi.fn(async () => {
+      const seq = ++controllerDirSeq;
+      if (sleepDuringList) {
+        sleepDuringList = false;
+        suspendEpoch += 1;
+        if (listReturnsEmptyOnSleep) {
+          // Simulate controller clearing its directory cache on double-backend failure.
+          controllerDirSnapshot = null;
+          return attachDeviceListSnapshotMeta([], {
+            seq,
+            directoryConfirmed: false,
+            allDirectoriesConfirmed: false,
+            presenceEpoch: 2,
+          });
+        }
+        // Simulate controller replacing its directory cache with a partial single-backend roster.
+        controllerDirSnapshot = {
+          seq,
+          runners: [devA],
+          directoryConfirmed: true,
+          directoryComplete: false,
+          presenceEpoch: 2,
+          suspendWakeEpoch: suspendEpoch,
+        };
+        return attachDeviceListSnapshotMeta([devA], {
+          seq,
+          directoryConfirmed: true,
+          allDirectoriesConfirmed: false,
+          presenceEpoch: 2,
+        });
+      }
+      controllerDirSnapshot = {
+        seq,
+        runners: [devA, devB],
+        directoryConfirmed: true,
+        directoryComplete: true,
+        presenceEpoch: 1,
+        suspendWakeEpoch: suspendEpoch,
+      };
+      return attachDeviceListSnapshotMeta([devA, devB], {
+        seq,
+        directoryConfirmed: true,
+        allDirectoriesConfirmed: true,
+        presenceEpoch: 1,
+      });
+    });
+
+    const ensureLinkMock = vi.fn(async () => {
+      if (ensureLinkShouldFail) {
+        throw Object.assign(new Error('Control link closed'), { code: 'LINK_NOT_OPEN' });
+      }
+    });
+    const invokeMock = vi.fn(async (deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') {
+        if (deviceId === 'dev-b' && devBShouldFail) {
+          throw Object.assign(new Error('Real timeout'), { code: 'INVOKE_TIMEOUT' });
+        }
+        return [{ id: `s-${deviceId}`, title: `From ${deviceId}`, updatedAt: 5_000, createdAt: 4_000 }];
+      }
+      return [];
+    });
+
+    const controller: ThreadControllerPort = {
+      listDevices: listDevicesMock,
+      hasNewerOnlinePresence: (deviceId, sinceEpoch) =>
+        (newerOnlinePresenceByDevice.get(deviceId) ?? 0) > sinceEpoch,
+      getLatestDirectorySnapshot: () =>
+        controllerDirSnapshot
+          ? {
+              ...controllerDirSnapshot,
+              runners: controllerDirSnapshot.runners.map((r) => ({ ...r })),
+            }
+          : null,
+      getSuspendWakeEpoch: () => suspendEpoch,
+      checkSuspendWake: () => {
+        if (pendingWakeOnCheck) {
+          pendingWakeOnCheck = false;
+          suspendEpoch += 1;
+        }
+        return suspendEpoch;
+      },
+      ensureLink: ensureLinkMock,
+      subscribe: vi.fn(async () => undefined),
+      invoke: invokeMock,
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => nowMs);
+
+    // 1. Cold-start forced full sync interrupted during `listDevices()` with an empty unconfirmed
+    // roster and no prior cached roster/backoff must preserve global forced freshness until a
+    // usable directory identifies online runners.
+    sleepDuringList = true;
+    listReturnsEmptyOnSleep = true;
+    const coldForcedInterrupted = await agg.syncAllDetailed({ status: 'active', force: true });
+    expect(coldForcedInterrupted.response.interruptedBySuspend).toBe(true);
+    expect(coldForcedInterrupted.response.errors).toEqual([]);
+    expect(coldForcedInterrupted.response.runners).toEqual([]);
+    expect(ensureLinkMock).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    // Non-forced follow-up discovers [dev-a, dev-b]: both receive forced freshness (`fresh: true`
+    // + metadata fetch), dev-a succeeds, and dev-b records its real cooldown failure.
+    const seeded = await agg.syncAllDetailed({ status: 'active' });
+    expect(seeded.response.threads.map((t) => t.sessionId)).toEqual(['s-dev-a']);
+    expect(seeded.response.errors.map((e) => e.executorId)).toEqual(['dev-b']);
+    const devASeededCall = invokeMock.mock.calls.find(
+      ([deviceId, channel]) => deviceId === 'dev-a' && channel === 'local-db:sessions:list',
+    );
+    expect(devASeededCall?.[2]).toEqual([80, 'active', { includePinned: true, fresh: true }]);
+    expect(
+      invokeMock.mock.calls.some(
+        ([deviceId, channel]) => deviceId === 'dev-a' && channel === 'local-db:bots:list',
+      ),
+    ).toBe(true);
+    ensureLinkMock.mockClear();
+    invokeMock.mockClear();
+
+    // 2. Non-forced heartbeat spans OS sleep inside `listDevices()` (controller replaces cache with
+    // partial `[devA]`): must short-circuit before `ensureLink`/`invoke`, emit zero errors, and
+    // preserve the pre-read `[devA, devB]` roster rather than adopting the interrupted partial list.
+    sleepDuringList = true;
+    listReturnsEmptyOnSleep = false;
+    ensureLinkShouldFail = true;
+    const interrupted = await agg.syncAllDetailed({ status: 'active' });
+    expect(interrupted.response.interruptedBySuspend).toBe(true);
+    expect(interrupted.response.interruptedRunnerIds).toBeUndefined();
+    expect(interrupted.response.errors).toEqual([]);
+    expect(interrupted.response.directoryConfirmed).toBe(false);
+    expect(interrupted.response.directoryComplete).toBe(false);
+    expect(interrupted.hasAuthoritativeUpdate).toBe(false);
+    expect(interrupted.response.runners.map((r) => r.deviceId)).toEqual(['dev-a', 'dev-b']);
+    expect(interrupted.response.threads.map((t) => t.sessionId)).toEqual(['s-dev-a']);
+    expect(interrupted.response.unhealthyRunners?.map((e) => e.executorId)).toEqual(['dev-b']);
+    expect(ensureLinkMock).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    // Also preserve the pre-read roster when the interrupted `listDevices()` cleared the controller
+    // cache (double-backend failure), and adopt a strictly newer separate read if one superseded it.
+    controllerDirSnapshot = {
+      seq: ++controllerDirSeq,
+      runners: [devA, devB],
+      directoryConfirmed: true,
+      directoryComplete: true,
+      presenceEpoch: 1,
+      suspendWakeEpoch: suspendEpoch,
+    };
+    sleepDuringList = true;
+    listReturnsEmptyOnSleep = true;
+    const interruptedCleared = await agg.syncAllDetailed({ status: 'active' });
+    expect(interruptedCleared.response.interruptedBySuspend).toBe(true);
+    expect(interruptedCleared.response.runners.map((r) => r.deviceId)).toEqual(['dev-a', 'dev-b']);
+
+    const devC: RunnerDevice = { ...devB, deviceId: 'dev-c', name: 'Mac Pro' };
+    controllerDirSnapshot = {
+      seq: ++controllerDirSeq,
+      runners: [devA, devB],
+      directoryConfirmed: true,
+      directoryComplete: true,
+      presenceEpoch: 1,
+      suspendWakeEpoch: suspendEpoch,
+    };
+    listDevicesMock.mockImplementationOnce(async () => {
+      const olderSeq = ++controllerDirSeq;
+      suspendEpoch += 1;
+      // Separate newer post-wake directory read finishes before this interrupted read resolves.
+      controllerDirSnapshot = {
+        seq: ++controllerDirSeq,
+        runners: [devA, devB, devC],
+        directoryConfirmed: true,
+        directoryComplete: true,
+        presenceEpoch: 3,
+        suspendWakeEpoch: suspendEpoch,
+      };
+      return attachDeviceListSnapshotMeta([devA], {
+        seq: olderSeq,
+        directoryConfirmed: false,
+        allDirectoriesConfirmed: false,
+        presenceEpoch: 2,
+      });
+    });
+    const supersededInterrupted = await agg.syncAllDetailed({ status: 'active' });
+    expect(supersededInterrupted.response.interruptedBySuspend).toBe(true);
+    expect(supersededInterrupted.response.runners.map((r) => r.deviceId)).toEqual([
+      'dev-a',
+      'dev-b',
+      'dev-c',
+    ]);
+
+    // Confirmed cached directory must still be intact for targeted retries (no extra listDevices).
+    const callsBeforeTargeted = listDevicesMock.mock.calls.length;
+    ensureLinkShouldFail = false;
+    await agg.syncAllDetailed({ status: 'active', onlyRunnerIds: ['dev-a'] });
+    expect(listDevicesMock).toHaveBeenCalledTimes(callsBeforeTargeted);
+
+    // 3. Forced Active sync interrupted during `listDevices()` preserves forced freshness for
+    // Active while leaving dev-b's shared cooldown intact for an ordinary Archived sync.
+    sleepDuringList = true;
+    listReturnsEmptyOnSleep = true;
+    invokeMock.mockClear();
+    const forcedInterrupted = await agg.syncAllDetailed({ status: 'active', force: true });
+    expect(forcedInterrupted.response.interruptedBySuspend).toBe(true);
+    expect(forcedInterrupted.response.errors).toEqual([]);
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    // Ordinary Archived sync before Active retries must still honor dev-b's cooldown.
+    const archivedWhileActiveForcePending = await agg.syncAllDetailed({ status: 'archived' });
+    expect(archivedWhileActiveForcePending.response.unhealthyRunners?.map((e) => e.executorId)).toEqual([
+      'dev-b',
+    ]);
+    expect(invokeMock.mock.calls.some(([deviceId]) => deviceId === 'dev-b')).toBe(false);
+    invokeMock.mockClear();
+
+    // Follow-up non-forced Active sync retries dev-b immediately via its pending Active force
+    // key with `fresh: true` + metadata.
+    devBShouldFail = false;
+    const followUp = await agg.syncAllDetailed({ status: 'active' });
+    expect(followUp.response.interruptedBySuspend).toBeUndefined();
+    expect(followUp.response.errors).toEqual([]);
+    const devBListCall = invokeMock.mock.calls.find(
+      ([deviceId, channel]) => deviceId === 'dev-b' && channel === 'local-db:sessions:list',
+    );
+    expect(devBListCall?.[2]).toEqual([80, 'active', { includePinned: true, fresh: true }]);
+    expect(
+      invokeMock.mock.calls.some(
+        ([deviceId, channel]) => deviceId === 'dev-b' && channel === 'local-db:bots:list',
+      ),
+    ).toBe(true);
+
+    // 4. Targeted `onlyRunnerIds` forced to call `listDevices()` (target missing from cached dir)
+    // and interrupted during `listDevices()` carries scoped `interruptedRunnerIds`.
+    sleepDuringList = true;
+    listReturnsEmptyOnSleep = false;
+    const targetedInterrupted = await agg.syncAllDetailed({
+      status: 'active',
+      onlyRunnerIds: ['dev-d'],
+    });
+    expect(targetedInterrupted.response.interruptedBySuspend).toBe(true);
+    expect(targetedInterrupted.response.interruptedRunnerIds).toEqual(['dev-d']);
+
+    // 5. Non-regression: when a wake was already pending BEFORE `syncAllDetailed()` started
+    // (detected by initial `checkSuspendWake()`), the post-wake sync runs normally and reports
+    // genuine post-wake `LINK_NOT_OPEN` failures.
+    pendingWakeOnCheck = true;
+    ensureLinkShouldFail = true;
+    const postWakeSync = await agg.syncAllDetailed({ status: 'active', force: true });
+    expect(postWakeSync.response.interruptedBySuspend).toBeUndefined();
+    expect(postWakeSync.response.errors.map((e) => e.errorCode)).toEqual([
+      'LINK_NOT_OPEN',
+      'LINK_NOT_OPEN',
+    ]);
+
+    // 6a. Overlapping pre-wake read (`suspendWakeEpoch < postWakeEpoch`) confirming an empty roster
+    // must NOT mark cached threads offline as post-wake absence.
+    const preReadSeq = ++controllerDirSeq;
+    const preSleepEpoch = suspendEpoch;
+    controllerDirSnapshot = {
+      seq: preReadSeq,
+      runners: [devA],
+      directoryConfirmed: true,
+      directoryComplete: true,
+      presenceEpoch: 4,
+      suspendWakeEpoch: preSleepEpoch,
+    };
+    const earlierOverlappingSeq = ++controllerDirSeq;
+    listDevicesMock.mockImplementationOnce(async () => {
+      const mySeq = ++controllerDirSeq;
+      // Earlier read finished BEFORE sleep (preSleepEpoch), then sleep occurs.
+      controllerDirSnapshot = {
+        seq: earlierOverlappingSeq,
+        runners: [],
+        directoryConfirmed: true,
+        directoryComplete: true,
+        presenceEpoch: 5,
+        suspendWakeEpoch: preSleepEpoch,
+      };
+      suspendEpoch += 1;
+      return attachDeviceListSnapshotMeta([devA], {
+        seq: mySeq,
+        directoryConfirmed: false,
+        allDirectoriesConfirmed: false,
+        presenceEpoch: 4,
+      });
+    });
+    const preWakeEmptySuperseded = await agg.syncAllDetailed({ status: 'active' });
+    expect(preWakeEmptySuperseded.response.interruptedBySuspend).toBe(true);
+    expect(preWakeEmptySuperseded.response.directoryConfirmed).toBe(false);
+    expect(preWakeEmptySuperseded.response.threads.some((t) => t.executorOnline)).toBe(true);
+
+    // 6b. Post-wake complete read (`suspendWakeEpoch === postWakeEpoch`) confirming an empty roster
+    // DOES reconcile cached threads offline unless newer live presence arrived for that runner.
+    controllerDirSnapshot = {
+      seq: ++controllerDirSeq,
+      runners: [devA],
+      directoryConfirmed: true,
+      directoryComplete: true,
+      presenceEpoch: 4,
+      suspendWakeEpoch: suspendEpoch,
+    };
+    listDevicesMock.mockImplementationOnce(async () => {
+      const mySeq = ++controllerDirSeq;
+      suspendEpoch += 1;
+      controllerDirSnapshot = {
+        seq: ++controllerDirSeq,
+        runners: [],
+        directoryConfirmed: true,
+        directoryComplete: true,
+        presenceEpoch: 5,
+        suspendWakeEpoch: suspendEpoch,
+      };
+      return attachDeviceListSnapshotMeta([devA], {
+        seq: mySeq,
+        directoryConfirmed: false,
+        allDirectoriesConfirmed: false,
+        presenceEpoch: 4,
+      });
+    });
+    newerOnlinePresenceByDevice.set('dev-a', 6);
+    const newerPresencePreserved = await agg.syncAllDetailed({ status: 'active' });
+    expect(newerPresencePreserved.response.interruptedBySuspend).toBe(true);
+    expect(newerPresencePreserved.response.runners.map((r) => r.deviceId)).toEqual(['dev-a']);
+    expect(newerPresencePreserved.response.runners[0]?.online).toBe(true);
+    expect(
+      newerPresencePreserved.response.threads.find((t) => t.executorId === 'dev-a')?.executorOnline,
+    ).toBe(true);
+    newerOnlinePresenceByDevice.clear();
+
+    controllerDirSnapshot = {
+      seq: ++controllerDirSeq,
+      runners: [devA],
+      directoryConfirmed: true,
+      directoryComplete: true,
+      presenceEpoch: 4,
+      suspendWakeEpoch: suspendEpoch,
+    };
+    listDevicesMock.mockImplementationOnce(async () => {
+      const mySeq = ++controllerDirSeq;
+      suspendEpoch += 1;
+      controllerDirSnapshot = {
+        seq: ++controllerDirSeq,
+        runners: [],
+        directoryConfirmed: true,
+        directoryComplete: true,
+        presenceEpoch: 5,
+        suspendWakeEpoch: suspendEpoch,
+      };
+      return attachDeviceListSnapshotMeta([devA], {
+        seq: mySeq,
+        directoryConfirmed: false,
+        allDirectoriesConfirmed: false,
+        presenceEpoch: 4,
+      });
+    });
+    const emptySuperseded = await agg.syncAllDetailed({ status: 'active' });
+    expect(emptySuperseded.response.interruptedBySuspend).toBe(true);
+    expect(emptySuperseded.response.directoryConfirmed).toBe(true);
+    expect(emptySuperseded.response.runners).toEqual([]);
+    expect(emptySuperseded.response.threads.every((t) => !t.executorOnline && !t.running)).toBe(true);
+
+    // 7. Partial directory after a cold-start interrupted global forced sync applies `fresh: true`
+    // to discovered `dev-a`, keeps deferred force for omitted `dev-b`, honors `dev-a`'s cooldown
+    // if `dev-a` genuinely fails on a targeted pass, and applies `fresh: true` to `dev-b` (without
+    // re-forcing `dev-a`) once a complete directory arrives.
+    agg.clear();
+    controllerDirSnapshot = null;
+    ensureLinkShouldFail = false;
+    let failDevAOnce = false;
+    invokeMock.mockImplementation(async (deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') {
+        if (deviceId === 'dev-a' && failDevAOnce) {
+          throw Object.assign(new Error('Post-wake timeout'), { code: 'INVOKE_TIMEOUT' });
+        }
+        return [{ id: `s-${deviceId}`, title: `From ${deviceId}`, updatedAt: 5_000, createdAt: 4_000 }];
+      }
+      return [];
+    });
+    sleepDuringList = true;
+    listReturnsEmptyOnSleep = true;
+    await agg.syncAllDetailed({ status: 'active', force: true });
+
+    // Partial directory (`directoryComplete: false`) exposes only `dev-a`; `dev-a` gets `fresh: true`
+    // once and fails -> enters cooldown.
+    failDevAOnce = true;
+    listDevicesMock.mockImplementationOnce(async () => {
+      const seq = ++controllerDirSeq;
+      controllerDirSnapshot = {
+        seq,
+        runners: [devA],
+        directoryConfirmed: true,
+        directoryComplete: false,
+        presenceEpoch: 6,
+        suspendWakeEpoch: suspendEpoch,
+      };
+      return attachDeviceListSnapshotMeta([devA], {
+        seq,
+        directoryConfirmed: true,
+        allDirectoriesConfirmed: false,
+        presenceEpoch: 6,
+      });
+    });
+    invokeMock.mockClear();
+    const partialAfterGlobalForce = await agg.syncAllDetailed({ status: 'active' });
+    expect(partialAfterGlobalForce.response.errors.map((e) => e.executorId)).toEqual(['dev-a']);
+    const devAPartialCall = invokeMock.mock.calls.find(
+      ([deviceId, channel]) => deviceId === 'dev-a' && channel === 'local-db:sessions:list',
+    );
+    expect(devAPartialCall?.[2]).toEqual([80, 'active', { includePinned: true, fresh: true }]);
+
+    // Targeted retry for `dev-a` must honor `dev-a`'s new cooldown instead of reapplying the
+    // still-pending wildcard force.
+    invokeMock.mockClear();
+    listDevicesMock.mockImplementationOnce(async () => {
+      const seq = ++controllerDirSeq;
+      return attachDeviceListSnapshotMeta([devA], {
+        seq,
+        directoryConfirmed: true,
+        allDirectoriesConfirmed: false,
+        presenceEpoch: 6,
+      });
+    });
+    const cooldownRespected = await agg.syncAllDetailed({
+      status: 'active',
+      onlyRunnerIds: ['dev-a'],
+    });
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(cooldownRespected.response.unhealthyRunners?.map((e) => e.executorId)).toEqual(['dev-a']);
+
+    // Complete directory arrives with `[devA, devB]`: `dev-b` gets `fresh: true` + metadata while
+    // `dev-a` remains in cooldown, and the wildcard force is now consumed.
+    invokeMock.mockClear();
+    const completeAfterPartial = await agg.syncAllDetailed({ status: 'active' });
+    expect(completeAfterPartial.response.errors).toEqual([]);
+    expect(invokeMock.mock.calls.some(([deviceId]) => deviceId === 'dev-a')).toBe(false);
+    const devBCompleteCall = invokeMock.mock.calls.find(
+      ([deviceId, channel]) => deviceId === 'dev-b' && channel === 'local-db:sessions:list',
+    );
+    expect(devBCompleteCall?.[2]).toEqual([80, 'active', { includePinned: true, fresh: true }]);
+
+    // 8. Executor-scoped forced sync (`executorId: 'dev-b'`) interrupted before `dev-b` is
+    // discovered is honored by a subsequent all-runner sync (`executorId: null`).
+    agg.clear();
+    controllerDirSnapshot = null;
+    failDevAOnce = false;
+    sleepDuringList = true;
+    listReturnsEmptyOnSleep = true;
+    const scopedForcedInterrupted = await agg.syncAllDetailed({
+      status: 'active',
+      executorId: 'dev-b',
+      force: true,
+    });
+    expect(scopedForcedInterrupted.response.interruptedBySuspend).toBe(true);
+    expect(scopedForcedInterrupted.response.interruptedRunnerIds).toEqual(['dev-b']);
+    invokeMock.mockClear();
+    const allRunnerFollowUp = await agg.syncAllDetailed({ status: 'active' });
+    expect(allRunnerFollowUp.response.errors).toEqual([]);
+    const devAPlainCall = invokeMock.mock.calls.find(
+      ([deviceId, channel]) => deviceId === 'dev-a' && channel === 'local-db:sessions:list',
+    );
+    const devBScopedForcedCall = invokeMock.mock.calls.find(
+      ([deviceId, channel]) => deviceId === 'dev-b' && channel === 'local-db:sessions:list',
+    );
+    expect(devAPlainCall?.[2]).toEqual([80, 'active', { includePinned: true }]);
+    expect(devBScopedForcedCall?.[2]).toEqual([80, 'active', { includePinned: true, fresh: true }]);
   });
 });

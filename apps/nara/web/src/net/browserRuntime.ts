@@ -4,6 +4,15 @@
  */
 import { translateRuntime } from '../i18n/runtimeBridge';
 import {
+  buildRemoteThumbCacheKey,
+  createMediaExceedsMaxBytesError,
+  createMediaPreflightUnsupportedError,
+  remoteMediaCache,
+  remoteVideoCache,
+  sentMediaPreviewCache,
+  type AcquiredRemoteMediaEntry,
+} from './browserMedia';
+import {
   buildSharedTaskInvitationLink,
   confirmRemoteSessionDeletion,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
@@ -16,6 +25,11 @@ import {
   type SharedTaskHostCommand,
   type TaskMigrationView,
   type Topic,
+  REMOTE_DESKTOP_CHANNEL,
+  type DesktopVideoIceConfig,
+  type RemoteDesktopRequest,
+  REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS,
+  REMOTE_DESKTOP_INVOKE_MS,
 } from '@cindy/device-link';
 import {
   isAsyncQuestionReplyClientId,
@@ -28,6 +42,7 @@ import {
   prStatusQuery,
   queueItemVisibleText,
   remotePrStatuses,
+  type PrIdentity,
   type PrStatusResult,
   type SessionDeleteTarget,
   type TaskTagRequest,
@@ -63,7 +78,7 @@ import {
   type NaraPersistImageRef,
   type NaraSerializedAttachment,
 } from '../attachments';
-import { BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
+import { AUTH_REQUEST_TIMEOUT_MS, BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
 import {
   beginModelNameCacheSignOut,
   clearAllScopedModelNameCache,
@@ -125,12 +140,27 @@ import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../richAnswerStore';
 import { selectSessionPrRefs, type ThreadPrEntry } from '../prStatus';
+import {
+  EMPTY_PR_DETAILS,
+  PR_DETAIL_PAGE,
+  normalizePrDetail,
+  readPrDetailRows,
+  type PrDetailKind,
+  type PrDetails,
+} from '../prDetails';
 import { clearThreadPrStatusCache } from '../threadPrStatusCache';
 import {
   RICH_ANSWER_CALL_CHANNEL,
   type RichCallRequest,
   type RichPluginCallResult,
 } from '@cindy/maker-shared/rich-answer';
+import {
+  PROJECT_ALIASES_GET_CHANNEL,
+  PROJECT_SETTINGS_SET_CHANNEL,
+  parseHostProjectAliasesSnapshot,
+  type HostProjectAliasesSnapshot,
+} from '@cindy/maker-shared/project-alias-sync';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
   applyTurnCostPatchToMessages,
@@ -164,7 +194,7 @@ import {
   resolvePagedMessages,
   unwrapMessages,
 } from '../messageOrder';
-import type { PendingThreadCreation } from '../pendingThreadCreation';
+import { replaceWithClosingPlanRow, type PendingThreadCreation } from '../pendingThreadCreation';
 import {
   normalizeAgentKindToHarness,
   normalizeModelSpeed,
@@ -200,7 +230,10 @@ import type {
   RunnerDevice,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
+  RunnerDirectoryListing,
+  RunnerProjectCatalog,
   RunnerProjectOption,
+  SaveRunnerProjectInput,
   RunnerRemoteCatalogsResult,
   RunnerSyncError,
   RunScheduleNowResult,
@@ -226,6 +259,7 @@ import {
   shouldRefreshSchedulesForEvent,
   sortUnifiedSchedules,
 } from '../schedules';
+import { PROJECT_DEVICE_OUTDATED } from '../projects';
 
 export {
   extractVisibleWorkdirs,
@@ -288,6 +322,7 @@ export type NaraRuntimeEvent =
       };
     }
   | { type: 'runner-renamed'; data: { deviceId: string; name: string } }
+  | { type: 'runner-removed'; data: { deviceId: string } }
   | BrowserControllerEvent;
 
 const USAGE_PROVIDER_LIST_TTL_MS = 10 * 60_000;
@@ -302,6 +337,8 @@ const USAGE_PROVIDER_LIST_PUSH_CHANNELS: ReadonlySet<string> = new Set([
  * only. These bounds keep a pointer sweep over a long list from turning into a burst of
  * transcript deserialization or from flushing transcripts the user actually opened.
  */
+/** Opening the link (up to 30s) and carrying the answer back to the asking tab. */
+const REMOTE_DESKTOP_PROXY_MARGIN_MS = 35_000;
 const THREAD_PREFETCH_MAX_CONCURRENT = 2;
 const THREAD_PREFETCH_MAX_QUEUED = 6;
 /** Never-opened prefetched transcripts may hold at most this many of the in-memory LRU slots. */
@@ -312,6 +349,28 @@ const THREAD_PREFETCH_WARMUP_FALLBACK_DELAY_MS = 300;
 
 const ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS =
   (resolveRemoteInvokeTimeoutMs(RICH_ANSWER_CALL_CHANNEL) ?? 330_000) + 15_000;
+/**
+ * Standby-tab RPC budgets sized above the leader's sequential weak-network deadlines so follower
+ * tabs do not discard valid in-flight leader work at TabSyncHub's 35s default.
+ */
+const DISCOVER_SSO_RPC_TIMEOUT_MS = AUTH_REQUEST_TIMEOUT_MS * 2 + 5_000;
+// `BrowserAuth.refreshAccessToken()` may retry once if another tab rotates the stored token.
+const REFRESH_WITH_ROTATION_RETRY_MS = AUTH_REQUEST_TIMEOUT_MS * 2;
+const OFFICIAL_FETCH_WITH_REFRESH_MS = 18_000 * 2 + REFRESH_WITH_ROTATION_RETRY_MS;
+const LIST_RUNNERS_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 5_000;
+// `DeviceLinkClient` allows up to 10s send-admission wait before first socket write + 30s response.
+const RUNNER_INVOKE_BUDGET_MS = 40_000;
+// Directory read (with 401 refresh + rotation retry) + 30s link open + 40s runner invoke + slack.
+const LIST_SCHEDULES_RPC_TIMEOUT_MS =
+  OFFICIAL_FETCH_WITH_REFRESH_MS + 30_000 + RUNNER_INVOKE_BUDGET_MS + 5_000;
+// Also covers sequential Buddy session hydration (`local-db:sessions:get-many`) after `sessions:list`.
+const LIST_THREADS_RPC_TIMEOUT_MS = LIST_SCHEDULES_RPC_TIMEOUT_MS + RUNNER_INVOKE_BUDGET_MS;
+// Cold enrollment (with 401 refresh + rotation retry) + 10s directory + 10s Agent-Net PATCH + 18s Device-Link PATCH + slack.
+const RENAME_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 5_000;
+// Enrollment, the signed directory read, then the Device Link and Agent-Net deletes run in sequence.
+const DELETE_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 18_000 + 5_000;
+// Device-Link rejoin (with 401 refresh + rotation retry) + 18s Agent-Net enrollment + slack.
+const REJOIN_DEVICE_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 18_000 + 5_000;
 
 /**
  * Refusals the device raises before it resolves or runs the tool (see Desktop's
@@ -324,6 +383,38 @@ const ANSWER_CALL_REFUSED_BEFORE_RUNNING =
 function refusedBeforeRunning(err: unknown): boolean {
   if (!err || typeof err !== 'object' || !(err as { deviceAnswered?: unknown }).deviceAnswered) return false;
   return ANSWER_CALL_REFUSED_BEFORE_RUNNING.test(err instanceof Error ? err.message : '');
+}
+
+/** POSIX root, Windows drive, or UNC: a path the device opens as written. */
+function isAbsoluteDevicePath(path: string): boolean {
+  return path.startsWith('/') || path.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(path);
+}
+
+/**
+ * Whether a device answered that it does not have the channel at all: it either refuses the
+ * channel or, allowing it without a handler, reports that wrapped in IPC_ERROR. Anchored at the
+ * start, so an error that merely quotes such text further in is not mistaken for it.
+ */
+function deviceLacksChannel(err: unknown): boolean {
+  return /^\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]|^\[(?:IPC_ERROR\] \[)?NOT_FOUND\] no local IPC handler\b/.test(
+    err instanceof Error ? err.message : '',
+  );
+}
+
+const WORKDIR_ERROR_KEYS = {
+  REMOTE_WORKDIR_INVALID: 'runtime.errWorkdirInvalid',
+  REMOTE_WORKDIR_NOT_FOUND: 'runtime.errWorkdirNotFound',
+  REMOTE_WORKDIR_NOT_DIRECTORY: 'runtime.errWorkdirNotDirectory',
+  REMOTE_WORKDIR_UNAVAILABLE: 'runtime.errWorkdirUnavailable',
+} as const;
+
+/** Desktop reports a rejected working directory as `[IPC_ERROR] [REMOTE_WORKDIR_*] <English text>`. */
+function localizeWorkingDirError(err: unknown): unknown {
+  const code = /\[(REMOTE_WORKDIR_[A-Z_]+)\]/.exec(err instanceof Error ? err.message : '')?.[1];
+  const key = code ? WORKDIR_ERROR_KEYS[code as keyof typeof WORKDIR_ERROR_KEYS] : undefined;
+  if (!key || !(err instanceof Error)) return err;
+  err.message = translateRuntime(key);
+  return err;
 }
 
 /** The request reached the link but its outcome is not known: the plugin tool may or may not have run. */
@@ -877,6 +968,8 @@ export class BrowserNaraRuntime {
   private hasCompletedInitialBootstrap = false;
   private promotionPromise: Promise<void> | null = null;
   private renameEpoch = 0;
+  private deleteEpoch = 0;
+  private readonly recentDeletes = new Map<string, number>();
   private readonly recentRenames = new Map<string, { name: string; epoch: number }>();
   private readonly inFlightRenames = new Set<string>();
   private readonly schedulesCacheByDevice = new Map<string, UnifiedSchedule[]>();
@@ -974,6 +1067,14 @@ export class BrowserNaraRuntime {
   private cacheInvalidationUnsub: (() => void) | null = null;
   private activeLeaderOps = 0;
   private leaderOpDrainWaiters: Array<() => void> = [];
+  private remoteIssueSeq = 0;
+  private latestRemoteIssue: {
+    seq: number;
+    leaderTabId: string | null;
+    authInvalidationGen: number;
+    scope: string | null;
+    issue: AppStateResponse['controller']['issue'];
+  } | null = null;
 
   constructor(opts: BrowserNaraRuntimeOptions = {}) {
     this.tabLeader =
@@ -1089,6 +1190,7 @@ export class BrowserNaraRuntime {
         this.activeScope = null;
         this.hydrationPromise = null;
         this.mirroredAppState = null;
+        this.latestRemoteIssue = null;
         this.aggregator.clear();
         this.clearMemoryCaches();
         void this.controller.stop();
@@ -1200,6 +1302,21 @@ export class BrowserNaraRuntime {
         }
       }
       this.mirroredAppState = null;
+      this.latestRemoteIssue = null;
+      const nextScope = state.authenticated ? resolveAuthCacheScope(state) : null;
+      if (state.authenticated) {
+        // Activate the scope synchronously BEFORE publishing `auth` so synchronous listeners
+        // handling the new account can never acquire the previous account's cached media.
+        if (nextScope && (nextScope !== this.activeScope || nextScope !== this.activeMediaScope)) {
+          void this.activateScope(nextScope);
+        }
+      } else if (!this.auth.hasPersistedSession()) {
+        // Definitive logout: invalidate media caches synchronously BEFORE notifying auth listeners.
+        this.scopeActivationSeq += 1;
+        this.pendingScopeActivation = null;
+        this.activeMediaScope = null;
+        this.clearMediaCaches();
+      }
       this.emit({ type: 'auth', data: state });
       if (state.authenticated) {
         if (!this.auth.isSessionCachedOnly()) {
@@ -1210,10 +1327,6 @@ export class BrowserNaraRuntime {
             void this.controller.start();
           }
           this.tabHub.announceLeaderReady();
-        }
-        const nextScope = resolveAuthCacheScope(state);
-        if (nextScope && nextScope !== this.activeScope) {
-          void this.activateScope(nextScope);
         }
       } else {
         this.clearBackgroundAuthRetry(true);
@@ -1245,6 +1358,12 @@ export class BrowserNaraRuntime {
     });
 
     this.controller.onEvent((ev) => {
+      if (ev.type === 'compat-legacy-online') {
+        this.aggregator.expireBackoffCooldownForErrorCode('NOT_CONNECTED', (deviceId) =>
+          this.controller.isPeerUsingCompatibilityRelay(deviceId),
+        );
+        return;
+      }
       if (ev.type === 'remote-push' && ev.data && typeof ev.data === 'object') {
         const push = ev.data as { deviceId: string; channel: string; payload: unknown };
         const changed = this.aggregator.applyRemotePush(push.deviceId, push.channel, push.payload);
@@ -1488,7 +1607,7 @@ export class BrowserNaraRuntime {
           const hydrated = this.auth.hydratePersistedSession();
           if (hydrated?.authenticated) {
             const scope = resolveAuthCacheScope(hydrated);
-            if (scope && scope !== this.activeScope) {
+            if (scope && (scope !== this.activeScope || scope !== this.activeMediaScope)) {
               await this.activateScope(scope);
             }
             if (this.tabLeader.getState() !== 'leader') return;
@@ -1507,9 +1626,10 @@ export class BrowserNaraRuntime {
         }
         if (this.tabLeader.getState() !== 'leader') return;
         this.mirroredAppState = null;
+        this.latestRemoteIssue = null;
         if (this.auth.getState().authenticated) {
           const scope = this.getCurrentScope();
-          if (scope && scope !== this.activeScope) {
+          if (scope && (scope !== this.activeScope || scope !== this.activeMediaScope)) {
             await this.activateScope(scope);
           }
           if (!this.auth.isSessionCachedOnly()) {
@@ -1665,8 +1785,10 @@ export class BrowserNaraRuntime {
     }
     if (!this.isFollowerProxy()) return null;
     const startInvalidationGen = this.authInvalidationGen;
+    const startMediaScopeGen = this.mediaScopeGeneration;
     const startLeaderId = this.tabLeader.getLeaderTabId();
     const preSyncSeqs = this.liveThreads.snapshotEventSeqs();
+    const preSyncIssueSeq = this.remoteIssueSeq;
     try {
       const full = await this.tabHub.callRpc<FullSyncStatePayload>('getFullSyncState', [], {
         timeoutMs: 12_000,
@@ -1678,40 +1800,94 @@ export class BrowserNaraRuntime {
       ) {
         return null;
       }
+      // If a newer auth event already switched this tab to a different account scope while
+      // `getFullSyncState` was in flight, discard this stale snapshot BEFORE calling
+      // `activateScope()` so it cannot cancel the newer account's activation.
+      const nextScope = full.state.auth.authenticated
+        ? resolveAuthCacheScope(full.state.auth)
+        : null;
+      if (this.mediaScopeGeneration !== startMediaScopeGen && this.activeMediaScope !== nextScope) {
+        return null;
+      }
       // Activate the account scope BEFORE hydrating mirrored live/config snapshots so
       // `activateScope()`'s `clearMemoryCaches()` cannot wipe the fresh state just fetched.
       let switchedScope = false;
       if (full.state.auth.authenticated) {
-        const nextScope = resolveAuthCacheScope(full.state.auth);
-        if (nextScope && nextScope !== this.activeScope) {
-          switchedScope = true;
-          await this.activateScope(nextScope);
+        if (nextScope && (nextScope !== this.activeScope || nextScope !== this.activeMediaScope)) {
+          switchedScope = nextScope !== this.activeScope;
+          const activated = await this.activateScope(nextScope);
+          if (!activated) {
+            return null;
+          }
         }
         if (
           !this.isFollowerProxy() ||
           this.authInvalidationGen !== startInvalidationGen ||
-          (startLeaderId && this.tabLeader.getLeaderTabId() !== startLeaderId)
+          (startLeaderId && this.tabLeader.getLeaderTabId() !== startLeaderId) ||
+          (nextScope && (this.activeScope !== nextScope || this.activeMediaScope !== nextScope))
         ) {
           return null;
+        }
+      } else {
+        const prevScope = this.activeScope;
+        const prevMediaScope = this.activeMediaScope;
+        const prevRegion = prevScope ? prevScope.split(':')[0] : this.auth.getRegion();
+        const prevMediaRegion = prevMediaScope ? prevMediaScope.split(':')[0] : prevRegion;
+        const sameRegion =
+          (!prevScope || prevRegion === full.state.auth.region) &&
+          (!prevMediaScope || prevMediaRegion === full.state.auth.region);
+        this.authInvalidationGen += 1;
+        this.auth.syncRegionFromStorage(
+          full.state.auth.region,
+          full.state.auth.skipSessionRestore ? { skipSessionRestore: true } : undefined,
+        );
+        const definitiveLogout = !this.auth.hasPersistedSession();
+        if (definitiveLogout || !sameRegion) {
+          this.latestRemoteIssue = null;
+          resetSlashCommandCache();
+          // A full-sync unauthenticated snapshot does not identify which account logged out (e.g.,
+          // after a missed region switch or overlapping A -> B switch + B logout), and the leader
+          // already purges the logged-out account's persisted storage on logout. Clear all in-memory
+          // state and media caches here without deleting `prevScope`'s persisted drafts/IndexedDB.
+          switchedScope = prevScope !== null;
+          this.scopeGeneration += 1;
+          this.activeScope = null;
+          this.hydrationPromise = null;
+          this.aggregator.clear();
+          this.clearMemoryCaches();
+          draftCloudSocket.disconnect();
+          if (definitiveLogout && this.auth.getState().authenticated) {
+            // Clear stale in-memory auth credentials (e.g. a demoted former leader) AFTER clearing
+            // `activeScope` so `auth.onChange` cannot purge another account's persisted storage and
+            // a later promotion to leader will not revive the signed-out session.
+            this.auth.clearLocalSession();
+          }
         }
       }
       // Preserve any live push events that arrived during `getFullSyncState` or `activateScope`:
       // if `activateScope` cleared `liveThreads` synchronously before awaiting IndexedDB, any event
       // arriving during hydration has `eventSeq > 0` (baseline `new Map()`); otherwise compare vs `preSyncSeqs`.
       const baselineSeqs = switchedScope ? new Map<string, number>() : preSyncSeqs;
-      this.applyFullSyncState(full, baselineSeqs);
-      this.emitLocal({ type: 'auth', data: full.state.auth });
-      this.emitLocal({ type: 'status', data: full.state.controller });
+      const fullScope = resolveAuthCacheScope(full.state.auth);
+      this.applyFullSyncState(full, baselineSeqs, {
+        preSyncIssueSeq,
+        startLeaderId,
+        startInvalidationGen,
+        fullScope,
+      });
+      const appliedState = this.mirroredAppState ?? full.state;
+      this.emitLocal({ type: 'auth', data: appliedState.auth });
+      this.emitLocal({ type: 'status', data: appliedState.controller });
       this.emitLocal({
         type: 'pending-creations',
         data: { senderTabId: '__leader-sync__', snapshot: { ...this.mirroredPendingCreations } },
       });
       // When `controller.status === 'online'`, emitting `status` above already schedules
       // a single directory refresh in `App.tsx`; avoid triggering a duplicate serial sync.
-      if (full.state.auth.authenticated && full.state.controller.status !== 'online') {
+      if (appliedState.auth.authenticated && appliedState.controller.status !== 'online') {
         this.emitLocal({ type: 'threads-changed', data: { reason } });
       }
-      return full.state;
+      return appliedState;
     } catch {
       return null;
     }
@@ -1720,8 +1896,32 @@ export class BrowserNaraRuntime {
   private applyFullSyncState(
     full: FullSyncStatePayload,
     baselineSeqs?: ReadonlyMap<string, number>,
+    issueSync?: {
+      preSyncIssueSeq: number;
+      startLeaderId: string | null;
+      startInvalidationGen: number;
+      fullScope: string | null;
+    },
   ): void {
-    this.mirroredAppState = full.state;
+    let nextState = full.state;
+    const pendingIssue = this.latestRemoteIssue;
+    if (
+      issueSync &&
+      pendingIssue &&
+      pendingIssue.seq > issueSync.preSyncIssueSeq &&
+      pendingIssue.leaderTabId === issueSync.startLeaderId &&
+      pendingIssue.authInvalidationGen === issueSync.startInvalidationGen &&
+      (pendingIssue.scope === null || pendingIssue.scope === issueSync.fullScope)
+    ) {
+      nextState = {
+        ...full.state,
+        controller: {
+          ...full.state.controller,
+          issue: pendingIssue.issue,
+        },
+      };
+    }
+    this.mirroredAppState = nextState;
     this.liveThreads.hydrateAll(full.liveSnapshots ?? [], { baselineSeqs });
     this.mirroredDeviceConfigs.clear();
     for (const [deviceId, snap] of full.deviceConfigs ?? []) {
@@ -1751,11 +1951,20 @@ export class BrowserNaraRuntime {
       }
       if (ev.data.authenticated) {
         const nextScope = resolveAuthCacheScope(ev.data);
-        if (nextScope && nextScope !== this.activeScope) {
+        if (nextScope && (nextScope !== this.activeScope || nextScope !== this.activeMediaScope)) {
+          this.latestRemoteIssue = null;
           resetSlashCommandCache();
           void this.activateScope(nextScope);
         }
       } else {
+        const prevRegion = prevScope ? prevScope.split(':')[0] : this.auth.getRegion();
+        const prevMediaScope = this.activeMediaScope;
+        const prevMediaRegion = prevMediaScope ? prevMediaScope.split(':')[0] : prevRegion;
+        const sameRegion =
+          (!prevScope || prevRegion === ev.data.region) &&
+          (!prevMediaScope || prevMediaRegion === ev.data.region);
+        const sameAccount = !prevScope || prevMediaScope === null || prevMediaScope === prevScope;
+        this.latestRemoteIssue = null;
         resetSlashCommandCache();
         this.authInvalidationGen += 1;
         this.auth.syncRegionFromStorage(
@@ -1763,14 +1972,15 @@ export class BrowserNaraRuntime {
           ev.data.skipSessionRestore ? { skipSessionRestore: true } : undefined,
         );
         const definitiveLogout = !this.auth.hasPersistedSession();
-        if (definitiveLogout) {
+        if (definitiveLogout || !sameRegion) {
+          const nextMirrored = this.mirroredAppState;
           this.scopeGeneration += 1;
           this.activeScope = null;
           this.hydrationPromise = null;
           this.aggregator.clear();
           this.clearMemoryCaches();
           draftCloudSocket.disconnect();
-          if (prevScope) {
+          if (definitiveLogout && sameRegion && sameAccount && prevScope) {
             threadDraftSync.clearScope(prevScope);
             newThreadDraftStore.clearScope(prevScope);
             clearScopedThreadProjectFilters(prevScope);
@@ -1782,13 +1992,56 @@ export class BrowserNaraRuntime {
               () => !this.auth.hasPersistedSession() && this.activeScope !== prevScope,
             );
           }
+          if (definitiveLogout && this.auth.getState().authenticated) {
+            this.auth.clearLocalSession();
+            if (nextMirrored) {
+              this.mirroredAppState = nextMirrored;
+            }
+          }
         }
       }
     } else if (ev.type === 'status') {
-      if (this.mirroredAppState && ev.data && typeof ev.data === 'object') {
+      if (ev.data && typeof ev.data === 'object') {
+        const nextController = ev.data as AppStateResponse['controller'];
+        this.remoteIssueSeq += 1;
+        this.latestRemoteIssue = {
+          seq: this.remoteIssueSeq,
+          leaderTabId: this.tabLeader.getLeaderTabId(),
+          authInvalidationGen: this.authInvalidationGen,
+          scope: this.activeScope,
+          issue: nextController.issue ?? null,
+        };
+        if (this.mirroredAppState) {
+          this.mirroredAppState = {
+            ...this.mirroredAppState,
+            controller: nextController,
+          };
+        }
+      }
+    } else if (ev.type === 'issue') {
+      const nextIssue =
+        ev.data &&
+        typeof ev.data === 'object' &&
+        typeof (ev.data as { kind?: unknown }).kind === 'string'
+          ? {
+              kind: (ev.data as { kind: string }).kind,
+              ...(typeof (ev.data as { detail?: unknown }).detail === 'string'
+                ? { detail: (ev.data as { detail: string }).detail }
+                : {}),
+            }
+          : null;
+      this.remoteIssueSeq += 1;
+      this.latestRemoteIssue = {
+        seq: this.remoteIssueSeq,
+        leaderTabId: this.tabLeader.getLeaderTabId(),
+        authInvalidationGen: this.authInvalidationGen,
+        scope: this.activeScope,
+        issue: nextIssue,
+      };
+      if (this.mirroredAppState?.controller) {
         this.mirroredAppState = {
           ...this.mirroredAppState,
-          controller: ev.data as AppStateResponse['controller'],
+          controller: { ...this.mirroredAppState.controller, issue: nextIssue },
         };
       }
     } else if (ev.type === 'presence' && ev.data && typeof ev.data === 'object') {
@@ -1852,6 +2105,14 @@ export class BrowserNaraRuntime {
       this.cachedRunners = this.cachedRunners.map((r) =>
         r.deviceId === ev.data.deviceId ? { ...r, name: ev.data.name } : r,
       );
+    } else if (ev.type === 'runner-removed') {
+      this.recentDeletes.set(ev.data.deviceId, ++this.deleteEpoch);
+      this.cachedRunners = this.cachedRunners.filter((r) => r.deviceId !== ev.data.deviceId);
+      this.mirroredDeviceConfigs.delete(ev.data.deviceId);
+      this.runnerMetaMemCache.delete(ev.data.deviceId);
+      this.deviceConfigs.forgetDevice(ev.data.deviceId);
+      this.purgeRunnerThreadCaches(ev.data.deviceId);
+      this.aggregator.removeRunner(ev.data.deviceId);
     } else if (ev.type === 'user-prefs') {
       const currentScope = this.activeScope ?? this.getCurrentScope();
       if (!ev.data.scope || !currentScope || ev.data.scope !== currentScope) {
@@ -1912,7 +2173,10 @@ export class BrowserNaraRuntime {
             const dup = prevList.some(
               (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
             );
-            if (!dup) {
+            const closed = replaceWithClosingPlanRow(prevList, msg);
+            if (closed) {
+              this.setMemThreadMessages(threadKey, { ...existing, messages: closed });
+            } else if (!dup) {
               this.setMemThreadMessages(threadKey, { ...existing, messages: [...prevList, msg] });
             }
           }
@@ -2105,17 +2369,24 @@ export class BrowserNaraRuntime {
         });
       case 'discardUploadedAttachment':
         return this.discardUploadedAttachment(args[0] as { path: string });
-      case 'fetchRemoteMediaBlob': {
+      case 'fetchRemoteMediaBlob':
+      case 'fetchRemoteMediaBlobBounded': {
         const res = await this.controller.fetchRemoteMedia(
           args[0] as string,
           args[1] as string,
           {
-            ...(args[2] as { thumbnail?: boolean; sha256?: string; cacheVersion?: string } | undefined),
+            ...(args[2] as {
+              thumbnail?: boolean;
+              sha256?: string;
+              cacheVersion?: string;
+              maxBytes?: number;
+              requireBoundedPreflight?: boolean;
+            } | undefined),
             signal: ctx.signal,
           },
         );
         try {
-          const fetched = await fetch(res.url);
+          const fetched = await fetch(res.url, { signal: ctx.signal });
           if (!fetched.ok) {
             throw new Error(`Failed to fetch remote media (${fetched.status})`);
           }
@@ -2231,6 +2502,14 @@ export class BrowserNaraRuntime {
           Array.isArray(args[1]) ? (args[1] as string[]) : [],
           ctx.signal,
         );
+      case 'getPrDetails':
+        return this.getPrDetails(
+          args[0] as string,
+          args[1] as PrIdentity,
+          Array.isArray(args[2]) ? (args[2] as PrDetailKind[]) : [],
+          args[3] === true,
+          typeof args[4] === 'string' ? args[4] : null,
+        );
       case 'executeTaskTags':
         return this.executeTaskTags(args[0] as string, args[1] as TaskTagRequest);
       case 'moveThreadToProject':
@@ -2239,6 +2518,10 @@ export class BrowserNaraRuntime {
         return this.getRunnerProjects(args[0] as string);
       case 'invokeSharedTaskHost':
         return this.invokeSharedTaskHost(args[0] as string, args[1] as SharedTaskHostCommand);
+      case 'remoteDesktopRequest':
+        return this.remoteDesktopRequest(args[0] as string, args[1] as RemoteDesktopRequest);
+      case 'remoteDesktopIce':
+        return this.remoteDesktopIce(args[0] as string);
       case 'listSchedules':
         return this.listSchedules(
           args[0] as boolean | undefined,
@@ -2277,12 +2560,53 @@ export class BrowserNaraRuntime {
         return this.listRunners();
       case 'renameRunner':
         return this.renameRunner(args[0] as string, args[1] as string);
+      case 'deleteRunner': {
+        const scopeArg = args[1] as { region?: unknown; userId?: unknown } | null | undefined;
+        if (
+          !scopeArg ||
+          (scopeArg.region !== 'cn' && scopeArg.region !== 'global') ||
+          typeof scopeArg.userId !== 'string'
+        ) {
+          throw Object.assign(new Error('Delete request is missing its account'), { code: 'INVALID_PARAMS' });
+        }
+        return this.deleteRunner(args[0] as string, {
+          region: scopeArg.region,
+          userId: scopeArg.userId,
+        });
+      }
+      case 'rejoinDevice': {
+        const scopeArg = args[0];
+        const expectedScope =
+          scopeArg &&
+          typeof scopeArg === 'object' &&
+          ((scopeArg as { region?: unknown }).region === 'cn' ||
+            (scopeArg as { region?: unknown }).region === 'global') &&
+          typeof (scopeArg as { userId?: unknown }).userId === 'string'
+            ? {
+                region: (scopeArg as { region: AuthRegion }).region,
+                userId: (scopeArg as { userId: string }).userId,
+              }
+            : undefined;
+        return this.rejoinDevice(expectedScope, { signal: ctx?.signal });
+      }
       case 'getRunnerMeta':
         return this.getRunnerMeta(args[0] as string, args[1] as { onlyStale?: boolean } | undefined);
       case 'getRunnerWorkdirs':
         return this.getRunnerWorkdirs(args[0] as string);
       case 'getRunnerProjectAliases':
         return this.getRunnerProjectAliases(args[0] as string);
+      case 'getRunnerProjectCatalog':
+        return this.getRunnerProjectCatalog(args[0] as string);
+      case 'saveRunnerProject':
+        return this.saveRunnerProject(args[0] as string, args[1] as SaveRunnerProjectInput);
+      case 'removeRunnerProject':
+        return this.removeRunnerProject(args[0] as string, args[1] as string);
+      case 'listRunnerDirectory':
+        return this.listRunnerDirectory(args[0] as string, args[1] as string);
+      case 'createRunnerDirectory':
+        return this.createRunnerDirectory(args[0] as string, args[1] as string);
+      case 'getRunnerProjectIconImage':
+        return this.getRunnerProjectIconImage(args[0] as string, args[1] as string);
       case 'getRunnerRemoteCatalogs':
         return this.getRunnerRemoteCatalogs(args[0] as string);
       case 'listSlashCommands':
@@ -2319,7 +2643,53 @@ export class BrowserNaraRuntime {
     }
   }
 
-  private clearMemoryCaches(): void {
+  private scopeActivationSeq = 0;
+  private pendingScopeActivation: {
+    scope: string | null;
+    seq: number;
+    promise: Promise<boolean>;
+  } | null = null;
+  private mediaScopeGeneration = 0;
+  private activeMediaScope: string | null = null;
+  private readonly followerThumbInFlight = new Map<
+    string,
+    {
+      scopeGen: number;
+      controller: AbortController;
+      consumers: number;
+      settledHandle: { cloneLease: () => AcquiredRemoteMediaEntry; releaseBase: () => void } | null;
+      promise: Promise<{ cloneLease: () => AcquiredRemoteMediaEntry; releaseBase: () => void } | null>;
+    }
+  >();
+
+  /**
+   * Synchronously invalidates cross-account media caches and in-flight follower thumbnail RPCs.
+   * Called before any `await` on scope switch so a newly published auth event can never read the
+   * previous account's thumbnail/video blobs during IndexedDB flush.
+   */
+  private clearMediaCaches(): void {
+    this.mediaScopeGeneration += 1;
+    for (const flight of this.followerThumbInFlight.values()) {
+      flight.controller.abort(new DOMException('Scope cleared', 'AbortError'));
+      if (flight.settledHandle) {
+        const handle = flight.settledHandle;
+        flight.settledHandle = null;
+        handle.releaseBase();
+      }
+    }
+    this.followerThumbInFlight.clear();
+    remoteMediaCache.clear();
+    remoteVideoCache.clear();
+    sentMediaPreviewCache.clear();
+  }
+
+  private clearMemoryCaches(opts?: { preserveMediaCaches?: boolean }): void {
+    if (!opts?.preserveMediaCaches) {
+      this.scopeActivationSeq += 1;
+      this.pendingScopeActivation = null;
+      this.activeMediaScope = null;
+      this.clearMediaCaches();
+    }
     this.usageProviderLists.clear();
     this.usageProviderListGen.clear();
     this.confirmedThreadSubscriptions.clear();
@@ -2577,30 +2947,60 @@ export class BrowserNaraRuntime {
     scheduleWrite();
   }
 
-  private async activateScope(scope: string | null): Promise<void> {
-    if (scope === this.activeScope && (scope === null || this.hydrationPromise !== null)) {
-      await this.hydrationPromise;
-      return;
+  private activateScope(scope: string | null): Promise<boolean> {
+    if (
+      this.pendingScopeActivation &&
+      this.pendingScopeActivation.scope === scope &&
+      this.pendingScopeActivation.seq === this.scopeActivationSeq &&
+      this.activeMediaScope === scope
+    ) {
+      return this.pendingScopeActivation.promise;
     }
-    const prevScope = this.activeScope;
-    if (prevScope && prevScope !== scope) {
-      await this.localCache.flushPendingWrites(prevScope);
-      this.aggregator.clear();
+    const activationSeq = ++this.scopeActivationSeq;
+    if (scope !== this.activeMediaScope) {
+      this.activeMediaScope = scope;
+      this.clearMediaCaches();
     }
-    this.scopeGeneration += 1;
-    const gen = this.scopeGeneration;
-    this.activeScope = scope;
-    this.activeScopeModelNameGens = scope
-      ? { scope, gens: readModelNameInvalidationGenerations(scope) }
-      : null;
-    this.clearMemoryCaches();
-    if (!scope) {
-      this.hydrationPromise = null;
-      return;
-    }
-    const promise = this.hydrateFromLocalCache(scope, gen);
-    this.hydrationPromise = promise;
-    await promise;
+    const run = (async (): Promise<boolean> => {
+      try {
+        if (scope === this.activeScope && (scope === null || this.hydrationPromise !== null)) {
+          await this.hydrationPromise;
+          return this.scopeActivationSeq === activationSeq;
+        }
+        const prevScope = this.activeScope;
+        if (prevScope && prevScope !== scope) {
+          await this.localCache.flushPendingWrites(prevScope);
+          if (this.scopeActivationSeq !== activationSeq) {
+            return false;
+          }
+          this.aggregator.clear();
+        }
+        if (this.scopeActivationSeq !== activationSeq) {
+          return false;
+        }
+        this.scopeGeneration += 1;
+        const gen = this.scopeGeneration;
+        this.activeScope = scope;
+        this.activeScopeModelNameGens = scope
+          ? { scope, gens: readModelNameInvalidationGenerations(scope) }
+          : null;
+        this.clearMemoryCaches({ preserveMediaCaches: true });
+        if (!scope) {
+          this.hydrationPromise = null;
+          return true;
+        }
+        const promise = this.hydrateFromLocalCache(scope, gen);
+        this.hydrationPromise = promise;
+        await promise;
+        return this.scopeActivationSeq === activationSeq;
+      } finally {
+        if (this.pendingScopeActivation?.seq === activationSeq) {
+          this.pendingScopeActivation = null;
+        }
+      }
+    })();
+    this.pendingScopeActivation = { scope, seq: activationSeq, promise: run };
+    return run;
   }
 
   private async hydrateFromLocalCache(scope: string, gen: number): Promise<void> {
@@ -2989,7 +3389,10 @@ export class BrowserNaraRuntime {
         const dupInBuf = inFlightBuf.some(
           (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
         );
-        if (!dupInBuf) {
+        const closedBuf = replaceWithClosingPlanRow(inFlightBuf, msg);
+        if (closedBuf) {
+          inFlightBuf.splice(0, inFlightBuf.length, ...closedBuf);
+        } else if (!dupInBuf) {
           inFlightBuf.push(msg);
           if (inFlightBuf.length > DEFAULT_MAX_MESSAGES_PER_THREAD) {
             inFlightBuf.splice(0, inFlightBuf.length - DEFAULT_MAX_MESSAGES_PER_THREAD);
@@ -3004,7 +3407,12 @@ export class BrowserNaraRuntime {
           prevList.some(
             (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
           ) || isMessageCoveredByHistoryWork(msg, prevList);
-        if (!dup) {
+        const closed = replaceWithClosingPlanRow(prevList, msg);
+        if (closed) {
+          const updated = { ...existing, messages: closed };
+          this.setMemThreadMessages(threadKey, updated);
+          this.persistThreadMessagesIfChanged(scope, this.scopeGeneration, threadKey, updated);
+        } else if (!dup) {
           const prevOldestId = prevList[0]?.id?.trim() || null;
           // Sort before truncating so we can distinguish normal tail growth from a delayed
           // out-of-order push older than the full hot tail.
@@ -3295,7 +3703,10 @@ export class BrowserNaraRuntime {
             }
             return;
           }
-          if (restoredScope && restoredScope !== this.activeScope) {
+          if (
+            restoredScope &&
+            (restoredScope !== this.activeScope || restoredScope !== this.activeMediaScope)
+          ) {
             await this.activateScope(restoredScope);
           }
           if (!this.auth.isSessionCachedOnly() && this.tabLeader.getState() === 'leader') {
@@ -3474,7 +3885,10 @@ export class BrowserNaraRuntime {
     }
     await this.initPromise;
     const currentScope = this.getCurrentScope();
-    if (currentScope && currentScope !== this.activeScope) {
+    if (
+      currentScope &&
+      (currentScope !== this.activeScope || currentScope !== this.activeMediaScope)
+    ) {
       await this.activateScope(currentScope);
     }
     this.syncDraftCloudSocket();
@@ -3598,6 +4012,7 @@ export class BrowserNaraRuntime {
   discoverSso(org: string): Promise<SsoDiscovery> {
     return this.runOrProxy('discoverSso', [org], () => this.auth.discoverSso(org), {
       retryOnFailover: true,
+      timeoutMs: DISCOVER_SSO_RPC_TIMEOUT_MS,
     });
   }
 
@@ -4246,6 +4661,41 @@ export class BrowserNaraRuntime {
     return { ...res, runners, threads, buddies };
   }
 
+  /** Keeps a thread sync that started before a device was deleted from bringing it back. */
+  private applyRecentDeletesToThreadsResponse(
+    res: ThreadsResponse,
+    sinceEpoch: number,
+    executorId?: string | null,
+  ): ThreadsResponse {
+    if (this.deleteEpoch === sinceEpoch) return res;
+    const deleted = new Set<string>();
+    for (const [id, epoch] of this.recentDeletes) {
+      if (epoch > sinceEpoch) deleted.add(id);
+    }
+    if (deleted.size === 0) return res;
+    for (const id of deleted) this.aggregator.removeRunner(id);
+    const threads = res.threads.filter((th) => !deleted.has(th.executorId));
+    return {
+      ...res,
+      runners: res.runners.filter((r) => !deleted.has(r.deviceId)),
+      threads,
+      counts: {
+        total: threads.length,
+        running: threads.filter((t) => t.running).length,
+        needsYou: threads.filter((t) => t.needsYou).length,
+      },
+      errors: res.errors.filter((e) => !deleted.has(e.executorId)),
+      ...(res.unhealthyRunners
+        ? { unhealthyRunners: res.unhealthyRunners.filter((e) => !deleted.has(e.executorId)) }
+        : {}),
+      ...(res.interruptedRunnerIds
+        ? { interruptedRunnerIds: res.interruptedRunnerIds.filter((id) => !deleted.has(id)) }
+        : {}),
+      // Buddies are merged across devices, so rebuild them from the remaining per-device profiles.
+      buddies: this.aggregator.getCachedBuddies(executorId),
+    };
+  }
+
   async listThreads(
     status: 'active' | 'archived' = 'active',
     limit = 80,
@@ -4280,12 +4730,18 @@ export class BrowserNaraRuntime {
             ),
           {
             retryOnFailover: true,
+            timeoutMs: LIST_THREADS_RPC_TIMEOUT_MS,
             onAttempt: (prov) => {
               attemptProvenance = prov;
             },
           },
         );
-        if (!executorId && !normalizedOnlyRunners && Array.isArray(res.runners)) {
+        if (
+          !executorId &&
+          !normalizedOnlyRunners &&
+          Array.isArray(res.runners) &&
+          !res.runnersUnresolved
+        ) {
           this.cachedRunners = res.runners.map((r) => ({ ...r }));
         }
         return { ...res, syncProvenance: attemptProvenance };
@@ -4323,7 +4779,7 @@ export class BrowserNaraRuntime {
   ): Promise<ThreadsResponse> {
     const startGen = this.scopeGeneration;
     const currentCooldownEpoch = this.aggregator.getRunnerCooldownOverrideEpoch();
-    const currentSuspendEpoch = this.controller.getSuspendWakeEpoch();
+    const currentSuspendEpoch = this.controller.checkSuspendWake();
     const onlyKey =
       onlyRunnerIds && onlyRunnerIds.length > 0 ? [...new Set(onlyRunnerIds)].sort().join(',') : '*';
     const inflightKey = `${startGen}:${status}:${limit}:${executorId ?? '*'}:${onlyKey}:${force ? '1' : '0'}`;
@@ -4350,6 +4806,7 @@ export class BrowserNaraRuntime {
     }
     const startScope = this.activeScope ?? this.getCurrentScope();
     const startRenameEpoch = this.renameEpoch;
+    const startDeleteEpoch = this.deleteEpoch;
     const startModelSeqByThread = new Map(this.sessionModelMutationSeq);
     let work: Promise<ThreadsResponse> | null = null;
     work = (async () => {
@@ -4394,23 +4851,32 @@ export class BrowserNaraRuntime {
       }
       const res =
         this.scopeGeneration === startGen
-          ? this.applyRecentRenamesToThreadsResponse(rawRes, startRenameEpoch, executorId)
+          ? this.applyRecentDeletesToThreadsResponse(
+              this.applyRecentRenamesToThreadsResponse(rawRes, startRenameEpoch, executorId),
+              startDeleteEpoch,
+              executorId,
+            )
           : rawRes;
+      const unresolvedInterruptedRunners = res.runnersUnresolved === true;
+      const effectiveRes =
+        unresolvedInterruptedRunners && onlyKey === '*' && this.cachedRunners.length > 0
+          ? { ...res, runners: this.cachedRunners.map((r) => ({ ...r })) }
+          : res;
       if (
         startScope &&
         this.scopeGeneration === startGen &&
         this.activeScope === startScope &&
         !executorId
       ) {
-        if (onlyKey === '*') {
-          this.cachedRunners = res.runners.map((r) => ({ ...r }));
+        if (onlyKey === '*' && !unresolvedInterruptedRunners) {
+          this.cachedRunners = effectiveRes.runners.map((r) => ({ ...r }));
         }
         if (hasAuthoritativeUpdate) {
           this.hydratedStatuses.add(status);
           const persistedRes =
             onlyKey !== '*' && this.cachedRunners.length > 0
-              ? { ...res, runners: this.cachedRunners.map((r) => ({ ...r })) }
-              : res;
+              ? { ...effectiveRes, runners: this.cachedRunners.map((r) => ({ ...r })) }
+              : effectiveRes;
           const snapFpKey = `${startScope}::${status}`;
           const snapFp = computeThreadsSnapshotFingerprint(persistedRes);
           if (this.lastPersistedSnapshotFp.get(snapFpKey) !== snapFp) {
@@ -4467,7 +4933,7 @@ export class BrowserNaraRuntime {
           }
         }
       }
-      return { ...res, authoritative: hasAuthoritativeUpdate };
+      return { ...effectiveRes, authoritative: hasAuthoritativeUpdate };
     })().finally(() => {
       if (this.inFlightListThreads.get(inflightKey)?.promise === work) {
         this.inFlightListThreads.delete(inflightKey);
@@ -4485,8 +4951,12 @@ export class BrowserNaraRuntime {
   async createThread(
     payload: CreateThreadPayload,
   ): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
+    const typedWorkingDir = payload.workingDir?.trim() ?? '';
     const createTimeoutMs =
-      120_000 + Math.max(60_000, attachmentInvokeTimeoutMs(payload.attachments ?? [])) + 15_000;
+      (typedWorkingDir && !isAbsoluteDevicePath(typedWorkingDir) ? RUNNER_INVOKE_BUDGET_MS : 0) +
+      120_000 +
+      Math.max(60_000, attachmentInvokeTimeoutMs(payload.attachments ?? [])) +
+      15_000;
     return this.runOrProxy(
       'createThread',
       [payload],
@@ -4502,12 +4972,35 @@ export class BrowserNaraRuntime {
     );
   }
 
+  /**
+   * Desktop opens `workingDir` exactly as written, so a path it would have to interpret (`~/x`,
+   * a relative one) is first expanded by the device against its own home directory. Whether the
+   * directory can be used stays `maker:create-session`'s call: it also knows the device's SSH hosts.
+   */
+  private async resolveCreateWorkingDir(executorId: string, workingDir: string): Promise<string> {
+    if (!workingDir || isAbsoluteDevicePath(workingDir)) return workingDir;
+    try {
+      const stat = await this.controller.invoke<Record<string, unknown>>(executorId, 'fs:stat-path', [
+        { path: workingDir },
+      ]);
+      return (typeof stat?.resolvedPath === 'string' && stat.resolvedPath.trim()) || workingDir;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      // A device too old to know the channel is left to judge the path as typed.
+      if (deviceLacksChannel(err)) return workingDir;
+      // The device reached the path and could not read it.
+      if (message.includes('[FS_BROWSE_FAILED]')) {
+        throw new Error(translateRuntime('runtime.errWorkdirUnavailable'));
+      }
+      throw err;
+    }
+  }
+
   private async createThreadLocal(
     payload: CreateThreadPayload,
   ): Promise<{ threadId: string | null; executorId: string; sessionId: string }> {
     const executorId = payload.executorId.trim();
     if (!executorId) throw new Error(translateRuntime('runtime.errSelectDevice'));
-    const workingDir = payload.workingDir?.trim() ?? '';
     const agentKind = payload.agentKind?.trim() || 'claude-code';
     const model = payload.model?.trim() || undefined;
     const providerId = payload.providerId?.trim() || undefined;
@@ -4540,6 +5033,14 @@ export class BrowserNaraRuntime {
         });
       }
     };
+    // Resolved only now, so a Stop pressed while the device is being asked counts against this
+    // send, whatever the device then answers.
+    const workingDir = await this.resolveCreateWorkingDir(
+      executorId,
+      payload.workingDir?.trim() ?? '',
+    ).finally(() => {
+      if (requestedThreadId) assertNotStopped(requestedThreadId);
+    });
     const createPayload: Record<string, unknown> = {
       ...(requestedSessionId ? { id: requestedSessionId } : {}),
       agentKind,
@@ -4551,9 +5052,11 @@ export class BrowserNaraRuntime {
       ...(permissionMode ? { permissionMode } : {}),
       ...(workingDir ? { workingDir, workspaceKind: 'project' } : { workspaceKind: 'dialogue' }),
     };
-    const created = (await this.controller.invoke<Record<string, unknown>>(executorId, 'maker:create-session', [
-      createPayload,
-    ])) as Record<string, unknown>;
+    const created = (await this.controller
+      .invoke<Record<string, unknown>>(executorId, 'maker:create-session', [createPayload])
+      .catch((err: unknown) => {
+        throw localizeWorkingDirError(err);
+      })) as Record<string, unknown>;
     const sessionId =
       (typeof created?.sessionId === 'string' && created.sessionId) ||
       (typeof created?.id === 'string' && created.id) ||
@@ -4751,7 +5254,10 @@ export class BrowserNaraRuntime {
             mergedList.some(
               (m) => (m.id && m.id === pushed.id) || (m.clientId && m.clientId === pushed.clientId),
             ) || isBufferedPushCoveredByHistoryWork(pushed, mergedList);
-          if (!dup) mergedList.push(pushed);
+          // The read may predate the write that closed a plan row; its buffered closing version wins.
+          const closed = replaceWithClosingPlanRow(mergedList, pushed);
+          if (closed) mergedList = closed;
+          else if (!dup) mergedList.push(pushed);
         }
         const midFlightTurnCosts = this.inFlightTurnCostPatches.get(threadId);
         if (midFlightTurnCosts && midFlightTurnCosts.size > 0) {
@@ -6110,36 +6616,256 @@ export class BrowserNaraRuntime {
   async fetchRemoteMedia(
     deviceId: string,
     url: string,
-    opts?: { thumbnail?: boolean; sha256?: string; cacheVersion?: string; signal?: AbortSignal },
-  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> {
+    opts?: {
+      thumbnail?: boolean;
+      sha256?: string;
+      cacheVersion?: string;
+      maxBytes?: number;
+      requireBoundedPreflight?: boolean;
+      signal?: AbortSignal;
+    },
+  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number }> {
+    opts?.signal?.throwIfAborted();
     if (!this.isFollowerProxy()) {
       return this.runTrackedLeaderOp(() => this.controller.fetchRemoteMedia(deviceId, url, opts));
     }
-    const transferred = await this.runOrProxy<{ blob: Blob; mimeType: string; size: number }>(
-      'fetchRemoteMediaBlob',
-      [deviceId, url, { thumbnail: opts?.thumbnail, sha256: opts?.sha256, cacheVersion: opts?.cacheVersion }],
-      async () => {
-        const res = await this.controller.fetchRemoteMedia(deviceId, url, opts);
-        try {
-          const fetched = await fetch(res.url);
-          if (!fetched.ok) {
-            throw new Error(`Failed to fetch remote media (${fetched.status})`);
-          }
-          const blob = await fetched.blob();
-          return { blob, mimeType: res.mimeType, size: res.size };
-        } finally {
-          res.revoke?.();
+    const useThumbnail = opts?.thumbnail !== false;
+    const explicitMaxBytes =
+      typeof opts?.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
+        ? opts.maxBytes
+        : null;
+    const baseThumbCacheKey = useThumbnail
+      ? buildRemoteThumbCacheKey(deviceId, url, opts?.cacheVersion, opts?.sha256)
+      : null;
+    if (baseThumbCacheKey) {
+      const cached = remoteMediaCache.acquire(baseThumbCacheKey);
+      if (cached) {
+        if (explicitMaxBytes !== null && cached.entry.size > explicitMaxBytes) {
+          cached.release();
+          throw createMediaExceedsMaxBytesError(cached.entry.size, explicitMaxBytes);
         }
-      },
-      { timeoutMs: 90_000, signal: opts?.signal, retryOnFailover: true },
-    );
-    const objectUrl = URL.createObjectURL(transferred.blob);
-    return {
-      url: objectUrl,
-      mimeType: transferred.mimeType,
-      size: transferred.size,
-      revoke: () => URL.revokeObjectURL(objectUrl),
+        if (cached.entry.revoke) {
+          return {
+            url: cached.entry.url,
+            mimeType: cached.entry.mimeType,
+            size: cached.entry.size,
+            revoke: cached.release,
+          };
+        }
+        cached.release();
+        return {
+          url: cached.entry.url,
+          mimeType: cached.entry.mimeType,
+          size: cached.entry.size,
+        };
+      }
+    }
+    const cacheKey =
+      baseThumbCacheKey && explicitMaxBytes === null && !opts?.requireBoundedPreflight
+        ? baseThumbCacheKey
+        : null;
+    const mediaScopeGen = this.mediaScopeGeneration;
+
+    // Use a distinct RPC name when bounded preflight is required so a draining older leader
+    // rejects with UNKNOWN_RPC instead of ignoring `maxBytes`/`requireBoundedPreflight`.
+    const rpcMethod = opts?.requireBoundedPreflight
+      ? 'fetchRemoteMediaBlobBounded'
+      : 'fetchRemoteMediaBlob';
+    const proxyBlobFetch = async (signal?: AbortSignal) => {
+      let transferred: { blob: Blob; mimeType: string; size: number };
+      try {
+        transferred = await this.runOrProxy<{ blob: Blob; mimeType: string; size: number }>(
+          rpcMethod,
+          [
+            deviceId,
+            url,
+            {
+              thumbnail: opts?.thumbnail,
+              sha256: opts?.sha256,
+              cacheVersion: opts?.cacheVersion,
+              ...(opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+              ...(opts?.requireBoundedPreflight !== undefined
+                ? { requireBoundedPreflight: opts.requireBoundedPreflight }
+                : {}),
+            },
+          ],
+          async () => {
+            const res = await this.controller.fetchRemoteMedia(deviceId, url, {
+              ...opts,
+              signal,
+            });
+            try {
+              const fetched = await fetch(res.url, { signal });
+              if (!fetched.ok) {
+                throw new Error(`Failed to fetch remote media (${fetched.status})`);
+              }
+              const blob = await fetched.blob();
+              return { blob, mimeType: res.mimeType, size: res.size };
+            } finally {
+              res.revoke?.();
+            }
+          },
+          { timeoutMs: 90_000, signal, retryOnFailover: true },
+        );
+      } catch (error) {
+        const code =
+          error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+        const msg = error instanceof Error ? error.message : String(error ?? '');
+        if (
+          opts?.requireBoundedPreflight &&
+          (code === 'UNKNOWN_RPC' || /Unknown cross-tab RPC method/i.test(msg))
+        ) {
+          throw createMediaPreflightUnsupportedError();
+        }
+        throw error;
+      }
+      signal?.throwIfAborted();
+      if (this.mediaScopeGeneration !== mediaScopeGen) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+      const effectiveSize = Math.max(transferred.size, transferred.blob.size);
+      if (explicitMaxBytes !== null && effectiveSize > explicitMaxBytes) {
+        throw createMediaExceedsMaxBytesError(effectiveSize, explicitMaxBytes);
+      }
+      const objectUrl = URL.createObjectURL(transferred.blob);
+      return {
+        url: objectUrl,
+        mimeType: transferred.mimeType,
+        size: effectiveSize,
+        revoke: () => URL.revokeObjectURL(objectUrl),
+      };
     };
+
+    if (cacheKey) {
+      // Coalesce follower-tab thumbnail RPCs independently of `remoteMediaCache.inFlight` so
+      // mid-RPC promotion to leader (`runOrProxy` local fallback -> `controller.fetchRemoteMedia`)
+      // never deadlocks waiting on its own key, while still caching the settled blob locally so
+      // offscreen lease release does not repeat cross-tab transfers on scroll-back.
+      let flight = this.followerThumbInFlight.get(cacheKey);
+      if (flight && flight.scopeGen !== mediaScopeGen) {
+        flight = undefined;
+      }
+      if (!flight) {
+        const controller = new AbortController();
+        const created = {
+          scopeGen: mediaScopeGen,
+          controller,
+          consumers: 0,
+          settledHandle: null as { cloneLease: () => AcquiredRemoteMediaEntry; releaseBase: () => void } | null,
+          promise: Promise.resolve(null as { cloneLease: () => AcquiredRemoteMediaEntry; releaseBase: () => void } | null),
+        };
+        created.promise = proxyBlobFetch(controller.signal)
+          .then((entry) => {
+            if (
+              this.mediaScopeGeneration !== mediaScopeGen ||
+              controller.signal.aborted ||
+              created.consumers === 0
+            ) {
+              entry.revoke?.();
+              return null;
+            }
+            const handle = remoteMediaCache.storeWithLeases(cacheKey, entry);
+            // Hold the base pin on `created` until every active waiter claims its own lease or cancels.
+            created.settledHandle = handle;
+            return handle;
+          })
+          .finally(() => {
+            if (this.followerThumbInFlight.get(cacheKey) === created) {
+              this.followerThumbInFlight.delete(cacheKey);
+            }
+          });
+        created.promise.catch(() => undefined);
+        this.followerThumbInFlight.set(cacheKey, created);
+        flight = created;
+      }
+
+      const activeFlight = flight;
+      activeFlight.consumers += 1;
+      let left = false;
+      const leave = () => {
+        if (left) return;
+        left = true;
+        activeFlight.consumers = Math.max(0, activeFlight.consumers - 1);
+        if (activeFlight.consumers === 0) {
+          if (this.followerThumbInFlight.get(cacheKey) === activeFlight) {
+            this.followerThumbInFlight.delete(cacheKey);
+          }
+          if (activeFlight.settledHandle) {
+            const handle = activeFlight.settledHandle;
+            activeFlight.settledHandle = null;
+            handle.releaseBase();
+          } else {
+            activeFlight.controller.abort(
+              opts?.signal?.reason ?? new DOMException('Aborted', 'AbortError'),
+            );
+          }
+        }
+      };
+
+      const acquired = await new Promise<AcquiredRemoteMediaEntry>((resolve, reject) => {
+        const signal = opts?.signal;
+        if (signal?.aborted) {
+          leave();
+          reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const onAbort = () => {
+          leave();
+          reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        activeFlight.promise.then(
+          (handle) => {
+            signal?.removeEventListener('abort', onAbort);
+            if (signal?.aborted) {
+              leave();
+              reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            if (!handle || this.mediaScopeGeneration !== mediaScopeGen) {
+              leave();
+              reject(
+                this.mediaScopeGeneration !== mediaScopeGen
+                  ? Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' })
+                  : new DOMException('Aborted', 'AbortError'),
+              );
+              return;
+            }
+            const lease = handle.cloneLease();
+            leave();
+            resolve(lease);
+          },
+          (error) => {
+            signal?.removeEventListener('abort', onAbort);
+            leave();
+            reject(error);
+          },
+        );
+      });
+
+      if (opts?.signal?.aborted || this.mediaScopeGeneration !== mediaScopeGen) {
+        acquired.release();
+        opts?.signal?.throwIfAborted();
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+
+      if (acquired.entry.revoke) {
+        return {
+          url: acquired.entry.url,
+          mimeType: acquired.entry.mimeType,
+          size: acquired.entry.size,
+          revoke: acquired.release,
+        };
+      }
+      acquired.release();
+      return {
+        url: acquired.entry.url,
+        mimeType: acquired.entry.mimeType,
+        size: acquired.entry.size,
+      };
+    }
+
+    return proxyBlobFetch(opts?.signal);
   }
 
   async abortThread(threadId: string): Promise<ThreadInputProjection | null> {
@@ -6440,6 +7166,19 @@ export class BrowserNaraRuntime {
       const inputProjection = await this.getThreadInputProjection(threadId).catch(() => null);
       return { steered: steered !== false, inputProjection };
     });
+  }
+
+  /** Purges cached transcripts of every thread on a device deleted from the account. */
+  private purgeRunnerThreadCaches(deviceId: string, scopeOverride?: string | null): void {
+    const prefix = `${deviceId}::`;
+    const threadIds = new Set<string>();
+    for (const status of ['active', 'archived'] as const) {
+      for (const thread of this.aggregator.getCachedSnapshot(status, deviceId)) threadIds.add(thread.id);
+    }
+    for (const threadId of this.threadMessagesMemCache.keys()) {
+      if (threadId.startsWith(prefix)) threadIds.add(threadId);
+    }
+    for (const threadId of threadIds) this.purgeDeletedThreadCache(threadId, scopeOverride);
   }
 
   private purgeDeletedThreadCache(threadId: string, scopeOverride?: string | null): void {
@@ -7053,6 +7792,58 @@ export class BrowserNaraRuntime {
     }, { retryOnFailover: true, ...(signal ? { signal } : {}) });
   }
 
+  /**
+   * What stands behind a request's counts: each check on its head, who has approved or asked for
+   * changes, and the review threads still open. One call to the computer per kind asked for, sent
+   * together; a kind that cannot be read comes back null and the others still answer. Only GitHub
+   * requests have details, and only a computer signed in to the same account gives them.
+   *
+   * `refresh` has the computer ask GitHub again instead of answering from its minute-long cache:
+   * for when the request is known to have changed since the last answer.
+   */
+  async getPrDetails(
+    threadId: string,
+    ref: PrIdentity,
+    kinds: readonly PrDetailKind[],
+    refresh = false,
+    headSha: string | null = null,
+  ): Promise<PrDetails> {
+    const parsed = parseThreadKey(threadId);
+    const pr = prStatusQuery(ref);
+    if (!parsed || kinds.length === 0 || pr.provider === 'gitlab') return EMPTY_PR_DETAILS;
+    return this.runOrProxy('getPrDetails', [threadId, pr, kinds, refresh, headSha], async () => {
+      const answers = await Promise.all(
+        [...new Set(kinds)].map(async (kind) => {
+          try {
+            // The computer reads the whole kind once and hands it over a page at a time: only the
+            // first page may ask it to look afresh, or the later ones would not follow from it.
+            const rows = await readPrDetailRows(
+              (after) =>
+                this.controller.invoke(parsed.executorId, 'git-context:github-read', [
+                  {
+                    method: 'get_pr_details',
+                    args: {
+                      pr: { repo: `${pr.owner}/${pr.repo}`, number: pr.prNumber },
+                      kind,
+                      limit: PR_DETAIL_PAGE,
+                      ...(after ? { after } : refresh ? { freshness: 'refresh' } : {}),
+                    },
+                  },
+                ]),
+              // Checks belong to a commit; who has reviewed belongs to the request.
+              kind === 'checks' ? headSha : null,
+            );
+            return normalizePrDetail(pr, kind, rows);
+          } catch {
+            // An older computer, another account's task, or the link dropping: this kind is unknown.
+            return {};
+          }
+        }),
+      );
+      return Object.assign({}, EMPTY_PR_DETAILS, ...answers) as PrDetails;
+    });
+  }
+
   async executeTaskTags(executorId: string, request: TaskTagRequest): Promise<TaskTagResult> {
     return this.runOrProxy('executeTaskTags', [executorId, request], async () => {
       const raw = (await this.controller.invoke<TaskTagResult>(
@@ -7159,6 +7950,154 @@ export class BrowserNaraRuntime {
     });
   }
 
+  /** Reads what the device knows about its projects. Both reads are live; nothing is cached here. */
+  async getRunnerProjectCatalog(deviceId: string): Promise<RunnerProjectCatalog> {
+    return this.runOrProxy(
+      'getRunnerProjectCatalog',
+      [deviceId],
+      async () => {
+        const [rawDirs, settings] = await Promise.all([
+          this.controller.invoke<unknown>(deviceId, 'local-db:recent-workdirs:list', []),
+          this.readProjectSettings(deviceId),
+        ]);
+        const directories: RunnerProjectCatalog['directories'] = [];
+        for (const row of Array.isArray(rawDirs) ? rawDirs : []) {
+          if (!row || typeof row !== 'object') continue;
+          const { path, lastUsedAt, exists } = row as Record<string, unknown>;
+          // A buddy's own folder is the device's bookkeeping, not a project the user made.
+          if (typeof path !== 'string' || !path.trim() || isTeammateProjectPath(path)) continue;
+          const usedAt = typeof lastUsedAt === 'string' ? Date.parse(lastUsedAt) : NaN;
+          directories.push({
+            path,
+            lastUsedAt: Number.isFinite(usedAt) ? usedAt : null,
+            // A folder that is gone or unmounted stays listed until it is taken off the list.
+            exists: exists !== false,
+          });
+        }
+        return { deviceId, directories, settings };
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  /** Null from a device that predates project settings; its directories are still listed. */
+  private async readProjectSettings(deviceId: string): Promise<HostProjectAliasesSnapshot | null> {
+    try {
+      return parseHostProjectAliasesSnapshot(
+        await this.controller.invoke<unknown>(deviceId, PROJECT_ALIASES_GET_CHANNEL, []),
+      );
+    } catch (err) {
+      if (deviceLacksChannel(err)) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Writes a project's settings on the device, listing the directory as a project first when
+   * `create` is set. Resolves to the directory as the device spells it.
+   */
+  async saveRunnerProject(deviceId: string, input: SaveRunnerProjectInput): Promise<{ dir: string }> {
+    return this.runOrProxy('saveRunnerProject', [deviceId, input], async () => {
+      // The device refuses a write that does not carry the stamp of its current account.
+      const stamp = (await this.readProjectSettings(deviceId))?.ownerStamp;
+      if (!stamp) throw new Error(PROJECT_DEVICE_OUTDATED);
+      const value: Record<string, unknown> = {};
+      if (input.name !== undefined) value.name = input.name.trim();
+      if (input.muted !== undefined) value.notificationsMuted = input.muted;
+      const reply = parseHostProjectAliasesSnapshot(
+        await this.controller.invoke<unknown>(deviceId, PROJECT_SETTINGS_SET_CHANNEL, [
+          {
+            projectKey: `local:${input.dir}`,
+            field: 'profile',
+            value,
+            create: input.create === true,
+            ...stamp,
+          },
+        ]),
+      );
+      // The device announces changed settings itself, but never a newly listed directory.
+      if (input.create) void this.deviceConfigs.refreshWorkdirs(deviceId).catch(() => undefined);
+      void this.deviceConfigs.refreshProjectAliases(deviceId).catch(() => undefined);
+      const created = reply?.createdProjectKey;
+      return { dir: created?.startsWith('local:') ? created.slice(6) : input.dir };
+    });
+  }
+
+  /**
+   * Takes a directory off the device's project list, as Desktop does when it removes a project on
+   * another device: tasks, files, and the name and icon stored for the directory all stay.
+   */
+  async removeRunnerProject(deviceId: string, dir: string): Promise<void> {
+    return this.runOrProxy('removeRunnerProject', [deviceId, dir], async () => {
+      await this.controller.invoke(deviceId, 'local-db:recent-workdirs:remove', [{ path: dir }]);
+      void this.deviceConfigs.refreshWorkdirs(deviceId).catch(() => undefined);
+    });
+  }
+
+  /** Lists the folders inside `path` on the device; `~` is that device's home directory. */
+  async listRunnerDirectory(deviceId: string, path: string): Promise<RunnerDirectoryListing> {
+    return this.runOrProxy(
+      'listRunnerDirectory',
+      [deviceId, path],
+      async () => {
+        const res = await this.controller.invoke<Record<string, unknown>>(deviceId, 'fs:list-dir', [
+          { path, canonicalDirectory: true },
+        ]);
+        const resolved = typeof res?.resolvedPath === 'string' ? res.resolvedPath : '';
+        if (!resolved) throw new Error('Unexpected fs:list-dir response');
+        const named = (rows: unknown): Array<Record<string, unknown>> =>
+          (Array.isArray(rows) ? rows : []).filter(
+            (row): row is Record<string, unknown> =>
+              Boolean(row) && typeof row.name === 'string' && typeof row.path === 'string',
+          );
+        const drives = named(res.drives).map((drive) => ({
+          name: drive.name as string,
+          path: drive.path as string,
+          current: drive.current === true,
+        }));
+        return {
+          path: resolved,
+          parent: typeof res.parent === 'string' ? res.parent : null,
+          entries: named(res.entries).map((entry) => ({
+            name: entry.name as string,
+            path: entry.path as string,
+          })),
+          ...(drives.length > 0 ? { drives } : {}),
+          ...(res.drivesPending === true ? { drivesPending: true } : {}),
+        };
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  /** Creates `path` on the device (and any missing parents) and resolves to it. */
+  async createRunnerDirectory(deviceId: string, path: string): Promise<string> {
+    return this.runOrProxy('createRunnerDirectory', [deviceId, path], async () => {
+      await this.controller.invoke(deviceId, 'fs:mkdir-p', [{ path }]);
+      const stat = await this.controller.invoke<Record<string, unknown>>(deviceId, 'fs:stat-path', [
+        { path, canonicalDirectory: true },
+      ]);
+      return (typeof stat?.resolvedPath === 'string' && stat.resolvedPath) || path;
+    });
+  }
+
+  /** The uploaded image a project uses as its icon, as a data URL; null when it has none. */
+  async getRunnerProjectIconImage(deviceId: string, dir: string): Promise<string | null> {
+    return this.runOrProxy(
+      'getRunnerProjectIconImage',
+      [deviceId, dir],
+      async () => {
+        const image = await this.controller.invoke<unknown>(
+          deviceId,
+          'sidebar-settings:get-project-icon-image',
+          [{ projectKey: `local:${dir}` }],
+        );
+        return typeof image === 'string' && image.startsWith('data:image/') ? image : null;
+      },
+      { retryOnFailover: true },
+    );
+  }
+
   async invokeSharedTaskHost<T = unknown>(
     executorId: string,
     command: SharedTaskHostCommand,
@@ -7184,6 +8123,33 @@ export class BrowserNaraRuntime {
       }
       return res;
     });
+  }
+
+  /** One remote desktop request to a device; the viewer in the page owns the lease and media. */
+  async remoteDesktopRequest<T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T> {
+    // A renewal that has not come back within 5s is given up, so the next one can still reach
+    // the device before its 12s lease runs out; everything else gets the channel's full budget.
+    const heartbeat = request.op === 'heartbeat';
+    return this.runOrProxy(
+      'remoteDesktopRequest',
+      [deviceId, request],
+      () =>
+        this.controller.invoke<T>(
+          deviceId,
+          REMOTE_DESKTOP_CHANNEL,
+          [request],
+          heartbeat ? { maxTimeoutMs: REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } : undefined,
+        ),
+      // From another tab the wait also covers opening the link, so a slow but valid answer
+      // (a cold computer's first video offer) is not dropped on the way back.
+      { timeoutMs: heartbeat ? undefined : REMOTE_DESKTOP_INVOKE_MS + REMOTE_DESKTOP_PROXY_MARGIN_MS },
+    );
+  }
+
+  async remoteDesktopIce(deviceId: string): Promise<DesktopVideoIceConfig> {
+    return this.runOrProxy('remoteDesktopIce', [deviceId], () =>
+      this.controller.loadRemoteDesktopIce(deviceId),
+    );
   }
 
   async listSchedules(
@@ -7218,6 +8184,31 @@ export class BrowserNaraRuntime {
           const runners = rawRunners.filter((r) => !r.isSelf);
           if (this.scopeGeneration !== startGen) {
             return { schedules: [], errors: [], directoryComplete: false };
+          }
+          if (listMeta?.interruptedBySuspend) {
+            const fallbackRunners =
+              runners.length > 0 ? runners : this.cachedRunners.filter((r) => !r.isSelf);
+            const fallbackById = new Map(fallbackRunners.map((r) => [r.deviceId, r]));
+            const merged: UnifiedSchedule[] = [];
+            for (const [deviceId, list] of this.schedulesCacheByDevice.entries()) {
+              const runner = fallbackById.get(deviceId);
+              if (!runner) continue;
+              const online = Boolean(runner.online && runner.remoteControlEnabled);
+              for (const item of list) {
+                merged.push({
+                  ...item,
+                  executorName: runner.name,
+                  executorOnline: online,
+                  running: online ? item.running : false,
+                });
+              }
+            }
+            return {
+              schedules: sortUnifiedSchedules(merged),
+              errors: [],
+              directoryComplete: false,
+              interruptedBySuspend: true,
+            };
           }
           const runnerById = new Map(runners.map((r) => [r.deviceId, r]));
           const onlineRunners = runners.filter(
@@ -7321,7 +8312,7 @@ export class BrowserNaraRuntime {
           }
         }
       },
-      { retryOnFailover: true },
+      { retryOnFailover: true, timeoutMs: LIST_SCHEDULES_RPC_TIMEOUT_MS },
     );
   }
 
@@ -7375,7 +8366,7 @@ export class BrowserNaraRuntime {
         }
         return full;
       },
-      { retryOnFailover: true },
+      { retryOnFailover: true, timeoutMs: LIST_SCHEDULES_RPC_TIMEOUT_MS },
     );
   }
 
@@ -7717,7 +8708,11 @@ export class BrowserNaraRuntime {
     });
   }
 
-  async listRunners(): Promise<{ runners: RunnerDevice[]; directoryConfirmed?: boolean }> {
+  async listRunners(): Promise<{
+    runners: RunnerDevice[];
+    directoryConfirmed?: boolean;
+    interruptedBySuspend?: boolean;
+  }> {
     return this.runOrProxy(
       'listRunners',
       [],
@@ -7725,29 +8720,87 @@ export class BrowserNaraRuntime {
         const startGen = this.scopeGeneration;
         const startRenameEpoch = this.renameEpoch;
         const rawRunners = await this.controller.listDevices();
-        const directoryConfirmed = getDeviceListSnapshotMeta(rawRunners)?.directoryConfirmed ?? true;
+        const listMeta = getDeviceListSnapshotMeta(rawRunners);
+        const directoryConfirmed = listMeta?.directoryConfirmed ?? true;
+        const interruptedBySuspend = listMeta?.interruptedBySuspend === true;
         if (this.scopeGeneration !== startGen) {
           throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
         }
+        const effectiveRunners =
+          interruptedBySuspend && rawRunners.length === 0
+            ? this.cachedRunners.map((r) => ({ ...r }))
+            : rawRunners;
         const overrides = this.collectRenameOverrides(startRenameEpoch);
-        if (overrides.size === 0) {
-          return { runners: rawRunners, directoryConfirmed };
-        }
-        const runners = rawRunners.map((r) => {
-          const nextName = overrides.get(r.deviceId);
-          return nextName ? { ...r, name: nextName } : r;
-        });
-        return { runners, directoryConfirmed };
+        const runners =
+          overrides.size === 0
+            ? effectiveRunners
+            : effectiveRunners.map((r) => {
+                const nextName = overrides.get(r.deviceId);
+                return nextName ? { ...r, name: nextName } : r;
+              });
+        return {
+          runners,
+          directoryConfirmed: interruptedBySuspend ? false : directoryConfirmed,
+          ...(interruptedBySuspend ? { interruptedBySuspend: true } : {}),
+        };
       },
-      { retryOnFailover: true },
+      { retryOnFailover: true, timeoutMs: LIST_RUNNERS_RPC_TIMEOUT_MS },
+    );
+  }
+
+  async rejoinDevice(
+    expectedScope?: {
+      region: AuthRegion;
+      userId: string;
+    },
+    opts?: { signal?: AbortSignal },
+  ): Promise<{ agentNet: 'rejoined' | 'unavailable' }> {
+    const authState = this.getStateSnapshot().auth;
+    const initiatingScope =
+      expectedScope ??
+      (authState.authenticated && authState.user?.id
+        ? { region: authState.region, userId: authState.user.id }
+        : undefined);
+    if (!initiatingScope) {
+      throw Object.assign(new Error(translateRuntime('runtime.errNotSignedIn')), {
+        code: 'UNAUTHORIZED',
+        status: 401,
+      });
+    }
+    if (this.getTabLeadership() !== 'leader') {
+      if (this.tabHub.hasChannel()) {
+        return this.runOrProxy(
+          'rejoinDevice',
+          [initiatingScope],
+          () => this.rejoinDevice(initiatingScope, opts),
+          { timeoutMs: REJOIN_DEVICE_RPC_TIMEOUT_MS },
+        );
+      }
+      throw Object.assign(new Error('Switch to the active tab to rejoin this device'), {
+        code: 'STANDBY_TAB',
+      });
+    }
+    const liveAuth = this.auth.getState();
+    if (
+      !liveAuth.authenticated ||
+      liveAuth.region !== initiatingScope.region ||
+      liveAuth.user?.id !== initiatingScope.userId
+    ) {
+      throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+    }
+    return this.runTrackedLeaderOp(() =>
+      this.controller.rejoinDevice(initiatingScope, opts),
     );
   }
 
   async renameRunner(deviceId: string, name: string): Promise<{ deviceId: string; name: string }> {
     if (this.getTabLeadership() !== 'leader') {
       if (this.tabHub.hasChannel()) {
-        return this.runOrProxy('renameRunner', [deviceId, name], () =>
-          this.renameRunner(deviceId, name),
+        return this.runOrProxy(
+          'renameRunner',
+          [deviceId, name],
+          () => this.renameRunner(deviceId, name),
+          { timeoutMs: RENAME_RUNNER_RPC_TIMEOUT_MS },
         );
       }
       throw Object.assign(new Error('Switch to the active tab to rename devices'), { code: 'STANDBY_TAB' });
@@ -7830,6 +8883,87 @@ export class BrowserNaraRuntime {
     } finally {
       if (id) this.inFlightRenames.delete(id);
     }
+  }
+
+  async deleteRunner(
+    deviceId: string,
+    expectedScope?: { region: AuthRegion; userId: string },
+  ): Promise<{ deviceId: string; deleted: boolean }> {
+    // Bind the request to the account whose device card the user confirmed, even when a standby
+    // tab forwards it and the leader switches account before running it.
+    const authState = this.getStateSnapshot().auth;
+    const initiatingScope =
+      expectedScope ??
+      (authState.authenticated && authState.user?.id
+        ? { region: authState.region, userId: authState.user.id }
+        : undefined);
+    if (!initiatingScope) {
+      throw Object.assign(new Error(translateRuntime('runtime.errNotSignedIn')), {
+        code: 'UNAUTHORIZED',
+        status: 401,
+      });
+    }
+    if (this.getTabLeadership() !== 'leader') {
+      if (this.tabHub.hasChannel()) {
+        return this.runOrProxy(
+          'deleteRunner',
+          [deviceId, initiatingScope],
+          () => this.deleteRunner(deviceId, initiatingScope),
+          { timeoutMs: DELETE_RUNNER_RPC_TIMEOUT_MS },
+        );
+      }
+      throw Object.assign(new Error('Switch to the active tab to delete devices'), { code: 'STANDBY_TAB' });
+    }
+    const startGen = this.scopeGeneration;
+    const startScope = this.activeScope ?? this.getCurrentScope();
+    const assertScopeCurrent = () => {
+      const liveAuth = this.auth.getState();
+      if (
+        this.scopeGeneration !== startGen ||
+        (startScope && this.activeScope !== startScope) ||
+        !liveAuth.authenticated ||
+        liveAuth.region !== initiatingScope.region ||
+        liveAuth.user?.id !== initiatingScope.userId
+      ) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+    assertScopeCurrent();
+    const result = await this.runTrackedLeaderOp(() =>
+      this.controller.deleteDevice(deviceId, assertScopeCurrent),
+    );
+    assertScopeCurrent();
+    if (!result.deleted) return result;
+    const id = result.deviceId;
+    this.recentDeletes.set(id, ++this.deleteEpoch);
+    this.cachedRunners = this.cachedRunners.filter((r) => r.deviceId !== id);
+    this.recentRenames.delete(id);
+    this.runnerMetaMemCache.delete(id);
+    this.mirroredDeviceConfigs.delete(id);
+    this.deviceConfigs.forgetDevice(id);
+    this.schedulesCacheByDevice.delete(id);
+    this.purgeRunnerThreadCaches(id, startScope);
+    this.aggregator.removeRunner(id);
+    if (startScope) {
+      for (const suffix of ['projectAliases', 'agg', 'modal']) {
+        this.lastPersistedRunnerMetaFp.delete(`${startScope}::${id}::${suffix}`);
+      }
+      void this.localCache.deleteRunnerMeta(startScope, id);
+      for (const status of ['active', 'archived'] as const) {
+        const snap = this.buildCachedThreadsSnapshot(status);
+        if (!snap) continue;
+        const fpKey = `${startScope}::${status}`;
+        const nextFp = computeThreadsSnapshotFingerprint(snap);
+        if (this.lastPersistedSnapshotFp.get(fpKey) === nextFp) continue;
+        void this.localCache.putThreadsSnapshot(startScope, status, snap).then((ok) => {
+          if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
+            this.lastPersistedSnapshotFp.set(fpKey, nextFp);
+          }
+        });
+      }
+    }
+    this.emit({ type: 'runner-removed', data: { deviceId: id } });
+    return result;
   }
 
   private persistRunnerMetaCache(

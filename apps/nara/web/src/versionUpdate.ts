@@ -435,6 +435,37 @@ async function drainBodyWithProgress(
   }
 }
 
+export function extractBootVersionFromHtml(html: string): string | null {
+  const match = /__NARA_BOOT__\s*=\s*\{[^<]*?"version"\s*:\s*"([^"]+)"/.exec(html);
+  const version = match?.[1]?.trim();
+  return version || null;
+}
+
+function isValidPrewarmAssetResponse(assetUrl: string, res: Response): boolean {
+  if (!res.ok) return false;
+  const contentType = (res.headers?.get?.('content-type') ?? '').toLowerCase();
+  if (!contentType || contentType.includes('text/html')) return false;
+  const cleanPath = assetUrl.split(/[?#]/, 1)[0] ?? assetUrl;
+  if (/\.m?js$/i.test(cleanPath)) {
+    return contentType.includes('javascript') || contentType.includes('ecmascript');
+  }
+  if (/\.css$/i.test(cleanPath)) return contentType.includes('text/css');
+  if (/\.wasm$/i.test(cleanPath)) {
+    return contentType.includes('application/wasm') || contentType.includes('application/octet-stream');
+  }
+  return true;
+}
+
+function shouldRetryPrewarmAssetWithReload(res: Response): boolean {
+  if (!res.ok) return false;
+  const cacheControl = (res.headers?.get?.('cache-control') ?? '').toLowerCase();
+  if (cacheControl.includes('no-store')) return false;
+  // When our Service Worker controls the page, `sw.js` already performs the single
+  // `cache: 'reload'` recovery for cacheable `200 text/html` asset replies.
+  if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) return false;
+  return true;
+}
+
 export async function prewarmAssetUrls(
   urls: readonly string[],
   fetchImpl: typeof fetch = fetch,
@@ -447,7 +478,7 @@ export async function prewarmAssetUrls(
     const outcomes = await Promise.all(
       urls.map(async (assetUrl) => {
         try {
-          const res = await raceWithAbort(
+          let res = await raceWithAbort(
             fetchImpl(assetUrl, {
               cache: 'default',
               credentials: 'same-origin',
@@ -455,7 +486,23 @@ export async function prewarmAssetUrls(
             }),
             signal,
           );
-          if (!res.ok) return false;
+          if (!isValidPrewarmAssetResponse(assetUrl, res) && shouldRetryPrewarmAssetWithReload(res)) {
+            // Drain or cancel the bogus response (e.g. a poisoned `200 text/html` entry in the
+            // browser's HTTP cache) and retry once with `cache: 'reload'` to overwrite it.
+            void res.body?.cancel?.().catch(() => undefined);
+            res = await raceWithAbort(
+              fetchImpl(assetUrl, {
+                cache: 'reload',
+                credentials: 'same-origin',
+                ...(signal ? { signal } : {}),
+              }),
+              signal,
+            );
+          }
+          if (!isValidPrewarmAssetResponse(assetUrl, res)) {
+            void res.body?.cancel?.().catch(() => undefined);
+            return false;
+          }
           await drainBodyWithProgress(res, signal, onProgress);
           return true;
         } catch {
@@ -472,12 +519,15 @@ export async function prewarmAssetUrls(
 /**
  * Pre-warms the newly deployed index HTML and its hashed `/assets/*.js` / `.css` bundles into the
  * browser's HTTP cache so the subsequent `window.location.reload()` completes almost instantaneously.
- * Resolves to `true` only when every discovered asset responds `2xx` and finishes downloading its body.
+ * Resolves to `true` only when every discovered asset responds `2xx` with an executable MIME type
+ * and finishes downloading its body. When `expectedVersion` is provided and the fetched HTML embeds
+ * `__NARA_BOOT__`, its version must match `expectedVersion` so an automatic reload never rolls back
+ * to a stale shell.
  */
 export async function prewarmLatestAssets(
   fetchImpl: typeof fetch = fetch,
   indexUrl = '/',
-  prewarmOptions?: { signal?: AbortSignal; onProgress?: () => void },
+  prewarmOptions?: { signal?: AbortSignal; onProgress?: () => void; expectedVersion?: string },
 ): Promise<boolean> {
   const signal = prewarmOptions?.signal;
   const onProgress = prewarmOptions?.onProgress;
@@ -492,6 +542,10 @@ export async function prewarmLatestAssets(
     );
     if (!htmlRes.ok) return false;
     const html = await readTextWithProgress(htmlRes, signal, onProgress);
+    const bootVersion = extractBootVersionFromHtml(html);
+    if (prewarmOptions?.expectedVersion && bootVersion !== prewarmOptions.expectedVersion) {
+      return false;
+    }
     const assets = extractAssetUrlsFromHtml(html);
     return prewarmAssetUrls(assets, fetchImpl, prewarmOptions);
   } catch {
@@ -934,7 +988,9 @@ export function createVersionUpdateController(
       // Auto-update only prewarmed UI bundle assets; before falling back to a full navigation
       // reload (which drops leader connections), verify navigation HTML + shell assets are reachable.
       const navPrewarmOk = await Promise.race([
-        prewarmLatestAssets(fetchImpl, '/'),
+        prewarmLatestAssets(fetchImpl, '/', {
+          ...(state.latestVersion ? { expectedVersion: state.latestVersion } : {}),
+        }),
         new Promise<boolean>((resolve) => setTimeout(() => resolve(false), PREWARM_TIMEOUT_MS)),
       ]);
       if (disposed) return giveUp('aborted');
@@ -1092,6 +1148,7 @@ export function createVersionUpdateController(
         : prewarmLatestAssets(fetchImpl, '/', {
             signal: abortController?.signal,
             onProgress: armStallTimer,
+            ...(state.latestVersion ? { expectedVersion: state.latestVersion } : {}),
           });
       prewarmPromise = prewarmWork
         .then((ok) => {

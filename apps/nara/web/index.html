@@ -134,6 +134,53 @@
           window.addEventListener('appinstalled', function () {
             window.__naraDeferredInstallPrompt = null;
           });
+          // Last-resort boot recovery: if the entry shell script under `/assets/*` fails to load
+          // (e.g. a stale cached HTML referencing a superseded hash that now 404s, or a poisoned
+          // HTTP cache entry on a tab not yet controlled by the service worker) before `shell.ts`
+          // installs `moduleLoadRecovery`, bypass the HTTP cache once and reload (rate-limited).
+          var bootRecoveryStarted = false;
+          window.addEventListener(
+            'error',
+            function (event) {
+              var el = event && event.target;
+              if (!el || el.tagName !== 'SCRIPT') return;
+              var src = el.getAttribute && el.getAttribute('src');
+              if (!src || src.indexOf('/assets/') !== 0) return;
+              if (bootRecoveryStarted || window.__NARA_SHELL__) return;
+              if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+              var recorded = false;
+              try {
+                var retryKey = 'nara_boot_script_retry_v1';
+                var now = Date.now();
+                var prev = Number(sessionStorage.getItem(retryKey) || '0');
+                if (Number.isFinite(prev) && prev > 0 && now - prev < 30000) return;
+                sessionStorage.setItem(retryKey, String(now));
+                recorded = true;
+              } catch (e) {}
+              if (!recorded) return;
+              bootRecoveryStarted = true;
+              var reloaded = false;
+              var finishReload = function () {
+                if (reloaded) return;
+                reloaded = true;
+                window.location.reload();
+              };
+              if (typeof fetch === 'function') {
+                setTimeout(finishReload, 5000);
+                var drainReload = function (url) {
+                  return fetch(url, { cache: 'reload', credentials: 'same-origin' })
+                    .then(function (res) {
+                      return res && typeof res.text === 'function' ? res.text() : undefined;
+                    })
+                    .catch(function () {});
+                };
+                Promise.all([drainReload(src), drainReload('/')]).then(finishReload, finishReload);
+              } else {
+                finishReload();
+              }
+            },
+            true
+          );
         } catch (e) {}
       })();
     </script>

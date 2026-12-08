@@ -349,7 +349,8 @@ export class ThreadLiveStateStore {
       if (ev.type === 'text' && typeof ev.data?.text === 'string') {
         const chunk = ev.data.text;
         const full = Boolean(ev.data.isFullText);
-        entry.streaming = applyStreamingText(entry.streaming, { chunk, full, persistId });
+        const final = ev.data.isFinal === true;
+        entry.streaming = applyStreamingText(entry.streaming, { chunk, full, final, persistId });
         entry.inTurn = true;
       } else if (
         ev.type === 'thinking' &&
@@ -372,8 +373,20 @@ export class ThreadLiveStateStore {
             ? rawToolUseId.trim()
             : undefined;
         const detail = JSON.stringify(input ?? {}, null, 2);
+        const rawAgentMeta = (payload.event as { agentMeta?: unknown }).agentMeta;
+        const agentMeta =
+          rawAgentMeta && typeof rawAgentMeta === 'object' && !Array.isArray(rawAgentMeta)
+            ? (rawAgentMeta as Record<string, unknown>)
+            : null;
         entry.streaming = applyStreamingToolUse(entry.streaming, {
-          tool: { name, input, acpKind, detail, ...(toolUseId ? { toolUseId } : {}) },
+          tool: {
+            name,
+            input,
+            acpKind,
+            detail,
+            ...(toolUseId ? { toolUseId } : {}),
+            ...(agentMeta ? { agentMeta } : {}),
+          },
         });
         entry.inTurn = true;
       } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {

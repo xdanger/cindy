@@ -13,9 +13,13 @@ import { SESSION_SYNC_CHANNEL, type SharedTaskHostState } from '@cindy/device-li
 import { normalizeTaskTags, reconcileTaskTags, type TaskTag } from '@cindy/maker-shared';
 import {
   Activity,
+  Gauge,
   AlertCircle,
+  AlertTriangle,
   Clock,
+  Folders,
   Laptop,
+  Loader2,
   LogOut,
   MessageSquare,
   Moon,
@@ -25,6 +29,7 @@ import {
   Sun,
   Users,
 } from 'lucide-react';
+import { OverlayPanelModal } from './components/OverlayPanelModal';
 import { api } from './api';
 import { randomUuid } from './net/browserCrypto';
 import {
@@ -104,6 +109,7 @@ import {
   isMessageCoveredByHistoryWork,
   type HistoryWorkReference,
 } from './historyView';
+import { applyLivePlanRewrite, replayLivePlanRewrites, type LivePlanRewrite } from './agentPlan';
 import {
   applyTurnCostPatchToMessages,
   buildTurnCostAgentMetaPatch,
@@ -131,21 +137,20 @@ import { formatInteractionNotificationSummary } from './components/InteractionCa
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
 import { ThreadView, type StreamingState } from './components/ThreadView';
 import type { OrcaWorkerModalMode } from './components/OrcaWorkerModal';
+import { orcaWorkerSlotState } from '@cindy/maker-shared/orca-team';
+import { OrcaLeadMenu } from './components/OrcaLeadMenu';
 import {
-  clampOrcaPanelWidth,
-  DEFAULT_ORCA_PANEL_WIDTH,
+  attachOrcaWorkers,
+  buildRosterWorkerThreads,
+  listSyncedWorkerThreads,
   isOrcaLeadThread,
   isOrcaWorkerThread,
-  loadOrcaPanelCollapsed,
-  loadOrcaPanelWidth,
   parseOrcaRemoteLead,
   projectSidebarThreadsWithOrca,
   resolveOrcaLeadThreadKeyForWorker,
   resolveMessageSenderHome,
   resolveMessageSenderTarget,
-  resolveWorkerThreadKey,
-  saveOrcaPanelCollapsed,
-  saveOrcaPanelWidth,
+  resolveWorkerViewThread,
 } from './orca';
 import type { TranscriptMessageSender } from './messageSender';
 import { useOrcaTeam } from './useOrcaTeam';
@@ -192,6 +197,8 @@ import {
 } from './appearance';
 import { preloadRichAnswer } from './components/AssistantBody';
 import { lazyView, preloadLazyViews } from './lazyView';
+import { projectDeviceId } from './projects';
+import { useProjects } from './useProjects';
 import { UpdateNoticeButton } from './components/UpdateNoticeButton';
 import { AnnouncementStack } from './components/AnnouncementStack';
 import { AnnouncementModal } from './components/AnnouncementModal';
@@ -220,8 +227,10 @@ import {
   listThreadsForBuddy,
   pickDefaultBuddy,
   pickPrimaryThreadForBuddy,
+  reconcileBuddyAttentionAfterTerminalThreadPatch,
 } from './net/buddies';
 import { makeThreadKey, parseThreadKey } from './net/threads';
+import { forgetWorkMemory } from './turnFold';
 import {
   formatNaraUrl,
   isOverlayRoute,
@@ -281,6 +290,7 @@ import {
   persistThreadTabsEntry,
   resolveActiveThreadTabId,
   selectThreadTab,
+  type ThreadFeatureTab,
   type ThreadTabsMap,
 } from './threadTabs';
 import {
@@ -312,12 +322,19 @@ import {
 import {
   CoalescedSyncScheduler,
   INITIAL_SYNC_DIAGNOSTICS,
+  advanceHeartbeatTick,
+  createHeartbeatBackoffState,
   getActiveSyncErrorCount,
   isCleanThreadsSyncResult,
   mergePartialRunners,
   pushSyncRun,
   pushTraceEvent,
+  recordHeartbeatDirectoryOutcome,
+  resolveThreadsSyncOutcome,
+  shouldSkipScheduledThreadsSync,
   shouldSyncOnAuthEvent,
+  shouldSyncOnLinkClosed,
+  type HeartbeatBackoffState,
   type SyncDiagnosticsState,
 } from './syncDiagnostics';
 import {
@@ -414,10 +431,18 @@ const AutomationDetailView = lazyView(
   () => import('./components/AutomationDetailView'),
   (mod) => mod.AutomationDetailView,
 );
-const OrcaCollabPanel = lazyView(
-  () => import('./components/OrcaCollabPanel'),
-  (mod) => mod.OrcaCollabPanel,
+const ProjectsSidebar = lazyView(
+  () => import('./components/ProjectsSidebar'),
+  (mod) => mod.ProjectsSidebar,
 );
+const ProjectsView = lazyView(() => import('./components/ProjectsView'), (mod) => mod.ProjectsView);
+const NewProjectModal = lazyView(
+  () => import('./components/NewProjectModal'),
+  (mod) => mod.NewProjectModal,
+);
+const loadOrcaWorkerPane = () => import('./components/OrcaWorkerPane');
+const OrcaWorkerPane = lazyView(loadOrcaWorkerPane, (mod) => mod.OrcaWorkerPane);
+const OrcaEndCollabConfirm = lazyView(loadOrcaWorkerPane, (mod) => mod.OrcaEndCollabConfirm);
 const OrcaWorkerModal = lazyView(
   () => import('./components/OrcaWorkerModal'),
   (mod) => mod.OrcaWorkerModal,
@@ -449,22 +474,28 @@ const ThreadTagManagerModal = lazyView(
   (mod) => mod.ThreadTagManagerModal,
 );
 
+const EMPTY_THREADS: UnifiedThread[] = [];
+/** The most threads a device is asked for; the sidebar starts with fewer. */
+const MAX_THREADS_PER_RUNNER = 200;
+
 /** Idle preload order: what a signed-in user is most likely to open first comes first. */
 const LAZY_VIEWS = [
   { preload: preloadRichAnswer },
   NewThreadModal,
   ThreadShareModal,
-  OrcaCollabPanel,
+  OrcaWorkerPane,
   OrcaWorkerModal,
   SettingsView,
   UsageSettings,
   StatusView,
   AutomationsSidebar,
   AutomationDetailView,
+  ProjectsSidebar,
+  ProjectsView,
   LoginView,
 ];
 
-type NavSection ='buddy' | 'threads' | 'automations' | 'status' | 'settings';
+type NavSection = 'buddy' | 'threads' | 'automations' | 'projects' | 'status' | 'settings' | 'usage';
 
 function buildBuddyCanonicalStub(buddy: BuddyProfile): UnifiedThread | null {
   if (!buddy.canonicalThreadId || !buddy.canonicalSessionId) return null;
@@ -576,6 +607,39 @@ export function App() {
   const authScopeKeyRef = useRef(authScopeKey);
   authScopeKeyRef.current = authScopeKey;
   const [controller, setController] = useState<ControllerStatus | null>(null);
+  const [rejoiningDevice, setRejoiningDevice] = useState(false);
+  const [rejoinDeviceError, setRejoinDeviceError] = useState<string | null>(null);
+  const rejoinDeviceBusyRef = useRef(false);
+  useEffect(() => {
+    setRejoinDeviceError(null);
+  }, [authScopeKey]);
+  const handleRejoinDevice = useCallback(async () => {
+    if (rejoinDeviceBusyRef.current) return;
+    const scopeAtStart = authScopeKeyRef.current;
+    const expectedScope =
+      auth?.authenticated && auth.user?.id
+        ? { region: auth.region, userId: auth.user.id }
+        : undefined;
+    rejoinDeviceBusyRef.current = true;
+    setRejoiningDevice(true);
+    setRejoinDeviceError(null);
+    try {
+      await api.rejoinDevice(expectedScope);
+    } catch (error) {
+      if (authScopeKeyRef.current !== scopeAtStart) return;
+      const code =
+        error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+      if (code === 'DEVICE_REJOIN_BUSY' || code === 'SESSION_CHANGED') return;
+      setRejoinDeviceError(
+        code === 'DEVICE_REJOIN_UNSUPPORTED'
+          ? t('status.deviceRemoved.unsupported')
+          : t('status.deviceRemoved.failed'),
+      );
+    } finally {
+      rejoinDeviceBusyRef.current = false;
+      setRejoiningDevice(false);
+    }
+  }, [auth, t]);
   const [credentialStorageMode, setCredentialStorageMode] = useState<string>('unknown');
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
@@ -598,11 +662,15 @@ export function App() {
       ? 'buddy'
       : route.kind === 'automations'
         ? 'automations'
-        : route.kind === 'status'
+        : route.kind === 'projects'
+          ? 'projects'
+          : route.kind === 'status'
           ? 'status'
           : route.kind === 'settings'
             ? 'settings'
-            : 'threads';
+            : route.kind === 'usage'
+              ? 'usage'
+              : 'threads';
   const statusTab: StatusTab = route.kind === 'status' ? route.tab : 'devices';
   const settingsSection: SettingsSection = route.kind === 'settings' ? route.section : 'general';
 
@@ -989,6 +1057,7 @@ export function App() {
     setNewThreadModalMounted(false);
   }
   const [newThreadExecutorId, setNewThreadExecutorId] = useState<string | null>(null);
+  const [newThreadWorkingDir, setNewThreadWorkingDir] = useState<string | null>(null);
   const [newThreadRestoreDraft, setNewThreadRestoreDraft] = useState<NewThreadDraftRestore | null>(null);
   const restoreDraftNonceRef = useRef(1);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -1321,12 +1390,16 @@ export function App() {
   const authRef = useRef<AuthState | null>(auth);
   authRef.current = auth;
   const liveStreamRevisionRef = useRef<number>(0);
+  // Plan rewrites of the running turn, kept so a history read that started before one of them
+  // cannot put the older plan back.
+  const livePlanRewritesRef = useRef<LivePlanRewrite[]>([]);
   const statusModeRef = useRef<'active' | 'archived'>(statusMode);
   statusModeRef.current = statusMode;
   const limitPerRunnerRef = useRef<number>(limitPerRunner);
   limitPerRunnerRef.current = limitPerRunner;
   const diagSeqRef = useRef<number>(1);
   const threadsSyncSeqRef = useRef<number>(0);
+  const heartbeatBackoffRef = useRef<HeartbeatBackoffState>(createHeartbeatBackoffState());
   const messageLoadSeqRef = useRef<number>(0);
   const threadOpenEpochRef = useRef<number>(0);
   const threadFreshRevisionRef = useRef<number>(0);
@@ -1654,7 +1727,8 @@ export function App() {
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
-  const getViewedThreadId = useCallback((): string | null => {
+  // The thread whose chat the route puts in the main pane, shown or not.
+  const getRouteChatThreadId = useCallback((): string | null => {
     const cur = routeRef.current;
     let candidateId: string | null = null;
     if (cur.kind === 'threads') {
@@ -1669,6 +1743,23 @@ export function App() {
     if (tabsEntry && tabsEntry.activeTabId !== THREAD_CHAT_TAB_ID) return null;
     return candidateId;
   }, []);
+  // Updated later in render: the Lead whose Worker is shown in its place, and that Worker's thread.
+  const orcaWorkerViewRef = useRef<{ leadThreadId: string; workerThreadId: string | null } | null>(
+    null,
+  );
+  // The conversation on screen. With a Worker shown in place of its Lead that is the Worker:
+  // the Lead stays mounted underneath but is not being read.
+  const getViewedThreadId = useCallback((): string | null => {
+    const workerView = orcaWorkerViewRef.current;
+    const cur = routeRef.current;
+    if (workerView && (cur.kind === 'threads' || cur.kind === 'buddy')) {
+      // The Worker covers the Lead whichever of the Lead's tabs is open underneath.
+      const routeThreadId =
+        cur.threadId ?? (cur.kind === 'buddy' ? activeThreadIdRef.current : null);
+      if (routeThreadId === workerView.leadThreadId) return workerView.workerThreadId;
+    }
+    return getRouteChatThreadId();
+  }, [getRouteChatThreadId]);
 
   const syncActiveAttentionSnapshot = useCallback(
     (items: readonly UnifiedThread[], buddyList?: readonly BuddyProfile[]) => {
@@ -1864,7 +1955,7 @@ export function App() {
     searchOpen;
   const chatCoveredRef = useRef(chatCovered);
   chatCoveredRef.current = chatCovered;
-  // Updated later in render once compact collaboration layout / Orca modal state are computed.
+  // Updated later in render once the Worker view / Orca modal state are computed.
   const leadPaneHiddenByCollabRef = useRef(false);
   // Complete deferred scroll handover after a Thin Shell UI hot-swap once the transcript
   // finishes hydrating messages (in case hydration took longer than initial rAF frames).
@@ -1884,8 +1975,9 @@ export function App() {
 
   useEffect(() => {
     const gate = readReceiptGateRef.current;
-    const viewedId = getViewedThreadId();
-    // Scrolled up or covered by the mobile drawer / compact collab panel, the latest reply is not what the user sees.
+    // The Lead's visit carries on under a Worker's conversation; being hidden holds its receipt back.
+    const viewedId = getRouteChatThreadId();
+    // Scrolled up or covered by the mobile drawer / a Worker's conversation, the latest reply is not what the user sees.
     const scroller =
       document.querySelector<HTMLElement>('.nara-thread-primary-pane .nara-thread-scroll') ??
       document.querySelector<HTMLElement>('.nara-thread-scroll');
@@ -1966,7 +2058,7 @@ export function App() {
     route,
     activeThreadId,
     threadTabsByThread,
-    getViewedThreadId,
+    getRouteChatThreadId,
     hasRenderedMessages,
     loadingMessages,
     historyLoadsRev,
@@ -2095,6 +2187,9 @@ export function App() {
       onlyRunnerIds?: readonly string[] | null,
     ) => {
       const isTargetedRetry = Boolean(onlyRunnerIds && onlyRunnerIds.length > 0);
+      if (force) {
+        heartbeatBackoffRef.current = createHeartbeatBackoffState();
+      }
       if (!isTargetedRetry) {
         syncSchedulerRef.current?.absorbPendingTargeted();
       }
@@ -2144,37 +2239,81 @@ export function App() {
           );
           return;
         }
-        if (res.authoritative !== false) {
-          liveSyncedStatusesRef.current.add(targetMode);
-        }
-        if (isCleanThreadsSyncResult(res)) {
-          cleanSyncedStatusesRef.current.add(targetMode);
-        } else {
+        if (!isTargetedRetry) {
+          if (res.authoritative !== false) {
+            liveSyncedStatusesRef.current.add(targetMode);
+          }
+          if (isCleanThreadsSyncResult(res)) {
+            cleanSyncedStatusesRef.current.add(targetMode);
+          } else {
+            cleanSyncedStatusesRef.current.delete(targetMode);
+          }
+        } else if (
+          res.interruptedBySuspend ||
+          res.directoryComplete === false ||
+          res.errors.length > 0 ||
+          (res.unhealthyRunners?.length ?? 0) > 0
+        ) {
           cleanSyncedStatusesRef.current.delete(targetMode);
         }
         setLoadingStatusSwitch(false);
         setThreads(res.threads);
-        if (!isTargetedRetry && onlineEpochRef.current === syncOnlineEpoch) {
+        if (onlineEpochRef.current === syncOnlineEpoch) {
           const reconciledRunners = reconcileRunnersWithNewerPresence(
             res.runners,
             recentPresenceByDeviceRef.current,
             syncPresenceEpoch,
           );
-          const reconciledOnlineCount = reconciledRunners.filter(
-            (r) => r.online && r.remoteControlEnabled,
-          ).length;
-          const canMergePartial = runnersFreshRef.current;
-          setRunners((prev) =>
-            res.directoryComplete === false && canMergePartial
-              ? mergePartialRunners(prev, reconciledRunners)
-              : reconciledRunners,
-          );
-          if (
-            controllerStatusRef.current === 'online' &&
-            (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
-          ) {
-            setRunnersFreshTracked(true);
-            setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+          if (!isTargetedRetry) {
+            const reconciledOnlineCount = reconciledRunners.filter(
+              (r) => r.online && r.remoteControlEnabled,
+            ).length;
+            const canMergePartial = runnersFreshRef.current;
+            if (!res.runnersUnresolved) {
+              setRunners((prev) =>
+                res.directoryComplete === false && canMergePartial
+                  ? mergePartialRunners(prev, reconciledRunners)
+                  : reconciledRunners,
+              );
+            }
+            if (
+              controllerStatusRef.current === 'online' &&
+              (!res.interruptedBySuspend || res.directoryConfirmed === true) &&
+              (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
+            ) {
+              setRunnersFreshTracked(true);
+              setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+            }
+          } else {
+            const targetSet = new Set(onlyRunnerIds!);
+            const updatedById = new Map(
+              reconciledRunners
+                .filter((r) => targetSet.has(r.deviceId))
+                .map((r) => [r.deviceId, r]),
+            );
+            if (updatedById.size > 0) {
+              setRunners((prev) => {
+                let changed = false;
+                const next = prev.map((r) => {
+                  const updated = updatedById.get(r.deviceId);
+                  if (!updated) return r;
+                  if (
+                    r.online === updated.online &&
+                    r.remoteControlEnabled === updated.remoteControlEnabled &&
+                    r.linked === updated.linked &&
+                    r.rttMs === updated.rttMs &&
+                    r.path === updated.path &&
+                    r.transport === updated.transport &&
+                    r.busy === updated.busy
+                  ) {
+                    return r;
+                  }
+                  changed = true;
+                  return { ...r, ...updated };
+                });
+                return changed ? next : prev;
+              });
+            }
           }
         }
         const nextBuddies = res.buddies ?? [];
@@ -2224,6 +2363,12 @@ export function App() {
             onlineRunners: onlineCount,
           });
         }
+        if (!isTargetedRetry && !res.interruptedBySuspend) {
+          heartbeatBackoffRef.current = recordHeartbeatDirectoryOutcome(
+            heartbeatBackoffRef.current,
+            res.directoryConfirmed !== false,
+          );
+        }
         setSyncDiag((prev) =>
           pushSyncRun(prev, {
             id: runId,
@@ -2232,10 +2377,12 @@ export function App() {
             startedAt,
             finishedAt,
             durationMs: finishedAt - startedAt,
-            outcome: res.interruptedBySuspend ? 'interrupted' : 'ok',
+            outcome: resolveThreadsSyncOutcome(res),
             threadCount: res.threads.length,
             runnerCount: res.runners.length,
             onlineRunnerCount: onlineCount,
+            ...(res.directoryConfirmed !== undefined ? { directoryConfirmed: res.directoryConfirmed } : {}),
+            ...(res.directoryComplete !== undefined ? { directoryComplete: res.directoryComplete } : {}),
             runnerErrors: res.errors,
             unhealthyRunners: res.unhealthyRunners ?? res.errors,
             ...(res.interruptedRunnerIds ? { interruptedRunnerIds: res.interruptedRunnerIds } : {}),
@@ -2279,6 +2426,12 @@ export function App() {
         if (seq === threadsSyncSeqRef.current) {
           cleanSyncedStatusesRef.current.delete(targetMode);
           setLoadingStatusSwitch(false);
+          if (!isTargetedRetry) {
+            heartbeatBackoffRef.current = recordHeartbeatDirectoryOutcome(
+              heartbeatBackoffRef.current,
+              false,
+            );
+          }
         }
         const finishedAt = Date.now();
         const message = err instanceof Error ? err.message : String(err);
@@ -2326,17 +2479,40 @@ export function App() {
     [appendLog, subscribeActiveThread, syncActiveAttentionSnapshot],
   );
 
+  /** Asks every device for as many threads as it gives, instead of the first page. */
+  const showOlderThreads = useCallback(
+    (reason: string) => {
+      setLimitPerRunner(MAX_THREADS_PER_RUNNER);
+      limitPerRunnerRef.current = MAX_THREADS_PER_RUNNER;
+      const work = () => runThreadsSyncNow(reason, statusModeRef.current, MAX_THREADS_PER_RUNNER);
+      void (syncSchedulerRef.current ? syncSchedulerRef.current.trackExternal(work) : work());
+    },
+    [runThreadsSyncNow],
+  );
+
   useEffect(() => {
     const scheduler = new CoalescedSyncScheduler({
       debounceMs: 180,
-      run: (reason, runnerIds) => {
+      run: (reason, runnerIds, meta) => {
         if (
-          runnerIds &&
-          runnerIds.length > 0 &&
-          ((typeof document !== 'undefined' && document.visibilityState !== 'visible') ||
-            controllerStatusRef.current !== 'online')
+          shouldSkipScheduledThreadsSync({
+            reason,
+            runnerIds,
+            visibleOnly: meta?.visibleOnly,
+            requirePrimaryOnline: meta?.requirePrimaryOnline,
+            visibilityState: typeof document !== 'undefined' ? document.visibilityState : 'visible',
+            controllerOnline: controllerStatusRef.current === 'online',
+          })
         ) {
           return Promise.resolve();
+        }
+        if (meta?.heartbeatOnly) {
+          const navOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+          const decision = advanceHeartbeatTick(heartbeatBackoffRef.current, navOnline);
+          heartbeatBackoffRef.current = decision.nextState;
+          if (!decision.shouldRun) {
+            return Promise.resolve();
+          }
         }
         return runThreadsSyncNow(reason, undefined, undefined, false, runnerIds);
       },
@@ -2369,11 +2545,21 @@ export function App() {
   }, [runThreadsSyncNow]);
 
   const scheduleThreadsSync = useCallback(
-    (reason: string, immediate = false) => {
+    (reason: string, immediate = false, onlyRunnerIds?: readonly string[] | null) => {
+      if (
+        shouldSkipScheduledThreadsSync({
+          reason,
+          runnerIds: onlyRunnerIds,
+          visibilityState: typeof document !== 'undefined' ? document.visibilityState : 'visible',
+          controllerOnline: controllerStatusRef.current === 'online',
+        })
+      ) {
+        return;
+      }
       if (syncSchedulerRef.current) {
-        syncSchedulerRef.current.request(reason, immediate);
+        syncSchedulerRef.current.request(reason, immediate, onlyRunnerIds);
       } else {
-        void runThreadsSyncNow(reason);
+        void runThreadsSyncNow(reason, undefined, undefined, false, onlyRunnerIds);
       }
     },
     [runThreadsSyncNow],
@@ -2396,6 +2582,21 @@ export function App() {
       setSchedulesLoading(true);
       try {
         const res = await api.listSchedules(force, normalizedTargets);
+        if (res.interruptedBySuspend) {
+          schedulesLiveSyncedRef.current = false;
+          if (
+            typeof document !== 'undefined' &&
+            document.visibilityState === 'visible' &&
+            controllerStatusRef.current === 'online'
+          ) {
+            if (normalizedTargets) {
+              for (const id of normalizedTargets) pendingScheduleSyncDevicesRef.current.add(id);
+            } else {
+              pendingScheduleSyncAllRef.current = true;
+            }
+          }
+          return;
+        }
         setSchedules(res.schedules);
         if (res.errors.length > 0 || res.directoryComplete === false) {
           schedulesLiveSyncedRef.current = false;
@@ -2634,7 +2835,12 @@ export function App() {
               freshHasMoreOlder: freshHasMore,
               freshClearedAt,
             });
-        const nextMessages = mergeMessagesWithPendingCreation(reconciled.messages, pendingNow);
+        const nextMessages = replayLivePlanRewrites(
+          mergeMessagesWithPendingCreation(reconciled.messages, pendingNow),
+          livePlanRewritesRef.current,
+          threadId,
+          startRev,
+        );
         const nextCursorId = findOldestMessageCursor(nextMessages)?.beforeId ?? null;
         const nextInTurn =
           Boolean(data.inTurn) ||
@@ -2778,6 +2984,19 @@ export function App() {
       void loadMessagesForThread(threadId, reason, { silent: true });
     },
     [isChatTranscriptVisibleFor, loadMessagesForThread],
+  );
+
+  // A turn's end reconciles the thread's history at once, except for a Lead under a Worker's
+  // conversation: nobody is reading it, so it is read when it is shown again.
+  const reconcileHistoryOnTurnEnd = useCallback(
+    (threadId: string, reason: string) => {
+      if (orcaWorkerViewRef.current?.leadThreadId === threadId) {
+        scheduleCoalescedHistoryRefresh(threadId, reason);
+        return;
+      }
+      void loadMessagesForThread(threadId, reason, { silent: true });
+    },
+    [loadMessagesForThread, scheduleCoalescedHistoryRefresh],
   );
 
   // Flush any history-view invalidation deferred while the chat tab was hidden (e.g. Terminal/Files tab).
@@ -3418,6 +3637,7 @@ export function App() {
     if (!auth?.authenticated) return;
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return;
+      heartbeatBackoffRef.current = createHeartbeatBackoffState();
       scheduleThreadsSync('visibility:visible');
       scheduleSchedulesSync(false);
       const curId = activeThreadIdRef.current;
@@ -3429,12 +3649,17 @@ export function App() {
       }
     };
     const onOnline = () => {
+      heartbeatBackoffRef.current = createHeartbeatBackoffState();
       scheduleThreadsSync('network:online');
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('online', onOnline);
     const heartbeat = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && tabLeadershipRef.current === 'leader') {
+      if (
+        document.visibilityState === 'visible' &&
+        tabLeadershipRef.current === 'leader' &&
+        !syncSchedulerRef.current?.isFullSyncBusy()
+      ) {
         scheduleThreadsSync('heartbeat:30s');
       }
     }, 30_000);
@@ -3616,6 +3841,25 @@ export function App() {
         return;
       }
 
+      if (event.type === 'runner-removed') {
+        const targetId = event.data.deviceId;
+        const activeThreads =
+          statusModeRef.current === 'active'
+            ? threadsRef.current
+            : (api.getCachedThreads('active')?.threads ?? []);
+        const nextThreads = activeThreads.filter((th) => th.executorId !== targetId);
+        // Merged buddies carry only the primary device's id; drop the obvious ones now and let the
+        // resync below return the leader's rebuilt roster.
+        const nextBuddies = buddiesRef.current.filter((b) => b.executorId !== targetId);
+        setRunners((prev) => prev.filter((r) => r.deviceId !== targetId));
+        setThreads((prev) => prev.filter((th) => th.executorId !== targetId));
+        setBuddies((prev) => prev.filter((b) => b.executorId !== targetId));
+        setSchedules((prev) => prev.filter((s) => s.executorId !== targetId));
+        syncActiveAttentionSnapshot(nextThreads, nextBuddies);
+        scheduleThreadsSync('runner-removed', true);
+        return;
+      }
+
       if (event.type === 'runner-renamed') {
         const { deviceId: targetId, name: nextName } = event.data;
         setRunners((prev) =>
@@ -3769,6 +4013,9 @@ export function App() {
           });
         }
         lastControllerIssueSigRef.current = issueSig;
+        if (issueSig !== 'device-removed') {
+          setRejoinDeviceError(null);
+        }
         if (next.status !== 'online') {
           onlineEpochRef.current += 1;
           recentPresenceByDeviceRef.current.clear();
@@ -3781,6 +4028,7 @@ export function App() {
           );
           needsThreadResubscribeRef.current = true;
         } else {
+          heartbeatBackoffRef.current = createHeartbeatBackoffState();
           scheduleThreadsSync('status:online', true);
           scheduleSchedulesSync(true);
           if (needsThreadResubscribeRef.current) {
@@ -3791,6 +4039,38 @@ export function App() {
               void loadMessagesForThread(curId, 'status:resubscribe', { silent: true });
             }
           }
+        }
+        return;
+      }
+
+      if (event.type === 'issue') {
+        const nextIssue =
+          event.data &&
+          typeof event.data === 'object' &&
+          typeof (event.data as { kind?: unknown }).kind === 'string'
+            ? {
+                kind: (event.data as { kind: string }).kind,
+                ...(typeof (event.data as { detail?: unknown }).detail === 'string'
+                  ? { detail: (event.data as { detail: string }).detail }
+                  : {}),
+              }
+            : null;
+        setController((prev) => (prev ? { ...prev, issue: nextIssue } : prev));
+        const issueSig = nextIssue ? nextIssue.kind : null;
+        if (issueSig && issueSig !== lastControllerIssueSigRef.current) {
+          diagnosticsReporter.record({
+            level: 'warn',
+            category: 'transport-issue',
+            code: nextIssue!.kind,
+            message: `Controller issue: ${nextIssue!.kind}`,
+            meta: {
+              controllerStatus: controllerStatusRef.current ?? 'unknown',
+            },
+          });
+        }
+        lastControllerIssueSigRef.current = issueSig;
+        if (issueSig !== 'device-removed') {
+          setRejoinDeviceError(null);
         }
         return;
       }
@@ -3939,7 +4219,12 @@ export function App() {
       }
 
       if (event.type === 'link-closed') {
-        const info = event.data as { deviceId?: string } | undefined;
+        const info = event.data as { deviceId?: string; payload?: { reason?: unknown } } | undefined;
+        const closeReason =
+          typeof info?.payload?.reason === 'string' && info.payload.reason.length > 0
+            ? info.payload.reason
+            : undefined;
+        const shouldResync = shouldSyncOnLinkClosed(info?.payload);
         if (info?.deviceId) {
           setRunners((prev) =>
             prev.map((r) =>
@@ -3953,10 +4238,14 @@ export function App() {
             at: Date.now(),
             deviceId: info?.deviceId ?? 'unknown',
             channel: 'link-closed',
-            detail: 're-syncing runners',
+            detail: closeReason ?? '—',
           }),
         );
-        scheduleThreadsSync('event:link-closed');
+        if (shouldResync) {
+          scheduleThreadsSync('event:link-closed', false, info?.deviceId ? [info.deviceId] : null);
+        } else if (info?.deviceId) {
+          syncSchedulerRef.current?.cancelPendingLinkClosedForRunner(info.deviceId);
+        }
         return;
       }
 
@@ -4033,7 +4322,7 @@ export function App() {
             if (changed) threadsRef.current = next;
             return changed ? next : prev;
           });
-          scheduleThreadsSync(`push:${channel}`);
+          scheduleThreadsSync(`push:${channel}`, false, [deviceId]);
           return;
         }
 
@@ -4155,6 +4444,44 @@ export function App() {
                 ),
               );
             }
+            if (patch && (patch.status === 'archived' || patch.status === 'deleted')) {
+              // Apply terminal status locally to UI rows and the PWA attention badge (including
+              // Buddy member attention keys) so hidden tabs that skip background refresh RPCs
+              // neither keep stale rows nor resurrect previously deleted Buddy members.
+              if (
+                patch.status === 'deleted' ||
+                (patch.status === 'archived' && statusModeRef.current === 'active')
+              ) {
+                const filtered = threadsRef.current.filter((t) => t.id !== threadKey);
+                if (filtered.length !== threadsRef.current.length) {
+                  threadsRef.current = filtered;
+                  setThreads(filtered);
+                }
+              }
+              setThreadActiveAttention(threadKey, false);
+              void closeThreadNotifications(threadKey);
+              const cachedActiveThreads = api.getCachedThreads('active')?.threads ?? [];
+              const activeThreadsById = new Map<string, UnifiedThread>(
+                cachedActiveThreads.map((t) => [t.id, t]),
+              );
+              if (statusModeRef.current === 'active') {
+                for (const t of threadsRef.current) {
+                  activeThreadsById.set(t.id, t);
+                }
+              }
+              const reconciled = reconcileBuddyAttentionAfterTerminalThreadPatch(
+                buddiesRef.current,
+                [...activeThreadsById.values()],
+                threadKey,
+              );
+              if (reconciled.changed) {
+                for (const upd of reconciled.badgeUpdates) {
+                  setThreadActiveAttention(upd.key, upd.needsAttention);
+                }
+                buddiesRef.current = reconciled.buddies;
+                setBuddies(reconciled.buddies);
+              }
+            }
             if (patch && 'clearedAt' in patch && threadKey === activeThreadIdRef.current) {
               const nextClearedAt = parseMessageTimestamp(patch.clearedAt);
               if (nextClearedAt !== activeSessionClearedAtRef.current) {
@@ -4175,7 +4502,7 @@ export function App() {
               }
             }
           }
-          scheduleThreadsSync(`push:${channel}`);
+          scheduleThreadsSync(`push:${channel}`, false, [deviceId]);
           return;
         }
 
@@ -4468,11 +4795,13 @@ export function App() {
               void closeThreadNotifications(dismissedThreadId, reqId);
             }
           }
-          scheduleThreadsSync('push:interaction-dismissed');
+          scheduleThreadsSync('push:interaction-dismissed', false, [deviceId]);
           return;
         }
 
         if (channel === 'local-db:messages:deleted' && threadKey) {
+          // Whichever task is on screen, what the rhythm strip remembers of this one is now stale.
+          forgetWorkMemory(threadKey);
           if (threadKey === activeThreadIdRef.current) {
             clearOlderSpinnerTimer();
             olderLoadSeqRef.current += 1;
@@ -4547,7 +4876,7 @@ export function App() {
                 return next;
               });
             }
-            scheduleThreadsSync('pending-reconciled-push', true);
+            scheduleThreadsSync('pending-reconciled-push', true, [deviceId]);
           }
           if ((msg.role === 'user' || msg.role === 'assistant') && typeof msg.content === 'string') {
             const preview = msg.content.replace(/\s+/g, ' ').trim();
@@ -4580,14 +4909,34 @@ export function App() {
           // Live streaming text / thinking / tools / inTurn are applied authoritatively via
           // `thread-live-state` snapshots from `ThreadLiveStateStore` so Leader & Follower windows
           // never double-append deltas. Here we only trigger history reconciliation on turn end.
-          if (ev.type === 'status' && ev.data?.isRunning === false) {
+          if (ev.type === 'tool_use') {
+            const data = ev.data;
+            if (data && (data.name ?? data.toolName) === 'update_plan') {
+              const toolUseId = data.toolUseId ?? data.id ?? data.callId;
+              livePlanRewritesRef.current = [
+                ...livePlanRewritesRef.current.filter(
+                  (held) =>
+                    held.threadId === threadKey &&
+                    (held.event.toolUseId ?? held.event.id ?? held.event.callId) !== toolUseId,
+                ),
+                { threadId: threadKey, rev: liveStreamRevisionRef.current, event: data },
+              ];
+            }
+            setMessages((prev) => {
+              const next = applyLivePlanRewrite(prev, data) as RawMessage[];
+              messagesRef.current = next;
+              return next;
+            });
+          } else if (ev.type === 'status' && ev.data?.isRunning === false) {
+            livePlanRewritesRef.current = [];
             clearAwaitingTurnStart();
             markInputProjectionTurnIdle(threadKey);
-            void loadMessagesForThread(threadKey, 'maker:status-idle', { silent: true });
+            reconcileHistoryOnTurnEnd(threadKey, 'maker:status-idle');
           } else if (ev.type === 'done' || ev.type === 'error') {
+            livePlanRewritesRef.current = [];
             clearAwaitingTurnStart();
             markInputProjectionTurnIdle(threadKey);
-            void loadMessagesForThread(threadKey, `maker:${ev.type}`, { silent: true });
+            reconcileHistoryOnTurnEnd(threadKey, `maker:${ev.type}`);
           }
         }
       }
@@ -4601,11 +4950,13 @@ export function App() {
     getNotificationContext,
     loadMessagesForThread,
     markInputProjectionTurnIdle,
+    reconcileHistoryOnTurnEnd,
     resolveThreadNotificationMeta,
     scheduleCoalescedHistoryRefresh,
     scheduleThreadsSync,
     setThreadActiveAttention,
     subscribeActiveThread,
+    syncActiveAttentionSnapshot,
     updatePendingCreations,
   ]);
 
@@ -4657,12 +5008,35 @@ export function App() {
     [threads, pendingCreationsById, statusMode, scheduleIndex],
   );
   const effectiveBackgroundRoute = resolveBackgroundWorkspaceRoute(route, backgroundRoute, statusMode);
-  const workspaceNavSection: 'buddy' | 'threads' | 'automations' =
+  const workspaceNavSection: 'buddy' | 'threads' | 'automations' | 'projects' =
     effectiveBackgroundRoute.kind === 'buddy'
       ? 'buddy'
       : effectiveBackgroundRoute.kind === 'automations'
         ? 'automations'
-        : 'threads';
+        : effectiveBackgroundRoute.kind === 'projects'
+          ? 'projects'
+          : 'threads';
+  const selectedProjectId =
+    effectiveBackgroundRoute.kind === 'projects' ? (effectiveBackgroundRoute.projectId ?? null) : null;
+  const projectsPage = useProjects({
+    enabled: workspaceNavSection === 'projects',
+    scope: authScopeKey,
+    runners,
+    threads,
+    threadLimit: limitPerRunner,
+  });
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  // A project is made of active threads: arriving from the archive would show every project
+  // empty, and the sidebar's first page of threads would leave out older ones, so Projects asks
+  // each device for as many as it gives.
+  useEffect(() => {
+    if (workspaceNavSection !== 'projects') return;
+    if (statusMode !== 'active') {
+      setStatusMode('active');
+      return;
+    }
+    if (limitPerRunnerRef.current < MAX_THREADS_PER_RUNNER) showOlderThreads('projects');
+  }, [workspaceNavSection, statusMode, showOlderThreads]);
 
   const activeBuddy = useMemo(() => {
     if (effectiveBackgroundRoute.kind === 'buddy') {
@@ -4724,33 +5098,12 @@ export function App() {
       ? effectiveBackgroundRoute.workerId
       : undefined;
 
-  const [orcaPanelWidth, setOrcaPanelWidth] = useState<number>(() => loadOrcaPanelWidth());
-  const [resizingOrcaPanel, setResizingOrcaPanel] = useState(false);
-  const [orcaPanelCollapsed, setOrcaPanelCollapsed] = useState<boolean>(() =>
-    loadOrcaPanelCollapsed(),
-  );
-  const [mobileOrcaOpen, setMobileOrcaOpen] = useState(false);
   const [orcaModalMode, setOrcaModalMode] = useState<OrcaWorkerModalMode | null>(null);
-  const mainSurfaceRef = useRef<HTMLElement | null>(null);
-  const [mainSurfaceWidth, setMainSurfaceWidth] = useState<number>(0);
+  const [orcaEndCollabLeadId, setOrcaEndCollabLeadId] = useState<string | null>(null);
   const [orcaStartPolicy, setOrcaStartPolicy] = useState<{
     threadId: string;
     enabled: boolean;
   } | null>(null);
-
-  useEffect(() => {
-    const el = mainSurfaceRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const update = () => {
-      setMainSurfaceWidth(Math.round(el.getBoundingClientRect().width));
-    };
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [auth?.authenticated]);
-
-  const compactCollabLayout = isMobile || (mainSurfaceWidth > 0 && mainSurfaceWidth < 680);
 
   const activeIsOrcaLead = isOrcaLeadThread(activeThread);
   const eligibleForOrcaStart = Boolean(
@@ -4807,25 +5160,10 @@ export function App() {
     if (orcaModalMode && orcaModalMode.leadThreadId !== activeThread?.id) {
       setOrcaModalMode(null);
     }
-  }, [activeThread?.id, orcaModalMode]);
-
-  // Sync collaboration panel open state when the URL switches into or out of a `?worker=` route
-  // (including browser Back/Forward traversal on compact layouts).
-  const prevRouteWorkerIdRef = useRef<string | undefined>(routeWorkerIdForActiveThread);
-  useEffect(() => {
-    const prevWorkerId = prevRouteWorkerIdRef.current;
-    prevRouteWorkerIdRef.current = routeWorkerIdForActiveThread;
-    if (!activeIsOrcaLead) {
-      setMobileOrcaOpen(false);
-      return;
+    if (orcaEndCollabLeadId && orcaEndCollabLeadId !== activeThread?.id) {
+      setOrcaEndCollabLeadId(null);
     }
-    if (routeWorkerIdForActiveThread) {
-      setOrcaPanelCollapsed(false);
-      if (compactCollabLayout) setMobileOrcaOpen(true);
-    } else if (prevWorkerId && compactCollabLayout) {
-      setMobileOrcaOpen(false);
-    }
-  }, [activeThread?.id, activeIsOrcaLead, routeWorkerIdForActiveThread, compactCollabLayout]);
+  }, [activeThread?.id, orcaModalMode, orcaEndCollabLeadId]);
 
   // Redirect direct visits to an active Orca worker thread URL to its owning Lead with `?worker=...`.
   // Archived worker transcripts stay directly viewable because archived sessions are omitted from active rosters.
@@ -4907,10 +5245,9 @@ export function App() {
     [navigate],
   );
 
-  const orcaPanelVisible = Boolean(
-    activeIsOrcaLead && (compactCollabLayout ? mobileOrcaOpen : !orcaPanelCollapsed),
-  );
-  const leadPaneHiddenByCollab = (compactCollabLayout && orcaPanelVisible) || orcaModalMode !== null;
+  // A Lead's Worker is on screen, in place of the Lead, for as long as the route names it.
+  const orcaWorkerViewOpen = Boolean(activeIsOrcaLead && routeWorkerIdForActiveThread);
+  const leadPaneHiddenByCollab = orcaWorkerViewOpen || orcaModalMode !== null;
   leadPaneHiddenByCollabRef.current = leadPaneHiddenByCollab;
   useEffect(() => {
     setReadReceiptTick((n) => n + 1);
@@ -4919,145 +5256,164 @@ export function App() {
   const orcaTeam = useOrcaTeam({
     leadThread: activeThread,
     routeWorkerId: routeWorkerIdForActiveThread,
-    panelVisible: orcaPanelVisible && !isOverlayOpen,
+    workerVisible: orcaWorkerViewOpen && !isOverlayOpen,
     controllerOnline: controller?.status === 'online',
     onSyncRouteWorkerId: syncActiveThreadWorkerInUrl,
   });
+  const orcaLeadOnline = Boolean(activeThread?.executorOnline && controller?.status === 'online');
 
-  const effectiveOrcaPanelWidth = useMemo(() => {
-    const avail = mainSurfaceWidth > 0 ? mainSurfaceWidth : undefined;
-    const maxAllowed = avail ? Math.max(320, avail - 321) : undefined;
-    const clamped = clampOrcaPanelWidth(orcaPanelWidth, avail);
-    return maxAllowed ? Math.min(clamped, maxAllowed) : clamped;
-  }, [orcaPanelWidth, mainSurfaceWidth]);
-
-  const startOrcaPanelResize = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>) => {
-      if (compactCollabLayout) return;
-      e.preventDefault();
-      const startX = e.clientX;
-      const startWidth = effectiveOrcaPanelWidth;
-      const containerWidth = mainSurfaceRef.current?.getBoundingClientRect().width || window.innerWidth;
-      const maxSplitWidth = Math.max(320, Math.floor(containerWidth - 321));
-      setResizingOrcaPanel(true);
-
-      const clampToContainer = (rawWidth: number) =>
-        Math.min(clampOrcaPanelWidth(rawWidth, containerWidth), maxSplitWidth);
-
-      const onMove = (ev: PointerEvent) => {
-        const delta = startX - ev.clientX;
-        setOrcaPanelWidth(clampToContainer(startWidth + delta));
-      };
-      const onUp = (ev: PointerEvent) => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-        setResizingOrcaPanel(false);
-        const finalWidth = clampToContainer(startWidth + (startX - ev.clientX));
-        setOrcaPanelWidth(finalWidth);
-        saveOrcaPanelWidth(finalWidth);
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
-    },
-    [compactCollabLayout, effectiveOrcaPanelWidth],
+  // The open Lead's Workers: its roster once the host has answered, and until then (or while
+  // its device cannot be asked) the Worker threads this browser already synced.
+  const activeLeadWorkerThreads = useMemo(() => {
+    if (!activeThread || !activeIsOrcaLead) return EMPTY_THREADS;
+    if (orcaTeam.rosterLoaded) {
+      return buildRosterWorkerThreads(
+        activeThread,
+        orcaTeam.workers,
+        (threadId) => threadById.get(threadId),
+        runners,
+      );
+    }
+    const synced = listSyncedWorkerThreads(activeThread.id, nonBuddyThreads);
+    return synced.length > 0 ? synced : EMPTY_THREADS;
+  }, [activeThread, activeIsOrcaLead, orcaTeam.rosterLoaded, orcaTeam.workers, threadById, runners, nonBuddyThreads]);
+  const sidebarThreads = useMemo(() => {
+    if (!activeThread || !orcaTeam.rosterLoaded || statusMode !== 'active') return nonBuddyThreads;
+    const listed = nonBuddyThreads.some((th) => th.id === activeThread.id);
+    // A Lead opened from a link can be older than the pages of the list loaded so far. Its row
+    // is the only way to its Workers, so it is listed while it is open.
+    const appended =
+      !listed &&
+      activeLeadWorkerThreads.length > 0 &&
+      activeThread.status === 'active' &&
+      !activeThread.isBuddyThread;
+    if (!listed && !appended) return nonBuddyThreads;
+    // A Worker on another device is listed on its own while its Lead is offline or not loaded;
+    // under the Lead's row it is a child row, and only that.
+    const workerIds = new Set(activeLeadWorkerThreads.map((worker) => worker.id));
+    const next: UnifiedThread[] = [];
+    for (const th of nonBuddyThreads) {
+      if (th.id === activeThread.id) next.push(attachOrcaWorkers(th, activeLeadWorkerThreads));
+      else if (!workerIds.has(th.id)) next.push(th);
+    }
+    if (appended) next.push(attachOrcaWorkers(activeThread, activeLeadWorkerThreads));
+    return next;
+  }, [activeThread, orcaTeam.rosterLoaded, statusMode, nonBuddyThreads, activeLeadWorkerThreads]);
+  const orcaWorkerViewThread = useMemo(
+    () =>
+      orcaWorkerViewOpen && activeThread
+        ? resolveWorkerViewThread(
+            activeThread,
+            activeLeadWorkerThreads,
+            orcaTeam.selectedWorker,
+            routeWorkerIdForActiveThread,
+            !orcaTeam.rosterLoaded && !orcaLeadOnline,
+          )
+        : null,
+    [
+      orcaWorkerViewOpen,
+      activeThread,
+      activeLeadWorkerThreads,
+      orcaTeam.selectedWorker,
+      orcaTeam.rosterLoaded,
+      orcaLeadOnline,
+      routeWorkerIdForActiveThread,
+    ],
   );
+  const orcaWorkerViewThreadId = orcaWorkerViewThread?.id ?? null;
+  orcaWorkerViewRef.current =
+    orcaWorkerViewOpen && activeThread
+      ? { leadThreadId: activeThread.id, workerThreadId: orcaWorkerViewThreadId }
+      : null;
+  // The route's Worker can turn up after the route did; the route-change pass has run by then.
+  useEffect(() => {
+    if (
+      orcaWorkerViewThreadId &&
+      getViewedThreadId() === orcaWorkerViewThreadId &&
+      document.visibilityState === 'visible'
+    ) {
+      void closeThreadNotifications(orcaWorkerViewThreadId);
+    }
+  }, [orcaWorkerViewThreadId, getViewedThreadId]);
 
-  const resetOrcaPanelWidth = useCallback(() => {
-    setOrcaPanelWidth(DEFAULT_ORCA_PANEL_WIDTH);
-    saveOrcaPanelWidth(DEFAULT_ORCA_PANEL_WIDTH);
-  }, []);
-
-  const toggleOrcaPanel = useCallback(() => {
-    if (compactCollabLayout) {
-      setMobileOrcaOpen((prev) => {
-        const next = !prev;
-        if (!next) {
-          // Clear `?worker=` when returning to Lead so reload stays on Lead.
-          syncActiveThreadWorkerInUrl(null);
-        } else if (orcaTeam.selectedWorker?.sessionId) {
-          syncActiveThreadWorkerInUrl(orcaTeam.selectedWorker.sessionId);
-        }
-        return next;
-      });
+  // A `?worker=` that names nobody on the team, such as a Worker archived since the link was
+  // made, falls back to the Lead. The roster here may be the stale one, so that waits for a
+  // roster asked for after the link was opened; a request that fails leaves the link alone.
+  // Under Settings or Status the URL is the overlay's, so it waits for the workspace to be back.
+  const unresolvedWorkerRouteKey =
+    orcaWorkerViewOpen &&
+    !isOverlayOpen &&
+    activeThread &&
+    !orcaWorkerViewThread &&
+    orcaTeam.rosterLoaded &&
+    !orcaTeam.loading &&
+    orcaLeadOnline
+      ? `${activeThread.id}::${routeWorkerIdForActiveThread}`
+      : null;
+  const [missingWorkerRouteKey, setMissingWorkerRouteKey] = useState<string | null>(null);
+  const recheckingWorkerRouteKeyRef = useRef<string | null>(null);
+  const refreshOrcaWorkers = orcaTeam.refreshWorkers;
+  const orcaRosterWorkers = orcaTeam.workers;
+  useEffect(() => {
+    if (!unresolvedWorkerRouteKey) {
+      recheckingWorkerRouteKeyRef.current = null;
+      setMissingWorkerRouteKey(null);
       return;
     }
-    setOrcaPanelCollapsed((prev) => {
-      const next = !prev;
-      saveOrcaPanelCollapsed(next);
-      if (next) {
-        // Clear `?worker=` when collapsing the desktop panel so reload and compact transitions stay closed.
-        syncActiveThreadWorkerInUrl(null);
-      } else if (orcaTeam.selectedWorker?.sessionId) {
-        syncActiveThreadWorkerInUrl(orcaTeam.selectedWorker.sessionId);
-      }
-      return next;
+    if (missingWorkerRouteKey === unresolvedWorkerRouteKey) {
+      syncActiveThreadWorkerInUrl(null);
+      return;
+    }
+    // One look per link; after a failed one, the next roster to arrive (`orcaRosterWorkers`) looks again.
+    if (recheckingWorkerRouteKeyRef.current === unresolvedWorkerRouteKey) return;
+    recheckingWorkerRouteKeyRef.current = unresolvedWorkerRouteKey;
+    const key = unresolvedWorkerRouteKey;
+    void refreshOrcaWorkers().then((ok) => {
+      if (ok) setMissingWorkerRouteKey(key);
+      else if (recheckingWorkerRouteKeyRef.current === key) recheckingWorkerRouteKeyRef.current = null;
     });
-  }, [compactCollabLayout, syncActiveThreadWorkerInUrl, orcaTeam.selectedWorker?.sessionId]);
+  }, [
+    unresolvedWorkerRouteKey,
+    missingWorkerRouteKey,
+    orcaRosterWorkers,
+    refreshOrcaWorkers,
+    syncActiveThreadWorkerInUrl,
+  ]);
+  // Why the route's Worker is not on screen yet.
+  const orcaWorkerPending: 'loading' | 'unavailable' | 'offline' = !orcaLeadOnline
+    ? 'offline'
+    : orcaTeam.rosterFailed
+      ? 'unavailable'
+      : 'loading';
 
-  const orcaAnyWorkerRunning = useMemo(
-    () =>
-      orcaTeam.workers.some((w) => {
-        if (w.status === 'running') return true;
-        if (!activeThread) return false;
-        return threadById.get(resolveWorkerThreadKey(activeThread.executorId, w))?.running === true;
-      }),
-    [orcaTeam.workers, activeThread, threadById],
-  );
+  const orcaAtWorkerLimit =
+    orcaWorkerSlotState(orcaTeam.workers, orcaTeam.settings) === 'hard';
+  const activeThreadCollabHeaderAction =
+    activeIsOrcaLead && activeThread ? (
+      <OrcaLeadMenu
+        isMobile={isMobile}
+        canAddWorker={orcaLeadOnline && !orcaAtWorkerLimit}
+        workerLimit={orcaAtWorkerLimit ? orcaTeam.settings.workerHardLimit : null}
+        onAddWorker={() => setOrcaModalMode({ kind: 'create', leadThreadId: activeThread.id })}
+        onEndCollab={() => setOrcaEndCollabLeadId(activeThread.id)}
+      />
+    ) : canStartOrcaCollab && activeThread ? (
+      <button
+        type="button"
+        className="nara-icon-btn"
+        onClick={() => setOrcaModalMode({ kind: 'start', leadThreadId: activeThread.id })}
+        title={t('orca.action.start')}
+        aria-label={t('orca.action.start')}
+      >
+        <Users size={14} strokeWidth={1.85} />
+      </button>
+    ) : undefined;
 
-  const orcaAnyWorkerNeedsYou = useMemo(
-    () =>
-      orcaTeam.workers.some((w) => {
-        if (!activeThread) return false;
-        return threadById.get(resolveWorkerThreadKey(activeThread.executorId, w))?.needsYou === true;
-      }),
-    [orcaTeam.workers, activeThread, threadById],
-  );
-
-  const activeThreadCollabHeaderAction = activeIsOrcaLead ? (
-    <button
-      type="button"
-      className={`nara-orca-toggle-btn ${orcaPanelVisible ? 'active' : ''}`}
-      onClick={toggleOrcaPanel}
-      title={
-        orcaPanelVisible
-          ? t('orca.panel.toggleClose')
-          : t('orca.panel.toggleOpen', { count: orcaTeam.workers.length })
-      }
-      aria-label={
-        orcaPanelVisible
-          ? t('orca.panel.toggleClose')
-          : t('orca.panel.toggleOpen', { count: orcaTeam.workers.length })
-      }
-      aria-pressed={orcaPanelVisible}
-    >
-      <Users size={13} strokeWidth={1.9} />
-      {orcaTeam.workers.length > 0 && (
-        <span className="nara-orca-toggle-count">{orcaTeam.workers.length}</span>
-      )}
-      {orcaAnyWorkerNeedsYou ? (
-        <span className="nara-orca-toggle-dot needs" aria-hidden="true" />
-      ) : orcaAnyWorkerRunning ? (
-        <span className="nara-orca-toggle-dot running" aria-hidden="true" />
-      ) : null}
-    </button>
-  ) : canStartOrcaCollab && activeThread ? (
-    <button
-      type="button"
-      className="nara-icon-btn"
-      onClick={() => setOrcaModalMode({ kind: 'start', leadThreadId: activeThread.id })}
-      title={t('orca.action.start')}
-      aria-label={t('orca.action.start')}
-    >
-      <Users size={14} strokeWidth={1.85} />
-    </button>
-  ) : undefined;
-
-  const onlineRunnerCount = useMemo(
-    () => runners.filter((r) => r.online && r.remoteControlEnabled).length,
+  const onlineRunnerIds = useMemo(
+    () => new Set(runners.filter((r) => r.online && r.remoteControlEnabled).map((r) => r.deviceId)),
     [runners],
   );
+  const onlineRunnerCount = onlineRunnerIds.size;
 
   const onlineRunnerSignature = useMemo(
     () =>
@@ -5398,6 +5754,16 @@ export function App() {
     [syncActiveThreadTabInUrl, updateThreadTabs],
   );
 
+  const handleOpenFeatureTab = useCallback(
+    (tab: ThreadFeatureTab) => {
+      const threadId = activeThreadIdRef.current;
+      if (!threadId) return;
+      updateThreadTabs(threadId, (prev) => openThreadFeatureTab(prev, threadId, tab));
+      syncActiveThreadTabInUrl(threadId, tab.id);
+    },
+    [syncActiveThreadTabInUrl, updateThreadTabs],
+  );
+
   const handleCloseFeatureTab = useCallback(
     (tabId: string) => {
       const threadId = activeThreadIdRef.current;
@@ -5634,6 +6000,8 @@ export function App() {
     if (!auth?.authenticated) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (isRecordingShortcutRef.current || activeAnnouncementRef.current !== null) return;
+      // Keys typed into a remote desktop belong to that computer, whatever they are bound to here.
+      if (e.target instanceof Element && e.target.closest('.nara-rd-content')) return;
       const actionId = matchGlobalShortcutAction(e, shortcutBindings, isMac, {
         inInput: isEditableEventTarget(e.target),
         allowPwaAliases: allowPwaShortcutAliases,
@@ -5650,6 +6018,8 @@ export function App() {
             if (isOverlayRoute(routeRef.current)) {
               closeOverlayPanel();
             }
+            setNewThreadExecutorId(null);
+            setNewThreadWorkingDir(null);
             setNewThreadOpen((v) => !v);
             break;
           case 'searchThreads':
@@ -5697,6 +6067,8 @@ export function App() {
               closeOverlayPanel();
             } else {
               setNewThreadOpen(false);
+              setNewThreadExecutorId(null);
+              setNewThreadWorkingDir(null);
               navigate({ kind: 'status', tab: 'devices' });
             }
             break;
@@ -5705,6 +6077,11 @@ export function App() {
             if (isMobile) setMobileDrawerOpen(false);
             navigate({ kind: 'automations' });
             break;
+          case 'goProjects':
+            setAccountOpen(false);
+            if (isMobile) setMobileDrawerOpen(false);
+            navigate({ kind: 'projects' });
+            break;
           case 'openPreferences':
             setAccountOpen(false);
             if (isMobile) setMobileDrawerOpen(false);
@@ -5712,6 +6089,8 @@ export function App() {
               closeOverlayPanel();
             } else {
               setNewThreadOpen(false);
+              setNewThreadExecutorId(null);
+              setNewThreadWorkingDir(null);
               navigate({ kind: 'settings', section: 'general' });
             }
             break;
@@ -5722,6 +6101,8 @@ export function App() {
               closeOverlayPanel();
             } else {
               setNewThreadOpen(false);
+              setNewThreadExecutorId(null);
+              setNewThreadWorkingDir(null);
               navigate({ kind: 'settings', section: 'shortcuts' });
             }
             break;
@@ -5783,32 +6164,56 @@ export function App() {
     const startScope = authScopeKeyRef.current;
     if (!startScope) return;
     const syncOnlineEpoch = onlineEpochRef.current;
-    const syncPresenceEpoch = presenceEpochRef.current;
-    void api
-      .listRunners()
-      .then((res) => {
-        if (authScopeKeyRef.current !== startScope) return;
-        if (onlineEpochRef.current !== syncOnlineEpoch) return;
-        if (Array.isArray(res.runners)) {
-          const reconciledRunners = reconcileRunnersWithNewerPresence(
-            res.runners,
-            recentPresenceByDeviceRef.current,
-            syncPresenceEpoch,
-          );
-          const reconciledOnlineCount = reconciledRunners.filter(
-            (r) => r.online && r.remoteControlEnabled,
-          ).length;
-          setRunners(reconciledRunners);
-          if (
-            controllerStatusRef.current === 'online' &&
-            (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
-          ) {
-            setRunnersFreshTracked(true);
-            setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+    const runRefresh = (attempt: number) => {
+      const syncPresenceEpoch = presenceEpochRef.current;
+      void api
+        .listRunners()
+        .then((res) => {
+          if (authScopeKeyRef.current !== startScope) return;
+          if (onlineEpochRef.current !== syncOnlineEpoch) return;
+          if (res.interruptedBySuspend) {
+            if (
+              attempt === 0 &&
+              typeof document !== 'undefined' &&
+              document.visibilityState === 'visible' &&
+              controllerStatusRef.current === 'online'
+            ) {
+              window.setTimeout(() => {
+                if (
+                  authScopeKeyRef.current === startScope &&
+                  onlineEpochRef.current === syncOnlineEpoch &&
+                  typeof document !== 'undefined' &&
+                  document.visibilityState === 'visible' &&
+                  controllerStatusRef.current === 'online'
+                ) {
+                  runRefresh(1);
+                }
+              }, 250);
+            }
+            return;
           }
-        }
-      })
-      .catch(() => undefined);
+          if (Array.isArray(res.runners)) {
+            const reconciledRunners = reconcileRunnersWithNewerPresence(
+              res.runners,
+              recentPresenceByDeviceRef.current,
+              syncPresenceEpoch,
+            );
+            const reconciledOnlineCount = reconciledRunners.filter(
+              (r) => r.online && r.remoteControlEnabled,
+            ).length;
+            setRunners(reconciledRunners);
+            if (
+              controllerStatusRef.current === 'online' &&
+              (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
+            ) {
+              setRunnersFreshTracked(true);
+              setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+            }
+          }
+        })
+        .catch(() => undefined);
+    };
+    runRefresh(0);
   }, []);
 
   const runPendingThreadCreation = useCallback(
@@ -5933,7 +6338,7 @@ export function App() {
         ) {
           void api.unsubscribeThread(resolvedThreadId).catch(() => undefined);
         }
-        scheduleThreadsSync('thread-created', true);
+        scheduleThreadsSync('thread-created', true, [finalizedThread.executorId]);
       } catch (err) {
         if (authScopeKeyRef.current !== startScope) return;
         const createdThread =
@@ -6004,7 +6409,9 @@ export function App() {
             ) {
               void api.unsubscribeThread(actualThreadId).catch(() => undefined);
             }
-            scheduleThreadsSync('thread-created-stopped', true);
+            scheduleThreadsSync('thread-created-stopped', true, [
+              createdThread?.executorId || entry.optimisticThread.executorId,
+            ]);
           } else {
             if (activeThreadIdRef.current === threadId) {
               setInTurn(false);
@@ -6060,7 +6467,9 @@ export function App() {
           void api.unsubscribeThread(actualThreadId).catch(() => undefined);
         }
         if (sessionCreated) {
-          scheduleThreadsSync('thread-created-partial', true);
+          scheduleThreadsSync('thread-created-partial', true, [
+            createdThread?.executorId || entry.optimisticThread.executorId,
+          ]);
         }
       }
     },
@@ -6182,6 +6591,7 @@ export function App() {
       }
       restoreDraftNonceRef.current += 1;
       setNewThreadExecutorId(entry.executorId);
+      setNewThreadWorkingDir(null);
       setNewThreadRestoreDraft({
         nonce: restoreDraftNonceRef.current,
         executorId: entry.executorId,
@@ -6238,9 +6648,16 @@ export function App() {
         const reconciledOnlineCount = reconciledRunners.filter(
           (r) => r.online && r.remoteControlEnabled,
         ).length;
-        setRunners(reconciledRunners);
+        if (!refreshed.runnersUnresolved) {
+          setRunners((prev) =>
+            refreshed.directoryComplete === false && runnersFreshRef.current
+              ? mergePartialRunners(prev, reconciledRunners)
+              : reconciledRunners,
+          );
+        }
         if (
           controllerStatusRef.current === 'online' &&
+          (!refreshed.interruptedBySuspend || refreshed.directoryConfirmed === true) &&
           (refreshed.directoryConfirmed !== false || reconciledOnlineCount > 0)
         ) {
           setRunnersFreshTracked(true);
@@ -6390,7 +6807,21 @@ export function App() {
       ),
     [resolveSenderTarget, threadById],
   );
-  const selectOrcaWorker = orcaTeam.selectWorker;
+  /** Shows one of `lead`'s Workers in place of the Lead; Back returns to where the user was. */
+  const openOrcaWorker = useCallback(
+    (lead: UnifiedThread, workerSessionId: string) => {
+      if (activeThreadIdRef.current !== lead.id) {
+        void openThread(lead, 'threads', { syncUrl: false });
+      }
+      navigate({
+        kind: 'threads',
+        statusMode: lead.status === 'archived' ? 'archived' : statusModeRef.current,
+        threadId: lead.id,
+        workerId: workerSessionId,
+      });
+    },
+    [navigate, openThread],
+  );
   const handleOpenMessageSender = useCallback(
     (thread: UnifiedThread, sender: TranscriptMessageSender) => {
       const target = resolveSenderTarget(thread, sender);
@@ -6399,15 +6830,12 @@ export function App() {
         handleOpenThreadById(target.threadId);
         return;
       }
-      setOrcaPanelCollapsed(false);
-      saveOrcaPanelCollapsed(false);
-      if (compactCollabLayout) setMobileOrcaOpen(true);
-      selectOrcaWorker(target.worker);
+      openOrcaWorker(thread, target.worker.sessionId);
     },
-    [compactCollabLayout, handleOpenThreadById, resolveSenderTarget, selectOrcaWorker],
+    [handleOpenThreadById, openOrcaWorker, resolveSenderTarget],
   );
 
-  const threadsNeedsYouCount = nonBuddyThreads.filter((th) => th.needsYou).length;
+  const threadsNeedsYouCount = sidebarThreads.filter((th) => th.needsYou).length;
   const buddiesNeedsYouCount = buddies.filter((b) => b.needsYou).length;
   const totalNeedsYouCount = threadsNeedsYouCount + buddiesNeedsYouCount;
   const automationsAlertCount = schedules.filter((s) => s.unreadFailedCount > 0).length;
@@ -6660,25 +7088,16 @@ export function App() {
       setAccountOpen(false);
       setSearchOpen(false);
       setNewThreadOpen(false);
+      setNewThreadExecutorId(null);
+      setNewThreadWorkingDir(null);
       setMobileDrawerOpen(shouldAutoOpenMobileDrawer(target.route));
       setThreadModal(null);
-      if (isWorkspaceRoute(target.route)) {
-        const targetHasWorker =
-          (target.route.kind === 'threads' || target.route.kind === 'buddy') &&
-          Boolean(target.route.workerId);
-        if (targetHasWorker) {
-          setOrcaPanelCollapsed(false);
-          if (compactCollabLayout) setMobileOrcaOpen(true);
-        } else {
-          setMobileOrcaOpen(false);
-        }
-      }
       navigate(target.route, false, { hash: target.hash });
       if (target.hash && !target.hash.startsWith('#msg=')) {
         fragmentScrollCleanupRef.current = scrollToDomFragment(target.hash);
       }
     },
-    [compactCollabLayout, navigate],
+    [navigate],
   );
 
   const handleCopyShareInvite = useCallback(
@@ -6819,7 +7238,7 @@ export function App() {
             ? t('threadMenu.toast.movedToChat')
             : t('threadMenu.toast.movedToProject', { project: nextName ?? workingDir }),
         );
-        scheduleThreadsSync('move-project', true);
+        scheduleThreadsSync('move-project', true, [thread.executorId]);
       } catch {
         showToast(t('threadMenu.toast.moveFailed'), 'error');
       }
@@ -6876,7 +7295,7 @@ export function App() {
         leaveActiveThread(targetId, buddyFallback);
       }
       showToast(t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'));
-      scheduleThreadsSync('archive-toggle', true);
+      scheduleThreadsSync('archive-toggle', true, [thread.executorId]);
     },
     [activeBuddy, leaveActiveThread, patchThreadInUiState, scheduleThreadsSync, showToast, t],
   );
@@ -6976,7 +7395,7 @@ export function App() {
         leaveActiveThread(targetId, buddyFallback);
       }
       showToast(t('threadMenu.toast.deleted'));
-      scheduleThreadsSync('delete-thread', true);
+      scheduleThreadsSync('delete-thread', true, [thread.executorId]);
     },
     [activeBuddy, leaveActiveThread, scheduleThreadsSync, showToast, t],
   );
@@ -7059,6 +7478,7 @@ export function App() {
     goBuddy: formatShortcutForDisplay(shortcutBindings.goBuddy, isMac),
     goThreads: formatShortcutForDisplay(shortcutBindings.goThreads, isMac),
     goAutomations: formatShortcutForDisplay(shortcutBindings.goAutomations, isMac),
+    goProjects: formatShortcutForDisplay(shortcutBindings.goProjects, isMac),
     goStatus: formatShortcutForDisplay(shortcutBindings.goStatus, isMac),
     openPreferences: formatShortcutForDisplay(shortcutBindings.openPreferences, isMac),
     openShortcuts: formatShortcutForDisplay(shortcutBindings.openShortcuts, isMac),
@@ -7068,6 +7488,7 @@ export function App() {
   };
   const threadsRailTitle = t('nav.threadsWithShortcut', { shortcut: displayShortcuts.goThreads });
   const automationsRailTitle = t('nav.automationsWithShortcut', { shortcut: displayShortcuts.goAutomations });
+  const projectsRailTitle = t('nav.projectsWithShortcut', { shortcut: displayShortcuts.goProjects });
   const statusMenuTitle = `${t('nav.statusWithShortcut', { shortcut: displayShortcuts.goStatus })} · ${
     activeSyncErrors > 0
       ? t('account.statusBadgeError', { count: activeSyncErrors })
@@ -7100,7 +7521,9 @@ export function App() {
         ? activeBuddy.name
         : workspaceNavSection === 'automations'
           ? t('automations.title')
-          : t('threads.title'),
+          : workspaceNavSection === 'projects'
+            ? t('projects.title')
+            : t('threads.title'),
     navSection,
     buddies,
     activeBuddyId: activeBuddy?.id ?? null,
@@ -7160,13 +7583,23 @@ export function App() {
       setAccountOpen(false);
       navigate({ kind: 'automations' });
     },
+    onSelectProjects: () => {
+      setSearchQuery('');
+      setSearchOpen(false);
+      setAccountOpen(false);
+      navigate({ kind: 'projects' });
+    },
     onToggleAccount: () => setAccountOpen((v) => !v),
     onCloseDrawer: () => {
       setAccountOpen(false);
       setMobileDrawerOpen(false);
     },
     onToggleSearch: () => {
-      if (workspaceNavSection !== 'threads' && workspaceNavSection !== 'automations') {
+      if (
+        workspaceNavSection !== 'threads' &&
+        workspaceNavSection !== 'automations' &&
+        workspaceNavSection !== 'projects'
+      ) {
         navigate({ kind: 'threads', statusMode });
       }
       setSearchOpen((v) => {
@@ -7184,6 +7617,7 @@ export function App() {
       setSearchOpen(false);
       setMobileDrawerOpen(false);
       setNewThreadExecutorId(null);
+      setNewThreadWorkingDir(null);
       setNewThreadOpen(true);
     },
   };
@@ -7238,6 +7672,31 @@ export function App() {
         onCancelRenameThread={() => setRenamingThreadId(null)}
         onRenameError={(msg) => showToast(msg, 'error')}
       />
+    ) : workspaceNavSection === 'projects' ? (
+      <ProjectsSidebar
+        projects={projectsPage.projects}
+        selectedProjectId={selectedProjectId}
+        loading={projectsPage.loading}
+        canCreate={projectsPage.canCreate}
+        shortcuts={{ toggleSidebar: displayShortcuts.toggleSidebar }}
+        isMobile={isMobile}
+        mobileChrome={isMobile ? mobileChrome : undefined}
+        sidebarBottomSlot={sidebarBottomSlot}
+        onToggleSidebar={() => setSidebarOpen(false)}
+        onShowOverview={() => {
+          navigate({ kind: 'projects' });
+          if (isMobile) setMobileDrawerOpen(false);
+        }}
+        onSelectProject={(project) => {
+          navigate({ kind: 'projects', projectId: project.id });
+          if (isMobile) {
+            setSearchQuery('');
+            setSearchOpen(false);
+            setMobileDrawerOpen(false);
+          }
+        }}
+        onNewProject={() => setNewProjectOpen(true)}
+      />
     ) : workspaceNavSection === 'automations' ? (
       <AutomationsSidebar
         schedules={schedules}
@@ -7259,9 +7718,11 @@ export function App() {
       />
     ) : (
       <ThreadSidebar
-        threads={nonBuddyThreads}
+        threads={sidebarThreads}
         scheduleIndex={scheduleIndex}
-        selectedThreadId={workspaceNavSection === 'threads' ? activeThreadId : null}
+        selectedThreadId={
+          workspaceNavSection === 'threads' ? (orcaWorkerViewThread?.id ?? activeThreadId) : null
+        }
         statusMode={statusMode}
         filter={filter}
         filters={filters}
@@ -7271,7 +7732,8 @@ export function App() {
           (syncDiag.lastThreadsSyncAt === null || loadingStatusSwitch) && syncDiag.inFlightThreads
         }
         canCreateThread={onlineRunnerCount > 0}
-        hasMoreOlder={limitPerRunner < 200 && nonBuddyThreads.length >= 20}
+        onlineRunnerIds={onlineRunnerIds}
+        hasMoreOlder={limitPerRunner < MAX_THREADS_PER_RUNNER && nonBuddyThreads.length >= 20}
         shortcuts={{
           toggleSidebar: displayShortcuts.toggleSidebar,
           searchThreads: displayShortcuts.searchThreads,
@@ -7302,30 +7764,20 @@ export function App() {
           setStatusMode(nextMode);
           navigate({ kind: 'threads', statusMode: nextMode });
         }}
-        onShowOlder={() => {
-          const nextLimit = 200;
-          setLimitPerRunner(nextLimit);
-          void runThreadsSyncNow('show-older', statusMode, nextLimit);
-        }}
+        onShowOlder={() => showOlderThreads('show-older')}
         onPrefetchThread={(thread) => {
           void api.prefetchThreadMessages(thread.id);
         }}
         onSelectThread={(thread) => {
           void openThread(thread, 'threads');
-          if (thread.orcaRole === 'lead' && thread.orcaAttentionWorkerId) {
-            setOrcaPanelCollapsed(false);
-            saveOrcaPanelCollapsed(false);
-            if (isMobile) setMobileOrcaOpen(true);
-            navigate(
-              {
-                kind: 'threads',
-                statusMode,
-                threadId: thread.id,
-                workerId: thread.orcaAttentionWorkerId,
-              },
-              true,
-            );
+          if (isMobile) {
+            setSearchQuery('');
+            setSearchOpen(false);
+            setMobileDrawerOpen(false);
           }
+        }}
+        onSelectWorker={(lead, worker) => {
+          openOrcaWorker(lead, worker.sessionId);
           if (isMobile) {
             setSearchQuery('');
             setSearchOpen(false);
@@ -7335,6 +7787,18 @@ export function App() {
         onNewThread={() => {
           if (isMobile) setMobileDrawerOpen(false);
           setNewThreadExecutorId(null);
+          setNewThreadWorkingDir(null);
+          setNewThreadOpen(true);
+        }}
+        onNewThreadForProject={({ executorId, workingDir }) => {
+          if (!onlineRunnerIds.has(executorId)) return;
+          if (isMobile) {
+            setSearchQuery('');
+            setSearchOpen(false);
+            setMobileDrawerOpen(false);
+          }
+          setNewThreadExecutorId(executorId);
+          setNewThreadWorkingDir(workingDir);
           setNewThreadOpen(true);
         }}
         onThreadContextMenu={(thread, position) => {
@@ -7426,6 +7890,8 @@ export function App() {
           onClick={() => {
             setAccountOpen(false);
             setNewThreadOpen(false);
+            setNewThreadExecutorId(null);
+            setNewThreadWorkingDir(null);
             if (isMobile) {
               setSearchQuery('');
               setSearchOpen(false);
@@ -7447,11 +7913,29 @@ export function App() {
 
         <button
           type="button"
+          className={`nara-account-item ${navSection === 'usage' ? 'active' : ''}`}
+          onClick={() => {
+            setAccountOpen(false);
+            setNewThreadOpen(false);
+            setNewThreadExecutorId(null);
+            setNewThreadWorkingDir(null);
+            if (isMobile) setMobileDrawerOpen(false);
+            navigate({ kind: 'usage' });
+          }}
+        >
+          <Gauge size={14} />
+          <span className="nara-account-item-label">{t('nav.usage')}</span>
+        </button>
+
+        <button
+          type="button"
           className={`nara-account-item ${navSection === 'settings' ? 'active' : ''}`}
           title={preferencesMenuTitle}
           onClick={() => {
             setAccountOpen(false);
             setNewThreadOpen(false);
+            setNewThreadExecutorId(null);
+            setNewThreadWorkingDir(null);
             if (isMobile) setMobileDrawerOpen(false);
             navigate({ kind: 'settings', section: 'general' });
           }}
@@ -7504,7 +7988,7 @@ export function App() {
   return (
     <NaraLinkNavigationProvider onNavigate={handleNavigateInternalLink}>
     <div
-      className={`nara-shell ${isMobile ? 'is-mobile' : 'is-desktop'} ${resizingSidebar || resizingOrcaPanel ? 'is-resizing' : ''}`}
+      className={`nara-shell ${isMobile ? 'is-mobile' : 'is-desktop'} ${resizingSidebar ? 'is-resizing' : ''}`}
       style={shellStyle}
       onTouchStart={handleShellTouchStart}
       onTouchEnd={handleShellTouchEnd}
@@ -7583,10 +8067,21 @@ export function App() {
 
             <button
               type="button"
+              className={`nara-rail-btn ${workspaceNavSection === 'projects' ? 'active' : ''}`}
+              onClick={() => navigate({ kind: 'projects' })}
+              title={projectsRailTitle}
+              aria-label={projectsRailTitle}
+            >
+              <Folders size={18} />
+            </button>
+
+            <button
+              type="button"
               className="nara-rail-btn"
               disabled={onlineRunnerCount === 0}
               onClick={() => {
                 setNewThreadExecutorId(null);
+                setNewThreadWorkingDir(null);
                 setNewThreadOpen(true);
               }}
               title={
@@ -7675,8 +8170,59 @@ export function App() {
 
       {/* Main Inset Surface (Desktop: rounded card; Mobile: full-bleed) */}
       <div className="nara-main-wrap" inert={(isMobile && mobileDrawerOpen) || isOverlayOpen}>
-        <main className="nara-main-surface" ref={mainSurfaceRef}>
-          {workspaceNavSection === 'automations' ? (
+        <main className="nara-main-surface">
+          {controller?.issue?.kind === 'device-removed' && (
+            <div className="nara-device-removed-banner is-global" role="alert">
+              <div className="nara-device-removed-body">
+                <AlertTriangle size={14} aria-hidden="true" />
+                <span>
+                  {controller.issue.detail === 'agent-net-rejoin-unavailable'
+                    ? t('status.deviceRemoved.partialNotice')
+                    : t('status.deviceRemoved.notice')}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="nara-device-removed-btn"
+                disabled={rejoiningDevice}
+                onClick={() => void handleRejoinDevice()}
+              >
+                {rejoiningDevice && <Loader2 size={12} className="nara-spin" aria-hidden="true" />}
+                <span>
+                  {rejoiningDevice
+                    ? t('status.deviceRemoved.rejoining')
+                    : t('status.deviceRemoved.rejoin')}
+                </span>
+              </button>
+              {rejoinDeviceError && (
+                <div className="nara-device-removed-error">{rejoinDeviceError}</div>
+              )}
+            </div>
+          )}
+          {workspaceNavSection === 'projects' ? (
+            <ProjectsView
+              projects={projectsPage.projects}
+              selectedProjectId={selectedProjectId}
+              selectedDevice={projectsPage.deviceState(projectDeviceId(selectedProjectId ?? '') ?? '')}
+              loading={projectsPage.loading}
+              canCreate={projectsPage.canCreate}
+              isMobile={isMobile}
+              leadingControl={sidebarToggleControl}
+              onShowOverview={() => navigate({ kind: 'projects' })}
+              onSelectProject={(project) => navigate({ kind: 'projects', projectId: project.id })}
+              onNewProject={() => setNewProjectOpen(true)}
+              onOpenThread={(threadId) =>
+                navigate({ kind: 'threads', statusMode: 'active', threadId })
+              }
+              onNewThread={(project) => {
+                if (!onlineRunnerIds.has(project.deviceId)) return;
+                setNewThreadExecutorId(project.deviceId);
+                setNewThreadWorkingDir(project.dir);
+                setNewThreadOpen(true);
+              }}
+              onChanged={projectsPage.reload}
+            />
+          ) : workspaceNavSection === 'automations' ? (
             <AutomationDetailView
               schedule={selectedAutomation}
               scheduleNotFound={selectedAutomationNotFound}
@@ -7723,10 +8269,10 @@ export function App() {
               </div>
             </div>
           ) : activeThread ? (
-            <div className={`nara-thread-split ${orcaPanelVisible && !compactCollabLayout ? 'has-collab' : ''}`}>
+            <div className="nara-thread-split">
               <div
                 className="nara-thread-primary-pane"
-                style={compactCollabLayout && orcaPanelVisible ? { display: 'none' } : undefined}
+                style={orcaWorkerViewOpen ? { display: 'none' } : undefined}
               >
                 <ThreadView
                   accountScope={threadDraftScope}
@@ -7755,7 +8301,7 @@ export function App() {
                   onTrimToRecentWindow={handleTrimToRecentWindow}
                   onRegisterScrollAnchorCapture={registerScrollAnchorCapture}
                   isMobile={isMobile}
-                  covered={isOverlayOpen || (compactCollabLayout && orcaPanelVisible)}
+                  covered={isOverlayOpen || orcaWorkerViewOpen}
                   leadingControl={sidebarToggleControl}
                   headerExtraAction={activeThreadCollabHeaderAction}
                   executorDevice={
@@ -7790,6 +8336,7 @@ export function App() {
               }}
               onSelectTab={handleSelectThreadTab}
               onCloseTab={handleCloseFeatureTab}
+              onOpenFeatureTab={handleOpenFeatureTab}
               onEditPendingCreation={
                 pendingCreationsById[activeThread.id]
                   ? () => handleEditPendingCreation(activeThread.id)
@@ -7809,6 +8356,7 @@ export function App() {
                 onlineRunnerCount > 0
                   ? () => {
                       setNewThreadExecutorId(null);
+                      setNewThreadWorkingDir(null);
                       setNewThreadOpen(true);
                     }
                   : undefined
@@ -8013,7 +8561,7 @@ export function App() {
                     prev.filter((e) => (e.request?.requestId ?? e.requestId) !== requestId),
                   );
                 }
-                scheduleThreadsSync('interaction-resolved', true);
+                scheduleThreadsSync('interaction-resolved', true, [activeThread.executorId]);
               }}
               threadSchedules={activeThreadSchedules}
               onToggleSchedulePause={handleToggleSchedulePause}
@@ -8032,62 +8580,35 @@ export function App() {
               onToast={showToast}
             />
               </div>
-              {orcaPanelVisible && !compactCollabLayout && (
-                <div
-                  className={`nara-collab-resizer ${resizingOrcaPanel ? 'active' : ''}`}
-                  role="separator"
-                  aria-orientation="vertical"
-                  aria-label={t('orca.panel.resize')}
-                  title={t('orca.panel.resize')}
-                  onPointerDown={startOrcaPanelResize}
-                  onDoubleClick={resetOrcaPanelWidth}
-                />
-              )}
-              {orcaPanelVisible && (
-                <div
-                  className={`nara-collab-pane ${compactCollabLayout ? 'is-mobile' : ''}`}
-                  style={
-                    compactCollabLayout
-                      ? undefined
-                      : ({ width: effectiveOrcaPanelWidth } as CSSProperties)
+              {orcaWorkerViewOpen && (
+                <OrcaWorkerPane
+                  accountScope={threadDraftScope}
+                  leadThread={activeThread}
+                  worker={orcaTeam.selectedWorker}
+                  workerThread={orcaWorkerViewThread}
+                  pending={orcaWorkerPending}
+                  threadById={threadById}
+                  runners={runners}
+                  controllerOnline={controller?.status === 'online'}
+                  isMobile={isMobile}
+                  covered={chatCovered || orcaModalMode !== null || orcaEndCollabLeadId !== null}
+                  sendMode={sendMode}
+                  shortcuts={{
+                    sendMessage: displayShortcuts.sendMessage,
+                    closeTab: displayShortcuts.closeTab,
+                  }}
+                  leadingControl={sidebarToggleControl}
+                  onBackToLead={() => void openThread(activeThread, 'threads')}
+                  onOpenMessageSender={handleOpenMessageSender}
+                  onOpenEditWorker={(worker) =>
+                    setOrcaModalMode({ kind: 'edit', leadThreadId: activeThread.id, worker })
                   }
-                >
-                  <OrcaCollabPanel
-                    accountScope={threadDraftScope}
-                    leadThread={activeThread}
-                    workers={orcaTeam.workers}
-                    loadingWorkers={orcaTeam.loading}
-                    settings={orcaTeam.settings}
-                    selectedWorker={orcaTeam.selectedWorker}
-                    threadById={threadById}
-                    runners={runners}
-                    controllerOnline={controller?.status === 'online'}
-                    isMobile={compactCollabLayout}
-                    covered={chatCovered || orcaModalMode !== null}
-                    sendMode={sendMode}
-                    shortcuts={{
-                      sendMessage: displayShortcuts.sendMessage,
-                      closeTab: displayShortcuts.closeTab,
-                    }}
-                    onSelectWorker={orcaTeam.selectWorker}
-                    onOpenMessageSender={handleOpenMessageSender}
-                    onClosePanel={toggleOrcaPanel}
-                    onOpenCreateWorker={() =>
-                      setOrcaModalMode({ kind: 'create', leadThreadId: activeThread.id })
-                    }
-                    onOpenEditWorker={(worker) =>
-                      setOrcaModalMode({ kind: 'edit', leadThreadId: activeThread.id, worker })
-                    }
-                    onArchiveWorker={(targetLeadId, worker) =>
-                      orcaTeam.archiveWorker(targetLeadId, worker.workerId)
-                    }
-                    onDisableTeam={async (targetLeadId) => {
-                      await orcaTeam.disableTeam(targetLeadId);
-                      setMobileOrcaOpen(false);
-                    }}
-                    onToast={showToast}
-                  />
-                </div>
+                  onArchiveWorker={(targetLeadId, worker) =>
+                    orcaTeam.archiveWorker(targetLeadId, worker.workerId)
+                  }
+                  onOpenDeviceStatus={(tab) => navigate({ kind: 'status', tab })}
+                  onToast={showToast}
+                />
               )}
             </div>
           ) : (
@@ -8097,6 +8618,7 @@ export function App() {
               leadingControl={sidebarToggleControl}
               onNewThread={() => {
                 setNewThreadExecutorId(null);
+                setNewThreadWorkingDir(null);
                 setNewThreadOpen(true);
               }}
               onOpenRunners={() => navigate({ kind: 'status', tab: 'devices' })}
@@ -8113,9 +8635,6 @@ export function App() {
           onClose={() => setOrcaModalMode(null)}
           onStartCollab={async (targetLeadId, opts) => {
             const res = await orcaTeam.enableTeam(targetLeadId, opts);
-            setOrcaPanelCollapsed(false);
-            saveOrcaPanelCollapsed(false);
-            if (compactCollabLayout) setMobileOrcaOpen(true);
             const taskRequested = Boolean(opts.delegateTask?.trim());
             if (res.dispatchError || (taskRequested && res.dispatched === false)) {
               showToast(
@@ -8127,8 +8646,6 @@ export function App() {
           }}
           onCreateWorker={async (targetLeadId, opts) => {
             const res = await orcaTeam.createWorker(targetLeadId, opts);
-            setOrcaPanelCollapsed(false);
-            saveOrcaPanelCollapsed(false);
             const taskRequested = Boolean(opts.initialTask?.trim());
             if (res.dispatchError || (taskRequested && res.dispatched === false)) {
               showToast(
@@ -8141,6 +8658,15 @@ export function App() {
           onUpdateWorker={async (targetLeadId, workerId, patch) => {
             await orcaTeam.updateWorker(targetLeadId, workerId, patch);
           }}
+        />
+      )}
+
+      {orcaEndCollabLeadId && activeThread && orcaEndCollabLeadId === activeThread.id && (
+        <OrcaEndCollabConfirm
+          leadThreadId={orcaEndCollabLeadId}
+          onClose={() => setOrcaEndCollabLeadId(null)}
+          onDisableTeam={orcaTeam.disableTeam}
+          onToast={showToast}
         />
       )}
 
@@ -8157,6 +8683,9 @@ export function App() {
           diag={syncDiag}
           diagnosticsStatus={diagnosticsStatus}
           canRename={true}
+          rejoiningDevice={rejoiningDevice}
+          rejoinDeviceError={rejoinDeviceError}
+          onRejoinDevice={handleRejoinDevice}
           onRenameRunner={async (deviceId, name) => {
             const applyRenamedToUi = (targetId: string, nextName: string) => {
               setRunners((prev) =>
@@ -8203,7 +8732,21 @@ export function App() {
               throw error;
             }
           }}
-          onForceSync={() => void runThreadsSyncNow('debug:manual', undefined, undefined, true)}
+          deleteScope={
+            auth?.authenticated && auth.user?.id ? { region: auth.region, userId: auth.user.id } : null
+          }
+          onDeleteRunner={async (deviceId, scope) => {
+            const result = await api.deleteRunner(deviceId, scope);
+            if (!result.deleted) {
+              throw Object.assign(new Error('Device was not deleted'), { code: 'NOT_DELETED' });
+            }
+            showToast(t('status.devices.deleted'));
+            handleRefreshRunners();
+          }}
+          onForceSync={() => {
+            const work = () => runThreadsSyncNow('debug:manual', undefined, undefined, true);
+            void (syncSchedulerRef.current ? syncSchedulerRef.current.trackExternal(work) : work());
+          }}
           onClearSyncDiag={() => setSyncDiag(INITIAL_SYNC_DIAGNOSTICS)}
           onSendDiagnosticsNow={async () => {
             if (!controller) return;
@@ -8217,11 +8760,27 @@ export function App() {
         />
       )}
 
+      {route.kind === 'usage' && (
+        <OverlayPanelModal
+          title={t('nav.usage')}
+          titleIcon={<Gauge size={16} />}
+          navAriaLabel={t('nav.usage')}
+          items={[]}
+          activeId=""
+          activeTitle={t('nav.usage')}
+          closeLabel={t('overlay.close')}
+          testId="nara-usage-modal"
+          onSelect={() => {}}
+          onClose={closeOverlayPanel}
+        >
+          <UsageSettings runners={runners} auth={auth} />
+        </OverlayPanelModal>
+      )}
+
       {/* Floating Amp-style Settings Overlay Menu */}
       {route.kind === 'settings' && (
         <SettingsView
           section={settingsSection}
-          usagePanel={<UsageSettings runners={runners} auth={auth} />}
           theme={theme}
           palette={palette}
           textSize={textSize}
@@ -8256,6 +8815,20 @@ export function App() {
         />
       )}
 
+      {newProjectOpen && (
+        <NewProjectModal
+          runners={runners}
+          catalogs={projectsPage.catalogs}
+          initialDeviceId={projectDeviceId(selectedProjectId ?? '')}
+          onClose={() => setNewProjectOpen(false)}
+          onCreated={(projectId, deviceId) => {
+            setNewProjectOpen(false);
+            projectsPage.reload(deviceId);
+            navigate(projectId ? { kind: 'projects', projectId } : { kind: 'projects' });
+          }}
+        />
+      )}
+
       {/* Floating Amp-style New Thread Modal */}
       {newThreadModalMounted && (
         <NewThreadModal
@@ -8264,6 +8837,7 @@ export function App() {
           runners={runners}
           threads={threads}
           preferredExecutorId={newThreadExecutorId}
+          preferredWorkingDir={newThreadWorkingDir}
           restoreDraft={newThreadRestoreDraft}
           sendShortcut={displayShortcuts.sendMessage}
           sendMode={sendMode}
@@ -8274,6 +8848,7 @@ export function App() {
           onClose={() => {
             setNewThreadOpen(false);
             setNewThreadExecutorId(null);
+            setNewThreadWorkingDir(null);
             setNewThreadRestoreDraft(null);
           }}
           onCreated={(res) => void handleThreadCreated(res)}

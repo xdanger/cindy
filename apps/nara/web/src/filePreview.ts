@@ -4,6 +4,7 @@
  * Bytes travel over the same `device-link:media:fetch` path as attachments and images, so the
  * device applies its own path policy and refuses anything over the preview limit before sending.
  */
+import { HTML_PREVIEW_CSP, withHtmlPreviewCsp } from '@cindy/maker-shared/file-preview';
 import { api } from './api';
 import { extractFileExt } from './attachments';
 import {
@@ -11,15 +12,20 @@ import {
   resolveDesktopMediaTarget,
   type DesktopMediaContext,
 } from './desktopMedia';
+import { parseMediaExceedsMaxBytesError } from './net/browserMedia';
+import type { ThreadFeatureTab } from './threadTabs';
 
 /** Larger files are offered as a download instead of being drawn in the page. */
 export const FILE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
+/** Standalone offline HTML files (e.g. bundled interactive pages) can be several megabytes. */
+export const HTML_PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 /** Markdown beyond this opens as source: laying out a huge document would stall the page. */
 export const MARKDOWN_RENDER_MAX_CHARS = 400_000;
 
 const BINARY_SNIFF_BYTES = 8_000;
 
 const MARKDOWN_EXTS: ReadonlySet<string> = new Set(['.md', '.markdown', '.mdx']);
+const HTML_EXTS: ReadonlySet<string> = new Set(['.html', '.htm']);
 
 /** Formats that are never text, so they skip the fetch and go straight to a download. */
 const BINARY_EXTS: ReadonlySet<string> = new Set([
@@ -40,6 +46,7 @@ export interface FilePreviewTarget {
   /** Absolute folder of the file on the device; links inside a document resolve against it. */
   absDir: string;
   markdown: boolean;
+  html?: boolean;
 }
 
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
@@ -68,6 +75,31 @@ function toDevicePath(filePath: string, ctx: DesktopMediaContext): string {
   return msys ? `${msys[1]!.toUpperCase()}:\\${msys[2]!.replace(/\//g, '\\')}` : filePath;
 }
 
+function targetFor(
+  fetchUrl: string,
+  fileName: string,
+  kind: FilePreviewTarget['kind'],
+  ctx: DesktopMediaContext,
+): FilePreviewTarget {
+  let absPath = '';
+  try {
+    absPath = new URL(fetchUrl).searchParams.get('path') ?? '';
+  } catch {
+    // A file with no device path still opens from its URL, without a folder beside its name.
+  }
+  const ext = extractFileExt(fileName);
+  const absDir = absPath ? parentDir(absPath) : '';
+  return {
+    kind,
+    fetchUrl,
+    fileName,
+    dir: absDir ? displayDir(absDir, ctx.workingDir) : '',
+    absDir,
+    markdown: kind === 'text' && MARKDOWN_EXTS.has(ext),
+    html: kind === 'text' && HTML_EXTS.has(ext),
+  };
+}
+
 /**
  * Resolves a tool's file path (absolute, `~/…`, or relative to the task folder) to what opening it
  * shows. Returns null when the device cannot be asked for that path, so the row offers no link.
@@ -76,37 +108,120 @@ export function resolveFilePreviewTarget(
   filePath: string,
   ctx: DesktopMediaContext,
 ): FilePreviewTarget | null {
-  const devicePath = toDevicePath(filePath, ctx);
-  const resolved = resolveDesktopMediaTarget(devicePath, ctx, { kindHint: 'auto' });
+  const resolved = resolveDesktopMediaTarget(toDevicePath(filePath, ctx), ctx, { kindHint: 'auto' });
   if (resolved.kind !== 'desktop-image' && resolved.kind !== 'desktop-file') return null;
   // An SSH task's files come through a route that serves media only, so only images can open.
   if (ctx.remoteHostId?.trim() && resolved.kind !== 'desktop-image') return null;
+  if (resolved.kind === 'desktop-image') return targetFor(resolved.fetchUrl, resolved.fileName, 'image', ctx);
+  return resolveLinkedFilePreviewTarget(resolved, ctx);
+}
 
-  let absPath = devicePath;
-  try {
-    absPath = new URL(resolved.fetchUrl).searchParams.get('path') ?? devicePath;
-  } catch {
-    // Keep the path as the tool gave it.
+/**
+ * The same for a file a Markdown link already resolved to. Every such file opens in the viewer:
+ * text is drawn, anything else is offered there as a download.
+ */
+export function resolveLinkedFilePreviewTarget(
+  resolved: { fetchUrl: string; fileName: string; mediaKind?: 'video' | 'audio' | 'file' },
+  ctx: DesktopMediaContext,
+): FilePreviewTarget | null {
+  if (ctx.remoteHostId?.trim()) return null;
+  const binary =
+    (resolved.mediaKind ?? 'file') !== 'file' || BINARY_EXTS.has(extractFileExt(resolved.fileName));
+  return targetFor(resolved.fetchUrl, resolved.fileName, binary ? 'binary' : 'text', ctx);
+}
+
+const FILE_TAB_PREFIX = 'file:';
+
+/** A short stable name for a string (cyrb53), so the same file always gets the same tab. */
+function shortHash(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
   }
-  const ext = extractFileExt(resolved.fileName);
-  const kind =
-    resolved.kind === 'desktop-image'
-      ? 'image'
-      : resolved.mediaKind !== 'file' || BINARY_EXTS.has(ext)
-        ? 'binary'
-        : 'text';
-  const absDir = parentDir(absPath);
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+/**
+ * The thread tab that shows this file. Opening the same file again finds the same tab.
+ *
+ * The tab's id goes into the page URL, which the server that hosts Nara sees, so it only names the
+ * file by a hash. Where the file is stays with the tab in this browser.
+ */
+export function fileTabForTarget(target: FilePreviewTarget): ThreadFeatureTab {
   return {
-    kind,
-    fetchUrl: resolved.fetchUrl,
-    fileName: resolved.fileName,
-    dir: displayDir(absDir, ctx.workingDir),
-    absDir,
-    markdown: kind === 'text' && MARKDOWN_EXTS.has(ext),
+    id: `${FILE_TAB_PREFIX}${shortHash(target.fetchUrl)}`,
+    kind: 'file',
+    title: target.fileName,
+    params: { url: target.fetchUrl, name: target.fileName, kind: target.kind },
   };
 }
 
+/** The file a `file` tab shows, or null for a tab that does not say where its file is. */
+export function resolveFileTabTarget(tab: ThreadFeatureTab, ctx: DesktopMediaContext): FilePreviewTarget | null {
+  const { url, name, kind } = tab.params ?? {};
+  if (tab.kind !== 'file' || !url || !name || (kind !== 'text' && kind !== 'binary')) return null;
+  // An SSH task's text files cannot be read, wherever the tab came from.
+  if (ctx.remoteHostId?.trim()) return null;
+  return targetFor(url, name, kind, ctx);
+}
+
+/** How a text file is drawn when it is not shown as plain source. */
+export type FilePreviewRendering = 'markdown' | 'html' | 'table' | null;
+
+const TABLE_DELIMITERS: Readonly<Record<string, string>> = { '.csv': ',', '.tsv': '\t', '.tab': '\t' };
+
+/** The cell separator of a delimited-text file, or null for any other file. */
+export function tableDelimiterFor(fileName: string): string | null {
+  return TABLE_DELIMITERS[extractFileExt(fileName)] ?? null;
+}
+
 export type FilePreviewContent = { kind: 'text'; text: string } | { kind: 'binary' };
+export type LoadedFilePreviewContent =
+  | { kind: 'text'; text: string; bytes: Uint8Array; mimeType: string }
+  | { kind: 'binary' };
+
+function escapeHtmlAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+}
+
+function buildHtmlPreviewBridgeScript(bridgeToken?: string): string {
+  // Post to `parent.parent` (the Nara host window above the outer CSP navigation-fence frame).
+  const keyBridge = bridgeToken
+    ? `var T=${JSON.stringify(bridgeToken)},H=(window.parent&&window.parent.parent)||window.parent,S='a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';window.addEventListener('keydown',function(e){if(e.key==='Escape'&&!e.defaultPrevented){H.postMessage({__naraHtmlPreview:T,key:'Escape'},'*');return;}if(e.key!=='Tab'||e.defaultPrevented)return;var list=Array.prototype.slice.call(document.querySelectorAll(S)).filter(function(el){return el.offsetParent!==null||el===document.activeElement;});var active=document.activeElement;if(list.length===0){e.preventDefault();H.postMessage({__naraHtmlPreview:T,key:'Tab',shiftKey:e.shiftKey},'*');return;}if(e.shiftKey&&(active===list[0]||active===document.body||active===document.documentElement)){e.preventDefault();H.postMessage({__naraHtmlPreview:T,key:'Tab',shiftKey:true},'*');}else if(!e.shiftKey&&active===list[list.length-1]){e.preventDefault();H.postMessage({__naraHtmlPreview:T,key:'Tab',shiftKey:false},'*');}});`
+    : '';
+  // Intercept `#fragment` link clicks inside srcdoc and update `location.hash` directly so
+  // CSS `:target`, `hashchange` listeners, and scrolling all work on `about:srcdoc#...` without
+  // resolving relative links against the parent Nara page URL when `base-uri 'none'` forbids `<base>`.
+  const hashBridge =
+    `document.addEventListener('click',function(e){if(e.defaultPrevented)return;var a=e.target&&e.target.closest?e.target.closest('a[href^="#"]'):null;if(!a)return;var href=a.getAttribute('href');if(!href||href[0]!=='#')return;e.preventDefault();var raw=href.slice(1);if(!raw){if(location.hash)location.hash='';window.scrollTo(0,0);return;}if(location.hash!==href){location.hash=href;return;}var id=raw;try{id=decodeURIComponent(raw);}catch(_){}var target=document.getElementById(id)||document.getElementsByName(id)[0];if(target&&target.scrollIntoView)target.scrollIntoView({block:'start'});});`;
+  return `<script>(function(){${hashBridge}${keyBridge}})();</script>`;
+}
+
+/**
+ * Prepares an HTML document for rendering inside a sandboxed `iframe[srcdoc]`:
+ * 1. Prepends the shared `HTML_PREVIEW_CSP` + parser-first device/WebRTC guard from
+ *    `@cindy/maker-shared/file-preview` before any author content (preserving a leading BOM),
+ *    blocking external subresources, fetch/XHR, forms, workers, iframes, and base-uri hijacking
+ *    while preserving inline interactivity.
+ * 2. Injects a minimal script immediately after the guard to keep `#fragment` links updating
+ *    `location.hash` in-document (`:target` + `hashchange`) and (when `bridgeToken` is provided)
+ *    forward `Escape` and boundary `Tab` keys to the parent modal.
+ * 3. Wraps the inner preview inside an outer `srcdoc` navigation fence carrying `frame-src 'none'`
+ *    (`HTML_PREVIEW_CSP`), so browser CSP blocks any attempt by author script to exfiltrate file
+ *    contents via `location.href = 'https://...'` before any network request leaves the browser.
+ */
+export function prepareHtmlPreviewSrcDoc(html: string, bridgeToken?: string): string {
+  const hasBom = html.charCodeAt(0) === 0xfeff;
+  const body = hasBom ? html.slice(1) : html;
+  const bridge = buildHtmlPreviewBridgeScript(bridgeToken);
+  const innerDoc = withHtmlPreviewCsp(`${hasBom ? '\uFEFF' : ''}${bridge}${body}`);
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_CSP}"><style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;display:block;overflow:hidden}</style><iframe sandbox="allow-scripts allow-pointer-lock allow-downloads" referrerpolicy="no-referrer" srcdoc="${escapeHtmlAttr(innerDoc)}"></iframe>`;
+}
 
 /** Turns fetched bytes into text, or reports that they are not text. */
 export function decodeFilePreviewBytes(bytes: Uint8Array): FilePreviewContent {
@@ -128,41 +243,69 @@ export class FilePreviewOversizeError extends Error {
   }
 }
 
+/** The device says the file is not there, or not to be had: nothing a later try would change. */
+export class FilePreviewGoneError extends Error {
+  constructor() {
+    super('FILE_PREVIEW_GONE');
+    this.name = 'FilePreviewGoneError';
+  }
+}
+
+/**
+ * The device's own words for a file that is missing or that it will not hand over. Anything else
+ * (a dropped connection, a timeout) may pass, and is not taken for this.
+ */
+function isGoneRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return /\[MEDIA_SOURCE_MISSING\]|\[PERMISSION_DENIED\]|不存在或不可读|已阻止远程取件/.test(message);
+}
+
 /** The device words its size refusal differently by route; all of them mention the limit. */
 function isOversizeRefusal(error: unknown): boolean {
+  if (parseMediaExceedsMaxBytesError(error)) return true;
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return /TOO_LARGE|取件大小上限/.test(message);
 }
 
 /**
  * Reads the file once from the device, capped at the preview limit. Throws
- * `FilePreviewOversizeError` for a file over the limit and passes other failures through.
+ * `FilePreviewOversizeError` for a file over the limit, `FilePreviewGoneError` for one the device
+ * says is missing or withheld, and passes other failures through.
  */
 export async function loadFilePreviewContent(
   executorId: string,
   fetchUrl: string,
   signal: AbortSignal,
-): Promise<FilePreviewContent> {
+  maxBytes = FILE_PREVIEW_MAX_BYTES,
+): Promise<LoadedFilePreviewContent> {
   let fetched: Awaited<ReturnType<typeof api.fetchRemoteMedia>>;
   try {
     fetched = await api.fetchRemoteMedia(
       executorId,
-      applyBrowserDownloadSizeCap(fetchUrl, FILE_PREVIEW_MAX_BYTES),
-      { thumbnail: false, signal },
+      applyBrowserDownloadSizeCap(fetchUrl, maxBytes),
+      { thumbnail: false, maxBytes, signal },
     );
   } catch (error) {
     if (isOversizeRefusal(error)) throw new FilePreviewOversizeError();
+    if (isGoneRefusal(error)) throw new FilePreviewGoneError();
     throw error;
   }
   try {
     signal.throwIfAborted();
-    if (fetched.size > FILE_PREVIEW_MAX_BYTES) throw new FilePreviewOversizeError();
+    if (fetched.size > maxBytes) throw new FilePreviewOversizeError();
     const response = await fetch(fetched.url, { signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const bytes = new Uint8Array(await response.arrayBuffer());
     signal.throwIfAborted();
-    if (bytes.length > FILE_PREVIEW_MAX_BYTES) throw new FilePreviewOversizeError();
-    return decodeFilePreviewBytes(bytes);
+    if (bytes.length > maxBytes) throw new FilePreviewOversizeError();
+    const decoded = decodeFilePreviewBytes(bytes);
+    if (decoded.kind === 'binary') return decoded;
+    return {
+      kind: 'text',
+      text: decoded.text,
+      bytes,
+      mimeType: fetched.mimeType || response.headers.get('content-type') || 'application/octet-stream',
+    };
   } finally {
     fetched.revoke?.();
   }

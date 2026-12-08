@@ -10,6 +10,8 @@ import {
   SESSION_SYNC_CHANNEL,
   type SharedTaskHostCommand,
   type SharedTaskHostState,
+  type DesktopVideoIceConfig,
+  type RemoteDesktopRequest,
 } from '@cindy/device-link';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import {
@@ -19,6 +21,7 @@ import {
 } from '@cindy/maker-shared/orca-team';
 import {
   TASK_TAG_PRESETS,
+  type PrIdentity,
   type SessionDeleteTarget,
   type TaskTag,
   type TaskTagRequest,
@@ -74,8 +77,11 @@ import type {
   RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
+  RunnerDirectoryListing,
   RunnerProjectAliasesSnapshot,
+  RunnerProjectCatalog,
   RunnerProjectOption,
+  SaveRunnerProjectInput,
   RunnerRemoteCatalogsResult,
   RunScheduleNowResult,
   ScheduleRunEntry,
@@ -92,6 +98,7 @@ import type {
   WorktreeRemovalPreflight,
 } from '../types';
 import { sortUnifiedSchedules } from '../schedules';
+import { DEMO_ATTACHMENTS_SESSION_ID, buildDemoAttachmentMessages } from './demoAttachments';
 import { readDemoProviderUsage, readDemoUsageOverview } from './demoProviderUsage';
 import type { RichCallRequest, RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import { DEMO_RICH_ANSWER } from './demoRichAnswer';
@@ -99,13 +106,36 @@ import {
   DEMO_WORK_FOLD_SESSION_ID,
   buildDemoWorkFoldMessages,
   buildDemoWorkScript,
+  demoPrDetailAnswer,
   demoThreadPrEntries,
 } from './demoWorkFold';
 import type { ThreadPrEntry } from '../prStatus';
+import {
+  EMPTY_PR_DETAILS,
+  normalizePrDetail,
+  readPrDetailRows,
+  type PrDetailKind,
+  type PrDetails,
+} from '../prDetails';
 import type { ProviderUsageDeviceRead } from '../net/providerUsageRead';
 import type { UsageOverview } from '../providerUsage';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login';
+
+interface DemoDeviceProjects {
+  directories: Array<{ path: string; lastUsedAt: number }>;
+  folders: Set<string>;
+  aliases: Map<string, string>;
+  icons: Map<string, string>;
+  muted: Set<string>;
+}
+
+/** The demo devices' home is `/workspace`: `~` and relative paths resolve against it. */
+function demoAbsolutePath(path: string): string {
+  const trimmed = path.trim();
+  const joined = trimmed.startsWith('/') ? trimmed : `/workspace/${trimmed.replace(/^~\/?/, '')}`;
+  return joined.replace(/\/+$/, '') || '/';
+}
 
 export function parseDemoScenario(search: string): DemoScenario | null {
   const params = new URLSearchParams(search);
@@ -149,6 +179,153 @@ const DEMO_FILE_TEXT: Readonly<Record<string, string>> = {
           : `  const value${i} = useMemo(() => computeLayout(title, ${i}), [title]); // demo line ${i + 1}`,
   ).join('\n'),
   'styles.css': '.nara-activity-file {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n',
+  'e2ee-architecture.md': [
+    '# Zero-knowledge E2EE architecture',
+    '',
+    'How a browser reaches a device without the relay ever seeing plaintext. See also the',
+    '[handshake check](../scripts/verify-handshake.ts) and the [latency samples](../data/latency.csv).',
+    '',
+    '## Goals',
+    '',
+    '- The relay forwards ciphertext and learns **nothing** about its content.',
+    '- Keys are generated in the browser and never leave it.',
+    '- A device that is removed can no longer decrypt new traffic.',
+    '',
+    '## Key generation',
+    '',
+    'The browser loads `core.wasm` and derives a static key pair on first sign-in.',
+    '',
+    '```ts',
+    'const keys = await core.generateStaticKeyPair();',
+    'await store.put(accountScope, keys.privateKey);',
+    '```',
+    '',
+    '### Storage',
+    '',
+    'The private key is kept in IndexedDB as a non-extractable `CryptoKey`.',
+    '',
+    '### Rotation',
+    '',
+    'Keys rotate when a device is removed from the account.',
+    '',
+    '## Handshake',
+    '',
+    '| Step | From | To | Carries |',
+    '| --- | --- | --- | --- |',
+    '| 1 | Browser | Device | ephemeral key |',
+    '| 2 | Device | Browser | ephemeral key, encrypted static key |',
+    '| 3 | Browser | Device | encrypted static key, payload |',
+    '',
+    '> The relay sees three opaque frames and their sizes.',
+    '',
+    '```mermaid',
+    'sequenceDiagram',
+    '  participant B as Browser',
+    '  participant R as Relay',
+    '  participant D as Device',
+    '  B->>R: ephemeral key',
+    '  R->>D: opaque frame',
+    '  D->>R: ephemeral key, encrypted static key',
+    '  R->>B: opaque frame',
+    '  B->>D: encrypted static key, payload',
+    '```',
+    '',
+    '## Relay boundary',
+    '',
+    'The Cloudflare Worker is stateless: it checks a ticket, then pipes frames between two sockets.',
+    '',
+    '1. Verify the ticket signature and expiry.',
+    '2. Attach the socket to the room for that device.',
+    '3. Forward frames unchanged until either side closes.',
+    '',
+    '## Device verification',
+    '',
+    'The device checks the static key against the account directory before it answers a request.',
+    '',
+    '### Failure modes',
+    '',
+    'A mismatch closes the session and reports the device as untrusted.',
+    '',
+    '## Open questions',
+    '',
+    '- [ ] Should removed devices be listed for 30 days?',
+    '- [x] Tickets expire after 60 seconds.',
+    '',
+    ...Array.from({ length: 14 }, (_, i) => `Appendix paragraph ${i + 1}: the transport pads every frame to the next 64 bytes so sizes leak less.\n`),
+  ].join('\n'),
+  'verify-handshake.ts': [
+    "import { createHash } from 'node:crypto';",
+    '',
+    '/** One frame of the handshake as the relay sees it. */',
+    'export interface Frame {',
+    '  readonly step: 1 | 2 | 3;',
+    '  readonly bytes: Uint8Array;',
+    '}',
+    '',
+    'const PAD = 64;',
+    '',
+    'export function padded(length: number): number {',
+    '  return Math.ceil(length / PAD) * PAD;',
+    '}',
+    '',
+    'export async function verify(frames: readonly Frame[], expected: string): Promise<boolean> {',
+    "  const hash = createHash('sha256');",
+    '  for (const frame of frames) {',
+    '    if (frame.bytes.length !== padded(frame.bytes.length)) {',
+    '      throw new Error(`frame ${frame.step} is not padded`);',
+    '    }',
+    '    hash.update(frame.bytes);',
+    '  }',
+    "  return hash.digest('hex') === expected; // constant-time compare omitted in the demo",
+    '}',
+    '',
+    ...Array.from({ length: 60 }, (_, i) => [
+      `export function check${i}(input: string): boolean {`,
+      `  const match = /^step-(\\d+)$/.exec(input);`,
+      `  return match !== null && Number(match[1]) === ${i};`,
+      '}',
+      '',
+    ]).flat(),
+  ].join('\n'),
+  'latency.csv': [
+    'region,samples,p50_ms,p95_ms,p99_ms,note',
+    'us-west,1820,41,88,132,"baseline, wired"',
+    'us-east,1764,58,121,190,',
+    'eu-central,1502,96,180,262,"includes one relay failover"',
+    'ap-southeast,1310,142,265,391,',
+    'ap-northeast,1188,118,231,340,"mobile, 5G"',
+    ...Array.from({ length: 40 }, (_, i) => `synthetic-${i + 1},${900 + i * 7},${60 + (i % 9) * 6},${130 + (i % 7) * 11},${200 + (i % 5) * 23},`),
+  ].join('\n'),
+  'handshake.html': [
+    '<!doctype html>',
+    '<html><head><meta charset="utf-8"><title>Handshake</title>',
+    '<style>body{font:15px system-ui;margin:40px;color:#1f2933}button{font:inherit;padding:6px 14px;border-radius:8px;border:1px solid #cbd2d9;background:#fff}li{margin:6px 0}</style>',
+    '</head><body>',
+    '<h1>Handshake walkthrough</h1>',
+    '<p>Press the button to step through the three frames.</p>',
+    '<button id="next">Next frame</button>',
+    '<ol id="frames"></ol>',
+    '<script>',
+    "const frames = ['Browser → Device: ephemeral key', 'Device → Browser: ephemeral key + encrypted static key', 'Browser → Device: encrypted static key + payload'];",
+    'let i = 0;',
+    "document.getElementById('next').onclick = () => {",
+    '  if (i >= frames.length) return;',
+    "  const li = document.createElement('li'); li.textContent = frames[i++];",
+    "  document.getElementById('frames').appendChild(li);",
+    '};',
+    '</script>',
+    '</body></html>',
+  ].join('\n'),
+  'release-notes.txt': 'Draft notes\n\nThe relay now pads every frame, so a watcher on the wire can no longer tell a keystroke from a file chunk by size alone. Nothing changes for people using the app.\n',
+  'architecture.zip': 'PK\u0003\u0004 demo archive',
+  '走查记录.md': '# 走查记录\n\n- 登录页主按钮对比度不足\n- 设置页分组间距不一致\n',
+  'issues.csv': 'id,page,issue\n1,login,Primary button contrast below AA\n2,settings,Uneven group spacing\n',
+  // Long enough that the viewer keeps only the lines near the view in the page.
+  'relay.log': Array.from(
+    { length: 20_000 },
+    (_, index) =>
+      `2026-12-04T09:${String(Math.floor(index / 600) % 60).padStart(2, '0')}:${String(Math.floor(index / 10) % 60).padStart(2, '0')}Z ${index % 97 === 0 ? 'WARN  frame padded late' : 'INFO  frame relayed'} seq=${index + 1}`,
+  ).join('\n'),
 };
 
 function demoFileText(url: string): string | null {
@@ -665,6 +842,25 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         },
       },
       {
+        id: 'm-stream-plan',
+        toolUseId: 'demo-call-plan',
+        role: 'tool_use',
+        content: {
+          toolName: 'update_plan',
+          input: {
+            plan: [
+              { step: '扫描色彩 token 与侧边栏样式', status: 'completed' },
+              { step: '检查消息气泡的间距与圆角', status: 'completed' },
+              { step: '对齐工具折叠卡与正文左边缘', status: 'in_progress' },
+              { step: '校准输入框工具栏的基线', status: 'pending' },
+              { step: '在 Light / Dark 下截图复核', status: 'pending' },
+              { step: '提交 PR 并等待 CI', status: 'pending' },
+            ],
+          },
+        },
+        createdAt: now - 100_000,
+      },
+      {
         id: 'm-stream-4',
         toolUseId: 'demo-call-1',
         role: 'tool_use',
@@ -1075,7 +1271,31 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       {
         id: 'm-docs-2',
         role: 'assistant',
-        content: '已完成文档初稿，清晰标注了浏览器 `core.wasm` 密钥生成、Cloudflare Worker 无状态转发边界以及设备端解密校验步骤。',
+        content: [
+          '已完成文档初稿，清晰标注了浏览器 `core.wasm` 密钥生成、Cloudflare Worker 无状态转发边界以及设备端解密校验步骤。',
+          '',
+          '- 架构说明：[e2ee-architecture.md](docs/e2ee-architecture.md)',
+          '- 握手校验脚本：[verify-handshake.ts](scripts/verify-handshake.ts)',
+          '- 延迟采样：[latency.csv](data/latency.csv)',
+          '- 可交互演示：[handshake.html](diagrams/handshake.html)',
+          '- 发布说明草稿：[release-notes.txt](notes/release-notes.txt)',
+          '- 打包产物：[architecture.zip](dist/architecture.zip)',
+          '- 中转日志：[relay.log](logs/relay.log)',
+          '',
+          '握手的核心只有几行：',
+          '',
+          '```ts',
+          '// The relay never sees these keys.',
+          'const keys = await core.generateStaticKeyPair();',
+          'const session = await handshake(device, { staticKey: keys.privateKey, timeoutMs: 5_000 });',
+          '```',
+          '',
+          '```mermaid',
+          'flowchart LR',
+          '  Browser -- ciphertext --> Relay -- ciphertext --> Device',
+          '  Browser -. keys stay here .-> Browser',
+          '```',
+        ].join('\n'),
         createdAt: now - 4 * DAY + 30_000,
       },
     ],
@@ -1169,6 +1389,38 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 45 * DAY + 12_000,
       },
     ],
+  });
+
+  // Messages sent with attachments: mixed image sizes, files, and images that cannot be shown.
+  addRecord({
+    thread: {
+      id: `runner-studio::${DEMO_ATTACHMENTS_SESSION_ID}`,
+      sessionId: DEMO_ATTACHMENTS_SESSION_ID,
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Screenshots and files in a message',
+      preview: '第一张已读到，另外两张需要你确认。',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 32 * 60 * 1000,
+      updatedAt: now - 2 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: buildDemoAttachmentMessages(now),
   });
 
   // 9. Archived thread
@@ -1750,6 +2002,8 @@ export class DemoNaraRuntime {
     } else if (ev.type === 'auth') {
       this.authenticated = ev.data.authenticated;
       this.region = ev.data.region;
+    } else if (ev.type === 'runner-removed') {
+      this.forgetRunner(ev.data.deviceId);
     } else if (ev.type === 'runner-renamed') {
       const target = this.runners.find((r) => r.deviceId === ev.data.deviceId);
       if (target) target.name = ev.data.name;
@@ -1942,14 +2196,32 @@ export class DemoNaraRuntime {
         return this.getRunnerProjects(args[0] as string);
       case 'invokeSharedTaskHost':
         return this.invokeSharedTaskHost(args[0] as string, args[1] as SharedTaskHostCommand);
+      case 'remoteDesktopRequest':
+        return this.remoteDesktopRequest(args[0] as string, args[1] as RemoteDesktopRequest);
       case 'listRunners':
         return this.listRunners();
       case 'renameRunner':
         return this.renameRunner(args[0] as string, args[1] as string);
+      case 'deleteRunner':
+        return this.deleteRunner(args[0] as string, args[1] as { region: string; userId: string } | undefined);
+      case 'rejoinDevice':
+        return this.rejoinDevice();
       case 'getRunnerMeta':
         return this.getRunnerMeta(args[0] as string, args[1] as { onlyStale?: boolean } | undefined);
       case 'getRunnerProjectAliases':
         return this.getRunnerProjectAliases(args[0] as string);
+      case 'getRunnerProjectCatalog':
+        return this.getRunnerProjectCatalog(args[0] as string);
+      case 'saveRunnerProject':
+        return this.saveRunnerProject(args[0] as string, args[1] as SaveRunnerProjectInput);
+      case 'removeRunnerProject':
+        return this.removeRunnerProject(args[0] as string, args[1] as string);
+      case 'listRunnerDirectory':
+        return this.listRunnerDirectory(args[0] as string, args[1] as string);
+      case 'createRunnerDirectory':
+        return this.createRunnerDirectory(args[0] as string, args[1] as string);
+      case 'getRunnerProjectIconImage':
+        return this.getRunnerProjectIconImage(args[0] as string, args[1] as string);
       case 'resolveInteraction':
         return this.resolveInteraction(args[0] as string, args[1] as string, args[2]);
       case 'getThreadModelSwitchIntent':
@@ -2254,7 +2526,7 @@ export class DemoNaraRuntime {
 
     return {
       threads: all,
-      buddies,
+      buddies: buddies.filter((b) => this.runners.some((r) => r.deviceId === b.executorId)),
       counts: {
         total: all.length,
         running: all.filter((t) => t.running).length,
@@ -2832,6 +3104,28 @@ export class DemoNaraRuntime {
     return demoThreadPrEntries(rec.thread.sessionId ?? '', step, Date.now());
   }
 
+  async getPrDetails(
+    threadId: string,
+    ref: PrIdentity,
+    kinds: readonly PrDetailKind[],
+    _refresh = false,
+    _headSha: string | null = null,
+  ): Promise<PrDetails> {
+    // Long enough to see the rows being waited for.
+    await new Promise((resolve) => window.setTimeout(resolve, 700));
+    const read = Math.max(0, (this.demoPrReads.get(threadId) ?? 1) - 1);
+    const answers = await Promise.all(
+      kinds.map(async (kind) =>
+        normalizePrDetail(
+          ref,
+          kind,
+          await readPrDetailRows(async () => demoPrDetailAnswer(ref.prNumber, kind, read, Date.now())),
+        ),
+      ),
+    );
+    return Object.assign({}, EMPTY_PR_DETAILS, ...answers) as PrDetails;
+  }
+
   async abortThread(threadId: string): Promise<null> {
     if (this.isFollowerProxy()) {
       return this.tabHub.callRpc<null>('abortThread', [threadId]);
@@ -2919,6 +3213,11 @@ export class DemoNaraRuntime {
 
   private readonly demoTagsByRunner = new Map<string, TaskTag[]>();
   private readonly demoSharedTasks = new Map<string, { sharedTaskId: string; title: string }>();
+  private demoDesktop: {
+    lease: string;
+    display: { id: string; name: string; width: number; height: number };
+    inputs: number;
+  } | null = null;
 
   private ensureDemoTags(executorId: string): TaskTag[] {
     let list = this.demoTagsByRunner.get(executorId);
@@ -3274,6 +3573,194 @@ export class DemoNaraRuntime {
     return [...seen.values()];
   }
 
+  /** Each demo device keeps its own project list and folder tree, so project edits show up. */
+  private demoProjects = new Map<string, DemoDeviceProjects>();
+
+  private demoProjectsOf(deviceId: string): DemoDeviceProjects {
+    let state = this.demoProjects.get(deviceId);
+    if (!state) {
+      const day = 86_400_000;
+      const listed =
+        deviceId === 'runner-linux'
+          ? ['/workspace/cindy', '/workspace/runcindy-docs']
+          : ['/workspace/cindy', '/workspace/design-system', '/workspace/runcindy-docs'];
+      state = {
+        directories: listed.map((path, index) => ({ path, lastUsedAt: Date.now() - index * day })),
+        folders: new Set([
+          ...listed,
+          '/workspace/caocao-3d',
+          '/workspace/playground',
+          '/workspace/playground/sketches',
+          '/workspace/notes',
+        ]),
+        aliases: new Map(deviceId === 'runner-studio' ? [['/workspace/runcindy-docs', 'RunCindy docs']] : []),
+        icons: new Map(
+          deviceId === 'runner-studio'
+            ? [
+                ['/workspace/cindy', 'symbol:Sparkles:purple'],
+                ['/workspace/design-system', 'symbol:Palette:pink'],
+                ['/workspace/caocao-3d', '🐎'],
+              ]
+            : [],
+        ),
+        muted: new Set(),
+      };
+      this.demoProjects.set(deviceId, state);
+    }
+    return state;
+  }
+
+  // Reads answer from this tab's own fixture: a tab still waiting to learn whether it leads would
+  // otherwise hold the page's first read until the RPC times out.
+  async getRunnerProjectCatalog(deviceId: string): Promise<RunnerProjectCatalog> {
+    const state = this.demoProjectsOf(deviceId);
+    return {
+      deviceId,
+      directories: state.directories.map((entry) => ({ ...entry, exists: state.folders.has(entry.path) })),
+      settings: {
+        platform: 'darwin',
+        settingsSupported: true,
+        settingsVersion: 10,
+        creationRoot: '/workspace',
+        aliases: [...state.aliases].map(([dir, alias]) => ({ projectKey: `local:${dir}`, alias })),
+        icons: Object.fromEntries([...state.icons].map(([dir, icon]) => [`local:${dir}`, icon])),
+        mutedProjects: [...state.muted].map((dir) => `local:${dir}`),
+      },
+    };
+  }
+
+  async saveRunnerProject(deviceId: string, input: SaveRunnerProjectInput): Promise<{ dir: string }> {
+    if (this.isFollowerProxy()) return this.tabHub.callRpc('saveRunnerProject', [deviceId, input]);
+    const state = this.demoProjectsOf(deviceId);
+    const dir = input.dir;
+    if (input.create) {
+      if (!state.folders.has(dir)) throw new Error('[IPC_ERROR] [INVALID_PARAMS] working_dir is not a directory.');
+      state.directories = [
+        { path: dir, lastUsedAt: Date.now() },
+        ...state.directories.filter((entry) => entry.path !== dir),
+      ];
+    }
+    if (input.name !== undefined) {
+      const name = input.name.trim();
+      if (name) state.aliases.set(dir, name);
+      else state.aliases.delete(dir);
+      for (const rec of this.records.values()) {
+        if (rec.thread.executorId !== deviceId) continue;
+        if ((rec.thread.projectDir ?? rec.thread.workingDir) !== dir) continue;
+        rec.thread.projectName = name || dir.split('/').pop() || dir;
+      }
+    }
+    if (input.muted !== undefined) {
+      if (input.muted) state.muted.add(dir);
+      else state.muted.delete(dir);
+    }
+    this.emit({ type: 'threads-changed', data: { reason: 'demo-project-saved' } });
+    return { dir };
+  }
+
+  async removeRunnerProject(deviceId: string, dir: string): Promise<void> {
+    if (this.isFollowerProxy()) return this.tabHub.callRpc('removeRunnerProject', [deviceId, dir]);
+    const state = this.demoProjectsOf(deviceId);
+    state.directories = state.directories.filter((entry) => entry.path !== dir);
+    state.aliases.delete(dir);
+    state.icons.delete(dir);
+  }
+
+  async listRunnerDirectory(deviceId: string, path: string): Promise<RunnerDirectoryListing> {
+    const { folders } = this.demoProjectsOf(deviceId);
+    const resolved = demoAbsolutePath(path);
+    if (resolved !== '/' && resolved !== '/workspace' && !folders.has(resolved)) {
+      throw new Error('[IPC_ERROR] [FS_BROWSE_FAILED] list dir failed: ENOENT');
+    }
+    const prefix = resolved === '/' ? '/' : `${resolved}/`;
+    const names = new Set<string>(resolved === '/' ? ['workspace'] : []);
+    for (const folder of folders) {
+      if (folder.startsWith(prefix)) names.add(folder.slice(prefix.length).split('/')[0]!);
+    }
+    return {
+      path: resolved,
+      parent: resolved === '/' ? null : resolved.slice(0, resolved.lastIndexOf('/')) || '/',
+      entries: [...names].sort().map((name) => ({ name, path: `${prefix}${name}` })),
+    };
+  }
+
+  async createRunnerDirectory(deviceId: string, path: string): Promise<string> {
+    if (this.isFollowerProxy()) return this.tabHub.callRpc('createRunnerDirectory', [deviceId, path]);
+    const resolved = demoAbsolutePath(path);
+    this.demoProjectsOf(deviceId).folders.add(resolved);
+    return resolved;
+  }
+
+  async getRunnerProjectIconImage(_deviceId: string, _dir: string): Promise<string | null> {
+    return null;
+  }
+
+  /** A stand-in computer with two displays and no video: the pane shows its still pictures. */
+  async remoteDesktopRequest<T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('remoteDesktopRequest', [deviceId, request]);
+    }
+    const displays = [
+      { id: 'demo-1', name: 'Built-in Display', width: 1440, height: 900 },
+      { id: 'demo-2', name: 'Studio Display', width: 1920, height: 1080 },
+    ];
+    const reply = (): unknown => {
+      switch (request.op) {
+        case 'capabilities':
+          return {
+            version: 1,
+            enabled: true,
+            canControl: true,
+            autoControl: true,
+            automaticReconnect: true,
+            connectionTakeover: true,
+            platform: 'darwin',
+            displays,
+          };
+        case 'start': {
+          const display = displays.find((d) => d.id === request.displayId) ?? displays[0]!;
+          this.demoDesktop = { lease: `demo-${Date.now()}`, display, inputs: 0 };
+          return { lease: this.demoDesktop.lease, display, controlling: true };
+        }
+        case 'heartbeat':
+        case 'control':
+          return { controlling: true };
+        case 'input':
+          if (this.demoDesktop) this.demoDesktop.inputs += request.events.length;
+          return { ok: true };
+        case 'frame': {
+          const desktop = this.demoDesktop;
+          if (!desktop) return { jpeg: null };
+          const canvas = document.createElement('canvas');
+          canvas.width = desktop.display.width / 2;
+          canvas.height = desktop.display.height / 2;
+          const ctx = canvas.getContext('2d')!;
+          const sky = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+          sky.addColorStop(0, '#1e3a5f');
+          sky.addColorStop(1, '#6b4e8a');
+          ctx.fillStyle = sky;
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.fillStyle = '#ffffffd0';
+          ctx.font = '20px system-ui';
+          ctx.fillText(`${desktop.display.name} · ${desktop.inputs} input events`, 32, 48);
+          return { jpeg: canvas.toDataURL('image/jpeg', 0.7).split(',')[1] };
+        }
+        case 'stop':
+          this.demoDesktop = null;
+          return { ok: true };
+        case 'viewerHidden':
+          return { hidden: request.hidden };
+        default:
+          throw Object.assign(new Error('[IPC_ERROR] DESKTOP_VIDEO_UNAVAILABLE'), { code: 'IPC_ERROR' });
+      }
+    };
+    return reply() as T;
+  }
+
+  async remoteDesktopIce(_deviceId: string): Promise<DesktopVideoIceConfig> {
+    return { kind: 'stun' };
+  }
+
   async invokeSharedTaskHost<T = unknown>(
     executorId: string,
     command: SharedTaskHostCommand,
@@ -3333,6 +3820,16 @@ export class DemoNaraRuntime {
     return { runners: this.runners.map((r) => ({ ...r })) };
   }
 
+  async rejoinDevice(expectedScope?: {
+    region: AuthRegion;
+    userId: string;
+  }): Promise<{ agentNet: 'rejoined' | 'unavailable' }> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('rejoinDevice', expectedScope ? [expectedScope] : []);
+    }
+    return { agentNet: 'rejoined' };
+  }
+
   async renameRunner(deviceId: string, name: string): Promise<{ deviceId: string; name: string }> {
     if (this.isFollowerProxy()) {
       return this.tabHub.callRpc('renameRunner', [deviceId, name]);
@@ -3351,16 +3848,37 @@ export class DemoNaraRuntime {
     return { deviceId, name: trimmed };
   }
 
+  async deleteRunner(
+    deviceId: string,
+    expectedScope?: { region: string; userId: string },
+  ): Promise<{ deviceId: string; deleted: boolean }> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('deleteRunner', [deviceId, expectedScope]);
+    }
+    const runner = this.runners.find((r) => r.deviceId === deviceId);
+    if (!runner) throw Object.assign(new Error('Device not found'), { code: 'NOT_FOUND', status: 404 });
+    if (runner.online) throw Object.assign(new Error('Device is online'), { code: 'DEVICE_ONLINE' });
+    this.forgetRunner(deviceId);
+    this.emit({ type: 'runner-removed', data: { deviceId } });
+    return { deviceId, deleted: true };
+  }
+
+  private forgetRunner(deviceId: string): void {
+    const index = this.runners.findIndex((r) => r.deviceId === deviceId);
+    if (index >= 0) this.runners.splice(index, 1);
+    for (const [key, rec] of this.records) {
+      if (rec.thread.executorId === deviceId) this.records.delete(key);
+    }
+    this.schedules = this.schedules.filter((s) => s.executorId !== deviceId);
+  }
+
   async getRunnerMeta(
     deviceId: string,
     _opts?: { onlyStale?: boolean },
   ): Promise<RunnerMetaResponse> {
     const hasAntigravity = deviceId !== 'runner-linux';
     return {
-      workdirs:
-        deviceId === 'runner-linux'
-          ? ['/workspace/cindy', '/workspace/runcindy-docs']
-          : ['/workspace/cindy', '/workspace/design-system', '/workspace/runcindy-docs'],
+      workdirs: this.demoProjectsOf(deviceId).directories.map((entry) => entry.path),
       agents: [
         { id: 'claude-code', name: 'Claude Code' },
         { id: 'codex', name: 'Codex' },
@@ -3776,8 +4294,15 @@ export class DemoNaraRuntime {
   async fetchRemoteMedia(
     _deviceId: string,
     url: string,
-    opts?: { thumbnail?: boolean; sha256?: string; cacheVersion?: string; signal?: AbortSignal },
-  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> {
+    opts?: {
+      thumbnail?: boolean;
+      sha256?: string;
+      cacheVersion?: string;
+      maxBytes?: number;
+      requireBoundedPreflight?: boolean;
+      signal?: AbortSignal;
+    },
+  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number }> {
     const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
     if (localHit) {
       return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };

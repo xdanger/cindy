@@ -79,8 +79,120 @@ export function shouldSyncOnAuthEvent(input: AuthSyncDecisionInput): boolean {
   return !sameAuthenticatedIdentity || !hasLiveSynced;
 }
 
+/**
+ * Matches the canonical `link-close` wire contract (`packages/device-link/src/protocol.ts`):
+ * only `'transport-timeout'` is a recoverable transient reset that warrants automatic re-sync;
+ * `'shutdown'`, `'toggle-off'`, `'revoked'`, `'user'`, and any unknown or missing reason are
+ * permanent closes and must not trigger an automatic reconnect/sync loop.
+ */
+export function shouldSyncOnLinkClosed(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') return false;
+  return (payload as { reason?: unknown }).reason === 'transport-timeout';
+}
+
+export function isBackgroundPushSyncReason(reason: string): boolean {
+  return (
+    reason.startsWith('push:') ||
+    reason === 'pending-reconciled-push' ||
+    reason === 'event:link-closed'
+  );
+}
+
+/**
+ * Decides whether a scheduled threads sync should be skipped before touching the network.
+ *
+ * - `suspend-wake` targeted retries only run while the tab is visible and the primary relay is
+ *   online (`visibility:visible` / `status:online` will run a full sync otherwise).
+ * - Background push triggers (`push:*`, `pending-reconciled-push`, `event:link-closed`) already
+ *   patch local UI state in-memory; firing remote RPCs while a tab is hidden/backgrounded (e.g.
+ *   mobile Safari suspending) leads to doomed 12s timeouts, while returning to the tab always
+ *   triggers `visibility:visible`.
+ */
+export function shouldSkipScheduledThreadsSync(input: {
+  reason: string;
+  runnerIds?: readonly string[] | null;
+  visibleOnly?: boolean;
+  requirePrimaryOnline?: boolean;
+  visibilityState: DocumentVisibilityState | undefined;
+  controllerOnline: boolean;
+}): boolean {
+  const { reason, visibleOnly, requirePrimaryOnline, visibilityState, controllerOnline } = input;
+  const isSuspendWake = reason === 'suspend-wake';
+  const needsPrimaryOnline = requirePrimaryOnline ?? isSuspendWake;
+  if (needsPrimaryOnline && !controllerOnline) {
+    return true;
+  }
+  const needsVisible =
+    visibleOnly ?? (isBackgroundPushSyncReason(reason) || isSuspendWake);
+  if (needsVisible && visibilityState !== 'visible') {
+    return true;
+  }
+  return false;
+}
+
 export type SyncTarget = 'threads' | 'messages';
-export type SyncOutcome = 'running' | 'ok' | 'interrupted' | 'coalesced' | 'stale-dropped' | 'error';
+export type SyncOutcome =
+  | 'running'
+  | 'ok'
+  | 'degraded'
+  | 'interrupted'
+  | 'coalesced'
+  | 'stale-dropped'
+  | 'error';
+
+export function resolveThreadsSyncOutcome(
+  res: Pick<ThreadsResponse, 'interruptedBySuspend' | 'directoryConfirmed' | 'directoryComplete'>,
+): 'interrupted' | 'degraded' | 'ok' {
+  if (res.interruptedBySuspend) return 'interrupted';
+  if (res.directoryConfirmed === false || res.directoryComplete === false) return 'degraded';
+  return 'ok';
+}
+
+export const HEARTBEAT_BACKOFF_MAX_SKIPS = 3;
+
+export interface HeartbeatBackoffState {
+  consecutiveFailures: number;
+  remainingSkips: number;
+}
+
+export function createHeartbeatBackoffState(): HeartbeatBackoffState {
+  return { consecutiveFailures: 0, remainingSkips: 0 };
+}
+
+export function recordHeartbeatDirectoryOutcome(
+  state: HeartbeatBackoffState,
+  directoryConfirmed: boolean,
+): HeartbeatBackoffState {
+  if (directoryConfirmed) {
+    return state.consecutiveFailures === 0 && state.remainingSkips === 0
+      ? state
+      : { consecutiveFailures: 0, remainingSkips: 0 };
+  }
+  const consecutiveFailures = Math.min(state.consecutiveFailures + 1, HEARTBEAT_BACKOFF_MAX_SKIPS);
+  return {
+    consecutiveFailures,
+    remainingSkips: consecutiveFailures,
+  };
+}
+
+export function advanceHeartbeatTick(
+  state: HeartbeatBackoffState,
+  navigatorOnline: boolean,
+): { shouldRun: boolean; nextState: HeartbeatBackoffState } {
+  if (!navigatorOnline) {
+    return { shouldRun: false, nextState: state };
+  }
+  if (state.remainingSkips > 0) {
+    return {
+      shouldRun: false,
+      nextState: {
+        consecutiveFailures: state.consecutiveFailures,
+        remainingSkips: state.remainingSkips - 1,
+      },
+    };
+  }
+  return { shouldRun: true, nextState: state };
+}
 
 export interface SyncRunRecord {
   id: number;
@@ -94,6 +206,8 @@ export interface SyncRunRecord {
   runnerCount?: number;
   onlineRunnerCount?: number;
   messageCount?: number;
+  directoryConfirmed?: boolean;
+  directoryComplete?: boolean;
   runnerErrors?: RunnerSyncError[];
   /** Current online runners still unhealthy (fresh errors + runners cooling down). */
   unhealthyRunners?: RunnerSyncError[];
@@ -182,7 +296,7 @@ export function pushSyncRun(
   const isError = record.outcome === 'error' || (record.runnerErrors?.length ?? 0) > 0;
   const nextLastThreadsError =
     record.target === 'threads'
-      ? record.outcome === 'ok'
+      ? record.outcome === 'ok' || (record.outcome === 'degraded' && record.directoryConfirmed !== false)
         ? null
         : record.outcome === 'error'
           ? (record.error ?? translate(getActiveLocale(), 'status.sync.unknownError'))
@@ -190,7 +304,7 @@ export function pushSyncRun(
       : state.lastThreadsError;
   const nextLastRunnerErrors =
     record.target === 'threads'
-      ? record.outcome === 'ok'
+      ? record.outcome === 'ok' || record.outcome === 'degraded'
         ? (record.unhealthyRunners ?? record.runnerErrors ?? [])
         : record.outcome === 'interrupted'
           ? mergeInterruptedRunnerErrors(
@@ -241,11 +355,25 @@ export function pushTraceEvent(
   };
 }
 
+export interface CoalescedSyncRunMeta {
+  /** True only when every request coalesced into this run requires a visible tab. */
+  visibleOnly: boolean;
+  /** True only when every request coalesced into this run requires the primary relay to be online. */
+  requirePrimaryOnline: boolean;
+  /** True only when every request coalesced into this run was a periodic `heartbeat:30s` tick. */
+  heartbeatOnly: boolean;
+}
+
 export interface CoalescedSyncSchedulerOptions {
   debounceMs: number;
-  run: (reason: string, runnerIds?: string[] | null) => Promise<void>;
+  run: (reason: string, runnerIds?: string[] | null, meta?: CoalescedSyncRunMeta) => Promise<void>;
   onCoalesced?: (reason: string) => void;
   onQueueChange?: (queuedReason: string | null) => void;
+}
+
+interface PendingSyncEntry {
+  reason: string;
+  runnerIds: string[] | null;
 }
 
 /**
@@ -258,41 +386,138 @@ export interface CoalescedSyncSchedulerOptions {
  */
 export class CoalescedSyncScheduler {
   private inFlight = false;
-  private pendingReason: string | null = null;
-  private pendingRunnerIds: Set<string> | null = null;
+  private inFlightTargeted = false;
+  private externalInFlightCount = 0;
+  private externalGeneration = 0;
+  private pendingEntries: PendingSyncEntry[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
   constructor(private readonly opts: CoalescedSyncSchedulerOptions) {}
 
-  private mergePendingScope(hadPending: boolean, runnerIds?: readonly string[] | null): void {
-    const normalized = runnerIds && runnerIds.length > 0 ? runnerIds : null;
-    if (!normalized) {
-      this.pendingRunnerIds = null;
-      return;
+  isBusy(): boolean {
+    return this.inFlight || this.externalInFlightCount > 0;
+  }
+
+  /** True when a full (non-targeted) sync is already running. */
+  isFullSyncBusy(): boolean {
+    return this.externalInFlightCount > 0 || (this.inFlight && !this.inFlightTargeted);
+  }
+
+  private requestGuards(
+    reason: string,
+    _runnerIds?: readonly string[] | null,
+  ): CoalescedSyncRunMeta {
+    const isSuspendWake = reason === 'suspend-wake';
+    return {
+      visibleOnly: isBackgroundPushSyncReason(reason) || isSuspendWake,
+      requirePrimaryOnline: isSuspendWake,
+      heartbeatOnly: reason === 'heartbeat:30s',
+    };
+  }
+
+  private appendPendingEntry(reason: string, runnerIds?: readonly string[] | null): void {
+    const normalized = runnerIds && runnerIds.length > 0 ? [...new Set(runnerIds)] : null;
+    const key = `${reason}\0${normalized ? normalized.join(',') : '*'}`;
+    const existingIdx = this.pendingEntries.findIndex(
+      (entry) => `${entry.reason}\0${entry.runnerIds ? entry.runnerIds.join(',') : '*'}` === key,
+    );
+    if (existingIdx >= 0) {
+      this.pendingEntries.splice(existingIdx, 1);
     }
-    if (!hadPending) {
-      this.pendingRunnerIds = new Set(normalized);
-      return;
-    }
-    if (this.pendingRunnerIds !== null) {
-      for (const id of normalized) {
-        this.pendingRunnerIds.add(id);
+    this.pendingEntries.push({ reason, runnerIds: normalized });
+  }
+
+  private derivePendingDispatch(): {
+    reason: string;
+    runnerIds: string[] | null;
+    meta: CoalescedSyncRunMeta;
+  } {
+    const reason = this.pendingEntries[this.pendingEntries.length - 1]!.reason;
+    let runnerIds: string[] | null = [];
+    let visibleOnly = true;
+    let requirePrimaryOnline = true;
+    let heartbeatOnly = true;
+    for (const entry of this.pendingEntries) {
+      const guards = this.requestGuards(entry.reason, entry.runnerIds);
+      visibleOnly = visibleOnly && guards.visibleOnly;
+      requirePrimaryOnline = requirePrimaryOnline && guards.requirePrimaryOnline;
+      heartbeatOnly = heartbeatOnly && guards.heartbeatOnly;
+      if (runnerIds !== null) {
+        if (entry.runnerIds === null) {
+          runnerIds = null;
+        } else {
+          for (const id of entry.runnerIds) {
+            if (!runnerIds.includes(id)) runnerIds.push(id);
+          }
+        }
       }
+    }
+    return {
+      reason,
+      runnerIds,
+      meta: { visibleOnly, requirePrimaryOnline, heartbeatOnly },
+    };
+  }
+
+  private armDebounceTimer(): void {
+    if (this.timer || this.disposed) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (this.disposed || this.isBusy() || this.pendingEntries.length === 0) return;
+      const { reason, runnerIds, meta } = this.derivePendingDispatch();
+      this.pendingEntries = [];
+      this.opts.onQueueChange?.(null);
+      void this.execute(reason, runnerIds, meta);
+    }, this.opts.debounceMs);
+  }
+
+  private flushPendingIfIdle(): void {
+    if (this.disposed || this.isBusy() || this.pendingEntries.length === 0 || this.timer !== null) {
+      return;
+    }
+    // Schedule trailing follow-up on next debounce window so rapid post-sync bursts also merge,
+    // preserving individual queued entries and their dispatch guards intact.
+    this.armDebounceTimer();
+  }
+
+  /**
+   * Tracks a direct caller-driven sync (e.g. Show Older or manual force refresh) as in-flight so
+   * scheduled background refreshes queue behind it instead of running concurrently and superseding
+   * its result, while immediate foreground actions (e.g. switching Active <-> Archived) can still
+   * supersede the obsolete external read right away.
+   */
+  async trackExternal<T>(work: () => Promise<T>): Promise<T> {
+    const gen = this.externalGeneration;
+    this.externalInFlightCount += 1;
+    try {
+      return await work();
+    } finally {
+      if (this.externalGeneration === gen) {
+        this.externalInFlightCount = Math.max(0, this.externalInFlightCount - 1);
+      }
+      this.flushPendingIfIdle();
     }
   }
 
   request(reason: string, immediate = false, runnerIds?: readonly string[] | null): void {
     if (this.disposed) return;
 
-    if (this.inFlight) {
-      const hadPending = this.pendingReason !== null;
-      if (hadPending) {
+    const supersedesExternalMode = immediate && reason.startsWith('status-mode:');
+    if (supersedesExternalMode && this.externalInFlightCount > 0) {
+      // A mode switch (`Active <-> Archived`) obsoletes any in-flight external read (e.g. Active
+      // Show Older), so retire its generation immediately and stop it from blocking new-mode syncs.
+      this.externalGeneration += 1;
+      this.externalInFlightCount = 0;
+    }
+
+    const deferBehindBusy = this.inFlight || (this.externalInFlightCount > 0 && !supersedesExternalMode);
+    if (deferBehindBusy) {
+      if (this.pendingEntries.length > 0) {
         this.opts.onCoalesced?.(reason);
       }
-      this.pendingReason = reason;
-      this.mergePendingScope(hadPending, runnerIds);
-      this.opts.onQueueChange?.(this.pendingReason);
+      this.appendPendingEntry(reason, runnerIds);
+      this.opts.onQueueChange?.(this.pendingEntries[this.pendingEntries.length - 1]!.reason);
       return;
     }
 
@@ -301,59 +526,46 @@ export class CoalescedSyncScheduler {
         clearTimeout(this.timer);
         this.timer = null;
       }
-      const hadPending = this.pendingReason !== null;
+      const hadPending = this.pendingEntries.length > 0;
       if (hadPending) {
-        this.opts.onCoalesced?.(this.pendingReason!);
+        this.opts.onCoalesced?.(this.pendingEntries[this.pendingEntries.length - 1]!.reason);
       }
-      this.mergePendingScope(hadPending, runnerIds);
-      const effectiveRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
-      this.pendingReason = null;
-      this.pendingRunnerIds = null;
+      this.appendPendingEntry(reason, runnerIds);
+      const { runnerIds: effectiveRunnerIds, meta } = this.derivePendingDispatch();
+      this.pendingEntries = [];
       if (hadPending) {
         this.opts.onQueueChange?.(null);
       }
-      void this.execute(reason, effectiveRunnerIds);
+      void this.execute(reason, effectiveRunnerIds, meta);
       return;
     }
 
     if (this.timer) {
       this.opts.onCoalesced?.(reason);
-      this.pendingReason = reason;
-      this.mergePendingScope(true, runnerIds);
-      this.opts.onQueueChange?.(this.pendingReason);
+      this.appendPendingEntry(reason, runnerIds);
+      this.opts.onQueueChange?.(this.pendingEntries[this.pendingEntries.length - 1]!.reason);
       return;
     }
 
-    this.pendingReason = reason;
-    this.mergePendingScope(false, runnerIds);
-    this.opts.onQueueChange?.(this.pendingReason);
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      const next = this.pendingReason ?? reason;
-      const nextRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
-      this.pendingReason = null;
-      this.pendingRunnerIds = null;
-      this.opts.onQueueChange?.(null);
-      void this.execute(next, nextRunnerIds);
-    }, this.opts.debounceMs);
+    this.appendPendingEntry(reason, runnerIds);
+    this.opts.onQueueChange?.(this.pendingEntries[this.pendingEntries.length - 1]!.reason);
+    this.armDebounceTimer();
   }
 
-  private async execute(reason: string, runnerIds: string[] | null): Promise<void> {
+  private async execute(
+    reason: string,
+    runnerIds: string[] | null,
+    meta: CoalescedSyncRunMeta,
+  ): Promise<void> {
     if (this.disposed) return;
     this.inFlight = true;
+    this.inFlightTargeted = Boolean(runnerIds && runnerIds.length > 0);
     try {
-      await this.opts.run(reason, runnerIds);
+      await this.opts.run(reason, runnerIds, meta);
     } finally {
       this.inFlight = false;
-      if (!this.disposed && this.pendingReason !== null) {
-        const followUp = this.pendingReason;
-        const followUpRunnerIds = this.pendingRunnerIds ? [...this.pendingRunnerIds] : null;
-        this.pendingReason = null;
-        this.pendingRunnerIds = null;
-        this.opts.onQueueChange?.(null);
-        // Schedule trailing follow-up on next debounce window so rapid post-sync bursts also merge.
-        this.request(followUp, false, followUpRunnerIds);
-      }
+      this.inFlightTargeted = false;
+      this.flushPendingIfIdle();
     }
   }
 
@@ -362,28 +574,72 @@ export class CoalescedSyncScheduler {
    * broader direct sync (such as Show Older or manual force refresh) starts outside the scheduler.
    */
   absorbPendingTargeted(): boolean {
-    if (this.disposed || this.pendingReason === null || this.pendingRunnerIds === null) {
+    if (
+      this.disposed ||
+      this.pendingEntries.length === 0 ||
+      this.pendingEntries.some((entry) => entry.runnerIds === null)
+    ) {
       return false;
     }
-    const absorbed = this.pendingReason;
+    const absorbed = this.pendingEntries[this.pendingEntries.length - 1]!.reason;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    this.pendingReason = null;
-    this.pendingRunnerIds = null;
+    this.pendingEntries = [];
     this.opts.onCoalesced?.(absorbed);
     this.opts.onQueueChange?.(null);
     return true;
   }
 
+  /**
+   * Removes any pending `event:link-closed` reconnect target for `deviceId` when a permanent
+   * `link-close` arrives before dispatch, recomputing reason, runner scope, and dispatch guards
+   * from the surviving pending entries.
+   */
+  cancelPendingLinkClosedForRunner(deviceId: string): boolean {
+    if (this.disposed || this.pendingEntries.length === 0) {
+      return false;
+    }
+    const prevReason = this.pendingEntries[this.pendingEntries.length - 1]!.reason;
+    let removed = false;
+    const nextEntries: PendingSyncEntry[] = [];
+    for (const entry of this.pendingEntries) {
+      if (entry.reason === 'event:link-closed' && entry.runnerIds !== null) {
+        const filtered = entry.runnerIds.filter((id) => id !== deviceId);
+        if (filtered.length !== entry.runnerIds.length) {
+          removed = true;
+          if (filtered.length > 0) {
+            nextEntries.push({ reason: entry.reason, runnerIds: filtered });
+          }
+          continue;
+        }
+      }
+      nextEntries.push(entry);
+    }
+    if (!removed) return false;
+    this.pendingEntries = nextEntries;
+    if (this.pendingEntries.length === 0) {
+      if (this.timer) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+      this.opts.onQueueChange?.(null);
+    } else {
+      const nextReason = this.pendingEntries[this.pendingEntries.length - 1]!.reason;
+      if (nextReason !== prevReason) {
+        this.opts.onQueueChange?.(nextReason);
+      }
+    }
+    return true;
+  }
+
   dispose(): void {
     this.disposed = true;
+    this.pendingEntries = [];
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    this.pendingReason = null;
-    this.pendingRunnerIds = null;
   }
 }

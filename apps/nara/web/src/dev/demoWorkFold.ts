@@ -75,7 +75,7 @@ const FINISHED_PHASES: Phase[] = [
       edit('apps/nara/web/src/providerUsageStore.ts'),
       edit('apps/nara/web/src/providerUsageStore.test.ts'),
       bash('pnpm --filter @cindy/nara test', '624 passed'),
-      ['browser', { action: 'open', url: 'http://127.0.0.1:5173/settings/usage?demo=1' }, 'opened'],
+      ['browser', { action: 'open', url: 'http://127.0.0.1:5173/usage?demo=1' }, 'opened'],
     ],
   },
   {
@@ -237,7 +237,7 @@ const DEMO_PRS: DemoPr[] = [
     title: 'feat(nara): show provider quotas and usage in settings',
     branch: 'feat/nara-provider-usage',
     seenMinutesAgo: 4,
-    status: { checks: checks(5, 9), unresolvedCount: 3, mergeState: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' },
+    status: { checks: checks(5, 9), unresolvedCount: 3, commentCount: 11, mergeState: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' },
     later: [
       [2, { checks: checks(9, 4, 1), unresolvedCount: 3 }],
       [5, { status: 'merged', checks: checks(13, 0, 0, 1), unresolvedCount: 0 }],
@@ -255,7 +255,7 @@ const DEMO_PRS: DemoPr[] = [
     title: 'feat(nara): 任务行悬停信息卡片与一键归档',
     branch: 'feat/nara-thread-hover-card',
     seenMinutesAgo: 15,
-    status: { checks: checks(3, 0), unresolvedCount: 2, mergeState: 'BLOCKED', reviewDecision: 'CHANGES_REQUESTED' },
+    status: { checks: checks(3, 0), unresolvedCount: 2, commentCount: 6, mergeState: 'BLOCKED', reviewDecision: 'CHANGES_REQUESTED' },
     later: [[1, { unresolvedCount: 0, mergeState: 'CLEAN', reviewDecision: 'APPROVED' }]],
   },
   {
@@ -315,4 +315,80 @@ export function demoThreadPrEntries(sessionId: string, read: number, now: number
     } as SessionPrRef;
     return { ref, status };
   });
+}
+
+const DEMO_CHECK_NAMES: Array<[workflow: string, job: string]> = [
+  ['nara-ci', 'nara-ci'],
+  ['', 'Greptile Review'],
+  ['CI', 'check'],
+  ['CodeQL', 'Analyze (javascript-typescript)'],
+  ['CodeQL', 'Analyze (actions)'],
+  ['Code scanning results', 'CodeQL'],
+  ['CI', 'typecheck'],
+  ['CI', 'unit (1/4)'],
+  ['CI', 'unit (2/4)'],
+  ['CI', 'unit (3/4)'],
+  ['CI', 'unit (4/4)'],
+  ['CI', 'test-hygiene'],
+  ['', 'DCO'],
+  ['CI', 'i18n'],
+];
+
+/**
+ * What the computer would answer for one kind of a demo request's details, shaped like GitHub's
+ * own rows and matching the counts the card shows at this read.
+ */
+export function demoPrDetailAnswer(prNumber: number, kind: string, read: number, now: number): unknown {
+  const pr = DEMO_PRS.find((item) => item.number === prNumber);
+  if (!pr) return { ok: false, errorCode: 'not-found' };
+  const status = (pr.later ?? []).reduce<Partial<OkStatus>>(
+    (acc, [fromRead, change]) => (read >= fromRead ? { ...acc, ...change } : acc),
+    pr.status,
+  );
+  const repo = 'https://github.com/xdanger/cindy';
+  if (kind === 'checks') {
+    const counts = status.checks ?? checks(0, 0);
+    const states = [
+      ...Array<string>(counts.failed).fill('FAILURE'),
+      ...Array.from({ length: counts.pending }, (_, index) => (index * 2 < counts.pending ? 'IN_PROGRESS' : 'QUEUED')),
+      ...Array<string>(counts.passed).fill('SUCCESS'),
+      ...Array<string>(counts.skipped).fill('SKIPPED'),
+    ];
+    return {
+      ok: true,
+      items: states.map((state, index) => {
+        const [workflow, job] = DEMO_CHECK_NAMES[index % DEMO_CHECK_NAMES.length]!;
+        const done = state !== 'IN_PROGRESS' && state !== 'QUEUED';
+        const startedAt = now - (4 * 60_000 + index * 23_000);
+        return {
+          __typename: 'CheckRun',
+          id: `demo-check-${prNumber}-${index}`,
+          databaseId: prNumber * 100 + index,
+          name: job,
+          status: done ? 'COMPLETED' : state,
+          conclusion: done ? state : null,
+          startedAt: state === 'QUEUED' ? null : new Date(startedAt).toISOString(),
+          completedAt: done ? new Date(startedAt + 38_000 + index * 17_000).toISOString() : null,
+          detailsUrl: workflow ? `${repo}/actions/runs/${prNumber}${index}` : 'https://example.invalid/review',
+          checkSuite: { id: `demo-suite-${index}`, workflowRun: workflow ? { workflow: { name: workflow } } : null },
+        };
+      }),
+    };
+  }
+  if (kind === 'reviews') {
+    const verdict = status.reviewDecision === 'APPROVED' || status.reviewDecision === 'CHANGES_REQUESTED';
+    return {
+      ok: true,
+      items: [
+        { id: 'r0', state: 'COMMENTED', submittedAt: new Date(now - 50 * 60_000).toISOString(), author: { login: 'greptile-apps' } },
+        ...(verdict
+          ? [
+              { id: 'r1', state: status.reviewDecision, submittedAt: new Date(now - 20 * 60_000).toISOString(), author: { login: 'mia-chen' } },
+              { id: 'r2', state: 'APPROVED', submittedAt: new Date(now - 30 * 60_000).toISOString(), author: { login: 'kenji' } },
+            ]
+          : []),
+      ],
+    };
+  }
+  return { ok: false, errorCode: 'INVALID_KIND' };
 }

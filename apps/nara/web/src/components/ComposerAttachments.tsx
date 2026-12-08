@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import {
   AlertCircle,
   Check,
@@ -35,11 +42,20 @@ import {
 } from '../desktopMedia';
 import { useI18n, type MessageKey } from '../i18n';
 import {
+  mediaSizeKey,
+  mediaStripScrollTarget,
+  mediaTileHeight,
+  recallMediaSize,
+  rememberMediaSize,
+  resolveMediaTileGeometry,
+} from '../messageMedia';
+import {
   formatMediaUploadError,
   isTransientAgentNetMediaError,
   sentMediaPreviewCache,
 } from '../net/browserMedia';
 import type { TranscriptUserFile, TranscriptUserImage } from '../transcriptModel';
+import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 import {
   DesktopFileDownloadButton,
   useRemoteDesktopImage,
@@ -1182,17 +1198,25 @@ function RemoteImageThumb({
   mediaContext,
   visible,
   cacheScope,
+  tileHeight,
   onOpen,
 }: {
   image: TranscriptUserImage;
   mediaContext: DesktopMediaContext;
   visible: boolean;
   cacheScope?: string;
+  tileHeight: number;
   onOpen: (target: LightboxImageTarget) => void;
 }) {
   const { t } = useI18n();
   const hostRef = useRef<HTMLSpanElement | null>(null);
   const { executorId, executorOnline } = mediaContext;
+  const sizeKey = mediaSizeKey({ sha256: image.sha256, url: image.url, executorId, scope: cacheScope });
+  // A size seen before only shapes the tile; whether this image is on screen is tracked on its own.
+  const [recalledSize] = useState(() => recallMediaSize(sizeKey));
+  const [naturalSize, setNaturalSize] = useState(recalledSize);
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  const geometry = resolveMediaTileGeometry(naturalSize, tileHeight);
 
   const sentCached = sentMediaPreviewCache.lookup(image.url, image.sha256);
   const target = resolveDesktopMediaTarget(image.url, mediaContext, { kindHint: 'image' });
@@ -1233,7 +1257,7 @@ function RemoteImageThumb({
   // Unverified out-of-workdir or non-image local paths require an explicit user click.
   if (!sentCached && target.kind === 'desktop-image' && !target.autoPreview) {
     return (
-      <span ref={hostRef} className="nara-msg-image-slot">
+      <span ref={hostRef} className="nara-msg-image-slot is-placeholder">
         <button
           type="button"
           className="nara-msg-attach-chip is-downloadable"
@@ -1251,7 +1275,7 @@ function RemoteImageThumb({
           title={executorOnline ? image.name : `${image.name} — ${t('composer.attachOffline')}`}
           aria-label={image.name}
         >
-          <ImageIcon size={13} aria-hidden="true" />
+          <ImageIcon size={16} strokeWidth={1.7} aria-hidden="true" />
           <span className="nara-msg-attach-chip-name">{image.name}</span>
         </button>
       </span>
@@ -1261,9 +1285,9 @@ function RemoteImageThumb({
   if (failed || (!autoPreview && !fullSourceUrl)) {
     if (!previewUrl) {
       return (
-        <span ref={hostRef} className="nara-msg-image-slot">
+        <span ref={hostRef} className="nara-msg-image-slot is-placeholder">
           <span className="nara-msg-attach-chip is-fallback" title={image.name}>
-            <ImageIcon size={13} aria-hidden="true" />
+            <ImageIcon size={16} strokeWidth={1.7} aria-hidden="true" />
             <span className="nara-msg-attach-chip-name">{image.name}</span>
           </span>
         </span>
@@ -1272,7 +1296,7 @@ function RemoteImageThumb({
     const canOpenOriginal = Boolean(fullSourceUrl && (isDirectOrLocal || executorOnline));
     if (canOpenOriginal && fullSourceUrl) {
       return (
-        <span ref={hostRef} className="nara-msg-image-slot">
+        <span ref={hostRef} className="nara-msg-image-slot is-placeholder">
           <button
             type="button"
             className="nara-msg-attach-chip is-fallback is-downloadable"
@@ -1289,7 +1313,7 @@ function RemoteImageThumb({
             title={image.name}
             aria-label={image.name}
           >
-            <ImageIcon size={13} aria-hidden="true" />
+            <ImageIcon size={16} strokeWidth={1.7} aria-hidden="true" />
             <span className="nara-msg-attach-chip-name">{image.name}</span>
           </button>
           <button
@@ -1305,7 +1329,7 @@ function RemoteImageThumb({
       );
     }
     return (
-      <span ref={hostRef} className="nara-msg-image-slot">
+      <span ref={hostRef} className="nara-msg-image-slot is-placeholder">
         <button
           type="button"
           className="nara-msg-attach-chip is-fallback is-retryable"
@@ -1313,7 +1337,7 @@ function RemoteImageThumb({
           title={`${image.name} — ${t('composer.attachRetry')}`}
           aria-label={`${image.name} — ${t('composer.attachRetry')}`}
         >
-          <ImageIcon size={13} aria-hidden="true" />
+          <ImageIcon size={16} strokeWidth={1.7} aria-hidden="true" />
           <span className="nara-msg-attach-chip-name">{image.name}</span>
           <RotateCw size={11.5} className="nara-msg-attach-chip-retry" aria-hidden="true" />
         </button>
@@ -1321,11 +1345,19 @@ function RemoteImageThumb({
     );
   }
 
+  // Still on its way: either the bytes are being fetched or the browser has yet to decode them.
+  // A preview taken back (its bytes released while the device is away) is no longer on screen.
+  const loaded = resolvedUrl !== null && loadedUrl === resolvedUrl;
+  const pending = !loaded && (Boolean(resolvedUrl) || executorOnline);
   return (
-    <span ref={hostRef} className="nara-msg-image-slot">
+    <span
+      ref={hostRef}
+      className="nara-msg-image-slot"
+      style={{ '--nara-media-ratio': String(Number(geometry.ratio.toFixed(4))) } as CSSProperties}
+    >
       <button
         type="button"
-        className={`nara-msg-image-btn ${resolvedUrl ? '' : 'is-loading'}`}
+        className={`nara-msg-image-btn ${resolvedUrl ? '' : 'is-loading'} ${pending ? 'is-pending' : ''} ${loaded ? 'is-ready' : ''} ${recalledSize ? 'is-recalled' : ''} ${geometry.fit === 'natural' ? 'is-natural' : ''} ${geometry.anchor === 'top' ? 'is-top' : ''}`}
         disabled={!resolvedUrl && !executorOnline}
         onClick={() =>
           onOpen({
@@ -1341,27 +1373,93 @@ function RemoteImageThumb({
         title={image.name}
         aria-label={image.name}
       >
-        {resolvedUrl ? (
+        {resolvedUrl && (
           <img
             src={resolvedUrl}
             alt={image.name}
             className="nara-msg-image-img"
             loading="lazy"
+            onLoad={(event) => {
+              const size = {
+                width: event.currentTarget.naturalWidth,
+                height: event.currentTarget.naturalHeight,
+              };
+              rememberMediaSize(sizeKey, size);
+              setNaturalSize(size);
+              setLoadedUrl(resolvedUrl);
+            }}
             onError={markFailed}
           />
-        ) : executorOnline ? (
-          <span className="nara-msg-image-skeleton" aria-label={t('composer.imageLoading')}>
-            <span className="nara-spin" aria-hidden="true">
-              <Loader2 size={14} />
-            </span>
-          </span>
-        ) : (
-          <span className="nara-msg-image-skeleton" aria-hidden="true">
-            <ImageIcon size={15} />
-          </span>
         )}
+        {!loaded &&
+          (pending ? (
+            <span className="nara-msg-image-skeleton" role="status" aria-label={t('composer.imageLoading')}>
+              <ImageIcon size={16} strokeWidth={1.7} aria-hidden="true" />
+            </span>
+          ) : (
+            <span className="nara-msg-image-skeleton" aria-hidden="true">
+              <ImageIcon size={16} strokeWidth={1.7} />
+            </span>
+          ))}
       </button>
     </span>
+  );
+}
+
+/** One row of equal-height tiles: they narrow to fit, and scroll sideways only past that. */
+function MessageMediaStrip({
+  images,
+  mediaContext,
+  visible,
+  cacheScope,
+  onOpen,
+}: {
+  images: readonly TranscriptUserImage[];
+  mediaContext: DesktopMediaContext;
+  visible: boolean;
+  cacheScope?: string;
+  onOpen: (target: LightboxImageTarget) => void;
+}) {
+  const { t } = useI18n();
+  const tileHeight = mediaTileHeight(images.length);
+  const strip = useHorizontalScrollStrip<HTMLDivElement>(String(images.length), { wheel: false });
+  // A row that scrolls is a tab stop of its own: its tiles may all be names that cannot take focus,
+  // and then the arrow keys are the only way to reach the ones past the edge.
+  const scrollable = strip.edges.left || strip.edges.right;
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const row = event.currentTarget;
+    const left = mediaStripScrollTarget(event.key, row);
+    if (left === null) return;
+    event.preventDefault();
+    const still =
+      event.repeat || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    row.scrollTo({ left, behavior: still ? 'auto' : 'smooth' });
+  };
+  return (
+    <div
+      ref={strip.ref}
+      onScroll={strip.onScroll}
+      role={scrollable ? 'group' : undefined}
+      aria-label={scrollable ? t('composer.imageStrip') : undefined}
+      tabIndex={scrollable ? 0 : undefined}
+      onKeyDown={scrollable ? onKeyDown : undefined}
+      className={`nara-msg-media-strip ${strip.edgeClassName}`}
+      style={{ '--nara-media-h': `${tileHeight}px` } as CSSProperties}
+    >
+      {images.map((img, idx) => (
+        <RemoteImageThumb
+          key={`${img.url}-${idx}`}
+          image={img}
+          mediaContext={mediaContext}
+          visible={visible}
+          cacheScope={cacheScope}
+          tileHeight={tileHeight}
+          onOpen={onOpen}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -1407,18 +1505,13 @@ export function UserMessageAttachments({
   return (
     <div className="nara-msg-attachments">
       {hasImages && (
-        <div className="nara-msg-images-grid">
-          {images!.map((img, idx) => (
-            <RemoteImageThumb
-              key={`${img.url}-${idx}`}
-              image={img}
-              mediaContext={mediaContext}
-              visible={visible}
-              cacheScope={cacheScope}
-              onOpen={onPreviewImage}
-            />
-          ))}
-        </div>
+        <MessageMediaStrip
+          images={images!}
+          mediaContext={mediaContext}
+          visible={visible}
+          cacheScope={cacheScope}
+          onOpen={onPreviewImage}
+        />
       )}
       {hasFiles && (
         <div className="nara-msg-files-row">

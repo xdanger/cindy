@@ -44,6 +44,14 @@ const FALLBACK_RUNTIME_MESSAGES: Partial<Record<MessageKey, string>> = {
   'runtime.errEmptyMessage': 'Message cannot be empty.',
   'runtime.errNotSignedIn': 'Not signed in.',
   'runtime.errControllerNotStarted': 'Remote client is not ready yet. Sign in first.',
+  'runtime.errWorkdirInvalid':
+    'The remote project path is invalid. Choose the project directory again.',
+  'runtime.errWorkdirNotFound':
+    'The remote project directory does not exist. Choose it again.',
+  'runtime.errWorkdirNotDirectory':
+    'The remote project path is not a folder. Choose a project directory.',
+  'runtime.errWorkdirUnavailable':
+    'The remote project directory is unavailable. Reconnect the network drive and try again.',
 };
 
 export function registerRuntimeI18nBridge(bridge: RuntimeI18nBridge): void {

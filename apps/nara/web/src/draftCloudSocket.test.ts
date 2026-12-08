@@ -182,24 +182,83 @@ class MemorySql {
   }
 }
 
+interface PairedClientEndpoint {
+  server: DraftSyncWebSocket;
+  attachClient(handlers: {
+    onMessage: (text: string) => void;
+    onServerClose: (code: number, reason: string) => void;
+  }): {
+    closedByServer: { code: number; reason: string } | null;
+    queued: string[];
+  };
+}
+
 function createLiveDoCluster(nowFn: () => number) {
   const sql = new MemorySql();
   const r2Store = new Map<string, Uint8Array>();
   const serverSockets = new Set<DraftSyncWebSocket>();
   const waitUntilPromises: Promise<unknown>[] = [];
   let alarmAt: number | null = null;
-  const pendingPairQueue: Array<{ client: DraftCloudWebSocketLike; server: DraftSyncWebSocket }> = [];
 
   const origPair = (globalThis as { WebSocketPair?: unknown }).WebSocketPair;
   const origResp = globalThis.Response;
   (globalThis as { WebSocketPair?: unknown }).WebSocketPair = class {
-    0: DraftCloudWebSocketLike;
+    0: PairedClientEndpoint;
     1: DraftSyncWebSocket;
     constructor() {
-      const next = pendingPairQueue.shift();
-      if (!next) throw new Error('Unexpected WebSocketPair allocation');
-      this[0] = next.client;
-      this[1] = next.server;
+      let attachment: unknown = null;
+      const queuedFromServer: string[] = [];
+      let closedByServer: { code: number; reason: string } | null = null;
+      let attachedHandlers: {
+        onMessage: (text: string) => void;
+        onServerClose: (code: number, reason: string) => void;
+      } | null = null;
+
+      const server: DraftSyncWebSocket = {
+        send(msg) {
+          const text =
+            typeof msg === 'string'
+              ? msg
+              : new TextDecoder().decode(
+                  msg instanceof ArrayBuffer
+                    ? new Uint8Array(msg)
+                    : new Uint8Array(msg.buffer, msg.byteOffset, msg.byteLength),
+                );
+          if (attachedHandlers) {
+            attachedHandlers.onMessage(text);
+          } else {
+            queuedFromServer.push(text);
+          }
+        },
+        close(code, reason) {
+          serverSockets.delete(server);
+          const closeInfo = { code: code ?? 1000, reason: reason ?? '' };
+          if (!closedByServer) {
+            closedByServer = closeInfo;
+          }
+          attachedHandlers?.onServerClose(closeInfo.code, closeInfo.reason);
+        },
+        serializeAttachment(a) {
+          attachment = structuredClone(a);
+        },
+        deserializeAttachment() {
+          return attachment ? structuredClone(attachment) : null;
+        },
+      };
+
+      const client: PairedClientEndpoint = {
+        server,
+        attachClient(handlers) {
+          attachedHandlers = handlers;
+          return {
+            closedByServer,
+            queued: queuedFromServer.splice(0),
+          };
+        },
+      };
+
+      this[0] = client;
+      this[1] = server;
     }
   };
   globalThis.Response = class PatchedResp extends origResp {
@@ -207,6 +266,10 @@ function createLiveDoCluster(nowFn: () => number) {
       if (init?.status === 101) {
         super(null, { ...init, status: 200 });
         Object.defineProperty(this, 'status', { value: 101 });
+        const ws = (init as { webSocket?: unknown }).webSocket;
+        if (ws !== undefined) {
+          Object.defineProperty(this, 'webSocket', { value: ws });
+        }
         return;
       }
       super(body, init);
@@ -327,8 +390,8 @@ function createLiveDoCluster(nowFn: () => number) {
 
     const webSocketFactory = (wsUrl: string): DraftCloudWebSocketLike => {
       let readyState = 0;
+      let closedBeforeOpen = false;
       let serverSide: DraftSyncWebSocket | null = null;
-      const queuedFromServer: string[] = [];
 
       const clientSocket: DraftCloudWebSocketLike = {
         get readyState() {
@@ -344,6 +407,9 @@ function createLiveDoCluster(nowFn: () => number) {
         },
         close(code?: number, reason?: string) {
           if (readyState === 3) return;
+          if (readyState === 0) {
+            closedBeforeOpen = true;
+          }
           readyState = 3;
           if (serverSide) {
             serverSockets.delete(serverSide);
@@ -353,47 +419,7 @@ function createLiveDoCluster(nowFn: () => number) {
         },
       };
 
-      const deliverToClient = (text: string) => {
-        if (readyState === 1) {
-          queueMicrotask(() => {
-            if (readyState === 1) clientSocket.onmessage?.({ data: text });
-          });
-        } else if (readyState === 0) {
-          queuedFromServer.push(text);
-        }
-      };
-
       const httpUrl = wsUrl.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
-      let attachment: unknown = null;
-      const srv: DraftSyncWebSocket = {
-        send(msg) {
-          const text =
-            typeof msg === 'string'
-              ? msg
-              : new TextDecoder().decode(
-                  msg instanceof ArrayBuffer
-                    ? new Uint8Array(msg)
-                    : new Uint8Array(msg.buffer, msg.byteOffset, msg.byteLength),
-                );
-          deliverToClient(text);
-        },
-        close(code, reason) {
-          serverSockets.delete(srv);
-          if (readyState !== 3) {
-            readyState = 3;
-            clientSocket.onclose?.({ code: code ?? 1000, reason: reason ?? '' });
-          }
-        },
-        serializeAttachment(a) {
-          attachment = structuredClone(a);
-        },
-        deserializeAttachment() {
-          return attachment ? structuredClone(attachment) : null;
-        },
-      };
-
-      pendingPairQueue.push({ client: clientSocket, server: srv });
-
       const cookieHeader = [...cookies.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
       void handleProxyRequest(
         new Request(httpUrl, {
@@ -411,21 +437,50 @@ function createLiveDoCluster(nowFn: () => number) {
         limiter,
       )
         .then((res) => {
-          if (res.status === 101) {
-            serverSide = srv;
+          const endpoint = (res as unknown as { webSocket?: PairedClientEndpoint }).webSocket;
+          if (res.status === 101 && endpoint) {
+            if (closedBeforeOpen || readyState === 3) {
+              serverSockets.delete(endpoint.server);
+              void hub.webSocketClose(endpoint.server, 1000, 'Closed before open');
+              return;
+            }
+            serverSide = endpoint.server;
+            const { closedByServer, queued } = endpoint.attachClient({
+              onMessage(text) {
+                if (readyState === 1) {
+                  queueMicrotask(() => {
+                    if (readyState === 1) clientSocket.onmessage?.({ data: text });
+                  });
+                }
+              },
+              onServerClose(code, reason) {
+                if (readyState !== 3) {
+                  readyState = 3;
+                  clientSocket.onclose?.({ code, reason });
+                }
+              },
+            });
+            if (closedByServer) {
+              readyState = 3;
+              clientSocket.onclose?.(closedByServer);
+              return;
+            }
             readyState = 1;
             clientSocket.onopen?.({});
-            for (const queued of queuedFromServer.splice(0)) {
-              clientSocket.onmessage?.({ data: queued });
+            for (const queuedMsg of queued) {
+              if (readyState !== 1) break;
+              clientSocket.onmessage?.({ data: queuedMsg });
             }
-          } else {
+          } else if (readyState !== 3) {
             readyState = 3;
             clientSocket.onclose?.({ code: 1006, reason: `HTTP ${res.status}` });
           }
         })
         .catch(() => {
-          readyState = 3;
-          clientSocket.onclose?.({ code: 1006 });
+          if (readyState !== 3) {
+            readyState = 3;
+            clientSocket.onclose?.({ code: 1006 });
+          }
         });
 
       return clientSocket;
@@ -434,6 +489,7 @@ function createLiveDoCluster(nowFn: () => number) {
     return { fetchFn, webSocketFactory };
   };
 
+  let disposed = false;
   return {
     hub,
     bucket,
@@ -441,6 +497,8 @@ function createLiveDoCluster(nowFn: () => number) {
     serverSockets,
     createBrowserTransport,
     dispose() {
+      if (disposed) return;
+      disposed = true;
       (globalThis as { WebSocketPair?: unknown }).WebSocketPair = origPair;
       globalThis.Response = origResp;
     },
@@ -1082,6 +1140,7 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
     let serverNow = Date.UTC(2026, 11, 1, 16, 0, 0);
     let holdNewThreadDelete = false;
     let releaseNewThreadDelete: (() => void) | null = null;
+    let onNewThreadDeleteHeld: (() => void) | null = null;
     const cluster = createLiveDoCluster(() => serverNow);
     const scope = 'cn:u1:org1';
     const threadScope = 'cn:u1';
@@ -1094,6 +1153,7 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
     // Browser A (Leader + Follower) at normal clock `serverNow`
     let holdFirstRapidThreadAck = false;
     let heldRapidThreadAck: (() => void) | null = null;
+    let onRapidThreadAckHeld: (() => void) | null = null;
     const transA = cluster.createBrowserTransport();
     const wrappedWsFactoryA = (url: string): DraftCloudWebSocketLike => {
       const inner = transA.webSocketFactory(url);
@@ -1120,6 +1180,8 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
                 if (frame.type === 'ack' && frame.kind === 'thread' && frame.threadId === 't-rapid') {
                   holdFirstRapidThreadAck = false;
                   heldRapidThreadAck = () => userOnMessage?.(ev);
+                  onRapidThreadAckHeld?.();
+                  onRapidThreadAckHeld = null;
                   return;
                 }
               } catch {
@@ -1160,6 +1222,8 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
         holdNewThreadDelete = false;
         await new Promise<void>((resolve) => {
           releaseNewThreadDelete = resolve;
+          onNewThreadDeleteHeld?.();
+          onNewThreadDeleteHeld = null;
         });
       }
       return transA.fetchFn(input, init);
@@ -1229,7 +1293,17 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
       threadSendDebounceMs: 10,
       now: () => serverNow + 120_000,
     });
-    disposables.push(sockA, sockB, ntALeader, ntAFollower, tdALeader, ntB, tdB);
+    const firstClusterDisposables = [
+      sockA,
+      sockB,
+      ntALeader,
+      ntAFollower,
+      tdALeader,
+      ntB,
+      tdB,
+      cluster,
+    ];
+    disposables.push(...firstClusterDisposables);
 
     sockA.setSession({ scope, threadScope, region: 'cn', isLeader: true });
     sockB.setSession({ scope, threadScope, region: 'cn', isLeader: true });
@@ -1242,14 +1316,20 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
     ntALeader.updateDraft(scope, { prompt: 'Old prompt before submit' });
     await vi.waitFor(() => {
       expect(ntB.getDraft(scope).prompt).toBe('Old prompt before submit');
+      expect(ntB.getDraft(scope).serverRev).toBeGreaterThan(0);
+      expect(ntALeader.getDraft(scope).dirty).toBe(false);
       expect(ntAFollower.getDraft(scope).serverRev).toBeGreaterThan(0);
     });
 
     // 1. Follower submits/clears (firing HTTP DELETE), user immediately reopens New Thread and types
     //    within the debounce window before the HTTP DELETE reaches the DO (server arrival time is later than typing time).
     holdNewThreadDelete = true;
+    const deleteHeld = new Promise<void>((resolve) => {
+      onNewThreadDeleteHeld = resolve;
+    });
     ntAFollower.clearDraft(scope);
-    await vi.waitFor(() => expect(releaseNewThreadDelete).not.toBeNull());
+    await deleteHeld;
+    expect(releaseNewThreadDelete).not.toBeNull();
 
     serverNow += 50;
     ntAFollower.updateDraft(scope, { prompt: 'Brand new prompt' });
@@ -1310,8 +1390,12 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
     });
 
     holdFirstRapidThreadAck = true;
+    const rapidAckHeld = new Promise<void>((resolve) => {
+      onRapidThreadAckHeld = resolve;
+    });
     tdALeader.updateDraft(threadScope, 't-rapid', { text: 'h' });
-    await vi.waitFor(() => expect(heldRapidThreadAck).not.toBeNull());
+    await rapidAckHeld;
+    expect(heldRapidThreadAck).not.toBeNull();
     // Type a second overlapping edit while the first ACK is still in flight
     tdALeader.updateDraft(threadScope, 't-rapid', { text: 'hello world' });
     heldRapidThreadAck!();
@@ -1334,6 +1418,11 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
     });
     expect(tdALeader.getDraft(threadScope, 't-late-ack').text).toBe('Newer local text');
     expect(tdALeader.getDraft(threadScope, 't-late-ack').dirty).toBe(true);
+
+    // Tear down the first cluster before creating the second so patched globals restore cleanly.
+    for (const d of firstClusterDisposables) d.dispose();
+    disposables.splice(0, disposables.length);
+    localStorage.clear();
 
     // 5. Concurrent equal rev/updatedAt thread edits across two browsers converge via senderTabId tie-break
     //    even after the winning browser refreshes baseServerSeq from the losing browser's broadcast before dispatch.
@@ -1388,7 +1477,7 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
       threadSendDebounceMs: 40,
       now: () => tieNow,
     });
-    disposables.push(tieSockA, tieNtA, tieTdA, tieSockB, tieNtB, tieTdB);
+    disposables.push(tieSockA, tieNtA, tieTdA, tieSockB, tieNtB, tieTdB, tieCluster);
     tieSockA.setSession({ scope, threadScope, region: 'cn', isLeader: true });
     tieSockB.setSession({ scope, threadScope, region: 'cn', isLeader: true });
     await vi.waitFor(() => {
@@ -1397,8 +1486,13 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
     });
 
     // Both edit t-tie-live at the exact same timestamp (tieNow) and same rev (1); 'tab-b' > 'tab-a'
-    tieTdA.updateDraft(threadScope, 't-tie-live', { text: 'from-tab-a' });
-    tieTdB.updateDraft(threadScope, 't-tie-live', { text: 'from-tab-b' });
+    // Clear the shared test localStorage rev floor between calls to simulate two independent browsers.
+    localStorage.clear();
+    const draftA = tieTdA.updateDraft(threadScope, 't-tie-live', { text: 'from-tab-a' });
+    localStorage.clear();
+    const draftB = tieTdB.updateDraft(threadScope, 't-tie-live', { text: 'from-tab-b' });
+    expect(draftA.rev).toBe(1);
+    expect(draftB.rev).toBe(1);
     await vi.waitFor(
       () => {
         expect(tieTdA.getDraft(threadScope, 't-tie-live').text).toBe('from-tab-b');
@@ -1407,5 +1501,225 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
       },
       { timeout: 3_000 },
     );
+  });
+
+  // Basis: Blackholed `/proxy/ws-ticket` fetches or half-open WebSocket upgrades on weak networks
+  // previously left `DraftCloudSocket` stuck in `connecting = true` forever and triggered spurious
+  // `forceRefresh` OAuth calls on timeout.
+  // Coverage gap: Prior DraftCloudSocket tests never exercised ticket timeout, connect timeout, or
+  // close-time abort of an in-flight ticket fetch.
+  // Minimal failing input: fetch hangs until aborted, then WebSocket stays CONNECTING past timeout.
+  // Tier: unit
+  it('recovers from hanging ws-ticket and WebSocket connect timeouts without forcing OAuth refresh', async () => {
+    vi.useFakeTimers();
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const scope = 'cn:u-timeout';
+      const threadScope = 'cn:u-timeout:thread';
+      const ntStore = new NewThreadDraftStore({
+        tabId: 'tab-timeout',
+        channelName: 'nt-timeout-test',
+        disableIndexedDb: true,
+      });
+      const tdStore = new ThreadDraftSyncStore({
+        tabId: 'tab-timeout',
+        channelName: 'td-timeout-test',
+      });
+      const refreshFlags: boolean[] = [];
+      const authProvider = async (opts?: { forceRefresh?: boolean }) => {
+        refreshFlags.push(Boolean(opts?.forceRefresh));
+        return {
+          token: 'tok-timeout',
+          region: 'cn' as const,
+          accountScope: scope,
+        };
+      };
+
+      let fetchCall = 0;
+      const abortedSignals: boolean[] = [];
+      const fetchFn = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+        fetchCall += 1;
+        if (fetchCall === 1) {
+          // First attempt hangs until wsTicketTimeoutMs aborts it.
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                abortedSignals.push(true);
+                reject(new DOMException('Aborted', 'AbortError'));
+              },
+              { once: true },
+            );
+          });
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true, ticketId: `ticket-${fetchCall}` }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      }) as unknown as typeof fetch;
+
+      const createdSockets: Array<{
+        ws: DraftCloudWebSocketLike & { readyState: number };
+        closedWith: Array<{ code?: number; reason?: string }>;
+      }> = [];
+      const webSocketFactory = vi.fn((_url: string): DraftCloudWebSocketLike => {
+        const closedWith: Array<{ code?: number; reason?: string }> = [];
+        const ws: DraftCloudWebSocketLike & { readyState: number } = {
+          readyState: 0,
+          onopen: null,
+          onmessage: null,
+          onclose: null,
+          onerror: null,
+          send: vi.fn(),
+          close: vi.fn((code?: number, reason?: string) => {
+            closedWith.push({ code, reason });
+          }),
+        };
+        createdSockets.push({ ws, closedWith });
+        return ws;
+      });
+
+      const sock = new DraftCloudSocket({
+        clientId: 'client-timeout',
+        newThreadStore: ntStore,
+        threadStore: tdStore,
+        authProvider,
+        fetchFn,
+        webSocketFactory,
+        wsTicketTimeoutMs: 500,
+        wsConnectTimeoutMs: 800,
+      });
+      disposables.push(sock, ntStore, tdStore);
+
+      sock.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(abortedSignals).toEqual([true]);
+      // Ticket timeout must NOT force an OAuth refresh.
+      expect(refreshFlags).toEqual([false]);
+      expect(createdSockets).toHaveLength(0);
+
+      // Reconnect timer fires at exact 1000ms (zero jitter) and opens socket #1, which hangs in CONNECTING.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(createdSockets).toHaveLength(1);
+      expect(refreshFlags).toEqual([false, false]);
+
+      // Connect timeout fires at 800ms, closes socket #1 with 4008, and schedules reconnect without forceRefresh.
+      await vi.advanceTimersByTimeAsync(800);
+      expect(createdSockets[0]!.closedWith).toEqual([{ code: 4008, reason: 'Connect timeout' }]);
+
+      // Next reconnect fires at exact 2000ms (zero jitter) and opens socket #2 with full connect budget left.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(createdSockets).toHaveLength(2);
+      expect(refreshFlags).toEqual([false, false, false]);
+      createdSockets[1]!.ws.readyState = 1;
+      createdSockets[1]!.ws.onopen?.({});
+      expect(sock.isConnected(scope)).toBe(true);
+    } finally {
+      randomSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  // Basis: `CindyAuthClient.refresh()` intentionally runs without an HTTP abort timer so late
+  // rotated refresh tokens still persist; `DraftCloudSocket` must bound its own wait on
+  // `authProvider` so a stalled refresh cannot permanently wedge `connecting = true`.
+  // Coverage gap: Prior tests only mocked an immediate `authProvider` and stalled `/proxy/ws-ticket`.
+  // Minimal failing input: first `authProvider()` promise never resolves, second resolves cleanly.
+  // Tier: unit
+  it('unblocks on stalled authProvider, avoids stacking duplicate lookups, and connects once refresh completes', async () => {
+    vi.useFakeTimers();
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const scope = 'cn:u-auth-stall';
+      const threadScope = 'cn:u-auth-stall:thread';
+      const ntStore = new NewThreadDraftStore({
+        tabId: 'tab-auth-stall',
+        channelName: 'nt-auth-stall-test',
+        disableIndexedDb: true,
+      });
+      const tdStore = new ThreadDraftSyncStore({
+        tabId: 'tab-auth-stall',
+        channelName: 'td-auth-stall-test',
+      });
+      let authCalls = 0;
+      let resolveFirstAuth!: (
+        val: { token: string; region: 'cn'; accountScope: string } | null,
+      ) => void;
+      const authProvider = vi.fn(async (opts?: { forceRefresh?: boolean }) => {
+        authCalls += 1;
+        expect(Boolean(opts?.forceRefresh)).toBe(false);
+        if (authCalls === 1) {
+          return new Promise<{ token: string; region: 'cn'; accountScope: string } | null>(
+            (resolve) => {
+              resolveFirstAuth = resolve;
+            },
+          );
+        }
+        return {
+          token: 'tok-recovered',
+          region: 'cn' as const,
+          accountScope: scope,
+        };
+      });
+      const fetchFn = vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ ok: true, ticketId: 'ticket-recovered' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        ),
+      ) as unknown as typeof fetch;
+      const createdSockets: Array<DraftCloudWebSocketLike & { readyState: number }> = [];
+      const webSocketFactory = vi.fn((_url: string): DraftCloudWebSocketLike => {
+        const ws: DraftCloudWebSocketLike & { readyState: number } = {
+          readyState: 0,
+          onopen: null,
+          onmessage: null,
+          onclose: null,
+          onerror: null,
+          send: vi.fn(),
+          close: vi.fn(),
+        };
+        createdSockets.push(ws);
+        return ws;
+      });
+
+      const sock = new DraftCloudSocket({
+        clientId: 'client-auth-stall',
+        newThreadStore: ntStore,
+        threadStore: tdStore,
+        authProvider,
+        fetchFn,
+        webSocketFactory,
+        wsAuthTimeoutMs: 600,
+      });
+      disposables.push(sock, ntStore, tdStore);
+
+      sock.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(authCalls).toBe(1);
+      expect(fetchFn).not.toHaveBeenCalled();
+
+      // Even if online/visibility triggers another connect attempt while the first lookup is still
+      // pending, DraftCloudSocket does not invoke authProvider a second time or stack waiters.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(authCalls).toBe(1);
+      expect(createdSockets).toHaveLength(0);
+
+      // Once the late first auth lookup resolves, its single completion handler resumes immediately,
+      // reads the now-cached token, mints the ticket, and opens the WebSocket cleanly.
+      resolveFirstAuth({ token: 'tok-late', region: 'cn', accountScope: scope });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(authCalls).toBe(2);
+      expect(createdSockets).toHaveLength(1);
+      createdSockets[0]!.readyState = 1;
+      createdSockets[0]!.onopen?.({});
+      expect(sock.isConnected(scope)).toBe(true);
+    } finally {
+      randomSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

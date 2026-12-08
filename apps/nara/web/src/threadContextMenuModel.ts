@@ -240,3 +240,42 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
   return copied;
 }
+
+/** Copies formatted content, with `text` for targets that only take plain text. */
+export async function copyRichTextToClipboard(html: string, text: string): Promise<boolean> {
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard?.write &&
+    typeof ClipboardItem !== 'undefined'
+  ) {
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+        }),
+      ]);
+      return true;
+    } catch {
+      // Fall through to the copy-event fallback.
+    }
+  }
+  if (typeof document === 'undefined') return false;
+  let copied = false;
+  const onCopy = (event: ClipboardEvent) => {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData('text/html', html);
+    event.clipboardData.setData('text/plain', text);
+    event.preventDefault();
+    copied = true;
+  };
+  document.addEventListener('copy', onCopy, true);
+  try {
+    document.execCommand('copy');
+  } catch {
+    copied = false;
+  } finally {
+    document.removeEventListener('copy', onCopy, true);
+  }
+  return copied;
+}

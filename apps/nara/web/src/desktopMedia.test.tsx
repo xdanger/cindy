@@ -24,6 +24,7 @@ vi.hoisted(() => {
 
 import { api } from './api';
 import { ImageLightbox, UserMessageAttachments } from './components/ComposerAttachments';
+import { DesktopMarkdownImage, ToolMediaStrip, VIDEO_AUTO_PREVIEW_MAX_BYTES } from './components/DesktopMediaViews';
 import { MarkdownProse } from './components/MarkdownProse';
 import {
   AUTO_PREVIEW_MAX_BYTES,
@@ -36,7 +37,14 @@ import {
   type DesktopMediaContext,
 } from './desktopMedia';
 import { I18nProvider } from './i18n';
-import { remoteMediaCache, sentMediaPreviewCache } from './net/browserMedia';
+import {
+  buildRemoteThumbCacheKey,
+  createMediaExceedsMaxBytesError,
+  createMediaPreflightUnsupportedError,
+  remoteMediaCache,
+  remoteVideoCache,
+  sentMediaPreviewCache,
+} from './net/browserMedia';
 
 const BASE_CTX: DesktopMediaContext = {
   executorId: 'dev-mac',
@@ -704,5 +712,711 @@ describe('Desktop media preview & attachment download UI', () => {
 
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalledTimes(1);
+  });
+
+  // Basis: Tool-output videos in ToolMediaStrip previously rendered only as filename download chips
+  // with no video preview or inline playback. Managed videos within VIDEO_AUTO_PREVIEW_MAX_BYTES must
+  // auto-preview inline via <video>, oversize videos must offer click-to-play with size, downloading
+  // a loaded preview must reuse its blob URL without re-fetching, and decode errors must fall back cleanly.
+  // Coverage gap: ToolMediaStrip had no video rendering or oversize/error fallback tests.
+  // Minimal failing input: ToolMediaStrip with one normal cindy-media .mp4 and one >24MiB .mp4.
+  // Tier: unit (jsdom)
+  it('renders managed tool videos inline with preview, oversize click-to-play, cached download, and error fallback', async () => {
+    remoteVideoCache.clear();
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url, opts) => {
+      if (url === 'cindy-media://blobs/clip-ok.mp4') {
+        return { url: 'blob:clip-ok', mimeType: 'video/mp4', size: 2 * 1024 * 1024 };
+      }
+      if (url === 'cindy-media://blobs/clip-large.mp4' && opts?.maxBytes === VIDEO_AUTO_PREVIEW_MAX_BYTES) {
+        throw createMediaExceedsMaxBytesError(40 * 1024 * 1024, VIDEO_AUTO_PREVIEW_MAX_BYTES);
+      }
+      if (url === 'cindy-media://blobs/clip-large.mp4') {
+        return { url: 'blob:clip-large', mimeType: 'video/mp4', size: 40 * 1024 * 1024 };
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    const clickedAnchors: Array<{ href: string; download: string }> = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clickedAnchors.push({ href: this.href, download: this.download });
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ToolMediaStrip
+            media={[
+              { kind: 'video', url: 'cindy-media://blobs/clip-ok.mp4', name: 'clip-ok.mp4' },
+              { kind: 'video', url: 'cindy-media://blobs/clip-large.mp4', name: 'clip-large.mp4' },
+            ]}
+            mediaContext={BASE_CTX}
+            visible={true}
+            cacheScope="msg-1"
+            onPreviewImage={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    // Small managed clip auto-loads into an inline <video> preview
+    const videoEl = host.querySelector<HTMLVideoElement>('video.nara-video-el');
+    expect(videoEl?.getAttribute('src')).toBe('blob:clip-ok');
+    expect(videoEl?.getAttribute('preload')).toBe('metadata');
+
+    // Downloading the loaded clip reuses its blob URL without re-fetching from Desktop
+    const dlBtn = host.querySelector<HTMLButtonElement>('button.nara-video-action-btn');
+    expect(dlBtn).not.toBeNull();
+    const callsBeforeDownload = fetchSpy.mock.calls.length;
+    await act(async () => {
+      dlBtn!.click();
+    });
+    await flushMicrotasks();
+    expect(fetchSpy.mock.calls.length).toBe(callsBeforeDownload);
+    expect(clickedAnchors).toContainEqual({ href: 'blob:clip-ok', download: 'clip-ok.mp4' });
+
+    // Oversize clip (>24MiB) stays click-to-play and loads without maxBytes cap on click
+    const playBtn = host.querySelector<HTMLButtonElement>('.nara-video-placeholder .nara-video-play-btn');
+    expect(playBtn).not.toBeNull();
+    expect(host.querySelector('.nara-video-placeholder-size')?.textContent).toContain('40');
+    await act(async () => {
+      playBtn!.click();
+    });
+    await flushMicrotasks();
+    expect(host.querySelectorAll('video.nara-video-el')).toHaveLength(2);
+
+    // Undecodable video falls back cleanly to a retryable placeholder with download
+    await act(async () => {
+      videoEl!.dispatchEvent(new Event('error'));
+    });
+    expect(host.querySelectorAll('video.nara-video-el')).toHaveLength(1);
+    expect(host.querySelector('.nara-video-placeholder.is-error')).not.toBeNull();
+    remoteVideoCache.clear();
+  });
+
+  // Basis: Auto-previewing videos must pause when the chat panel becomes hidden (`visible=false`),
+  // abort in-flight loads when unmounted/hidden, and degrade to click-to-play on older hosts
+  // that return MEDIA_PREFLIGHT_UNSUPPORTED.
+  // Coverage gap: prior video preview tests did not cover panel-hide pause, abort-on-leave, or preflight fallback.
+  // Minimal failing input: ToolMediaStrip toggled to visible=false while ready/loading, and preflight-unsupported host.
+  // Tier: unit (jsdom)
+  it('pauses video on panel hide, aborts in-flight auto-load on leave, and degrades to click-to-play when preflight is unsupported', async () => {
+    remoteVideoCache.clear();
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url, opts) => {
+      if (url === 'cindy-media://blobs/playing.mp4') {
+        return { url: 'blob:playing', mimeType: 'video/mp4', size: 1024 };
+      }
+      if (url === 'cindy-media://blobs/slow.mp4') {
+        capturedSignal = opts?.signal;
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+            once: true,
+          });
+        });
+      }
+      if (url === 'cindy-media://blobs/old-host.mp4' && opts?.requireBoundedPreflight) {
+        throw createMediaPreflightUnsupportedError();
+      }
+      if (url === 'cindy-media://blobs/old-host.mp4') {
+        return { url: 'blob:old-host', mimeType: 'video/mp4', size: 2048 };
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    const renderStrip = async (visible: boolean) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <ToolMediaStrip
+              media={[
+                { kind: 'video', url: 'cindy-media://blobs/playing.mp4', name: 'playing.mp4' },
+                { kind: 'video', url: 'cindy-media://blobs/slow.mp4', name: 'slow.mp4' },
+                { kind: 'video', url: 'cindy-media://blobs/old-host.mp4', name: 'old-host.mp4' },
+              ]}
+              mediaContext={BASE_CTX}
+              visible={visible}
+              cacheScope="msg-2"
+              onPreviewImage={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+    };
+
+    await renderStrip(true);
+    expect(host.querySelector('video.nara-video-el')?.getAttribute('src')).toBe('blob:playing');
+    expect(capturedSignal?.aborted).toBe(false);
+    // Older host without bounded preflight degrades to click-to-play (not error)
+    expect(host.querySelector('.nara-video-placeholder.is-error')).toBeNull();
+    const oldPlayBtn = host.querySelector<HTMLButtonElement>(
+      'button.nara-video-play-btn[aria-label*="old-host.mp4"]',
+    );
+    expect(oldPlayBtn).not.toBeNull();
+
+    // Hiding the chat panel pauses the active <video> and aborts the in-flight slow auto-load
+    await renderStrip(false);
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Explicit click on the older-host clip still loads without requireBoundedPreflight
+    await renderStrip(true);
+    const playAfterShow = host.querySelector<HTMLButtonElement>(
+      'button.nara-video-play-btn[aria-label*="old-host.mp4"]',
+    );
+    await act(async () => {
+      playAfterShow!.click();
+    });
+    await flushMicrotasks();
+    expect(host.querySelectorAll('video.nara-video-el')).toHaveLength(2);
+
+    // Click-to-play load also aborts when the panel hides so it does not hold the per-device queue
+    remoteVideoCache.clear();
+    let manualSignal: AbortSignal | undefined;
+    vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url, opts) => {
+      if (url === 'cindy-media://blobs/manual-big.mp4' && opts?.maxBytes === VIDEO_AUTO_PREVIEW_MAX_BYTES) {
+        throw createMediaExceedsMaxBytesError(40 * 1024 * 1024, VIDEO_AUTO_PREVIEW_MAX_BYTES);
+      }
+      if (url === 'cindy-media://blobs/manual-big.mp4') {
+        manualSignal = opts?.signal;
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+            once: true,
+          });
+        });
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    const renderManual = async (visible: boolean) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <ToolMediaStrip
+              media={[{ kind: 'video', url: 'cindy-media://blobs/manual-big.mp4', name: 'manual-big.mp4' }]}
+              mediaContext={BASE_CTX}
+              visible={visible}
+              cacheScope="msg-manual"
+              onPreviewImage={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+    };
+    await renderManual(true);
+    const manualBtn = host.querySelector<HTMLButtonElement>('button.nara-video-play-btn')!;
+    act(() => manualBtn.click());
+    await flushMicrotasks();
+    expect(manualSignal?.aborted).toBe(false);
+    await renderManual(false);
+    expect(manualSignal?.aborted).toBe(true);
+    remoteVideoCache.clear();
+  });
+
+  // Basis: Clicking Download while a video preview is still loading must join the in-flight preview
+  // instead of launching a second full transfer, and downloading a clip whose presigned URL expired
+  // must refresh it via fetchRemoteMedia instead of reusing the dead URL.
+  // Coverage gap: prior tests only tested Download after preview settled with a non-expiring blob URL.
+  // Minimal failing input: ToolMediaStrip with an in-flight clip clicked for download, and an expired OSS clip.
+  // Tier: unit (jsdom)
+  it('joins in-flight video preview on Download and refreshes expired presigned URLs', async () => {
+    remoteVideoCache.clear();
+    let resolveInFlight!: (v: { url: string; mimeType: string; size: number }) => void;
+    let expiredCalls = 0;
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url) => {
+      if (url === 'cindy-media://blobs/inflight.mp4') {
+        return new Promise((resolve) => {
+          resolveInFlight = resolve;
+        });
+      }
+      if (url === 'cindy-media://blobs/expiring.mp4') {
+        expiredCalls += 1;
+        return {
+          url: `https://oss.example/signed/v-${expiredCalls}.mp4`,
+          mimeType: 'video/mp4',
+          size: 512,
+          expiresAt: expiredCalls === 1 ? Date.now() - 1_000 : Date.now() + 60_000,
+        };
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+    const clickedAnchors: Array<{ href: string; download: string }> = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clickedAnchors.push({ href: this.href, download: this.download });
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      return new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: { 'content-type': 'video/mp4', 'x-test-src': String(input) },
+      });
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ToolMediaStrip
+            media={[
+              { kind: 'video', url: 'cindy-media://blobs/inflight.mp4', name: 'inflight.mp4' },
+              { kind: 'video', url: 'cindy-media://blobs/expiring.mp4', name: 'expiring.mp4' },
+            ]}
+            mediaContext={BASE_CTX}
+            visible={true}
+            cacheScope="msg-3"
+            onPreviewImage={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    // Download clicked while inflight.mp4 is still loading joins the existing preview transfer
+    const inflightDlBtn = host.querySelector<HTMLButtonElement>(
+      '.nara-video-placeholder-dl[aria-label*="inflight.mp4"]',
+    )!;
+    expect(inflightDlBtn).not.toBeNull();
+    const inflightCallsBefore = fetchSpy.mock.calls.filter(([, u]) => u === 'cindy-media://blobs/inflight.mp4').length;
+    expect(inflightCallsBefore).toBe(1);
+    act(() => {
+      inflightDlBtn.click();
+    });
+    resolveInFlight({ url: 'blob:joined-inflight', mimeType: 'video/mp4', size: 1024 });
+    await flushMicrotasks();
+    expect(fetchSpy.mock.calls.filter(([, u]) => u === 'cindy-media://blobs/inflight.mp4')).toHaveLength(1);
+    expect(clickedAnchors).toContainEqual({ href: 'blob:joined-inflight', download: 'inflight.mp4' });
+
+    // Download clicked on expiring.mp4 (whose presigned URL is already past expiresAt) refreshes via fetchRemoteMedia
+    const expiringDlBtn = host.querySelector<HTMLButtonElement>(
+      'button.nara-video-action-btn[aria-label*="expiring.mp4"]',
+    )!;
+    expect(expiringDlBtn).not.toBeNull();
+    await act(async () => {
+      expiringDlBtn.click();
+    });
+    await flushMicrotasks();
+    expect(expiredCalls).toBe(2);
+    remoteVideoCache.clear();
+  });
+
+  // Basis: If a revocable cached blob thumbnail is evicted between initial render and effect mount,
+  // useRemoteDesktopImage must NOT stay stuck on the revoked blob URL and must re-fetch it cleanly.
+  // Coverage gap: prior tests did not simulate render-to-effect eviction of a revocable cached blob.
+  // Minimal failing input: pre-populated revocable remoteMediaCache entry evicted right before acquire().
+  // Tier: unit (jsdom)
+  it('reloads a cached revocable blob thumbnail if evicted between render and effect mount', async () => {
+    remoteMediaCache.clear();
+    const url = 'cindy-media://blobs/evicted-mid-render.gif';
+    const key = buildRemoteThumbCacheKey(BASE_CTX.executorId, url);
+    const revokeStale = vi.fn();
+    const seeded = await remoteMediaCache.acquireOrLoad(key, async () => ({
+      url: 'blob:stale-before-commit',
+      mimeType: 'image/gif',
+      size: 2048,
+      revoke: revokeStale,
+    }));
+    seeded.release();
+
+    const origAcquire = remoteMediaCache.acquire.bind(remoteMediaCache);
+    let evictedOnce = false;
+    vi.spyOn(remoteMediaCache, 'acquire').mockImplementation((k: string) => {
+      if (!evictedOnce && k === key) {
+        evictedOnce = true;
+        remoteMediaCache.delete(key);
+        return null;
+      }
+      return origAcquire(k);
+    });
+
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({
+      url: 'blob:reloaded-after-evict',
+      mimeType: 'image/gif',
+      size: 2048,
+      revoke: vi.fn(),
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <DesktopMarkdownImage
+            fetchUrl={url}
+            alt="gif"
+            executorId={BASE_CTX.executorId}
+            executorOnline={true}
+            visible={true}
+            onPreviewImage={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(revokeStale).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:reloaded-after-evict');
+    remoteMediaCache.clear();
+  });
+
+  // Basis: Mounted revocable blob thumbnails (e.g. streamed GIFs) must keep observing viewport
+  // intersection and release their cache lease when scrolled out of view so LRU eviction can
+  // actually revoke their object URLs, then reacquire/reload when scrolled back into view.
+  // Coverage gap: prior tests did not test offscreen lease release for revocable thumbnails.
+  // Minimal failing input: DesktopMarkdownImage with IntersectionObserver toggling in/out of view.
+  // Tier: unit (jsdom)
+  it('releases revocable blob thumbnail leases when scrolled out of view and reacquires on return', async () => {
+    remoteMediaCache.clear();
+    const url = 'cindy-media://blobs/viewport-lease.gif';
+    const key = buildRemoteThumbCacheKey(BASE_CTX.executorId, url);
+    const revokeBlob = vi.fn();
+    const seeded = await remoteMediaCache.acquireOrLoad(key, async () => ({
+      url: 'blob:viewport-gif-1',
+      mimeType: 'image/gif',
+      size: 4096,
+      revoke: revokeBlob,
+    }));
+    seeded.release();
+
+    const origIO = globalThis.IntersectionObserver;
+    let observerCb: ((entries: Array<{ isIntersecting: boolean }>) => void) | null = null;
+    class MockIntersectionObserver {
+      constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+        observerCb = cb;
+      }
+      observe() {}
+      disconnect() {
+        observerCb = null;
+      }
+      unobserve() {}
+    }
+    Object.defineProperty(globalThis, 'IntersectionObserver', {
+      value: MockIntersectionObserver,
+      configurable: true,
+      writable: true,
+    });
+
+    const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({
+      url: 'blob:viewport-gif-2',
+      mimeType: 'image/gif',
+      size: 4096,
+      revoke: vi.fn(),
+    });
+
+    try {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <DesktopMarkdownImage
+              fetchUrl={url}
+              alt="gif"
+              executorId={BASE_CTX.executorId}
+              executorOnline={true}
+              visible={true}
+              onPreviewImage={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+
+      // Initially offscreen: revocable blob is NOT pinned yet
+      expect(host.querySelector('img')).toBeNull();
+      expect(observerCb).not.toBeNull();
+
+      // Scroll into view: acquires lease on cached blob without network fetch
+      await act(async () => {
+        observerCb?.([{ isIntersecting: true }]);
+      });
+      await flushMicrotasks();
+      const renderedImg = host.querySelector<HTMLImageElement>('img');
+      expect(renderedImg?.getAttribute('src')).toBe('blob:viewport-gif-1');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Measure loaded image dimensions so releasing its blob offscreen preserves layout footprint
+      vi.spyOn(renderedImg!, 'getBoundingClientRect').mockReturnValue({
+        width: 320,
+        height: 240,
+        top: 0,
+        left: 0,
+        bottom: 240,
+        right: 320,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect);
+      await act(async () => {
+        renderedImg!.dispatchEvent(new Event('load'));
+      });
+
+      // Evict while in view: lease keeps blob alive and observer remains attached
+      remoteMediaCache.delete(key);
+      expect(revokeBlob).not.toHaveBeenCalled();
+      expect(observerCb).not.toBeNull();
+
+      // Executor going offline while row stays visible & in view must NOT release the visible lease
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <DesktopMarkdownImage
+              fetchUrl={url}
+              alt="gif"
+              executorId={BASE_CTX.executorId}
+              executorOnline={false}
+              visible={true}
+              onPreviewImage={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+      expect(revokeBlob).not.toHaveBeenCalled();
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:viewport-gif-1');
+
+      // Restore online before scrolling out of view and back in
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <DesktopMarkdownImage
+              fetchUrl={url}
+              alt="gif"
+              executorId={BASE_CTX.executorId}
+              executorOnline={true}
+              visible={true}
+              onPreviewImage={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+      expect(revokeBlob).not.toHaveBeenCalled();
+
+      // Scroll out of view: releases lease -> evicted blob revokes immediately while preserving responsive footprint
+      await act(async () => {
+        observerCb?.([{ isIntersecting: false }]);
+      });
+      await flushMicrotasks();
+      expect(revokeBlob).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('img')).toBeNull();
+      const placeholder = host.querySelector<HTMLElement>('.nara-md-image-placeholder');
+      expect(placeholder?.style.width).toBe('320px');
+      expect(placeholder?.style.maxWidth).toBe('100%');
+      expect(placeholder?.style.height).toBe('auto');
+      expect(placeholder?.style.aspectRatio).toBe('320 / 240');
+
+      // Scroll back into view: reloads evicted thumbnail cleanly
+      await act(async () => {
+        observerCb?.([{ isIntersecting: true }]);
+      });
+      await flushMicrotasks();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:viewport-gif-2');
+
+      // Direct HTTPS image retry re-resolves the direct URL instead of failing as unfetchable
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <DesktopMarkdownImage
+              directUrl="https://cdn.example/banner.png"
+              alt="banner"
+              executorId={BASE_CTX.executorId}
+              executorOnline={true}
+              visible={true}
+              onPreviewImage={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+      const directImg = host.querySelector<HTMLImageElement>('img');
+      expect(directImg?.getAttribute('src')).toBe('https://cdn.example/banner.png');
+      await act(async () => {
+        directImg!.dispatchEvent(new Event('error'));
+      });
+      const retryBtn = host.querySelector<HTMLButtonElement>('.nara-msg-attach-chip-retry-btn');
+      expect(retryBtn).not.toBeNull();
+      await act(async () => {
+        retryBtn!.click();
+      });
+      await flushMicrotasks();
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('https://cdn.example/banner.png');
+
+      // Expired presigned URL on a remote thumbnail inside a link (no retry button) clears the
+      // stale URL and silently refetches on the next viewport re-entry after <img> onError.
+      let resolveFreshSigned!: (v: { url: string; mimeType: string; size: number }) => void;
+      fetchSpy
+        .mockResolvedValueOnce({
+          url: 'https://oss.example/signed/expired-1.gif',
+          mimeType: 'image/gif',
+          size: 1024,
+        })
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveFreshSigned = resolve;
+            }),
+        );
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <DesktopMarkdownImage
+              fetchUrl="cindy-media://blobs/expiring-lazy.gif"
+              alt="lazy"
+              executorId={BASE_CTX.executorId}
+              executorOnline={true}
+              visible={true}
+              insideLink={true}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+      await act(async () => {
+        observerCb?.([{ isIntersecting: true }]);
+      });
+      await flushMicrotasks();
+      const expiringImg = host.querySelector<HTMLImageElement>('img');
+      expect(expiringImg?.getAttribute('src')).toBe('https://oss.example/signed/expired-1.gif');
+
+      // Signed URL expired before lazy load -> onError immediately schedules ONE silent refetch
+      // while still visible and in view (no scroll-away required), showing the loading placeholder
+      // rather than the expired URL until the fresh URL resolves.
+      await act(async () => {
+        expiringImg!.dispatchEvent(new Event('error'));
+      });
+      await flushMicrotasks();
+      expect(host.querySelector('img')).toBeNull();
+      expect(host.querySelector('.nara-md-image-placeholder')).not.toBeNull();
+      resolveFreshSigned({
+        url: 'https://oss.example/signed/fresh-2.gif',
+        mimeType: 'image/gif',
+        size: 1024,
+      });
+      await flushMicrotasks();
+      const freshImg = host.querySelector<HTMLImageElement>('img');
+      expect(freshImg?.getAttribute('src')).toBe('https://oss.example/signed/fresh-2.gif');
+
+      // A second onError on the refreshed presigned URL must NOT loop infinitely
+      const callsAfterRefresh = fetchSpy.mock.calls.length;
+      await act(async () => {
+        freshImg!.dispatchEvent(new Event('error'));
+      });
+      await flushMicrotasks();
+      expect(fetchSpy).toHaveBeenCalledTimes(callsAfterRefresh);
+      expect(host.querySelector('img')).toBeNull();
+
+      // Evicted unleased `sentMediaPreviewCache` blob failing onError must fall back to remote
+      // fetch ONCE rather than being permanently locked as a corrupt decode failure.
+      sentMediaPreviewCache.clear();
+      const evictedUrl = 'cindy-media://blobs/evicted-sent-preview.png';
+      sentMediaPreviewCache.register(
+        [evictedUrl],
+        new Blob(['sent-bytes'], { type: 'image/png' }),
+        'image/png',
+      );
+      fetchSpy.mockClear();
+      fetchSpy.mockResolvedValueOnce({
+        url: 'blob:remote-fallback-after-evict',
+        mimeType: 'image/png',
+        size: 1024,
+        revoke: vi.fn(),
+      });
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <DesktopMarkdownImage
+              fetchUrl={evictedUrl}
+              alt="evicted-sent"
+              executorId={BASE_CTX.executorId}
+              executorOnline={true}
+              visible={true}
+              insideLink={true}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+      const sentImg = host.querySelector<HTMLImageElement>('img');
+      expect(sentImg).not.toBeNull();
+      // Evict the unleased sent preview before <img> loads, then fire onError
+      sentMediaPreviewCache.clear();
+      await act(async () => {
+        sentImg!.dispatchEvent(new Event('error'));
+      });
+      await flushMicrotasks();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:remote-fallback-after-evict');
+
+      // Deterministic decode failure on a local `blob:` thumbnail must NOT auto-refetch on
+      // subsequent viewport re-entries until the user triggers an explicit retry.
+      const corruptRevoke = vi.fn();
+      fetchSpy.mockClear();
+      fetchSpy.mockResolvedValueOnce({
+        url: 'blob:corrupt-img-1',
+        mimeType: 'image/png',
+        size: 1024,
+        revoke: corruptRevoke,
+      });
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <DesktopMarkdownImage
+              fetchUrl="cindy-media://blobs/corrupt-decode.png"
+              alt="corrupt"
+              executorId={BASE_CTX.executorId}
+              executorOnline={true}
+              visible={true}
+              onPreviewImage={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+      await flushMicrotasks();
+      await act(async () => {
+        observerCb?.([{ isIntersecting: true }]);
+      });
+      await flushMicrotasks();
+      const corruptImg = host.querySelector<HTMLImageElement>('img');
+      expect(corruptImg?.getAttribute('src')).toBe('blob:corrupt-img-1');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        corruptImg!.dispatchEvent(new Event('error'));
+      });
+      expect(host.querySelector('img')).toBeNull();
+      expect(corruptRevoke).toHaveBeenCalledTimes(1);
+
+      // Scrolling out and back in must stay failed with 0 extra fetches
+      await act(async () => {
+        observerCb?.([{ isIntersecting: false }]);
+      });
+      await act(async () => {
+        observerCb?.([{ isIntersecting: true }]);
+      });
+      await flushMicrotasks();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('img')).toBeNull();
+
+      // Explicit retry button re-fetches cleanly
+      fetchSpy.mockResolvedValueOnce({
+        url: 'blob:corrupt-img-fixed-2',
+        mimeType: 'image/png',
+        size: 1024,
+        revoke: vi.fn(),
+      });
+      const corruptRetryBtn = host.querySelector<HTMLButtonElement>('.nara-msg-attach-chip-retry-btn');
+      expect(corruptRetryBtn).not.toBeNull();
+      await act(async () => {
+        corruptRetryBtn!.click();
+      });
+      await flushMicrotasks();
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:corrupt-img-fixed-2');
+    } finally {
+      Object.defineProperty(globalThis, 'IntersectionObserver', {
+        value: origIO,
+        configurable: true,
+        writable: true,
+      });
+      remoteMediaCache.clear();
+    }
   });
 });

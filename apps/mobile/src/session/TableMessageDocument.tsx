@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { WebView } from 'react-native-webview';
 import { MAX_FONT_SIZE_MULTIPLIER } from '@/components/AppText';
+import { useReadingMultiplier } from '@/theme/ReadingScaleContext';
 import { useWindowFontScale } from '@/platform/windowDimension';
 import { lineHeight, useTheme } from '@/theme';
 import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
@@ -31,7 +32,6 @@ export interface TableDocumentListScope {
 export const TableDocumentListContext = createContext<TableDocumentListScope | null>(null);
 export const TableDocumentRowContext = createContext<{ key: string; visible: boolean; pin: TableDocumentListScope['pin'] } | null>(null);
 
-/** Adds only the table carrier's viewport/selection rules to the existing list. */
 export function useTableDocumentList(scope: unknown) {
   const visibility = useMemo(() => new MessageListVisibility(), [scope]);
   const [selected, setSelected] = useState<{ scope: unknown; key: string; owner: string } | null>(null);
@@ -59,7 +59,6 @@ let nextDocument = 0;
 type Slot = { id: string; top: number; height: number };
 type LinkAction = { onPress?: () => void; onLongPress?: () => void };
 
-/** Android single-message text carrier. Its document has no network or URL bridge. */
 export function TableMessageDocument({ text, blocks, layout, streaming, selectable, codeCopyEnabled = true,
   documentKey, initialHeight, onOpenSessionLink, onReadyChange, onFailure }: {
   text: string; blocks: readonly MobileMarkdownBlock[]; layout: MessageContentLayout;
@@ -70,7 +69,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const scale = Math.min(useWindowFontScale(), MAX_FONT_SIZE_MULTIPLIER);
+  const scale = Math.min(useWindowFontScale(), MAX_FONT_SIZE_MULTIPLIER) * useReadingMultiplier();
   const runtime = useContext(RichContentContext);
   const row = useContext(TableDocumentRowContext);
   const quote = useContext(SelectionQuoteContext);
@@ -152,7 +151,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
       if (Number.isFinite(value.height) && value.height > 0 && Array.isArray(value.slots)) {
         setHeight(value.height); setSlots(value.slots);
       }
-    } catch { /* Cache misses do not create a new rendering path. */ }
+    } catch { }
   }, [runtime, heightKey]);
   const update = useCallback(() => {
     if (loaded.current && current.current.mounted) view.current?.injectJavaScript(tableMessageUpdateScript(latestPayload.current));
@@ -211,8 +210,6 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
             if (value.action === 'open') action?.onPress?.(); else action?.onLongPress?.();
             return;
           }
-          // Android quantizes WebView viewport pixels separately from Yoga dp.
-          // Revision still binds the current width; tolerate that one-pixel edge.
           if (Math.abs(Math.round(value.width) - now.width) > 1) return;
           const nextSlots = value.slots.filter(slot => content.copies.some(copy => copy.id === slot.id));
           setHeight(old => old === value.height ? old : value.height);

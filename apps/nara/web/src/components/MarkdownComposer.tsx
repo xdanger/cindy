@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import type { EditorOptions } from '@tiptap/core';
+import type { Editor, EditorOptions } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
+import { Fragment, type Node as PMNode } from '@tiptap/pm/model';
 import { TextSelection } from '@tiptap/pm/state';
 import {
   canPlainEnterSendState,
@@ -13,6 +14,7 @@ import {
   serializeDocToMarkdown,
   serializeSliceToMarkdown,
 } from '../markdownComposerSchema';
+import { quoteMarkdown } from '../selectionContent';
 import { DEFAULT_COMPOSER_SEND_MODE, type ComposerSendMode } from '../shortcuts';
 import { isSlashCommandUnavailable, type NaraSlashCommand } from '../slashCommands';
 import {
@@ -101,6 +103,11 @@ export function useVirtualKeyboardActive(): boolean {
 export interface MarkdownComposerHandle {
   focus: (position?: 'start' | 'end') => void;
   clear: () => void;
+  /**
+   * Adds `markdown` as a quote under whatever is already written, then leaves the caret on a
+   * plain line below it. False when the composer cannot take it right now.
+   */
+  insertQuote: (markdown: string) => boolean;
   insertSlashCommand: (
     trigger: { from: number; query: string },
     command: NaraSlashCommand,
@@ -138,6 +145,13 @@ function hasSemanticRichHtml(html: string): boolean {
     return false;
   }
   return /<(?:ul|ol|li|pre|code|blockquote|strong|b|em|i|s|del|strike|h[1-6])\b/i.test(html);
+}
+
+function hasMountedView(editor: Editor | null): editor is Editor {
+  // In Tiptap v3, `editor.isDestroyed` returns `this.editorView?.isDestroyed ?? true`, so a false
+  // result guarantees `editor.view` is backed by a mounted ProseMirror view rather than the
+  // throwing proxy returned while unmounted or after `scheduleDestroy()` / `destroy()`.
+  return editor !== null && !editor.isDestroyed;
 }
 
 export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownComposerProps>(
@@ -313,6 +327,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       editable: !disabled,
       editorProps,
       onCreate({ editor: createdEditor }) {
+        if (!hasMountedView(createdEditor)) return;
         if (value) {
           suppressUpdateRef.current = true;
           try {
@@ -351,14 +366,14 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
 
     // Keep placeholder decoration synced when placeholder text changes (locale, streaming, offline).
     useEffect(() => {
-      if (!editor) return;
+      if (!hasMountedView(editor)) return;
       const tr = editor.state.tr.setMeta('addToHistory', false);
       editor.view.dispatch(tr);
     }, [editor, placeholder]);
 
     // Keep editable state synced with `disabled` prop.
     useEffect(() => {
-      if (!editor) return;
+      if (!hasMountedView(editor)) return;
       editor.setEditable(!disabled, false);
       syncSlashTrigger(editor.state);
     }, [editor, disabled]);
@@ -370,13 +385,13 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
 
     // Recompute plain-Enter send hint immediately when the send mode preference changes.
     useEffect(() => {
-      if (!editor) return;
+      if (!hasMountedView(editor)) return;
       syncPlainEnterSend(editor.state);
     }, [editor, sendMode]);
 
     // Keep aria-label, aria-disabled, and slash-palette combobox ARIA attributes synced.
     useEffect(() => {
-      if (!editor) return;
+      if (!hasMountedView(editor)) return;
       const dom = editor.view.dom;
       if (accessibleName) {
         dom.setAttribute('aria-label', accessibleName);
@@ -408,7 +423,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     // Sync external programmatic `value` changes (draft restore, cross-window sync, thread switch, queue edit, clear).
     const applyExternalValue = useRef<(nextValue: string) => void>(() => undefined);
     applyExternalValue.current = (nextValue: string) => {
-      if (!editor) return;
+      if (!hasMountedView(editor)) return;
       if (nextValue === lastEmittedRef.current) return;
       if (editor.view.composing) {
         pendingExternalValueRef.current = nextValue;
@@ -452,7 +467,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
 
     // Flush any deferred external sync update once IME composition finishes.
     useEffect(() => {
-      if (!editor) return;
+      if (!hasMountedView(editor)) return;
       const dom = editor.view.dom;
       const onCompositionEnd = () => {
         const pending = pendingExternalValueRef.current;
@@ -469,7 +484,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       ref,
       () => ({
         focus(position) {
-          if (!editor || disabledRef.current) return;
+          if (!hasMountedView(editor) || disabledRef.current) return;
           if (position === 'end') {
             editor.commands.focus('end');
           } else if (position === 'start') {
@@ -479,7 +494,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           }
         },
         clear() {
-          if (!editor) return;
+          if (!hasMountedView(editor)) return;
           const emptyDoc = parseMarkdownToDoc('', editor.schema);
           lastEmittedRef.current = '';
           if (editor.state.doc.eq(emptyDoc)) {
@@ -502,10 +517,45 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           syncPlainEnterSend(editor.state);
           syncSlashTrigger(editor.state);
         },
+        insertQuote(markdown) {
+          if (!hasMountedView(editor) || disabledRef.current || editor.view.composing) return false;
+          const { schema, state } = editor;
+          const paragraphType = schema.nodes.paragraph!;
+          const blockquoteType = schema.nodes.blockquote!;
+          const parsed = parseMarkdownToDoc(quoteMarkdown(markdown.trim()), schema).firstChild;
+          if (!markdown.trim() || parsed?.type !== blockquoteType) return false;
+          // Markdown parts its blocks with a blank line; here each line already stands alone.
+          const quoted: PMNode[] = [];
+          parsed.forEach((child) => {
+            if (child.type !== paragraphType || child.content.size > 0) quoted.push(child);
+          });
+          if (quoted.length === 0) return false;
+          const quote = Fragment.from(blockquoteType.create(null, quoted));
+
+          // The quote goes right under the last line with something on it.
+          const { doc } = state;
+          let kept = doc.childCount;
+          let from = doc.content.size;
+          while (kept > 0) {
+            const last = doc.child(kept - 1);
+            if (last.type !== paragraphType || last.content.size > 0) break;
+            from -= last.nodeSize;
+            kept -= 1;
+          }
+          // Two quotes in a row would read back as one, so a blank line keeps them apart.
+          const afterQuote = kept > 0 && doc.child(kept - 1).type === blockquoteType;
+          const inserted = Fragment.from(afterQuote ? paragraphType.create() : null)
+            .append(quote)
+            .append(Fragment.from(paragraphType.create()));
+          const tr = state.tr.replaceWith(from, doc.content.size, inserted);
+          tr.setSelection(TextSelection.atEnd(tr.doc)).scrollIntoView();
+          editor.view.dispatch(tr);
+          editor.view.focus();
+          return true;
+        },
         insertSlashCommand(trigger, command) {
           if (
-            !editor ||
-            editor.isDestroyed ||
+            !hasMountedView(editor) ||
             disabledRef.current ||
             editor.view.composing ||
             isSlashCommandUnavailable(command)
@@ -542,7 +592,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       <div
         className={`nara-md-composer ${className} ${disabled ? 'is-disabled' : ''}`.trim()}
         onMouseDown={(e) => {
-          if (disabled || !editor) return;
+          if (disabled || !hasMountedView(editor)) return;
           if (e.target === e.currentTarget) {
             e.preventDefault();
             editor.commands.focus('end');

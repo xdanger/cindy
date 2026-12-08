@@ -214,6 +214,76 @@ describe('Thread list keyboard navigation', () => {
     expect(onSelectThread).toHaveBeenCalledWith(threads[0]);
   });
 
+  // Test value:
+  // - Production entry & observable result: `ThreadSidebar` draws a Lead's Workers as rows under it. A Worker row opens that Worker; the Lead row opens the Lead; folding the Lead hides the rows, keeps the fold across reloads, and leaves the Lead standing in for them: it is the selected row while one of its Workers is open, shows their state, and a click goes to the Worker waiting on the user.
+  // - Rule basis: Workers are reached from the thread list (they used to be pills in a panel beside the Lead), and a Worker that needs the user must stay one click away when its rows are folded.
+  // - Coverage gap: no test rendered a Lead with Workers; the jump to the waiting Worker used to live in `App.tsx`.
+  // - Minimal failing input: a Lead whose second Worker has `needsYou`, folded, then clicked.
+  // - Tier: unit
+  it('lists a Lead\'s Workers under it, and a folded Lead stands in for them', () => {
+    const idle = makeThread({ id: 'w-1', title: 'Worker · reviewer', orcaRole: 'worker' });
+    const waiting = makeThread({
+      id: 'w-2',
+      title: 'Worker · developer',
+      orcaRole: 'worker',
+      needsYou: true,
+    });
+    const lead = makeThread({
+      id: 'lead',
+      title: 'Ship the tree',
+      orcaRole: 'lead',
+      needsYou: true,
+      orcaLeadOwn: { running: false, needsYou: false, waitingOn: 'none', pendingInteractionCount: 0 },
+      orcaAttentionWorkerId: 'w-2',
+      orcaWorkers: [idle, waiting],
+    });
+    const onSelectWorker = vi.fn();
+    const { onSelectThread } = renderThreadSidebar({
+      threads: [lead],
+      selectedThreadId: 'w-1',
+      onSelectWorker,
+    });
+
+    const [leadRow, idleRow, waitingRow] = threadRows();
+    expect(threadRows().map((row) => row.querySelector('.nara-thread-title')?.textContent)).toEqual([
+      'Ship the tree',
+      'reviewer',
+      'developer',
+    ]);
+    // Unfolded, each row speaks for itself: the Lead is neither selected nor waiting.
+    expect(leadRow!.classList.contains('active')).toBe(false);
+    expect(leadRow!.classList.contains('needs-you')).toBe(false);
+    expect(idleRow!.classList.contains('active')).toBe(true);
+    expect(waitingRow!.classList.contains('needs-you')).toBe(true);
+
+    // The list's keyboard movement reaches Worker rows like any other row.
+    leadRow!.focus();
+    dispatchKey(leadRow!, 'ArrowDown');
+    expect(document.activeElement).toBe(idleRow);
+
+    act(() => waitingRow!.click());
+    expect(onSelectWorker).toHaveBeenLastCalledWith(lead, waiting);
+    act(() => leadRow!.click());
+    expect(onSelectThread).toHaveBeenLastCalledWith(lead);
+    expect(onSelectWorker).toHaveBeenCalledTimes(1);
+
+    const toggle = container.querySelector<HTMLButtonElement>('.nara-thread-tree-toggle')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(threadRows()).toHaveLength(1);
+    const foldedLead = threadRows()[0]!;
+    expect(foldedLead.classList.contains('active')).toBe(true);
+    expect(foldedLead.getAttribute('aria-current')).toBe('true');
+    expect(foldedLead.classList.contains('needs-you')).toBe(true);
+    expect(localStorage.getItem('nara_orca_collapsed_leads')).toBe('["lead"]');
+
+    act(() => foldedLead.click());
+    expect(onSelectWorker).toHaveBeenLastCalledWith(lead, waiting);
+    expect(onSelectWorker).toHaveBeenCalledTimes(2);
+    expect(onSelectThread).toHaveBeenCalledTimes(1);
+  });
+
   it('moves from group headers and search input into adjacent thread rows without jumping backward at boundaries', () => {
     const threads = [
       makeThread({ id: 't-pin', title: 'Pinned Thread', pinned: true, updatedAt: 4_000 }),
@@ -822,6 +892,384 @@ describe('Thread list keyboard navigation', () => {
       }
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  // Test value:
+  // - Production entry & observable result: `ThreadSidebar` project group header quick new-thread icon (`button.nara-group-new-thread-btn`) invokes `onNewThreadForProject` with the live online Runner's collapsed project directory without toggling group collapse, exposes a distinct localized accessible label + visible focus tooltip, disables when live Runner availability says offline, and omits the action for SSH-only (even when a pinned local project shares the same basename) or No Project groups.
+  // - Rule basis: Project-scoped quick new-thread action in Nara web sidebar, live Runner availability, SSH directory ownership, and icon-only focus tooltip contract (`DESIGN.md` §14.6).
+  // - Coverage gap: Prior ThreadSidebar tests did not verify per-project new-thread targeting, SSH-vs-pinned basename collision rejection, live `onlineRunnerIds` enforcement, or distinct accessible label/focus tooltip behavior.
+  // - Minimal failing input: Clicking a project group's compose icon when its cached thread online flag is stale, or rendering an SSH-only `api` group alongside a pinned local `api` thread.
+  // - Tier: unit
+  it('starts a new thread from project headers on the live online runner with distinct accessible tooltip, disables offline projects, and omits SSH-only or No Project groups', () => {
+    const onNewThreadForProject = vi.fn();
+    const threads = [
+      makeThread({
+        id: 't-pin-local-api',
+        title: 'Pinned local api thread',
+        pinned: true,
+        executorId: 'mac-online',
+        executorName: 'home-mac',
+        executorOnline: true,
+        projectName: 'api',
+        projectDir: '/Users/on/local-api',
+        workingDir: '/Users/on/local-api',
+        updatedAt: 6_000,
+      }),
+      makeThread({
+        id: 't-cindy-off',
+        title: 'Offline newer thread (stale cached online flag)',
+        executorId: 'mac-offline',
+        executorName: 'office-mac',
+        executorOnline: true,
+        projectName: 'xdanger/cindy',
+        projectDir: '/Users/off/cindy',
+        workingDir: '/Users/off/cindy',
+        updatedAt: 5_000,
+      }),
+      makeThread({
+        id: 't-cindy-on',
+        title: 'Online worktree thread',
+        executorId: 'mac-online',
+        executorName: 'home-mac',
+        executorOnline: true,
+        projectName: 'xdanger/cindy',
+        projectDir: null,
+        workingDir: '/Users/on/cindy/.cindy-worktrees/feat-x',
+        updatedAt: 4_000,
+      }),
+      makeThread({
+        id: 't-off-only',
+        title: 'Offline only project',
+        executorId: 'mac-offline',
+        executorName: 'office-mac',
+        executorOnline: true,
+        projectName: 'offline-proj',
+        projectDir: '/Users/off/offline-proj',
+        workingDir: '/Users/off/offline-proj',
+        updatedAt: 3_000,
+      }),
+      makeThread({
+        id: 't-ssh-api',
+        title: 'SSH remote api project',
+        executorId: 'mac-online',
+        executorName: 'home-mac',
+        executorOnline: true,
+        remoteHostId: 'ssh-prod',
+        projectName: 'api',
+        projectDir: '/srv/api',
+        workingDir: '/srv/api',
+        updatedAt: 2_000,
+      }),
+      makeThread({
+        id: 't-no-proj',
+        title: 'General chat',
+        executorId: 'mac-online',
+        executorName: 'home-mac',
+        executorOnline: true,
+        workspaceKind: 'dialogue',
+        projectName: null,
+        projectDir: null,
+        workingDir: null,
+        updatedAt: 1_000,
+      }),
+    ];
+
+    renderThreadSidebar({
+      threads,
+      onlineRunnerIds: new Set(['mac-online']),
+      onNewThreadForProject,
+    });
+
+    // Groups: Pinned + 4 project groups (xdanger/cindy, offline-proj, api [SSH-only], No Project)
+    const groups = [...container.querySelectorAll<HTMLElement>('.nara-project-group')];
+    expect(groups).toHaveLength(5);
+
+    // 1. xdanger/cindy: respects live onlineRunnerIds, collapses worktree path, disambiguates when online path differs from offline header path, and shows focus tooltip
+    const cindyGroup = groups[1]!;
+    const cindyToggle = cindyGroup.querySelector<HTMLButtonElement>('button.nara-group-header')!;
+    const cindyNewBtn = cindyGroup.querySelector<HTMLButtonElement>('button.nara-group-new-thread-btn');
+    expect(cindyNewBtn).not.toBeNull();
+    expect(cindyNewBtn!.disabled).toBe(false);
+    expect(cindyNewBtn!.getAttribute('aria-label')).toBe('New thread in home-mac · /Users/on/cindy');
+    expect(cindyToggle.getAttribute('aria-expanded')).toBe('true');
+
+    act(() => {
+      cindyNewBtn!.focus();
+    });
+    const tooltip = document.body.querySelector<HTMLElement>('[role="tooltip"].nara-group-action-tooltip');
+    expect(tooltip?.textContent).toBe('New thread in home-mac · /Users/on/cindy');
+    expect(cindyNewBtn!.getAttribute('aria-describedby')).toBe(tooltip?.id);
+
+    act(() => {
+      cindyNewBtn!.blur();
+    });
+    expect(document.body.querySelector('[role="tooltip"].nara-group-action-tooltip')).toBeNull();
+
+    act(() => {
+      cindyNewBtn!.click();
+    });
+    expect(onNewThreadForProject).toHaveBeenCalledTimes(1);
+    expect(onNewThreadForProject).toHaveBeenCalledWith({
+      executorId: 'mac-online',
+      workingDir: '/Users/on/cindy',
+    });
+    expect(cindyToggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Clicking the right-hand count/chevron meta span still collapses and expands the group
+    const cindyMeta = cindyGroup.querySelector<HTMLElement>('.nara-group-meta')!;
+    act(() => {
+      cindyMeta.click();
+    });
+    expect(cindyToggle.getAttribute('aria-expanded')).toBe('false');
+
+    // 2. offline-proj: disabled via live onlineRunnerIds even when cached thread.executorOnline was true
+    const offlineGroup = groups[2]!;
+    const offlineNewBtn = offlineGroup.querySelector<HTMLButtonElement>('button.nara-group-new-thread-btn');
+    expect(offlineNewBtn).not.toBeNull();
+    expect(offlineNewBtn!.disabled).toBe(true);
+    expect(offlineNewBtn!.getAttribute('aria-label')).toContain('offline-proj');
+    expect(offlineNewBtn!.getAttribute('aria-label')).toContain('office-mac');
+    act(() => {
+      offlineNewBtn!.click();
+    });
+    expect(onNewThreadForProject).toHaveBeenCalledTimes(1);
+
+    // 3. SSH-only `api` group does NOT borrow pinned local `api`, and No Project has no compose button
+    expect(groups[3]!.querySelector('button.nara-group-new-thread-btn')).toBeNull();
+    expect(groups[4]!.querySelector('button.nara-group-new-thread-btn')).toBeNull();
+  });
+
+  // Test value:
+  // - Production entry & observable result: `ThreadSidebar` status strip pills (`Need you`, `Running`)
+  //   and `Filters` submenu facet counts (`Project`, `Waiting On`) must reflect the active filters and
+  //   search query so a pill count always matches the exact number of rows shown when switching to it.
+  // - Bug / rule basis: User-reported mismatch where `Need you` showed `1` while `24h` filter was active,
+  //   yet clicking `Need you` rendered an empty list because the needing-you thread was older than 24h.
+  // - Coverage gap: Existing `ThreadSidebar.test.tsx` tests never asserted status pill counts or submenu
+  //   facet counts under active time-range, project, waiting-on, or search filters.
+  // - Minimal failing input: A `needsYou` thread updated 48h ago plus a `running` thread updated 1h ago
+  //   rendered with `filters.timeRange = '24h'`; previously `Need you` showed `1` while switching to
+  //   `filter='needs_you'` yielded 0 rows.
+  // - Tier: unit
+  it('scopes status pill counts and filter facet counts to active filters and search', () => {
+    const now = Date.UTC(2026, 11, 5, 12, 0, 0);
+    const HOUR = 60 * 60 * 1000;
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+
+    try {
+      const threads = [
+        makeThread({
+          id: 't-old-needs',
+          title: 'Older waiting approval',
+          projectName: 'legacy',
+          projectDir: '/work/legacy',
+          workingDir: '/work/legacy',
+          needsYou: true,
+          waitingOn: 'user',
+          updatedAt: now - 48 * HOUR,
+        }),
+        makeThread({
+          id: 't-recent-running',
+          title: 'Web or client version first?',
+          projectName: 'ruk.ai',
+          projectDir: '/work/ruk.ai',
+          workingDir: '/work/ruk.ai',
+          running: true,
+          updatedAt: now - 1 * HOUR,
+        }),
+        makeThread({
+          id: 't-recent-needs-other',
+          title: 'Needs review in cindy',
+          projectName: 'cindy',
+          projectDir: '/work/cindy',
+          workingDir: '/work/cindy',
+          needsYou: true,
+          waitingOn: 'user',
+          updatedAt: now - 2 * HOUR,
+        }),
+        makeThread({
+          id: 't-recent-schedule',
+          title: 'Scheduled digest',
+          projectName: 'ruk.ai',
+          projectDir: '/work/ruk.ai',
+          workingDir: '/work/ruk.ai',
+          waitingOn: 'schedule',
+          updatedAt: now - 3 * HOUR,
+        }),
+        makeThread({
+          id: 't-recent-noproject',
+          title: 'Quick question',
+          projectName: null,
+          projectDir: null,
+          workingDir: null,
+          updatedAt: now - 4 * HOUR,
+        }),
+      ];
+
+      const readPillCounts = () => {
+        const pills = Array.from(container.querySelectorAll<HTMLButtonElement>('button.nara-status-btn'));
+        const needsBtn = pills[0]!;
+        const runningBtn = pills[1]!;
+        return {
+          needsCount: Number(needsBtn.querySelector('.nara-status-count')?.textContent ?? '-1'),
+          hasNeedsDot: Boolean(needsBtn.querySelector('.nara-needs-dot')),
+          runningCount: Number(runningBtn.querySelector('.nara-status-count')?.textContent ?? '-1'),
+          hasRunningDot: Boolean(runningBtn.querySelector('.nara-running-dot')),
+        };
+      };
+
+      const countVisibleRows = () => container.querySelectorAll('button.nara-thread-row').length;
+
+      // 1. 24h filter: excludes the 48h-old `needsYou` thread; counts must match what switching shows
+      const cases = [
+        {
+          name: '24h time range',
+          filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' as const },
+          searchOpen: false,
+          searchQuery: '',
+          expectedNeeds: 1,
+          expectedRunning: 1,
+        },
+        {
+          name: '24h + project ruk.ai (0 needsYou, 1 running)',
+          filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' as const, project: 'ruk.ai' },
+          searchOpen: false,
+          searchQuery: '',
+          expectedNeeds: 0,
+          expectedRunning: 1,
+        },
+        {
+          name: '24h + waitingOn schedule (0 needsYou, 0 running)',
+          filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' as const, waitingOn: 'schedule' as const },
+          searchOpen: false,
+          searchQuery: '',
+          expectedNeeds: 0,
+          expectedRunning: 0,
+        },
+        {
+          name: 'search query matching only ruk.ai running thread',
+          filters: { ...DEFAULT_THREAD_FILTERS },
+          searchOpen: true,
+          searchQuery: 'client version',
+          expectedNeeds: 0,
+          expectedRunning: 1,
+        },
+      ];
+
+      for (const tc of cases) {
+        renderThreadSidebar({
+          threads,
+          filter: 'all',
+          filters: tc.filters,
+          searchOpen: tc.searchOpen,
+          searchQuery: tc.searchQuery,
+        });
+        const pillState = readPillCounts();
+        expect(pillState.needsCount, tc.name).toBe(tc.expectedNeeds);
+        expect(pillState.hasNeedsDot, tc.name).toBe(tc.expectedNeeds > 0);
+        expect(pillState.runningCount, tc.name).toBe(tc.expectedRunning);
+        expect(pillState.hasRunningDot, tc.name).toBe(tc.expectedRunning > 0);
+
+        // Switching to `needs_you` must display the exact number shown on the pill
+        renderThreadSidebar({
+          threads,
+          filter: 'needs_you',
+          filters: tc.filters,
+          searchOpen: tc.searchOpen,
+          searchQuery: tc.searchQuery,
+        });
+        expect(countVisibleRows(), `${tc.name} -> needs_you`).toBe(tc.expectedNeeds);
+
+        // Switching to `running` must display the exact number shown on the pill
+        renderThreadSidebar({
+          threads,
+          filter: 'running',
+          filters: tc.filters,
+          searchOpen: tc.searchOpen,
+          searchQuery: tc.searchQuery,
+        });
+        expect(countVisibleRows(), `${tc.name} -> running`).toBe(tc.expectedRunning);
+      }
+
+      // 2. Filters -> Waiting On & Project submenu counts respect active 24h filter and preserve an
+      //    active zero-match selected project before `No Project`.
+      renderThreadSidebar({
+        threads,
+        filter: 'all',
+        filters: { ...DEFAULT_THREAD_FILTERS, timeRange: '24h', project: 'legacy' },
+      });
+      expect(readPillCounts()).toEqual({
+        needsCount: 0,
+        hasNeedsDot: false,
+        runningCount: 0,
+        hasRunningDot: false,
+      });
+
+      const filterTrigger = container.querySelector<HTMLButtonElement>('button.nara-filter-trigger')!;
+      act(() => {
+        filterTrigger.click();
+      });
+
+      // Open Waiting On submenu under `24h + project=legacy`: 0 matching threads
+      const menuRows = Array.from(container.querySelectorAll<HTMLButtonElement>('.nara-filter-row'));
+      const waitingRow = menuRows.find((btn) => btn.textContent?.includes('Waiting'))!;
+      act(() => {
+        waitingRow.click();
+      });
+      const waitingSubCounts = Array.from(
+        container.querySelectorAll<HTMLElement>('.nara-filter-submenu .nara-filter-sub-count'),
+      ).map((el) => Number(el.textContent));
+      expect(waitingSubCounts).toEqual([0, 0, 0]);
+
+      // Open Project submenu under `24h` (ignoring `project=legacy` itself): shows `ruk.ai` (2),
+      // `cindy` (1), selected `legacy` (0) kept ahead of `No Project` (1)
+      const projectRow = menuRows.find((btn) => btn.textContent?.includes('Project'))!;
+      act(() => {
+        projectRow.click();
+      });
+      const projectSubRows = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.nara-filter-submenu-projects .nara-filter-sub-row'),
+      ).slice(1); // skip "All Projects"
+      expect(
+        projectSubRows.map((btn) => [
+          btn.querySelector('.nara-filter-sub-text')?.textContent,
+          Number(btn.querySelector('.nara-filter-sub-count')?.textContent),
+          btn.getAttribute('aria-checked'),
+        ]),
+      ).toEqual([
+        ['ruk.ai', 2, 'false'],
+        ['cindy', 1, 'false'],
+        ['legacy', 0, 'true'],
+        ['No project', 1, 'false'],
+      ]);
+
+      // 3. When a thread ages past the 24h cutoff while idle, the pill count drops silently before
+      //    switching status, and switching to `needs_you` matches the updated count.
+      const sameFilters = { ...DEFAULT_THREAD_FILTERS, timeRange: '24h' as const };
+      renderThreadSidebar({
+        threads,
+        filter: 'all',
+        filters: sameFilters,
+      });
+      expect(readPillCounts().needsCount).toBe(1);
+
+      act(() => {
+        vi.advanceTimersByTime(22 * HOUR + 1);
+      });
+      expect(readPillCounts().needsCount).toBe(0);
+      expect(readPillCounts().hasNeedsDot).toBe(false);
+
+      renderThreadSidebar({
+        threads,
+        filter: 'needs_you',
+        filters: sameFilters,
+      });
+      expect(readPillCounts().needsCount).toBe(0);
+      expect(countVisibleRows()).toBe(0);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

@@ -23,10 +23,13 @@ function normalizeWheelDeltaPx(delta: number, deltaMode: number, container: HTML
 /**
  * Tracks horizontal scroll overflow edges (`can-scroll-left` / `can-scroll-right`)
  * and maps vertical mouse-wheel scrolling to horizontal scroll when overflowing.
+ * A strip inside a page that scrolls vertically passes `wheel: false`, so it never holds the page.
  */
 export function useHorizontalScrollStrip<T extends HTMLElement = HTMLDivElement>(
   syncKey?: string,
+  opts?: { wheel?: boolean },
 ) {
+  const mapWheel = opts?.wheel !== false;
   const ref = useRef<T | null>(null);
   const [edges, setEdges] = useState<HorizontalScrollEdges>({ left: false, right: false });
 
@@ -49,6 +52,7 @@ export function useHorizontalScrollStrip<T extends HTMLElement = HTMLDivElement>
     if (activePill && typeof activePill.scrollIntoView === 'function') {
       activePill.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
+    if (!mapWheel) return;
 
     const handleWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) return;
@@ -68,7 +72,7 @@ export function useHorizontalScrollStrip<T extends HTMLElement = HTMLDivElement>
     return () => {
       container.removeEventListener('wheel', handleWheel);
     };
-  }, [syncScrollEdges]);
+  }, [syncScrollEdges, mapWheel]);
 
   useLayoutEffect(() => {
     const container = ref.current;

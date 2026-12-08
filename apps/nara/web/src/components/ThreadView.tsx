@@ -21,7 +21,6 @@ import {
   ChevronDown,
   Clock,
   CornerDownRight,
-  Diamond,
   FileText,
   FolderClosed,
   FolderOpen,
@@ -40,6 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { lazyView } from '../lazyView';
 import {
   NARA_HASH_ANCHOR_JUMP_EVENT,
   doesUrlTargetThread,
@@ -94,6 +94,7 @@ import {
 import { randomUuid } from '../net/browserCrypto';
 import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../net/browserRuntime';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
+import { makeThreadKey } from '../net/threads';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { StreamingState } from '../streamingReconcile';
 import type { StatusTab } from '../router';
@@ -112,6 +113,7 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
 } from '../types';
+import { ThreadCrystal } from './ThreadCrystal';
 import { ThreadSchedulePopover } from './ThreadSchedulePopover';
 import { DeviceStatusPopover } from './DeviceStatusPopover';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
@@ -122,14 +124,23 @@ import {
   type TranscriptItem,
   type TranscriptToolMedia,
 } from '../transcriptModel';
-import { buildTranscriptRows, findWorkFoldKeyForClientId, type WorkFoldChild } from '../turnFold';
+import {
+  buildTranscriptRows,
+  findWorkFoldKeyForClientId,
+  forgetWorkMemory,
+  workMemoryKey,
+  type WorkFoldChild,
+} from '../turnFold';
 import { derivePrSignal } from '../prStatus';
 import { useThreadPrStatus } from '../useThreadPrStatus';
-import { resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
+import { fileTabForTarget, resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
+import { deriveThreadPlan } from '../agentPlan';
 import type { HistoryWorkReference } from '../historyView';
 import { ActivityGroup, type ActivityFileLinks } from './ActivityGroup';
+import { PlanDock } from './PlanDock';
 import { FilePreviewModal } from './FilePreviewModal';
-import { TurnFold } from './TurnFold';
+import { FileGlyph, FileTabPreview } from './FilePreviewPane';
+import { TurnFold, type WorkReveal } from './TurnFold';
 import { PrStatusPanel } from './PrStatusPanel';
 import {
   CollapsedInteractionBar,
@@ -182,9 +193,10 @@ import {
   type RichAnswerHost,
 } from '../richAnswerHost';
 import { AssistantBody, assistantPlainText } from './AssistantBody';
-import { UserMessageMarkdown } from './MarkdownProse';
+import { MarkdownResizedContext, UserMessageMarkdown, type MarkdownMediaContext } from './MarkdownProse';
 import { ToolMediaStrip } from './DesktopMediaViews';
 import { MessageActionBar } from './MessageActionBar';
+import { SelectionToolbar } from './SelectionToolbar';
 import { AgentMessage } from './AgentMessage';
 import { sameMessageSender, type TranscriptMessageSender } from '../messageSender';
 import type { MessageSenderHome } from '../orca';
@@ -202,6 +214,7 @@ import { buildMessageShareUrl } from '../threadContextMenuModel';
 import { SlashCommandPalette } from './SlashCommandPalette';
 import type { SlashCommandRange } from '../slashCommands';
 import { useSlashCommands } from '../useSlashCommands';
+import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 
 const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
   portal: 'thread.tab.portal',
@@ -209,7 +222,16 @@ const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
   files: 'thread.tab.files',
   'remote-desktop': 'thread.tab.remoteDesktop',
   artifacts: 'thread.tab.artifacts',
+  file: 'thread.tab.file',
 };
+
+/** File tabs kept drawn behind the one in front, each holding the text of its file. */
+const MAX_KEPT_FILE_TABS = 6;
+
+/** A file tab is known by its file; the other tabs by what they are. */
+function featureTabLabel(tab: ThreadFeatureTab, t: (key: MessageKey) => string): string {
+  return tab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[tab.kind]);
+}
 
 const PENDING_WITHDRAWAL_STORAGE_PREFIX = 'nara_pending_queue_withdrawals_v1:';
 const consumedWithdrawalIds = new Set<string>();
@@ -322,6 +344,21 @@ function claimWithdrawalConsumption(
   return true;
 }
 
+const RemoteDesktopPane = lazyView(
+  () => import('./RemoteDesktopPane'),
+  (mod) => mod.RemoteDesktopPane,
+);
+
+/**
+ * Computers have a screen to show; phones, tablets and browsers do not offer theirs. A computer
+ * whose system is not known yet is listed as `desktop`.
+ */
+function isDesktopPlatform(platform: string | undefined): boolean {
+  return (
+    platform === 'darwin' || platform === 'win32' || platform === 'linux' || platform === 'desktop'
+  );
+}
+
 function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?: number }) {
   const style = { color: 'var(--nara-fg-muted)', flexShrink: 0 } as const;
   switch (kind) {
@@ -335,6 +372,8 @@ function FeatureTabIcon({ kind, size = 12 }: { kind: ThreadFeatureTabKind; size?
       return <Monitor size={size} style={style} />;
     case 'artifacts':
       return <Layers size={size} style={style} />;
+    case 'file':
+      return <FileText size={size} style={style} />;
   }
 }
 
@@ -372,6 +411,7 @@ export const TranscriptItemRow = memo(
     visible,
     inFold = false,
     headless = false,
+    reveal,
     streaming = false,
     showActionBar = false,
     alwaysShowActionBar = false,
@@ -403,6 +443,8 @@ export const TranscriptItemRow = memo(
     inFold?: boolean;
     /** Live steps under a running work fold, which already heads them. */
     headless?: boolean;
+    /** The fold's rhythm strip asked for this group of steps; a new `nonce` opens and shows it. */
+    reveal?: WorkReveal;
     /** This assistant reply may still receive text. */
     streaming?: boolean;
     showActionBar?: boolean;
@@ -509,6 +551,7 @@ export const TranscriptItemRow = memo(
               visible,
               cacheScope: item.key,
               onPreviewImage,
+              onPreviewFile: !senderHome || senderHome.executorId === executorId ? onOpenFile : undefined,
             }}
             attachments={attachments}
             onOpen={
@@ -590,6 +633,8 @@ export const TranscriptItemRow = memo(
             )}
             headless={headless}
             fileLinks={fileLinks}
+            rhythmKey={workMemoryKey(makeThreadKey(executorId, sessionId ?? ''), item.key)}
+            reveal={reveal}
           />
           {!inFold && item.media && item.media.length > 0 && (
             <ToolMediaStrip
@@ -650,6 +695,7 @@ export const TranscriptItemRow = memo(
             visible,
             cacheScope: item.key,
             onPreviewImage,
+            onPreviewFile: onOpenFile,
           }}
         />
         {showActionBar && (
@@ -682,6 +728,7 @@ export const TranscriptItemRow = memo(
       prev.visible !== next.visible ||
       prev.inFold !== next.inFold ||
       prev.headless !== next.headless ||
+      prev.reveal?.nonce !== next.reveal?.nonce ||
       prev.streaming !== next.streaming ||
       prev.showActionBar !== next.showActionBar ||
       prev.alwaysShowActionBar !== next.alwaysShowActionBar ||
@@ -898,6 +945,7 @@ export function ThreadView({
   onOpenDeviceStatus,
   onSelectTab,
   onCloseTab,
+  onOpenFeatureTab,
   onNewThread,
   onSwitchModel,
   onSetPermissionMode,
@@ -916,6 +964,7 @@ export function ThreadView({
   onRetryPendingCreation,
   onDismissPendingCreation,
   onArchiveToggle,
+  archiveDisabled,
   onResolveInteraction,
   threadSchedules,
   onToggleSchedulePause,
@@ -982,6 +1031,11 @@ export function ThreadView({
   onOpenDeviceStatus?: (tab: StatusTab) => void;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  /**
+   * Opens a tab beside the conversation, or shows the one already open. Without it this thread has
+   * no tab bar of its own and a file opens over the conversation instead.
+   */
+  onOpenFeatureTab?: (tab: ThreadFeatureTab) => void;
   onNewThread?: () => void;
   onSwitchModel?: (
     threadId: string,
@@ -1023,6 +1077,8 @@ export function ThreadView({
   onRetryPendingCreation?: () => void;
   onDismissPendingCreation?: () => void;
   onArchiveToggle: () => Promise<void>;
+  /** Archiving is not possible right now; the action stays in place, disabled. */
+  archiveDisabled?: boolean;
   onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
   threadSchedules?: readonly UnifiedSchedule[];
   onToggleSchedulePause?: (schedule: UnifiedSchedule) => Promise<void>;
@@ -1146,6 +1202,15 @@ export function ThreadView({
   const composerBoxRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const queueMenuRef = useRef<HTMLDivElement | null>(null);
+  // The task and the computer it runs on: what the rhythm strip remembers of its steps stays with
+  // it, and goes when its messages are deleted.
+  const workScope = makeThreadKey(activeThread.executorId, activeThread.sessionId ?? '');
+  const forgottenWorkRevRef = useRef(workDetailsInvalidationRev);
+  useEffect(() => {
+    if (forgottenWorkRevRef.current === workDetailsInvalidationRev) return;
+    forgottenWorkRevRef.current = workDetailsInvalidationRev;
+    forgetWorkMemory(workScope);
+  }, [workDetailsInvalidationRev, workScope]);
   const activeThreadIdRef = useRef<string>(activeThread.id);
   activeThreadIdRef.current = activeThread.id;
   const dragDepthRef = useRef(0);
@@ -1155,6 +1220,10 @@ export function ThreadView({
   const hasScrolledThreadRef = useRef<string | null>(null);
   const prevThreadIdRef = useRef<string>(activeThread.id);
   const prevFeatureTabIdsRef = useRef<readonly string[]>(featureTabs.map((t) => t.id));
+  const shownFileTabsRef = useRef<{ threadId: string; ids: Set<string> }>({
+    threadId: activeThread.id,
+    ids: new Set(),
+  });
   const tablistHadFocusRef = useRef(false);
   const hasInitialMsgHash =
     typeof window !== 'undefined' && window.location.hash.startsWith('#msg=');
@@ -2002,7 +2071,34 @@ export function ThreadView({
     tabButtonRefs.current.get(targetId)?.focus();
   }, [activeThread.id, featureTabs, activeFeatureTab?.id]);
 
+  // The tab being shown is brought into view in a strip too long for the bar. Only the strip moves:
+  // the transcript's own scroll position is not this effect's to touch.
+  useEffect(() => {
+    const strip = tablistRef.current;
+    // The whole tab, with its close control.
+    const tab = tabButtonRefs.current.get(activeFeatureTab?.id ?? THREAD_CHAT_TAB_ID)?.parentElement;
+    if (!strip || !tab) return;
+    const reveal = () => {
+      const stripBox = strip.getBoundingClientRect();
+      const tabBox = tab.getBoundingClientRect();
+      // Clear of the fade at either edge.
+      const margin = 28;
+      if (tabBox.left < stripBox.left + margin) strip.scrollLeft -= stripBox.left + margin - tabBox.left;
+      else if (tabBox.right > stripBox.right - margin) strip.scrollLeft += tabBox.right - (stripBox.right - margin);
+    };
+    reveal();
+    // The bar's other controls arrive after the tabs and narrow the strip, and a tab widens when
+    // its name does: either can leave the tab shown under the edge.
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    observer.observe(tab);
+    return () => observer.disconnect();
+  }, [activeThread.id, activeFeatureTab?.id]);
+
   const tabOrderIds = [THREAD_CHAT_TAB_ID, ...featureTabs.map((tab) => tab.id)];
+  // With more tabs than fit, the strip scrolls sideways and fades at the edge it continues past.
+  const tabStrip = useHorizontalScrollStrip<HTMLDivElement>(tabOrderIds.join('\n'));
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentId: string) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const idx = tabOrderIds.indexOf(currentId);
@@ -3658,6 +3754,14 @@ export function ThreadView({
       }),
     [visibleMessages, hasStreaming, streaming, inTurn, pendingInteractionIds],
   );
+  const threadPlan = useMemo(
+    () =>
+      deriveThreadPlan(visibleMessages, hasStreaming ? streaming : null, {
+        inTurn,
+        taskHistoryMayBeIncomplete: hasMoreOlder,
+      }),
+    [visibleMessages, hasStreaming, streaming, inTurn, hasMoreOlder],
+  );
   const trailingTranscriptItem = transcriptItems[transcriptItems.length - 1];
   const hasTrailingRunningActivity =
     trailingTranscriptItem?.kind === 'activity' && trailingTranscriptItem.running;
@@ -3689,6 +3793,23 @@ export function ThreadView({
       !loadingMessages,
     signal: `${prSignal}|${turnsEnded}`,
   });
+  // A diagram drawn in place of its source changes the reply's height with no new text. A viewer
+  // following the reply stays at its end; one reading further up keeps the lines in view where
+  // they are when the diagram is above them (the transcript has no scroll anchoring of its own).
+  const handleReplyResized = useCallback(
+    (block: HTMLElement, grewBy: number) => {
+      const el = scrollRef.current;
+      if (!el || !isChatTabActiveRef.current || locatingHashTargetRef.current) return;
+      if (nearBottomRef.current) {
+        setScrollTopProgrammatically(el, el.scrollHeight);
+        return;
+      }
+      if (grewBy === 0) return;
+      const wasAbove = block.getBoundingClientRect().bottom - grewBy <= el.getBoundingClientRect().top;
+      if (wasAbove) setScrollTopProgrammatically(el, el.scrollTop + grewBy);
+    },
+    [setScrollTopProgrammatically],
+  );
   // A request that turns up while the viewer follows the reply must not land below the fold.
   const prRowCount = prEntries.length;
   useEffect(() => {
@@ -3735,6 +3856,20 @@ export function ThreadView({
     onOpenMessageSenderRef.current?.(activeThreadRef.current, sender);
   }, []);
 
+  const handleReplyToSelection = useCallback(
+    (markdown: string) => composerRef.current?.insertQuote(markdown) ?? false,
+    [],
+  );
+
+  const handleSelectionCopied = useCallback((kind: 'markdown' | 'styled', ok: boolean) => {
+    onToastRef.current?.(
+      tRef.current(
+        !ok ? 'selection.copyFailed' : kind === 'styled' ? 'selection.copiedStyled' : 'selection.copiedMarkdown',
+      ),
+      ok ? 'info' : 'error',
+    );
+  }, []);
+
   const handleMessageLinkCopied = useCallback((ok: boolean) => {
     onToastRef.current?.(
       tRef.current(ok ? 'messageActionBar.linkCopied' : 'messageActionBar.copyLinkFailed'),
@@ -3742,10 +3877,14 @@ export function ThreadView({
     );
   }, []);
 
-  // A step's file opens here: images in the image viewer, everything else in the file viewer.
+  // A step's or a reply's file opens here: images in the image viewer, everything else in a tab
+  // of its own beside the conversation.
+  const onOpenFeatureTabRef = useRef(onOpenFeatureTab);
+  onOpenFeatureTabRef.current = onOpenFeatureTab;
   const handleOpenFile = useCallback((target: FilePreviewTarget) => {
     if (target.kind !== 'image') {
-      setFilePreview(target);
+      if (onOpenFeatureTabRef.current) onOpenFeatureTabRef.current(fileTabForTarget(target));
+      else setFilePreview(target);
       return;
     }
     const thread = activeThreadRef.current;
@@ -4142,7 +4281,13 @@ export function ThreadView({
     expandedWorkKeys,
   ]);
 
-  const renderTranscriptItem = (item: TranscriptItem, idx: number, inFold: boolean, headless = false) => {
+  const renderTranscriptItem = (
+    item: TranscriptItem,
+    idx: number,
+    inFold: boolean,
+    headless = false,
+    reveal?: WorkReveal,
+  ) => {
     const clientId = item.kind === 'user' || item.kind === 'assistant' ? item.clientId : undefined;
     const copyLinkText =
       clientId && messageOrigin
@@ -4161,6 +4306,7 @@ export function ThreadView({
         visible={isChatTabActive}
         inFold={inFold}
         headless={headless}
+        reveal={reveal}
         streaming={idx === transcriptActionMeta.growingAssistantIndex}
         showActionBar={transcriptActionMeta.showBar[idx]}
         alwaysShowActionBar={idx === transcriptActionMeta.lastCompletedAssistantIndex}
@@ -4175,12 +4321,7 @@ export function ThreadView({
         onPreviewImage={setLightboxImage}
         onOpenFile={handleOpenFile}
         onOpenAutomationById={onOpenAutomationById}
-        // Inside the collaboration panel the Lead is the thread beside this one.
-        onOpenSender={
-          onOpenMessageSender && !(embedded && item.kind === 'user' && item.sender?.kind === 'lead')
-            ? handleOpenSender
-            : undefined
-        }
+        onOpenSender={onOpenMessageSender ? handleOpenSender : undefined}
         senderHome={
           item.kind === 'user' && item.sender
             ? resolveMessageSenderHome?.(activeThread, item.sender)
@@ -4191,8 +4332,8 @@ export function ThreadView({
       />
     );
   };
-  const renderWorkChild = (child: WorkFoldChild, liveTail: boolean) =>
-    renderTranscriptItem(child.item, child.index, true, liveTail);
+  const renderWorkChild = (child: WorkFoldChild, liveTail: boolean, reveal?: WorkReveal) =>
+    renderTranscriptItem(child.item, child.index, true, liveTail, reveal);
   const renderWorkMedia = (media: readonly TranscriptToolMedia[], cacheScope: string) => (
     <ToolMediaStrip
       key={cacheScope}
@@ -4211,17 +4352,81 @@ export function ThreadView({
     />
   );
 
-  const activeFeatureLabel = activeFeatureTab
-    ? activeFeatureTab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[activeFeatureTab.kind])
-    : null;
-  const renderedFeaturePanel = activeFeatureTab
-    ? renderFeatureTab?.(activeFeatureTab, activeThread)
-    : null;
+  const activeFeatureLabel = activeFeatureTab ? featureTabLabel(activeFeatureTab, t) : null;
+  const remoteDesktopAction = (compact: boolean) =>
+    onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform) ? (
+      <button
+        type="button"
+        className={compact ? 'nara-icon-btn nara-mobile-icon-btn' : 'nara-icon-btn'}
+        disabled={!activeThread.executorOnline}
+        onClick={() => onOpenFeatureTab({ id: 'remote-desktop', kind: 'remote-desktop' })}
+        title={t('thread.tab.remoteDesktop')}
+        aria-label={t('thread.tab.remoteDesktop')}
+      >
+        <Monitor size={compact ? 16 : 14} />
+      </button>
+    ) : null;
+  const renderedFeaturePanel =
+    activeFeatureTab && activeFeatureTab.kind !== 'file'
+      ? (renderFeatureTab?.(activeFeatureTab, activeThread) ??
+        (activeFeatureTab.kind === 'remote-desktop' ? (
+          <RemoteDesktopPane
+            deviceId={activeThread.executorId}
+            online={activeThread.executorOnline}
+            active={!covered}
+          />
+        ) : null))
+      : null;
+
+  // A file tab stays as it was left (scroll, source or preview) once it has been shown; one that
+  // was only restored with the thread reads nothing until it is. Only the last few shown are kept
+  // that way: an older one is read again when it is next opened.
+  if (shownFileTabsRef.current.threadId !== activeThread.id) {
+    shownFileTabsRef.current = { threadId: activeThread.id, ids: new Set() };
+  }
+  if (activeFeatureTab?.kind === 'file') {
+    const shown = shownFileTabsRef.current.ids;
+    // A tab that has been closed no longer takes the place of one still open.
+    for (const id of shown) {
+      if (!featureTabs.some((tab) => tab.id === id)) shown.delete(id);
+    }
+    shown.delete(activeFeatureTab.id);
+    shown.add(activeFeatureTab.id);
+    for (const id of shown) {
+      if (shown.size <= MAX_KEPT_FILE_TABS) break;
+      shown.delete(id);
+    }
+  }
+  const fileTabContext = useMemo<MarkdownMediaContext>(
+    () => ({
+      executorId: activeThread.executorId,
+      executorOnline: activeThread.executorOnline,
+      workingDir: activeThread.workingDir,
+      projectDir: activeThread.projectDir,
+      sessionId: activeThread.sessionId,
+      remoteHostId: activeThread.remoteHostId,
+      onPreviewImage: setLightboxImage,
+      onPreviewFile: handleOpenFile,
+    }),
+    [
+      activeThread.executorId,
+      activeThread.executorOnline,
+      activeThread.workingDir,
+      activeThread.projectDir,
+      activeThread.sessionId,
+      activeThread.remoteHostId,
+      handleOpenFile,
+    ],
+  );
 
   const renderTablist = () => (
     <div
-      ref={tablistRef}
-      className="nara-tabs"
+      ref={(el) => {
+        tablistRef.current = el;
+        tabStrip.ref.current = el;
+      }}
+      className={`nara-tabs ${tabStrip.edgeClassName}`.trim()}
+      onScroll={tabStrip.onScroll}
       role="tablist"
       onFocus={() => {
         tablistHadFocusRef.current = true;
@@ -4248,20 +4453,17 @@ export function ThreadView({
           onKeyDown={(e) => handleTabKeyDown(e, THREAD_CHAT_TAB_ID)}
           title={formatThreadDisplayTitle(activeThread.title, t)}
         >
-          {activeThread.running ? (
-            <span className="nara-spin" aria-hidden="true" style={{ color: 'var(--nara-green)', flexShrink: 0 }}>
-              <Loader2 size={12} />
-            </span>
-          ) : (
-            <Diamond size={12} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
-          )}
+          <span className={`nara-thread-glyph ${activeThread.running ? 'running' : ''}`}>
+            {/* Keyed so a crystal never carries one thread's turn into the next. */}
+            <ThreadCrystal key={activeThread.id} running={activeThread.running} size={14} />
+          </span>
           <span className="nara-tab-title">{formatThreadDisplayTitle(activeThread.title, t)}</span>
           {activeThread.needsYou && <span className="nara-needs-dot" />}
         </button>
       </div>
       {featureTabs.map((tab) => {
         const isCurrent = activeFeatureTab?.id === tab.id;
-        const label = tab.title?.trim() || t(FEATURE_TAB_LABEL_KEYS[tab.kind]);
+        const label = featureTabLabel(tab, t);
         return (
           <div key={tab.id} className={`nara-tab ${isCurrent ? 'active' : ''}`}>
             <button
@@ -4278,7 +4480,13 @@ export function ThreadView({
               onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
               title={label}
             >
-              <FeatureTabIcon kind={tab.kind} size={12} />
+              {tab.kind === 'file' ? (
+                <span className="nara-tab-file-glyph" aria-hidden="true">
+                  <FileGlyph fileName={label} size={12} />
+                </span>
+              ) : (
+                <FeatureTabIcon kind={tab.kind} size={12} />
+              )}
               <span className="nara-tab-title">{label}</span>
             </button>
             <button
@@ -4459,20 +4667,16 @@ export function ThreadView({
       onNavigateHash={handleThreadHashNavigate}
       resolveHashHref={resolveThreadHashHref}
     >
-      {embedded ? null : isMobile ? (
+      {isMobile ? (
         <>
           {/* Amp-style Mobile Thread Header */}
           <header className="nara-mobile-topbar">
             <div className="nara-mobile-topbar-left">
               {leadingControl}
-              <span className="nara-mobile-topbar-glyph" aria-hidden="true">
-                {activeThread.running ? (
-                  <span className="nara-spin" style={{ color: 'var(--nara-green)' }}>
-                    <Loader2 size={14} />
-                  </span>
-                ) : (
-                  <Diamond size={14} style={{ color: 'var(--nara-fg-secondary)' }} />
-                )}
+              <span
+                className={`nara-mobile-topbar-glyph nara-thread-glyph ${activeThread.running ? 'running' : ''}`}
+              >
+                <ThreadCrystal key={activeThread.id} running={activeThread.running} />
               </span>
               <h1 className="nara-mobile-topbar-title" title={formatThreadDisplayTitle(activeThread.title, t)}>
                 {formatThreadDisplayTitle(activeThread.title, t)}
@@ -4480,6 +4684,7 @@ export function ThreadView({
             </div>
 
             <div className="nara-mobile-topbar-right">
+              {remoteDesktopAction(true)}
               {headerExtraAction}
               {threadSchedules &&
                 threadSchedules.length > 0 &&
@@ -4509,6 +4714,7 @@ export function ThreadView({
               <button
                 type="button"
                 className="nara-icon-btn nara-mobile-icon-btn"
+                disabled={archiveDisabled}
                 onClick={() => void onArchiveToggle()}
                 title={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
                 aria-label={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
@@ -4585,10 +4791,12 @@ export function ThreadView({
               covered={covered}
               onOpenStatus={onOpenDeviceStatus}
             />
+            {remoteDesktopAction(false)}
             {headerExtraAction}
             <button
               type="button"
               className="nara-icon-btn"
+              disabled={archiveDisabled}
               onClick={() => void onArchiveToggle()}
               title={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
               aria-label={activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive')}
@@ -4599,7 +4807,29 @@ export function ThreadView({
         </header>
       )}
 
-      {activeFeatureTab && (
+      {featureTabs.map((tab) => {
+        if (tab.kind !== 'file' || !shownFileTabsRef.current.ids.has(tab.id)) return null;
+        const isCurrent = activeFeatureTab?.id === tab.id;
+        return (
+          <div
+            key={`${activeThread.id}:${tab.id}`}
+            className="nara-feature-tab-panel"
+            role="tabpanel"
+            aria-label={featureTabLabel(tab, t)}
+            hidden={!isCurrent}
+          >
+            <FileTabPreview
+              tab={tab}
+              mediaContext={fileTabContext}
+              // In front and not behind another pane: a file out of sight reads and runs nothing.
+              active={isCurrent && !covered}
+              agentRunning={inTurn}
+            />
+          </div>
+        );
+      })}
+
+      {activeFeatureTab && activeFeatureTab.kind !== 'file' && (
         <div className="nara-feature-tab-panel" role="tabpanel" aria-label={activeFeatureLabel ?? undefined}>
           {renderedFeaturePanel ?? (
             <div className="nara-feature-tab-empty">
@@ -4640,6 +4870,7 @@ export function ThreadView({
             onTouchCancel={handleTranscriptTouchEnd}
           >
             <RichAnswerHostProvider value={answerHost}>
+            <MarkdownResizedContext.Provider value={handleReplyResized}>
             <div className="nara-thread-column">
               {hasMoreOlder && !loadingOlder && !loadingMessages && transcriptItems.length > 0 && autoBackfillPaused && (
                 <div className="nara-load-older-wrap">
@@ -4670,6 +4901,7 @@ export function ThreadView({
                       expanded={expandedWorkKeys.has(row.key)}
                       onToggle={toggleWorkFold}
                       visible={isChatTabActive}
+                      scope={workScope}
                       renderChild={renderWorkChild}
                       renderMedia={renderWorkMedia}
                     />
@@ -4689,6 +4921,7 @@ export function ThreadView({
                   messages are cleared. */}
               <PrStatusPanel threadId={activeThread.id} entries={prEntries} />
             </div>
+            </MarkdownResizedContext.Provider>
             </RichAnswerHostProvider>
           </div>
 
@@ -4768,6 +5001,12 @@ export function ThreadView({
           aria-hidden={hideComposerForInteraction && !hasComposerAuxStrip ? true : undefined}
           onPointerMove={handleComposerPointerMove}
         >
+          <PlanDock
+            key={activeThread.id}
+            plan={threadPlan}
+            running={inTurn}
+            hidden={hideComposerForInteraction}
+          />
           {pendingCreation?.status === 'error' && pendingCreation.error && (
             <div className="nara-msg-error nara-input-error-bar" role="alert">
               <span className="nara-input-error-text">
@@ -5447,6 +5686,13 @@ export function ThreadView({
         );
       })()}
 
+      <SelectionToolbar
+        rootRef={scrollRef}
+        active={!covered && isChatTabActive}
+        canReply={activeThread.executorOnline && !composerLocked && !hideComposerForInteraction}
+        onReply={handleReplyToSelection}
+        onCopied={handleSelectionCopied}
+      />
       <ImageLightbox target={lightboxImage} onClose={() => setLightboxImage(null)} />
       {filePreview && (
         <NaraHashLinkProvider
@@ -5465,6 +5711,7 @@ export function ThreadView({
             >
               <FilePreviewModal
                 key={filePreview.fetchUrl}
+                agentRunning={inTurn}
                 target={filePreview}
                 mediaContext={{
                   executorId: activeThread.executorId,
@@ -5480,6 +5727,7 @@ export function ThreadView({
           ) : (
             <FilePreviewModal
               key={filePreview.fetchUrl}
+              agentRunning={inTurn}
               target={filePreview}
               mediaContext={{
                 executorId: activeThread.executorId,

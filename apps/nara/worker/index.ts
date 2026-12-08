@@ -1180,6 +1180,16 @@ export async function handleProxyRequest(
   return attachDeployedVersionHeader(response, version);
 }
 
+const NON_SPA_ASSET_EXT_RE =
+  /\.(?:js|mjs|cjs|css|wasm|map|json|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|webmanifest|txt|xml)$/i;
+
+function isSpaFallbackCandidate(request: Request, pathname: string): boolean {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return false;
+  if (pathname.startsWith('/assets/') || pathname.startsWith('/announcements/')) return false;
+  if (NON_SPA_ASSET_EXT_RE.test(pathname)) return false;
+  return true;
+}
+
 async function handleProxyRequestInner(
   request: Request,
   url: URL,
@@ -1196,13 +1206,43 @@ async function handleProxyRequestInner(
   if (!url.pathname.startsWith('/proxy/')) {
     if (env.ASSETS) {
       const assetRes = await env.ASSETS.fetch(request);
-      // Never serve the SPA HTML shell for missing hashed build assets under /assets/*;
-      // returning 404 lets stale tabs fall back cleanly (e.g. to /core.wasm or reload).
+      // Never serve the SPA HTML shell (or cache a miss) for missing hashed build assets under
+      // /assets/*; returning 404 + no-store prevents stale or propagating URLs from being pinned
+      // as text/html under `/assets/*`'s 1-year `immutable` header.
       if (
         url.pathname.startsWith('/assets/') &&
-        assetRes.status === 200 &&
-        (assetRes.headers.get('content-type') ?? '').toLowerCase().includes('text/html')
+        (assetRes.status === 404 ||
+          (assetRes.status === 200 &&
+            (assetRes.headers.get('content-type') ?? '').toLowerCase().includes('text/html')))
       ) {
+        return new Response('Not found', {
+          status: 404,
+          headers: { 'cache-control': 'no-store' },
+        });
+      }
+      if (assetRes.status === 404) {
+        if (isSpaFallbackCandidate(request, url.pathname)) {
+          const indexHeaders = new Headers();
+          for (const conditional of ['if-none-match', 'if-modified-since']) {
+            const val = request.headers.get(conditional);
+            if (val) indexHeaders.set(conditional, val);
+          }
+          const indexRes = await env.ASSETS.fetch(
+            new Request(new URL('/', url.origin).toString(), {
+              method: request.method,
+              headers: indexHeaders,
+            }),
+          );
+          if (indexRes.ok || indexRes.status === 304) {
+            const headers = new Headers(indexRes.headers);
+            headers.set('cache-control', 'no-cache');
+            return new Response(indexRes.status === 304 ? null : indexRes.body, {
+              status: indexRes.status,
+              statusText: indexRes.statusText,
+              headers,
+            });
+          }
+        }
         return new Response('Not found', {
           status: 404,
           headers: { 'cache-control': 'no-store' },
@@ -1525,7 +1565,7 @@ async function handleProxyRequestInner(
           method: 'GET',
           headers: { authorization: authHeader, accept: 'application/json' },
           redirect: 'manual',
-          signal: AbortSignal.timeout(5_000),
+          signal: AbortSignal.timeout(8_000),
         });
         if (verifyRes.status === 401 || verifyRes.status === 403) {
           return jsonResponse(401, { error: 'Invalid or expired account token' });
@@ -1739,7 +1779,7 @@ async function handleProxyRequestInner(
           method: 'GET',
           headers: { authorization: authHeader, accept: 'application/json' },
           redirect: 'manual',
-          signal: AbortSignal.timeout(5_000),
+          signal: AbortSignal.timeout(8_000),
         });
         if (verifyRes.status === 401 || verifyRes.status === 403) {
           return jsonResponse(401, { error: 'Invalid or expired account token' });

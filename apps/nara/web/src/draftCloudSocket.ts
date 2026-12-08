@@ -29,6 +29,9 @@ const DEFAULT_THREAD_SEND_DEBOUNCE_MS = 180;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const DEFAULT_PONG_TIMEOUT_MS = 10_000;
 const DEFAULT_ACK_TIMEOUT_MS = 6_000;
+const DEFAULT_WS_TICKET_TIMEOUT_MS = 12_000;
+const DEFAULT_WS_AUTH_TIMEOUT_MS = 25_000;
+const DEFAULT_WS_CONNECT_TIMEOUT_MS = 15_000;
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 
@@ -68,6 +71,9 @@ export interface DraftCloudSocketOptions {
   heartbeatIntervalMs?: number;
   pongTimeoutMs?: number;
   ackTimeoutMs?: number;
+  wsTicketTimeoutMs?: number;
+  wsAuthTimeoutMs?: number;
+  wsConnectTimeoutMs?: number;
   now?: () => number;
 }
 
@@ -119,6 +125,9 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   private readonly heartbeatIntervalMs: number;
   private readonly pongTimeoutMs: number;
   private readonly ackTimeoutMs: number;
+  private readonly wsTicketTimeoutMs: number;
+  private readonly wsAuthTimeoutMs: number;
+  private readonly wsConnectTimeoutMs: number;
   private readonly nowFn: () => number;
 
   private authProvider: DraftCloudAuthProvider | null;
@@ -131,6 +140,13 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   private evictedByLimit = false;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  private ticketAbort: AbortController | null = null;
+  private pendingAuthLookup: {
+    gen: number;
+    forceRefresh: boolean;
+    promise: Promise<Awaited<ReturnType<DraftCloudAuthProvider>> | null>;
+  } | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pongTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -160,6 +176,9 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     this.heartbeatIntervalMs = opts.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.pongTimeoutMs = opts.pongTimeoutMs ?? DEFAULT_PONG_TIMEOUT_MS;
     this.ackTimeoutMs = opts.ackTimeoutMs ?? DEFAULT_ACK_TIMEOUT_MS;
+    this.wsTicketTimeoutMs = opts.wsTicketTimeoutMs ?? DEFAULT_WS_TICKET_TIMEOUT_MS;
+    this.wsAuthTimeoutMs = opts.wsAuthTimeoutMs ?? DEFAULT_WS_AUTH_TIMEOUT_MS;
+    this.wsConnectTimeoutMs = opts.wsConnectTimeoutMs ?? DEFAULT_WS_CONNECT_TIMEOUT_MS;
     this.nowFn = opts.now ?? (() => Date.now());
   }
 
@@ -596,6 +615,13 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     }
   }
 
+  private clearConnectTimer(): void {
+    if (this.connectTimer) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+  }
+
   private sendHeartbeatPing(socket: DraftCloudWebSocketLike): void {
     if (this.ws !== socket || !this.wsOpen || socket.readyState !== WS_OPEN) return;
     if (this.pongTimer) return;
@@ -627,6 +653,12 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     this.wsOpen = false;
     this.forceRefreshNextConnect = false;
     this.evictedByLimit = false;
+    if (this.ticketAbort) {
+      this.ticketAbort.abort();
+      this.ticketAbort = null;
+    }
+    this.pendingAuthLookup = null;
+    this.clearConnectTimer();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -697,12 +729,103 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   private async mintWsTicket(
     session: NormalizedDraftCloudSession,
     forceRefresh: boolean,
-  ): Promise<{ ticketId: string; region: 'cn' | 'global' } | null> {
-    if (!this.authProvider) return null;
-    const auth = await this.authProvider({ forceRefresh }).catch(() => null);
-    if (!auth || !auth.token) return null;
-    if (!matchesDraftAuthScope(auth.accountScope, session.scope)) return null;
+    gen: number,
+  ): Promise<
+    | { status: 'ok'; ticketId: string; region: 'cn' | 'global' }
+    | { status: 'unauthorized' }
+    | { status: 'pending-auth' }
+    | { status: 'failed' }
+  > {
+    if (!this.authProvider) return { status: 'failed' };
+    // Reuse a single in-flight auth lookup per session so timed-out retries never stack duplicate
+    // `authProvider` calls or `.then()` callbacks on an unresolved refresh; when the late lookup
+    // settles while disconnected, its single completion handler immediately resumes connection.
+    const existingLookup = this.pendingAuthLookup;
+    if (
+      existingLookup &&
+      existingLookup.gen === gen &&
+      (!forceRefresh || existingLookup.forceRefresh)
+    ) {
+      return { status: 'pending-auth' };
+    }
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    this.ticketAbort = controller;
+    const provider = this.authProvider;
+    const entry: NonNullable<typeof this.pendingAuthLookup> = {
+      gen,
+      forceRefresh,
+      promise: Promise.resolve(provider({ forceRefresh })).catch(() => null),
+    };
+    this.pendingAuthLookup = entry;
+    void entry.promise.finally(() => {
+      if (this.pendingAuthLookup === entry) {
+        this.pendingAuthLookup = null;
+        if (this.sessionGen === gen && !this.ws && !this.connecting && !this.evictedByLimit) {
+          this.scheduleConnect(0);
+        }
+      }
+    });
+    // Bound waiting on `authProvider` (whose underlying `/api/auth/refresh` intentionally omits an
+    // HTTP abort timer so late rotated refresh tokens can still persist) without cancelling the
+    // refresh itself.
+    let authTimedOut = false;
+    let authTimer: ReturnType<typeof setTimeout> | null = null;
+    let onAuthAbort: (() => void) | null = null;
+    const auth = await new Promise<Awaited<ReturnType<DraftCloudAuthProvider>> | null>((resolve) => {
+      let settled = false;
+      const finish = (value: Awaited<ReturnType<DraftCloudAuthProvider>> | null) => {
+        if (settled) return;
+        settled = true;
+        if (authTimer !== null) {
+          clearTimeout(authTimer);
+          authTimer = null;
+        }
+        if (onAuthAbort && controller) {
+          controller.signal.removeEventListener('abort', onAuthAbort);
+          onAuthAbort = null;
+        }
+        resolve(value);
+      };
+      if (controller) {
+        onAuthAbort = () => finish(null);
+        if (controller.signal.aborted) {
+          finish(null);
+          return;
+        }
+        controller.signal.addEventListener('abort', onAuthAbort, { once: true });
+      }
+      if (this.wsAuthTimeoutMs > 0) {
+        authTimer = setTimeout(() => {
+          authTimedOut = true;
+          finish(null);
+        }, this.wsAuthTimeoutMs);
+      }
+      void entry.promise.then(
+        (res) => finish(res),
+        () => finish(null),
+      );
+    });
+    if (this.sessionGen !== gen) {
+      if (this.ticketAbort === controller) this.ticketAbort = null;
+      return { status: 'failed' };
+    }
+    if (authTimedOut) {
+      if (this.ticketAbort === controller) this.ticketAbort = null;
+      return { status: 'pending-auth' };
+    }
+    if (!auth || !auth.token) {
+      if (this.ticketAbort === controller) this.ticketAbort = null;
+      return { status: 'unauthorized' };
+    }
+    if (!matchesDraftAuthScope(auth.accountScope, session.scope)) {
+      if (this.ticketAbort === controller) this.ticketAbort = null;
+      return { status: 'failed' };
+    }
 
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    if (controller && this.wsTicketTimeoutMs > 0) {
+      timer = setTimeout(() => controller.abort(), this.wsTicketTimeoutMs);
+    }
     try {
       const res = await this.fetchFn('/proxy/ws-ticket', {
         method: 'POST',
@@ -712,13 +835,20 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
           authorization: `Bearer ${auth.token}`,
           service: 'draft-sync',
         }),
+        ...(controller ? { signal: controller.signal } : {}),
       });
-      if (!res.ok) return null;
+      if (res.status === 401 || res.status === 403) return { status: 'unauthorized' };
+      if (!res.ok) return { status: 'failed' };
       const body = (await res.json().catch(() => null)) as { ok?: boolean; ticketId?: string } | null;
-      if (!body?.ok || typeof body.ticketId !== 'string' || !body.ticketId) return null;
-      return { ticketId: body.ticketId, region: auth.region };
+      if (!body?.ok || typeof body.ticketId !== 'string' || !body.ticketId) return { status: 'failed' };
+      return { status: 'ok', ticketId: body.ticketId, region: auth.region };
     } catch {
-      return null;
+      return { status: 'failed' };
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+      if (this.ticketAbort === controller) {
+        this.ticketAbort = null;
+      }
     }
   }
 
@@ -732,13 +862,17 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     this.forceRefreshNextConnect = false;
     this.connecting = true;
     try {
-      let ticket = await this.mintWsTicket(session, preferForceRefresh);
+      let ticket = await this.mintWsTicket(session, preferForceRefresh, gen);
       if (this.sessionGen !== gen) return;
-      if (!ticket && !preferForceRefresh) {
-        ticket = await this.mintWsTicket(session, true);
+      if (ticket.status === 'unauthorized' && !preferForceRefresh) {
+        ticket = await this.mintWsTicket(session, true, gen);
         if (this.sessionGen !== gen) return;
       }
-      if (!ticket) {
+      if (ticket.status === 'pending-auth') {
+        this.connecting = false;
+        return;
+      }
+      if (ticket.status !== 'ok') {
         this.connecting = false;
         this.scheduleReconnect();
         return;
@@ -747,6 +881,25 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
       const wsUrl = this.buildWsUrl(ticket.region, ticket.ticketId, this.clientId);
       const socket = this.webSocketFactory(wsUrl);
       this.ws = socket;
+      this.clearConnectTimer();
+      if (this.wsConnectTimeoutMs > 0) {
+        this.connectTimer = setTimeout(() => {
+          this.connectTimer = null;
+          if (this.sessionGen !== gen || this.ws !== socket || this.wsOpen) return;
+          this.ws = null;
+          this.connecting = false;
+          socket.onopen = null;
+          socket.onmessage = null;
+          socket.onclose = null;
+          socket.onerror = null;
+          try {
+            socket.close(4008, 'Connect timeout');
+          } catch {
+            // ignore
+          }
+          this.scheduleReconnect();
+        }, this.wsConnectTimeoutMs);
+      }
 
       socket.onopen = () => {
         if (this.sessionGen !== gen || this.ws !== socket) {
@@ -757,6 +910,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
           }
           return;
         }
+        this.clearConnectTimer();
         this.connecting = false;
         this.wsOpen = true;
         this.evictedByLimit = false;
@@ -776,6 +930,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
 
       socket.onclose = (ev) => {
         if (this.ws !== socket) return;
+        this.clearConnectTimer();
         const wasOpen = this.wsOpen;
         this.ws = null;
         this.wsOpen = false;
@@ -802,7 +957,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
           this.evictedByLimit = true;
           return;
         }
-        if (ev?.code === 4401 || !wasOpen) {
+        if (ev?.code === 4401 || (!wasOpen && ev?.code !== 4008)) {
           this.forceRefreshNextConnect = true;
           if (ev?.code === 4401) {
             this.reconnectAttempts = 0;

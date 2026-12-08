@@ -1,3 +1,4 @@
+import { collapseWorktreeDir } from './net/projectNaming';
 import type { UnifiedThread } from './types';
 
 export type SidebarStatusFilter = 'all' | 'needs_you' | 'running';
@@ -678,7 +679,9 @@ export function filterThreads(
       if (q) {
         const proj = deriveThreadProject(t);
         const displayTitle = opts.resolveTitle ? opts.resolveTitle(t) : t.title;
-        const hay = `${displayTitle} ${t.title} ${t.preview ?? ''} ${proj.label} ${t.workingDir ?? ''}`.toLowerCase();
+        // A Lead's Workers are rows under it, so a search for one finds its Lead.
+        const workersText = (t.orcaWorkers ?? []).map((w) => `${w.title} ${w.preview ?? ''}`).join(' ');
+        const hay = `${displayTitle} ${t.title} ${t.preview ?? ''} ${proj.label} ${t.workingDir ?? ''} ${workersText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
 
@@ -723,4 +726,93 @@ export function groupThreadsByProject(threads: UnifiedThread[]): ThreadProjectGr
     if (a.hasProject && !b.hasProject) return -1;
     return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
   });
+}
+
+export interface ProjectGroupNewThreadTarget {
+  executorId: string;
+  executorName: string;
+  workingDir: string;
+  online: boolean;
+}
+
+function normalizeProjectPathIdentity(dir: string): string {
+  const trimmed = dir.trim().replace(/[\\/]+$/, '');
+  return trimmed.includes('\\') || /^[A-Za-z]:/.test(trimmed)
+    ? trimmed.replace(/\//g, '\\').toLowerCase()
+    : trimmed;
+}
+
+function extractLocalProjectTarget(
+  thread: UnifiedThread,
+  onlineRunnerIds?: ReadonlySet<string>,
+): ProjectGroupNewThreadTarget | null {
+  if (thread.remoteHostId || !thread.executorId) return null;
+  const rawDir = (thread.projectDir ?? thread.workingDir ?? '').trim();
+  if (!rawDir) return null;
+  const workingDir = collapseWorktreeDir(rawDir) ?? rawDir;
+  const online = onlineRunnerIds
+    ? onlineRunnerIds.has(thread.executorId)
+    : thread.executorOnline;
+  return {
+    executorId: thread.executorId,
+    executorName: thread.executorName,
+    workingDir,
+    online,
+  };
+}
+
+/**
+ * Resolves the `(executorId, workingDir)` target for starting a new thread from a sidebar
+ * project group header.
+ *
+ * - Runner-agnostic groups may merge threads from multiple devices: always prefer the most
+ *   recently updated local thread on a live online Runner so we never pass an offline computer's
+ *   path to another machine.
+ * - Ignores SSH (`remoteHostId`) sessions because `NewThreadModal` only targets local Runner dirs.
+ * - Only borrows a thread outside `group.threads` (for example, a pinned thread) when the group
+ *   itself already contains local threads and the candidate matches one of those local project
+ *   directory identities, so an SSH-only group or unrelated same-named directory can never be
+ *   substituted by display label alone.
+ */
+export function resolveProjectGroupNewThreadTarget(
+  group: Pick<ThreadProjectGroup, 'key' | 'hasProject' | 'threads'>,
+  opts?: {
+    allThreads?: readonly UnifiedThread[];
+    onlineRunnerIds?: ReadonlySet<string>;
+  },
+): ProjectGroupNewThreadTarget | null {
+  if (!group.hasProject) return null;
+
+  const onlineRunnerIds = opts?.onlineRunnerIds;
+  let firstOffline: ProjectGroupNewThreadTarget | null = null;
+  const groupLocalPathKeys = new Set<string>();
+
+  for (const thread of group.threads) {
+    const candidate = extractLocalProjectTarget(thread, onlineRunnerIds);
+    if (!candidate) continue;
+    groupLocalPathKeys.add(normalizeProjectPathIdentity(candidate.workingDir));
+    if (candidate.online) return candidate;
+    if (!firstOffline) firstOffline = candidate;
+  }
+
+  // Never borrow a local target from outside the group when the group has no local threads
+  // (e.g. an SSH-only group whose basename happens to collide with a pinned local project).
+  if (!firstOffline) return null;
+
+  const allThreads = opts?.allThreads;
+  if (allThreads && allThreads.length > 0) {
+    const seen = new Set(group.threads.map((th) => th.id));
+    const extras = sortThreadsByRecency(
+      allThreads.filter((th) => !seen.has(th.id) && deriveThreadProject(th).key === group.key),
+    );
+    for (const thread of extras) {
+      const candidate = extractLocalProjectTarget(thread, onlineRunnerIds);
+      if (!candidate || !candidate.online) continue;
+      if (groupLocalPathKeys.has(normalizeProjectPathIdentity(candidate.workingDir))) {
+        return candidate;
+      }
+    }
+  }
+
+  return firstOffline;
 }

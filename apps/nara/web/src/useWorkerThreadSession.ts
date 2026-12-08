@@ -23,6 +23,7 @@ import {
   isMessageCoveredByHistoryWork,
   type HistoryWorkReference,
 } from './historyView';
+import { applyLivePlanRewrite, replayLivePlanRewrites, type LivePlanRewrite } from './agentPlan';
 import {
   applyRevalidatedOlderPage,
   extractDeletedMessageIds,
@@ -193,6 +194,9 @@ export function useWorkerThreadSession({
   const clearedAtRef = useRef<number | null>(null);
   const loadSeqRef = useRef(0);
   const liveRevisionRef = useRef(0);
+  // Plan rewrites of the running turn, kept so a history read that started before one of them
+  // cannot put the older plan back.
+  const livePlanRewritesRef = useRef<LivePlanRewrite[]>([]);
   const prevSubscribedIdRef = useRef<string | null>(null);
   const captureScrollAnchorRef = useRef<(() => void) | null>(null);
   const awaitingTimerRef = useRef<number | null>(null);
@@ -234,7 +238,12 @@ export function useWorkerThreadSession({
       try {
         const res = await api.getThreadMessages(targetId, 80);
         if (threadIdRef.current !== targetId || loadSeqRef.current !== seq) return;
-        const fresh = unwrapMessages(res.messages);
+        const fresh = replayLivePlanRewrites(
+          unwrapMessages(res.messages),
+          livePlanRewritesRef.current,
+          targetId,
+          revAtStart,
+        );
         const prevClearedAt = clearedAtRef.current;
         const freshClearedAt = extractSessionClearedAt(res.session);
         clearedAtRef.current = freshClearedAt;
@@ -465,7 +474,7 @@ export function useWorkerThreadSession({
   // collaboration pane has rendered fresh history and the user is at the tail.
   useEffect(() => {
     const gate = readReceiptGateRef.current;
-    const scroller = document.querySelector<HTMLElement>('.nara-collab-pane .nara-thread-scroll');
+    const scroller = document.querySelector<HTMLElement>('.nara-orca-worker-pane .nara-thread-scroll');
     const isTailVisible = () =>
       !coveredRef.current &&
       scroller !== null &&
@@ -810,11 +819,31 @@ export function useWorkerThreadSession({
       if (channel === 'maker:event' && payload.event) {
         liveRevisionRef.current += 1;
         const ev = payload.event as { type?: string; data?: Record<string, unknown> };
+        if (ev.type === 'tool_use') {
+          const data = ev.data;
+          if (data && (data.name ?? data.toolName) === 'update_plan') {
+            const toolUseId = data.toolUseId ?? data.id ?? data.callId;
+            livePlanRewritesRef.current = [
+              ...livePlanRewritesRef.current.filter(
+                (held) =>
+                  held.threadId === activeId &&
+                  (held.event.toolUseId ?? held.event.id ?? held.event.callId) !== toolUseId,
+              ),
+              { threadId: activeId, rev: liveRevisionRef.current, event: data },
+            ];
+          }
+          setMessages((prev) => {
+            const next = applyLivePlanRewrite(prev, data) as RawMessage[];
+            messagesRef.current = next;
+            return next;
+          });
+        }
         if (
           (ev.type === 'status' && ev.data?.isRunning === false) ||
           ev.type === 'done' ||
           ev.type === 'error'
         ) {
+          livePlanRewritesRef.current = [];
           clearAwaitingTurnStart();
           void loadMessages(activeId, { silent: true });
         }

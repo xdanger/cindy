@@ -10,6 +10,7 @@
 import '../modelNameCatalog';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthApiError, type ProviderConfig } from '@cindy/auth-client';
+import { buildRemoteThumbCacheKey, remoteMediaCache } from './browserMedia';
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -1007,6 +1008,61 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    // Basis: the host re-sends a Codex plan row under its existing id when the turn ends. The
+    //   caches dropped it as a duplicate, so a thread reopened from cache pinned a finished plan.
+    // Minimal failing input: a cached `update_plan` row, then a push of the same id carrying
+    //   `terminalPlanSnapshot`; and the same push arriving while a history read is in flight.
+    it("applies a plan row's closing update to the cached transcript and to a read in flight", async () => {
+      const rt = stubAuthedRuntime(createSharedInMemoryIdb(), { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+      const planRow = (extra?: Record<string, unknown>) => ({
+        id: 'plan-row',
+        toolUseId: 'plan:turn-1',
+        role: 'tool_use',
+        content: { toolName: 'update_plan', input: { plan: [{ step: 'a', status: 'in_progress' }] }, ...extra },
+        createdAt: 1000,
+      });
+      const emitCtrlEvent = (rt.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
+      const pushClosing = (sessionId: string) =>
+        emitCtrlEvent({
+          type: 'remote-push',
+          data: {
+            deviceId: 'dev-1',
+            channel: 'local-db:messages:created',
+            payload: { sessionId, message: planRow({ terminalPlanSnapshot: true }) },
+          },
+        });
+      const sealedOf = (messages: unknown) =>
+        (messages as Array<{ id: string; content: Record<string, unknown> }>).map(
+          (m) => `${m.id}:${m.content.terminalPlanSnapshot === true}`,
+        );
+
+      let resolveRead: ((val: unknown) => void) | null = null;
+      let holdRead = false;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:messages:list') {
+          if (holdRead) return new Promise((resolve) => (resolveRead = resolve));
+          return [planRow()];
+        }
+        if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'maker:session-in-turn') return false;
+        return null;
+      });
+
+      await rt.getThreadMessages('dev-1::s-cached');
+      pushClosing('s-cached');
+      expect(sealedOf(rt.peekCachedThreadMessages('dev-1::s-cached')?.messages)).toEqual(['plan-row:true']);
+
+      holdRead = true;
+      const inFlight = rt.getThreadMessages('dev-1::s-flight');
+      await vi.waitFor(() => expect(resolveRead).not.toBeNull());
+      pushClosing('s-flight');
+      // The read answers with the row as it was before the turn closed.
+      resolveRead!([planRow()]);
+      expect(sealedOf((await inFlight).messages)).toEqual(['plan-row:true']);
+      rt.dispose();
+    });
+
     it('never clobbers fresher live messages when a slow IndexedDB read resolves late', async () => {
       const sharedIdb = createSharedInMemoryIdb();
       const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
@@ -1436,6 +1492,73 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(hydrated?.runners[0]?.name).toBe('Studio Renamed');
       expect(hydrated?.threads[0]?.executorName).toBe('Studio Renamed');
       expect(hydrated?.buddies[0]?.executorName).toBe('Studio Renamed');
+      rt2.dispose();
+    });
+
+    it('deleteRunner is bound to the confirming account, fences in-flight syncs, and leaves nothing to rehydrate', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt1 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      const oldMac: RunnerDevice = { ...runner, deviceId: 'dev-2', name: 'Old Mac' };
+      let oldMacOnline = true;
+      let holdSessions = false;
+      let resolveSessions!: (val: unknown[]) => void;
+
+      vi.spyOn(rt1.controller, 'listDevices').mockImplementation(async () => [
+        runner,
+        { ...oldMac, online: oldMacOnline, remoteControlEnabled: oldMacOnline },
+      ]);
+      vi.spyOn(rt1.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(rt1.controller, 'subscribe').mockResolvedValue(undefined);
+      const deleteDevice = vi
+        .spyOn(rt1.controller, 'deleteDevice')
+        .mockResolvedValue({ deviceId: 'dev-2', deleted: true });
+      vi.spyOn(rt1.controller, 'invoke').mockImplementation(async (deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          if (holdSessions && deviceId === 'dev-1') {
+            return new Promise((resolve) => {
+              resolveSessions = resolve;
+            });
+          }
+          return [{ id: `s-${deviceId}`, title: `Task on ${deviceId}`, workingDir: '/work', updatedAt: 5000, createdAt: 4000 }];
+        }
+        if (channel === 'local-db:bots:list') return [{ id: 'bot-1', name: 'Helper', status: 'active' }];
+        return [];
+      });
+
+      await rt1.bootstrap();
+      const initial = await rt1.listThreads('active', 80, undefined, true);
+      expect(initial.threads.map((t) => t.executorId).sort()).toEqual(['dev-1', 'dev-2']);
+
+      // A request confirmed under another account never reaches the controller.
+      await expect(rt1.deleteRunner('dev-2', { region: 'cn', userId: 'user-b' })).rejects.toMatchObject({
+        code: 'SESSION_CHANGED',
+      });
+      expect(deleteDevice).not.toHaveBeenCalled();
+
+      // A sync that read the roster before the delete must not bring the device back.
+      oldMacOnline = false;
+      holdSessions = true;
+      const inFlightSync = rt1.listThreads('active', 80, undefined, true);
+      await new Promise((r) => setTimeout(r, 10));
+      const memCache = (rt1 as unknown as { threadMessagesMemCache: Map<string, unknown> }).threadMessagesMemCache;
+      memCache.set('dev-2::s-old-transcript', { messages: [] });
+      await expect(rt1.deleteRunner('dev-2')).resolves.toEqual({ deviceId: 'dev-2', deleted: true });
+      expect([...memCache.keys()].some((key) => key.startsWith('dev-2::'))).toBe(false);
+      resolveSessions([{ id: 's-dev-1', title: 'Task on dev-1', workingDir: '/work', updatedAt: 5000, createdAt: 4000 }]);
+      const synced = await inFlightSync;
+      expect(synced.runners.map((r) => r.deviceId)).toEqual(['dev-1']);
+      expect(synced.threads.map((t) => t.executorId)).toEqual(['dev-1']);
+      expect(synced.buddies.every((b) => b.executorId !== 'dev-2')).toBe(true);
+
+      await rt1.flushCache();
+      rt1.dispose();
+
+      const rt2 = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt2.bootstrap();
+      const hydrated = rt2.getCachedThreads('active');
+      expect(hydrated?.runners.map((r) => r.deviceId)).toEqual(['dev-1']);
+      expect(hydrated?.threads.map((t) => t.executorId)).toEqual(['dev-1']);
+      expect(hydrated?.buddies.every((b) => b.executorId !== 'dev-2')).toBe(true);
       rt2.dispose();
     });
 
@@ -3802,6 +3925,380 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    // Basis: protocol-compatibility. A request's details come over `git-context:github-read`, whose
+    //   handler on the computer rejects any other shape of request; and server-channel-review: one
+    //   kind failing must not cost the others, and a GitLab request, which the computer cannot
+    //   answer, must not be asked at all.
+    // Coverage gap: new runtime method; nothing covered what it sends.
+    // Minimal failing input: `pr` sent as an identity object instead of `{ repo, number }` (rejected
+    //   as INVALID_PR); a thrown checks read leaving the reviewers unread; a second page asked for
+    //   with `freshness: 'refresh'`, which makes the computer read again and reject the cursor.
+    // Tier: unit
+    it('reads a request’s details as one GitHub read per kind and keeps the kinds that answered', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      const invokeCalls: Array<{ deviceId: string; channel: string; args: unknown[] }> = [];
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (deviceId, channel, args = []) => {
+        invokeCalls.push({ deviceId, channel, args });
+        const kind = (args[0] as { args: { kind: string } }).args.kind;
+        if (kind === 'checks') throw new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED');
+        return {
+          ok: true,
+          kind,
+          // A push since the card's status: of no account to who has reviewed.
+          head_sha: 'newer',
+          items: [{ id: 'r1', state: 'APPROVED', submittedAt: '2026-12-04T10:00:00Z', author: { login: 'mia' } }],
+        };
+      });
+
+      const ref = { provider: 'github' as const, host: 'github.com', owner: 'acme', repo: 'app', prNumber: 7 };
+      expect(await rt.getPrDetails('dev-1::s1', ref, ['checks', 'reviews'], true, 'abc')).toEqual({
+        checks: null,
+        reviewers: [{ login: 'mia', verdict: 'approved' }],
+      });
+      expect(invokeCalls).toEqual(
+        ['checks', 'reviews'].map((kind) => ({
+          deviceId: 'dev-1',
+          channel: 'git-context:github-read',
+          args: [
+            {
+              method: 'get_pr_details',
+              args: { pr: { repo: 'acme/app', number: 7 }, kind, limit: 100, freshness: 'refresh' },
+            },
+          ],
+        })),
+      );
+
+      invokeCalls.length = 0;
+      await rt.getPrDetails('dev-1::s1', ref, ['reviews']);
+      expect((invokeCalls[0]!.args[0] as { args: object }).args).toEqual({
+        pr: { repo: 'acme/app', number: 7 },
+        kind: 'reviews',
+        limit: 100,
+      });
+
+      // More reviews than one answer holds: the rest is asked for by cursor, and a later verdict
+      // on the second page is the one that counts.
+      invokeCalls.length = 0;
+      vi.mocked(rt.controller.invoke).mockImplementation(async (deviceId, channel, args = []) => {
+        invokeCalls.push({ deviceId, channel, args });
+        const review = (id: string, state: string, at: string) => ({ id, state, submittedAt: at, author: { login: 'mia' } });
+        return (args[0] as { args: { after?: string } }).args.after
+          ? { ok: true, items: [review('r2', 'CHANGES_REQUESTED', '2026-12-04T11:00:00Z')], has_more: false, next_cursor: 'c2' }
+          : { ok: true, items: [review('r1', 'APPROVED', '2026-12-04T10:00:00Z')], has_more: true, next_cursor: 'c1' };
+      });
+      expect(await rt.getPrDetails('dev-1::s1', ref, ['reviews'], true)).toEqual({
+        checks: null,
+        reviewers: [{ login: 'mia', verdict: 'changesRequested' }],
+      });
+      expect(invokeCalls.map((call) => (call.args[0] as { args: object }).args)).toEqual([
+        { pr: { repo: 'acme/app', number: 7 }, kind: 'reviews', limit: 100, freshness: 'refresh' },
+        { pr: { repo: 'acme/app', number: 7 }, kind: 'reviews', limit: 100, after: 'c1' },
+      ]);
+
+      // Checks the computer read of a newer commit than the card shows are not this commit's.
+      vi.mocked(rt.controller.invoke).mockResolvedValue({
+        ok: true,
+        head_sha: 'newer',
+        items: [{ __typename: 'CheckRun', id: 'c1', name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+      });
+      expect((await rt.getPrDetails('dev-1::s1', ref, ['checks'], false, 'abc')).checks).toBeNull();
+      expect((await rt.getPrDetails('dev-1::s1', ref, ['checks'], false, 'newer')).checks).toHaveLength(1);
+
+      invokeCalls.length = 0;
+      vi.mocked(rt.controller.invoke).mockImplementation(async (deviceId, channel, args = []) => {
+        invokeCalls.push({ deviceId, channel, args });
+        return { ok: true, items: [] };
+      });
+      expect(
+        await rt.getPrDetails('dev-1::s1', { ...ref, provider: 'gitlab', host: 'gitlab.com' }, ['checks', 'reviews']),
+      ).toEqual({ checks: null, reviewers: null });
+      expect(invokeCalls).toEqual([]);
+
+      rt.dispose();
+    });
+
+    // Basis: protocol-compatibility. Desktop's `maker:create-session` opens `workingDir` exactly as
+    //   written and rejects what it cannot open, while `fs:stat-path` is the channel that expands
+    //   `~` against that computer's home directory.
+    // Coverage gap: createThread tests only passed absolute directories.
+    // Minimal failing input: `workingDir: '~/.dotfiles'`, an existing directory, forwarded
+    //   verbatim and rejected as `[IPC_ERROR] [REMOTE_WORKDIR_NOT_FOUND]`.
+    // Tier: unit
+    it('has the computer resolve a typed working directory before creating a thread in it', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      const calls: Array<{ channel: string; args: unknown[] }> = [];
+      let stat: (() => unknown) | null = () => ({ kind: 'dir', resolvedPath: '/Users/dev/.dotfiles' });
+      let unknownChannel = '[CHANNEL_NOT_ALLOWED] fs:stat-path';
+      let create: () => unknown = () => ({ sessionId: 's-new' });
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
+        calls.push({ channel, args });
+        if (channel === 'fs:stat-path') {
+          if (!stat) throw new Error(unknownChannel);
+          return stat();
+        }
+        if (channel === 'maker:create-session') return create();
+        return null;
+      });
+      const createdIn = () =>
+        (calls.find((c) => c.channel === 'maker:create-session')?.args[0] as { workingDir?: string } | undefined)
+          ?.workingDir;
+
+      await rt.createThread({ executorId: 'dev-1', workingDir: '~/.dotfiles' });
+      expect(calls.map((c) => c.channel)).toEqual(['fs:stat-path', 'maker:create-session']);
+      expect(calls[0]!.args).toEqual([{ path: '~/.dotfiles' }]);
+      expect(createdIn()).toBe('/Users/dev/.dotfiles');
+
+      // An absolute path needs no interpreting, so it costs no extra round trip.
+      calls.length = 0;
+      await rt.createThread({ executorId: 'dev-1', workingDir: '/Users/dev/.dotfiles' });
+      expect(calls.map((c) => c.channel)).toEqual(['maker:create-session']);
+
+      // The computer only expands the path. Whether it can be used is still session creation's
+      // call, which also knows that computer's SSH hosts.
+      calls.length = 0;
+      stat = () => ({ kind: 'missing', resolvedPath: '/home/dev/on-ssh-host' });
+      await rt.createThread({ executorId: 'dev-1', workingDir: '~/on-ssh-host' });
+      expect(createdIn()).toBe('/home/dev/on-ssh-host');
+
+      // Stop pressed while the computer is still being asked: no session is created for it.
+      calls.length = 0;
+      let answerStat: (value: unknown) => void = () => undefined;
+      stat = () => new Promise((resolve) => (answerStat = resolve));
+      const stopped = rt
+        .createThread({ executorId: 'dev-1', sessionId: 'pre-gen-1', workingDir: '~/.dotfiles' })
+        .catch((err) => err);
+      await vi.waitFor(() => expect(calls.map((c) => c.channel)).toEqual(['fs:stat-path']));
+      await rt.abortThread('dev-1::pre-gen-1');
+      calls.length = 0;
+      answerStat({ kind: 'dir', resolvedPath: '/Users/dev/.dotfiles' });
+      expect(await stopped).toMatchObject({ code: 'CANCELLED_BY_STOP' });
+      expect(createdIn()).toBeUndefined();
+
+
+      // A lookup the computer could not carry out is not a licence to send the path as typed:
+      // Desktop would open a relative one against whatever directory it happens to run in.
+      calls.length = 0;
+      stat = () => {
+        throw new Error('[IPC_ERROR] [FS_BROWSE_FAILED] stat failed: EACCES /Users/dev/[CHANNEL_NOT_ALLOWED]');
+      };
+      await expect(rt.createThread({ executorId: 'dev-1', workingDir: 'repo' })).rejects.toThrow(
+        'The remote project directory is unavailable. Reconnect the network drive and try again.',
+      );
+      expect(createdIn()).toBeUndefined();
+      stat = () => {
+        throw new Error('Device link timed out');
+      };
+      await expect(rt.createThread({ executorId: 'dev-1', workingDir: 'repo' })).rejects.toThrow('timed out');
+      expect(createdIn()).toBeUndefined();
+
+      // A computer too old to answer `fs:stat-path` still gets the path, and its own refusal is
+      // shown in words instead of codes.
+      calls.length = 0;
+      stat = null;
+      create = () => {
+        throw Object.assign(
+          new Error('[IPC_ERROR] [REMOTE_WORKDIR_NOT_FOUND] Remote working directory does not exist.'),
+          { code: 'IPC_ERROR', deviceAnswered: true },
+        );
+      };
+      const refusal = await rt.createThread({ executorId: 'dev-1', workingDir: '~/.dotfiles' }).catch((err) => err);
+      expect(createdIn()).toBe('~/.dotfiles');
+      expect(refusal).toMatchObject({
+        message: 'The remote project directory does not exist. Choose it again.',
+        code: 'IPC_ERROR',
+      });
+
+      // The same goes for one that allows the channel but has nothing registered to answer it.
+      calls.length = 0;
+      unknownChannel = "[IPC_ERROR] [NOT_FOUND] no local IPC handler for channel 'fs:stat-path'";
+      create = () => ({ sessionId: 's-old' });
+      await rt.createThread({ executorId: 'dev-1', workingDir: '~/.dotfiles' });
+      expect(createdIn()).toBe('~/.dotfiles');
+
+      rt.dispose();
+    });
+
+    // Basis: protocol-compatibility. Desktop keeps no project table: a project is a listed
+    //   directory plus settings stored by project key, every settings write must carry the
+    //   account stamp of the device's latest snapshot, and a listed directory is taken off the
+    //   list by path. Shapes follow Desktop's `projectInfoCore.ts` / `recentWorkdirsCore.ts` /
+    //   `fsBrowse/core.ts` and what Mobile's project sheet sends.
+    // Coverage gap: new runtime methods; nothing covered what they send.
+    // Minimal failing input: a rename sent without `dataOwnerId` / `ownerGeneration`, which the
+    //   device refuses as `PRECONDITION_FAILED`.
+    // Tier: unit
+    it('reads and edits a device\'s projects through the channels Desktop exposes', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+
+      const snapshot = {
+        platform: 'darwin',
+        settingsSupported: true,
+        settingsVersion: 10,
+        creationRoot: '/Users/dev/Projects',
+        aliases: [{ projectKey: 'local:/Users/dev/app', alias: 'App' }],
+        icons: { 'local:/Users/dev/app': 'symbol:Rocket' },
+        mutedProjects: ['local:/Users/dev/app'],
+        ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 3 },
+      };
+      const calls: Array<{ channel: string; args: unknown[] }> = [];
+      let settingsSupported: true | 'refused' | 'unhandled' = true;
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
+        calls.push({ channel, args });
+        switch (channel) {
+          case 'local-db:recent-workdirs:list':
+            return [
+              { path: '/Users/dev/app', lastUsedAt: '2026-12-01T00:00:00.000Z', exists: true },
+              { path: '/Users/dev/gone', lastUsedAt: '2026-11-01T00:00:00.000Z', exists: false },
+              { path: '/Users/dev/Library/Cindy/owners/o1/bots/nora/workspace', lastUsedAt: '2026-11-02T00:00:00.000Z', exists: true },
+              { path: '/Users/dev/undated', exists: true },
+            ];
+          case 'sidebar-settings:get-project-aliases':
+            if (settingsSupported === 'refused') {
+              throw new Error('[CHANNEL_NOT_ALLOWED] sidebar-settings:get-project-aliases');
+            }
+            if (settingsSupported === 'unhandled') {
+              throw new Error(
+                "[IPC_ERROR] [NOT_FOUND] no local IPC handler for channel 'sidebar-settings:get-project-aliases'",
+              );
+            }
+            return snapshot;
+          case 'sidebar-settings:set-project-info':
+            return { ...snapshot, createdProjectKey: 'local:/Users/dev/new app' };
+          case 'fs:list-dir':
+            return {
+              resolvedPath: '/Users/dev',
+              parent: '/Users',
+              entries: [{ name: 'app', kind: 'dir', path: '/Users/dev/app' }, { name: 7 }],
+              drivesPending: true,
+            };
+          case 'fs:stat-path':
+            return { kind: 'dir', resolvedPath: '/Users/dev/new app' };
+          case 'sidebar-settings:get-project-icon-image':
+            return 'data:image/png;base64,AAAA';
+          default:
+            return null;
+        }
+      });
+      const sent = (channel: string) => calls.filter((call) => call.channel === channel).map((call) => call.args);
+
+      const catalog = await rt.getRunnerProjectCatalog('dev-1');
+      // A buddy's own folder is not a project to show; a folder that is gone still is, flagged.
+      expect(catalog.directories).toEqual([
+        { path: '/Users/dev/app', lastUsedAt: Date.parse('2026-12-01T00:00:00.000Z'), exists: true },
+        { path: '/Users/dev/gone', lastUsedAt: Date.parse('2026-11-01T00:00:00.000Z'), exists: false },
+        { path: '/Users/dev/undated', lastUsedAt: null, exists: true },
+      ]);
+      expect(catalog.settings).toMatchObject({
+        platform: 'darwin',
+        settingsVersion: 10,
+        aliases: [{ projectKey: 'local:/Users/dev/app', alias: 'App' }],
+        icons: { 'local:/Users/dev/app': 'symbol:Rocket' },
+        mutedProjects: ['local:/Users/dev/app'],
+      });
+
+      expect(await rt.listRunnerDirectory('dev-1', '~')).toEqual({
+        path: '/Users/dev',
+        parent: '/Users',
+        entries: [{ name: 'app', path: '/Users/dev/app' }],
+        drivesPending: true,
+      });
+      // Symlinks are resolved on the way: Desktop only lists a directory under its real path.
+      expect(sent('fs:list-dir')).toEqual([[{ path: '~', canonicalDirectory: true }]]);
+
+      expect(await rt.createRunnerDirectory('dev-1', '/Users/dev/new app')).toBe('/Users/dev/new app');
+      expect(sent('fs:mkdir-p')).toEqual([[{ path: '/Users/dev/new app' }]]);
+
+      calls.length = 0;
+      expect(
+        await rt.saveRunnerProject('dev-1', { dir: '/Users/dev/new app', create: true, name: '  New  ' }),
+      ).toEqual({ dir: '/Users/dev/new app' });
+      await rt.saveRunnerProject('dev-1', { dir: '/Users/dev/app', muted: false });
+      await rt.saveRunnerProject('dev-1', { dir: '/Users/dev/app', name: '' });
+      expect(sent('sidebar-settings:set-project-info')).toEqual([
+        [
+          {
+            projectKey: 'local:/Users/dev/new app',
+            field: 'profile',
+            value: { name: 'New' },
+            create: true,
+            dataOwnerId: 'owner-1',
+            ownerGeneration: 3,
+          },
+        ],
+        [
+          {
+            projectKey: 'local:/Users/dev/app',
+            field: 'profile',
+            value: { notificationsMuted: false },
+            create: false,
+            dataOwnerId: 'owner-1',
+            ownerGeneration: 3,
+          },
+        ],
+        [
+          {
+            projectKey: 'local:/Users/dev/app',
+            field: 'profile',
+            value: { name: '' },
+            create: false,
+            dataOwnerId: 'owner-1',
+            ownerGeneration: 3,
+          },
+        ],
+      ]);
+
+      // Removing only takes the directory off the list, as Desktop does for another device's
+      // project: its tasks stay, and so do the name and icon stored for it.
+      calls.length = 0;
+      await rt.removeRunnerProject('dev-1', '/Users/dev/app');
+      expect(calls.map((call) => call.channel).filter((channel) => !channel.endsWith(':list'))).toEqual([
+        'local-db:recent-workdirs:remove',
+      ]);
+      expect(sent('local-db:recent-workdirs:remove')).toEqual([[{ path: '/Users/dev/app' }]]);
+
+      expect(await rt.getRunnerProjectIconImage('dev-1', '/Users/dev/app')).toBe('data:image/png;base64,AAAA');
+      expect(sent('sidebar-settings:get-project-icon-image')).toEqual([[{ projectKey: 'local:/Users/dev/app' }]]);
+
+      // A device that predates project settings still lists its directories; it just cannot
+      // be told to change one.
+      settingsSupported = 'refused';
+      expect((await rt.getRunnerProjectCatalog('dev-1')).settings).toBeNull();
+      settingsSupported = 'unhandled';
+      expect((await rt.getRunnerProjectCatalog('dev-1')).settings).toBeNull();
+      await expect(rt.saveRunnerProject('dev-1', { dir: '/Users/dev/app', name: 'X' })).rejects.toThrow(
+        '[PROJECT_DEVICE_OUTDATED]',
+      );
+
+      rt.dispose();
+    });
+
+    // Basis: a device ends a remote desktop lease 12s after its last renewal, while the channel's
+    // own budget (59s) is sized for a slow first video offer.
+    // Tier: unit
+    it('gives up a remote desktop heartbeat in time for the next one and leaves other requests their budget', async () => {
+      const rt = stubAuthedRuntime(createSharedInMemoryIdb(), { userId: 'user-a', region: 'cn' });
+      await rt.bootstrap();
+      const invoke = vi.spyOn(rt.controller, 'invoke').mockResolvedValue({ controlling: true });
+
+      await rt.remoteDesktopRequest('dev-1', { op: 'heartbeat', lease: 'lease-1' });
+      await rt.remoteDesktopRequest('dev-1', { op: 'capabilities' });
+
+      expect(invoke.mock.calls).toEqual([
+        ['dev-1', 'device-link:remote-desktop:v1', [{ op: 'heartbeat', lease: 'lease-1' }], { maxTimeoutMs: 5000 }],
+        ['dev-1', 'device-link:remote-desktop:v1', [{ op: 'capabilities' }], undefined],
+      ]);
+
+      rt.dispose();
+    });
+
     // Basis: Nara thread context menu actions must invoke allowlisted device-link channels (fixing the legacy disallowed `local-db:sessions:patch` bug in archiveThread).
     // Coverage gap: prior runtime tests did not verify `archiveThread`, `patchThreadMeta`, `deleteThread`, `regenerateThreadTitle`, `getWorktreeRemovalPreview`, `executeTaskTags`, `moveThreadToProject`, or `invokeSharedTaskHost`.
     // Minimal failing input: calling `archiveThread` previously invoked `local-db:sessions:patch` (rejected with CHANNEL_NOT_ALLOWED by Desktop) instead of `local-db:sessions:patch-meta`.
@@ -6159,6 +6656,800 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(localStorage.getItem(threadProjectFilterStorageKey('global:u-dormant:org-d')!)).toBeNull();
 
       rt.dispose();
+    });
+
+    // Basis: Nara standby tabs mirror leader controller issues and forward `rejoinDevice()` to the
+    // leader tab so multi-tab users see `device-removed` immediately and can trigger rejoin from any tab.
+    // Coverage gap: prior tests did not cover `issue` event mirroring into `mirroredAppState` or
+    // `rejoinDevice()` leader/standby dispatch.
+    // Minimal failing input: deliver `{ type: 'issue', data: { kind: 'device-removed' } }` to a
+    // standby runtime and call `rejoinDevice()` on both leader and standby roles.
+    // Tier: unit
+    it('mirrors controller issue events on standby tabs and routes rejoinDevice through leader RPC with scope checks', async () => {
+      const rt = new BrowserNaraRuntime();
+      const intern = rt as unknown as {
+        mirroredAppState: ReturnType<BrowserNaraRuntime['getStateSnapshot']> | null;
+        activeLeaderOps: number;
+        tabLeader: {
+          getState: () => 'leader' | 'standby';
+          getLeaderTabId: () => string | null;
+        };
+        tabHub: {
+          hasChannel: () => boolean;
+          callRpc: (method: string, args: unknown[], opts?: unknown) => Promise<unknown>;
+        };
+        handleRemoteHubEvent: (ev: { type: string; data: unknown }) => void;
+        handleHubRpc: (
+          method: string,
+          args: unknown[],
+          ctx?: { signal?: AbortSignal },
+        ) => Promise<unknown>;
+        syncFromLeader: (reason: string) => Promise<unknown>;
+      };
+      vi.spyOn(rt.auth, 'getState').mockReturnValue({
+        authenticated: true,
+        region: 'cn',
+        deviceId: rt.auth.deviceId,
+        deviceName: rt.auth.deviceName,
+        user: {
+          id: 'user-a',
+          orgId: 'org-a',
+          kind: 'personal',
+          role: 'owner',
+          displayName: 'User A',
+        },
+        error: null,
+      });
+
+      // Leader delegates directly to controller.rejoinDevice() with verified scope (including via handleHubRpc)
+      // and tracks the operation in `activeLeaderOps` so upgrade handoff waits for completion.
+      let activeOpsDuringRejoin = 0;
+      const ctrlRejoinSpy = vi
+        .spyOn(rt.controller, 'rejoinDevice')
+        .mockImplementationOnce(async () => {
+          activeOpsDuringRejoin = intern.activeLeaderOps;
+          return { agentNet: 'rejoined' };
+        })
+        .mockResolvedValueOnce({ agentNet: 'rejoined' });
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('leader');
+      const rpcAbort = new AbortController();
+      await expect(rt.rejoinDevice()).resolves.toEqual({ agentNet: 'rejoined' });
+      expect(activeOpsDuringRejoin).toBeGreaterThan(0);
+      expect(intern.activeLeaderOps).toBe(0);
+      await expect(
+        intern.handleHubRpc('rejoinDevice', [{ region: 'cn', userId: 'user-a' }], {
+          signal: rpcAbort.signal,
+        }),
+      ).resolves.toEqual({
+        agentNet: 'rejoined',
+      });
+      expect(ctrlRejoinSpy).toHaveBeenCalledTimes(2);
+      expect(ctrlRejoinSpy).toHaveBeenNthCalledWith(1, { region: 'cn', userId: 'user-a' }, undefined);
+      expect(ctrlRejoinSpy).toHaveBeenNthCalledWith(
+        2,
+        { region: 'cn', userId: 'user-a' },
+        { signal: rpcAbort.signal },
+      );
+
+      // Cross-account/region standby RPC is rejected before touching the controller
+      await expect(
+        intern.handleHubRpc('rejoinDevice', [{ region: 'cn', userId: 'user-other' }]),
+      ).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
+      await expect(
+        intern.handleHubRpc('rejoinDevice', [{ region: 'global', userId: 'user-a' }]),
+      ).rejects.toMatchObject({ code: 'SESSION_CHANGED' });
+      expect(ctrlRejoinSpy).toHaveBeenCalledTimes(2);
+
+      // Standby mirrors `{ type: 'issue' }` into mirroredAppState and proxies rejoinDevice with initiating scope
+      const hasChannelSpy = vi.spyOn(intern.tabHub, 'hasChannel').mockReturnValue(true);
+      const hubInvokeSpy = vi
+        .spyOn(intern.tabHub, 'callRpc')
+        .mockResolvedValueOnce({ agentNet: 'unavailable' });
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('standby');
+      intern.mirroredAppState = rt.getStateSnapshot();
+
+      const observed: Array<{ type: string; data: unknown }> = [];
+      const off = rt.onEvent((ev) => observed.push(ev));
+      intern.handleRemoteHubEvent({
+        type: 'issue',
+        data: { kind: 'device-removed', detail: 'missing-from-device-list' },
+      });
+      expect(rt.getStateSnapshot().controller.issue).toEqual({
+        kind: 'device-removed',
+        detail: 'missing-from-device-list',
+      });
+      expect(observed.at(-1)).toEqual({
+        type: 'issue',
+        data: { kind: 'device-removed', detail: 'missing-from-device-list' },
+      });
+
+      intern.handleRemoteHubEvent({ type: 'issue', data: null });
+      expect(rt.getStateSnapshot().controller.issue).toBeNull();
+      off();
+
+      await expect(rt.rejoinDevice()).resolves.toEqual({ agentNet: 'unavailable' });
+      expect(hubInvokeSpy).toHaveBeenCalledWith(
+        'rejoinDevice',
+        [{ region: 'cn', userId: 'user-a' }],
+        { timeoutMs: 109_000 },
+      );
+
+      // If `device-removed` arrives while `syncFromLeader()` is in flight (before a mirror exists),
+      // `applyFullSyncState()` reconciles the newer issue instead of overwriting it with null.
+      vi.spyOn(intern.tabLeader, 'getLeaderTabId').mockReturnValue('leader-tab-1');
+      intern.mirroredAppState = null;
+      const baseState = rt.getStateSnapshot();
+      let resolveFullSync!: (payload: unknown) => void;
+      hubInvokeSpy.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFullSync = resolve;
+          }),
+      );
+      const syncPromise = intern.syncFromLeader('test');
+      intern.handleRemoteHubEvent({
+        type: 'issue',
+        data: { kind: 'device-removed', detail: 'agent-net-revoked' },
+      });
+      resolveFullSync({
+        state: {
+          ...baseState,
+          controller: { ...baseState.controller, status: 'online', issue: null },
+        },
+        liveSnapshots: [],
+        deviceConfigs: [],
+        pendingCreations: {},
+        cachedRunners: [],
+        scopePrefs: null,
+        executorPrefs: [],
+      });
+      await syncPromise;
+      expect(rt.getStateSnapshot().controller.issue).toEqual({
+        kind: 'device-removed',
+        detail: 'agent-net-revoked',
+      });
+
+      // Without BroadcastChannel, standby rejects rejoinDevice with STANDBY_TAB
+      hasChannelSpy.mockReturnValue(false);
+      await expect(rt.rejoinDevice()).rejects.toMatchObject({ code: 'STANDBY_TAB' });
+
+      rt.dispose();
+    });
+
+    // Basis: Follower tabs must cache transferred thumbnails in their own bounded `remoteMediaCache`
+    // so releasing a revocable blob lease offscreen does not repeat cross-tab RPCs and blob transfers
+    // on scroll-back (and still works if the executor goes offline).
+    // Coverage gap: prior BrowserRuntime tests did not cover follower-tab thumbnail caching.
+    // Minimal failing input: standby tab calling fetchRemoteMedia twice with lease release in between.
+    // Tier: unit
+    it('caches follower-tab thumbnails in remoteMediaCache so scroll-back avoids repeat cross-tab transfers', async () => {
+      remoteMediaCache.clear();
+      const origCreateObjectURL = URL.createObjectURL;
+      const origRevokeObjectURL = URL.revokeObjectURL;
+      let seq = 0;
+      const revoked: string[] = [];
+      URL.createObjectURL = vi.fn(() => `blob:follower-thumb-${++seq}`);
+      URL.revokeObjectURL = vi.fn((u: string) => {
+        revoked.push(u);
+      });
+
+      const rt = new BrowserNaraRuntime();
+      try {
+        const intern = rt as unknown as {
+          tabHub: { hasChannel: () => boolean; callRpc: (...args: unknown[]) => Promise<unknown> };
+          tabLeader: { getState: () => string };
+          activateScope: (scope: string | null) => Promise<void>;
+          controller: { fetchRemoteMedia: (...args: unknown[]) => Promise<unknown> };
+        };
+        let leaderState: 'standby' | 'leader' = 'standby';
+        vi.spyOn(intern.tabLeader, 'getState').mockImplementation(() => leaderState);
+        vi.spyOn(intern.tabHub, 'hasChannel').mockReturnValue(true);
+        const callRpcSpy = vi
+          .spyOn(intern.tabHub, 'callRpc')
+          .mockResolvedValueOnce({
+            blob: new Blob([new Uint8Array(2048)], { type: 'image/gif' }),
+            mimeType: 'image/gif',
+            size: 2048,
+          })
+          .mockRejectedValue(new Error('EXECUTOR_OFFLINE'));
+
+        const first = await rt.fetchRemoteMedia('dev-1', 'cindy-media://blobs/follower.gif', {
+          thumbnail: true,
+        });
+        expect(first.url).toBe('blob:follower-thumb-1');
+        expect(callRpcSpy).toHaveBeenCalledTimes(1);
+
+        // Offscreen lease release does NOT revoke the cached entry
+        first.revoke?.();
+        expect(revoked).toEqual([]);
+
+        // Already-aborted caller must reject BEFORE acquiring a cached follower thumbnail
+        const aborted = new AbortController();
+        aborted.abort(new DOMException('Cancelled', 'AbortError'));
+        await expect(
+          rt.fetchRemoteMedia('dev-1', 'cindy-media://blobs/follower.gif', {
+            thumbnail: true,
+            signal: aborted.signal,
+          }),
+        ).rejects.toMatchObject({ name: 'AbortError' });
+
+        // Scroll-back hits follower's local remoteMediaCache with 0 extra cross-tab RPCs
+        const second = await rt.fetchRemoteMedia('dev-1', 'cindy-media://blobs/follower.gif', {
+          thumbnail: true,
+        });
+        expect(second.url).toBe('blob:follower-thumb-1');
+        expect(callRpcSpy).toHaveBeenCalledTimes(1);
+
+        // Bounded caller still enforces maxBytes against the cached thumbnail size
+        await expect(
+          rt.fetchRemoteMedia('dev-1', 'cindy-media://blobs/follower.gif', {
+            thumbnail: true,
+            maxBytes: 1024,
+          }),
+        ).rejects.toMatchObject({ code: 'MEDIA_EXCEEDS_MAX_BYTES' });
+
+        second.revoke?.();
+
+        // Scope switch via `handleRemoteHubEvent` must synchronously invalidate remoteMediaCache
+        // BEFORE `flushPendingWrites` resolves so Account B can never read Account A's blob.
+        const internSync = rt as unknown as {
+          activeScope: string | null;
+          localCache: { flushPendingWrites: (scope: string) => Promise<void> };
+          handleRemoteHubEvent: (ev: unknown) => void;
+        };
+        internSync.activeScope = 'cn:user-a';
+        let releaseFlush!: () => void;
+        const flushSpy = vi
+          .spyOn(internSync.localCache, 'flushPendingWrites')
+          .mockImplementationOnce(
+            () =>
+              new Promise<void>((resolve) => {
+                releaseFlush = resolve;
+              }),
+          );
+        internSync.handleRemoteHubEvent({
+          type: 'auth',
+          data: {
+            region: 'cn',
+            authenticated: true,
+            user: { id: 'user-b', email: 'b@example.com' },
+            deviceId: 'web-self',
+            deviceName: 'Web',
+          },
+        });
+        // Even while `flushPendingWrites` is STILL pending, Account A's blob is already purged!
+        expect(revoked).toContain('blob:follower-thumb-1');
+        expect(remoteMediaCache.get(buildRemoteThumbCacheKey('dev-1', 'cindy-media://blobs/follower.gif'))).toBeNull();
+
+        // Overlapping A -> B -> A switch during `flushPendingWrites(A)`: a thumbnail fetched under B
+        // must be synchronously invalidated when A returns, and B's older activation must not commit.
+        callRpcSpy.mockResolvedValueOnce({
+          blob: new Blob([new Uint8Array(64)], { type: 'image/gif' }),
+          mimeType: 'image/gif',
+          size: 64,
+        });
+        const thumbUnderB = await rt.fetchRemoteMedia('dev-1', 'cindy-media://blobs/follower.gif', {
+          thumbnail: true,
+        });
+        thumbUnderB.revoke?.();
+        expect(remoteMediaCache.get(buildRemoteThumbCacheKey('dev-1', 'cindy-media://blobs/follower.gif'))).not.toBeNull();
+        internSync.handleRemoteHubEvent({
+          type: 'auth',
+          data: {
+            region: 'cn',
+            authenticated: true,
+            user: { id: 'user-a', email: 'a@example.com' },
+            deviceId: 'web-self',
+            deviceName: 'Web',
+          },
+        });
+        expect(remoteMediaCache.get(buildRemoteThumbCacheKey('dev-1', 'cindy-media://blobs/follower.gif'))).toBeNull();
+        releaseFlush();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(internSync.activeScope).toBe('cn:user-a');
+        flushSpy.mockRestore();
+
+        // Local `auth.onChange` returning to Account A while Account B is awaiting `flushPendingWrites(A)`
+        // must reconcile `activeMediaScope`, clear Account B's thumbnail, and cancel Account B's activation.
+        const internAuth = rt as unknown as {
+          activeScope: string | null;
+          activeMediaScope: string | null;
+          mirroredAppState: { auth?: { user?: { id?: string } | null } } | null;
+          auth: { listeners: Set<(state: unknown) => void> };
+          syncFromLeader: (reason: string) => Promise<unknown>;
+        };
+        let releaseLocalFlush!: () => void;
+        const localFlushSpy = vi
+          .spyOn(internSync.localCache, 'flushPendingWrites')
+          .mockImplementationOnce(
+            () =>
+              new Promise<void>((resolve) => {
+                releaseLocalFlush = resolve;
+              }),
+          );
+        internSync.handleRemoteHubEvent({
+          type: 'auth',
+          data: {
+            region: 'cn',
+            authenticated: true,
+            user: { id: 'user-b', email: 'b@example.com' },
+            deviceId: 'web-self',
+            deviceName: 'Web',
+          },
+        });
+        callRpcSpy.mockResolvedValueOnce({
+          blob: new Blob([new Uint8Array(64)], { type: 'image/gif' }),
+          mimeType: 'image/gif',
+          size: 64,
+        });
+        const thumbUnderBLocal = await rt.fetchRemoteMedia('dev-1', 'cindy-media://blobs/local-aba.gif', {
+          thumbnail: true,
+        });
+        thumbUnderBLocal.revoke?.();
+        expect(remoteMediaCache.get(buildRemoteThumbCacheKey('dev-1', 'cindy-media://blobs/local-aba.gif'))).not.toBeNull();
+        for (const listener of [...internAuth.auth.listeners]) {
+          listener({
+            region: 'cn',
+            authenticated: true,
+            user: { id: 'user-a', email: 'a@example.com' },
+            deviceId: 'web-self',
+            deviceName: 'Web',
+          });
+        }
+        expect(internAuth.activeMediaScope).toBe('cn:user-a');
+        expect(remoteMediaCache.get(buildRemoteThumbCacheKey('dev-1', 'cindy-media://blobs/local-aba.gif'))).toBeNull();
+        releaseLocalFlush();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(internAuth.activeScope).toBe('cn:user-a');
+        localFlushSpy.mockRestore();
+
+        // Superseded `syncFromLeader` (switching A -> B -> C while B awaits `flushPendingWrites(A)`)
+        // must discard Account B's full-sync snapshot rather than overwriting Account C's state.
+        let releaseSyncFlush!: () => void;
+        const syncFlushSpy = vi
+          .spyOn(internSync.localCache, 'flushPendingWrites')
+          .mockImplementationOnce(
+            () =>
+              new Promise<void>((resolve) => {
+                releaseSyncFlush = resolve;
+              }),
+          )
+          .mockResolvedValue(undefined);
+        callRpcSpy.mockResolvedValueOnce({
+          state: {
+            auth: {
+              region: 'cn',
+              authenticated: true,
+              user: { id: 'user-b', email: 'b@example.com' },
+              deviceId: 'web-self',
+              deviceName: 'Web',
+            },
+            controller: { status: 'online', devices: [], issue: null },
+          },
+          liveSnapshots: [],
+          deviceConfigs: [],
+          pendingCreations: {},
+          cachedRunners: [],
+        });
+        const staleSyncPromise = internAuth.syncFromLeader('test-superseded');
+        await Promise.resolve();
+        await Promise.resolve();
+        internSync.handleRemoteHubEvent({
+          type: 'auth',
+          data: {
+            region: 'cn',
+            authenticated: true,
+            user: { id: 'user-c', email: 'c@example.com' },
+            deviceId: 'web-self',
+            deviceName: 'Web',
+          },
+        });
+        releaseSyncFlush();
+        const staleSyncResult = await staleSyncPromise;
+        expect(staleSyncResult).toBeNull();
+        expect(internAuth.mirroredAppState?.auth?.user?.id).not.toBe('user-b');
+        expect(internAuth.activeScope).toBe('cn:user-c');
+        syncFlushSpy.mockRestore();
+
+        // Overlapping same-scope activation (syncFromLeader switching C -> D while an auth event
+        // for D arrives during `flushPendingWrites(C)`) must coalesce so D's full snapshot applies.
+        let releaseSameScopeFlush!: () => void;
+        const sameScopeFlushSpy = vi
+          .spyOn(internSync.localCache, 'flushPendingWrites')
+          .mockImplementationOnce(
+            () =>
+              new Promise<void>((resolve) => {
+                releaseSameScopeFlush = resolve;
+              }),
+          )
+          .mockResolvedValue(undefined);
+        callRpcSpy.mockResolvedValueOnce({
+          state: {
+            auth: {
+              region: 'cn',
+              authenticated: true,
+              user: { id: 'user-d', email: 'd@example.com' },
+              deviceId: 'web-self',
+              deviceName: 'Web',
+            },
+            controller: { status: 'online', devices: [], issue: null },
+          },
+          liveSnapshots: [],
+          deviceConfigs: [],
+          pendingCreations: {},
+          cachedRunners: [],
+        });
+        const sameScopeSyncPromise = internAuth.syncFromLeader('test-same-scope-coalesce');
+        await Promise.resolve();
+        await Promise.resolve();
+        internSync.handleRemoteHubEvent({
+          type: 'auth',
+          data: {
+            region: 'cn',
+            authenticated: true,
+            user: { id: 'user-d', email: 'd@example.com' },
+            deviceId: 'web-self',
+            deviceName: 'Web',
+          },
+        });
+        releaseSameScopeFlush();
+        const sameScopeSyncResult = await sameScopeSyncPromise;
+        expect(sameScopeSyncResult).not.toBeNull();
+        expect(internAuth.mirroredAppState?.auth?.user?.id).toBe('user-d');
+        expect(internAuth.activeScope).toBe('cn:user-d');
+        sameScopeFlushSpy.mockRestore();
+
+        // Distinct `sha256` hashes on the same mutable path and cacheVersion must not collide in
+        // the follower's thumbnail cache or in-flight coalescing map.
+        callRpcSpy
+          .mockResolvedValueOnce({
+            blob: new Blob([new Uint8Array([1, 2])], { type: 'image/webp' }),
+            mimeType: 'image/webp',
+            size: 2,
+          })
+          .mockResolvedValueOnce({
+            blob: new Blob([new Uint8Array([3, 4, 5])], { type: 'image/webp' }),
+            mimeType: 'image/webp',
+            size: 3,
+          });
+        const hashOne = await rt.fetchRemoteMedia('dev-1', 'xdt-file:///tmp/photo.png', {
+          thumbnail: true,
+          cacheVersion: 'msg-1',
+          sha256: 'aaaa1111',
+        });
+        const hashTwo = await rt.fetchRemoteMedia('dev-1', 'xdt-file:///tmp/photo.png', {
+          thumbnail: true,
+          cacheVersion: 'msg-1',
+          sha256: 'bbbb2222',
+        });
+        expect(hashOne.url).not.toBe(hashTwo.url);
+        expect(hashOne.size).toBe(2);
+        expect(hashTwo.size).toBe(3);
+        hashOne.revoke?.();
+        hashTwo.revoke?.();
+
+        // Synchronous `auth` listeners must see the previous account's media cache already cleared
+        // when local `auth.onChange` switches accounts (never acquiring previous account's blob).
+        let cacheSeenInAuthListener: unknown = 'not-called';
+        const prevKey = buildRemoteThumbCacheKey(
+          'dev-1',
+          'xdt-file:///tmp/photo.png',
+          'msg-1',
+          'aaaa1111',
+        );
+        expect(remoteMediaCache.get(prevKey)).not.toBeNull();
+        const unsubAuthOrder = rt.onEvent((ev) => {
+          if (ev.type === 'auth' && ev.data.user?.id === 'user-e') {
+            cacheSeenInAuthListener = remoteMediaCache.get(prevKey);
+          }
+        });
+        for (const listener of [...internAuth.auth.listeners]) {
+          listener({
+            region: 'cn',
+            authenticated: true,
+            user: { id: 'user-e', email: 'e@example.com' },
+            deviceId: 'web-self',
+            deviceName: 'Web',
+          });
+        }
+        unsubAuthOrder();
+        expect(cacheSeenInAuthListener).toBeNull();
+        await vi.waitFor(() => {
+          expect(internAuth.activeScope).toBe('cn:user-e');
+        });
+
+        // Stale full-sync reply for Account E arriving while Account F is awaiting `flushPendingWrites(E)`
+        // must be discarded BEFORE calling `activateScope(E)` so it cannot cancel Account F's activation.
+        let resolveStaleFullSync!: (v: unknown) => void;
+        callRpcSpy.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveStaleFullSync = resolve;
+            }),
+        );
+        const lateSyncPromise = internAuth.syncFromLeader('test-stale-reply');
+        let releaseFlushForF!: () => void;
+        const flushForFSpy = vi
+          .spyOn(internSync.localCache, 'flushPendingWrites')
+          .mockImplementationOnce(
+            () =>
+              new Promise<void>((resolve) => {
+                releaseFlushForF = resolve;
+              }),
+          )
+          .mockResolvedValue(undefined);
+        internSync.handleRemoteHubEvent({
+          type: 'auth',
+          data: {
+            region: 'cn',
+            authenticated: true,
+            user: { id: 'user-f', email: 'f@example.com' },
+            deviceId: 'web-self',
+            deviceName: 'Web',
+          },
+        });
+        resolveStaleFullSync({
+          state: {
+            auth: {
+              region: 'cn',
+              authenticated: true,
+              user: { id: 'user-e', email: 'e@example.com' },
+              deviceId: 'web-self',
+              deviceName: 'Web',
+            },
+            controller: { status: 'online', devices: [], issue: null },
+          },
+          liveSnapshots: [],
+          deviceConfigs: [],
+          pendingCreations: {},
+          cachedRunners: [],
+        });
+        expect(await lateSyncPromise).toBeNull();
+        releaseFlushForF();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(internAuth.activeScope).toBe('cn:user-f');
+        flushForFSpy.mockRestore();
+
+        // Fresh follower RPC miss must enforce `maxBytes` against transferred blob size BEFORE creating
+        // an object URL (matching cache-hit enforcement).
+        const createdBeforeMaxBytes = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.calls.length;
+        callRpcSpy.mockResolvedValueOnce({
+          blob: new Blob([new Uint8Array(4096)], { type: 'image/webp' }),
+          mimeType: 'image/webp',
+          size: 512,
+        });
+        await expect(
+          rt.fetchRemoteMedia('dev-1', 'cindy-media://blobs/oversize-miss.webp', {
+            thumbnail: true,
+            maxBytes: 1024,
+          }),
+        ).rejects.toMatchObject({ code: 'MEDIA_EXCEEDS_MAX_BYTES', size: 4096 });
+        expect((URL.createObjectURL as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
+          createdBeforeMaxBytes,
+        );
+
+        // Definitive logout learned via `syncFromLeader` (missed logout broadcast) must clear
+        // follower media caches and `activeMediaScope`, while transient auth loss with a persisted
+        // session preserves them.
+        callRpcSpy.mockResolvedValueOnce({
+          blob: new Blob([new Uint8Array(64)], { type: 'image/webp' }),
+          mimeType: 'image/webp',
+          size: 64,
+        });
+        const beforeLogout = await rt.fetchRemoteMedia('dev-1', 'cindy-media://blobs/logout-sync.webp', {
+          thumbnail: true,
+        });
+        beforeLogout.revoke?.();
+        const logoutKey = buildRemoteThumbCacheKey('dev-1', 'cindy-media://blobs/logout-sync.webp');
+        expect(remoteMediaCache.get(logoutKey)).not.toBeNull();
+        const hasPersistedSpy = vi
+          .spyOn((rt as unknown as { auth: { hasPersistedSession: () => boolean } }).auth, 'hasPersistedSession')
+          .mockReturnValueOnce(true)
+          .mockReturnValue(false);
+        // Transient unauthenticated sync (persisted session exists) preserves cached media
+        callRpcSpy.mockResolvedValueOnce({
+          state: {
+            auth: { region: 'cn', authenticated: false, user: null, deviceId: 'web-self', deviceName: 'Web' },
+            controller: { status: 'offline', devices: [], issue: null },
+          },
+          liveSnapshots: [],
+          deviceConfigs: [],
+          pendingCreations: {},
+          cachedRunners: [],
+        });
+        await internAuth.syncFromLeader('transient-unauth');
+        expect(remoteMediaCache.get(logoutKey)).not.toBeNull();
+        // Unauthenticated sync for a DIFFERENT region (missed region switch cn -> global) must clear
+        // in-memory media caches without purging the previous region's persisted IndexedDB records.
+        const purgeSpy = vi.spyOn(internSync.localCache, 'purgeScopeFromStorage').mockResolvedValue(undefined);
+        callRpcSpy.mockResolvedValueOnce({
+          state: {
+            auth: { region: 'global', authenticated: false, user: null, deviceId: 'web-self', deviceName: 'Web' },
+            controller: { status: 'offline', devices: [], issue: null },
+          },
+          liveSnapshots: [],
+          deviceConfigs: [],
+          pendingCreations: {},
+          cachedRunners: [],
+        });
+        await internAuth.syncFromLeader('missed-region-switch');
+        expect(remoteMediaCache.get(logoutKey)).toBeNull();
+        expect(internAuth.activeMediaScope).toBeNull();
+        expect(internAuth.activeScope).toBeNull();
+        expect(purgeSpy).not.toHaveBeenCalled();
+
+        // Definitive logout sync in the SAME region clears in-memory media caches + stale local
+        // auth credentials (e.g. a demoted former leader) without blindly purging `prevScope`'s
+        // persisted storage; local follower blobs do NOT inherit source HTTP URL expiry.
+        internAuth.activeScope = 'global:user-g';
+        internAuth.activeMediaScope = 'global:user-g';
+        callRpcSpy.mockResolvedValueOnce({
+          blob: new Blob([new Uint8Array(64)], { type: 'image/webp' }),
+          mimeType: 'image/webp',
+          size: 64,
+        });
+        const beforeSameRegionLogout = await rt.fetchRemoteMedia(
+          'dev-1',
+          'cindy-media://blobs/logout-sync-same.webp',
+          { thumbnail: true },
+        );
+        beforeSameRegionLogout.revoke?.();
+        const sameRegionKey = buildRemoteThumbCacheKey('dev-1', 'cindy-media://blobs/logout-sync-same.webp');
+        expect(remoteMediaCache.get(sameRegionKey)?.expiresAt).toBeUndefined();
+        const authRef = (rt as unknown as {
+          auth: { getState: () => { authenticated: boolean }; clearLocalSession: () => boolean };
+        }).auth;
+        const staleAuthSpy = vi.spyOn(authRef, 'getState').mockReturnValue({ authenticated: true });
+        const clearLocalSpy = vi.spyOn(authRef, 'clearLocalSession').mockReturnValue(true);
+        callRpcSpy.mockResolvedValueOnce({
+          state: {
+            auth: { region: 'global', authenticated: false, user: null, deviceId: 'web-self', deviceName: 'Web' },
+            controller: { status: 'offline', devices: [], issue: null },
+          },
+          liveSnapshots: [],
+          deviceConfigs: [],
+          pendingCreations: {},
+          cachedRunners: [],
+        });
+        await internAuth.syncFromLeader('definitive-logout');
+        expect(remoteMediaCache.get(sameRegionKey)).toBeNull();
+        expect(internAuth.activeMediaScope).toBeNull();
+        expect(internAuth.activeScope).toBeNull();
+        expect(clearLocalSpy).toHaveBeenCalledTimes(1);
+        expect(purgeSpy).not.toHaveBeenCalled();
+        staleAuthSpy.mockRestore();
+        clearLocalSpy.mockRestore();
+
+        // Pending cross-region switch (`activeScope = cn:A`, `activeMediaScope = global:B`)
+        // receiving an unauthenticated `cn` event while CN still has a persisted session must
+        // detect the region mismatch against `activeMediaScope` and cancel the pending global activation.
+        hasPersistedSpy.mockReturnValueOnce(true);
+        internAuth.activeScope = 'cn:user-a';
+        internAuth.activeMediaScope = 'global:user-b';
+        internSync.handleRemoteHubEvent({
+          type: 'auth',
+          data: { region: 'cn', authenticated: false, user: null, deviceId: 'web-self', deviceName: 'Web' },
+        });
+        expect(internAuth.activeMediaScope).toBeNull();
+        expect(internAuth.activeScope).toBeNull();
+        expect(purgeSpy).not.toHaveBeenCalled();
+
+        // In-flight A -> B switch (`activeScope = A`, `activeMediaScope = B`) receiving unauth hub
+        // event must NOT purge Account A's persisted records; matching `activeScope === activeMediaScope`
+        // DOES purge.
+        internAuth.activeScope = 'global:user-a';
+        internAuth.activeMediaScope = 'global:user-b';
+        internSync.handleRemoteHubEvent({
+          type: 'auth',
+          data: { region: 'global', authenticated: false, user: null, deviceId: 'web-self', deviceName: 'Web' },
+        });
+        expect(purgeSpy).not.toHaveBeenCalled();
+        internAuth.activeScope = 'global:user-g';
+        internAuth.activeMediaScope = 'global:user-g';
+        internSync.handleRemoteHubEvent({
+          type: 'auth',
+          data: { region: 'global', authenticated: false, user: null, deviceId: 'web-self', deviceName: 'Web' },
+        });
+        expect(purgeSpy).toHaveBeenCalledWith('global:user-g', expect.any(Function));
+        purgeSpy.mockRestore();
+        hasPersistedSpy.mockRestore();
+
+        // Bounded-preflight thumbnail caller without `maxBytes` must NOT join an unrestricted
+        // follower flight and must invoke `fetchRemoteMediaBlobBounded`.
+        let resolveUnrestricted!: (v: unknown) => void;
+        callRpcSpy
+          .mockImplementationOnce(
+            () =>
+              new Promise((r) => {
+                resolveUnrestricted = r;
+              }),
+          )
+          .mockResolvedValueOnce({
+            blob: new Blob([new Uint8Array(64)], { type: 'image/webp' }),
+            mimeType: 'image/webp',
+            size: 64,
+          });
+        const unrestrictedP = rt.fetchRemoteMedia('dev-1', 'cindy-media://blobs/preflight.gif', {
+          thumbnail: true,
+        });
+        const boundedRes = await rt.fetchRemoteMedia('dev-1', 'cindy-media://blobs/preflight.gif', {
+          thumbnail: true,
+          requireBoundedPreflight: true,
+        });
+        expect(callRpcSpy).toHaveBeenLastCalledWith(
+          'fetchRemoteMediaBlobBounded',
+          expect.any(Array),
+          expect.any(Object),
+        );
+        boundedRes.revoke?.();
+        resolveUnrestricted({
+          blob: new Blob([new Uint8Array(64)], { type: 'image/webp' }),
+          mimeType: 'image/webp',
+          size: 64,
+        });
+        const unrestrictedRes = await unrestrictedP;
+        unrestrictedRes.revoke?.();
+
+        // Mid-RPC leader promotion: `runOrProxy` falls over to `controller.fetchRemoteMedia` on
+        // the SAME cache key without deadlocking on `remoteMediaCache.inFlight`.
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = vi.fn(
+          async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }),
+        ) as typeof fetch;
+        try {
+          callRpcSpy.mockImplementationOnce(async () => {
+            leaderState = 'leader';
+            throw Object.assign(new Error('Leader changed'), { code: 'LEADER_CHANGED' });
+          });
+          vi.spyOn(intern.controller, 'fetchRemoteMedia').mockImplementationOnce(async () => {
+            const acquired = await remoteMediaCache.acquireOrLoad(
+              buildRemoteThumbCacheKey('dev-1', 'cindy-media://blobs/promote.gif'),
+              async () => ({
+                url: 'data:image/webp;base64,QUJD',
+                mimeType: 'image/webp',
+                size: 4,
+              }),
+            );
+            acquired.release();
+            return {
+              url: acquired.entry.url,
+              mimeType: acquired.entry.mimeType,
+              size: acquired.entry.size,
+            };
+          });
+          const promoted = await rt.fetchRemoteMedia('dev-1', 'cindy-media://blobs/promote.gif', {
+            thumbnail: true,
+          });
+          expect(promoted.url).toMatch(/^blob:follower-thumb-\d+$/);
+          promoted.revoke?.();
+
+          // Oversized (>48 MiB) follower thumbnail must keep its base lease pinned until the waiter
+          // claims it, then revoke only once the waiter releases its lease.
+          leaderState = 'standby';
+          callRpcSpy.mockResolvedValueOnce({
+            blob: new Blob([new Uint8Array(16)], { type: 'image/gif' }),
+            mimeType: 'image/gif',
+            size: 50 * 1024 * 1024,
+          });
+          const oversized = await rt.fetchRemoteMedia('dev-1', 'cindy-media://blobs/huge-follower.gif', {
+            thumbnail: true,
+          });
+          expect(oversized.url).toMatch(/^blob:follower-thumb-\d+$/);
+          expect(revoked).not.toContain(oversized.url);
+          oversized.revoke?.();
+          expect(revoked).toContain(oversized.url);
+        } finally {
+          globalThis.fetch = origFetch;
+        }
+      } finally {
+        remoteMediaCache.clear();
+        URL.createObjectURL = origCreateObjectURL;
+        URL.revokeObjectURL = origRevokeObjectURL;
+        rt.dispose();
+      }
     });
   });
 });

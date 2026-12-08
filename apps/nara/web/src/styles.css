@@ -1560,6 +1560,57 @@ button:disabled {
   50% { opacity: 0.45; transform: scale(0.85); }
 }
 
+/* A working task breathes instead of spinning. The dot itself stays solid so it reads at any
+   point in the cycle; the breath is its halo swelling and fading. */
+.nara-working-light {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  margin: 0 3px;
+  border-radius: 999px;
+  background: var(--nara-green);
+  flex-shrink: 0;
+  animation: nara-working-breathe 2.4s ease-in-out infinite;
+}
+
+.nara-working-light::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  background: var(--nara-green);
+  opacity: 0.22;
+  animation: nara-working-halo 2.4s ease-in-out infinite;
+}
+
+@keyframes nara-working-breathe {
+  0%, 100% { transform: scale(0.86); }
+  50% { transform: scale(1); }
+}
+
+@keyframes nara-working-halo {
+  0%, 100% { opacity: 0; transform: scale(0.55); }
+  50% { opacity: 0.32; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-working-light,
+  .nara-working-light::after {
+    animation: none;
+  }
+}
+
+/* Forced colors repaint fills with the page background, so the dot takes the text color. */
+@media (forced-colors: active) {
+  .nara-working-light {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .nara-working-light::after {
+    display: none;
+  }
+}
+
 .nara-section-label {
   display: flex;
   align-items: center;
@@ -1811,6 +1862,19 @@ button:disabled {
   margin-top: 2px;
 }
 
+.nara-group-header-row {
+  width: 100%;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--nara-fg-muted);
+  user-select: none;
+  min-width: 0;
+  transition: color 0.14s ease;
+}
+
 .nara-group-header {
   width: 100%;
   min-height: 24px;
@@ -1828,8 +1892,16 @@ button:disabled {
   transition: color 0.14s ease;
 }
 
+.nara-group-header-row > .nara-group-header {
+  flex: 1;
+  width: auto;
+  padding: 4px 0;
+}
+
 .nara-group-header:hover,
-.nara-group-header:focus-visible {
+.nara-group-header:focus-visible,
+.nara-group-header-row:hover > .nara-group-header,
+.nara-group-header-row:has(:focus-visible) > .nara-group-header {
   color: var(--nara-fg-secondary);
   outline: none;
 }
@@ -1870,8 +1942,92 @@ button:disabled {
 }
 
 .nara-group-header:hover .nara-group-rule,
-.nara-group-header:focus-visible .nara-group-rule {
+.nara-group-header:focus-visible .nara-group-rule,
+.nara-group-header-row:hover .nara-group-rule,
+.nara-group-header-row:has(:focus-visible) .nara-group-rule {
   background: var(--nara-border-strong);
+}
+
+.nara-group-new-thread-wrap {
+  width: 0;
+  height: 22px;
+  margin-left: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    width 0.15s ease-out,
+    margin-left 0.15s ease-out,
+    opacity 0.15s ease-out;
+}
+
+.nara-group-header-row:hover .nara-group-new-thread-wrap,
+.nara-group-header-row:has(:focus-visible) .nara-group-new-thread-wrap {
+  width: 22px;
+  margin-left: 6px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.nara-group-new-thread-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.nara-group-new-thread-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.nara-group-new-thread-btn svg {
+  flex-shrink: 0;
+}
+
+.nara-group-new-thread-btn:hover:not(:disabled),
+.nara-group-new-thread-btn:focus-visible:not(:disabled) {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+  outline: none;
+}
+
+.nara-group-new-thread-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nara-blue) 45%, transparent);
+}
+
+.nara-group-action-tooltip {
+  position: fixed;
+  z-index: 120;
+  transform: translate(-50%, -100%);
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--nara-cta-bg);
+  color: var(--nara-cta-fg);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  max-width: min(320px, calc(100vw - 16px));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--nara-shadow-popover);
+  pointer-events: none;
+}
+
+.nara-group-action-tooltip.is-below {
+  transform: translate(-50%, 0);
 }
 
 .nara-group-meta {
@@ -1883,11 +2039,27 @@ button:disabled {
   color: var(--nara-fg-muted);
 }
 
+.nara-group-header-row .nara-group-meta {
+  min-height: 24px;
+  cursor: pointer;
+  margin-left: 0;
+  transition: margin-left 0.15s ease-out;
+}
+
+.nara-group-header-row.collapsed .nara-group-meta {
+  margin-left: 7px;
+}
+
+.nara-group-header-row:hover .nara-group-meta,
+.nara-group-header-row:has(:focus-visible) .nara-group-meta {
+  margin-left: 4px;
+}
+
 /* Amp micro-interaction:
-   - Expanded idle: count & chevron hidden
-   - Expanded hover: reveals `3 ⌄`
-   - Collapsed idle: persistent count `3` visible, chevron hidden
-   - Collapsed hover: reveals `3 >` (chevron slides in & rotates -90deg) */
+   - Expanded idle: action, count & chevron hidden
+   - Expanded hover: reveals `[SquarePen] 3 ⌄`
+   - Collapsed idle: persistent count `3` visible, action & chevron hidden
+   - Collapsed hover: reveals `[SquarePen] 3 >` (chevron slides in & rotates -90deg) */
 .nara-group-count {
   display: none;
   white-space: nowrap;
@@ -1896,7 +2068,10 @@ button:disabled {
 
 .nara-group-header.collapsed .nara-group-count,
 .nara-group-header:hover .nara-group-count,
-.nara-group-header:focus-visible .nara-group-count {
+.nara-group-header:focus-visible .nara-group-count,
+.nara-group-header-row.collapsed .nara-group-count,
+.nara-group-header-row:hover .nara-group-count,
+.nara-group-header-row:has(:focus-visible) .nara-group-count {
   display: inline;
 }
 
@@ -1915,24 +2090,49 @@ button:disabled {
   transition: transform 0.2s ease-out;
 }
 
-.nara-group-header.collapsed .nara-group-chevron svg {
+.nara-group-header.collapsed .nara-group-chevron svg,
+.nara-group-header-row.collapsed .nara-group-chevron svg {
   transform: rotate(-90deg);
 }
 
 .nara-group-header:hover .nara-group-count,
-.nara-group-header:focus-visible .nara-group-count {
+.nara-group-header:focus-visible .nara-group-count,
+.nara-group-header-row:hover .nara-group-count,
+.nara-group-header-row:has(:focus-visible) .nara-group-count {
   margin-right: 4px;
 }
 
 .nara-group-header:hover .nara-group-chevron,
-.nara-group-header:focus-visible .nara-group-chevron {
+.nara-group-header:focus-visible .nara-group-chevron,
+.nara-group-header-row:hover .nara-group-chevron,
+.nara-group-header-row:has(:focus-visible) .nara-group-chevron {
   width: 12px;
   opacity: 1;
 }
 
 @media (pointer: coarse) {
-  .nara-group-header {
+  .nara-group-header,
+  .nara-group-header-row,
+  .nara-group-header-row .nara-group-meta {
     min-height: 32px;
+  }
+  .nara-group-new-thread-wrap {
+    width: 26px;
+    height: 26px;
+    margin-left: 6px;
+    opacity: 0.85;
+    pointer-events: auto;
+  }
+  .nara-group-new-thread-btn {
+    width: 26px;
+    height: 26px;
+  }
+  .nara-group-new-thread-btn:disabled {
+    opacity: 0.35;
+  }
+  .nara-group-header-row .nara-group-meta,
+  .nara-group-header-row.collapsed .nara-group-meta {
+    margin-left: 4px;
   }
   .nara-group-count {
     display: inline;
@@ -1941,6 +2141,20 @@ button:disabled {
   .nara-group-chevron {
     width: 12px;
     opacity: 0.75;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-group-header-row,
+  .nara-group-header,
+  .nara-group-rule,
+  .nara-group-new-thread-wrap,
+  .nara-group-new-thread-btn,
+  .nara-group-header-row .nara-group-meta,
+  .nara-group-count,
+  .nara-group-chevron,
+  .nara-group-chevron svg {
+    transition: none;
   }
 }
 
@@ -1992,14 +2206,75 @@ button:disabled {
   justify-content: center;
   flex-shrink: 0;
   color: var(--nara-fg-muted);
+  transition: color 0.3s ease;
 }
 
+/* The thread icon: a hollow frame of edges, each fading toward its far end. */
+.nara-thread-crystal {
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+/* Idle icons are one element each: the text color showing through the rest pose's shape. */
+.nara-thread-crystal.is-resting {
+  background-color: currentColor;
+  -webkit-mask: var(--nara-thread-crystal-rest) center / 100% 100% no-repeat;
+  mask: var(--nara-thread-crystal-rest) center / 100% 100% no-repeat;
+}
+
+@media (forced-colors: active) {
+  .nara-thread-crystal.is-resting {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+}
+
+.nara-thread-crystal line {
+  stroke-linecap: round;
+}
+
+.nara-thread-crystal stop {
+  stop-color: currentColor;
+}
+
+.nara-thread-glyph {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  transition: color 0.3s ease;
+}
+
+.nara-thread-glyph.running {
+  color: var(--nara-green);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-thread-icon-wrap,
+  .nara-thread-glyph {
+    transition: none;
+  }
+}
+
+/* The icon's color is its only state cue, in this order: working, waiting on you, then the
+   schedule tints further down. The bold title already says a working thread needs you. */
 .nara-thread-icon-wrap.running {
   color: var(--nara-green);
 }
 
-.nara-thread-icon-wrap.needs-you {
+.nara-thread-icon-wrap.needs-you:not(.running) {
   color: var(--nara-blue);
+}
+
+/* Forced colors paint every crystal alike, so a working one is ringed instead. The ring goes
+   on the holder: the idle form of the crystal is masked, which would clip it. */
+@media (forced-colors: active) {
+  .nara-thread-icon-wrap.running,
+  .nara-thread-glyph.running {
+    outline: 1px solid CanvasText;
+    outline-offset: 1px;
+    border-radius: 999px;
+  }
 }
 
 .nara-thread-icon-wrap.offline {
@@ -2014,14 +2289,6 @@ button:disabled {
   height: 6px;
   border-radius: 999px;
   border: 1.5px solid var(--nara-shell);
-}
-
-.nara-thread-badge-dot.needs {
-  background: var(--nara-blue);
-}
-
-.nara-thread-badge-dot.running {
-  background: var(--nara-green);
 }
 
 .nara-thread-body {
@@ -2043,6 +2310,10 @@ button:disabled {
 
 .nara-thread-row.active .nara-thread-title {
   font-weight: 500;
+}
+
+.nara-thread-row.needs-you .nara-thread-title {
+  font-weight: 650;
 }
 
 .nara-thread-title[data-tag-color] {
@@ -2222,6 +2493,21 @@ button:disabled {
   display: none;
 }
 
+.nara-tabs.can-scroll-left:not(.can-scroll-right) {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 20px);
+  mask-image: linear-gradient(to right, transparent, #000 20px);
+}
+
+.nara-tabs.can-scroll-right:not(.can-scroll-left) {
+  -webkit-mask-image: linear-gradient(to left, transparent, #000 20px);
+  mask-image: linear-gradient(to left, transparent, #000 20px);
+}
+
+.nara-tabs.can-scroll-left.can-scroll-right {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+}
+
 .nara-tabbar-left {
   display: flex;
   align-items: center;
@@ -2247,7 +2533,8 @@ button:disabled {
 .nara-tab {
   height: 28px;
   flex: 0 1 200px;
-  min-width: 76px;
+  /* Wide enough to tell files apart; past that the strip scrolls instead of squeezing. */
+  min-width: 124px;
   max-width: 220px;
   padding: 0 6px 0 0;
   border-radius: 7px;
@@ -2327,6 +2614,285 @@ button:disabled {
   gap: 8px;
   padding: 24px;
   color: var(--nara-fg-muted);
+  font-size: 0.8125rem;
+}
+
+/* Remote desktop pane. The ids inside `.nara-rd-content` belong to the shared viewer. */
+.nara-rd {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--nara-surface);
+}
+
+.nara-rd-bar {
+  flex: none;
+  height: 36px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--nara-border);
+}
+
+.nara-rd-bar-space {
+  flex: 1;
+}
+
+.nara-rd-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+}
+
+.nara-rd-latency {
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-rd-display {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-rd-display.on {
+  color: var(--nara-fg);
+  box-shadow: inset 0 0 0 1px var(--nara-border);
+}
+
+.nara-rd-content {
+  --foreground: var(--nara-fg);
+  /* Letterbox around another computer's screen, the same in light and dark themes. */
+  background: #0d0d0f;
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nara-rd-content #stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  outline: none;
+  touch-action: none;
+  user-select: none;
+}
+
+.nara-rd-content #stage > img,
+.nara-rd-content video {
+  position: absolute;
+  max-width: none;
+  pointer-events: none;
+  transform-origin: 0 0;
+}
+
+.nara-rd-content #bg {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: 0;
+  display: none;
+  pointer-events: none;
+}
+
+.nara-rd-content #bg-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  filter: blur(16px);
+  transform: scale(1.12);
+  transform-origin: center;
+  opacity: 0.72;
+}
+
+.nara-rd-content video {
+  display: none;
+  z-index: 0;
+}
+
+.nara-rd-content #image {
+  z-index: 1;
+}
+
+.nara-rd-content img:not([src]) {
+  visibility: hidden;
+}
+
+.nara-rd-content #cursor {
+  position: absolute;
+  z-index: 3;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  pointer-events: none;
+  display: none;
+}
+
+.nara-rd-content #cursor-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.nara-rd-content #keyboard-input {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0.01;
+  pointer-events: none;
+  border: 0;
+  padding: 0;
+  resize: none;
+}
+
+.nara-rd-pointer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.nara-rd-pointer path {
+  fill: #fff;
+  stroke: #000;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.nara-rd-keys {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--nara-border);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+
+.nara-rd-keys::-webkit-scrollbar {
+  display: none;
+}
+
+.nara-rd-key-group {
+  flex: none;
+  display: flex;
+  gap: 1px;
+}
+
+.nara-rd-key {
+  flex: none;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--nara-border);
+  border-radius: 8px;
+  background: var(--nara-elevated);
+  color: var(--nara-fg);
+  font: inherit;
+  font-size: 0.9375rem;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-x;
+}
+
+.nara-rd-key.wide {
+  padding: 0 10px;
+  font-size: 0.8125rem;
+}
+
+.nara-rd-key-group .nara-rd-key {
+  border-radius: 0;
+}
+
+.nara-rd-key-group .nara-rd-key:first-child {
+  border-radius: 8px 0 0 8px;
+}
+
+.nara-rd-key-group .nara-rd-key:last-child {
+  border-radius: 0 8px 8px 0;
+}
+
+.nara-rd-key:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.nara-rd-key.on {
+  border-color: var(--nara-accent);
+  color: var(--nara-accent);
+  box-shadow: inset 0 0 0 1px var(--nara-accent);
+}
+
+.nara-rd-key.warn {
+  border-color: var(--nara-amber);
+  color: var(--nara-amber);
+}
+
+.nara-rd-key:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.nara-rd-key:focus-visible {
+  outline: 2px solid var(--nara-accent);
+  outline-offset: 1px;
+}
+
+.nara-rd-key-fn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.nara-rd-key-fn > span:last-child {
+  font-size: 0.5rem;
+  letter-spacing: 0.08em;
+}
+
+@media (pointer: fine) {
+  .nara-rd-key {
+    min-width: 34px;
+    height: 34px;
+    font-size: 0.8125rem;
+  }
+}
+
+.nara-rd-notice {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  max-width: 90%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border: 1px solid var(--nara-border);
+  border-radius: 12px;
+  background: var(--nara-surface);
+  color: var(--nara-fg-secondary);
   font-size: 0.8125rem;
 }
 
@@ -3350,44 +3916,59 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   --fold-gap: 14px;
 }
 
+/* The line is a row: the toggle, then the strip, whose clusters are controls of their own. */
+.nara-fold-head {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.nara-fold-header {
+  flex: 0 1 auto;
+  scroll-margin-top: 96px;
+}
+
 .nara-fold-header .nara-activity-chevron {
   margin-left: -3px;
 }
 
-.nara-fold[data-fold-settled] > .nara-fold-header .nara-activity-glyph-ring {
+.nara-fold[data-fold-settled] > .nara-fold-head .nara-activity-glyph-ring {
   border-color: currentColor;
   animation: nara-activity-ring-out 0.5s ease-out backwards;
 }
 
-.nara-fold[data-fold-settled] > .nara-fold-header .nara-activity-glyph-dot {
+.nara-fold[data-fold-settled] > .nara-fold-head .nara-activity-glyph-dot {
   animation: nara-activity-dot-in 0.42s var(--activity-ease) backwards;
 }
 
-.nara-fold[data-fold-settled] > .nara-fold-header .nara-activity-header-text {
+.nara-fold[data-fold-settled] > .nara-fold-head .nara-activity-header-text {
   animation: nara-activity-label-in 0.36s var(--activity-ease) backwards;
 }
 
 /* Ticks sit on a centre line like a waveform. When the line is too narrow the oldest ticks are the
-   ones cut, so the step the run is on stays in view. */
+   ones cut, so the step the run is on stays in view. At rest the strip is quiet; it comes forward
+   when the line is pointed at, opened, or running. */
 .nara-fold-beats {
   display: flex;
   flex: 0 1 auto;
   align-items: center;
   justify-content: flex-end;
-  gap: 5px;
   min-width: 0;
-  height: 14px;
-  margin-left: 2px;
+  height: var(--activity-row-h);
   overflow: hidden;
   color: var(--nara-fg-muted);
-  opacity: 0.55;
-  transition: opacity 0.16s ease;
+  opacity: 0.6;
+  cursor: pointer;
+  transition: opacity 0.2s ease;
 }
 
-.nara-fold-header:hover .nara-fold-beats,
-.nara-fold-header[aria-expanded='true'] .nara-fold-beats,
+.nara-fold-head:hover .nara-fold-beats,
+.nara-fold-head:focus-within .nara-fold-beats,
+.nara-fold[data-fold-expanded] .nara-fold-beats,
 .nara-fold[data-fold-running='true'] .nara-fold-beats {
-  opacity: 0.9;
+  opacity: 1;
 }
 
 .nara-fold-beat-cluster {
@@ -3395,35 +3976,344 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   flex-shrink: 0;
   align-items: center;
   gap: 2px;
+  height: 100%;
+  margin: 0;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: opacity 0.2s ease;
 }
 
+.nara-fold-beat-cluster:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -3px;
+}
+
+/* A tick is a bar whose height and ink grow with how much the step changed. A step known only by
+   count is a dot; when its details arrive the dot stands up into its bar. */
 .nara-fold-beat {
   display: block;
   flex-shrink: 0;
   width: 2px;
-  height: 3px;
+  height: 2px;
   border-radius: 1px;
   background: currentColor;
+  opacity: 0.5;
+  transition:
+    height 0.5s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--beat-index, 0) * 22ms),
+    opacity 0.2s ease,
+    background-color 0.3s ease;
+}
+
+.nara-fold-beat[data-level='1'] {
+  height: 4px;
+  opacity: 1;
 }
 
 .nara-fold-beat[data-level='2'] {
-  height: 6px;
+  height: 7px;
+  opacity: 1;
 }
 
 .nara-fold-beat[data-level='3'] {
-  height: 9px;
+  height: 10px;
+  color: var(--nara-fg-secondary);
+  opacity: 1;
 }
 
 .nara-fold-beat[data-level='4'] {
-  height: 13px;
+  height: 14px;
+  color: var(--nara-fg);
+  opacity: 1;
 }
 
 .nara-fold-beat[data-error] {
-  background: var(--nara-red);
+  color: var(--nara-red);
 }
 
+/* Where the run is: the newest tick breathes in the accent. */
 .nara-fold-beat[data-live] {
-  background: var(--activity-beam);
+  color: var(--activity-beam);
+  animation: nara-fold-beat-breathe 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes nara-fold-beat-breathe {
+  from {
+    transform: scaleY(0.62);
+    opacity: 0.7;
+  }
+  to {
+    transform: scaleY(1.12);
+    opacity: 1;
+  }
+}
+
+@keyframes nara-fold-beat-hop {
+  40% {
+    transform: scaleY(1.5);
+  }
+}
+
+/* A finished run sends one wave along the strip. */
+.nara-fold[data-fold-settled] .nara-fold-beat {
+  animation: nara-fold-beat-hop 0.5s var(--activity-ease) calc(var(--beat-order, 0) * 14ms) backwards;
+}
+
+/* Pointing at a phase: its ticks ripple once and the other phases step back. The surface behind
+   them never changes. */
+@media (hover: hover) {
+  .nara-fold-beat-cluster:hover .nara-fold-beat {
+    animation: nara-fold-beat-hop 0.46s var(--activity-ease) calc(var(--beat-index, 0) * 20ms) backwards;
+  }
+
+  .nara-fold-beats:has(.nara-fold-beat-cluster:hover) .nara-fold-beat-cluster:not(:hover),
+  .nara-fold-beats[data-card] .nara-fold-beat-cluster:not([data-shown]) {
+    opacity: 0.3;
+  }
+}
+
+/* On touch a cluster is too small to aim at: the strip is part of the line, which opens the fold. */
+@media (hover: none) {
+  .nara-fold-beat-cluster {
+    pointer-events: none;
+  }
+}
+
+/* The legend points at a kind: its ticks stay as drawn and the rest step back. */
+.nara-fold-beats[data-brush] .nara-fold-beat {
+  opacity: 0.18;
+}
+
+.nara-fold-beats[data-brush='1'] .nara-fold-beat[data-level='1'],
+.nara-fold-beats[data-brush='2'] .nara-fold-beat[data-level='2'],
+.nara-fold-beats[data-brush='3'] .nara-fold-beat[data-level='3'],
+.nara-fold-beats[data-brush='4'] .nara-fold-beat[data-level='4'],
+.nara-fold-beats[data-brush='error'] .nara-fold-beat[data-error] {
+  opacity: 1;
+}
+
+/* A legend entry: the tick as the strip draws it, its name, its count. */
+.nara-fold-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.nara-fold-count b {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-fold-legend-tick {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 4px;
+  height: 14px;
+}
+
+.nara-fold-legend-tick .nara-fold-beat {
+  transition: none;
+}
+
+/* First line of an opened fold: what was done, by kind. It doubles as the strip's legend. */
+.nara-fold-overview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 14px;
+  min-height: 22px;
+  padding-left: var(--activity-indent);
+  font-size: 0.78125rem;
+  line-height: 1.4;
+  color: var(--nara-fg-muted);
+}
+
+.nara-fold-overview .nara-fold-count {
+  min-height: 22px;
+  cursor: default;
+  transition: color 0.16s ease;
+}
+
+.nara-fold-overview .nara-fold-count b {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-fold-overview .nara-fold-count:not(.is-total):hover {
+  color: var(--nara-fg);
+}
+
+.nara-fold-count.is-action {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.nara-fold-overview .nara-fold-count.is-action:hover,
+.nara-fold-overview .nara-fold-count.is-action:hover b {
+  color: var(--nara-red);
+}
+
+.nara-fold-count.is-action:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 3px;
+}
+
+@media (pointer: coarse) {
+  .nara-fold-overview .nara-fold-count {
+    min-height: 32px;
+  }
+}
+
+/* Phase card. It sits beside the cluster it describes and glides along the strip with the
+   pointer; it never takes the pointer itself. */
+.nara-fold-card {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 110;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.nara-fold-card[data-placed] {
+  visibility: visible;
+}
+
+.nara-fold-card[data-gliding] {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nara-fold-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: max-content;
+  min-width: 150px;
+  max-width: min(300px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-popover);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--nara-fg-secondary);
+  transform-origin: 50% 100%;
+  animation: nara-fold-card-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.nara-fold-card[data-below] .nara-fold-card-body {
+  transform-origin: 50% 0;
+}
+
+@keyframes nara-fold-card-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.nara-fold-card-title {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--nara-fg);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.nara-fold-card-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-fold-card-counts b {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-fold-card-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nara-fold-card-line > svg {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-fold-card-line.is-error {
+  color: var(--nara-red);
+}
+
+.nara-fold-card-files {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-fold-card-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 7px;
+  border-top: 1px solid var(--nara-border);
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+}
+
+.nara-fold-card-foot i {
+  margin: 0 2px;
+  font-style: normal;
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-fold-card[data-gliding] {
+    transition: none;
+  }
+
+  .nara-fold-card-body {
+    animation: none;
+  }
+}
+
+/* Where the strip led: the row it landed on holds a tint that fades. */
+.nara-activity-header[data-located],
+.nara-activity-row[data-located] {
+  animation: nara-activity-located 1.5s ease-out;
+}
+
+.nara-activity-header {
+  scroll-margin-top: 96px;
+}
+
+@keyframes nara-activity-located {
+  0%,
+  30% {
+    background-color: color-mix(in srgb, var(--activity-beam) 13%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--activity-beam) 13%, transparent);
+  }
 }
 
 .nara-fold-section {
@@ -3466,6 +4356,10 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   .nara-fold-beat {
     forced-color-adjust: none;
     background: CanvasText;
+    opacity: 1;
+  }
+  .nara-fold-beat[data-error] {
+    background: Mark;
   }
   .nara-fold-beat[data-live] {
     background: Highlight;
@@ -3474,12 +4368,16 @@ button.nara-activity-file:disabled .nara-activity-file-name {
 
 /* Pull request cards. One row under the conversation, a fixed height however many requests the
    task has gathered. A card's border and glyph carry its state, a coloured bar its checks. */
-.nara-pr-panel {
+.nara-pr-panel,
+.nara-pr-pop {
   --pr-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --pr-good: var(--nara-green);
   --pr-bad: var(--nara-red);
   --pr-wait: var(--nara-amber);
   --pr-done: var(--nara-tag-purple);
+}
+
+.nara-pr-panel {
   min-width: 0;
 }
 
@@ -3563,22 +4461,26 @@ button.nara-activity-file:disabled .nara-activity-file-name {
     box-shadow 0.24s ease;
 }
 
-.nara-pr-card[data-state='open'] {
+.nara-pr-card[data-state='open'],
+.nara-pr-pop[data-state='open'] {
   --pr-state: var(--pr-good);
 }
 
-.nara-pr-card[data-state='merged'] {
+.nara-pr-card[data-state='merged'],
+.nara-pr-pop[data-state='merged'] {
   --pr-state: var(--pr-done);
 }
 
-.nara-pr-card[data-state='closed'] {
+.nara-pr-card[data-state='closed'],
+.nara-pr-pop[data-state='closed'] {
   --pr-state: var(--pr-bad);
 }
 
 /* Pointing at a card brightens its edge and lets a soft glow in its own colour fall off around it.
    Nothing moves and the surface keeps its colour. */
 a.nara-pr-card:hover,
-a.nara-pr-card:focus-visible {
+a.nara-pr-card:focus-visible,
+.nara-pr-card[aria-expanded='true'] {
   border-color: color-mix(in srgb, var(--pr-state) 72%, var(--nara-border));
   box-shadow:
     0 1px 2px color-mix(in srgb, var(--pr-state) 12%, transparent),
@@ -3692,15 +4594,17 @@ a.nara-pr-card:focus-visible {
   display: flex;
 }
 
-/* Checks in flight: a light circles the glyph. Transform only, on an HTML box. */
-.nara-pr-glyph-orbit {
-  position: absolute;
-  inset: -2.5px;
-  border: 1.5px solid transparent;
-  border-top-color: currentColor;
-  border-radius: 50%;
-  opacity: 0.75;
-  animation: nara-activity-orbit 1.4s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite;
+.nara-pr-glyph-figure {
+  display: block;
+  overflow: visible;
+  fill: none;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.nara-pr-glyph-figure stop {
+  stop-color: currentColor;
 }
 
 .nara-pr-glyph-ripple {
@@ -3763,14 +4667,403 @@ a.nara-pr-card:focus-visible {
   }
 }
 
+/* The panel a card opens: the request's whole title, where it stands, and what is behind the
+   card's counts. It hangs above its card, or below when there is no room above. */
+.nara-pr-pop {
+  --pr-state: var(--nara-fg-muted);
+  position: fixed;
+  z-index: 110;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 12px 12px 10px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 14px;
+  background: var(--nara-elevated);
+  box-shadow:
+    var(--nara-shadow-popover),
+    0 12px 24px rgb(0 0 0 / 0.06),
+    0 24px 48px rgb(0 0 0 / 0.05);
+  color: var(--nara-fg);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  transform-origin: 24px 100%;
+  animation: nara-pr-pop-in 0.2s var(--pr-ease);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 45%, transparent) transparent;
+}
+
+.nara-pr-pop[data-place='below'] {
+  transform-origin: 24px 0;
+  animation-name: nara-pr-pop-in-below;
+}
+
+@keyframes nara-pr-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.98);
+  }
+}
+
+@keyframes nara-pr-pop-in-below {
+  from {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.98);
+  }
+}
+
+.nara-pr-pop-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.nara-pr-pop-head > .nara-pr-glyph {
+  margin-top: 1px;
+}
+
+.nara-pr-pop-heading {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.nara-pr-pop-title {
+  color: var(--nara-fg);
+  font-size: 0.875rem;
+  font-weight: 550;
+  line-height: 1.38;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.nara-pr-pop-title > svg {
+  display: inline-block;
+  margin-left: 3px;
+  color: var(--nara-fg-muted);
+  vertical-align: -1px;
+  opacity: 0.7;
+  transition:
+    opacity 0.16s ease,
+    transform 0.2s var(--pr-ease);
+}
+
+a.nara-pr-pop-title:hover,
+a.nara-pr-pop-title:focus-visible {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
+}
+
+a.nara-pr-pop-title:hover > svg,
+a.nara-pr-pop-title:focus-visible > svg {
+  opacity: 1;
+  transform: translate(1px, -1px);
+}
+
+.nara-pr-pop a:focus-visible {
+  border-radius: 4px;
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 2px;
+}
+
+.nara-pr-pop-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop-id {
+  flex: 0 0 auto;
+  max-width: 60%;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-pr-pop-branch {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 5px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  white-space: nowrap;
+}
+
+.nara-pr-pop-branch > span:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-pr-pop-base {
+  flex: 0 0 auto;
+  opacity: 0.75;
+}
+
+.nara-pr-pop-headline {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 1px;
+  color: var(--nara-fg-secondary);
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop [data-tone='good'] {
+  color: var(--pr-good);
+}
+
+.nara-pr-pop [data-tone='bad'] {
+  color: var(--pr-bad);
+}
+
+.nara-pr-pop [data-tone='wait'] {
+  color: var(--pr-wait);
+}
+
+.nara-pr-pop [data-tone='done'] {
+  color: var(--pr-done);
+}
+
+.nara-pr-pop [data-tone='none'] {
+  color: var(--nara-fg-muted);
+  opacity: 0.6;
+}
+
+.nara-pr-pop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--nara-border);
+}
+
+.nara-pr-pop-row-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 18px;
+}
+
+.nara-pr-pop-label {
+  flex: 0 0 auto;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop-row-head > .nara-pr-meter {
+  max-width: none;
+}
+
+.nara-pr-pop-value {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--nara-fg-secondary);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-pr-pop-note {
+  color: var(--nara-fg-secondary);
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop-list,
+.nara-pr-pop-reviewers {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nara-pr-pop-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -6px;
+}
+
+/* Many checks scroll inside their own section; the ones that need attention are at the top, and
+   the height cuts a row in half so it is plain there are more. */
+.nara-pr-pop-checks {
+  max-height: 195px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 45%, transparent) transparent;
+}
+
+.nara-pr-pop-check,
+.nara-pr-pop-reviewers > li {
+  animation: nara-pr-pop-row-in 0.28s var(--pr-ease) backwards;
+  animation-delay: calc(var(--i, 0) * 22ms);
+}
+
+@keyframes nara-pr-pop-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+.nara-pr-pop-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 7px;
+  color: var(--nara-fg);
+  text-decoration: none;
+}
+
+.nara-pr-pop-check[data-state='skipped'] {
+  color: var(--nara-fg-muted);
+}
+
+a.nara-pr-pop-check {
+  transition: background-color 0.14s ease;
+}
+
+a.nara-pr-pop-check:hover,
+a.nara-pr-pop-check:focus-visible {
+  background: var(--nara-hover);
+}
+
+.nara-pr-pop-check-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-pr-pop-check[data-state='passed'] > .nara-pr-pop-check-icon {
+  color: var(--pr-good);
+}
+
+.nara-pr-pop-check[data-state='failed'] > .nara-pr-pop-check-icon {
+  color: var(--pr-bad);
+}
+
+.nara-pr-pop-check[data-state='running'] > .nara-pr-pop-check-icon,
+.nara-pr-pop-check[data-state='queued'] > .nara-pr-pop-check-icon {
+  color: var(--pr-wait);
+}
+
+/* A check in flight: a short arc going round, the same light the card's glyph carries. */
+.nara-pr-pop-spin {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 1.6px solid color-mix(in srgb, currentColor 26%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: nara-activity-orbit 1.1s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite;
+}
+
+.nara-pr-pop-check-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-pr-pop-check-time {
+  flex: 0 0 auto;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Rows being read: as many faint bars as there are checks to come, a light passing over them. */
+.nara-pr-pop-skeleton {
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-pr-pop-skeleton > span {
+  position: relative;
+  height: 26px;
+}
+
+.nara-pr-pop-skeleton > span::before {
+  content: '';
+  position: absolute;
+  top: 9px;
+  left: 0;
+  width: var(--w, 50%);
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(
+      90deg,
+      transparent 30%,
+      color-mix(in srgb, var(--nara-fg-muted) 22%, transparent) 50%,
+      transparent 70%
+    )
+    0 0 / 220% 100%,
+    color-mix(in srgb, var(--nara-fg-muted) 14%, transparent);
+  animation: nara-pr-pop-shimmer 1.5s linear infinite;
+  animation-delay: calc(var(--i) * 90ms);
+}
+
+@keyframes nara-pr-pop-shimmer {
+  from {
+    background-position:
+      120% 0,
+      0 0;
+  }
+  to {
+    background-position:
+      -100% 0,
+      0 0;
+  }
+}
+
+.nara-pr-pop-reviewers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.nara-pr-pop-reviewers > li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop-reviewers > li > span {
+  overflow: hidden;
+  color: var(--nara-fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nara-pr-panel *,
   .nara-pr-panel *::before,
-  .nara-pr-panel *::after {
+  .nara-pr-panel *::after,
+  .nara-pr-pop,
+  .nara-pr-pop *,
+  .nara-pr-pop *::before,
+  .nara-pr-pop *::after {
     animation: none !important;
     transition: none !important;
   }
-  .nara-pr-glyph-orbit,
   .nara-pr-meter-sheen {
     display: none;
   }
@@ -3779,6 +5072,9 @@ a.nara-pr-card:focus-visible {
 @media (forced-colors: active) {
   .nara-pr-meter-part {
     forced-color-adjust: none;
+  }
+  .nara-pr-pop {
+    border: 1px solid CanvasText;
   }
 }
 
@@ -3986,6 +5282,99 @@ a.nara-pr-card:focus-visible {
 .nara-msg-action-btn[data-tooltip]:focus-visible:not(:disabled)::after {
   opacity: 1;
   transform: translate(-50%, 0);
+}
+
+/* ─── Selection toolbar: quick actions for text selected in the transcript ─── */
+.nara-selection-toolbar {
+  position: fixed;
+  /* Over the transcript, under any dialog opened on top of it. */
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-popover);
+  user-select: none;
+  -webkit-user-select: none;
+  animation: nara-selection-toolbar-in 0.12s ease-out;
+}
+
+@keyframes nara-selection-toolbar-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.nara-selection-btn {
+  width: 28px;
+  height: 28px;
+}
+
+/* The label sits on the side away from the selected text. */
+.nara-selection-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(calc(-50% + var(--nara-selection-tip-shift, 0px)));
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px 5px 10px;
+  border-radius: 10px;
+  background: var(--nara-cta-bg);
+  color: var(--nara-cta-fg);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: var(--nara-shadow-popover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.nara-selection-toolbar[data-side='below'] .nara-selection-tip {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+
+.nara-selection-btn:hover .nara-selection-tip,
+.nara-selection-btn:focus-visible .nara-selection-tip {
+  opacity: 1;
+}
+
+.nara-selection-kbd {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  opacity: 0.62;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nara-selection-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .nara-selection-tip {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-selection-toolbar {
+    animation: none;
+  }
+
+  .nara-selection-tip {
+    transition: none;
+  }
 }
 
 .nara-msg-action-meta {
@@ -4211,6 +5600,32 @@ a.nara-pr-card:focus-visible {
   overflow-x: auto;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
+}
+
+.nara-code-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* A `mermaid` block drawn as its diagram. */
+.nara-code-diagram {
+  max-width: 100%;
+  min-width: 0;
+  padding: 14px 13px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Only the diagram itself: icons inside one are SVGs too, sized by Mermaid. */
+.nara-code-diagram > svg {
+  display: block;
+  max-width: 100%;
+  /* A wide diagram shrinks to the column only while its labels stay readable, then scrolls. */
+  min-width: calc(var(--nara-diagram-width, 0px) * 0.6);
+  height: auto;
+  margin-inline: auto;
 }
 
 /* Rounded GFM Tables (matching amp_thread.png!) */
@@ -5875,6 +7290,229 @@ a.nara-pr-card:focus-visible {
   color: var(--nara-fg);
 }
 
+/* ─── Plan Dock ────────────────────────────────────────────────────────────
+   The agent's task list above the composer. One quiet row at rest; it opens
+   into the full list. */
+.nara-plan-dock {
+  margin-bottom: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-subtle);
+  font-size: 0.78125rem;
+  overflow: hidden;
+}
+
+.nara-plan-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  color: var(--nara-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.nara-plan-head:hover {
+  background: var(--nara-hover);
+}
+
+.nara-plan-head:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
+  border-radius: 12px;
+}
+
+.nara-plan-ring {
+  position: relative;
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.nara-plan-ring-track {
+  stroke: var(--nara-border-strong);
+}
+
+.nara-plan-ring-fill {
+  stroke: var(--nara-accent);
+  transition: stroke-dashoffset 0.4s ease, stroke 0.2s ease;
+}
+
+.nara-plan-ring.is-done .nara-plan-ring-fill {
+  stroke: var(--nara-green);
+}
+
+.nara-plan-ring-check {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: var(--nara-green);
+}
+
+.nara-plan-count {
+  flex-shrink: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-plan-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-plan-dock.is-expanded .nara-plan-summary {
+  color: var(--nara-fg-muted);
+}
+
+.nara-plan-chevron {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  transition: transform 0.18s ease;
+}
+
+.nara-plan-dock.is-expanded .nara-plan-chevron {
+  transform: rotate(180deg);
+}
+
+.nara-plan-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(40vh, 264px);
+  margin: 0;
+  padding: 0 10px 8px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.nara-plan-list:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
+  border-radius: 0 0 12px 12px;
+}
+
+.nara-plan-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 3px 0;
+  line-height: 1.45;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-plan-step.is-in_progress {
+  color: var(--nara-fg);
+  font-weight: 500;
+}
+
+.nara-plan-step.is-completed {
+  color: var(--nara-fg-muted);
+}
+
+.nara-plan-step-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nara-plan-step-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 1.45em;
+  flex-shrink: 0;
+}
+
+.nara-plan-step-icon.is-completed {
+  color: var(--nara-green);
+}
+
+.nara-plan-step-icon.is-pending::before {
+  content: "";
+  width: 10.5px;
+  height: 10.5px;
+  border: 1.5px solid var(--nara-border-strong);
+  border-radius: 50%;
+  box-sizing: content-box;
+}
+
+.nara-plan-step-icon.is-current {
+  position: relative;
+  color: var(--nara-accent);
+}
+
+.nara-plan-step-icon.is-current::before {
+  content: "";
+  width: 10.5px;
+  height: 10.5px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  box-sizing: content-box;
+}
+
+/* The step in hand: a light inside its ring that breathes while the agent works on it, and rests
+   lit when the agent stops. Drawn as a border so it survives forced colors. Opacity and transform
+   only, on an HTML box. */
+.nara-plan-step-light {
+  position: absolute;
+  inset: 0;
+  width: 6px;
+  height: 6px;
+  margin: auto;
+  box-sizing: border-box;
+  border: 3px solid currentColor;
+  border-radius: 50%;
+  box-shadow: 0 0 5px color-mix(in srgb, currentColor 60%, transparent);
+}
+
+.nara-plan-step-icon.is-running .nara-plan-step-light {
+  animation: nara-plan-step-breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes nara-plan-step-breathe {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.6);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-plan-step-icon.is-running .nara-plan-step-light {
+    animation: none;
+  }
+  .nara-plan-ring-fill,
+  .nara-plan-chevron {
+    transition: none;
+  }
+}
+
+.nara-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ─── Thread Dock Composer ─────────────────────────────────────────────────
    Always on the page, so it rests quietly: a faint border, no shadow, dimmed
    tools. It comes forward when the pointer nears, when it takes focus, or while
@@ -6063,30 +7701,12 @@ a.nara-pr-card:focus-visible {
   transform: scale(0.92);
 }
 
-/* A running turn shows as a quiet orbit around Stop; it only turns red once the pointer is on it. */
+/* Stop rests as a quiet outline and only turns red once the pointer is on it. */
 .nara-dock .nara-stop-circle {
-  position: relative;
   background: transparent;
   color: var(--nara-fg-secondary);
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--nara-fg) 11%, transparent);
   transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, opacity 0.14s ease, transform 0.12s ease;
-}
-
-.nara-dock .nara-stop-circle::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  padding: 1.5px;
-  border-radius: inherit;
-  background: conic-gradient(from 0deg, transparent 52%, currentColor);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  animation: nara-spin 1.5s linear infinite;
-}
-
-.nara-dock .nara-stop-circle:disabled::before {
-  display: none;
 }
 
 .nara-dock .nara-stop-circle:hover:not(:disabled) {
@@ -6105,10 +7725,6 @@ a.nara-pr-card:focus-visible {
   .nara-dock .nara-send-circle svg,
   .nara-dock .nara-stop-circle {
     transition: none;
-  }
-
-  .nara-dock .nara-stop-circle::before {
-    animation: none;
   }
 }
 
@@ -6351,10 +7967,19 @@ a.nara-pr-card:focus-visible {
 }
 
 /* ─── Transcript User Message Attachments & Lightbox ─────────────────────── */
+/* A bubble that carries attachments frames them: the inset equals the gap between tiles, and the
+   tile radius is the bubble's minus that inset, so the corners stay concentric. */
 .nara-msg-user-bubble.has-attachments {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  padding: 6px;
+  --nara-media-radius: 6px;
+  --nara-media-ink: var(--nara-user-bubble-fg);
+}
+
+.nara-msg-user-bubble.has-attachments > .nara-msg-user-text {
+  padding: 2px 8px 4px;
 }
 
 .nara-msg-user-text {
@@ -6427,9 +8052,18 @@ a.nara-pr-card:focus-visible {
 }
 
 .nara-msg-attachments {
+  --nara-media-ink: var(--nara-fg);
+  --nara-media-well: color-mix(in srgb, var(--nara-media-ink) 6%, transparent);
+  --nara-media-ring: color-mix(in srgb, var(--nara-media-ink) 12%, transparent);
+  --nara-media-ring-strong: color-mix(in srgb, var(--nara-media-ink) 32%, transparent);
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+}
+
+.nara-msg-user-bubble .nara-msg-attachments {
+  --nara-media-ink: var(--nara-user-bubble-fg);
 }
 
 .nara-msg-images-grid {
@@ -6438,45 +8072,279 @@ a.nara-pr-card:focus-visible {
   gap: 6px;
 }
 
-.nara-msg-image-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border-radius: 10px;
-  overflow: hidden;
-  border: 1px solid var(--nara-border);
-  background: var(--nara-subtle);
-  cursor: zoom-in;
-  max-width: 220px;
-  max-height: 180px;
-  transition: border-color 0.12s ease, opacity 0.12s ease;
+/* Sent images: every tile in a message shares one height and one row, so screenshots of any size
+   line up as a strip that keeps its height while they load. Only the width follows the image;
+   a crowded row narrows its tiles first and scrolls sideways only once they reach their minimum. */
+.nara-msg-media-strip {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  /* A row that scrolls shows a thin bar on hover, so a mouse without sideways scroll can drag it.
+     Room for the bar is always kept under the tiles and folded into the gap below, so the row is
+     the same height whether or not it scrolls and whether or not the bar takes space. */
+  --nara-media-bar: 4px;
+  align-items: flex-start;
+  box-sizing: border-box;
+  height: calc(var(--nara-media-h, 104px) + var(--nara-media-bar));
+  margin-bottom: calc(-1 * var(--nara-media-bar));
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  /* Chromium ignores ::-webkit-scrollbar while scrollbar-width/color are set. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+  border-radius: var(--nara-media-radius, 8px);
 }
 
-.nara-msg-image-btn:hover {
-  border-color: var(--nara-border-strong);
+.nara-msg-media-strip::-webkit-scrollbar {
+  height: var(--nara-media-bar);
+}
+
+.nara-msg-media-strip::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nara-msg-media-strip::-webkit-scrollbar-thumb {
+  background: var(--nara-media-ring-strong);
+  border-radius: 999px;
+}
+
+@media (hover: hover) {
+  .nara-msg-media-strip::-webkit-scrollbar-thumb {
+    background: transparent;
+  }
+
+  .nara-msg-media-strip:hover::-webkit-scrollbar-thumb,
+  .nara-msg-media-strip:focus-visible::-webkit-scrollbar-thumb,
+  .nara-msg-media-strip:has(:focus-visible)::-webkit-scrollbar-thumb {
+    background: var(--nara-media-ring-strong);
+  }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .nara-msg-media-strip {
+    --nara-media-bar: 8px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--nara-media-ring-strong) transparent;
+  }
+}
+
+.nara-msg-media-strip.can-scroll-left:not(.can-scroll-right) {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 28px);
+  mask-image: linear-gradient(to right, transparent, #000 28px);
+}
+
+.nara-msg-media-strip.can-scroll-right:not(.can-scroll-left) {
+  -webkit-mask-image: linear-gradient(to left, transparent, #000 28px);
+  mask-image: linear-gradient(to left, transparent, #000 28px);
+}
+
+.nara-msg-media-strip.can-scroll-left.can-scroll-right {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+}
+
+/* The edge fades would eat the ends of the focus ring; the bar below shows where the row is. */
+.nara-msg-media-strip.nara-msg-media-strip:focus-visible {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.nara-msg-image-slot {
+  position: relative;
+  display: block;
+  flex: 0 1 auto;
+  /* A tile gives up at most a quarter of its width before the row scrolls instead. */
+  min-width: min(100%, calc(var(--nara-media-h, 104px) * var(--nara-media-ratio, 1.3333) * 0.75));
+  max-width: 100%;
+  height: var(--nara-media-h, 104px);
+  width: calc(var(--nara-media-h, 104px) * var(--nara-media-ratio, 1.3333));
+  /* The minimum moves with the width, or it would snap the tile wider before the width eases. */
+  transition:
+    width 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    min-width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nara-msg-image-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--nara-media-radius, 8px);
+  overflow: hidden;
+  background: var(--nara-media-well);
+  cursor: zoom-in;
+}
+
+/* A hairline over the image separates it from the bubble whether the screenshot is light or dark. */
+.nara-msg-image-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--nara-media-ring);
+  pointer-events: none;
+  transition: box-shadow 0.16s ease;
+}
+
+.nara-msg-image-btn:hover:not(:disabled)::after {
+  box-shadow: inset 0 0 0 1px var(--nara-media-ring-strong);
+}
+
+/* The strip clips what leaves its box, so focus is drawn inside the tile, and inside the strip. */
+.nara-msg-media-strip:focus-visible,
+.nara-msg-image-btn:focus-visible,
+.nara-msg-image-slot.is-placeholder > button:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
 }
 
 .nara-msg-image-btn.is-loading {
-  width: 88px;
-  height: 72px;
   cursor: default;
+}
+
+.nara-msg-image-btn.is-pending::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    color-mix(in srgb, var(--nara-media-ink) 13%, transparent) 50%,
+    transparent 80%
+  );
+  transform: translateX(-100%);
+  animation: nara-media-sheen 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
+}
+
+@keyframes nara-media-sheen {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* Without motion the sheen rests across the tile, so a loading image still reads as loading. */
+@media (prefers-reduced-motion: reduce) {
+  .nara-msg-image-btn.is-pending::before {
+    transform: none;
+    animation: none;
+  }
 }
 
 .nara-msg-image-img {
   display: block;
-  max-width: 220px;
-  max-height: 180px;
-  width: auto;
-  height: auto;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
+  object-position: center;
+  opacity: 0;
+  transition: opacity 0.24s ease;
+}
+
+.nara-msg-image-btn.is-ready .nara-msg-image-img {
+  opacity: 1;
+}
+
+/* An image shown before comes back without the fade, so reopening a conversation does not blink. */
+.nara-msg-image-btn.is-recalled .nara-msg-image-img {
+  transition: none;
+}
+
+.nara-msg-image-btn.is-top .nara-msg-image-img {
+  object-position: center top;
+}
+
+/* An image too small to fill the tile keeps its own size instead of being blown up. */
+.nara-msg-image-btn.is-natural .nara-msg-image-img {
+  box-sizing: border-box;
+  padding: 10px;
+  object-fit: scale-down;
 }
 
 .nara-msg-image-skeleton {
-  display: inline-flex;
+  position: absolute;
+  inset: 0;
+  display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--nara-fg-muted);
+  color: color-mix(in srgb, var(--nara-media-ink) 40%, transparent);
+}
+
+/* The glyph waits a moment, so an image that arrives at once never flashes it. */
+.nara-msg-image-btn.is-pending .nara-msg-image-skeleton {
+  animation: nara-media-skeleton-in 0.2s ease 0.18s both;
+}
+
+@keyframes nara-media-skeleton-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-msg-image-btn.is-pending .nara-msg-image-skeleton {
+    animation: none;
+  }
+}
+
+/* An image that cannot be shown keeps its place in the strip as a tile naming the file. */
+.nara-msg-image-slot.is-placeholder > .nara-msg-attach-chip {
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  padding: 10px;
+  border: 0;
+  border-radius: var(--nara-media-radius, 8px);
+  background: var(--nara-media-well);
+  box-shadow: inset 0 0 0 1px var(--nara-media-ring);
+  color: color-mix(in srgb, var(--nara-media-ink) 76%, transparent);
+  font-size: 0.6875rem;
+  line-height: 1.3;
+  text-align: center;
+  transition: box-shadow 0.16s ease;
+}
+
+.nara-msg-image-slot.is-placeholder > button.nara-msg-attach-chip:hover:not(:disabled) {
+  background: var(--nara-media-well);
+  box-shadow: inset 0 0 0 1px var(--nara-media-ring-strong);
+  color: color-mix(in srgb, var(--nara-media-ink) 76%, transparent);
+}
+
+.nara-msg-image-slot.is-placeholder .nara-msg-attach-chip-name {
+  display: -webkit-box;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.nara-msg-image-slot.is-placeholder .nara-msg-attach-chip-retry {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+}
+
+.nara-msg-image-slot.is-placeholder > .nara-msg-attach-chip-retry-btn {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  border: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--nara-media-ink) 72%, transparent);
+  transition: color 0.16s ease;
+}
+
+.nara-msg-image-slot.is-placeholder > .nara-msg-attach-chip-retry-btn:hover {
+  background: transparent;
+  color: var(--nara-media-ink);
 }
 
 .nara-msg-files-row {
@@ -6497,13 +8365,6 @@ a.nara-pr-card:focus-visible {
   background: color-mix(in srgb, var(--nara-surface) 72%, transparent);
   font-size: 0.75rem;
   color: var(--nara-fg);
-}
-
-.nara-msg-image-slot {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
 }
 
 .nara-msg-attach-chip.is-fallback {
@@ -6601,6 +8462,36 @@ a.nara-pr-card:focus-visible {
 
 .nara-msg-attach-chip-action.is-error {
   color: var(--nara-red, #dc2626);
+}
+
+/* Files sent with a message sit in the same recessed wells as its images. */
+.nara-msg-attachments > .nara-msg-files-row > .nara-msg-attach-chip {
+  height: 28px;
+  padding: 0 9px;
+  border-color: transparent;
+  border-radius: var(--nara-media-radius, 8px);
+  background: var(--nara-media-well);
+  box-shadow: inset 0 0 0 1px var(--nara-media-ring);
+  color: var(--nara-media-ink);
+  transition: box-shadow 0.16s ease;
+}
+
+.nara-msg-attachments > .nara-msg-files-row > .nara-msg-attach-chip.is-downloadable:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--nara-media-well);
+  box-shadow: inset 0 0 0 1px var(--nara-media-ring-strong);
+  color: var(--nara-media-ink);
+}
+
+.nara-msg-attachments > .nara-msg-files-row > .nara-msg-attach-chip.is-downloadable.is-error {
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nara-red, #dc2626) 50%, transparent);
+}
+
+.nara-msg-attachments > .nara-msg-files-row .nara-msg-attach-chip-icon,
+.nara-msg-attachments > .nara-msg-files-row .nara-msg-attach-chip-size,
+.nara-msg-attachments > .nara-msg-files-row .nara-msg-attach-chip-action:not(.is-done):not(.is-error) {
+  color: color-mix(in srgb, var(--nara-media-ink) 72%, transparent);
 }
 
 .nara-md-image-slot {
@@ -6711,6 +8602,190 @@ a.nara-pr-card:focus-visible {
   margin-top: 8px;
 }
 
+.nara-msg-videos-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.nara-video-card {
+  position: relative;
+  display: inline-flex;
+  max-width: min(100%, 480px);
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--nara-border);
+  background: #000000;
+}
+
+.nara-msg-videos-grid.is-multi .nara-video-card {
+  max-width: min(100%, 280px);
+}
+
+.nara-video-el {
+  display: block;
+  max-width: 100%;
+  max-height: min(40vh, 420px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  background: #000000;
+}
+
+.nara-msg-videos-grid.is-multi .nara-video-el {
+  max-height: 260px;
+}
+
+.nara-video-action-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 15, 20, 0.64);
+  color: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(6px);
+  opacity: 0;
+  transition: opacity 0.14s ease, background 0.12s ease;
+  cursor: pointer;
+}
+
+.nara-video-card:hover .nara-video-action-btn,
+.nara-video-card:focus-within .nara-video-action-btn,
+.nara-video-action-btn.is-error,
+.nara-video-action-btn.is-done {
+  opacity: 1;
+}
+
+.nara-video-action-btn:hover:not(:disabled) {
+  background: rgba(15, 15, 20, 0.84);
+}
+
+.nara-video-action-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.nara-video-action-btn.is-error {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.nara-video-action-btn.is-done {
+  color: #86efac;
+}
+
+@media (hover: none) {
+  .nara-video-action-btn {
+    opacity: 1;
+  }
+}
+
+.nara-video-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(100%, 340px);
+  min-height: 40px;
+  padding: 6px 8px 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--nara-border);
+  background: color-mix(in srgb, var(--nara-surface) 76%, transparent);
+  color: var(--nara-fg);
+}
+
+.nara-video-placeholder.is-error {
+  border-color: color-mix(in srgb, var(--nara-red, #dc2626) 45%, var(--nara-border));
+}
+
+.nara-video-placeholder.is-offline {
+  opacity: 0.72;
+}
+
+.nara-video-play-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-elevated);
+  color: var(--nara-fg);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.nara-video-play-btn:hover:not(:disabled) {
+  background: var(--nara-hover);
+  border-color: var(--nara-border-strong);
+}
+
+.nara-video-play-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.nara-video-placeholder-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.nara-video-placeholder-name {
+  font-size: 0.78125rem;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-video-placeholder-size {
+  font-size: 0.6875rem;
+  line-height: 1.25;
+  color: var(--nara-fg-muted);
+}
+
+.nara-video-placeholder-dl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+  margin-left: auto;
+  cursor: pointer;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.nara-video-placeholder-dl:hover:not(:disabled) {
+  color: var(--nara-fg);
+  background: var(--nara-hover);
+}
+
+.nara-video-placeholder-dl:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.nara-video-placeholder-dl.is-error {
+  color: var(--nara-red, #dc2626);
+}
+
+.nara-video-placeholder-dl.is-done {
+  color: var(--nara-green, #16a34a);
+}
+
 .nara-lightbox-backdrop {
   position: fixed;
   inset: 0;
@@ -6795,7 +8870,31 @@ a.nara-pr-card:focus-visible {
   font-size: 0.84375rem;
 }
 
-/* File viewer: a file a tool read or changed, opened from its activity row. */
+/* File viewer: a file from a reply or a step, shown in a thread tab (or over a thread without tabs). */
+:root {
+  /* Syntax colours come from the palette, so every theme and both modes colour code their own way. */
+  --nara-syn-foreground: var(--nara-fg);
+  --nara-syn-token-comment: var(--nara-fg-muted);
+  --nara-syn-token-keyword: var(--nara-red, #c44f4a);
+  --nara-syn-token-string: var(--nara-green, #2f8052);
+  --nara-syn-token-string-expression: var(--nara-green, #2f8052);
+  --nara-syn-token-constant: var(--nara-blue, #286bbd);
+  --nara-syn-token-function: var(--nara-amber, #a07013);
+  --nara-syn-token-parameter: var(--nara-fg);
+  --nara-syn-token-punctuation: var(--nara-fg-secondary);
+  --nara-syn-token-link: var(--nara-blue, #286bbd);
+}
+
+.nara-feature-tab-panel[hidden] {
+  display: none;
+}
+
+.nara-tab-file-glyph {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
 .nara-file-preview-backdrop {
   position: fixed;
   inset: 0;
@@ -6811,6 +8910,7 @@ a.nara-pr-card:focus-visible {
 }
 
 .nara-file-preview {
+  --nara-fp-bg: var(--nara-elevated);
   display: flex;
   flex-direction: column;
   width: min(920px, 100%);
@@ -6818,9 +8918,14 @@ a.nara-pr-card:focus-visible {
   min-height: 0;
   overflow: hidden;
   border-radius: 14px;
-  background: var(--nara-elevated);
+  background: var(--nara-fp-bg);
   box-shadow: var(--nara-shadow-modal);
   animation: nara-file-preview-rise 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nara-file-preview.is-html {
+  width: min(1160px, 100%);
+  height: min(880px, 100%);
 }
 
 @keyframes nara-file-preview-fade {
@@ -6836,44 +8941,69 @@ a.nara-pr-card:focus-visible {
   }
 }
 
+.nara-fp {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--nara-fp-bg, var(--nara-surface));
+  container: nara-fp / inline-size;
+}
+
 .nara-file-preview-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-shrink: 0;
-  padding: 8px 8px 8px 16px;
+  min-height: 44px;
+  padding: 6px 8px 6px 16px;
   border-bottom: 1px solid var(--nara-border);
 }
 
 .nara-file-preview-title {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
   min-width: 0;
+  font-size: 0.8125rem;
 }
 
-.nara-file-preview-name {
+.nara-fp-glyph {
+  display: inline-flex;
   flex-shrink: 0;
-  max-width: 100%;
+  margin-right: 8px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-file-preview-dir {
+  flex: 0 100 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.84375rem;
+  /* Keep the nearest folders in view when the path is too long for the bar. */
+  direction: rtl;
+  text-align: left;
+  color: var(--nara-fg-muted);
+}
+
+.nara-file-preview-name {
+  flex: 0 1 auto;
+  min-width: 3ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 500;
   color: var(--nara-fg);
 }
 
-.nara-file-preview-dir {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  /* Keep the nearest folders in view when the path is too long for the header. */
-  direction: rtl;
-  text-align: left;
-  font-family: var(--font-mono);
+.nara-fp-meta {
+  flex-shrink: 0;
+  margin-left: 12px;
   font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   color: var(--nara-fg-muted);
 }
 
@@ -6895,13 +9025,68 @@ a.nara-pr-card:focus-visible {
   transition: color 0.12s ease;
 }
 
-.nara-file-preview-action:hover {
+.nara-file-preview-action:hover:not(:disabled),
+.nara-file-preview-action.is-on {
   color: var(--nara-fg);
 }
 
-.nara-file-preview-action:focus-visible {
+.nara-file-preview-action.is-on {
+  background: var(--nara-selected);
+}
+
+.nara-file-preview-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.nara-file-preview-action:focus-visible,
+.nara-fp-segment:focus-visible {
   outline: 1.5px solid var(--nara-border-strong);
   outline-offset: -1.5px;
+}
+
+.nara-fp-download-done {
+  color: var(--nara-green);
+}
+
+.nara-fp-download-error {
+  color: var(--nara-red);
+}
+
+.nara-fp-download-state {
+  display: inline-flex;
+}
+
+/* Preview or source: one control, the chosen side raised. */
+.nara-fp-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 4px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--nara-hover);
+}
+
+.nara-fp-segment {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--nara-fg-muted);
+  transition: color 0.12s ease;
+}
+
+.nara-fp-segment:hover {
+  color: var(--nara-fg);
+}
+
+.nara-fp-segment.is-on {
+  color: var(--nara-fg);
+  background: var(--nara-fp-bg, var(--nara-surface));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 1px var(--nara-border);
 }
 
 .nara-file-preview-status {
@@ -6911,20 +9096,90 @@ a.nara-pr-card:focus-visible {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 6px;
   padding: 24px;
-  font-size: 0.84375rem;
+  font-size: 0.8125rem;
   color: var(--nara-fg-secondary);
+  text-align: center;
 }
 
-/* A fast read shows no spinner at all; a slow one fades it in. */
-.nara-file-preview-spinner {
+.nara-fp-empty-glyph {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 60px;
+  height: 60px;
+  margin-bottom: 10px;
+  border-radius: 16px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-card);
   color: var(--nara-fg-muted);
 }
 
-.nara-file-preview-status:has(> .nara-file-preview-spinner) {
+.nara-fp-empty-name {
+  max-width: min(420px, 100%);
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+.nara-fp-empty-reason {
+  color: var(--nara-fg-muted);
+}
+
+.nara-fp-download-btn {
+  max-width: min(420px, 100%);
+  margin-top: 14px;
+}
+
+.nara-fp-download-btn > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-fp-download-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* A fast read shows no placeholder at all; a slow one fades it in. */
+.nara-file-preview-status.is-loading {
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 36px 32px;
   animation: nara-file-preview-fade 0.2s ease 0.3s both;
+}
+
+.nara-fp-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.nara-fp-skeleton > span {
+  height: 10px;
+  border-radius: 5px;
+  background: var(--nara-selected);
+  animation: nara-fp-skeleton-breathe 1.6s ease-in-out infinite;
+}
+
+.nara-fp-skeleton > span:nth-child(3n + 2) {
+  animation-delay: 0.18s;
+}
+
+.nara-fp-skeleton > span:nth-child(3n) {
+  animation-delay: 0.36s;
+}
+
+@keyframes nara-fp-skeleton-breathe {
+  50% {
+    opacity: 0.45;
+  }
 }
 
 .nara-file-preview-body {
@@ -6940,51 +9195,235 @@ a.nara-pr-card:focus-visible {
   outline-offset: -1.5px;
 }
 
-.nara-file-preview-body.is-document {
-  padding: 20px 28px 32px;
+.nara-file-preview-body.is-html {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #ffffff;
 }
 
-.nara-file-preview-body.is-source {
-  display: flex;
-  align-items: flex-start;
+.nara-file-preview-html {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: #ffffff;
+}
+
+/* Document: a reading column, with its headings beside it when there is room. */
+.nara-fp-doc {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 784px;
+  margin: 0 auto;
+  padding: 28px 32px 64px;
+}
+
+.nara-fp-article {
+  min-width: 0;
+}
+
+.nara-fp-outline {
+  display: none;
+}
+
+@container nara-fp (min-width: 1080px) {
+  .nara-fp-doc:has(> .nara-fp-outline) {
+    grid-template-columns: minmax(0, 720px) 220px;
+    column-gap: 56px;
+    max-width: 1060px;
+  }
+
+  .nara-fp-outline {
+    position: sticky;
+    top: 28px;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 220px);
+    overflow-y: auto;
+    scrollbar-width: none;
+    border-left: 1px solid var(--nara-border);
+  }
+}
+
+.nara-fp-outline-item {
+  flex-shrink: 0;
+  margin-left: -1px;
+  padding: 4px 8px 4px calc(14px + var(--nara-fp-outline-depth, 0) * 12px);
+  border-left: 1px solid transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--nara-fg-muted);
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.nara-fp-outline-item:hover {
+  color: var(--nara-fg);
+}
+
+.nara-fp-outline-item.is-current {
+  border-left-color: var(--nara-fg);
+  color: var(--nara-fg);
+}
+
+.nara-fp-outline-item:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+/* Source: numbered lines, coloured as they are read. */
+.nara-src {
+  --nara-src-gutter: calc(var(--nara-src-digits, 2) * 1ch + 34px);
+  min-width: max-content;
+  padding: 12px 0 40px;
   font-family: var(--font-mono);
   font-size: 0.78125rem;
   line-height: 1.6;
+  tab-size: 4;
+  color: var(--nara-syn-foreground);
 }
 
-.nara-file-preview-gutter,
-.nara-file-preview-source {
-  margin: 0;
-  padding: 14px 0 20px;
-  font: inherit;
+.nara-src.is-wrap {
+  min-width: 0;
 }
 
-.nara-file-preview-gutter {
+/* Every line is one row high until it wraps, so a chunk off screen has a known height. */
+.nara-src-chunk {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--nara-src-chunk-lines) * 1.6em);
+}
+
+.nara-src.is-wrap .nara-src-chunk {
+  content-visibility: visible;
+}
+
+/* A chunk of a very long file that is far from view holds its place without its lines. */
+.nara-src .nara-src-chunk.is-parked {
+  content-visibility: visible;
+  block-size: calc(var(--nara-src-chunk-lines) * 1.6em);
+}
+
+.nara-src-line {
+  counter-increment: nara-src-line;
+  min-height: 1.6em;
+  padding: 0 24px 0 var(--nara-src-gutter);
+  white-space: pre;
+}
+
+.nara-src.is-wrap .nara-src-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nara-src-line::before {
+  content: counter(nara-src-line);
   position: sticky;
   left: 0;
-  flex-shrink: 0;
-  min-width: 3.25em;
-  padding-left: 14px;
-  padding-right: 12px;
+  display: inline-block;
+  box-sizing: border-box;
+  width: var(--nara-src-gutter);
+  margin-left: calc(-1 * var(--nara-src-gutter));
+  padding-right: 18px;
   text-align: right;
   font-variant-numeric: tabular-nums;
-  color: color-mix(in srgb, var(--nara-fg-muted) 62%, transparent);
-  background: var(--nara-elevated);
+  color: color-mix(in srgb, var(--nara-fg-muted) 58%, transparent);
+  background: var(--nara-fp-bg, var(--nara-surface));
   user-select: none;
   -webkit-user-select: none;
 }
 
-.nara-file-preview-source {
-  flex: 1 0 auto;
-  padding-right: 20px;
+/* Table: the header and the row numbers stay put while the cells scroll. */
+.nara-fp-table {
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.78125rem;
+  line-height: 1.5;
   color: var(--nara-fg);
-  tab-size: 2;
 }
 
-.nara-file-preview-source > code {
-  font: inherit;
-  background: none;
-  padding: 0;
+.nara-fp-table th,
+.nara-fp-table td {
+  max-width: 420px;
+  padding: 7px 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  border-bottom: 1px solid var(--nara-border);
+}
+
+.nara-fp-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  font-weight: 500;
+  background: var(--nara-fp-bg, var(--nara-surface));
+  border-bottom-color: var(--nara-border-strong);
+}
+
+.nara-fp-table .is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-fp-table .nara-fp-table-index {
+  position: sticky;
+  left: 0;
+  width: 1%;
+  padding-left: 16px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--nara-fg-muted) 58%, transparent);
+  background: var(--nara-fp-bg, var(--nara-surface));
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.nara-fp-table th.nara-fp-table-index {
+  z-index: 2;
+}
+
+.nara-fp-table-more {
+  position: sticky;
+  left: 0;
+  padding: 14px 16px 32px;
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+}
+
+@container nara-fp (max-width: 560px) {
+  /* The name is what the reader looks for; its folder stays in the tooltip. */
+  .nara-fp-meta,
+  .nara-file-preview-dir {
+    display: none;
+  }
+
+  .nara-file-preview-head {
+    padding-left: 12px;
+  }
+
+  .nara-fp-doc {
+    padding: 18px 16px 40px;
+  }
+
+  .nara-src {
+    --nara-src-gutter: calc(var(--nara-src-digits, 2) * 1ch + 22px);
+  }
+
+  .nara-src-line {
+    padding-right: 14px;
+  }
+
+  .nara-src-line::before {
+    padding-right: 12px;
+  }
 }
 
 @media (max-width: 767px) {
@@ -6995,20 +9434,19 @@ a.nara-pr-card:focus-visible {
     padding: max(10px, var(--nara-safe-top)) max(10px, var(--nara-safe-right))
       max(10px, var(--nara-safe-bottom)) max(10px, var(--nara-safe-left));
   }
-
-  .nara-file-preview-body.is-document {
-    padding: 16px 16px 24px;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .nara-file-preview-backdrop,
   .nara-file-preview,
-  .nara-file-preview-status:has(> .nara-file-preview-spinner) {
+  .nara-file-preview-status.is-loading,
+  .nara-fp-skeleton > span {
     animation: none;
   }
 
   .nara-file-preview-action,
+  .nara-fp-segment,
+  .nara-fp-outline-item,
   .nara-activity-file-name {
     transition: none;
   }
@@ -8735,6 +11173,63 @@ a.nara-pr-card:focus-visible {
   color: var(--nara-fg);
 }
 
+.nara-device-delete-trigger {
+  color: var(--nara-fg-secondary);
+  transition: color 0.14s ease;
+}
+
+.nara-device-delete-trigger:not(:disabled):hover,
+.nara-device-delete-trigger:focus-visible {
+  color: var(--nara-red);
+}
+
+.nara-device-delete-confirm {
+  height: 24px;
+  min-width: 52px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  /* Fixed red in both themes: dark mode's lighter --nara-red is too pale behind white text. */
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.nara-device-delete-confirm:disabled {
+  cursor: progress;
+}
+
+.nara-device-delete-confirm[aria-busy='true'] {
+  animation: nara-device-delete-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes nara-device-delete-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-device-delete-confirm[aria-busy='true'] {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
+.nara-device-delete-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  line-height: 18px;
+  color: var(--nara-fg-secondary);
+}
+
 .nara-device-card-hero {
   display: flex;
   align-items: flex-start;
@@ -8901,6 +11396,76 @@ a.nara-pr-card:focus-visible {
 .nara-badge.warn {
   color: var(--nara-amber);
   border-color: color-mix(in srgb, var(--nara-amber) 35%, transparent);
+}
+
+.nara-badge.err {
+  color: var(--nara-red);
+  border-color: color-mix(in srgb, var(--nara-red) 35%, transparent);
+}
+
+.nara-device-removed-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--nara-border-strong);
+  background: var(--nara-subtle);
+  color: var(--nara-fg);
+  font-size: 0.8125rem;
+}
+
+.nara-device-removed-banner.is-global {
+  margin: 8px 12px 0;
+  flex-shrink: 0;
+}
+
+.nara-device-removed-body {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.nara-device-removed-body > svg {
+  color: var(--nara-red);
+  flex-shrink: 0;
+}
+
+.nara-device-removed-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border-strong);
+  background: var(--nara-surface);
+  color: var(--nara-fg);
+  font-size: 0.78125rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.nara-device-removed-btn:hover:not(:disabled) {
+  background: var(--nara-hover);
+}
+
+.nara-device-removed-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.nara-device-removed-error {
+  width: 100%;
+  font-size: 0.75rem;
+  color: var(--nara-fg-secondary);
 }
 
 /* Logs view */
@@ -9392,6 +11957,10 @@ a.nara-pr-card:focus-visible {
   animation: nara-dot-pulse 1.2s ease-in-out infinite;
 }
 
+.nara-spark-bar.warn {
+  background: var(--nara-amber);
+}
+
 .nara-spark-bar.err {
   background: var(--nara-red);
 }
@@ -9665,6 +12234,11 @@ a.nara-pr-card:focus-visible {
   background: color-mix(in srgb, var(--nara-amber) 14%, transparent);
 }
 
+.nara-diag-badge.warn {
+  color: var(--nara-amber);
+  background: color-mix(in srgb, var(--nara-amber) 14%, transparent);
+}
+
 .nara-diag-badge.err {
   color: var(--nara-red);
   background: color-mix(in srgb, var(--nara-red) 14%, transparent);
@@ -9697,6 +12271,14 @@ a.nara-pr-card:focus-visible {
 .nara-diag-row-err {
   width: 100%;
   color: var(--nara-red);
+  font-size: 0.6875rem;
+  padding-top: 2px;
+  word-break: break-word;
+}
+
+.nara-diag-row-warn {
+  width: 100%;
+  color: var(--nara-amber);
   font-size: 0.6875rem;
   padding-top: 2px;
   word-break: break-word;
@@ -10208,45 +12790,109 @@ a.nara-pr-card:focus-visible {
   }
 }
 
-.nara-usage-cards {
+/* One conclusion, then one row per account with every column lined up down the page. */
+.nara-usage-quota {
   display: flex;
   flex-direction: column;
-  gap: 10px;
 }
 
-/* Identity on the left, windows on the right: every account's meters line up down the page. */
-.nara-usage-card {
-  display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
-  grid-template-rows: auto 1fr;
-  grid-template-areas:
-    "head rows"
-    "foot rows";
-  column-gap: 16px;
-  row-gap: 8px;
-  padding: 12px 14px;
-  border: 1px solid var(--nara-border);
-  border-radius: 12px;
-  background: var(--nara-elevated);
-}
-
-.nara-usage-card-head {
-  grid-area: head;
+.nara-usage-verdict {
   display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 13px 14px 6px;
 }
 
-.nara-usage-logo {
-  width: 28px;
-  height: 28px;
+.nara-usage-dot {
+  width: 7px;
+  height: 7px;
   flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--nara-fg-muted);
+}
+
+.nara-usage-verdict .nara-usage-dot {
+  align-self: center;
+}
+
+.nara-usage-verdict.warn .nara-usage-dot,
+.nara-usage-summary.warn .nara-usage-dot {
+  background: var(--nara-amber);
+}
+
+.nara-usage-verdict.error .nara-usage-dot,
+.nara-usage-summary.error .nara-usage-dot {
+  background: var(--nara-red);
+}
+
+.nara-usage-verdict-text {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--nara-fg);
+}
+
+/* All clear stays quiet. */
+.nara-usage-verdict.normal .nara-usage-verdict-text {
+  font-weight: 500;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-usage-verdict-detail {
+  font-size: 0.8125rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-verdict-count {
+  margin-left: auto;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-usage-lines {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 0 8px;
+}
+
+.nara-usage-line {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 210px) minmax(72px, 1fr) 62px 78px 14px;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 30px;
+  padding: 0 14px;
+}
+
+button.nara-usage-line {
+  appearance: none;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.nara-usage-line:focus-visible {
+  outline: 2px solid var(--nara-accent);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+
+.nara-usage-balance {
+  grid-template-columns: 22px minmax(0, 210px) minmax(72px, 1fr) minmax(62px, auto) 78px 14px;
+}
+
+.nara-usage-icon {
+  grid-column: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
-  background: var(--nara-subtle);
   color: var(--nara-fg);
 }
 
@@ -10256,160 +12902,74 @@ a.nara-pr-card:focus-visible {
   line-height: 1;
 }
 
-.nara-usage-card-id {
-  flex: 1;
-  min-width: 0;
+.nara-usage-name {
+  grid-column: 2;
   display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.nara-usage-card-title {
-  display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
 }
 
-.nara-usage-brand {
-  min-width: 0;
+.nara-usage-name-main {
+  flex-shrink: 1;
+  min-width: 40px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.84375rem;
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+.nara-usage-name-sub,
+.nara-usage-name-count {
+  flex-shrink: 9999;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-name-count {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Under a folded provider row: the accounts that are fine recede, the low ones stand out. */
+.nara-usage-account.member .nara-usage-name-main {
+  flex-shrink: 1;
+  font-weight: 400;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-usage-account.member.low .nara-usage-name-main {
   font-weight: 600;
   color: var(--nara-fg);
 }
 
-.nara-usage-plan {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--nara-border);
-  font-size: 0.6875rem;
-  line-height: 1.35;
-  color: var(--nara-fg-muted);
-  white-space: nowrap;
-}
-
-.nara-usage-card-sub {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.71875rem;
-  color: var(--nara-fg-muted);
-}
-
-.nara-usage-card-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.nara-usage-flag {
-  display: inline-flex;
-  color: var(--nara-fg-muted);
-}
-
-.nara-usage-flag.error {
-  color: var(--nara-red);
-}
-
 .nara-usage-running {
   display: inline-flex;
+  align-self: center;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
   font-size: 0.71875rem;
   font-variant-numeric: tabular-nums;
   color: var(--nara-fg-secondary);
 }
 
-.nara-usage-card-foot {
-  grid-area: foot;
-  align-self: end;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
-  min-width: 0;
-}
-
-.nara-usage-fact {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  font-size: 0.6875rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--nara-fg-muted);
-}
-
-.nara-usage-fact svg {
-  flex-shrink: 0;
-}
-
-.nara-usage-fact > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.nara-usage-rows {
-  grid-area: rows;
-  align-self: center;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-width: 0;
-}
-
-.nara-usage-card.stale .nara-usage-rows {
-  opacity: 0.6;
-}
-
-.nara-usage-row {
-  display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) 40px 84px;
-  align-items: center;
-  column-gap: 10px;
-  min-height: 16px;
-}
-
-.nara-usage-row.balance {
-  grid-template-columns: 52px minmax(0, 1fr) auto 84px;
-}
-
-.nara-usage-row-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.71875rem;
-  color: var(--nara-fg-muted);
-}
-
-.nara-usage-row-value {
-  text-align: right;
-  font-size: 0.78125rem;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--nara-fg);
-  white-space: nowrap;
-}
-
-.nara-usage-row.warn .nara-usage-row-value,
-.nara-usage-row.error .nara-usage-row-value {
-  font-weight: 650;
-}
-
-/* A fuel gauge: the fill is what is left and drains toward the left edge. */
+/* A glass tube: the fill is what is left and drains toward the left edge. */
 .nara-usage-meter {
   --nara-usage-meter-color: var(--nara-usage-ink);
+  grid-column: 3;
   position: relative;
   display: block;
-  height: 6px;
+  height: 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--nara-usage-meter-color) 16%, transparent);
+  background: color-mix(in srgb, var(--nara-fg) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nara-fg) 14%, transparent);
 }
 
 .nara-usage-meter.warn {
@@ -10420,13 +12980,38 @@ a.nara-pr-card:focus-visible {
   --nara-usage-meter-color: var(--nara-red);
 }
 
-.nara-usage-meter-fill {
+/* Used up with nothing behind it: no fill left to color, so the rim carries it. */
+.nara-usage-meter.empty {
+  box-shadow: inset 0 0 0 1px var(--nara-red);
+}
+
+.nara-usage-meter-fill,
+.nara-usage-meter-recover {
   position: absolute;
-  inset: 0 auto 0 0;
-  min-width: 0;
+  inset: 1px auto 1px 1px;
+  max-width: calc(100% - 2px);
   border-radius: 999px;
+}
+
+.nara-usage-meter-fill {
+  min-width: 6px;
   background: var(--nara-usage-meter-color);
+  transform-origin: left center;
+  animation: nara-usage-pour 0.6s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Where the bar is back to once the short window resets. */
+.nara-usage-meter-recover {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--nara-fg) 30%, transparent) 0 2px,
+    transparent 2px 5px
+  );
+}
+
+@keyframes nara-usage-pour {
+  from { transform: scaleX(0); }
 }
 
 /* Where an even pace would leave the fill: a longer bar has room to spare. */
@@ -10442,13 +13027,55 @@ a.nara-pr-card:focus-visible {
   transition: left 0.5s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.nara-usage-account.stale .nara-usage-meter,
+.nara-usage-detail.stale .nara-usage-meter {
+  opacity: 0.55;
+}
+
+/* One short tube per account in a folded provider row. */
+.nara-usage-segments {
+  grid-column: 3;
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nara-usage-segments .nara-usage-meter {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.nara-usage-segments .nara-usage-meter-fill {
+  min-width: 4px;
+}
+
+.nara-usage-value,
+.nara-usage-value-title {
+  grid-column: 4;
+  justify-self: end;
+  font-size: 0.9375rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  color: var(--nara-fg);
+  white-space: nowrap;
+}
+
+.nara-usage-value-unit {
+  margin-left: 1px;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+}
+
 .nara-usage-reset {
+  grid-column: 5;
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
   min-width: 0;
-  font-size: 0.71875rem;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
   color: var(--nara-fg-muted);
   white-space: nowrap;
@@ -10465,20 +13092,145 @@ a.nara-pr-card:focus-visible {
   color: var(--nara-fg);
 }
 
-.nara-usage-status {
-  grid-area: rows;
-  align-self: center;
+.nara-usage-account.error .nara-usage-reset.urgent {
+  color: var(--nara-red);
+}
+
+.nara-usage-chevron {
+  grid-column: 6;
+  justify-self: end;
+  color: var(--nara-fg-muted);
+  opacity: 0.4;
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+
+button.nara-usage-line:hover .nara-usage-chevron,
+button.nara-usage-line:focus-visible .nara-usage-chevron,
+button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
+  opacity: 1;
+}
+
+button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
+  transform: rotate(90deg);
+}
+
+/* No reading: the reason sits where the bar would be, never an empty tube. */
+.nara-usage-reason {
+  grid-column: 3 / 6;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: 0.75rem;
   color: var(--nara-fg-muted);
+}
+
+.nara-usage-summary-text {
+  grid-column: 2 / 5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+/* Everything read about one account, its meters in the same column as the rows above. */
+.nara-usage-detail {
+  display: flex;
+  flex-direction: column;
+  padding: 0 0 8px;
+}
+
+.nara-usage-window {
+  min-height: 22px;
+}
+
+.nara-usage-window-name {
+  grid-column: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-window .nara-usage-meter {
+  height: 6px;
+}
+
+.nara-usage-window .nara-usage-value {
+  font-size: 0.78125rem;
+  font-weight: 500;
+}
+
+.nara-usage-window.warn .nara-usage-value,
+.nara-usage-window.error .nara-usage-value {
+  font-weight: 650;
+}
+
+.nara-usage-window .nara-usage-reset {
+  font-size: 0.71875rem;
+}
+
+.nara-usage-group {
+  margin: 4px 14px 0 46px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-usage-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+  margin: 5px 14px 0 46px;
+}
+
+.nara-usage-plan {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border);
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-usage-fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+}
+
+.nara-usage-fact.error {
+  color: var(--nara-red);
+}
+
+.nara-usage-fact svg {
+  flex-shrink: 0;
+}
+
+.nara-usage-fact > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nara-usage-skeleton {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  padding: 16px 14px;
 }
 
 .nara-usage-skeleton-line {
@@ -10762,23 +13514,89 @@ a.nara-pr-card:focus-visible {
 }
 
 @container (max-width: 520px) {
-  .nara-usage-card {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto;
-    grid-template-areas:
-      "head"
-      "rows"
-      "foot";
-    row-gap: 10px;
-  }
-
-  .nara-usage-row {
-    grid-template-columns: 48px minmax(0, 1fr) 38px 84px;
+  /* Too narrow for one line: the name above, its bar and numbers beneath. */
+  .nara-usage-line {
+    grid-template-columns: 18px minmax(0, 1fr) 50px 62px 12px;
     column-gap: 8px;
+    row-gap: 4px;
+    padding-top: 6px;
+    padding-bottom: 6px;
   }
 
-  .nara-usage-row.balance {
-    grid-template-columns: 48px minmax(0, 1fr) auto 84px;
+  .nara-usage-balance {
+    grid-template-columns: 18px minmax(0, 1fr) auto 62px 12px;
+  }
+
+  .nara-usage-icon,
+  .nara-usage-name,
+  .nara-usage-chevron,
+  .nara-usage-summary-text {
+    grid-row: 1;
+  }
+
+  .nara-usage-name {
+    grid-column: 2 / 5;
+  }
+
+  .nara-usage-chevron {
+    grid-column: 5;
+  }
+
+  .nara-usage-meter,
+  .nara-usage-segments {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .nara-usage-value,
+  .nara-usage-value-title {
+    grid-column: 3;
+    grid-row: 2;
+  }
+
+  .nara-usage-reset {
+    grid-column: 4;
+    grid-row: 2;
+  }
+
+  .nara-usage-reason {
+    grid-column: 2 / 5;
+    grid-row: 2;
+  }
+
+  .nara-usage-summary-text {
+    grid-column: 2 / 4;
+  }
+
+  .nara-usage-summary .nara-usage-reset {
+    grid-row: 1;
+  }
+
+  /* A window's name is short, so its row stays on one line. */
+  .nara-usage-window {
+    grid-template-columns: 18px 46px minmax(0, 1fr) 50px 62px 12px;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .nara-usage-window .nara-usage-meter {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .nara-usage-window .nara-usage-value {
+    grid-column: 4;
+    grid-row: 1;
+  }
+
+  .nara-usage-window .nara-usage-reset {
+    grid-column: 5;
+    grid-row: 1;
+  }
+
+  .nara-usage-group,
+  .nara-usage-facts {
+    margin-left: 40px;
   }
 
   .nara-usage-model {
@@ -10794,7 +13612,9 @@ a.nara-pr-card:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .nara-usage-meter-fill,
   .nara-usage-meter-pace,
+  .nara-usage-chevron,
   .nara-usage-bar {
+    animation: none;
     transition: none;
   }
 
@@ -11435,6 +14255,9 @@ a.nara-pr-card:focus-visible {
   .nara-input-queue-items {
     max-height: 72px;
   }
+  .nara-plan-list {
+    max-height: min(32vh, 200px);
+  }
   .nara-composer-outer > .nara-dock:not(.is-drag-over) {
     border-color: var(--nara-composer-outline);
     box-shadow: none;
@@ -11646,7 +14469,10 @@ a.nara-pr-card:focus-visible {
   .nara-attach-thumb-trigger,
   .nara-attach-remove,
   .nara-attach-btn,
-  .nara-msg-image-btn,
+  .nara-msg-image-btn::after,
+  .nara-msg-image-img,
+  .nara-msg-image-slot,
+  .nara-msg-image-slot.is-placeholder > .nara-msg-attach-chip,
   .nara-md-image-btn,
   .nara-md-file-link,
   .nara-msg-attach-chip.is-downloadable,
@@ -12656,6 +15482,18 @@ a.nara-pr-card:focus-visible {
 .nara-overlay-body .nara-settings-select {
   flex-shrink: 0;
   max-width: 100%;
+}
+
+/* Single-page panel (no section list): the content header carries the title. */
+.nara-overlay-content-title .nara-overlay-nav-title-icon {
+  margin-right: 8px;
+  vertical-align: -3px;
+}
+
+@media (min-width: 768px) {
+  .nara-overlay-panel.single .nara-overlay-nav {
+    display: none;
+  }
 }
 
 /* Medium desktop / tablet split-window (768px - 960px) */
@@ -15353,7 +18191,7 @@ a.nara-pr-card:focus-visible {
   word-break: break-word;
 }
 
-/* ─── Orca Collaboration Split Panel & Worker Controls ────────────────────── */
+/* ─── Orca Collaboration: Worker conversation pane & Lead controls ────────── */
 
 .nara-thread-split {
   display: flex;
@@ -15365,7 +18203,8 @@ a.nara-pr-card:focus-visible {
   overflow: hidden;
 }
 
-.nara-thread-primary-pane {
+.nara-thread-primary-pane,
+.nara-orca-worker-pane {
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
@@ -15374,265 +18213,63 @@ a.nara-pr-card:focus-visible {
   overflow: hidden;
 }
 
-.nara-thread-split.has-collab .nara-thread-primary-pane {
-  min-width: 320px;
-}
-
-.nara-collab-resizer {
-  position: relative;
-  width: 1px;
-  flex-shrink: 0;
-  background: var(--nara-border);
-  cursor: col-resize;
-  transition: background 0.14s ease;
-}
-
-.nara-collab-resizer::after {
-  content: '';
-  position: absolute;
-  inset: 0 -4px;
-  z-index: 6;
-}
-
-.nara-collab-resizer:hover,
-.nara-collab-resizer.active {
-  background: var(--nara-border-strong);
-}
-
-.nara-collab-pane {
-  display: flex;
-  flex-direction: column;
-  flex: 0 0 auto;
-  min-width: 320px;
-  max-width: 65%;
-  min-height: 0;
-  overflow: hidden;
+.nara-orca-worker-pane {
   background: var(--nara-surface);
 }
 
-.nara-collab-pane.is-mobile {
-  flex: 1 1 100%;
-  width: 100%;
-  min-width: 0;
-  max-width: none;
-}
-
-.nara-orca-panel {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--nara-surface);
-}
-
-.nara-orca-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 40px;
-  padding: 0 10px 0 12px;
-  border-bottom: 1px solid var(--nara-border);
-  flex-shrink: 0;
-}
-
-.nara-orca-panel.is-mobile .nara-orca-header {
-  height: calc(46px + var(--nara-safe-top));
-  padding: var(--nara-safe-top) max(10px, var(--nara-safe-right)) 0 max(10px, var(--nara-safe-left));
-}
-
-.nara-orca-header-left,
-.nara-orca-header-right {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.nara-orca-header-title {
+/* The way back to the Lead, ahead of the Worker's own tab. */
+.nara-orca-crumb {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: 28px;
+  min-width: 0;
+  max-width: 200px;
+  padding: 0 4px;
+  border-radius: 7px;
+  color: var(--nara-fg-secondary);
   font-size: 0.8125rem;
-  font-weight: 550;
-  color: var(--nara-fg);
-  white-space: nowrap;
+  transition: color 0.12s ease;
 }
 
-.nara-orca-header-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--nara-subtle);
-  color: var(--nara-fg-secondary);
-  font-size: 0.6875rem;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.nara-orca-pill-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--nara-border);
-  flex-shrink: 0;
-  min-width: 0;
-}
-
-.nara-orca-add-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
-  border: 1px solid var(--nara-border);
-  background: transparent;
-  color: var(--nara-fg-secondary);
-  flex-shrink: 0;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-
-.nara-orca-add-btn:hover:not(:disabled) {
-  background: var(--nara-hover);
-  border-color: var(--nara-border-strong);
+.nara-orca-crumb:hover {
   color: var(--nara-fg);
 }
 
-.nara-orca-add-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
+.nara-orca-crumb:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
 }
 
-.nara-orca-pills-scroll {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.nara-orca-pills-scroll::-webkit-scrollbar {
-  display: none;
-}
-
-.nara-orca-pill-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
+.nara-orca-crumb svg {
   flex-shrink: 0;
-  border-radius: 999px;
-  background: var(--nara-subtle);
-  border: 1px solid transparent;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  color: var(--nara-fg-muted);
 }
 
-.nara-orca-pill-wrap:hover {
-  border-color: var(--nara-border-strong);
-}
-
-.nara-orca-pill-wrap.active {
-  background: var(--nara-cta-bg);
-  border-color: transparent;
-}
-
-.nara-orca-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--nara-fg-secondary);
-  font-size: 0.75rem;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.nara-orca-pill-wrap.active .nara-orca-pill {
-  color: var(--nara-cta-fg);
-  padding-right: 4px;
-}
-
-.nara-orca-pill-label {
-  max-width: 112px;
+.nara-orca-crumb-title {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.nara-orca-pill-glyph {
+.nara-orca-crumb-sep {
   flex-shrink: 0;
-  opacity: 0.82;
-}
-
-.nara-orca-pill-glyph.running {
-  color: var(--nara-green);
-  opacity: 1;
-}
-
-.nara-orca-pill-wrap.active .nara-orca-pill-glyph.running {
-  color: var(--nara-cta-fg);
-}
-
-.nara-orca-pill-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  flex-shrink: 0;
-}
-
-.nara-orca-pill-dot.needs {
-  background: var(--nara-amber);
-}
-
-.nara-orca-pill-dot.done {
-  background: var(--nara-green);
-}
-
-.nara-orca-pill-dot.error {
-  background: var(--nara-red);
-}
-
-.nara-orca-pill-offline {
+  margin-right: 2px;
   color: var(--nara-fg-muted);
-  flex-shrink: 0;
 }
 
-.nara-orca-pill-more {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  margin-right: 3px;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--nara-cta-fg);
-  opacity: 0.72;
-  cursor: pointer;
-  transition: opacity 0.14s ease, background 0.14s ease;
+.nara-tabbar-leading:has(.nara-orca-crumb) {
+  min-width: 0;
+  flex-shrink: 1;
 }
 
-.nara-orca-pill-more:hover {
-  opacity: 1;
-  background: rgba(255, 255, 255, 0.14);
+.nara-tabbar-leading:has(.nara-orca-crumb) .nara-tabbar-sep {
+  display: none;
 }
 
 .nara-orca-menu-anchor {
   position: relative;
+  display: inline-flex;
 }
 
 .nara-orca-popover-menu {
@@ -15649,11 +18286,6 @@ a.nara-pr-card:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-.nara-orca-popover-menu.pill-menu {
-  top: calc(100% + 5px);
-  right: 0;
 }
 
 .nara-orca-menu-item {
@@ -15673,33 +18305,16 @@ a.nara-pr-card:focus-visible {
   transition: background 0.12s ease;
 }
 
-.nara-orca-menu-item:hover {
+.nara-orca-menu-item:hover:not(:disabled) {
   background: var(--nara-hover);
+}
+
+.nara-orca-menu-item:disabled {
+  cursor: not-allowed;
 }
 
 .nara-orca-menu-item.danger {
   color: var(--nara-red);
-}
-
-.nara-orca-body {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.nara-orca-offline-banner {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--nara-border);
-  background: var(--nara-subtle);
-  color: var(--nara-fg-secondary);
-  font-size: 0.75rem;
-  flex-shrink: 0;
 }
 
 .nara-orca-empty {
@@ -15715,63 +18330,188 @@ a.nara-pr-card:focus-visible {
   text-align: center;
 }
 
-.nara-orca-empty-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 4px;
+.nara-thread-meta-icon.orca {
+  color: var(--nara-fg-muted);
 }
 
-.nara-orca-toggle-btn {
-  position: relative;
+/* ─── Orca Lead → Worker tree in the thread list ──────────────────────────── */
+
+.nara-thread-list {
+  --nara-row-pad-x: 8px;
+  --nara-row-pad-y: 6px;
+  --nara-tree-indent: 24px;
+}
+
+.nara-sidebar.is-mobile .nara-thread-list {
+  --nara-row-pad-x: 10px;
+  --nara-row-pad-y: 8px;
+  --nara-tree-indent: 26px;
+}
+
+.nara-thread-tree,
+.nara-thread-children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.nara-thread-tree {
+  /* From the foot of the Lead's icon to the foot of its row, which the trunk rises through. */
+  --nara-tree-stem: calc(var(--nara-row-pad-y) - 2px);
+}
+
+.nara-thread-tree.lead-has-preview {
+  --nara-tree-stem: calc(var(--nara-row-pad-y) + 14px);
+}
+
+.nara-thread-children.is-entering {
+  animation: nara-thread-children-in 0.16s ease-out;
+}
+
+@keyframes nara-thread-children-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* Workers: count and fold control at the end of the Lead's title line. */
+.nara-thread-row-wrap.has-tree .nara-thread-title-row {
+  padding-right: 34px;
+}
+
+.nara-thread-tree-toggle {
+  position: absolute;
+  top: calc(var(--nara-row-pad-y) - 1px);
+  right: 4px;
+  height: 22px;
+  min-width: 32px;
+  padding: 0 4px 0 6px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 7px;
-  border: 1px solid var(--nara-border);
-  background: transparent;
-  color: var(--nara-fg-secondary);
-  font-size: 0.75rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-
-.nara-orca-toggle-btn:hover {
-  background: var(--nara-hover);
-  border-color: var(--nara-border-strong);
-  color: var(--nara-fg);
-}
-
-.nara-orca-toggle-btn.active {
-  background: var(--nara-selected);
-  border-color: var(--nara-border-strong);
-  color: var(--nara-fg);
-}
-
-.nara-orca-toggle-count {
+  justify-content: flex-end;
+  gap: 2px;
+  color: var(--nara-fg-muted);
   font-size: 0.6875rem;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
+  transition: color 0.12s ease;
 }
 
-.nara-orca-toggle-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
+.nara-thread-tree-toggle:hover {
+  color: var(--nara-fg);
 }
 
-.nara-orca-toggle-dot.needs {
-  background: var(--nara-amber);
+.nara-thread-tree-toggle:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
 }
 
-.nara-orca-toggle-dot.running {
+.nara-thread-tree-toggle svg {
+  flex-shrink: 0;
+  transition: transform 0.2s ease-out;
+}
+
+.nara-thread-tree-toggle.collapsed svg {
+  transform: rotate(-90deg);
+}
+
+.nara-sidebar.is-mobile .nara-thread-row-wrap.has-tree .nara-thread-title-row {
+  padding-right: 40px;
+}
+
+.nara-sidebar.is-mobile .nara-thread-tree-toggle {
+  top: 4px;
+  height: 28px;
+  min-width: 40px;
+  font-size: 0.75rem;
+}
+
+/* The quick archive action sits beside the fold control instead of under it. */
+.nara-thread-row-wrap.has-tree > .nara-thread-row-action {
+  right: 36px;
+}
+
+.nara-thread-row-wrap.has-tree.has-action:hover .nara-thread-title-row {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 74px), transparent calc(100% - 54px));
+  mask-image: linear-gradient(to right, #000 calc(100% - 74px), transparent calc(100% - 54px));
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nara-thread-row-wrap.has-tree.has-action:hover .nara-thread-title-row {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+/* Worker rows hang off a trunk dropped from the Lead's icon. A branch runs from the trunk to
+   each Worker's icon: ├─ for each, and the trunk itself turns the corner into the last. */
+.nara-thread-child-wrap {
+  --nara-tree-x: calc(var(--nara-row-pad-x) + 7.5px);
+  --nara-tree-branch-y: calc(var(--nara-row-pad-y) + 10px);
+  /* From the trunk to the edge of the Worker's icon, whose own outline starts 2px further in. */
+  --nara-tree-branch: calc(var(--nara-tree-indent) + var(--nara-row-pad-x) - var(--nara-tree-x) - 1px);
+  padding-left: var(--nara-tree-indent);
+}
+
+.nara-thread-child-wrap::before,
+.nara-thread-child-wrap::after {
+  content: '';
+  position: absolute;
+  box-sizing: border-box;
+  border: 0 solid var(--nara-border-strong);
+  pointer-events: none;
+}
+
+.nara-thread-child-wrap::before {
+  left: var(--nara-tree-x);
+  top: -1px;
+  bottom: 0;
+  border-left-width: 1px;
+}
+
+.nara-thread-child-wrap:first-child::before {
+  top: calc(-1px - var(--nara-tree-stem));
+}
+
+.nara-thread-child-wrap:last-child::before {
+  bottom: auto;
+  width: calc(var(--nara-tree-branch) + 1px);
+  height: calc(var(--nara-tree-branch-y) + 2px);
+  border-bottom-width: 1px;
+  border-bottom-left-radius: 6px;
+}
+
+.nara-thread-child-wrap:first-child:last-child::before {
+  height: calc(var(--nara-tree-branch-y) + 2px + var(--nara-tree-stem));
+}
+
+.nara-thread-child-wrap::after {
+  left: calc(var(--nara-tree-x) + 1px);
+  top: var(--nara-tree-branch-y);
+  width: var(--nara-tree-branch);
+  border-top-width: 1px;
+}
+
+.nara-thread-child-wrap:last-child::after {
+  display: none;
+}
+
+.nara-thread-child-wrap .nara-thread-row:not(.active) .nara-thread-title {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-thread-badge-dot.done {
   background: var(--nara-green);
 }
 
-.nara-thread-meta-icon.orca {
-  color: var(--nara-fg-muted);
+@media (forced-colors: active) {
+  .nara-thread-child-wrap::before,
+  .nara-thread-child-wrap::after {
+    border-color: CanvasText;
+  }
 }
 
 /* Orca Start / Create / Edit Worker Modal (extends .nara-action-modal) */
@@ -15985,14 +18725,15 @@ a.nara-pr-card:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nara-collab-resizer,
-  .nara-orca-add-btn,
-  .nara-orca-pill-wrap,
-  .nara-orca-pill-more,
-  .nara-orca-toggle-btn,
+  .nara-orca-crumb,
+  .nara-thread-tree-toggle,
+  .nara-thread-tree-toggle svg,
   .nara-orca-role-chip,
   .nara-orca-task-box {
     transition: none;
+  }
+  .nara-thread-children.is-entering {
+    animation: none;
   }
 }
 
@@ -16119,5 +18860,410 @@ a.nara-pr-card:focus-visible {
   }
   .nara-device-trigger {
     transition: none;
+  }
+}
+
+/* ─── Projects ────────────────────────────────────────────────────────────── */
+/* A project's icon: the device's symbol, letters, emoji or image, or generated initials. */
+.nara-project-icon {
+  --project-tint: var(--nara-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 24%;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+  color: color-mix(in srgb, var(--project-tint) 80%, var(--nara-fg));
+  background: color-mix(in srgb, var(--project-tint) 14%, transparent);
+  overflow: hidden;
+  user-select: none;
+}
+
+.nara-project-icon[data-color='red'] { --project-tint: var(--nara-tag-red); }
+.nara-project-icon[data-color='orange'] { --project-tint: var(--nara-tag-orange); }
+.nara-project-icon[data-color='yellow'] { --project-tint: var(--nara-tag-yellow); }
+.nara-project-icon[data-color='green'] { --project-tint: var(--nara-tag-green); }
+.nara-project-icon[data-color='blue'] { --project-tint: var(--nara-tag-blue); }
+.nara-project-icon[data-color='purple'] { --project-tint: var(--nara-tag-purple); }
+.nara-project-icon[data-color='gray'] { --project-tint: var(--nara-tag-gray); }
+.nara-project-icon[data-color='pink'] { --project-tint: var(--nara-tag-pink); }
+.nara-project-icon[data-color='coral'] { --project-tint: var(--nara-tag-coral); }
+.nara-project-icon[data-color='teal'] { --project-tint: var(--nara-tag-teal); }
+.nara-project-icon[data-color='indigo'] { --project-tint: var(--nara-tag-indigo); }
+.nara-project-icon[data-color='white'] {
+  --project-tint: var(--nara-fg-secondary);
+  border: 1px solid var(--nara-border);
+}
+
+.nara-project-icon.is-emoji {
+  background: var(--nara-subtle);
+  font-size: 1em;
+  font-weight: 400;
+}
+
+.nara-project-icon.is-image {
+  background: none;
+}
+
+.nara-project-icon.is-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.nara-project-row {
+  align-items: center;
+}
+
+.nara-project-row .nara-working-light,
+.nara-project-row .nara-needs-dot {
+  margin-left: auto;
+}
+
+/* Threads touched per day. Quiet days keep a stub so the fourteen slots stay readable. */
+.nara-project-spark {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 68px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.nara-project-spark-bar {
+  flex: 1;
+  min-height: 2px;
+  border-radius: 1.5px;
+  background: var(--nara-border-strong);
+}
+
+.nara-project-spark-bar.has-activity {
+  background: color-mix(in srgb, var(--nara-green) 78%, transparent);
+}
+
+.nara-projects-column {
+  gap: 14px;
+}
+
+.nara-projects-search .nara-search-input {
+  width: 100%;
+  height: 36px;
+}
+
+.nara-projects-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-projects-table-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 11px 10px;
+  border-radius: 10px;
+  text-align: left;
+  color: var(--nara-fg);
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.nara-projects-table-row + .nara-projects-table-row {
+  box-shadow: 0 -1px 0 var(--nara-border);
+}
+
+.nara-projects-table-row:hover {
+  background: var(--nara-hover);
+}
+
+.nara-projects-table-row:focus-visible {
+  outline: 2px solid var(--nara-focus-ring, var(--nara-accent));
+  outline-offset: -2px;
+}
+
+.nara-projects-table-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nara-projects-table-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.nara-projects-table-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-projects-table-muted {
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+.nara-projects-table-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-projects-table-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: 44px;
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-projects-table-time,
+.nara-project-fact-muted {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-projects-table-time {
+  width: 64px;
+  text-align: right;
+}
+
+.nara-project-facts {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.nara-project-facts .nara-meta-chip {
+  max-width: 100%;
+}
+
+.nara-project-threads-partial {
+  padding: 10px 2px 0;
+}
+
+.nara-project-facts .nara-meta-chip.is-missing {
+  color: var(--nara-red);
+  text-decoration: line-through;
+}
+
+.nara-project-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-project-activity-card {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--nara-border);
+  border-radius: 12px;
+}
+
+.nara-project-activity-card .nara-project-spark {
+  width: 168px;
+  height: 44px;
+  gap: 4px;
+}
+
+.nara-project-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  font-size: 0.8125rem;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-project-stat-running,
+.nara-project-stat-needs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nara-project-thread-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--nara-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.nara-project-thread-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 14px;
+  text-align: left;
+  color: var(--nara-fg);
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.nara-project-thread-row + .nara-project-thread-row {
+  box-shadow: 0 -1px 0 var(--nara-border);
+}
+
+.nara-project-thread-row:hover {
+  background: var(--nara-hover);
+}
+
+.nara-project-thread-glyph {
+  width: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-project-thread-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-project-thread-title {
+  font-size: 0.84375rem;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-project-thread-preview {
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-project-rename {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nara-project-rename-input {
+  width: min(260px, 40vw);
+  height: 28px;
+}
+
+.nara-new-project-modal {
+  width: min(520px, calc(100vw - 32px));
+}
+
+.nara-new-project-modal .nara-action-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nara-new-project-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nara-new-project-path {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.nara-new-project-path .nara-input {
+  width: 100%;
+  padding-right: 28px;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+}
+
+.nara-new-project-path .nara-working-light {
+  position: absolute;
+  right: 10px;
+}
+
+.nara-new-project-chosen {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nara-new-project-chosen .nara-meta-chip {
+  max-width: 100%;
+}
+
+/* A long path loses its start, not the folder that was chosen. */
+.nara-new-project-chosen-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+/* A fixed height, so walking between folders of different sizes does not resize the dialog. */
+.nara-new-project-folders {
+  height: min(300px, 42vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--nara-border);
+  border-radius: 10px;
+}
+
+.nara-new-project-label {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-new-project-name {
+  width: 100%;
+}
+
+@media (max-width: 720px) {
+  .nara-projects-table-row .nara-project-spark,
+  .nara-projects-table-count {
+    display: none;
+  }
+
+  .nara-project-activity-card {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }

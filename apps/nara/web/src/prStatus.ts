@@ -58,7 +58,7 @@ function isUnclearFailure(status: PrStatusResult | null): boolean {
 }
 
 /** Everything a card draws from a status; two statuses with the same signature look the same. */
-function statusSignature(status: PrStatusResult | null): string {
+export function prStatusSignature(status: PrStatusResult | null): string {
   if (!status?.ok) return status ? `!${status.reason}` : '';
   const checks = status.checks;
   return [
@@ -70,6 +70,18 @@ function statusSignature(status: PrStatusResult | null): string {
     status.reviewDecision ?? '',
     status.headSha ?? '',
   ].join('|');
+}
+
+/**
+ * How many comments a request has, when its computer can say. A computer too old to count them
+ * sends none, and a count below the open review threads cannot be right: either way the card shows
+ * only what it knows for certain.
+ */
+export function prCommentCount(status: OkPrStatus): number | null {
+  const total = status.commentCount;
+  if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) return null;
+  if (status.unresolvedCount != null && total < status.unresolvedCount) return null;
+  return total;
 }
 
 /**
@@ -93,7 +105,7 @@ export function mergePrEntries(
     }
     // Measured against the last status the computer actually gave: a first answer, or one that
     // follows a failed read, is where watching starts, not a change.
-    const changed = before?.status?.ok === true && statusSignature(before.status) !== statusSignature(entry.status);
+    const changed = before?.status?.ok === true && prStatusSignature(before.status) !== prStatusSignature(entry.status);
     return { ref: entry.ref, status: entry.status, ...(changed ? { changedAt: now } : kept) };
   });
 }

@@ -1,0 +1,570 @@
+/**
+ * Browser host of the shared remote desktop viewer: the third one, next to the Desktop viewer
+ * window and Mobile.
+ *
+ * Follows `apps/desktop/src/renderer/features/remote-desktop/viewerController.ts`, with the
+ * requests going straight to the device (there is no Main process in between). After merging
+ * upstream, compare that file's connection, heartbeat, fallback and input handling with this one.
+ * Left out on purpose: clipboard sync, saved passwords, remembered resolutions, window views and
+ * plugin device screens.
+ */
+import {
+  DESKTOP_KEY_CODES,
+  REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS,
+  REMOTE_DESKTOP_ICE_SERVERS,
+  REMOTE_DESKTOP_MAX_FRAME_BYTES,
+  REMOTE_DESKTOP_NETWORK,
+  RemoteDesktopViewerMedia,
+  RemoteDesktopViewerSession,
+  isDesktopInput,
+  remoteDesktopFailureKey,
+  type DesktopInput,
+  type DesktopVideoIceConfig,
+  type RemoteDesktopCapabilities,
+  type RemoteDesktopLease,
+  type RemoteDesktopRequest,
+  type RemoteDesktopVideoSettings,
+} from '@cindy/device-link';
+import { mountRemoteDesktopViewer } from '@cindy/maker-shared/remote-desktop-viewer';
+
+export interface RemoteDesktopTransport {
+  request<T>(request: RemoteDesktopRequest): Promise<T>;
+  ice(): Promise<DesktopVideoIceConfig>;
+}
+
+/** Why the picture is not there, in terms the pane has wording for; `null` while still trying. */
+export type ViewerFailure =
+  | 'inputUnsupported'
+  | 'idleDisconnected'
+  | 'connectionTimeout'
+  | 'accessRevoked'
+  | 'remoteDisabled'
+  | 'connectionBusy'
+  | 'upgrade'
+  | 'disabled'
+  | 'permissionHint'
+  | 'controlUnavailable'
+  | 'disconnected';
+
+export interface ViewerSnapshot {
+  status: 'connecting' | 'reconnecting' | 'live' | 'compatibility';
+  error: ViewerFailure | null;
+  /** A picture is on screen. */
+  ready: boolean;
+  controlling: boolean;
+  caps: RemoteDesktopCapabilities | null;
+  displayId: string;
+  transport: '' | 'video' | 'direct' | 'relay' | 'screenshots';
+  latency: number | null;
+}
+
+const VIEWER_FAILURES: ReadonlySet<string> = new Set<ViewerFailure>([
+  'inputUnsupported',
+  'idleDisconnected',
+  'connectionTimeout',
+  'accessRevoked',
+  'remoteDisabled',
+  'connectionBusy',
+  'upgrade',
+  'disabled',
+  'permissionHint',
+  'controlUnavailable',
+  'disconnected',
+]);
+
+const SETTINGS: RemoteDesktopVideoSettings = { fps: 30, quality: 'auto', audio: false };
+const HIDDEN_VIDEO_PAUSE_MS = 1500;
+
+/**
+ * The stable code of a failed request. A device reports its own refusals as an `IPC_ERROR` whose
+ * message carries the code; link-level failures carry it in `code`.
+ */
+export function remoteDesktopErrorCode(error: unknown): string {
+  const record = error && typeof error === 'object' ? (error as Record<string, unknown>) : null;
+  const code = typeof record?.code === 'string' ? record.code : '';
+  if (/^[A-Z][A-Z0-9_]{0,63}$/.test(code) && code !== 'IPC_ERROR' && code !== 'REMOTE_ERROR')
+    return code;
+  const message = typeof record?.message === 'string' ? record.message : '';
+  const named = /\b(?:DESKTOP|CREDENTIAL|NATIVE_MEDIA)_[A-Z0-9_]+\b/.exec(message);
+  if (named) return named[0];
+  const plain = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/.exec(message.replace(/\[(?:IPC|REMOTE)_ERROR\]/g, ''));
+  return plain ? plain[0] : 'DESKTOP_UNAVAILABLE';
+}
+
+function failureOf(code: string): ViewerFailure | null {
+  const key =
+    remoteDesktopFailureKey(code) ??
+    (/DESKTOP_(VIEW_ONLY|INPUT_(BUSY|UNAVAILABLE|TIMEOUT))/.test(code) ? 'controlUnavailable' : null);
+  if (key !== null) return VIEWER_FAILURES.has(key) ? (key as ViewerFailure) : 'disconnected';
+  // Every tab of this browser reaches the device as one controller, so the device would let a
+  // tab whose lease was taken over resume and push the new one out, back and forth. A lost lease
+  // stays lost until the user asks again.
+  return /DESKTOP_LEASE_EXPIRED/.test(code) ? 'disconnected' : null;
+}
+
+/** A Wayland computer asks its user to share the screen and waits two minutes for the answer. */
+function connectionBudget(caps: RemoteDesktopCapabilities | null): number {
+  return (
+    REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS +
+    (caps?.displays.some((display) => display.id === 'wayland-portal') ? 120_000 : 0)
+  );
+}
+
+export class NaraDesktopViewer {
+  private state: ViewerSnapshot = {
+    status: 'connecting',
+    error: null,
+    ready: false,
+    controlling: false,
+    caps: null,
+    displayId: '',
+    transport: '',
+    latency: null,
+  };
+  private disposed = false;
+  private opening = false;
+  private epoch = 0;
+  private resuming = false;
+  private retryAt = 0;
+  private retryDelay = 1000;
+  private connectionTimer: ReturnType<typeof setTimeout> | null = null;
+  private frameBusy: string | null = null;
+  private heartbeatBusy: string | null = null;
+  private streaming = false;
+  private controlPending = false;
+  private hidden = false;
+  private hiddenTimer: ReturnType<typeof setTimeout> | null = null;
+  private hiddenBusy = false;
+  private inputsInFlight = 0;
+  /** Counts host video streams; each new offer starts unpaused. */
+  private videoStream = 0;
+  private videoHidden = false;
+  private readonly session: RemoteDesktopViewerSession;
+  private readonly media: RemoteDesktopViewerMedia;
+  private readonly runtime: ReturnType<typeof mountRemoteDesktopViewer>;
+  private readonly timers: ReturnType<typeof setInterval>[];
+
+  constructor(
+    private readonly transport: RemoteDesktopTransport,
+    root: HTMLElement,
+    private readonly changed: (state: ViewerSnapshot) => void,
+    private readonly options: { macKeyboard: boolean },
+  ) {
+    this.session = new RemoteDesktopViewerSession(this.request);
+    this.media = new RemoteDesktopViewerMedia({
+      request: this.request,
+      send: (message) => this.runtime.receive(message),
+      loadIce: () => this.transport.ice(),
+      current: () =>
+        this.session.lease && this.state.caps
+          ? { lease: this.session.lease, caps: this.state.caps, settings: SETTINGS }
+          : null,
+      onOfferStart: () => {
+        this.videoStream++;
+        this.videoHidden = false;
+      },
+    });
+    this.runtime = mountRemoteDesktopViewer(root, (message) => this.message(message), {
+      desktop: true,
+      net: REMOTE_DESKTOP_NETWORK,
+      iceServers: REMOTE_DESKTOP_ICE_SERVERS,
+      keyCodes: DESKTOP_KEY_CODES,
+    });
+    this.timers = [
+      setInterval(() => void this.heartbeat(), 3000),
+      setInterval(() => void this.frame(), 350),
+    ];
+    void this.connect();
+  }
+
+  private publish(patch: Partial<ViewerSnapshot>): void {
+    const previousBudget = connectionBudget(this.state.caps);
+    this.state = { ...this.state, ...patch };
+    const budget = connectionBudget(this.state.caps);
+    // Capabilities arrive after the timer starts; restart it only when its budget changes.
+    if (budget !== previousBudget && this.connectionTimer !== null) {
+      clearTimeout(this.connectionTimer);
+      this.connectionTimer = null;
+    }
+    const waiting =
+      !this.disposed &&
+      !this.state.error &&
+      (!this.state.ready || this.state.status === 'reconnecting');
+    if (!waiting) {
+      if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
+      this.connectionTimer = null;
+    } else if (this.connectionTimer === null) {
+      // Transient failures and media fallback must not renew the total budget.
+      this.connectionTimer = setTimeout(() => {
+        this.connectionTimer = null;
+        this.fail(new Error('DESKTOP_CONNECTION_TIMEOUT'));
+      }, budget);
+    }
+    if (!this.disposed) this.changed(this.state);
+  }
+
+  private request = async <T>(request: RemoteDesktopRequest, beforeSend?: () => void): Promise<T> => {
+    beforeSend?.();
+    // Leaving still tells the device, so its lease ends now instead of timing out.
+    if (this.disposed && request.op !== 'stop') throw new Error('DESKTOP_STOPPED');
+    try {
+      return await this.transport.request<T>(request);
+    } catch (error) {
+      throw new Error(remoteDesktopErrorCode(error));
+    }
+  };
+
+  private cancel(preserveFrame = false): void {
+    this.epoch++;
+    this.opening = false;
+    this.streaming = false;
+    this.controlPending = false;
+    this.videoStream++;
+    this.videoHidden = false;
+    this.media.reset();
+    this.runtime?.receive({ type: 'releaseInput' });
+    void this.session.stop().catch(() => {});
+    this.runtime?.receive({ type: 'stop', preserveFrame });
+    this.publish({ controlling: false, ready: false, transport: '', latency: null });
+  }
+
+  private async connect(takeover = false): Promise<void> {
+    if (this.opening || this.disposed) return;
+    this.opening = true;
+    const epoch = this.epoch;
+    this.publish({ error: null, status: this.resuming ? 'reconnecting' : 'connecting', ready: false });
+    try {
+      const { caps, lease } = await this.session.connect({
+        displayId: this.state.displayId || undefined,
+        resume: this.resuming,
+        takeover,
+        control: true,
+        isCurrent: () => this.epoch === epoch && !this.disposed,
+        onCapabilities: (caps) => this.publish({ caps }),
+        onStart: () => {
+          this.resuming = true;
+        },
+      });
+      if (epoch !== this.epoch) return;
+      this.publish({ caps, displayId: lease.display.id, status: 'connecting' });
+      this.runtime.receive({
+        type: 'init',
+        epoch: lease.lease,
+        width: lease.display.width,
+        height: lease.display.height,
+        fillHeight: false,
+        trickleIce: caps.trickleIce === true,
+        // A page opened from a link has no user gesture yet; a picture with sound would not start.
+        audio: false,
+        macKeyboard: this.options.macKeyboard,
+        clipboardModifier: caps.platform === 'darwin' ? 'meta' : 'control',
+        pasteOnHost: false,
+      });
+      this.runtime.receive({ type: 'mode', mode: 'pointer' });
+      this.runtime.receive({ type: 'deviceTouch', enabled: false });
+      if (!caps.canControl) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+      if (lease.controlling) this.syncControl();
+      else await this.acquireControl(lease);
+    } catch (error) {
+      if (epoch === this.epoch) this.fail(error);
+    } finally {
+      if (epoch === this.epoch) this.opening = false;
+    }
+  }
+
+  private fail(error: unknown): void {
+    const blocked = failureOf(error instanceof Error ? error.message : '');
+    this.cancel(true);
+    this.publish({ status: 'reconnecting', error: blocked });
+    this.retryAt = Date.now() + this.retryDelay;
+    this.retryDelay = Math.min(15000, this.retryDelay * 2);
+  }
+
+  /** Tries again now; after "in use elsewhere" this takes the connection over. */
+  retry(): void {
+    const takeover = this.state.error === 'connectionBusy';
+    this.cancel(true);
+    this.resuming = false;
+    this.retryDelay = 1000;
+    void this.connect(takeover);
+  }
+
+  private async acquireControl(lease: RemoteDesktopLease): Promise<void> {
+    this.runtime.receive({ type: 'releaseInput' });
+    this.controlPending = true;
+    this.syncControl();
+    try {
+      const result = await this.session.control(true);
+      if (lease !== this.session.lease) return;
+      if (!result.controlling) throw new Error('DESKTOP_VIEW_ONLY');
+    } finally {
+      if (lease === this.session.lease) {
+        this.controlPending = false;
+        this.syncControl();
+      }
+    }
+  }
+
+  /** The pane and the actual keyboard/mouse forwarding use the same confirmed state. */
+  private syncControl(): void {
+    const controlling =
+      this.state.ready && !this.controlPending && this.session.lease?.controlling === true;
+    if (controlling === this.state.controlling) return;
+    this.publish({ controlling });
+    this.runtime.receive({ type: 'control', enabled: controlling });
+  }
+
+  selectDisplay(displayId: string): void {
+    if (
+      !this.state.caps?.displays.some((display) => display.id === displayId) ||
+      displayId === this.state.displayId
+    )
+      return;
+    this.cancel(true);
+    this.resuming = false;
+    this.publish({ displayId, error: null });
+    void this.connect();
+  }
+
+  /** Starts typing into the computer, as a click on the picture does; for focus that came by keyboard. */
+  focusKeyboard(): void {
+    if (this.state.controlling) this.runtime.receive({ type: 'keyboard', enabled: true });
+  }
+
+  setKeyboard(open: boolean): void {
+    if (this.state.controlling || !open) this.runtime.receive({ type: 'keyboard', enabled: open });
+  }
+
+  inputIdle(): boolean {
+    return this.inputsInFlight === 0;
+  }
+
+  inject(events: DesktopInput[]): boolean {
+    if (!this.state.controlling) return false;
+    if (events.length > 0) this.runtime.receive({ type: 'events', events });
+    return true;
+  }
+
+  releaseInput(): void {
+    this.runtime.receive({ type: 'releaseInput' });
+  }
+
+  /** Hiding keeps the session but pauses the host's video; showing resumes it. */
+  setHidden(hidden: boolean): void {
+    if (hidden !== this.hidden) this.runtime.receive({ type: 'statsVisibility', hidden });
+    if (this.hiddenTimer) clearTimeout(this.hiddenTimer);
+    this.hiddenTimer = null;
+    this.hidden = hidden;
+    if (hidden) {
+      this.releaseInput();
+      this.hiddenTimer = setTimeout(() => {
+        this.hiddenTimer = null;
+        void this.syncHidden();
+      }, HIDDEN_VIDEO_PAUSE_MS);
+    } else void this.syncHidden();
+  }
+
+  private hiddenSettled(): boolean {
+    return this.hidden && this.hiddenTimer === null;
+  }
+
+  private async syncHidden(): Promise<void> {
+    const lease = this.session.lease;
+    const hidden = this.hiddenSettled();
+    if (
+      this.hiddenBusy ||
+      this.disposed ||
+      !lease ||
+      !this.streaming ||
+      !this.state.caps?.viewerHidden ||
+      hidden === this.videoHidden
+    )
+      return;
+    const stream = this.videoStream;
+    this.hiddenBusy = true;
+    let failed = false;
+    try {
+      await this.request({ op: 'viewerHidden', lease: lease.lease, hidden });
+    } catch {
+      failed = true;
+    } finally {
+      this.hiddenBusy = false;
+    }
+    if (stream === this.videoStream) {
+      // Even an unacknowledged request may have applied, so track it as applied. A resume that
+      // may not have applied must not leave the picture frozen: a new offer starts unpaused.
+      this.videoHidden = hidden;
+      if (failed && !hidden && this.session.lease === lease)
+        this.runtime.receive({ type: 'videoSettings', audio: false });
+    }
+    // Terminates: after any outcome videoHidden equals the requested state.
+    void this.syncHidden();
+  }
+
+  private async heartbeat(): Promise<void> {
+    if (this.disposed) return;
+    const lease = this.session.lease;
+    if (!lease) {
+      if (!this.state.error && !this.opening && Date.now() >= this.retryAt) void this.connect();
+      return;
+    }
+    if (this.heartbeatBusy === lease.lease) return;
+    this.heartbeatBusy = lease.lease;
+    const epoch = this.epoch;
+    try {
+      const result = await this.session.heartbeat();
+      if (epoch !== this.epoch) return;
+      if (!result.controlling && !this.opening && !this.controlPending)
+        this.fail(new Error('DESKTOP_VIEW_ONLY'));
+      else this.syncControl();
+    } catch (error) {
+      if (epoch === this.epoch && !(error instanceof Error && error.message === 'INVOKE_TIMEOUT'))
+        this.fail(error);
+    } finally {
+      if (this.heartbeatBusy === lease.lease) this.heartbeatBusy = null;
+    }
+  }
+
+  /** Still pictures over the link, while (or because) the video is not there. */
+  private async frame(): Promise<void> {
+    const lease = this.session.lease;
+    if (
+      !lease ||
+      this.streaming ||
+      this.frameBusy === lease.lease ||
+      (this.hiddenSettled() && this.state.ready)
+    )
+      return;
+    this.frameBusy = lease.lease;
+    try {
+      const result = await this.request<{ jpeg: string | null; cursor?: unknown }>({
+        op: 'frame',
+        lease: lease.lease,
+        cursorOverlay: this.state.caps?.cursorOverlay === true,
+      });
+      if (
+        this.session.lease === lease &&
+        !this.streaming &&
+        typeof result?.jpeg === 'string' &&
+        result.jpeg.length <= Math.ceil(REMOTE_DESKTOP_MAX_FRAME_BYTES / 3) * 4
+      )
+        this.runtime.receive({
+          type: 'frame',
+          jpeg: result.jpeg,
+          ...('cursor' in result ? { cursor: result.cursor } : {}),
+        });
+    } catch (error) {
+      // A screenshot timeout is obsolete once this lease is receiving video.
+      if (this.streaming && error instanceof Error && error.message === 'INVOKE_TIMEOUT') return;
+      if (this.session.lease === lease) this.fail(error);
+    } finally {
+      if (this.frameBusy === lease.lease) this.frameBusy = null;
+    }
+  }
+
+  private message(message: Record<string, unknown>): void {
+    const lease = this.session.lease;
+    if (!lease || message.epoch !== lease.lease || this.disposed) return;
+    if (message.type === 'iceConfig' || message.type === 'offer' || message.type === 'ice') {
+      void this.media.handle(message).catch((error) => {
+        if (this.session.lease === lease) this.fail(error);
+      });
+      return;
+    }
+    switch (message.type) {
+      case 'streaming':
+        if (!this.media.streaming(message.attemptId)) break;
+        this.streaming = true;
+        this.publish({ transport: 'video', latency: null });
+        this.present('live');
+        void this.syncHidden();
+        break;
+      case 'framePresented':
+        if (this.streaming) break;
+        this.publish({ transport: 'screenshots', latency: null });
+        this.present('compatibility');
+        break;
+      case 'fallback':
+        if (!this.media.fallback(message)) break;
+        this.streaming = false;
+        this.publish({ transport: 'screenshots', status: 'compatibility', latency: null });
+        break;
+      case 'reconnecting':
+        if (message.attemptId !== undefined && !this.media.matches(message.attemptId)) break;
+        this.publish({ status: 'reconnecting' });
+        break;
+      case 'network': {
+        const transport = message.transport;
+        if (
+          !this.streaming ||
+          this.hidden ||
+          this.state.status === 'reconnecting' ||
+          (message.attemptId !== undefined && !this.media.matches(message.attemptId)) ||
+          (transport !== 'video' && transport !== 'direct' && transport !== 'relay')
+        )
+          break;
+        const latency =
+          typeof message.latencyMs === 'number' &&
+          Number.isFinite(message.latencyMs) &&
+          message.latencyMs >= 0
+            ? Math.round(message.latencyMs)
+            : null;
+        if (transport !== this.state.transport || latency !== this.state.latency)
+          this.publish({ transport, latency });
+        break;
+      }
+      case 'inputOverflow':
+        this.fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+        break;
+      case 'clipboardIntent':
+        // No clipboard is carried across: let the held paste keys through at once.
+        if (message.action === 'paste') this.runtime.receive({ type: 'inputGate' });
+        break;
+      case 'input':
+        if (
+          !Number.isSafeInteger(message.sequence) ||
+          !Array.isArray(message.events) ||
+          message.events.length > 64 ||
+          !message.events.every(isDesktopInput)
+        )
+          return;
+        this.inputsInFlight++;
+        void this.request({
+          op: 'input',
+          lease: lease.lease,
+          sequence: message.sequence as number,
+          events: message.events,
+        })
+          .catch((error) => {
+            if (
+              this.session.lease === lease &&
+              !(error instanceof Error && error.message === 'INVOKE_TIMEOUT')
+            )
+              this.fail(error);
+          })
+          .finally(() => {
+            this.inputsInFlight--;
+            if (this.session.lease === lease)
+              this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence: message.sequence });
+          });
+        break;
+    }
+  }
+
+  private present(status: 'live' | 'compatibility'): void {
+    this.retryDelay = 1000;
+    this.publish({ ready: true, status });
+    this.syncControl();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.cancel();
+    this.disposed = true;
+    if (this.hiddenTimer) clearTimeout(this.hiddenTimer);
+    if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
+    this.connectionTimer = null;
+    for (const timer of this.timers) clearInterval(timer);
+    this.runtime.dispose();
+  }
+}

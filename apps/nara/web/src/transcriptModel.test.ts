@@ -90,6 +90,38 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
     }
   });
 
+  // Basis: red marks a step only when it really failed. A plain-text result used to count as failed
+  //   whenever any of its lines began with `Error:`, so reading a log or running a passing build
+  //   that printed one was drawn as a failure. Minimal failing input: the second row below.
+  //   The decision is the computer's own (`@cindy/maker-shared/message-presentation`), so a step it
+  //   projected as failed is not drawn as fine once its details are read; minimal failing input:
+  //   the refused read below, red on its live line and plain after opening. Unit.
+  const bash = { toolName: 'Bash', input: { command: 'make' } };
+  const read = { toolName: 'Read', input: { file_path: '/repo/run.log' } };
+  it.each([
+    ['a result that opens with an error', bash, 'Error: ENOENT: no such file', true],
+    ['an output that mentions an error further down', bash, 'build ok\nError: 0 problems found\ndone', false],
+    ['the failure marker the engine wraps a result in', bash, 'x\n<tool_use_error>denied</tool_use_error>', true],
+    ['a read that was refused', read, 'Permission denied: /repo/run.log', true],
+    ['a command whose output ends on a failing exit line', bash, 'tests ran\nExit code: 1', true],
+    ['a file whose content holds an exit line', read, 'tests ran\nExit code: 1', false],
+    ['a command the engine reports as exited with a failure', bash, 'x\nCommand exited with code 2', true],
+    ['a log being read that holds an engine exit line', read, 'x\nCommand exited with code 2', false],
+    ['a task that came back failed', { toolName: 'Task', input: { prompt: 'check' } }, 'failed', true],
+    ['a result whose record says it did not go through', bash, { ok: false, result: 'quota exceeded' }, true],
+    ['a result whose record says it went through', bash, { ok: true, result: 'failed' }, false],
+    ['an MCP tool whose output holds an exit line', { toolName: 'mcp__srv__run', input: { command: 'x' } }, 'Exit code: 1', false],
+    ['a refused read returned as a text block', read, [{ type: 'text', text: 'Permission denied: /repo/run.log' }], true],
+  ])('marks a plain-text tool result as failed only on an explicit signal: %s', (_name, call, result, failed) => {
+    const items = buildTranscriptItems([
+      { id: 'tu1', toolUseId: 'c1', role: 'tool_use', content: call },
+      { id: 'tr1', toolUseId: 'c1', role: 'tool_result', content: result },
+      { id: 'a1', role: 'assistant', content: 'Done.' },
+    ]);
+    const act = items[0]!;
+    expect(act.kind === 'activity' && act.steps[0]?.isError === true).toBe(failed);
+  });
+
   it('produces Amp-style multi-category summaries like "Ran 3 commands, ran 1 search, read 2 files"', () => {
     const steps = [
       describeToolCall({ id: '1', toolName: 'Bash', input: { command: 'eza -l drafts | tail -15' } }),
@@ -560,6 +592,24 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(thinkingAct.running).toBe(false);
       expect(thinkingAct.durationMs).toBe(14_000);
     }
+
+    // 4. Redacted / omitted-display thinking rows carry no readable text and must not render as JSON
+    const placeholderItems = buildTranscriptItems([
+      { id: 'u1', role: 'user', content: 'Think about it', createdAt: t0 },
+      {
+        id: 'th-omitted',
+        role: 'thinking',
+        content: { kind: 'thinking', text: '', durationMs: 0 },
+        createdAt: t0 + 1_000,
+      },
+      {
+        id: 'th-redacted',
+        role: 'thinking',
+        content: { kind: 'thinking', text: '', durationMs: 0, isRedacted: true },
+        createdAt: t0 + 2_000,
+      },
+    ]);
+    expect(placeholderItems.map((item) => item.kind)).toEqual(['user']);
   });
 
   // Basis: Live streaming must preserve chronological order across progress text, thinking, and tools,

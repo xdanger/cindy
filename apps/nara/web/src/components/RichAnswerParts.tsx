@@ -6,22 +6,18 @@
 import { Loader2, Maximize2, Play, X } from 'lucide-react';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { repairMermaidSource } from '@cindy/maker-shared/mermaid-autofix';
 import { api } from '../api';
 import { applyBrowserDownloadSizeCap } from '../desktopMedia';
 import { useI18n } from '../i18n';
-import { DesktopFileDownloadButton } from './DesktopMediaViews';
+import { useMermaidSvg } from '../mermaidDiagram';
+import { DesktopFileDownloadButton, DesktopVideoPreview, isManagedVideoUrl } from './DesktopMediaViews';
 import { useModalFocusScope } from './ThreadActionModals';
 
 type Katex = (typeof import('katex'))['default'];
-type Mermaid = (typeof import('mermaid'))['default'];
 
 let katexLoading: Promise<Katex> | null = null;
 const loadKatex = (): Promise<Katex> =>
   (katexLoading ??= Promise.all([import('katex'), import('katex/dist/katex.min.css')]).then(([mod]) => mod.default));
-
-let mermaidLoading: Promise<Mermaid> | null = null;
-const loadMermaid = (): Promise<Mermaid> => (mermaidLoading ??= import('mermaid').then((mod) => mod.default));
 
 /** Source stays readable while the library loads, while a formula or diagram is still being
  * written, and whenever it cannot be drawn. */
@@ -66,88 +62,49 @@ export function RichMath({ text }: { text: string }) {
   return <div className="rich-answer-math" dangerouslySetInnerHTML={{ __html: current.html }} />;
 }
 
-const systemDark = (): MediaQueryList | null =>
-  typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-
-/** Nara marks an explicit choice on the root element; with none, the system setting decides. */
-function isDark(): boolean {
-  const chosen = document.documentElement.getAttribute('data-theme');
-  return chosen ? chosen === 'dark' : Boolean(systemDark()?.matches);
-}
-
-/** Follows the light / dark switch, whether the viewer flips it in Nara or in the system. */
-function useDarkTheme(): boolean {
-  const [dark, setDark] = useState(isDark);
-  useEffect(() => {
-    const update = () => setDark(isDark());
-    const observer = new MutationObserver(update);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    const system = systemDark();
-    system?.addEventListener('change', update);
-    return () => {
-      observer.disconnect();
-      system?.removeEventListener('change', update);
-    };
-  }, []);
-  return dark;
-}
-
-// Mermaid keeps one global configuration, so diagrams are drawn one at a time.
-let mermaidQueue: Promise<unknown> = Promise.resolve();
-
-async function drawMermaid(mermaid: Mermaid, id: string, source: string, dark: boolean): Promise<string> {
-  mermaid.initialize({
-    startOnLoad: false,
-    // Labels are sanitized and cannot carry scripts, links or raw HTML.
-    securityLevel: 'strict',
-    theme: dark ? 'dark' : 'default',
-    suppressErrorRendering: true,
-  });
-  await mermaid.parse(source);
-  return (await mermaid.render(id, source)).svg;
-}
-
 export function RichDiagram({ text }: { text: string }) {
-  const id = `rich-diagram-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
-  const dark = useDarkTheme();
-  const [drawn, setDrawn] = useState<{ key: string; svg: string | null } | null>(null);
-  const key = `${dark}\0${text}`;
-  useEffect(() => {
-    let alive = true;
-    const source = text.trim();
-    const done = (svg: string | null) => {
-      if (alive) setDrawn({ key, svg });
-    };
-    if (!source) {
-      done(null);
-      return;
-    }
-    mermaidQueue = mermaidQueue
-      .then(() => loadMermaid())
-      .then(async (mermaid) => {
-        if (!alive) return;
-        try {
-          done(await drawMermaid(mermaid, id, source, dark));
-        } catch {
-          // Common slips in model-written diagrams have deterministic repairs.
-          const repaired = repairMermaidSource(source);
-          if (!repaired || repaired === source) throw new Error('diagram');
-          done(await drawMermaid(mermaid, id, repaired, dark));
-        }
-      })
-      .catch(() => done(null));
-    return () => {
-      alive = false;
-    };
-  }, [id, key, text, dark]);
-  const current = drawn?.key === key ? drawn : null;
-  if (!current?.svg) return <PartSource text={text} busy={!current} />;
-  return <div className="rich-answer-diagram" dangerouslySetInnerHTML={{ __html: current.svg }} />;
+  const { svg, busy } = useMermaidSvg(text);
+  if (!svg) return <PartSource text={text} busy={busy} />;
+  return <div className="rich-answer-diagram" dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 
-/** Video or audio that lives on the device: its bytes are fetched when the viewer presses
- * play, then it plays in place. Files too large for the browser fall back to a download. */
-export function RichDeviceMedia({ kind, executorId, executorOnline, fetchUrl, fileName, label }: {
+/** Video or audio that lives on the device: managed videos (`cindy-media://`, `xdt-video://`)
+ * preview inline when scrolled into view; local path video/audio fetches on a click. */
+export function RichDeviceMedia(props: {
+  kind: 'video' | 'audio';
+  executorId: string;
+  executorOnline: boolean;
+  fetchUrl: string;
+  fileName: string;
+  label: string;
+  visible?: boolean;
+  cacheVersion?: string;
+}) {
+  if (props.kind === 'video' && isManagedVideoUrl(props.fetchUrl)) {
+    return (
+      <DesktopVideoPreview
+        executorId={props.executorId}
+        executorOnline={props.executorOnline}
+        fetchUrl={props.fetchUrl}
+        fileName={props.fileName}
+        label={props.label}
+        visible={props.visible ?? true}
+        autoPreview={true}
+        cacheVersion={props.cacheVersion}
+      />
+    );
+  }
+  return <RichClickToPlayMedia {...props} />;
+}
+
+function RichClickToPlayMedia({
+  kind,
+  executorId,
+  executorOnline,
+  fetchUrl,
+  fileName,
+  label,
+}: {
   kind: 'video' | 'audio';
   executorId: string;
   executorOnline: boolean;

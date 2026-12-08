@@ -11,10 +11,10 @@ import { THREAD_CHAT_TAB_ID } from './threadTabs';
 import type { BuddyProfile } from './types';
 
 export type StatusTab = 'devices' | 'sync' | 'push' | 'logs';
-export type SettingsSection = 'general' | 'appearance' | 'shortcuts' | 'usage';
+export type SettingsSection = 'general' | 'appearance' | 'shortcuts';
 
 export const STATUS_TABS: readonly StatusTab[] = ['devices', 'sync', 'push', 'logs'];
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'appearance', 'shortcuts', 'usage'];
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'appearance', 'shortcuts'];
 
 export const NARA_HASH_ANCHOR_JUMP_EVENT = 'nara:hash-anchor-jump';
 
@@ -154,8 +154,12 @@ function isValidInternalNaraPathSegments(segments: readonly string[]): boolean {
   if (head === 'settings') {
     return (
       segments.length === 1 ||
-      (segments.length === 2 && isSettingsSection(segments[1]!.toLowerCase()))
+      (segments.length === 2 &&
+        (isSettingsSection(segments[1]!.toLowerCase()) || isLegacyUsagePath(segments)))
     );
+  }
+  if (head === 'usage') {
+    return segments.length === 1;
   }
   if (head === 'threads' || head === 'thread') {
     return (
@@ -165,6 +169,9 @@ function isValidInternalNaraPathSegments(segments: readonly string[]): boolean {
     );
   }
   if (head === 'automations' || head === 'automation') {
+    return segments.length === 1 || segments.length === 3;
+  }
+  if (head === 'projects' || head === 'project') {
     return segments.length === 1 || segments.length === 3;
   }
   if (head === 'buddies' || head === 'buddy') {
@@ -240,7 +247,7 @@ export function doesUrlTargetThread(
 /**
  * Resolves `rawHref` as an internal Nara SPA route when it points to the current
  * web app origin and matches a known SPA route shape (`/` or `/threads`, `/buddies`,
- * `/automations`, `/status`, `/settings`).
+ * `/automations`, `/projects`, `/status`, `/settings`).
  *
  * Returns `null` for cross-origin URLs, non-HTTP(S) schemes, hash-only fragments,
  * bare relative paths, invalid route suffixes (e.g. `/settings/config.json`), and
@@ -303,18 +310,29 @@ export type NaraRoute =
   | { kind: 'buddy'; buddyId: string; threadId?: string; tabId?: string; workerId?: string }
   | { kind: 'threads'; statusMode: 'active' | 'archived'; threadId?: string; tabId?: string; workerId?: string }
   | { kind: 'automations'; scheduleId?: string }
+  /** `projectId` is `<executorId>::<project slug>`; see `projectSlug` in `projects.ts`. */
+  | { kind: 'projects'; projectId?: string }
   | { kind: 'status'; tab: StatusTab }
-  | { kind: 'settings'; section: SettingsSection };
+  | { kind: 'settings'; section: SettingsSection }
+  | { kind: 'usage' };
 
-export type WorkspaceRoute = Extract<NaraRoute, { kind: 'buddy' | 'threads' | 'automations' }>;
-export type OverlayRoute = Extract<NaraRoute, { kind: 'status' | 'settings' }>;
+export type WorkspaceRoute = Extract<
+  NaraRoute,
+  { kind: 'buddy' | 'threads' | 'automations' | 'projects' }
+>;
+export type OverlayRoute = Extract<NaraRoute, { kind: 'status' | 'settings' | 'usage' }>;
 
 export function isOverlayRoute(route: NaraRoute): route is OverlayRoute {
-  return route.kind === 'status' || route.kind === 'settings';
+  return route.kind === 'status' || route.kind === 'settings' || route.kind === 'usage';
 }
 
 export function isWorkspaceRoute(route: NaraRoute): route is WorkspaceRoute {
-  return route.kind === 'buddy' || route.kind === 'threads' || route.kind === 'automations';
+  return (
+    route.kind === 'buddy' ||
+    route.kind === 'threads' ||
+    route.kind === 'automations' ||
+    route.kind === 'projects'
+  );
 }
 
 /**
@@ -366,6 +384,15 @@ function encodeSeg(value: string): string {
 
 function isStatusTab(value: string): value is StatusTab {
   return (STATUS_TABS as readonly string[]).includes(value);
+}
+
+/** Usage used to be a Settings section; links to `/settings/usage` still open it. */
+function isLegacyUsagePath(segments: readonly string[]): boolean {
+  return (
+    segments.length === 2 &&
+    segments[0]!.toLowerCase() === 'settings' &&
+    segments[1]!.toLowerCase() === 'usage'
+  );
 }
 
 function isSettingsSection(value: string): value is SettingsSection {
@@ -467,6 +494,15 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     return { kind: 'automations' };
   }
 
+  // /projects | /projects/:executorId/:projectSlug
+  if (head === 'projects' || head === 'project') {
+    const rest = segments.slice(1);
+    if (rest.length >= 2 && rest[0] && rest[1]) {
+      return { kind: 'projects', projectId: makeThreadKey(rest[0], rest[1]) };
+    }
+    return { kind: 'projects' };
+  }
+
   // /status | /status/:tab
   if (head === 'status') {
     const rawTab = (segments[1] ?? '').toLowerCase();
@@ -474,6 +510,11 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
       kind: 'status',
       tab: isStatusTab(rawTab) ? rawTab : 'devices',
     };
+  }
+
+  // /usage (and the former /settings/usage)
+  if (head === 'usage' || isLegacyUsagePath(segments)) {
+    return { kind: 'usage' };
   }
 
   // /settings | /settings/:section
@@ -571,11 +612,23 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
       }
       break;
     }
+    case 'projects': {
+      const parsed = route.projectId ? parseThreadKey(route.projectId) : null;
+      if (parsed) {
+        pathname = `/projects/${encodeSeg(parsed.executorId)}/${encodeSeg(parsed.sessionId)}`;
+      } else {
+        pathname = '/projects';
+      }
+      break;
+    }
     case 'status':
       pathname = `/status/${route.tab}`;
       break;
     case 'settings':
       pathname = `/settings/${route.section}`;
+      break;
+    case 'usage':
+      pathname = '/usage';
       break;
   }
 
@@ -606,10 +659,14 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
       );
     case 'automations':
       return b.kind === 'automations' && (a.scheduleId ?? null) === (b.scheduleId ?? null);
+    case 'projects':
+      return b.kind === 'projects' && (a.projectId ?? null) === (b.projectId ?? null);
     case 'status':
       return b.kind === 'status' && a.tab === b.tab;
     case 'settings':
       return b.kind === 'settings' && a.section === b.section;
+    case 'usage':
+      return true;
   }
 }
 

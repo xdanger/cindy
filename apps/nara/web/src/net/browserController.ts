@@ -18,32 +18,44 @@ import {
   CONTROLLER_CAPABILITY_TOOL_RESULT_EVENT_TEXT_OPTIONAL_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DeviceLinkClient,
   DeviceLinkError,
   DL_MEDIA_FETCH_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
+  FILE_PEER_CHANNEL,
+  FILE_PEER_PREVIEW_DEFAULT_WIDTH,
+  FILE_PEER_WRITE_BATCH_BYTES,
   MAKER_EVENT_BATCH_CHANNEL,
   OSS_ATTACHMENT_MAX_BYTES,
   PROTOCOL_VERSION,
   RoutedDeviceLinkClient,
   expandMakerEventBatchPayload,
+  parseTransportPayload,
   preservedLegacyCustomName,
   resolveRemoteInvokeTimeoutMs,
   type DeviceLinkClientOptions,
   type DeviceLinkConnectionIssue,
   type DeviceLinkStatus,
   type Envelope,
+  type FilePeerPreview,
   type InvokeResultPayload,
   type LinkAcceptPayload,
   type PresenceSnapshot,
   type PushPayload,
   type Topic,
+  type WsWireGuard,
+  REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+  remoteDesktopVideoIcePath,
+  resolveDesktopVideoIceConfig,
+  type DesktopVideoIceConfig,
 } from '@cindy/device-link';
 import {
   AgentNetSessionLinks,
   AgentNetSocket,
   PortableAgentNetClient,
   agentNetSessionLane,
+  outboundOnSession,
   routeSessionPeers,
   toBase64Url,
   type PeerLinks,
@@ -63,15 +75,19 @@ import {
   uploadExtForName,
   type NaraSerializedAttachment,
 } from '../attachments';
-import type { BrowserAuth } from './browserAuth';
+import { AUTH_REQUEST_TIMEOUT_MS, type BrowserAuth } from './browserAuth';
 import {
+  MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,
   buildRemoteThumbCacheKey,
   compressBrowserImageForUpload,
   computeOfficialAgentNetSlot,
+  createMediaExceedsMaxBytesError,
+  createMediaPreflightUnsupportedError,
   formatMediaUploadError,
   isTransientAgentNetMediaError,
   openBrowserEncryptedMedia,
   remoteMediaCache,
+  remoteVideoCache,
   sentMediaPreviewCache,
   sha256BlobHex,
   uploadBrowserEncryptedMedia,
@@ -95,15 +111,25 @@ import { createProxiedBinarySocket, openProxiedDeviceLinkWebSocket } from './wsT
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
 
 export interface BrowserControllerEvent {
-  type: 'status' | 'issue' | 'presence' | 'devices' | 'remote-push' | 'link-closed' | 'log';
+  type:
+    | 'status'
+    | 'issue'
+    | 'presence'
+    | 'devices'
+    | 'remote-push'
+    | 'link-closed'
+    | 'log'
+    | 'compat-legacy-online';
   data: unknown;
 }
 
 export interface DeviceListSnapshotMeta {
+  seq?: number;
   directoryConfirmed: boolean;
   /** True only when every applicable directory source (Device-Link, plus Agent-Net when active) succeeded. */
   allDirectoriesConfirmed?: boolean;
   presenceEpoch: number;
+  interruptedBySuspend?: boolean;
 }
 
 const deviceListMetaByResult = new WeakMap<readonly RunnerDevice[], DeviceListSnapshotMeta>();
@@ -135,25 +161,28 @@ const APP_VERSION = '0.9.0-web';
 const DEFAULT_MEDIA_RETRY_DELAY_MS = 500;
 const VISIBLE_SUSPEND_EPOCH_THRESHOLD_MS = 10_000;
 const FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS = 20_000;
-const HIDDEN_SUSPEND_EPOCH_THRESHOLD_MS = 120_000;
+// Chrome's Intensive Wake Up Throttling caps hidden timers at 60s; 90s preserves a 50% margin
+// above 60s throttling while catching iOS/macOS background suspensions under 2 minutes.
+const HIDDEN_SUSPEND_EPOCH_THRESHOLD_MS = 90_000;
 const HIDDEN_SUSPEND_CHECK_INTERVAL_MS = 5_000;
 const FOREGROUND_RESUME_DEDUP_MS = 1_000;
 const HIDDEN_RELAY_PROBE_DEDUP_MS = 15_000;
 /**
  * Bounded wait for an in-flight relay/legacy reconnect before sending `link-open` (mirrors
- * Mobile's `ensureOnlineForRequest`, sized for cross-border WebSocket handshake latency).
+ * Mobile's `ensureOnlineForRequest`, sized for cross-border mobile `/proxy/ws-ticket` + WebSocket
+ * handshake latency after foreground resume).
  */
-const CONNECT_READY_TIMEOUT_MS = 5_000;
+const CONNECT_READY_TIMEOUT_MS = 12_000;
 /** The Device Link request timeout a link-open waits by default; re-sends share this one budget. */
 const LINK_OPEN_BUDGET_MS = 30_000;
 /** Max redial retries inside one `openLink` budget when a stale Agent-Net session drops mid-handshake. */
 const MAX_AGENT_NET_SESSION_DROP_RETRIES = 2;
 /**
  * Bounded wait for Agent-Net's scheduled redial after a stale session drops mid-handshake
- * (well above REDIAL_FIRST_MS 1s + Noise/session handshake, while preventing a silently-vanished
- * runner from stalling `syncAllDetailed()` for the full 30s link-open budget).
+ * (covers REDIAL_FIRST_MS 1s + 9.5s Noise handshake + session attach, while preventing a
+ * silently-vanished runner from stalling `syncAllDetailed()` for the full 30s link-open budget).
  */
-const AGENT_NET_SESSION_DROP_RECOVERY_WAIT_MS = 6_000;
+const AGENT_NET_SESSION_DROP_RECOVERY_WAIT_MS = 11_000;
 
 function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work;
@@ -219,7 +248,20 @@ const CONTROLLER_CAPABILITIES = [
 ];
 
 const AGENT_NET_NODE_SENTINEL_TOKEN = 'agent-net-browser-node';
-const LEGACY_FALLBACK_TOKEN_TIMEOUT_MS = 15_000;
+/** Covers initial `/api/auth/refresh` plus one rotated-token retry in `BrowserAuth.refreshAccessToken()`. */
+const AUTH_TOKEN_WAIT_TIMEOUT_MS = AUTH_REQUEST_TIMEOUT_MS * 2;
+const LEGACY_FALLBACK_TOKEN_TIMEOUT_MS = AUTH_TOKEN_WAIT_TIMEOUT_MS;
+/**
+ * Default timeout for control-plane official HTTP calls (including `/api/device-link/devices`
+ * and `/api/agent-net/enroll`). Sized for slow weak-network downloads of large device rosters
+ * (~20-30 KB over 4 KB/s + cross-border RTT).
+ */
+const OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS = 18_000;
+/**
+ * Timeout for Agent-Net signed `/directory` reads. Matches `PortableAgentNetClient.request()`'s
+ * internal 10s ceiling (up from 8s so callers never abort prematurely before the client's own cap).
+ */
+const DIRECTORY_FETCH_TIMEOUT_MS = 10_000;
 
 let compiledCorePromise: Promise<WebAssembly.Module> | null = null;
 
@@ -427,19 +469,57 @@ export class BrowserNaraController {
   private mediaRetryDelayMs = DEFAULT_MEDIA_RETRY_DELAY_MS;
   private status: DeviceLinkStatus = 'stopped';
   private issue: DeviceLinkConnectionIssue | null = null;
+  private legacyDeviceRemovedIssue: DeviceLinkConnectionIssue | null = null;
+  private missingSelfDeviceRemovedIssue: DeviceLinkConnectionIssue | null = null;
+  private agentNetRevokedIssue: DeviceLinkConnectionIssue | null = null;
+  private compatLegacyReachedOnline = false;
+  private lastDeviceLinkSelfCheckSeq = 0;
+  private rejoinInFlight: Promise<{ agentNet: 'rejoined' | 'unavailable' }> | null = null;
   private primaryEncrypted = false;
   private presenceById = new Map<string, PresenceCacheEntry>();
   private presenceEpoch = 0;
   private statusOnlineEpoch = 0;
   private deviceRenameEpoch = 0;
   private readonly recentDeviceRenames = new Map<string, { name: string; epoch: number }>();
+  private deviceDeleteEpoch = 0;
+  private readonly recentDeviceDeletes = new Map<string, number>();
   private readonly latestSeenAtByDevice = new Map<string, number>();
+  private readonly filePeerCaps = new Map<
+    string,
+    { epoch: number; supported: boolean; streamTransport: boolean }
+  >();
+  private readonly filePeerCapsInFlight = new Map<
+    string,
+    {
+      epoch: number;
+      promise: Promise<{ supported: boolean; streamTransport: boolean; transientError: unknown }>;
+    }
+  >();
+  private readonly filePeerQueues = new Map<string, Promise<void>>();
+  private readonly mediaFetchRpcInFlight = new Map<
+    string,
+    {
+      gen: number;
+      waiters: number;
+      written: boolean;
+      settledReply: Record<string, unknown> | null;
+      handedOff: boolean;
+      cleanedUp: boolean;
+      promise: Promise<Record<string, unknown>>;
+    }
+  >();
+  private readonly carrierPreSendByPayload = new WeakMap<
+    object,
+    (carrier: 'session' | 'primary' | 'legacy' | 'other') => void
+  >();
+  private readonly carrierWrappedClients = new WeakSet<object>();
   private readonly knownAgentNetPeers = new Map<string, DeviceCertificate>();
   private readonly knownAgentNetPeerIds = new Set<string>();
   private readonly removedAgentNetPeers = new Set<string>();
   private readonly previousAgentNetOnlinePeers = new Set<string>();
   private readonly authenticatedPeerAgentNetMode = new Map<string, boolean>();
   private handingOffCompatLegacyToFallback = false;
+  private stoppedLegacyForFallback: ReturnType<RoutedDeviceLinkClient['legacyConnection']> = null;
   private directoryDiscoveryInFlight: { work: Promise<boolean>; waiters: number } | null = null;
   private lastDirectorySuccessAt = 0;
   private directorySnapshotSeq = 0;
@@ -450,6 +530,7 @@ export class BrowserNaraController {
     directoryConfirmed: boolean;
     directoryComplete: boolean;
     presenceEpoch: number;
+    suspendWakeEpoch: number;
   } | null = null;
   private partialV2RenameEpoch = 0;
   private readonly partialV2Renames = new Map<string, { name: string; epoch: number }>();
@@ -462,6 +543,10 @@ export class BrowserNaraController {
       isCurrentAttempt: () => boolean;
       isInSessionRecovery?: () => boolean;
       onSessionTried?: (session: unknown) => void;
+      onFallbackCarrierUsed?: (carrier: {
+        closeLink: RoutedDeviceLinkClient['closeLink'];
+        isBusyForPeer: (peer: string) => boolean;
+      }) => void;
     }
   >();
   private openLinkAttemptByPayload = new WeakMap<
@@ -471,6 +556,10 @@ export class BrowserNaraController {
       isCurrentAttempt: () => boolean;
       isInSessionRecovery?: () => boolean;
       onSessionTried?: (session: unknown) => void;
+      onFallbackCarrierUsed?: (carrier: {
+        closeLink: RoutedDeviceLinkClient['closeLink'];
+        isBusyForPeer: (peer: string) => boolean;
+      }) => void;
     }
   >();
   /**
@@ -610,6 +699,13 @@ export class BrowserNaraController {
     return peerLinkRtt !== null ? { rttMs: peerLinkRtt } : null;
   }
 
+  hasNewerOnlinePresence(deviceId: string, sinceEpoch: number): boolean {
+    const entry = this.presenceById.get(deviceId);
+    return Boolean(
+      entry && entry.epoch > sinceEpoch && entry.snap.online && entry.snap.remoteControlEnabled,
+    );
+  }
+
   reconcileDevicesWithLivePresence(
     devices: readonly RunnerDevice[],
     sinceEpoch: number,
@@ -653,6 +749,7 @@ export class BrowserNaraController {
             : device.path
           : null;
       const nextRttMs = nextOnline ? (liveRoute?.rttMs ?? null) : null;
+      const nextLinked = nextOnline ? this.linkedDevices.has(device.deviceId) : false;
       if (
         device.online === nextOnline &&
         device.remoteControlEnabled === nextRemote &&
@@ -660,7 +757,8 @@ export class BrowserNaraController {
         device.lastSeenAt === nextLastSeenAt &&
         device.transport === nextTransport &&
         device.path === nextPath &&
-        device.rttMs === nextRttMs
+        device.rttMs === nextRttMs &&
+        device.linked === nextLinked
       ) {
         return device;
       }
@@ -674,20 +772,40 @@ export class BrowserNaraController {
         transport: nextTransport,
         path: nextPath,
         rttMs: nextRttMs,
+        linked: nextLinked,
       };
     });
     return changed ? next : [...devices];
   }
 
+  private effectiveIssue(): DeviceLinkConnectionIssue | null {
+    return (
+      this.issue ??
+      this.legacyDeviceRemovedIssue ??
+      this.agentNetRevokedIssue ??
+      this.missingSelfDeviceRemovedIssue
+    );
+  }
+
   getStatusSnapshot(): ControllerStatus {
+    const activeIssue = this.effectiveIssue();
     return {
       status: this.status,
       primaryEncrypted: this.status === 'online' && this.primaryEncrypted,
       agentNetActive: Boolean(this.agentNetSocket && !this.agentNetRefused),
-      issue: this.issue ? { kind: this.issue.kind, detail: this.issue.detail } : null,
+      issue: activeIssue ? { kind: activeIssue.kind, detail: activeIssue.detail } : null,
       linkedDeviceIds: [...this.linkedDevices.keys()],
       recentLogs: this.recentLogs.slice(-40),
     };
+  }
+
+  /** True when the peer currently routes through or probes the compatibility Device-Link relay. */
+  isPeerUsingCompatibilityRelay(deviceId: string): boolean {
+    const legacy = this.routedClient?.legacyConnection?.() ?? null;
+    if (!legacy) return false;
+    if (this.routedClient?.connectionFor(deviceId) === legacy) return true;
+    const socket = this.agentNetSocket && !this.agentNetRefused ? this.agentNetSocket : null;
+    return Boolean(socket?.knowsPeer(deviceId) && !socket.supports(deviceId));
   }
 
   /** Monotonic counter incremented whenever this controller observes an OS sleep or page freeze. */
@@ -703,17 +821,21 @@ export class BrowserNaraController {
 
   /** Returns the latest directory snapshot from any `listDevices()` caller (threads, schedules, etc.). */
   getLatestDirectorySnapshot(): {
+    seq?: number;
     runners: RunnerDevice[];
     directoryConfirmed: boolean;
     directoryComplete: boolean;
     presenceEpoch: number;
+    suspendWakeEpoch?: number;
   } | null {
     if (!this.lastDirectorySnapshot) return null;
     return {
+      seq: this.lastDirectorySnapshot.seq,
       runners: this.lastDirectorySnapshot.runners.map((r) => ({ ...r })),
       directoryConfirmed: this.lastDirectorySnapshot.directoryConfirmed,
       directoryComplete: this.lastDirectorySnapshot.directoryComplete,
       presenceEpoch: this.lastDirectorySnapshot.presenceEpoch,
+      suspendWakeEpoch: this.lastDirectorySnapshot.suspendWakeEpoch,
     };
   }
 
@@ -721,15 +843,78 @@ export class BrowserNaraController {
     return `${window.location.origin}/proxy/${this.auth.getRegion()}/${service}`;
   }
 
+  /**
+   * Bounds caller waiting on `BrowserAuth` token reads/refreshes without aborting the underlying
+   * `/api/auth/refresh` HTTP request, so a late rotated refresh token can still persist safely.
+   */
+  private awaitBoundedToken(
+    work: Promise<string | null>,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    }
+    return new Promise<string | null>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const cleanup = () => {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(signal!.reason ?? new DOMException('Aborted', 'AbortError'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(
+          Object.assign(new Error('Authentication request timed out'), {
+            code: 'REQUEST_TIMEOUT',
+          }),
+        );
+      }, AUTH_TOKEN_WAIT_TIMEOUT_MS);
+      work.then(
+        (token) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(token);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        },
+      );
+    });
+  }
+
   private async officialFetch<T>(
     service: 'device-link' | 'agent-net',
     apiPath: string,
-    opts: { method?: string; body?: unknown; timeoutMs?: number; assertCurrent?: () => void } = {},
+    opts: {
+      method?: string;
+      body?: unknown;
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      assertCurrent?: () => void;
+    } = {},
   ): Promise<T> {
     opts.assertCurrent?.();
     const baseUrl = this.proxyBase(service);
     const makeRequest = async (token: string) => {
       opts.assertCurrent?.();
+      const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS);
+      const signal = opts.signal ? AbortSignal.any([timeoutSignal, opts.signal]) : timeoutSignal;
       return fetch(`${baseUrl}${apiPath}`, {
         method: opts.method ?? 'GET',
         credentials: 'same-origin',
@@ -738,11 +923,11 @@ export class BrowserNaraController {
           ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}),
         },
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 12_000),
+        signal,
       });
     };
 
-    let token = await this.auth.getAccessToken();
+    let token = await this.awaitBoundedToken(this.auth.getAccessToken(), opts.signal);
     opts.assertCurrent?.();
     if (!token) {
       throw Object.assign(new Error(translateRuntime('runtime.errNotSignedIn')), {
@@ -753,7 +938,7 @@ export class BrowserNaraController {
     let response = await makeRequest(token);
     opts.assertCurrent?.();
     if (response.status === 401) {
-      token = await this.auth.refreshAccessToken();
+      token = await this.awaitBoundedToken(this.auth.refreshAccessToken(), opts.signal);
       opts.assertCurrent?.();
       if (!token) {
         throw Object.assign(new Error(translateRuntime('runtime.errSessionExpired')), {
@@ -847,10 +1032,22 @@ export class BrowserNaraController {
     }
   }
 
+  private loadStoredAgentNetIdentity(region: string, userId: string): BrowserAgentNetIdentity | null {
+    try {
+      const key = this.identityStorageKey(region, userId);
+      const record = this.readStoredAgentNetIdentity(key);
+      if (!record) return null;
+      return deriveIdentityFromSeed(key, record.seed, this.auth.deviceId);
+    } catch {
+      return null;
+    }
+  }
+
   private async ensureAgentNetMember(
     region: string,
     userId: string,
     assertCurrent: () => void,
+    opts?: { rejoin?: boolean; signal?: AbortSignal },
   ): Promise<{ api: PortableAgentNetClient; identity: BrowserAgentNetIdentity }> {
     const key = this.identityStorageKey(region, userId);
     const context = key;
@@ -862,11 +1059,20 @@ export class BrowserNaraController {
     }
 
     const identity = deriveIdentityFromSeed(context, record.seed, this.auth.deviceId);
+    // Publish the local signing identity before network enrollment so Device Link fallback
+    // handshakes can still sign `enabled: false` transport proofs if enrollment is refused.
+    this.agentNetIdentity = identity;
     const signer = createBrowserSigner(identity);
     const certValid = this.isAgentNetCertificateValid(record, identity, userId);
+    const forceRejoin = opts?.rejoin === true;
 
-    if (!certValid) {
-      this.log('info', '正在向官方 Agent-Net 签发本浏览器 E2EE 证书…');
+    if (forceRejoin || !certValid) {
+      this.log(
+        'info',
+        forceRejoin
+          ? '正在向官方 Agent-Net 重新加入并签发本浏览器 E2EE 证书…'
+          : '正在向官方 Agent-Net 签发本浏览器 E2EE 证书…',
+      );
       const enrollReq = {
         deviceId: identity.deviceId,
         name: this.auth.deviceName.slice(0, 64),
@@ -879,8 +1085,14 @@ export class BrowserNaraController {
         '/api/agent-net/enroll',
         {
           method: 'POST',
-          body: { ...enrollReq, signature, reportRevocation: true },
-          timeoutMs: 12_000,
+          body: {
+            ...enrollReq,
+            signature,
+            reportRevocation: true,
+            ...(forceRejoin ? { rejoin: true } : {}),
+          },
+          timeoutMs: OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS,
+          signal: opts?.signal,
           assertCurrent,
         },
       );
@@ -959,14 +1171,26 @@ export class BrowserNaraController {
     return work;
   }
 
-  async start(): Promise<void> {
+  async start(opts?: {
+    preserveAgentNetRefused?: boolean;
+    preserveMediaCache?: boolean;
+    preserveAgentNetRevokedIssue?: DeviceLinkConnectionIssue | null;
+  }): Promise<void> {
     const userId = this.auth.getUserId();
     if (!userId) return;
     const scope = `${this.auth.getRegion()}:${userId}`;
     if (this.client && this.startedScope === scope) return;
     if (this.startInFlight && this.startedScope === scope) return this.startInFlight;
     const generation = ++this.startGeneration;
-    const work = this.startInternal(this.auth.getRegion(), userId, scope, generation);
+    const work = this.startInternal(
+      this.auth.getRegion(),
+      userId,
+      scope,
+      generation,
+      opts?.preserveAgentNetRefused === true,
+      opts?.preserveMediaCache === true,
+      opts?.preserveAgentNetRevokedIssue ?? null,
+    );
     this.startInFlight = work;
     try {
       await work;
@@ -975,16 +1199,166 @@ export class BrowserNaraController {
     }
   }
 
+  /**
+   * Rejoins this browser device after it was removed from the official account device list
+   * (4410 `device-removed` on primary/compatibility relay, explicit Agent-Net `DEVICE_REVOKED`,
+   * or absent from `/api/device-link/devices`).
+   * Follows the Desktop/Mobile contract (`docs/dev-rules/protocol-compatibility/agent-net-device-removal.md`):
+   * 1. `POST /api/device-link/rejoin` (clears removal record for this token's deviceId; 404 => unsupported).
+   * 2. Re-enrolls Agent-Net unconditionally with `rejoin: true` (falls back to Device Link if refused/unavailable
+   *    without presenting a revoked cert or issuing a second enrollment attempt on reconnect).
+   * 3. Rebuilds only this browser's controller connection with fresh state while preserving media caches.
+   * Single-flight: one click issues one round of requests with no automatic retry or polling.
+   */
+  async rejoinDevice(
+    expectedScope?: {
+      region: string;
+      userId: string;
+    },
+    opts?: { signal?: AbortSignal },
+  ): Promise<{ agentNet: 'rejoined' | 'unavailable' }> {
+    if (this.rejoinInFlight) {
+      throw Object.assign(new Error('Device rejoin already in progress'), {
+        code: 'DEVICE_REJOIN_BUSY',
+      });
+    }
+    const signal = opts?.signal;
+    if (signal?.aborted) {
+      throw Object.assign(new Error('Device rejoin aborted'), { code: 'ABORTED' });
+    }
+    const region = this.auth.getRegion();
+    const userId = this.auth.getUserId();
+    if (!userId) {
+      throw Object.assign(new Error(translateRuntime('runtime.errNotSignedIn')), {
+        code: 'UNAUTHORIZED',
+        status: 401,
+      });
+    }
+    if (
+      expectedScope &&
+      (expectedScope.region !== region || expectedScope.userId !== userId)
+    ) {
+      throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+    }
+    const startGen = this.startGeneration;
+    const assertCurrent = () => {
+      if (signal?.aborted) {
+        throw Object.assign(new Error('Device rejoin aborted'), { code: 'ABORTED' });
+      }
+      if (
+        this.startGeneration !== startGen ||
+        this.auth.getRegion() !== region ||
+        this.auth.getUserId() !== userId
+      ) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+    const run = (async (): Promise<{ agentNet: 'rejoined' | 'unavailable' }> => {
+      try {
+        await this.officialFetch('device-link', '/api/device-link/rejoin', {
+          method: 'POST',
+          body: {},
+          timeoutMs: 10_000,
+          signal,
+          assertCurrent,
+        });
+      } catch (error) {
+        assertCurrent();
+        const status =
+          error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+        if (status === 404) {
+          throw Object.assign(new Error('DEVICE_REJOIN_UNSUPPORTED'), {
+            code: 'DEVICE_REJOIN_UNSUPPORTED',
+            status: 404,
+          });
+        }
+        throw error;
+      }
+      assertCurrent();
+
+      let agentNet: 'rejoined' | 'unavailable' = 'unavailable';
+      let keepAgentNetRefused = false;
+      let keepAgentNetRevokedIssue: DeviceLinkConnectionIssue | null = null;
+      try {
+        await this.ensureAgentNetMember(region, userId, assertCurrent, { rejoin: true, signal });
+        this.agentNetRefused = false;
+        this.agentNetRevokedIssue = null;
+        agentNet = 'rejoined';
+      } catch (error) {
+        assertCurrent();
+        const msg = error instanceof Error ? error.message : String(error);
+        // Per the rejoin contract (one enrollment attempt per click; never fall back to a
+        // locally cached revoked certificate or trigger a second enrollment during reconnect),
+        // keep Agent-Net skipped on this restart and retain the device-removed issue so the
+        // user can retry (e.g. after 409 CERTIFICATE_NOT_NEWER).
+        keepAgentNetRefused = true;
+        this.agentNetRefused = true;
+        keepAgentNetRevokedIssue = {
+          kind: 'device-removed',
+          detail: 'agent-net-rejoin-unavailable',
+          at: Date.now(),
+        };
+        this.log('warn', `Agent-Net 重新加入失败（${msg}），先恢复 Device Link 连接`);
+        agentNet = 'unavailable';
+      }
+      assertCurrent();
+
+      this.issue = null;
+      this.legacyDeviceRemovedIssue = null;
+      this.missingSelfDeviceRemovedIssue = null;
+      this.agentNetRevokedIssue = keepAgentNetRevokedIssue;
+      this.compatLegacyReachedOnline = false;
+      await this.stop({
+        preserveMediaCache: true,
+        preserveAgentNetRevokedIssue: keepAgentNetRevokedIssue,
+      });
+      if (this.auth.getRegion() !== region || this.auth.getUserId() !== userId) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+      if (keepAgentNetRefused) {
+        this.agentNetRefused = true;
+      }
+      await this.start({
+        preserveAgentNetRefused: keepAgentNetRefused,
+        preserveMediaCache: true,
+        preserveAgentNetRevokedIssue: keepAgentNetRevokedIssue,
+      });
+      return { agentNet };
+    })();
+
+    this.rejoinInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (this.rejoinInFlight === run) {
+        this.rejoinInFlight = null;
+      }
+    }
+  }
+
   private async startInternal(
     region: string,
     userId: string,
     scope: string,
     generation: number,
+    preserveAgentNetRefused = false,
+    preserveMediaCache = false,
+    preserveAgentNetRevokedIssue: DeviceLinkConnectionIssue | null = null,
   ): Promise<void> {
-    await this.stopInternal(false);
+    await this.stopInternal(false, {
+      preserveMediaCache,
+      preserveAgentNetRevokedIssue,
+    });
     if (this.startGeneration !== generation) return;
     this.startedScope = scope;
-    this.agentNetRefused = false;
+    if (!preserveAgentNetRefused) {
+      this.agentNetRefused = false;
+    }
+    if (this.agentNetRefused && !this.agentNetIdentity) {
+      // Reload the local Ed25519 signing identity without re-enrolling so Device Link
+      // fallback handshakes still carry signed `enabled: false` transport proofs.
+      this.agentNetIdentity = this.loadStoredAgentNetIdentity(region, userId);
+    }
     this.log('info', `Starting browser E2EE controller (region=${region.toUpperCase()}, deviceId=${this.auth.deviceId.slice(0, 8)}…)`);
 
     const isCurrent = () =>
@@ -1014,14 +1388,21 @@ export class BrowserNaraController {
       transferCodec: browserTransferCodec,
       peerResetReadRetry: true,
       peerFailurePolicy: 'isolate-peer',
-      timing: { pingIntervalMs: 15_000 },
+      timing: { pingIntervalMs: 15_000, getTokenTimeoutMs: AUTH_TOKEN_WAIT_TIMEOUT_MS },
       logger: {
         debug: () => undefined,
         info: (...args) => this.log('info', args.map(String).join(' ')),
         warn: (...args) => this.log('warn', args.map(String).join(' ')),
         error: (...args) => this.log('error', args.map(String).join(' ')),
       },
-      createWebSocket: (url, headers) => openProxiedDeviceLinkWebSocket(url, headers),
+      createWebSocket: async (url, headers) => {
+        const ws = await openProxiedDeviceLinkWebSocket(url, headers);
+        return this.guardPlaintextMediaSocket(
+          ws,
+          () => this.routedClient?.legacyConnection() ?? null,
+          isCurrent,
+        );
+      },
     };
 
     let encrypted = false;
@@ -1029,7 +1410,58 @@ export class BrowserNaraController {
     let previousAgentNetSocket: AgentNetSocket | null = null;
     let savedCompatFallbackContext: { socket: AgentNetSocket; onlinePeers: string[] } | null = null;
     let stoppedLegacyForFallback: ReturnType<RoutedDeviceLinkClient['legacyConnection']> = null;
+    const setStoppedLegacyForFallback = (
+      value: ReturnType<RoutedDeviceLinkClient['legacyConnection']>,
+    ) => {
+      stoppedLegacyForFallback = value;
+      if (isCurrent()) {
+        this.stoppedLegacyForFallback = value;
+      }
+    };
     let guardedCompatLegacy: ReturnType<RoutedDeviceLinkClient['legacyConnection']> = null;
+    const ensureCompatLegacyWatched = (
+      compatLegacy: ReturnType<RoutedDeviceLinkClient['legacyConnection']>,
+    ) => {
+      if (!compatLegacy || guardedCompatLegacy === compatLegacy) return;
+      guardedCompatLegacy = compatLegacy;
+      if (compatLegacy.getStatus() === 'online') {
+        this.compatLegacyReachedOnline = true;
+      }
+      const origConnectNow = compatLegacy.connectNow.bind(compatLegacy);
+      compatLegacy.connectNow = (...args) => {
+        if (stoppedLegacyForFallback === compatLegacy) return;
+        return origConnectNow(...args);
+      };
+      const origLegacyOpenLink = compatLegacy.openLink.bind(compatLegacy);
+      compatLegacy.openLink = (dst, payload, timeoutMs, options) => {
+        const active =
+          (payload && typeof payload === 'object'
+            ? this.openLinkAttemptByPayload.get(payload)
+            : undefined) ?? this.openLinkAttempts.get(dst);
+        active?.onFallbackCarrierUsed?.({
+          closeLink: compatLegacy.closeLink.bind(compatLegacy),
+          isBusyForPeer: (peer) =>
+            compatLegacy.getReliableSendQueueDepth(peer) > 0 ||
+            compatLegacy.hasPendingRequestsTo(peer),
+        });
+        return origLegacyOpenLink(dst, payload, timeoutMs, options);
+      };
+      compatLegacy.onStatusChange((legacyStatus) => {
+        if (isCurrent() && legacyStatus === 'online') {
+          this.compatLegacyReachedOnline = true;
+          const prevKind = this.effectiveIssue()?.kind ?? null;
+          if (this.legacyDeviceRemovedIssue !== null) {
+            this.legacyDeviceRemovedIssue = null;
+            const nextIssue = this.effectiveIssue();
+            if ((nextIssue?.kind ?? null) !== prevKind) {
+              this.emit({ type: 'issue', data: nextIssue });
+            }
+          }
+          this.noteCompatLegacyOnline();
+          this.emit({ type: 'compat-legacy-online', data: null });
+        }
+      });
+    };
     let activeFallbackAttempt: { attempt: number; reachedOnline: boolean } | null = null;
     let facade: PeerLinks | null = null;
     let sessionLinks!: AgentNetSessionLinks;
@@ -1139,6 +1571,21 @@ export class BrowserNaraController {
           onIdentityRefused: (reason) => {
             if (!isCurrentAttempt()) return false;
             this.agentNetRefused = true;
+            if (reason === 'AGENT_NET_CLOSED_4410') {
+              const prev = this.effectiveIssue();
+              this.agentNetRevokedIssue = {
+                kind: 'device-removed',
+                detail: 'agent-net-revoked',
+                at: Date.now(),
+              };
+              const next = this.effectiveIssue();
+              if (
+                (next?.kind ?? null) !== (prev?.kind ?? null) ||
+                (next?.detail ?? null) !== (prev?.detail ?? null)
+              ) {
+                this.emit({ type: 'issue', data: next });
+              }
+            }
             this.log('warn', `Agent-Net 拒绝此设备 (${reason})，回退到 Device Link Relay`);
             return true;
           },
@@ -1206,9 +1653,31 @@ export class BrowserNaraController {
       } catch (error) {
         if (!isCurrentAttempt()) return null;
         this.resetAgentNetSocketState();
+        const code =
+          error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
         const msg = error instanceof Error ? error.message : String(error);
-        if (/401|403|DEVICE_REENROLLMENT_REQUIRES_APPROVAL/.test(msg)) {
+        // With `reportRevocation: true`, `DEVICE_REVOKED` confirms removal, whereas
+        // `DEVICE_REENROLLMENT_REQUIRES_APPROVAL` can also mean an active registration has
+        // different keys; both fall back to Device Link, but only confirmed revocation sets
+        // `device-removed`.
+        const explicitlyRevoked = code === 'DEVICE_REVOKED' || /\bDEVICE_REVOKED\b/.test(msg);
+        if (explicitlyRevoked || /401|403|DEVICE_REENROLLMENT_REQUIRES_APPROVAL/.test(msg)) {
           this.agentNetRefused = true;
+        }
+        if (explicitlyRevoked) {
+          const prev = this.effectiveIssue();
+          this.agentNetRevokedIssue = {
+            kind: 'device-removed',
+            detail: 'agent-net-revoked',
+            at: Date.now(),
+          };
+          const nextIssue = this.effectiveIssue();
+          if (
+            (nextIssue?.kind ?? null) !== (prev?.kind ?? null) ||
+            (nextIssue?.detail ?? null) !== (prev?.detail ?? null)
+          ) {
+            this.emit({ type: 'issue', data: nextIssue });
+          }
         }
         this.log('warn', `Agent-Net 初始化失败（${msg}），回退到官方 Device Link Relay`);
         return null;
@@ -1332,7 +1801,7 @@ export class BrowserNaraController {
             // restart that stopped compatibility socket now that Agent-Net has recovered.
             if (stoppedLegacyForFallback) {
               const strandedLegacy = stoppedLegacyForFallback;
-              stoppedLegacyForFallback = null;
+              setStoppedLegacyForFallback(null);
               if (routed.legacyConnection() === strandedLegacy) {
                 strandedLegacy.start();
               }
@@ -1386,6 +1855,7 @@ export class BrowserNaraController {
               !isCurrent() ||
               this.agentNetRefused ||
               this.issue?.kind === 'device-removed' ||
+              this.legacyDeviceRemovedIssue?.kind === 'device-removed' ||
               agentNetOpenAttempt !== attempt ||
               fallbackAttemptState.reachedOnline ||
               this.status === 'online'
@@ -1394,7 +1864,7 @@ export class BrowserNaraController {
             }
             const stranded = stoppedLegacyForFallback;
             if (!stranded || routed.legacyConnection() !== stranded) return;
-            stoppedLegacyForFallback = null;
+            setStoppedLegacyForFallback(null);
             legacyCompatActive = true;
             if (!this.agentNetSocket && savedCompatFallbackContext) {
               previousAgentNetSocket = savedCompatFallbackContext.socket;
@@ -1415,26 +1885,14 @@ export class BrowserNaraController {
                 legacyCompatActive = false;
                 const compatLegacy = routed.legacyConnection();
                 if (compatLegacy) {
-                  if (guardedCompatLegacy !== compatLegacy) {
-                    guardedCompatLegacy = compatLegacy;
-                    const origConnectNow = compatLegacy.connectNow.bind(compatLegacy);
-                    compatLegacy.connectNow = (...args) => {
-                      if (stoppedLegacyForFallback === compatLegacy) return;
-                      return origConnectNow(...args);
-                    };
-                    compatLegacy.onStatusChange((legacyStatus) => {
-                      if (isCurrent() && legacyStatus === 'online') {
-                        this.noteCompatLegacyOnline();
-                      }
-                    });
-                  }
+                  ensureCompatLegacyWatched(compatLegacy);
                   this.handingOffCompatLegacyToFallback = true;
                   try {
                     compatLegacy.stop();
                   } finally {
                     this.handingOffCompatLegacyToFallback = false;
                   }
-                  stoppedLegacyForFallback = compatLegacy;
+                  setStoppedLegacyForFallback(compatLegacy);
                 }
               },
             });
@@ -1446,7 +1904,7 @@ export class BrowserNaraController {
             fallbackWs.on('close', (code?: unknown) => {
               if (code === 4410) {
                 if (isCurrent() && agentNetOpenAttempt === attempt && !fallbackAttemptState.reachedOnline) {
-                  stoppedLegacyForFallback = null;
+                  setStoppedLegacyForFallback(null);
                   savedCompatFallbackContext = null;
                 }
                 return;
@@ -1454,7 +1912,7 @@ export class BrowserNaraController {
               restoreCompatLegacyIfFallbackFailed();
             });
           }
-          return fallbackWs;
+          return this.guardPlaintextMediaSocket(fallbackWs, () => routed, isCurrent);
         },
       },
       undefined,
@@ -1516,8 +1974,6 @@ export class BrowserNaraController {
           }
           const finalRemaining = assertOpenEligible();
           if (sessionLinks.available(peer)) {
-            const promotedSession = this.agentNetSocket?.session?.(peer) ?? null;
-            if (promotedSession !== null) active?.onSessionTried?.(promotedSession);
             return sessionLinks.openLink(peer, payload, finalRemaining);
           }
           if (
@@ -1533,6 +1989,13 @@ export class BrowserNaraController {
               code: 'DEVICE_OFFLINE',
             });
           }
+          active?.onFallbackCarrierUsed?.({
+            closeLink: (dst, reason, dir) =>
+              DeviceLinkClient.prototype.closeLink.call(routed, dst, reason, dir),
+            isBusyForPeer: (p) =>
+              DeviceLinkClient.prototype.getReliableSendQueueDepth.call(routed, p) > 0 ||
+              DeviceLinkClient.prototype.hasPendingRequestsTo.call(routed, p),
+          });
           return primary();
         },
         options: {
@@ -1585,15 +2048,92 @@ export class BrowserNaraController {
       },
     });
 
+    const rawSessionOpenLink = sessionLinks.openLink.bind(sessionLinks);
+    sessionLinks.openLink = (peer, payload, timeoutMs) => {
+      const active =
+        (payload && typeof payload === 'object'
+          ? this.openLinkAttemptByPayload.get(payload)
+          : undefined) ?? this.openLinkAttempts.get(peer);
+      if (active && !active.isCurrentAttempt()) {
+        return Promise.reject(
+          Object.assign(new Error('Control link attempt superseded or closed'), {
+            code: 'LINK_NOT_OPEN',
+          }),
+        );
+      }
+      const selectedSession = this.agentNetSocket?.session?.(peer) ?? null;
+      if (selectedSession !== null) {
+        active?.onSessionTried?.(selectedSession);
+      }
+      return rawSessionOpenLink(peer, payload, timeoutMs);
+    };
+
+    const rawRoutedInvoke = routed.invoke.bind(routed);
+    routed.invoke = (dst, payload, timeoutMs, options) => {
+      const checkCarrier = this.carrierPreSendByPayload.get(payload);
+      if (!checkCarrier) {
+        return rawRoutedInvoke(dst, payload, timeoutMs, options);
+      }
+      // Capture the exact DeviceLinkClient carrier that `RoutedDeviceLinkClient.invoke`
+      // synchronously delegates to so queued retries/writes validate their own transport even
+      // if `routed.connectionFor(dst)` later switches to another route.
+      const selectedConn = routed.connectionFor(dst);
+      const legacyConn = routed.legacyConnection();
+      const carrier: 'primary' | 'legacy' | 'other' =
+        selectedConn === routed
+          ? 'primary'
+          : legacyConn && selectedConn === legacyConn
+            ? 'legacy'
+            : 'other';
+      const existingPreSend = options?.preSend;
+      const existingBeforeDispatch = options?.beforeDispatch;
+      const boundCheck = () => checkCarrier(carrier);
+      return rawRoutedInvoke(dst, payload, timeoutMs, {
+        ...options,
+        preSend: () => {
+          existingPreSend?.();
+          boundCheck();
+        },
+        beforeDispatch: () => {
+          existingBeforeDispatch?.();
+          boundCheck();
+        },
+      });
+    };
+
+    const rawSessionInvoke = sessionLinks.invoke.bind(sessionLinks);
+    sessionLinks.invoke = (dst, payload, timeoutMs, options) => {
+      const checkCarrier = this.carrierPreSendByPayload.get(payload);
+      if (!checkCarrier) {
+        return rawSessionInvoke(dst, payload, timeoutMs, options);
+      }
+      const existingPreSend = options?.preSend;
+      const existingBeforeDispatch = options?.beforeDispatch;
+      const boundCheck = () => checkCarrier('session');
+      return rawSessionInvoke(dst, payload, timeoutMs, {
+        ...options,
+        preSend: () => {
+          existingPreSend?.();
+          boundCheck();
+        },
+        beforeDispatch: () => {
+          existingBeforeDispatch?.();
+          boundCheck();
+        },
+      });
+    };
+
     facade = routeSessionPeers(routed, sessionLinks, { debug: () => undefined });
+    this.carrierWrappedClients.add(facade);
 
     facade.onStatusChange((status) => {
       const prevStatus = this.status;
       this.status = status;
       if (status === 'online') {
         if (activeFallbackAttempt) activeFallbackAttempt.reachedOnline = true;
-        stoppedLegacyForFallback = null;
+        setStoppedLegacyForFallback(null);
         savedCompatFallbackContext = null;
+        ensureCompatLegacyWatched(routed.legacyConnection());
       }
       this.log('info', `连接状态变更：${status}${this.primaryEncrypted ? ' (Agent-Net E2EE)' : ''}`);
       if (status !== 'online') {
@@ -1636,6 +2176,7 @@ export class BrowserNaraController {
     });
 
     facade.onConnectionIssue((issue) => {
+      if (!isCurrent()) return;
       this.issue = issue;
       if (issue) {
         this.log('warn', `Connection issue: ${issue.kind}${issue.detail ? ` (${issue.detail})` : ''}`);
@@ -1643,16 +2184,26 @@ export class BrowserNaraController {
           void this.auth.refreshAccessToken();
         }
       }
-      this.emit({ type: 'issue', data: issue });
+      this.emit({ type: 'issue', data: this.effectiveIssue() });
     });
 
     routed.onLegacyConnectionIssue((issue) => {
       if (!isCurrent()) return;
+      const prevKind = this.effectiveIssue()?.kind ?? null;
+      if (issue?.kind === 'device-removed') {
+        this.legacyDeviceRemovedIssue = issue;
+      } else if (issue === null) {
+        this.legacyDeviceRemovedIssue = null;
+      }
       if (issue) {
         this.log('warn', `Relay fallback issue: ${issue.kind}${issue.detail ? ` (${issue.detail})` : ''}`);
         if (issue.kind === 'auth-failed') {
           void this.auth.refreshAccessToken();
         }
+      }
+      const nextIssue = this.effectiveIssue();
+      if ((nextIssue?.kind ?? null) !== prevKind) {
+        this.emit({ type: 'issue', data: nextIssue });
       }
     });
 
@@ -1718,9 +2269,21 @@ export class BrowserNaraController {
           }
         } else {
           this.disconnectedAgentNetPeers.delete(normalizedSnap.deviceId);
+          // `AgentNetSocket.dialOnline()` emits synthetic offline presence after an initial dial
+          // timeout even while the peer remains online in the Agent-Net directory. Only tag the
+          // invalidation as `device-offline` when the peer is confirmed offline (or not routed on
+          // an online Agent-Net directory entry), so an initial dial failure is not misreported as
+          // an offline runner.
+          const isConfirmedOffline =
+            !this.agentNetSocket ||
+            this.agentNetRefused ||
+            !this.agentNetSocket.knowsPeer(normalizedSnap.deviceId) ||
+            routedOnLegacy ||
+            this.isAgentNetRosterConfirmedOffline(normalizedSnap.deviceId) ||
+            !this.agentNetSocket.supports?.(normalizedSnap.deviceId);
           this.invalidatePeerLink(normalizedSnap.deviceId, {
             preserveTopics: false,
-            closeReason: 'device-offline',
+            ...(isConfirmedOffline ? { closeReason: 'device-offline' } : {}),
           });
         }
       } else if (!normalizedSnap.remoteControlEnabled) {
@@ -1805,6 +2368,7 @@ export class BrowserNaraController {
     this.sessionLinks = sessionLinks;
     this.client = facade;
     facade.start();
+    ensureCompatLegacyWatched(routed.legacyConnection());
     this.installLifecycleListeners();
   }
 
@@ -2244,7 +2808,7 @@ export class BrowserNaraController {
       this.wasFrozen ||
       this.detectedSuspendWhileHidden ||
       suspendGapMs >= FOREGROUND_SUSPEND_RESTART_THRESHOLD_MS;
-    // Apply the 120s hidden-gap threshold only when THIS leader tab actually went hidden (where
+    // Apply the 90s hidden-gap threshold only when THIS leader tab actually went hidden (where
     // Chrome may throttle timers to 60s). If the leader stayed visible and another tab sent
     // `notifyForegroundResume()`, apply the 10s visible-tab stall threshold so sleep evidence is
     // not discarded when resetting `lastSuspendTickAt`.
@@ -2279,6 +2843,14 @@ export class BrowserNaraController {
 
     if (status === 'online') {
       if (observedSuspend) {
+        if (!confirmedOsSleep) {
+          // `recoverStaleOnlineConnections()` actively invalidates all peer links, replaces the
+          // Agent-Net relay uplink, and restarts the compatibility legacy connection. Advance
+          // `suspendWakeEpoch` (matching `handleVisibleSuspendWake`) so any pre-resume in-flight
+          // sync aborted by this teardown settles as `interruptedBySuspend` instead of emitting
+          // false `SYNC_OFFLINE`/`SYNC_LINK_CLOSED` errors and poisoning `runnerBackoff` for 15s.
+          this.suspendWakeEpoch += 1;
+        }
         this.lastForegroundRestartAt = now;
         this.lastForegroundResumeAt = now;
         this.log(
@@ -2401,14 +2973,20 @@ export class BrowserNaraController {
     });
   }
 
-  async stop(opts?: { preserveMediaCache?: boolean }): Promise<void> {
+  async stop(opts?: {
+    preserveMediaCache?: boolean;
+    preserveAgentNetRevokedIssue?: DeviceLinkConnectionIssue | null;
+  }): Promise<void> {
     this.startGeneration += 1;
     await this.stopInternal(true, opts);
   }
 
   private async stopInternal(
     emitStatus: boolean,
-    opts?: { preserveMediaCache?: boolean },
+    opts?: {
+      preserveMediaCache?: boolean;
+      preserveAgentNetRevokedIssue?: DeviceLinkConnectionIssue | null;
+    },
   ): Promise<void> {
     this.statusOnlineEpoch += 1;
     this.disposeLifecycleListeners();
@@ -2437,6 +3015,7 @@ export class BrowserNaraController {
     this.latestSeenAtByDevice.clear();
     this.partialV2Renames.clear();
     this.recentDeviceRenames.clear();
+    this.recentDeviceDeletes.clear();
     this.connectedAt.clear();
     this.peerConnectionId.clear();
     this.disconnectedAgentNetPeers.clear();
@@ -2448,6 +3027,7 @@ export class BrowserNaraController {
     this.previousAgentNetOnlinePeers.clear();
     this.authenticatedPeerAgentNetMode.clear();
     this.handingOffCompatLegacyToFallback = false;
+    this.stoppedLegacyForFallback = null;
     this.directoryDiscoveryInFlight = null;
     this.lastDirectorySuccessAt = 0;
     this.directorySnapshotSeq = 0;
@@ -2456,7 +3036,12 @@ export class BrowserNaraController {
     if (!opts?.preserveMediaCache) {
       sentMediaPreviewCache.clear();
       remoteMediaCache.clear();
+      remoteVideoCache.clear();
     }
+    this.filePeerCaps.clear();
+    this.filePeerCapsInFlight.clear();
+    this.filePeerQueues.clear();
+    this.mediaFetchRpcInFlight.clear();
     this.client?.stop();
     this.client = null;
     for (const waiters of [...this.peerLinkInvalidatedWaiters.values()]) {
@@ -2473,24 +3058,68 @@ export class BrowserNaraController {
     this.status = 'stopped';
     this.primaryEncrypted = false;
     this.issue = null;
+    this.legacyDeviceRemovedIssue = null;
+    this.missingSelfDeviceRemovedIssue = null;
+    this.agentNetRevokedIssue = opts?.preserveAgentNetRevokedIssue ?? null;
+    this.compatLegacyReachedOnline = false;
+    this.lastDeviceLinkSelfCheckSeq = 0;
     if (emitStatus) {
       this.emit({ type: 'status', data: this.getStatusSnapshot() });
+    }
+  }
+
+  private applyAgentNetDirectoryRevoked(startGen: number, selfListedInDeviceLink: boolean): void {
+    if (this.startGeneration !== startGen) return;
+    this.agentNetRefused = true;
+    const liveSocket = this.agentNetSocket;
+    const relayAlreadyActive =
+      !liveSocket && !this.primaryEncrypted && this.status === 'online';
+    const prev = this.effectiveIssue();
+    const nextDetail =
+      relayAlreadyActive && selfListedInDeviceLink
+        ? 'agent-net-rejoin-unavailable'
+        : 'agent-net-revoked';
+    this.agentNetRevokedIssue = {
+      kind: 'device-removed',
+      detail: nextDetail,
+      at: Date.now(),
+    };
+    const nextIssue = this.effectiveIssue();
+    if (
+      (nextIssue?.kind ?? null) !== (prev?.kind ?? null) ||
+      (nextIssue?.detail ?? null) !== (prev?.detail ?? null)
+    ) {
+      this.emit({ type: 'issue', data: nextIssue });
+    }
+    // Close any live revoked Agent-Net socket so RoutedDeviceLinkClient immediately
+    // falls back to the Device Link relay instead of continuing to route on the revoked socket.
+    if (liveSocket) {
+      this.agentNetSocket = null;
+      liveSocket.close(1006);
     }
   }
 
   async listDevices(): Promise<RunnerDevice[]> {
     const startGen = this.startGeneration;
     const directorySeq = ++this.directorySnapshotSeq;
+    // Check for any pending wake jump BEFORE capturing presence/online/connection epochs so a
+    // post-wake direct `listDevices()` call does not compare against pre-restart epochs.
+    const listSuspendEpoch = this.checkSuspendWake();
     const byId = new Map<string, RunnerDevice>();
     const freshDirectoryIds = new Set<string>();
     const selfId = this.auth.deviceId;
     const listEpoch = this.presenceEpoch;
     const listOnlineEpoch = this.statusOnlineEpoch;
+    const listConnEpoch = this.routedClient?.getConnectionEpoch?.() ?? null;
     const listPartialRenameEpoch = this.partialV2RenameEpoch;
     const listRenameEpoch = this.deviceRenameEpoch;
+    const listDeleteEpoch = this.deviceDeleteEpoch;
 
     // Fetch official Device-Link directory and Agent-Net signed directory in parallel
     // to avoid paying two sequential cross-border RTTs on every sync.
+    const compatLegacyOnlineBeforeFetch = this.compatLegacyReachedOnline;
+    const deviceLinkFallbackOnlineBeforeFetch =
+      this.status === 'online' && !this.primaryEncrypted && this.agentNetRefused;
     const agentNetDirectoryExpected = Boolean(this.agentNetApi && !this.agentNetRefused);
     const [dlResult, anResult] = await Promise.all([
       this.officialFetch<{
@@ -2514,14 +3143,50 @@ export class BrowserNaraController {
         }),
       agentNetDirectoryExpected
         ? this.agentNetApi!
-            .directory(AbortSignal.timeout(8_000))
-            .then((directory) => ({ ok: true as const, directory }))
+            .directory(AbortSignal.timeout(DIRECTORY_FETCH_TIMEOUT_MS))
+            .then((directory) => ({ ok: true as const, directory, revoked: false as const }))
             .catch((error) => {
-              this.log('warn', `拉取 Agent-Net 名册失败：${error instanceof Error ? error.message : String(error)}`);
-              return { ok: false as const, directory: [] };
+              const code =
+                error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+              const msg = error instanceof Error ? error.message : String(error);
+              // Only explicit `DEVICE_REVOKED` confirms revocation on `/directory`; other 401s
+              // (such as `CERTIFICATE_INVALID` on an expired cert or `PROOF_INVALID`) and
+              // transport errors must not mark a still-registered browser as removed.
+              const revoked = code === 'DEVICE_REVOKED' || /\bDEVICE_REVOKED\b/.test(msg);
+              this.log('warn', `拉取 Agent-Net 名册失败：${msg}`);
+              return { ok: false as const, directory: [], revoked };
             })
-        : Promise.resolve({ ok: false as const, directory: [] }),
+        : Promise.resolve({ ok: false as const, directory: [], revoked: false as const }),
     ]);
+
+    // Check for OS/browser sleep immediately after the directory fetches settle, BEFORE mutating
+    // non-revocation issue state, peer caches, `lastDirectorySnapshot`, or emitting `devices`.
+    // Still honor explicit Agent-Net `DEVICE_REVOKED` so a revoked socket never keeps routing.
+    if (this.checkSuspendWake() !== listSuspendEpoch) {
+      if (anResult.revoked) {
+        const selfListed =
+          dlResult.ok && dlResult.devices.some((d) => Boolean(d?.deviceId && d.deviceId === selfId));
+        this.applyAgentNetDirectoryRevoked(startGen, selfListed);
+      }
+      const preserved = this.lastDirectorySnapshot
+        ? this.reconcileDevicesWithLivePresence(
+            this.lastDirectorySnapshot.runners,
+            this.lastDirectorySnapshot.presenceEpoch,
+          )
+        : [];
+      return attachDeviceListSnapshotMeta(preserved, {
+        seq: directorySeq,
+        directoryConfirmed: false,
+        allDirectoriesConfirmed: false,
+        presenceEpoch: this.presenceEpoch,
+        interruptedBySuspend: true,
+      });
+    }
+
+    // A directory read that began before a delete must not bring the deleted device back,
+    // neither into the roster nor into peer caches such as Agent-Net certificates.
+    const deletedSinceListStart = (deviceId: string): boolean =>
+      (this.recentDeviceDeletes.get(deviceId) ?? 0) > listDeleteEpoch;
 
     const directoryConfirmed = dlResult.ok || anResult.ok;
     const allDirectoriesConfirmed = dlResult.ok && (!agentNetDirectoryExpected || anResult.ok);
@@ -2530,9 +3195,12 @@ export class BrowserNaraController {
 
     // 1. Official Device-Link directory
     const legacyNameMetaById = new Map<string, { name: string; selfName?: string | null }>();
+    let selfListedInDeviceLink = false;
     if (dlResult.ok) {
       for (const d of dlResult.devices) {
         if (!d?.deviceId) continue;
+        if (deletedSinceListStart(d.deviceId)) continue;
+        if (d.deviceId === selfId) selfListedInDeviceLink = true;
         freshDirectoryIds.add(d.deviceId);
         const online = Boolean(d.online);
         const name = d.name || d.deviceName || d.selfName || d.deviceId.slice(0, 8);
@@ -2556,13 +3224,55 @@ export class BrowserNaraController {
           isSelf: d.deviceId === selfId,
         });
       }
+      if (
+        this.startGeneration === startGen &&
+        this.statusOnlineEpoch === listOnlineEpoch &&
+        directorySeq >= this.lastDeviceLinkSelfCheckSeq &&
+        (listConnEpoch === null || this.routedClient?.getConnectionEpoch?.() === listConnEpoch)
+      ) {
+        this.lastDeviceLinkSelfCheckSeq = directorySeq;
+        const prevKind = this.effectiveIssue()?.kind ?? null;
+        if (selfListedInDeviceLink) {
+          if (this.missingSelfDeviceRemovedIssue !== null) {
+            this.missingSelfDeviceRemovedIssue = null;
+            const nextIssue = this.effectiveIssue();
+            if ((nextIssue?.kind ?? null) !== prevKind) {
+              this.emit({ type: 'issue', data: nextIssue });
+            }
+          }
+        } else if (
+          this.status === 'online' &&
+          ((compatLegacyOnlineBeforeFetch && this.primaryEncrypted && !this.agentNetRefused) ||
+            (deviceLinkFallbackOnlineBeforeFetch && !this.primaryEncrypted && this.agentNetRefused))
+        ) {
+          if (this.missingSelfDeviceRemovedIssue === null) {
+            this.missingSelfDeviceRemovedIssue = {
+              kind: 'device-removed',
+              detail: 'missing-from-device-list',
+              at: Date.now(),
+            };
+            this.log(
+              'warn',
+              'This browser device is absent from the official Device Link device list; peers will reject Agent-Net handshakes until rejoined',
+            );
+            const nextIssue = this.effectiveIssue();
+            if ((nextIssue?.kind ?? null) !== prevKind) {
+              this.emit({ type: 'issue', data: nextIssue });
+            }
+          }
+        }
+      }
     }
 
     // 2. Agent-Net signed directory (authoritative for encrypted-only devices)
+    if (anResult.revoked) {
+      this.applyAgentNetDirectoryRevoked(startGen, dlResult.ok && selfListedInDeviceLink);
+    }
     if (anResult.ok) {
       this.lastDirectorySuccessAt = Date.now();
       for (const entry of anResult.directory) {
         const id = entry.certificate.deviceId;
+        if (deletedSinceListStart(id)) continue;
         this.knownAgentNetPeers.set(id, entry.certificate);
         freshDirectoryIds.add(id);
         const existing = byId.get(id);
@@ -2647,6 +3357,12 @@ export class BrowserNaraController {
       }
     }
 
+    if (this.deviceDeleteEpoch !== listDeleteEpoch) {
+      for (const id of byId.keys()) {
+        if (deletedSinceListStart(id)) byId.delete(id);
+      }
+    }
+
     const devices = [...byId.values()]
       .filter((d) => !d.isSelf)
       .sort(
@@ -2669,6 +3385,7 @@ export class BrowserNaraController {
           directoryConfirmed,
           directoryComplete: allDirectoriesConfirmed,
           presenceEpoch: snapshotPresenceEpoch,
+          suspendWakeEpoch: listSuspendEpoch,
         };
       } else {
         this.lastDirectorySnapshot = null;
@@ -2685,6 +3402,7 @@ export class BrowserNaraController {
       });
     }
     return attachDeviceListSnapshotMeta(devices, {
+      seq: directorySeq,
       directoryConfirmed,
       allDirectoriesConfirmed,
       presenceEpoch: snapshotPresenceEpoch,
@@ -2761,7 +3479,7 @@ export class BrowserNaraController {
     }
 
     let v2Updated = false;
-    const directory = await api.directory(AbortSignal.timeout(8_000));
+    const directory = await api.directory(AbortSignal.timeout(DIRECTORY_FETCH_TIMEOUT_MS));
     assertCurrent();
     if (directory.some((entry) => entry.certificate.deviceId === id)) {
       try {
@@ -2857,6 +3575,121 @@ export class BrowserNaraController {
     }
 
     return { deviceId: id, name: resolvedName };
+  }
+
+  /**
+   * Removes an offline device from the account. Device Link and Agent-Net keep separate records, so
+   * this follows the desktop order: Device Link first (it refuses online devices with 409), then the
+   * verified Agent-Net member. An Agent-Net-only device is removed when Device Link reports 404.
+   */
+  async deleteDevice(
+    deviceId: string,
+    assertExternalCurrent?: () => void,
+  ): Promise<{ deviceId: string; deleted: boolean }> {
+    const id = deviceId.trim();
+    if (!id) throw Object.assign(new Error('deviceId is required'), { code: 'INVALID_PARAMS' });
+    const startGen = this.startGeneration;
+    const startRegion = this.auth.getRegion();
+    const startUserId = this.auth.getUserId();
+    const assertAccountCurrent = () => {
+      assertExternalCurrent?.();
+      if (this.auth.getRegion() !== startRegion || this.auth.getUserId() !== startUserId) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+    const assertCurrent = () => {
+      assertAccountCurrent();
+      if (this.startGeneration !== startGen) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+
+    assertCurrent();
+    // Without a verified Agent-Net directory the device's encrypted membership could outlive the
+    // Device Link row, so stop before mutating anything.
+    let api = this.agentNetApi;
+    if (!api) {
+      if (this.agentNetRefused || !startUserId) {
+        throw Object.assign(new Error('Agent-Net is unavailable'), { code: 'AGENT_NET_UNAVAILABLE' });
+      }
+      try {
+        const member = await this.ensureAgentNetMemberSingleFlight(startRegion, startUserId, startGen);
+        assertCurrent();
+        api = member.api;
+      } catch (error) {
+        assertCurrent();
+        throw Object.assign(new Error('Agent-Net is unavailable'), {
+          code: 'AGENT_NET_UNAVAILABLE',
+          cause: error,
+        });
+      }
+    }
+    const directory = await api.directory(AbortSignal.timeout(DIRECTORY_FETCH_TIMEOUT_MS));
+    assertCurrent();
+    const member = directory.find((entry) => entry.certificate.deviceId === id);
+    // Agent-Net removal revokes and disconnects even a connected peer, so a device that came
+    // back online after its card rendered offline must be refused before either delete.
+    if (member?.online) throw Object.assign(new Error('Device is online'), { code: 'DEVICE_ONLINE' });
+    let deleteEncryptedMember = Boolean(member);
+    const agentNet = api;
+    const deleteAgentNetMember = async (): Promise<{ deviceId?: string; deleted?: boolean } | null> => {
+      const removed = (await agentNet.request('DELETE', `/devices/${encodeURIComponent(id)}`)) as {
+        deviceId?: string;
+        deleted?: boolean;
+      } | null;
+      assertAccountCurrent();
+      return removed;
+    };
+
+    let result: { deviceId?: string; deleted?: boolean } | null;
+    try {
+      result = await this.officialFetch<{ deviceId?: string; deleted?: boolean }>(
+        'device-link',
+        `/api/device-link/devices/${encodeURIComponent(id)}`,
+        { method: 'DELETE', assertCurrent },
+      );
+      assertAccountCurrent();
+    } catch (error) {
+      assertAccountCurrent();
+      const status = error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+      const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+      if (status === 409) {
+        throw Object.assign(new Error('Device is online'), { code: 'DEVICE_ONLINE', cause: error });
+      }
+      // Agent-Net enrollment does not require a Device Link row: only its explicit absence lets the
+      // verified Agent-Net member go on its own. Denials and outages stop before revocation.
+      if (status !== 404 || code !== 'NOT_FOUND') throw error;
+      // Absent from both directories: an earlier attempt already finished (e.g. its response was
+      // lost), so only the local cleanup below is left.
+      result = deleteEncryptedMember ? await deleteAgentNetMember() : { deviceId: id, deleted: true };
+      deleteEncryptedMember = false;
+    }
+    const deleted = result?.deleted === true && (result.deviceId ?? id) === id;
+    if (!deleted) return { deviceId: id, deleted: false };
+    if (deleteEncryptedMember) {
+      try {
+        await deleteAgentNetMember();
+      } catch (error) {
+        // Device Link already removed it; retrying finds Device Link at 404 and finishes Agent-Net.
+        throw Object.assign(new Error('Device removed from Device Link, but Agent-Net removal failed'), {
+          code: 'DELETE_PARTIAL',
+          cause: error,
+        });
+      }
+    }
+
+    this.recentDeviceDeletes.set(id, ++this.deviceDeleteEpoch);
+    this.partialV2Renames.delete(id);
+    this.recentDeviceRenames.delete(id);
+    this.presenceById.delete(id);
+    this.knownAgentNetPeers.delete(id);
+    if (this.lastDirectorySnapshot) {
+      this.lastDirectorySnapshot.runners = this.lastDirectorySnapshot.runners.filter(
+        (runner) => runner.deviceId !== id,
+      );
+    }
+    await this.closeDevice(id);
+    return { deviceId: id, deleted: true };
   }
 
   private requireClient(): PeerLinks {
@@ -2978,23 +3811,52 @@ export class BrowserNaraController {
 
     let work!: Promise<LinkAcceptPayload>;
     work = (async () => {
-      if (this.agentNetSocket && !this.agentNetRefused) {
-        await this.agentNetSocket.connectSession?.(deviceId)?.catch(() => false);
-      }
-      if (!isCurrentAttempt()) {
-        throw Object.assign(new Error('Control link attempt superseded or closed'), {
-          code: 'LINK_NOT_OPEN',
-        });
-      }
-      let postCommitInvalidatedReason: string | undefined;
-      const onPostCommitInvalidated = (reason?: string) => {
-        if (!isCurrentAttempt() && reason !== undefined && postCommitInvalidatedReason === undefined) {
-          postCommitInvalidatedReason = reason;
+      let invalidatedReason: string | undefined;
+      let resolveAttemptInvalidated!: () => void;
+      const attemptInvalidated = new Promise<void>((resolve) => {
+        resolveAttemptInvalidated = resolve;
+      });
+      const onInvalidated = (reason?: string) => {
+        if (!isCurrentAttempt()) {
+          if (reason !== undefined && invalidatedReason === undefined) {
+            invalidatedReason = reason;
+          }
+          resolveAttemptInvalidated();
         }
       };
-      this.watchPeerLinkInvalidated(deviceId, onPostCommitInvalidated, true);
+      const makeInvalidatedError = () => {
+        if (invalidatedReason === 'revoked') {
+          return Object.assign(new Error('Access revoked by target device'), {
+            code: 'ACCESS_REVOKED',
+          });
+        }
+        if (invalidatedReason === 'device-offline') {
+          return Object.assign(new Error('Target device is offline'), {
+            code: 'DEVICE_OFFLINE',
+          });
+        }
+        return Object.assign(new Error('Control link attempt superseded or closed'), {
+          code: 'LINK_NOT_OPEN',
+        });
+      };
+      const totalMonotonicDeadline = performance.now() + LINK_OPEN_BUDGET_MS;
+      const totalWallDeadline = Date.now() + LINK_OPEN_BUDGET_MS;
+      this.watchPeerLinkInvalidated(deviceId, onInvalidated, true);
       let accepted: LinkAcceptPayload;
       try {
+        const initialDial = this.awaitAgentNetConnectSessionWithinBudget(
+          deviceId,
+          totalMonotonicDeadline,
+          totalWallDeadline,
+          attemptInvalidated,
+          isCurrentAttempt,
+        );
+        if (initialDial) {
+          await initialDial;
+        }
+        if (!isCurrentAttempt()) {
+          throw makeInvalidatedError();
+        }
         accepted = await this.openLinkWaitingForReconnect(
           client,
           deviceId,
@@ -3002,9 +3864,21 @@ export class BrowserNaraController {
           undoStrayOpen,
           onSessionTried,
           commitAccepted,
+          totalMonotonicDeadline,
+          totalWallDeadline,
+          attemptInvalidated,
         );
+      } catch (err) {
+        const errCode = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+        if (
+          !isCurrentAttempt() &&
+          (errCode === 'LINK_NOT_OPEN' || errCode === 'INVOKE_TIMEOUT' || errCode === 'NOT_CONNECTED')
+        ) {
+          throw makeInvalidatedError();
+        }
+        throw err;
       } finally {
-        this.watchPeerLinkInvalidated(deviceId, onPostCommitInvalidated, false);
+        this.watchPeerLinkInvalidated(deviceId, onInvalidated, false);
       }
       if (!isCurrentAttempt()) {
         // If this attempt ran through routeSessionPeers.sessionWait or committed just before
@@ -3013,19 +3887,7 @@ export class BrowserNaraController {
         if (!committed) {
           undoStrayOpen();
         }
-        if (postCommitInvalidatedReason === 'revoked') {
-          throw Object.assign(new Error('Access revoked by target device'), {
-            code: 'ACCESS_REVOKED',
-          });
-        }
-        if (postCommitInvalidatedReason === 'device-offline') {
-          throw Object.assign(new Error('Target device is offline'), {
-            code: 'DEVICE_OFFLINE',
-          });
-        }
-        throw Object.assign(new Error('Control link attempt superseded or closed'), {
-          code: 'LINK_NOT_OPEN',
-        });
+        throw makeInvalidatedError();
       }
       if (!committed) {
         commitAccepted(accepted);
@@ -3136,10 +3998,11 @@ export class BrowserNaraController {
     undoStrayOpen?: () => void,
     onSessionTried?: (session: unknown) => void,
     commitAccepted?: (accepted: LinkAcceptPayload) => void,
+    budgetMs = LINK_OPEN_BUDGET_MS,
   ): Promise<LinkAcceptPayload> {
-    const payload = this.buildLinkOpenPayload(deviceId);
-    const monotonicDeadline = performance.now() + LINK_OPEN_BUDGET_MS;
-    const wallDeadline = Date.now() + LINK_OPEN_BUDGET_MS;
+    const effectiveBudgetMs = Math.max(1, Math.min(LINK_OPEN_BUDGET_MS, budgetMs));
+    const monotonicDeadline = performance.now() + effectiveBudgetMs;
+    const wallDeadline = Date.now() + effectiveBudgetMs;
     const remainingBudgetMs = (): number =>
       Math.min(monotonicDeadline - performance.now(), wallDeadline - Date.now());
     let attemptAborted = false;
@@ -3154,7 +4017,6 @@ export class BrowserNaraController {
       onSessionTried,
     };
     this.openLinkAttempts.set(deviceId, attemptMeta);
-    this.openLinkAttemptByPayload.set(payload, attemptMeta);
     let acceptedEntry: { accepted: LinkAcceptPayload; isLive: () => boolean } | null = null;
     const takeLiveAccepted = (): LinkAcceptPayload | null => {
       if (!acceptedEntry) return null;
@@ -3186,15 +4048,20 @@ export class BrowserNaraController {
         resolve(entry);
       }
     };
+    let anyLinkOpenDispatched = false;
+    const makeBudgetExpiredError = () =>
+      anyLinkOpenDispatched
+        ? Object.assign(new Error('Control link open timed out'), {
+            code: 'INVOKE_TIMEOUT',
+          })
+        : Object.assign(new Error('not connected to relay'), {
+            code: 'NOT_CONNECTED',
+          });
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const deadlineExceeded = new Promise<never>((_resolve, reject) => {
       deadlineTimer = setTimeout(() => {
-        reject(
-          Object.assign(new Error('Control link open timed out'), {
-            code: 'INVOKE_TIMEOUT',
-          }),
-        );
-      }, LINK_OPEN_BUDGET_MS);
+        reject(makeBudgetExpiredError());
+      }, effectiveBudgetMs);
     });
     deadlineExceeded.catch(() => undefined);
     // Track the exact Agent-Net carrier onto which this attempt actually writes its `link-open`.
@@ -3260,19 +4127,27 @@ export class BrowserNaraController {
     let directoryOfflineSeq = directoryConfirmedOffline
       ? (this.peerDirectoryOfflineSeq.get(deviceId) ?? this.lastAgentNetDirectorySeq)
       : 0;
-    const directoryOfflineResolvers = new Set<() => void>();
+    const directoryOfflineResolvers = new Set<{ minOfflineSeq: number; resolve: () => void }>();
     const hasLiveNonSharedRelayPath = (): boolean => this.hasLiveNonSharedRelayPath(deviceId);
-    const makeDirectoryOfflinePromise = (): Promise<void> => {
-      if (directoryConfirmedOffline && !hasLiveNonSharedRelayPath()) return Promise.resolve();
+    const makeDirectoryOfflinePromise = (minOfflineSeq = 0): Promise<void> => {
+      if (
+        directoryConfirmedOffline &&
+        directoryOfflineSeq > minOfflineSeq &&
+        !hasLiveNonSharedRelayPath()
+      ) {
+        return Promise.resolve();
+      }
       return new Promise<void>((resolve) => {
-        directoryOfflineResolvers.add(resolve);
+        directoryOfflineResolvers.add({ minOfflineSeq, resolve });
       });
     };
     const notifyDirectoryOfflineIfApplicable = () => {
       if (directoryConfirmedOffline && !hasLiveNonSharedRelayPath()) {
-        for (const resolve of [...directoryOfflineResolvers]) {
-          directoryOfflineResolvers.delete(resolve);
-          resolve();
+        for (const entry of [...directoryOfflineResolvers]) {
+          if (directoryOfflineSeq > entry.minOfflineSeq) {
+            directoryOfflineResolvers.delete(entry);
+            entry.resolve();
+          }
         }
       }
     };
@@ -3550,9 +4425,7 @@ export class BrowserNaraController {
         }
         const remainingBeforeSendMs = remainingBudgetMs();
         if (remainingBeforeSendMs <= 0) {
-          throw Object.assign(new Error('Control link open timed out'), {
-            code: 'INVOKE_TIMEOUT',
-          });
+          throw makeBudgetExpiredError();
         }
         let attemptWroteToAgentNet = false;
         let writtenConnectionId: number | undefined;
@@ -3568,6 +4441,68 @@ export class BrowserNaraController {
                 (this.routedClient.getReliableSendQueueDepth(deviceId) === 0 &&
                   !this.routedClient.hasPendingRequestsTo(deviceId)))),
         );
+        const attemptPayload = this.buildLinkOpenPayload(deviceId);
+        let dispatchActive = true;
+        let activeFallbackCarrier: {
+          closeLink: RoutedDeviceLinkClient['closeLink'];
+          isBusyForPeer: (peer: string) => boolean;
+        } | null = null;
+        const primaryDirectCarrier: {
+          closeLink: RoutedDeviceLinkClient['closeLink'];
+          isBusyForPeer: (peer: string) => boolean;
+        } | null = this.routedClient
+          ? {
+              closeLink: (dst, reason, dir) =>
+                DeviceLinkClient.prototype.closeLink.call(this.routedClient!, dst, reason, dir),
+              isBusyForPeer: (peer) =>
+                DeviceLinkClient.prototype.getReliableSendQueueDepth.call(
+                  this.routedClient!,
+                  peer,
+                ) > 0 ||
+                DeviceLinkClient.prototype.hasPendingRequestsTo.call(this.routedClient!, peer),
+            }
+          : null;
+        const isFallbackCarrierBusy = (): boolean =>
+          (activeFallbackCarrier ?? primaryDirectCarrier)?.isBusyForPeer(deviceId) ?? false;
+        const retireFallbackHandshake = () => {
+          this.remoteDisabledClosedPeers.add(deviceId);
+          const carrier = activeFallbackCarrier ?? primaryDirectCarrier ?? client;
+          this.closeLinkWithoutAgentNetDial(carrier, deviceId, 'transport-timeout');
+        };
+        let routedToSession = willRouteToSession;
+        let activeAttemptSession: unknown = willRouteToSession ? sessionBeforeAttempt : null;
+        let activeAttemptSessionAttachedSeq = willRouteToSession
+          ? (this.peerSessionAttachedSeq.get(deviceId) ?? 0)
+          : 0;
+        let onDispatchSessionSelected: ((session: unknown) => void) | null = (
+          selectedSession: unknown,
+        ) => {
+          routedToSession = true;
+          activeAttemptSession = selectedSession;
+          activeAttemptSessionAttachedSeq = this.peerSessionAttachedSeq.get(deviceId) ?? 0;
+        };
+        const dispatchMeta = {
+          remainingBudgetMs,
+          isCurrentAttempt: () => isAttemptActive() && dispatchActive,
+          isInSessionRecovery: () => sessionDropRetries > 0 || lastAttemptUsedAgentNetSession,
+          onSessionTried: (session: unknown) => {
+            if (!dispatchActive) return;
+            onSessionTried?.(session);
+            onDispatchSessionSelected?.(session);
+          },
+          onFallbackCarrierUsed: (carrier: {
+            closeLink: RoutedDeviceLinkClient['closeLink'];
+            isBusyForPeer: (peer: string) => boolean;
+          }) => {
+            if (dispatchActive) {
+              activeFallbackCarrier = carrier;
+            }
+          },
+        };
+        // Bind carrier/session callbacks strictly to this dispatch's payload object (WeakMap entry
+        // stays retained with `dispatchActive=false` after this dispatch unwinds so a late callback
+        // from an earlier `openOnPrimary` never falls back to a newer dispatch's metadata).
+        this.openLinkAttemptByPayload.set(attemptPayload, dispatchMeta);
         const isAttemptCarrierStillLive = (): boolean => {
           if (attemptReplaced) return false;
           if (
@@ -3576,10 +4511,10 @@ export class BrowserNaraController {
           ) {
             return false;
           }
-          if (willRouteToSession) {
+          if (routedToSession) {
             return (
-              sessionBeforeAttempt !== null &&
-              this.agentNetSocket?.session?.(deviceId) === sessionBeforeAttempt &&
+              activeAttemptSession !== null &&
+              this.agentNetSocket?.session?.(deviceId) === activeAttemptSession &&
               Boolean(this.sessionLinks?.isLinkReady(deviceId))
             );
           }
@@ -3630,13 +4565,15 @@ export class BrowserNaraController {
         this.watchLinkOpenConnection(deviceId, watcher, true);
         let stopWatchingFallbackDisconnect: () => void = () => undefined;
         let stopWatchingFallbackSessionReady: () => void = () => undefined;
+        let disarmAttemptDirectoryOffline: () => void = () => undefined;
         let attempt!: Promise<LinkAcceptPayload>;
         try {
           dispatched = true;
+          anyLinkOpenDispatched = true;
           if (willRouteToSession && sessionBeforeAttempt !== null) {
-            onSessionTried?.(sessionBeforeAttempt);
+            dispatchMeta.onSessionTried(sessionBeforeAttempt);
           }
-          attempt = client.openLink(deviceId, payload, remainingBeforeSendMs);
+          attempt = client.openLink(deviceId, attemptPayload, remainingBeforeSendMs);
           // Keep in-flight attempts on a still-current carrier eligible if a delayed accept
           // arrives after a transient reset, but validate `peerConnectionId` (and session identity
           // for Agent-Net session opens) on settlement so a buffered accept from a dropped/replaced
@@ -3708,10 +4645,7 @@ export class BrowserNaraController {
                 new Promise<{ kind: 'session-ready' }>((resolve) => {
                   const checkSessionReady = () => {
                     const canPromoteToSession =
-                      Boolean(this.sessionLinks?.available(deviceId)) &&
-                      (!this.routedClient ||
-                        (this.routedClient.getReliableSendQueueDepth(deviceId) === 0 &&
-                          !this.routedClient.hasPendingRequestsTo(deviceId)));
+                      Boolean(this.sessionLinks?.available(deviceId)) && !isFallbackCarrierBusy();
                     if (canPromoteToSession) {
                       this.watchAgentNetPeerReady(deviceId, checkSessionReady, false);
                       stopWatchingFallbackSessionReady = () => undefined;
@@ -3725,6 +4659,55 @@ export class BrowserNaraController {
                 }),
               );
             }
+            const makeAttemptDirectoryOfflinePromise = (): Promise<void> => {
+              disarmAttemptDirectoryOffline();
+              const arm = (minOfflineSeq: number, resolve: () => void) => {
+                if (
+                  directoryConfirmedOffline &&
+                  directoryOfflineSeq > minOfflineSeq &&
+                  !hasLiveNonSharedRelayPath()
+                ) {
+                  resolve();
+                  return;
+                }
+                const entry = { minOfflineSeq, resolve };
+                directoryOfflineResolvers.add(entry);
+                disarmAttemptDirectoryOffline = () => {
+                  directoryOfflineResolvers.delete(entry);
+                  disarmAttemptDirectoryOffline = () => undefined;
+                };
+              };
+              return new Promise<void>((resolve) => {
+                if (routedToSession) {
+                  arm(activeAttemptSessionAttachedSeq, resolve);
+                } else {
+                  const prevOnSelected = onDispatchSessionSelected;
+                  let sessionEntryDisarm: (() => void) | null = null;
+                  if (inSessionRecovery) {
+                    // During recovery raw fallback, watch any offline roster update immediately;
+                    // if `openOnPrimary` or `sessionWait` later selects a fresher session, re-arm
+                    // against that session's attach seq so an older offline snapshot cannot abort it.
+                    arm(0, resolve);
+                    sessionEntryDisarm = disarmAttemptDirectoryOffline;
+                  }
+                  onDispatchSessionSelected = (selectedSession: unknown) => {
+                    onDispatchSessionSelected = prevOnSelected;
+                    prevOnSelected?.(selectedSession);
+                    sessionEntryDisarm?.();
+                    sessionEntryDisarm = null;
+                    arm(activeAttemptSessionAttachedSeq, resolve);
+                  };
+                  const currentDisarm = disarmAttemptDirectoryOffline;
+                  disarmAttemptDirectoryOffline = () => {
+                    onDispatchSessionSelected = prevOnSelected;
+                    sessionEntryDisarm?.();
+                    sessionEntryDisarm = null;
+                    currentDisarm();
+                    disarmAttemptDirectoryOffline = () => undefined;
+                  };
+                }
+              });
+            };
             for (;;) {
               const racers: Promise<AttemptOutcome>[] = [
                 makeAnyAcceptedPromise().then((entry) => ({
@@ -3736,15 +4719,18 @@ export class BrowserNaraController {
                 retryOutcome,
                 invalidatedOutcome,
                 deadlineExceeded,
+                makeAttemptDirectoryOfflinePromise().then(() => ({
+                  kind: 'directory-offline' as const,
+                })),
               ];
               if (inSessionRecovery) {
                 racers.push(
                   makeRemoteDisabledPromise().then(() => ({ kind: 'remote-disabled' as const })),
-                  makeDirectoryOfflinePromise().then(() => ({ kind: 'directory-offline' as const })),
                   ...fallbackRacers,
                 );
               }
               outcome = await Promise.race(racers);
+              disarmAttemptDirectoryOffline();
               if (outcome.kind === 'remote-disabled') {
                 if (!isCurrentAttempt()) {
                   throw makeInvalidatedError();
@@ -3760,9 +4746,16 @@ export class BrowserNaraController {
                 if (!isCurrentAttempt()) {
                   throw makeInvalidatedError();
                 }
-                if (!directoryConfirmedOffline || hasLiveNonSharedRelayPath()) {
-                  // Stale offline roster notification (already online again or on direct/TURN):
-                  // keep awaiting the still-live handshake without duplicating it.
+                const minOfflineSeq = routedToSession ? activeAttemptSessionAttachedSeq : 0;
+                if (
+                  (!inSessionRecovery && !routedToSession) ||
+                  !directoryConfirmedOffline ||
+                  directoryOfflineSeq <= minOfflineSeq ||
+                  hasLiveNonSharedRelayPath()
+                ) {
+                  // Stale offline roster notification (already online again, older than this
+                  // session, or on direct/TURN): keep awaiting the still-live handshake without
+                  // duplicating it.
                   continue;
                 }
               }
@@ -3773,7 +4766,7 @@ export class BrowserNaraController {
                 return finishAccepted(outcome.accepted);
               }
               acceptedEntry = null;
-              if (willRouteToSession || Boolean(this.sessionLinks?.knowsOutbound(deviceId))) {
+              if (routedToSession || Boolean(this.sessionLinks?.knowsOutbound(deviceId))) {
                 throw Object.assign(new Error('Agent-Net session dropped during link-open'), {
                   code: 'DEVICE_OFFLINE',
                 });
@@ -3799,7 +4792,7 @@ export class BrowserNaraController {
                 ? (attemptError as { code?: unknown }).code
                 : undefined;
             const usedAgentNetSession =
-              willRouteToSession || Boolean(this.sessionLinks?.knowsOutbound(deviceId));
+              routedToSession || Boolean(this.sessionLinks?.knowsOutbound(deviceId));
             const legacy = this.routedClient?.legacyConnection?.() ?? null;
             const routedOnLegacy = Boolean(
               legacy && this.routedClient?.connectionFor(deviceId) === legacy,
@@ -3809,7 +4802,7 @@ export class BrowserNaraController {
             const sessionAttachedSeq = this.peerSessionAttachedSeq.get(deviceId) ?? 0;
             const hasLiveReplacementSession =
               currentSession !== null &&
-              currentSession !== sessionBeforeAttempt &&
+              currentSession !== activeAttemptSession &&
               Boolean(this.sessionLinks?.available(deviceId)) &&
               (!directoryConfirmedOffline || sessionAttachedSeq > directoryOfflineSeq);
             const hasLiveReplacement =
@@ -3851,7 +4844,7 @@ export class BrowserNaraController {
             const waitStartedAt = performance.now();
             const recovery = await this.waitForAgentNetSessionRecovery(
               deviceId,
-              sessionBeforeAttempt,
+              activeAttemptSession,
               connectionIdBeforeAttempt,
               isCurrentAttempt,
               () => directoryConfirmedOffline,
@@ -3901,9 +4894,43 @@ export class BrowserNaraController {
             if (!isCurrentAttempt()) {
               throw makeInvalidatedError();
             }
+            const currentSession = this.agentNetSocket?.session?.(deviceId) ?? null;
+            const currentSessionAttachedSeq = this.peerSessionAttachedSeq.get(deviceId) ?? 0;
+            const hasFresherReplacementSession =
+              currentSession !== null &&
+              currentSession !== activeAttemptSession &&
+              Boolean(this.sessionLinks?.available(deviceId)) &&
+              currentSessionAttachedSeq > directoryOfflineSeq;
+            const fallbackCarrierBusy = !routedToSession && isFallbackCarrierBusy();
+            if (
+              hasFresherReplacementSession &&
+              sessionDropRetries < MAX_AGENT_NET_SESSION_DROP_RETRIES &&
+              !fallbackCarrierBusy
+            ) {
+              if (!routedToSession) {
+                // Retire any idle in-flight raw Device-Link fallback handshake on its originating
+                // carrier before opening on the newer session so a late raw accept or
+                // `LINK_OPEN_LOST` resend cannot leave two concurrent handshakes for the peer.
+                retireFallbackHandshake();
+              }
+              directoryConfirmedOffline = false;
+              lastAttemptUsedAgentNetSession = true;
+              sessionDropRetries += 1;
+              continue;
+            }
             if (attemptWroteToAgentNet || !this.sessionLinks?.hasPendingRequestsTo(deviceId)) {
-              this.remoteDisabledClosedPeers.add(deviceId);
-              this.closeLinkWithoutAgentNetDial(client, deviceId, 'transport-timeout');
+              if (!routedToSession) {
+                if (!fallbackCarrierBusy) {
+                  retireFallbackHandshake();
+                }
+              } else if (currentSession === activeAttemptSession) {
+                this.remoteDisabledClosedPeers.add(deviceId);
+                this.closeLinkWithoutAgentNetDial(
+                  this.sessionLinks ?? client,
+                  deviceId,
+                  'transport-timeout',
+                );
+              }
             } else {
               // Preserve AgentNetSessionLinks's pending-write recovery state (skip closeLink,
               // which sets outboundClosed=true), but bump the offer key-order revision so a
@@ -3937,21 +4964,16 @@ export class BrowserNaraController {
               throw makeInvalidatedError();
             }
             // A replacement Agent-Net session finished negotiating while the raw fallback open
-            // was still unanswered: cancel the raw fallback handshake and open on the session
-            // within the existing deadline.
-            this.remoteDisabledClosedPeers.add(deviceId);
-            this.closeLinkWithoutAgentNetDial(
-              this.routedClient ?? client,
-              deviceId,
-              'transport-timeout',
-            );
+            // was still unanswered: cancel the raw fallback handshake on its originating carrier
+            // and open on the session within the existing deadline.
+            retireFallbackHandshake();
             continue;
           }
           if (outcome.kind === 'invalidated' || !isCurrentAttempt()) {
             attemptAborted = true;
             throw makeInvalidatedError();
           }
-          if (willRouteToSession || Boolean(this.sessionLinks?.knowsOutbound(deviceId))) {
+          if (routedToSession || Boolean(this.sessionLinks?.knowsOutbound(deviceId))) {
             lastAttemptUsedAgentNetSession = true;
           }
           const remainingMs = remainingBudgetMs();
@@ -3978,6 +5000,9 @@ export class BrowserNaraController {
               : `Re-sending link-open to ${deviceId.slice(0, 8)}… after transient peer reset`,
           );
         } finally {
+          dispatchActive = false;
+          disarmAttemptDirectoryOffline();
+          onDispatchSessionSelected = null;
           stopWatchingFallbackDisconnect();
           stopWatchingFallbackDisconnect = () => undefined;
           stopWatchingFallbackSessionReady();
@@ -4210,14 +5235,22 @@ export class BrowserNaraController {
           : null;
     const rawLegacy = this.routedClient?.legacyConnection?.() ?? null;
     const legacy = rawLegacy && rawLegacy.getStatus() !== 'stopped' ? rawLegacy : null;
-    const willProbeLegacy = Boolean(
-      legacy &&
-        (anSocket
-          ? anSocket.knowsPeer?.(deviceId) && !anSocket.supports?.(deviceId)
-          : this.isKnownAgentNetPeer(deviceId) && !this.previousAgentNetOnlinePeers.has(deviceId)),
+    const legacyStoppedForFallback = Boolean(
+      rawLegacy && !legacy && this.stoppedLegacyForFallback === rawLegacy,
     );
+    const matchesLegacyProbe = Boolean(
+      anSocket
+        ? anSocket.knowsPeer?.(deviceId) && !anSocket.supports?.(deviceId)
+        : this.isKnownAgentNetPeer(deviceId) && !this.previousAgentNetOnlinePeers.has(deviceId),
+    );
+    if (rawLegacy && !legacy && !legacyStoppedForFallback && matchesLegacyProbe) {
+      return { kind: 'unavailable' };
+    }
+    const willProbeLegacy = Boolean(legacy && matchesLegacyProbe);
     const effectiveRoutedConnection =
-      rawLegacy && routedConnection === rawLegacy && !legacy ? this.routedClient : routedConnection;
+      legacyStoppedForFallback && routedConnection === rawLegacy
+        ? this.routedClient
+        : routedConnection;
     const target =
       legacy && (effectiveRoutedConnection === legacy || willProbeLegacy)
         ? legacy
@@ -4232,7 +5265,7 @@ export class BrowserNaraController {
       target,
       canWakeViaAgentNet: Boolean(!this.agentNetRefused && target === legacy),
       canWakeViaCompatLegacy: Boolean(
-        !this.agentNetRefused && target === this.routedClient && rawLegacy && !legacy,
+        !this.agentNetRefused && target === this.routedClient && legacyStoppedForFallback,
       ),
     };
   }
@@ -4243,6 +5276,66 @@ export class BrowserNaraController {
    * `openLink` fails with `NOT_CONNECTED` while the underlying carrier is mid-reconnect (or after
    * a usable replacement route has just become ready) does it wait/retry within a bounded budget.
    */
+  /**
+   * Awaits a preliminary `AgentNetSocket.connectSession()` bounded by the shared `ensureLink`
+   * deadline and peer invalidation. Rejects with pre-dispatch `NOT_CONNECTED` (never
+   * `INVOKE_TIMEOUT`) if the overall 30s deadline elapses while the dial is still pending, and
+   * settles immediately if the attempt is invalidated (e.g. peer revoked or closed).
+   */
+  private awaitAgentNetConnectSessionWithinBudget(
+    deviceId: string,
+    totalMonotonicDeadline: number,
+    totalWallDeadline: number,
+    attemptInvalidated: Promise<void>,
+    isCurrentAttempt: () => boolean,
+  ): Promise<void> | undefined {
+    if (!this.agentNetSocket || this.agentNetRefused) return undefined;
+    const rawConnect = this.agentNetSocket.connectSession?.(deviceId);
+    if (!rawConnect) return undefined;
+    const dialBudgetMs = Math.min(
+      totalMonotonicDeadline - performance.now(),
+      totalWallDeadline - Date.now(),
+    );
+    if (dialBudgetMs <= 0) {
+      rawConnect.catch(() => false);
+      return Promise.reject(
+        Object.assign(new Error('not connected to relay'), {
+          code: 'NOT_CONNECTED',
+        }),
+      );
+    }
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(dialTimer);
+        if (err) reject(err);
+        else resolve();
+      };
+      const dialTimer = setTimeout(() => {
+        finish(
+          Object.assign(new Error('not connected to relay'), {
+            code: 'NOT_CONNECTED',
+          }),
+        );
+      }, dialBudgetMs);
+      void attemptInvalidated.then(() => {
+        if (!isCurrentAttempt()) {
+          finish(
+            Object.assign(new Error('Control link attempt superseded or closed'), {
+              code: 'LINK_NOT_OPEN',
+            }),
+          );
+        }
+      });
+      rawConnect.then(
+        () => finish(),
+        () => finish(),
+      );
+    });
+  }
+
   private async openLinkWaitingForReconnect(
     client: PeerLinks,
     deviceId: string,
@@ -4250,10 +5343,23 @@ export class BrowserNaraController {
     undoStrayOpen?: () => void,
     onSessionTried?: (session: unknown) => void,
     commitAccepted?: (accepted: LinkAcceptPayload) => void,
+    totalMonotonicDeadline = performance.now() + LINK_OPEN_BUDGET_MS,
+    totalWallDeadline = Date.now() + LINK_OPEN_BUDGET_MS,
+    attemptInvalidated: Promise<void> = new Promise<void>(() => undefined),
   ): Promise<LinkAcceptPayload> {
     const deadline = Date.now() + CONNECT_READY_TIMEOUT_MS;
     let readyRetries = 0;
     for (;;) {
+      const openBudgetMs = Math.min(
+        LINK_OPEN_BUDGET_MS,
+        totalMonotonicDeadline - performance.now(),
+        totalWallDeadline - Date.now(),
+      );
+      if (openBudgetMs <= 0) {
+        throw Object.assign(new Error('not connected to relay'), {
+          code: 'NOT_CONNECTED',
+        });
+      }
       try {
         return await this.openLinkAcrossReplacedConnections(
           client,
@@ -4262,6 +5368,7 @@ export class BrowserNaraController {
           undoStrayOpen,
           onSessionTried,
           commitAccepted,
+          openBudgetMs,
         );
       } catch (error) {
         const code =
@@ -4269,7 +5376,11 @@ export class BrowserNaraController {
         if (code !== 'NOT_CONNECTED' || !isCurrentAttempt()) {
           throw error;
         }
-        const remainingMs = deadline - Date.now();
+        const remainingMs = Math.min(
+          deadline - Date.now(),
+          totalMonotonicDeadline - performance.now(),
+          totalWallDeadline - Date.now(),
+        );
         if (remainingMs <= 0) {
           throw error;
         }
@@ -4283,9 +5394,20 @@ export class BrowserNaraController {
           continue;
         }
         readyRetries = 0;
+        const invalidatedRace = attemptInvalidated.then(() => 'invalidated' as const);
         try {
           if (!step.canWakeViaAgentNet && !step.canWakeViaCompatLegacy) {
-            await step.target.waitUntilOnline(remainingMs);
+            const waitOnline = step.target.waitUntilOnline(remainingMs).then(() => 'online' as const);
+            const winner = await Promise.race([waitOnline, invalidatedRace]);
+            if (winner === 'invalidated') {
+              waitOnline.catch(() => undefined);
+              if (!isCurrentAttempt()) {
+                throw Object.assign(new Error('Control link attempt superseded or closed'), {
+                  code: 'LINK_NOT_OPEN',
+                });
+              }
+              await waitOnline;
+            }
           } else if (step.canWakeViaCompatLegacy) {
             const waitedTarget = step.target;
             let onCompatReady!: () => void;
@@ -4300,8 +5422,8 @@ export class BrowserNaraController {
             this.watchCompatLegacyOnline(onCompatReady, true);
             const waitOnline = step.target.waitUntilOnline(remainingMs).then(() => 'primary' as const);
             try {
-              const winner = await Promise.race([waitOnline, compatReady]);
-              if (winner === 'compat-legacy') {
+              const winner = await Promise.race([waitOnline, compatReady, invalidatedRace]);
+              if (winner === 'compat-legacy' || winner === 'invalidated') {
                 waitOnline.catch(() => undefined);
                 if (!isCurrentAttempt()) {
                   throw Object.assign(new Error('Control link attempt superseded or closed'), {
@@ -4326,8 +5448,15 @@ export class BrowserNaraController {
             this.watchAgentNetPeerReady(deviceId, onPeerReady, true);
             const waitOnline = step.target.waitUntilOnline(remainingMs).then(() => 'legacy' as const);
             try {
-              const winner = await Promise.race([waitOnline, peerReady]);
-              if (winner === 'agent-net') {
+              const winner = await Promise.race([waitOnline, peerReady, invalidatedRace]);
+              if (winner === 'invalidated') {
+                waitOnline.catch(() => undefined);
+                if (!isCurrentAttempt()) {
+                  throw Object.assign(new Error('Control link attempt superseded or closed'), {
+                    code: 'LINK_NOT_OPEN',
+                  });
+                }
+              } else if (winner === 'agent-net') {
                 waitOnline.catch(() => undefined);
                 if (!isCurrentAttempt()) {
                   throw Object.assign(new Error('Control link attempt superseded or closed'), {
@@ -4335,7 +5464,16 @@ export class BrowserNaraController {
                   });
                 }
                 if (!this.agentNetSocket?.session?.(deviceId)) {
-                  await this.agentNetSocket?.connectSession?.(deviceId)?.catch(() => false);
+                  const wakeDial = this.awaitAgentNetConnectSessionWithinBudget(
+                    deviceId,
+                    totalMonotonicDeadline,
+                    totalWallDeadline,
+                    attemptInvalidated,
+                    isCurrentAttempt,
+                  );
+                  if (wakeDial) {
+                    await wakeDial;
+                  }
                 }
               }
             } finally {
@@ -4470,6 +5608,9 @@ export class BrowserNaraController {
       }
       for (const id of this.knownAgentNetPeers.keys()) {
         if (!next.has(id)) this.removedAgentNetPeers.add(id);
+      }
+      for (const id of [...this.peerDirectoryOfflineSeq.keys()]) {
+        if (!next.has(id)) this.peerDirectoryOfflineSeq.delete(id);
       }
       this.agentNetRosterOnline = next;
     }
@@ -4686,13 +5827,205 @@ export class BrowserNaraController {
     }
   }
 
+  /**
+   * Stateless wire-level guard for plaintext Device-Link WebSockets (`fallbackWs` and
+   * `compatLegacy`). Because `DeviceLinkClient` skips `preSend` when replaying previously written
+   * reliable frames (`writtenPreviously=true`), checking the actual invoke channel right before
+   * every plaintext socket write guarantees an unauthorized `device-link:media:fetch` frame can
+   * never leave the browser in plaintext — without guessing transport ACK acceptance or disturbing
+   * unrelated invokes.
+   */
+  /**
+   * Reliable `(dst, streamId, seq)` media frames previously written or rejected on a plaintext
+   * `DeviceLinkClient` connection. Lets `guardPlaintextMediaSocket` distinguish a genuinely
+   * replayable media frame from an initial send that `DeviceLinkClient` rolls back cleanly, so
+   * unrelated pending chat/subscription frames on the same peer link are never disrupted.
+   */
+  private readonly plaintextMediaFrameHistory = new WeakMap<
+    DeviceLinkClient,
+    { written: Set<string>; rejected: Set<string> }
+  >();
+
+  private getPlaintextMediaFrameHistory(conn: DeviceLinkClient): {
+    written: Set<string>;
+    rejected: Set<string>;
+  } {
+    let entry = this.plaintextMediaFrameHistory.get(conn);
+    if (!entry) {
+      entry = { written: new Set(), rejected: new Set() };
+      this.plaintextMediaFrameHistory.set(conn, entry);
+    }
+    return entry;
+  }
+
+  private guardPlaintextMediaSocket<
+    T extends {
+      send: (data: string) => void;
+      sendGuarded?: (data: string, wireGuard: WsWireGuard) => void;
+    },
+  >(
+    ws: T,
+    resolveConn: () => DeviceLinkClient | null,
+    isCurrent: () => boolean,
+  ): T {
+    const extractMediaInvoke = (
+      data: string,
+    ): { dst: string; reliable: boolean; frameKey: string | null; rejectKey: string | null } | null => {
+      if (typeof data !== 'string' || !data.includes(DL_MEDIA_FETCH_CHANNEL)) return null;
+      let env: Envelope;
+      try {
+        env = JSON.parse(data) as Envelope;
+      } catch {
+        return null;
+      }
+      if (env.kind !== 'invoke' || typeof env.dst !== 'string') return null;
+      const parsed = parseTransportPayload(env.payload);
+      if (parsed) {
+        const frameKey = `${env.dst}\0${parsed.meta.streamId}\0${parsed.meta.seq}`;
+        const rejectKey = `${frameKey}\0${typeof env.id === 'string' ? env.id : ''}`;
+        if (parsed.meta.segment) {
+          if (parsed.meta.segment.index !== 0) return null;
+          if (!/^\{\s*"channel"\s*:\s*"device-link:media:fetch"/.test(parsed.data)) return null;
+          return { dst: env.dst, reliable: true, frameKey, rejectKey };
+        }
+        try {
+          const inner = JSON.parse(parsed.data) as { channel?: unknown };
+          return inner?.channel === DL_MEDIA_FETCH_CHANNEL
+            ? { dst: env.dst, reliable: true, frameKey, rejectKey }
+            : null;
+        } catch {
+          return null;
+        }
+      }
+      const rawPayload = env.payload as { channel?: unknown } | undefined;
+      return rawPayload?.channel === DL_MEDIA_FETCH_CHANNEL
+        ? { dst: env.dst, reliable: false, frameKey: null, rejectKey: null }
+        : null;
+    };
+
+    const recordBounded = (set: Set<string>, key: string) => {
+      if (set.size >= 256) {
+        const oldest = set.values().next().value;
+        if (oldest !== undefined) set.delete(oldest);
+      }
+      set.add(key);
+    };
+
+    const assertPlaintextMediaAllowed = (data: string): { conn: DeviceLinkClient | null; frameKey: string | null } | null => {
+      const match = extractMediaInvoke(data);
+      if (!match) return null;
+      if (!isCurrent()) {
+        throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      }
+      const conn = match.reliable ? resolveConn() : null;
+      if (!this.isKnownAgentNetPeer(match.dst) || this.isPeerAgentNetFallbackAuthenticated(match.dst)) {
+        return match.reliable && match.frameKey ? { conn, frameKey: match.frameKey } : null;
+      }
+      if (match.reliable && conn && match.frameKey && match.rejectKey) {
+        const history = this.getPlaintextMediaFrameHistory(conn);
+        // Include `env.id` in `rejectKey` so a fresh request reusing a rolled-back `seq` after
+        // initial rejection is not misclassified as a replay of the earlier rejected frame.
+        const isReplay = history.written.has(match.frameKey) || history.rejected.has(match.rejectKey);
+        if (!isReplay) {
+          // First rejection of an unwritten frame: let `DeviceLinkClient` roll back `!pending.sent`
+          // cleanly without disrupting unrelated pending frames on this peer link.
+          recordBounded(history.rejected, match.rejectKey);
+        } else {
+          // This exact reliable media sequence was previously written (or the same request ID
+          // remained queued across retries); retire the unauthorized plaintext carrier cleanly.
+          history.written.delete(match.frameKey);
+          history.rejected.delete(match.rejectKey);
+          const dst = match.dst;
+          queueMicrotask(() => {
+            if (!isCurrent()) return;
+            if (
+              !this.isOutboundOnAgentNetSession(dst) &&
+              this.routedClient?.connectionFor?.(dst) === conn
+            ) {
+              this.remoteDisabledClosedPeers.add(dst);
+              this.invalidatePeerLink(dst, { preserveTopics: true });
+            }
+            if (conn === this.routedClient) {
+              DeviceLinkClient.prototype.closeLink.call(conn, dst, 'transport-timeout');
+            } else {
+              conn.closeLink(dst, 'transport-timeout');
+            }
+          });
+        }
+      }
+      throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+    };
+
+    const recordWritten = (written: { conn: DeviceLinkClient | null; frameKey: string | null } | null) => {
+      if (written?.conn && written.frameKey) {
+        const history = this.getPlaintextMediaFrameHistory(written.conn);
+        recordBounded(history.written, written.frameKey);
+      }
+    };
+
+    const rawSend = ws.send.bind(ws);
+    ws.send = (data: string) => {
+      const written = assertPlaintextMediaAllowed(data);
+      rawSend(data);
+      recordWritten(written);
+    };
+    if (typeof ws.sendGuarded === 'function') {
+      const rawSendGuarded = ws.sendGuarded.bind(ws);
+      ws.sendGuarded = (data: string, wireGuard: WsWireGuard) => {
+        const written = assertPlaintextMediaAllowed(data);
+        rawSendGuarded(data, wireGuard);
+        recordWritten(written);
+      };
+    }
+    return ws;
+  }
+
+  private classifyOutboundCarrier(deviceId: string): 'session' | 'primary' | 'legacy' | 'other' {
+    if (this.isOutboundOnAgentNetSession(deviceId)) return 'session';
+    const routedConn =
+      typeof this.routedClient?.connectionFor === 'function'
+        ? this.routedClient.connectionFor(deviceId)
+        : null;
+    if (!routedConn) return 'other';
+    const legacyConn =
+      typeof this.routedClient?.legacyConnection === 'function'
+        ? this.routedClient.legacyConnection()
+        : null;
+    if (legacyConn && routedConn === legacyConn) return 'legacy';
+    if (this.routedClient instanceof RoutedDeviceLinkClient) {
+      return routedConn === this.routedClient ? 'primary' : 'other';
+    }
+    return 'primary';
+  }
+
+  /**
+   * TURN servers for a remote desktop picture from `peerDeviceId`, from the same account-scoped
+   * endpoint Mobile and Desktop viewers use. Any failure leaves the public STUN servers.
+   */
+  loadRemoteDesktopIce(peerDeviceId: string): Promise<DesktopVideoIceConfig> {
+    return resolveDesktopVideoIceConfig(() =>
+      this.officialFetch<unknown>('device-link', remoteDesktopVideoIcePath(peerDeviceId), {
+        timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+      }),
+    );
+  }
+
   async invoke<T = unknown>(
     deviceId: string,
     channel: string,
     args: unknown[] = [],
     opts?: {
       timeoutMs?: number;
+      /** Gives up sooner than the channel's own budget, for a call that is only useful in time. */
+      maxTimeoutMs?: number;
       beforeDispatch?: () => void;
+      /** Checked immediately before any initial wire write or deferred/retry transmission. */
+      preSend?: () => void;
+      /**
+       * Checked against the concrete transport (`session` / `primary` / `legacy` / `other`)
+       * that owns this queued invocation before dispatch and before every wire write/retry.
+       */
+      checkCarrier?: (carrier: 'session' | 'primary' | 'legacy' | 'other') => void;
       /** Runs once, when this call's request is first written to the link; never for a call that was refused before that. */
       onRequestWritten?: () => void;
       /** Never answer this call from an earlier identical call's result. */
@@ -4711,24 +6044,54 @@ export class BrowserNaraController {
         '[CHANNEL_NOT_ALLOWED] History view is unavailable',
       );
     }
+    opts?.preSend?.();
     opts?.beforeDispatch?.();
+    opts?.checkCarrier?.(this.classifyOutboundCarrier(deviceId));
     const defaultTimeoutMs = resolveRemoteInvokeTimeoutMs(channel, args, 'desktop');
-    const timeoutMs =
+    const raisedTimeoutMs =
       typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
         ? Math.max(defaultTimeoutMs ?? 0, opts.timeoutMs)
         : defaultTimeoutMs;
+    const timeoutMs =
+      typeof opts?.maxTimeoutMs === 'number' && Number.isFinite(opts.maxTimeoutMs) && opts.maxTimeoutMs > 0
+        ? Math.min(raisedTimeoutMs ?? opts.maxTimeoutMs, opts.maxTimeoutMs)
+        : raisedTimeoutMs;
     const linkEpochBeforeInvoke = this.peerLinkEpochs.get(deviceId) ?? 0;
+    const payload = { channel, args };
+    const carrierWrapped = Boolean(opts?.checkCarrier && this.carrierWrappedClients.has(client));
+    if (carrierWrapped && opts?.checkCarrier) {
+      this.carrierPreSendByPayload.set(payload, opts.checkCarrier);
+    }
+    const fallbackCarrierCheck =
+      opts?.checkCarrier && !carrierWrapped
+        ? () => opts.checkCarrier!(this.classifyOutboundCarrier(deviceId))
+        : undefined;
+    const effectivePreSend =
+      opts?.preSend || fallbackCarrierCheck
+        ? () => {
+            opts?.preSend?.();
+            fallbackCarrierCheck?.();
+          }
+        : undefined;
+    const effectiveBeforeDispatch =
+      opts?.beforeDispatch || fallbackCarrierCheck
+        ? () => {
+            opts?.beforeDispatch?.();
+            fallbackCarrierCheck?.();
+          }
+        : undefined;
     let result: InvokeResultPayload;
     try {
       result = await client.invoke(
         deviceId,
-        { channel, args },
+        payload,
         timeoutMs,
-        opts?.beforeDispatch || opts?.onRequestWritten || opts?.noResultCache
+        effectivePreSend || effectiveBeforeDispatch || opts?.onRequestWritten || opts?.noResultCache
           ? {
-              ...(opts.beforeDispatch ? { beforeDispatch: opts.beforeDispatch } : {}),
-              ...(opts.onRequestWritten ? { onRequestWritten: opts.onRequestWritten } : {}),
-              ...(opts.noResultCache ? { noResultCache: true } : {}),
+              ...(effectivePreSend ? { preSend: effectivePreSend } : {}),
+              ...(effectiveBeforeDispatch ? { beforeDispatch: effectiveBeforeDispatch } : {}),
+              ...(opts?.onRequestWritten ? { onRequestWritten: opts.onRequestWritten } : {}),
+              ...(opts?.noResultCache ? { noResultCache: true } : {}),
             }
           : undefined,
       );
@@ -4744,6 +6107,10 @@ export class BrowserNaraController {
         this.notifyAgentNetRelayStalledIfApplicable(deviceId);
       }
       throw error;
+    } finally {
+      if (carrierWrapped) {
+        this.carrierPreSendByPayload.delete(payload);
+      }
     }
     if (!result.ok) {
       const code = result.error?.code ?? 'REMOTE_ERROR';
@@ -4916,7 +6283,7 @@ export class BrowserNaraController {
   private isKnownAgentNetPeer(deviceId: string): boolean {
     if (this.agentNetRefused) return false;
     return Boolean(
-      this.agentNetSocket?.knowsPeer(deviceId) ||
+      this.agentNetSocket?.knowsPeer?.(deviceId) ||
         this.knownAgentNetPeers.has(deviceId) ||
         this.knownAgentNetPeerIds.has(deviceId),
     );
@@ -4963,7 +6330,7 @@ export class BrowserNaraController {
     let flight = this.directoryDiscoveryInFlight;
     if (!flight) {
       const runDirectoryOnce = async (): Promise<boolean> => {
-        const directory = await api.directory(AbortSignal.timeout(8_000));
+        const directory = await api.directory(AbortSignal.timeout(DIRECTORY_FETCH_TIMEOUT_MS));
         if (this.startGeneration !== startGen) return false;
         for (const entry of directory) {
           if (verifyAgentNetCertificate(rootKey, entry.certificate)) {
@@ -5285,11 +6652,399 @@ export class BrowserNaraController {
     }).catch(() => undefined);
   }
 
+  private decodeBase64Bytes(base64: string): Uint8Array | null {
+    if (!base64) return new Uint8Array(0);
+    try {
+      const binary = atob(base64);
+      const out = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        out[i] = binary.charCodeAt(i);
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  }
+
+  private decodeBase64Into(
+    base64: string,
+    target: Uint8Array,
+    offset: number,
+    expectedBytes: number,
+  ): boolean {
+    try {
+      const binary = atob(base64);
+      if (binary.length !== expectedBytes || offset + expectedBytes > target.byteLength) {
+        return false;
+      }
+      for (let i = 0; i < binary.length; i += 1) {
+        target[offset + i] = binary.charCodeAt(i);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private isOutboundOnAgentNetSession(deviceId: string): boolean {
+    if (this.agentNetRefused || this.isPeerAgentNetFallbackAuthenticated(deviceId)) {
+      return false;
+    }
+    if (!this.routedClient || !this.sessionLinks) {
+      return false;
+    }
+    return outboundOnSession(this.routedClient, this.sessionLinks, deviceId);
+  }
+
+  private enqueueFilePeerTransfer<T>(
+    deviceId: string,
+    signal: AbortSignal | undefined,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.filePeerQueues.get(deviceId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => gate);
+    this.filePeerQueues.set(deviceId, tail);
+    // Keep the queue occupied until `tail` (including any in-flight `prev`) actually settles,
+    // so canceling a queued waiter cannot let a new transfer overlap an already-running one.
+    void tail.finally(() => {
+      if (this.filePeerQueues.get(deviceId) === tail) {
+        this.filePeerQueues.delete(deviceId);
+      }
+    });
+
+    const run = async (): Promise<T> => {
+      try {
+        await raceWithAbort(prev, signal);
+        signal?.throwIfAborted();
+        return await work();
+      } finally {
+        release();
+      }
+    };
+    return run();
+  }
+
+  private async getFilePeerCaps(
+    deviceId: string,
+    startGen: number,
+    signal?: AbortSignal,
+  ): Promise<{ supported: boolean; streamTransport: boolean; transientError: unknown }> {
+    const epoch = this.peerLinkEpochs.get(deviceId) ?? 0;
+    const cached = this.filePeerCaps.get(deviceId);
+    if (cached && cached.epoch === epoch) {
+      return {
+        supported: cached.supported,
+        streamTransport: cached.streamTransport,
+        transientError: null,
+      };
+    }
+
+    // Share one in-flight capability probe per device and link epoch so multiple video cards
+    // mounting together do not fan out duplicate RPCs and one card cancelling cannot break others.
+    let flight = this.filePeerCapsInFlight.get(deviceId);
+    if (!flight || flight.epoch !== epoch) {
+      const created = {
+        epoch,
+        promise: this.invoke<{ version?: unknown; streamTransport?: unknown }>(
+          deviceId,
+          FILE_PEER_CHANNEL,
+          [{ action: 'caps' }],
+        )
+          .then((caps) => {
+            if (this.startGeneration !== startGen) {
+              return { supported: false, streamTransport: false, transientError: null };
+            }
+            const supported = Boolean(caps && typeof caps === 'object');
+            const streamTransport = caps?.streamTransport === true;
+            this.filePeerCaps.set(deviceId, {
+              epoch: this.peerLinkEpochs.get(deviceId) ?? epoch,
+              supported,
+              streamTransport,
+            });
+            return { supported, streamTransport, transientError: null };
+          })
+          .catch((error: unknown) => {
+            if (this.startGeneration !== startGen) {
+              return { supported: false, streamTransport: false, transientError: error };
+            }
+            const code =
+              error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+            if (code === 'CHANNEL_NOT_ALLOWED') {
+              this.filePeerCaps.set(deviceId, {
+                epoch: this.peerLinkEpochs.get(deviceId) ?? epoch,
+                supported: false,
+                streamTransport: false,
+              });
+              return { supported: false, streamTransport: false, transientError: null };
+            }
+            return { supported: false, streamTransport: false, transientError: error };
+          })
+          .finally(() => {
+            if (this.filePeerCapsInFlight.get(deviceId) === created) {
+              this.filePeerCapsInFlight.delete(deviceId);
+            }
+          }),
+      };
+      this.filePeerCapsInFlight.set(deviceId, created);
+      flight = created;
+    }
+
+    const result = await raceWithAbort(flight.promise, signal);
+    signal?.throwIfAborted();
+    if (this.startGeneration !== startGen) {
+      throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+    }
+    return result;
+  }
+
+  private async fetchMediaViaFilePeer(
+    deviceId: string,
+    url: string,
+    expectedMimeType: string | undefined,
+    maxBytes: number,
+    startGen: number,
+    signal?: AbortSignal,
+    preview?: FilePeerPreview,
+  ): Promise<{ url: string; mimeType: string; size: number; revoke: () => void }> {
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      if (this.startGeneration !== startGen) {
+        throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
+      }
+    };
+
+    return this.enqueueFilePeerTransfer(deviceId, signal, async () => {
+      assertCurrent();
+      // Bind this entire file-stream transfer to the active Agent-Net session so a mid-transfer
+      // session drop never recovers onto Device Link and sends file blocks over the control channel.
+      const sessionLinks = this.sessionLinks;
+      const pinnedStreamId = sessionLinks?.sessionStreamId?.(deviceId) ?? null;
+      const isSameSession = (): boolean => {
+        if (this.startGeneration !== startGen) return false;
+        if (!this.isOutboundOnAgentNetSession(deviceId)) return false;
+        if (this.sessionLinks !== sessionLinks) return false;
+        if (pinnedStreamId !== null && sessionLinks?.sessionStreamId?.(deviceId) !== pinnedStreamId) {
+          return false;
+        }
+        return true;
+      };
+      if (!isSameSession()) {
+        throw new Error('FILE_PEER_UNAVAILABLE');
+      }
+
+      const invokeOnPinnedSession = async <T = unknown>(args: unknown[]): Promise<T> => {
+        if (!isSameSession()) {
+          throw new Error('FILE_PEER_UNAVAILABLE');
+        }
+        if (sessionLinks && typeof sessionLinks.invoke === 'function') {
+          const timeoutMs = resolveRemoteInvokeTimeoutMs(FILE_PEER_CHANNEL, args, 'desktop');
+          const res = await sessionLinks.invoke(
+            deviceId,
+            { channel: FILE_PEER_CHANNEL, args },
+            timeoutMs,
+            {
+              preSend: () => {
+                if (!isSameSession()) {
+                  throw new Error('FILE_PEER_UNAVAILABLE');
+                }
+              },
+            },
+          );
+          if (!res.ok) {
+            const code = res.error?.code ?? 'REMOTE_ERROR';
+            const message = res.error?.message ?? 'Remote invocation failed';
+            throw Object.assign(new Error(`[${code}] ${message}`), { code, deviceAnswered: true });
+          }
+          return res.result as T;
+        }
+        return this.invoke<T>(deviceId, FILE_PEER_CHANNEL, args);
+      };
+
+      let connection: string | null = null;
+      const openStreamConn = async (): Promise<string> => {
+        const openPromise = invokeOnPinnedSession<{ connection?: unknown }>([
+          { action: 'stream-open' },
+        ]);
+        // Prevent unhandled rejection if caller aborts before the RPC rejects.
+        openPromise.catch(() => undefined);
+        let opened: { connection?: unknown };
+        try {
+          opened = await raceWithAbort(openPromise, signal);
+        } catch (err) {
+          // If aborted while `stream-open` is still in flight, close the host slot as soon as
+          // the late reply arrives within the same account/session.
+          void openPromise
+            .then((lateOpened) => {
+              if (
+                typeof lateOpened?.connection === 'string' &&
+                lateOpened.connection &&
+                isSameSession()
+              ) {
+                void invokeOnPinnedSession([
+                  { action: 'close', connection: lateOpened.connection },
+                ]).catch(() => undefined);
+              }
+            })
+            .catch(() => undefined);
+          throw err;
+        }
+        if (typeof opened?.connection !== 'string' || !opened.connection) {
+          throw new Error('FILE_PEER_UNAVAILABLE');
+        }
+        // Record connection before assertCurrent() so `finally` frees it if aborted right on settlement.
+        connection = opened.connection;
+        assertCurrent();
+        return connection;
+      };
+
+      try {
+        try {
+          connection = await openStreamConn();
+        } catch (err) {
+          if (signal?.aborted || this.startGeneration !== startGen || !isSameSession()) throw err;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!msg.includes('FILE_PEER_UNAVAILABLE') && !msg.includes('FILE_PEER_BUSY')) throw err;
+          await new Promise<void>((resolve, reject) => {
+            if (signal?.aborted) {
+              reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            const timer = setTimeout(() => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve();
+            }, 400);
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(signal!.reason ?? new DOMException('Aborted', 'AbortError'));
+            };
+            signal?.addEventListener('abort', onAbort, { once: true });
+          });
+          assertCurrent();
+          connection = await openStreamConn();
+        }
+
+        const openedFile = await raceWithAbort(
+          invokeOnPinnedSession<{
+            ticket?: unknown;
+            size?: unknown;
+            mimeType?: unknown;
+          }>([{ action: 'open', connection, url, ...(preview ? { preview } : {}) }]),
+          signal,
+        );
+        assertCurrent();
+
+        const ticket = typeof openedFile?.ticket === 'string' ? openedFile.ticket : '';
+        const size = typeof openedFile?.size === 'number' ? openedFile.size : -1;
+        if (!ticket || !Number.isSafeInteger(size) || size < 0) {
+          throw new Error('FILE_PEER_UNAVAILABLE');
+        }
+        if (size > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES) {
+          throw new Error('MEDIA_TOO_LARGE_FOR_BROWSER');
+        }
+        if (size > maxBytes) {
+          throw createMediaExceedsMaxBytesError(size, maxBytes);
+        }
+
+        const mimeType =
+          typeof openedFile?.mimeType === 'string' && openedFile.mimeType
+            ? openedFile.mimeType
+            : expectedMimeType || 'application/octet-stream';
+        const out = new Uint8Array(size);
+        const STREAM_READS_IN_FLIGHT_DIRECT = 4;
+        const STREAM_READS_IN_FLIGHT_RELAY = 2;
+        const maxInFlight = () =>
+          this.agentNetSocket?.pathTo?.(deviceId) === 'direct'
+            ? STREAM_READS_IN_FLIGHT_DIRECT
+            : STREAM_READS_IN_FLIGHT_RELAY;
+        const queue: Array<{ offset: number; bytes: number; data: Promise<unknown> }> = [];
+        let next = 0;
+        let queuedEnd = false;
+
+        const fill = () => {
+          const limit = maxInFlight();
+          while (
+            queue.length < limit &&
+            !queuedEnd &&
+            !signal?.aborted &&
+            isSameSession()
+          ) {
+            const bytes = Math.min(FILE_PEER_WRITE_BATCH_BYTES, size - next);
+            const data = invokeOnPinnedSession<unknown>([
+              {
+                action: 'stream-read',
+                connection,
+                ticket,
+                offset: next,
+                maxBytes: Math.max(1, bytes),
+              },
+            ]);
+            // Prevent unhandled rejections if an earlier block fails or caller aborts.
+            data.catch(() => undefined);
+            queue.push({ offset: next, bytes, data });
+            next += bytes;
+            if (bytes === 0) queuedEnd = true;
+          }
+        };
+
+        fill();
+        while (queue.length > 0) {
+          assertCurrent();
+          const block = queue.shift()!;
+          const base64 = await raceWithAbort(block.data, signal);
+          assertCurrent();
+          if (typeof base64 !== 'string') {
+            throw new Error('FILE_PEER_BLOCK');
+          }
+          if (block.bytes === 0) {
+            if (base64 !== '') {
+              throw new Error('FILE_PEER_BLOCK');
+            }
+            break;
+          }
+          if (!this.decodeBase64Into(base64, out, block.offset, block.bytes)) {
+            throw new Error('FILE_PEER_BLOCK');
+          }
+          fill();
+        }
+        if (!queuedEnd) {
+          throw new Error('FILE_PEER_UNAVAILABLE');
+        }
+
+        assertCurrent();
+        const blob = new Blob([out], { type: mimeType });
+        const objectUrl = URL.createObjectURL(blob);
+        return {
+          url: objectUrl,
+          mimeType: blob.type || mimeType,
+          size,
+          revoke: () => URL.revokeObjectURL(objectUrl),
+        };
+      } finally {
+        // Only send `close` on the same pinned session; if the session dropped, the host's
+        // `stopFilePeerStreams` already releases session-bound connections automatically.
+        if (connection && isSameSession()) {
+          void invokeOnPinnedSession([{ action: 'close', connection }]).catch(() => undefined);
+        }
+      }
+    });
+  }
+
   async fetchRemoteMedia(
     deviceId: string,
     url: string,
-    opts?: { thumbnail?: boolean; sha256?: string; cacheVersion?: string; signal?: AbortSignal },
-  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> {
+    opts?: {
+      thumbnail?: boolean;
+      sha256?: string;
+      cacheVersion?: string;
+      maxBytes?: number;
+      requireBoundedPreflight?: boolean;
+      signal?: AbortSignal;
+    },
+  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number }> {
     const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
     if (localHit) {
       return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
@@ -5298,18 +7053,55 @@ export class BrowserNaraController {
       throw new Error('Media URL cannot be fetched remotely');
     }
 
+    opts?.signal?.throwIfAborted();
     const useThumbnail = opts?.thumbnail !== false;
-    const cacheKey = useThumbnail ? buildRemoteThumbCacheKey(deviceId, url, opts?.cacheVersion) : null;
-    if (cacheKey) {
-      const cachedThumb = remoteMediaCache.get(cacheKey);
+    const explicitMaxBytes =
+      typeof opts?.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
+        ? opts.maxBytes
+        : null;
+    const inMemoryMaxBytes =
+      explicitMaxBytes !== null
+        ? Math.min(explicitMaxBytes, MAX_BROWSER_IN_MEMORY_MEDIA_BYTES)
+        : MAX_BROWSER_IN_MEMORY_MEDIA_BYTES;
+    const baseThumbCacheKey = useThumbnail
+      ? buildRemoteThumbCacheKey(deviceId, url, opts?.cacheVersion, opts?.sha256)
+      : null;
+    if (baseThumbCacheKey) {
+      const cachedThumb = remoteMediaCache.acquire(baseThumbCacheKey);
       if (cachedThumb) {
+        if (explicitMaxBytes !== null && cachedThumb.entry.size > explicitMaxBytes) {
+          cachedThumb.release();
+          throw createMediaExceedsMaxBytesError(cachedThumb.entry.size, explicitMaxBytes);
+        }
+        if (cachedThumb.entry.revoke) {
+          return {
+            url: cachedThumb.entry.url,
+            mimeType: cachedThumb.entry.mimeType,
+            size: cachedThumb.entry.size,
+            revoke: cachedThumb.release,
+            ...(typeof cachedThumb.entry.expiresAt === 'number'
+              ? { expiresAt: cachedThumb.entry.expiresAt }
+              : {}),
+          };
+        }
+        cachedThumb.release();
         return {
-          url: cachedThumb.url,
-          mimeType: cachedThumb.mimeType,
-          size: cachedThumb.size,
+          url: cachedThumb.entry.url,
+          mimeType: cachedThumb.entry.mimeType,
+          size: cachedThumb.entry.size,
+          ...(typeof cachedThumb.entry.expiresAt === 'number'
+            ? { expiresAt: cachedThumb.entry.expiresAt }
+            : {}),
         };
       }
     }
+    // Only share the unrestricted thumbnail cache/coalescing slot when no caller-specific
+    // `maxBytes` cap or `requireBoundedPreflight` gate is set; bounded/preflight thumbnail callers
+    // run independently so they cannot join an unrestricted flight or poison another caller's cap.
+    const cacheKey =
+      baseThumbCacheKey && explicitMaxBytes === null && !opts?.requireBoundedPreflight
+        ? baseThumbCacheKey
+        : null;
 
     const startGen = this.startGeneration;
     const assertCurrent = (signal?: AbortSignal) => {
@@ -5333,39 +7125,43 @@ export class BrowserNaraController {
         .catch(() => undefined);
     };
 
-    const fetchOnce = async (skipCache: boolean, signal?: AbortSignal) => {
-      assertCurrent(signal);
-      const fetched = await this.invoke<{
-        ossKey?: string;
-        mimeType?: string;
-        size?: number;
-        inlineBase64?: string;
-      }>(deviceId, DL_MEDIA_FETCH_CHANNEL, [
-        {
-          url,
-          ...(useThumbnail ? { thumbnail: true } : {}),
-          ...(skipCache ? { skipCache: true } : {}),
-        },
-      ]);
-      const ossKey = typeof fetched?.ossKey === 'string' ? fetched.ossKey : '';
+    type MediaFetchReply = {
+      ossKey?: string;
+      mimeType?: string;
+      size?: number;
+      inlineBase64?: string;
+      transferRequired?: boolean;
+    };
 
+    const resolveOssKey = async (
+      fetched: MediaFetchReply,
+      signal?: AbortSignal,
+    ): Promise<{
+      url: string;
+      mimeType: string;
+      size: number;
+      revoke?: () => void;
+      expiresAt?: number;
+    }> => {
+      const ossKey = typeof fetched?.ossKey === 'string' ? fetched.ossKey : '';
       try {
         assertCurrent(signal);
-
-        if (typeof fetched?.inlineBase64 === 'string' && fetched.inlineBase64.length > 0) {
-          const mimeType = fetched.mimeType || 'image/webp';
-          return {
-            url: `data:${mimeType};base64,${fetched.inlineBase64}`,
-            mimeType,
-            size: typeof fetched.size === 'number' ? fetched.size : 0,
-          };
-        }
-
         if (!ossKey) {
           throw new Error('Remote media fetch returned empty key');
         }
 
+        if (
+          typeof fetched.size === 'number' &&
+          explicitMaxBytes !== null &&
+          fetched.size > explicitMaxBytes
+        ) {
+          throw createMediaExceedsMaxBytesError(fetched.size, explicitMaxBytes);
+        }
+
         if (isAgentNetMediaReference(ossKey)) {
+          if (typeof fetched.size === 'number' && fetched.size > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES) {
+            throw new Error('MEDIA_TOO_LARGE_FOR_BROWSER');
+          }
           if (
             (!this.agentNetApi || !this.agentNetIdentity) &&
             !this.agentNetRefused &&
@@ -5434,32 +7230,516 @@ export class BrowserNaraController {
       }
     };
 
-    const runWithRetry = async (signal?: AbortSignal) => {
+    type OutboundCarrierKind = 'session' | 'primary' | 'legacy' | 'other';
+
+    const requiresEncryptedMediaNow = (): boolean =>
+      this.isKnownAgentNetPeer(deviceId) && !this.isPeerAgentNetFallbackAuthenticated(deviceId);
+
+    const isCarrierEncryptedAgentNetNow = (carrier: OutboundCarrierKind): boolean => {
+      if (carrier === 'session') return true;
+      if (carrier === 'primary') {
+        return Boolean(
+          this.startGeneration === startGen &&
+            this.primaryEncrypted &&
+            !this.agentNetRefused &&
+            this.agentNetSocket?.supports(deviceId),
+        );
+      }
+      return false;
+    };
+
+    const isOutboundOnEncryptedAgentNetNow = (): boolean =>
+      isCarrierEncryptedAgentNetNow(this.classifyOutboundCarrier(deviceId));
+
+    const assertMediaCarrierSafe = (carrier: OutboundCarrierKind) => {
+      if (requiresEncryptedMediaNow() && !isCarrierEncryptedAgentNetNow(carrier)) {
+        throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      }
+    };
+
+    const canUseEncryptedUploadFallbackNow = (): boolean =>
+      Boolean(this.agentNetApi && this.agentNetIdentity && isOutboundOnEncryptedAgentNetNow());
+
+    const assertEncryptedUploadCarrierSafe = (carrier: OutboundCarrierKind) => {
+      if (
+        requiresEncryptedMediaNow() &&
+        !(this.agentNetApi && this.agentNetIdentity && isCarrierEncryptedAgentNetNow(carrier))
+      ) {
+        throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      }
+    };
+
+    const assertEncryptedUploadRoute = () => {
+      if (requiresEncryptedMediaNow() && !canUseEncryptedUploadFallbackNow()) {
+        throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      }
+    };
+
+    const invokeMediaFetchWithLateCleanup = async (
+      reqPayload: Record<string, unknown>,
+      signal?: AbortSignal,
+      checkCarrier?: (carrier: OutboundCarrierKind) => void,
+    ): Promise<MediaFetchReply> => {
+      assertCurrent(signal);
+      // Keep already-written, non-cancellable thumbnail `media:fetch` RPCs coalesced until they
+      // settle so scrolling away and back joins the running host RPC instead of starting a second
+      // upload, while cancelling abandoned RPCs before their first wire write and keying on
+      // `cacheKey` to keep mutable path revisions isolated.
+      const coalesceKey =
+        cacheKey !== null
+          ? `${cacheKey}\0p=${reqPayload.prepareOnly ? 1 : 0}\0t=${reqPayload.thumbnail ? 1 : 0}\0s=${reqPayload.skipCache ? 1 : 0}`
+          : null;
+      const maybeCleanupAbandoned = (entry: {
+        waiters: number;
+        settledReply: Record<string, unknown> | null;
+        handedOff: boolean;
+        cleanedUp: boolean;
+      }) => {
+        if (entry.cleanedUp || entry.handedOff || entry.waiters !== 0) return;
+        const reply = entry.settledReply;
+        if (
+          this.startGeneration === startGen &&
+          typeof reply?.ossKey === 'string' &&
+          reply.ossKey
+        ) {
+          entry.cleanedUp = true;
+          if (coalesceKey && this.mediaFetchRpcInFlight.get(coalesceKey) === entry) {
+            this.mediaFetchRpcInFlight.delete(coalesceKey);
+          }
+          cleanupOneOffAgentNetMedia(reply.ossKey);
+        }
+      };
+
+      let flight = coalesceKey ? this.mediaFetchRpcInFlight.get(coalesceKey) : undefined;
+      if (flight && (flight.gen !== startGen || flight.cleanedUp)) {
+        flight = undefined;
+      }
+      if (!flight) {
+        const created = {
+          gen: startGen,
+          waiters: 1,
+          written: false,
+          settledReply: null as Record<string, unknown> | null,
+          handedOff: false,
+          cleanedUp: false,
+          promise: Promise.resolve({} as MediaFetchReply),
+        };
+        const checkBeforeWrite = () => {
+          if (!created.written && created.waiters === 0) {
+            if (coalesceKey && this.mediaFetchRpcInFlight.get(coalesceKey) === created) {
+              this.mediaFetchRpcInFlight.delete(coalesceKey);
+            }
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          // When tests spy on `controller.invoke` directly (or use an unwrapped mock client),
+          // invoke `checkCarrier` here too so `beforeDispatch`/`preSend` guards stay active.
+          if (checkCarrier && (!this.client || !this.carrierWrappedClients.has(this.client))) {
+            checkCarrier(this.classifyOutboundCarrier(deviceId));
+          }
+        };
+        created.promise = this.invoke<MediaFetchReply>(
+          deviceId,
+          DL_MEDIA_FETCH_CHANNEL,
+          [reqPayload],
+          {
+            beforeDispatch: checkBeforeWrite,
+            preSend: checkBeforeWrite,
+            onRequestWritten: () => {
+              created.written = true;
+            },
+            ...(checkCarrier ? { checkCarrier } : {}),
+          },
+        );
+        // Retire the flight from `mediaFetchRpcInFlight` on settlement before cleaning up any
+        // abandoned one-off encrypted object so a returning viewer cannot join a deleting key.
+        void created.promise.then(
+          (late) => {
+            if (coalesceKey && this.mediaFetchRpcInFlight.get(coalesceKey) === created) {
+              this.mediaFetchRpcInFlight.delete(coalesceKey);
+            }
+            created.settledReply = late;
+            maybeCleanupAbandoned(created);
+          },
+          () => {
+            if (coalesceKey && this.mediaFetchRpcInFlight.get(coalesceKey) === created) {
+              this.mediaFetchRpcInFlight.delete(coalesceKey);
+            }
+          },
+        );
+        if (coalesceKey) {
+          this.mediaFetchRpcInFlight.set(coalesceKey, created);
+        }
+        flight = created;
+      } else {
+        flight.waiters += 1;
+      }
+
+      const activeFlight = flight;
+      let releasedWaiter = false;
+      const releaseWaiter = () => {
+        if (releasedWaiter) return;
+        releasedWaiter = true;
+        activeFlight.waiters = Math.max(0, activeFlight.waiters - 1);
+      };
+      // Decrement `waiters` synchronously when the caller aborts so an already-open `ensureLink()`
+      // continuation running in the next microtask immediately sees `waiters === 0` before dispatch.
+      const onSignalAbort = () => {
+        releaseWaiter();
+        maybeCleanupAbandoned(activeFlight);
+      };
+      if (signal?.aborted) {
+        onSignalAbort();
+        assertCurrent(signal);
+      }
+      signal?.addEventListener('abort', onSignalAbort, { once: true });
+
+      let reply: MediaFetchReply;
       try {
-        return await fetchOnce(false, signal);
+        reply = (await raceWithAbort(activeFlight.promise, signal)) as MediaFetchReply;
+      } catch (error) {
+        releaseWaiter();
+        maybeCleanupAbandoned(activeFlight);
+        throw error;
+      } finally {
+        signal?.removeEventListener('abort', onSignalAbort);
+      }
+      releaseWaiter();
+      if (signal?.aborted || this.startGeneration !== startGen) {
+        if (!activeFlight.settledReply) {
+          activeFlight.settledReply = reply;
+        }
+        maybeCleanupAbandoned(activeFlight);
+        assertCurrent(signal);
+      }
+      activeFlight.handedOff = true;
+      return reply;
+    };
+
+    const fetchViaUploadOnce = async (
+      skipCache: boolean,
+      signal?: AbortSignal,
+      includeThumbnail = useThumbnail,
+    ) => {
+      assertCurrent(signal);
+      assertEncryptedUploadRoute();
+      const fetched = await invokeMediaFetchWithLateCleanup(
+        {
+          url,
+          ...(includeThumbnail ? { thumbnail: true } : {}),
+          ...(skipCache ? { skipCache: true } : {}),
+        },
+        signal,
+        assertEncryptedUploadCarrierSafe,
+      );
+
+      if (typeof fetched?.inlineBase64 === 'string' && fetched.inlineBase64.length > 0) {
+        const compactBase64 = fetched.inlineBase64.replace(/\s+/g, '');
+        const padding = compactBase64.endsWith('==') ? 2 : compactBase64.endsWith('=') ? 1 : 0;
+        const decodedSize = Math.max(0, Math.floor((compactBase64.length * 3) / 4) - padding);
+        const size = typeof fetched.size === 'number' ? fetched.size : decodedSize;
+        const effectiveSize = Math.max(size, decodedSize);
+        if (explicitMaxBytes !== null && effectiveSize > explicitMaxBytes) {
+          throw createMediaExceedsMaxBytesError(effectiveSize, explicitMaxBytes);
+        }
+        if (effectiveSize > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES) {
+          throw new Error('MEDIA_TOO_LARGE_FOR_BROWSER');
+        }
+        const mimeType = fetched.mimeType || 'image/webp';
+        return {
+          url: `data:${mimeType};base64,${fetched.inlineBase64}`,
+          mimeType,
+          size: effectiveSize,
+        };
+      }
+
+      return resolveOssKey(fetched, signal);
+    };
+
+    const runUploadWithRetry = async (signal?: AbortSignal, includeThumbnail = useThumbnail) => {
+      try {
+        return await fetchViaUploadOnce(false, signal, includeThumbnail);
       } catch (error) {
         const status =
           error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
         const code =
           error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
         if (status === 404 || code === 'NOT_FOUND') {
-          return fetchOnce(true, signal);
+          return fetchViaUploadOnce(true, signal, includeThumbnail);
         }
         throw error;
       }
     };
 
+    const isFilePeerTransportStallError = (error: unknown): boolean => {
+      if (!error || typeof error !== 'object') return false;
+      const code = (error as { code?: unknown }).code;
+      return code === 'INVOKE_TIMEOUT' || code === 'BACKPRESSURE';
+    };
+
+    const isFilePeerRecoverableError = (error: unknown): boolean => {
+      if (!error || typeof error !== 'object') return false;
+      const err = error as { code?: unknown; message?: unknown };
+      if (err.code === 'SESSION_CHANGED' || err.code === 'MEDIA_EXCEEDS_MAX_BYTES') return false;
+      if (isFilePeerTransportStallError(error)) return true;
+      const msg = typeof err.message === 'string' ? err.message : '';
+      return (
+        err.code === 'CHANNEL_NOT_ALLOWED' ||
+        msg.includes('FILE_PEER_UNAVAILABLE') ||
+        msg.includes('FILE_PEER_BUSY') ||
+        msg.includes('FILE_PEER_BLOCK') ||
+        msg.includes('FILE_PEER_TIMEOUT')
+      );
+    };
+
+    const fetchViaPrepareOrFilePeer = async (
+      signal?: AbortSignal,
+      prepareOpts?: {
+        includeThumbnail?: boolean;
+        previewFilePeer?: boolean;
+        retryThumbnailOnUpload?: boolean;
+        onTransferRequired?: () => void;
+      },
+    ) => {
+      assertCurrent(signal);
+      const includeThumbnail = prepareOpts?.includeThumbnail === true;
+      const previewFilePeer = prepareOpts?.previewFilePeer ?? includeThumbnail;
+      // Automatic previews must not trigger unbounded uploads on older hosts that ignore `prepareOnly`.
+      let preflightCaps: { supported: boolean; streamTransport: boolean; transientError: unknown } | null = null;
+      if (opts?.requireBoundedPreflight) {
+        preflightCaps = await this.getFilePeerCaps(deviceId, startGen, signal);
+        assertCurrent(signal);
+        if (preflightCaps.transientError) {
+          throw preflightCaps.transientError;
+        }
+        if (!preflightCaps.supported) {
+          throw createMediaPreflightUnsupportedError();
+        }
+      }
+
+      // Let `invoke()` / `ensureLink()` finish any in-progress link handshake or compatibility probe
+      // before validating the selected carrier via `beforeDispatch` / `preSend` / `checkCarrier` and
+      // the plaintext socket wire guard right before any frame hits the wire.
+      const prepared = await invokeMediaFetchWithLateCleanup(
+        {
+          url,
+          prepareOnly: true,
+          ...(includeThumbnail ? { thumbnail: true } : {}),
+        },
+        signal,
+        assertMediaCarrierSafe,
+      );
+
+      if (
+        typeof prepared?.inlineBase64 === 'string' &&
+        (prepared.inlineBase64.length > 0 || prepared.size === 0)
+      ) {
+        const compactBase64 = prepared.inlineBase64.replace(/\s+/g, '');
+        const padding = compactBase64.endsWith('==') ? 2 : compactBase64.endsWith('=') ? 1 : 0;
+        const estimatedDecodedSize =
+          compactBase64.length > 0
+            ? Math.max(0, Math.floor((compactBase64.length * 3) / 4) - padding)
+            : 0;
+        const declaredSize = typeof prepared.size === 'number' ? prepared.size : estimatedDecodedSize;
+        const preCheckSize = Math.max(declaredSize, estimatedDecodedSize);
+        if (explicitMaxBytes !== null && preCheckSize > explicitMaxBytes) {
+          throw createMediaExceedsMaxBytesError(preCheckSize, explicitMaxBytes);
+        }
+        if (preCheckSize > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES) {
+          throw new Error('MEDIA_TOO_LARGE_FOR_BROWSER');
+        }
+        if (includeThumbnail && prepared.inlineBase64.length > 0) {
+          const mimeType = prepared.mimeType || 'image/webp';
+          return {
+            url: `data:${mimeType};base64,${prepared.inlineBase64}`,
+            mimeType,
+            size: preCheckSize,
+          };
+        }
+        const bytes = this.decodeBase64Bytes(prepared.inlineBase64);
+        if (!bytes) {
+          throw new Error('Invalid inline media payload');
+        }
+        const effectiveSize = Math.max(declaredSize, bytes.byteLength);
+        if (explicitMaxBytes !== null && effectiveSize > explicitMaxBytes) {
+          throw createMediaExceedsMaxBytesError(effectiveSize, explicitMaxBytes);
+        }
+        if (effectiveSize > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES) {
+          throw new Error('MEDIA_TOO_LARGE_FOR_BROWSER');
+        }
+        const mimeType = prepared.mimeType || 'application/octet-stream';
+        const blob = new Blob([bytes as BlobPart], { type: mimeType });
+        const objectUrl = URL.createObjectURL(blob);
+        return {
+          url: objectUrl,
+          mimeType: blob.type || mimeType,
+          size: bytes.byteLength,
+          revoke: () => URL.revokeObjectURL(objectUrl),
+        };
+      }
+
+      if (prepared?.transferRequired === true) {
+        prepareOpts?.onTransferRequired?.();
+        const declaredSize = typeof prepared.size === 'number' ? prepared.size : 0;
+        // For thumbnail preview streams (`open.preview`), `declaredSize` is the original file
+        // while `open` may return a smaller WebP preview; enforce `maxBytes` on `openedFile.size`
+        // inside `fetchMediaViaFilePeer` before allocating or reading bytes.
+        if (!previewFilePeer && explicitMaxBytes !== null && declaredSize > explicitMaxBytes) {
+          throw createMediaExceedsMaxBytesError(declaredSize, explicitMaxBytes);
+        }
+
+        if (this.isOutboundOnAgentNetSession(deviceId)) {
+          const caps = preflightCaps ?? (await this.getFilePeerCaps(deviceId, startGen, signal));
+          if (caps.streamTransport) {
+            if (!previewFilePeer && declaredSize > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES) {
+              throw new Error('MEDIA_TOO_LARGE_FOR_BROWSER');
+            }
+            try {
+              return await this.fetchMediaViaFilePeer(
+                deviceId,
+                url,
+                prepared.mimeType,
+                inMemoryMaxBytes,
+                startGen,
+                signal,
+                previewFilePeer
+                  ? { maxWidth: FILE_PEER_PREVIEW_DEFAULT_WIDTH, format: 'webp' }
+                  : undefined,
+              );
+            } catch (error) {
+              const uploadBlockedByOriginalSize =
+                (explicitMaxBytes !== null && declaredSize > explicitMaxBytes) ||
+                (requiresEncryptedMediaNow() && declaredSize > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES);
+              if (
+                signal?.aborted ||
+                this.startGeneration !== startGen ||
+                !isFilePeerRecoverableError(error) ||
+                (isFilePeerTransportStallError(error) && uploadBlockedByOriginalSize) ||
+                (requiresEncryptedMediaNow() && !canUseEncryptedUploadFallbackNow())
+              ) {
+                throw error;
+              }
+            }
+          }
+        }
+        if (explicitMaxBytes !== null && declaredSize > explicitMaxBytes) {
+          throw createMediaExceedsMaxBytesError(declaredSize, explicitMaxBytes);
+        }
+        // Fail closed before issuing an upload-capable `media:fetch` RPC when a known Agent-Net
+        // peer cannot guarantee an encrypted Agent-Net media upload (e.g., session dropped onto
+        // Device Link without authenticated fallback or missing Agent-Net decryption identity).
+        assertEncryptedUploadRoute();
+        // Once `filePeer` preview/streaming is unavailable, an encrypted Agent-Net upload would
+        // be decrypted into browser memory by `resolveOssKey`; fail before asking the host to
+        // upload an original that exceeds `MAX_BROWSER_IN_MEMORY_MEDIA_BYTES`.
+        if (requiresEncryptedMediaNow() && declaredSize > MAX_BROWSER_IN_MEMORY_MEDIA_BYTES) {
+          throw new Error('MEDIA_TOO_LARGE_FOR_BROWSER');
+        }
+        // When `prepareOnly` already requested `thumbnail: true`, `transferRequired` means the host
+        // already attempted thumbnail rendering and fell through to full transfer, so omit
+        // `thumbnail: true` to avoid a duplicate render. When `requireBoundedPreflight` skipped
+        // `thumbnail: true` on `prepareOnly`, request it now so the host can return a small inline
+        // WebP instead of uploading the full original.
+        return runUploadWithRetry(signal, prepareOpts?.retryThumbnailOnUpload === true);
+      }
+
+      // Compatibility path: older host ignored `prepareOnly` and returned an OSS key directly.
+      // Preserve one-shot stale-cache recovery (`skipCache: true`) on 404/NOT_FOUND.
+      try {
+        return await resolveOssKey(prepared, signal);
+      } catch (error) {
+        const status =
+          error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+        const code =
+          error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+        if (status === 404 || code === 'NOT_FOUND') {
+          return fetchViaUploadOnce(true, signal);
+        }
+        throw error;
+      }
+    };
+
+    const runFetch = async (signal?: AbortSignal) => {
+      // For `requireBoundedPreflight`, omit `thumbnail: true` from `prepareOnly` because older
+      // hosts that support `file-peer caps` but predate #16218 skip `prepareOnly` when `thumbnail`
+      // is set and fall through to an unbounded upload; still request file-peer WebP preview if
+      // `useThumbnail` is true.
+      if (!useThumbnail || opts?.requireBoundedPreflight) {
+        return fetchViaPrepareOrFilePeer(signal, {
+          includeThumbnail: false,
+          previewFilePeer: useThumbnail,
+          retryThumbnailOnUpload: useThumbnail,
+        });
+      }
+      // Send `prepareOnly: true` alongside `thumbnail: true` so current hosts return
+      // `inlineBase64` or `transferRequired: true` for non-thumbnailable media (e.g. GIFs)
+      // instead of falling through to a slow plaintext OSS upload.
+      let sawTransferRequired = false;
+      try {
+        return await fetchViaPrepareOrFilePeer(signal, {
+          includeThumbnail: true,
+          onTransferRequired: () => {
+            sawTransferRequired = true;
+          },
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        const shouldRescueEncryptedPeer =
+          !sawTransferRequired &&
+          this.isKnownAgentNetPeer(deviceId) &&
+          !this.isPeerAgentNetFallbackAuthenticated(deviceId) &&
+          isOutboundOnEncryptedAgentNetNow() &&
+          (msg.includes('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED') ||
+            msg.includes('AGENT_NET_ENCRYPTED_MEDIA_TARGET_REQUIRED'));
+        if (!shouldRescueEncryptedPeer || signal?.aborted || this.startGeneration !== startGen) {
+          throw error;
+        }
+        // Older hosts (pre-#16218) skip `prepareOnly` when `thumbnail: true` is set; retry
+        // once without `thumbnail` so they honor `prepareOnly` and stream over filePeer.
+        try {
+          return await fetchViaPrepareOrFilePeer(signal);
+        } catch {
+          throw error;
+        }
+      }
+    };
+
     if (cacheKey) {
-      // Cache owns the lifecycle of shared thumbnail fetches; do not tie shared work to one caller's abort signal.
-      const entry = await remoteMediaCache.getOrLoad(cacheKey, () => runWithRetry(undefined));
-      assertCurrent(opts?.signal);
+      // Share one in-flight thumbnail load across concurrent viewers with a ref-counted abort
+      // signal: one viewer leaving keeps the transfer alive for other viewers, while the last
+      // viewer leaving aborts queued/in-flight filePeer streams and frees the device queue.
+      const acquired = await remoteMediaCache.acquireOrLoad(
+        cacheKey,
+        (loadSignal) => runFetch(loadSignal),
+        opts?.signal,
+      );
+      try {
+        assertCurrent(opts?.signal);
+      } catch (error) {
+        acquired.release();
+        throw error;
+      }
+      if (acquired.entry.revoke) {
+        return {
+          url: acquired.entry.url,
+          mimeType: acquired.entry.mimeType,
+          size: acquired.entry.size,
+          revoke: acquired.release,
+          ...(typeof acquired.entry.expiresAt === 'number'
+            ? { expiresAt: acquired.entry.expiresAt }
+            : {}),
+        };
+      }
+      acquired.release();
       return {
-        url: entry.url,
-        mimeType: entry.mimeType,
-        size: entry.size,
+        url: acquired.entry.url,
+        mimeType: acquired.entry.mimeType,
+        size: acquired.entry.size,
+        ...(typeof acquired.entry.expiresAt === 'number'
+          ? { expiresAt: acquired.entry.expiresAt }
+          : {}),
       };
     }
 
-    return runWithRetry(opts?.signal);
+    return runFetch(opts?.signal);
   }
 }

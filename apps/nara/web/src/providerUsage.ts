@@ -11,11 +11,20 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { isOpenAiSubscriptionProvider } from '@cindy/model-providers/provider-identity';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import {
+  effectivePluginWindowMinutes,
+  orderPluginUsageCardWindows,
+  parsePluginQuotaWindowLabel,
+  pluginQuotaWindowKind,
+  type PluginQuotaWindow,
+} from '@cindy/maker-shared/plugin-engine-quota';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
 import type { XaiSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 
-export type UsageFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'zhipu' | 'opencode-go';
+/** `plugin`: an engine a plugin adds (Antigravity and the like), named by the engine itself. */
+export type UsageFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'zhipu' | 'opencode-go' | 'plugin';
 
 /** Display order of provider groups; also the tie-breaker between families. */
 export const USAGE_FAMILY_ORDER: readonly UsageFamily[] = [
@@ -25,6 +34,7 @@ export const USAGE_FAMILY_ORDER: readonly UsageFamily[] = [
   'kimi',
   'zhipu',
   'opencode-go',
+  'plugin',
 ];
 
 export type UsageWindowKind = 'session' | 'week' | 'month' | 'scoped';
@@ -40,6 +50,8 @@ export interface UsageWindow {
   resetsAtMs: number | null;
   /** 0 when the provider does not state the window length. */
   windowMinutes: number;
+  /** Models this window limits, when a plugin engine reports several ("Gemini Models"). */
+  group?: string | null;
 }
 
 export type UsageAccountStatus = 'ready' | 'limited' | 'signed-out' | 'unavailable';
@@ -569,6 +581,166 @@ export function poolUsage(
   });
 }
 
+// ─── Plugin engines (Antigravity and the like) ──────────────────────────────
+
+/** What a runner says about one of its plugin engines, as far as quotas go. */
+export interface UsagePluginEngine {
+  key: string;
+  /** The engine an account was taken out of into its own provider; the engine itself otherwise. */
+  baseKey: string;
+  providerId: string;
+  name: string;
+  /** Keeps its logins in an account pool like Claude's (possibly just the original one). */
+  pooled: boolean;
+}
+
+/**
+ * Engines whose quota the page reads: on, available and reporting usage. An account taken out
+ * into its own provider is listed only under that provider, so those providers are read too.
+ */
+export function usagePluginEnginesOf(raw: unknown): UsagePluginEngine[] {
+  if (!Array.isArray(raw)) return [];
+  const out: UsagePluginEngine[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const key = text(item.key);
+    const providerId = text(item.providerId);
+    const name = text(item.name);
+    if (!key || !providerId || !name) continue;
+    if (item.reportsUsage !== true || item.suspended === true) continue;
+    if (isRecord(item.availability) && item.availability.state === 'unavailable') continue;
+    // No sign-in methods only means no logins can be added; the pool still describes the original.
+    const pooled = isRecord(item.accounts);
+    const detachedFrom = text(item.accountProviderOf);
+    // A taken-out provider only ever holds pool accounts; its engine-level reading is the base's.
+    if ((detachedFrom || key.includes('~')) && !pooled) continue;
+    out.push({ key, baseKey: detachedFrom ?? key.split('~')[0]!, providerId, name, pooled });
+  }
+  return out;
+}
+
+/** Projects a plugin's usage snapshot into windows, each group ordered shortest first. */
+function pluginWindows(raw: unknown, nowMs: number): UsageWindow[] {
+  const rows: PluginQuotaWindow[] = [];
+  for (const row of isRecord(raw) && Array.isArray(raw.windows) ? raw.windows : []) {
+    if (!isRecord(row)) continue;
+    const label = text(row.label);
+    const remaining = finite(row.remainingPercent);
+    if (!label || remaining === null) continue;
+    const resetsAt = finite(row.resetsAt);
+    if (resetsAt !== null && resetsAt <= nowMs) continue;
+    const minutes = finite(row.windowMinutes);
+    rows.push({
+      label,
+      remainingPercent: remaining,
+      ...(resetsAt !== null ? { resetsAt } : {}),
+      ...(minutes !== null && minutes > 0 ? { windowMinutes: minutes } : {}),
+    });
+  }
+  const seen = new Set<string>();
+  return orderPluginUsageCardWindows(rows).map((row) => {
+    const parsed = parsePluginQuotaWindowLabel(row.label);
+    let id = row.label;
+    for (let n = 2; seen.has(id); n += 1) id = `${row.label}#${n}`;
+    seen.add(id);
+    const minutes = effectivePluginWindowMinutes(row) ?? 0;
+    const classified = pluginQuotaWindowKind(row);
+    const kind: UsageWindowKind =
+      classified !== 'other' ? classified : minutes >= 28 * 24 * 60 && minutes <= 31 * 24 * 60 ? 'month' : 'scoped';
+    return {
+      id,
+      kind,
+      // A known length is formatted by the page; only an unrecognised period keeps its own words.
+      label: kind === 'scoped' && minutes <= 0 ? (parsed.periodText ?? row.label) : null,
+      usedPercent: clampPercent(100 - row.remainingPercent),
+      resetsAtMs: row.resetsAt ?? null,
+      windowMinutes: minutes,
+      group: parsed.groupName,
+    };
+  });
+}
+
+function pluginCore(engine: UsagePluginEngine, usage: unknown, nowMs: number): AccountCore {
+  const windows = pluginWindows(usage, nowMs);
+  return {
+    family: 'plugin',
+    providerId: engine.providerId,
+    // The product, like Claude and Codex cards; the provider is named after the models it serves.
+    brand: isAntigravityProviderId(engine.providerId) ? 'Antigravity' : engine.name,
+    label: null,
+    identity: null,
+    plan: null,
+    windows,
+    credits: null,
+    creditsUnlimited: false,
+    prepaidUsd: null,
+    updatedAtMs: windows.length > 0 && isRecord(usage) ? finite(usage.updatedAt) : null,
+    accountKeys: [],
+  };
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Engine instance segment of an account key; colon-free so `keyKind` keeps it whole. */
+function pluginKeyScope(engine: UsagePluginEngine): string {
+  return engine.baseKey.replace(/:/g, '/');
+}
+
+/** Antigravity plans are all Google's ("Google AI Ultra"); the card already says whose. */
+function pluginPlan(engine: UsagePluginEngine, raw: unknown): string | null {
+  const plan = text(raw);
+  if (!plan || !isAntigravityProviderId(engine.providerId)) return plan;
+  return plan.replace(/^google\s+/i, '') || plan;
+}
+
+/** An engine without accounts of its own: one card from `maker:get-plugin-engine-usage`. */
+export function pluginUsage(engine: UsagePluginEngine, usage: unknown, nowMs: number): AccountCore {
+  return pluginCore(engine, usage, nowMs);
+}
+
+/**
+ * One card per pool member the owner has not paused, like `poolUsage`. The same login on two
+ * computers is one account; accounts of different plugins never are.
+ */
+export function pluginPoolUsage(
+  engine: UsagePluginEngine,
+  pool: unknown,
+  nowMs: number,
+): Array<Omit<UsageAccount, 'id' | 'devices'> & { accountId: string }> | null {
+  const accounts = parsePoolAccounts(pool, engine.providerId);
+  if (!accounts) return null;
+  const active = accounts.filter(
+    (account) =>
+      !account.paused &&
+      !(account.id === 'default' && account.status === 'signed-out' && account.running === 0 && !text(account.identity)),
+  );
+  return active.map((account) => {
+    const status = account.status as UsageAccountStatus;
+    const signedIn = status === 'ready' || status === 'limited';
+    const usage = signedIn && isRecord(account.usage) ? account.usage.plugin : null;
+    const identity = text(account.identity);
+    const verified = text(account.accountKey);
+    const scope = pluginKeyScope(engine);
+    return {
+      ...pluginCore(engine, usage, nowMs),
+      accountId: account.id as string,
+      label: text(account.label),
+      identity,
+      plan: pluginPlan(engine, account.plan),
+      status,
+      running: Math.max(0, Math.floor(account.running as number)),
+      pooled: true,
+      // The runner's login fingerprint decides; the shown identity can be a mere display name.
+      accountKeys: [
+        // Already scoped to the plugin by the runner, so the same login matches across installs.
+        ...(verified ? [`plugin-verified:${verified}`] : []),
+        // A plugin may show a name ("Work") instead of an address; only an address identifies a login.
+        ...(identity && EMAIL_RE.test(identity) ? [`plugin-identity:${scope}:${identity.toLowerCase()}`] : []),
+      ],
+    };
+  });
+}
+
 /** Completes a single-account reading into a card for one device. */
 export function singleUsage(core: AccountCore, device: UsageDeviceRef): UsageAccount {
   return {
@@ -613,6 +785,18 @@ function sameWindows(a: UsageAccount, b: UsageAccount): boolean {
  */
 export function sameUsageAccount(a: UsageAccount, b: UsageAccount): boolean {
   if (a.family !== b.family) return false;
+  if (a.family === 'plugin') {
+    // The runner's login fingerprint settles it whatever the shown names say.
+    const left = a.accountKeys.filter((key) => key.startsWith('plugin-verified:'));
+    const right = b.accountKeys.filter((key) => key.startsWith('plugin-verified:'));
+    if (left.length > 0 && right.length > 0) return left.some((key) => right.includes(key));
+    // Two engines are different products even when their windows look alike.
+    if (pluginEngineOf(a.providerId) !== pluginEngineOf(b.providerId)) return false;
+    // One computer's pool lists distinct logins, even under one shown name.
+    if (a.pooled && b.pooled && a.devices.some((device) => b.devices.some((other) => other.id === device.id))) {
+      return false;
+    }
+  }
   const valuesByKind = new Map<string, Set<string>>();
   for (const key of b.accountKeys) {
     const kind = keyKind(key);
@@ -633,12 +817,19 @@ export function sameUsageAccount(a: UsageAccount, b: UsageAccount): boolean {
     return false;
   }
   if (a.accountKeys.some((key) => b.accountKeys.includes(key))) return true;
+  // A plugin's windows can reset on one calendar for every customer: they identify nobody.
+  if (a.family === 'plugin') return false;
   // Pool entries are known distinct accounts; similar windows alone cannot identify them.
   if (a.pooled || b.pooled) return false;
   // Two connections on one computer are listed separately by that computer: calendar-aligned
   // resets can make different accounts look alike, so windows only match across computers.
   if (a.devices.some((device) => b.devices.some((other) => other.id === device.id))) return false;
   return sameWindows(a, b);
+}
+
+/** `acp-plugin:<instance>:<engine>`, without the suffix of a provider an account was taken out into. */
+function pluginEngineOf(providerId: string): string {
+  return providerId.replace(/~[^:]*$/, '');
 }
 
 function hasReading(account: UsageAccount): boolean {

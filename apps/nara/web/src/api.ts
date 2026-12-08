@@ -1,8 +1,12 @@
 import type { RichCallRequest } from '@cindy/maker-shared/rich-answer';
 import type { AnswerPluginCallOutcome } from './net/browserRuntime';
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
-import type { SharedTaskHostCommand } from '@cindy/device-link';
-import type { SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
+import type {
+  DesktopVideoIceConfig,
+  RemoteDesktopRequest,
+  SharedTaskHostCommand,
+} from '@cindy/device-link';
+import type { PrIdentity, SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
 import type { OrcaCollaborationSettings, OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import type { NaraSerializedAttachment } from './attachments';
 import {
@@ -18,6 +22,7 @@ import {
 import { createDemoRuntime, parseDemoScenario } from './dev/demoRuntime';
 import type { PendingThreadCreation } from './pendingThreadCreation';
 import type { ThreadPrEntry } from './prStatus';
+import type { PrDetailKind, PrDetails } from './prDetails';
 import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
 import type { UsageOverview } from './providerUsage';
 import type { HistoryWorkReference } from './historyView';
@@ -38,8 +43,11 @@ import type {
   RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
+  RunnerDirectoryListing,
   RunnerProjectAliasesSnapshot,
+  RunnerProjectCatalog,
   RunnerProjectOption,
+  SaveRunnerProjectInput,
   RunnerRemoteCatalogsResult,
   RunScheduleNowResult,
   ScheduleRunEntry,
@@ -221,8 +229,15 @@ export const api = {
   fetchRemoteMedia: (
     deviceId: string,
     url: string,
-    opts?: { thumbnail?: boolean; sha256?: string; cacheVersion?: string; signal?: AbortSignal },
-  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void }> =>
+    opts?: {
+      thumbnail?: boolean;
+      sha256?: string;
+      cacheVersion?: string;
+      maxBytes?: number;
+      requireBoundedPreflight?: boolean;
+      signal?: AbortSignal;
+    },
+  ): Promise<{ url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number }> =>
     runtime.fetchRemoteMedia(deviceId, url, opts),
 
   abortThread: async (
@@ -326,6 +341,14 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<ThreadPrEntry[]> => runtime.getThreadPrStatus(threadId, skipStatusFor, signal),
 
+  getPrDetails: (
+    threadId: string,
+    ref: PrIdentity,
+    kinds: readonly PrDetailKind[],
+    refresh = false,
+    headSha: string | null = null,
+  ): Promise<PrDetails> => runtime.getPrDetails(threadId, ref, kinds, refresh, headSha),
+
   executeTaskTags: (executorId: string, request: TaskTagRequest): Promise<TaskTagResult> =>
     runtime.executeTaskTags(executorId, request),
 
@@ -341,6 +364,12 @@ export const api = {
     executorId: string,
     command: SharedTaskHostCommand,
   ): Promise<T> => runtime.invokeSharedTaskHost<T>(executorId, command),
+
+  remoteDesktopRequest: <T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T> =>
+    runtime.remoteDesktopRequest<T>(deviceId, request),
+
+  remoteDesktopIce: (deviceId: string): Promise<DesktopVideoIceConfig> =>
+    runtime.remoteDesktopIce(deviceId),
 
   listSchedules: (
     force = false,
@@ -392,11 +421,24 @@ export const api = {
   clearThreadAttention: (threadKey: string, stillViewing?: () => boolean): Promise<void> =>
     runtime.clearThreadAttention(threadKey, stillViewing),
 
-  listRunners: (): Promise<{ runners: RunnerDevice[]; directoryConfirmed?: boolean }> =>
-    runtime.listRunners(),
+  listRunners: (): Promise<{
+    runners: RunnerDevice[];
+    directoryConfirmed?: boolean;
+    interruptedBySuspend?: boolean;
+  }> => runtime.listRunners(),
 
   renameRunner: (deviceId: string, name: string): Promise<{ deviceId: string; name: string }> =>
     runtime.renameRunner(deviceId, name),
+
+  deleteRunner: (
+    deviceId: string,
+    expectedScope: { region: AuthRegion; userId: string },
+  ): Promise<{ deviceId: string; deleted: boolean }> => runtime.deleteRunner(deviceId, expectedScope),
+
+  rejoinDevice: (expectedScope?: {
+    region: AuthRegion;
+    userId: string;
+  }): Promise<{ agentNet: 'rejoined' | 'unavailable' }> => runtime.rejoinDevice(expectedScope),
 
   getRunnerMeta: (
     deviceId: string,
@@ -426,6 +468,24 @@ export const api = {
 
   getRunnerWorkdirs: (deviceId: string): Promise<string[]> =>
     runtime.getRunnerWorkdirs(deviceId),
+
+  getRunnerProjectCatalog: (deviceId: string): Promise<RunnerProjectCatalog> =>
+    runtime.getRunnerProjectCatalog(deviceId),
+
+  saveRunnerProject: (deviceId: string, input: SaveRunnerProjectInput): Promise<{ dir: string }> =>
+    runtime.saveRunnerProject(deviceId, input),
+
+  removeRunnerProject: (deviceId: string, dir: string): Promise<void> =>
+    runtime.removeRunnerProject(deviceId, dir),
+
+  listRunnerDirectory: (deviceId: string, path: string): Promise<RunnerDirectoryListing> =>
+    runtime.listRunnerDirectory(deviceId, path),
+
+  createRunnerDirectory: (deviceId: string, path: string): Promise<string> =>
+    runtime.createRunnerDirectory(deviceId, path),
+
+  getRunnerProjectIconImage: (deviceId: string, dir: string): Promise<string | null> =>
+    runtime.getRunnerProjectIconImage(deviceId, dir),
 
   peekCachedRunnerProjectAliases: (deviceId: string): RunnerProjectAliasesSnapshot | null =>
     runtime.peekCachedRunnerProjectAliases(deviceId),

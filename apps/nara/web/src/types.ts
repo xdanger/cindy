@@ -218,6 +218,17 @@ export interface UnifiedThread {
   orcaWorkerCount?: number;
   /** Derived sidebar projection: worker sessionId/key needing attention under this Lead. */
   orcaAttentionWorkerId?: string | null;
+  /** Derived sidebar projection: this Lead's active Workers in creation order, shown as its child rows. */
+  orcaWorkers?: UnifiedThread[];
+  /** Derived sidebar projection: the Lead's own state, before its Workers' state is folded in. */
+  orcaLeadOwn?: {
+    running: boolean;
+    needsYou: boolean;
+    waitingOn: ThreadWaitingOn;
+    pendingInteractionCount: number;
+  };
+  /** Derived sidebar projection on a Worker row: what the open Lead's roster reports about it. */
+  orcaWorkerState?: 'done' | 'error' | 'unreachable' | null;
   sideChatPromoted?: boolean;
   isAutomationThread?: boolean;
   status: 'active' | 'archived';
@@ -278,6 +289,37 @@ export interface RunnerProjectOption {
   name: string;
 }
 
+/** What one device knows about its projects: the directories it lists and their settings. */
+export interface RunnerProjectCatalog {
+  deviceId: string;
+  /** Directories the device lists as projects, most recently used first. */
+  directories: Array<{ path: string; lastUsedAt: number | null; exists: boolean }>;
+  /** Names, icons and mutes by the device's own project key; null from a device without them. */
+  settings: import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot | null;
+}
+
+/** One folder on a device, as shown while choosing where a project lives. */
+export interface RunnerDirectoryListing {
+  /** Absolute path on the device, with symlinks resolved. */
+  path: string;
+  parent: string | null;
+  entries: Array<{ name: string; path: string }>;
+  /** Windows drive roots, to move between them. */
+  drives?: Array<{ name: string; path: string; current: boolean }>;
+  /** The device is still finding its drives; asking again shortly returns them. */
+  drivesPending?: boolean;
+}
+
+export interface SaveRunnerProjectInput {
+  /** Directory on the device. */
+  dir: string;
+  /** Lists `dir` as a project; it must already exist there. */
+  create?: boolean;
+  /** Empty restores the name derived from the directory. */
+  name?: string;
+  muted?: boolean;
+}
+
 export interface RunnerSyncError {
   executorId: string;
   executorName: string;
@@ -311,6 +353,8 @@ export interface ThreadsResponse {
   directoryComplete?: boolean;
   /** True when at least one online runner's sync was interrupted mid-flight by OS sleep/freeze. */
   interruptedBySuspend?: boolean;
+  /** True when an interrupted directory read had no confirmed snapshot to preserve. */
+  runnersUnresolved?: boolean;
   /** Online runner IDs whose read-only sync was interrupted mid-flight by OS sleep/freeze. */
   interruptedRunnerIds?: string[];
   /** Provenance of the tab/leader attempt that executed this sync. */
@@ -733,6 +777,8 @@ export interface SchedulesResponse {
   errors: RunnerSyncError[];
   /** True only when all applicable device directory sources succeeded for this snapshot. */
   directoryComplete?: boolean;
+  /** True when the directory read was interrupted mid-flight by OS sleep/freeze before polling runners. */
+  interruptedBySuspend?: boolean;
 }
 
 export interface RunScheduleNowResult {

@@ -16,11 +16,9 @@ import type { parseOfferedPluginEngines } from '../../../shared/pluginEngines.js
 import type { AutoReviewHistory } from '../../maker-ipc/autoReviewUserIntent.js';
 import type { createImCompanionRouteDeps } from './imBotBindingRuntime.js';
 
-/** Task, presentation and storage ports of the process hosting the IM runtime. */
 export interface ImRuntimePorts {
   maker(): Maker;
   createSession(options: Parameters<Maker['createSession']>[0]): ReturnType<Maker['createSession']>;
-  /** Register the provisional Host turn and return cleanup for that attempt if send is not accepted. */
   prepareDirectTurn?(sessionId: string): Promise<(() => Promise<void>) | void>;
   listProviders(allowSideEffects: boolean): Promise<ProviderView[]>;
   prepareModelVisibility(): Promise<typeof getModelVisibilityOverride>;
@@ -35,9 +33,16 @@ export interface ImRuntimePorts {
     | 'applyPiImModelSelectionUnderLock' | 'clearPendingCredentialSwitchForSession'
     | 'getPendingCredentialSwitchTarget' | 'registerPendingCredentialSwitchForSession'
     | 'isSessionInTurn' | 'wakeSessionInputAfterCredentialSwitch'> & {
-      acquirePendingAgentSwitchForDirectSend(sessionId: string): Promise<() => void>;
+      acquirePendingAgentSwitchForDirectSend(
+        sessionId: string,
+        selection?: unknown,
+        scheduledModelOverride?: unknown,
+        preSendPolicy?: unknown,
+        options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
+      ): Promise<() => void>;
       startSessionRuntimeFallbackTurn?: typeof sessionControl.startSessionRuntimeFallbackTurn;
       canUseModelGroupOverloadFallback?: typeof sessionControl.canUseModelGroupOverloadFallback;
+      canUseBotRuntimeFallback?: typeof sessionControl.canUseBotRuntimeFallback;
       tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
     };
   persistUserMessage: typeof persistence.persistUserMessage;
@@ -53,6 +58,7 @@ export interface ImRuntimePorts {
   readRemoteProviderViews(deviceId: string): ReturnType<typeof readDeviceProviderViews>;
   readRemoteProviderRoute: typeof readImRemoteProviderRoute;
   readRemotePluginEngines(deviceId: string, showRemoteError?: boolean): Promise<ReturnType<typeof parseOfferedPluginEngines>>;
+  resolveDeviceName(deviceId: string): string | null;
   readGatewayKey(): string | null;
   interruptedTurnsResume(): boolean;
   pendingHandoff: Pick<typeof agentHandoffPending, 'peek' | 'consume'>;
@@ -62,8 +68,6 @@ export interface ImRuntimePorts {
   companionRoutes?: typeof createImCompanionRouteDeps;
 }
 
-// Desktop bootstrap imports im/index, which binds these ports before the
-// official hook's defaults.ts, defaultRouteFollow.ts and session-runner.ts run.
 let current: ImRuntimePorts | null = null;
 
 export function bindImRuntimePorts(ports: ImRuntimePorts): () => void {

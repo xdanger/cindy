@@ -89,13 +89,19 @@ describe('Nara URL router', () => {
         route: { kind: 'automations', scheduleId: 'dev-mac::sch-daily' },
         expected: '/automations/dev-mac/sch-daily',
       },
+      { route: { kind: 'projects' }, expected: '/projects' },
+      {
+        // A project's URL carries a slug of its directory, never the directory itself.
+        route: { kind: 'projects', projectId: 'dev-mac::1x2y3z' },
+        expected: '/projects/dev-mac/1x2y3z',
+      },
       { route: { kind: 'status', tab: 'sync' }, expected: '/status/sync' },
       { route: { kind: 'status', tab: 'push' }, expected: '/status/push' },
       { route: { kind: 'status', tab: 'logs' }, expected: '/status/logs' },
       { route: { kind: 'settings', section: 'general' }, expected: '/settings/general' },
       { route: { kind: 'settings', section: 'appearance' }, expected: '/settings/appearance' },
       { route: { kind: 'settings', section: 'shortcuts' }, expected: '/settings/shortcuts' },
-      { route: { kind: 'settings', section: 'usage' }, expected: '/settings/usage' },
+      { route: { kind: 'usage' }, expected: '/usage' },
     ];
 
     for (const { route, expected } of cases) {
@@ -114,6 +120,7 @@ describe('Nara URL router', () => {
     );
     expect(parseNaraUrl('/status')).toEqual({ kind: 'status', tab: 'devices' });
     expect(parseNaraUrl('/settings')).toEqual({ kind: 'settings', section: 'general' });
+    expect(parseNaraUrl('/settings/usage')).toEqual({ kind: 'usage' });
     expect(parseNaraUrl('/unknown/path')).toEqual({ kind: 'root' });
   });
 
@@ -288,6 +295,11 @@ describe('Nara URL router', () => {
         hash: '',
       },
       {
+        href: 'https://runcindy.com/projects/dev-1/1x2y3z',
+        route: { kind: 'projects', projectId: 'dev-1::1x2y3z' },
+        hash: '',
+      },
+      {
         href: 'https://runcindy.com/status/sync',
         route: { kind: 'status', tab: 'sync' },
         hash: '',
@@ -372,6 +384,8 @@ describe('Nara URL router', () => {
       '/status/report.txt',
       '/threads/notes.md',
       '/automations/cron.json',
+      '/projects/dev-1',
+      '/projects/dev-1/work/app/src',
       '/buddies/readme.md',
       'threads/dev-1/sess-1',
       'mailto:hi@runcindy.com',

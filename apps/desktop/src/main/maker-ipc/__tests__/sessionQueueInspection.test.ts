@@ -44,12 +44,11 @@ function inspectionEntry(queuedMessageId: string): SessionQueueInspectionEntry {
     enqueuedAtMs: null,
     content: queuedMessageId,
     consuming: false,
+    held: false,
   };
 }
 
 describe('projectSessionQueueForInspection', () => {
-  // Unit / real queue output contract: a plugin-edited row keeps lifecycle origin,
-  // but history callers must see the attested plugin rather than the former sender.
   it('reports plugin provenance before the original lifecycle origin', () => {
     expect(projectSessionQueueForInspection([queuedItem('edited', {
       sourcePlugin: { pluginId: 'editor' },
@@ -93,6 +92,7 @@ describe('projectSessionQueueForInspection', () => {
         enqueuedAtMs: Date.parse('2026-08-16T01:02:04.000Z'),
         content: 'raw worker update',
         consuming: false,
+        held: false,
       },
       {
         queuedMessageId: 'q-user',
@@ -102,6 +102,7 @@ describe('projectSessionQueueForInspection', () => {
         enqueuedAtMs: Date.parse('2026-08-16T01:02:03.000Z'),
         content: 'text-q-user',
         consuming: true,
+        held: false,
       },
       {
         queuedMessageId: 'q-scheduler',
@@ -111,6 +112,7 @@ describe('projectSessionQueueForInspection', () => {
         enqueuedAtMs: null,
         content: 'text-q-scheduler',
         consuming: false,
+        held: false,
       },
       {
         queuedMessageId: 'q-session',
@@ -120,6 +122,7 @@ describe('projectSessionQueueForInspection', () => {
         enqueuedAtMs: Date.parse('2026-08-16T01:02:03.000Z'),
         content: 'safe session summary',
         consuming: false,
+        held: false,
       },
     ]);
   });

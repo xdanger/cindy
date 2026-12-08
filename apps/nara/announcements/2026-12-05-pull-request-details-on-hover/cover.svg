@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="640" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171530"/>
+      <stop offset="55%" stop-color="#2A2452"/>
+      <stop offset="100%" stop-color="#152A40"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(330 90) scale(250 130)">
+      <stop offset="0%" stop-color="#5FD3A6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#5FD3A6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(150 200) rotate(-8) scale(210 100)">
+      <stop offset="0%" stop-color="#B79BF0" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#B79BF0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2E2856"/>
+      <stop offset="100%" stop-color="#231F45"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#F0C36B" stop-opacity="0.35"/>
+      <stop offset="50%" stop-color="#F0C36B"/>
+      <stop offset="100%" stop-color="#F0C36B" stop-opacity="0.35"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="640" height="240" fill="url(#bg)"/>
+  <rect width="640" height="240" fill="url(#glowA)"/>
+  <rect width="640" height="240" fill="url(#glowB)"/>
+
+  <g stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1">
+    <path d="M0 60H640M0 120H640M0 180H640"/>
+    <path d="M128 0V240M256 0V240M384 0V240M512 0V240"/>
+  </g>
+
+  <!-- The row of request cards; the middle one is pointed at -->
+  <g>
+    <rect x="44" y="184" width="170" height="40" rx="12" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2"/>
+    <circle cx="66" cy="204" r="9" fill="#B79BF0" fill-opacity="0.2"/>
+    <rect x="84" y="195" width="104" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.4"/>
+    <rect x="84" y="208" width="40" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.22"/>
+
+    <rect x="226" y="184" width="188" height="40" rx="12" fill="url(#glass)" stroke="#5FD3A6" stroke-opacity="0.75" stroke-width="1.4"/>
+    <circle cx="248" cy="204" r="9" fill="#5FD3A6" fill-opacity="0.2"/>
+    <path d="M253.5 196.8A8.6 8.6 0 0 0 242 196.4" stroke="#5FD3A6" stroke-width="1.5" stroke-linecap="round"/>
+    <rect x="266" y="195" width="118" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.72"/>
+    <rect x="266" y="208" width="26" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.3"/>
+    <rect x="300" y="209" width="56" height="4" rx="2" fill="#5FD3A6"/>
+    <rect x="358" y="209" width="26" height="4" rx="2" fill="url(#sheen)"/>
+
+    <rect x="426" y="184" width="170" height="40" rx="12" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2"/>
+    <circle cx="448" cy="204" r="9" fill="#5FD3A6" fill-opacity="0.16"/>
+    <rect x="466" y="195" width="92" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.4"/>
+    <rect x="466" y="208" width="48" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.22"/>
+  </g>
+
+  <!-- The panel that opens above it -->
+  <rect x="226" y="18" width="296" height="158" rx="15" fill="#000000" fill-opacity="0.22" transform="translate(0 7)"/>
+  <rect x="226" y="18" width="296" height="158" rx="15" fill="url(#panel)" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="1.2"/>
+
+  <!-- Glyph, title in two lines, branch -->
+  <circle cx="250" cy="42" r="10" fill="#5FD3A6" fill-opacity="0.2"/>
+  <g stroke="#5FD3A6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="246.8" cy="38" r="1.8"/>
+    <circle cx="253.2" cy="46.2" r="1.8"/>
+    <path d="M246.8 39.8V46.6"/>
+    <path d="M249.4 38H251.2A2 2 0 0 1 253.2 40V44.4"/>
+  </g>
+  <rect x="270" y="33" width="216" height="8" rx="4" fill="#F2EFF9" fill-opacity="0.82"/>
+  <rect x="270" y="47" width="128" height="8" rx="4" fill="#F2EFF9" fill-opacity="0.82"/>
+  <path d="M406 54.5L411.5 49M407.5 48.6H411.9V53" stroke="#F2EFF9" stroke-opacity="0.6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="270" y="62" width="150" height="5" rx="2.5" fill="#F2EFF9" fill-opacity="0.26"/>
+
+  <path d="M242 80H506" stroke="#FFFFFF" stroke-opacity="0.1"/>
+
+  <!-- Checks: the bar, then one row each -->
+  <rect x="242" y="90" width="36" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.34"/>
+  <rect x="290" y="91" width="140" height="4" rx="2" fill="#5FD3A6"/>
+  <rect x="433" y="91" width="50" height="4" rx="2" fill="url(#sheen)"/>
+  <rect x="492" y="90" width="14" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.34"/>
+
+  <g>
+    <circle cx="247" cy="112" r="5" stroke="#F0C36B" stroke-opacity="0.3" stroke-width="1.6"/>
+    <path d="M247 107A5 5 0 0 1 252 112" stroke="#F0C36B" stroke-width="1.6" stroke-linecap="round"/>
+    <rect x="262" y="108.5" width="118" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.66"/>
+    <rect x="482" y="109" width="24" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.3"/>
+
+    <path d="M243 131.5L246 134.5L251.5 128.5" stroke="#5FD3A6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="262" y="128" width="84" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.66"/>
+    <rect x="488" y="128.5" width="18" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.3"/>
+
+    <path d="M243 151L246 154L251.5 148" stroke="#5FD3A6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="262" y="147.5" width="146" height="7" rx="3.5" fill="#F2EFF9" fill-opacity="0.66"/>
+    <rect x="484" y="148" width="22" height="6" rx="3" fill="#F2EFF9" fill-opacity="0.3"/>
+  </g>
+
+  <!-- A pointer resting on the card -->
+  <path d="M372 196L372 216L377.4 211.4L381 219.6L384.2 218.2L380.6 210.2L387.6 209.8Z" fill="#F2EFF9" stroke="#171530" stroke-width="1.2" stroke-linejoin="round"/>
+</svg>
