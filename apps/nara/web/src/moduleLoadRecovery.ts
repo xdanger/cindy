@@ -277,6 +277,13 @@ export function installModuleLoadRecovery(
     if (disposed || reloadTimer !== null) return;
     if (!isOnline()) {
       waitingForOnline = true;
+      diagnosticsReporter.record({
+        level: 'warn',
+        category: 'runtime-error',
+        code: 'MODULE_LOAD_RECOVERY',
+        message: 'Deferred stale chunk recovery until network is back online',
+        meta: { action: 'wait-online' },
+      });
       return;
     }
     const delayMs = nextModuleLoadReloadDelayMs(storage, now());
@@ -284,6 +291,13 @@ export function installModuleLoadRecovery(
       reloadTimer = null;
       executeReload();
     }, delayMs);
+    diagnosticsReporter.record({
+      level: 'warn',
+      category: 'runtime-error',
+      code: 'MODULE_LOAD_RECOVERY',
+      message: 'Scheduled fallback reload after module load failure',
+      meta: { action: 'fallback-reload' },
+    });
   };
 
   const attemptRecovery = async (): Promise<void> => {
@@ -331,6 +345,7 @@ export function installModuleLoadRecovery(
       waitingForOnline = true;
       return;
     }
+    const fromUiVersion = host?.currentUiVersion ?? null;
     try {
       const swapped = await swapToLiveUiBundle(host, { fetchImpl, isCancelled: () => disposed });
       if (disposed) return;
@@ -340,7 +355,10 @@ export function installModuleLoadRecovery(
           category: 'runtime-error',
           code: 'MODULE_LOAD_RECOVERY',
           message: 'Recovered from module load failure via live UI bundle swap',
-          meta: { action: 'bundle-swap' },
+          meta: {
+            action: 'bundle-swap',
+            ...(fromUiVersion ? { fromUiVersion } : {}),
+          },
         });
         clearScheduledReload();
         waitingForOnline = false;
@@ -353,13 +371,6 @@ export function installModuleLoadRecovery(
     // especially on uncontrolled tabs where the Service Worker has not registered yet.
     await refreshBootAssetCache(fetchImpl);
     if (disposed) return;
-    diagnosticsReporter.record({
-      level: 'warn',
-      category: 'runtime-error',
-      code: 'MODULE_LOAD_RECOVERY',
-      message: 'Scheduled fallback reload after module load failure',
-      meta: { action: 'fallback-reload' },
-    });
     scheduleFallbackReload();
   };
 

@@ -677,6 +677,7 @@ export class DiagnosticsReporter {
       last.meta?.disposition === meta?.disposition &&
       last.meta?.region === meta?.region &&
       last.meta?.action === meta?.action &&
+      last.meta?.wasOpen === meta?.wasOpen &&
       ts - last.ts >= 0 &&
       ts - last.ts <= DEDUPE_WINDOW_MS
     ) {
@@ -1049,6 +1050,21 @@ export class DiagnosticsReporter {
     };
 
     const onSecurityPolicyViolation = (event: SecurityPolicyViolationEvent) => {
+      if (typeof event.blockedURI === 'string' && event.blockedURI) {
+        try {
+          const baseOrigin =
+            typeof window !== 'undefined' && window.location?.origin
+              ? window.location.origin
+              : 'https://localhost';
+          const blockedUrl = new URL(event.blockedURI, baseOrigin);
+          const endpointUrl = new URL(this.endpoint, baseOrigin);
+          if (blockedUrl.origin === endpointUrl.origin && blockedUrl.pathname === endpointUrl.pathname) {
+            return;
+          }
+        } catch {
+          if (event.blockedURI === this.endpoint) return;
+        }
+      }
       const directive =
         typeof event.effectiveDirective === 'string' && event.effectiveDirective
           ? event.effectiveDirective

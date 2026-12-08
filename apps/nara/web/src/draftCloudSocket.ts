@@ -1020,7 +1020,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
             this.reconnectAttempts = 0;
           }
         }
-        if (ev?.code !== 1000 && ev?.code !== 1001) {
+        if (ev?.code !== 1000 && ev?.code !== 1001 && ev?.code !== 4401) {
           diagnosticsReporter.record({
             level: 'warn',
             category: 'sync-error',

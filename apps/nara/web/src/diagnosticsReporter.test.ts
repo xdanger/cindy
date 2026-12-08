@@ -739,6 +739,12 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
         fn({
           effectiveDirective: 'connect-src',
           violatedDirective: 'connect-src',
+          disposition: 'report',
+          blockedURI: 'https://localhost/proxy/diagnostics',
+        });
+        fn({
+          effectiveDirective: 'connect-src',
+          violatedDirective: 'connect-src',
           disposition: 'enforce',
           blockedURI: 'https://evil.example/secret?token=abc',
         });
@@ -806,7 +812,23 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
       message: 'WebSocket ticket request failed (503)',
       meta: { service: 'device-link', status: 503 },
     });
-    expect(reporter.getStatus().pendingCount).toBe(2);
+    reporter.record({
+      ts: 4_000,
+      level: 'warn',
+      category: 'sync-error',
+      code: 'DRAFT_WS_CLOSED',
+      message: 'Draft sync WebSocket closed unexpectedly',
+      meta: { code: 1006, wasOpen: true },
+    });
+    reporter.record({
+      ts: 5_000,
+      level: 'warn',
+      category: 'sync-error',
+      code: 'DRAFT_WS_CLOSED',
+      message: 'Draft sync WebSocket closed unexpectedly',
+      meta: { code: 1006, wasOpen: false },
+    });
+    expect(reporter.getStatus().pendingCount).toBe(4);
     reporter.dispose();
   });
 });

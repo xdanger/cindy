@@ -104,13 +104,24 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
             body: JSON.stringify({ region }),
             ...(controller ? { signal: controller.signal } : {}),
           });
-          const data = res.ok
-            ? ((await res.json().catch(() => null)) as {
+          let data: {
+            iceServers?: unknown;
+            ttlSeconds?: unknown;
+            degraded?: unknown;
+          } | null = null;
+          if (res.ok) {
+            try {
+              data = (await res.json()) as {
                 iceServers?: unknown;
                 ttlSeconds?: unknown;
                 degraded?: unknown;
-              } | null)
-            : null;
+              } | null;
+            } catch (jsonError) {
+              if (!(jsonError instanceof SyntaxError)) {
+                throw jsonError;
+              }
+            }
+          }
           return {
             kind: 'response' as const,
             status: res.status,
