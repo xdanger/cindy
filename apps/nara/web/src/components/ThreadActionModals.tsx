@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { Fragment, useEffect, useRef, useState, type RefObject } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -33,7 +33,12 @@ import {
   type SharedTaskHostState,
 } from '@cindy/device-link';
 import { api } from '../api';
-import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
+import {
+  formatAutomationDisplayName,
+  formatThreadDisplayTitle,
+  useI18n,
+  type MessageKey,
+} from '../i18n';
 import {
   canDiscardWorktreePreflight,
   copyTextToClipboard,
@@ -41,6 +46,7 @@ import {
   isUnmergedWorktreePreflight,
   resolveTagDisplayName,
 } from '../threadContextMenuModel';
+import type { ArchiveBoundSchedule } from '../archiveBoundSchedules';
 import type { UnifiedThread, WorktreeRemovalPreflight } from '../types';
 import { isImeComposing } from './ComposerPickers';
 
@@ -256,21 +262,27 @@ export function ThreadDeleteConfirmModal({
   );
 }
 
-/* ─── Dirty-Worktree Archive Confirmation Modal ────────────────────────── */
+export interface ThreadArchiveConfirmOptions {
+  discardWorktreeChanges?: true;
+  deleteSchedules?: readonly ArchiveBoundSchedule[];
+}
 
 export function ThreadArchiveConfirmModal({
   thread,
   preflight,
+  schedules = [],
   onClose,
   onConfirm,
 }: {
   thread: UnifiedThread;
   preflight: WorktreeRemovalPreflight;
+  schedules?: readonly ArchiveBoundSchedule[];
   onClose: () => void;
-  onConfirm: (opts?: { discardWorktreeChanges?: true }) => Promise<void>;
+  onConfirm: (opts?: ThreadArchiveConfirmOptions) => Promise<void>;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const [busyMode, setBusyMode] = useState<'keep' | 'discard' | null>(null);
+  const [deleteSchedulesChecked, setDeleteSchedulesChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const modalRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -285,13 +297,54 @@ export function ThreadArchiveConfirmModal({
   const unmerged = isUnmergedWorktreePreflight(preflight);
   const canDiscard = canDiscardWorktreePreflight(preflight);
   const unknown = preflight === 'unknown';
+  const worktreeAtRisk = preflight !== 'clean';
+  const deletableSchedules = schedules.filter((schedule) => schedule.deletable);
+  const keptSchedules = schedules.filter((schedule) => !schedule.deletable);
+  const deleting = deleteSchedulesChecked && deletableSchedules.length > 0;
+  const scheduleNames = (items: readonly ArchiveBoundSchedule[]) =>
+    items
+      .map((schedule) =>
+        t('threadMenu.archiveModal.scheduleName', {
+          name: formatAutomationDisplayName(schedule.name, t),
+        }),
+      )
+      .join(t('threadMenu.archiveModal.scheduleNameSeparator'));
+  const keepNotice = (items: readonly ArchiveBoundSchedule[]) => {
+    const restoring = items.filter((schedule) => schedule.restoresThread);
+    const elsewhere = items.filter((schedule) => !schedule.restoresThread);
+    const parts = [
+      restoring.length > 0
+        ? tp(restoring.length, 'threadMenu.archiveModal.scheduleKeepOne', 'threadMenu.archiveModal.scheduleKeep', {
+            names: scheduleNames(restoring),
+          })
+        : null,
+      elsewhere.length > 0
+        ? tp(elsewhere.length, 'threadMenu.archiveModal.scheduleKeptOne', 'threadMenu.archiveModal.scheduleKept', {
+            names: scheduleNames(elsewhere),
+          })
+        : null,
+    ];
+    return parts.filter((part): part is string => part !== null);
+  };
+  const deleteNotice = deleting
+    ? tp(
+        deletableSchedules.length,
+        'threadMenu.archiveModal.scheduleDeleteOne',
+        'threadMenu.archiveModal.scheduleDelete',
+        { names: scheduleNames(deletableSchedules) },
+      )
+    : null;
+  const scheduleKeepNotice = keepNotice(deleting ? keptSchedules : schedules);
 
   const submit = async (mode: 'keep' | 'discard') => {
     if (busyMode) return;
     setBusyMode(mode);
     setError(null);
     try {
-      await onConfirm(mode === 'discard' ? { discardWorktreeChanges: true } : undefined);
+      await onConfirm({
+        ...(mode === 'discard' ? { discardWorktreeChanges: true as const } : {}),
+        ...(deleting ? { deleteSchedules: deletableSchedules } : {}),
+      });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('threadMenu.toast.archiveFailed'));
@@ -326,20 +379,64 @@ export function ThreadArchiveConfirmModal({
           <p className="nara-action-modal-desc">
             {t('threadMenu.archiveModal.body', { title: formatThreadDisplayTitle(thread.title, t) })}
           </p>
-          <div className="nara-action-modal-warn" role="alert">
-            <AlertTriangle size={14} className="nara-action-modal-warn-icon" />
-            <span>
-              {unknown
-                ? t('threadMenu.worktree.unknownWarning')
-                : unmerged
-                  ? t('threadMenu.worktree.unmergedWarning')
-                  : t('threadMenu.worktree.dirtyWarning')}
-            </span>
-          </div>
+          {worktreeAtRisk && (
+            <div className="nara-action-modal-warn" role="alert">
+              <AlertTriangle size={14} className="nara-action-modal-warn-icon" />
+              <span>
+                {unknown
+                  ? t('threadMenu.worktree.unknownWarning')
+                  : unmerged
+                    ? t('threadMenu.worktree.unmergedWarning')
+                    : t('threadMenu.worktree.dirtyWarning')}
+              </span>
+            </div>
+          )}
+          {scheduleKeepNotice.length > 0 && (
+            <div className="nara-action-modal-note">
+              <Clock size={14} className="nara-action-modal-note-icon" />
+              <span>
+                {scheduleKeepNotice.map((part, index) => (
+                  <Fragment key={index}>
+                    {index > 0 && <br />}
+                    {part}
+                  </Fragment>
+                ))}
+              </span>
+            </div>
+          )}
+          {deleteNotice && (
+            <div className="nara-action-modal-warn" role="alert">
+              <Trash2 size={14} className="nara-action-modal-warn-icon" />
+              <span>{deleteNotice}</span>
+            </div>
+          )}
+          {deletableSchedules.length > 0 && (
+            <label className="nara-action-modal-check">
+              <input
+                type="checkbox"
+                checked={deleteSchedulesChecked}
+                disabled={busyMode !== null}
+                onChange={(e) => setDeleteSchedulesChecked(e.target.checked)}
+              />
+              <span
+                className={`nara-checkbox-box ${deleteSchedulesChecked ? 'checked' : ''}`}
+                aria-hidden="true"
+              >
+                {deleteSchedulesChecked && <Check size={12} strokeWidth={2.75} />}
+              </span>
+              <span>
+                {tp(
+                  deletableSchedules.length,
+                  'threadMenu.archiveModal.deleteSchedulesOne',
+                  'threadMenu.archiveModal.deleteSchedules',
+                )}
+              </span>
+            </label>
+          )}
           {error && <div className="nara-action-modal-err">{error}</div>}
         </div>
 
-        <div className="nara-action-modal-footer">
+        <div className="nara-action-modal-footer is-wrapping">
           <button
             ref={cancelBtnRef}
             type="button"
@@ -361,12 +458,19 @@ export function ThreadArchiveConfirmModal({
                   <Loader2 size={13} />
                 </span>
               )}
-              <span>{t('threadMenu.archiveModal.discardAndArchive')}</span>
+              <span className="nara-action-modal-swap">
+                <span data-hidden={deleting}>{t('threadMenu.archiveModal.discardAndArchive')}</span>
+                {deletableSchedules.length > 0 && (
+                  <span data-hidden={!deleting}>
+                    {t('threadMenu.archiveModal.discardDeleteAndArchive')}
+                  </span>
+                )}
+              </span>
             </button>
           )}
           <button
             type="button"
-            className="nara-btn-primary"
+            className={deleting ? 'nara-btn-danger' : 'nara-btn-primary'}
             disabled={busyMode !== null}
             onClick={() => void submit('keep')}
           >
@@ -375,7 +479,12 @@ export function ThreadArchiveConfirmModal({
                 <Loader2 size={13} />
               </span>
             )}
-            <span>{t('threadMenu.archive')}</span>
+            <span className="nara-action-modal-swap">
+              <span data-hidden={deleting}>{t('threadMenu.archive')}</span>
+              {deletableSchedules.length > 0 && (
+                <span data-hidden={!deleting}>{t('threadMenu.archiveModal.deleteAndArchive')}</span>
+              )}
+            </span>
           </button>
         </div>
       </div>

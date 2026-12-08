@@ -166,6 +166,17 @@ import {
   setThreadArchiveStatus,
 } from './orcaWorkerArchive';
 import { createUnarchiveAfterSend } from './unarchiveAfterSend';
+import {
+  checkArchiveBoundSchedule,
+  collectArchiveBoundSchedules,
+  deleteArchiveBoundSchedules,
+  listArchiveScheduleExecutorIds,
+  listArchiveWorkerThreadIds,
+  readArchiveScheduleIndex,
+  keepCurrentWorkerSchedules,
+  readLeadRosterWorkerIds,
+  type ArchiveBoundSchedule,
+} from './archiveBoundSchedules';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import { useOrcaTeam } from './useOrcaTeam';
 import {
@@ -638,7 +649,7 @@ function synthesizeDeepLinkThread(
 }
 
 export function App() {
-  const { t, locale } = useI18n();
+  const { t, tp, locale } = useI18n();
   const isMac = useMemo(detectIsMac, []);
   const [bootstrapped, setBootstrapped] = useState(false);
   const [auth, setAuth] = useState<AuthState | null>(null);
@@ -7056,7 +7067,9 @@ export function App() {
   );
 
   const handleDeleteSchedule = useCallback(
-    async (schedule: UnifiedSchedule) => {
+    async (
+      schedule: Pick<UnifiedSchedule, 'id' | 'executorId' | 'source' | 'workingDir' | 'projectConfigId'>,
+    ) => {
       await api.deleteSchedule(schedule.id, {
         source: schedule.source,
         workingDir: schedule.workingDir,
@@ -7210,7 +7223,13 @@ export function App() {
 
   type ThreadModalState =
     | { kind: 'delete'; threadId: string; preflight: WorktreeRemovalPreflight }
-    | { kind: 'archive'; threadId: string; preflight: WorktreeRemovalPreflight }
+    | {
+        kind: 'archive';
+        threadId: string;
+        preflight: WorktreeRemovalPreflight;
+        schedules: ArchiveBoundSchedule[];
+        thread: UnifiedThread;
+      }
     | { kind: 'custom-snooze'; threadId: string }
     | { kind: 'tags'; threadId: string }
     | {
@@ -7779,7 +7798,7 @@ export function App() {
       const scope = authScopeKeyRef.current;
       const sessionGen = authSessionGenRef.current;
       await unarchiveAfterSend.noteUserArchiveChange(targetId);
-      if (authScopeKeyRef.current !== scope || authSessionGenRef.current !== sessionGen) return;
+      if (authScopeKeyRef.current !== scope || authSessionGenRef.current !== sessionGen) return false;
       try {
         await setThreadArchiveStatus(thread, nextStatus, opts, api);
       } catch (err) {
@@ -7830,6 +7849,7 @@ export function App() {
       }
       showToast(t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'));
       scheduleThreadsSync('archive-toggle', true, [thread.executorId]);
+      return true;
     },
     [
       activeBuddy,
@@ -7841,6 +7861,9 @@ export function App() {
       unarchiveAfterSend,
     ],
   );
+
+  const scheduleIndexRef = useRef(scheduleIndex);
+  scheduleIndexRef.current = scheduleIndex;
 
   const describeArchiveFailure = useCallback(
     (err: unknown) =>
@@ -7867,14 +7890,50 @@ export function App() {
         showToast(t('threadMenu.archiveRunningBlocked'), 'error');
         return;
       }
+      const scope = authScopeKeyRef.current;
+      const activeLead = activeLeadWorkersRef.current;
+      const readArchiveBindings = async () => {
+        const roster = await readLeadRosterWorkerIds(thread, api.listOrcaWorkers);
+        const workerIds = listArchiveWorkerThreadIds(
+          thread,
+          threadsRef.current,
+          roster,
+          activeLead.leadId === thread.id ? activeLead.workers.map((worker) => worker.id) : [],
+        );
+        const index = await readArchiveScheduleIndex(
+          listArchiveScheduleExecutorIds(thread, workerIds, threadsRef.current),
+          scheduleIndexRef.current,
+          api.listSchedules,
+        );
+        return { workerIds, index, roster };
+      };
       // Only reuse a cached 'dirty' hint; clean/unknown must be queried fresh (Desktop safety invariant).
-      const preflight =
-        preflightHint && isDirtyWorktreePreflight(preflightHint)
-          ? preflightHint
-          : await api.getWorktreeRemovalPreview(thread.id);
-      if (preflight !== 'clean') {
+      const [preflight, bindings] =
+        await Promise.all([
+          preflightHint && isDirtyWorktreePreflight(preflightHint)
+            ? preflightHint
+            : api.getWorktreeRemovalPreview(thread.id),
+          readArchiveBindings(),
+        ]);
+      if (authScopeKeyRef.current !== scope) return;
+      const boundSchedules = collectArchiveBoundSchedules(
+        thread,
+        bindings.workerIds,
+        bindings.index,
+        bindings.roster,
+      );
+      if (preflight !== 'clean' || boundSchedules.length > 0) {
         // The preview is async: never replace a dialog the user opened in the meantime.
-        setThreadModal((prev) => prev ?? { kind: 'archive', threadId: thread.id, preflight });
+        setThreadModal(
+          (prev) =>
+            prev ?? {
+              kind: 'archive',
+              threadId: thread.id,
+              preflight,
+              schedules: boundSchedules,
+              thread,
+            },
+        );
         return;
       }
       try {
@@ -7884,6 +7943,31 @@ export function App() {
       }
     },
     [describeArchiveFailure, executeArchiveThread, showToast, t],
+  );
+
+  const deleteSchedulesAfterArchive = useCallback(
+    async (
+      items: readonly ArchiveBoundSchedule[],
+      scope: string,
+      sessionGen: number,
+      alreadyLeftAlone = 0,
+    ) => {
+      const stillAuthorized = () =>
+        authScopeKeyRef.current === scope && authSessionGenRef.current === sessionGen;
+      const { failed } = await deleteArchiveBoundSchedules(
+        items,
+        handleDeleteSchedule,
+        (item) => checkArchiveBoundSchedule(item, api.getSchedule),
+        stillAuthorized,
+      );
+      const notDeleted = failed.length + alreadyLeftAlone;
+      if (notDeleted === 0 || !stillAuthorized()) return;
+      showToast(
+        tp(notDeleted, 'threadMenu.toast.scheduleDeleteFailedOne', 'threadMenu.toast.scheduleDeleteFailed'),
+        'error',
+      );
+    },
+    [handleDeleteSchedule, showToast, tp],
   );
 
   // Sidebar quick archive: one flow at a time, so a slow worktree preview can never retarget
@@ -9552,7 +9636,9 @@ export function App() {
 
       {/* Thread Action Modals (Delete / Dirty Archive / Custom Snooze / Tags / Share) */}
       {threadModal && (() => {
-        const target = findThreadById(threadModal.threadId);
+        const target =
+          findThreadById(threadModal.threadId) ??
+          (threadModal.kind === 'archive' ? threadModal.thread : null);
         if (!target) return null;
         if (threadModal.kind === 'delete') {
           return (
@@ -9565,18 +9651,40 @@ export function App() {
           );
         }
         if (threadModal.kind === 'archive') {
+          const archiveModal = threadModal;
+          const closeArchiveModal = () =>
+            setThreadModal((prev) => (prev === archiveModal ? null : prev));
           return (
             <ThreadArchiveConfirmModal
               thread={target}
               preflight={threadModal.preflight}
-              onClose={() => setThreadModal(null)}
-              onConfirm={(opts) =>
-                executeArchiveThread(target, 'archived', opts).catch((err: unknown) => {
+              schedules={threadModal.schedules}
+              onClose={closeArchiveModal}
+              onConfirm={async (opts) => {
+                const scope = authScopeKeyRef.current;
+                const sessionGen = authSessionGenRef.current;
+                const { kept: schedulesToDelete, dropped: schedulesLeftAlone } = opts?.deleteSchedules?.length
+                  ? await keepCurrentWorkerSchedules(target, opts.deleteSchedules, api.listOrcaWorkers)
+                  : { kept: [], dropped: [] };
+                if (authScopeKeyRef.current !== scope || authSessionGenRef.current !== sessionGen) return;
+                const archived = await executeArchiveThread(
+                  target,
+                  'archived',
+                  opts?.discardWorktreeChanges ? { discardWorktreeChanges: true } : undefined,
+                ).catch((err: unknown) => {
                   throw err instanceof OrcaWorkerArchiveKeptError
                     ? new Error(describeArchiveFailure(err))
                     : err;
-                })
-              }
+                });
+                if (archived && opts?.deleteSchedules?.length) {
+                  await deleteSchedulesAfterArchive(
+                    schedulesToDelete,
+                    scope,
+                    sessionGen,
+                    schedulesLeftAlone.length,
+                  );
+                }
+              }}
             />
           );
         }
