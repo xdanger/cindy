@@ -166,6 +166,10 @@ describe('readDeviceProviderUsage', () => {
     expect(merged!.capacity?.map((e) => e.status)).toEqual(['ready']);
     const [downgraded] = mergeUsageAccounts([result.accounts[0]!, { ...fresher, capacityPlan: 'pro' }]);
     expect(downgraded!.capacity?.map((e) => e.status)).toEqual(['warming']);
+    const { capacityPlan: _olderPlan, ...older } = result.accounts[0]!;
+    const { capacityPlan: _fresherPlan, ...fresherUnknown } = fresher;
+    const [unconfirmed] = mergeUsageAccounts([older, fresherUnknown]);
+    expect(unconfirmed!.capacity?.map((e) => e.status)).toEqual(['warming']);
   });
 
   it('falls back to the built-in account channel only when the runner predates account pools', async () => {

@@ -920,7 +920,7 @@ export function mergeUsageAccounts(accounts: readonly UsageAccount[]): UsageAcco
       label: target.label ?? (account.providerId === target.providerId ? account.label : null),
       identity: target.identity ?? account.identity,
       plan: target.plan ?? account.plan,
-      ...mergeCapacity(target.capacity, target.capacityPlan === account.capacityPlan ? account.capacity : undefined),
+      ...mergeCapacity(target.capacity, target.capacityPlan && target.capacityPlan === account.capacityPlan ? account.capacity : undefined),
       accountKeys: [...new Set([...target.accountKeys, ...account.accountKeys])],
     };
   }
