@@ -1116,6 +1116,19 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 30 * 60 * 1000,
       },
       {
+        id: 'm-q-move',
+        role: 'assistant',
+        content: '',
+        agentMeta: {
+          taskMove: {
+            from: 'MacBook Pro · Studio',
+            to: 'Linux Build Box',
+            model: { from: 'Gemini 4 Neon', to: 'Opus 5.5' },
+          },
+        },
+        createdAt: now - 29 * 60 * 1000,
+      },
+      {
         id: 'm-q-2',
         role: 'assistant',
         content:

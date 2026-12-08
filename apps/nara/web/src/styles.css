@@ -7042,12 +7042,14 @@ a.nara-pr-pop-check:focus-visible {
 }
 
 .nara-msg-error.is-auto-continue {
+  align-items: flex-start;
   border-color: var(--nara-border);
   background: var(--nara-subtle);
   color: var(--nara-fg-secondary);
 }
 
 .nara-auto-continue-icon {
+  margin-top: 2px;
   animation: nara-dot-breathe 2.4s ease-in-out infinite;
 }
 
@@ -7059,18 +7061,28 @@ a.nara-pr-pop-check:focus-visible {
 }
 
 .nara-auto-continue-toggle {
-  padding: 0;
+  align-items: flex-start;
+  padding: 2px 0;
   border: 0;
   background: none;
   color: inherit;
   font: inherit;
+  line-height: 18px;
   text-align: start;
   cursor: pointer;
 }
 
+.nara-auto-continue-time {
+  white-space: nowrap;
+}
+
 .nara-auto-continue-detail {
+  max-height: 76px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   color: var(--nara-fg-muted);
   font-size: 0.75rem;
+  line-height: 17px;
   overflow-wrap: anywhere;
 }
 
@@ -7157,20 +7169,53 @@ a.nara-pr-pop-check:focus-visible {
 .nara-task-move-divider-pill::before,
 .nara-task-move-divider-pill::after {
   content: '';
-  flex: 1;
+  flex: 1 0 16px;
   height: 1px;
   background: var(--nara-border);
 }
 
-.nara-task-move-divider-pill > span {
+.nara-task-move-divider-pill > svg {
+  flex: none;
+}
+
+.nara-task-move-divider-label {
+  display: flex;
+  min-width: 0;
   max-width: 78%;
-  text-align: center;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: pre;
+  cursor: default;
+}
+
+.nara-task-move-divider-label > span {
+  flex: none;
+}
+
+.nara-task-move-divider-label > .nara-task-move-divider-device {
+  flex: 0 1 auto;
+  min-width: 1.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-task-move-divider-label.is-expanded {
+  display: block;
+  overflow: visible;
+  white-space: normal;
   overflow-wrap: anywhere;
+  text-align: center;
+  text-wrap: balance;
 }
 
 .nara-task-move-divider-note {
   max-width: 78%;
   text-align: center;
+  text-wrap: balance;
   color: var(--nara-fg-muted);
   font-size: 0.71875rem;
   opacity: 0.8;
