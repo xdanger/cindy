@@ -229,6 +229,17 @@ describe('ThreadView auto-continue wait', () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the paused queue alongside the waiting status', () => {
+    renderView({
+      ...base,
+      queuePaused: true,
+      pendingQueue: [{ clientId: 'q-1', text: 'follow-up' }],
+      networkRecoveryWait: { expiresAt: Date.now() + 60_000, reason: 'network' },
+    });
+    expect(errorBar().getAttribute('role')).toBe('status');
+    expect(container.querySelector('.nara-input-queue-strip.is-paused')?.textContent).toContain('Queue paused');
+  });
+
   it('keeps the plain error when nothing is waiting', () => {
     renderView(base);
     const bar = errorBar();

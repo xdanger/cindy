@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { api } from './api';
 import { settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import {
@@ -932,6 +933,10 @@ export function useWorkerThreadSession({
         const res = await api.sendMessage(activeId, text, mode, attachments ?? [], opts);
         if (res.inputProjection) {
           applyInputProjection(activeId, res.inputProjection);
+          const current = threadIdRef.current === activeId ? inputProjectionRef.current : null;
+          if (current && (isQueueEffectivelyPaused(current) || current.error)) {
+            clearAwaitingTurnStart();
+          }
         }
       } catch (err) {
         clearAwaitingTurnStart();

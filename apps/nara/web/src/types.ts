@@ -496,6 +496,7 @@ export interface ThreadInputProjection {
   steerUnsupported?: boolean;
   steeringQueueClientIds?: string[];
   queueEditLocks?: string[];
+  queueInteractionLocks?: string[];
   error: string | null;
   errorRetryText: string | null;
   errorPersistId?: string | null;
