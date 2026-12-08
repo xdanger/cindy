@@ -39,11 +39,13 @@ import {
   Sparkles,
   SquarePen,
   Terminal,
+  TimerOff,
   Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../api';
 import { formatModelRetryProgress, type ModelRetryProgress } from '../modelRetry';
+import { AutoContinueWaitText, useAutoContinueWait } from './AutoContinueWaitLabel';
 import { lazyView } from '../lazyView';
 import {
   NARA_HASH_ANCHOR_JUMP_EVENT,
@@ -997,6 +999,7 @@ export function ThreadView({
   onResumeQueue: onResumeQueueProp,
   onRetryInputError: onRetryInputErrorProp,
   onClearInputError: onClearInputErrorProp,
+  onCancelAutoContinue: onCancelAutoContinueProp,
   onRemoveQueuedInput: onRemoveQueuedInputProp,
   onWithdrawQueuedInput: onWithdrawQueuedInputProp,
   onGetQueuedInputReceipt,
@@ -1097,6 +1100,7 @@ export function ThreadView({
   onResumeQueue?: () => Promise<void>;
   onRetryInputError?: () => Promise<void>;
   onClearInputError?: () => Promise<void>;
+  onCancelAutoContinue?: () => Promise<void>;
   onRemoveQueuedInput?: (clientId: string) => Promise<void>;
   onWithdrawQueuedInput?: (
     threadId: string,
@@ -1169,6 +1173,7 @@ export function ThreadView({
   const onWithdrawQueuedInput = taskMoveFence ? undefined : onWithdrawQueuedInputProp;
   const onSteerQueuedInput = taskMoveFence ? undefined : onSteerQueuedInputProp;
   const onClearInputError = taskMoveFence ? undefined : onClearInputErrorProp;
+  const onCancelAutoContinue = taskMoveFence ? undefined : onCancelAutoContinueProp;
   const onRemoveQueuedInput = taskMoveFence ? undefined : onRemoveQueuedInputProp;
   const [draft, setDraft] = useState(() =>
     accountScope ? threadDraftSync.getDraft(accountScope, activeThread.id).text : '',
@@ -3856,6 +3861,10 @@ export function ThreadView({
     trailingTranscriptItem?.kind === 'activity' && trailingTranscriptItem.running;
   const recoveryProgress = inputProjection?.autoResumeRecovery ?? (inTurn ? modelRetry : null);
   const recoveryLabel = recoveryProgress ? formatModelRetryProgress(recoveryProgress, t) : null;
+  const autoContinueWait = useAutoContinueWait(inputProjection);
+  const inputErrorText = isCompanionModelRequiredError(inputProjection?.error)
+    ? t('thread.companionModelRequired')
+    : (inputProjection?.error ?? '');
   const transcriptRows = useMemo(
     () => buildTranscriptRows(transcriptItems, inTurn),
     [transcriptItems, inTurn],
@@ -5152,17 +5161,42 @@ export function ThreadView({
             </div>
           )}
           {inputProjection?.error && (
-            <div className="nara-msg-error nara-input-error-bar" role="alert">
-              <span className="nara-input-error-text">
-                <AlertCircle size={14} className="nara-input-error-icon" />
-                <span>
-                  {isCompanionModelRequiredError(inputProjection.error)
-                    ? t('thread.companionModelRequired')
-                    : inputProjection.error}
+            <div
+              className={
+                autoContinueWait
+                  ? 'nara-msg-error nara-input-error-bar is-auto-continue'
+                  : 'nara-msg-error nara-input-error-bar'
+              }
+              role={autoContinueWait ? 'status' : 'alert'}
+              data-auto-continue={autoContinueWait?.kind}
+            >
+              {autoContinueWait ? (
+                <AutoContinueWaitText wait={autoContinueWait} error={inputErrorText} />
+              ) : (
+                <span className="nara-input-error-text">
+                  <AlertCircle size={14} className="nara-input-error-icon" />
+                  <span>{inputErrorText}</span>
                 </span>
-              </span>
+              )}
               <span className="nara-input-error-actions">
-                {isCompanionModelRequiredError(inputProjection.error) && renderCompanionModelChooser()}
+                {!autoContinueWait &&
+                  isCompanionModelRequiredError(inputProjection.error) &&
+                  renderCompanionModelChooser()}
+                {autoContinueWait && onCancelAutoContinue && activeThread.executorOnline && (
+                  <button
+                    type="button"
+                    className="nara-input-icon-btn"
+                    title={t('thread.autoContinue.cancel')}
+                    aria-label={t('thread.autoContinue.cancel')}
+                    onClick={() =>
+                      void onCancelAutoContinue().catch((err) =>
+                        setSendError(err instanceof Error ? err.message : String(err)),
+                      )
+                    }
+                  >
+                    <TimerOff size={13} />
+                  </button>
+                )}
                 {Boolean(inputProjection.errorRetryText) && onRetryInputError && acceptsInput && (
                   <button
                     type="button"

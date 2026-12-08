@@ -1,0 +1,278 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { api } from '../api';
+import { I18nProvider } from '../i18n';
+import { en } from '../i18n/en';
+import type { StreamingState, ThreadInputProjection, UnifiedThread } from '../types';
+import { ThreadView } from './ThreadView';
+
+function installJsdomPolyfills(): void {
+  if (!Range.prototype.getClientRects) {
+    Range.prototype.getClientRects = () =>
+      ({
+        length: 0,
+        item: () => null,
+        [Symbol.iterator]: function* () {},
+      }) as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect = () =>
+      ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON() {} }) as DOMRect;
+  }
+  if (!Element.prototype.getClientRects) {
+    Element.prototype.getClientRects = () =>
+      ({
+        length: 0,
+        item: () => null,
+        [Symbol.iterator]: function* () {},
+      }) as unknown as DOMRectList;
+  }
+  HTMLElement.prototype.scrollIntoView = () => {};
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+}
+
+const EMPTY_STREAMING: StreamingState = {
+  text: '',
+  thinking: '',
+  tools: [],
+  segments: [],
+  active: true,
+};
+
+function makeThread(overrides: Partial<UnifiedThread> = {}): UnifiedThread {
+  return {
+    id: 'dev-1::s-1',
+    sessionId: 's-1',
+    executorId: 'dev-1',
+    executorName: 'Mac Studio',
+    executorOnline: true,
+    title: 'Auto-continue test',
+    preview: null,
+    workingDir: '/work/cindy',
+    projectDir: '/work/cindy',
+    projectName: 'cindy',
+    agentKind: 'codex',
+    model: 'gpt-5',
+    status: 'active',
+    pinned: false,
+    running: true,
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    ...overrides,
+  };
+}
+
+describe('ThreadView auto-continue wait', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    installJsdomPolyfills();
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+    vi.spyOn(api, 'retainDeviceConfig').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockReturnValue({
+      primaryLoaded: true,
+      coreReady: true,
+      hasStalePrimary: false,
+      remoteCatalogsFresh: true,
+      hasStaleWorkdirs: false,
+      meta: {
+        agents: [{ id: 'codex', name: 'Codex' }],
+        providers: [],
+        workdirs: ['/work/cindy'],
+      },
+    } as ReturnType<typeof api.getDeviceConfigSnapshot>);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'listSlashCommands').mockResolvedValue({ commands: [] });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  function renderView(inputProjection: ThreadInputProjection, onCancelAutoContinue = vi.fn(async () => undefined)) {
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <ThreadView
+            accountScope="user-1"
+            featureTabs={[]}
+            activeTabId="chat"
+            activeThread={makeThread()}
+            messages={[]}
+            streaming={{ ...EMPTY_STREAMING, active: false }}
+            pendingInteractions={[]}
+            inputProjection={inputProjection}
+            inTurn={false}
+            loadingMessages={false}
+            shortcuts={{ sendMessage: '⌘↩', closeTab: '⌘W' }}
+            onSelectTab={() => undefined}
+            onCloseTab={() => undefined}
+            onSend={async () => undefined}
+            onAbort={async () => undefined}
+            onClearInputError={async () => undefined}
+            onCancelAutoContinue={onCancelAutoContinue}
+            onArchiveToggle={async () => undefined}
+            onResolveInteraction={async () => undefined}
+            modelSwitchIntent={null}
+          />
+        </I18nProvider>,
+      );
+    });
+    return onCancelAutoContinue;
+  }
+
+  function errorBar(): HTMLElement {
+    const bar = container.querySelector<HTMLElement>('.nara-input-error-bar');
+    if (!bar) throw new Error('missing input error bar');
+    return bar;
+  }
+
+  const base: ThreadInputProjection = {
+    pendingQueue: [],
+    queuePaused: false,
+    turnInProgress: false,
+    error: 'fetch failed: ECONNRESET',
+    errorRetryText: null,
+  };
+
+  it.each([
+    [{ expiresAt: Date.now() + 60_000, reason: 'network' as const }, 'network', 'Continues automatically when network returns'],
+    [{ expiresAt: Date.now() + 60_000, reason: 'remote-device' as const }, 'remote-device', 'Continues automatically when device reconnects'],
+  ])('shows a waiting status instead of an error for %j', (networkRecoveryWait, kind, copy) => {
+    renderView({ ...base, networkRecoveryWait });
+    const bar = errorBar();
+    expect(bar.getAttribute('role')).toBe('status');
+    expect(bar.dataset.autoContinue).toBe(kind);
+    expect(bar.classList.contains('is-auto-continue')).toBe(true);
+    expect(bar.textContent).toContain(copy);
+    expect(bar.textContent).not.toContain('ECONNRESET');
+  });
+
+  it('reveals the underlying error on demand', () => {
+    renderView({ ...base, networkRecoveryWait: { expiresAt: Date.now() + 60_000 } });
+    const toggle = container.querySelector<HTMLButtonElement>('.nara-auto-continue-toggle');
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    act(() => {
+      toggle!.click();
+    });
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(errorBar().textContent).toContain('ECONNRESET');
+  });
+
+  it('falls back to the error once the network wait expires', () => {
+    vi.useFakeTimers();
+    try {
+      renderView({ ...base, networkRecoveryWait: { expiresAt: Date.now() + 5_000 } });
+      expect(errorBar().getAttribute('role')).toBe('status');
+      act(() => {
+        vi.advanceTimersByTime(5_001);
+      });
+      expect(errorBar().getAttribute('role')).toBe('alert');
+      expect(errorBar().textContent).toContain('ECONNRESET');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows the resume time for a usage limit wait', () => {
+    renderView({ ...base, error: 'usage limit reached', usageLimitWait: { resumeAt: Date.now() + 3_600_000 } });
+    const bar = errorBar();
+    expect(bar.dataset.autoContinue).toBe('usage-limit');
+    expect(bar.textContent).toContain('Continues automatically at');
+  });
+
+  it('cancels the auto-continue through its own action', async () => {
+    const onCancel = renderView({ ...base, networkRecoveryWait: { expiresAt: Date.now() + 60_000 } });
+    const button = container.querySelector<HTMLButtonElement>('button[aria-label="Cancel auto-continue"]');
+    expect(button).not.toBeNull();
+    await act(async () => {
+      button!.click();
+    });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the paused queue alongside the waiting status', () => {
+    renderView({
+      ...base,
+      queuePaused: true,
+      pendingQueue: [{ clientId: 'q-1', text: 'follow-up' }],
+      networkRecoveryWait: { expiresAt: Date.now() + 60_000, reason: 'network' },
+    });
+    expect(errorBar().getAttribute('role')).toBe('status');
+    expect(container.querySelector('.nara-input-queue-strip.is-paused')?.textContent).toContain('Queue paused');
+  });
+
+  it('keeps the plain error when nothing is waiting', () => {
+    renderView(base);
+    const bar = errorBar();
+    expect(bar.getAttribute('role')).toBe('alert');
+    expect(bar.classList.contains('is-auto-continue')).toBe(false);
+    expect(bar.textContent).toContain('ECONNRESET');
+    expect(container.querySelector('button[aria-label="Cancel auto-continue"]')).toBeNull();
+  });
+
+  it('localizes the buddy-model refusal in the plain error bar', () => {
+    renderView({ ...base, error: '[IPC_ERROR] [PRECONDITION_FAILED] 请先选择已开启的伙伴模型' });
+    const bar = errorBar();
+    expect(bar.getAttribute('role')).toBe('alert');
+    expect(bar.textContent).toContain(en['thread.companionModelRequired']);
+    expect(bar.textContent).not.toContain('PRECONDITION_FAILED');
+  });
+
+  it('lets an active wait take over a buddy-model refusal and reveals only localized detail', () => {
+    renderView({
+      ...base,
+      error: '[PRECONDITION_FAILED] 请先选择已开启的伙伴模型',
+      networkRecoveryWait: { expiresAt: Date.now() + 60_000, reason: 'network' },
+    });
+    const bar = errorBar();
+    expect(bar.getAttribute('role')).toBe('status');
+    expect(bar.textContent).toContain('Continues automatically when network returns');
+    expect(bar.querySelector('button[aria-label="Select a model and provider"]')).toBeNull();
+    act(() => {
+      container.querySelector<HTMLButtonElement>('.nara-auto-continue-toggle')!.click();
+    });
+    expect(errorBar().textContent).toContain(en['thread.companionModelRequired']);
+    expect(errorBar().textContent).not.toContain('伙伴模型');
+  });
+});
+

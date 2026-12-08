@@ -136,6 +136,7 @@ import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpda
 import { getOrCreateShellSingleton } from '../shellHost';
 import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState';
 import { readAutoResumeRecovery } from '../modelRetry';
+import { readNetworkRecoveryWait, readUsageLimitWait } from '../autoContinueWait';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
@@ -350,6 +351,8 @@ const THREAD_PREFETCH_WARMUP_FALLBACK_DELAY_MS = 300;
 
 const ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS =
   (resolveRemoteInvokeTimeoutMs(RICH_ANSWER_CALL_CHANNEL) ?? 330_000) + 15_000;
+const ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS = 65_000;
+const ORCA_WORKER_ARCHIVE_RPC_TIMEOUT_MS = ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS + 30_000 + 10_000 + 5_000;
 /**
  * Standby-tab RPC budgets sized above the leader's sequential weak-network deadlines so follower
  * tabs do not discard valid in-flight leader work at TabSyncHub's 35s default.
@@ -771,6 +774,8 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
       ? { host: rawSnapshot.host.trim(), sequence: rawSnapshot.sequence }
       : null;
   const autoResumeRecovery = readAutoResumeRecovery(rec.autoResumePending);
+  const usageLimitWait = readUsageLimitWait(rec.usageLimitWait);
+  const networkRecoveryWait = readNetworkRecoveryWait(rec.networkRecoveryWait);
   return {
     pendingQueue,
     queuePaused,
@@ -784,6 +789,8 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(errorPersistId ? { errorPersistId } : {}),
     ...(queueSnapshot ? { queueSnapshot } : {}),
     ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
+    ...(usageLimitWait ? { usageLimitWait } : {}),
+    ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
   };
 }
 
@@ -2413,6 +2420,8 @@ export class BrowserNaraRuntime {
         return this.retryThreadInputError(args[0] as string);
       case 'clearThreadInputError':
         return this.clearThreadInputError(args[0] as string);
+      case 'cancelThreadAutoContinue':
+        return this.cancelThreadAutoContinue(args[0] as string);
       case 'removeQueuedInput':
         return this.removeQueuedInput(args[0] as string, args[1] as string);
       case 'withdrawQueuedInput':
@@ -6966,6 +6975,24 @@ export class BrowserNaraRuntime {
     });
   }
 
+  async cancelThreadAutoContinue(threadId: string): Promise<ThreadInputProjection | null> {
+    return this.runOrProxy('cancelThreadAutoContinue', [threadId], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      const raw = await this.controller.invoke<unknown>(
+        parsed.executorId,
+        'maker:input:cancel-usage-limit-wait',
+        [parsed.sessionId],
+      );
+      const projection = normalizeInputProjection(raw);
+      if (projection) {
+        const snap = this.liveThreads.applyInputProjection(threadId, projection);
+        if (snap) this.emit({ type: 'thread-live-state', data: snap });
+      }
+      return projection;
+    });
+  }
+
   async removeQueuedInput(threadId: string, clientId: string): Promise<ThreadInputProjection | null> {
     return this.runOrProxy('removeQueuedInput', [threadId, clientId], async () => {
       const parsed = parseThreadKey(threadId);
@@ -9729,7 +9756,7 @@ export class BrowserNaraRuntime {
         );
         return parseOrcaTeamWorkers(raw);
       },
-      { retryOnFailover: true },
+      { retryOnFailover: true, timeoutMs: LIST_SCHEDULES_RPC_TIMEOUT_MS },
     );
   }
 
@@ -9740,15 +9767,15 @@ export class BrowserNaraRuntime {
       'getOrcaLeadByWorkerThread',
       [workerThreadId],
       async () => {
-        const raw = await this.controller
-          .invoke<unknown>(parsed.executorId, 'local-db:orca-workflows:get-by-worker-session', [
-            parsed.sessionId,
-          ])
-          .catch(() => null);
+        const raw = await this.controller.invoke<unknown>(
+          parsed.executorId,
+          'local-db:orca-workflows:get-by-worker-session',
+          [parsed.sessionId],
+        );
         const leadSessionId = readOrcaTeamLeadSessionId(raw);
         return leadSessionId ? makeThreadKey(parsed.executorId, leadSessionId) : null;
       },
-      { retryOnFailover: true },
+      { retryOnFailover: true, timeoutMs: LIST_SCHEDULES_RPC_TIMEOUT_MS },
     );
   }
 
@@ -10177,19 +10204,25 @@ export class BrowserNaraRuntime {
     const parsed = parseThreadKey(leadThreadId);
     if (!parsed) throw new Error('Invalid thread id');
     return this.runOrProxy('archiveOrcaWorker', [leadThreadId, workerId], async () => {
-      await this.controller.invoke(parsed.executorId, 'maker:worker:archive', [
-        { leadSessionId: parsed.sessionId, workerId },
-      ]);
-      this.emit({
-        type: 'orca-workers-changed',
-        data: {
-          executorId: parsed.executorId,
-          leadSessionId: parsed.sessionId,
-          leadThreadId,
-        },
-      });
-      this.emit({ type: 'threads-changed', data: { reason: 'orca-worker-archive', threadId: leadThreadId } });
-    });
+      try {
+        await this.controller.invoke(
+          parsed.executorId,
+          'maker:worker:archive',
+          [{ leadSessionId: parsed.sessionId, workerId }],
+          { timeoutMs: ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS },
+        );
+      } finally {
+        this.emit({
+          type: 'orca-workers-changed',
+          data: {
+            executorId: parsed.executorId,
+            leadSessionId: parsed.sessionId,
+            leadThreadId,
+          },
+        });
+        this.emit({ type: 'threads-changed', data: { reason: 'orca-worker-archive', threadId: leadThreadId } });
+      }
+    }, { timeoutMs: ORCA_WORKER_ARCHIVE_RPC_TIMEOUT_MS });
   }
 }
 

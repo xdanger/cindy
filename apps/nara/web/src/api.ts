@@ -256,6 +256,9 @@ export const api = {
   clearThreadInputError: (threadId: string): Promise<ThreadInputProjection | null> =>
     runtime.clearThreadInputError(threadId),
 
+  cancelThreadAutoContinue: (threadId: string): Promise<ThreadInputProjection | null> =>
+    runtime.cancelThreadAutoContinue(threadId),
+
   removeQueuedInput: (threadId: string, clientId: string): Promise<ThreadInputProjection | null> =>
     runtime.removeQueuedInput(threadId, clientId),
 

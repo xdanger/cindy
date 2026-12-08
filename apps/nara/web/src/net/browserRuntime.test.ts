@@ -2278,14 +2278,17 @@ describe('BrowserNaraRuntime & review regressions', () => {
       await rt.resumeThreadQueue('dev-1::s-acp');
       await rt.retryThreadInputError('dev-1::s-acp');
       await rt.clearThreadInputError('dev-1::s-acp');
+      await rt.cancelThreadAutoContinue('dev-1::s-acp');
       await rt.removeQueuedInput('dev-1::s-acp', 'cid-text-1');
       expect(calls.map((c) => c.channel)).toEqual([
         'maker:input:resume',
         'maker:input:retry-last-error',
         'maker:input:clear-error',
+        'maker:input:cancel-usage-limit-wait',
         'maker:input:remove',
       ]);
       expect(calls[0]!.args).toEqual(['s-acp', { resumeExecution: true }]);
+      expect(calls[3]!.args).toEqual(['s-acp']);
 
       // 5. Stop during session hydration fences and cancels a prepared send before dispatch
       let resolveSession!: (value: unknown) => void;
@@ -7467,5 +7470,29 @@ describe('BrowserNaraRuntime & review regressions', () => {
         rt.dispose();
       }
     });
+  });
+});
+
+describe('normalizeInputProjection auto-continue waits', () => {
+  it('carries the usage limit and network recovery waits', () => {
+    const projection = normalizeInputProjection({
+      pendingQueue: [],
+      error: 'fetch failed',
+      usageLimitWait: { resumeAt: 5_000 },
+      networkRecoveryWait: { expiresAt: 9_000, reason: 'remote-device' },
+    });
+    expect(projection?.usageLimitWait).toEqual({ resumeAt: 5_000 });
+    expect(projection?.networkRecoveryWait).toEqual({ expiresAt: 9_000, reason: 'remote-device' });
+  });
+
+  it('omits malformed waits', () => {
+    const projection = normalizeInputProjection({
+      pendingQueue: [],
+      error: 'fetch failed',
+      usageLimitWait: { resumeAt: 'soon' },
+      networkRecoveryWait: null,
+    });
+    expect(projection).not.toHaveProperty('usageLimitWait');
+    expect(projection).not.toHaveProperty('networkRecoveryWait');
   });
 });

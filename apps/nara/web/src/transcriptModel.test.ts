@@ -1985,4 +1985,28 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       ]);
     }
   });
+
+  it.each([
+    ['xdt-file:///tmp/%E9%A2%84%E8%A7%88%2Fshot%20(100%).pdf', 'shot (100%).pdf'],
+    ['xdt-file:///tmp/rate%20100%', 'rate 100%'],
+    ['xdt-file:///tmp/my%20report.pdf', 'my report.pdf'],
+    ['xdt-file:///tmp/100%25.pdf', '100%.pdf'],
+    ['xdt-file:///tmp/100%2541.pdf', '100%41.pdf'],
+  ])('names a structured tool file %s after decoding its valid escapes once', (url, name) => {
+    const items = buildTranscriptItems([
+      {
+        id: 'tu-percent',
+        role: 'tool_use',
+        content: JSON.stringify({ id: 'call-percent', name: 'ghost_call', input: {} }),
+      },
+      {
+        id: 'tr-percent',
+        role: 'tool_result',
+        toolUseId: 'call-percent',
+        content: JSON.stringify({ _xdt_model_files: [{ url }] }),
+      },
+    ]);
+    const activity = items.find((item) => item.kind === 'activity');
+    expect(activity?.kind === 'activity' ? activity.media : undefined).toEqual([{ kind: 'file', url, name }]);
+  });
 });
