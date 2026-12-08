@@ -351,6 +351,36 @@ describe('modelQuota', () => {
     expect(modelQuota(accounts, sonnet, NOW)).toMatchObject({ remaining: 0, resetsAtMs: NOW + 3 * DAY });
   });
 
+  it('lets a known spent window recover after its reset while on overage without a claim', () => {
+    const accounts = pooled(claude, [
+      claudeMember('work', {
+        fiveHour: { utilization: 100, resetsAt: sec(NOW + HOUR) },
+        sevenDay: { utilization: 40, resetsAt: sec(NOW + 3 * DAY) },
+        usingOverage: true,
+      }),
+    ]);
+
+    expect(modelQuota(accounts, sonnet, NOW)).toMatchObject({ remaining: 0, resetsAtMs: NOW + HOUR });
+    expect(modelQuota(accounts, sonnet, NOW + 2 * HOUR)).toMatchObject({ remaining: 60 });
+  });
+
+  it('ignores malformed scoped windows instead of failing', () => {
+    const accounts = pooled(claude, [
+      claudeMember('work', {
+        sevenDay: { utilization: 40, resetsAt: sec(NOW + 3 * DAY) },
+        scoped: { bogus: true },
+        usingOverage: true,
+      }),
+      claudeMember('home', {
+        sevenDay: { utilization: 40, resetsAt: sec(NOW + 3 * DAY) },
+        scoped: [{ modelDisplayName: 7, utilization: 'x' }, null],
+        usingOverage: true,
+      }),
+    ]);
+
+    expect(() => modelQuota(accounts, opus, NOW)).not.toThrow();
+  });
+
   it('counts a cooling account down to whichever block lifts last', () => {
     const accounts = pooled(claude, [
       {

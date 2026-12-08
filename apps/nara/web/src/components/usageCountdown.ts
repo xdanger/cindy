@@ -8,7 +8,6 @@ type Translate = ReturnType<typeof useI18n>['t'];
 
 const UNSPACED_DURATION_LOCALES = new Set(['zh', 'ja']);
 
-/** The two largest units, which is as precise as a quota countdown needs. */
 export function formatCountdown(ms: number, t: Translate, locale: SupportedLocale): string {
   const minutes = Math.max(1, Math.round(ms / MINUTE));
   const days = (n: number) => t('usage.duration.days', { n });

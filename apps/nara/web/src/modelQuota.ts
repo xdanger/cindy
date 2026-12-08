@@ -69,39 +69,38 @@ type ClaudeUsage = NonNullable<BalanceAccountUsage['claude']>;
 type ClaudeWindow = { utilization?: number | null; resetsAt?: number | null } | null | undefined;
 
 function scopedWindowFor(claude: ClaudeUsage, model: PluginQuotaModelRef): ClaudeWindow {
-  const scoped = (claude.scoped ?? []).flatMap((window): ClaudeScopedUsageWindow[] =>
-    window && typeof window.utilization === 'number'
-      ? [
-          {
-            utilization: window.utilization,
-            resetsAt: window.resetsAt ?? null,
-            modelDisplayName: window.modelDisplayName?.trim() ?? '',
-            modelId: window.modelId ?? null,
-          },
-        ]
-      : [],
-  );
+  const raw: unknown[] = Array.isArray(claude.scoped) ? claude.scoped : [];
+  const scoped = raw.flatMap((window): ClaudeScopedUsageWindow[] => {
+    if (!window || typeof window !== 'object') return [];
+    const entry = window as Record<string, unknown>;
+    if (typeof entry.utilization !== 'number') return [];
+    return [
+      {
+        utilization: entry.utilization,
+        resetsAt: typeof entry.resetsAt === 'number' ? entry.resetsAt : null,
+        modelDisplayName: typeof entry.modelDisplayName === 'string' ? entry.modelDisplayName.trim() : '',
+        modelId: typeof entry.modelId === 'string' ? entry.modelId : null,
+      },
+    ];
+  });
   return (
     matchScopedWindowForModel(scoped, model.id) ??
     (model.displayName ? matchScopedWindowForModel(scoped, model.displayName) : null)
   );
 }
 
-function isSpentNow(window: ClaudeWindow, nowMs: number): boolean {
-  if (!window || (window.utilization ?? 0) < 100) return false;
-  return window.resetsAt == null || window.resetsAt * 1000 > nowMs;
+function isSpent(window: ClaudeWindow): boolean {
+  return typeof window?.utilization === 'number' && window.utilization >= 100;
 }
 
-function withRejectedClaim(claude: ClaudeUsage, model: PluginQuotaModelRef, nowMs: number): ClaudeUsage {
+function withRejectedClaim(claude: ClaudeUsage, model: PluginQuotaModelRef): ClaudeUsage {
   const raw = claude as Record<string, unknown>;
   const held = raw.rateLimitStatus === 'rejected' || raw.usingOverage === true;
   const key = held ? REJECTED_CLAIM_WINDOW[String(raw.representativeClaim)] : undefined;
   const window = key ? claude[key] : null;
   if (key && window) return { ...claude, [key]: { ...window, utilization: 100 } };
   if (raw.usingOverage !== true) return claude;
-  const spent = [claude.fiveHour, claude.sevenDay, scopedWindowFor(claude, model)].some((entry) =>
-    isSpentNow(entry, nowMs),
-  );
+  const spent = [claude.fiveHour, claude.sevenDay, scopedWindowFor(claude, model)].some(isSpent);
   return spent ? claude : { ...claude, sevenDay: { utilization: 100, resetsAt: null } };
 }
 
@@ -119,7 +118,7 @@ function usageForModel(
     }).windows;
     return applicable.length > 0 ? { plugin: { windows: applicable } } : null;
   }
-  if (usage.claude) return { ...usage, claude: withRejectedClaim(usage.claude, model, nowMs) };
+  if (usage.claude) return { ...usage, claude: withRejectedClaim(usage.claude, model) };
   return usage;
 }
 
