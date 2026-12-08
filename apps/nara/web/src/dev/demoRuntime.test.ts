@@ -71,4 +71,15 @@ describe('demoRuntime', () => {
     expect(loginState.auth.region).toBe('global');
     expect(login.getCachedThreads('active')).toBeNull();
   });
+
+  it('archives a Worker referenced by its session like the host does', async () => {
+    const rt = createDemoRuntime('default');
+    await rt.bootstrap();
+    const leadId = 'runner-studio::sess-orca-lead';
+    await rt.archiveOrcaWorker(leadId, 'sess-orca-w-unity');
+    const roster = await rt.listOrcaWorkers(leadId);
+    expect(roster.some((worker) => worker.sessionId === 'sess-orca-w-unity')).toBe(false);
+    const archived = await rt.listThreads('archived');
+    expect(archived.threads.some((thread) => thread.id === 'runner-studio::sess-orca-w-unity')).toBe(true);
+  });
 });
