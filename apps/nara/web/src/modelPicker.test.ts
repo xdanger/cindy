@@ -1976,6 +1976,29 @@ describe('one entry per subscription login', () => {
     expect(peerRow(undefined, undefined).row?.askBeforeUse).toEqual({ providerName: 'DeepSeek' });
   });
 
+  it('keeps a second peer login listed while the task uses the first', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'studio',
+        favorites: [],
+        pluginEngines: [],
+        providers: [claude({ connected: false, subscriptionAccountKeys: undefined })],
+        remoteCatalogs: [
+          ['macbook', 'anthropic:work'],
+          ['mini', 'anthropic:home'],
+        ].map(([deviceId, key]) => ({
+          deviceId: deviceId!,
+          deviceName: deviceId!,
+          providers: [claude({ remoteInvocationEnabled: true, subscriptionAccountKeys: [key!] })],
+          pluginEngines: [],
+        })),
+      }),
+    );
+    const listed = ids(listedModelCatalog(catalog, { agentDeviceId: 'macbook', providerId: 'anthropic' }));
+    expect(listed).toContain('remote:macbook:anthropic:claude-opus-5-5');
+    expect(listed).toContain('remote:mini:anthropic:claude-opus-5-5');
+  });
+
   it('keeps an other computer row whose model the task computer hides', () => {
     const wider = {
       'claude-code': [

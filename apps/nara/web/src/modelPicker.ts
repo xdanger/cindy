@@ -848,7 +848,7 @@ function listedSourcePolicy(
     : null;
   const base = sources.base.filter((provider) => !(provider as { group?: unknown }).group);
   const folds = listedSourceFolds({
-    base: base.filter((provider) => !provider.connected || hasLoginIdentity(provider)),
+    base: base.filter(hasLoginIdentity),
     others: sources.others.map((other) => ({
       deviceId: other.deviceId,
       providers: other.providers.filter(hasLoginIdentity),

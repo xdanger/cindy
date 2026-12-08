@@ -2202,7 +2202,17 @@ export function NewThreadModal({
       workingDir: workingDirRef.current,
       catalog,
     });
-    if (!threadMatch) return;
+    if (!threadMatch) {
+      const inferred = modelSelectionRef.current;
+      if (inferred && usesUnavailableSourceCopy(inferred, catalog)) {
+        const replacement = reconcileModelSelection(null, catalog);
+        desiredSelectionRef.current = replacement;
+        selectionSourceRef.current = replacement ? 'fallback' : null;
+        modelSelectionRef.current = replacement;
+        setModelSelection(replacement);
+      }
+      return;
+    }
     desiredSelectionRef.current = threadMatch;
     selectionSourceRef.current = 'dir-thread';
     const prev = modelSelectionRef.current;
@@ -2963,7 +2973,7 @@ export function NewThreadModal({
                         : dirSaved;
                     desiredSelectionRef.current = dirSaved;
                     selectionSourceRef.current = 'dir-saved';
-                    draftModelSelectionRef.current = reconciled;
+                    draftModelSelectionRef.current = null;
                     nextModel = reconciled;
                     modelSelectionRef.current = reconciled;
                     setModelSelection(reconciled);
@@ -2977,15 +2987,15 @@ export function NewThreadModal({
                     if (threadMatch) {
                       desiredSelectionRef.current = threadMatch;
                       selectionSourceRef.current = 'dir-thread';
-                      draftModelSelectionRef.current = threadMatch;
+                      draftModelSelectionRef.current = null;
                       nextModel = threadMatch;
                       modelSelectionRef.current = threadMatch;
                       setModelSelection(threadMatch);
                     } else {
                       const carried = modelSelectionRef.current;
+                      draftModelSelectionRef.current = null;
                       if (carried && usesUnavailableSourceCopy(carried, catalog)) {
                         const replacement = reconcileModelSelection(null, catalog);
-                        draftModelSelectionRef.current = replacement;
                         nextModel = replacement;
                         modelSelectionRef.current = replacement;
                         setModelSelection(replacement);
@@ -2994,6 +3004,7 @@ export function NewThreadModal({
                       selectionSourceRef.current = 'fallback';
                     }
                   } else {
+                    draftModelSelectionRef.current = null;
                     desiredSelectionRef.current = modelSelectionRef.current;
                     selectionSourceRef.current = 'fallback';
                   }

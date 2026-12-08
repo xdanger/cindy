@@ -1190,6 +1190,189 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     expect(modelPillText()).toContain('GPT-6.2 Astra');
   });
 
+  it('keeps the default that replaced a carried peer copy automatic across a reopen', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    metaByDevice.set('dev-mac', {
+      ...full,
+      providers: [
+        {
+          ...(full.providers[0] as Record<string, unknown>),
+          connected: false,
+          subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+        },
+        full.providers[1]!,
+      ],
+      remoteCatalogs: [
+        {
+          deviceId: 'peer',
+          deviceName: 'Peer',
+          providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+          pluginEngines: [],
+        },
+      ],
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastModelByDir: {
+        '/workspace/repo-a': {
+          itemId: 'remote:peer:anthropic:claude-opus-5-5',
+          harness: 'claude-code',
+          effort: 'medium',
+          speed: false,
+        },
+      },
+      updatedAt: 1000,
+    });
+
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).not.toContain('Extra high');
+
+    renderModal({ threads: [], open: false });
+    await flushMicrotasks();
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+
+    const history: UnifiedThread = {
+      id: 'dev-mac::s-b',
+      sessionId: 's-b',
+      executorId: 'dev-mac',
+      executorName: 'MacBook',
+      executorOnline: true,
+      title: 'Codex task in repo-b',
+      preview: null,
+      workingDir: '/workspace/repo-b',
+      projectDir: '/workspace/repo-b',
+      projectName: 'repo-b',
+      agentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      effort: 'xhigh',
+      fastMode: false,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: 3000,
+      updatedAt: 3000,
+    };
+    renderModal({ threads: [history] });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Extra high');
+    expect(newThreadDraftStore.getDraft('acct-dir-mem').modelSelection).toBeNull();
+  });
+
+  it('rechecks a directory-history peer route after a reopen', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    const peerCatalogs = [
+      {
+        deviceId: 'peer',
+        deviceName: 'Peer',
+        providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+        pluginEngines: [],
+      },
+    ];
+    metaByDevice.set('dev-mac', { ...full, remoteCatalogs: peerCatalogs });
+    executorPrefsStore.set('dev-mac', { lastWorkingDir: '/workspace/repo-a', updatedAt: 1000 });
+    const history: UnifiedThread = {
+      id: 'dev-mac::s-peer',
+      sessionId: 's-peer',
+      executorId: 'dev-mac',
+      executorName: 'MacBook',
+      executorOnline: true,
+      title: 'Peer task in repo-b',
+      preview: null,
+      workingDir: '/workspace/repo-b',
+      projectDir: '/workspace/repo-b',
+      projectName: 'repo-b',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      agentDeviceId: 'peer',
+      effort: 'medium',
+      fastMode: false,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: 3000,
+      updatedAt: 3000,
+    };
+
+    renderModal({ threads: [history] });
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+
+    renderModal({ threads: [history], open: false });
+    await flushMicrotasks();
+    metaByDevice.set('dev-mac', {
+      ...full,
+      providers: [
+        {
+          ...(full.providers[0] as Record<string, unknown>),
+          connected: false,
+          subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+        },
+        full.providers[1]!,
+      ],
+      remoteCatalogs: peerCatalogs,
+    });
+    renderModal({ threads: [history] });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+  });
+
+  it('rechecks a picked peer carried into a new directory after a reopen', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    const peerCatalogs = [
+      {
+        deviceId: 'peer',
+        deviceName: 'Peer',
+        providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+        pluginEngines: [],
+      },
+    ];
+    metaByDevice.set('dev-mac', { ...full, remoteCatalogs: peerCatalogs });
+    executorPrefsStore.set('dev-mac', { lastWorkingDir: '/workspace/repo-a', updatedAt: 1000 });
+
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    ensureModelPopoverOpen();
+    const peerRow = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.nara-model-popover [role="option"]'),
+    ).find((el) => el.textContent?.includes('Claude Opus 5.5') && el.textContent.includes('Peer'));
+    if (!peerRow) throw new Error('Peer row not found');
+    clickButton(peerRow);
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+
+    renderModal({ threads: [], open: false });
+    await flushMicrotasks();
+    metaByDevice.set('dev-mac', {
+      ...full,
+      providers: [
+        {
+          ...(full.providers[0] as Record<string, unknown>),
+          connected: false,
+          subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+        },
+        full.providers[1]!,
+      ],
+      remoteCatalogs: peerCatalogs,
+    });
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+  });
+
   it('re-matches directory thread history when threads arrive after catalog and resets model when a synced draft switches directory without modelSelection', async () => {
     // Seed saved preference for repo-a (Claude Opus / Pi / Low) and executor fallback (Claude / Low)
     executorPrefsStore.set('dev-mac', {
