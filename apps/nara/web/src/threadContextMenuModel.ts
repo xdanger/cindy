@@ -150,6 +150,8 @@ export function resolveThreadMenuCapabilities(
       !archived &&
       !isBuddy &&
       !thread.remoteHostId &&
+      !thread.taskMove &&
+      thread.source !== 'review' &&
       thread.orcaRole !== 'worker',
     canArchive: !archived && !isMainBuddy,
     canUnarchive: archived && !isMainBuddy,

@@ -3545,6 +3545,7 @@ export class DemoNaraRuntime {
         workspaceKind: workingDir ? 'project' : 'dialogue',
       };
     }
+    if (rec.thread.running) throw new Error('MIGRATION_PROJECT_RUNNING');
     rec.thread.workingDir = workingDir;
     rec.thread.projectDir = workingDir;
     rec.thread.workspaceKind = workingDir ? 'project' : 'dialogue';
