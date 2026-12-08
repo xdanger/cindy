@@ -2753,6 +2753,131 @@ button:disabled {
   resize: none;
 }
 
+.nara-rd-pointer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.nara-rd-pointer path {
+  fill: #fff;
+  stroke: #000;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.nara-rd-keys {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--nara-border);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+
+.nara-rd-keys::-webkit-scrollbar {
+  display: none;
+}
+
+.nara-rd-key-group {
+  flex: none;
+  display: flex;
+  gap: 1px;
+}
+
+.nara-rd-key {
+  flex: none;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--nara-border);
+  border-radius: 8px;
+  background: var(--nara-elevated);
+  color: var(--nara-fg);
+  font: inherit;
+  font-size: 0.9375rem;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-x;
+}
+
+.nara-rd-key.wide {
+  padding: 0 10px;
+  font-size: 0.8125rem;
+}
+
+.nara-rd-key-group .nara-rd-key {
+  border-radius: 0;
+}
+
+.nara-rd-key-group .nara-rd-key:first-child {
+  border-radius: 8px 0 0 8px;
+}
+
+.nara-rd-key-group .nara-rd-key:last-child {
+  border-radius: 0 8px 8px 0;
+}
+
+.nara-rd-key:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.nara-rd-key.on {
+  border-color: var(--nara-accent);
+  color: var(--nara-accent);
+  box-shadow: inset 0 0 0 1px var(--nara-accent);
+}
+
+.nara-rd-key.warn {
+  border-color: var(--nara-amber);
+  color: var(--nara-amber);
+}
+
+.nara-rd-key:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.nara-rd-key:focus-visible {
+  outline: 2px solid var(--nara-accent);
+  outline-offset: 1px;
+}
+
+.nara-rd-key-fn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.nara-rd-key-fn > span:last-child {
+  font-size: 0.5rem;
+  letter-spacing: 0.08em;
+}
+
+@media (pointer: fine) {
+  .nara-rd-key {
+    min-width: 34px;
+    height: 34px;
+    font-size: 0.8125rem;
+  }
+}
+
 .nara-rd-notice {
   position: absolute;
   left: 50%;

@@ -18,6 +18,7 @@ import {
   RemoteDesktopViewerSession,
   isDesktopInput,
   remoteDesktopFailureKey,
+  type DesktopInput,
   type DesktopVideoIceConfig,
   type RemoteDesktopCapabilities,
   type RemoteDesktopLease,
@@ -327,6 +328,14 @@ export class NaraDesktopViewer {
   /** Starts typing into the computer, as a click on the picture does; for focus that came by keyboard. */
   focusKeyboard(): void {
     if (this.state.controlling) this.runtime.receive({ type: 'keyboard', enabled: true });
+  }
+
+  setKeyboard(open: boolean): void {
+    if (this.state.controlling || !open) this.runtime.receive({ type: 'keyboard', enabled: open });
+  }
+
+  inject(events: DesktopInput[]): void {
+    if (this.state.controlling && events.length > 0) this.runtime.receive({ type: 'events', events });
   }
 
   releaseInput(): void {

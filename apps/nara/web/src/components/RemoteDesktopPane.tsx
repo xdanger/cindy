@@ -5,8 +5,8 @@
  * (`@cindy/maker-shared/remote-desktop-viewer`), which finds the elements below by id; this
  * file only gives it a place to draw and shows what the connection is doing.
  */
-import { useEffect, useRef, useState } from 'react';
-import { Images, Maximize, Minimize, RotateCw } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Hand, Images, Keyboard, Maximize, Minimize, MousePointer2, RotateCw } from 'lucide-react';
 import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
 import {
@@ -14,7 +14,11 @@ import {
   type ViewerFailure,
   type ViewerSnapshot,
 } from '../remoteDesktop/viewerController';
+import { DESKTOP_KEY_CODES } from '@cindy/device-link';
+import { codeOfCharacter, keyTap, keyTargetOf, textInput } from '../remoteDesktop/extraKeys';
+import { RemoteDesktopTouchSurface } from '../remoteDesktop/touchSurface';
 import { LatencyBars } from './deviceVisuals';
+import { RemoteDesktopExtraKeys } from './RemoteDesktopExtraKeys';
 
 const FAILURE_KEYS: Record<ViewerFailure, MessageKey> = {
   inputUnsupported: 'remoteDesktop.error.inputUnsupported',
@@ -32,6 +36,35 @@ const FAILURE_KEYS: Record<ViewerFailure, MessageKey> = {
 
 /** Chromium only: lets a full-screen page receive Esc and the system shortcuts. */
 type KeyboardLock = { lock?: () => Promise<void>; unlock?: () => void };
+
+const COARSE_POINTER_QUERY = '(any-pointer: coarse)';
+const EXTRA_KEYS_STORAGE_KEY = 'nara:rd-extra-keys';
+const TRACKPAD_STORAGE_KEY = 'nara:rd-trackpad';
+const PASTE_PACE_MS = 120;
+const PASTE_DENIED_MS = 2500;
+const FORWARDED_KEYS: ReadonlySet<string> = new Set(DESKTOP_KEY_CODES);
+const MODIFIER_KEY = /^(Shift|Control|Alt|Meta)(Left|Right)$/;
+
+function hasCoarsePointer(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia?.(COARSE_POINTER_QUERY).matches === true;
+}
+
+function readFlag(key: string): boolean | null {
+  try {
+    const stored = window.localStorage.getItem(key);
+    return stored === 'true' ? true : stored === 'false' ? false : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeFlag(key: string, value: boolean): void {
+  try {
+    window.localStorage.setItem(key, String(value));
+  } catch {
+    return;
+  }
+}
 
 function isApplePlatform(): boolean {
   return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -53,6 +86,25 @@ export function RemoteDesktopPane({
   const viewerRef = useRef<NaraDesktopViewer | null>(null);
   const [state, setState] = useState<ViewerSnapshot | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const surfaceRef = useRef<RemoteDesktopTouchSurface | null>(null);
+  const [coarse, setCoarse] = useState(hasCoarsePointer);
+  const [extraKeys, setExtraKeys] = useState(() => readFlag(EXTRA_KEYS_STORAGE_KEY) ?? hasCoarsePointer());
+  const [trackpad, setTrackpad] = useState(() => readFlag(TRACKPAD_STORAGE_KEY) ?? true);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [sticky, setSticky] = useState<readonly string[]>([]);
+  const [pasteDenied, setPasteDenied] = useState(false);
+  const pasteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const trackpadRef = useRef(trackpad);
+  const keyboardOpenRef = useRef(keyboardOpen);
+  const stickyRef = useRef(sticky);
+  trackpadRef.current = trackpad;
+  keyboardOpenRef.current = keyboardOpen;
+  stickyRef.current = sticky;
+
+  const tapKey = useCallback((code: string, modifiers: readonly string[]) => {
+    viewerRef.current?.inject(keyTap(code, [...stickyRef.current, ...modifiers]));
+    setSticky([]);
+  }, []);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -67,12 +119,104 @@ export function RemoteDesktopPane({
       { macKeyboard: isApplePlatform() },
     );
     viewerRef.current = viewer;
+    const keyboardInput = root.querySelector<HTMLTextAreaElement>('#keyboard-input');
+    const surface = new RemoteDesktopTouchSurface(root, {
+      inject: (events) => viewer.inject(events),
+      trackpad: () => trackpadRef.current,
+      keyboardOpen: () => keyboardOpenRef.current,
+      refocusKeyboard: () => keyboardInput?.focus({ preventScroll: true }),
+    });
+    surfaceRef.current = surface;
+    const onFocus = (event: FocusEvent) => {
+      if (event.target === keyboardInput) setKeyboardOpen(true);
+    };
+    const onBlur = (event: FocusEvent) => {
+      if (event.target === keyboardInput) setKeyboardOpen(false);
+    };
+    const onBeforeInput = (event: InputEvent) => {
+      const held = stickyRef.current;
+      if (event.target !== keyboardInput || held.length === 0 || event.isComposing) return;
+      const code =
+        event.inputType === 'deleteContentBackward'
+          ? 'Backspace'
+          : event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph'
+            ? 'Enter'
+            : event.inputType === 'insertText' && event.data
+              ? codeOfCharacter(event.data)
+              : null;
+      if (code === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      viewer.inject(keyTap(code, held));
+      setSticky([]);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      const held = stickyRef.current;
+      if (
+        event.target !== keyboardInput ||
+        held.length === 0 ||
+        event.isComposing ||
+        event.key.length === 1 ||
+        event.code === 'Backspace' ||
+        event.code === 'Enter' ||
+        MODIFIER_KEY.test(event.code) ||
+        !FORWARDED_KEYS.has(event.code)
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) viewer.inject(keyTap(event.code, held));
+      setSticky([]);
+    };
+    const onCompositionEnd = (event: CompositionEvent) => {
+      const held = stickyRef.current;
+      if (event.target !== keyboardInput || held.length === 0 || !keyboardInput) return;
+      const code = [...event.data].length === 1 ? codeOfCharacter(event.data) : null;
+      if (code === null) return;
+      keyboardInput.value = '\u200b';
+      viewer.inject(keyTap(code, held));
+      setSticky([]);
+    };
+    root.addEventListener('keydown', onKeyDown, true);
+    root.addEventListener('compositionend', onCompositionEnd, true);
+    root.addEventListener('focusin', onFocus);
+    root.addEventListener('focusout', onBlur);
+    root.addEventListener('beforeinput', onBeforeInput, true);
     return () => {
+      root.removeEventListener('keydown', onKeyDown, true);
+      root.removeEventListener('compositionend', onCompositionEnd, true);
+      if (pasteTimer.current !== null) clearTimeout(pasteTimer.current);
+      pasteTimer.current = null;
+      root.removeEventListener('focusin', onFocus);
+      root.removeEventListener('focusout', onBlur);
+      root.removeEventListener('beforeinput', onBeforeInput, true);
+      surfaceRef.current = null;
+      surface.dispose();
       viewerRef.current = null;
       viewer.dispose();
       setState(null);
+      setKeyboardOpen(false);
+      setSticky([]);
     };
   }, [deviceId, online]);
+
+  const controlling = state?.controlling === true;
+  useEffect(() => {
+    surfaceRef.current?.setEnabled(controlling && active);
+    if (!controlling) setSticky([]);
+  }, [controlling, active, deviceId, online]);
+
+  useEffect(() => {
+    surfaceRef.current?.modeChanged();
+  }, [trackpad]);
+
+  useEffect(() => {
+    const media = window.matchMedia?.(COARSE_POINTER_QUERY);
+    if (!media) return;
+    const sync = () => setCoarse(media.matches);
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, []);
 
   useEffect(() => {
     const sync = () => viewerRef.current?.setHidden(!active || document.visibilityState === 'hidden');
@@ -109,6 +253,39 @@ export function RemoteDesktopPane({
         : null;
   const retryLabel = t(state?.error === 'connectionBusy' ? 'remoteDesktop.takeOver' : 'remoteDesktop.retry');
   const fullscreenLabel = t(fullscreen ? 'remoteDesktop.exitFullscreen' : 'remoteDesktop.fullscreen');
+  const toggleExtraKeys = () => {
+    writeFlag(EXTRA_KEYS_STORAGE_KEY, !extraKeys);
+    setExtraKeys(!extraKeys);
+  };
+  const toggleTrackpad = () => {
+    writeFlag(TRACKPAD_STORAGE_KEY, !trackpad);
+    setTrackpad(!trackpad);
+  };
+  const canPaste = typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function';
+  const paste = () => {
+    const viewer = viewerRef.current;
+    if (!viewer || pasteTimer.current !== null) return;
+    void navigator.clipboard.readText().then(
+      (text) => {
+        const pieces = textInput(text);
+        const send = () => {
+          pasteTimer.current = null;
+          const piece = pieces.shift();
+          if (!piece || viewerRef.current !== viewer) return;
+          viewer.inject([piece]);
+          if (pieces.length > 0) pasteTimer.current = setTimeout(send, PASTE_PACE_MS);
+        };
+        send();
+      },
+      () => {
+        setPasteDenied(true);
+        pasteTimer.current = setTimeout(() => {
+          pasteTimer.current = null;
+          setPasteDenied(false);
+        }, PASTE_DENIED_MS);
+      },
+    );
+  };
 
   return (
     <div ref={paneRef} className="nara-rd">
@@ -144,6 +321,28 @@ export function RemoteDesktopPane({
               {index + 1}
             </button>
           ))}
+        {coarse && (
+          <button
+            type="button"
+            className={`nara-icon-btn nara-rd-display${trackpad ? ' on' : ''}`}
+            aria-pressed={trackpad}
+            title={t('remoteDesktop.trackpad')}
+            aria-label={t('remoteDesktop.trackpad')}
+            onClick={toggleTrackpad}
+          >
+            {trackpad ? <MousePointer2 size={14} /> : <Hand size={14} />}
+          </button>
+        )}
+        <button
+          type="button"
+          className={`nara-icon-btn nara-rd-display${extraKeys ? ' on' : ''}`}
+          aria-pressed={extraKeys}
+          title={t('remoteDesktop.extraKeys')}
+          aria-label={t('remoteDesktop.extraKeys')}
+          onClick={toggleExtraKeys}
+        >
+          <Keyboard size={14} />
+        </button>
         <button
           type="button"
           className="nara-icon-btn"
@@ -207,6 +406,21 @@ export function RemoteDesktopPane({
           </div>
         )}
       </div>
+      {extraKeys && online && (
+        <RemoteDesktopExtraKeys
+          target={keyTargetOf(state?.caps?.platform)}
+          ready={controlling}
+          keyboardOpen={keyboardOpen}
+          sticky={sticky}
+          onToggleKeyboard={() => viewerRef.current?.setKeyboard(!keyboardOpenRef.current)}
+          onToggleSticky={(code) =>
+            setSticky((held) => (held.includes(code) ? held.filter((item) => item !== code) : [...held, code]))
+          }
+          onTapKey={tapKey}
+          onPaste={canPaste ? paste : null}
+          pasteDenied={pasteDenied}
+        />
+      )}
     </div>
   );
 }
