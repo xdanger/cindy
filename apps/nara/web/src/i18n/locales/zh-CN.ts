@@ -150,6 +150,7 @@ const zhCN: MessageCatalog = {
   'remoteDesktop.error.permissionHint': '请在那台电脑上允许屏幕录制和辅助功能',
   'remoteDesktop.error.controlUnavailable': '暂时无法控制那台电脑',
   'remoteDesktop.error.disconnected': '已断开',
+  'remoteDesktop.error.loadFailed': '无法加载远程桌面',
   'thread.deviceMeta': '设备：{device}',
   'thread.archive': '归档此任务',
   'thread.unarchive': '恢复到活跃列表',

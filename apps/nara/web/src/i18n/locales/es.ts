@@ -150,6 +150,7 @@ const es: MessageCatalog = {
   'remoteDesktop.error.permissionHint': 'Permite la grabación de pantalla y la accesibilidad en ese ordenador',
   'remoteDesktop.error.controlUnavailable': 'Ahora no se puede controlar ese ordenador',
   'remoteDesktop.error.disconnected': 'Desconectado',
+  'remoteDesktop.error.loadFailed': 'No se pudo cargar el escritorio remoto',
   'thread.deviceMeta': 'Dispositivo: {device}',
   'thread.archive': 'Archivar hilo',
   'thread.unarchive': 'Restaurar a hilos activos',

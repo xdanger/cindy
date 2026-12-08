@@ -150,6 +150,7 @@ const ptPT: MessageCatalog = {
   'remoteDesktop.error.permissionHint': 'Permita a gravação de ecrã e a acessibilidade nesse computador',
   'remoteDesktop.error.controlUnavailable': 'Não é possível controlar esse computador agora',
   'remoteDesktop.error.disconnected': 'Desligado',
+  'remoteDesktop.error.loadFailed': 'Não foi possível carregar o ambiente remoto',
   'thread.deviceMeta': 'Dispositivo: {device}',
   'thread.archive': 'Arquivar tópico',
   'thread.unarchive': 'Restaurar para tópicos ativos',

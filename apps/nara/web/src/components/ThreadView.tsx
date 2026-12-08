@@ -151,6 +151,7 @@ import { fileTabForTarget, resolveFilePreviewTarget, type FilePreviewTarget } fr
 import { deriveThreadPlan } from '../agentPlan';
 import type { HistoryWorkReference } from '../historyView';
 import { ActivityGroup, type ActivityFileLinks } from './ActivityGroup';
+import { RemoteDesktopPanelBoundary } from './RemoteDesktopPanelBoundary';
 import { PlanDock } from './PlanDock';
 import { FilePreviewModal } from './FilePreviewModal';
 import { FileGlyph, FileTabPreview } from './FilePreviewPane';
@@ -359,10 +360,27 @@ function claimWithdrawalConsumption(
   return true;
 }
 
+type RemoteDesktopPaneLazyProps = Parameters<
+  typeof import('./RemoteDesktopPane').RemoteDesktopPane
+>[0] & {
+  recoveryActive?: boolean;
+};
+
 const RemoteDesktopPane = lazyView(
   () => import('./RemoteDesktopPane'),
-  (mod) => mod.RemoteDesktopPane,
+  (mod) => {
+    const Pane = mod.RemoteDesktopPane;
+    return function RemoteDesktopPaneHost({
+      recoveryActive: _recoveryActive,
+      ...props
+    }: RemoteDesktopPaneLazyProps) {
+      return <Pane {...props} />;
+    };
+  },
+  { isWanted: (props) => props.recoveryActive ?? props.active },
 );
+
+export const preloadRemoteDesktopPane = RemoteDesktopPane.preload;
 
 /**
  * Computers have a screen to show; phones, tablets and browsers do not offer theirs. A computer
@@ -1054,6 +1072,7 @@ export function ThreadView({
   embedded = false,
   urlAnchorContext,
   covered = false,
+  panelCovered = false,
   chatHidden = false,
   leadingControl,
   headerExtraAction,
@@ -1143,6 +1162,7 @@ export function ThreadView({
   embedded?: boolean;
   urlAnchorContext?: ThreadUrlAnchorContext;
   covered?: boolean;
+  panelCovered?: boolean;
   chatHidden?: boolean;
   leadingControl?: ReactNode;
   headerExtraAction?: ReactNode;
@@ -4548,16 +4568,25 @@ export function ThreadView({
         <Monitor size={compact ? 16 : 14} />
       </button>
     ) : null;
+  const remoteDesktopRecoveryActive = !covered && !panelCovered && !lightboxImage && !filePreview;
   const renderedFeaturePanel =
     activeFeatureTab && activeFeatureTab.kind !== 'file'
       ? (renderFeatureTab?.(activeFeatureTab, activeThread) ??
         (activeFeatureTab.kind === 'remote-desktop' ? (
-          <RemoteDesktopPane
-            deviceId={activeThread.executorId}
-            online={activeThread.executorOnline}
-            active={!covered}
-            linkDirect={executorDevice != null && runnerRouteKind(executorDevice) === 'direct'}
-          />
+          <RemoteDesktopPanelBoundary
+            resetKey={`${activeThread.id}:${activeFeatureTab.id}`}
+            active={remoteDesktopRecoveryActive}
+            onPreloadRetry={preloadRemoteDesktopPane}
+            isChunkLoaded={RemoteDesktopPane.isLoaded}
+          >
+            <RemoteDesktopPane
+              deviceId={activeThread.executorId}
+              online={activeThread.executorOnline}
+              active={!covered}
+              recoveryActive={remoteDesktopRecoveryActive}
+              linkDirect={executorDevice != null && runnerRouteKind(executorDevice) === 'direct'}
+            />
+          </RemoteDesktopPanelBoundary>
         ) : null))
       : null;
 

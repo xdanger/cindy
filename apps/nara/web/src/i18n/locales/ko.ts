@@ -150,6 +150,7 @@ const ko: MessageCatalog = {
   'remoteDesktop.error.permissionHint': '해당 컴퓨터에서 화면 기록과 손쉬운 사용을 허용하세요',
   'remoteDesktop.error.controlUnavailable': '지금은 해당 컴퓨터를 제어할 수 없습니다',
   'remoteDesktop.error.disconnected': '연결이 끊겼습니다',
+  'remoteDesktop.error.loadFailed': '원격 데스크톱을 불러올 수 없습니다',
   'thread.deviceMeta': '기기: {device}',
   'thread.archive': '스레드 보관',
   'thread.unarchive': '활성 스레드로 복원',

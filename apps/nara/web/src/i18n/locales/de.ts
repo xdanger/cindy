@@ -150,6 +150,7 @@ const de: MessageCatalog = {
   'remoteDesktop.error.permissionHint': 'Erlaube Bildschirmaufnahme und Bedienungshilfen auf dem Computer',
   'remoteDesktop.error.controlUnavailable': 'Der Computer kann gerade nicht gesteuert werden',
   'remoteDesktop.error.disconnected': 'Getrennt',
+  'remoteDesktop.error.loadFailed': 'Remote-Desktop konnte nicht geladen werden',
   'thread.deviceMeta': 'Gerät: {device}',
   'thread.archive': 'Thread archivieren',
   'thread.unarchive': 'In aktive Threads wiederherstellen',

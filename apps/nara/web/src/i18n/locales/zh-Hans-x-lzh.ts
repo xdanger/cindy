@@ -150,6 +150,7 @@ const zhHansLzh: MessageCatalog = {
   'remoteDesktop.error.permissionHint': '请于彼机许屏幕录制与辅助功能',
   'remoteDesktop.error.controlUnavailable': '暂不可控彼机',
   'remoteDesktop.error.disconnected': '已断',
+  'remoteDesktop.error.loadFailed': '远程案面未能载',
   'thread.deviceMeta': '机：{device}',
   'thread.archive': '封存此差事',
   'thread.unarchive': '复入活跃差事',

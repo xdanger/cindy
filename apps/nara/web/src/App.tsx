@@ -136,7 +136,7 @@ import {
 } from './threadFilters';
 import { formatInteractionNotificationSummary } from './components/InteractionCard';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
-import { ThreadView, type StreamingState } from './components/ThreadView';
+import { preloadRemoteDesktopPane, ThreadView, type StreamingState } from './components/ThreadView';
 import { endsMakerTurn, settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import type { OrcaWorkerModalMode } from './components/OrcaWorkerModal';
 import { orcaWorkerSlotState } from '@cindy/maker-shared/orca-team';
@@ -512,6 +512,7 @@ const MAX_THREADS_PER_RUNNER = 200;
 /** Idle preload order: what a signed-in user is most likely to open first comes first. */
 const LAZY_VIEWS = [
   { preload: preloadRichAnswer },
+  { preload: preloadRemoteDesktopPane },
   NewThreadModal,
   ThreadShareModal,
   OrcaWorkerPane,
@@ -523,6 +524,7 @@ const LAZY_VIEWS = [
   AutomationDetailView,
   ProjectsSidebar,
   ProjectsView,
+  NewProjectModal,
   LoginView,
 ];
 
@@ -8537,10 +8539,24 @@ export function App() {
                   onRegisterScrollAnchorCapture={registerScrollAnchorCapture}
                   isMobile={isMobile}
                   covered={isOverlayOpen || orcaWorkerViewOpen}
+                  panelCovered={
+                    isOverlayOpen ||
+                    orcaWorkerViewOpen ||
+                    (isMobile && mobileDrawerOpen) ||
+                    newThreadOpen ||
+                    newProjectOpen ||
+                    accountOpen ||
+                    activeAnnouncement !== null ||
+                    (threadModal !== null && findThreadById(threadModal.threadId) !== null) ||
+                    runningMovePrompt !== null ||
+                    orcaModalMode !== null ||
+                    orcaEndCollabLeadId !== null
+                  }
                   chatHidden={
                     chatCovered ||
                     orcaWorkerViewOpen ||
                     threadModal !== null ||
+                    runningMovePrompt !== null ||
                     orcaModalMode !== null ||
                     orcaEndCollabLeadId !== null
                   }
