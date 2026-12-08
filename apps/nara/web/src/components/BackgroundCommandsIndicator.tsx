@@ -6,6 +6,7 @@ import {
   BackgroundCommandsSync,
   backgroundCommandOutputMessageKey,
   backgroundCommandStopErrorKey,
+  backgroundCommandsEngineEligible,
   backgroundCommandsIndicatorVisible,
   isBackgroundCommandChannelMissing,
   lastOutputLine,
@@ -21,8 +22,21 @@ import { formatActivityDuration } from '../transcriptModel';
 import type { RawMessage } from '../types';
 import { isImeComposing } from './ComposerPickers';
 
-const unsupportedExecutors = new Set<string>();
-const outdatedOutputExecutors = new Set<string>();
+const UNSUPPORTED_RECHECK_MS = 10 * 60_000;
+const unsupportedExecutors = new Map<string, number>();
+const outdatedOutputExecutors = new Map<string, number>();
+
+function knownMissing(registry: Map<string, number>, executorId: string): boolean {
+  const until = registry.get(executorId);
+  if (until === undefined) return false;
+  if (until > Date.now()) return true;
+  registry.delete(executorId);
+  return false;
+}
+
+function markMissing(registry: Map<string, number>, executorId: string): void {
+  registry.set(executorId, Date.now() + UNSUPPORTED_RECHECK_MS);
+}
 const EMPTY: BackgroundCommand[] = [];
 
 function executorOf(threadId: string): string {
@@ -51,7 +65,7 @@ export function useBackgroundCommands(
 } {
   const executorId = executorOf(threadId);
   const documentVisible = useDocumentVisible();
-  const [supported, setSupported] = useState(() => !unsupportedExecutors.has(executorId));
+  const [supported, setSupported] = useState(() => !knownMissing(unsupportedExecutors, executorId));
   const [state, setState] = useState<{ threadId: string; commands: BackgroundCommand[] }>({
     threadId,
     commands: EMPTY,
@@ -59,7 +73,7 @@ export function useBackgroundCommands(
   const syncRef = useRef<BackgroundCommandsSync | null>(null);
 
   useEffect(() => {
-    setSupported(!unsupportedExecutors.has(executorId));
+    setSupported(!knownMissing(unsupportedExecutors, executorId));
     const sync = new BackgroundCommandsSync({
       load: () => api.listBackgroundCommands(threadId),
       onCommands: (commands) =>
@@ -69,7 +83,7 @@ export function useBackgroundCommands(
             : { threadId, commands },
         ),
       onUnsupported: () => {
-        unsupportedExecutors.add(executorId);
+        markMissing(unsupportedExecutors, executorId);
         setSupported(false);
       },
     });
@@ -121,12 +135,12 @@ export function useBackgroundCommandOutput(
   const executorId = executorOf(threadId);
   const documentVisible = useDocumentVisible();
   const [output, setOutput] = useState<BackgroundCommandOutput | undefined>(() =>
-    outdatedOutputExecutors.has(executorId) ? { ok: false, reason: 'outdated' } : undefined,
+    knownMissing(outdatedOutputExecutors, executorId) ? { ok: false, reason: 'outdated' } : undefined,
   );
   const readOnceRef = useRef(false);
 
   useEffect(() => {
-    if (!documentVisible || outdatedOutputExecutors.has(executorId)) return;
+    if (!documentVisible || knownMissing(outdatedOutputExecutors, executorId)) return;
     if (!poll && readOnceRef.current) return;
     let disposed = false;
     let inFlight = false;
@@ -145,13 +159,13 @@ export function useBackgroundCommandOutput(
           if (disposed) return;
           readOnceRef.current = true;
           if (isBackgroundCommandChannelMissing(err)) {
-            outdatedOutputExecutors.add(executorId);
+            markMissing(outdatedOutputExecutors, executorId);
             if (timer !== null) clearInterval(timer);
             timer = null;
             setOutput({ ok: false, reason: 'outdated' });
             return;
           }
-          setOutput((prev) => prev ?? { ok: false, reason: 'unavailable' });
+          setOutput({ ok: false, reason: 'unavailable' });
         })
         .finally(() => {
           inFlight = false;
@@ -325,6 +339,7 @@ export function BackgroundCommandsIndicator({
   messages,
   canStop,
   visible,
+  agentKind,
   compact = false,
 }: {
   threadId: string;
@@ -332,12 +347,13 @@ export function BackgroundCommandsIndicator({
   messages: readonly RawMessage[];
   canStop: boolean;
   visible: boolean;
+  agentKind?: string | null;
   compact?: boolean;
 }) {
   const { t, tp } = useI18n();
   const { commands, supported, removeCommand } = useBackgroundCommands(
     threadId,
-    visible && executorOnline,
+    visible && executorOnline && backgroundCommandsEngineEligible(agentKind),
   );
   const shown = backgroundCommandsIndicatorVisible({ supported, executorOnline, commands });
   const [open, setOpen] = useState(false);

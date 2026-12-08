@@ -215,7 +215,7 @@ const zhTW: MessageCatalog = {
   'thread.bgCommands.stop': "停止這個命令",
   'thread.bgCommands.stopping': "正在停止…",
   'thread.bgCommands.stopOutdated': "請在那台電腦上更新 Cindy，才能在這裡停止命令",
-  'thread.bgCommands.stopUnreachable': "那台電腦暫時沒有回應，命令沒有停止，請稍後再試",
+  'thread.bgCommands.stopUnreachable': "那台電腦沒有回應，無法確認命令是否已停止，請稍後再試",
   'thread.bgCommands.stopFailed': "無法停止這個命令，請再試一次",
   'thread.bgCommands.outputUnavailable': "暫時讀不到這個命令的輸出",
   'thread.bgCommands.outputCleaned': "輸出檔案已被清理",

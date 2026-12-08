@@ -213,7 +213,7 @@ export const en = {
   'thread.bgCommands.stop': "Stop this command",
   'thread.bgCommands.stopping': "Stopping…",
   'thread.bgCommands.stopOutdated': "Update Cindy on that computer to stop commands from here",
-  'thread.bgCommands.stopUnreachable': "That computer isn't responding, so the command wasn't stopped. Try again later",
+  'thread.bgCommands.stopUnreachable': "That computer didn't respond, so the stop couldn't be confirmed. Try again shortly",
   'thread.bgCommands.stopFailed': "Couldn't stop the command. Try again",
   'thread.bgCommands.outputUnavailable': "Can't read this command's output right now",
   'thread.bgCommands.outputCleaned': "The output file has been cleaned up",

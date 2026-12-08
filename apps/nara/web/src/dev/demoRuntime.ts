@@ -826,6 +826,40 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 28 * 60 * 1000,
       },
       {
+        id: 'm-stream-bg-dev',
+        toolUseId: 'demo-bg-dev',
+        role: 'tool_use',
+        content: {
+          toolName: 'Bash',
+          input: { command: 'pnpm --filter @cindy/nara dev:web --host 0.0.0.0 --port 5173', run_in_background: true },
+        },
+        createdAt: now - 26 * 60 * 1000,
+      },
+      {
+        id: 'm-stream-demo-bg-dev-result',
+        toolUseId: 'demo-bg-dev',
+        role: 'tool_result',
+        content: 'Command running in background with ID: demo-bg-dev',
+        createdAt: now - 26 * 60 * 1000 + 1_000,
+      },
+      {
+        id: 'm-stream-bg-watch',
+        toolUseId: 'demo-bg-watch',
+        role: 'tool_use',
+        content: {
+          toolName: 'Bash',
+          input: { command: 'pnpm --filter @cindy/nara exec vitest --watch transcriptModel', run_in_background: true },
+        },
+        createdAt: now - 3 * 60 * 1000,
+      },
+      {
+        id: 'm-stream-demo-bg-watch-result',
+        toolUseId: 'demo-bg-watch',
+        role: 'tool_result',
+        content: 'Command running in background with ID: demo-bg-watch',
+        createdAt: now - 3 * 60 * 1000 + 1_000,
+      },
+      {
         id: 'm-stream-3',
         role: 'user',
         content: '可以，继续检查消息气泡、工具折叠卡和输入框的对齐细节。',
@@ -946,40 +980,6 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         role: 'tool_result',
         content: 'The file apps/nara/web/src/styles.css has been updated.',
         createdAt: now - 38_000,
-      },
-      {
-        id: 'm-stream-bg-dev',
-        toolUseId: 'demo-bg-dev',
-        role: 'tool_use',
-        content: {
-          toolName: 'Bash',
-          input: { command: 'pnpm --filter @cindy/nara dev:web --host 0.0.0.0 --port 5173', run_in_background: true },
-        },
-        createdAt: now - 26 * 60 * 1000,
-      },
-      {
-        id: 'm-stream-demo-bg-dev-result',
-        toolUseId: 'demo-bg-dev',
-        role: 'tool_result',
-        content: 'Command running in background with ID: demo-bg-dev',
-        createdAt: now - 26 * 60 * 1000 + 1_000,
-      },
-      {
-        id: 'm-stream-bg-watch',
-        toolUseId: 'demo-bg-watch',
-        role: 'tool_use',
-        content: {
-          toolName: 'Bash',
-          input: { command: 'pnpm --filter @cindy/nara exec vitest --watch transcriptModel', run_in_background: true },
-        },
-        createdAt: now - 3 * 60 * 1000,
-      },
-      {
-        id: 'm-stream-demo-bg-watch-result',
-        toolUseId: 'demo-bg-watch',
-        role: 'tool_result',
-        content: 'Command running in background with ID: demo-bg-watch',
-        createdAt: now - 3 * 60 * 1000 + 1_000,
       },
       {
         id: 'm-stream-10',

@@ -152,11 +152,31 @@ describe('BackgroundCommandsIndicator', () => {
     await flush();
     const error = container.querySelector('.nara-bgcmd-error')?.textContent ?? '';
     expect(error).not.toContain('host said something raw');
-    expect(error).toContain('responding');
+    expect(error).toContain('confirmed');
     act(() => stopFirst().click());
     await flush();
     expect(apiMock.stopBackgroundCommand).toHaveBeenLastCalledWith(THREAD, 'a');
     expect(container.querySelectorAll('.nara-bgcmd-row')).toHaveLength(1);
+  });
+
+  it('does not poll for engines that never report background commands', async () => {
+    render({ agentKind: 'codex' });
+    await flush(60_000);
+    expect(apiMock.listBackgroundCommands).not.toHaveBeenCalled();
+  });
+
+  it('stops presenting old output as current once reads fail', async () => {
+    render();
+    await flush();
+    act(() => trigger()!.click());
+    await flush();
+    act(() => container.querySelectorAll<HTMLButtonElement>('.nara-bgcmd-row-title')[0]!.click());
+    await flush();
+    expect(container.querySelector('.nara-bgcmd-output')).not.toBeNull();
+    apiMock.readBackgroundCommandOutput.mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT] slow'));
+    await flush(4_000);
+    expect(container.querySelector('.nara-bgcmd-output')).toBeNull();
+    expect(container.querySelector('.nara-bgcmd-note')?.textContent).toContain("Can't read");
   });
 
   it('offers no stop for a task that moved to another computer', async () => {

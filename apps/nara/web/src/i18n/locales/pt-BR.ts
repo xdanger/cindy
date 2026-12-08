@@ -215,7 +215,7 @@ const ptBR: MessageCatalog = {
   'thread.bgCommands.stop': "Parar este comando",
   'thread.bgCommands.stopping': "Parando…",
   'thread.bgCommands.stopOutdated': "Atualize o Cindy nesse computador para parar comandos daqui",
-  'thread.bgCommands.stopUnreachable': "Esse computador não está respondendo, então o comando não foi parado. Tente novamente mais tarde",
+  'thread.bgCommands.stopUnreachable': "Esse computador não respondeu, então não foi possível confirmar a parada. Tente novamente em instantes",
   'thread.bgCommands.stopFailed': "Não foi possível parar o comando. Tente novamente",
   'thread.bgCommands.outputUnavailable': "Não é possível ler a saída deste comando agora",
   'thread.bgCommands.outputCleaned': "O arquivo de saída foi removido",

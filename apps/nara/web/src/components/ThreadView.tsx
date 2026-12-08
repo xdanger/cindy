@@ -4772,6 +4772,7 @@ export function ThreadView({
                 messages={messages}
                 canStop={!taskMoveFence}
                 visible={isChatTabActive && !covered}
+                agentKind={activeThread.agentKind}
                 compact={true}
               />
               {remoteDesktopAction(true)}
@@ -4853,6 +4854,7 @@ export function ThreadView({
               messages={messages}
               canStop={!taskMoveFence}
               visible={isChatTabActive && !covered}
+              agentKind={activeThread.agentKind}
             />
             {threadSchedules &&
               threadSchedules.length > 0 &&

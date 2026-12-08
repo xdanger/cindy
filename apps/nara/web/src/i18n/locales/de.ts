@@ -215,7 +215,7 @@ const de: MessageCatalog = {
   'thread.bgCommands.stop': "Diesen Befehl stoppen",
   'thread.bgCommands.stopping': "Wird gestoppt…",
   'thread.bgCommands.stopOutdated': "Aktualisiere Cindy auf dem Computer, um Befehle von hier zu stoppen",
-  'thread.bgCommands.stopUnreachable': "Der Computer antwortet nicht, der Befehl wurde nicht gestoppt. Versuche es später erneut",
+  'thread.bgCommands.stopUnreachable': "Der Computer hat nicht geantwortet, daher ließ sich das Stoppen nicht bestätigen. Versuche es gleich erneut",
   'thread.bgCommands.stopFailed': "Der Befehl konnte nicht gestoppt werden. Versuche es erneut",
   'thread.bgCommands.outputUnavailable': "Die Ausgabe dieses Befehls kann gerade nicht gelesen werden",
   'thread.bgCommands.outputCleaned': "Die Ausgabedatei wurde bereinigt",

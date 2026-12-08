@@ -3,6 +3,7 @@ import {
   BackgroundCommandsSync,
   backgroundCommandOutputMessageKey,
   backgroundCommandStopErrorKey,
+  backgroundCommandsEngineEligible,
   backgroundCommandsIndicatorVisible,
   isBackgroundCommandChannelMissing,
   lastOutputLine,
@@ -101,6 +102,23 @@ describe('resolveBackgroundCommandSource', () => {
     expect(resolveBackgroundCommandSource(messages, 'tu-2')).toEqual({ command: 'sleep 9', startedAtMs: 1_700_000_000_000 });
   });
 
+  it('finds calls embedded in assistant content and reads epoch seconds', () => {
+    const embedded = [
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'starting' },
+          { type: 'tool_use', id: 'tu-3', name: 'Bash', input: { command: 'npm start' } },
+        ],
+        createdAt: 1_765_000_000,
+      },
+    ];
+    expect(resolveBackgroundCommandSource(embedded, 'tu-3')).toEqual({
+      command: 'npm start',
+      startedAtMs: 1_765_000_000_000,
+    });
+  });
+
   it('knows nothing when the call is not loaded', () => {
     expect(resolveBackgroundCommandSource(messages, 'missing')).toEqual({});
     expect(resolveBackgroundCommandSource(messages, undefined)).toEqual({});
@@ -115,6 +133,15 @@ describe('backgroundCommandsIndicatorVisible', () => {
     expect(backgroundCommandsIndicatorVisible({ supported: true, executorOnline: true, commands: [] })).toBe(false);
     expect(backgroundCommandsIndicatorVisible({ supported: false, executorOnline: true, commands: one })).toBe(false);
     expect(backgroundCommandsIndicatorVisible({ supported: true, executorOnline: false, commands: one })).toBe(false);
+  });
+});
+
+describe('backgroundCommandsEngineEligible', () => {
+  it('skips engines that never report background commands', () => {
+    expect(backgroundCommandsEngineEligible('codex')).toBe(false);
+    expect(backgroundCommandsEngineEligible('pi')).toBe(false);
+    expect(backgroundCommandsEngineEligible('claude-code')).toBe(true);
+    expect(backgroundCommandsEngineEligible(null)).toBe(true);
   });
 });
 
@@ -178,6 +205,23 @@ describe('BackgroundCommandsSync', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(load).toHaveBeenCalledTimes(1);
     expect(onCommands).not.toHaveBeenCalled();
+  });
+
+  it('reloads for a view reopened while a stale request was in flight', async () => {
+    const resolvers: Array<(value: unknown) => void> = [];
+    const load = vi.fn(() => new Promise((r) => resolvers.push(r)));
+    const { sync, onCommands } = setup(load);
+    sync.setActive(true);
+    sync.setActive(false);
+    sync.setActive(true);
+    expect(load).toHaveBeenCalledTimes(1);
+    resolvers[0]!({ tasks: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onCommands).not.toHaveBeenCalled();
+    expect(load).toHaveBeenCalledTimes(2);
+    resolvers[1]!(answer);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onCommands).toHaveBeenCalledWith([{ taskId: 'a', title: 'Build', service: false }]);
   });
 
   it('coalesces pushes into one debounced reload while active only', async () => {

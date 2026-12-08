@@ -1,5 +1,6 @@
 import { remoteSubagentStopFailureKind } from '@cindy/maker-shared/agent-task';
 import type { MessageKey } from './i18n/en';
+import { parseMessageTimestamp } from './messageOrder';
 import { parseContent } from './transcriptModel';
 import type { RawMessage } from './types';
 
@@ -95,11 +96,22 @@ export function lastOutputLine(text: string): string | undefined {
   return undefined;
 }
 
-function parseTimestampMs(value: unknown): number | undefined {
-  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : undefined;
-  if (typeof value !== 'string' || !value.trim()) return undefined;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : undefined;
+function findToolCall(
+  msg: RawMessage,
+  toolUseId: string,
+): Record<string, unknown> | null {
+  const parsed = parseContent(msg.content);
+  if (msg.role === 'tool_use') {
+    const obj = isRecord(parsed) ? parsed : null;
+    const id = nonEmptyString(msg.toolUseId) ?? nonEmptyString(obj?.toolUseId) ?? nonEmptyString(obj?.id);
+    return id === toolUseId ? (obj ?? {}) : null;
+  }
+  const blocks = Array.isArray(parsed) ? parsed : isRecord(parsed) ? [parsed] : [];
+  for (const block of blocks) {
+    if (!isRecord(block) || block.type !== 'tool_use') continue;
+    if ((nonEmptyString(block.id) ?? nonEmptyString(block.toolUseId)) === toolUseId) return block;
+  }
+  return null;
 }
 
 export function resolveBackgroundCommandSource(
@@ -109,20 +121,21 @@ export function resolveBackgroundCommandSource(
   if (!toolUseId) return {};
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]!;
-    if (msg.role !== 'tool_use') continue;
-    const parsed = parseContent(msg.content);
-    const obj = isRecord(parsed) ? parsed : null;
-    const id = nonEmptyString(msg.toolUseId) ?? nonEmptyString(obj?.toolUseId) ?? nonEmptyString(obj?.id);
-    if (id !== toolUseId) continue;
-    const input = obj ? (obj.input ?? obj.arguments ?? obj.args) : undefined;
+    const call = findToolCall(msg, toolUseId);
+    if (!call) continue;
+    const input = call.input ?? call.arguments ?? call.args;
     const command = isRecord(input) ? nonEmptyString(input.command)?.trim() : undefined;
-    const startedAtMs = parseTimestampMs(msg.createdAt);
+    const startedAtMs = parseMessageTimestamp(msg.createdAt) ?? undefined;
     return {
       ...(command ? { command } : {}),
       ...(startedAtMs !== undefined ? { startedAtMs } : {}),
     };
   }
   return {};
+}
+
+export function backgroundCommandsEngineEligible(agentKind: string | null | undefined): boolean {
+  return agentKind !== 'codex' && agentKind !== 'pi';
 }
 
 export function backgroundCommandsIndicatorVisible(input: {
@@ -240,12 +253,9 @@ export class BackgroundCommandsSync {
       }
     } finally {
       this.inFlight = false;
-      if (this.rerun && this.active && generation === this.generation) {
-        this.rerun = false;
-        void this.refresh();
-      } else {
-        this.rerun = false;
-      }
+      const again = this.rerun && this.active;
+      this.rerun = false;
+      if (again) void this.refresh();
     }
   }
 

@@ -215,7 +215,7 @@ const ja: MessageCatalog = {
   'thread.bgCommands.stop': "このコマンドを停止",
   'thread.bgCommands.stopping': "停止中…",
   'thread.bgCommands.stopOutdated': "ここからコマンドを停止するには、そのコンピュータの Cindy を更新してください",
-  'thread.bgCommands.stopUnreachable': "そのコンピュータが応答していないため、コマンドは停止されませんでした。しばらくしてからもう一度お試しください",
+  'thread.bgCommands.stopUnreachable': "そのコンピュータから応答がなく、停止できたか確認できませんでした。しばらくしてからもう一度お試しください",
   'thread.bgCommands.stopFailed': "コマンドを停止できませんでした。もう一度お試しください",
   'thread.bgCommands.outputUnavailable': "このコマンドの出力を今は読み込めません",
   'thread.bgCommands.outputCleaned': "出力ファイルは削除されています",
