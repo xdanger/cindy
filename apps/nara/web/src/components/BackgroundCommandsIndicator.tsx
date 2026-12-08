@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ChevronDown, Server, Square, SquareTerminal } from 'lucide-react';
 import { api } from '../api';
 import {
@@ -37,11 +37,27 @@ function knownMissing(registry: Map<string, number>, executorId: string): boolea
 function markMissing(registry: Map<string, number>, executorId: string): void {
   registry.set(executorId, Date.now() + UNSUPPORTED_RECHECK_MS);
 }
+
+function msUntilRecheck(registry: Map<string, number>, executorId: string): number {
+  return Math.max(0, (registry.get(executorId) ?? 0) - Date.now());
+}
 const EMPTY: BackgroundCommand[] = [];
 
 function executorOf(threadId: string): string {
   const sep = threadId.indexOf('::');
   return sep > 0 ? threadId.slice(0, sep) : threadId;
+}
+
+const POPOVER_WIDTH = 380;
+const PANE_GUTTER = 8;
+
+export function placePopoverInPane(
+  trigger: Pick<DOMRect, 'left' | 'right'>,
+  pane: Pick<DOMRect, 'left' | 'width'>,
+): CSSProperties {
+  const width = Math.min(POPOVER_WIDTH, pane.width - PANE_GUTTER * 2);
+  if (trigger.right - pane.left - PANE_GUTTER >= width) return { width };
+  return { width, right: 'auto', left: pane.left + PANE_GUTTER - trigger.left };
 }
 
 function useDocumentVisible(): boolean {
@@ -71,6 +87,16 @@ export function useBackgroundCommands(
     commands: EMPTY,
   });
   const syncRef = useRef<BackgroundCommandsSync | null>(null);
+  const [probe, setProbe] = useState(0);
+
+  useEffect(() => {
+    if (supported) return;
+    const timer = setTimeout(
+      () => setProbe((n) => n + 1),
+      msUntilRecheck(unsupportedExecutors, executorId) + 50,
+    );
+    return () => clearTimeout(timer);
+  }, [supported, executorId, probe]);
 
   useEffect(() => {
     setSupported(!knownMissing(unsupportedExecutors, executorId));
@@ -101,12 +127,12 @@ export function useBackgroundCommands(
       sync.dispose();
       if (syncRef.current === sync) syncRef.current = null;
     };
-  }, [threadId, executorId]);
+  }, [threadId, executorId, probe]);
 
   const active = enabled && documentVisible && supported;
   useEffect(() => {
     syncRef.current?.setActive(active);
-  }, [active, threadId]);
+  }, [active, threadId, probe]);
 
   const removeCommand = useCallback(
     (taskId: string) => {
@@ -140,7 +166,11 @@ export function useBackgroundCommandOutput(
   const readOnceRef = useRef(false);
 
   useEffect(() => {
-    if (!documentVisible || knownMissing(outdatedOutputExecutors, executorId)) return;
+    if (knownMissing(outdatedOutputExecutors, executorId)) {
+      setOutput({ ok: false, reason: 'outdated' });
+      return;
+    }
+    if (!documentVisible) return;
     if (!poll && readOnceRef.current) return;
     let disposed = false;
     let inFlight = false;
@@ -360,6 +390,15 @@ export function BackgroundCommandsIndicator({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const now = useSecondTicker(open && shown);
+  const [placement, setPlacement] = useState<CSSProperties | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    if (!open || compact) return;
+    const wrap = wrapRef.current;
+    const pane = wrap?.closest('.nara-thread-primary-pane, .nara-orca-worker-pane') ?? null;
+    if (!wrap || !pane) return;
+    setPlacement(placePopoverInPane(wrap.getBoundingClientRect(), pane.getBoundingClientRect()));
+  }, [open, compact]);
 
   useEffect(() => {
     setOpen(false);
@@ -415,7 +454,12 @@ export function BackgroundCommandsIndicator({
         <span className="nara-bgcmd-count">{commands.length}</span>
       </button>
       {open && (
-        <div className="nara-bgcmd-popover" role="dialog" aria-label={t('thread.bgCommands.title')}>
+        <div
+          className="nara-bgcmd-popover"
+          role="dialog"
+          aria-label={t('thread.bgCommands.title')}
+          style={compact ? undefined : placement}
+        >
           <div className="nara-bgcmd-pop-head">{label}</div>
           <ul className="nara-bgcmd-list">
             {commands.map((command) => (

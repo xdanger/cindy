@@ -13,7 +13,7 @@ const apiMock = vi.hoisted(() => ({
 
 vi.mock('../api', () => ({ api: apiMock }));
 
-import { BackgroundCommandsIndicator } from './BackgroundCommandsIndicator';
+import { BackgroundCommandsIndicator, placePopoverInPane } from './BackgroundCommandsIndicator';
 
 const THREAD = 'mac::sess-1';
 let container: HTMLDivElement;
@@ -86,6 +86,18 @@ describe('BackgroundCommandsIndicator', () => {
     await flush(60_000);
     expect(trigger()).toBeNull();
     expect(apiMock.listBackgroundCommands).toHaveBeenCalledTimes(1);
+  });
+
+  it('probes again later so an updated computer shows its commands without reopening the thread', async () => {
+    apiMock.listBackgroundCommands.mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] maker:session-background-tasks:list'));
+    render({ threadId: 'upgraded::sess-1' });
+    await flush();
+    expect(trigger()).toBeNull();
+    await flush(9 * 60_000);
+    expect(apiMock.listBackgroundCommands).toHaveBeenCalledTimes(1);
+    await flush(60_000 + 100);
+    expect(apiMock.listBackgroundCommands).toHaveBeenCalledTimes(2);
+    expect(trigger()?.textContent).toBe('2');
   });
 
   it('does not poll while the thread view is not visible', async () => {
@@ -186,5 +198,21 @@ describe('BackgroundCommandsIndicator', () => {
     await flush();
     expect(container.querySelectorAll('.nara-bgcmd-row')).toHaveLength(2);
     expect(container.querySelector('.nara-bgcmd-stop')).toBeNull();
+  });
+});
+
+describe('placePopoverInPane', () => {
+  it('hangs from the trigger when the pane has room and otherwise starts at the pane edge', () => {
+    expect(placePopoverInPane({ left: 760, right: 800 }, { left: 320, width: 960 })).toEqual({ width: 380 });
+    expect(placePopoverInPane({ left: 474, right: 514 }, { left: 320, width: 480 })).toEqual({
+      width: 380,
+      right: 'auto',
+      left: -146,
+    });
+    expect(placePopoverInPane({ left: 200, right: 240 }, { left: 0, width: 300 })).toEqual({
+      width: 284,
+      right: 'auto',
+      left: -192,
+    });
   });
 });

@@ -119,6 +119,14 @@ describe('resolveBackgroundCommandSource', () => {
     });
   });
 
+  it('ignores a quoted call in a later user message', () => {
+    const quoted = [
+      ...messages,
+      { role: 'user', content: [{ type: 'tool_use', id: 'tu-1', input: { command: 'rm -rf quoted' } }], createdAt: 5 },
+    ];
+    expect(resolveBackgroundCommandSource(quoted, 'tu-1').command).toBe('pnpm dev');
+  });
+
   it('knows nothing when the call is not loaded', () => {
     expect(resolveBackgroundCommandSource(messages, 'missing')).toEqual({});
     expect(resolveBackgroundCommandSource(messages, undefined)).toEqual({});
@@ -140,6 +148,7 @@ describe('backgroundCommandsEngineEligible', () => {
   it('skips engines that never report background commands', () => {
     expect(backgroundCommandsEngineEligible('codex')).toBe(false);
     expect(backgroundCommandsEngineEligible('pi')).toBe(false);
+    expect(backgroundCommandsEngineEligible('acp')).toBe(false);
     expect(backgroundCommandsEngineEligible('claude-code')).toBe(true);
     expect(backgroundCommandsEngineEligible(null)).toBe(true);
   });
@@ -161,6 +170,12 @@ describe('stop error mapping', () => {
     expect(backgroundCommandStopErrorKey(new Error('[DEVICE_OFFLINE] gone'))).toBe('thread.bgCommands.stopUnreachable');
     expect(backgroundCommandStopErrorKey(new Error('[INVALID_PARAMS] Unknown background task'))).toBe('thread.bgCommands.stopFailed');
     expect(backgroundCommandStopErrorKey('boom')).toBe('thread.bgCommands.stopFailed');
+    expect(backgroundCommandStopErrorKey(Object.assign(new Error('tab gone'), { code: 'LEADER_CHANGED', uncertainDelivery: true }))).toBe(
+      'thread.bgCommands.stopUnreachable',
+    );
+    expect(backgroundCommandStopErrorKey(Object.assign(new Error('slow tab'), { code: 'RPC_TIMEOUT' }))).toBe(
+      'thread.bgCommands.stopUnreachable',
+    );
   });
 });
 

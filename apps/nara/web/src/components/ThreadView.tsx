@@ -982,6 +982,7 @@ export function ThreadView({
   embedded = false,
   urlAnchorContext,
   covered = false,
+  chatHidden = false,
   leadingControl,
   headerExtraAction,
   executorDevice = null,
@@ -1070,6 +1071,7 @@ export function ThreadView({
   embedded?: boolean;
   urlAnchorContext?: ThreadUrlAnchorContext;
   covered?: boolean;
+  chatHidden?: boolean;
   leadingControl?: ReactNode;
   headerExtraAction?: ReactNode;
   /** Live record of the device running this thread, for the header device card. */
@@ -4792,7 +4794,7 @@ export function ThreadView({
                 executorOnline={activeThread.executorOnline}
                 messages={messages}
                 canStop={!taskMoveFence}
-                visible={isChatTabActive && !covered}
+                visible={isChatTabActive && !covered && !chatHidden}
                 agentKind={activeThread.agentKind}
                 compact={true}
               />
@@ -4874,7 +4876,7 @@ export function ThreadView({
               executorOnline={activeThread.executorOnline}
               messages={messages}
               canStop={!taskMoveFence}
-              visible={isChatTabActive && !covered}
+              visible={isChatTabActive && !covered && !chatHidden}
               agentKind={activeThread.agentKind}
             />
             {threadSchedules &&

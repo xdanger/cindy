@@ -8370,6 +8370,7 @@ export function App() {
                   onRegisterScrollAnchorCapture={registerScrollAnchorCapture}
                   isMobile={isMobile}
                   covered={isOverlayOpen || orcaWorkerViewOpen}
+                  chatHidden={chatCovered || orcaWorkerViewOpen}
                   leadingControl={sidebarToggleControl}
                   headerExtraAction={activeThreadCollabHeaderAction}
                   executorDevice={
