@@ -1,0 +1,575 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { api } from '../api';
+import { threadDraftSync } from '../draftSync';
+import { I18nProvider } from '../i18n';
+import { ACKED_PENDING_SEND_TTL_MS } from '../pendingSends';
+import type { RawMessage, StreamingState, ThreadInputProjection, UnifiedThread } from '../types';
+import { ThreadView } from './ThreadView';
+
+function installJsdomPolyfills(): void {
+  if (!Range.prototype.getClientRects) {
+    Range.prototype.getClientRects = () =>
+      ({
+        length: 0,
+        item: () => null,
+        [Symbol.iterator]: function* () {},
+      }) as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect = () =>
+      ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON() {} }) as DOMRect;
+  }
+  if (!Element.prototype.getClientRects) {
+    Element.prototype.getClientRects = () =>
+      ({
+        length: 0,
+        item: () => null,
+        [Symbol.iterator]: function* () {},
+      }) as unknown as DOMRectList;
+  }
+  HTMLElement.prototype.scrollIntoView = () => {};
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+}
+
+const EMPTY_STREAMING: StreamingState = {
+  text: '',
+  thinking: '',
+  tools: [],
+  segments: [],
+  active: false,
+};
+
+const SCOPE = 'user-1';
+const THREAD_A = 'dev-1::s-1';
+const THREAD_B = 'dev-1::s-2';
+
+function makeThread(overrides: Partial<UnifiedThread> = {}): UnifiedThread {
+  return {
+    id: THREAD_A,
+    sessionId: 's-1',
+    executorId: 'dev-1',
+    executorName: 'Mac Studio',
+    executorOnline: true,
+    title: 'Optimistic send test',
+    preview: null,
+    workingDir: '/work/cindy',
+    projectDir: '/work/cindy',
+    projectName: 'cindy',
+    agentKind: 'codex',
+    model: 'gpt-5',
+    status: 'active',
+    pinned: false,
+    running: false,
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    ...overrides,
+  };
+}
+
+const T0 = 1_700_000_000_000;
+
+const HISTORY: RawMessage[] = [
+  { id: 'm-1', clientId: 'm-1', role: 'user', content: 'first turn', createdAt: T0 + 1_000 },
+  { id: 'm-2', role: 'assistant', content: 'first reply', createdAt: T0 + 1_100 },
+];
+
+function projection(overrides: Partial<ThreadInputProjection> = {}): ThreadInputProjection {
+  return {
+    pendingQueue: [],
+    queuePaused: false,
+    turnInProgress: false,
+    error: null,
+    errorRetryText: null,
+    unsentInputs: [],
+    ...overrides,
+  };
+}
+
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  });
+}
+
+describe('ThreadView optimistic send', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    installJsdomPolyfills();
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+    vi.spyOn(api, 'retainDeviceConfig').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockReturnValue({
+      primaryLoaded: true,
+      coreReady: true,
+      hasStalePrimary: false,
+      remoteCatalogsFresh: true,
+      hasStaleWorkdirs: false,
+      meta: {
+        agents: [{ id: 'codex', name: 'Codex' }],
+        providers: [],
+        workdirs: ['/work/cindy'],
+      },
+    } as ReturnType<typeof api.getDeviceConfigSnapshot>);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'listSlashCommands').mockResolvedValue({ commands: [] });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function renderView(opts: {
+    onSend: (...args: unknown[]) => Promise<void>;
+    messages?: RawMessage[];
+    inputProjection?: ThreadInputProjection;
+    thread?: UnifiedThread;
+    inTurn?: boolean;
+    accountScope?: string;
+  }) {
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <ThreadView
+            accountScope={opts.accountScope ?? SCOPE}
+            featureTabs={[]}
+            activeTabId="chat"
+            activeThread={opts.thread ?? makeThread()}
+            messages={opts.messages ?? HISTORY}
+            streaming={EMPTY_STREAMING}
+            pendingInteractions={[]}
+            inputProjection={opts.inputProjection ?? projection()}
+            inTurn={opts.inTurn ?? false}
+            loadingMessages={false}
+            shortcuts={{ sendMessage: '⌘↩', closeTab: '⌘W' }}
+            onSelectTab={() => undefined}
+            onCloseTab={() => undefined}
+            onSend={opts.onSend}
+            onAbort={async () => undefined}
+            onRemoveQueuedInput={async () => undefined}
+            pendingCreation={null}
+            onArchiveToggle={async () => undefined}
+            onResolveInteraction={async () => undefined}
+            modelSwitchIntent={null}
+          />
+        </I18nProvider>,
+      );
+    });
+  }
+
+  const seedDraft = (text: string, threadId = THREAD_A) =>
+    threadDraftSync.updateDraft(SCOPE, threadId, { text, attachments: [], stashedDrafts: [] }, { immediatePersist: true });
+  const editor = () =>
+    container.querySelector('.ProseMirror') as (HTMLElement & { editor?: { getText: () => string; commands: { insertContent: (v: string) => void } } }) | null;
+  const pendingRow = () => container.querySelector<HTMLElement>('.nara-pending-send-row');
+  const clickSend = async () => {
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click();
+    });
+  };
+  const occurrences = (text: string) => container.textContent!.split(text).length - 1;
+
+  it('clears the composer and shows the message as pending before the computer replies', async () => {
+    seedDraft('hello there');
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('hello there');
+    expect(editor()!.editor!.getText()).toBe('');
+    expect(editor()!.getAttribute('contenteditable')).toBe('false');
+    expect(pendingRow()!.textContent).toContain('hello there');
+    expect(pendingRow()!.getAttribute('aria-busy')).toBe('true');
+    await act(async () => {
+      send.resolve();
+    });
+    await flushMicrotasks();
+    expect(pendingRow()!.classList.contains('is-acked')).toBe(true);
+    expect(pendingRow()!.hasAttribute('aria-busy')).toBe(false);
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('');
+    expect(editor()!.getAttribute('contenteditable')).toBe('true');
+  });
+
+  it('hands the bubble to the history row without showing it twice', async () => {
+    seedDraft('hello there');
+    const onSend = vi.fn(async () => undefined);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    await flushMicrotasks();
+    const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    expect(occurrences('hello there')).toBe(1);
+    renderView({
+      onSend,
+      messages: [...HISTORY, { id: 'm-3', clientId, role: 'user', content: 'hello there', createdAt: T0 + 2_000 }],
+    });
+    await flushMicrotasks();
+    expect(pendingRow()).toBeNull();
+    expect(container.querySelector(`[data-message-client-id="${clientId}"]`)).not.toBeNull();
+    expect(occurrences('hello there')).toBe(1);
+  });
+
+  it('keeps the history copy when the computer echoes the message before it acknowledges', async () => {
+    seedDraft('echo first');
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    const echoed = [...HISTORY, { id: 'm-3', clientId, role: 'user', content: 'echo first', createdAt: T0 + 2_000 }];
+    renderView({ onSend, messages: echoed });
+    await flushMicrotasks();
+    expect(pendingRow()).toBeNull();
+    expect(occurrences('echo first')).toBe(1);
+    await act(async () => {
+      send.reject(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }));
+    });
+    await flushMicrotasks();
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('');
+    expect(editor()!.editor!.getText()).toBe('');
+    expect(container.textContent).not.toContain('RPC timed out');
+    expect(occurrences('echo first')).toBe(1);
+  });
+
+  it('puts a failed message back in the composer and resends it under the same id', async () => {
+    seedDraft('try again');
+    const onSend = vi.fn(async (..._args: unknown[]) => {
+      throw new Error('Device busy');
+    });
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    await flushMicrotasks();
+    expect(pendingRow()).toBeNull();
+    expect(container.textContent).toContain('Device busy');
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('try again');
+    expect(editor()!.editor!.getText()).toBe('try again');
+    onSend.mockImplementation(async () => undefined);
+    await clickSend();
+    await flushMicrotasks();
+    expect(onSend).toHaveBeenCalledTimes(2);
+    expect((onSend.mock.calls[1]![3] as { clientId: string }).clientId).toBe(
+      (onSend.mock.calls[0]![3] as { clientId: string }).clientId,
+    );
+  });
+
+  it('keeps the bubble on its own task and restores a failure there after switching away', async () => {
+    seedDraft('for task a');
+    seedDraft('', THREAD_B);
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    const threadB = makeThread({ id: THREAD_B, sessionId: 's-2' });
+    renderView({ onSend, thread: threadB, messages: [] });
+    await flushMicrotasks();
+    expect(pendingRow()).toBeNull();
+    renderView({ onSend });
+    await flushMicrotasks();
+    expect(pendingRow()!.textContent).toContain('for task a');
+    expect(editor()!.editor!.getText()).toBe('');
+    renderView({ onSend, thread: threadB, messages: [] });
+    await flushMicrotasks();
+    await act(async () => {
+      send.reject(new Error('Device busy'));
+    });
+    await flushMicrotasks();
+    expect(container.textContent).not.toContain('Device busy');
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_B).text).toBe('');
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('for task a');
+    renderView({ onSend });
+    await flushMicrotasks();
+    expect(pendingRow()).toBeNull();
+    expect(editor()!.editor!.getText()).toBe('for task a');
+  });
+
+  it('keeps a newer draft from another window and stashes the failed send beside it', async () => {
+    seedDraft('original ask');
+    seedDraft('', THREAD_B);
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    renderView({ onSend, thread: makeThread({ id: THREAD_B, sessionId: 's-2' }), messages: [] });
+    await flushMicrotasks();
+    threadDraftSync.updateDraft(SCOPE, THREAD_A, { text: 'written elsewhere' }, { immediatePersist: true });
+    await act(async () => {
+      send.reject(new Error('Device busy'));
+    });
+    await flushMicrotasks();
+    const synced = threadDraftSync.getDraft(SCOPE, THREAD_A);
+    expect(synced.text).toBe('written elsewhere');
+    expect(synced.stashedDrafts.map((entry) => entry.text)).toEqual(['original ask']);
+  });
+
+  it('does not duplicate a failed send when only the stash changed meanwhile', async () => {
+    threadDraftSync.updateDraft(
+      SCOPE,
+      THREAD_A,
+      { text: 'same ask', attachments: [], stashedDrafts: [{ id: 'st-1', text: 'old idea', attachments: [], createdAt: T0 }] },
+      { immediatePersist: true },
+    );
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    threadDraftSync.updateDraft(SCOPE, THREAD_A, { stashedDrafts: [] }, { immediatePersist: true });
+    renderView({ onSend, thread: makeThread({ id: THREAD_B, sessionId: 's-2' }), messages: [] });
+    await flushMicrotasks();
+    renderView({ onSend });
+    await flushMicrotasks();
+    expect(editor()!.editor!.getText()).toBe('');
+    await act(async () => {
+      send.reject(new Error('Device busy'));
+    });
+    await flushMicrotasks();
+    const synced = threadDraftSync.getDraft(SCOPE, THREAD_A);
+    expect(synced.text).toBe('same ask');
+    expect(synced.stashedDrafts).toEqual([]);
+    expect(editor()!.editor!.getText()).toBe('same ask');
+  });
+
+  it('settles a send history confirmed even if the reply is lost after switching tasks', async () => {
+    seedDraft('confirmed ask');
+    seedDraft('', THREAD_B);
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    renderView({
+      onSend,
+      messages: [...HISTORY, { id: 'm-3', clientId, role: 'user', content: 'confirmed ask', createdAt: T0 + 2_000 }],
+    });
+    await flushMicrotasks();
+    renderView({ onSend, thread: makeThread({ id: THREAD_B, sessionId: 's-2' }), messages: [] });
+    await flushMicrotasks();
+    await act(async () => {
+      send.reject(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }));
+    });
+    await flushMicrotasks();
+    expect(container.textContent).not.toContain('RPC timed out');
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('');
+  });
+
+  it('clears an accepted draft even when its stash changed meanwhile', async () => {
+    threadDraftSync.updateDraft(
+      SCOPE,
+      THREAD_A,
+      { text: 'ship it', attachments: [], stashedDrafts: [{ id: 'st-1', text: 'old idea', attachments: [], createdAt: T0 }] },
+      { immediatePersist: true },
+    );
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    threadDraftSync.updateDraft(SCOPE, THREAD_A, { stashedDrafts: [] }, { immediatePersist: true });
+    await act(async () => {
+      send.resolve();
+    });
+    await flushMicrotasks();
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('');
+  });
+
+  it('does not carry a failed send into another account', async () => {
+    seedDraft('account one prompt');
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    renderView({ onSend, accountScope: 'user-2' });
+    await flushMicrotasks();
+    expect(pendingRow()).toBeNull();
+    await act(async () => {
+      send.reject(new Error('Device busy'));
+    });
+    await flushMicrotasks();
+    expect(editor()!.editor!.getText()).toBe('');
+    expect(threadDraftSync.getDraft('user-2', THREAD_A).text).toBe('');
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('account one prompt');
+  });
+
+  it('keeps the text when the computer goes offline before the send fails', async () => {
+    seedDraft('offline prompt');
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    renderView({ onSend, thread: makeThread({ executorOnline: false }) });
+    await flushMicrotasks();
+    expect(pendingRow()!.textContent).toContain('offline prompt');
+    await act(async () => {
+      send.reject(Object.assign(new Error('Device offline'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }));
+    });
+    await flushMicrotasks();
+    expect(pendingRow()).toBeNull();
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('offline prompt');
+    renderView({ onSend });
+    await flushMicrotasks();
+    expect(editor()!.editor!.getText()).toBe('offline prompt');
+  });
+
+  it('shows a message sent during a turn in the queue, then hands it to the real queue row', async () => {
+    seedDraft('queued follow-up');
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend, inTurn: true, inputProjection: projection({ turnInProgress: true }) });
+    await flushMicrotasks();
+    await clickSend();
+    expect(onSend.mock.calls[0]![1]).toBe('enqueue');
+    const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    expect(pendingRow()).toBeNull();
+    const trayPending = container.querySelector('.nara-input-queue-item.is-pending');
+    expect(trayPending!.textContent).toContain('queued follow-up');
+    renderView({
+      onSend,
+      inTurn: true,
+      inputProjection: projection({ turnInProgress: true, pendingQueue: [{ clientId, text: 'queued follow-up' }] }),
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('.nara-input-queue-item.is-pending')).toBeNull();
+    expect(occurrences('queued follow-up')).toBe(1);
+  });
+
+  it('hands a message the computer kept as unsent to its Not sent row and the composer', async () => {
+    seedDraft('kept back');
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    const retained = projection({
+      unsentInputs: [{ generation: 'gen-1', receivedAt: T0 + 2_000, item: { clientId, text: 'kept back' } }],
+    });
+    renderView({ onSend, inputProjection: retained });
+    await flushMicrotasks();
+    expect(pendingRow()).toBeNull();
+    expect(container.querySelector(`[data-unsent-client-id="${clientId}"]`)).not.toBeNull();
+    await act(async () => {
+      send.reject(Object.assign(new Error('kept'), { code: 'INPUT_RETAINED_UNSENT', uncertainDelivery: false }));
+    });
+    await flushMicrotasks();
+    expect(pendingRow()).toBeNull();
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).text).toBe('kept back');
+  });
+
+  it('restores the next stashed draft once history confirms a send whose reply was lost', async () => {
+    threadDraftSync.updateDraft(
+      SCOPE,
+      THREAD_A,
+      {
+        text: 'edited queue item',
+        attachments: [],
+        stashedDrafts: [{ id: 'st-1', text: 'older draft', attachments: [], createdAt: T0 }],
+      },
+      { immediatePersist: true },
+    );
+    const send = deferred();
+    const onSend = vi.fn(() => send.promise);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    renderView({
+      onSend,
+      messages: [...HISTORY, { id: 'm-3', clientId, role: 'user', content: 'edited queue item', createdAt: T0 + 2_000 }],
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      send.reject(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }));
+    });
+    await flushMicrotasks();
+    expect(editor()!.editor!.getText()).toBe('older draft');
+    expect(threadDraftSync.getDraft(SCOPE, THREAD_A).stashedDrafts).toEqual([]);
+  });
+
+  it('marks the page busy while a send is in flight even though the composer is empty', async () => {
+    seedDraft('busy guard');
+    const send = deferred();
+    renderView({ onSend: vi.fn(() => send.promise) });
+    await flushMicrotasks();
+    await clickSend();
+    expect(container.querySelector('[data-composer-busy="true"]')).not.toBeNull();
+    await act(async () => {
+      send.resolve();
+    });
+    await flushMicrotasks();
+    expect(container.querySelector('[data-composer-busy="true"]')).toBeNull();
+  });
+
+  it('drops an acknowledged bubble that never shows up in history', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    seedDraft('never echoed');
+    const onSend = vi.fn(async () => undefined);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await clickSend();
+    await flushMicrotasks();
+    expect(pendingRow()).not.toBeNull();
+    await act(async () => {
+      vi.advanceTimersByTime(ACKED_PENDING_SEND_TTL_MS);
+    });
+    expect(pendingRow()).toBeNull();
+  });
+});

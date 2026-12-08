@@ -151,6 +151,12 @@ import {
   type UnsentTimelineRow,
 } from '../unsentInputs';
 import {
+  ACKED_PENDING_SEND_TTL_MS,
+  createPendingSend,
+  isPendingSendSettled,
+  type PendingSend,
+} from '../pendingSends';
+import {
   buildTranscriptRows,
   findWorkFoldKeyForClientId,
   forgetWorkMemory,
@@ -1349,6 +1355,44 @@ export function ThreadView({
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(sending);
   sendingRef.current = sending;
+  const inFlightSubmissionRef = useRef<{
+    scope: string | undefined;
+    threadId: string;
+    text: string;
+    attachmentsKey: string;
+  } | null>(null);
+  const isInFlightSubmission = (
+    scope: string | undefined,
+    threadId: string,
+    synced: { text: string; attachments: readonly NaraSerializedAttachment[] },
+  ) => {
+    const inFlight = inFlightSubmissionRef.current;
+    return Boolean(
+      inFlight &&
+        inFlight.scope === scope &&
+        inFlight.threadId === threadId &&
+        inFlight.text === synced.text &&
+        inFlight.attachmentsKey === synced.attachments.map((a) => a.path).join('\u0000'),
+    );
+  };
+  const isInFlightSubmissionRef = useRef(isInFlightSubmission);
+  isInFlightSubmissionRef.current = isInFlightSubmission;
+  const [pendingSends, setPendingSends] = useState<Readonly<Record<string, readonly PendingSend[]>>>({});
+  const historyConfirmedSendsRef = useRef(new Set<string>());
+  const updatePendingSends = useCallback(
+    (key: string, update: (list: readonly PendingSend[]) => readonly PendingSend[]) => {
+      setPendingSends((prev) => {
+        const current = prev[key] ?? [];
+        const next = update(current);
+        if (next === current) return prev;
+        const out = { ...prev };
+        if (next.length > 0) out[key] = next;
+        else delete out[key];
+        return out;
+      });
+    },
+    [],
+  );
   const [aborting, setAborting] = useState(false);
   const [withdrawingEditClientId, setWithdrawingEditClientId] = useState<string | null>(null);
   const [removingClientId, setRemovingClientId] = useState<string | null>(null);
@@ -1546,10 +1590,14 @@ export function ThreadView({
       });
     };
 
-    applySyncedDraft(threadDraftSync.getDraft(scope, threadId));
+    const withoutInFlight = (synced: ReturnType<typeof threadDraftSync.getDraft>) =>
+      isInFlightSubmissionRef.current(scope, threadId, synced)
+        ? { ...synced, text: '', attachments: [] }
+        : synced;
+    applySyncedDraft(withoutInFlight(threadDraftSync.getDraft(scope, threadId)));
     return threadDraftSync.subscribe(scope, threadId, (remote) => {
       if (activeThreadIdRef.current !== threadId) return;
-      applySyncedDraft(remote);
+      applySyncedDraft(withoutInFlight(remote));
     });
   }, [accountScope, activeThread.id, activeThread.executorId]);
 
@@ -3178,11 +3226,114 @@ export function ThreadView({
     const clientId = pendingSendClientIdRef.current ?? randomUuid();
     pendingSendClientIdRef.current = clientId;
     uncertainUnsentErrorRef.current = null;
+    const submittedDraft = draft;
+    const submittedAttachments = attachments.items.flatMap((item) =>
+      item.status === 'ready' && item.uploaded ? [{ file: item.file, uploaded: item.uploaded }] : [],
+    );
+    const pendingKey = `${submittedScope ?? ''}\u0000${targetThreadId}`;
+    const showPendingSend = (text: string, slashCommandRanges?: readonly { start: number; end: number }[]) => {
+      const pending = createPendingSend({
+        clientId,
+        mode: effectiveMode,
+        text,
+        attachments: ready,
+        slashCommandRanges,
+      });
+      updatePendingSends(pendingKey, (list) => [
+        ...list.filter((entry) => entry.clientId !== clientId),
+        ...(pending ? [pending] : []),
+      ]);
+    };
+    const dropPendingSend = () =>
+      updatePendingSends(pendingKey, (list) =>
+        list.some((entry) => entry.clientId === clientId)
+          ? list.filter((entry) => entry.clientId !== clientId)
+          : list,
+      );
+    const isViewingTarget = () =>
+      mountedRef.current &&
+      activeThreadIdRef.current === targetThreadId &&
+      accountScopeRef.current === submittedScope;
+    const restoreSubmittedDraft = () => {
+      if (!mountedRef.current || accountScopeRef.current !== submittedScope) return;
+      const viewing = activeThreadIdRef.current === targetThreadId;
+      const shared = submittedScope ? threadDraftSync.getDraft(submittedScope, targetThreadId) : null;
+      const sharedChanged =
+        shared !== null &&
+        (shared.text !== submittedDraft ||
+          shared.attachments.map((a) => a.path).join('\u0000') !== ready.map((a) => a.path).join('\u0000'));
+      if (!viewing && shared && !sharedChanged) return;
+      sendingRef.current = false;
+      if (!viewing && shared && submittedScope && (shared.text.trim().length > 0 || shared.attachments.length > 0)) {
+        threadDraftSync.updateDraft(
+          submittedScope,
+          targetThreadId,
+          {
+            stashedDrafts: serializeStashedDrafts(
+              pushStashedDraft(deserializeStashedDrafts(shared.stashedDrafts), {
+                id: randomUuid(),
+                text: submittedDraft,
+                attachments: submittedAttachments,
+                createdAt: Date.now(),
+              }),
+            ),
+          },
+          { immediatePersist: true },
+        );
+        return;
+      }
+      const composerHadWork = viewing && hasDraftContent(draftRef.current, attachmentsItemsRef.current);
+      applyWithdrawnPromptToDraft({
+        threadId: targetThreadId,
+        executorId: targetExecutorId,
+        scope: submittedScope ?? undefined,
+        text: submittedDraft,
+        attachments: submittedAttachments,
+        focusAfter: viewing,
+        fromRecovery: sharedChanged,
+      });
+      pendingSendClientIdRef.current = viewing && !(sharedChanged && composerHadWork) ? clientId : null;
+    };
+    const settleAccepted = () => {
+      attachments.endSubmission(ready, { accepted: true });
+      if (pendingSendClientIdRef.current === clientId) pendingSendClientIdRef.current = null;
+      const revBeforeSettle = submittedScope ? threadDraftSync.getDraft(submittedScope, targetThreadId).rev : null;
+      restoreTopStashedOrClear(targetThreadId, targetExecutorId, true, {
+        expectedRev: submittedDraftRev,
+        scope: submittedScope,
+      });
+      const sharedAfterSettle = submittedScope ? threadDraftSync.getDraft(submittedScope, targetThreadId) : null;
+      if (
+        submittedScope &&
+        sharedAfterSettle &&
+        sharedAfterSettle.rev === revBeforeSettle &&
+        isInFlightSubmission(submittedScope, targetThreadId, sharedAfterSettle)
+      ) {
+        threadDraftSync.updateDraft(
+          submittedScope,
+          targetThreadId,
+          { text: '', attachments: [] },
+          { immediatePersist: true },
+        );
+      }
+    };
     setSending(true);
     sendingRef.current = true;
     setSendError(null);
     nearBottomRef.current = true;
     attachments.beginSubmission(ready);
+    inFlightSubmissionRef.current = {
+      scope: submittedScope,
+      threadId: targetThreadId,
+      text: submittedDraft,
+      attachmentsKey: ready.map((a) => a.path).join('\u0000'),
+    };
+    draftRef.current = '';
+    setDraft('');
+    composerRef.current?.clear();
+    lastSyncedAttachmentsKeyRef.current = '';
+    attachments.clearAll({ discardRemote: false });
+    showPendingSend(rawText);
     try {
       const resolvedSend = rawText ? await slash.resolveSendPayload(rawText) : { text: '' };
       if (
@@ -3192,23 +3343,38 @@ export function ThreadView({
         accountScopeRef.current !== submittedScope
       ) {
         attachments.endSubmission(ready, { accepted: false });
+        dropPendingSend();
+        restoreSubmittedDraft();
         return;
       }
       const text = resolvedSend.text;
+      if (text !== rawText || resolvedSend.slashCommandRanges) {
+        showPendingSend(text, resolvedSend.slashCommandRanges);
+      }
       await onSend(text, effectiveMode, ready, {
         clientId,
         ...(resolvedSend.slashCommandRanges ? { slashCommandRanges: resolvedSend.slashCommandRanges } : {}),
       });
-      attachments.endSubmission(ready, { accepted: true });
-      pendingSendClientIdRef.current = null;
-      restoreTopStashedOrClear(targetThreadId, targetExecutorId, true, {
-        expectedRev: submittedDraftRev,
-        scope: submittedScope,
-      });
-      if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+      updatePendingSends(pendingKey, (list) =>
+        list.some((entry) => entry.clientId === clientId)
+          ? list.map((entry) => (entry.clientId === clientId ? { ...entry, acked: true } : entry))
+          : list,
+      );
+      window.setTimeout(dropPendingSend, ACKED_PENDING_SEND_TTL_MS);
+      settleAccepted();
+      if (isViewingTarget()) {
         scrollToBottom('auto');
       }
     } catch (err) {
+      dropPendingSend();
+      if (
+        historyConfirmedSendsRef.current.has(`${pendingKey}\u0000${clientId}`) ||
+        (isViewingTarget() && messagesRef.current.some((m) => Boolean(m.id) && m.clientId === clientId))
+      ) {
+        settleAccepted();
+        return;
+      }
+      const viewing = isViewingTarget();
       const msg = err instanceof Error ? err.message : String(err);
       const cancelledByStop =
         err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
@@ -3221,14 +3387,6 @@ export function ThreadView({
         accepted: false,
         keepProtected: isUncertainTimeout || Boolean(retainedUnsent),
       });
-      if (retainedUnsent) {
-        if (pendingSendClientIdRef.current === clientId) invalidatePendingSend();
-        if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
-          setSendError(t('thread.unsentLabel'));
-        }
-      } else if (!cancelledByStop) {
-        setSendError(msg);
-      }
       if (submittedScope) {
         const currentStashed = stashedDraftsRef.current[targetThreadId] ?? EMPTY_STASHED_DRAFTS;
         const syncedStashed = threadDraftSync.getDraft(submittedScope, targetThreadId).stashedDrafts;
@@ -3241,7 +3399,18 @@ export function ThreadView({
           );
         }
       }
+      restoreSubmittedDraft();
+      if (retainedUnsent) {
+        if (pendingSendClientIdRef.current === clientId) invalidatePendingSend();
+        if (viewing) {
+          setSendError(t('thread.unsentLabel'));
+        }
+      } else if (!cancelledByStop && viewing) {
+        setSendError(msg);
+      }
     } finally {
+      if (inFlightSubmissionRef.current?.threadId === targetThreadId) inFlightSubmissionRef.current = null;
+      historyConfirmedSendsRef.current.delete(`${pendingKey}\u0000${clientId}`);
       sendingRef.current = false;
       setSending(false);
     }
@@ -4099,6 +4268,7 @@ export function ThreadView({
     for (const att of discarded.attachments) {
       if (att.uploaded.pathOrigin === 'desktop-host') continue;
       if (!att.uploaded.path || retainedPaths.has(att.uploaded.path)) continue;
+      if (threadDraftSync.isAttachmentInFlight(att.uploaded.path)) continue;
       void api.discardUploadedAttachment({ path: att.uploaded.path }).catch(() => undefined);
     }
   };
@@ -4253,6 +4423,40 @@ export function ThreadView({
     () => placeUnsentRows(transcriptRows, unsentRows),
     [transcriptRows, unsentRows],
   );
+  const pendingSendKey = `${accountScope ?? ''}\u0000${activeThread.id}`;
+  const storedPendingSends = pendingSends[pendingSendKey];
+  const visiblePendingSends = useMemo(
+    () =>
+      (storedPendingSends ?? []).filter(
+        (entry) => !isPendingSendSettled(entry.clientId, inputProjection, historyClientIds),
+      ),
+    [storedPendingSends, inputProjection, historyClientIds],
+  );
+  useEffect(() => {
+    if (!storedPendingSends || visiblePendingSends.length === storedPendingSends.length) return;
+    const settled = new Set(
+      storedPendingSends
+        .filter((entry) => !visiblePendingSends.includes(entry))
+        .map((entry) => entry.clientId),
+    );
+    for (const clientId of settled) {
+      if (sendingRef.current && historyClientIds.has(clientId)) {
+        historyConfirmedSendsRef.current.add(`${pendingSendKey}\u0000${clientId}`);
+      }
+    }
+    updatePendingSends(pendingSendKey, (list) => {
+      const next = list.filter((entry) => !settled.has(entry.clientId));
+      return next.length === list.length ? list : next;
+    });
+  }, [pendingSendKey, storedPendingSends, visiblePendingSends, historyClientIds, updatePendingSends]);
+  const queuedPendingSends = inputProjection
+    ? visiblePendingSends.filter((entry) => entry.mode === 'enqueue')
+    : [];
+  const tailPendingSends = visiblePendingSends.filter((entry) => !queuedPendingSends.includes(entry));
+  const newestTailPendingSendId = tailPendingSends[tailPendingSends.length - 1]?.clientId ?? null;
+  useLayoutEffect(() => {
+    if (newestTailPendingSendId && nearBottomRef.current) scrollToBottom('auto');
+  }, [newestTailPendingSendId, scrollToBottom]);
   const hashOpenedFoldRef = useRef<string | null>(null);
 
   // Requests linked to this task. The computer links them from what the transcript shows and
@@ -5144,6 +5348,7 @@ export function ThreadView({
       inputProjection?.error ||
       (inputProjection &&
         (inputProjection.pendingQueue.length > 0 || queuePause.showPausedStrip)) ||
+      queuedPendingSends.length > 0 ||
       stashedDrafts.length > 0 ||
       sendError ||
       attachments.notice,
@@ -5485,14 +5690,14 @@ export function ThreadView({
                   </button>
                 </div>
               )}
-              {loadingMessages && timelineRows.length === 0 ? (
+              {loadingMessages && timelineRows.length === 0 && tailPendingSends.length === 0 ? (
                 <div className="nara-empty-muted" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
                   <span className="nara-spin" aria-hidden="true">
                     <Loader2 size={14} />
                   </span>
                   <span>{t('thread.loadingMessages')}</span>
                 </div>
-              ) : timelineRows.length === 0 && !inTurn ? (
+              ) : timelineRows.length === 0 && tailPendingSends.length === 0 && !inTurn ? (
                 <div className="nara-empty-muted">{t('thread.emptyMessages')}</div>
               ) : (
                 timelineRows.map((row) =>
@@ -5514,6 +5719,16 @@ export function ThreadView({
                   ),
                 )
               )}
+              {tailPendingSends.map((entry) => (
+                <div
+                  key={entry.userItem.key}
+                  className={`nara-pending-send-row ${entry.acked ? 'is-acked' : ''}`}
+                  data-pending-client-id={entry.clientId}
+                  aria-busy={!entry.acked || undefined}
+                >
+                  {renderTranscriptItem(entry.userItem, Number.NaN, false)}
+                </div>
+              ))}
 
               {trailingTurnRow === 'retrying' ? (
                 <div className="nara-turn-pulse is-retrying" role="status" title={recoveryLabel ?? undefined}>
@@ -5739,14 +5954,15 @@ export function ThreadView({
           )}
           {inputProjection && (() => {
             const visibleQueue = inputProjection.pendingQueue;
-            if (visibleQueue.length === 0 && !queuePause.showPausedStrip) return null;
+            const queueCount = visibleQueue.length + queuedPendingSends.length;
+            if (queueCount === 0 && !queuePause.showPausedStrip) return null;
             return (
               <div className={`nara-input-queue-strip ${queuePause.showPausedStrip ? 'is-paused' : ''}`}>
                 <div className="nara-input-queue-header">
                   <span className="nara-input-queue-label">
                     {queuePause.showPausedStrip
                       ? t('thread.queuePaused')
-                      : t('thread.queueCount', { count: visibleQueue.length })}
+                      : t('thread.queueCount', { count: queueCount })}
                   </span>
                   {queuePause.showPausedStrip && onResumeQueue && acceptsInput && (
                     <button
@@ -5765,7 +5981,7 @@ export function ThreadView({
                     </button>
                   )}
                 </div>
-                {visibleQueue.length > 0 && (
+                {queueCount > 0 && (
                   <div className="nara-input-queue-items" role="list">
                     {visibleQueue.map((item) => {
                       const isSteeringThis =
@@ -5964,6 +6180,32 @@ export function ThreadView({
                         </div>
                       );
                     })}
+                    {queuedPendingSends.map((entry) => (
+                      <div
+                        key={entry.userItem.key}
+                        role="listitem"
+                        className={`nara-input-queue-item is-pending ${entry.acked ? 'is-acked' : ''}`}
+                        data-pending-client-id={entry.clientId}
+                        aria-busy={!entry.acked || undefined}
+                      >
+                        <div className="nara-input-queue-item-body">
+                          <span className="nara-input-queue-item-text">
+                            {(entry.item.slashCommandRanges?.length
+                              ? projectSlashCommandsInText(entry.item.text, entry.item.slashCommandRanges)
+                              : entry.item.text) ||
+                              (entry.item.filesCount
+                                ? tp(entry.item.filesCount, 'thread.queueAttachmentCountOne', 'thread.queueAttachmentCount')
+                                : '')}
+                          </span>
+                          {Boolean(entry.item.text) && Boolean(entry.item.filesCount) && (
+                            <span className="nara-input-queue-item-files">
+                              <Paperclip size={10} />
+                              <span>{entry.item.filesCount}</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
