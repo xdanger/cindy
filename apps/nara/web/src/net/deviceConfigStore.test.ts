@@ -1357,4 +1357,58 @@ describe('DeviceConfigSyncStore', () => {
     mode = 'unsupported';
     expect(await store.readProjectOrder('dev-1')).toEqual({});
   });
+
+  it('asks the device again once a confirmed project order is half a minute old', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let keys = ['local:/w/a'];
+      let reads = 0;
+      const store = new DeviceConfigSyncStore({
+        invoke: async <T,>(_deviceId: string, channel: string) => {
+          if (channel !== 'sidebar-settings:get-project-order') return null as T;
+          reads += 1;
+          return { authoritative: true, projectOrder: 'custom', manualProjectOrder: keys } as T;
+        },
+        listRunners: async () => [makeRunner('dev-1', 'siena')],
+        getCachedRunners: () => [makeRunner('dev-1', 'siena')],
+        getScopeGeneration: () => 1,
+        recordLog: () => undefined,
+        onMetaUpdated: () => undefined,
+        onChanged: () => undefined,
+      });
+      await store.readProjectOrder('dev-1');
+      keys = ['local:/w/b'];
+      vi.setSystemTime(Date.now() + 10_000);
+      expect((await store.readProjectOrder('dev-1'))?.manualProjectOrder).toEqual(['local:/w/a']);
+      vi.setSystemTime(Date.now() + 25_000);
+      expect((await store.readProjectOrder('dev-1'))?.manualProjectOrder).toEqual(['local:/w/b']);
+      expect(reads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('saves a read that confirms a pushed project order', async () => {
+    const saved: unknown[] = [];
+    const store = new DeviceConfigSyncStore({
+      invoke: async <T,>(_deviceId: string, channel: string) =>
+        (channel === 'sidebar-settings:get-project-order'
+          ? { authoritative: true, projectOrder: 'custom', manualProjectOrder: ['local:/w/b'] }
+          : null) as T,
+      listRunners: async () => [makeRunner('dev-1', 'siena')],
+      getCachedRunners: () => [makeRunner('dev-1', 'siena')],
+      getScopeGeneration: () => 1,
+      recordLog: () => undefined,
+      onMetaUpdated: () => saved.push(store.peekConfirmedProjectOrder('dev-1')),
+      onChanged: () => undefined,
+    });
+    store.seedProjectOrder('dev-1', { projectOrder: 'custom', manualProjectOrder: ['local:/w/a'] });
+    store.handleRemotePush('dev-1', 'sidebar-settings:project-order-changed', {
+      projectOrder: 'custom',
+      manualProjectOrder: ['local:/w/b'],
+    });
+    saved.length = 0;
+    await store.readProjectOrder('dev-1');
+    expect(saved).toEqual([{ projectOrder: 'custom', manualProjectOrder: ['local:/w/b'] }]);
+  });
 });

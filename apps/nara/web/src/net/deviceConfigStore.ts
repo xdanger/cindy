@@ -186,6 +186,7 @@ interface InternalDeviceState {
   workdirsLive: boolean;
   projectAliasesLive: boolean;
   projectOrderConfirmed: NaraProjectOrderSnapshot | null;
+  projectOrderFetchedAt: number;
   agentsLive: boolean;
   providersLive: boolean;
   favoritesLive: boolean;
@@ -320,6 +321,7 @@ const PLUGIN_ENGINE_REFRESH_COOLDOWN_MS = 60 * 1000;
 const REMOTE_PLUGIN_PUSH_COALESCE_MS = 100;
 /** Bounded revalidation TTL for custom project aliases so a missed pre-subscribe push self-heals. */
 const PROJECT_ALIASES_FRESH_TTL_MS = 2 * 60 * 1000;
+const PROJECT_ORDER_FRESH_TTL_MS = 30 * 1000;
 const REMOTE_CATALOG_CONCURRENCY = 4;
 
 function isDomainTimestampTrusted(
@@ -811,6 +813,7 @@ export class DeviceConfigSyncStore {
         workdirsLive: false,
         projectAliasesLive: false,
         projectOrderConfirmed: null,
+        projectOrderFetchedAt: 0,
         agentsLive: false,
         providersLive: false,
         favoritesLive: false,
@@ -1267,9 +1270,25 @@ export class DeviceConfigSyncStore {
     }, mode);
   }
 
+  peekConfirmedProjectOrder(deviceId: string): NaraProjectOrderSnapshot | null {
+    return this.devices.get(deviceId)?.projectOrderConfirmed ?? null;
+  }
+
+  seedProjectOrder(deviceId: string, order: NaraProjectOrderSnapshot): void {
+    if (!deviceId) return;
+    const state = this.getOrCreate(deviceId);
+    state.tracked = true;
+    if (state.projectOrderConfirmed || state.meta.projectOrder) return;
+    state.meta = { ...state.meta, projectOrder: order };
+  }
+
   readProjectOrder(deviceId: string): Promise<NaraProjectOrderSnapshot | null> {
     const state = this.devices.get(deviceId);
-    if (state?.projectOrderConfirmed && !state.staleDomains.has('projectOrder')) {
+    if (
+      state?.projectOrderConfirmed &&
+      !state.staleDomains.has('projectOrder') &&
+      Date.now() - state.projectOrderFetchedAt < PROJECT_ORDER_FRESH_TTL_MS
+    ) {
       return Promise.resolve(state.projectOrderConfirmed);
     }
     const startGen = this.deps.getScopeGeneration();
@@ -1280,6 +1299,7 @@ export class DeviceConfigSyncStore {
       for (let attempt = 0; ; attempt += 1) {
         const startDomainVersion = this.getDomainVersion(target, 'projectOrder');
         let order: NaraProjectOrderSnapshot;
+        let unsupported = false;
         try {
           const raw = await this.deps.invoke<unknown>(deviceId, SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
           const synced = parseSyncedProjectOrderSnapshot(raw);
@@ -1291,6 +1311,7 @@ export class DeviceConfigSyncStore {
             return target.projectOrderConfirmed;
           }
           order = {};
+          unsupported = true;
         }
         if (!this.isReadStillCurrent(target, startGen, startLinkEpoch, 'projectOrder', startDomainVersion)) {
           const onlyOrderChanged =
@@ -1301,13 +1322,14 @@ export class DeviceConfigSyncStore {
           return target.projectOrderConfirmed;
         }
         const changed = JSON.stringify(target.meta.projectOrder ?? null) !== JSON.stringify(order);
+        const confirmedChanged =
+          JSON.stringify(target.projectOrderConfirmed) !== JSON.stringify(order);
         target.projectOrderConfirmed = order;
+        target.projectOrderFetchedAt = unsupported ? Number.POSITIVE_INFINITY : Date.now();
         target.staleDomains.delete('projectOrder');
         target.meta = { ...target.meta, projectOrder: order };
-        if (changed) {
-          this.persistIfValid(target, startGen);
-          this.emit(deviceId, ['projectOrder']);
-        }
+        if (changed || confirmedChanged) this.persistIfValid(target, startGen);
+        if (changed) this.emit(deviceId, ['projectOrder']);
         return order;
       }
     });
