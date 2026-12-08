@@ -110,6 +110,12 @@ import {
 import { createBrowserCoreTransport } from './browserTransport';
 import { createBrowserAgentNetRtcRuntime } from './browserRtcRuntime';
 import { createProxiedBinarySocket, openProxiedDeviceLinkWebSocket } from './wsTicketSocket';
+import {
+  bucketMediaSizeBytes,
+  classifyMediaUploadErrorCode,
+  diagnosticsReporter,
+  sanitizeMediaUploadDiagnosticErrorCode,
+} from '../diagnosticsReporter';
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
 
 export interface BrowserControllerEvent {
@@ -185,6 +191,22 @@ const MAX_AGENT_NET_SESSION_DROP_RETRIES = 2;
  * silently-vanished runner from stalling `syncAllDetailed()` for the full 30s link-open budget).
  */
 const AGENT_NET_SESSION_DROP_RECOVERY_WAIT_MS = 11_000;
+
+const LEGACY_PROXY_UPLOAD_MAX_BYTES = 95 * 1024 * 1024;
+const MAX_LEGACY_UPLOAD_RETRY_AFTER_MS = 10_000;
+
+function parseRetryAfterHeaderMs(raw: string | null): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (!Number.isFinite(parsedDate)) return null;
+  return Math.max(0, parsedDate - Date.now());
+}
 
 function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work;
@@ -6416,16 +6438,18 @@ export class BrowserNaraController {
     }
 
     let transportTag: 'init' | 'agent-net' | 'legacy-oss' = 'init';
+    let uploadStage: 'init' | 'directory' | 'agent-net' | 'legacy-oss' = 'init';
+    const uploadStartedAt = Date.now();
 
     const startGen = this.startGeneration;
     const startRegion = this.auth.getRegion();
     const startUserId = this.auth.getUserId();
+    const isSameInitiatingSession = () =>
+      this.startGeneration === startGen &&
+      this.auth.getRegion() === startRegion &&
+      this.auth.getUserId() === startUserId;
     const assertSameSession = () => {
-      if (
-        this.startGeneration !== startGen ||
-        this.auth.getRegion() !== startRegion ||
-        this.auth.getUserId() !== startUserId
-      ) {
+      if (!isSameInitiatingSession()) {
         throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
       }
     };
@@ -6477,14 +6501,12 @@ export class BrowserNaraController {
         assertCurrent();
       }
 
+      uploadStage = 'directory';
       const { cert: peerCert, directoryUnavailable } = peerFallbackAuthenticated
         ? { cert: null, directoryUnavailable: false }
         : await this.resolvePeerAgentNetCertificate(targetId, assertCurrent, opts?.signal);
       assertCurrent();
 
-      // Fail closed whenever the peer is known to be an Agent-Net device (via socket or prior
-      // signed directory) without an authenticated fallback mode, or when Agent-Net is active and
-      // the directory lookup failed, so encrypted-capable uploads can never silently downgrade.
       if (
         !peerCert &&
         !peerFallbackAuthenticated &&
@@ -6496,6 +6518,7 @@ export class BrowserNaraController {
 
       if (peerCert && this.agentNetApi && this.agentNetIdentity) {
         transportTag = 'agent-net';
+        uploadStage = 'agent-net';
         const slot = computeOfficialAgentNetSlot(
           startRegion,
           this.auth.getPublicEndpoints().agentNetApiBaseUrl,
@@ -6539,79 +6562,28 @@ export class BrowserNaraController {
         return attachment;
       }
 
-      // Legacy Device-Link OSS presign-put fallback for non-Agent-Net peers (or authenticated fallback).
       transportTag = 'legacy-oss';
+      uploadStage = 'legacy-oss';
       const sha256 = await sha256BlobHex(uploadBlob, { signal: opts?.signal });
       assertCurrent();
-      const presigned = await this.officialFetch<{
-        putUrl?: string;
-        key?: string;
-        accelerateUrl?: string;
-      }>('device-link', '/api/device-link/media/presign-put', {
-        method: 'POST',
-        body: {
-          size: uploadBlob.size,
-          contentType,
-          ext: uploadExtForName(file.name, contentType),
-        },
-        timeoutMs: 12_000,
-        assertCurrent,
-      });
-      if (!presigned?.putUrl || !presigned?.key) {
-        throw new Error('Invalid attachment upload URL');
-      }
-
-      const headers: Record<string, string> = {
-        'Content-Type': contentType,
-        'x-oss-object-acl': 'private',
-      };
-      const cleanupPresignedObject = async () => {
-        await this.officialFetch('device-link', '/api/device-link/media', {
-          method: 'DELETE',
-          body: { key: presigned.key },
-          timeoutMs: 5_000,
-          // Keep cleanup bound to the initiating account/region while still running after caller abort.
-          assertCurrent: assertSameSession,
-        }).catch(() => undefined);
-      };
-      const urls = [
-        presigned.putUrl,
-        ...(presigned.accelerateUrl && presigned.accelerateUrl !== presigned.putUrl
-          ? [presigned.accelerateUrl]
-          : [presigned.putUrl]),
-      ];
-
-      try {
-        let uploadedOk = false;
-        let lastError: unknown;
-        for (let attempt = 0; attempt < urls.length; attempt += 1) {
-          assertCurrent();
-          try {
-            const res = await fetch(urls[attempt]!, {
-              method: 'PUT',
-              headers,
-              body: uploadBlob,
+      const ext = uploadExtForName(file.name, contentType);
+      const key =
+        uploadBlob.size <= LEGACY_PROXY_UPLOAD_MAX_BYTES
+          ? await this.uploadLegacyMediaViaProxy(uploadBlob, contentType, ext, {
               signal: opts?.signal,
+              assertCurrent,
+              assertSameSession,
+            })
+          : await this.uploadLegacyMediaDirect(uploadBlob, contentType, ext, {
+              signal: opts?.signal,
+              assertCurrent,
+              assertSameSession,
             });
-            assertCurrent();
-            if (res.ok) {
-              uploadedOk = true;
-              opts?.onProgress?.(uploadBlob.size, uploadBlob.size);
-              break;
-            }
-            lastError = new Error(`Attachment upload failed (HTTP ${res.status})`);
-            if (res.status !== 408 && res.status !== 429 && res.status < 500) break;
-          } catch (err) {
-            if (opts?.signal?.aborted) throw err;
-            lastError = err;
-          }
-        }
-        if (!uploadedOk) {
-          throw lastError instanceof Error ? lastError : new Error('Attachment upload failed');
-        }
-
+      try {
+        assertCurrent();
+        opts?.onProgress?.(uploadBlob.size, uploadBlob.size);
         const attachment = buildUploadedAttachment({
-          ossKey: presigned.key,
+          ossKey: key,
           name: file.name,
           size: uploadBlob.size,
           sha256,
@@ -6626,7 +6598,12 @@ export class BrowserNaraController {
         }
         return attachment;
       } catch (err) {
-        await cleanupPresignedObject();
+        await this.officialFetch('device-link', '/api/device-link/media', {
+          method: 'DELETE',
+          body: { key },
+          timeoutMs: 5_000,
+          assertCurrent: assertSameSession,
+        }).catch(() => undefined);
         throw err;
       }
     } catch (err) {
@@ -6635,9 +6612,295 @@ export class BrowserNaraController {
           'warn',
           `附件上传失败 [${transportTag}]（${file.size} B，peer=${targetId.slice(0, 8)}）：${formatMediaUploadError(err)}`,
         );
+        const errObj =
+          typeof err === 'object' && err !== null
+            ? (err as { code?: unknown; status?: unknown; upstreamStatus?: unknown })
+            : null;
+        if (isSameInitiatingSession()) {
+          const diagCode = classifyMediaUploadErrorCode(err);
+          const safeErrorCode = sanitizeMediaUploadDiagnosticErrorCode(errObj?.code);
+          const errStatus =
+            typeof errObj?.status === 'number' && Number.isFinite(errObj.status) ? errObj.status : null;
+          const upstreamStatus =
+            typeof errObj?.upstreamStatus === 'number' && Number.isFinite(errObj.upstreamStatus)
+              ? errObj.upstreamStatus
+              : null;
+          diagnosticsReporter.record({
+            level: 'error',
+            category: 'media-error',
+            code: diagCode,
+            message: `Attachment upload failed (${diagCode})`,
+            runnerId: targetId,
+            meta: {
+              transport: transportTag,
+              stage: uploadStage,
+              status: errStatus,
+              ...(upstreamStatus !== null ? { upstreamStatus } : {}),
+              ...(safeErrorCode !== null ? { errorCode: safeErrorCode } : {}),
+              sizeBucket: bucketMediaSizeBytes(file.size),
+              durationMs: Math.max(0, Date.now() - uploadStartedAt),
+            },
+          });
+        }
       }
       throw err;
     }
+  }
+
+  private async uploadLegacyMediaDirect(
+    uploadBlob: Blob,
+    contentType: string,
+    ext: string,
+    opts: { signal?: AbortSignal; assertCurrent: () => void; assertSameSession: () => void },
+  ): Promise<string> {
+    const presigned = await this.officialFetch<{
+      putUrl?: string;
+      key?: string;
+      accelerateUrl?: string;
+    }>('device-link', '/api/device-link/media/presign-put', {
+      method: 'POST',
+      body: {
+        size: uploadBlob.size,
+        contentType,
+        ext,
+      },
+      timeoutMs: 12_000,
+      signal: opts.signal,
+      assertCurrent: opts.assertCurrent,
+    });
+    if (!presigned?.putUrl || !presigned?.key) {
+      throw new Error('Invalid attachment upload URL');
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': contentType,
+      'x-oss-object-acl': 'private',
+    };
+    const cleanupPresignedObject = async () => {
+      await this.officialFetch('device-link', '/api/device-link/media', {
+        method: 'DELETE',
+        body: { key: presigned.key },
+        timeoutMs: 5_000,
+        assertCurrent: opts.assertSameSession,
+      }).catch(() => undefined);
+    };
+    const urls = [
+      presigned.putUrl,
+      ...(presigned.accelerateUrl && presigned.accelerateUrl !== presigned.putUrl
+        ? [presigned.accelerateUrl]
+        : [presigned.putUrl]),
+    ];
+
+    try {
+      let uploadedOk = false;
+      let lastError: unknown;
+      for (let attempt = 0; attempt < urls.length; attempt += 1) {
+        opts.assertCurrent();
+        try {
+          const res = await fetch(urls[attempt]!, {
+            method: 'PUT',
+            headers,
+            body: uploadBlob,
+            signal: opts.signal,
+          });
+          opts.assertCurrent();
+          if (res.ok) {
+            uploadedOk = true;
+            break;
+          }
+          const directCode =
+            res.status === 408 || res.status === 504
+              ? 'OSS_PUT_TIMEOUT'
+              : res.status === 429
+                ? 'OSS_PUT_RATE_LIMITED'
+                : res.status === 413
+                  ? 'MEDIA_TOO_LARGE'
+                  : res.status >= 500
+                    ? 'OSS_PUT_UPSTREAM_ERROR'
+                    : 'OSS_PUT_REJECTED';
+          lastError = Object.assign(new Error(`Attachment upload failed (HTTP ${res.status})`), {
+            code: directCode,
+            status: res.status,
+            upstreamStatus: res.status,
+          });
+          if (res.status !== 408 && res.status !== 429 && res.status < 500) break;
+        } catch (err) {
+          if (opts.signal?.aborted) throw err;
+          lastError = err;
+        }
+      }
+      if (!uploadedOk) {
+        throw lastError instanceof Error ? lastError : new Error('Attachment upload failed');
+      }
+      return presigned.key;
+    } catch (err) {
+      await cleanupPresignedObject();
+      throw err;
+    }
+  }
+
+  private async uploadLegacyMediaViaProxy(
+    uploadBlob: Blob,
+    contentType: string,
+    ext: string,
+    opts: { signal?: AbortSignal; assertCurrent: () => void; assertSameSession: () => void },
+  ): Promise<string> {
+    opts.assertCurrent();
+    const initialToken = await this.awaitBoundedToken(this.auth.getAccessToken(), opts.signal);
+    opts.assertCurrent();
+    if (!initialToken) {
+      throw Object.assign(new Error(translateRuntime('runtime.errNotSignedIn')), {
+        code: 'UNAUTHORIZED',
+        status: 401,
+      });
+    }
+    let token: string = initialToken;
+
+    const putOnce = (route: 'default' | 'accelerate', authToken: string): Promise<Response> => {
+      opts.assertCurrent();
+      const params = new URLSearchParams({ ext });
+      if (route === 'accelerate') {
+        params.set('route', 'accelerate');
+      }
+      return fetch(`${this.proxyBase('device-link')}/media-upload?${params.toString()}`, {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: {
+          authorization: `Bearer ${authToken}`,
+          'content-type': contentType,
+        },
+        body: uploadBlob,
+        signal: opts.signal,
+      });
+    };
+
+    let route: 'default' | 'accelerate' = 'default';
+    let refreshedToken = false;
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      opts.assertCurrent();
+      let response = await putOnce(route, token);
+      if (!response.ok) {
+        opts.assertCurrent();
+      }
+      if (response.status === 401 && !refreshedToken) {
+        refreshedToken = true;
+        await response.body?.cancel().catch(() => undefined);
+        const refreshed = await this.awaitBoundedToken(this.auth.refreshAccessToken(), opts.signal);
+        opts.assertCurrent();
+        if (!refreshed) {
+          throw Object.assign(new Error(translateRuntime('runtime.errSessionExpired')), {
+            code: 'UNAUTHORIZED',
+            status: 401,
+          });
+        }
+        token = refreshed;
+        response = await putOnce(route, token);
+        if (!response.ok) {
+          opts.assertCurrent();
+        }
+      }
+
+      if (response.ok) {
+        const headerKey = response.headers.get('x-nara-media-key')?.trim() ?? '';
+        let bodyKey = '';
+        try {
+          const text = await response.text();
+          if (text) {
+            const raw = JSON.parse(text);
+            if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+              const candidate = (raw as { key?: unknown }).key;
+              if (typeof candidate === 'string') {
+                bodyKey = candidate.trim();
+              }
+            }
+          }
+        } catch (err) {
+          if (!headerKey) {
+            throw err;
+          }
+          if (opts.signal?.aborted) {
+            await this.officialFetch('device-link', '/api/device-link/media', {
+              method: 'DELETE',
+              body: { key: headerKey },
+              timeoutMs: 5_000,
+              assertCurrent: opts.assertSameSession,
+            }).catch(() => undefined);
+            throw err;
+          }
+        }
+        const key = bodyKey || headerKey;
+        if (!key) {
+          throw Object.assign(new Error('Invalid attachment upload response'), {
+            code: 'INVALID_UPLOAD_RESPONSE',
+            status: 502,
+          });
+        }
+        return key;
+      }
+
+      const text = await response.text();
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        const raw = text ? JSON.parse(text) : null;
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          parsed = raw as Record<string, unknown>;
+        }
+      } catch {
+        parsed = null;
+      }
+      const cleanupPendingKey =
+        typeof parsed?.cleanupPendingKey === 'string' ? parsed.cleanupPendingKey.trim() : '';
+      if (cleanupPendingKey) {
+        await this.officialFetch('device-link', '/api/device-link/media', {
+          method: 'DELETE',
+          body: { key: cleanupPendingKey },
+          timeoutMs: 5_000,
+          assertCurrent: opts.assertSameSession,
+        }).catch(() => undefined);
+      }
+      opts.assertCurrent();
+
+      const code =
+        typeof parsed?.code === 'string' && parsed.code.trim()
+          ? parsed.code.trim()
+          : `HTTP_${response.status}`;
+      const message =
+        typeof parsed?.error === 'string' && parsed.error.trim()
+          ? parsed.error.trim()
+          : typeof parsed?.message === 'string' && parsed.message.trim()
+            ? parsed.message.trim()
+            : `Attachment upload failed (HTTP ${response.status})`;
+      const upstreamStatus =
+        typeof parsed?.upstreamStatus === 'number' && Number.isFinite(parsed.upstreamStatus)
+          ? parsed.upstreamStatus
+          : undefined;
+      const err = Object.assign(new Error(message), {
+        code,
+        status: response.status,
+        ...(upstreamStatus !== undefined ? { upstreamStatus } : {}),
+      });
+      const retryable = parsed?.retryable === true;
+      if (attempt === 0 && retryable) {
+        const retryAfterMs = parseRetryAfterHeaderMs(response.headers.get('retry-after'));
+        if (retryAfterMs !== null) {
+          if (retryAfterMs > MAX_LEGACY_UPLOAD_RETRY_AFTER_MS) {
+            throw err;
+          }
+          if (retryAfterMs > 0) {
+            await sleepWithAbort(retryAfterMs, opts.signal);
+            opts.assertCurrent();
+          }
+        }
+        route = parsed?.hasAccelerate === true ? 'accelerate' : 'default';
+        lastError = err;
+        continue;
+      }
+      throw err;
+    }
+
+    throw lastError instanceof Error ? lastError : new Error('Attachment upload failed');
   }
 
   async discardUploadedAttachment(attachment: { path: string }): Promise<void> {

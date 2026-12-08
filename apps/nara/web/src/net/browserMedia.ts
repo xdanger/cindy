@@ -99,7 +99,17 @@ export function isTransientAgentNetMediaError(
     return opts?.treatUnabortedAbortAsTimeout === true && !opts?.callerSignal?.aborted;
   }
   const code = typeof errObj?.code === 'string' ? errObj.code : '';
-  if (code === 'SESSION_CHANGED' || code === 'AGENT_NET_OWNER_CHANGED') return false;
+  if (
+    code === 'SESSION_CHANGED' ||
+    code === 'AGENT_NET_OWNER_CHANGED' ||
+    code === 'OSS_PUT_REJECTED' ||
+    code === 'INVALID_PRESIGN_URL' ||
+    code === 'INVALID_UPLOAD_RESPONSE' ||
+    code === 'MEDIA_TOO_LARGE' ||
+    code === 'MEDIA_QUOTA'
+  ) {
+    return false;
+  }
   if (error instanceof TypeError) return true;
   if (code === 'AGENT_NET_NETWORK_ERROR' || code === 'AGENT_NET_REQUEST_TIMEOUT') return true;
   const status = typeof errObj?.status === 'number' ? errObj.status : undefined;

@@ -3,9 +3,12 @@ import {
   DIAGNOSTICS_ENABLED_KEY,
   DIAGNOSTICS_QUEUE_PREFIX,
   DiagnosticsReporter,
+  bucketMediaSizeBytes,
+  classifyMediaUploadErrorCode,
   classifySyncErrorCode,
   redactDiagnosticText,
   sanitizeDiagnosticRoute,
+  sanitizeMediaUploadDiagnosticErrorCode,
 } from './diagnosticsReporter';
 import { INITIAL_SYNC_DIAGNOSTICS } from './syncDiagnostics';
 
@@ -89,6 +92,49 @@ describe('diagnosticsReporter redaction & sanitization', () => {
     expect(classifySyncErrorCode('CHANNEL_NOT_ALLOWED on My MacBook')).toBe('SYNC_CHANNEL_NOT_ALLOWED');
     expect(classifySyncErrorCode('Device offline')).toBe('SYNC_OFFLINE');
     expect(classifySyncErrorCode('Arbitrary user device error')).toBe('SYNC_FAILED');
+  });
+
+  it('classifies attachment upload errors into bounded diagnostic codes and size buckets', () => {
+    expect(classifyMediaUploadErrorCode(Object.assign(new Error('quota'), { code: 'MEDIA_QUOTA', status: 429 }))).toBe(
+      'UPLOAD_MEDIA_QUOTA',
+    );
+    expect(classifyMediaUploadErrorCode(new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE'))).toBe(
+      'UPLOAD_PEER_UNAVAILABLE',
+    );
+    expect(classifyMediaUploadErrorCode(Object.assign(new Error('large'), { status: 413 }))).toBe('UPLOAD_TOO_LARGE');
+    expect(classifyMediaUploadErrorCode(Object.assign(new Error('unauth'), { status: 401 }))).toBe(
+      'UPLOAD_UNAUTHORIZED',
+    );
+    expect(classifyMediaUploadErrorCode(Object.assign(new Error('busy'), { status: 429 }))).toBe(
+      'UPLOAD_RATE_LIMITED',
+    );
+    expect(
+      classifyMediaUploadErrorCode(Object.assign(new Error('timeout'), { code: 'OSS_PUT_TIMEOUT', status: 504 })),
+    ).toBe('UPLOAD_TIMEOUT');
+    expect(
+      classifyMediaUploadErrorCode(Object.assign(new Error('token timeout'), { code: 'REQUEST_TIMEOUT' })),
+    ).toBe('UPLOAD_TIMEOUT');
+    expect(classifyMediaUploadErrorCode(new DOMException('timed out', 'AbortError'))).toBe('UPLOAD_TIMEOUT');
+    expect(
+      classifyMediaUploadErrorCode(Object.assign(new Error('rejected'), { code: 'OSS_PUT_REJECTED', status: 502 })),
+    ).toBe('UPLOAD_STORAGE_REJECTED');
+    expect(
+      classifyMediaUploadErrorCode(Object.assign(new Error('direct 403'), { code: 'OSS_PUT_REJECTED', status: 403 })),
+    ).toBe('UPLOAD_STORAGE_REJECTED');
+    expect(classifyMediaUploadErrorCode(new TypeError('Load failed'))).toBe('UPLOAD_NETWORK_ERROR');
+    expect(classifyMediaUploadErrorCode(new Error('mystery failure'))).toBe('UPLOAD_FAILED');
+
+    expect(sanitizeMediaUploadDiagnosticErrorCode('OSS_PUT_REJECTED')).toBe('OSS_PUT_REJECTED');
+    expect(sanitizeMediaUploadDiagnosticErrorCode(' http_503 ')).toBe('HTTP_503');
+    expect(sanitizeMediaUploadDiagnosticErrorCode('CUSTOM_SECRET_CODE')).toBeNull();
+    expect(sanitizeMediaUploadDiagnosticErrorCode('/Users/alice/secret.las')).toBeNull();
+    expect(sanitizeMediaUploadDiagnosticErrorCode(123)).toBeNull();
+
+    expect(bucketMediaSizeBytes(512)).toBe('<1MB');
+    expect(bucketMediaSizeBytes(2 * 1024 * 1024)).toBe('1-10MB');
+    expect(bucketMediaSizeBytes(25 * 1024 * 1024)).toBe('10-50MB');
+    expect(bucketMediaSizeBytes(75 * 1024 * 1024)).toBe('50-100MB');
+    expect(bucketMediaSizeBytes(150 * 1024 * 1024)).toBe('>100MB');
   });
 
   // Test value (§3.2):

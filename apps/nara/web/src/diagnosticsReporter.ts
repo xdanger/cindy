@@ -47,6 +47,7 @@ export type DiagnosticCategory =
   | 'react-error'
   | 'sync-error'
   | 'transport-issue'
+  | 'media-error'
   | 'manual-snapshot';
 
 export type DiagnosticMetaValue = string | number | boolean | null;
@@ -382,6 +383,126 @@ export function classifySyncErrorCode(
   }
   if (text.includes('decrypt') || text.includes('crypto') || text.includes('cipher')) return 'SYNC_CRYPTO_ERROR';
   return 'SYNC_FAILED';
+}
+
+const ALLOWED_UPLOAD_DIAG_ERROR_CODES = new Set([
+  'MEDIA_QUOTA',
+  'AGENT_NET_MEDIA_PEER_UNAVAILABLE',
+  'AGENT_NET_REQUEST_TIMEOUT',
+  'AGENT_NET_NETWORK_ERROR',
+  'AGENT_NET_MEDIA_REQUEST_FAILED',
+  'MEDIA_TOO_LARGE',
+  'MEDIA_UPLOAD_BUSY',
+  'TOO_MANY_REQUESTS',
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+  'ACCESS_REVOKED',
+  'REQUEST_TIMEOUT',
+  'PRESIGN_TIMEOUT',
+  'PRESIGN_NETWORK_ERROR',
+  'OSS_PUT_TIMEOUT',
+  'OSS_PUT_RATE_LIMITED',
+  'OSS_PUT_UPSTREAM_ERROR',
+  'OSS_PUT_REJECTED',
+  'OSS_PUT_NETWORK_ERROR',
+  'INVALID_PRESIGN_URL',
+  'INVALID_UPLOAD_RESPONSE',
+  'INVALID_UPLOAD_ENCODING',
+  'LENGTH_REQUIRED',
+  'INVALID_CONTENT_LENGTH',
+  'INVALID_MEDIA_SIZE',
+  'EMPTY_UPLOAD_BODY',
+]);
+
+export function sanitizeMediaUploadDiagnosticErrorCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toUpperCase();
+  if (!normalized) return null;
+  if (ALLOWED_UPLOAD_DIAG_ERROR_CODES.has(normalized) || /^HTTP_[1-5]\d{2}$/.test(normalized)) {
+    return normalized;
+  }
+  return null;
+}
+
+export function classifyMediaUploadErrorCode(error: unknown): string {
+  const errObj =
+    typeof error === 'object' && error !== null
+      ? (error as { name?: unknown; code?: unknown; status?: unknown; message?: unknown })
+      : null;
+  const code = typeof errObj?.code === 'string' ? errObj.code.trim().toUpperCase() : '';
+  const messageCode =
+    !code && typeof errObj?.message === 'string' && /^[A-Z0-9_]{3,64}$/.test(errObj.message.trim())
+      ? errObj.message.trim()
+      : '';
+  const effectiveCode = code || messageCode;
+  const name = typeof errObj?.name === 'string' ? errObj.name : '';
+  const status = typeof errObj?.status === 'number' && Number.isFinite(errObj.status) ? errObj.status : undefined;
+
+  if (effectiveCode === 'MEDIA_QUOTA') return 'UPLOAD_MEDIA_QUOTA';
+  if (effectiveCode === 'AGENT_NET_MEDIA_PEER_UNAVAILABLE') return 'UPLOAD_PEER_UNAVAILABLE';
+  if (status === 413 || effectiveCode === 'MEDIA_TOO_LARGE' || effectiveCode === 'HTTP_413') {
+    return 'UPLOAD_TOO_LARGE';
+  }
+  if (effectiveCode === 'OSS_PUT_REJECTED' || effectiveCode === 'INVALID_PRESIGN_URL') {
+    return 'UPLOAD_STORAGE_REJECTED';
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    effectiveCode === 'UNAUTHORIZED' ||
+    effectiveCode === 'FORBIDDEN' ||
+    effectiveCode === 'ACCESS_REVOKED' ||
+    effectiveCode === 'HTTP_401' ||
+    effectiveCode === 'HTTP_403'
+  ) {
+    return 'UPLOAD_UNAUTHORIZED';
+  }
+  if (
+    status === 429 ||
+    effectiveCode === 'TOO_MANY_REQUESTS' ||
+    effectiveCode === 'MEDIA_UPLOAD_BUSY' ||
+    effectiveCode === 'OSS_PUT_RATE_LIMITED' ||
+    effectiveCode === 'HTTP_429'
+  ) {
+    return 'UPLOAD_RATE_LIMITED';
+  }
+  if (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    status === 408 ||
+    status === 504 ||
+    effectiveCode === 'REQUEST_TIMEOUT' ||
+    effectiveCode === 'AGENT_NET_REQUEST_TIMEOUT' ||
+    effectiveCode === 'PRESIGN_TIMEOUT' ||
+    effectiveCode === 'OSS_PUT_TIMEOUT' ||
+    effectiveCode === 'HTTP_408' ||
+    effectiveCode === 'HTTP_504'
+  ) {
+    return 'UPLOAD_TIMEOUT';
+  }
+  if (
+    error instanceof TypeError ||
+    status === 0 ||
+    status === 502 ||
+    status === 503 ||
+    effectiveCode === 'AGENT_NET_NETWORK_ERROR' ||
+    effectiveCode === 'PRESIGN_NETWORK_ERROR' ||
+    effectiveCode === 'OSS_PUT_NETWORK_ERROR' ||
+    effectiveCode === 'OSS_PUT_UPSTREAM_ERROR' ||
+    effectiveCode === 'HTTP_502' ||
+    effectiveCode === 'HTTP_503'
+  ) {
+    return 'UPLOAD_NETWORK_ERROR';
+  }
+  return 'UPLOAD_FAILED';
+}
+
+export function bucketMediaSizeBytes(sizeBytes: number): string {
+  if (!Number.isFinite(sizeBytes) || sizeBytes < 1024 * 1024) return '<1MB';
+  if (sizeBytes < 10 * 1024 * 1024) return '1-10MB';
+  if (sizeBytes < 50 * 1024 * 1024) return '10-50MB';
+  if (sizeBytes < 100 * 1024 * 1024) return '50-100MB';
+  return '>100MB';
 }
 
 function sanitizeCode(raw: string | undefined): string | undefined {

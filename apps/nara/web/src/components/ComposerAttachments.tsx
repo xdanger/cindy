@@ -50,7 +50,6 @@ import {
   resolveMediaTileGeometry,
 } from '../messageMedia';
 import {
-  formatMediaUploadError,
   isTransientAgentNetMediaError,
   sentMediaPreviewCache,
 } from '../net/browserMedia';
@@ -288,14 +287,14 @@ export function useComposerAttachments({
       })
       .catch((err) => {
         if (generationRef.current !== gen || abortController.signal.aborted) return;
-        const rawDiag = formatMediaUploadError(err, t('composer.attachErrFailed'));
         const reasonKey = classifyUploadErrorKey(err);
+        const localizedReason = reasonKey ? t(reasonKey) : t('composer.attachErrFailed');
         const visibleNotice = reasonKey
-          ? t('composer.attachErrDetail', { name: currentItem.name, reason: t(reasonKey) })
+          ? t('composer.attachErrDetail', { name: currentItem.name, reason: localizedReason })
           : t('composer.attachErrNamed', { name: currentItem.name });
         setItems((prev) =>
           prev.map((item) =>
-            item.localId === localId ? { ...item, status: 'error', progress: 0, error: rawDiag } : item,
+            item.localId === localId ? { ...item, status: 'error', progress: 0, error: localizedReason } : item,
           ),
         );
         uploadErrorNoticeRef.current = visibleNotice;

@@ -27,6 +27,7 @@ import {
   computeOfficialAgentNetSlot,
   encryptedMediaSize,
   isAnimatedPng,
+  isTransientAgentNetMediaError,
   openBrowserEncryptedMedia,
   planBrowserImageCompression,
   uploadBrowserEncryptedMedia,
@@ -600,5 +601,39 @@ describe('browserMedia & client-aligned attachment protocol', () => {
     ).not.toBe(
       buildRemoteThumbCacheKey('dev-1', 'xdt-file:///tmp/photo.png::sha256=abc123', 'v1'),
     );
+  });
+
+  it('classifies permanent proxy upload rejections as non-transient even when status is 502', () => {
+    expect(
+      isTransientAgentNetMediaError(
+        Object.assign(new Error('rejected'), { code: 'OSS_PUT_REJECTED', status: 502 }),
+      ),
+    ).toBe(false);
+    expect(
+      isTransientAgentNetMediaError(
+        Object.assign(new Error('bad url'), { code: 'INVALID_PRESIGN_URL', status: 502 }),
+      ),
+    ).toBe(false);
+    expect(
+      isTransientAgentNetMediaError(
+        Object.assign(new Error('bad resp'), { code: 'INVALID_UPLOAD_RESPONSE', status: 502 }),
+      ),
+    ).toBe(false);
+    expect(
+      isTransientAgentNetMediaError(
+        Object.assign(new Error('quota'), { code: 'MEDIA_QUOTA', status: 429 }),
+        { allowBusy429: true },
+      ),
+    ).toBe(false);
+    expect(
+      isTransientAgentNetMediaError(
+        Object.assign(new Error('too large'), { code: 'MEDIA_TOO_LARGE', status: 413 }),
+      ),
+    ).toBe(false);
+    expect(
+      isTransientAgentNetMediaError(
+        Object.assign(new Error('upstream 503'), { code: 'OSS_PUT_UPSTREAM_ERROR', status: 502 }),
+      ),
+    ).toBe(true);
   });
 });
