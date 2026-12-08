@@ -1,11 +1,10 @@
 import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { identityFromSeed } from '../../../../../packages/agent-net-relay/src/identity.ts';
-import { createCoreTransport } from '../../../../../packages/agent-net/src/transport.ts';
-import { AGENT_NET_SESSION_V2 } from '../../../../../packages/agent-net/src/types.ts';
+import { identityFromSeed } from '@cindy/agent-net-relay';
+import { createCoreTransport } from '@cindy/agent-net';
 import {
+  AGENT_NET_SESSION_V2,
   toBase64Url,
   type AgentNetRtcRuntime,
   type AgentNetRtcSession,
@@ -21,8 +20,8 @@ import {
 import { createBrowserCoreTransport } from './browserTransport';
 import { BrowserWasmEndpoint, type BrowserRecvStream, type BrowserWasmConnection } from './browserWasmEndpoint';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CORE_WASM_PATH = path.resolve(__dirname, '../../../../../packages/agent-net-core/prebuilt/core.wasm');
+const require = createRequire(import.meta.url);
+const CORE_WASM_PATH = require.resolve('@cindy/agent-net-core/prebuilt/core.wasm');
 
 describe('Browser WASM E2EE Agent-Net runtime', () => {
   it('derives identical Ed25519 signingKey and X25519 transportKey as Node identityFromSeed', () => {

@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const naraDir = path.resolve(__dirname, '..');
-const repoRoot = path.resolve(naraDir, '..', '..');
 const outDir = path.join(naraDir, 'dist', 'web');
 const shellHostSourcePath = path.join(naraDir, 'web', 'src', 'shellHost.ts');
 const require = createRequire(import.meta.url);
@@ -25,7 +24,7 @@ function resolveBuildVersion() {
   const stamp = String(Date.now());
   try {
     const sha = execSync('git rev-parse --short=10 HEAD', {
-      cwd: repoRoot,
+      cwd: naraDir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
