@@ -4,6 +4,7 @@
   "compatibility_date": "2026-11-28",
   "observability": {
     "enabled": true,
+    "redact_query_string": true,
     "traces": {
       "enabled": true
     }

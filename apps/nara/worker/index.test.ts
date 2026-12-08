@@ -1670,4 +1670,579 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect(postMissing.status).toBe(404);
     expect(postMissing.headers.get('cache-control')).toBe('no-store');
   });
+
+  it('streams legacy Device-Link media uploads through presign-put + OSS PUT via FixedLengthStream without leaking credentials', async () => {
+    const fixedLengths: number[] = [];
+    class FakeFixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
+      constructor(length: number) {
+        super();
+        fixedLengths.push(length);
+      }
+    }
+    const g = globalThis as unknown as { FixedLengthStream?: unknown };
+    const originalFixedLengthStream = g.FixedLengthStream;
+    g.FixedLengthStream = FakeFixedLengthStream;
+
+    const calls: Array<{
+      url: string;
+      method: string;
+      auth: string | null;
+      cookie: string | null;
+      contentType: string | null;
+      acl: string | null;
+      redirect: RequestRedirect | undefined;
+      bodyText: string;
+    }> = [];
+    const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      const bodyText = init?.body ? await new Response(init.body).text() : '';
+      calls.push({
+        url,
+        method: init?.method ?? 'GET',
+        auth: headers.get('authorization'),
+        cookie: headers.get('cookie'),
+        contentType: headers.get('content-type'),
+        acl: headers.get('x-oss-object-acl'),
+        redirect: init?.redirect,
+        bodyText,
+      });
+      if (url === 'https://device-link.cindy.com.cn/api/device-link/media/presign-put') {
+        return new Response(
+          JSON.stringify({
+            putUrl: 'https://cindy-prod-private.oss-cn-shanghai.aliyuncs.com/dl/obj-1.las?sig=abc',
+            accelerateUrl: 'https://cindy-prod-private.oss-accelerate.aliyuncs.com/dl/obj-1.las?sig=acc',
+            key: 'dl/u1/obj-1.las',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('', { status: 200 });
+    });
+
+    try {
+      const payload = new Uint8Array([10, 20, 30, 40, 50]);
+      const res = await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/cn/device-link/media-upload?ext=LAS', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            'sec-fetch-site': 'same-origin',
+            authorization: 'Bearer tok-legacy-1',
+            cookie: 'session=secret',
+            'content-type': 'application/octet-stream',
+            'content-length': String(payload.byteLength),
+          },
+          body: payload,
+        }),
+        {},
+        upstream as typeof fetch,
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get('x-nara-media-key')).toBe('dl/u1/obj-1.las');
+      expect(await res.json()).toEqual({ key: 'dl/u1/obj-1.las' });
+      expect(fixedLengths).toEqual([5]);
+      expect(calls).toHaveLength(2);
+      expect(calls[0]).toMatchObject({
+        url: 'https://device-link.cindy.com.cn/api/device-link/media/presign-put',
+        method: 'POST',
+        auth: 'Bearer tok-legacy-1',
+        contentType: 'application/json',
+        redirect: 'manual',
+      });
+      expect(JSON.parse(calls[0]!.bodyText)).toEqual({
+        size: 5,
+        contentType: 'application/octet-stream',
+        ext: 'las',
+      });
+      expect(calls[1]).toMatchObject({
+        url: 'https://cindy-prod-private.oss-cn-shanghai.aliyuncs.com/dl/obj-1.las?sig=abc',
+        method: 'PUT',
+        auth: null,
+        cookie: null,
+        contentType: 'application/octet-stream',
+        acl: 'private',
+        redirect: 'manual',
+      });
+
+      const accRes = await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/cn/device-link/media-upload?ext=png&route=accelerate', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            'sec-fetch-site': 'same-origin',
+            authorization: 'Bearer tok-legacy-1',
+            'content-type': 'image/png',
+            'content-length': '3',
+          },
+          body: new Uint8Array([1, 2, 3]),
+        }),
+        {},
+        upstream as typeof fetch,
+      );
+      expect(accRes.status).toBe(200);
+      expect(calls[3]!.url).toBe('https://cindy-prod-private.oss-accelerate.aliyuncs.com/dl/obj-1.las?sig=acc');
+      expect(calls[3]!.contentType).toBe('image/png');
+    } finally {
+      g.FixedLengthStream = originalFixedLengthStream;
+    }
+  });
+
+  it('rejects invalid legacy media upload requests and blocks SSRF presign URLs with cleanup', async () => {
+    const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/device-link/media/presign-put')) {
+        return new Response(
+          JSON.stringify({
+            putUrl: 'http://127.0.0.1:8080/internal',
+            key: 'dl/u1/ssrf-key',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/device-link/media') && init?.method === 'DELETE') {
+        return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+      }
+      return new Response('', { status: 500 });
+    });
+
+    const badMethod = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload', { method: 'POST' }),
+      {},
+      upstream as typeof fetch,
+    );
+    expect(badMethod.status).toBe(405);
+
+    const crossSite = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload', {
+        method: 'PUT',
+        headers: { 'sec-fetch-site': 'cross-site', authorization: 'Bearer tok', 'content-length': '1' },
+        body: new Uint8Array([1]),
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    expect(crossSite.status).toBe(403);
+
+    const missingAuth = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload', {
+        method: 'PUT',
+        headers: { authorization: 'AgentNet sig', 'content-length': '1' },
+        body: new Uint8Array([1]),
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    expect(missingAuth.status).toBe(401);
+
+    const missingLength = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload', {
+        method: 'PUT',
+        headers: { authorization: 'Bearer tok' },
+        body: new Uint8Array([1]),
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    expect(missingLength.status).toBe(411);
+
+    const encodedBody = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload', {
+        method: 'PUT',
+        headers: { authorization: 'Bearer tok', 'content-length': '1', 'content-encoding': 'gzip' },
+        body: new Uint8Array([1]),
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    expect(encodedBody.status).toBe(400);
+
+    const tooLarge = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload', {
+        method: 'PUT',
+        headers: { authorization: 'Bearer tok', 'content-length': String(96 * 1024 * 1024) },
+        body: new Uint8Array([1]),
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    expect(tooLarge.status).toBe(413);
+
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const ssrfRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload?ext=bin', {
+        method: 'PUT',
+        headers: { authorization: 'Bearer tok', 'content-length': '2' },
+        body: new Uint8Array([1, 2]),
+      }),
+      {},
+      upstream as typeof fetch,
+      undefined,
+      undefined,
+      undefined,
+      { waitUntil: (p) => waitUntilPromises.push(p) },
+    );
+    expect(ssrfRes.status).toBe(502);
+    expect(await ssrfRes.json()).toMatchObject({ code: 'INVALID_PRESIGN_URL', retryable: false });
+    await Promise.all(waitUntilPromises);
+    expect(upstream).toHaveBeenCalledWith(
+      'https://device-link.cindy.com.cn/api/device-link/media',
+      expect.objectContaining({ method: 'DELETE', body: JSON.stringify({ key: 'dl/u1/ssrf-key' }) }),
+    );
+
+    const arbitraryHostDeletes: string[] = [];
+    const arbitraryHostUpstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/device-link/media/presign-put')) {
+        return new Response(
+          JSON.stringify({
+            putUrl: 'https://attacker.example/upload',
+            key: 'dl/u1/evil-host',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/device-link/media') && init?.method === 'DELETE') {
+        const parsed = JSON.parse(String(init.body ?? '{}')) as { key?: string };
+        if (parsed.key) arbitraryHostDeletes.push(parsed.key);
+        return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+      }
+      return new Response('', { status: 200 });
+    });
+    const arbitraryHostRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload?ext=bin', {
+        method: 'PUT',
+        headers: { authorization: 'Bearer tok', 'content-length': '2' },
+        body: new Uint8Array([1, 2]),
+      }),
+      {},
+      arbitraryHostUpstream as typeof fetch,
+    );
+    expect(arbitraryHostRes.status).toBe(502);
+    expect(await arbitraryHostRes.json()).toMatchObject({ code: 'INVALID_PRESIGN_URL', retryable: false });
+    expect(arbitraryHostDeletes).toEqual(['dl/u1/evil-host']);
+    expect(arbitraryHostUpstream).not.toHaveBeenCalledWith('https://attacker.example/upload', expect.anything());
+
+    const cnS3Res = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload?ext=bin', {
+        method: 'PUT',
+        headers: { authorization: 'Bearer tok', 'content-length': '2' },
+        body: new Uint8Array([1, 2]),
+      }),
+      {},
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/device-link/media/presign-put')) {
+          return new Response(
+            JSON.stringify({
+              putUrl: 'https://bucket.s3.us-east-1.amazonaws.com/dl/obj',
+              key: 'dl/u1/wrong-region',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/device-link/media') && init?.method === 'DELETE') {
+          return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+        }
+        return new Response('', { status: 200 });
+      }) as typeof fetch,
+    );
+    expect(cnS3Res.status).toBe(502);
+    expect(await cnS3Res.json()).toMatchObject({ code: 'INVALID_PRESIGN_URL', retryable: false });
+
+    const globalS3Res = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/global/device-link/media-upload?ext=png', {
+        method: 'PUT',
+        headers: { authorization: 'Bearer tok', 'content-length': '2' },
+        body: new Uint8Array([1, 2]),
+      }),
+      {},
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/device-link/media/presign-put')) {
+          return new Response(
+            JSON.stringify({
+              putUrl: 'https://cindy-prod.s3.us-east-1.amazonaws.com/dl/obj.png?sig=1',
+              key: 'dl/global/obj.png',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response('', { status: 200 });
+      }) as typeof fetch,
+    );
+    expect(globalS3Res.status).toBe(200);
+    expect(await globalS3Res.json()).toEqual({ key: 'dl/global/obj.png' });
+
+    const oversizedPresignRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload?ext=bin', {
+        method: 'PUT',
+        headers: { authorization: 'Bearer tok', 'content-length': '2' },
+        body: new Uint8Array([1, 2]),
+      }),
+      {},
+      vi.fn(async () =>
+        new Response('x'.repeat(20 * 1024), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ) as typeof fetch,
+    );
+    expect(oversizedPresignRes.status).toBe(502);
+    expect(await oversizedPresignRes.json()).toMatchObject({ code: 'INVALID_PRESIGN_URL', retryable: false });
+
+    const brokenPresignStreamRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload?ext=bin', {
+        method: 'PUT',
+        headers: { authorization: 'Bearer tok', 'content-length': '2' },
+        body: new Uint8Array([1, 2]),
+      }),
+      {},
+      vi.fn(async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError('stream reset'));
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      ) as typeof fetch,
+    );
+    expect(brokenPresignStreamRes.status).toBe(502);
+    expect(await brokenPresignStreamRes.json()).toMatchObject({ code: 'PRESIGN_NETWORK_ERROR', retryable: true });
+
+    const oversizedErrRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload?ext=bin', {
+        method: 'PUT',
+        headers: { authorization: 'Bearer tok', 'content-length': '2' },
+        body: new Uint8Array([1, 2]),
+      }),
+      {},
+      vi.fn(async () =>
+        new Response('e'.repeat(20 * 1024), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ) as typeof fetch,
+    );
+    expect(oversizedErrRes.status).toBe(503);
+    expect(await oversizedErrRes.json()).toMatchObject({ code: 'HTTP_503', retryable: true });
+  });
+
+  it('cleans up presigned legacy OSS objects via waitUntil on OSS rejection, network failure, and presign quota errors', async () => {
+    let mode: 'oss-403' | 'oss-429' | 'oss-503' | 'oss-504' | 'oss-throw' | 'presign-quota' | 'presign-401' = 'oss-403';
+    const deletedKeys: string[] = [];
+    const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/device-link/media/presign-put')) {
+        if (mode === 'presign-quota') {
+          return new Response(JSON.stringify({ error: { code: 'MEDIA_QUOTA', message: 'Quota exceeded' } }), {
+            status: 429,
+            headers: { 'content-type': 'application/json', 'retry-after': '30' },
+          });
+        }
+        if (mode === 'presign-401') {
+          return new Response(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Expired' } }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            putUrl: 'https://cindy-prod-private.oss-cn-shanghai.aliyuncs.com/dl/fail.bin?sig=1',
+            accelerateUrl: 'https://cindy-prod-private.oss-accelerate.aliyuncs.com/dl/fail.bin?sig=2',
+            key: `dl/u1/${mode}`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/device-link/media') && init?.method === 'DELETE') {
+        const parsed = JSON.parse(String(init.body ?? '{}')) as { key?: string };
+        if (parsed.key) deletedKeys.push(parsed.key);
+        return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+      }
+      if (mode === 'oss-403') return new Response('<Error>Denied</Error>', { status: 403 });
+      if (mode === 'oss-429') {
+        return new Response('slow down', { status: 429, headers: { 'retry-after': '12' } });
+      }
+      if (mode === 'oss-503') {
+        return new Response('unavailable', { status: 503, headers: { 'retry-after': '15' } });
+      }
+      if (mode === 'oss-504') return new Response('gateway timeout', { status: 504 });
+      throw new TypeError('connection reset');
+    });
+
+    const waitUntil = vi.fn();
+    const callUpload = () =>
+      handleProxyRequest(
+        new Request('https://runcindy.com/proxy/cn/device-link/media-upload?ext=png', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            authorization: 'Bearer tok',
+            'content-type': 'image/png',
+            'content-length': '2',
+          },
+          body: new Uint8Array([7, 8]),
+        }),
+        {},
+        upstream as typeof fetch,
+        undefined,
+        undefined,
+        undefined,
+        { waitUntil },
+      );
+
+    mode = 'oss-403';
+    const res403 = await callUpload();
+    expect(res403.status).toBe(502);
+    expect(await res403.json()).toMatchObject({
+      code: 'OSS_PUT_REJECTED',
+      upstreamStatus: 403,
+      retryable: false,
+      hasAccelerate: true,
+    });
+
+    mode = 'oss-429';
+    const res429 = await callUpload();
+    expect(res429.status).toBe(429);
+    expect(res429.headers.get('retry-after')).toBe('12');
+    expect(await res429.json()).toMatchObject({
+      code: 'OSS_PUT_RATE_LIMITED',
+      upstreamStatus: 429,
+      retryable: true,
+      hasAccelerate: true,
+    });
+
+    mode = 'oss-503';
+    const res503 = await callUpload();
+    expect(res503.status).toBe(502);
+    expect(res503.headers.get('retry-after')).toBe('15');
+    expect(await res503.json()).toMatchObject({
+      code: 'OSS_PUT_UPSTREAM_ERROR',
+      upstreamStatus: 503,
+      retryable: true,
+      hasAccelerate: true,
+    });
+
+    mode = 'oss-504';
+    const res504 = await callUpload();
+    expect(res504.status).toBe(504);
+    expect(await res504.json()).toMatchObject({
+      code: 'OSS_PUT_TIMEOUT',
+      upstreamStatus: 504,
+      retryable: true,
+      hasAccelerate: true,
+    });
+
+    mode = 'oss-throw';
+    const resThrow = await callUpload();
+    expect(resThrow.status).toBe(502);
+    expect(await resThrow.json()).toMatchObject({
+      code: 'OSS_PUT_NETWORK_ERROR',
+      retryable: true,
+      hasAccelerate: true,
+    });
+
+    expect(deletedKeys).toEqual(['dl/u1/oss-403', 'dl/u1/oss-429', 'dl/u1/oss-503', 'dl/u1/oss-504', 'dl/u1/oss-throw']);
+    expect(waitUntil).toHaveBeenCalledTimes(5);
+
+    mode = 'presign-quota';
+    const resQuota = await callUpload();
+    expect(resQuota.status).toBe(429);
+    expect(resQuota.headers.get('retry-after')).toBe('30');
+    expect(await resQuota.json()).toMatchObject({ code: 'MEDIA_QUOTA', retryable: false });
+
+    mode = 'presign-401';
+    const res401 = await callUpload();
+    expect(res401.status).toBe(401);
+
+    const uncleanedRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/media-upload?ext=png', {
+        method: 'PUT',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-expiring',
+          'content-type': 'image/png',
+          'content-length': '2',
+        },
+        body: new Uint8Array([1, 2]),
+      }),
+      {},
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/device-link/media/presign-put')) {
+          return new Response(
+            JSON.stringify({
+              putUrl: 'https://cindy-prod-private.oss-cn-shanghai.aliyuncs.com/dl/stale.png?sig=1',
+              key: 'dl/u1/cleanup-401.png',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/api/device-link/media') && init?.method === 'DELETE') {
+          return new Response(JSON.stringify({ error: 'Expired' }), { status: 401 });
+        }
+        return new Response('unavailable', { status: 503 });
+      }) as typeof fetch,
+    );
+    expect(uncleanedRes.status).toBe(502);
+    expect(await uncleanedRes.json()).toMatchObject({
+      code: 'OSS_PUT_UPSTREAM_ERROR',
+      retryable: true,
+      cleanupPendingKey: 'dl/u1/cleanup-401.png',
+    });
+  });
+
+  it('accepts media-error events in /proxy/diagnostics', async () => {
+    const putCalls: Array<{ key: string; body: string }> = [];
+    const upstream = vi.fn(async () => new Response(JSON.stringify({ passportId: 'acc-media-1' }), { status: 200 }));
+    const res = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/diagnostics', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'same-origin',
+          authorization: 'Bearer diag-tok-1',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          region: 'cn',
+          clientSessionId: 'sess-media',
+          buildVersion: 'test-build',
+          userAgent: 'Safari',
+          locale: 'zh-CN',
+          online: true,
+          sentAt: Date.now(),
+          events: [
+            {
+              ts: Date.now(),
+              level: 'error',
+              category: 'media-error',
+              code: 'UPLOAD_NETWORK_ERROR',
+              message: 'Attachment upload failed (UPLOAD_NETWORK_ERROR)',
+              runnerId: 'runner-1',
+              meta: { transport: 'legacy-oss', sizeBucket: '10-50MB' },
+            },
+          ],
+        }),
+      }),
+      {
+        DIAGNOSTICS_BUCKET: {
+          put: async (key, value) => {
+            putCalls.push({ key, body: String(value) });
+          },
+        },
+      },
+      upstream as typeof fetch,
+      undefined,
+      createDiagnosticsIngestLimiter(),
+    );
+    expect(res.status).toBe(202);
+    expect(putCalls).toHaveLength(1);
+    expect(putCalls[0]!.body).toContain('"category":"media-error"');
+    expect(putCalls[0]!.body).toContain('"code":"UPLOAD_NETWORK_ERROR"');
+  });
 });
