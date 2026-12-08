@@ -510,6 +510,7 @@ export class ThreadLiveStateStore {
         const hadBaseline = Boolean(before.persistId) || before.text.length > 0;
         const showsNewOutput =
           hadBaseline &&
+          isModelRetryRecoveryOutput(ev) &&
           ((Boolean(before.persistId) && persistId !== null && persistId !== before.persistId) ||
             entry.streaming.text !== before.text);
         if (!stillRunning) entry.turnSettled = true;

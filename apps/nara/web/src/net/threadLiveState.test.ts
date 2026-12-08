@@ -370,6 +370,23 @@ describe('ThreadLiveStateStore model retry errors', () => {
     expect(snap?.modelRetry).toEqual({ recoveryAction: 'retry', attempt: 2, maxAttempts: 5 });
   });
 
+  it('keeps the retry state when a session sync snapshot carries child agent text', () => {
+    const store = new ThreadLiveStateStore();
+    pushText(store, { text: 'Partial', isFinal: false });
+    pushEvent(store, retryError);
+    const snap = store.applyRemotePush('device-1', SESSION_SYNC_CHANNEL, {
+      sessionId: 'session-1',
+      persistId: 'child-reply-1',
+      event: {
+        type: 'text',
+        agentMeta: { parentUuid: 'parent-1' },
+        data: { text: 'Child agent output', isFinal: false },
+      },
+    });
+
+    expect(snap?.modelRetry).toEqual({ recoveryAction: 'retry', attempt: 2, maxAttempts: 5 });
+  });
+
   it('keeps the retry state while a child agent keeps working', () => {
     const store = new ThreadLiveStateStore();
     pushText(store, { text: 'Partial', isFinal: false });
