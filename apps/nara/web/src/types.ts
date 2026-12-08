@@ -410,6 +410,7 @@ export interface RawMessage {
   content: unknown;
   createdAt?: string | number;
   agentMeta?: Record<string, unknown> | null;
+  agentKind?: string | null;
 }
 
 export interface InteractionQuestionOption {
