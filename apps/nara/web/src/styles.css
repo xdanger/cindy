@@ -5696,6 +5696,44 @@ a.nara-pr-pop-check:focus-visible {
   word-break: normal;
 }
 
+.nara-math-block {
+  margin: 0.9em 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.nara-math-block .katex-display {
+  margin: 0;
+  padding-block: 2px;
+}
+
+.nara-math-source {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  color: var(--nara-fg-muted);
+}
+
+.nara-math-block.nara-math-source {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nara-math-source.is-writing {
+  animation: nara-math-writing 1.8s ease-in-out infinite;
+}
+
+@keyframes nara-math-writing {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-math-source.is-writing {
+    animation: none;
+  }
+}
+
 .nara-code-block {
   margin: 1em 0;
   max-width: 100%;
