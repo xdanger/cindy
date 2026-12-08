@@ -2653,6 +2653,16 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.nara-rd-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.nara-rd-route.is-direct svg {
+  color: var(--nara-green);
+}
+
 .nara-rd-display {
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;

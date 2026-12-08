@@ -7,7 +7,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteDesktopRequest } from '@cindy/device-link';
-import { NaraDesktopViewer, remoteDesktopErrorCode, type ViewerSnapshot } from './viewerController';
+import {
+  NaraDesktopViewer,
+  remoteDesktopErrorCode,
+  directRouteFailed,
+  videoRoute,
+  type ViewerSnapshot,
+} from './viewerController';
 
 const STAGE_HTML = `
   <div id="stage"><div id="bg"><canvas id="bg-canvas"></canvas></div>
@@ -66,6 +72,39 @@ describe('remoteDesktopErrorCode', () => {
   it('falls back when nothing names a code', () => {
     expect(remoteDesktopErrorCode(new Error('boom'))).toBe('DESKTOP_UNAVAILABLE');
     expect(remoteDesktopErrorCode(null)).toBe('DESKTOP_UNAVAILABLE');
+  });
+});
+
+describe('videoRoute', () => {
+  const able = { iceTransportPolicy: true };
+
+  it('goes direct when the device link is direct and the computer can honour it', () => {
+    expect(videoRoute(true, false, able)).toBe('direct');
+  });
+  it('leaves the choice to the service when the device link is relayed', () => {
+    expect(videoRoute(false, false, able)).toBe('auto');
+  });
+  it('stops trying direct once it has failed', () => {
+    expect(videoRoute(true, true, able)).toBe('auto');
+  });
+  it('stays automatic on a computer that cannot be told the route', () => {
+    expect(videoRoute(true, false, { iceTransportPolicy: false })).toBe('auto');
+    expect(videoRoute(true, false, {})).toBe('auto');
+    expect(videoRoute(true, false, null)).toBe('auto');
+  });
+});
+
+describe('directRouteFailed', () => {
+  it('counts a failed direct attempt', () => {
+    expect(directRouteFailed('direct', 'connect-timeout')).toBe(true);
+    expect(directRouteFailed('direct', 'host')).toBe(true);
+  });
+  it('does not count waiting for screen capture', () => {
+    expect(directRouteFailed('direct', 'capture-pending')).toBe(false);
+  });
+  it('does not count an attempt that never went direct', () => {
+    expect(directRouteFailed('auto', 'connect-timeout')).toBe(false);
+    expect(directRouteFailed(null, 'transport')).toBe(false);
   });
 });
 

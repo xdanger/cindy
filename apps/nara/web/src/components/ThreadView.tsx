@@ -116,6 +116,7 @@ import type {
 import { ThreadCrystal } from './ThreadCrystal';
 import { ThreadSchedulePopover } from './ThreadSchedulePopover';
 import { DeviceStatusPopover } from './DeviceStatusPopover';
+import { runnerRouteKind } from './deviceVisuals';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
 import {
   buildTranscriptItems,
@@ -4374,6 +4375,7 @@ export function ThreadView({
             deviceId={activeThread.executorId}
             online={activeThread.executorOnline}
             active={!covered}
+            linkDirect={executorDevice != null && runnerRouteKind(executorDevice) === 'direct'}
           />
         ) : null))
       : null;

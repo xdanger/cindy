@@ -21,6 +21,7 @@ import {
   type DesktopInput,
   type DesktopVideoIceConfig,
   type RemoteDesktopCapabilities,
+  type RemoteDesktopConnectionRoute,
   type RemoteDesktopLease,
   type RemoteDesktopRequest,
   type RemoteDesktopVideoSettings,
@@ -71,6 +72,18 @@ const VIEWER_FAILURES: ReadonlySet<string> = new Set<ViewerFailure>([
   'controlUnavailable',
   'disconnected',
 ]);
+
+export function videoRoute(
+  linkDirect: boolean,
+  directFailed: boolean,
+  caps: Pick<RemoteDesktopCapabilities, 'iceTransportPolicy'> | null,
+): RemoteDesktopConnectionRoute {
+  return linkDirect && !directFailed && caps?.iceTransportPolicy === true ? 'direct' : 'auto';
+}
+
+export function directRouteFailed(route: RemoteDesktopConnectionRoute | null, reason: unknown): boolean {
+  return route === 'direct' && reason !== 'capture-pending';
+}
 
 const SETTINGS: RemoteDesktopVideoSettings = { fps: 30, quality: 'auto', audio: false };
 const HIDDEN_VIDEO_PAUSE_MS = 1500;
@@ -136,6 +149,9 @@ export class NaraDesktopViewer {
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null;
   private hiddenBusy = false;
   private inputsInFlight = 0;
+  private linkDirect: boolean;
+  private directFailed = false;
+  private route: RemoteDesktopConnectionRoute | null = null;
   /** Counts host video streams; each new offer starts unpaused. */
   private videoStream = 0;
   private videoHidden = false;
@@ -148,8 +164,9 @@ export class NaraDesktopViewer {
     private readonly transport: RemoteDesktopTransport,
     root: HTMLElement,
     private readonly changed: (state: ViewerSnapshot) => void,
-    private readonly options: { macKeyboard: boolean },
+    private readonly options: { macKeyboard: boolean; linkDirect?: boolean },
   ) {
+    this.linkDirect = options.linkDirect === true;
     this.session = new RemoteDesktopViewerSession(this.request);
     this.media = new RemoteDesktopViewerMedia({
       request: this.request,
@@ -157,7 +174,12 @@ export class NaraDesktopViewer {
       loadIce: () => this.transport.ice(),
       current: () =>
         this.session.lease && this.state.caps
-          ? { lease: this.session.lease, caps: this.state.caps, settings: SETTINGS }
+          ? {
+              lease: this.session.lease,
+              caps: this.state.caps,
+              settings: SETTINGS,
+              route: (this.route ??= videoRoute(this.linkDirect, this.directFailed, this.state.caps)),
+            }
           : null,
       onOfferStart: () => {
         this.videoStream++;
@@ -280,8 +302,14 @@ export class NaraDesktopViewer {
     this.retryDelay = Math.min(15000, this.retryDelay * 2);
   }
 
+  setLinkDirect(direct: boolean): void {
+    this.linkDirect = direct;
+  }
+
   /** Tries again now; after "in use elsewhere" this takes the connection over. */
   retry(): void {
+    this.directFailed = false;
+    this.route = null;
     const takeover = this.state.error === 'connectionBusy';
     this.cancel(true);
     this.resuming = false;
@@ -322,6 +350,8 @@ export class NaraDesktopViewer {
       return;
     this.cancel(true);
     this.resuming = false;
+    this.directFailed = false;
+    this.route = null;
     this.publish({ displayId, error: null });
     void this.connect();
   }
@@ -486,6 +516,8 @@ export class NaraDesktopViewer {
         break;
       case 'fallback':
         if (!this.media.fallback(message)) break;
+        if (directRouteFailed(this.route, message.reason)) this.directFailed = true;
+        this.route = null;
         this.streaming = false;
         this.publish({ transport: 'screenshots', status: 'compatibility', latency: null });
         break;
