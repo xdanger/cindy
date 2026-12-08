@@ -27,7 +27,7 @@ vi.hoisted(() => {
 });
 
 import { I18nProvider } from '../i18n';
-import type { TranscriptMessageSender } from '../messageSender';
+import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import { buildTranscriptItems, type TranscriptItem } from '../transcriptModel';
 import { api } from '../api';
 import { resolveMessageSenderHome, resolveMessageSenderTarget, type MessageSenderHome } from '../orca';
@@ -95,7 +95,7 @@ describe('Messages another agent sent into a thread', () => {
 
   function renderRow(
     row: RawMessage,
-    onOpenSender?: (sender: TranscriptMessageSender) => void,
+    onOpenSender?: (sender: MessageSender) => void,
     senderHome?: MessageSenderHome,
   ): void {
     act(() => {
@@ -116,7 +116,7 @@ describe('Messages another agent sent into a thread', () => {
     });
   }
 
-  const cases: Array<[string, RawMessage, TranscriptMessageSender | undefined]> = [
+  const cases: Array<[string, RawMessage, MessageSender | undefined]> = [
     ['what the viewer typed', plainRow('ship it'), undefined],
     [
       'a Worker report',
@@ -150,6 +150,18 @@ describe('Messages another agent sent into a thread', () => {
         origin: { kind: 'session', senderSessionId: 'dev-2::s-9', senderSessionTitle: 'Release notes' },
       }),
       { kind: 'task', title: 'Release notes', sessionId: 's-9', deviceId: 'dev-2' },
+    ],
+    [
+      'a Worker report naming the message it answers',
+      orcaRow('worker', 'done', { senderLabel: 'developer', senderSessionId: 's-w1', senderMessageClientId: 'm-42' }),
+      { kind: 'worker', role: 'developer', sessionId: 's-w1', messageClientId: 'm-42' },
+    ],
+    [
+      'another task naming the message that sent this one',
+      plainRow('please review', {
+        origin: { kind: 'session', senderSessionId: 'dev-2::s-9', senderMessageClientId: 'u-7' },
+      }),
+      { kind: 'task', sessionId: 's-9', deviceId: 'dev-2', messageClientId: 'u-7' },
     ],
     [
       'the owner speaking to the group’s Cindy',
@@ -262,5 +274,18 @@ describe('Messages another agent sent into a thread', () => {
 
     act(() => container.querySelector<HTMLButtonElement>('.nara-msg-agent-open')!.click());
     expect(onOpenSender).toHaveBeenCalledWith({ kind: 'worker', role: 'developer', sessionId: 's-w1' });
+  });
+
+  it('hands the sender’s source message to the link beside its name', () => {
+    const onOpenSender = vi.fn();
+    renderRow(
+      plainRow('please review', {
+        origin: { kind: 'session', senderSessionId: 'dev-2::s-9', senderMessageClientId: 'u-7' },
+      }),
+      onOpenSender,
+    );
+
+    act(() => container.querySelector<HTMLButtonElement>('.nara-msg-agent-open')!.click());
+    expect(onOpenSender).toHaveBeenCalledWith({ kind: 'task', sessionId: 's-9', deviceId: 'dev-2', messageClientId: 'u-7' });
   });
 });

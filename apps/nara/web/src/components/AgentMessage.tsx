@@ -1,13 +1,13 @@
 import { useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 import { ArrowUpRight, Bot, ChevronDown, Crown, Forward, TriangleAlert, Zap } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
-import { messageSenderDisplay, type TranscriptMessageSender } from '../messageSender';
+import { messageSenderDisplay, type MessageSender } from '@cindy/maker-shared/message-sender';
 import { assistantPlainText } from './AssistantBody';
 import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
 
 type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string;
 
-function senderName(sender: TranscriptMessageSender, t: TranslateFn): string {
+function senderName(sender: MessageSender, t: TranslateFn): string {
   if (sender.kind === 'lead') return t('message.sender.lead');
   if (sender.kind === 'worker') return sender.role ?? t('message.sender.worker');
   if (sender.kind === 'workers') return t('message.sender.workers', { count: sender.count });
@@ -31,7 +31,7 @@ export function AgentMessage({
 }: {
   itemKey: string;
   clientId?: string;
-  sender: TranscriptMessageSender;
+  sender: MessageSender;
   text: string;
   mediaContext?: MarkdownMediaContext;
   attachments?: ReactNode;

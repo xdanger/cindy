@@ -12,6 +12,7 @@ import {
   resolveOrcaLeadThreadKeyForWorker,
   resolveSelectedWorker,
   resolveMessageSenderHome,
+  messageSenderAnchor,
   resolveMessageSenderTarget,
   resolveWorkerThreadKey,
   resolveWorkerViewThread,
@@ -305,6 +306,17 @@ describe('Orca collaboration projection and routing helpers', () => {
     expect(resolveMessageSenderTarget(lead, { kind: 'task', sessionId: 's-9', deviceId: 'dev-c' }, [])).toEqual({
       threadId: 'dev-c::s-9',
     });
+    expect(
+      resolveMessageSenderTarget(lead, { kind: 'worker', sessionId: 's-w1', messageClientId: 'm 1/2' }, [local]),
+    ).toEqual({ threadId: 'dev-a::s-w1', worker: local, hash: '#msg=m%201%2F2' });
+    expect(
+      resolveMessageSenderTarget(lead, { kind: 'task', sessionId: 's-9', deviceId: 'dev-c', messageClientId: 'u-7' }, []),
+    ).toEqual({ threadId: 'dev-c::s-9', hash: '#msg=u-7' });
+    expect(messageSenderAnchor({ kind: 'lead', sessionId: 's-lead', messageClientId: 'l-3' })).toBe('#msg=l-3');
+    expect(messageSenderAnchor({ kind: 'lead', sessionId: 's-lead' })).toBeUndefined();
+    expect(
+      resolveMessageSenderTarget(lead, { kind: 'task', sessionId: 's-9', messageClientId: '\ud800' }, []),
+    ).toEqual({ threadId: 'dev-a::s-9' });
     expect(resolveMessageSenderTarget(lead, { kind: 'task', title: 'Notes' }, [])).toBeNull();
     expect(resolveMessageSenderTarget(lead, { kind: 'workers', count: 3 }, [local])).toBeNull();
 

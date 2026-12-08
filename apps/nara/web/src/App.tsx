@@ -154,7 +154,7 @@ import {
   resolveMessageSenderTarget,
   resolveWorkerViewThread,
 } from './orca';
-import type { TranscriptMessageSender } from './messageSender';
+import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import { useOrcaTeam } from './useOrcaTeam';
 import {
   applyStreamingText,
@@ -3183,6 +3183,7 @@ export function App() {
       opts?: {
         syncUrl?: boolean;
         replaceHistory?: boolean;
+        hash?: string;
         buddyId?: string;
         prefetchedData?: Awaited<ReturnType<typeof api.getThreadMessages>>;
         prefetchedModelPatchRev?: number;
@@ -3357,7 +3358,8 @@ export function App() {
         const rememberedTabId = resolveActiveThreadTabId(
           getThreadTabsState(threadTabsRef.current, thread.id),
         );
-        const targetTabId = rememberedTabId !== THREAD_CHAT_TAB_ID ? rememberedTabId : undefined;
+        const targetTabId =
+          rememberedTabId !== THREAD_CHAT_TAB_ID && !opts?.hash ? rememberedTabId : undefined;
         const resolvedNav = targetNav ?? (thread.isBuddyThread ? 'buddy' : 'threads');
         if (resolvedNav === 'buddy') {
           const ownerBuddy =
@@ -3393,6 +3395,7 @@ export function App() {
               ...(targetTabId ? { tabId: targetTabId } : {}),
             },
             opts?.replaceHistory ?? false,
+            opts?.hash ? { hash: opts.hash } : undefined,
           );
         } else {
           navigate(
@@ -3403,6 +3406,7 @@ export function App() {
               ...(targetTabId ? { tabId: targetTabId } : {}),
             },
             opts?.replaceHistory ?? false,
+            opts?.hash ? { hash: opts.hash } : undefined,
           );
         }
       }
@@ -6800,12 +6804,12 @@ export function App() {
   );
 
   const handleOpenThreadById = useCallback(
-    (threadId: string) => {
+    (threadId: string, hash?: string) => {
       const existing = threadById.get(threadId);
       if (existing) {
-        void openThread(existing, existing.isBuddyThread ? 'buddy' : 'threads');
+        void openThread(existing, existing.isBuddyThread ? 'buddy' : 'threads', hash ? { hash } : undefined);
       } else {
-        navigate({ kind: 'threads', statusMode: 'active', threadId });
+        navigate({ kind: 'threads', statusMode: 'active', threadId }, false, hash ? { hash } : undefined);
       }
       if (isMobile) setMobileDrawerOpen(false);
     },
@@ -6815,12 +6819,12 @@ export function App() {
   const senderLeadId = activeThread?.id;
   const orcaWorkers = orcaTeam.workers;
   const resolveSenderTarget = useCallback(
-    (thread: UnifiedThread, sender: TranscriptMessageSender) =>
+    (thread: UnifiedThread, sender: MessageSender) =>
       resolveMessageSenderTarget(thread, sender, thread.id === senderLeadId ? orcaWorkers : []),
     [senderLeadId, orcaWorkers],
   );
   const resolveSenderHome = useCallback(
-    (thread: UnifiedThread, sender: TranscriptMessageSender) =>
+    (thread: UnifiedThread, sender: MessageSender) =>
       resolveMessageSenderHome(thread, resolveSenderTarget(thread, sender), (threadId) =>
         threadById.get(threadId),
       ),
@@ -6828,28 +6832,32 @@ export function App() {
   );
   /** Shows one of `lead`'s Workers in place of the Lead; Back returns to where the user was. */
   const openOrcaWorker = useCallback(
-    (lead: UnifiedThread, workerSessionId: string) => {
+    (lead: UnifiedThread, workerSessionId: string, hash?: string) => {
       if (activeThreadIdRef.current !== lead.id) {
         void openThread(lead, 'threads', { syncUrl: false });
       }
-      navigate({
-        kind: 'threads',
-        statusMode: lead.status === 'archived' ? 'archived' : statusModeRef.current,
-        threadId: lead.id,
-        workerId: workerSessionId,
-      });
+      navigate(
+        {
+          kind: 'threads',
+          statusMode: lead.status === 'archived' ? 'archived' : statusModeRef.current,
+          threadId: lead.id,
+          workerId: workerSessionId,
+        },
+        false,
+        hash ? { hash } : undefined,
+      );
     },
     [navigate, openThread],
   );
   const handleOpenMessageSender = useCallback(
-    (thread: UnifiedThread, sender: TranscriptMessageSender) => {
+    (thread: UnifiedThread, sender: MessageSender) => {
       const target = resolveSenderTarget(thread, sender);
       if (!target) return;
       if (!target.worker) {
-        handleOpenThreadById(target.threadId);
+        handleOpenThreadById(target.threadId, target.hash);
         return;
       }
-      openOrcaWorker(thread, target.worker.sessionId);
+      openOrcaWorker(thread, target.worker.sessionId, target.hash);
     },
     [handleOpenThreadById, openOrcaWorker, resolveSenderTarget],
   );
@@ -8619,7 +8627,7 @@ export function App() {
                     closeTab: displayShortcuts.closeTab,
                   }}
                   leadingControl={sidebarToggleControl}
-                  onBackToLead={() => void openThread(activeThread, 'threads')}
+                  onBackToLead={(hash) => void openThread(activeThread, 'threads', hash ? { hash } : undefined)}
                   onOpenMessageSender={handleOpenMessageSender}
                   onOpenEditWorker={(worker) =>
                     setOrcaModalMode({ kind: 'edit', leadThreadId: activeThread.id, worker })

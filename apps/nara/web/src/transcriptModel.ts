@@ -13,7 +13,7 @@ import {
 } from '@cindy/maker-shared/usage-cost-details';
 import type { MessageAutomationOriginInfo, RawMessage } from './types';
 import { extractMessageAutomationOrigin } from './schedules';
-import { readMessageSender, type TranscriptMessageSender } from './messageSender';
+import { readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import {
   capitalizeFirstLocalized,
   selectPluralCategory,
@@ -191,7 +191,7 @@ export type TranscriptItem =
       files?: TranscriptUserFile[];
       automationOrigin?: MessageAutomationOriginInfo;
       /** Set when an agent sent this row, not the person. */
-      sender?: TranscriptMessageSender;
+      sender?: MessageSender;
     }
   | {
       kind: 'assistant';
@@ -893,7 +893,7 @@ type FlatEvent =
       files?: TranscriptUserFile[];
       automationOrigin?: MessageAutomationOriginInfo;
       /** Set when an agent sent this row, not the person. */
-      sender?: TranscriptMessageSender;
+      sender?: MessageSender;
       timestampMs?: number;
       clock?: TimestampClock;
     }

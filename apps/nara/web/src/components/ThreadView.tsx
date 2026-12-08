@@ -206,7 +206,7 @@ import { ToolMediaStrip } from './DesktopMediaViews';
 import { MessageActionBar } from './MessageActionBar';
 import { SelectionToolbar } from './SelectionToolbar';
 import { AgentMessage } from './AgentMessage';
-import { sameMessageSender, type TranscriptMessageSender } from '../messageSender';
+import { sameMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import type { MessageSenderHome } from '../orca';
 import { ModelPicker } from './ModelPicker';
 import { PermissionPicker } from './PermissionPicker';
@@ -468,7 +468,7 @@ export const TranscriptItemRow = memo(
     onPreviewImage: (target: LightboxImageTarget) => void;
     onOpenFile?: (target: FilePreviewTarget) => void;
     onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
-    onOpenSender?: (sender: TranscriptMessageSender) => void;
+    onOpenSender?: (sender: MessageSender) => void;
     /** Where the files this row names are read, when not where the thread runs. */
     senderHome?: MessageSenderHome;
     onLoadWorkDetails?: (
@@ -1129,10 +1129,10 @@ export function ThreadView({
   onOpenAutomation?: (schedule: UnifiedSchedule) => void;
   onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
   /** Opens the thread of the agent that sent a message into this one. */
-  onOpenMessageSender?: (thread: UnifiedThread, sender: TranscriptMessageSender) => void;
+  onOpenMessageSender?: (thread: UnifiedThread, sender: MessageSender) => void;
   resolveMessageSenderHome?: (
     thread: UnifiedThread,
-    sender: TranscriptMessageSender,
+    sender: MessageSender,
   ) => MessageSenderHome | undefined;
   onScheduleHydrated?: (schedule: UnifiedSchedule) => void;
   buddyId?: string | null;
@@ -3925,7 +3925,7 @@ export function ThreadView({
 
   const onOpenMessageSenderRef = useRef(onOpenMessageSender);
   onOpenMessageSenderRef.current = onOpenMessageSender;
-  const handleOpenSender = useCallback((sender: TranscriptMessageSender) => {
+  const handleOpenSender = useCallback((sender: MessageSender) => {
     onOpenMessageSenderRef.current?.(activeThreadRef.current, sender);
   }, []);
 
