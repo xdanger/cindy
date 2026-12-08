@@ -165,6 +165,18 @@ import {
   OrcaWorkerArchiveKeptError,
   setThreadArchiveStatus,
 } from './orcaWorkerArchive';
+import { createUnarchiveAfterSend } from './unarchiveAfterSend';
+import {
+  checkArchiveBoundSchedule,
+  collectArchiveBoundSchedules,
+  deleteArchiveBoundSchedules,
+  listArchiveScheduleExecutorIds,
+  listArchiveWorkerThreadIds,
+  readArchiveScheduleIndex,
+  keepCurrentWorkerSchedules,
+  readLeadRosterWorkerIds,
+  type ArchiveBoundSchedule,
+} from './archiveBoundSchedules';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import { useOrcaTeam } from './useOrcaTeam';
 import {
@@ -635,6 +647,7 @@ function synthesizeDeepLinkThread(
         ? session.orcaLeadSessionId.trim()
         : null,
     orcaRemoteLead: parseOrcaRemoteLead(session?.orcaRemoteLead),
+    source: typeof session?.source === 'string' && session.source.trim() ? session.source.trim() : null,
     taskMove: parseThreadTaskMove(session?.taskMove),
     sideChatCreatedAt: sideChatCreatedAtOf(session),
     status,
@@ -649,7 +662,7 @@ function synthesizeDeepLinkThread(
 }
 
 export function App() {
-  const { t, locale } = useI18n();
+  const { t, tp, locale } = useI18n();
   const isMac = useMemo(detectIsMac, []);
   const [bootstrapped, setBootstrapped] = useState(false);
   const [auth, setAuth] = useState<AuthState | null>(null);
@@ -7132,7 +7145,9 @@ export function App() {
   );
 
   const handleDeleteSchedule = useCallback(
-    async (schedule: UnifiedSchedule) => {
+    async (
+      schedule: Pick<UnifiedSchedule, 'id' | 'executorId' | 'source' | 'workingDir' | 'projectConfigId'>,
+    ) => {
       await api.deleteSchedule(schedule.id, {
         source: schedule.source,
         workingDir: schedule.workingDir,
@@ -7286,7 +7301,13 @@ export function App() {
 
   type ThreadModalState =
     | { kind: 'delete'; threadId: string; preflight: WorktreeRemovalPreflight }
-    | { kind: 'archive'; threadId: string; preflight: WorktreeRemovalPreflight }
+    | {
+        kind: 'archive';
+        threadId: string;
+        preflight: WorktreeRemovalPreflight;
+        schedules: ArchiveBoundSchedule[];
+        thread: UnifiedThread;
+      }
     | { kind: 'custom-snooze'; threadId: string }
     | { kind: 'tags'; threadId: string }
     | {
@@ -7833,6 +7854,18 @@ export function App() {
     [findLatestThread, runningMovePrompt],
   );
 
+  const scheduleThreadsSyncRef = useRef(scheduleThreadsSync);
+  scheduleThreadsSyncRef.current = scheduleThreadsSync;
+  const [unarchiveAfterSend] = useState(() =>
+    createUnarchiveAfterSend({
+      readThread: (threadId) => findLatestThread(threadId),
+      writeActive: (threadId) => api.archiveThread(threadId, 'active').then(() => undefined),
+      onActive: (threadId) => patchThreadInUiState(threadId, (th) => ({ ...th, status: 'active' })),
+      onSettled: (thread) =>
+        scheduleThreadsSyncRef.current('unarchive-after-send', true, [thread.executorId]),
+    }),
+  );
+
   const executeArchiveThread = useCallback(
     async (
       thread: UnifiedThread,
@@ -7840,6 +7873,10 @@ export function App() {
       opts?: { discardWorktreeChanges?: true },
     ) => {
       const targetId = thread.id;
+      const scope = authScopeKeyRef.current;
+      const sessionGen = authSessionGenRef.current;
+      await unarchiveAfterSend.noteUserArchiveChange(targetId);
+      if (authScopeKeyRef.current !== scope || authSessionGenRef.current !== sessionGen) return false;
       try {
         await setThreadArchiveStatus(thread, nextStatus, opts, api);
       } catch (err) {
@@ -7890,9 +7927,21 @@ export function App() {
       }
       showToast(t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'));
       scheduleThreadsSync('archive-toggle', true, [thread.executorId]);
+      return true;
     },
-    [activeBuddy, leaveActiveThread, patchThreadInUiState, scheduleThreadsSync, showToast, t],
+    [
+      activeBuddy,
+      leaveActiveThread,
+      patchThreadInUiState,
+      scheduleThreadsSync,
+      showToast,
+      t,
+      unarchiveAfterSend,
+    ],
   );
+
+  const scheduleIndexRef = useRef(scheduleIndex);
+  scheduleIndexRef.current = scheduleIndex;
 
   const describeArchiveFailure = useCallback(
     (err: unknown) =>
@@ -7919,14 +7968,50 @@ export function App() {
         showToast(t('threadMenu.archiveRunningBlocked'), 'error');
         return;
       }
+      const scope = authScopeKeyRef.current;
+      const activeLead = activeLeadWorkersRef.current;
+      const readArchiveBindings = async () => {
+        const roster = await readLeadRosterWorkerIds(thread, api.listOrcaWorkers);
+        const workerIds = listArchiveWorkerThreadIds(
+          thread,
+          threadsRef.current,
+          roster,
+          activeLead.leadId === thread.id ? activeLead.workers.map((worker) => worker.id) : [],
+        );
+        const index = await readArchiveScheduleIndex(
+          listArchiveScheduleExecutorIds(thread, workerIds, threadsRef.current),
+          scheduleIndexRef.current,
+          api.listSchedules,
+        );
+        return { workerIds, index, roster };
+      };
       // Only reuse a cached 'dirty' hint; clean/unknown must be queried fresh (Desktop safety invariant).
-      const preflight =
-        preflightHint && isDirtyWorktreePreflight(preflightHint)
-          ? preflightHint
-          : await api.getWorktreeRemovalPreview(thread.id);
-      if (preflight !== 'clean') {
+      const [preflight, bindings] =
+        await Promise.all([
+          preflightHint && isDirtyWorktreePreflight(preflightHint)
+            ? preflightHint
+            : api.getWorktreeRemovalPreview(thread.id),
+          readArchiveBindings(),
+        ]);
+      if (authScopeKeyRef.current !== scope) return;
+      const boundSchedules = collectArchiveBoundSchedules(
+        thread,
+        bindings.workerIds,
+        bindings.index,
+        bindings.roster,
+      );
+      if (preflight !== 'clean' || boundSchedules.length > 0) {
         // The preview is async: never replace a dialog the user opened in the meantime.
-        setThreadModal((prev) => prev ?? { kind: 'archive', threadId: thread.id, preflight });
+        setThreadModal(
+          (prev) =>
+            prev ?? {
+              kind: 'archive',
+              threadId: thread.id,
+              preflight,
+              schedules: boundSchedules,
+              thread,
+            },
+        );
         return;
       }
       try {
@@ -7936,6 +8021,31 @@ export function App() {
       }
     },
     [describeArchiveFailure, executeArchiveThread, showToast, t],
+  );
+
+  const deleteSchedulesAfterArchive = useCallback(
+    async (
+      items: readonly ArchiveBoundSchedule[],
+      scope: string,
+      sessionGen: number,
+      alreadyLeftAlone = 0,
+    ) => {
+      const stillAuthorized = () =>
+        authScopeKeyRef.current === scope && authSessionGenRef.current === sessionGen;
+      const { failed } = await deleteArchiveBoundSchedules(
+        items,
+        handleDeleteSchedule,
+        (item) => checkArchiveBoundSchedule(item, api.getSchedule),
+        stillAuthorized,
+      );
+      const notDeleted = failed.length + alreadyLeftAlone;
+      if (notDeleted === 0 || !stillAuthorized()) return;
+      showToast(
+        tp(notDeleted, 'threadMenu.toast.scheduleDeleteFailedOne', 'threadMenu.toast.scheduleDeleteFailed'),
+        'error',
+      );
+    },
+    [handleDeleteSchedule, showToast, tp],
   );
 
   // Sidebar quick archive: one flow at a time, so a slow worktree preview can never retarget
@@ -9097,7 +9207,30 @@ export function App() {
                 const targetId = activeThread.id;
                 const wasInTurn = inTurnRef.current;
                 const revBeforeSend = liveStreamRevisionRef.current;
+                const threadAtSend = activeThread;
+                const archiveRevisionAtSend = unarchiveAfterSend.revisionOf(targetId);
+                const scopeAtSend = authScopeKeyRef.current;
+                const sessionGenAtSend = authSessionGenRef.current;
+                const sameSession = () =>
+                  authScopeKeyRef.current === scopeAtSend &&
+                  authSessionGenRef.current === sessionGenAtSend;
                 const res = await api.sendMessage(targetId, text, mode, attachments, opts);
+                if (
+                  sameSession() &&
+                  threadAtSend.status === 'archived' &&
+                  statusModeRef.current === 'archived' &&
+                  activeThreadIdRef.current === targetId &&
+                  deepLinkThreadRef.current?.id !== targetId
+                ) {
+                  const pinned = findLatestThread(targetId) ?? threadAtSend;
+                  deepLinkThreadRef.current = pinned;
+                  setDeepLinkThread(pinned);
+                }
+                void unarchiveAfterSend.afterSendAccepted(
+                  threadAtSend,
+                  archiveRevisionAtSend,
+                  sameSession,
+                );
                 const liveEventArrivedDuringSend = liveStreamRevisionRef.current !== revBeforeSend;
                 liveStreamRevisionRef.current += 1;
                 const accepted = res.inputProjection
@@ -9172,10 +9305,10 @@ export function App() {
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'queue-resume', { silent: true }), 600);
               }}
-              onRetryInputError={async () => {
+              onRetryInputError={async (confirmedRecoveryClientId) => {
                 const targetId = activeThread.id;
                 const revBefore = liveStreamRevisionRef.current;
-                const proj = await api.retryThreadInputError(targetId);
+                const proj = await api.retryThreadInputError(targetId, confirmedRecoveryClientId);
                 const liveEventArrived = liveStreamRevisionRef.current !== revBefore;
                 const accepted = proj ? applyInputProjection(targetId, proj) : false;
                 if (accepted && proj && !isQueueEffectivelyPaused(proj) && !proj.error && !inTurnRef.current && !liveEventArrived) {
@@ -9587,7 +9720,9 @@ export function App() {
 
       {/* Thread Action Modals (Delete / Dirty Archive / Custom Snooze / Tags / Share) */}
       {threadModal && (() => {
-        const target = findThreadById(threadModal.threadId);
+        const target =
+          findThreadById(threadModal.threadId) ??
+          (threadModal.kind === 'archive' ? threadModal.thread : null);
         if (!target) return null;
         if (threadModal.kind === 'delete') {
           return (
@@ -9600,18 +9735,40 @@ export function App() {
           );
         }
         if (threadModal.kind === 'archive') {
+          const archiveModal = threadModal;
+          const closeArchiveModal = () =>
+            setThreadModal((prev) => (prev === archiveModal ? null : prev));
           return (
             <ThreadArchiveConfirmModal
               thread={target}
               preflight={threadModal.preflight}
-              onClose={() => setThreadModal(null)}
-              onConfirm={(opts) =>
-                executeArchiveThread(target, 'archived', opts).catch((err: unknown) => {
+              schedules={threadModal.schedules}
+              onClose={closeArchiveModal}
+              onConfirm={async (opts) => {
+                const scope = authScopeKeyRef.current;
+                const sessionGen = authSessionGenRef.current;
+                const { kept: schedulesToDelete, dropped: schedulesLeftAlone } = opts?.deleteSchedules?.length
+                  ? await keepCurrentWorkerSchedules(target, opts.deleteSchedules, api.listOrcaWorkers)
+                  : { kept: [], dropped: [] };
+                if (authScopeKeyRef.current !== scope || authSessionGenRef.current !== sessionGen) return;
+                const archived = await executeArchiveThread(
+                  target,
+                  'archived',
+                  opts?.discardWorktreeChanges ? { discardWorktreeChanges: true } : undefined,
+                ).catch((err: unknown) => {
                   throw err instanceof OrcaWorkerArchiveKeptError
                     ? new Error(describeArchiveFailure(err))
                     : err;
-                })
-              }
+                });
+                if (archived && opts?.deleteSchedules?.length) {
+                  await deleteSchedulesAfterArchive(
+                    schedulesToDelete,
+                    scope,
+                    sessionGen,
+                    schedulesLeftAlone.length,
+                  );
+                }
+              }}
             />
           );
         }
