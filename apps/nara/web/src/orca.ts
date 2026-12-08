@@ -171,17 +171,16 @@ export function attachOrcaWorkers(
     waitingOn: lead.waitingOn,
     pendingInteractionCount: lead.pendingInteractionCount,
   };
-  const attentionWorker = workers.find((w) => w.needsYou) ?? null;
+  const workerNeedsYou = workers.some((w) => w.needsYou);
   return {
     ...lead,
     running: own.running || workers.some((w) => w.running),
-    needsYou: own.needsYou || Boolean(attentionWorker),
-    waitingOn: own.needsYou || attentionWorker ? 'user' : own.waitingOn,
+    needsYou: own.needsYou || workerNeedsYou,
+    waitingOn: own.needsYou || workerNeedsYou ? 'user' : own.waitingOn,
     pendingInteractionCount:
       own.pendingInteractionCount +
       workers.reduce((sum, w) => sum + (w.pendingInteractionCount || 0), 0),
     orcaWorkerCount: workerCount,
-    orcaAttentionWorkerId: attentionWorker ? attentionWorker.sessionId : null,
     orcaWorkers: workers,
     orcaLeadOwn: own,
   };

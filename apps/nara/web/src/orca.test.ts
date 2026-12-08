@@ -147,7 +147,6 @@ describe('Orca collaboration projection and routing helpers', () => {
     expect(projectedLead.pendingInteractionCount).toBe(1);
     // Proxy + real remote session count once (localWorker + boundRemoteWorker = 2, not 3).
     expect(projectedLead.orcaWorkerCount).toBe(2);
-    expect(projectedLead.orcaAttentionWorkerId).toBe('worker-remote');
     // The same two Workers are the Lead's child rows, and the Lead itself is neither running nor waiting.
     expect(projectedLead.orcaWorkers?.map((t) => t.id).sort()).toEqual([
       'dev-a::worker-local',
@@ -385,7 +384,7 @@ describe('Orca collaboration projection and routing helpers', () => {
       lead,
       [makeThread({ id: 'dev-a::s-old', sessionId: 's-old', needsYou: true, pendingInteractionCount: 1 })],
     );
-    expect([projectedLead.needsYou, projectedLead.orcaAttentionWorkerId]).toEqual([true, 's-old']);
+    expect(projectedLead.needsYou).toBe(true);
     const rosterLead = attachOrcaWorkers(
       projectedLead,
       buildRosterWorkerThreads(lead, [running], () => undefined, []),
@@ -395,14 +394,12 @@ describe('Orca collaboration projection and routing helpers', () => {
       needsYou: rosterLead.needsYou,
       waitingOn: rosterLead.waitingOn,
       pendingInteractionCount: rosterLead.pendingInteractionCount,
-      orcaAttentionWorkerId: rosterLead.orcaAttentionWorkerId,
       orcaWorkerCount: rosterLead.orcaWorkerCount,
     }).toEqual({
       running: true,
       needsYou: false,
       waitingOn: 'none',
       pendingInteractionCount: 0,
-      orcaAttentionWorkerId: null,
       orcaWorkerCount: 1,
     });
 

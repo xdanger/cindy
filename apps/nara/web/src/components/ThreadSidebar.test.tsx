@@ -215,9 +215,9 @@ describe('Thread list keyboard navigation', () => {
   });
 
   // Test value:
-  // - Production entry & observable result: `ThreadSidebar` draws a Lead's Workers as rows under it. A Worker row opens that Worker; the Lead row opens the Lead; folding the Lead hides the rows, keeps the fold across reloads, and leaves the Lead standing in for them: it is the selected row while one of its Workers is open, shows their state, and a click goes to the Worker waiting on the user.
-  // - Rule basis: Workers are reached from the thread list (they used to be pills in a panel beside the Lead), and a Worker that needs the user must stay one click away when its rows are folded.
-  // - Coverage gap: no test rendered a Lead with Workers; the jump to the waiting Worker used to live in `App.tsx`.
+  // - Production entry & observable result: `ThreadSidebar` draws a Lead's Workers as rows under it. A Worker row opens that Worker; the Lead row opens the Lead; folding the Lead hides the rows, keeps the fold across reloads, and leaves the Lead standing in for them: it is the selected row while one of its Workers is open, shows their state, and a click still opens the Lead.
+  // - Rule basis: Workers are reached from the thread list (they used to be pills in a panel beside the Lead); the Lead row always opens the Lead, and a waiting Worker is one unfold away.
+  // - Coverage gap: a folded Lead with a waiting Worker used to open that Worker instead of the Lead.
   // - Minimal failing input: a Lead whose second Worker has `needsYou`, folded, then clicked.
   // - Tier: unit
   it('lists a Lead\'s Workers under it, and a folded Lead stands in for them', () => {
@@ -234,7 +234,6 @@ describe('Thread list keyboard navigation', () => {
       orcaRole: 'lead',
       needsYou: true,
       orcaLeadOwn: { running: false, needsYou: false, waitingOn: 'none', pendingInteractionCount: 0 },
-      orcaAttentionWorkerId: 'w-2',
       orcaWorkers: [idle, waiting],
     });
     const onSelectWorker = vi.fn();
@@ -279,9 +278,9 @@ describe('Thread list keyboard navigation', () => {
     expect(localStorage.getItem('nara_orca_collapsed_leads')).toBe('["lead"]');
 
     act(() => foldedLead.click());
-    expect(onSelectWorker).toHaveBeenLastCalledWith(lead, waiting);
-    expect(onSelectWorker).toHaveBeenCalledTimes(2);
-    expect(onSelectThread).toHaveBeenCalledTimes(1);
+    expect(onSelectThread).toHaveBeenLastCalledWith(lead);
+    expect(onSelectThread).toHaveBeenCalledTimes(2);
+    expect(onSelectWorker).toHaveBeenCalledTimes(1);
   });
 
   it('moves from group headers and search input into adjacent thread rows without jumping backward at boundaries', () => {
