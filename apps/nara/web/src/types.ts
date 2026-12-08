@@ -128,6 +128,13 @@ export interface OrcaRemoteLeadInfo {
   releasedAt?: number | null;
 }
 
+export interface ThreadTaskMove {
+  state: 'moving' | 'moved';
+  deviceId: string;
+  deviceName: string | null;
+  sessionId: string;
+}
+
 export interface OrcaEnableTeamOptions {
   workerAgent: 'claude-code' | 'codex' | 'pi' | 'acp';
   role: string;
@@ -214,6 +221,7 @@ export interface UnifiedThread {
   orcaRole?: string | null;
   orcaLeadSessionId?: string | null;
   orcaRemoteLead?: OrcaRemoteLeadInfo | null;
+  taskMove?: ThreadTaskMove | null;
   /** Derived sidebar projection: count of active workers bound to this Lead. */
   orcaWorkerCount?: number;
   /** Derived sidebar projection: worker sessionId/key needing attention under this Lead. */

@@ -13,6 +13,7 @@ import type {
   RunnerDevice,
   RunnerProjectOption,
   RunnerSyncError,
+  ThreadTaskMove,
   ThreadWaitingOn,
   ThreadsResponse,
   UnifiedThread,
@@ -34,6 +35,7 @@ import {
 } from './projectNaming';
 import type { CachedRunnerAliases } from './localCache';
 import { sortThreadsByRecency } from '../threadFilters';
+import { parseThreadTaskMove } from '../taskMoveRecord';
 
 export { collapseWorktreeDir, extractProjectBasename as extractProjectName };
 
@@ -251,6 +253,7 @@ interface LiveSessionFieldPatch {
   orcaRole?: string | null;
   orcaLeadSessionId?: string | null;
   orcaRemoteLead?: OrcaRemoteLeadInfo | null;
+  taskMove?: ThreadTaskMove | null;
 }
 
 interface LiveSessionPatch {
@@ -859,6 +862,9 @@ export class BrowserThreadAggregator {
         if ('orcaRemoteLead' in patch) {
           pushedFields.orcaRemoteLead = parseOrcaRemoteLead(patch.orcaRemoteLead);
         }
+        if ('taskMove' in patch) {
+          pushedFields.taskMove = parseThreadTaskMove(patch.taskMove);
+        }
       }
       const hasPushedFields = Object.keys(pushedFields).length > 0;
       if (patchStatus !== null || activityTs > 0 || hasPushedFields) {
@@ -1084,6 +1090,11 @@ export class BrowserThreadAggregator {
         }
         if ('orcaRemoteLead' in patch) {
           thread.orcaRemoteLead = parseOrcaRemoteLead(patch.orcaRemoteLead);
+          this.liveTouchedThreads.add(key);
+          changed = true;
+        }
+        if ('taskMove' in patch) {
+          thread.taskMove = parseThreadTaskMove(patch.taskMove);
           this.liveTouchedThreads.add(key);
           changed = true;
         }
@@ -2213,6 +2224,10 @@ export class BrowserThreadAggregator {
                   : 'orcaRemoteLead' in row
                     ? parseOrcaRemoteLead(row.orcaRemoteLead)
                     : (prev?.orcaRemoteLead ?? null),
+              taskMove:
+                patchedFields && patchedFields.taskMove !== undefined
+                  ? patchedFields.taskMove
+                  : parseThreadTaskMove(row.taskMove),
               sideChatPromoted: row.sideChatPromoted === true,
               ...(automationThread ? { isAutomationThread: true } : {}),
               status:

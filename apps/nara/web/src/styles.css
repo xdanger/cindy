@@ -6975,7 +6975,8 @@ a.nara-pr-pop-check:focus-visible {
 }
 
 .nara-composer-outer.is-hidden-by-interaction,
-.nara-composer-box.is-hidden-by-interaction {
+.nara-composer-box.is-hidden-by-interaction,
+.nara-composer-box.is-task-moved {
   display: none;
 }
 
@@ -7004,6 +7005,101 @@ a.nara-pr-pop-check:focus-visible {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.nara-task-move-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 20px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-subtle);
+  color: var(--nara-fg-muted);
+  font-size: 0.8125rem;
+}
+
+.nara-task-move-notice-icon {
+  flex-shrink: 0;
+}
+
+.nara-task-move-notice.is-moving .nara-task-move-notice-icon {
+  animation: nara-task-move-breathe 2.4s ease-in-out infinite;
+}
+
+.nara-task-move-notice-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nara-task-move-notice-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  color: var(--nara-fg-muted);
+  transition: color 120ms ease;
+}
+
+.nara-task-move-notice-link:hover,
+.nara-task-move-notice-link:focus-visible {
+  color: var(--nara-fg);
+}
+
+@keyframes nara-task-move-breathe {
+  0%, 100% { opacity: 0.45; transform: translateY(0); }
+  50% { opacity: 1; transform: translateY(-1px); }
+}
+
+.nara-task-move-divider {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin: 8px 0;
+  user-select: none;
+}
+
+.nara-task-move-divider-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+}
+
+.nara-task-move-divider-pill::before,
+.nara-task-move-divider-pill::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--nara-border);
+}
+
+.nara-task-move-divider-pill > span {
+  max-width: 78%;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.nara-task-move-divider-note {
+  max-width: 78%;
+  text-align: center;
+  color: var(--nara-fg-muted);
+  font-size: 0.71875rem;
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-task-move-notice.is-moving .nara-task-move-notice-icon {
+    animation: none;
+  }
 }
 
 .nara-input-queue-strip {
