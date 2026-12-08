@@ -283,6 +283,17 @@ describe('modelQuota', () => {
     expect(modelQuota(accounts, sonnet, NOW)).toMatchObject({ remaining: 0, resetsAtMs: NOW + 2 * HOUR });
   });
 
+  it('does not wait on a window that still has a sliver left', () => {
+    const accounts = pooled(claude, [
+      claudeMember('work', {
+        fiveHour: { utilization: 100, resetsAt: sec(NOW + HOUR) },
+        sevenDay: { utilization: 99.6, resetsAt: sec(NOW + 3 * DAY) },
+      }),
+    ]);
+
+    expect(modelQuota(accounts, sonnet, NOW)).toMatchObject({ remaining: 0, resetsAtMs: NOW + HOUR });
+  });
+
   it('treats the claimed window as spent while the account is on overage', () => {
     const accounts = pooled(claude, [
       claudeMember('work', {

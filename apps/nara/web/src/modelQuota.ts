@@ -92,7 +92,7 @@ function usageForModel(
 
 function memberResetMs(member: WeightedQuotaMemberResult): number | null {
   if (member.usableNowPercent > 0) return member.mainWindow?.resetsAtMs ?? null;
-  const spent = (member.levelWindows ?? []).filter((window) => Math.round(window.remainingPercent) <= 0);
+  const spent = (member.levelWindows ?? []).filter((window) => window.remainingPercent <= 0);
   if (spent.length === 0) return member.shortWindow?.resetsAtMs ?? member.mainWindow?.resetsAtMs ?? null;
   if (spent.some((window) => window.resetsAtMs === null)) return null;
   return Math.max(...spent.map((window) => window.resetsAtMs!));
