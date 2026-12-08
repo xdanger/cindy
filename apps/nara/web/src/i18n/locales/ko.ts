@@ -249,6 +249,8 @@ const ko: MessageCatalog = {
   'filePreview.lineCountOne': '1줄',
   'filePreview.lineCount': '{count}줄',
   'filePreview.wrapLines': '줄 바꿈',
+  'settingsLink.unavailable': '해당 컴퓨터에서 설정을 열 수 없습니다',
+  'settingsLink.opened': '해당 컴퓨터에서 설정을 열었습니다',
   'filePreview.outline': '개요',
   'filePreview.rowsShown': '전체 {total}행 중 처음 {shown}행',
   'filePreview.columnsShown': '전체 {total}열 중 처음 {shown}열',

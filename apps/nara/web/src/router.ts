@@ -307,8 +307,15 @@ export function resolveInternalNaraLink(
 
 export type NaraRoute =
   | { kind: 'root' }
-  | { kind: 'buddy'; buddyId: string; threadId?: string; tabId?: string; workerId?: string }
-  | { kind: 'threads'; statusMode: 'active' | 'archived'; threadId?: string; tabId?: string; workerId?: string }
+  | { kind: 'buddy'; buddyId: string; threadId?: string; tabId?: string; line?: number; workerId?: string }
+  | {
+      kind: 'threads';
+      statusMode: 'active' | 'archived';
+      threadId?: string;
+      tabId?: string;
+      line?: number;
+      workerId?: string;
+    }
   | { kind: 'automations'; scheduleId?: string }
   /** `projectId` is `<executorId>::<project slug>`; see `projectSlug` in `projects.ts`. */
   | { kind: 'projects'; projectId?: string }
@@ -363,6 +370,11 @@ function parseTabQuery(params: URLSearchParams): string | undefined {
   const raw = params.get('tab')?.trim();
   if (!raw || raw === THREAD_CHAT_TAB_ID) return undefined;
   return raw;
+}
+
+function parseFileLineQuery(params: URLSearchParams, tabId: string | undefined): number | undefined {
+  const raw = params.get('line')?.trim();
+  return tabId?.startsWith('file:') && raw && /^[1-9]\d{0,6}$/.test(raw) ? Number(raw) : undefined;
 }
 
 function parseWorkerQuery(params: URLSearchParams): string | undefined {
@@ -422,6 +434,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
   if (head === 'buddies' || head === 'buddy') {
     const params = new URLSearchParams(search);
     const tabId = parseTabQuery(params);
+    const line = parseFileLineQuery(params, tabId);
     const workerId = parseWorkerQuery(params);
     const rest = segments.slice(1);
     if (rest.length === 0) {
@@ -434,6 +447,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
           buddyId: BUILTIN_CINDY_BUDDY_ID,
           threadId: makeThreadKey(rest[2], rest[3]),
           ...(tabId ? { tabId } : {}),
+          ...(line !== undefined ? { line } : {}),
           ...(workerId ? { workerId } : {}),
         };
       }
@@ -447,6 +461,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
           buddyId,
           threadId: makeThreadKey(rest[3], rest[4]),
           ...(tabId ? { tabId } : {}),
+          ...(line !== undefined ? { line } : {}),
           ...(workerId ? { workerId } : {}),
         };
       }
@@ -462,6 +477,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     const params = new URLSearchParams(search);
     const archivedFromQuery = params.get('archived') === '1' || params.get('status') === 'archived';
     const tabId = parseTabQuery(params);
+    const line = parseFileLineQuery(params, tabId);
     const workerId = parseWorkerQuery(params);
     const rest = segments.slice(1);
     if (rest.length === 0) {
@@ -476,6 +492,7 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
         statusMode: archivedFromQuery ? 'archived' : 'active',
         threadId: makeThreadKey(rest[0], rest[1]),
         ...(tabId ? { tabId } : {}),
+        ...(line !== undefined ? { line } : {}),
         ...(workerId ? { workerId } : {}),
       };
     }
@@ -564,6 +581,9 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
           const normalizedTab = route.tabId?.trim();
           if (normalizedTab && normalizedTab !== THREAD_CHAT_TAB_ID) {
             outParams.set('tab', normalizedTab);
+            if (route.line !== undefined && normalizedTab.startsWith('file:')) {
+              outParams.set('line', String(route.line));
+            }
           }
           const normalizedWorker = route.workerId?.trim();
           if (normalizedWorker) {
@@ -586,6 +606,9 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
           const normalizedTab = route.tabId?.trim();
           if (normalizedTab && normalizedTab !== THREAD_CHAT_TAB_ID) {
             outParams.set('tab', normalizedTab);
+            if (route.line !== undefined && normalizedTab.startsWith('file:')) {
+              outParams.set('line', String(route.line));
+            }
           }
           const normalizedWorker = route.workerId?.trim();
           if (normalizedWorker) {
@@ -647,6 +670,7 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
         a.buddyId === b.buddyId &&
         (a.threadId ?? null) === (b.threadId ?? null) &&
         (a.tabId ?? null) === (b.tabId ?? null) &&
+        (a.line ?? null) === (b.line ?? null) &&
         (a.workerId ?? null) === (b.workerId ?? null)
       );
     case 'threads':
@@ -655,6 +679,7 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
         a.statusMode === b.statusMode &&
         (a.threadId ?? null) === (b.threadId ?? null) &&
         (a.tabId ?? null) === (b.tabId ?? null) &&
+        (a.line ?? null) === (b.line ?? null) &&
         (a.workerId ?? null) === (b.workerId ?? null)
       );
     case 'automations':

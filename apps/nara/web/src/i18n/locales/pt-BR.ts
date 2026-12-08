@@ -249,6 +249,8 @@ const ptBR: MessageCatalog = {
   'filePreview.lineCountOne': '1 linha',
   'filePreview.lineCount': '{count} linhas',
   'filePreview.wrapLines': 'Quebrar linhas',
+  'settingsLink.unavailable': 'Não foi possível abrir as configurações nesse computador',
+  'settingsLink.opened': 'Configurações abertas nesse computador',
   'filePreview.outline': 'Sumário',
   'filePreview.rowsShown': 'Primeiras {shown} de {total} linhas',
   'filePreview.columnsShown': 'Primeiras {shown} de {total} colunas',

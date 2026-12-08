@@ -249,6 +249,8 @@ const zhHansLzh: MessageCatalog = {
   'filePreview.lineCountOne': '一行',
   'filePreview.lineCount': '凡 {count} 行',
   'filePreview.wrapLines': '长句折行',
+  'settingsLink.unavailable': '彼机规制未能开启',
+  'settingsLink.opened': '已于彼机开启规制',
   'filePreview.outline': '纲目',
   'filePreview.rowsShown': '示其前 {shown} 行，凡 {total} 行',
   'filePreview.columnsShown': '示其前 {shown} 列，凡 {total} 列',

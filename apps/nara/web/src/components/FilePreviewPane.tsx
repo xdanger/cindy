@@ -157,6 +157,7 @@ const SourceChunk = memo(function SourceChunk({
   tokens,
   parked,
   parkedHeight,
+  target,
 }: {
   index: number;
   lines: readonly string[];
@@ -167,6 +168,7 @@ const SourceChunk = memo(function SourceChunk({
   parked: boolean;
   /** The height the chunk had when it was last drawn, if it has been. */
   parkedHeight: number | undefined;
+  target?: number;
 }) {
   if (parked) {
     return (
@@ -186,7 +188,7 @@ const SourceChunk = memo(function SourceChunk({
     rows.push(
       <div
         key={i}
-        className="nara-src-line"
+        className={i === target ? 'nara-src-line is-target' : 'nara-src-line'}
         // Line numbers are counted in CSS. Each chunk restarts the count at its own first line,
         // so one left undrawn off screen does not renumber the lines after it.
         style={i === start ? { counterReset: `nara-src-line ${start}` } : undefined}
@@ -209,8 +211,20 @@ const FIRST_CHUNK_ONLY: ReadonlySet<number> = new Set([0]);
  * Chunks off screen are not painted until scrolled to, and in a very long file are not in the page
  * at all, so a long file opens as fast as a short one.
  */
-function FileSourceView({ text, language, wrap }: { text: string; language: string | null; wrap: boolean }) {
+function FileSourceView({
+  text,
+  language,
+  wrap,
+  targetLine,
+}: {
+  text: string;
+  language: string | null;
+  wrap: boolean;
+  targetLine?: number;
+}) {
   const lines = useMemo(() => splitSourceLines(text), [text]);
+  const target = targetLine !== undefined && targetLine <= lines.length ? targetLine - 1 : undefined;
+  const targetChunk = target === undefined ? undefined : Math.floor(target / SOURCE_CHUNK_LINES);
   const [colored, setColored] = useState<{ lines: readonly string[]; chunks: readonly (SourceLine[] | undefined)[] }>({
     lines,
     chunks: [],
@@ -295,7 +309,7 @@ function FileSourceView({ text, language, wrap }: { text: string; language: stri
       style={{ ['--nara-src-digits' as string]: gutterDigits }}
     >
       {Array.from({ length: chunkCount }, (_, index) => {
-        const parked = virtual && !nearChunks.has(index);
+        const parked = virtual && !nearChunks.has(index) && index !== targetChunk;
         return (
           <SourceChunk
             key={index}
@@ -306,6 +320,7 @@ function FileSourceView({ text, language, wrap }: { text: string; language: stri
             tokens={parked ? undefined : chunks[index]}
             parked={parked}
             parkedHeight={parked ? heightsRef.current.byChunk.get(index) : undefined}
+            target={index === targetChunk ? target : undefined}
           />
         );
       })}
@@ -554,6 +569,7 @@ export function FilePreviewPane({
   agentRunning = false,
   onClose,
   closeBtnRef,
+  lineRequest,
 }: {
   target: FilePreviewTarget;
   mediaContext: MarkdownMediaContext;
@@ -564,6 +580,7 @@ export function FilePreviewPane({
   /** Set where the pane can be dismissed: adds the close control and answers Escape from a page. */
   onClose?: () => void;
   closeBtnRef?: RefObject<HTMLButtonElement | null>;
+  lineRequest?: string;
 }) {
   const { t, tp, locale } = useI18n();
   const { executorId, executorOnline } = mediaContext;
@@ -588,7 +605,18 @@ export function FilePreviewPane({
   );
   const loadRef = useRef(load);
   loadRef.current = load;
-  const [showSource, setShowSource] = useState(false);
+  const [sourceChoice, setShowSource] = useState<boolean | null>(null);
+  const [request, setRequest] = useState({ line: target.line, key: lineRequest });
+  const requestedLine = request.line;
+  const showSource = sourceChoice ?? requestedLine !== undefined;
+  const pendingLineRef = useRef(target.line);
+  const landedJumpRef = useRef<{ load: LoadState; scrollTop: number } | null>(null);
+  if (request.line !== target.line || request.key !== lineRequest) {
+    setRequest({ line: target.line, key: lineRequest });
+    pendingLineRef.current = target.line;
+    landedJumpRef.current = null;
+    if (target.line !== undefined) setShowSource(null);
+  }
   const [wrapChoice, setWrapChoice] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -616,6 +644,12 @@ export function FilePreviewPane({
    * read that fails in passing leaves it alone: the reader keeps the text they have. A file the
    * device says is gone, withheld or now too large is no longer shown as if it were still there.
    */
+  const settleLineRequest = useCallback(() => {
+    if (pendingLineRef.current === undefined || readingRef.current || !visibleRef.current) return;
+    if (loadRef.current.phase !== 'text') return;
+    if (!bodyRef.current?.querySelector('.nara-src-line.is-target')) pendingLineRef.current = undefined;
+  }, []);
+
   const read = useCallback(
     (quiet: boolean) => {
       controllerRef.current?.abort();
@@ -642,6 +676,9 @@ export function FilePreviewPane({
             landed(null);
             return;
           }
+          const current = loadRef.current;
+          const unchanged =
+            pendingLineRef.current !== undefined && current.phase === 'text' && sameBytes(current.bytes, content.bytes);
           setLoad((prev) =>
             prev.phase === 'text' && sameBytes(prev.bytes, content.bytes)
               ? prev
@@ -649,6 +686,7 @@ export function FilePreviewPane({
           );
           if (forChange) setMediaRevision((revision) => revision + 1);
           landed(true);
+          if (unchanged) settleLineRequest();
         },
         (error: unknown) => {
           if (controller.signal.aborted) return;
@@ -656,10 +694,11 @@ export function FilePreviewPane({
           const keepsText = quiet && !oversize && !(error instanceof FilePreviewGoneError);
           if (!keepsText) setLoad({ phase: 'unavailable', reason: oversize ? 'oversize' : 'failed' });
           landed(keepsText);
+          if (keepsText) settleLineRequest();
         },
       );
     },
-    [executorId, target.fetchUrl, maxBytes],
+    [executorId, target.fetchUrl, maxBytes, settleLineRequest],
   );
 
   /**
@@ -708,6 +747,10 @@ export function FilePreviewPane({
   }, [visible, agentRunning, executorOnline, refresh]);
 
   useEffect(() => {
+    settleLineRequest();
+  });
+
+  useEffect(() => {
     if (!copied) return;
     const timer = window.setTimeout(() => setCopied(false), 1600);
     return () => window.clearTimeout(timer);
@@ -719,6 +762,25 @@ export function FilePreviewPane({
     const body = bodyRef.current;
     if (active && body && scrollTopRef.current > 0) body.scrollTop = scrollTopRef.current;
   }, [active]);
+
+  useLayoutEffect(() => {
+    const current = loadRef.current;
+    const landed = landedJumpRef.current;
+    const body = bodyRef.current;
+    const followUp =
+      pendingLineRef.current === undefined &&
+      landed !== null &&
+      landed.load !== current &&
+      body?.scrollTop === landed.scrollTop;
+    if (pendingLineRef.current === undefined && !followUp) return;
+    if (!active || current.phase !== 'text') return;
+    const row = body?.querySelector('.nara-src-line.is-target');
+    if (!body || !row) return;
+    pendingLineRef.current = undefined;
+    body.scrollTop += row.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientHeight / 3;
+    scrollTopRef.current = body.scrollTop;
+    landedJumpRef.current = followUp ? null : { load: current, scrollTop: body.scrollTop };
+  });
 
   // Links and images inside the document are relative to its own folder, not the task folder.
   // Each open gets its own image cache scope, renewed whenever the files may have changed.
@@ -761,8 +823,11 @@ export function FilePreviewPane({
   const canRender = text !== null && rendering !== null && (isHtml || withinRenderLimit);
   const canShowSource = text !== null && (!isHtml || withinRenderLimit);
   const canToggleSource = canRender && canShowSource;
-  const rendered = canRender && (!showSource || !canShowSource) ? rendering : null;
-  const showingSource = text !== null && rendered === null;
+  const sourceOutOfReach =
+    isHtml && sourceChoice === null && requestedLine !== undefined && text !== null && !canShowSource;
+  const rendered = !sourceOutOfReach && canRender && (!showSource || !canShowSource) ? rendering : null;
+  const showingSource = text !== null && rendered === null && !sourceOutOfReach;
+  const shown: LoadState = sourceOutOfReach ? { phase: 'unavailable', reason: 'oversize' } : load;
   const language = useMemo(
     () => (showingSource && text !== null ? languageForFile(target.fileName, text) : null),
     [showingSource, text, target.fileName],
@@ -832,13 +897,13 @@ export function FilePreviewPane({
   );
 
   const unavailableText =
-    load.phase !== 'unavailable'
+    shown.phase !== 'unavailable'
       ? ''
-      : load.reason === 'offline'
+      : shown.reason === 'offline'
         ? t('composer.attachOffline')
-        : load.reason === 'oversize'
+        : shown.reason === 'oversize'
           ? t('filePreview.tooLarge')
-          : load.reason === 'binary'
+          : shown.reason === 'binary'
             ? t('filePreview.notText')
             : t('filePreview.loadFailed');
   const copyLabel = copied ? t('codeBlock.copied') : t('codeBlock.copy');
@@ -951,7 +1016,7 @@ export function FilePreviewPane({
         </div>
       </div>
 
-      {load.phase === 'loading' ? (
+      {shown.phase === 'loading' ? (
         <div className="nara-file-preview-status is-loading" role="status" aria-busy="true">
           <div className="nara-fp-skeleton" aria-hidden="true">
             {[62, 88, 74, 40, 0, 81, 56, 93, 68, 30].map((width, index) => (
@@ -959,14 +1024,14 @@ export function FilePreviewPane({
             ))}
           </div>
         </div>
-      ) : load.phase === 'unavailable' ? (
+      ) : shown.phase === 'unavailable' ? (
         <div className="nara-file-preview-status" role="status">
           <span className="nara-fp-empty-glyph" aria-hidden="true">
             <FileGlyph fileName={target.fileName} size={26} />
           </span>
           <span className="nara-fp-empty-name">{target.fileName}</span>
           <span className="nara-fp-empty-reason">{unavailableText}</span>
-          {load.reason !== 'offline' && (
+          {shown.reason !== 'offline' && (
             <button
               type="button"
               className="nara-btn-secondary nara-fp-download-btn"
@@ -1011,14 +1076,14 @@ export function FilePreviewPane({
           {rendered === 'markdown' ? (
             <div className="nara-fp-doc">
               <div ref={articleRef} className="nara-fp-article">
-                <MarkdownProse text={load.text} mediaContext={documentContext} />
+                <MarkdownProse text={shown.text} mediaContext={documentContext} />
               </div>
-              <DocumentOutline scrollerRef={bodyRef} articleRef={articleRef} text={load.text} />
+              <DocumentOutline scrollerRef={bodyRef} articleRef={articleRef} text={shown.text} />
             </div>
           ) : rendered === 'table' ? (
-            <FileTableView text={load.text} delimiter={delimiter!} />
+            <FileTableView text={shown.text} delimiter={delimiter!} />
           ) : (
-            <FileSourceView text={load.text} language={language} wrap={wrap} />
+            <FileSourceView text={shown.text} language={language} wrap={wrap} targetLine={requestedLine} />
           )}
         </div>
       )}
@@ -1060,6 +1125,7 @@ export function FileTabPreview({
       mediaContext={mediaContext}
       active={active}
       agentRunning={agentRunning}
+      lineRequest={tab.params?.opened}
     />
   );
 }

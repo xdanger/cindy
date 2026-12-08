@@ -172,6 +172,11 @@ import {
   type HostProjectAliasesSnapshot,
 } from '@cindy/maker-shared/project-alias-sync';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
+import {
+  SETTINGS_NAVIGATE_CHANNEL,
+  parseSettingsNavigationTarget,
+  type SettingsNavigationTarget,
+} from '@cindy/maker-shared/settings-navigation';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
   applyTurnCostPatchToMessages,
@@ -3638,6 +3643,11 @@ export class BrowserNaraRuntime {
         return this.remoteDesktopRequest(args[0] as string, args[1] as RemoteDesktopRequest);
       case 'remoteDesktopIce':
         return this.remoteDesktopIce(args[0] as string);
+      case 'navigateDeviceSettings': {
+        const target = parseSettingsNavigationTarget(args[0]);
+        if (!target) throw new Error('Invalid settings target');
+        return this.navigateDeviceSettings(target);
+      }
       case 'listSchedules':
         return this.listSchedules(
           args[0] as boolean | undefined,
@@ -9852,6 +9862,12 @@ export class BrowserNaraRuntime {
   async remoteDesktopIce(deviceId: string): Promise<DesktopVideoIceConfig> {
     return this.runOrProxy('remoteDesktopIce', [deviceId], () =>
       this.controller.loadRemoteDesktopIce(deviceId),
+    );
+  }
+
+  async navigateDeviceSettings(target: SettingsNavigationTarget): Promise<unknown> {
+    return this.runOrProxy('navigateDeviceSettings', [target], () =>
+      this.controller.invoke(target.deviceId, SETTINGS_NAVIGATE_CHANNEL, [target]),
     );
   }
 

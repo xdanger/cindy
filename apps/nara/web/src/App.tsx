@@ -338,6 +338,8 @@ import {
   type ThreadFeatureTab,
   type ThreadTabsMap,
 } from './threadTabs';
+import { fileTabLine, withFileTabLine, withRememberedFileLine } from './filePreview';
+import { ArchivedThreadLookupContext } from './messageLinks';
 import {
   SEND_MODE_STORAGE_KEY,
   detectIsMac,
@@ -1343,7 +1345,12 @@ export function App() {
   );
 
   const navigate = useCallback(
-    (next: NaraRoute, replace = false, opts?: { preserveHash?: boolean; hash?: string }) => {
+    (
+      requested: NaraRoute,
+      replace = false,
+      opts?: { preserveHash?: boolean; hash?: string; exactLine?: boolean },
+    ) => {
+      const next = opts?.exactLine ? requested : withRememberedFileLine(requested, threadTabsRef.current);
       const prevRoute = routeRef.current;
       routeRef.current = next;
       let effectiveReplace = replace;
@@ -5880,7 +5887,7 @@ export function App() {
       navigate(resolveDefaultHomeRoute(statusModeRef.current), true);
       return;
     }
-    const reconcileUrlTabForResolvedThread = (threadId: string, urlTabId?: string) => {
+    const reconcileUrlTabForResolvedThread = (threadId: string, urlTabId?: string, urlLine?: number) => {
       const existing = getThreadTabsState(threadTabsRef.current, threadId);
       if (!urlTabId) {
         if (existing.tabs.length > 0 && existing.activeTabId !== THREAD_CHAT_TAB_ID) {
@@ -5890,8 +5897,13 @@ export function App() {
         }
         return;
       }
-      if (existing.tabs.some((t) => t.id === urlTabId)) {
-        if (existing.activeTabId !== urlTabId) {
+      const urlTab = existing.tabs.find((t) => t.id === urlTabId);
+      if (urlTab) {
+        if (fileTabLine(urlTab) !== urlLine) {
+          updateThreadTabs(threadId, (prev) =>
+            openThreadFeatureTab(prev, threadId, withFileTabLine(urlTab, urlLine)),
+          );
+        } else if (existing.activeTabId !== urlTabId) {
           updateThreadTabs(threadId, (prev) => selectThreadTab(prev, threadId, urlTabId));
         }
       } else {
@@ -5918,7 +5930,7 @@ export function App() {
         setDeepLinkThread(cachedInOtherSnapshot);
         const cur = routeRef.current;
         if (cur.kind === navKind && cur.threadId === targetId) {
-          reconcileUrlTabForResolvedThread(targetId, cur.tabId);
+          reconcileUrlTabForResolvedThread(targetId, cur.tabId, cur.line);
         }
         void openThread(cachedInOtherSnapshot, navKind, { syncUrl: false });
         return;
@@ -5948,7 +5960,7 @@ export function App() {
                     readStartedAtRev: startModelPatchRev,
                   });
                 }
-                reconcileUrlTabForResolvedThread(targetId, cur.tabId);
+                reconcileUrlTabForResolvedThread(targetId, cur.tabId, cur.line);
                 void openThread(deepLinkThreadRef.current ?? synth, navKind, { syncUrl: false });
                 return;
               }
@@ -5999,7 +6011,7 @@ export function App() {
           deepLinkFailedKeyRef.current.delete(targetId);
           if (navKind === 'buddy') synth.isBuddyThread = true;
           setDeepLinkThread(synth);
-          reconcileUrlTabForResolvedThread(targetId, cur.tabId);
+          reconcileUrlTabForResolvedThread(targetId, cur.tabId, cur.line);
           void openThread(synth, navKind, {
             syncUrl: false,
             prefetchedData: data,
@@ -6039,7 +6051,7 @@ export function App() {
           const found = threadById.get(workspace.threadId);
           if (found) {
             deepLinkFailedKeyRef.current.delete(workspace.threadId);
-            reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId);
+            reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId, workspace.line);
             void openThread(found, 'buddy', { syncUrl: false });
           } else {
             if (activeThreadIdRef.current !== null) {
@@ -6049,7 +6061,7 @@ export function App() {
             tryHydrateDeepLink(workspace.threadId, 'buddy');
           }
         } else {
-          reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId);
+          reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId, workspace.line);
         }
       } else if (targetBuddy) {
         const primary = pickPrimaryThreadForBuddy(threads, targetBuddy) ?? buildBuddyCanonicalStub(targetBuddy);
@@ -6099,13 +6111,13 @@ export function App() {
         return;
       }
       if (activeThreadIdRef.current === workspace.threadId) {
-        reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId);
+        reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId, workspace.line);
         return;
       }
       const found = threadById.get(workspace.threadId);
       if (found) {
         deepLinkFailedKeyRef.current.delete(workspace.threadId);
-        reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId);
+        reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId, workspace.line);
         void openThread(found, 'threads', { syncUrl: false });
       } else {
         if (activeThreadIdRef.current !== null) {
@@ -7523,6 +7535,18 @@ export function App() {
     [buildUrlForThread],
   );
 
+  const isKnownArchivedThread = useMemo(() => {
+    let cachedArchived: Set<string> | null = null;
+    return (threadId: string) => {
+      const known = threadById.get(threadId);
+      if (known) return known.status === 'archived';
+      cachedArchived ??= new Set(
+        (api.getCachedThreads('archived')?.threads ?? []).filter((t) => t.status === 'archived').map((t) => t.id),
+      );
+      return cachedArchived.has(threadId);
+    };
+  }, [threadById]);
+
   const handleNavigateInternalLink = useCallback(
     (target: InternalNaraLink) => {
       fragmentScrollCleanupRef.current?.();
@@ -7535,12 +7559,25 @@ export function App() {
       setNewThreadWorkingDir(null);
       setMobileDrawerOpen(shouldAutoOpenMobileDrawer(target.route));
       setThreadModal(null);
-      navigate(target.route, false, { hash: target.hash });
+      const routed = target.route;
+      if ((routed.kind === 'threads' || routed.kind === 'buddy') && routed.threadId && routed.line !== undefined) {
+        const tab = getThreadTabsState(threadTabsRef.current, routed.threadId).tabs.find((t) => t.id === routed.tabId);
+        if (tab) {
+          const reopened = withFileTabLine(tab, routed.line);
+          updateThreadTabs(routed.threadId, (prev) =>
+            openThreadFeatureTab(prev, routed.threadId!, {
+              ...reopened,
+              params: { ...reopened.params, opened: String(Date.now()) },
+            }),
+          );
+        }
+      }
+      navigate(routed, false, { hash: target.hash, exactLine: true });
       if (target.hash && !target.hash.startsWith('#msg=')) {
         fragmentScrollCleanupRef.current = scrollToDomFragment(target.hash);
       }
     },
-    [navigate],
+    [navigate, updateThreadTabs],
   );
 
   const handleCopyShareInvite = useCallback(
@@ -8746,6 +8783,7 @@ export function App() {
 
   return (
     <NaraLinkNavigationProvider onNavigate={handleNavigateInternalLink}>
+    <ArchivedThreadLookupContext.Provider value={isKnownArchivedThread}>
     <ExecutorPresenceContext.Provider value={resolvePresence}>
     <div
       className={`nara-shell ${isMobile ? 'is-mobile' : 'is-desktop'} ${resizingSidebar ? 'is-resizing' : ''}`}
@@ -9864,6 +9902,7 @@ export function App() {
       )}
     </div>
     </ExecutorPresenceContext.Provider>
+    </ArchivedThreadLookupContext.Provider>
     </NaraLinkNavigationProvider>
   );
 }

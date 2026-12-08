@@ -249,6 +249,8 @@ const zhTW: MessageCatalog = {
   'filePreview.lineCountOne': '1 行',
   'filePreview.lineCount': '{count} 行',
   'filePreview.wrapLines': '自動換行',
+  'settingsLink.unavailable': '無法在那台電腦上開啟設定',
+  'settingsLink.opened': '已在那台電腦上開啟設定',
   'filePreview.outline': '大綱',
   'filePreview.rowsShown': '顯示前 {shown} 列，共 {total} 列',
   'filePreview.columnsShown': '顯示前 {shown} 欄，共 {total} 欄',

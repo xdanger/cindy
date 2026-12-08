@@ -14,6 +14,7 @@ import {
   type RemoteDesktopRequest,
 } from '@cindy/device-link';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
+import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import {
   DEFAULT_ORCA_COLLABORATION_SETTINGS,
   type OrcaCollaborationSettings,
@@ -1348,6 +1349,9 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
           '- 发布说明草稿：[release-notes.txt](notes/release-notes.txt)',
           '- 打包产物：[architecture.zip](dist/architecture.zip)',
           '- 中转日志：[relay.log](logs/relay.log)',
+          '- 校验入口：[verify-handshake.ts:15](scripts/verify-handshake.ts:15)，补帧告警见 [relay.log#L12029](logs/relay.log#L12029)',
+          '- 协同任务：[Unity 回报](cindy://session/sess-orca-lead?device=runner-studio&message=m-orca-lead-from-unity)',
+          '- 设置入口：[打开设置 · MacBook Pro · Studio](cindy://settings-link/providers?device=runner-studio)，[打开设置 · Linux Build Box](cindy://settings-link/providers?device=runner-linux)',
           '',
           '握手的核心只有几行：',
           '',
@@ -2356,6 +2360,8 @@ export class DemoNaraRuntime {
         return this.invokeSharedTaskHost(args[0] as string, args[1] as SharedTaskHostCommand);
       case 'remoteDesktopRequest':
         return this.remoteDesktopRequest(args[0] as string, args[1] as RemoteDesktopRequest);
+      case 'navigateDeviceSettings':
+        return this.navigateDeviceSettings(args[0] as SettingsNavigationTarget);
       case 'listRunners':
         return this.listRunners();
       case 'renameRunner':
@@ -3938,6 +3944,18 @@ export class DemoNaraRuntime {
 
   async remoteDesktopIce(_deviceId: string): Promise<DesktopVideoIceConfig> {
     return { kind: 'stun' };
+  }
+
+  async navigateDeviceSettings(target: SettingsNavigationTarget): Promise<unknown> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('navigateDeviceSettings', [target]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    const runner = this.runners.find((r) => r.deviceId === target.deviceId);
+    if (!runner?.online || runner.platform !== 'darwin') {
+      throw Object.assign(new Error('[IPC_ERROR] CHANNEL_NOT_ALLOWED'), { code: 'IPC_ERROR' });
+    }
+    return { ok: true, deviceId: target.deviceId };
   }
 
   async invokeSharedTaskHost<T = unknown>(

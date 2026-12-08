@@ -249,6 +249,8 @@ const ja: MessageCatalog = {
   'filePreview.lineCountOne': '1 行',
   'filePreview.lineCount': '{count} 行',
   'filePreview.wrapLines': '行を折り返す',
+  'settingsLink.unavailable': 'そのコンピュータで設定を開けませんでした',
+  'settingsLink.opened': 'そのコンピュータで設定を開きました',
   'filePreview.outline': 'アウトライン',
   'filePreview.rowsShown': '{total} 行中、最初の {shown} 行',
   'filePreview.columnsShown': '{total} 列中、最初の {shown} 列',
