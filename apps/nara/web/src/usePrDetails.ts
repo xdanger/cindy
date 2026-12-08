@@ -122,17 +122,18 @@ export function usePrDetails(
   const observed = entry?.status ?? null;
   const headSha = (observed?.ok && observed.headSha) || null;
   const [, setRevision] = useState(0);
+  const [supportResets, setSupportResets] = useState(0);
   const unsupported = arePrReadsUnsupported(threadId, 'details');
 
   useEffect(
     () =>
-      unsupported
+      key
         ? onPrReadSupportReset(threadId, () => {
             if (cache.get(key)?.failed) cache.delete(key);
-            setRevision((n) => n + 1);
+            setSupportResets((n) => n + 1);
           })
         : undefined,
-    [threadId, key, unsupported],
+    [threadId, key],
   );
 
   useEffect(() => {
@@ -166,7 +167,7 @@ export function usePrDetails(
     // `entry` and `kinds` are covered by the key, the signature and the kinds asked for; `observed`
     // is a new object for every status the card reads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadId, key, signature, kindsKey, settled, looking, observed, unsupported]);
+  }, [threadId, key, signature, kindsKey, settled, looking, observed, unsupported, supportResets]);
 
   const held = key ? cache.get(key) : undefined;
   // What was read of an earlier commit is not shown while this one's is on its way.

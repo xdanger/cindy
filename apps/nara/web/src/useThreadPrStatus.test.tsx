@@ -256,6 +256,49 @@ describe('useThreadPrStatus', () => {
     expect(seen.map((item) => item.ref.prNumber)).toEqual([7]);
   });
 
+  it('reads again once a refusing computer whose offline read failed is back', async () => {
+    const offline = Object.assign(new Error('[DEVICE_OFFLINE] peer is offline'), { code: 'DEVICE_OFFLINE' });
+    getThreadPrStatus
+      .mockRejectedValueOnce(new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely"))
+      .mockRejectedValueOnce(offline)
+      .mockRejectedValueOnce(offline)
+      .mockRejectedValueOnce(offline)
+      .mockRejectedValueOnce(offline)
+      .mockResolvedValue([entry('open')]);
+    await mount();
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    const emit = (type: string, data: unknown) => act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    emit('link-closed', { deviceId: 'dev' });
+    await advance(60 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(5);
+    emit('presence', { deviceId: 'dev', online: false, remoteControlEnabled: true });
+    await advance(60 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(5);
+    expect(seen).toEqual([]);
+    emit('presence', { deviceId: 'dev', online: true, remoteControlEnabled: true, becameConnectable: true });
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(6);
+    expect(seen.map((item) => item.ref.prNumber)).toEqual([7]);
+  });
+
+  it('does not read while a refusing computer goes offline, and reads once it is back', async () => {
+    getThreadPrStatus
+      .mockRejectedValueOnce(new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely"))
+      .mockResolvedValue([entry('open')]);
+    await mount();
+    await advance(0);
+    const emit = (type: string, data: unknown) => act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    emit('presence', { deviceId: 'dev', online: false, remoteControlEnabled: true });
+    emit('link-closed', { deviceId: 'dev' });
+    await advance(60 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    emit('presence', { deviceId: 'dev', online: true, remoteControlEnabled: true, becameConnectable: true });
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen.map((item) => item.ref.prNumber)).toEqual([7]);
+  });
+
   it('holds a refusal while another computer’s link changes', async () => {
     let refuse: (error: Error) => void = () => {};
     getThreadPrStatus.mockReturnValueOnce(new Promise((_resolve, reject) => (refuse = reject)));
@@ -853,6 +896,27 @@ describe('PrStatusPanel details', () => {
     act(() => runtimeListeners.forEach((listener) => listener({ type: 'link-closed', data: { deviceId: 'dev' } })));
     await advance(0);
     expect(getPrDetails).toHaveBeenCalledTimes(2);
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+  });
+
+  it('reads the details of an open card again once its refusing computer is back from offline', async () => {
+    getPrDetails
+      .mockRejectedValueOnce(new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'))
+      .mockRejectedValueOnce(Object.assign(new Error('[DEVICE_OFFLINE] peer is offline'), { code: 'DEVICE_OFFLINE' }));
+    render([open()]);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails).toHaveBeenCalledTimes(1);
+    const emit = (type: string, data: unknown) => act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    emit('link-closed', { deviceId: 'dev' });
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(2);
+    emit('presence', { deviceId: 'dev', online: false, remoteControlEnabled: true });
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(2);
+    emit('presence', { deviceId: 'dev', online: true, remoteControlEnabled: true, becameConnectable: true });
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(3);
     expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
   });
 

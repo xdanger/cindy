@@ -8,6 +8,7 @@ export type PrReadKind = 'status' | 'details';
 
 const { unsupportedReads: unsupported } = threadPrCache;
 const linkEpochs = new Map<string, number>();
+const recovering = new Set<string>();
 const resetListeners = new Set<(executorId: string) => void>();
 let watching = false;
 
@@ -24,10 +25,18 @@ function forgetOnRelink(event: NaraRuntimeEvent): void {
     becameConnectable?: unknown;
   } | null;
   if (!data || typeof data.deviceId !== 'string') return;
-  if (event.type === 'presence' && data.online && data.remoteControlEnabled && !data.becameConnectable) return;
-  linkEpochs.set(data.deviceId, (linkEpochs.get(data.deviceId) ?? 0) + 1);
-  if (!unsupported.delete(data.deviceId)) return;
-  for (const listener of [...resetListeners]) listener(data.deviceId);
+  const deviceId = data.deviceId;
+  const connectable = Boolean(data.online && data.remoteControlEnabled);
+  if (event.type === 'presence' && connectable && !data.becameConnectable) return;
+  linkEpochs.set(deviceId, (linkEpochs.get(deviceId) ?? 0) + 1);
+  const held = unsupported.delete(deviceId);
+  if (held) recovering.add(deviceId);
+  if (event.type === 'presence') {
+    if (!connectable || !recovering.delete(deviceId)) return;
+  } else if (!held) {
+    return;
+  }
+  for (const listener of [...resetListeners]) listener(deviceId);
 }
 
 export function prReadLinkEpoch(threadId: string): number {
