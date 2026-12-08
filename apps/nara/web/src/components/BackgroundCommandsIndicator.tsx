@@ -132,6 +132,7 @@ export function useBackgroundCommands(
   const active = enabled && documentVisible && supported;
   useEffect(() => {
     syncRef.current?.setActive(active);
+    if (!active) setState((prev) => (prev.commands === EMPTY ? prev : { threadId: prev.threadId, commands: EMPTY }));
   }, [active, threadId, probe]);
 
   const removeCommand = useCallback(
@@ -153,10 +154,13 @@ export function useBackgroundCommands(
   };
 }
 
+const UNREADABLE_OUTPUT: BackgroundCommandOutput = { ok: false, reason: 'unavailable' };
+
 export function useBackgroundCommandOutput(
   threadId: string,
   taskId: string,
   poll: boolean,
+  readable = true,
 ): BackgroundCommandOutput | undefined {
   const executorId = executorOf(threadId);
   const documentVisible = useDocumentVisible();
@@ -181,7 +185,7 @@ export function useBackgroundCommandOutput(
       setOutput({ ok: false, reason: 'outdated' });
       return;
     }
-    if (!documentVisible) return;
+    if (!documentVisible || !readable) return;
     if (!poll && readOnceRef.current) return;
     let disposed = false;
     let inFlight = false;
@@ -218,9 +222,9 @@ export function useBackgroundCommandOutput(
       disposed = true;
       if (timer !== null) clearInterval(timer);
     };
-  }, [threadId, taskId, executorId, poll, documentVisible, probe]);
+  }, [threadId, taskId, executorId, poll, documentVisible, probe, readable]);
 
-  return output;
+  return readable ? output : UNREADABLE_OUTPUT;
 }
 
 function useSecondTicker(running: boolean): number {
@@ -256,29 +260,39 @@ function OutputTail({ text }: { text: string }) {
   );
 }
 
+interface StopState {
+  stopping: boolean;
+  error: MessageKey | null;
+}
+
+const IDLE_STOP: StopState = { stopping: false, error: null };
+
 function BackgroundCommandRow({
   threadId,
   command,
   messages,
   now,
   canStop,
+  outputReadable,
   expanded,
+  stopState,
   onToggle,
-  onStopped,
+  onStop,
 }: {
   threadId: string;
   command: BackgroundCommand;
   messages: readonly RawMessage[];
   now: number;
   canStop: boolean;
+  outputReadable: boolean;
   expanded: boolean;
+  stopState: StopState;
   onToggle: () => void;
-  onStopped: (taskId: string) => void;
+  onStop: (taskId: string) => void;
 }) {
   const { t, locale } = useI18n();
-  const output = useBackgroundCommandOutput(threadId, command.taskId, expanded);
-  const [stopping, setStopping] = useState(false);
-  const [stopError, setStopError] = useState<MessageKey | null>(null);
+  const output = useBackgroundCommandOutput(threadId, command.taskId, expanded, outputReadable);
+  const { stopping, error: stopError } = stopState;
   const source = useMemo(
     () => resolveBackgroundCommandSource(messages, command.toolUseId),
     [messages, command.toolUseId],
@@ -290,17 +304,6 @@ function BackgroundCommandRow({
   const lines = output?.ok ? outputTailLines(output.text) : [];
   const KindIcon = command.service ? Server : SquareTerminal;
   const outputId = `nara-bgcmd-output-${command.taskId}`;
-
-  const stop = () => {
-    if (stopping) return;
-    setStopping(true);
-    setStopError(null);
-    api
-      .stopBackgroundCommand(threadId, command.taskId)
-      .then(() => onStopped(command.taskId))
-      .catch((err: unknown) => setStopError(backgroundCommandStopErrorKey(err)))
-      .finally(() => setStopping(false));
-  };
 
   return (
     <li className={`nara-bgcmd-row ${expanded ? 'is-expanded' : ''} ${stopping ? 'is-stopping' : ''}`}>
@@ -322,7 +325,7 @@ function BackgroundCommandRow({
           <button
             type="button"
             className="nara-bgcmd-stop"
-            onClick={stop}
+            onClick={() => onStop(command.taskId)}
             aria-disabled={stopping || undefined}
             title={t(stopping ? 'thread.bgCommands.stopping' : 'thread.bgCommands.stop')}
             aria-label={t(stopping ? 'thread.bgCommands.stopping' : 'thread.bgCommands.stop')}
@@ -359,7 +362,9 @@ function BackgroundCommandRow({
               {commandText}
             </div>
           )}
-          {output === undefined ? null : output.ok ? (
+          {output === undefined ? (
+            <div className="nara-bgcmd-loading" aria-hidden="true" />
+          ) : output.ok ? (
             lines.length > 0 ? (
               <OutputTail text={lines.join('\n')} />
             ) : (
@@ -382,6 +387,7 @@ export function BackgroundCommandsIndicator({
   visible,
   agentKind,
   remoteExecution = false,
+  outputReadable = true,
   compact = false,
 }: {
   threadId: string;
@@ -391,6 +397,7 @@ export function BackgroundCommandsIndicator({
   visible: boolean;
   agentKind?: string | null;
   remoteExecution?: boolean;
+  outputReadable?: boolean;
   compact?: boolean;
 }) {
   const { t, tp } = useI18n();
@@ -402,7 +409,29 @@ export function BackgroundCommandsIndicator({
   const [open, setOpen] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const now = useSecondTicker(open && shown);
+  const [stops, setStops] = useState<Record<string, StopState>>({});
+  const stopKey = (taskId: string) => `${threadId}\n${taskId}`;
+  const updateStop = (key: string, next: StopState | null) =>
+    setStops((prev) => {
+      const copy = { ...prev };
+      if (next) copy[key] = next;
+      else delete copy[key];
+      return copy;
+    });
+  const stopCommand = (taskId: string) => {
+    const key = stopKey(taskId);
+    if (stops[key]?.stopping) return;
+    updateStop(key, { stopping: true, error: null });
+    api
+      .stopBackgroundCommand(threadId, taskId)
+      .then(() => {
+        updateStop(key, null);
+        removeCommand(taskId);
+      })
+      .catch((err: unknown) => updateStop(key, { stopping: false, error: backgroundCommandStopErrorKey(err) }));
+  };
   const [placement, setPlacement] = useState<CSSProperties | undefined>(undefined);
 
   useLayoutEffect(() => {
@@ -445,6 +474,7 @@ export function BackgroundCommandsIndicator({
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        triggerRef.current?.focus();
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -464,6 +494,7 @@ export function BackgroundCommandsIndicator({
   return (
     <div className="nara-bgcmd-wrap" ref={wrapRef}>
       <button
+        ref={triggerRef}
         type="button"
         className={`nara-bgcmd-trigger ${compact ? 'is-compact' : ''} ${open ? 'is-open' : ''}`}
         onClick={() => setOpen((v) => !v)}
@@ -492,11 +523,13 @@ export function BackgroundCommandsIndicator({
                 messages={messages}
                 now={now}
                 canStop={canStop}
+                outputReadable={outputReadable}
                 expanded={expandedId === command.taskId}
+                stopState={stops[stopKey(command.taskId)] ?? IDLE_STOP}
                 onToggle={() =>
                   setExpandedId((current) => (current === command.taskId ? null : command.taskId))
                 }
-                onStopped={removeCommand}
+                onStop={stopCommand}
               />
             ))}
           </ul>

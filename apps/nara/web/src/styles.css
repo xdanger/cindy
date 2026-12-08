@@ -17392,6 +17392,14 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   white-space: pre;
 }
 
+.nara-bgcmd-loading {
+  height: 10px;
+  width: 60%;
+  border-radius: 4px;
+  background: var(--nara-code-bg);
+  animation: nara-bgcmd-breathe 1.4s ease-in-out infinite;
+}
+
 .nara-bgcmd-note {
   font-size: 0.6875rem;
   color: var(--nara-fg-muted);
@@ -17411,6 +17419,7 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
 
 @media (prefers-reduced-motion: reduce) {
   .nara-bgcmd-trigger-icon,
+  .nara-bgcmd-loading,
   .nara-bgcmd-row.is-stopping .nara-bgcmd-stop,
   .nara-bgcmd-popover {
     animation: none;

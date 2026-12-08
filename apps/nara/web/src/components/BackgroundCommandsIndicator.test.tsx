@@ -191,6 +191,38 @@ describe('BackgroundCommandsIndicator', () => {
     expect(container.querySelector('.nara-bgcmd-note')?.textContent).toContain("Can't read");
   });
 
+  it('keeps a pending stop across closing and reopening the popover', async () => {
+    let reject: (err: unknown) => void = () => {};
+    apiMock.stopBackgroundCommand.mockImplementationOnce(() => new Promise((_, r) => (reject = r)));
+    render();
+    await flush();
+    act(() => trigger()!.click());
+    await flush();
+    act(() => container.querySelector<HTMLButtonElement>('.nara-bgcmd-stop')!.click());
+    act(() => trigger()!.click());
+    act(() => trigger()!.click());
+    await flush();
+    act(() => container.querySelector<HTMLButtonElement>('.nara-bgcmd-stop')!.click());
+    expect(apiMock.stopBackgroundCommand).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('.nara-bgcmd-row.is-stopping')).not.toBeNull();
+    act(() => trigger()!.click());
+    reject(new Error('[INVALID_PARAMS] raw'));
+    await flush();
+    act(() => trigger()!.click());
+    await flush();
+    expect(container.querySelector('.nara-bgcmd-error')?.textContent).toContain("Couldn't stop");
+  });
+
+  it('does not read output a computer cannot serve', async () => {
+    render({ outputReadable: false });
+    await flush();
+    act(() => trigger()!.click());
+    act(() => container.querySelectorAll<HTMLButtonElement>('.nara-bgcmd-row-title')[0]!.click());
+    await flush(20_000);
+    expect(apiMock.readBackgroundCommandOutput).not.toHaveBeenCalled();
+    expect(container.querySelector('.nara-bgcmd-note')?.textContent).toContain("Can't read");
+  });
+
   it('offers no stop for a task that moved to another computer', async () => {
     render({ canStop: false });
     await flush();
