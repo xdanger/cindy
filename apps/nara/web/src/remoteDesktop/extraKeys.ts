@@ -147,13 +147,18 @@ export interface CharacterKey {
 function plainCode(character: string): string | null {
   if (/^[a-z]$/.test(character)) return `Key${character.toUpperCase()}`;
   if (/^[0-9]$/.test(character)) return `Digit${character}`;
-  return PUNCTUATION_CODES[character] ?? null;
+  return Object.hasOwn(PUNCTUATION_CODES, character) ? PUNCTUATION_CODES[character]! : null;
 }
 
 export function keyOfCharacter(character: string): CharacterKey | null {
+  if ([...character].length !== 1) return null;
   const plain = plainCode(character);
   if (plain !== null) return { code: plain, modifiers: [] };
-  const base = /^[A-Z]$/.test(character) ? character.toLowerCase() : SHIFTED_CHARACTERS[character];
+  const base = /^[A-Z]$/.test(character)
+    ? character.toLowerCase()
+    : Object.hasOwn(SHIFTED_CHARACTERS, character)
+      ? SHIFTED_CHARACTERS[character]
+      : undefined;
   const shifted = base === undefined ? null : plainCode(base);
   return shifted === null ? null : { code: shifted, modifiers: ['ShiftLeft'] };
 }

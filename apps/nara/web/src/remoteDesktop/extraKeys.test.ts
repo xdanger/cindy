@@ -78,6 +78,7 @@ describe('extra keys', () => {
     expect(keyOfCharacter('|')).toEqual({ code: 'Backslash', modifiers: ['ShiftLeft'] });
     expect(keyOfCharacter('é')).toBeNull();
     expect(keyOfCharacter('你')).toBeNull();
+    for (const word of ['constructor', 'toString', '__proto__', 'ab', '']) expect(keyOfCharacter(word)).toBeNull();
   });
 
   it('splits pasted text into pieces the computer accepts without breaking characters', () => {
