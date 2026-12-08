@@ -27,7 +27,6 @@ import {
 } from './index';
 
 const require = createRequire(import.meta.url);
-// Resolve the Cindy repository root (works in both the monorepo and a Plan A submodule checkout).
 const cindyRepoRoot = path.resolve(
   fs.realpathSync(path.dirname(require.resolve('@cindy/model-providers/catalog'))),
   '..',

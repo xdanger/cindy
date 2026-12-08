@@ -30,13 +30,18 @@ function isLoopbackOrigin(origin: string): boolean {
   }
 }
 
-function resolveCoreWasmPath(): string {
+function resolveExportedCoreWasmPath(): string | null {
   try {
     const prebuilt = require.resolve('@cindy/agent-net-core/prebuilt/core.wasm');
-    if (fs.existsSync(prebuilt)) return prebuilt;
+    return fs.existsSync(prebuilt) ? prebuilt : null;
   } catch {
-    // Fall back to resolving alongside @cindy/agent-net-core/node if prebuilt export is absent.
+    return null;
   }
+}
+
+function resolveCoreWasmPath(): string {
+  const exported = resolveExportedCoreWasmPath();
+  if (exported) return exported;
   const nodeEntry = require.resolve('@cindy/agent-net-core/node');
   const pkgRoot = path.resolve(path.dirname(nodeEntry), '..');
   const prebuilt = path.join(pkgRoot, 'prebuilt', 'core.wasm');
