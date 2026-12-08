@@ -408,6 +408,10 @@ describe('InteractionCard and transcript history cards', () => {
               { label: 'Box', preview: '┌──┐\n│ a │\n└──┘' },
               { label: 'Notes', preview: '1. **Ship** it\n2. Read [spec](https://example.com/spec)' },
               { label: 'Table', preview: '| a | b |\n| - | - |\n| [x](https://example.com/x) | 2 |' },
+              { label: 'Tree table', preview: '| path | note |\n| --- | --- |\n| ├── src | [y](https://example.com/y) |' },
+              { label: 'Fence and art', preview: '┌──┐\n└──┘\n```ts\nconst a = 1;\n```' },
+              { label: 'Tree', preview: 'repo\n├── src\n└── app.ts' },
+              { label: 'Indented', preview: 'Header\n    left   right' },
               { label: 'Odd', preview: 42 },
             ],
           },
@@ -417,8 +421,19 @@ describe('InteractionCard and transcript history cards', () => {
     renderNode(<InteractionCard entry={entry} onResolve={onResolve} />);
 
     const previews = [...container.querySelectorAll('.nara-icard-option-preview')];
-    expect(previews).toHaveLength(4);
+    expect(previews).toHaveLength(8);
     expect(previews[3]!.querySelector('table a')!.getAttribute('href')).toBe('https://example.com/x');
+    expect(previews[4]!.querySelector('pre')).toBeNull();
+    expect(previews[4]!.querySelector('table td')!.textContent).toBe('├── src');
+    expect(previews[4]!.querySelector('table a')!.getAttribute('href')).toBe('https://example.com/y');
+    expect(previews[5]!.querySelector('pre.nara-icard-option-preview-text')).toBeNull();
+    expect(previews[5]!.textContent).toContain('const a = 1;');
+    expect(previews[6]!.querySelector('pre.nara-icard-option-preview-text')!.textContent).toBe(
+      'repo\n├── src\n└── app.ts',
+    );
+    expect(previews[7]!.querySelector('pre.nara-icard-option-preview-text')!.textContent).toBe(
+      'Header\n    left   right',
+    );
     expect(previews[1]!.querySelector('pre')!.textContent).toBe('┌──┐\n│ a │\n└──┘');
     expect(previews[2]!.querySelector('pre')).toBeNull();
     expect(previews[2]!.querySelector('ol strong')!.textContent).toBe('Ship');

@@ -101,11 +101,20 @@ function optionPreview(option: { preview?: unknown }): string | null {
   return typeof option.preview === 'string' && option.preview.trim() ? option.preview : null;
 }
 
+const PREVIEW_MARKDOWN_BLOCK_RE = /^ {0,3}(?:```|~~~|#{1,6}\s|[-*+]\s|\d+[.)]\s|>)/m;
+const PREVIEW_TABLE_DELIMITER_RE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/m;
+const PREVIEW_INLINE_MARKDOWN_RE = /\[[^\]\n]+\]\([^)\n]+\)|\*\*[^*\n]+\*\*|`[^`\n]+`/;
+
 function isPreviewArt(preview: string): boolean {
-  if (preview.includes('```')) return false;
-  if (/[\u2500-\u257f]/.test(preview) || /^\s*\+[-=+]{2,}/m.test(preview)) return true;
-  const fenced = preview.split('\n').filter((line) => /^\s*\|.*\|\s*$/.test(line));
-  return fenced.length >= 2 && !/^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/m.test(preview);
+  if (!preview.includes('\n')) return false;
+  if (
+    PREVIEW_MARKDOWN_BLOCK_RE.test(preview) ||
+    PREVIEW_TABLE_DELIMITER_RE.test(preview) ||
+    PREVIEW_INLINE_MARKDOWN_RE.test(preview)
+  ) {
+    return false;
+  }
+  return /[\u2500-\u257f]/.test(preview) || /^\s*[+|].*[+|]\s*$/m.test(preview) || /^ {2,}\S/m.test(preview);
 }
 
 function formatByteSize(bytes: number): string {
