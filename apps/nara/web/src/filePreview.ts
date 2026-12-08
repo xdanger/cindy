@@ -69,7 +69,7 @@ function displayDir(absDir: string, workingDir?: string | null): string {
  * On a Windows device a tool can name `E:\\work\\a.md` as `/e/work/a.md`. Desktop converts that on
  * the device for its own viewer; the media channel does not, so it is converted here.
  */
-function toDevicePath(filePath: string, ctx: DesktopMediaContext): string {
+export function toDevicePath(filePath: string, ctx: DesktopMediaContext): string {
   const onWindows = [ctx.workingDir, ctx.projectDir].some((dir) => dir && WINDOWS_DRIVE_RE.test(dir.trim()));
   const msys = onWindows ? /^\/([A-Za-z])\/(.*)$/.exec(filePath) : null;
   return msys ? `${msys[1]!.toUpperCase()}:\\${msys[2]!.replace(/\//g, '\\')}` : filePath;
