@@ -42,6 +42,8 @@ const zhTW: MessageCatalog = {
   'account.statusBadgeError': '{count} 項異常',
   'account.preferences': '設定',
   'account.signOut': '登出',
+  'account.signOutReloadOtherTabs': '請重新整理或關閉舊分頁後重試',
+  'account.signOutFailed': '無法登出，請重試',
 
   // Buddy Sidebar
   'buddy.ariaLabel': '夥伴 {name}',

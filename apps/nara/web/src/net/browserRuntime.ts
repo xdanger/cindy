@@ -948,6 +948,24 @@ function hydrateOfflineRunner(runner: RunnerDevice): RunnerDevice {
   };
 }
 
+function isUnscopedAuthRpcMethod(method: string): boolean {
+  return (
+    method === 'getFullSyncState' ||
+    method === 'setRegion' ||
+    method === 'getDiagnosticsAuthContext' ||
+    method === 'getProviders' ||
+    method === 'startSocial' ||
+    method === 'discoverSso' ||
+    method === 'startSso' ||
+    method === 'getSsoStatus' ||
+    method === 'requestCode' ||
+    method === 'verifyCode' ||
+    method === 'selectAccount' ||
+    method === 'requestSsoCode' ||
+    method === 'verifySsoCode'
+  );
+}
+
 export class BrowserNaraRuntime {
   readonly auth = new BrowserAuth();
   readonly controller = new BrowserNaraController(this.auth);
@@ -1260,6 +1278,8 @@ export class BrowserNaraRuntime {
         this.controller.notifyForegroundResume?.();
       },
       getAccountScope: () => this.activeScope ?? this.getCurrentScope(),
+      getAccountScopeGeneration: () => this.scopeGeneration,
+      isUnscopedRpcMethod: isUnscopedAuthRpcMethod,
     });
 
     // Purge any stale pre-logout project filters and cached model names left behind if an older
@@ -1867,8 +1887,26 @@ export class BrowserNaraRuntime {
       onLeaderId?: (leaderTabId: string | null) => void;
     },
   ): Promise<T> {
+    const scopedRpc = !isUnscopedAuthRpcMethod(method);
+    const originScopeGen = this.scopeGeneration;
+    const originScope = this.activeScope ?? this.getCurrentScope();
+    let retryAfterUncertainAttempt = false;
+    const isOriginScopeIntact = (): boolean =>
+      !scopedRpc ||
+      (this.scopeGeneration === originScopeGen &&
+        (this.activeScope ?? this.getCurrentScope()) === originScope);
+    const assertOriginScopeIntact = (): void => {
+      if (!isOriginScopeIntact()) {
+        throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
+          code: 'ACCOUNT_SCOPE_CHANGED',
+          uncertainDelivery: retryAfterUncertainAttempt,
+        });
+      }
+    };
     const runLocal = async (): Promise<T> => {
+      assertOriginScopeIntact();
       if (this.promotionPromise) await this.promotionPromise;
+      assertOriginScopeIntact();
       if (opts?.shouldRetry && !opts.shouldRetry()) {
         throw Object.assign(new Error('Tab leader changed while request was in flight'), {
           code: 'LEADER_CHANGED',
@@ -1885,22 +1923,40 @@ export class BrowserNaraRuntime {
       return this.runTrackedLeaderOp(localFn);
     };
     const runProxy = (): Promise<T> => {
-      if (!opts?.onAttempt && !opts?.onLeaderId) {
-        return this.tabHub.callRpc<T>(method, args, opts);
-      }
-      opts.onAttempt?.({
-        tabRole: 'standby',
-        leaderBuildVersion: this.tabLeader.getLeaderBuildVersion() ?? 'unknown',
-      });
-      return this.tabHub.callRpc<T>(method, args, {
-        ...opts,
-        onLeaderResolved: ({ leaderTabId, leaderBuildVersion }) => {
-          opts.onLeaderId?.(leaderTabId);
-          opts.onAttempt?.({
-            tabRole: 'standby',
-            leaderBuildVersion: leaderBuildVersion ?? 'unknown',
-          });
-        },
+      assertOriginScopeIntact();
+      const callPromise =
+        !opts?.onAttempt && !opts?.onLeaderId
+          ? this.tabHub.callRpc<T>(method, args, opts)
+          : (() => {
+              opts.onAttempt?.({
+                tabRole: 'standby',
+                leaderBuildVersion: this.tabLeader.getLeaderBuildVersion() ?? 'unknown',
+              });
+              return this.tabHub.callRpc<T>(method, args, {
+                ...opts,
+                onLeaderResolved: ({ leaderTabId, leaderBuildVersion }) => {
+                  opts.onLeaderId?.(leaderTabId);
+                  opts.onAttempt?.({
+                    tabRole: 'standby',
+                    leaderBuildVersion: leaderBuildVersion ?? 'unknown',
+                  });
+                },
+              });
+            })();
+      return callPromise.catch((proxyErr) => {
+        const proxyCode =
+          proxyErr && typeof proxyErr === 'object'
+            ? (proxyErr as { code?: unknown }).code
+            : undefined;
+        if (proxyCode === 'ACCOUNT_SCOPE_CHANGED') {
+          if (retryAfterUncertainAttempt) {
+            (proxyErr as { uncertainDelivery?: boolean }).uncertainDelivery = true;
+          }
+          if (isOriginScopeIntact()) {
+            this.triggerScopeMismatchSync();
+          }
+        }
+        throw proxyErr;
       });
     };
     const runLocalOrFailover = async (): Promise<T> => {
@@ -1922,9 +1978,11 @@ export class BrowserNaraRuntime {
           this.isFollowerProxy() &&
           (!opts?.shouldRetry || opts.shouldRetry())
         ) {
+          assertOriginScopeIntact();
           const nextRole = await this.tabHub
             .waitForLeader(undefined, { excludeLeaderTabId: this.tabLeader.tabId })
             .catch(() => null);
+          assertOriginScopeIntact();
           if (opts?.shouldRetry && !opts.shouldRetry()) {
             throw localErr;
           }
@@ -1942,6 +2000,7 @@ export class BrowserNaraRuntime {
       // A pre-update tab without TabSyncHub took over at runtime; reclaim leadership so
       // this hub-capable tab serves requests cleanly while the legacy tab yields into standby.
       const nextState = await this.tabLeader.claimFromLegacy().catch(() => this.tabLeader.getState());
+      assertOriginScopeIntact();
       if (nextState === 'leader') {
         return runLocalOrFailover();
       }
@@ -1954,6 +2013,7 @@ export class BrowserNaraRuntime {
     } catch (err) {
       const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
       if (code === 'PROMOTED_TO_LEADER') {
+        assertOriginScopeIntact();
         if (opts?.shouldRetry && !opts.shouldRetry()) {
           throw err;
         }
@@ -1963,6 +2023,14 @@ export class BrowserNaraRuntime {
         code === 'LEADER_CHANGED_BEFORE_DISPATCH' ||
         (code === 'LEADER_CHANGED' && opts?.retryOnFailover)
       ) {
+        if (
+          err &&
+          typeof err === 'object' &&
+          (err as { uncertainDelivery?: unknown }).uncertainDelivery === true
+        ) {
+          retryAfterUncertainAttempt = true;
+        }
+        assertOriginScopeIntact();
         if (opts?.shouldRetry && !opts.shouldRetry()) {
           throw err;
         }
@@ -2000,6 +2068,7 @@ export class BrowserNaraRuntime {
               : undefined,
           )
           .catch(() => null);
+        assertOriginScopeIntact();
         if (opts?.shouldRetry && !opts.shouldRetry()) {
           throw err;
         }
@@ -2009,9 +2078,6 @@ export class BrowserNaraRuntime {
         if (role === 'follower') {
           return runProxy();
         }
-      }
-      if (code === 'ACCOUNT_SCOPE_CHANGED') {
-        this.triggerScopeMismatchSync();
       }
       throw err;
     }
@@ -3073,31 +3139,46 @@ export class BrowserNaraRuntime {
         uncertainDelivery: false,
       });
     }
-    const isUnscopedAuthRpc =
-      method === 'getFullSyncState' ||
-      method === 'setRegion' ||
-      method === 'getDiagnosticsAuthContext' ||
-      method === 'getProviders' ||
-      method === 'startSocial' ||
-      method === 'discoverSso' ||
-      method === 'startSso' ||
-      method === 'getSsoStatus' ||
-      method === 'requestCode' ||
-      method === 'verifyCode' ||
-      method === 'selectAccount' ||
-      method === 'requestSsoCode' ||
-      method === 'verifySsoCode' ||
-      method === 'logout';
-    if (
-      !isUnscopedAuthRpc &&
-      method !== 'listThreads' &&
-      ctx?.hasAccountScope &&
-      ctx.accountScope !== (this.activeScope ?? this.getCurrentScope())
-    ) {
-      throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
-        code: 'ACCOUNT_SCOPE_CHANGED',
-        uncertainDelivery: false,
-      });
+    const isUnscopedAuthRpc = isUnscopedAuthRpcMethod(method);
+    if (!isUnscopedAuthRpc && method !== 'listThreads') {
+      const currentScope = this.activeScope ?? this.getCurrentScope();
+      const hasMethodExplicitScope =
+        (method === 'logoutScoped' && args.length >= 2) ||
+        (method === 'subscribeThreadForPeer' && args.length >= 2) ||
+        (method === 'deleteRunner' &&
+          args[1] != null &&
+          typeof args[1] === 'object' &&
+          ((args[1] as { region?: unknown }).region === 'cn' ||
+            (args[1] as { region?: unknown }).region === 'global') &&
+          typeof (args[1] as { userId?: unknown }).userId === 'string') ||
+        (method === 'rejoinDevice' &&
+          args[0] != null &&
+          typeof args[0] === 'object' &&
+          ((args[0] as { region?: unknown }).region === 'cn' ||
+            (args[0] as { region?: unknown }).region === 'global') &&
+          typeof (args[0] as { userId?: unknown }).userId === 'string') ||
+        (method === 'saveScopePrefs' &&
+          typeof args[1] === 'string' &&
+          args[1].trim().length > 0) ||
+        (method === 'saveExecutorComposerPrefs' &&
+          typeof args[2] === 'string' &&
+          args[2].trim().length > 0);
+      if (ctx?.hasAccountScope && ctx.accountScope !== currentScope) {
+        throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
+          code: 'ACCOUNT_SCOPE_CHANGED',
+          uncertainDelivery: false,
+        });
+      }
+      if (
+        this.tabHub.hasCrossedAccountBoundary() &&
+        !ctx?.hasOriginAccountScope &&
+        !hasMethodExplicitScope
+      ) {
+        throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
+          code: 'ACCOUNT_SCOPE_CHANGED',
+          uncertainDelivery: false,
+        });
+      }
     }
     switch (method) {
       case 'getFullSyncState': {
@@ -3153,7 +3234,31 @@ export class BrowserNaraRuntime {
         return this.requestSsoCode(args[0] as string);
       case 'verifySsoCode':
         return this.verifySsoCode(args[0] as string, args[1] as string);
+      case 'logoutScoped': {
+        const expectedScope =
+          typeof args[0] === 'string' && args[0].trim() ? args[0].trim() : null;
+        const expectedInvalidationSig = typeof args[1] === 'string' ? args[1] : null;
+        const currentScope = this.activeScope ?? this.getCurrentScope();
+        const currentInvalidationSig =
+          this.localCache.getPersistedInvalidationSignature(currentScope);
+        if (
+          expectedScope !== currentScope ||
+          (expectedInvalidationSig !== null && expectedInvalidationSig !== currentInvalidationSig)
+        ) {
+          throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
+            code: 'ACCOUNT_SCOPE_CHANGED',
+            uncertainDelivery: false,
+          });
+        }
+        return this.logout();
+      }
       case 'logout':
+        if (this.tabHub.hasCrossedAccountBoundary()) {
+          throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
+            code: 'ACCOUNT_SCOPE_CHANGED',
+            uncertainDelivery: false,
+          });
+        }
         return this.logout();
       case 'listThreads': {
         const hasExpectedScope = args.length >= 6;
@@ -4669,9 +4774,20 @@ export class BrowserNaraRuntime {
         }
       }
       this.mirroredPendingCreations = next;
+      const originScopeGen = this.scopeGeneration;
+      const originScope = this.activeScope ?? this.getCurrentScope();
       void this.tabHub
         .callRpc('publishPendingCreationsPatch', [sanitizedPatch, this.tabLeader.tabId])
-        .catch(() => undefined);
+        .catch((err) => {
+          const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+          if (
+            code === 'ACCOUNT_SCOPE_CHANGED' &&
+            this.scopeGeneration === originScopeGen &&
+            (this.activeScope ?? this.getCurrentScope()) === originScope
+          ) {
+            this.triggerScopeMismatchSync();
+          }
+        });
       return;
     }
     this.applyPendingCreationPatchOnLeader(patch, this.tabLeader.tabId);
@@ -5166,11 +5282,29 @@ export class BrowserNaraRuntime {
   }
 
   async logout(): Promise<void> {
-    resetSlashCommandCache();
-    const followerScope = this.isFollowerProxy()
-      ? (this.activeScope ?? this.getCurrentScope())
-      : null;
-    await this.runOrProxy('logout', [], async () => {
+    const originScopeGen = this.scopeGeneration;
+    const originScope = this.activeScope ?? this.getCurrentScope();
+    const originInvalidationSig = this.localCache.getPersistedInvalidationSignature(originScope);
+    const followerScope = this.isFollowerProxy() ? originScope : null;
+    const assertLogoutScopeIntact = (): void => {
+      if (
+        this.scopeGeneration !== originScopeGen ||
+        (this.activeScope ?? this.getCurrentScope()) !== originScope ||
+        this.localCache.getPersistedInvalidationSignature(originScope) !== originInvalidationSig
+      ) {
+        throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
+          code: 'ACCOUNT_SCOPE_CHANGED',
+          uncertainDelivery: false,
+        });
+      }
+    };
+    const localLogout = async (): Promise<void> => {
+      if (this.isFollowerProxy()) {
+        throw Object.assign(new Error('Tab leader changed before logout'), {
+          code: 'LEADER_CHANGED_BEFORE_DISPATCH',
+          uncertainDelivery: false,
+        });
+      }
       this.clearBackgroundAuthRetry(true);
       const prevScope = this.activeScope ?? this.getCurrentScope();
       if (prevScope) {
@@ -5197,16 +5331,124 @@ export class BrowserNaraRuntime {
           clearScopedModelNameCache(prevScope);
           clearRichAnswerViewState();
           clearThreadPrStatusCache();
-          await this.localCache.clearScope(prevScope);
         }
-        await this.auth.logout();
+        const clearScopePromise = prevScope ? this.localCache.clearScope(prevScope) : null;
+        const authLogoutPromise = this.auth.logout();
+        const [clearResult, authResult] = await Promise.allSettled([
+          clearScopePromise ?? Promise.resolve(),
+          authLogoutPromise,
+        ]);
+        if (clearResult.status === 'rejected') {
+          throw clearResult.reason;
+        }
+        if (authResult.status === 'rejected') {
+          throw authResult.reason;
+        }
       } finally {
         if (prevScope) {
           endThreadProjectFilterSignOut(prevScope);
           endModelNameCacheSignOut(prevScope);
         }
       }
-    });
+    };
+    const initialLeaderTabId = this.tabLeader.getLeaderTabId();
+    let attemptedLeaderTabId: string | null = null;
+    const proxyScopedLogout = (captureLeader: boolean) =>
+      this.runOrProxy(
+        'logoutScoped',
+        [originScope, originInvalidationSig],
+        localLogout,
+        captureLeader
+          ? {
+              onLeaderId: (leaderTabId) => {
+                attemptedLeaderTabId = leaderTabId;
+              },
+            }
+          : undefined,
+      );
+    const proxyScopedLogoutAfterHandoff = () =>
+      proxyScopedLogout(false).catch((retryErr) => {
+        const retryCode =
+          retryErr && typeof retryErr === 'object'
+            ? (retryErr as { code?: unknown }).code
+            : undefined;
+        if (retryCode === 'UNKNOWN_RPC') {
+          throw Object.assign(new Error('Reload older tabs to finish signing out'), {
+            code: 'LOGOUT_HANDOFF_UNAVAILABLE',
+            uncertainDelivery: false,
+          });
+        }
+        throw retryErr;
+      });
+    try {
+      await proxyScopedLogout(true);
+    } catch (err) {
+      const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+      const preDispatch =
+        err && typeof err === 'object'
+          ? (err as { uncertainDelivery?: unknown }).uncertainDelivery === false
+          : false;
+      if (code === 'LEADER_CHANGED_BEFORE_DISPATCH' && preDispatch) {
+        assertLogoutScopeIntact();
+        const nextRole = await this.tabHub
+          .waitForLeader(undefined, { excludeLeaderTabId: this.tabLeader.tabId })
+          .catch(() => null);
+        assertLogoutScopeIntact();
+        if (nextRole === 'leader') {
+          if (this.promotionPromise) await this.promotionPromise;
+          assertLogoutScopeIntact();
+          if (this.isFollowerProxy()) {
+            await proxyScopedLogoutAfterHandoff();
+          } else {
+            await this.runTrackedLeaderOp(localLogout);
+          }
+        } else if (nextRole === 'follower') {
+          await proxyScopedLogoutAfterHandoff();
+        } else {
+          throw err;
+        }
+      } else if (code === 'UNKNOWN_RPC') {
+        assertLogoutScopeIntact();
+        const excludeLeaderTabId = attemptedLeaderTabId ?? initialLeaderTabId;
+        const currentLeaderId = this.tabLeader.getLeaderTabId();
+        let nextRole: 'leader' | 'follower' | null = null;
+        if (!this.isFollowerProxy()) {
+          nextRole = 'leader';
+        } else if (excludeLeaderTabId && currentLeaderId && currentLeaderId !== excludeLeaderTabId) {
+          nextRole = 'follower';
+        } else if (this.tabLeader.requestUpgradeHandoff()) {
+          nextRole = await this.tabHub
+            .waitForLeader(22_000, excludeLeaderTabId ? { excludeLeaderTabId } : undefined)
+            .catch(() => null);
+        } else {
+          const afterLeaderId = this.tabLeader.getLeaderTabId();
+          if (!this.isFollowerProxy()) {
+            nextRole = 'leader';
+          } else if (excludeLeaderTabId && afterLeaderId && afterLeaderId !== excludeLeaderTabId) {
+            nextRole = 'follower';
+          }
+        }
+        assertLogoutScopeIntact();
+        if (nextRole === 'leader') {
+          if (this.promotionPromise) await this.promotionPromise;
+          assertLogoutScopeIntact();
+          if (this.isFollowerProxy()) {
+            await proxyScopedLogoutAfterHandoff();
+          } else {
+            await this.runTrackedLeaderOp(localLogout);
+          }
+        } else if (nextRole === 'follower') {
+          await proxyScopedLogoutAfterHandoff();
+        } else {
+          throw Object.assign(new Error('Reload older tabs to finish signing out'), {
+            code: 'LOGOUT_HANDOFF_UNAVAILABLE',
+            uncertainDelivery: false,
+          });
+        }
+      } else {
+        throw err;
+      }
+    }
     // Rolling upgrade safeguard: if logout was proxied to a pre-v6 leader tab whose
     // `localCache.clearScope` fails with VersionError, ensure this v6 tab purges the
     // persisted IndexedDB records before logout resolves.

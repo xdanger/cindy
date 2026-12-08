@@ -42,6 +42,8 @@ const zhCN: MessageCatalog = {
   'account.statusBadgeError': '{count} 项异常',
   'account.preferences': '设置',
   'account.signOut': '退出登录',
+  'account.signOutReloadOtherTabs': '请刷新或关闭旧标签页后重试',
+  'account.signOutFailed': '退出登录失败，请重试',
 
   // Buddy Sidebar
   'buddy.ariaLabel': '伙伴 {name}',

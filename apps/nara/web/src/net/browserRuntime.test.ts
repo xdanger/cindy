@@ -5139,10 +5139,14 @@ describe('BrowserNaraRuntime & review regressions', () => {
       const rt = new BrowserNaraRuntime({ localCache: cache });
       const intern = rt as unknown as {
         activeScope: string | null;
-        tabLeader: { getState: () => 'leader' | 'standby' };
+        tabLeader: {
+          getState: () => 'leader' | 'standby';
+          requestUpgradeHandoff: () => boolean;
+        };
         tabHub: {
           hasChannel: () => boolean;
           callRpc: (method: string, args: unknown[]) => Promise<unknown>;
+          waitForLeader: (timeoutMs?: number, opts?: unknown) => Promise<'leader' | 'follower'>;
         };
         auth: {
           hasPersistedSession: () => boolean;
@@ -5153,16 +5157,32 @@ describe('BrowserNaraRuntime & review regressions', () => {
       vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('standby');
       vi.spyOn(intern.tabHub, 'hasChannel').mockReturnValue(true);
       vi.spyOn(intern.auth, 'hasPersistedSession').mockReturnValue(false);
-      const rpcSpy = vi.spyOn(intern.tabHub, 'callRpc').mockImplementation(async (method: string) => {
-        if (method === 'logout') {
-          // Old v5 leader clears auth token but leaves v6 IndexedDB intact due to VersionError.
-          return undefined;
-        }
-        return undefined;
-      });
+      const handoffSpy = vi.spyOn(intern.tabLeader, 'requestUpgradeHandoff').mockReturnValue(true);
+      const waitSpy = vi.spyOn(intern.tabHub, 'waitForLeader').mockResolvedValueOnce('follower');
+      const rpcSpy = vi
+        .spyOn(intern.tabHub, 'callRpc')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Unknown cross-tab RPC method: logoutScoped'), {
+            code: 'UNKNOWN_RPC',
+          }),
+        )
+        .mockResolvedValueOnce(undefined);
 
       await rt.logout();
-      expect(rpcSpy).toHaveBeenCalledWith('logout', [], undefined);
+      expect(handoffSpy).toHaveBeenCalledTimes(1);
+      expect(waitSpy).toHaveBeenCalledTimes(1);
+      expect(rpcSpy).toHaveBeenNthCalledWith(
+        1,
+        'logoutScoped',
+        [scope, expect.any(String)],
+        expect.objectContaining({ onLeaderResolved: expect.any(Function) }),
+      );
+      expect(rpcSpy).toHaveBeenNthCalledWith(
+        2,
+        'logoutScoped',
+        [scope, expect.any(String)],
+        undefined,
+      );
 
       expect(await cache.getThreadsSnapshot(scope, 'active')).toBeNull();
       expect(await cache.getThreadMessages(scope, threadId)).toBeNull();

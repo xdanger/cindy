@@ -42,6 +42,8 @@ const ja: MessageCatalog = {
   'account.statusBadgeError': 'エラー {count} 件',
   'account.preferences': '設定',
   'account.signOut': 'ログアウト',
+  'account.signOutReloadOtherTabs': '古いタブを再読み込みまたは閉じて再試行してください',
+  'account.signOutFailed': 'ログアウトできませんでした。再試行してください',
 
   // Buddy Sidebar
   'buddy.ariaLabel': '仲間 {name}',

@@ -42,6 +42,8 @@ const zhHantLzh: MessageCatalog = {
   'account.statusBadgeError': '{count} 處有異',
   'account.preferences': '規制',
   'account.signOut': '辭出',
+  'account.signOutReloadOtherTabs': '請新舊頁或閉之再試',
+  'account.signOutFailed': '未能辭出，請再試',
 
   // Buddy Sidebar
   'buddy.ariaLabel': '同伴 {name}',

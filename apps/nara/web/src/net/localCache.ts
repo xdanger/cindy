@@ -2159,6 +2159,18 @@ export class NaraLocalCache {
     await this.clearAllFromDb(db, shouldDelete);
   }
 
+  getPersistedInvalidationSignature(scope: string | null): string {
+    const map = readInvalidationMap(this.invalidationStorageKey);
+    const globalGen = Math.max(
+      map[GLOBAL_INVALIDATION_KEY] ?? 0,
+      this.observedPersistedGens.get(GLOBAL_INVALIDATION_KEY) ?? 0,
+    );
+    const scopeGen = scope
+      ? Math.max(map[scope] ?? 0, this.observedPersistedGens.get(scope) ?? 0)
+      : 0;
+    return `${globalGen}:${scopeGen}`;
+  }
+
   async clearScope(scope: string): Promise<void> {
     if (!scope) return;
     this.scopeEpochs.set(scope, (this.scopeEpochs.get(scope) ?? 0) + 1);

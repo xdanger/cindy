@@ -1107,6 +1107,7 @@ export function App() {
   const [newThreadRestoreDraft, setNewThreadRestoreDraft] = useState<NewThreadDraftRestore | null>(null);
   const restoreDraftNonceRef = useRef(1);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
   const mobileAccountTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -8428,9 +8429,49 @@ export function App() {
         <button
           type="button"
           className="nara-account-item danger"
+          disabled={signingOut}
           onClick={async () => {
+            if (signingOut) return;
+            setSigningOut(true);
+            const originSignOutScope = authScopeKeyRef.current || null;
+            const originAuthSessionGen = authSessionGenRef.current;
+            signingOutScopeRef.current = originSignOutScope;
+            try {
+              await api.logout();
+            } catch (err) {
+              const code =
+                err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+              if (code === 'ACCOUNT_SCOPE_CHANGED') {
+                setAccountOpen(false);
+                if (isMobile) setMobileDrawerOpen(false);
+                return;
+              }
+              diagnosticsReporter.record({
+                level: 'warn',
+                category: 'runtime-error',
+                code: typeof code === 'string' ? code : 'LOGOUT_FAILED',
+                message: err instanceof Error ? err.message : String(err),
+              });
+              showToast(
+                code === 'LOGOUT_HANDOFF_UNAVAILABLE'
+                  ? t('account.signOutReloadOtherTabs')
+                  : t('account.signOutFailed'),
+                'error',
+              );
+              return;
+            } finally {
+              signingOutScopeRef.current = null;
+              setSigningOut(false);
+            }
             setAccountOpen(false);
             if (isMobile) setMobileDrawerOpen(false);
+            if (
+              authScopeKeyRef.current &&
+              (authSessionGenRef.current !== originAuthSessionGen ||
+                authScopeKeyRef.current !== originSignOutScope)
+            ) {
+              return;
+            }
             liveSyncedStatusesRef.current.clear();
             cleanSyncedStatusesRef.current.clear();
             schedulesLiveSyncedRef.current = false;
@@ -8442,16 +8483,14 @@ export function App() {
             lastControllerIssueSigRef.current = null;
             setLogs([]);
             setSyncDiag(INITIAL_SYNC_DIAGNOSTICS);
-            signingOutScopeRef.current = authScopeKeyRef.current || null;
-            try {
-              await api.logout();
-            } finally {
-              signingOutScopeRef.current = null;
-            }
             await bootstrap();
           }}
         >
-          <LogOut size={14} />
+          {signingOut ? (
+            <Loader2 size={14} className="nara-spin" aria-hidden="true" />
+          ) : (
+            <LogOut size={14} />
+          )}
           <span className="nara-account-item-label">{t('account.signOut')}</span>
         </button>
       </div>

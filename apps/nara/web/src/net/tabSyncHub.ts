@@ -53,6 +53,7 @@ type HubMessage<TEvent> =
       toLeaderTabId: string | null;
       toLeaderTerm?: number;
       accountScope?: string | null;
+      originScoped?: true;
       method: string;
       args: unknown[];
     }
@@ -121,6 +122,7 @@ export interface RpcHandlerContext {
   signal: AbortSignal;
   onProgress: (loadedBytes: number, totalBytes: number) => void;
   hasAccountScope?: boolean;
+  hasOriginAccountScope?: boolean;
   accountScope?: string | null;
 }
 
@@ -148,6 +150,8 @@ export interface TabSyncHubOptions<TEvent> {
   onConfigRetainDiff?: (diff: { added: string[]; removed: string[] }) => void;
   onPeerForegroundResume?: (fromTabId: string) => void;
   getAccountScope?: () => string | null;
+  getAccountScopeGeneration?: () => number;
+  isUnscopedRpcMethod?: (method: string) => boolean;
 }
 
 interface PendingRpc {
@@ -224,6 +228,8 @@ export class TabSyncHub<TEvent> {
   private readonly onConfigRetainDiffFn: TabSyncHubOptions<TEvent>['onConfigRetainDiff'];
   private readonly onPeerForegroundResumeFn: TabSyncHubOptions<TEvent>['onPeerForegroundResume'];
   private readonly getAccountScopeFn: TabSyncHubOptions<TEvent>['getAccountScope'];
+  private readonly getAccountScopeGenerationFn: TabSyncHubOptions<TEvent>['getAccountScopeGeneration'];
+  private readonly isUnscopedRpcMethodFn: TabSyncHubOptions<TEvent>['isUnscopedRpcMethod'];
 
   private channel: BroadcastChannel | null = null;
   private started = false;
@@ -283,6 +289,8 @@ export class TabSyncHub<TEvent> {
     this.onConfigRetainDiffFn = opts.onConfigRetainDiff;
     this.onPeerForegroundResumeFn = opts.onPeerForegroundResume;
     this.getAccountScopeFn = opts.getAccountScope;
+    this.getAccountScopeGenerationFn = opts.getAccountScopeGeneration;
+    this.isUnscopedRpcMethodFn = opts.isUnscopedRpcMethod;
   }
 
   isLeader(): boolean {
@@ -751,8 +759,35 @@ export class TabSyncHub<TEvent> {
     if (opts?.signal?.aborted) {
       throw Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'ABORTED' });
     }
+    const hasCapturedScope = Boolean(this.getAccountScopeFn);
+    const capturedAccountScope = this.getAccountScopeFn ? this.getAccountScopeFn() : null;
+    const capturedScopeGeneration = this.getAccountScopeGenerationFn?.();
+    const enforceOriginScope =
+      hasCapturedScope &&
+      (this.isUnscopedRpcMethodFn
+        ? !this.isUnscopedRpcMethodFn(method)
+        : method !== 'getFullSyncState');
 
     const role = await this.waitForLeader();
+    if (opts?.signal?.aborted) {
+      throw Object.assign(new Error('Aborted'), {
+        name: 'AbortError',
+        code: 'ABORTED',
+        uncertainDelivery: false,
+      });
+    }
+    if (
+      enforceOriginScope &&
+      ((this.getAccountScopeFn && this.getAccountScopeFn() !== capturedAccountScope) ||
+        (capturedScopeGeneration !== undefined &&
+          this.getAccountScopeGenerationFn &&
+          this.getAccountScopeGenerationFn() !== capturedScopeGeneration))
+    ) {
+      throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: false,
+      });
+    }
     if (role === 'leader') {
       throw Object.assign(new Error('Promoted to leader'), { code: 'PROMOTED_TO_LEADER' });
     }
@@ -832,7 +867,9 @@ export class TabSyncHub<TEvent> {
         fromTabId: this.tabId,
         toLeaderTabId: targetLeaderTabId,
         ...(dispatchedLeaderTerm > 0 ? { toLeaderTerm: dispatchedLeaderTerm } : {}),
-        ...(this.getAccountScopeFn ? { accountScope: this.getAccountScopeFn() } : {}),
+        ...(hasCapturedScope
+          ? { accountScope: capturedAccountScope, originScoped: true as const }
+          : {}),
         method,
         args,
       });
@@ -1289,11 +1326,16 @@ export class TabSyncHub<TEvent> {
       const ac = new AbortController();
       this.activeRpcAborts.set(msg.reqId, ac);
       const hasAccountScope = 'accountScope' in msg;
+      const hasOriginAccountScope = hasAccountScope && msg.originScoped === true;
       void this.handleRpcFn(msg.method, msg.args, {
         fromTabId: msg.fromTabId,
         signal: ac.signal,
         ...(hasAccountScope
-          ? { hasAccountScope: true, accountScope: msg.accountScope ?? null }
+          ? {
+              hasAccountScope: true,
+              hasOriginAccountScope,
+              accountScope: msg.accountScope ?? null,
+            }
           : {}),
         onProgress: (loadedBytes, totalBytes) => {
           this.post({

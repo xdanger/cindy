@@ -42,6 +42,8 @@ const ptPT: MessageCatalog = {
   'account.statusBadgeError': '{count} erro',
   'account.preferences': 'Definições',
   'account.signOut': 'Terminar sessão',
+  'account.signOutReloadOtherTabs': 'Recarregue ou feche os separadores antigos e tente novamente',
+  'account.signOutFailed': 'Não foi possível terminar sessão, tente novamente',
 
   // Buddy Sidebar
   'buddy.ariaLabel': 'Amigo {name}',

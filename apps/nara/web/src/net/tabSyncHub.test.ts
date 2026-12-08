@@ -3715,4 +3715,596 @@ describe('cross-tab RPC errors', () => {
       rtBootA.dispose();
     }
   });
+
+  it('rejects mismatched logout, unscoped legacy RPCs after an account boundary, and RPCs whose originating scope changes while awaiting leader election or retry', async () => {
+    const prefix = `scope_rpc_guard_${Math.random().toString(36).slice(2)}`;
+    const rtLeader = createStubbedRuntime({
+      tabId: 'leader-scope-rpc-guard',
+      userId: 'user-a',
+      channelPrefix: prefix,
+    });
+    const rtFollower = createStubbedRuntime({
+      tabId: 'follower-scope-rpc-guard',
+      userId: 'user-a',
+      channelPrefix: prefix,
+    });
+    try {
+      await rtLeader.bootstrap();
+      await rtFollower.bootstrap();
+      const leaderInt = rtLeader as unknown as {
+        activeScope: string | null;
+        scopeGeneration: number;
+        mirroredPendingCreations: Record<string, { id: string; prompt: string; createdAt: number }>;
+        tabHub: TabSyncHub<NaraRuntimeEvent>;
+        localCache: { clearScope: (scope: string) => Promise<void> };
+        handleHubRpc: (
+          method: string,
+          args: unknown[],
+          ctx: {
+            fromTabId: string;
+            signal: AbortSignal;
+            onProgress: (loadedBytes: number, totalBytes: number) => void;
+            hasAccountScope?: boolean;
+            hasOriginAccountScope?: boolean;
+            accountScope?: string | null;
+          },
+        ) => Promise<unknown>;
+      };
+      const followerInt = rtFollower as unknown as {
+        activeScope: string | null;
+        scopeGeneration: number;
+        tabHub: TabSyncHub<NaraRuntimeEvent>;
+        runOrProxy: <T>(
+          method: string,
+          args: unknown[],
+          localFn: () => Promise<T>,
+          opts?: { retryOnFailover?: boolean },
+        ) => Promise<T>;
+      };
+
+      await vi.waitFor(() => {
+        expect(rtLeader.getTabLeadership()).toBe('leader');
+        expect(rtFollower.getTabLeadership()).toBe('standby');
+      });
+      await followerInt.tabHub.waitForLeader();
+
+      leaderInt.activeScope = 'cn:user-b';
+      followerInt.activeScope = 'cn:user-a';
+      const authLogoutSpy = vi.spyOn(rtLeader.auth, 'logout').mockResolvedValue(undefined);
+      const clearScopeSpy = vi.spyOn(leaderInt.localCache, 'clearScope').mockResolvedValue(undefined);
+
+      await expect(rtFollower.logout()).rejects.toMatchObject({
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: false,
+      });
+      expect(authLogoutSpy).not.toHaveBeenCalled();
+      expect(clearScopeSpy).not.toHaveBeenCalled();
+      expect(leaderInt.activeScope).toBe('cn:user-b');
+
+      leaderInt.tabHub.clearAccountScopedSubscriptions({ markBoundary: true });
+      const ac = new AbortController();
+      await expect(
+        leaderInt.handleHubRpc(
+          'publishPendingCreationsPatch',
+          [
+            {
+              'pending-legacy-a': {
+                id: 'pending-legacy-a',
+                executorId: 'dev-a',
+                executorName: 'Dev A',
+                prompt: 'Secret prompt from A',
+                attachments: [{ name: 'secret.txt', mimeType: 'text/plain', size: 12 }],
+                createdAt: 1000,
+              },
+            },
+            'legacy-follower',
+          ],
+          { fromTabId: 'legacy-follower', signal: ac.signal, onProgress: () => undefined },
+        ),
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: false,
+      });
+      await expect(
+        leaderInt.handleHubRpc(
+          'publishPendingCreationsPatch',
+          [
+            {
+              'pending-legacy-envelope-a': {
+                id: 'pending-legacy-envelope-a',
+                executorId: 'dev-a',
+                executorName: 'Dev A',
+                prompt: 'Dispatch-time envelope leak',
+                createdAt: 1001,
+              },
+            },
+            'legacy-envelope-follower',
+          ],
+          {
+            fromTabId: 'legacy-envelope-follower',
+            signal: ac.signal,
+            onProgress: () => undefined,
+            hasAccountScope: true,
+            hasOriginAccountScope: false,
+            accountScope: 'cn:user-b',
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: false,
+      });
+      expect(leaderInt.mirroredPendingCreations['pending-legacy-envelope-a']).toBeUndefined();
+      await expect(
+        leaderInt.handleHubRpc('logout', [], {
+          fromTabId: 'legacy-follower',
+          signal: ac.signal,
+          onProgress: () => undefined,
+        }),
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: false,
+      });
+      await expect(
+        leaderInt.handleHubRpc(
+          'publishPendingCreationsPatch',
+          [
+            {
+              'pending-legacy-envelope-a': {
+                id: 'pending-legacy-envelope-a',
+                executorId: 'dev-a',
+                executorName: 'Dev A',
+                prompt: 'Dispatch-time envelope leak',
+                createdAt: 1001,
+              },
+            },
+            'legacy-envelope-follower',
+          ],
+          {
+            fromTabId: 'legacy-envelope-follower',
+            signal: ac.signal,
+            onProgress: () => undefined,
+            hasAccountScope: true,
+            hasOriginAccountScope: false,
+            accountScope: 'cn:user-b',
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: false,
+      });
+      expect(leaderInt.mirroredPendingCreations['pending-legacy-envelope-a']).toBeUndefined();
+      await expect(
+        leaderInt.handleHubRpc('logout', [], {
+          fromTabId: 'legacy-envelope-follower',
+          signal: ac.signal,
+          onProgress: () => undefined,
+          hasAccountScope: true,
+          accountScope: 'cn:user-b',
+        }),
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: false,
+      });
+      expect(leaderInt.mirroredPendingCreations['pending-legacy-a']).toBeUndefined();
+      await expect(
+        leaderInt.handleHubRpc('getFullSyncState', [], {
+          fromTabId: 'legacy-follower',
+          signal: ac.signal,
+          onProgress: () => undefined,
+        }),
+      ).resolves.toMatchObject({ state: expect.any(Object) });
+
+      let resolveLeaderWait: ((role: 'leader' | 'follower') => void) | null = null;
+      const waitSpy = vi.spyOn(followerInt.tabHub, 'waitForLeader').mockImplementation(
+        () =>
+          new Promise<'leader' | 'follower'>((resolve) => {
+            resolveLeaderWait = resolve;
+          }),
+      );
+      const postSpy = vi.spyOn(
+        followerInt.tabHub as unknown as { post: (msg: unknown) => void },
+        'post',
+      );
+      followerInt.activeScope = 'global:user-a';
+      followerInt.scopeGeneration = 10;
+
+      rtFollower.publishPendingCreationsPatch({
+        'pending-wait-a': {
+          id: 'pending-wait-a',
+          executorId: 'dev-a',
+          executorName: 'Dev A',
+          prompt: 'Queued under A during leader wait',
+          createdAt: 2000,
+        },
+      });
+      await vi.waitFor(() => {
+        expect(resolveLeaderWait).not.toBeNull();
+      });
+      const releasePatchWait = resolveLeaderWait!;
+      resolveLeaderWait = null;
+
+      followerInt.activeScope = 'global:user-b';
+      followerInt.scopeGeneration = 11;
+      releasePatchWait('follower');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(
+        postSpy.mock.calls.some(
+          ([msg]) =>
+            (msg as { kind?: string; method?: string })?.kind === 'rpc-req' &&
+            (msg as { method?: string })?.method === 'publishPendingCreationsPatch',
+        ),
+      ).toBe(false);
+      expect(leaderInt.mirroredPendingCreations['pending-wait-a']).toBeUndefined();
+
+      waitSpy.mockRestore();
+      postSpy.mockRestore();
+
+      followerInt.activeScope = 'global:user-a';
+      followerInt.scopeGeneration = 20;
+      const localRetryFn = vi.fn(async () => 'should-not-run');
+      const retryCallSpy = vi
+        .spyOn(followerInt.tabHub, 'callRpc')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Leader changed'), {
+            code: 'LEADER_CHANGED_BEFORE_DISPATCH',
+            uncertainDelivery: false,
+            attemptedLeaderTabId: rtLeader.tabLeader.tabId,
+          }),
+        );
+      let resolveFailoverWait: ((role: 'leader' | 'follower') => void) | null = null;
+      const failoverWaitSpy = vi.spyOn(followerInt.tabHub, 'waitForLeader').mockImplementation(
+        () =>
+          new Promise<'leader' | 'follower'>((resolve) => {
+            resolveFailoverWait = resolve;
+          }),
+      );
+      const failoverPromise = followerInt.runOrProxy('sendMessage', ['t-1', 'from-a'], localRetryFn, {
+        retryOnFailover: true,
+      });
+      await vi.waitFor(() => {
+        expect(resolveFailoverWait).not.toBeNull();
+      });
+      followerInt.scopeGeneration = 21;
+      resolveFailoverWait!('follower');
+      await expect(failoverPromise).rejects.toMatchObject({
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: false,
+      });
+      expect(retryCallSpy).toHaveBeenCalledTimes(1);
+      expect(localRetryFn).not.toHaveBeenCalled();
+      failoverWaitSpy.mockRestore();
+      retryCallSpy.mockRestore();
+
+      followerInt.activeScope = 'cn:user-a';
+      followerInt.scopeGeneration = 30;
+      const uncertainCallSpy = vi.spyOn(followerInt.tabHub, 'callRpc').mockRejectedValueOnce(
+        Object.assign(new Error('Tab leader changed while request was in flight'), {
+          code: 'LEADER_CHANGED',
+          uncertainDelivery: true,
+          attemptedLeaderTabId: rtLeader.tabLeader.tabId,
+        }),
+      );
+      let resolveUncertainWait: ((role: 'leader' | 'follower') => void) | null = null;
+      const uncertainWaitSpy = vi.spyOn(followerInt.tabHub, 'waitForLeader').mockImplementation(
+        () =>
+          new Promise<'leader' | 'follower'>((resolve) => {
+            resolveUncertainWait = resolve;
+          }),
+      );
+      const uncertainPromise = followerInt.runOrProxy(
+        'saveScopePrefs',
+        [{ lastExecutorId: 'dev-a' }, 'cn:user-a'],
+        localRetryFn,
+        { retryOnFailover: true },
+      );
+      await vi.waitFor(() => {
+        expect(resolveUncertainWait).not.toBeNull();
+      });
+      followerInt.scopeGeneration = 31;
+      resolveUncertainWait!('follower');
+      await expect(uncertainPromise).rejects.toMatchObject({
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: true,
+      });
+      expect(uncertainCallSpy).toHaveBeenCalledTimes(1);
+      uncertainWaitSpy.mockRestore();
+      uncertainCallSpy.mockRestore();
+
+      followerInt.activeScope = 'cn:user-a';
+      followerInt.scopeGeneration = 40;
+      const upgradeHandoffSpy = vi
+        .spyOn(rtFollower.tabLeader, 'requestUpgradeHandoff')
+        .mockReturnValue(true);
+      const oldLeaderMethods: string[] = [];
+      const oldLeaderRpcSpy = vi
+        .spyOn(followerInt.tabHub, 'callRpc')
+        .mockImplementation(async (method: string) => {
+          oldLeaderMethods.push(method);
+          throw Object.assign(new Error(`Unknown cross-tab RPC method: ${method}`), {
+            code: 'UNKNOWN_RPC',
+          });
+        });
+      const handoffWaitSpy = vi
+        .spyOn(followerInt.tabHub, 'waitForLeader')
+        .mockImplementationOnce(async () => {
+          followerInt.activeScope = 'cn:user-b';
+          followerInt.scopeGeneration = 41;
+          return 'leader';
+        });
+      const followerAuthLogoutSpy = vi
+        .spyOn(rtFollower.auth, 'logout')
+        .mockResolvedValue(undefined);
+      await expect(rtFollower.logout()).rejects.toMatchObject({
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: false,
+      });
+      expect(oldLeaderMethods).toEqual(['logoutScoped']);
+      expect(upgradeHandoffSpy).toHaveBeenCalledTimes(1);
+      expect(followerAuthLogoutSpy).not.toHaveBeenCalled();
+      expect(authLogoutSpy).not.toHaveBeenCalled();
+      handoffWaitSpy.mockRestore();
+      oldLeaderRpcSpy.mockRestore();
+      upgradeHandoffSpy.mockRestore();
+
+      followerInt.activeScope = 'cn:user-a';
+      followerInt.scopeGeneration = 45;
+      const unavailableHandoffSpy = vi
+        .spyOn(rtFollower.tabLeader, 'requestUpgradeHandoff')
+        .mockReturnValue(false);
+      const unavailableRpcSpy = vi
+        .spyOn(followerInt.tabHub, 'callRpc')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Unknown cross-tab RPC method: logoutScoped'), {
+            code: 'UNKNOWN_RPC',
+          }),
+        );
+      await expect(rtFollower.logout()).rejects.toMatchObject({
+        code: 'LOGOUT_HANDOFF_UNAVAILABLE',
+        uncertainDelivery: false,
+      });
+      unavailableRpcSpy.mockRestore();
+      unavailableHandoffSpy.mockRestore();
+
+      followerInt.activeScope = 'cn:user-a';
+      followerInt.scopeGeneration = 47;
+      const alreadyReplacedHandoffSpy = vi
+        .spyOn(rtFollower.tabLeader, 'requestUpgradeHandoff')
+        .mockReturnValue(false);
+      const alreadyReplacedLeaderSpy = vi
+        .spyOn(rtFollower.tabLeader, 'getLeaderTabId')
+        .mockReturnValue('replacement-leader-tab');
+      const alreadyReplacedRpcSpy = vi
+        .spyOn(followerInt.tabHub, 'callRpc')
+        .mockImplementationOnce(
+          async (
+            _method: string,
+            _args?: unknown[],
+            opts?: {
+              onLeaderResolved?: (info: {
+                leaderTabId: string | null;
+                leaderBuildVersion: string | null;
+              }) => void;
+            },
+          ) => {
+            opts?.onLeaderResolved?.({
+              leaderTabId: 'old-leader-tab',
+              leaderBuildVersion: null,
+            });
+            throw Object.assign(new Error('Unknown cross-tab RPC method: logoutScoped'), {
+              code: 'UNKNOWN_RPC',
+            });
+          },
+        )
+        .mockResolvedValueOnce(undefined);
+      await expect(rtFollower.logout()).resolves.toBeUndefined();
+      expect(alreadyReplacedHandoffSpy).not.toHaveBeenCalled();
+      expect(alreadyReplacedRpcSpy).toHaveBeenNthCalledWith(
+        2,
+        'logoutScoped',
+        ['cn:user-a', expect.any(String)],
+        undefined,
+      );
+      alreadyReplacedRpcSpy.mockRestore();
+      alreadyReplacedLeaderSpy.mockRestore();
+      alreadyReplacedHandoffSpy.mockRestore();
+
+      followerInt.activeScope = 'cn:user-a';
+      followerInt.scopeGeneration = 475;
+      const repeatedOldHandoffSpy = vi
+        .spyOn(rtFollower.tabLeader, 'requestUpgradeHandoff')
+        .mockReturnValue(true);
+      const repeatedOldWaitSpy = vi
+        .spyOn(followerInt.tabHub, 'waitForLeader')
+        .mockResolvedValueOnce('follower');
+      const repeatedOldRpcSpy = vi
+        .spyOn(followerInt.tabHub, 'callRpc')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Unknown cross-tab RPC method: logoutScoped'), {
+            code: 'UNKNOWN_RPC',
+          }),
+        )
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Unknown cross-tab RPC method: logoutScoped'), {
+            code: 'UNKNOWN_RPC',
+          }),
+        );
+      await expect(rtFollower.logout()).rejects.toMatchObject({
+        code: 'LOGOUT_HANDOFF_UNAVAILABLE',
+        uncertainDelivery: false,
+      });
+      repeatedOldRpcSpy.mockRestore();
+      repeatedOldWaitSpy.mockRestore();
+      repeatedOldHandoffSpy.mockRestore();
+
+      followerInt.activeScope = 'cn:user-a';
+      followerInt.scopeGeneration = 48;
+      let releasePromotedDemote: (() => void) | null = null;
+      (
+        rtFollower as unknown as { promotionPromise: Promise<void> | null }
+      ).promotionPromise = new Promise<void>((resolve) => {
+        releasePromotedDemote = resolve;
+      });
+      const promoDemoteAuthSpy = vi.spyOn(rtFollower.auth, 'logout').mockResolvedValue(undefined);
+      const promoDemoteRpcSpy = vi
+        .spyOn(followerInt.tabHub, 'callRpc')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Promoted to leader'), { code: 'PROMOTED_TO_LEADER' }),
+        )
+        .mockResolvedValueOnce(undefined);
+      const promoDemoteWaitSpy = vi
+        .spyOn(followerInt.tabHub, 'waitForLeader')
+        .mockResolvedValueOnce('follower');
+      const promoDemoteLogout = rtFollower.logout();
+      await vi.waitFor(() => {
+        expect(promoDemoteRpcSpy).toHaveBeenCalledTimes(1);
+      });
+      releasePromotedDemote!();
+      (rtFollower as unknown as { promotionPromise: Promise<void> | null }).promotionPromise = null;
+      await expect(promoDemoteLogout).resolves.toBeUndefined();
+      expect(promoDemoteAuthSpy).not.toHaveBeenCalled();
+      expect(promoDemoteRpcSpy).toHaveBeenNthCalledWith(
+        2,
+        'logoutScoped',
+        ['cn:user-a', expect.any(String)],
+        undefined,
+      );
+      promoDemoteWaitSpy.mockRestore();
+      promoDemoteRpcSpy.mockRestore();
+      promoDemoteAuthSpy.mockRestore();
+
+      leaderInt.activeScope = 'cn:user-b';
+      await expect(
+        leaderInt.handleHubRpc(
+          'logoutScoped',
+          ['cn:user-b', 'stale-invalidation-sig'],
+          {
+            fromTabId: 'follower-relogin',
+            signal: ac.signal,
+            onProgress: () => undefined,
+            hasAccountScope: true,
+            hasOriginAccountScope: true,
+            accountScope: 'cn:user-b',
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: false,
+      });
+
+      followerInt.activeScope = 'cn:user-a';
+      followerInt.scopeGeneration = 50;
+      const retryMismatchSyncSpy = vi
+        .spyOn(
+          rtFollower as unknown as { triggerScopeMismatchSync: () => void },
+          'triggerScopeMismatchSync',
+        )
+        .mockImplementation(() => undefined);
+      const retryScopeSpy = vi
+        .spyOn(followerInt.tabHub, 'callRpc')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Tab leader changed while request was in flight'), {
+            code: 'LEADER_CHANGED',
+            uncertainDelivery: true,
+            attemptedLeaderTabId: rtLeader.tabLeader.tabId,
+          }),
+        )
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Account scope changed before RPC dispatch'), {
+            code: 'ACCOUNT_SCOPE_CHANGED',
+            uncertainDelivery: false,
+          }),
+        );
+      const retryWaitSpy = vi
+        .spyOn(followerInt.tabHub, 'waitForLeader')
+        .mockResolvedValueOnce('follower');
+      await expect(
+        followerInt.runOrProxy(
+          'saveScopePrefs',
+          [{ lastExecutorId: 'dev-a' }, 'cn:user-a'],
+          localRetryFn,
+          { retryOnFailover: true },
+        ),
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: true,
+      });
+      expect(retryMismatchSyncSpy).toHaveBeenCalledTimes(1);
+      retryMismatchSyncSpy.mockRestore();
+      retryWaitSpy.mockRestore();
+      retryScopeSpy.mockRestore();
+
+      followerInt.activeScope = 'cn:user-a';
+      followerInt.scopeGeneration = 60;
+      const demotedUpgradeSpy = vi
+        .spyOn(rtFollower.tabLeader, 'requestUpgradeHandoff')
+        .mockReturnValue(true);
+      let resolvePromoGate: (() => void) | null = null;
+      (
+        rtFollower as unknown as { promotionPromise: Promise<void> | null }
+      ).promotionPromise = new Promise<void>((resolve) => {
+        resolvePromoGate = resolve;
+      });
+      const demotedRpcSpy = vi
+        .spyOn(followerInt.tabHub, 'callRpc')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Unknown cross-tab RPC method: logoutScoped'), {
+            code: 'UNKNOWN_RPC',
+          }),
+        )
+        .mockResolvedValueOnce(undefined);
+      const demotedWaitSpy = vi
+        .spyOn(followerInt.tabHub, 'waitForLeader')
+        .mockResolvedValueOnce('leader');
+      const demotedLocalAuthSpy = vi
+        .spyOn(rtFollower.auth, 'logout')
+        .mockResolvedValue(undefined);
+      const demotedLogoutPromise = rtFollower.logout();
+      await vi.waitFor(() => {
+        expect(demotedWaitSpy).toHaveBeenCalledWith(22_000, expect.anything());
+      });
+      resolvePromoGate!();
+      (rtFollower as unknown as { promotionPromise: Promise<void> | null }).promotionPromise = null;
+      await demotedLogoutPromise;
+      expect(demotedLocalAuthSpy).not.toHaveBeenCalled();
+      expect(demotedRpcSpy).toHaveBeenNthCalledWith(
+        2,
+        'logoutScoped',
+        ['cn:user-a', expect.any(String)],
+        undefined,
+      );
+      demotedLocalAuthSpy.mockRestore();
+      demotedWaitSpy.mockRestore();
+      demotedRpcSpy.mockRestore();
+      demotedUpgradeSpy.mockRestore();
+
+      leaderInt.activeScope = 'cn:user-a';
+      const callOrder: string[] = [];
+      let releaseClearScope: (() => void) | null = null;
+      const clearOrderSpy = vi
+        .spyOn(leaderInt.localCache, 'clearScope')
+        .mockImplementationOnce(async () => {
+          callOrder.push('clearScope:start');
+          await new Promise<void>((resolve) => {
+            releaseClearScope = resolve;
+          });
+          callOrder.push('clearScope:done');
+        });
+      authLogoutSpy.mockImplementationOnce(async () => {
+        callOrder.push('authLogout:start');
+      });
+      const leaderLogoutPromise = rtLeader.logout();
+      await vi.waitFor(() => {
+        expect(releaseClearScope).not.toBeNull();
+      });
+      expect(callOrder).toEqual(['clearScope:start', 'authLogout:start']);
+      releaseClearScope!();
+      await leaderLogoutPromise;
+      expect(callOrder).toEqual(['clearScope:start', 'authLogout:start', 'clearScope:done']);
+      clearOrderSpy.mockRestore();
+    } finally {
+      rtFollower.dispose();
+      rtLeader.dispose();
+    }
+  });
 });

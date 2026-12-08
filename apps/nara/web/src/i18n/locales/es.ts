@@ -42,6 +42,8 @@ const es: MessageCatalog = {
   'account.statusBadgeError': '{count} err',
   'account.preferences': 'Configuración',
   'account.signOut': 'Cerrar sesión',
+  'account.signOutReloadOtherTabs': 'Recarga o cierra las pestañas antiguas e inténtalo de nuevo',
+  'account.signOutFailed': 'No se pudo cerrar sesión, inténtalo de nuevo',
 
   // Buddy Sidebar
   'buddy.ariaLabel': 'Amigo {name}',
