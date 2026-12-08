@@ -7692,6 +7692,76 @@ a.nara-pr-pop-check:focus-visible {
   color: var(--nara-fg);
 }
 
+.nara-live-rate-anchor {
+  position: relative;
+  height: 0;
+  z-index: 14;
+}
+
+.nara-live-rate {
+  position: absolute;
+  right: 4px;
+  bottom: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 9px 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border);
+  background: color-mix(in srgb, var(--nara-elevated) 90%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 6%);
+  color: var(--nara-fg-muted);
+  font-size: 0.71875rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.nara-live-rate-tokens {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.nara-live-rate-count {
+  min-width: 5ch;
+  text-align: right;
+}
+
+.nara-live-rate-speed {
+  min-width: 9.5ch;
+  text-align: right;
+}
+
+.nara-live-rate-sep {
+  opacity: 0.6;
+}
+
+.nara-live-rate-icon {
+  flex: none;
+  animation: nara-live-rate-breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes nara-live-rate-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-live-rate-icon {
+    animation: none;
+  }
+}
+
 /* ─── Plan Dock ────────────────────────────────────────────────────────────
    The agent's task list above the composer. One quiet row at rest; it opens
    into the full list. */

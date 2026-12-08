@@ -138,6 +138,7 @@ import { formatInteractionNotificationSummary } from './components/InteractionCa
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
 import { preloadRemoteDesktopPane, ThreadView, type StreamingState } from './components/ThreadView';
 import { endsMakerTurn, settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
+import type { LiveGeneration } from './liveGeneration';
 import type { OrcaWorkerModalMode } from './components/OrcaWorkerModal';
 import { orcaWorkerSlotState } from '@cindy/maker-shared/orca-team';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
@@ -903,6 +904,7 @@ export function App() {
   const sessionModelFieldRevRef = useRef<Map<string, Map<string, number>>>(new Map());
   const [inTurn, setInTurn] = useState(false);
   const [liveModelRetry, setLiveModelRetry] = useState<{ threadId: string; progress: ModelRetryProgress } | null>(null);
+  const [liveGeneration, setLiveGeneration] = useState<{ threadId: string; generation: LiveGeneration } | null>(null);
   const [awaitingTurnStart, setAwaitingTurnStart] = useState(false);
   const awaitingTurnStartRef = useRef(false);
   awaitingTurnStartRef.current = awaitingTurnStart;
@@ -3511,6 +3513,7 @@ export function App() {
       const pendingForThread = pendingCreationsRef.current[thread.id];
       const liveSnapshot = api.peekThreadLiveState(thread.id);
       setLiveModelRetry(liveSnapshot?.modelRetry ? { threadId: thread.id, progress: liveSnapshot.modelRetry } : null);
+      setLiveGeneration(liveSnapshot?.generation ? { threadId: thread.id, generation: liveSnapshot.generation } : null);
       if (!sameThread) {
         setPendingInteractionsKnown(false);
         if (!opts?.prefetchedData) {
@@ -4115,6 +4118,7 @@ export function App() {
           setStreaming(snap.streaming);
           setInTurn(snap.inTurn);
           setLiveModelRetry(snap.modelRetry ? { threadId: snap.threadId, progress: snap.modelRetry } : null);
+          setLiveGeneration(snap.generation ? { threadId: snap.threadId, generation: snap.generation } : null);
           if (snap.inTurn || snap.streaming.text || snap.streaming.thinking || snap.streaming.tools.length > 0) {
             clearAwaitingTurnStart();
           }
@@ -4142,6 +4146,9 @@ export function App() {
                 recoveredSnap?.modelRetry
                   ? { threadId: curId, progress: recoveredSnap.modelRetry }
                   : null,
+              );
+              setLiveGeneration(
+                recoveredSnap?.generation ? { threadId: curId, generation: recoveredSnap.generation } : null,
               );
               pendingInteractionsRef.current = recoveredSnap?.pendingInteractions ?? [];
               setPendingInteractions(recoveredSnap?.pendingInteractions ?? []);
@@ -9153,6 +9160,7 @@ export function App() {
                   pendingCreation={pendingCreationsById[activeThread.id] ?? null}
                   inTurn={inTurn}
                   modelRetry={liveModelRetry?.threadId === activeThread.id ? liveModelRetry.progress : null}
+                  liveGeneration={liveGeneration?.threadId === activeThread.id ? liveGeneration.generation : null}
                   awaitingTurnStart={awaitingTurnStart}
                   loadingMessages={loadingMessages}
                   hasMoreOlder={hasMoreOlderMessages && !visibleHistory.reachedBoundary}

@@ -21,6 +21,7 @@ import {
   type Point,
 } from '../threadContextMenuModel';
 import type { TranscriptTurnUsage } from '../transcriptModel';
+import { turnOutputRate } from '../liveGeneration';
 import { isImeComposing } from './ComposerPickers';
 import { useMinuteClock } from '../useMinuteClock';
 
@@ -107,6 +108,10 @@ export function buildUsageDisplay(
   }
   if (usage.totalTokens !== undefined && usage.totalTokens > 0) {
     tooltipLines.push(`${t('messageActionBar.usage.total')}: ${formatCompactTokens(usage.totalTokens)}`);
+  }
+  const outputRate = usage.aggregated ? null : turnOutputRate(usage.rawDetails);
+  if (outputRate) {
+    tooltipLines.push(`${t('messageActionBar.usage.speed')}: ${t('thread.liveRate.rate', { rate: outputRate })}`);
   }
 
   if (usage.money && usage.money.amount > 0) {

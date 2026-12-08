@@ -337,6 +337,60 @@ describe('BrowserNaraRuntime & review regressions', () => {
     ).toEqual(EMPTY_STREAMING);
   });
 
+  it('drops live token readings when a computer disconnects or the controller goes offline', () => {
+    const runtime = new BrowserNaraRuntime();
+    const emitCtrlEvent = (runtime.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(
+      runtime.controller,
+    );
+    const pushUsage = (deviceId: string, sessionId: string) =>
+      emitCtrlEvent({
+        type: 'remote-push',
+        data: {
+          deviceId,
+          channel: 'maker:event',
+          payload: { sessionId, event: { type: 'status', data: { isRunning: true, tokenUsage: 640 } } },
+        },
+      });
+    const seen: string[] = [];
+    runtime.onEvent((ev) => {
+      if (ev.type === 'thread-live-state') seen.push(ev.data.threadId);
+    });
+
+    pushUsage('dev-1', 's-1');
+    pushUsage('dev-2', 's-2');
+    expect(runtime.peekThreadLiveState('dev-1::s-1')?.generation?.tokenUsage).toBe(640);
+
+    seen.length = 0;
+    emitCtrlEvent({ type: 'link-closed', data: { deviceId: 'dev-1' } });
+    expect(runtime.peekThreadLiveState('dev-1::s-1')?.generation).toBeUndefined();
+    expect(runtime.peekThreadLiveState('dev-2::s-2')?.generation?.tokenUsage).toBe(640);
+
+    emitCtrlEvent({ type: 'status', data: { status: 'offline' } });
+    expect(runtime.peekThreadLiveState('dev-2::s-2')?.generation).toBeUndefined();
+    expect(runtime.peekThreadLiveState('dev-2::s-2')?.inTurn).toBe(true);
+    expect(seen).toEqual([]);
+  });
+
+  it('drops a live token reading once nothing watches the thread any more', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'unsubscribe').mockResolvedValue(undefined);
+    const emitCtrlEvent = (runtime.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(
+      runtime.controller,
+    );
+    emitCtrlEvent({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: 'maker:event',
+        payload: { sessionId: 's-1', event: { type: 'status', data: { isRunning: true, tokenUsage: 640 } } },
+      },
+    });
+    expect(runtime.peekThreadLiveState('dev-1::s-1')?.generation?.tokenUsage).toBe(640);
+    await runtime.unsubscribeThread('dev-1::s-1');
+    expect(runtime.peekThreadLiveState('dev-1::s-1')?.generation).toBeUndefined();
+    expect(runtime.peekThreadLiveState('dev-1::s-1')?.inTurn).toBe(true);
+  });
+
   it('distinguishes getRunnerMeta agent-list failure from a genuinely empty roster', async () => {
     const runtime = new BrowserNaraRuntime();
     const invokeSpy = vi.spyOn(runtime.controller, 'invoke');

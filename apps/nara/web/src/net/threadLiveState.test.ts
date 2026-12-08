@@ -453,3 +453,126 @@ describe('ThreadLiveStateStore auto-continue waits', () => {
     expect(snap?.inputProjection).not.toHaveProperty('networkRecoveryWait');
   });
 });
+
+describe('ThreadLiveStateStore live generation', () => {
+  const usage = (data: Record<string, unknown>) => ({ type: 'status', data: { status: 'Generating...', isRunning: true, ...data } });
+
+  it('tracks token usage reported while the turn runs', () => {
+    const store = new ThreadLiveStateStore();
+    pushEvent(store, usage({ tokenUsage: 0 }));
+    const snap = pushEvent(store, usage({ tokenUsage: 1_500, outputTokens: 400, generationDurationMs: 8_000 }));
+    expect(snap?.generation).toMatchObject({ tokenUsage: 1_500, outputTokens: 400, generationDurationMs: 8_000 });
+  });
+
+  it('keeps one turn start across status updates of the same turn', () => {
+    const store = new ThreadLiveStateStore();
+    const first = pushEvent(store, usage({ tokenUsage: 10 }));
+    const later = pushEvent(store, usage({ tokenUsage: 20 }));
+    expect(later?.generation?.startedAt).toBe(first?.generation?.startedAt);
+  });
+
+  it('clears the reading when the turn settles and starts over for the next turn', () => {
+    const store = new ThreadLiveStateStore();
+    pushEvent(store, usage({ tokenUsage: 900 }));
+    const settled = pushEvent(store, { type: 'status', data: { status: 'Done', isRunning: false, tokenUsage: 900 } });
+    expect(settled?.generation).toBeUndefined();
+    const next = pushEvent(store, usage({ tokenUsage: 0 }));
+    expect(next?.generation?.tokenUsage).toBe(0);
+  });
+
+  it('ignores background status updates', () => {
+    const store = new ThreadLiveStateStore();
+    expect(pushEvent(store, { ...usage({ tokenUsage: 50 }), turnScope: 'background' })).toBeNull();
+    expect(store.getSnapshot('device-1::session-1')?.generation).toBeUndefined();
+  });
+
+  it('clears the reading when a reload, projection or running flag says the turn is over', () => {
+    const store = new ThreadLiveStateStore();
+    pushEvent(store, usage({ tokenUsage: 10 }));
+    expect(store.applyMessagesResponse('device-1::session-1', { messages: [], inTurn: false } as never).generation).toBeUndefined();
+
+    pushEvent(store, usage({ tokenUsage: 10 }));
+    const projected = store.applyRemotePush('device-1', 'maker:input:projection', {
+      sessionId: 'session-1',
+      pendingQueue: [],
+      turnInProgress: false,
+    });
+    expect(projected?.generation).toBeUndefined();
+
+    pushEvent(store, usage({ tokenUsage: 10 }));
+    const stopped = store.applyRemotePush('device-1', 'maker:running-status-changed', {
+      sessionId: 'session-1',
+      isRunning: false,
+    });
+    expect(stopped?.generation).toBeUndefined();
+  });
+
+  it('keeps the reading through a reload that still reports the turn running', () => {
+    const store = new ThreadLiveStateStore();
+    pushEvent(store, usage({ tokenUsage: 10 }));
+    const reloaded = store.applyMessagesResponse('device-1::session-1', { messages: [], inTurn: true } as never);
+    expect(reloaded.generation?.tokenUsage).toBe(10);
+  });
+
+  it('carries the reading to another tab through a snapshot', () => {
+    const leader = new ThreadLiveStateStore();
+    const snap = pushEvent(leader, usage({ tokenUsage: 77 }))!;
+    const follower = new ThreadLiveStateStore();
+    follower.applySnapshot(snap);
+    expect(follower.getSnapshot('device-1::session-1')?.generation?.tokenUsage).toBe(77);
+  });
+
+  it('keeps the same reading object through unrelated streaming updates', () => {
+    const store = new ThreadLiveStateStore();
+    const before = pushEvent(store, usage({ tokenUsage: 10 }))?.generation;
+    const after = pushText(store, { text: 'more', isFinal: false })?.generation;
+    expect(after).toBe(before);
+  });
+
+  it('drops readings for a computer that disconnects and keeps the others', () => {
+    const store = new ThreadLiveStateStore();
+    pushEvent(store, usage({ tokenUsage: 10 }));
+    store.applyRemotePush('device-2', 'maker:event', { sessionId: 'session-2', event: usage({ tokenUsage: 20 }) });
+    const dropped = store.dropGenerations('device-1');
+    expect(dropped.map((snap) => snap.threadId)).toEqual(['device-1::session-1']);
+    expect(store.getSnapshot('device-1::session-1')?.generation).toBeUndefined();
+    expect(store.getSnapshot('device-1::session-1')?.inTurn).toBe(true);
+    expect(store.getSnapshot('device-2::session-2')?.generation?.tokenUsage).toBe(20);
+    expect(store.dropGenerations('device-1')).toEqual([]);
+  });
+
+  it('starts a fresh reading after the computer comes back mid-turn', () => {
+    const store = new ThreadLiveStateStore();
+    pushEvent(store, usage({ tokenUsage: 900, outputTokens: 300 }));
+    store.dropGenerations();
+    const resumed = pushEvent(store, usage({ status: 'Thinking' }));
+    expect(resumed?.generation).toMatchObject({ tokenUsage: 0, outputTokens: 0 });
+    expect(store.dropGenerations().length).toBe(1);
+  });
+
+  it('drops readings without making an in-flight reload look superseded', () => {
+    const store = new ThreadLiveStateStore();
+    pushEvent(store, usage({ tokenUsage: 10 }));
+    const startedAtSeq = store.getEventSeq('device-1::session-1');
+    store.dropGenerations('device-1');
+    expect(store.dropGeneration('device-1::session-1')).toBeNull();
+    const reloaded = store.applyMessagesResponse(
+      'device-1::session-1',
+      { messages: [], inTurn: false, pendingInteractions: [] } as never,
+      { startedAtSeq },
+    );
+    expect(reloaded.inTurn).toBe(false);
+  });
+
+  it('drops the reading when session sync reports a gap', () => {
+    const store = new ThreadLiveStateStore();
+    pushEvent(store, usage({ tokenUsage: 10 }));
+    const repaired = store.applyRemotePush('device-1', SESSION_SYNC_CHANNEL, {
+      sessionId: 'session-1',
+      resyncRequired: true,
+      event: { type: 'text', data: { text: 'snapshot', isFinal: false } },
+    });
+    expect(repaired?.generation).toBeUndefined();
+    expect(repaired?.inTurn).toBe(true);
+  });
+});

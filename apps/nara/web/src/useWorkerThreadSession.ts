@@ -11,6 +11,7 @@ import { SESSION_SYNC_CHANNEL, type UnsentInputMutation } from '@cindy/device-li
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { api } from './api';
 import { settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
+import type { LiveGeneration } from './liveGeneration';
 import {
   INPUT_RETAINED_UNSENT_ERROR_CODE,
   normalizeInputProjection,
@@ -90,6 +91,7 @@ export interface UseWorkerThreadSessionResult {
   modelSwitchIntent: ThreadModelSwitchIntent | null;
   inTurn: boolean;
   modelRetry: ModelRetryProgress | null;
+  liveGeneration: LiveGeneration | null;
   awaitingTurnStart: boolean;
   loadingMessages: boolean;
   hasMoreOlder: boolean;
@@ -191,6 +193,7 @@ export function useWorkerThreadSession({
   const [modelSwitchIntent, setModelSwitchIntent] = useState<ThreadModelSwitchIntent | null>(null);
   const [inTurn, setInTurn] = useState(false);
   const [modelRetry, setModelRetry] = useState<ModelRetryProgress | null>(null);
+  const [liveGeneration, setLiveGeneration] = useState<LiveGeneration | null>(null);
   const [awaitingTurnStart, setAwaitingTurnStart] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [hasMoreOlder, setHasMoreOlder] = useState(false);
@@ -384,6 +387,7 @@ export function useWorkerThreadSession({
       setModelSwitchIntent(null);
       setInTurn(false);
       setModelRetry(null);
+      setLiveGeneration(null);
       clearAwaitingTurnStart();
       setLoadingMessages(false);
       setHasMoreOlder(false);
@@ -407,6 +411,7 @@ export function useWorkerThreadSession({
     setInputProjection(initialProj);
     setInTurn(live?.inTurn ?? mem?.inTurn ?? Boolean(threadRef.current?.running));
     setModelRetry(live?.modelRetry ?? null);
+    setLiveGeneration(live?.generation ?? null);
     clearAwaitingTurnStart();
     setModelSwitchIntent(null);
 
@@ -597,6 +602,7 @@ export function useWorkerThreadSession({
         setStreaming(snap.streaming);
         setInTurn(snap.inTurn);
         setModelRetry(snap.modelRetry ?? null);
+        setLiveGeneration(snap.generation ?? null);
         if (
           snap.inTurn ||
           snap.streaming.text ||
@@ -1097,6 +1103,7 @@ export function useWorkerThreadSession({
     modelSwitchIntent,
     inTurn,
     modelRetry,
+    liveGeneration,
     awaitingTurnStart,
     loadingMessages,
     hasMoreOlder,
