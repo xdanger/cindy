@@ -20375,12 +20375,15 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   min-height: 28px;
 }
 
-.nara-mcp-delete-confirm {
+.nara-mcp-confirm {
+  flex-shrink: 0;
   height: 28px;
+  padding: 0 8px;
+  white-space: nowrap;
   color: var(--nara-red);
 }
 
-.nara-mcp-delete-confirm:hover:not(:disabled) {
+.nara-mcp-confirm:hover:not(:disabled) {
   color: var(--nara-red);
 }
 

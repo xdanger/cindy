@@ -69,7 +69,7 @@ describe('McpSettings', () => {
       'Sentry',
     ]);
     expect(container.querySelector('[data-testid="nara-mcp-device-runner-linux"]')!.textContent).toContain(
-      'Update Cindy on this device',
+      "MCP can't be managed on this device from here",
     );
     expect(container.querySelector('[data-testid="nara-mcp-device-runner-mini"]')).toBeNull();
   });
@@ -112,9 +112,52 @@ describe('McpSettings', () => {
     expect(container.querySelectorAll('.nara-mcp-server')).toHaveLength(2);
   });
 
+  it('asks again before removing a saved token', async () => {
+    render([runner('runner-studio', 'Studio')]);
+    await settle();
+
+    const row = container.querySelector('[data-testid="nara-mcp-server-mcp:mcp-linear"]')!;
+    act(() => row.querySelector<HTMLButtonElement>('.nara-mcp-server-head')!.click());
+    act(() => row.querySelector<HTMLButtonElement>('button[aria-label="Remove token"]')!.click());
+    await settle();
+    expect(row.querySelector('.nara-mcp-server-key')).not.toBeNull();
+
+    act(() => row.querySelector<HTMLButtonElement>('.nara-mcp-confirm')!.click());
+    await settle();
+    expect(row.querySelector('.nara-mcp-server-key')).toBeNull();
+  });
+
+  it('keeps the servers on screen while a refresh cannot reach the device', async () => {
+    const host = createDemoMcpManagement(0);
+    let offline = false;
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <McpSettings
+            runners={[runner('runner-studio', 'Studio')]}
+            manage={async (deviceId, command) => {
+              if (offline) throw new Error('link reset');
+              return host(deviceId, command);
+            }}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+
+    offline = true;
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await settle();
+
+    expect(container.querySelectorAll('.nara-mcp-server')).toHaveLength(2);
+    expect(container.textContent).toContain('Reconnecting…');
+  });
+
   it('says so when no device is online', async () => {
     render([runner('runner-mini', 'Mini', false)]);
     await settle();
-    expect(container.textContent).toBe('No device online');
+    expect(container.textContent).toBe('No device available');
   });
 });

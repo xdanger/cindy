@@ -4,7 +4,8 @@ import {
   DEVICE_MANAGE_INVALID,
   DEVICE_MANAGE_UNSUPPORTED,
   MCP_OPERATION_FAILED,
-  MCP_SERVER_GONE,
+  MCP_OPERATION_UNCONFIRMED,
+  MCP_SERVER_CHANGED,
   createMcpSettingsClient,
   mcpNameFromUrl,
   mcpTransportFromUrl,
@@ -88,6 +89,11 @@ describe('MCP URL helpers', () => {
     expect(normalizeMcpUrl('linear')).toBeNull();
   });
 
+  it('keeps explicit intranet and IPv6 addresses the device can resolve', () => {
+    expect(normalizeMcpUrl('http://tools:8080/mcp')).toBe('http://tools:8080/mcp');
+    expect(normalizeMcpUrl('http://[::1]:8080/mcp')).toBe('http://[::1]:8080/mcp');
+  });
+
   it('names a server after the meaningful part of its host', () => {
     expect(mcpNameFromUrl('https://mcp.linear.app/mcp')).toBe('Linear');
     expect(mcpNameFromUrl('https://api.githubcopilot.com/mcp/')).toBe('Githubcopilot');
@@ -113,8 +119,9 @@ describe('createMcpSettingsClient', () => {
 
   it('adds a server from just its address', async () => {
     const { manage, commands } = recordingHost();
-    const servers = await createMcpSettingsClient(manage, instant).add('device', 'https://mcp.notion.com/sse');
-    expect(servers.at(-1)).toMatchObject({ name: 'Notion', url: 'https://mcp.notion.com/sse', transport: 'sse' });
+    const client = createMcpSettingsClient(manage, instant);
+    await client.add('device', 'https://mcp.notion.com/sse');
+    expect((await client.list('device')).at(-1)).toMatchObject({ name: 'Notion', url: 'https://mcp.notion.com/sse', transport: 'sse' });
     expect(commands.find((command) => command.operation === 'run')).toMatchObject({
       values: { name: 'Notion', url: 'https://mcp.notion.com/sse', transport: 'sse' },
     });
@@ -127,28 +134,51 @@ describe('createMcpSettingsClient', () => {
     expect(await client.list('device')).toHaveLength(11);
   });
 
+  it('refuses a list whose pages do not advance', async () => {
+    const manage: DeviceManage = async () => ({ kind: 'page', items: [], nextOffset: 0 });
+    await expect(createMcpSettingsClient(manage, instant).list('device')).rejects.toThrow(DEVICE_MANAGE_INVALID);
+  });
+
   it('polls a running operation until the device finishes it', async () => {
     const { manage, commands } = recordingHost(40);
     const client = createMcpSettingsClient(manage, { sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 20))) });
-    const servers = await client.update('device', (await client.list('device'))[0]!, { name: 'Linear HQ' });
-    expect(servers[0]!.name).toBe('Linear HQ');
+    await client.update('device', (await client.list('device'))[0]!, { name: 'Linear HQ' });
+    expect((await client.list('device'))[0]!.name).toBe('Linear HQ');
     expect(commands.some((command) => command.operation === 'status')).toBe(true);
   });
 
   it('manages tokens, headers and removal', async () => {
     const { manage } = recordingHost();
     const client = createMcpSettingsClient(manage, instant);
-    expect((await client.setToken('device', 'mcp:mcp-sentry', 'secret'))[1]!.hasToken).toBe(true);
-    expect((await client.removeToken('device', 'mcp:mcp-sentry'))[1]!.hasToken).toBe(false);
-    expect((await client.setHeader('device', 'mcp:mcp-linear', ' X-Team ', 'v'))[0]!.headerNames).toEqual(['X-Team']);
-    expect((await client.removeHeader('device', 'mcp:mcp-linear', 'X-Team'))[0]!.headerNames).toEqual([]);
-    expect((await client.remove('device', 'mcp:mcp-linear')).map((server) => server.id)).toEqual(['mcp:mcp-sentry']);
+    const server = async (index: number) => (await client.list('device'))[index]!;
+    await client.setToken('device', await server(1), 'secret');
+    expect((await server(1)).hasToken).toBe(true);
+    await client.removeToken('device', await server(1));
+    expect((await server(1)).hasToken).toBe(false);
+    await client.setHeader('device', await server(0), ' X-Team ', 'v');
+    expect((await server(0)).headerNames).toEqual(['X-Team']);
+    await client.removeHeader('device', await server(0), 'X-Team');
+    expect((await server(0)).headerNames).toEqual([]);
+    await client.remove('device', await server(0));
+    expect((await client.list('device')).map((entry) => entry.id)).toEqual(['mcp:mcp-sentry']);
+  });
+
+  it('does not send a credential to a server that changed since it was shown', async () => {
+    const { manage, commands } = recordingHost();
+    const client = createMcpSettingsClient(manage, instant);
+    const shown = (await client.list('device'))[1]!;
+    await client.update('device', shown, { transport: 'http' });
+    commands.length = 0;
+    await expect(client.setToken('device', shown, 'secret')).rejects.toThrow(MCP_SERVER_CHANGED);
+    expect(commands.some((command) => command.operation === 'run')).toBe(false);
   });
 
   it('reports a server that disappeared before the change', async () => {
     const { manage } = recordingHost();
     const client = createMcpSettingsClient(manage, instant);
-    await expect(client.remove('device', 'mcp:missing')).rejects.toThrow(MCP_SERVER_GONE);
+    const shown = (await client.list('device'))[0]!;
+    await client.remove('device', shown);
+    await expect(client.remove('device', shown)).rejects.toThrow(MCP_SERVER_CHANGED);
   });
 
   it('fails when the device does not finish the operation', async () => {
@@ -157,7 +187,44 @@ describe('createMcpSettingsClient', () => {
       command.operation === 'run'
         ? { kind: 'operation', operationId: command.operationId, phase: 'failed' }
         : host(deviceId, command);
-    await expect(createMcpSettingsClient(manage, instant).remove('device', 'mcp:mcp-linear')).rejects.toThrow(MCP_OPERATION_FAILED);
+    const client = createMcpSettingsClient(manage, instant);
+    await expect(client.remove('device', (await client.list('device'))[0]!)).rejects.toThrow(MCP_OPERATION_FAILED);
+  });
+
+  it('confirms a write whose reply was lost instead of failing it', async () => {
+    const host = createDemoMcpManagement(0);
+    let dropped = false;
+    const manage: DeviceManage = async (deviceId, command) => {
+      const result = await host(deviceId, command);
+      if (command.operation === 'run' && !dropped) {
+        dropped = true;
+        throw new Error('link reset');
+      }
+      return result;
+    };
+    const client = createMcpSettingsClient(manage, instant);
+    await client.add('device', 'https://mcp.notion.com/mcp');
+    expect(await client.list('device')).toHaveLength(3);
+  });
+
+  it('reports an unconfirmed write when the device stays silent', async () => {
+    const host = createDemoMcpManagement(0);
+    const manage: DeviceManage = async (deviceId, command) => {
+      if (command.operation !== 'list') throw new Error('link reset');
+      return host(deviceId, command);
+    };
+    await expect(createMcpSettingsClient(manage, instant).add('device', 'https://mcp.notion.com/mcp')).rejects.toThrow(
+      MCP_OPERATION_UNCONFIRMED,
+    );
+  });
+
+  it('passes a refusal from the device straight through', async () => {
+    const host = createDemoMcpManagement(0);
+    const manage: DeviceManage = async (deviceId, command) => {
+      if (command.operation === 'run') throw Object.assign(new Error('MANAGEMENT_BUSY'), { code: 'MANAGEMENT_BUSY' });
+      return host(deviceId, command);
+    };
+    await expect(createMcpSettingsClient(manage, instant).add('device', 'https://mcp.notion.com/mcp')).rejects.toThrow('MANAGEMENT_BUSY');
   });
 
   it('surfaces a device that cannot be managed', async () => {

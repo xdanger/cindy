@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Check, ChevronRight, KeyRound, Monitor, Plug, Plus, Trash2, X } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
 import {
+  DEVICE_MANAGE_OUTDATED,
   DEVICE_MANAGE_UNSUPPORTED,
+  MCP_OPERATION_UNCONFIRMED,
+  MCP_SERVER_CHANGED,
   createMcpSettingsClient,
   deviceManageErrorCode,
   normalizeMcpUrl,
@@ -18,8 +21,20 @@ const TRANSPORTS: readonly McpTransport[] = ['http', 'sse'];
 const TRANSPORT_LABELS: Readonly<Record<McpTransport, string>> = { http: 'HTTP', sse: 'SSE' };
 
 type DeviceState =
-  | { status: 'loading' | 'unsupported' | 'unreachable' }
+  | { status: 'loading' | 'unsupported' | 'outdated' | 'unreachable' }
   | { status: 'ready'; servers: McpServer[] };
+
+const ACTION_ERROR_KEYS: Readonly<Record<string, MessageKey>> = {
+  [MCP_SERVER_CHANGED]: 'settings.mcp.changed',
+  [MCP_OPERATION_UNCONFIRMED]: 'settings.mcp.unconfirmed',
+};
+
+function unmanageableStatus(err: unknown): 'unsupported' | 'outdated' | null {
+  const code = deviceManageErrorCode(err);
+  if (code === DEVICE_MANAGE_UNSUPPORTED) return 'unsupported';
+  if (code === DEVICE_MANAGE_OUTDATED) return 'outdated';
+  return null;
+}
 
 export function McpSettings({
   runners,
@@ -53,33 +68,44 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
   const { t } = useI18n();
   const deviceId = device.deviceId;
   const [state, setState] = useState<DeviceState>({ status: 'loading' });
+  const [reconnecting, setReconnecting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
   const [addUrl, setAddUrl] = useState('');
   const busyRef = useRef(false);
   const aliveRef = useRef(true);
+  const readGenerationRef = useRef(0);
 
-  const settle = useCallback((err: unknown) => {
-    setState({
-      status: deviceManageErrorCode(err) === DEVICE_MANAGE_UNSUPPORTED ? 'unsupported' : 'unreachable',
-    });
-  }, []);
-
-  const load = useCallback(async () => {
-    if (busyRef.current) return;
+  const load = useCallback(async (): Promise<McpServer[] | null> => {
+    const generation = ++readGenerationRef.current;
+    const current = () => aliveRef.current && generation === readGenerationRef.current;
     try {
       const servers = await client.list(deviceId);
-      if (aliveRef.current && !busyRef.current) setState({ status: 'ready', servers });
+      if (!current()) return null;
+      setState({ status: 'ready', servers });
+      setReconnecting(false);
+      return servers;
     } catch (err) {
-      if (aliveRef.current && !busyRef.current) settle(err);
+      if (!current()) return null;
+      const unmanageable = unmanageableStatus(err);
+      if (unmanageable) {
+        setState({ status: unmanageable });
+        setReconnecting(false);
+      } else {
+        setState((previous) => (previous.status === 'ready' ? previous : { status: 'unreachable' }));
+        setReconnecting(true);
+      }
+      return null;
     }
-  }, [client, deviceId, settle]);
+  }, [client, deviceId]);
 
   useEffect(() => {
     aliveRef.current = true;
     void load();
-    const onFocus = () => void load();
+    const onFocus = () => {
+      if (!busyRef.current) void load();
+    };
     window.addEventListener('focus', onFocus);
     return () => {
       aliveRef.current = false;
@@ -88,35 +114,35 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
   }, [load]);
 
   useEffect(() => {
-    if (state.status !== 'unreachable') return;
-    const timer = window.setInterval(() => void load(), RETRY_UNREACHABLE_MS);
+    if (!reconnecting) return;
+    const timer = window.setInterval(() => {
+      if (!busyRef.current) void load();
+    }, RETRY_UNREACHABLE_MS);
     return () => window.clearInterval(timer);
-  }, [state.status, load]);
+  }, [reconnecting, load]);
 
   const act = useCallback(
-    async (id: string, run: () => Promise<McpServer[]>): Promise<McpServer[] | null> => {
+    async (id: string, run: () => Promise<void>): Promise<McpServer[] | null> => {
       if (busyRef.current) return null;
       busyRef.current = true;
+      readGenerationRef.current += 1;
       setBusyId(id);
       setErrorKey(null);
+      let saved = false;
       try {
-        const servers = await run();
-        if (aliveRef.current) setState({ status: 'ready', servers });
-        return servers;
+        await run();
+        saved = true;
       } catch (err) {
-        if (!aliveRef.current) return null;
-        if (deviceManageErrorCode(err) === DEVICE_MANAGE_UNSUPPORTED) settle(err);
-        else setErrorKey('settings.mcp.failed');
-        return null;
-      } finally {
-        busyRef.current = false;
-        if (aliveRef.current) {
-          setBusyId(null);
-          void load();
+        if (aliveRef.current && !unmanageableStatus(err)) {
+          setErrorKey(ACTION_ERROR_KEYS[deviceManageErrorCode(err) ?? ''] ?? 'settings.mcp.failed');
         }
       }
+      const servers = aliveRef.current ? await load() : null;
+      busyRef.current = false;
+      if (aliveRef.current) setBusyId(null);
+      return saved ? (servers ?? []) : null;
     },
-    [load, settle],
+    [load],
   );
 
   const servers = state.status === 'ready' ? state.servers : [];
@@ -132,7 +158,8 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
     const next = await act('add', () => client.add(deviceId, url));
     if (!next) return;
     setAddUrl('');
-    setExpandedId(next.find((server) => !known.has(server.id))?.id ?? null);
+    const added = next.filter((server) => !known.has(server.id) && server.url === url);
+    setExpandedId(added.length === 1 ? added[0]!.id : null);
   };
 
   return (
@@ -147,12 +174,7 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
         </div>
       )}
       {state.status === 'unsupported' && <div className="nara-mcp-note">{t('settings.mcp.unsupported')}</div>}
-      {state.status === 'unreachable' && (
-        <div className="nara-mcp-note">
-          <span className="nara-mcp-busy-dot" />
-          <span>{t('settings.mcp.unreachable')}</span>
-        </div>
-      )}
+      {state.status === 'outdated' && <div className="nara-mcp-note">{t('settings.mcp.outdated')}</div>}
       {state.status === 'ready' && (
         <>
           {servers.map((server) => (
@@ -164,11 +186,11 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
               disabled={busyId !== null}
               onToggle={() => setExpandedId((current) => (current === server.id ? null : server.id))}
               onUpdate={(patch) => void act(server.id, () => client.update(deviceId, server, patch))}
-              onSetToken={(token) => act(server.id, () => client.setToken(deviceId, server.id, token))}
-              onRemoveToken={() => void act(server.id, () => client.removeToken(deviceId, server.id))}
-              onSetHeader={(name, value) => act(server.id, () => client.setHeader(deviceId, server.id, name, value))}
-              onRemoveHeader={(name) => void act(server.id, () => client.removeHeader(deviceId, server.id, name))}
-              onDelete={() => void act(server.id, () => client.remove(deviceId, server.id))}
+              onSetToken={(token) => act(server.id, () => client.setToken(deviceId, server, token))}
+              onRemoveToken={() => void act(server.id, () => client.removeToken(deviceId, server))}
+              onSetHeader={(name, value) => act(server.id, () => client.setHeader(deviceId, server, name, value))}
+              onRemoveHeader={(name) => void act(server.id, () => client.removeHeader(deviceId, server, name))}
+              onDelete={() => void act(server.id, () => client.remove(deviceId, server))}
             />
           ))}
           <form className="nara-mcp-add" onSubmit={(event) => void submitAdd(event)}>
@@ -208,7 +230,59 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
           )}
         </>
       )}
+      {reconnecting && (
+        <div className="nara-mcp-note" role="status">
+          <span className="nara-mcp-busy-dot" />
+          <span>{t('settings.mcp.unreachable')}</span>
+        </div>
+      )}
     </section>
+  );
+}
+
+function ConfirmIconButton({
+  icon,
+  label,
+  confirmLabel,
+  disabled,
+  onConfirm,
+}: {
+  icon: ReactNode;
+  label: string;
+  confirmLabel: string;
+  disabled: boolean;
+  onConfirm: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  if (!confirming) {
+    return (
+      <button
+        type="button"
+        className="nara-icon-btn"
+        title={label}
+        aria-label={label}
+        disabled={disabled}
+        onClick={() => setConfirming(true)}
+      >
+        {icon}
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="nara-btn nara-btn-ghost nara-mcp-confirm"
+      disabled={disabled}
+      autoFocus
+      onBlur={() => setConfirming(false)}
+      onClick={() => {
+        setConfirming(false);
+        onConfirm();
+      }}
+    >
+      {icon}
+      <span>{confirmLabel}</span>
+    </button>
   );
 }
 
@@ -242,13 +316,9 @@ function McpServerRow({
   const [token, setToken] = useState('');
   const [headerName, setHeaderName] = useState('');
   const [headerValue, setHeaderValue] = useState('');
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const hasCredentials = server.hasToken || server.headerNames.length > 0;
 
   useEffect(() => setName(server.name), [server.name]);
-  useEffect(() => {
-    if (!expanded) setConfirmingDelete(false);
-  }, [expanded]);
 
   const commitName = () => {
     const next = name.trim();
@@ -351,16 +421,13 @@ function McpServerRow({
                 </button>
               ) : (
                 server.hasToken && (
-                  <button
-                    type="button"
-                    className="nara-icon-btn"
-                    title={t('settings.mcp.removeToken')}
-                    aria-label={t('settings.mcp.removeToken')}
+                  <ConfirmIconButton
+                    icon={<X size={15} />}
+                    label={t('settings.mcp.removeToken')}
+                    confirmLabel={t('settings.mcp.removeToken')}
                     disabled={disabled}
-                    onClick={onRemoveToken}
-                  >
-                    <X size={15} />
-                  </button>
+                    onConfirm={onRemoveToken}
+                  />
                 )
               )}
             </span>
@@ -416,30 +483,13 @@ function McpServerRow({
             </span>
           </form>
           <div className="nara-mcp-editor-foot">
-            {confirmingDelete ? (
-              <button
-                type="button"
-                className="nara-btn nara-btn-ghost nara-mcp-delete-confirm"
-                disabled={disabled}
-                onClick={onDelete}
-                onBlur={() => setConfirmingDelete(false)}
-                autoFocus
-              >
-                <Trash2 size={13} />
-                <span>{t('settings.mcp.confirmDelete')}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="nara-icon-btn"
-                title={t('settings.mcp.delete')}
-                aria-label={t('settings.mcp.delete')}
-                disabled={disabled}
-                onClick={() => setConfirmingDelete(true)}
-              >
-                <Trash2 size={14} />
-              </button>
-            )}
+            <ConfirmIconButton
+              icon={<Trash2 size={14} />}
+              label={t('settings.mcp.delete')}
+              confirmLabel={t('settings.mcp.confirmDelete')}
+              disabled={disabled}
+              onConfirm={onDelete}
+            />
           </div>
         </div>
       )}

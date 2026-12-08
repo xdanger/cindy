@@ -141,6 +141,7 @@ export function createDemoMcpManagement(latencyMs = DEMO_LATENCY_MS): DeviceMana
     if (deviceId === UNSUPPORTED_DEVICE_ID) throw deviceManageError(DEVICE_MANAGE_UNSUPPORTED);
     if (command.operation === 'list') {
       const offset = command.offset ?? 0;
+      if (offset === 0) tickets.clear();
       const items = itemsOf(deviceId);
       return {
         kind: 'page',

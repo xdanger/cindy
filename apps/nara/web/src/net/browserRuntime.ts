@@ -153,7 +153,7 @@ import {
 } from './providerUsageRead';
 import type { UsageOverview } from '../providerUsage';
 import {
-  DEVICE_MANAGE_UNSUPPORTED,
+  DEVICE_MANAGE_OUTDATED,
   deviceManageError,
   parseDeviceManageReply,
   type DeviceManageCommand,
@@ -11759,12 +11759,7 @@ export class BrowserNaraRuntime {
             { op: 'command', command: { kind: 'manage', command } },
           ], { noResultCache: true });
         } catch (err) {
-          if (
-            deviceLacksChannel(err) ||
-            /\bCLOUD_SETTINGS_UNSUPPORTED\b/.test(err instanceof Error ? err.message : '')
-          ) {
-            throw deviceManageError(DEVICE_MANAGE_UNSUPPORTED);
-          }
+          if (deviceLacksChannel(err)) throw deviceManageError(DEVICE_MANAGE_OUTDATED);
           throw err;
         }
         return parseDeviceManageReply(raw);

@@ -42,9 +42,11 @@ export type DeviceManage = (
 ) => Promise<DeviceManageResult>;
 
 export const DEVICE_MANAGE_UNSUPPORTED = 'DEVICE_MANAGE_UNSUPPORTED';
+export const DEVICE_MANAGE_OUTDATED = 'DEVICE_MANAGE_OUTDATED';
 export const DEVICE_MANAGE_INVALID = 'DEVICE_MANAGE_INVALID';
 export const MCP_OPERATION_FAILED = 'MCP_OPERATION_FAILED';
-export const MCP_SERVER_GONE = 'MCP_SERVER_GONE';
+export const MCP_OPERATION_UNCONFIRMED = 'MCP_OPERATION_UNCONFIRMED';
+export const MCP_SERVER_CHANGED = 'MCP_SERVER_CHANGED';
 
 const PHASES: readonly DeviceManagePhase[] = [
   'running',
@@ -179,16 +181,17 @@ export function mcpServersFromItems(items: readonly DeviceManageItem[]): McpServ
 export function normalizeMcpUrl(input: string): string | null {
   const text = input.trim();
   if (!text) return null;
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
   let url: URL;
   try {
-    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+    url = new URL(hasScheme ? text : `https://${text}`);
   } catch {
     return null;
   }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.hash) {
     return null;
   }
-  if (!url.hostname.includes('.') && url.hostname !== 'localhost') return null;
+  if (!hasScheme && !url.hostname.includes('.') && url.hostname !== 'localhost') return null;
   return url.href;
 }
 
@@ -210,12 +213,28 @@ export function mcpTransportFromUrl(href: string): McpTransport {
 
 const POLL_INTERVAL_MS = 350;
 const POLL_BUDGET_MS = 60_000;
-const MAX_PAGES = 64;
+const RECONCILE_ATTEMPTS = 4;
+const MAX_PAGES = 256;
 
 export interface McpSettingsClientOptions {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   newId?: () => string;
+}
+
+function isDeviceRefusal(err: unknown): boolean {
+  const code = deviceManageErrorCode(err);
+  return code !== null && /^(?:MANAGEMENT_|DEVICE_MANAGE_|INVALID_PARAMS$)/.test(code);
+}
+
+function sameServer(a: McpServer, b: McpServer): boolean {
+  return (
+    a.name === b.name &&
+    a.url === b.url &&
+    a.transport === b.transport &&
+    a.hasToken === b.hasToken &&
+    a.headerNames.join('\n') === b.headerNames.join('\n')
+  );
 }
 
 export function createMcpSettingsClient(manage: DeviceManage, options: McpSettingsClientOptions = {}) {
@@ -226,61 +245,93 @@ export function createMcpSettingsClient(manage: DeviceManage, options: McpSettin
   async function listItems(deviceId: string): Promise<DeviceManageItem[]> {
     const items: DeviceManageItem[] = [];
     let offset: number | undefined = 0;
-    for (let page = 0; offset !== undefined && page < MAX_PAGES; page++) {
-      const result = await manage(deviceId, { operation: 'list', section: 'mcp', offset });
+    for (let page = 0; offset !== undefined; page++) {
+      if (page >= MAX_PAGES) throw deviceManageError(DEVICE_MANAGE_INVALID);
+      const result: DeviceManageResult = await manage(deviceId, { operation: 'list', section: 'mcp', offset });
       if (result.kind !== 'page') throw deviceManageError(DEVICE_MANAGE_INVALID);
+      if (result.nextOffset !== undefined && result.nextOffset <= offset) {
+        throw deviceManageError(DEVICE_MANAGE_INVALID);
+      }
       items.push(...result.items);
       offset = result.nextOffset;
     }
     return items;
   }
 
+  async function settleOperation(
+    deviceId: string,
+    operationId: string,
+    start: () => Promise<DeviceManageResult>,
+  ): Promise<void> {
+    const deadline = now() + POLL_BUDGET_MS;
+    let lostReplies = 0;
+    let request = start;
+    for (;;) {
+      let result: DeviceManageResult;
+      try {
+        result = await request();
+        lostReplies = 0;
+      } catch (err) {
+        if (isDeviceRefusal(err)) throw err;
+        if (++lostReplies >= RECONCILE_ATTEMPTS || now() >= deadline) {
+          throw deviceManageError(MCP_OPERATION_UNCONFIRMED);
+        }
+        await sleep(POLL_INTERVAL_MS);
+        request = () => manage(deviceId, { operation: 'status', operationId });
+        continue;
+      }
+      if (result.kind !== 'operation') throw deviceManageError(DEVICE_MANAGE_INVALID);
+      if (result.phase === 'succeeded') return;
+      if (result.phase !== 'running' && result.phase !== 'waiting') throw deviceManageError(MCP_OPERATION_FAILED);
+      if (now() >= deadline) throw deviceManageError(MCP_OPERATION_UNCONFIRMED);
+      await sleep(POLL_INTERVAL_MS);
+      request = () => manage(deviceId, { operation: 'status', operationId });
+    }
+  }
+
   async function run(
     deviceId: string,
-    itemId: string,
+    reviewed: McpServer | null,
     label: string,
     values: Record<string, string>,
-  ): Promise<McpServer[]> {
-    const action = (await listItems(deviceId))
+  ): Promise<void> {
+    const items = await listItems(deviceId);
+    const itemId = reviewed?.id ?? CREATE_ITEM_ID;
+    if (reviewed) {
+      const current = mcpServersFromItems(items).find((server) => server.id === itemId);
+      if (!current || !sameServer(current, reviewed)) throw deviceManageError(MCP_SERVER_CHANGED);
+    }
+    const action = items
       .find((item) => item.id === itemId)
       ?.actions.find((candidate) => candidate.label === label);
-    if (!action) throw deviceManageError(MCP_SERVER_GONE);
+    if (!action) throw deviceManageError(MCP_SERVER_CHANGED);
     const operationId = newId();
-    const deadline = now() + POLL_BUDGET_MS;
-    let result = await manage(deviceId, { operation: 'run', actionId: action.id, operationId, values });
-    while (result.kind === 'operation' && (result.phase === 'running' || result.phase === 'waiting')) {
-      if (now() >= deadline) throw deviceManageError(MCP_OPERATION_FAILED);
-      await sleep(POLL_INTERVAL_MS);
-      result = await manage(deviceId, { operation: 'status', operationId });
-    }
-    if (result.kind !== 'operation' || result.phase !== 'succeeded') {
-      throw deviceManageError(MCP_OPERATION_FAILED);
-    }
-    return mcpServersFromItems(await listItems(deviceId));
+    await settleOperation(deviceId, operationId, () =>
+      manage(deviceId, { operation: 'run', actionId: action.id, operationId, values }),
+    );
   }
 
   return {
     list: async (deviceId: string) => mcpServersFromItems(await listItems(deviceId)),
     add: (deviceId: string, url: string) =>
-      run(deviceId, CREATE_ITEM_ID, ACTION.create, {
+      run(deviceId, null, ACTION.create, {
         name: mcpNameFromUrl(url),
         url,
         transport: mcpTransportFromUrl(url),
       }),
     update: (deviceId: string, server: McpServer, patch: { name?: string; transport?: McpTransport }) =>
-      run(deviceId, server.id, ACTION.edit, {
+      run(deviceId, server, ACTION.edit, {
         name: (patch.name ?? server.name).trim(),
         transport: patch.transport ?? server.transport,
       }),
-    setToken: (deviceId: string, serverId: string, bearerToken: string) =>
-      run(deviceId, serverId, ACTION.setToken, { bearerToken }),
-    removeToken: (deviceId: string, serverId: string) =>
-      run(deviceId, serverId, ACTION.removeToken, {}),
-    setHeader: (deviceId: string, serverId: string, headerName: string, headerValue: string) =>
-      run(deviceId, serverId, ACTION.setHeader, { headerName: headerName.trim(), headerValue }),
-    removeHeader: (deviceId: string, serverId: string, headerName: string) =>
-      run(deviceId, serverId, ACTION.removeHeader, { headerName }),
-    remove: (deviceId: string, serverId: string) => run(deviceId, serverId, ACTION.delete, {}),
+    setToken: (deviceId: string, server: McpServer, bearerToken: string) =>
+      run(deviceId, server, ACTION.setToken, { bearerToken }),
+    removeToken: (deviceId: string, server: McpServer) => run(deviceId, server, ACTION.removeToken, {}),
+    setHeader: (deviceId: string, server: McpServer, headerName: string, headerValue: string) =>
+      run(deviceId, server, ACTION.setHeader, { headerName: headerName.trim(), headerValue }),
+    removeHeader: (deviceId: string, server: McpServer, headerName: string) =>
+      run(deviceId, server, ACTION.removeHeader, { headerName }),
+    remove: (deviceId: string, server: McpServer) => run(deviceId, server, ACTION.delete, {}),
   };
 }
 
