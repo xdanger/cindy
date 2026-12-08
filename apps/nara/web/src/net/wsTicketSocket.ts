@@ -67,12 +67,29 @@ async function plantWsTicket(
     }
     try {
       const data = (await res.json()) as { ticketId?: unknown };
-      return typeof data?.ticketId === 'string' && data.ticketId ? data.ticketId : null;
-    } catch (jsonError) {
-      if (timedOut || external?.aborted || controller?.signal.aborted) {
-        throw jsonError;
+      if (typeof data?.ticketId === 'string' && data.ticketId) {
+        return data.ticketId;
       }
+      diagnosticsReporter.record({
+        level: 'warn',
+        category: 'transport-issue',
+        code: 'WS_TICKET_INVALID',
+        message: 'WebSocket ticket response was invalid',
+        meta: { service },
+      });
       return null;
+    } catch (jsonError) {
+      if (jsonError instanceof SyntaxError && !timedOut && !external?.aborted && !controller?.signal.aborted) {
+        diagnosticsReporter.record({
+          level: 'warn',
+          category: 'transport-issue',
+          code: 'WS_TICKET_INVALID',
+          message: 'WebSocket ticket response was invalid',
+          meta: { service },
+        });
+        return null;
+      }
+      throw jsonError;
     }
   } catch (error) {
     if (timedOut) {

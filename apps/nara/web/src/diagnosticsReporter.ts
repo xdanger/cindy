@@ -676,6 +676,7 @@ export class DiagnosticsReporter {
       last.meta?.code === meta?.code &&
       last.meta?.disposition === meta?.disposition &&
       last.meta?.region === meta?.region &&
+      last.meta?.action === meta?.action &&
       ts - last.ts >= 0 &&
       ts - last.ts <= DEDUPE_WINDOW_MS
     ) {

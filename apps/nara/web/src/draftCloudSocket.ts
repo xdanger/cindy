@@ -842,7 +842,18 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         }),
         ...(controller ? { signal: controller.signal } : {}),
       });
-      if (res.status === 401 || res.status === 403) return { status: 'unauthorized' };
+      if (res.status === 401 || res.status === 403) {
+        if (res.status === 403 || forceRefresh) {
+          diagnosticsReporter.record({
+            level: 'warn',
+            category: 'sync-error',
+            code: 'DRAFT_WS_TICKET_FAILED',
+            message: `Draft sync ticket unauthorized (${res.status})`,
+            meta: { status: res.status },
+          });
+        }
+        return { status: 'unauthorized' };
+      }
       if (!res.ok) {
         diagnosticsReporter.record({
           level: 'warn',
@@ -853,7 +864,14 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         });
         return { status: 'failed' };
       }
-      const body = (await res.json().catch(() => null)) as { ok?: boolean; ticketId?: string } | null;
+      let body: { ok?: boolean; ticketId?: string } | null = null;
+      try {
+        body = (await res.json()) as { ok?: boolean; ticketId?: string } | null;
+      } catch (jsonError) {
+        if (!(jsonError instanceof SyntaxError) || ticketTimedOut || controller?.signal.aborted) {
+          throw jsonError;
+        }
+      }
       if (!body?.ok || typeof body.ticketId !== 'string' || !body.ticketId) {
         diagnosticsReporter.record({
           level: 'warn',
