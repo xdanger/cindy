@@ -69,9 +69,21 @@ describe('two-finger gesture', () => {
     expect(gestureMove(half.state, { pointerId: 2, x: 220, y: 300 })).toMatchObject({ kind: 'scroll', deltaX: 20 });
   });
 
-  it('decides from one finger alone once it has clearly moved while the other rests', () => {
-    expect(gestureMove(twoFingers(), { pointerId: 2, x: 216, y: 300 }).kind).toBe('pending');
-    expect(gestureMove(twoFingers(), { pointerId: 2, x: 226, y: 300 }).kind).toBe('zoom');
+  it('waits for the other finger however far the first one jumped in a single report', () => {
+    const half = gestureMove(twoFingers(), { pointerId: 1, x: 130, y: 300, at: 1000 });
+    expect(half.kind).toBe('pending');
+    expect(gestureMove(half.state, { pointerId: 2, x: 230, y: 300, at: 1004 })).toMatchObject({
+      kind: 'scroll',
+      deltaX: 30,
+    });
+  });
+
+  it('decides from one finger alone once the other has rested for 80 ms', () => {
+    const early = gestureMove(twoFingers(), { pointerId: 2, x: 216, y: 300, at: 1000 });
+    expect(early.kind).toBe('pending');
+    expect(gestureMove(early.state, { pointerId: 2, x: 220, y: 300, at: 1060 }).kind).toBe('pending');
+    const settled = gestureMove(early.state, { pointerId: 2, x: 220, y: 300, at: 1085 });
+    expect(settled).toMatchObject({ kind: 'zoom', to: { spread: 60 } });
   });
 
   it('stops scrolling and zooming once only one finger is left', () => {
@@ -89,7 +101,8 @@ describe('two-finger gesture', () => {
     const one = gestureUp(state, 1);
     expect(one).toMatchObject({ suppress: true, tapped: false });
     expect(gestureUp(one.state, 2)).toMatchObject({ suppress: true, tapped: true });
-    const pinched = gestureMove(state, { pointerId: 2, x: 240, y: 300 }).state;
+    const widened = gestureMove(state, { pointerId: 1, x: 80, y: 300 }).state;
+    const pinched = gestureMove(widened, { pointerId: 2, x: 220, y: 300 }).state;
     expect(pinched.mode).toBe('zoom');
     expect(gestureUp(gestureUp(pinched, 1).state, 2)).toMatchObject({ suppress: true, tapped: false });
   });

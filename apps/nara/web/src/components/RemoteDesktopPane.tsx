@@ -149,7 +149,10 @@ export function RemoteDesktopPane({
             : event.inputType === 'insertText' && event.data
               ? codeOfCharacter(event.data)
               : null;
-      if (code === null) return;
+      if (code === null) {
+        if (event.inputType.startsWith('insert') && event.data) setSticky([]);
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       viewer.inject(keyTap(code, held));
@@ -161,6 +164,7 @@ export function RemoteDesktopPane({
         event.target !== keyboardInput ||
         held.length === 0 ||
         event.isComposing ||
+        (event.ctrlKey && event.altKey && event.code === 'Escape') ||
         (!chorded(event) && (event.key.length === 1 || event.code === 'Backspace' || event.code === 'Enter')) ||
         MODIFIER_KEY.test(event.code) ||
         !FORWARDED_KEYS.has(event.code)
@@ -175,7 +179,10 @@ export function RemoteDesktopPane({
       const held = stickyRef.current;
       if (event.target !== keyboardInput || held.length === 0 || !keyboardInput) return;
       const code = [...event.data].length === 1 ? codeOfCharacter(event.data) : null;
-      if (code === null) return;
+      if (code === null) {
+        if (event.data) setSticky([]);
+        return;
+      }
       keyboardInput.value = '\u200b';
       viewer.inject(keyTap(code, held));
       setSticky([]);
@@ -275,6 +282,10 @@ export function RemoteDesktopPane({
         const pieces = textInput(text);
         const send = () => {
           pasteTimer.current = null;
+          if (viewerRef.current === viewer && !viewer.inputIdle()) {
+            pasteTimer.current = setTimeout(send, PASTE_PACE_MS);
+            return;
+          }
           const piece = pieces.shift();
           if (piece && viewerRef.current === viewer) viewer.inject([piece]);
           if (pieces.length > 0 && viewerRef.current === viewer) {

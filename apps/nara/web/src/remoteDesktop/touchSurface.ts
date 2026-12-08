@@ -315,7 +315,7 @@ export class RemoteDesktopTouchSurface {
     if (!this.gesture.touches.has(event.pointerId)) return;
     this.claim(event);
     const at = this.local(event);
-    const step = gestureMove(this.gesture, { pointerId: event.pointerId, x: at.x, y: at.y });
+    const step = gestureMove(this.gesture, { pointerId: event.pointerId, x: at.x, y: at.y, at: event.timeStamp });
     this.gesture = step.state;
     if (step.kind === 'track') {
       const direct = this.directTouch;
@@ -370,7 +370,9 @@ export class RemoteDesktopTouchSurface {
     if (step.suppress) {
       const first = this.firstTouch;
       if (step.tapped && lifted && first !== null && event.timeStamp - first.at <= TWO_FINGER_TAP_MS) {
-        this.click(2, this.host.trackpad() ? this.pointer : screenPoint(this.view, first, this.frame()));
+        const frame = this.frame();
+        if (this.host.trackpad()) this.click(2);
+        else if (insidePicture(this.view, first, frame)) this.click(2, screenPoint(this.view, first, frame));
       }
       if (!step.state.active) this.firstTouch = null;
       return;

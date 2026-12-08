@@ -135,6 +135,7 @@ export class NaraDesktopViewer {
   private hidden = false;
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null;
   private hiddenBusy = false;
+  private inputsInFlight = 0;
   /** Counts host video streams; each new offer starts unpaused. */
   private videoStream = 0;
   private videoHidden = false;
@@ -334,6 +335,10 @@ export class NaraDesktopViewer {
     if (this.state.controlling || !open) this.runtime.receive({ type: 'keyboard', enabled: open });
   }
 
+  inputIdle(): boolean {
+    return this.inputsInFlight === 0;
+  }
+
   inject(events: DesktopInput[]): void {
     if (this.state.controlling && events.length > 0) this.runtime.receive({ type: 'events', events });
   }
@@ -521,6 +526,7 @@ export class NaraDesktopViewer {
           !message.events.every(isDesktopInput)
         )
           return;
+        this.inputsInFlight++;
         void this.request({
           op: 'input',
           lease: lease.lease,
@@ -535,6 +541,7 @@ export class NaraDesktopViewer {
               this.fail(error);
           })
           .finally(() => {
+            this.inputsInFlight--;
             if (this.session.lease === lease)
               this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence: message.sequence });
           });

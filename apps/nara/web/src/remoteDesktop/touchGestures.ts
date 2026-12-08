@@ -24,6 +24,7 @@ export interface GestureState {
   anchor: Anchor;
   origin: ReadonlyMap<number, Point>;
   reported: ReadonlySet<number>;
+  roundAt: number | null;
 }
 
 export const IDLE_GESTURE: GestureState = {
@@ -33,11 +34,12 @@ export const IDLE_GESTURE: GestureState = {
   anchor: { centroid: { x: 0, y: 0 }, spread: 0 },
   origin: new Map(),
   reported: new Set(),
+  roundAt: null,
 };
 
 const SCROLL_SLOP = 12;
 const ZOOM_SLOP = 8;
-const LONE_MOVER_SLOP = 24;
+const LONE_MOVER_MS = 80;
 
 export function anchorOf(touches: ReadonlyMap<number, Point>): Anchor {
   let x = 0;
@@ -54,6 +56,7 @@ export function anchorOf(touches: ReadonlyMap<number, Point>): Anchor {
 }
 
 export interface TouchSample extends Point {
+  at?: number;
   pointerId: number;
 }
 
@@ -69,7 +72,7 @@ export function gestureDown(state: GestureState, touch: TouchSample): GestureDow
   if (state.active) {
     return {
       kind: 'join',
-      state: { ...state, touches, anchor: anchorOf(touches), origin: touches, reported: new Set() },
+      state: { ...state, touches, anchor: anchorOf(touches), origin: touches, reported: new Set(), roundAt: null },
     };
   }
   if (touches.size < 2) return { kind: 'track', state: { ...state, touches } };
@@ -90,6 +93,7 @@ export function gestureDown(state: GestureState, touch: TouchSample): GestureDow
       anchor: anchorOf(touches),
       origin: touches,
       reported: new Set(),
+      roundAt: null,
     },
     first,
   };
@@ -115,13 +119,14 @@ export function gestureMove(state: GestureState, touch: TouchSample): GestureMov
   let mode = state.mode;
   if (mode === 'pending') {
     const reported = new Set(state.reported).add(touch.pointerId);
-    const start = state.origin.get(touch.pointerId);
+    const now = touch.at ?? 0;
+    const roundAt = state.roundAt ?? now;
     const paired = reported.size >= touches.size;
-    const lone = start !== undefined && Math.hypot(touch.x - start.x, touch.y - start.y) >= LONE_MOVER_SLOP;
-    if (!paired && !lone) return { kind: 'pending', state: { ...state, touches, reported } };
+    const othersRest = now - roundAt >= LONE_MOVER_MS;
+    if (!paired && !othersRest) return { kind: 'pending', state: { ...state, touches, reported, roundAt } };
     if (Math.abs(to.spread - from.spread) >= ZOOM_SLOP) mode = 'zoom';
     else if (Math.hypot(deltaX, deltaY) >= SCROLL_SLOP) mode = 'scroll';
-    else return { kind: 'pending', state: { ...state, touches, reported: new Set() } };
+    else return { kind: 'pending', state: { ...state, touches, reported: new Set(), roundAt: null } };
   }
   const next: GestureState = { ...state, touches, active: true, mode, anchor: to };
   return mode === 'zoom'
@@ -146,6 +151,7 @@ export function gestureUp(state: GestureState, pointerId: number): GestureUp {
       active: state.active && touches.size > 0,
       anchor: anchorOf(touches),
       reported: new Set(),
+      roundAt: null,
     },
     suppress: state.active,
     tapped: state.active && touches.size === 0 && state.mode === 'pending',
