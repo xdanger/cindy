@@ -13,6 +13,7 @@ import {
   buildModelPickerCatalog,
   findLastThreadModelSelectionForDir,
   reconcileModelSelection,
+  usesUnavailableSourceCopy,
   resolveSelectedModel,
   type AgentOption,
   type ModelPickerCatalog,
@@ -855,10 +856,14 @@ export function NewThreadModal({
               allowFallback: false,
             });
           } else {
-            const executorFallback = readSavedExecutorFallbackModelSelection(
+            const savedExecutorFallback = readSavedExecutorFallbackModelSelection(
               accountScope,
               targetExecutorId,
             );
+            const executorFallback =
+              savedExecutorFallback && !usesUnavailableSourceCopy(savedExecutorFallback, nextCatalog)
+                ? savedExecutorFallback
+                : null;
             // Only auto-pick a default model when the user has no saved/explicit route yet.
             // Once a live draft acquires a usable default route, pin it in memory (without writing
             // to storage) so later background/remote discovery adds choices without changing

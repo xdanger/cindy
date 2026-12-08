@@ -31,6 +31,7 @@ import {
   resolveSelectedModel,
   selectionForItem,
   switchSelectionHarness,
+  usesUnavailableSourceCopy,
 } from './modelPicker';
 import type { RunnerMetaResponse } from './types';
 
@@ -1884,6 +1885,31 @@ describe('one entry per subscription login', () => {
     expect(
       find([{ ...thread, providerId: 'deepseek', model: 'deepseek-v4' }])?.itemId,
     ).toBe('remote:macbook:deepseek:deepseek-v4');
+  });
+
+  it('keeps the reason whichever peer alias of the login is listed', () => {
+    const local = claude({
+      connected: false,
+      subscriptionAccountKeys: undefined,
+      subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+    });
+    for (const order of [['anthropic-2', 'anthropic'], ['anthropic', 'anthropic-2']]) {
+      const catalog = buildModelPickerCatalog(
+        meta(
+          [local],
+          order.map((id) => claude({ id, remoteInvocationEnabled: true })),
+        ),
+      );
+      const peerRows = listedModelCatalog(catalog, null).allItems.filter(
+        (item) => item.agentDeviceId === 'macbook' && item.providerId.startsWith('anthropic'),
+      );
+      expect(peerRows).toHaveLength(1);
+      expect(peerRows[0]!.askBeforeUse).toEqual({ providerName: 'Claude' });
+      expect(reconcileModelSelection(null, catalog)?.itemId).toBe(
+        'plugin:macbook:acp-plugin:kimi:main:kimi-k3',
+      );
+      expect(usesUnavailableSourceCopy(selectionForItem(peerRows[0]!), catalog)).toBe(true);
+    }
   });
 
   it('keeps an other computer row whose model the task computer hides', () => {

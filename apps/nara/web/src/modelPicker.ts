@@ -856,12 +856,24 @@ function listedSourcePolicy(
     current: currentRef,
     honorRunLocation: true,
   });
-  const askFolds = listedSourceFolds({
-    base: base.filter((provider) => !provider.connected),
-    others: sources.others,
-    current: currentRef?.deviceId === null ? currentRef : null,
-    honorRunLocation: true,
-  });
+  const disconnectedBase = base.filter((provider) => !provider.connected);
+  const sourceAsks = new Map<string, string>();
+  const inheritedAsk = new Map<string, string>();
+  for (const other of disconnectedBase.length > 0 ? sources.others : []) {
+    for (const provider of other.providers) {
+      const key = sourceKey(other.deviceId, provider.id);
+      const ask = listedSourceFolds({
+        base: disconnectedBase,
+        others: [{ deviceId: other.deviceId, providers: [provider] }],
+        current: currentRef?.deviceId === null ? currentRef : null,
+        honorRunLocation: true,
+      }).askBeforeUse.get(key);
+      if (!ask) continue;
+      sourceAsks.set(key, ask);
+      const ref = finalRepresentative(folds, other.deviceId, provider.id);
+      if (ref?.deviceId) inheritedAsk.set(sourceKey(ref.deviceId, ref.providerId), ask);
+    }
+  }
   const isFolded = (item: ModelPickerItem): boolean => {
     if (item.kind !== 'builtin' || item.section !== 'other') return false;
     const ref = finalRepresentative(folds, item.agentDeviceId, item.providerId);
@@ -882,12 +894,8 @@ function listedSourcePolicy(
     if (currentRef?.deviceId === item.agentDeviceId && currentRef.providerId === item.providerId) {
       return undefined;
     }
-    const direct = askFolds.askBeforeUse.get(sourceKey(item.agentDeviceId, item.providerId));
-    if (direct) return direct;
-    const ref = finalRepresentative(askFolds, item.agentDeviceId, item.providerId);
-    return ref?.deviceId
-      ? askFolds.askBeforeUse.get(sourceKey(ref.deviceId, ref.providerId))
-      : undefined;
+    const key = sourceKey(item.agentDeviceId, item.providerId);
+    return sourceAsks.get(key) ?? inheritedAsk.get(key);
   };
   return { isFolded, askFor };
 }
@@ -934,6 +942,21 @@ export function switchSelectionHarness(
     effort: reconcileEffortForHarness(current.effort, target),
     speed: reconcileSpeedForHarness(current.speed, target),
   };
+}
+
+function unavailableSourceItemIds(catalog: ModelPickerCatalog): Set<string> {
+  if (!catalog.sources) return new Set();
+  const { askFor } = listedSourcePolicy(catalog, catalog.sources, null);
+  return new Set(
+    catalog.allItems.filter((item) => askFor(item) !== undefined).map((item) => item.id),
+  );
+}
+
+export function usesUnavailableSourceCopy(
+  selection: ModelSelectionState,
+  catalog: ModelPickerCatalog,
+): boolean {
+  return unavailableSourceItemIds(catalog).has(selection.itemId);
 }
 
 export function reconcileModelSelection(
@@ -1131,12 +1154,7 @@ export function findLastThreadModelSelectionForDir(opts: {
     return (b.createdAt || 0) - (a.createdAt || 0);
   });
 
-  const askFor = opts.catalog.sources
-    ? listedSourcePolicy(opts.catalog, opts.catalog.sources, null).askFor
-    : () => undefined;
-  const askIds = new Set(
-    opts.catalog.allItems.filter((item) => askFor(item) !== undefined).map((item) => item.id),
-  );
+  const askIds = unavailableSourceItemIds(opts.catalog);
   for (const th of candidates) {
     const matched = matchThreadModelSelection(
       {
