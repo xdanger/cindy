@@ -343,6 +343,7 @@ export type NaraRuntimeEvent =
       };
     }
   | { type: 'thread-live-state'; data: ThreadLiveSnapshot }
+  | { type: 'thread-live-generation-cleared'; data: { threadIds: string[] } }
   | { type: 'threads-changed'; data: { reason: string; threadId?: string } }
   | { type: 'orca-workers-changed'; data: { executorId: string; leadSessionId: string; leadThreadId: string } }
   | { type: 'schedules-changed'; data: { reason: string; executorId?: string; scheduleId?: string } }
@@ -3038,6 +3039,8 @@ export class BrowserNaraRuntime {
       }
     } else if (ev.type === 'thread-live-state') {
       this.liveThreads.applySnapshot(ev.data);
+    } else if (ev.type === 'thread-live-generation-cleared') {
+      for (const threadId of ev.data.threadIds) this.liveThreads.dropGeneration(threadId);
     } else if (ev.type === 'pending-creations') {
       if (ev.data.senderTabId === this.tabLeader.tabId) {
         // Ignore echoed broadcasts of our own pending-creation updates so local `File` handles stay intact.
@@ -4819,11 +4822,14 @@ export class BrowserNaraRuntime {
   }
 
   private dropLiveGenerations(deviceId?: string): void {
-    this.liveThreads.dropGenerations(deviceId);
+    const threadIds = this.liveThreads.dropGenerations(deviceId).map((snap) => snap.threadId);
+    if (threadIds.length > 0) this.emit({ type: 'thread-live-generation-cleared', data: { threadIds } });
   }
 
   private dropLiveGeneration(threadId: string): void {
-    this.liveThreads.dropGeneration(threadId);
+    if (this.liveThreads.dropGeneration(threadId)) {
+      this.emit({ type: 'thread-live-generation-cleared', data: { threadIds: [threadId] } });
+    }
   }
 
   peekThreadLiveState(threadId: string): ThreadLiveSnapshot | null {

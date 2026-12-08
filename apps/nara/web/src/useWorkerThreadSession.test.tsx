@@ -151,6 +151,20 @@ describe('useWorkerThreadSession send', () => {
     };
     push(true, generation);
     expect(latest.current!.liveGeneration).toEqual(generation);
+    act(() => {
+      for (const listener of listeners) {
+        listener({ type: 'thread-live-generation-cleared', data: { threadIds: ['dev-1::other'] } });
+      }
+    });
+    expect(latest.current!.liveGeneration).toEqual(generation);
+    act(() => {
+      for (const listener of listeners) {
+        listener({ type: 'thread-live-generation-cleared', data: { threadIds: [workerThread.id] } });
+      }
+    });
+    expect(latest.current!.liveGeneration).toBeNull();
+    expect(latest.current!.inTurn).toBe(true);
+    push(true, generation);
     push(false, null);
     expect(latest.current!.liveGeneration).toBeNull();
   });

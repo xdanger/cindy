@@ -352,8 +352,10 @@ describe('BrowserNaraRuntime & review regressions', () => {
         },
       });
     const seen: string[] = [];
+    const cleared: string[][] = [];
     runtime.onEvent((ev) => {
       if (ev.type === 'thread-live-state') seen.push(ev.data.threadId);
+      if (ev.type === 'thread-live-generation-cleared') cleared.push(ev.data.threadIds);
     });
 
     pushUsage('dev-1', 's-1');
@@ -369,6 +371,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
     expect(runtime.peekThreadLiveState('dev-2::s-2')?.generation).toBeUndefined();
     expect(runtime.peekThreadLiveState('dev-2::s-2')?.inTurn).toBe(true);
     expect(seen).toEqual([]);
+    expect(cleared).toEqual([['dev-1::s-1'], ['dev-2::s-2']]);
   });
 
   it('drops a live token reading once nothing watches the thread any more', async () => {
@@ -386,7 +389,12 @@ describe('BrowserNaraRuntime & review regressions', () => {
       },
     });
     expect(runtime.peekThreadLiveState('dev-1::s-1')?.generation?.tokenUsage).toBe(640);
+    const cleared: string[][] = [];
+    runtime.onEvent((ev) => {
+      if (ev.type === 'thread-live-generation-cleared') cleared.push(ev.data.threadIds);
+    });
     await runtime.unsubscribeThread('dev-1::s-1');
+    expect(cleared).toEqual([['dev-1::s-1']]);
     expect(runtime.peekThreadLiveState('dev-1::s-1')?.generation).toBeUndefined();
     expect(runtime.peekThreadLiveState('dev-1::s-1')?.inTurn).toBe(true);
   });

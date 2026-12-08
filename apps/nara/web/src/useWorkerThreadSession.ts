@@ -595,6 +595,11 @@ export function useWorkerThreadSession({
         return;
       }
 
+      if (event.type === 'thread-live-generation-cleared') {
+        if (event.data.threadIds.includes(activeId)) setLiveGeneration(null);
+        return;
+      }
+
       if (event.type === 'thread-live-state') {
         const snap = event.data;
         if (snap.threadId !== activeId) return;

@@ -4097,6 +4097,12 @@ export function App() {
         return;
       }
 
+      if (event.type === 'thread-live-generation-cleared') {
+        const cleared = new Set(event.data.threadIds);
+        setLiveGeneration((current) => (current && cleared.has(current.threadId) ? null : current));
+        return;
+      }
+
       if (event.type === 'thread-live-state') {
         const snap = event.data;
         const retainedCreation = pendingCreationsRef.current[snap.threadId];
