@@ -1,4 +1,4 @@
-import { normalizeMathDelimiters } from '@cindy/maker-shared/math-markdown';
+import { findInlineCodeRanges, normalizeMathDelimiters } from '@cindy/maker-shared/math-markdown';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { MARKDOWN_SYNTAX_PLUGINS, type MarkdownBlock } from './markdownStreamBlocks';
@@ -25,10 +25,17 @@ const LITERAL_NODE_TYPES = new Set(['link', 'image', 'definition', 'inlineCode']
 const MASK_OPEN = '\uE000';
 const MASK_CLOSE = '\uE001';
 const MASK_RE = /\uE000(\d+)\uE001/g;
-const DISPLAY_BRACKET_OPEN_RE = /^[ \t>]*\\\[/;
 const CODE_FENCE_RE = /^[ \t>]*(`{3,}|~{3,})/;
+const TASK_MARKER_RE = /^\[[ xX]\](?:[ \t]|$)/;
 
-function displayBracketOpenAfter(text: string, from: number, to: number, open: boolean): boolean {
+interface OpenMath {
+  bracket: boolean;
+  dollars: boolean;
+}
+
+const CLOSED: OpenMath = { bracket: false, dollars: false };
+
+function mathOpenAfter(text: string, from: number, to: number, open: OpenMath): OpenMath {
   let fence: string | null = null;
   let lineStart = from;
   while (lineStart < to) {
@@ -39,25 +46,59 @@ function displayBracketOpenAfter(text: string, from: number, to: number, open: b
     const marker = CODE_FENCE_RE.exec(line)?.[1];
     if (fence !== null) {
       if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null;
-    } else if (open) {
-      if (line.includes('\\]')) open = false;
-    } else if (marker) {
+    } else if (marker && !open.bracket && !open.dollars) {
       fence = marker;
-    } else if (DISPLAY_BRACKET_OPEN_RE.test(line)) {
-      open = !line.includes('\\]', line.indexOf('\\[') + 2);
+    } else if (line.includes('\\') || line.includes('$$')) {
+      open = mathOpenAfterLine(line, open);
     }
   }
   return open;
 }
 
+function mathOpenAfterLine(line: string, open: OpenMath): OpenMath {
+  let { bracket, dollars } = open;
+  const codeRanges = findInlineCodeRanges(line);
+  let range = 0;
+  let index = 0;
+  while (index < line.length) {
+    const char = line[index];
+    if (char !== '\\' && char !== '$') {
+      index += 1;
+      continue;
+    }
+    while (range < codeRanges.length && codeRanges[range]![1] <= index) range += 1;
+    const code = codeRanges[range];
+    if (code && index >= code[0]) {
+      index = code[1];
+      continue;
+    }
+    if (char === '\\') {
+      if (line[index + 1] === '[') bracket = true;
+      else if (line[index + 1] === ']') bracket = false;
+      index += 2;
+      continue;
+    }
+    let runEnd = index + 1;
+    while (line[runEnd] === '$') runEnd += 1;
+    if (runEnd - index === 2) dollars = !dollars;
+    index = runEnd;
+  }
+  return { bracket, dollars };
+}
+
 export function joinBlocksAcrossDisplayMath(blocks: readonly MarkdownBlock[]): MarkdownBlock[] {
   const joined: MarkdownBlock[] = [];
-  let open = false;
+  let open = CLOSED;
   for (const block of blocks) {
     const previous = joined[joined.length - 1];
-    if (previous && open) joined[joined.length - 1] = { start: previous.start, text: previous.text + block.text };
-    else joined.push(block);
-    if (open || block.text.includes('\\[')) open = displayBracketOpenAfter(block.text, 0, block.text.length, open);
+    if (previous && (open.bracket || open.dollars)) {
+      joined[joined.length - 1] = { start: previous.start, text: previous.text + block.text };
+    } else {
+      joined.push(block);
+    }
+    if (open.bracket || open.dollars || block.text.includes('\\[') || block.text.includes('$$')) {
+      open = mathOpenAfter(block.text, 0, block.text.length, open);
+    }
   }
   return joined;
 }
@@ -72,7 +113,13 @@ function lineRange(text: string, node: SyntaxNode, floor: number, ceiling: numbe
   return [lineStart, Math.min(newline < 0 ? text.length : newline, ceiling)];
 }
 
-function collectLiterals(nodes: readonly SyntaxNode[], from: number, to: number, into: [number, number][]): void {
+function collectLiterals(
+  text: string,
+  nodes: readonly SyntaxNode[],
+  from: number,
+  to: number,
+  into: [number, number][],
+): void {
   for (const node of nodes) {
     const start = node.position?.start;
     const end = node.position?.end;
@@ -84,9 +131,12 @@ function collectLiterals(nodes: readonly SyntaxNode[], from: number, to: number,
       start.offset >= from &&
       end.offset <= to
     ) {
-      into.push([start.offset, end.offset]);
+      const label = node.type === 'link' || node.type === 'image' ? node.children?.[node.children.length - 1] : undefined;
+      const labelEnd = label?.position?.end.offset;
+      const inline = labelEnd !== undefined && text.startsWith('](', labelEnd) && text[end.offset - 1] === ')';
+      into.push(inline ? [labelEnd + 2, end.offset - 1] : [start.offset, end.offset]);
     } else if (node.children) {
-      collectLiterals(node.children, from, to, into);
+      collectLiterals(text, node.children, from, to, into);
     }
   }
 }
@@ -95,7 +145,7 @@ function normalizeRun(text: string, from: number, to: number, nodes: readonly Sy
   const run = text.slice(from, to);
   if (!MATH_HINT_RE.test(run)) return run;
   const ranges: [number, number][] = [];
-  if (!run.includes(MASK_OPEN)) collectLiterals(nodes, from, to, ranges);
+  if (!run.includes(MASK_OPEN)) collectLiterals(text, nodes, from, to, ranges);
   const literals: string[] = [];
   let masked = '';
   let cursor = from;
@@ -127,7 +177,7 @@ function normalizeQuote(slice: string, depth: number): string {
 
 function normalizeListItem(slice: string, depth: number): string {
   const marker = LIST_MARKER_RE.exec(slice);
-  if (!marker || marker[0].includes('\t')) return slice;
+  if (!marker || /[\t•◦▪]/.test(marker[0])) return slice;
   const gap = marker[2]!.length > 4 ? marker[2]!.slice(0, 1) : marker[2]!;
   const prefix = `${marker[1]}${gap || ' '}`;
   const indent = ' '.repeat(prefix.length);
@@ -138,6 +188,7 @@ function normalizeListItem(slice: string, depth: number): string {
   ].join('\n');
   const normalized = normalizeMarkdownMath(inner, depth + 1);
   if (normalized === inner) return slice;
+  if (TASK_MARKER_RE.test(inner) && normalized.split('\n').length !== inner.split('\n').length) return slice;
   return normalized
     .replace(/^\n+|\n+$/g, '')
     .split('\n')
@@ -164,15 +215,17 @@ export function normalizeMarkdownMath(text: string, depth = 0): string {
   let runStart = 0;
   let runNodes: SyntaxNode[] = [];
   let scanned = 0;
-  let bracketOpen = false;
+  let open = CLOSED;
   for (const node of nodes) {
     const kept = node.type === 'code' || node.type === 'blockquote' || node.type === 'list';
     const range = kept ? lineRange(text, node, runStart, text.length) : null;
     if (range) {
-      bracketOpen = displayBracketOpenAfter(text, scanned, range[0], bracketOpen);
+      open = mathOpenAfter(text, scanned, range[0], open);
       scanned = range[0];
     }
-    if (!range || bracketOpen) {
+    const insideMath =
+      (open.bracket && text.includes('\\]', range?.[0])) || (open.dollars && text.includes('$$', range?.[0]));
+    if (!range || insideMath) {
       runNodes.push(node);
       continue;
     }
@@ -184,6 +237,7 @@ export function normalizeMarkdownMath(text: string, depth = 0): string {
     else out += normalizeList(text, node, from, to, depth);
     runStart = to;
     scanned = to;
+    open = CLOSED;
     runNodes = [];
   }
   return out + normalizeRun(text, runStart, text.length, runNodes);

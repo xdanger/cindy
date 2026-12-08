@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { loadKatex, loadedKatex, type Katex } from '../katexLoader';
+import { loadKatex, loadedKatex, onKatexLoaded, type Katex } from '../katexLoader';
 
 interface Drawing {
   tex: string;
@@ -32,16 +32,9 @@ export function MarkdownMath({
   const [katex, setKatex] = useState(loadedKatex);
   useEffect(() => {
     if (katex) return;
-    let alive = true;
-    loadKatex().then(
-      (loaded) => {
-        if (alive) setKatex(() => loaded);
-      },
-      () => {},
-    );
-    return () => {
-      alive = false;
-    };
+    const unsubscribe = onKatexLoaded((loaded) => setKatex(() => loaded));
+    loadKatex().catch(() => {});
+    return unsubscribe;
   }, [katex]);
 
   const html = useMemo(() => (katex ? typeset(katex, tex, display) : null), [katex, tex, display]);
@@ -51,6 +44,23 @@ export function MarkdownMath({
   const shownHtml = shown?.html ?? null;
 
   const ref = useRef<HTMLElement | null>(null);
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const line = el?.parentElement?.closest<HTMLElement>(LINE_BLOCK_SELECTOR);
+    if (display || !el || !line || shownHtml === null) return;
+    const measure = () => {
+      const room = line.clientWidth;
+      const widest = Math.max(0, ...Array.from(el.querySelectorAll('.base'), (base) => base.getBoundingClientRect().width));
+      setWide(room > 0 && widest > room);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(line);
+    return () => observer.disconnect();
+  }, [shownHtml, display]);
+
   const showedSource = useRef(false);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -79,7 +89,7 @@ export function MarkdownMath({
     return (
       <Tag
         ref={setRef}
-        className={className}
+        className={wide ? `${className} is-wide` : className}
         data-math-source={shown.tex}
         dangerouslySetInnerHTML={{ __html: shown.html }}
       />

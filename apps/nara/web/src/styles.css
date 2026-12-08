@@ -5708,6 +5708,14 @@ a.nara-pr-pop-check:focus-visible {
   padding-block: 2px;
 }
 
+.nara-math-inline.is-wide {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  vertical-align: bottom;
+}
+
 .nara-math-source {
   font-family: var(--font-mono);
   font-size: 0.86em;

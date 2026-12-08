@@ -59,6 +59,13 @@ describe('normalizeMarkdownMath', () => {
     expect(find(nodes, 'math').map((node) => node.value)).toEqual(['x = a\n- b']);
   });
 
+  it('keeps a dollar formula whole when a line inside it looks like a list item', () => {
+    const nodes = read('Calculation: $$\nx^2\n- 1\n$$\n\n**Result**: positive.');
+    expect(find(nodes, 'list')).toEqual([]);
+    expect(find(nodes, 'math').map((node) => node.value)).toEqual(['x^2\n- 1']);
+    expect(find(nodes, 'strong').length).toBe(1);
+  });
+
   it('keeps the code indentation after a list marker followed by five spaces', () => {
     const text = '-     echo \\(x\\)\n- \\(y\\)';
     const [list] = read(text);
@@ -74,6 +81,27 @@ describe('normalizeMarkdownMath', () => {
 
   it('leaves a list item whose marker is followed by a tab as written', () => {
     const text = '-\t\\[x=y\\]\n- next';
+    expect(normalizeMarkdownMath(text)).toBe(text);
+  });
+
+  it('keeps code after an unmatched bracket as written', () => {
+    const text = 'Literal \\[ here.\n\n    echo \\(x\\)\n\nAnd \\(y\\).';
+    const nodes = read(text);
+    expect(find(nodes, 'code').map((node) => node.value)).toEqual(['echo \\(x\\)']);
+    expect(find(nodes, 'inlineMath').map((node) => node.value)).toEqual(['y']);
+  });
+
+  it('typesets a formula inside a link label and keeps the link', () => {
+    const nodes = read('[The \\(x^2\\) axis](https://example.com/$$/a) and [\\[Schedule\\] run](https://example.com/b)');
+    expect(find(nodes, 'link').map((node) => node.url)).toEqual(['https://example.com/$$/a', 'https://example.com/b']);
+    expect(find(nodes, 'inlineMath').map((node) => node.value)).toEqual(['x^2']);
+    expect(find(nodes, 'math')).toEqual([]);
+  });
+
+  it.each([
+    ['a task item', '- [x] \\[x=1\\]\n- [ ] other'],
+    ['a pasted-bullet item', '• \\[x=1\\]\n• other'],
+  ])('leaves the structure of %s holding a block formula as written', (_name, text) => {
     expect(normalizeMarkdownMath(text)).toBe(text);
   });
 
@@ -119,6 +147,23 @@ describe('joinBlocksAcrossDisplayMath', () => {
       '\\[\nx=1\n\ny=2\n\\]\n\n',
       'B.\n',
     ]);
+  });
+
+  it('joins the blocks of a bracket formula opened mid-line, but not after a bracket in a code span', () => {
+    expect(joinBlocksAcrossDisplayMath(blocks('Intro \\[\nx=1\n\n', 'y=2\n\\]\n\n', 'B.\n')).map((block) => block.text)).toEqual([
+      'Intro \\[\nx=1\n\ny=2\n\\]\n\n',
+      'B.\n',
+    ]);
+    const texts = ['Use `\\[` and \\\\[ literally.\n\n', 'A.\n'];
+    expect(joinBlocksAcrossDisplayMath(blocks(...texts)).map((block) => block.text)).toEqual(texts);
+  });
+
+  it('joins the blocks of a dollar formula opened mid-line', () => {
+    expect(joinBlocksAcrossDisplayMath(blocks('Intro $$x=1\n', '$$\nAfter.\n')).map((block) => block.text)).toEqual([
+      'Intro $$x=1\n$$\nAfter.\n',
+    ]);
+    const texts = ['Inline $$a$$ and `$$` stay.\n\n', 'A.\n'];
+    expect(joinBlocksAcrossDisplayMath(blocks(...texts)).map((block) => block.text)).toEqual(texts);
   });
 
   it('ignores a bracket that opens a line inside a code block', () => {

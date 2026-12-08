@@ -230,6 +230,48 @@ describe('Formulas in a reply', () => {
       expect(container.innerHTML).toBe(settled);
     });
 
+    it('settles a streamed formula opened mid-line and holding a blank line on the same drawing as the whole reply', () => {
+      const opening = Array.from({ length: 30 }, (_, i) => `Paragraph ${i} opens the reply.\n\n`).join('');
+      const doc = `${opening}Intro \\[\nx=1\n\ny=2\n\\]\n\nAfter.\n`;
+      for (let end = opening.length; end <= doc.length; end += 3) draw(doc.slice(0, end), true);
+      draw(doc, true);
+      draw(doc, false);
+      const streamed = container.innerHTML;
+      act(() => root.unmount());
+      root = createRoot(container);
+      draw(doc, false);
+      expect(streamed).toBe(container.innerHTML);
+      expect(displayCount()).toBe(1);
+      expect(container.querySelector('.nara-math-block')?.getAttribute('data-math-source')).toBe('x=1\n\ny=2');
+    });
+
+    it('settles a streamed dollar formula opened mid-line on the same drawing as the whole reply', () => {
+      const opening = Array.from({ length: 30 }, (_, i) => `Paragraph ${i} opens the reply.\n\n`).join('');
+      const doc = `${opening}Intro $$x=1\n$$\nAfter.\n`;
+      for (let end = opening.length; end <= doc.length; end += 2) draw(doc.slice(0, end), true);
+      draw(doc, true);
+      draw(doc, false);
+      const streamed = container.innerHTML;
+      act(() => root.unmount());
+      root = createRoot(container);
+      draw(doc, false);
+      expect(streamed).toBe(container.innerHTML);
+      expect(container.textContent).toContain('After.');
+      expect(container.querySelector('.nara-math-block')?.getAttribute('data-math-source')).toBe('x=1');
+    });
+
+    it('lets an inline formula wider than its line scroll on its own', () => {
+      const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        return { width: this.classList.contains('base') ? (this.textContent ?? '').length * 20 : 0 } as DOMRect;
+      });
+      const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(320);
+      draw('Wide $\\frac{a+b+c+d+e+f+g+h}{2}$ and short $x$.');
+      const formulas = Array.from(container.querySelectorAll('.nara-math-inline'));
+      expect(formulas.map((el) => el.classList.contains('is-wide'))).toEqual([true, false]);
+      rect.mockRestore();
+      width.mockRestore();
+    });
+
     it('marks the source of a formula still being written so it reads as unfinished', () => {
       draw('$$\n\\frac{', true);
       expect(container.querySelector('.nara-math-source.is-writing')?.textContent).toBe('\\frac{');
