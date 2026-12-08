@@ -22,6 +22,7 @@ import {
   type SupportedLocale,
 } from './i18n/core';
 import { parseMessageTimestamp } from './messageOrder';
+import { parseTaskMoveDivider, type TaskMoveDivider } from './taskMove';
 import {
   historyWorkLinesToActivitySteps,
   isLiveToolCoveredByWorkLines,
@@ -213,6 +214,7 @@ export type TranscriptItem =
       carriesToolMedia?: boolean;
     }
   | { kind: 'error'; key: string; text: string }
+  | { kind: 'task_move'; key: string; divider: TaskMoveDivider }
   | {
       kind: 'ask_user';
       key: string;
@@ -907,6 +909,7 @@ type FlatEvent =
       clock?: TimestampClock;
     }
   | { kind: 'error'; key: string; text: string; timestampMs?: number; clock?: TimestampClock }
+  | { kind: 'task_move'; key: string; divider: TaskMoveDivider; timestampMs?: number; clock?: TimestampClock }
   | {
       kind: 'ask_user';
       key: string;
@@ -1482,6 +1485,8 @@ function flattenMessage(
   }
   const key = msg.id || msg.clientId || `msg-${idx}`;
   const role = msg.role;
+  const taskMoveDivider = role === 'assistant' ? parseTaskMoveDivider(msg.agentMeta) : null;
+  if (taskMoveDivider) return [{ kind: 'task_move', key, divider: taskMoveDivider }];
   const parsed = parseContent(msg.content);
   const msgToolUseId = readString(msg.toolUseId) ?? undefined;
 
@@ -2517,6 +2522,12 @@ export function buildTranscriptItems(
       flushGroup({ settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
       lastToolStep = null;
       items.push({ kind: 'error', key: ev.key, text: ev.text });
+      continue;
+    }
+    if (ev.kind === 'task_move') {
+      flushGroup({ settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
+      lastToolStep = null;
+      items.push({ kind: 'task_move', key: ev.key, divider: ev.divider });
       continue;
     }
     if (ev.kind === 'ask_user') {
