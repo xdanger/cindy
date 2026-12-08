@@ -5737,11 +5737,103 @@ export function ThreadView({
               </span>
             </div>
           )}
+          {stashedDrafts.length > 0 && (
+            <div className="nara-stashed-drafts" role="list">
+              {[...stashedDrafts].reverse().map((stashed) => {
+                const previewText =
+                  stashed.text.trim() ||
+                  (stashed.attachments.length > 0
+                    ? tp(stashed.attachments.length, 'thread.queueAttachmentCountOne', 'thread.queueAttachmentCount')
+                    : '');
+                return (
+                  <div key={stashed.id} className="nara-stashed-draft-row" role="listitem">
+                    <button
+                      type="button"
+                      className="nara-stashed-draft-main"
+                      disabled={
+                        composerLocked ||
+                        Boolean(taskMoveFence) ||
+                        attachments.hasUploading ||
+                        attachments.hasFailed
+                      }
+                      onClick={() => handleRestoreStashedDraft(stashed)}
+                      title={t('thread.draftRestore')}
+                    >
+                      <span className="nara-stashed-draft-badge">
+                        <FileText size={11} />
+                        <span>{t('thread.draftLabel')}</span>
+                      </span>
+                      <span className="nara-stashed-draft-text">{previewText}</span>
+                      {Boolean(stashed.text.trim()) && stashed.attachments.length > 0 && (
+                        <span className="nara-input-queue-item-files">
+                          <Paperclip size={10} />
+                          <span>{stashed.attachments.length}</span>
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="nara-input-icon-btn"
+                      title={t('thread.draftDiscard')}
+                      aria-label={t('thread.draftDiscard')}
+                      onClick={() => handleDiscardStashedDraft(stashed.id)}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {(sendError || attachments.notice) && (
+            <div
+              className={`nara-msg-error ${isCompanionModelRequiredError(sendError) ? 'nara-input-error-bar' : ''}`}
+              style={{ marginBottom: hideComposerForInteraction ? 0 : 8 }}
+            >
+              {isCompanionModelRequiredError(sendError) ? (
+                <>
+                  <span className="nara-input-error-text">{t('thread.companionModelRequired')}</span>
+                  <span className="nara-input-error-actions">{renderCompanionModelChooser()}</span>
+                </>
+              ) : (
+                sendError || attachments.notice
+              )}
+            </div>
+          )}
+          {taskMoveFence && (
+            <div
+              className={`nara-task-move-notice ${taskMoveFence.state === 'moving' ? 'is-moving' : ''}`}
+              role="status"
+            >
+              <MonitorUp size={14} strokeWidth={1.9} className="nara-task-move-notice-icon" aria-hidden="true" />
+              <span className="nara-task-move-notice-text">
+                {t(taskMoveFence.state === 'moved' ? 'thread.taskMoved' : 'thread.taskMoving', {
+                  device: taskMoveDeviceName,
+                })}
+              </span>
+              {taskMoveFence.destinationThreadKey && (
+                <NaraLink
+                  className="nara-input-icon-btn nara-task-move-notice-link"
+                  href={formatNaraUrl(
+                    { kind: 'threads', statusMode: 'active', threadId: taskMoveFence.destinationThreadKey },
+                    window.location.search,
+                  )}
+                  title={t('thread.taskMoveOpen', { device: taskMoveDeviceName })}
+                  aria-label={t('thread.taskMoveOpen', { device: taskMoveDeviceName })}
+                >
+                  <ArrowUpRight size={13} />
+                </NaraLink>
+              )}
+            </div>
+          )}
           {inputProjection && (() => {
             const visibleQueue = inputProjection.pendingQueue;
             if (visibleQueue.length === 0 && !queuePause.showPausedStrip) return null;
             return (
-              <div className={`nara-input-queue-strip ${queuePause.showPausedStrip ? 'is-paused' : ''}`}>
+              <div
+                className={`nara-input-queue-strip ${queuePause.showPausedStrip ? 'is-paused' : ''}`}
+                data-waiting={isStreaming && !queuePause.paused ? '' : undefined}
+              >
                 <div className="nara-input-queue-header">
                   <span className="nara-input-queue-label">
                     {queuePause.showPausedStrip
@@ -5905,16 +5997,16 @@ export function ThreadView({
                                     className="nara-queue-action-btn"
                                     disabled={editDisabled}
                                     onClick={() => void handleEditQueuedItem(item)}
-                                    title={t('thread.queueEdit')}
+                                    data-tooltip={t('thread.queueEdit')}
+                                    aria-label={t('thread.queueEdit')}
                                   >
                                     {isWithdrawingThis ? (
                                       <span className="nara-spin" aria-hidden="true">
                                         <Loader2 size={11} />
                                       </span>
                                     ) : (
-                                      <Pencil size={11} />
+                                      <Pencil size={12} />
                                     )}
-                                    <span>{t('thread.queueEdit')}</span>
                                   </button>
                                 )}
                                 {canSteerItem && (
@@ -5928,17 +6020,22 @@ export function ThreadView({
                                         ? t('thread.queuePaused')
                                         : inputProjection.steerUnsupported
                                           ? t('thread.steerUnsupportedNotice')
-                                          : t('thread.queueSteer')
+                                          : undefined
                                     }
+                                    data-tooltip={
+                                      queuePause.executionPaused || inputProjection.steerUnsupported
+                                        ? undefined
+                                        : t('thread.queueSteer')
+                                    }
+                                    aria-label={t('thread.queueSteer')}
                                   >
                                     {isSteeringThis ? (
                                       <span className="nara-spin" aria-hidden="true">
                                         <Loader2 size={11} />
                                       </span>
                                     ) : (
-                                      <CornerDownRight size={11} />
+                                      <CornerDownRight size={12} />
                                     )}
-                                    <span>{t('thread.queueSteer')}</span>
                                   </button>
                                 )}
                                 {canInlineRemoveEditable && (
@@ -5947,7 +6044,7 @@ export function ThreadView({
                                     className="nara-input-icon-btn"
                                     disabled={removeDisabled}
                                     onClick={() => void handleRemoveQueuedItem(item)}
-                                    title={t('thread.queueEditRemove')}
+                                    data-tooltip={t('thread.queueEditRemove')}
                                     aria-label={t('thread.queueEditRemove')}
                                   >
                                     {isRemovingThis ? (
@@ -5969,95 +6066,6 @@ export function ThreadView({
               </div>
             );
           })()}
-          {stashedDrafts.length > 0 && (
-            <div className="nara-stashed-drafts" role="list">
-              {[...stashedDrafts].reverse().map((stashed) => {
-                const previewText =
-                  stashed.text.trim() ||
-                  (stashed.attachments.length > 0
-                    ? tp(stashed.attachments.length, 'thread.queueAttachmentCountOne', 'thread.queueAttachmentCount')
-                    : '');
-                return (
-                  <div key={stashed.id} className="nara-stashed-draft-row" role="listitem">
-                    <button
-                      type="button"
-                      className="nara-stashed-draft-main"
-                      disabled={
-                        composerLocked ||
-                        Boolean(taskMoveFence) ||
-                        attachments.hasUploading ||
-                        attachments.hasFailed
-                      }
-                      onClick={() => handleRestoreStashedDraft(stashed)}
-                      title={t('thread.draftRestore')}
-                    >
-                      <span className="nara-stashed-draft-badge">
-                        <FileText size={11} />
-                        <span>{t('thread.draftLabel')}</span>
-                      </span>
-                      <span className="nara-stashed-draft-text">{previewText}</span>
-                      {Boolean(stashed.text.trim()) && stashed.attachments.length > 0 && (
-                        <span className="nara-input-queue-item-files">
-                          <Paperclip size={10} />
-                          <span>{stashed.attachments.length}</span>
-                        </span>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      className="nara-input-icon-btn"
-                      title={t('thread.draftDiscard')}
-                      aria-label={t('thread.draftDiscard')}
-                      onClick={() => handleDiscardStashedDraft(stashed.id)}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          {(sendError || attachments.notice) && (
-            <div
-              className={`nara-msg-error ${isCompanionModelRequiredError(sendError) ? 'nara-input-error-bar' : ''}`}
-              style={{ marginBottom: hideComposerForInteraction ? 0 : 8 }}
-            >
-              {isCompanionModelRequiredError(sendError) ? (
-                <>
-                  <span className="nara-input-error-text">{t('thread.companionModelRequired')}</span>
-                  <span className="nara-input-error-actions">{renderCompanionModelChooser()}</span>
-                </>
-              ) : (
-                sendError || attachments.notice
-              )}
-            </div>
-          )}
-          {taskMoveFence && (
-            <div
-              className={`nara-task-move-notice ${taskMoveFence.state === 'moving' ? 'is-moving' : ''}`}
-              role="status"
-            >
-              <MonitorUp size={14} strokeWidth={1.9} className="nara-task-move-notice-icon" aria-hidden="true" />
-              <span className="nara-task-move-notice-text">
-                {t(taskMoveFence.state === 'moved' ? 'thread.taskMoved' : 'thread.taskMoving', {
-                  device: taskMoveDeviceName,
-                })}
-              </span>
-              {taskMoveFence.destinationThreadKey && (
-                <NaraLink
-                  className="nara-input-icon-btn nara-task-move-notice-link"
-                  href={formatNaraUrl(
-                    { kind: 'threads', statusMode: 'active', threadId: taskMoveFence.destinationThreadKey },
-                    window.location.search,
-                  )}
-                  title={t('thread.taskMoveOpen', { device: taskMoveDeviceName })}
-                  aria-label={t('thread.taskMoveOpen', { device: taskMoveDeviceName })}
-                >
-                  <ArrowUpRight size={13} />
-                </NaraLink>
-              )}
-            </div>
-          )}
           <div
             ref={composerBoxRef}
             className={`nara-composer-box nara-dock ${
