@@ -51,6 +51,9 @@ type HubMessage<TEvent> =
       reqId: string;
       fromTabId: string;
       toLeaderTabId: string | null;
+      toLeaderTerm?: number;
+      accountScope?: string | null;
+      originScoped?: true;
       method: string;
       args: unknown[];
     }
@@ -59,6 +62,7 @@ type HubMessage<TEvent> =
       reqId: string;
       fromTabId: string;
       fromBuildVersion?: string;
+      fromLeaderTerm?: number;
       toTabId: string;
       ok: true;
       result: unknown;
@@ -68,6 +72,7 @@ type HubMessage<TEvent> =
       reqId: string;
       fromTabId: string;
       fromBuildVersion?: string;
+      fromLeaderTerm?: number;
       toTabId: string;
       ok: false;
       error: SerializedRpcError;
@@ -89,12 +94,14 @@ type HubMessage<TEvent> =
       kind: 'event';
       fromLeaderTabId: string;
       fromBuildVersion?: string;
+      accountScope?: string | null;
       event: TEvent;
     }
   | {
       kind: 'leader-ready';
       leaderTabId: string;
       fromBuildVersion?: string;
+      leaderTerm?: number;
     }
   | {
       kind: 'peer-state';
@@ -103,6 +110,7 @@ type HubMessage<TEvent> =
       retainedConfigDevices: string[];
       visible?: boolean;
       foregroundResume?: boolean;
+      accountScope?: string | null;
     }
   | {
       kind: 'peer-goodbye';
@@ -113,6 +121,9 @@ export interface RpcHandlerContext {
   fromTabId: string;
   signal: AbortSignal;
   onProgress: (loadedBytes: number, totalBytes: number) => void;
+  hasAccountScope?: boolean;
+  hasOriginAccountScope?: boolean;
+  accountScope?: string | null;
 }
 
 export interface TabSyncHubOptions<TEvent> {
@@ -121,16 +132,34 @@ export interface TabSyncHubOptions<TEvent> {
   rpcTimeoutMs?: number;
   now?: () => number;
   handleRpc: (method: string, args: unknown[], ctx: RpcHandlerContext) => Promise<unknown>;
-  onRemoteEvent: (event: TEvent) => void;
+  onRemoteEvent: (
+    event: TEvent,
+    meta?: {
+      fromLeaderTabId: string;
+      hasAccountScope?: boolean;
+      accountScope?: string | null;
+      isReplay?: boolean;
+    },
+  ) => void;
   onLeaderReady?: (leaderTabId: string) => void;
+  onLeaderConfirmed?: (
+    leaderTabId: string,
+    info?: { bufferOverflowed?: boolean; replacementConfirmed?: boolean },
+  ) => void;
   onThreadSubscriptionDiff?: (diff: { added: string[]; removed: string[] }) => void;
   onConfigRetainDiff?: (diff: { added: string[]; removed: string[] }) => void;
   onPeerForegroundResume?: (fromTabId: string) => void;
+  getAccountScope?: () => string | null;
+  getAccountScopeGeneration?: () => number;
+  isUnscopedRpcMethod?: (method: string) => boolean;
 }
 
 interface PendingRpc {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
+  targetLeaderTabId: string | null;
+  dispatchedLeaderTerm: number;
+  dispatchedElectionSeq: number;
   timer: ReturnType<typeof setTimeout>;
   resetTimer: () => void;
   onProgress?: (loadedBytes: number, totalBytes: number) => void;
@@ -194,14 +223,31 @@ export class TabSyncHub<TEvent> {
   private readonly handleRpcFn: TabSyncHubOptions<TEvent>['handleRpc'];
   private readonly onRemoteEventFn: TabSyncHubOptions<TEvent>['onRemoteEvent'];
   private readonly onLeaderReadyFn: TabSyncHubOptions<TEvent>['onLeaderReady'];
+  private readonly onLeaderConfirmedFn: TabSyncHubOptions<TEvent>['onLeaderConfirmed'];
   private readonly onThreadSubscriptionDiffFn: TabSyncHubOptions<TEvent>['onThreadSubscriptionDiff'];
   private readonly onConfigRetainDiffFn: TabSyncHubOptions<TEvent>['onConfigRetainDiff'];
   private readonly onPeerForegroundResumeFn: TabSyncHubOptions<TEvent>['onPeerForegroundResume'];
+  private readonly getAccountScopeFn: TabSyncHubOptions<TEvent>['getAccountScope'];
+  private readonly getAccountScopeGenerationFn: TabSyncHubOptions<TEvent>['getAccountScopeGeneration'];
+  private readonly isUnscopedRpcMethodFn: TabSyncHubOptions<TEvent>['isUnscopedRpcMethod'];
 
   private channel: BroadcastChannel | null = null;
   private started = false;
   private knownLeaderTabId: string | null = null;
   private knownLeaderBuildVersion: string | null = null;
+  private lastElectedLeaderTabId: string | null = null;
+  private departedLeaderTabId: string | null = null;
+  private announcedReplacementLeaderTabId: string | null = null;
+  private pendingReplacementEvents: {
+    leaderTabId: string;
+    events: Array<{ event: TEvent; hasAccountScope: boolean; accountScope: string | null }>;
+    overflowed: boolean;
+  } | null = null;
+  private leaderTerm = 0;
+  private leaderElectionSeq = 0;
+  private readonly leaderTermByTab = new Map<string, number>();
+  private readonly leaderTermElectionSeqByTab = new Map<string, number>();
+  private readonly leaderElectionSeqByTab = new Map<string, number>();
   private leaderReadyWaiters: Array<() => void> = [];
 
   // Follower -> Leader pending calls
@@ -213,6 +259,8 @@ export class TabSyncHub<TEvent> {
   // Local tab's own desired subscriptions (preserved across leader failovers!)
   private readonly localSubscribedThreads = new Set<string>();
   private readonly localRetainedConfigs = new Map<string, number>();
+  private configRetainGeneration = 0;
+  private accountBoundaryCrossed = false;
 
   // Leader-side aggregated ref-count maps across ALL tabs (including self)
   private readonly peerThreads = new Map<string, Set<string>>();
@@ -236,9 +284,13 @@ export class TabSyncHub<TEvent> {
     this.handleRpcFn = opts.handleRpc;
     this.onRemoteEventFn = opts.onRemoteEvent;
     this.onLeaderReadyFn = opts.onLeaderReady;
+    this.onLeaderConfirmedFn = opts.onLeaderConfirmed;
     this.onThreadSubscriptionDiffFn = opts.onThreadSubscriptionDiff;
     this.onConfigRetainDiffFn = opts.onConfigRetainDiff;
     this.onPeerForegroundResumeFn = opts.onPeerForegroundResume;
+    this.getAccountScopeFn = opts.getAccountScope;
+    this.getAccountScopeGenerationFn = opts.getAccountScopeGeneration;
+    this.isUnscopedRpcMethodFn = opts.isUnscopedRpcMethod;
   }
 
   isLeader(): boolean {
@@ -264,10 +316,14 @@ export class TabSyncHub<TEvent> {
       }
     }
 
-    this.setKnownLeader(this.leader.getLeaderTabId(), this.leader.getLeaderBuildVersion());
+    this.lastElectedLeaderTabId = this.leader.getLeaderTabId();
+    this.setKnownLeader(this.lastElectedLeaderTabId, this.leader.getLeaderBuildVersion());
 
     this.unsubscribeLeaderState = this.leader.onChange((state: TabLeadershipState) => {
       if (state === 'leader') {
+        this.announcedReplacementLeaderTabId = null;
+        this.pendingReplacementEvents = null;
+        this.leaderTerm += 1;
         this.setKnownLeader(this.tabId, this.leader.getOwnBuildVersion());
         this.wakeLeaderWaiters();
         // Seed leader's peer maps with our own local subscriptions
@@ -291,22 +347,88 @@ export class TabSyncHub<TEvent> {
 
     this.unsubscribeLeaderId = this.leader.onLeaderChange((nextLeaderId) => {
       const prev = this.knownLeaderTabId;
-      this.setKnownLeader(
-        nextLeaderId,
-        nextLeaderId ? this.leader.getLeaderBuildVersion() : null,
-      );
-      if (prev && prev !== nextLeaderId && !this.isLeader()) {
-        // Previous leader went away while RPCs may already have been dispatched to Desktop;
-        // mark delivery status as uncertain so write callers preserve attachments and clientId.
+      const prevElected = this.lastElectedLeaderTabId;
+      this.lastElectedLeaderTabId = nextLeaderId;
+      if (prevElected !== nextLeaderId) {
+        const prevElectionSeq = this.leaderElectionSeq;
+        this.leaderElectionSeq += 1;
+        if (nextLeaderId) {
+          this.leaderElectionSeqByTab.set(nextLeaderId, this.leaderElectionSeq);
+          if (this.leaderTermElectionSeqByTab.get(nextLeaderId) === prevElectionSeq) {
+            this.leaderTermElectionSeqByTab.set(nextLeaderId, this.leaderElectionSeq);
+          }
+        }
+      }
+      const departingLeaderId = prevElected ?? prev;
+      if (nextLeaderId) {
+        this.departedLeaderTabId = null;
+      } else if (departingLeaderId) {
+        this.departedLeaderTabId = departingLeaderId;
+      }
+      if (nextLeaderId || !prev || prev === prevElected) {
+        this.setKnownLeader(
+          nextLeaderId,
+          nextLeaderId ? this.leader.getLeaderBuildVersion() : null,
+        );
+      }
+      if (nextLeaderId) {
+        let bufferedToReplay: Array<{
+          event: TEvent;
+          hasAccountScope: boolean;
+          accountScope: string | null;
+        }> | null = null;
+        let bufferOverflowed = false;
+        const replacementConfirmed = this.announcedReplacementLeaderTabId === nextLeaderId;
+        this.announcedReplacementLeaderTabId = null;
+        if (this.pendingReplacementEvents) {
+          if (!this.isLeader() && this.pendingReplacementEvents.leaderTabId === nextLeaderId) {
+            bufferOverflowed = this.pendingReplacementEvents.overflowed;
+            if (!bufferOverflowed) {
+              bufferedToReplay = this.pendingReplacementEvents.events;
+            }
+          }
+          this.pendingReplacementEvents = null;
+        }
+        if (!this.isLeader()) {
+          this.rejectPendingRpcs(
+            Object.assign(new Error('Tab leader changed while request was in flight'), {
+              code: 'LEADER_CHANGED',
+              uncertainDelivery: true,
+            }),
+            (pending) => pending.targetLeaderTabId !== nextLeaderId,
+          );
+        }
+        this.wakeLeaderWaiters();
+        if (bufferedToReplay) {
+          for (const item of bufferedToReplay) {
+            if (this.isLeader() || this.leader.getLeaderTabId() !== nextLeaderId) break;
+            this.onRemoteEventFn(item.event, {
+              fromLeaderTabId: nextLeaderId,
+              hasAccountScope: item.hasAccountScope,
+              accountScope: item.accountScope,
+              isReplay: true,
+            });
+          }
+        }
+        if (!this.isLeader() && nextLeaderId !== this.tabId) {
+          this.onLeaderConfirmedFn?.(
+            nextLeaderId,
+            bufferOverflowed || replacementConfirmed
+              ? {
+                  ...(bufferOverflowed ? { bufferOverflowed: true } : {}),
+                  ...(replacementConfirmed ? { replacementConfirmed: true } : {}),
+                }
+              : undefined,
+          );
+        }
+      } else if (departingLeaderId && !this.isLeader()) {
         this.rejectPendingRpcs(
           Object.assign(new Error('Tab leader changed while request was in flight'), {
             code: 'LEADER_CHANGED',
             uncertainDelivery: true,
           }),
+          (pending) => !pending.targetLeaderTabId || pending.targetLeaderTabId === departingLeaderId,
         );
-      }
-      if (nextLeaderId) {
-        this.wakeLeaderWaiters();
       }
     });
 
@@ -346,6 +468,7 @@ export class TabSyncHub<TEvent> {
     }, PEER_HEARTBEAT_MS);
 
     if (this.isLeader()) {
+      this.leaderTerm += 1;
       this.peerThreads.set(this.tabId, new Set(this.localSubscribedThreads));
       this.peerConfigs.set(this.tabId, new Set(this.localRetainedConfigs.keys()));
       this.postLeaderReady();
@@ -384,6 +507,7 @@ export class TabSyncHub<TEvent> {
       kind: 'leader-ready',
       leaderTabId: this.tabId,
       ...(ownBuild ? { fromBuildVersion: ownBuild } : {}),
+      ...(this.leaderTerm > 0 ? { leaderTerm: this.leaderTerm } : {}),
     });
   }
 
@@ -399,6 +523,7 @@ export class TabSyncHub<TEvent> {
       kind: 'event',
       fromLeaderTabId: this.tabId,
       ...(ownBuild ? { fromBuildVersion: ownBuild } : {}),
+      ...(this.getAccountScopeFn ? { accountScope: this.getAccountScopeFn() } : {}),
       event,
     });
   }
@@ -444,7 +569,29 @@ export class TabSyncHub<TEvent> {
     return { removed: [] };
   }
 
+  hasCrossedAccountBoundary(): boolean {
+    return this.accountBoundaryCrossed;
+  }
+
+  clearAccountScopedSubscriptions(opts?: { markBoundary?: boolean }): void {
+    const hadLocal = this.localSubscribedThreads.size > 0 || this.localRetainedConfigs.size > 0;
+    if (opts?.markBoundary !== false) {
+      this.accountBoundaryCrossed = true;
+    }
+    this.localSubscribedThreads.clear();
+    this.localRetainedConfigs.clear();
+    this.peerThreads.clear();
+    this.peerConfigs.clear();
+    this.announcedReplacementLeaderTabId = null;
+    this.pendingReplacementEvents = null;
+    this.configRetainGeneration += 1;
+    if (!this.isLeader() && hadLocal) {
+      this.announcePeerState();
+    }
+  }
+
   retainLocalConfigDevice(deviceId: string): { added: boolean; release: () => { removed: boolean } } {
+    const retainGen = this.configRetainGeneration;
     const prevHas = this.isLeader() ? this.isConfigDeviceRetained(deviceId) : false;
     const prevCount = this.localRetainedConfigs.get(deviceId) ?? 0;
     this.localRetainedConfigs.set(deviceId, prevCount + 1);
@@ -461,7 +608,7 @@ export class TabSyncHub<TEvent> {
     return {
       added,
       release: () => {
-        if (released) return { removed: false };
+        if (released || retainGen !== this.configRetainGeneration) return { removed: false };
         released = true;
         const cur = this.localRetainedConfigs.get(deviceId) ?? 0;
         if (cur <= 1) {
@@ -529,10 +676,40 @@ export class TabSyncHub<TEvent> {
     return [...this.localSubscribedThreads];
   }
 
-  async waitForLeader(timeoutMs = LEADER_WAIT_TIMEOUT_MS): Promise<'leader' | 'follower'> {
+  async waitForLeader(
+    timeoutMs = LEADER_WAIT_TIMEOUT_MS,
+    opts?: {
+      excludeLeaderTabId?: string | null;
+      excludeLeaderTerm?: number;
+      excludeElectionSeq?: number;
+    },
+  ): Promise<'leader' | 'follower'> {
+    const excluded = opts?.excludeLeaderTabId ?? null;
+    const excludedTerm =
+      opts?.excludeLeaderTerm !== undefined
+        ? opts.excludeLeaderTerm > 0
+          ? opts.excludeLeaderTerm
+          : 0
+        : opts?.excludeElectionSeq !== undefined
+          ? 0
+          : excluded
+            ? (this.leaderTermByTab.get(excluded) ?? 0)
+            : 0;
+    const excludedElectionSeq =
+      typeof opts?.excludeElectionSeq === 'number'
+        ? opts.excludeElectionSeq
+        : this.leaderElectionSeq;
+    const hasAcceptableLeader = (): boolean => {
+      const id = this.knownLeaderTabId ?? this.leader.getLeaderTabId();
+      if (!id || id === this.tabId) return false;
+      if (id !== excluded) return true;
+      if (excludedTerm > 0) {
+        return (this.leaderTermByTab.get(id) ?? 0) > excludedTerm;
+      }
+      return (this.leaderElectionSeqByTab.get(id) ?? 0) > excludedElectionSeq;
+    };
     if (this.isLeader()) return 'leader';
-    const currentLeader = this.knownLeaderTabId ?? this.leader.getLeaderTabId();
-    if (currentLeader && currentLeader !== this.tabId) return 'follower';
+    if (hasAcceptableLeader()) return 'follower';
 
     return new Promise<'leader' | 'follower'>((resolve, reject) => {
       let settled = false;
@@ -540,6 +717,7 @@ export class TabSyncHub<TEvent> {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        this.leaderReadyWaiters = this.leaderReadyWaiters.filter((fn) => fn !== check);
         resolve(role);
       };
       const check = () => {
@@ -547,8 +725,7 @@ export class TabSyncHub<TEvent> {
           done('leader');
           return;
         }
-        const id = this.knownLeaderTabId ?? this.leader.getLeaderTabId();
-        if (id && id !== this.tabId) {
+        if (hasAcceptableLeader()) {
           done('follower');
         }
       };
@@ -582,8 +759,35 @@ export class TabSyncHub<TEvent> {
     if (opts?.signal?.aborted) {
       throw Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'ABORTED' });
     }
+    const hasCapturedScope = Boolean(this.getAccountScopeFn);
+    const capturedAccountScope = this.getAccountScopeFn ? this.getAccountScopeFn() : null;
+    const capturedScopeGeneration = this.getAccountScopeGenerationFn?.();
+    const enforceOriginScope =
+      hasCapturedScope &&
+      (this.isUnscopedRpcMethodFn
+        ? !this.isUnscopedRpcMethodFn(method)
+        : method !== 'getFullSyncState');
 
     const role = await this.waitForLeader();
+    if (opts?.signal?.aborted) {
+      throw Object.assign(new Error('Aborted'), {
+        name: 'AbortError',
+        code: 'ABORTED',
+        uncertainDelivery: false,
+      });
+    }
+    if (
+      enforceOriginScope &&
+      ((this.getAccountScopeFn && this.getAccountScopeFn() !== capturedAccountScope) ||
+        (capturedScopeGeneration !== undefined &&
+          this.getAccountScopeGenerationFn &&
+          this.getAccountScopeGenerationFn() !== capturedScopeGeneration))
+    ) {
+      throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: false,
+      });
+    }
     if (role === 'leader') {
       throw Object.assign(new Error('Promoted to leader'), { code: 'PROMOTED_TO_LEADER' });
     }
@@ -627,9 +831,20 @@ export class TabSyncHub<TEvent> {
         cleanupAbort = () => opts.signal?.removeEventListener('abort', onAbort);
       }
 
+      const targetLeaderTabId = this.knownLeaderTabId ?? this.leader.getLeaderTabId();
+      const observedTermElectionSeq = targetLeaderTabId
+        ? this.leaderTermElectionSeqByTab.get(targetLeaderTabId)
+        : undefined;
+      const dispatchedLeaderTerm =
+        targetLeaderTabId && observedTermElectionSeq === this.leaderElectionSeq
+          ? (this.leaderTermByTab.get(targetLeaderTabId) ?? 0)
+          : 0;
       const entry: PendingRpc = {
         resolve: resolve as (v: unknown) => void,
         reject,
+        targetLeaderTabId,
+        dispatchedLeaderTerm,
+        dispatchedElectionSeq: this.leaderElectionSeq,
         timer,
         resetTimer: () => {
           clearTimeout(entry.timer);
@@ -641,7 +856,6 @@ export class TabSyncHub<TEvent> {
       };
       this.pendingRpcs.set(reqId, entry);
 
-      const targetLeaderTabId = this.knownLeaderTabId ?? this.leader.getLeaderTabId();
       opts?.onLeaderResolved?.({
         leaderTabId: targetLeaderTabId,
         leaderBuildVersion: this.resolveLeaderBuildVersion(targetLeaderTabId),
@@ -652,6 +866,10 @@ export class TabSyncHub<TEvent> {
         reqId,
         fromTabId: this.tabId,
         toLeaderTabId: targetLeaderTabId,
+        ...(dispatchedLeaderTerm > 0 ? { toLeaderTerm: dispatchedLeaderTerm } : {}),
+        ...(hasCapturedScope
+          ? { accountScope: capturedAccountScope, originScoped: true as const }
+          : {}),
         method,
         args,
       });
@@ -668,6 +886,7 @@ export class TabSyncHub<TEvent> {
       retainedConfigDevices: [...this.localRetainedConfigs.keys()],
       visible,
       ...(opts?.foregroundResume ? { foregroundResume: true } : {}),
+      ...(this.getAccountScopeFn ? { accountScope: this.getAccountScopeFn() } : {}),
     });
   }
 
@@ -680,23 +899,38 @@ export class TabSyncHub<TEvent> {
   }
 
   private wakeLeaderWaiters(): void {
-    const waiters = this.leaderReadyWaiters;
-    this.leaderReadyWaiters = [];
-    for (const fn of waiters) {
+    for (const fn of [...this.leaderReadyWaiters]) {
       try {
         fn();
       } catch {
-        // isolate errors
       }
     }
   }
 
-  private rejectPendingRpcs(error: Error): void {
+  private rejectPendingRpcs(error: Error, shouldReject?: (pending: PendingRpc) => boolean): void {
+    const code = (error as { code?: unknown }).code;
     for (const [reqId, pending] of [...this.pendingRpcs.entries()]) {
+      if (shouldReject && !shouldReject(pending)) {
+        continue;
+      }
       clearTimeout(pending.timer);
       pending.cleanupAbort?.();
       this.pendingRpcs.delete(reqId);
-      pending.reject(error);
+      if (
+        (code === 'LEADER_CHANGED' || code === 'LEADER_CHANGED_BEFORE_DISPATCH') &&
+        pending.targetLeaderTabId
+      ) {
+        const tagged = Object.assign(new Error(error.message), error, {
+          attemptedLeaderTabId: pending.targetLeaderTabId,
+          attemptedElectionSeq: pending.dispatchedElectionSeq,
+          ...(pending.dispatchedLeaderTerm > 0
+            ? { attemptedLeaderTerm: pending.dispatchedLeaderTerm }
+            : {}),
+        });
+        pending.reject(tagged);
+      } else {
+        pending.reject(error);
+      }
     }
   }
 
@@ -786,6 +1020,49 @@ export class TabSyncHub<TEvent> {
     if (msg.kind === 'leader-ready') {
       if (msg.leaderTabId === this.tabId) return;
       if (!this.isLeader()) {
+        const electedLeaderId = this.leader.getLeaderTabId();
+        let termAdvanced = false;
+        if (typeof msg.leaderTerm === 'number' && Number.isFinite(msg.leaderTerm) && msg.leaderTerm > 0) {
+          const prevTerm = this.leaderTermByTab.get(msg.leaderTabId) ?? 0;
+          if (msg.leaderTerm > prevTerm) {
+            this.leaderTermByTab.set(msg.leaderTabId, msg.leaderTerm);
+            this.leaderTermElectionSeqByTab.set(msg.leaderTabId, this.leaderElectionSeq);
+            termAdvanced = prevTerm > 0;
+          }
+        }
+        if (
+          !electedLeaderId &&
+          msg.leaderTabId === this.departedLeaderTabId &&
+          !termAdvanced
+        ) {
+          return;
+        }
+        if (
+          electedLeaderId &&
+          msg.leaderTabId === electedLeaderId &&
+          this.announcedReplacementLeaderTabId &&
+          this.announcedReplacementLeaderTabId !== msg.leaderTabId &&
+          !termAdvanced
+        ) {
+          return;
+        }
+        if (
+          electedLeaderId === msg.leaderTabId ||
+          (msg.leaderTabId === this.departedLeaderTabId && termAdvanced)
+        ) {
+          this.departedLeaderTabId = null;
+        }
+        if (
+          this.pendingReplacementEvents &&
+          this.pendingReplacementEvents.leaderTabId !== msg.leaderTabId
+        ) {
+          this.pendingReplacementEvents = null;
+        }
+        if (electedLeaderId && msg.leaderTabId !== electedLeaderId) {
+          this.announcedReplacementLeaderTabId = msg.leaderTabId;
+        } else if (electedLeaderId === msg.leaderTabId) {
+          this.announcedReplacementLeaderTabId = null;
+        }
         this.setKnownLeader(msg.leaderTabId, msg.fromBuildVersion);
         this.wakeLeaderWaiters();
         this.announcePeerState();
@@ -796,9 +1073,60 @@ export class TabSyncHub<TEvent> {
 
     if (msg.kind === 'event') {
       if (msg.fromLeaderTabId === this.tabId || this.isLeader()) return;
+      const electedLeaderId = this.leader.getLeaderTabId();
+      const hasAccountScope = 'accountScope' in msg;
+      const accountScope = hasAccountScope ? (msg.accountScope ?? null) : null;
+      const bufferReplacementEvent = () => {
+        if (
+          !this.pendingReplacementEvents ||
+          this.pendingReplacementEvents.leaderTabId !== msg.fromLeaderTabId
+        ) {
+          this.pendingReplacementEvents = {
+            leaderTabId: msg.fromLeaderTabId,
+            events: [],
+            overflowed: false,
+          };
+        }
+        if (this.pendingReplacementEvents.events.length >= 256) {
+          this.pendingReplacementEvents.events.shift();
+          this.pendingReplacementEvents.overflowed = true;
+        }
+        this.pendingReplacementEvents.events.push({
+          event: msg.event,
+          hasAccountScope,
+          accountScope,
+        });
+      };
+      if (electedLeaderId && msg.fromLeaderTabId !== electedLeaderId) {
+        if (
+          msg.fromLeaderTabId === this.announcedReplacementLeaderTabId &&
+          msg.fromLeaderTabId !== this.departedLeaderTabId
+        ) {
+          bufferReplacementEvent();
+        }
+        return;
+      }
+      if (
+        !electedLeaderId &&
+        (msg.fromLeaderTabId === this.departedLeaderTabId ||
+          (this.knownLeaderTabId && msg.fromLeaderTabId !== this.knownLeaderTabId))
+      ) {
+        return;
+      }
+      if (
+        this.pendingReplacementEvents?.leaderTabId === msg.fromLeaderTabId ||
+        (!electedLeaderId && this.announcedReplacementLeaderTabId === msg.fromLeaderTabId)
+      ) {
+        bufferReplacementEvent();
+        return;
+      }
       this.setKnownLeader(msg.fromLeaderTabId, msg.fromBuildVersion);
       this.wakeLeaderWaiters();
-      this.onRemoteEventFn(msg.event);
+      this.onRemoteEventFn(msg.event, {
+        fromLeaderTabId: msg.fromLeaderTabId,
+        hasAccountScope,
+        accountScope,
+      });
       return;
     }
 
@@ -816,10 +1144,74 @@ export class TabSyncHub<TEvent> {
             ? msg.fromBuildVersion.trim()
             : null,
       });
+      const replyTerm =
+        typeof msg.fromLeaderTerm === 'number' &&
+        Number.isFinite(msg.fromLeaderTerm) &&
+        msg.fromLeaderTerm > 0
+          ? msg.fromLeaderTerm
+          : 0;
       if (msg.ok) {
+        if (replyTerm > 0 && msg.fromTabId && msg.fromTabId !== this.tabId) {
+          const prevTerm = this.leaderTermByTab.get(msg.fromTabId) ?? 0;
+          if (replyTerm > prevTerm) {
+            this.leaderTermByTab.set(msg.fromTabId, replyTerm);
+            this.leaderTermElectionSeqByTab.set(msg.fromTabId, pending.dispatchedElectionSeq);
+            this.wakeLeaderWaiters();
+          } else if (
+            replyTerm === prevTerm &&
+            pending.dispatchedElectionSeq === this.leaderElectionSeq &&
+            (this.leaderTermElectionSeqByTab.get(msg.fromTabId) ?? 0) < pending.dispatchedElectionSeq
+          ) {
+            this.leaderTermElectionSeqByTab.set(msg.fromTabId, pending.dispatchedElectionSeq);
+          }
+        }
         pending.resolve(msg.result);
       } else {
-        pending.reject(deserializeRpcError(msg.error));
+        const err = deserializeRpcError(msg.error);
+        const code = (err as { code?: unknown }).code;
+        if (replyTerm > 0 && msg.fromTabId && msg.fromTabId !== this.tabId) {
+          const prevTerm = this.leaderTermByTab.get(msg.fromTabId) ?? 0;
+          if (replyTerm > prevTerm) {
+            this.leaderTermByTab.set(msg.fromTabId, replyTerm);
+            this.leaderTermElectionSeqByTab.set(msg.fromTabId, this.leaderElectionSeq);
+            this.wakeLeaderWaiters();
+          }
+        }
+        const isDifferentLeader = Boolean(
+          msg.fromTabId && msg.fromTabId !== pending.targetLeaderTabId,
+        );
+        const isNewerTermFromSameLeader =
+          msg.fromTabId === pending.targetLeaderTabId &&
+          pending.dispatchedLeaderTerm > 0 &&
+          replyTerm > pending.dispatchedLeaderTerm;
+        if (
+          code === 'LEADER_CHANGED_BEFORE_DISPATCH' &&
+          (isDifferentLeader || isNewerTermFromSameLeader) &&
+          !this.isLeader() &&
+          msg.fromTabId &&
+          msg.fromTabId !== this.tabId &&
+          this.leader.getLeaderTabId() === msg.fromTabId
+        ) {
+          this.setKnownLeader(msg.fromTabId, msg.fromBuildVersion);
+          this.wakeLeaderWaiters();
+        }
+        if (
+          (code === 'LEADER_CHANGED' || code === 'LEADER_CHANGED_BEFORE_DISPATCH') &&
+          pending.targetLeaderTabId
+        ) {
+          const attemptedLeaderTerm =
+            msg.fromTabId === pending.targetLeaderTabId &&
+            !isNewerTermFromSameLeader &&
+            replyTerm > 0
+              ? replyTerm
+              : pending.dispatchedLeaderTerm;
+          Object.assign(err, {
+            attemptedLeaderTabId: pending.targetLeaderTabId,
+            attemptedElectionSeq: pending.dispatchedElectionSeq,
+            ...(attemptedLeaderTerm > 0 ? { attemptedLeaderTerm } : {}),
+          });
+        }
+        pending.reject(err);
       }
       return;
     }
@@ -852,6 +1244,24 @@ export class TabSyncHub<TEvent> {
 
     if (msg.kind === 'peer-state') {
       if (!this.isLeader() || msg.fromTabId === this.tabId) return;
+      if (this.getAccountScopeFn) {
+        const scopeMismatch =
+          'accountScope' in msg
+            ? msg.accountScope !== this.getAccountScopeFn()
+            : this.accountBoundaryCrossed;
+        if (scopeMismatch) {
+          if (this.peerThreads.has(msg.fromTabId) || this.peerConfigs.has(msg.fromTabId)) {
+            const prevThreads = this.getAllSubscribedThreads();
+            const prevConfigs = this.getAllRetainedConfigDevices();
+            this.peerLastSeen.delete(msg.fromTabId);
+            this.peerVisible.delete(msg.fromTabId);
+            this.peerThreads.delete(msg.fromTabId);
+            this.peerConfigs.delete(msg.fromTabId);
+            this.emitPeerDiffs(prevThreads, prevConfigs);
+          }
+          return;
+        }
+      }
       const prevThreads = this.getAllSubscribedThreads();
       const prevConfigs = this.getAllRetainedConfigDevices();
       this.peerLastSeen.set(msg.fromTabId, this.nowFn());
@@ -886,7 +1296,15 @@ export class TabSyncHub<TEvent> {
     if (msg.kind === 'rpc-req') {
       if (!this.isLeader() || msg.fromTabId === this.tabId) return;
       const leaderBuild = this.leader.getOwnBuildVersion();
-      if (msg.toLeaderTabId && msg.toLeaderTabId !== this.tabId) {
+      const reqLeaderTerm = this.leaderTerm;
+      if (
+        (msg.toLeaderTabId && msg.toLeaderTabId !== this.tabId) ||
+        (typeof msg.toLeaderTerm === 'number' &&
+          Number.isFinite(msg.toLeaderTerm) &&
+          msg.toLeaderTerm > 0 &&
+          this.leaderTerm > 0 &&
+          msg.toLeaderTerm !== this.leaderTerm)
+      ) {
         // Never execute an RPC addressed to an older leader (prevents double-executing writes
         // across leader handoff). Explicitly mark `uncertainDelivery: false` since it was never dispatched.
         this.post({
@@ -894,6 +1312,7 @@ export class TabSyncHub<TEvent> {
           reqId: msg.reqId,
           fromTabId: this.tabId,
           ...(leaderBuild ? { fromBuildVersion: leaderBuild } : {}),
+          ...(reqLeaderTerm > 0 ? { fromLeaderTerm: reqLeaderTerm } : {}),
           toTabId: msg.fromTabId,
           ok: false,
           error: {
@@ -906,9 +1325,18 @@ export class TabSyncHub<TEvent> {
       }
       const ac = new AbortController();
       this.activeRpcAborts.set(msg.reqId, ac);
+      const hasAccountScope = 'accountScope' in msg;
+      const hasOriginAccountScope = hasAccountScope && msg.originScoped === true;
       void this.handleRpcFn(msg.method, msg.args, {
         fromTabId: msg.fromTabId,
         signal: ac.signal,
+        ...(hasAccountScope
+          ? {
+              hasAccountScope: true,
+              hasOriginAccountScope,
+              accountScope: msg.accountScope ?? null,
+            }
+          : {}),
         onProgress: (loadedBytes, totalBytes) => {
           this.post({
             kind: 'rpc-progress',
@@ -926,6 +1354,7 @@ export class TabSyncHub<TEvent> {
             reqId: msg.reqId,
             fromTabId: this.tabId,
             ...(leaderBuild ? { fromBuildVersion: leaderBuild } : {}),
+            ...(reqLeaderTerm > 0 ? { fromLeaderTerm: reqLeaderTerm } : {}),
             toTabId: msg.fromTabId,
             ok: true,
             result,
@@ -937,6 +1366,7 @@ export class TabSyncHub<TEvent> {
             reqId: msg.reqId,
             fromTabId: this.tabId,
             ...(leaderBuild ? { fromBuildVersion: leaderBuild } : {}),
+            ...(reqLeaderTerm > 0 ? { fromLeaderTerm: reqLeaderTerm } : {}),
             toTabId: msg.fromTabId,
             ok: false,
             error: serializeRpcError(err),
@@ -978,9 +1408,19 @@ export class TabSyncHub<TEvent> {
       document.removeEventListener('visibilitychange', this.boundVisibilityHandler);
     }
     this.boundVisibilityHandler = null;
+    this.lastElectedLeaderTabId = null;
+    this.departedLeaderTabId = null;
+    this.announcedReplacementLeaderTabId = null;
+    this.pendingReplacementEvents = null;
+    this.leaderTerm = 0;
+    this.leaderElectionSeq = 0;
+    this.leaderTermByTab.clear();
+    this.leaderTermElectionSeqByTab.clear();
+    this.leaderElectionSeqByTab.clear();
     this.abortAllActiveRpcs();
     this.rejectPendingRpcs(Object.assign(new Error('Tab hub disposed'), { code: 'HUB_DISPOSED' }));
     this.wakeLeaderWaiters();
+    this.leaderReadyWaiters = [];
     try {
       this.channel?.close();
     } catch {

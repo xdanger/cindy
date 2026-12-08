@@ -42,6 +42,8 @@ const fr: MessageCatalog = {
   'account.statusBadgeError': '{count} err.',
   'account.preferences': 'Paramètres',
   'account.signOut': 'Se déconnecter',
+  'account.signOutReloadOtherTabs': 'Rechargez ou fermez les anciens onglets puis réessayez',
+  'account.signOutFailed': 'Impossible de vous déconnecter, réessayez',
 
   // Buddy Sidebar
   'buddy.ariaLabel': 'Ami {name}',

@@ -417,6 +417,8 @@ export class BrowserThreadAggregator {
   } | null = null;
   private patchPushSeq = 0;
   private generation = 0;
+  private scopeGeneration = 0;
+  private readonly generationChangeWaiters = new Set<() => void>();
 
   constructor(
     private readonly controller: ThreadControllerPort,
@@ -430,8 +432,63 @@ export class BrowserThreadAggregator {
     this.runnerMetaBackoff.delete(deviceId);
   }
 
+  private notifyGenerationChanged(): void {
+    for (const notify of [...this.generationChangeWaiters]) {
+      notify();
+    }
+  }
+
+  cancelInFlightSyncs(): void {
+    this.generation += 1;
+    this.inFlightRunnerSyncCounts.clear();
+    this.inFlightRunnerLimits.clear();
+    this.notifyGenerationChanged();
+  }
+
+  private buildSupersededSyncResult(
+    status: 'active' | 'archived',
+    targetExecutorId: string | null,
+    preserveSameScopeCache: boolean,
+  ): SyncAllDetailedResult {
+    const threads = preserveSameScopeCache ? this.getCachedSnapshot(status, targetExecutorId) : [];
+    const buddies = preserveSameScopeCache
+      ? mergeBuddiesAcrossRunners(
+          [...this.buddyCache.values()].filter(
+            (b) => !targetExecutorId || b.executorId === targetExecutorId,
+          ),
+        )
+      : [];
+    const runners = preserveSameScopeCache
+      ? (this.lastDirectorySnapshot?.runners
+          .filter((r) => !targetExecutorId || r.deviceId === targetExecutorId)
+          .map((r) => ({ ...r })) ?? [])
+      : [];
+    return {
+      response: {
+        threads,
+        buddies,
+        counts: {
+          total: threads.length,
+          running: threads.filter((t) => t.running).length,
+          needsYou: threads.filter((t) => t.needsYou).length,
+        },
+        runners,
+        errors: [],
+        unhealthyRunners: [],
+        directoryConfirmed: false,
+        directoryComplete: false,
+        runnersUnresolved: true,
+        cancelled: true,
+        ...(!preserveSameScopeCache ? { cancelledByScopeReset: true } : {}),
+      },
+      authoritativeRunnerIds: [],
+      hasAuthoritativeUpdate: false,
+    };
+  }
+
   clear(): void {
     this.generation += 1;
+    this.scopeGeneration += 1;
     this.cache.clear();
     this.buddyCache.clear();
     this.liveInteractions.clear();
@@ -461,6 +518,7 @@ export class BrowserThreadAggregator {
     this.directorySnapshotSeq = 0;
     this.lastDirectorySnapshot = null;
     this.patchPushSeq = 0;
+    this.notifyGenerationChanged();
   }
 
   private recordLivePatch(
@@ -1201,7 +1259,7 @@ export class BrowserThreadAggregator {
     return (await this.syncAllDetailed(opts)).response;
   }
 
-  async syncAllDetailed(opts: {
+  syncAllDetailed(opts: {
     status?: 'active' | 'archived';
     limitPerRunner?: number;
     executorId?: string | null;
@@ -1209,12 +1267,58 @@ export class BrowserThreadAggregator {
     force?: boolean;
   } = {}): Promise<SyncAllDetailedResult> {
     const status = opts.status === 'archived' ? 'archived' : 'active';
+    const targetExecutorId = opts.executorId ?? null;
+    const startGen = this.generation;
+    const startScopeGen = this.scopeGeneration;
+    return new Promise<SyncAllDetailedResult>((resolve, reject) => {
+      let settled = false;
+      const onGenerationChanged = () => {
+        if (settled || this.generation === startGen) return;
+        settled = true;
+        this.generationChangeWaiters.delete(onGenerationChanged);
+        resolve(
+          this.buildSupersededSyncResult(
+            status,
+            targetExecutorId,
+            this.scopeGeneration === startScopeGen,
+          ),
+        );
+      };
+      this.generationChangeWaiters.add(onGenerationChanged);
+      this.syncAllDetailedInternal(opts, startGen, startScopeGen).then(
+        (result) => {
+          if (settled) return;
+          settled = true;
+          this.generationChangeWaiters.delete(onGenerationChanged);
+          resolve(result);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          this.generationChangeWaiters.delete(onGenerationChanged);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  private async syncAllDetailedInternal(
+    opts: {
+      status?: 'active' | 'archived';
+      limitPerRunner?: number;
+      executorId?: string | null;
+      onlyRunnerIds?: readonly string[] | null;
+      force?: boolean;
+    },
+    startGen: number,
+    startScopeGen: number,
+  ): Promise<SyncAllDetailedResult> {
+    const status = opts.status === 'archived' ? 'archived' : 'active';
     const limitPerRunner = Math.min(Math.max(1, opts.limitPerRunner ?? 80), 200);
     const targetExecutorId = opts.executorId ?? null;
     const onlyRunnerSet =
       opts.onlyRunnerIds && opts.onlyRunnerIds.length > 0 ? new Set(opts.onlyRunnerIds) : null;
     const force = opts.force === true;
-    const startGen = this.generation;
     const requestStartSeq = ++this.nextRunnerSyncSeq;
     const suspendEpochBeforeList =
       this.controller.checkSuspendWake?.() ?? this.controller.getSuspendWakeEpoch?.() ?? 0;
@@ -1245,22 +1349,24 @@ export class BrowserThreadAggregator {
       listPresenceEpoch = cachedDirectory.presenceEpoch;
     } else {
       const directorySeq = ++this.directorySnapshotSeq;
-      runners = await this.controller.listDevices();
+      try {
+        runners = await this.controller.listDevices();
+      } catch (error) {
+        if (this.generation !== startGen) {
+          return this.buildSupersededSyncResult(
+            status,
+            targetExecutorId,
+            this.scopeGeneration === startScopeGen,
+          );
+        }
+        throw error;
+      }
       if (this.generation !== startGen) {
-        return {
-          response: {
-            threads: [],
-            buddies: [],
-            counts: { total: 0, running: 0, needsYou: 0 },
-            runners: [],
-            errors: [],
-            unhealthyRunners: [],
-            directoryConfirmed: false,
-            directoryComplete: false,
-          },
-          authoritativeRunnerIds: [],
-          hasAuthoritativeUpdate: false,
-        };
+        return this.buildSupersededSyncResult(
+          status,
+          targetExecutorId,
+          this.scopeGeneration === startScopeGen,
+        );
       }
       const listMeta = getDeviceListSnapshotMeta(runners);
       directoryConfirmed = listMeta?.directoryConfirmed ?? true;
@@ -1515,20 +1621,11 @@ export class BrowserThreadAggregator {
       }
     }
     if (this.generation !== startGen) {
-      return {
-        response: {
-          threads: [],
-          buddies: [],
-          counts: { total: 0, running: 0, needsYou: 0 },
-          runners: [],
-          errors: [],
-          unhealthyRunners: [],
-          directoryConfirmed: false,
-          directoryComplete: false,
-        },
-        authoritativeRunnerIds: [],
-        hasAuthoritativeUpdate: false,
-      };
+      return this.buildSupersededSyncResult(
+        status,
+        targetExecutorId,
+        this.scopeGeneration === startScopeGen,
+      );
     }
     const runnerById = new Map(runners.map((r) => [r.deviceId, r]));
     // Whenever a directory read is incomplete (e.g. one of Device-Link / Agent-Net failed),
@@ -1892,28 +1989,6 @@ export class BrowserThreadAggregator {
             return;
           }
 
-          if (!skipMeta) {
-            const invalidatedDuringFetch =
-              (this.runnerMetaVersion.get(runner.deviceId) ?? 0) !== metaVersionBeforeFetch;
-            if (invalidatedDuringFetch) {
-              // A metadata change push arrived while this fetch was in flight — keep TTL
-              // invalidated so the queued follow-up sync reads the updated snapshot.
-              this.runnerMetaFreshUntil.delete(runner.deviceId);
-            } else if (metaTransientError) {
-              this.runnerMetaFreshUntil.delete(runner.deviceId);
-              const prevMetaFailures = this.runnerMetaBackoff.get(runner.deviceId)?.failures ?? 0;
-              const failures = prevMetaFailures + 1;
-              const delayMs = Math.min(RUNNER_BACKOFF_BASE_MS * 2 ** (failures - 1), RUNNER_BACKOFF_MAX_MS);
-              this.runnerMetaBackoff.set(runner.deviceId, {
-                failures,
-                nextRetryAt: this.nowFn() + delayMs,
-              });
-            } else {
-              this.runnerMetaBackoff.delete(runner.deviceId);
-              this.runnerMetaFreshUntil.set(runner.deviceId, this.nowFn() + META_CACHE_TTL_MS);
-            }
-          }
-
           const activeBySession = new Map<string, { running: boolean; needsYou: boolean; pendingCount: number }>();
           for (const row of unwrapArray(rawActive)) {
             const sid =
@@ -1963,10 +2038,11 @@ export class BrowserThreadAggregator {
           // sessions; hydrate them in bounded batches of 32 via `local-db:sessions:get-many`
           // so every Buddy conversation is discoverable and stays fresh in the Buddy sidebar.
           let fetchedBuddyRows = false;
+          let buddySessionHydrationFailed = false;
           if (prefetchedBuddySessions) {
             fetchedBuddyRows = prefetchedBuddySessions.ok;
             if (!fetchedBuddyRows) {
-              this.runnerMetaFreshUntil.delete(runner.deviceId);
+              buddySessionHydrationFailed = true;
             }
             for (const row of prefetchedBuddySessions.rows) {
               const sid =
@@ -1985,12 +2061,12 @@ export class BrowserThreadAggregator {
             fetchedBuddyRows = botsFetchOk && missingBuddySessionIds.length === 0;
             if (missingBuddySessionIds.length > 0) {
               const hydrated = await fetchBuddySessionBatches(missingBuddySessionIds);
-            if (isSuperseded()) {
-              return;
-            }
+              if (isSuperseded()) {
+                return;
+              }
               fetchedBuddyRows = botsFetchOk && hydrated.ok;
               if (!fetchedBuddyRows) {
-                this.runnerMetaFreshUntil.delete(runner.deviceId);
+                buddySessionHydrationFailed = true;
               }
               for (const row of hydrated.rows) {
                 const sid =
@@ -2003,6 +2079,32 @@ export class BrowserThreadAggregator {
                 sessionRows.push(row);
               }
             }
+          }
+
+          if (!skipMeta) {
+            const invalidatedDuringFetch =
+              (this.runnerMetaVersion.get(runner.deviceId) ?? 0) !== metaVersionBeforeFetch;
+            if (invalidatedDuringFetch) {
+              this.runnerMetaFreshUntil.delete(runner.deviceId);
+            } else if (metaTransientError) {
+              this.runnerMetaFreshUntil.delete(runner.deviceId);
+              const prevMetaFailures = this.runnerMetaBackoff.get(runner.deviceId)?.failures ?? 0;
+              const failures = prevMetaFailures + 1;
+              const delayMs = Math.min(RUNNER_BACKOFF_BASE_MS * 2 ** (failures - 1), RUNNER_BACKOFF_MAX_MS);
+              this.runnerMetaBackoff.set(runner.deviceId, {
+                failures,
+                nextRetryAt: this.nowFn() + delayMs,
+              });
+            } else {
+              this.runnerMetaBackoff.delete(runner.deviceId);
+              if (buddySessionHydrationFailed) {
+                this.runnerMetaFreshUntil.delete(runner.deviceId);
+              } else {
+                this.runnerMetaFreshUntil.set(runner.deviceId, this.nowFn() + META_CACHE_TTL_MS);
+              }
+            }
+          } else if (buddySessionHydrationFailed) {
+            this.runnerMetaFreshUntil.delete(runner.deviceId);
           }
 
           const reconcileNow = this.nowFn();
@@ -2563,20 +2665,11 @@ export class BrowserThreadAggregator {
     );
 
     if (this.generation !== startGen) {
-      return {
-        response: {
-          threads: [],
-          buddies: [],
-          counts: { total: 0, running: 0, needsYou: 0 },
-          runners: [],
-          errors: [],
-          unhealthyRunners: [],
-          directoryConfirmed: false,
-          directoryComplete: false,
-        },
-        authoritativeRunnerIds: [],
-        hasAuthoritativeUpdate: false,
-      };
+      return this.buildSupersededSyncResult(
+        status,
+        targetExecutorId,
+        this.scopeGeneration === startScopeGen,
+      );
     }
 
     const threads = this.getCachedSnapshot(status, targetExecutorId);

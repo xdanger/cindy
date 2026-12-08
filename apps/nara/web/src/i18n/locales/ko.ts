@@ -42,6 +42,8 @@ const ko: MessageCatalog = {
   'account.statusBadgeError': '오류 {count}건',
   'account.preferences': '설정',
   'account.signOut': '로그아웃',
+  'account.signOutReloadOtherTabs': '오래된 탭을 새로고침하거나 닫고 다시 시도하세요',
+  'account.signOutFailed': '로그아웃할 수 없습니다. 다시 시도하세요',
 
   // Buddy Sidebar
   'buddy.ariaLabel': '동반자 {name}',

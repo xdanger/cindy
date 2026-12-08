@@ -42,6 +42,8 @@ const ptBR: MessageCatalog = {
   'account.statusBadgeError': '{count} erro',
   'account.preferences': 'Configurações',
   'account.signOut': 'Sair',
+  'account.signOutReloadOtherTabs': 'Recarregue ou feche as abas antigas e tente novamente',
+  'account.signOutFailed': 'Não foi possível sair, tente novamente',
 
   // Buddy Sidebar
   'buddy.ariaLabel': 'Amigo {name}',

@@ -207,6 +207,61 @@ export class TabConnectionLeader {
     return this.state;
   }
 
+  requestUpgradeHandoff(targetLeaderTabId?: string | null): boolean {
+    if (!this.active || this.released || this.state === 'leader') return false;
+    if (this.isLegacyLeader()) {
+      void this.claimFromLegacy().catch(() => undefined);
+      return true;
+    }
+    const lease = this.readLease();
+    const target =
+      targetLeaderTabId ??
+      this.leaderTabId ??
+      (lease && lease.tabId !== this.tabId ? lease.tabId : null);
+    if (!target || target === this.tabId) {
+      this.broadcast({
+        type: 'who-is-leader',
+        tabId: this.tabId,
+        at: this.nowFn(),
+        ...this.buildFields(),
+      });
+      return this.buildAt !== null && Boolean(this.buildVersion);
+    }
+    if (!this.usingWebLocks && this.isLiveWebLockLease(lease)) return false;
+    const leaseMatchesTarget = lease?.tabId === target;
+    const targetBuildAt =
+      target === this.leaderTabId
+        ? (this.leaderBuildAt ?? (leaseMatchesTarget ? (lease?.buildAt ?? null) : null))
+        : leaseMatchesTarget
+          ? (lease?.buildAt ?? null)
+          : null;
+    const targetBuildVersion =
+      target === this.leaderTabId
+        ? (this.leaderBuildVersion ?? (leaseMatchesTarget ? lease?.buildVersion : undefined))
+        : leaseMatchesTarget
+          ? lease?.buildVersion
+          : undefined;
+    const targetRuntimeVersion =
+      target === this.leaderTabId
+        ? (this.leaderRuntimeVersion ?? (leaseMatchesTarget ? lease?.runtimeVersion : undefined))
+        : leaseMatchesTarget
+          ? lease?.runtimeVersion
+          : undefined;
+    if (!this.isStrictlyNewerThan(targetBuildAt, targetBuildVersion, targetRuntimeVersion)) {
+      return false;
+    }
+    if (
+      this.usingWebLocks &&
+      !this.lockAbortController &&
+      !this.lockReleaseResolve &&
+      !this.upgradeRequeueTimer
+    ) {
+      void this.startWebLockElection();
+    }
+    this.requestBuildUpgrade(target);
+    return true;
+  }
+
   getLeaderTabId(): string | null {
     if (this.state === 'leader') return this.tabId;
     if (this.leaderTabId) return this.leaderTabId;

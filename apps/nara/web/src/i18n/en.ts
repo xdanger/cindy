@@ -40,6 +40,8 @@ export const en = {
   'account.statusBadgeError': '{count} err',
   'account.preferences': 'Settings',
   'account.signOut': 'Sign out',
+  'account.signOutReloadOtherTabs': 'Reload or close older tabs, then try again',
+  'account.signOutFailed': "Couldn't sign out, try again",
 
   // Buddy Sidebar
   'buddy.ariaLabel': 'Buddy {name}',

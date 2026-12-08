@@ -42,6 +42,8 @@ const de: MessageCatalog = {
   'account.statusBadgeError': '{count} Fehler',
   'account.preferences': 'Einstellungen',
   'account.signOut': 'Abmelden',
+  'account.signOutReloadOtherTabs': 'Ältere Tabs neu laden oder schließen und erneut versuchen',
+  'account.signOutFailed': 'Abmelden fehlgeschlagen, erneut versuchen',
 
   // Buddy Sidebar
   'buddy.ariaLabel': 'Freund {name}',
