@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useRef, type ReactNode } from 'react';
 import { ChevronRight, Loader2, Pencil, WifiOff } from 'lucide-react';
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
-import type { ComposerSendMode } from '../shortcuts';
+import type { ComposerSendMode, ShortcutBindings } from '../shortcuts';
 import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import {
   formatOrcaWorkerPillLabel,
@@ -150,6 +150,7 @@ export function OrcaWorkerPane({
   covered,
   sendMode,
   shortcuts,
+  shortcutBindings,
   leadingControl,
   onBackToLead,
   onOpenMessageSender,
@@ -176,6 +177,7 @@ export function OrcaWorkerPane({
     sendMessage: string;
     closeTab: string;
   };
+  shortcutBindings?: ShortcutBindings;
   leadingControl?: ReactNode;
   onBackToLead: (hash?: string) => void;
   onOpenMessageSender?: (thread: UnifiedThread, sender: MessageSender) => void;
@@ -302,6 +304,7 @@ export function OrcaWorkerPane({
           onTrimToRecentWindow={workerSession.onTrimToRecentWindow}
           onRegisterScrollAnchorCapture={workerSession.onRegisterScrollAnchorCapture}
           shortcuts={shortcuts}
+          shortcutBindings={shortcutBindings}
           sendMode={sendMode}
           isMobile={isMobile}
           covered={covered}

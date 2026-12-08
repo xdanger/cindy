@@ -9,11 +9,14 @@ import {
   formatShortcutForAria,
   formatShortcutForDisplay,
   isEditableEventTarget,
+  loadShortcutOverrides,
+  matchGlobalShortcutAction,
   matchesShortcut,
+  resolveShortcutBindings,
   type SelectionShortcutActionId,
+  type ShortcutBindings,
 } from '../shortcuts';
 import { copyRichTextToClipboard, copyTextToClipboard } from '../threadContextMenuModel';
-import { isImeComposing } from './ComposerPickers';
 
 export interface Box {
   left: number;
@@ -197,9 +200,57 @@ const SELECTION_ACTIONS: readonly SelectionAction[] = SHORTCUT_DEFINITIONS.flatM
     : [],
 );
 
+function isEditableKeyTarget(event: KeyboardEvent): boolean {
+  if (isEditableEventTarget(event.target) || isEditableEventTarget(document.activeElement)) {
+    return true;
+  }
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  return path.some((node) => isEditableEventTarget(node));
+}
+
+function isToolbarUncovered(el: HTMLElement): boolean {
+  if (typeof document.elementFromPoint !== 'function') return true;
+  const box = el.getBoundingClientRect();
+  if (box.width <= 0 || box.height <= 0) return false;
+  const hit = (x: number, y: number) => {
+    const topmost = document.elementFromPoint(x, y);
+    return Boolean(topmost && el.contains(topmost));
+  };
+  if (hit(box.left + box.width / 2, box.top + box.height / 2)) return true;
+  for (const button of Array.from(el.querySelectorAll<HTMLElement>('button'))) {
+    const rect = button.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && hit(rect.left + rect.width / 2, rect.top + rect.height / 2)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function matchSelectionShortcutAction(
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'> & { code?: string },
+  isMac: boolean,
+  globalBindings?: ShortcutBindings,
+): SelectionAction | undefined {
+  if (event.metaKey || event.ctrlKey || event.altKey) return undefined;
+  if (event.shiftKey && globalBindings && matchGlobalShortcutAction(event, globalBindings, isMac, { inInput: false })) {
+    return undefined;
+  }
+  const unshifted = {
+    key: event.key,
+    code: event.code,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+  };
+  return SELECTION_ACTIONS.find((entry) => matchesShortcut(unshifted, entry.combo, isMac));
+}
+
 export interface SelectionToolbarProps {
   /** The transcript a selection has to start in. */
   rootRef: RefObject<HTMLElement | null>;
+  scopeKey?: string;
+  shortcutBindings?: ShortcutBindings;
   /** False while the transcript is not what the reader is looking at. */
   active: boolean;
   /** Whether the composer can take a quote right now. */
@@ -213,7 +264,15 @@ export interface SelectionToolbarProps {
  * Quick actions for text selected in the transcript: quote it in a reply, or copy it as
  * Markdown or with its formatting. Each also answers to its single key while the toolbar shows.
  */
-export function SelectionToolbar({ rootRef, active, canReply, onReply, onCopied }: SelectionToolbarProps) {
+export function SelectionToolbar({
+  rootRef,
+  scopeKey,
+  shortcutBindings,
+  active,
+  canReply,
+  onReply,
+  onCopied,
+}: SelectionToolbarProps) {
   const { t } = useI18n();
   const [target, setTarget] = useState<SelectionTarget | null>(null);
   const targetRef = useRef(target);
@@ -225,6 +284,14 @@ export function SelectionToolbar({ rootRef, active, canReply, onReply, onCopied 
   onReplyRef.current = onReply;
   const onCopiedRef = useRef(onCopied);
   onCopiedRef.current = onCopied;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const canReplyRef = useRef(canReply);
+  canReplyRef.current = canReply;
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const shortcutBindingsRef = useRef(shortcutBindings);
+  shortcutBindingsRef.current = shortcutBindings;
 
   const position = useCallback(() => {
     const el = toolbarRef.current;
@@ -281,7 +348,7 @@ export function SelectionToolbar({ rootRef, active, canReply, onReply, onCopied 
 
   useLayoutEffect(() => {
     position();
-  }, [position, target]);
+  }, [position, target, canReply]);
 
   // Follow the selection: shown once a drag ends, or as it changes by keyboard or touch.
   useEffect(() => {
@@ -378,8 +445,26 @@ export function SelectionToolbar({ rootRef, active, canReply, onReply, onCopied 
     };
   }, [active, position, rootRef]);
 
+  const pendingReplyTimerRef = useRef<number | null>(null);
+  const clearPendingReply = useCallback(() => {
+    if (pendingReplyTimerRef.current !== null) {
+      window.clearTimeout(pendingReplyTimerRef.current);
+      pendingReplyTimerRef.current = null;
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    clearPendingReply();
+    setTarget(null);
+  }, [scopeKey, clearPendingReply]);
+
+  useLayoutEffect(() => {
+    if (!active || !canReply) clearPendingReply();
+    return clearPendingReply;
+  }, [active, canReply, clearPendingReply]);
+
   const run = useCallback(
-    async (id: SelectionShortcutActionId) => {
+    async (id: SelectionShortcutActionId, options?: { deferReply?: boolean }) => {
       const root = rootRef.current;
       const current = targetRef.current;
       if (!root || !current) return;
@@ -387,12 +472,22 @@ export function SelectionToolbar({ rootRef, active, canReply, onReply, onCopied 
       const markdown = content.markdown || content.text;
       if (!markdown) return;
       if (id === 'replyToSelection') {
-        // The composer takes the caret, which ends the selection in the transcript.
+        if (!activeRef.current || !canReplyRef.current) return;
+        if (options?.deferReply) {
+          if (pendingReplyTimerRef.current !== null) return;
+          const capturedScope = scopeKeyRef.current;
+          pendingReplyTimerRef.current = window.setTimeout(() => {
+            pendingReplyTimerRef.current = null;
+            if (!activeRef.current || !canReplyRef.current || scopeKeyRef.current !== capturedScope) return;
+            if (onReplyRef.current(markdown)) setTarget(null);
+          }, 0);
+          return;
+        }
+        clearPendingReply();
         if (onReplyRef.current(markdown)) setTarget(null);
         return;
       }
       const styled = id === 'copySelectionStyled';
-      // Where the formatting cannot go, a styled copy pastes as the text that was on screen.
       const ok = styled
         ? await copyRichTextToClipboard(content.html, content.text)
         : await copyTextToClipboard(markdown);
@@ -401,7 +496,7 @@ export function SelectionToolbar({ rootRef, active, canReply, onReply, onCopied 
       window.getSelection()?.removeAllRanges();
       setTarget(null);
     },
-    [rootRef],
+    [clearPendingReply, rootRef],
   );
 
   const hasTarget = target !== null;
@@ -410,28 +505,25 @@ export function SelectionToolbar({ rootRef, active, canReply, onReply, onCopied 
     const isMac = detectIsMac();
     const onKeyDown = (event: KeyboardEvent) => {
       if (!shownRef.current || event.defaultPrevented || event.repeat) return;
-      if (event.metaKey || event.ctrlKey || event.altKey || isImeComposing(event)) return;
-      if (isEditableEventTarget(event.target)) return;
-      // A dialog opened over the transcript covers the toolbar, and with it these keys.
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditableKeyTarget(event)) return;
       const el = toolbarRef.current;
-      if (!el) return;
-      const box = el.getBoundingClientRect();
-      const topmost = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-      if (!topmost || !el.contains(topmost)) return;
-      const action = SELECTION_ACTIONS.find((entry) => matchesShortcut(event, entry.combo, isMac));
+      if (!el || !isToolbarUncovered(el)) return;
+      const globalBindings = event.shiftKey
+        ? (shortcutBindingsRef.current ?? resolveShortcutBindings(loadShortcutOverrides()))
+        : undefined;
+      const action = matchSelectionShortcutAction(event, isMac, globalBindings);
       if (!action || (action.id === 'replyToSelection' && !canReply)) return;
-      // A selection just changed from the keyboard has not reached the toolbar yet.
       const root = rootRef.current;
       const fresh = root ? readSelectionTarget(root, null) : null;
       if (!sameTarget(fresh, targetRef.current)) {
         targetRef.current = fresh;
         setTarget(fresh);
       }
-      // With the selection gone the key is an ordinary key again.
       if (!fresh) return;
       event.preventDefault();
       event.stopPropagation();
-      void run(action.id);
+      void run(action.id, { deferReply: true });
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
