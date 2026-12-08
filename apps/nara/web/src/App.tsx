@@ -120,7 +120,12 @@ import {
   copyTextToClipboard,
   isDirtyWorktreePreflight,
 } from './threadContextMenuModel';
-import { canMarkThreadRead, markReadSupportKey, nextUnreadAttention } from './threadMarkRead';
+import {
+  canMarkThreadRead,
+  LiveInteractionIds,
+  markReadSupportKey,
+  nextUnreadAttention,
+} from './threadMarkRead';
 import { parseRowKey, pickThreadAfterRemoval } from './threadRemovalNavigation';
 import {
   applyThreadFilterStorageEvent,
@@ -1327,6 +1332,7 @@ export function App() {
   const streamingRef = useRef(streaming);
   streamingRef.current = streaming;
   const pendingInteractionsRef = useRef(pendingInteractions);
+  const [liveInteractionIds] = useState(() => new LiveInteractionIds());
   pendingInteractionsRef.current = pendingInteractions;
   const syncStatusKnownRef = useRef(false);
   syncStatusKnownRef.current = syncDiag.lastThreadsSyncAt !== null && !loadingStatusSwitch;
@@ -4936,6 +4942,7 @@ export function App() {
           const phase = typeof payload.phase === 'string' ? payload.phase : '';
           const classified = classifyActivityPhase(phase);
           const running = classified === 'running';
+          if (running) liveInteractionIds.clear(threadKey);
           const needsInteraction = classified === 'interaction';
           const attention = typeof payload.attention === 'boolean' ? payload.attention : undefined;
           const compactDetail =
@@ -5014,7 +5021,9 @@ export function App() {
                         classified === 'error'
                       ? false
                       : t.needsYou,
-                  unreadAttention: nextUnreadAttention(t.unreadAttention, phase, attention),
+                  unreadAttention: liveInteractionIds.has(threadKey)
+                    ? false
+                    : nextUnreadAttention(t.unreadAttention, phase, attention),
                   waitingOn: needsInteraction
                     ? 'user'
                     : (classified === 'running' || classified === 'completed' || classified === 'error') &&
@@ -5126,9 +5135,16 @@ export function App() {
             );
           }
           setThreadActiveAttention(threadKey, true);
+          liveInteractionIds.add(threadKey, typeof req.requestId === 'string' ? req.requestId : null);
           const nextThreads = threadsRef.current.map((t) =>
             t.id === threadKey
-              ? { ...t, needsYou: true, waitingOn: 'user' as const, pendingInteractionCount: t.pendingInteractionCount + 1 }
+              ? {
+                  ...t,
+                  needsYou: true,
+                  unreadAttention: false,
+                  waitingOn: 'user' as const,
+                  pendingInteractionCount: t.pendingInteractionCount + 1,
+                }
               : t,
           );
           threadsRef.current = nextThreads;
@@ -5197,6 +5213,7 @@ export function App() {
 
         if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
           const reqId = payload.requestId;
+          liveInteractionIds.dismiss(reqId);
           threadFreshRevisionRef.current += 1;
           const dismissedThreadId = threadKey ?? activeThreadIdRef.current;
           const nextPending = pendingInteractionsRef.current.filter(

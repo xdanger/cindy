@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   canMarkThreadRead,
   isClearableUnreadActivity,
+  LiveInteractionIds,
   markReadSupportKey,
   nextUnreadAttention,
 } from './threadMarkRead';
@@ -51,5 +52,30 @@ describe('unread attention', () => {
     expect(nextUnreadAttention(true, 'waiting_approval', true)).toBe(false);
     expect(nextUnreadAttention(true, 'completed', undefined)).toBe(true);
     expect(nextUnreadAttention(undefined, 'completed', undefined)).toBeUndefined();
+  });
+});
+
+describe('LiveInteractionIds', () => {
+  it('keeps a thread blocked until every outstanding request is dismissed or the turn runs again', () => {
+    const live = new LiveInteractionIds();
+    live.add('t-1', 'r-1');
+    live.add('t-1', 'r-2');
+    live.add('t-2', 'r-3');
+    live.dismiss('r-1');
+    expect(live.has('t-1')).toBe(true);
+    live.dismiss('r-2');
+    expect(live.has('t-1')).toBe(false);
+    expect(live.has('t-2')).toBe(true);
+    live.clear('t-2');
+    expect(live.has('t-2')).toBe(false);
+  });
+
+  it('only lets a request without an id clear when the turn runs again', () => {
+    const live = new LiveInteractionIds();
+    live.add('t-1', null);
+    live.dismiss('r-1');
+    expect(live.has('t-1')).toBe(true);
+    live.clear('t-1');
+    expect(live.has('t-1')).toBe(false);
   });
 });
