@@ -7533,6 +7533,29 @@ a.nara-pr-pop-check:focus-visible {
   cursor: not-allowed;
 }
 
+.nara-queue-move-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  background: transparent;
+}
+
+.nara-queue-move-btn.is-pending {
+  color: var(--nara-fg);
+  cursor: default;
+}
+
+.nara-queue-move-btn.is-pending svg,
+.nara-queue-menu-trigger.is-moving svg {
+  animation: nara-task-move-breathe 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-queue-move-btn.is-pending svg,
+  .nara-queue-menu-trigger.is-moving svg {
+    animation: none;
+  }
+}
+
 .nara-queue-menu-trigger {
   display: inline-flex;
   align-items: center;

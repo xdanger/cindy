@@ -119,6 +119,7 @@ export interface UseWorkerThreadSessionResult {
   onClearInputError: () => Promise<void>;
   onCancelAutoContinue: () => Promise<void>;
   onRemoveQueuedInput: (clientId: string) => Promise<void>;
+  onMoveQueuedInput: (clientId: string, anchorId: string, direction: 'up' | 'down') => Promise<void>;
   onMutateUnsentInput: (mutation: UnsentInputMutation) => Promise<void>;
   onWithdrawQueuedInput: (
     threadId: string,
@@ -996,6 +997,13 @@ export function useWorkerThreadSession({
     if (proj) applyInputProjection(activeId, proj);
   }, [applyInputProjection]);
 
+  const onMoveQueuedInput = useCallback(async (clientId: string, anchorId: string, direction: 'up' | 'down') => {
+    const activeId = threadIdRef.current;
+    if (!activeId) return;
+    const proj = await api.moveQueuedInput(activeId, clientId, anchorId, direction);
+    if (proj) applyInputProjection(activeId, proj);
+  }, [applyInputProjection]);
+
   const onMutateUnsentInput = useCallback(async (mutation: UnsentInputMutation) => {
     const activeId = threadIdRef.current;
     if (!activeId) return;
@@ -1113,6 +1121,7 @@ export function useWorkerThreadSession({
     onClearInputError,
     onCancelAutoContinue,
     onRemoveQueuedInput,
+    onMoveQueuedInput,
     onMutateUnsentInput,
     onWithdrawQueuedInput,
     onGetQueuedInputReceipt,

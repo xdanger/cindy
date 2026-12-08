@@ -46,6 +46,7 @@ import type {
   CachedScopePrefs,
   ExecutorComposerPrefsPatch,
   NaraRuntimeEvent,
+  QueuedInputMoveDirection,
   ScopePrefsPatch,
   ThreadLiveSnapshot,
 } from '../net/browserRuntime';
@@ -113,6 +114,7 @@ import { sortUnifiedSchedules } from '../schedules';
 import { DEMO_ATTACHMENTS_SESSION_ID, buildDemoAttachmentMessages } from './demoAttachments';
 import {
   DEMO_QUEUE_SESSION_ID,
+  applyDemoQueueMove,
   applyDemoUnsentMutation,
   buildDemoQueueMessages,
   buildDemoQueueProjection,
@@ -2462,6 +2464,13 @@ export class DemoNaraRuntime {
         return this.getThreadInputProjection(args[0] as string);
       case 'mutateUnsentInput':
         return this.mutateUnsentInput(args[0] as string, args[1] as UnsentInputMutation);
+      case 'moveQueuedInput':
+        return this.moveQueuedInput(
+          args[0] as string,
+          args[1] as string,
+          args[2] as string,
+          args[3] as QueuedInputMoveDirection,
+        );
       case 'listThreads':
         return this.listThreads(
           args[0] as 'active' | 'archived' | undefined,
@@ -3550,6 +3559,35 @@ export class DemoNaraRuntime {
 
   async cancelThreadAutoContinue(_threadId: string): Promise<null> {
     return null;
+  }
+
+  async moveQueuedInput(
+    threadId: string,
+    clientId: string,
+    anchorId: string,
+    direction: QueuedInputMoveDirection,
+  ): Promise<ThreadInputProjection | null> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc<ThreadInputProjection | null>('moveQueuedInput', [
+        threadId,
+        clientId,
+        anchorId,
+        direction,
+      ]);
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 700));
+    const rec = this.records.get(threadId);
+    if (!rec?.inputProjection) return null;
+    const { resolveQueuedInputMoveTarget } = await import('../net/browserRuntime');
+    const targetIndex = resolveQueuedInputMoveTarget(rec.inputProjection, clientId, anchorId, direction);
+    if (targetIndex !== null) {
+      rec.inputProjection = applyDemoQueueMove(rec.inputProjection, clientId, targetIndex);
+    }
+    const projection = await this.getThreadInputProjection(threadId);
+    const snap = this.liveThreads.applyInputProjection(threadId, projection);
+    if (snap) this.emit({ type: 'thread-live-state', data: snap });
+    if (targetIndex !== null) this.emit({ type: 'threads-changed', data: { reason: 'queue-move' } });
+    return projection;
   }
 
   async removeQueuedInput(_threadId: string, _clientId: string): Promise<null> {

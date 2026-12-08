@@ -73,6 +73,7 @@ import {
   INPUT_RETAINED_UNSENT_ERROR_CODE,
   buildQueuedMessagePayload,
   normalizeInputProjection,
+  resolveQueuedInputMoveTarget,
   shouldAcceptInputProjection,
 } from './browserRuntime';
 import { buildUploadedAttachment } from '../attachments';
@@ -7735,6 +7736,232 @@ describe('mutateUnsentInput', () => {
         host: 'h',
         sequence: 3,
       });
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
+describe('moveQueuedInput', () => {
+  const hostQueue = (...ids: string[]) => ({
+    sessionId: 's-1',
+    pendingQueue: ids.map((clientId) => ({ clientId, text: `text ${clientId}` })),
+    queuePaused: false,
+  });
+
+  const plan = (projection: unknown, clientId: string, direction: 'up' | 'down') => {
+    const visible = normalizeInputProjection(projection)?.pendingQueue ?? [];
+    const index = visible.findIndex((item) => item.clientId === clientId);
+    const anchor = index < 0 ? undefined : visible[direction === 'up' ? index - 1 : index + 1];
+    return anchor ? resolveQueuedInputMoveTarget(projection, clientId, anchor.clientId, direction) : null;
+  };
+
+  it('resolves visible moves to host indices across hidden wake-ups', () => {
+    const projection = hostQueue('remote-exec-bg:hidden', 'a', 'b', 'c');
+    expect(plan(projection, 'b', 'up')).toBe(1);
+    expect(plan(projection, 'b', 'down')).toBe(4);
+    expect(plan(projection, 'c', 'up')).toBe(2);
+    expect(plan(projection, 'a', 'up')).toBeNull();
+    expect(plan(projection, 'c', 'down')).toBeNull();
+    expect(plan(null, 'a', 'up')).toBeNull();
+  });
+
+  it('places the row next to the neighbour the user saw, wherever the host has it now', () => {
+    expect(resolveQueuedInputMoveTarget(hostQueue('b', 'c', 'd'), 'b', 'c', 'down')).toBe(2);
+    expect(resolveQueuedInputMoveTarget(hostQueue('c', 'b', 'd'), 'b', 'c', 'down')).toBeNull();
+    expect(resolveQueuedInputMoveTarget(hostQueue('c', 'd', 'b'), 'b', 'c', 'down')).toBe(1);
+    expect(resolveQueuedInputMoveTarget(hostQueue('b', 'c'), 'a', 'b', 'down')).toBeNull();
+    expect(resolveQueuedInputMoveTarget(hostQueue('a', 'c'), 'c', 'b', 'up')).toBeNull();
+  });
+
+  it('never moves the auto-continue trigger, locked rows, or rows across the held stop point', () => {
+    const withAuto = {
+      pendingQueue: [
+        { clientId: 'a', text: 'a' },
+        { clientId: 'auto', text: '', autoResume: true },
+      ],
+    };
+    expect(plan(withAuto, 'auto', 'up')).toBeNull();
+    expect(plan(withAuto, 'a', 'down')).toBe(2);
+
+    const locked = { ...hostQueue('a', 'b', 'c'), queueEditLocks: ['b'], steeringQueueClientIds: ['c'] };
+    expect(plan(locked, 'b', 'up')).toBeNull();
+    expect(plan(locked, 'c', 'up')).toBeNull();
+    expect(plan({ ...hostQueue('a', 'b'), queueInteractionLocks: ['session-rewind'] }, 'b', 'up')).toBeNull();
+    expect(plan({ ...hostQueue('a', 'b'), queueInteractionLocks: ['execution-pause'] }, 'b', 'up')).toBe(0);
+
+    const held = {
+      pendingQueue: [
+        { clientId: 'a', text: 'a' },
+        { clientId: 'b', text: 'b' },
+        { clientId: 'h', text: 'h', held: true },
+        { clientId: 'c', text: 'c' },
+      ],
+    };
+    expect(plan(held, 'a', 'down')).toBe(2);
+    expect(plan(held, 'b', 'down')).toBeNull();
+    expect(resolveQueuedInputMoveTarget(held, 'a', 'c', 'down')).toBeNull();
+    expect(plan(held, 'h', 'up')).toBeNull();
+    expect(plan(held, 'c', 'up')).toBeNull();
+    expect(normalizeInputProjection(held)?.pendingQueue[2]).toMatchObject({ clientId: 'h', held: true });
+  });
+
+  it('reads the host queue, moves by host index, and publishes the result', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const calls: Array<{ channel: string; args: unknown }> = [];
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+      calls.push({ channel, args });
+      if (channel === 'maker:input:get-projection') return hostQueue('remote-exec-bg:hidden', 'a', 'b');
+      return hostQueue('remote-exec-bg:hidden', 'b', 'a');
+    });
+    try {
+      const projection = await runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      expect(calls).toEqual([
+        { channel: 'maker:input:get-projection', args: ['s-1'] },
+        { channel: 'maker:input:move', args: ['s-1', 'b', 1] },
+      ]);
+      expect(projection?.pendingQueue.map((item) => item.clientId)).toEqual(['b', 'a']);
+      expect(
+        runtime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.pendingQueue.map((item) => item.clientId),
+      ).toEqual(['b', 'a']);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('skips the move and publishes the host queue when the item already left it', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const channels: string[] = [];
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      channels.push(channel);
+      return hostQueue('c');
+    });
+    try {
+      const projection = await runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      expect(channels).toEqual(['maker:input:get-projection']);
+      expect(projection?.pendingQueue.map((item) => item.clientId)).toEqual(['c']);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('corrects once when the head dispatched between reading and moving', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const moves: unknown[] = [];
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'maker:input:get-projection') return hostQueue('a', 'b', 'c', 'd');
+      moves.push(args);
+      return moves.length === 1 ? hostQueue('c', 'd', 'b') : hostQueue('c', 'b', 'd');
+    });
+    try {
+      const projection = await runtime.moveQueuedInput('dev-1::s-1', 'b', 'c', 'down');
+      expect(moves).toEqual([
+        ['s-1', 'b', 3],
+        ['s-1', 'b', 1],
+      ]);
+      expect(projection?.pendingQueue.map((item) => item.clientId)).toEqual(['c', 'b', 'd']);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('leaves the queue alone when another tab already made the same move', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const channels: string[] = [];
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      channels.push(channel);
+      return hostQueue('a', 'c', 'b', 'd');
+    });
+    try {
+      const projection = await runtime.moveQueuedInput('dev-1::s-1', 'b', 'c', 'down');
+      expect(channels).toEqual(['maker:input:get-projection']);
+      expect(projection?.pendingQueue.map((item) => item.clientId)).toEqual(['a', 'c', 'b', 'd']);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('stops after a move the host declined', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const channels: string[] = [];
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      channels.push(channel);
+      return hostQueue('a', 'b');
+    });
+    try {
+      const projection = await runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      expect(channels).toEqual(['maker:input:get-projection', 'maker:input:move']);
+      expect(projection?.pendingQueue.map((item) => item.clientId)).toEqual(['a', 'b']);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('surfaces offline and rejected moves and tags a host without the move handler', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const invoke = vi.spyOn(runtime.controller, 'invoke');
+    invoke.mockRejectedValueOnce(Object.assign(new Error('Device offline'), { code: 'PEER_OFFLINE' }));
+    invoke.mockResolvedValueOnce(hostQueue('a', 'b'));
+    invoke.mockRejectedValueOnce(new Error("[IPC_ERROR] [NOT_FOUND] no local IPC handler for channel 'maker:input:move'"));
+    invoke.mockResolvedValueOnce(hostQueue('a', 'b'));
+    invoke.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] maker:input:move'));
+    invoke.mockResolvedValueOnce(hostQueue('a', 'b'));
+    invoke.mockRejectedValueOnce(Object.assign(new Error('Session not found'), { code: 'NOT_FOUND' }));
+    try {
+      await expect(runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up')).rejects.toMatchObject({
+        code: 'PEER_OFFLINE',
+      });
+      await expect(runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up')).rejects.toMatchObject({
+        code: 'QUEUE_MOVE_UNSUPPORTED',
+      });
+      await expect(runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up')).rejects.toMatchObject({
+        code: 'QUEUE_MOVE_UNSUPPORTED',
+      });
+      await expect(runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up')).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('drops the move and its reply when the account changes mid-flight', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const intern = runtime as unknown as { scopeGeneration: number };
+    const channels: string[] = [];
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      channels.push(channel);
+      intern.scopeGeneration += 1;
+      return hostQueue('a', 'b');
+    });
+    try {
+      await expect(runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up')).resolves.toBeNull();
+      expect(channels).toEqual(['maker:input:get-projection']);
+      expect(runtime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection).toBeUndefined();
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('routes follower tabs through the leader and dispatches the move on the leader', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const intern = runtime as unknown as {
+      tabLeader: { getState: () => 'leader' | 'standby' };
+      tabHub: { hasChannel: () => boolean; callRpc: (method: string, args: unknown[]) => Promise<unknown> };
+      handleHubRpc: (method: string, args: unknown[], ctx?: unknown) => Promise<unknown>;
+    };
+    try {
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('standby');
+      vi.spyOn(intern.tabHub, 'hasChannel').mockReturnValue(true);
+      const callRpc = vi.spyOn(intern.tabHub, 'callRpc').mockResolvedValue(null);
+      await runtime.moveQueuedInput('dev-1::s-1', 'b', 'c', 'down');
+      expect(callRpc.mock.calls[0]?.slice(0, 2)).toEqual(['moveQueuedInput', ['dev-1::s-1', 'b', 'c', 'down']]);
+      expect(callRpc.mock.calls[0]?.[2]).toMatchObject({ timeoutMs: 155_000 });
+
+      vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('leader');
+      const leaderMove = vi.spyOn(runtime, 'moveQueuedInput').mockResolvedValue(null);
+      await intern.handleHubRpc('moveQueuedInput', ['dev-1::s-1', 'b', 'c', 'down'], {});
+      expect(leaderMove).toHaveBeenCalledWith('dev-1::s-1', 'b', 'c', 'down');
     } finally {
       runtime.dispose();
     }
