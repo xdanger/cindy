@@ -635,6 +635,7 @@ export const en = {
   'usage.pool.used': '{n} used up',
   'usage.pool.nextReset': 'first reset',
   'usage.pool.average': 'Average',
+  'usage.pool.weighted': 'Weighted by plan size',
   'usage.history.title': 'Last 30 days',
   'usage.history.valueNote': 'At API prices',
   'usage.history.today': 'Today',

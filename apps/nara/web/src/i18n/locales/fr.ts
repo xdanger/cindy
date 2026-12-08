@@ -696,6 +696,7 @@ const fr: MessageCatalog = {
   'usage.pool.used': '{n} épuisés',
   'usage.pool.nextReset': 'première réinitialisation',
   'usage.pool.average': 'Moyenne',
+  'usage.pool.weighted': 'Pondéré selon la taille du forfait',
   'usage.history.title': '30 derniers jours',
   'usage.history.valueNote': 'Aux tarifs API',
   'usage.history.today': 'Aujourd’hui',

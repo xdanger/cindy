@@ -4,6 +4,8 @@
  * "All models" page (`apps/desktop/src/main/menubar/snapshot.ts`: `quotaVerdict`, `pool`), so
  * both surfaces call the same accounts low and fold the same ones together.
  */
+import { computeWeightedQuotaPool, type QuotaPoolMemberInput } from '@cindy/maker-shared/quota-pool-math';
+import { capacityIsOnePool } from '@cindy/maker-shared/subscription-capacity';
 import {
   USAGE_FAMILY_ORDER,
   remainingPercent,
@@ -51,6 +53,7 @@ interface Reading {
   window: UsageWindow;
   remaining: number;
   recoversTo: number | null;
+  limits: readonly UsageWindow[];
 }
 
 const WEEK_MINUTES = 10_080;
@@ -90,16 +93,16 @@ function isShort(window: UsageWindow): boolean {
 function readWindows(windows: readonly UsageWindow[]): Reading | null {
   const cycle = least(windows.filter((window) => !isShort(window)));
   const short = least(windows.filter(isShort));
-  if (!cycle) return short ? { window: short, remaining: remainingPercent(short), recoversTo: null } : null;
+  if (!cycle) return short ? { window: short, remaining: remainingPercent(short), recoversTo: null, limits: windows } : null;
   const room = remainingPercent(cycle);
   if (room > 0) {
     return short && remainingPercent(short) <= 0
-      ? { window: short, remaining: 0, recoversTo: room }
-      : { window: cycle, remaining: room, recoversTo: null };
+      ? { window: short, remaining: 0, recoversTo: room, limits: windows }
+      : { window: cycle, remaining: room, recoversTo: null, limits: windows };
   }
   // Nothing is left: work is back when the last spent window resets, short or not.
   const spent = least(windows.filter((window) => remainingPercent(window) <= 0));
-  return { window: spent ?? cycle, remaining: 0, recoversTo: null };
+  return { window: spent ?? cycle, remaining: 0, recoversTo: null, limits: windows };
 }
 
 /**
@@ -192,11 +195,10 @@ export interface UsagePool {
   providerId: string;
   /** Most room first. */
   members: UsageLine[];
-  /** 0–100 average left across the members. */
   average: number;
+  weighted: boolean;
   level: UsageLevel;
   low: UsageLine[];
-  /** 0–100 the average is back to at the first short-window reset; only when every member is at zero. */
   recoversTo: number | null;
   /** Replaces the low members' own rows when there are more than `POOL_LISTED_LOW`. */
   summary: UsagePoolSummary | null;
@@ -206,6 +208,27 @@ export type UsageRow =
   | { kind: 'account'; line: UsageLine }
   | { kind: 'pool'; pool: UsagePool }
   | { kind: 'balance'; balance: UsageBalance };
+
+function poolMember(line: UsageLine, nowMs: number): QuotaPoolMemberInput {
+  const { account } = line;
+  const limits = readAccount(account)?.limits ?? [];
+  const group = limits.find((window) => window.group)?.group ?? null;
+  return {
+    id: account.id,
+    name: account.brand,
+    family: account.family === 'plugin' ? account.providerId : account.family,
+    plan: account.capacityPlan ?? account.plan,
+    windows: limits.map((window) => ({
+      remainingPercent: remainingPercent(window),
+      resetsAtMs: window.resetsAtMs !== null && window.resetsAtMs > nowMs ? window.resetsAtMs : null,
+      windowMinutes: window.windowMinutes > 0 ? window.windowMinutes : WEEK_MINUTES,
+      kind: isShort(window) ? 'session' : window.kind === 'month' ? 'period' : window.kind,
+      groupKey: '',
+    })),
+    capacity: account.capacity ?? null,
+    capacityGroupName: capacityIsOnePool(account.windows.map((window) => window.group)) ? null : group,
+  };
+}
 
 function buildPool(id: string, members: UsageLine[], nowMs: number): UsagePool {
   const first = members[0]!.account;
@@ -223,22 +246,11 @@ function buildPool(id: string, members: UsageLine[], nowMs: number): UsagePool {
       firstResetMs: resets.length > 0 ? Math.min(...resets) : null,
     };
   }
-  // Averaged in whole millionths of a percent: summing fractions leaves 15 accounts at 10% a hair
-  // above 10, which would color the pool milder than every one of its members.
-  const average =
-    Math.round((members.reduce((sum, line) => sum + (line.remaining ?? 0), 0) / members.length) * 1e6) / 1e6;
-  let recoversTo: number | null = null;
-  if (average <= 0) {
-    const waits = members.flatMap((line) =>
-      line.recoversTo !== null && line.window?.resetsAtMs != null && line.window.resetsAtMs > nowMs
-        ? [{ at: line.window.resetsAtMs, gain: line.recoversTo }]
-        : [],
-    );
-    if (waits.length > 0) {
-      const next = Math.min(...waits.map((wait) => wait.at));
-      recoversTo = waits.reduce((sum, wait) => sum + (wait.at === next ? wait.gain : 0), 0) / members.length;
-    }
-  }
+  const weighted = computeWeightedQuotaPool(members.map((line) => poolMember(line, nowMs)), nowMs);
+  const average = weighted.usableNowPercent ?? 0;
+  const wave = weighted.shortThrottled ? weighted.recovery.nextWave : null;
+  const projected = wave && wave.kind !== 'refill' ? wave.projectedPercent : null;
+  const recoversTo = projected !== null && projected > average ? projected : null;
   return {
     id,
     family: first.family,
@@ -247,6 +259,7 @@ function buildPool(id: string, members: UsageLine[], nowMs: number): UsagePool {
     providerId: first.providerId,
     members,
     average,
+    weighted: weighted.hasWeightedCapacity,
     // An average of accounts that are all kept working is not a warning.
     level: low.length > 0 ? usageLevel(average) : 'normal',
     low,

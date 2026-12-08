@@ -696,6 +696,7 @@ const zhTW: MessageCatalog = {
   'usage.pool.used': '{n} 個已用完',
   'usage.pool.nextReset': '最早重置',
   'usage.pool.average': '平均',
+  'usage.pool.weighted': '依方案容量加權',
   'usage.history.title': '近 30 天',
   'usage.history.valueNote': '按 API 價格折算',
   'usage.history.today': '今天',
