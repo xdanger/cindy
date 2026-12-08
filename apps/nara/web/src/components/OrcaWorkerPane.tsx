@@ -305,6 +305,7 @@ export function OrcaWorkerPane({
           sendMode={sendMode}
           isMobile={isMobile}
           covered={covered}
+          chatHidden={Boolean(confirmArchiveWorker)}
           leadingControl={header}
           headerExtraAction={
             canManage && worker ? (

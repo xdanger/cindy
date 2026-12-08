@@ -614,4 +614,13 @@ export const api = {
 
   archiveOrcaWorker: (leadThreadId: string, workerId: string): Promise<void> =>
     runtime.archiveOrcaWorker(leadThreadId, workerId),
+
+  listBackgroundCommands: (threadId: string): Promise<unknown> =>
+    runtime.listBackgroundCommands(threadId),
+
+  readBackgroundCommandOutput: (threadId: string, taskId: string): Promise<unknown> =>
+    runtime.readBackgroundCommandOutput(threadId, taskId),
+
+  stopBackgroundCommand: (threadId: string, taskId: string): Promise<void> =>
+    runtime.stopBackgroundCommand(threadId, taskId),
 };

@@ -848,6 +848,40 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 28 * 60 * 1000,
       },
       {
+        id: 'm-stream-bg-dev',
+        toolUseId: 'demo-bg-dev',
+        role: 'tool_use',
+        content: {
+          toolName: 'Bash',
+          input: { command: 'pnpm --filter @cindy/nara dev:web --host 0.0.0.0 --port 5173', run_in_background: true },
+        },
+        createdAt: now - 26 * 60 * 1000,
+      },
+      {
+        id: 'm-stream-demo-bg-dev-result',
+        toolUseId: 'demo-bg-dev',
+        role: 'tool_result',
+        content: 'Command running in background with ID: demo-bg-dev',
+        createdAt: now - 26 * 60 * 1000 + 1_000,
+      },
+      {
+        id: 'm-stream-bg-watch',
+        toolUseId: 'demo-bg-watch',
+        role: 'tool_use',
+        content: {
+          toolName: 'Bash',
+          input: { command: 'pnpm --filter @cindy/nara exec vitest --watch transcriptModel', run_in_background: true },
+        },
+        createdAt: now - 3 * 60 * 1000,
+      },
+      {
+        id: 'm-stream-demo-bg-watch-result',
+        toolUseId: 'demo-bg-watch',
+        role: 'tool_result',
+        content: 'Command running in background with ID: demo-bg-watch',
+        createdAt: now - 3 * 60 * 1000 + 1_000,
+      },
+      {
         id: 'm-stream-3',
         role: 'user',
         content: '可以，继续检查消息气泡、工具折叠卡和输入框的对齐细节。',
@@ -1939,6 +1973,28 @@ export class DemoNaraRuntime {
   private mirroredPendingCreations: Record<string, PendingThreadCreation> = {};
   private bootstrapped = false;
   private nextSeq = 1;
+  private readonly backgroundCommandsByThread = new Map<string, Array<Record<string, unknown>>>([
+    [
+      'runner-studio::sess-stream',
+      [
+        {
+          taskId: 'demo-bg-dev',
+          taskType: 'local_bash',
+          provider: 'claude-code',
+          backgroundCommandKind: 'service',
+          title: 'Nara dev server',
+          toolUseId: 'demo-bg-dev',
+        },
+        {
+          taskId: 'demo-bg-watch',
+          taskType: 'local_bash',
+          provider: 'claude-code',
+          backgroundCommandKind: 'work',
+          toolUseId: 'demo-bg-watch',
+        },
+      ],
+    ],
+  ]);
 
   constructor(scenario: DemoScenario) {
     this.scenario = scenario;
@@ -5056,6 +5112,44 @@ export class DemoNaraRuntime {
         leadThreadId,
       },
     });
+  }
+
+  async listBackgroundCommands(threadId: string): Promise<unknown> {
+    return { tasks: [...(this.backgroundCommandsByThread.get(threadId) ?? [])], pendingContinuations: 0 };
+  }
+
+  async readBackgroundCommandOutput(threadId: string, taskId: string): Promise<unknown> {
+    const known = this.backgroundCommandsByThread.get(threadId)?.some((task) => task.taskId === taskId);
+    if (!known) return { ok: false, reason: 'not_found' };
+    const tick = Math.floor(Date.now() / 1000);
+    const text =
+      taskId === 'demo-bg-dev'
+        ? [
+            '> @cindy/nara@0.0.0 dev:web',
+            '> vite --config web/vite.config.ts',
+            '',
+            '  VITE v6.3.5  ready in 412 ms',
+            '',
+            '  ➜  Local:   http://localhost:5173/',
+            '  ➜  Network: http://192.168.1.24:5173/',
+            `[vite] hmr update /src/components/ThreadView.tsx (x${(tick % 7) + 1})`,
+          ].join('\n')
+        : Array.from({ length: 24 }, (_, i) =>
+            i % 6 === 5
+              ? ` Test Files  1 passed (1)   Tests  ${48 + (i % 4)} passed`
+              : ` ✓ transcriptModel > case ${tick - 24 + i} (${(i * 7) % 40} ms)`,
+          ).join('\n');
+    return { ok: true, text, size: text.length, ageMs: (tick % 5) * 1000, truncated: false };
+  }
+
+  async stopBackgroundCommand(threadId: string, taskId: string): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const list = this.backgroundCommandsByThread.get(threadId);
+    if (!list) return;
+    this.backgroundCommandsByThread.set(
+      threadId,
+      list.filter((task) => task.taskId !== taskId),
+    );
   }
 
   async archiveOrcaWorker(leadThreadId: string, workerId: string): Promise<void> {

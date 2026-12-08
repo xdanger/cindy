@@ -8537,6 +8537,13 @@ export function App() {
                   onRegisterScrollAnchorCapture={registerScrollAnchorCapture}
                   isMobile={isMobile}
                   covered={isOverlayOpen || orcaWorkerViewOpen}
+                  chatHidden={
+                    chatCovered ||
+                    orcaWorkerViewOpen ||
+                    threadModal !== null ||
+                    orcaModalMode !== null ||
+                    orcaEndCollabLeadId !== null
+                  }
                   leadingControl={sidebarToggleControl}
                   headerExtraAction={activeThreadCollabHeaderAction}
                   executorDevice={

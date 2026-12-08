@@ -127,6 +127,7 @@ import type {
 import { ThreadCrystal } from './ThreadCrystal';
 import { ThreadSchedulePopover } from './ThreadSchedulePopover';
 import { DeviceStatusPopover } from './DeviceStatusPopover';
+import { BackgroundCommandsIndicator } from './BackgroundCommandsIndicator';
 import { runnerRouteKind } from './deviceVisuals';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
 import {
@@ -1053,6 +1054,7 @@ export function ThreadView({
   embedded = false,
   urlAnchorContext,
   covered = false,
+  chatHidden = false,
   leadingControl,
   headerExtraAction,
   executorDevice = null,
@@ -1141,6 +1143,7 @@ export function ThreadView({
   embedded?: boolean;
   urlAnchorContext?: ThreadUrlAnchorContext;
   covered?: boolean;
+  chatHidden?: boolean;
   leadingControl?: ReactNode;
   headerExtraAction?: ReactNode;
   /** Live record of the device running this thread, for the header device card. */
@@ -4865,6 +4868,17 @@ export function ThreadView({
             </div>
 
             <div className="nara-mobile-topbar-right">
+              <BackgroundCommandsIndicator
+                threadId={activeThread.id}
+                executorOnline={activeThread.executorOnline}
+                messages={messages}
+                canStop={!taskMoveFence}
+                visible={isChatTabActive && !covered && !chatHidden && !lightboxImage && !filePreview}
+                agentKind={activeThread.agentKind}
+                remoteExecution={Boolean(activeThread.remoteHostId || activeThread.agentDeviceId)}
+                outputReadable={!activeThread.remoteHostId}
+                compact={true}
+              />
               {remoteDesktopAction(true)}
               {headerExtraAction}
               {threadSchedules &&
@@ -4938,6 +4952,16 @@ export function ThreadView({
 
           {/* Quiet right-side context metadata */}
           <div className="nara-tabbar-meta">
+            <BackgroundCommandsIndicator
+              threadId={activeThread.id}
+              executorOnline={activeThread.executorOnline}
+              messages={messages}
+              canStop={!taskMoveFence}
+              visible={isChatTabActive && !covered && !chatHidden && !lightboxImage && !filePreview}
+              agentKind={activeThread.agentKind}
+              remoteExecution={Boolean(activeThread.remoteHostId || activeThread.agentDeviceId)}
+              outputReadable={!activeThread.remoteHostId}
+            />
             {threadSchedules &&
               threadSchedules.length > 0 &&
               onToggleSchedulePause &&
