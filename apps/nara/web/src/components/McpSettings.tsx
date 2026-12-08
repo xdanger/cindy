@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Check, ChevronRight, KeyRound, Monitor, Plug, Plus, Trash2, X } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
+import { isImeComposing } from './ComposerPickers';
 import {
   DEVICE_MANAGE_INSECURE,
   DEVICE_MANAGE_OUTDATED,
@@ -9,6 +10,7 @@ import {
   MCP_SERVER_CHANGED,
   createMcpSettingsClient,
   deviceManageErrorCode,
+  isMcpHeaderName,
   normalizeMcpUrl,
   type DeviceManage,
   type McpServer,
@@ -219,36 +221,38 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
               onDelete={(reviewed) => void act(server.id, () => client.remove(deviceId, reviewed))}
             />
           ))}
-          <form className="nara-mcp-add" onSubmit={(event) => void submitAdd(event)}>
-            <input
-              className="nara-input nara-mcp-input"
-              type="text"
-              inputMode="url"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={t('settings.mcp.addPlaceholder')}
-              aria-label={t('settings.mcp.addPlaceholder')}
-              value={addUrl}
-              disabled={busyId !== null}
-              onChange={(event) => {
-                setAddUrl(event.target.value);
-                setErrorKey(null);
-              }}
-            />
-            {busyId === 'add' ? (
-              <span className="nara-mcp-busy-dot" role="status" aria-label={t('settings.mcp.loading')} />
-            ) : (
-              <button
-                type="submit"
-                className="nara-icon-btn"
-                title={t('settings.mcp.add')}
-                aria-label={t('settings.mcp.add')}
-                disabled={busyId !== null || !addUrl.trim()}
-              >
-                <Plus size={15} />
-              </button>
-            )}
-          </form>
+          {createTicket && (
+            <form className="nara-mcp-add" onSubmit={(event) => void submitAdd(event)}>
+              <input
+                className="nara-input nara-mcp-input"
+                type="text"
+                inputMode="url"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t('settings.mcp.addPlaceholder')}
+                aria-label={t('settings.mcp.addPlaceholder')}
+                value={addUrl}
+                disabled={busyId !== null}
+                onChange={(event) => {
+                  setAddUrl(event.target.value);
+                  setErrorKey(null);
+                }}
+              />
+              {busyId === 'add' ? (
+                <span className="nara-mcp-busy-dot" role="status" aria-label={t('settings.mcp.loading')} />
+              ) : (
+                <button
+                  type="submit"
+                  className="nara-icon-btn"
+                  title={t('settings.mcp.add')}
+                  aria-label={t('settings.mcp.add')}
+                  disabled={busyId !== null || !addUrl.trim()}
+                >
+                  <Plus size={15} />
+                </button>
+              )}
+            </form>
+          )}
           {errorKey && (
             <div className="nara-mcp-error" role="alert">
               {t(errorKey)}
@@ -379,7 +383,7 @@ function McpServerRow({
 
   const submitHeader = async (event: FormEvent) => {
     event.preventDefault();
-    if (!headerName.trim() || !headerValue) return;
+    if (!isMcpHeaderName(headerName) || !headerValue) return;
     const reviewed = headerReviewedRef.current ?? server;
     headerReviewedRef.current = null;
     setHeaderName('');
@@ -418,7 +422,7 @@ function McpServerRow({
               onChange={(event) => setName(event.target.value)}
               onBlur={commitName}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') event.currentTarget.blur();
+                if (event.key === 'Enter' && !isImeComposing(event)) event.currentTarget.blur();
               }}
             />
           </label>
@@ -433,8 +437,14 @@ function McpServerRow({
                   aria-checked={server.transport === transport}
                   className={`nara-appearance-segment-btn ${server.transport === transport ? 'active' : ''}`}
                   disabled={disabled}
+                  onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
-                    if (server.transport !== transport) onUpdate({ transport });
+                    const renamed = name.trim();
+                    const patch = {
+                      ...(server.transport !== transport ? { transport } : {}),
+                      ...(renamed && renamed !== server.name ? { name: renamed } : {}),
+                    };
+                    if (Object.keys(patch).length > 0) onUpdate(patch);
                   }}
                 >
                   {TRANSPORT_LABELS[transport]}
@@ -503,6 +513,7 @@ function McpServerRow({
                   spellCheck={false}
                   placeholder={t('settings.mcp.headerName')}
                   aria-label={t('settings.mcp.headerName')}
+                  aria-invalid={headerName.trim() !== '' && !isMcpHeaderName(headerName)}
                   value={headerName}
                   disabled={disabled}
                   onChange={(event) => editHeader(event.target.value, headerValue)}
@@ -522,7 +533,7 @@ function McpServerRow({
                   className="nara-icon-btn"
                   title={t('settings.mcp.save')}
                   aria-label={t('settings.mcp.save')}
-                  disabled={disabled || !headerName.trim() || !headerValue}
+                  disabled={disabled || !isMcpHeaderName(headerName) || !headerValue}
                 >
                   <Check size={15} />
                 </button>

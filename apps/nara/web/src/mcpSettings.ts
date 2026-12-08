@@ -239,7 +239,13 @@ export interface McpSettingsClientOptions {
 
 function isDeviceRefusal(err: unknown): boolean {
   const code = deviceManageErrorCode(err);
-  return code !== null && /^(?:MANAGEMENT_|DEVICE_MANAGE_|INVALID_PARAMS$)/.test(code);
+  return code !== null && code !== DEVICE_MANAGE_INVALID && /^(?:MANAGEMENT_|DEVICE_MANAGE_|INVALID_PARAMS$)/.test(code);
+}
+
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+export function isMcpHeaderName(name: string): boolean {
+  return HTTP_HEADER_NAME_RE.test(name.trim());
 }
 
 export function createMcpSettingsClient(manage: DeviceManage, options: McpSettingsClientOptions = {}) {

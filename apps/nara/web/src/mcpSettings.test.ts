@@ -6,6 +6,7 @@ import {
   MCP_OPERATION_UNCONFIRMED,
   MCP_SERVER_CHANGED,
   createMcpSettingsClient,
+  isMcpHeaderName,
   mcpNameFromUrl,
   mcpTransportFromUrl,
   normalizeMcpUrl,
@@ -98,6 +99,12 @@ describe('MCP URL helpers', () => {
     expect(mcpNameFromUrl('https://api.githubcopilot.com/mcp/')).toBe('Githubcopilot');
     expect(mcpNameFromUrl('http://localhost:8080/sse')).toBe('localhost');
     expect(mcpNameFromUrl('http://192.168.1.4/mcp')).toBe('192.168.1.4');
+  });
+
+  it('accepts only header names the device will store', () => {
+    expect(isMcpHeaderName(' X-Org-Slug ')).toBe(true);
+    expect(isMcpHeaderName('X Team')).toBe(false);
+    expect(isMcpHeaderName('')).toBe(false);
   });
 
   it('picks SSE only for an /sse endpoint', () => {
@@ -229,6 +236,22 @@ describe('createMcpSettingsClient', () => {
     await expect(
       forgetfulClient.add('device', (await forgetfulClient.list('device')).createTicket, 'https://mcp.notion.com/mcp'),
     ).rejects.toThrow(MCP_OPERATION_UNCONFIRMED);
+  });
+
+  it('checks the operation when the reply to a write cannot be read', async () => {
+    const host = createDemoMcpManagement(0);
+    let garbled = false;
+    const manage: DeviceManage = async (deviceId, command) => {
+      const result = await host(deviceId, command);
+      if (command.operation === 'run' && !garbled) {
+        garbled = true;
+        throw Object.assign(new Error(DEVICE_MANAGE_INVALID), { code: DEVICE_MANAGE_INVALID });
+      }
+      return result;
+    };
+    const client = createMcpSettingsClient(manage, instant);
+    await client.add('device', (await client.list('device')).createTicket, 'https://mcp.notion.com/mcp');
+    expect((await client.list('device')).servers).toHaveLength(3);
   });
 
   it('passes a refusal from the device straight through', async () => {

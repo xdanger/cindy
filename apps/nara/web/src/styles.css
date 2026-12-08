@@ -20344,6 +20344,10 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   flex-wrap: wrap;
 }
 
+.nara-mcp-input[aria-invalid='true'] {
+  border-color: var(--nara-red);
+}
+
 .nara-mcp-header-pill {
   gap: 2px;
   padding-right: 4px;
