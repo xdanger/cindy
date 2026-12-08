@@ -911,28 +911,53 @@ describe('Answer components in assistant replies', () => {
     expect(icon()).not.toBe(waiting);
   });
 
-  it('measures a resized answer at most once per frame and drops the pending frame when it goes away', () => {
-    const observed: { target: Element; notify: () => void }[] = [];
+  it('follows a resized answer at most once per frame, at its latest size, and drops the pending frame when it goes away', () => {
+    const observed: { target: Element; notify: (width: number) => void }[] = [];
     vi.stubGlobal('ResizeObserver', class {
       constructor(private readonly callback: ResizeObserverCallback) {}
       observe(target: Element) {
-        observed.push({ target, notify: () => this.callback([{ target, contentRect: target.getBoundingClientRect() } as ResizeObserverEntry], this as unknown as ResizeObserver) });
+        observed.push({ target, notify: (width) => this.callback([{ target, contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver) });
       }
       unobserve() {}
       disconnect() {}
     });
+    let answerWidth = 320;
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('rich-answer') ? answerWidth : 0;
+    });
     const frames: FrameRequestCallback[] = [];
     vi.mocked(window.requestAnimationFrame).mockImplementation((cb) => frames.push(cb));
     const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
-    renderRow({ kind: 'assistant', key: 'm-resize', text: fence([{ id: 'go', kind: 'button', props: { label: 'Go', send: 'Go now' } }]) });
+    const narrow = { op: 'lt', args: [{ ref: '$width' }, 480] };
+    renderRow({
+      kind: 'assistant',
+      key: 'm-resize',
+      text: fence([
+        { id: 'small', kind: 'text', props: { text: 'narrow view', hidden: { op: 'gt', args: [{ ref: '$width' }, 479] } } },
+        { id: 'large', kind: 'text', props: { text: 'wide view', hidden: narrow } },
+        { id: 'trend', kind: 'chart', props: { label: 'Trend', variant: 'line', data: [{ label: 'a', value: 1 }, { label: 'b', value: 2 }] } },
+      ]),
+    });
+    const shown = () => [...container.querySelectorAll('.rich-answer-text')].map((node) => node.textContent);
+    const chartWidth = () => Number(container.querySelector('.rich-answer-chart svg, svg[role="img"]')!.getAttribute('viewBox')!.split(' ')[2]);
     const answer = observed.find(({ target }) => target.classList.contains('rich-answer'))!;
-    const pending = frames.length;
-    answer.notify();
-    answer.notify();
-    answer.notify();
-    expect(frames.length - pending).toBe(1);
+    const chart = observed.find(({ target }) => target.firstElementChild?.matches('svg[role="img"]'))!;
+    expect(shown()).toEqual(['narrow view']);
     act(() => frames.splice(0).forEach((frame) => frame(0)));
-    answer.notify();
+
+    answerWidth = 900;
+    answer.notify(700);
+    answer.notify(800);
+    answer.notify(900);
+    chart.notify(300);
+    chart.notify(640);
+    expect(frames).toHaveLength(2);
+    expect(shown()).toEqual(['narrow view']);
+    act(() => frames.splice(0).forEach((frame) => frame(0)));
+    expect(shown()).toEqual(['wide view']);
+    expect(chartWidth()).toBe(640);
+
+    answer.notify(900);
     expect(frames).toHaveLength(1);
     act(() => root.unmount());
     expect(cancel).toHaveBeenCalled();
