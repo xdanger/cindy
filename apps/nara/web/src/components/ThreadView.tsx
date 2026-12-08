@@ -31,6 +31,7 @@ import {
   Paperclip,
   Pencil,
   Play,
+  RefreshCw,
   RotateCcw,
   Square,
   SquarePen,
@@ -39,6 +40,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { formatModelRetryProgress, type ModelRetryProgress } from '../modelRetry';
 import { lazyView } from '../lazyView';
 import {
   NARA_HASH_ANCHOR_JUMP_EVENT,
@@ -923,6 +925,7 @@ export function ThreadView({
   modelSwitchIntent = null,
   pendingCreation = null,
   inTurn,
+  modelRetry = null,
   awaitingTurnStart = false,
   loadingMessages,
   hasMoreOlder = false,
@@ -996,6 +999,7 @@ export function ThreadView({
   modelSwitchIntent?: ThreadModelSwitchIntent | null;
   pendingCreation?: PendingThreadCreation | null;
   inTurn: boolean;
+  modelRetry?: ModelRetryProgress | null;
   awaitingTurnStart?: boolean;
   loadingMessages: boolean;
   hasMoreOlder?: boolean;
@@ -3773,6 +3777,8 @@ export function ThreadView({
   const trailingTranscriptItem = transcriptItems[transcriptItems.length - 1];
   const hasTrailingRunningActivity =
     trailingTranscriptItem?.kind === 'activity' && trailingTranscriptItem.running;
+  const recoveryProgress = inputProjection?.autoResumeRecovery ?? (inTurn ? modelRetry : null);
+  const recoveryLabel = recoveryProgress ? formatModelRetryProgress(recoveryProgress, t) : null;
   const transcriptRows = useMemo(
     () => buildTranscriptRows(transcriptItems, inTurn),
     [transcriptItems, inTurn],
@@ -4921,10 +4927,18 @@ export function ThreadView({
                 )
               )}
 
-              {inTurn && !hasTrailingRunningActivity && (
-                <div className="nara-turn-pulse" aria-label={t('thread.runningLabel')}>
-                  <span className="nara-turn-pulse-dot" />
+              {recoveryLabel ? (
+                <div className="nara-turn-pulse is-retrying" role="status" title={recoveryLabel}>
+                  <RefreshCw size={11} className="nara-turn-pulse-icon" aria-hidden="true" />
+                  <span className="nara-turn-pulse-label">{recoveryLabel}</span>
                 </div>
+              ) : (
+                inTurn &&
+                !hasTrailingRunningActivity && (
+                  <div className="nara-turn-pulse" aria-label={t('thread.runningLabel')}>
+                    <span className="nara-turn-pulse-dot" />
+                  </div>
+                )
               )}
 
               {/* Not tied to the transcript: a task keeps the requests linked by hand after its

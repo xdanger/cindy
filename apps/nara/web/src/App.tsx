@@ -136,6 +136,7 @@ import {
 import { formatInteractionNotificationSummary } from './components/InteractionCard';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
 import { ThreadView, type StreamingState } from './components/ThreadView';
+import { endsMakerTurn, settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import type { OrcaWorkerModalMode } from './components/OrcaWorkerModal';
 import { orcaWorkerSlotState } from '@cindy/maker-shared/orca-team';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
@@ -814,6 +815,7 @@ export function App() {
   const sessionModelPatchRevRef = useRef<Map<string, number>>(new Map());
   const sessionModelFieldRevRef = useRef<Map<string, Map<string, number>>>(new Map());
   const [inTurn, setInTurn] = useState(false);
+  const [liveModelRetry, setLiveModelRetry] = useState<{ threadId: string; progress: ModelRetryProgress } | null>(null);
   const [awaitingTurnStart, setAwaitingTurnStart] = useState(false);
   const awaitingTurnStartRef = useRef(false);
   awaitingTurnStartRef.current = awaitingTurnStart;
@@ -3199,6 +3201,7 @@ export function App() {
       let hasImmediateCache = false;
       const pendingForThread = pendingCreationsRef.current[thread.id];
       const liveSnapshot = api.peekThreadLiveState(thread.id);
+      setLiveModelRetry(liveSnapshot?.modelRetry ? { threadId: thread.id, progress: liveSnapshot.modelRetry } : null);
       if (!sameThread) {
         setPendingInteractionsKnown(false);
         if (!opts?.prefetchedData) {
@@ -3766,6 +3769,7 @@ export function App() {
           threadFreshRevisionRef.current += 1;
           setStreaming(snap.streaming);
           setInTurn(snap.inTurn);
+          setLiveModelRetry(snap.modelRetry ? { threadId: snap.threadId, progress: snap.modelRetry } : null);
           if (snap.inTurn || snap.streaming.text || snap.streaming.thinking || snap.streaming.tools.length > 0) {
             clearAwaitingTurnStart();
           }
@@ -4906,7 +4910,7 @@ export function App() {
         if (channel === 'maker:event' && threadKey && threadKey === activeThreadIdRef.current && payload.event) {
           liveStreamRevisionRef.current += 1;
           threadFreshRevisionRef.current += 1;
-          const ev = payload.event as { type?: string; data?: Record<string, unknown> };
+          const ev = payload.event as { type?: string; turnScope?: unknown; data?: Record<string, unknown> };
           // Live streaming text / thinking / tools / inTurn are applied authoritatively via
           // `thread-live-state` snapshots from `ThreadLiveStateStore` so Leader & Follower windows
           // never double-append deltas. Here we only trigger history reconciliation on turn end.
@@ -4928,12 +4932,12 @@ export function App() {
               messagesRef.current = next;
               return next;
             });
-          } else if (ev.type === 'status' && ev.data?.isRunning === false) {
+          } else if (ev.type === 'status' && settlesMakerTurn(ev)) {
             livePlanRewritesRef.current = [];
             clearAwaitingTurnStart();
             markInputProjectionTurnIdle(threadKey);
             reconcileHistoryOnTurnEnd(threadKey, 'maker:status-idle');
-          } else if (ev.type === 'done' || ev.type === 'error') {
+          } else if (endsMakerTurn(ev)) {
             livePlanRewritesRef.current = [];
             clearAwaitingTurnStart();
             markInputProjectionTurnIdle(threadKey);
@@ -8289,6 +8293,7 @@ export function App() {
                   modelSwitchIntent={modelSwitchIntent}
                   pendingCreation={pendingCreationsById[activeThread.id] ?? null}
                   inTurn={inTurn}
+                  modelRetry={liveModelRetry?.threadId === activeThread.id ? liveModelRetry.progress : null}
                   awaitingTurnStart={awaitingTurnStart}
                   loadingMessages={loadingMessages}
                   hasMoreOlder={hasMoreOlderMessages}

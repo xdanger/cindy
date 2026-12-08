@@ -135,6 +135,7 @@ import { TabSyncHub, type RpcHandlerContext } from './tabSyncHub';
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
 import { getOrCreateShellSingleton } from '../shellHost';
 import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState';
+import { readAutoResumeRecovery } from '../modelRetry';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
@@ -769,6 +770,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     Number.isFinite(rawSnapshot.sequence)
       ? { host: rawSnapshot.host.trim(), sequence: rawSnapshot.sequence }
       : null;
+  const autoResumeRecovery = readAutoResumeRecovery(rec.autoResumePending);
   return {
     pendingQueue,
     queuePaused,
@@ -781,6 +783,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     errorRetryText,
     ...(errorPersistId ? { errorPersistId } : {}),
     ...(queueSnapshot ? { queueSnapshot } : {}),
+    ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
   };
 }
 
