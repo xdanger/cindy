@@ -207,6 +207,7 @@ import {
   detectIsMac,
   formatShortcutForAria,
   type ComposerSendMode,
+  type ShortcutBindings,
 } from '../shortcuts';
 import {
   MarkdownComposer,
@@ -1119,6 +1120,7 @@ export function ThreadView({
   onTrimToRecentWindow,
   onRegisterScrollAnchorCapture,
   shortcuts,
+  shortcutBindings,
   sendMode = DEFAULT_COMPOSER_SEND_MODE,
   defaultPermissionMode = DEFAULT_PERMISSION_MODE,
   isMobile = false,
@@ -1210,6 +1212,7 @@ export function ThreadView({
     sendMessage: string;
     closeTab: string;
   };
+  shortcutBindings?: ShortcutBindings;
   sendMode?: ComposerSendMode;
   defaultPermissionMode?: DefaultPermissionMode;
   isMobile?: boolean;
@@ -6403,6 +6406,8 @@ export function ThreadView({
 
       <SelectionToolbar
         rootRef={scrollRef}
+        scopeKey={activeThread.id}
+        shortcutBindings={shortcutBindings}
         active={!covered && isChatTabActive}
         canReply={acceptsInput && !composerLocked && !hideComposerForInteraction}
         onReply={handleReplyToSelection}
