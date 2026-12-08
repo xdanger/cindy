@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrDetails, PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
 import type { ThreadPrEntry } from './prStatus';
 
-const { getThreadPrStatus, getPrDetails } = vi.hoisted(() => {
+const { getThreadPrStatus, getPrDetails, runtimeListeners } = vi.hoisted(() => {
   const store = new Map<string, string>();
   const storage: Storage = {
     getItem: (k: string) => store.get(k) ?? null,
@@ -30,9 +30,19 @@ const { getThreadPrStatus, getPrDetails } = vi.hoisted(() => {
       vi.fn<(threadId: string, skip?: readonly string[], signal?: AbortSignal) => Promise<ThreadPrEntry[]>>(),
     getPrDetails:
       vi.fn<(threadId: string, ref: unknown, kinds: readonly string[], refresh?: boolean) => Promise<PrDetails>>(),
+    runtimeListeners: new Set<(event: { type: string; data: unknown }) => void>(),
   };
 });
-vi.mock('./api', () => ({ api: { getThreadPrStatus, getPrDetails } }));
+vi.mock('./api', () => ({
+  api: {
+    getThreadPrStatus,
+    getPrDetails,
+    subscribeEvents: (listener: (event: { type: string; data: unknown }) => void) => {
+      runtimeListeners.add(listener);
+      return () => runtimeListeners.delete(listener);
+    },
+  },
+}));
 
 import { PrStatusPanel } from './components/PrStatusPanel';
 import { I18nProvider } from './i18n';
@@ -213,6 +223,116 @@ describe('useThreadPrStatus', () => {
     // The first ask and three retries; then nothing until the next cue.
     expect(getThreadPrStatus).toHaveBeenCalledTimes(4);
     expect(seen).toEqual([]);
+  });
+
+  it('stops asking a computer that does not serve request status, until its link is opened again', async () => {
+    getThreadPrStatus.mockRejectedValue(
+      Object.assign(new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely"), {
+        code: 'CHANNEL_NOT_ALLOWED',
+      }),
+    );
+    await mount();
+    await advance(60 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    await act(async () => setProps({ signal: 'b' }));
+    window.dispatchEvent(new Event('focus'));
+    setHidden(true);
+    setHidden(false);
+    await advance(60 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([]);
+
+    const relink = (type: string, data: unknown) => act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    relink('presence', { deviceId: 'other', online: false, remoteControlEnabled: true });
+    relink('presence', { deviceId: 'dev', online: true, remoteControlEnabled: true, becameConnectable: false });
+    window.dispatchEvent(new Event('focus'));
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+
+    getThreadPrStatus.mockResolvedValue([entry('open')]);
+    relink('link-closed', { deviceId: 'dev' });
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen.map((item) => item.ref.prNumber)).toEqual([7]);
+  });
+
+  it('reads again once a refusing computer whose offline read failed is back', async () => {
+    const offline = Object.assign(new Error('[DEVICE_OFFLINE] peer is offline'), { code: 'DEVICE_OFFLINE' });
+    getThreadPrStatus
+      .mockRejectedValueOnce(new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely"))
+      .mockRejectedValueOnce(offline)
+      .mockRejectedValueOnce(offline)
+      .mockRejectedValueOnce(offline)
+      .mockRejectedValueOnce(offline)
+      .mockResolvedValue([entry('open')]);
+    await mount();
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    const emit = (type: string, data: unknown) => act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    emit('link-closed', { deviceId: 'dev' });
+    await advance(60 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(5);
+    emit('presence', { deviceId: 'dev', online: false, remoteControlEnabled: true });
+    await advance(60 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(5);
+    expect(seen).toEqual([]);
+    emit('presence', { deviceId: 'dev', online: true, remoteControlEnabled: true, becameConnectable: true });
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(6);
+    expect(seen.map((item) => item.ref.prNumber)).toEqual([7]);
+  });
+
+  it('does not read while a refusing computer goes offline, and reads once it is back', async () => {
+    getThreadPrStatus
+      .mockRejectedValueOnce(new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely"))
+      .mockResolvedValue([entry('open')]);
+    await mount();
+    await advance(0);
+    const emit = (type: string, data: unknown) => act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    emit('presence', { deviceId: 'dev', online: false, remoteControlEnabled: true });
+    emit('link-closed', { deviceId: 'dev' });
+    await advance(60 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    emit('presence', { deviceId: 'dev', online: true, remoteControlEnabled: true, becameConnectable: true });
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen.map((item) => item.ref.prNumber)).toEqual([7]);
+  });
+
+  it('holds a refusal while another computer’s link changes', async () => {
+    let refuse: (error: Error) => void = () => {};
+    getThreadPrStatus.mockReturnValueOnce(new Promise((_resolve, reject) => (refuse = reject)));
+    await mount();
+    await advance(0);
+    act(() => runtimeListeners.forEach((listener) => listener({ type: 'link-closed', data: { deviceId: 'other' } })));
+    await act(async () => refuse(new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely")));
+    await advance(60 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not hold a refusal that came back over a link closed while it was on its way', async () => {
+    let refuse: (error: Error) => void = () => {};
+    getThreadPrStatus.mockReturnValueOnce(new Promise((_resolve, reject) => (refuse = reject)));
+    getThreadPrStatus.mockRejectedValue(new Error('[INVOKE_TIMEOUT] timed out'));
+    await mount();
+    await advance(0);
+    act(() => runtimeListeners.forEach((listener) => listener({ type: 'link-closed', data: { deviceId: 'dev' } })));
+    await act(async () => refuse(new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely")));
+    await advance(60 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    '[INVOKE_TIMEOUT] timed out',
+    "[NOT_FOUND] no local IPC handler for channel 'git-context:pr-refs:list'",
+    '[UNSUPPORTED_CAPABILITY] Capability is not supported in host client mode',
+    '[CHANNEL_NOT_ALLOWED] Transport disabled by current host policy',
+    "[CHANNEL_NOT_ALLOWED] channel 'local-db:sessions:get-many' not allowed remotely",
+  ])('keeps retrying after %s', async (message) => {
+    getThreadPrStatus.mockRejectedValue(new Error(message));
+    await mount();
+    await advance(60 * 60_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(4);
   });
 
   it('asks again when a cue arrives while an earlier read is still on its way', async () => {
@@ -734,8 +854,74 @@ describe('PrStatusPanel details', () => {
     expect(pointer(card(), 'click').defaultPrevented).toBe(false);
   });
 
+  it('stops reading details from a computer without GitHub reads, until its link is opened again', async () => {
+    getPrDetails.mockRejectedValue(
+      new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'),
+    );
+    render([open()]);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails).toHaveBeenCalledTimes(1);
+    expect(panel()!.querySelector('.nara-pr-pop-note')!.textContent).toBe('Running 1 · Passed 2');
+    pointer(card(), 'pointerout');
+    await advance(21_000);
+    render([open({ headSha: 'def456', checks: { total: 3, failed: 0, passed: 3, pending: 0, skipped: 0 } })]);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails).toHaveBeenCalledTimes(1);
+    expect(panel()!.querySelector('.nara-pr-pop-check')).toBeNull();
+    pointer(card(), 'pointerout');
+    await advance(300);
+
+    getPrDetails.mockResolvedValue(details);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails).toHaveBeenCalledTimes(1);
+    await advance(1_000);
+    act(() => runtimeListeners.forEach((listener) => listener({ type: 'link-closed', data: { deviceId: 'dev' } })));
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(2);
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+  });
+
+  it('reads the details of an open card again as soon as its computer is linked again', async () => {
+    getPrDetails.mockRejectedValueOnce(
+      new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'),
+    );
+    render([open()]);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails).toHaveBeenCalledTimes(1);
+    await advance(1_000);
+    act(() => runtimeListeners.forEach((listener) => listener({ type: 'link-closed', data: { deviceId: 'dev' } })));
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(2);
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+  });
+
+  it('reads the details of an open card again once its refusing computer is back from offline', async () => {
+    getPrDetails
+      .mockRejectedValueOnce(new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'))
+      .mockRejectedValueOnce(Object.assign(new Error('[DEVICE_OFFLINE] peer is offline'), { code: 'DEVICE_OFFLINE' }));
+    render([open()]);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails).toHaveBeenCalledTimes(1);
+    const emit = (type: string, data: unknown) => act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    emit('link-closed', { deviceId: 'dev' });
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(2);
+    emit('presence', { deviceId: 'dev', online: false, remoteControlEnabled: true });
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(2);
+    emit('presence', { deviceId: 'dev', online: true, remoteControlEnabled: true, becameConnectable: true });
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(3);
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+  });
+
   it('shows the counts in words when the details cannot be read, and asks GitLab for none', async () => {
-    getPrDetails.mockRejectedValue(new Error('CHANNEL_NOT_ALLOWED'));
+    getPrDetails.mockRejectedValue(new Error('[INVOKE_TIMEOUT] timed out'));
     render([open()]);
     pointer(card(), 'pointerover');
     await advance(400);

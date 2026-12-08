@@ -135,6 +135,7 @@ import {
   type LiveStreamingTool,
   type TranscriptItem,
   type TranscriptToolMedia,
+  type TranscriptUserImage,
 } from '../transcriptModel';
 import {
   buildTranscriptRows,
@@ -408,6 +409,25 @@ const SENDER_HOME_FIELDS = [
   'remoteHostId',
 ] as const;
 
+function sameTranscriptImages(
+  a: readonly TranscriptUserImage[] | undefined,
+  b: readonly TranscriptUserImage[] | undefined,
+): boolean {
+  const imgsA = a ?? [];
+  const imgsB = b ?? [];
+  if (imgsA.length !== imgsB.length) return false;
+  return imgsA.every((ia, i) => {
+    const ib = imgsB[i]!;
+    return (
+      ia.url === ib.url &&
+      ia.name === ib.name &&
+      ia.mimeType === ib.mimeType &&
+      ia.size === ib.size &&
+      ia.sha256 === ib.sha256
+    );
+  });
+}
+
 function sameSenderHome(a: MessageSenderHome | undefined, b: MessageSenderHome | undefined): boolean {
   return a === b || (!!a && !!b && SENDER_HOME_FIELDS.every((field) => a[field] === b[field]));
 }
@@ -670,8 +690,30 @@ export const TranscriptItemRow = memo(
     }
     if (item.kind === 'ask_user') {
       return (
-        <div data-transcript-key={item.key}>
-          <TranscriptAskUserCard classification={item.classification} />
+        <div
+          className="nara-tcard-anchor"
+          data-transcript-key={item.key}
+          data-message-client-id={item.answerClientId}
+        >
+          <TranscriptAskUserCard
+            classification={item.classification}
+            attachments={
+              item.images && (
+                <UserMessageAttachments
+                  images={item.images}
+                  executorId={executorId}
+                  executorOnline={executorOnline}
+                  workingDir={workingDir}
+                  projectDir={projectDir}
+                  sessionId={sessionId}
+                  remoteHostId={remoteHostId}
+                  cacheScope={item.key}
+                  visible={visible}
+                  onPreviewImage={onPreviewImage}
+                />
+              )
+            }
+          />
         </div>
       );
     }
@@ -828,6 +870,8 @@ export const TranscriptItemRow = memo(
     if (a.kind === 'ask_user' && b.kind === 'ask_user') {
       if (
         a.requestId !== b.requestId ||
+        a.answerClientId !== b.answerClientId ||
+        !sameTranscriptImages(a.images, b.images) ||
         a.classification.kind !== b.classification.kind ||
         a.classification.withdrawalReason !== b.classification.withdrawalReason ||
         a.classification.items.length !== b.classification.items.length
@@ -860,22 +904,7 @@ export const TranscriptItemRow = memo(
       ) {
         return false;
       }
-      const imgsA = a.images ?? [];
-      const imgsB = b.images ?? [];
-      if (imgsA.length !== imgsB.length) return false;
-      for (let i = 0; i < imgsA.length; i += 1) {
-        const ia = imgsA[i]!;
-        const ib = imgsB[i]!;
-        if (
-          ia.url !== ib.url ||
-          ia.name !== ib.name ||
-          ia.mimeType !== ib.mimeType ||
-          ia.size !== ib.size ||
-          ia.sha256 !== ib.sha256
-        ) {
-          return false;
-        }
-      }
+      if (!sameTranscriptImages(a.images, b.images)) return false;
       const filesA = a.files ?? [];
       const filesB = b.files ?? [];
       if (filesA.length !== filesB.length) return false;
