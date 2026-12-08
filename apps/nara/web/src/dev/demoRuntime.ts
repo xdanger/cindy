@@ -116,6 +116,12 @@ import {
   buildDemoQueueMessages,
   buildDemoQueueProjection,
 } from './demoQueue';
+import {
+  DEMO_FAILED_ATTEMPTS_SESSION_ID,
+  DEMO_PLUGIN_ROWS_SESSION_ID,
+  buildDemoFailedAttemptsMessages,
+  buildDemoPluginRowsMessages,
+} from './demoPluginRows';
 import { readDemoProviderUsage, readDemoUsageOverview } from './demoProviderUsage';
 import type { RichCallRequest, RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import { DEMO_RICH_ANSWER } from './demoRichAnswer';
@@ -1602,6 +1608,68 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
     pendingInteractions: [],
     messages: buildDemoQueueMessages(now),
     inputProjection: buildDemoQueueProjection(now),
+  });
+
+  addRecord({
+    thread: {
+      id: `runner-studio::${DEMO_PLUGIN_ROWS_SESSION_ID}`,
+      sessionId: DEMO_PLUGIN_ROWS_SESSION_ID,
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Plugin video, weather card and kanban',
+      preview: '视频和方形封面都做好了，下面是天气卡片和看板。',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 20 * 60 * 1000,
+      updatedAt: now - 16 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: buildDemoPluginRowsMessages(now),
+  });
+
+  addRecord({
+    thread: {
+      id: `runner-studio::${DEMO_FAILED_ATTEMPTS_SESSION_ID}`,
+      sessionId: DEMO_FAILED_ATTEMPTS_SESSION_ID,
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Release checklist after stream retries',
+      preview: '发布注意事项：迁移、灰度、值班。',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 10 * 60 * 1000,
+      updatedAt: now - 8 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: buildDemoFailedAttemptsMessages(now),
   });
 
   // 9. Archived thread

@@ -6,6 +6,8 @@ import {
   sideChatHistoryBoundary,
 } from '../sideChatHistory';
 import { createDemoRuntime, parseDemoScenario } from './demoRuntime';
+import { buildTranscriptItems } from '../transcriptModel';
+import { buildTranscriptRows } from '../turnFold';
 
 describe('demoRuntime', () => {
   it('parses ?demo query scenarios and ignores falsy values', () => {
@@ -104,5 +106,20 @@ describe('demoRuntime', () => {
     const visible = historyAfterBoundary(unwrapMessages(page.messages), boundary);
     expect(visible.reachedBoundary).toBe(true);
     expect(visible.messages.map((m) => m.id)).toEqual(['m-side-1', 'm-side-2', 'm-side-3', 'm-side-4']);
+  });
+
+  it('seeds plugin rows, MCP App cards and failed attempts', async () => {
+    const rt = createDemoRuntime('default');
+    await rt.bootstrap();
+    const plugin = buildTranscriptItems(unwrapMessages(await rt.getThreadMessages('runner-studio::sess-plugin-rows')));
+    expect(plugin.filter((item) => item.kind === 'mcp_app')).toHaveLength(2);
+    const verbs = plugin.flatMap((item) => (item.kind === 'activity' ? item.steps.map((step) => step.verb) : []));
+    expect(verbs).toEqual(expect.arrayContaining(['Seedance Video', 'Image Tools']));
+    const failed = buildTranscriptItems(unwrapMessages(await rt.getThreadMessages('runner-studio::sess-failed-attempts')));
+    expect(buildTranscriptRows(failed, false).map((row) => row.kind === 'work' ? 'work' : row.item.key)).toEqual([
+      'm-fa-user',
+      'work',
+      'm-fa-answer',
+    ]);
   });
 });

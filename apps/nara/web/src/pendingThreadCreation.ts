@@ -1,4 +1,5 @@
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
+import { parseMcpAppHistory, parseMcpAppRecord } from '@cindy/maker-shared/mcp-apps';
 import { stringifyPersistedUserContent, type NaraSerializedAttachment } from './attachments';
 import type { ModelSelectionState } from './modelPicker';
 import type { CreateThreadPayload, RawMessage, UnifiedThread } from './types';
@@ -213,6 +214,63 @@ export function replaceWithClosingPlanRow(
   return next;
 }
 
+function isFailedAttemptRow(message: RawMessage | undefined): boolean {
+  if (message?.role !== 'assistant') return false;
+  const meta = message.agentMeta;
+  return Boolean(meta && typeof meta === 'object' && (meta as Record<string, unknown>).failedSamplingAttempt);
+}
+
+function replaceWithFailedAttemptRow(
+  prev: readonly RawMessage[],
+  incoming: RawMessage,
+): RawMessage[] | null {
+  if (!incoming.id || !isFailedAttemptRow(incoming)) return null;
+  const heldIdx = prev.findIndex((m) => m.id === incoming.id);
+  const held = prev[heldIdx];
+  if (held?.role !== 'assistant' || isFailedAttemptRow(held)) return null;
+  const next = [...prev];
+  next[heldIdx] = { ...held, ...incoming, agentMeta: { ...(held.agentMeta ?? {}), ...(incoming.agentMeta ?? {}) } };
+  return next;
+}
+
+function mcpAppProgress(message: RawMessage | undefined): number {
+  if (message?.role !== 'assistant') return 0;
+  const meta = message.agentMeta;
+  if (!meta || typeof meta !== 'object' || (meta as Record<string, unknown>).mcpApp !== true) return 0;
+  let content: unknown = message.content;
+  if (typeof content === 'string') {
+    try {
+      content = JSON.parse(content);
+    } catch {
+      return 0;
+    }
+  }
+  const record = parseMcpAppRecord(content);
+  if (record) return record.result || record.cancelled ? 2 : 1;
+  return parseMcpAppHistory(content) ? 2 : 0;
+}
+
+function replaceWithMcpAppResultRow(prev: readonly RawMessage[], incoming: RawMessage): RawMessage[] | null {
+  const progress = mcpAppProgress(incoming);
+  if (!incoming.id || progress === 0) return null;
+  const heldIdx = prev.findIndex((m) => m.id === incoming.id);
+  const held = prev[heldIdx];
+  if (held?.role !== 'assistant') return null;
+  if (progress < mcpAppProgress(held)) return null;
+  if (JSON.stringify(held.content) === JSON.stringify(incoming.content)) return null;
+  const next = [...prev];
+  next[heldIdx] = { ...held, ...incoming };
+  return next;
+}
+
+export function replaceWithSettledRow(prev: readonly RawMessage[], incoming: RawMessage): RawMessage[] | null {
+  return (
+    replaceWithClosingPlanRow(prev, incoming) ??
+    replaceWithFailedAttemptRow(prev, incoming) ??
+    replaceWithMcpAppResultRow(prev, incoming)
+  );
+}
+
 /**
  * Merges a pushed authoritative message into the current transcript, replacing any
  * optimistic placeholder that shares the same `clientId` (optimistic items lack `id`).
@@ -223,7 +281,7 @@ export function upsertPushedMessage(
   incoming: RawMessage,
 ): RawMessage[] {
   if (incoming.id && prev.some((m) => m.id === incoming.id)) {
-    return replaceWithClosingPlanRow(prev, incoming) ?? (prev as RawMessage[]);
+    return replaceWithSettledRow(prev, incoming) ?? (prev as RawMessage[]);
   }
   if (incoming.clientId) {
     const idx = prev.findIndex((m) => m.clientId === incoming.clientId);

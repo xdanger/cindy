@@ -13,6 +13,7 @@ import {
   isPendingCreationConfirmedByMessage,
   mergeMessagesWithPendingCreation,
   mergeThreadsWithPendingCreations,
+  replaceWithSettledRow,
   upsertPushedMessage,
   type PendingThreadCreation,
 } from './pendingThreadCreation';
@@ -199,4 +200,104 @@ describe('pendingThreadCreation helpers', () => {
     // An ordinary repeat may be older than the row a history read already brought in.
     expect(upsertPushedMessage(sealed, plan())).toBe(sealed);
   });
+
+  it('applies a failed-attempt settlement to a reply already shown, and never takes it back', () => {
+    const reply: RawMessage = {
+      id: 'm1',
+      clientId: 'c1',
+      role: 'assistant',
+      content: 'Half an answer',
+      agentMeta: { turnCostUsd: 0.1 },
+    };
+    const marker = { threadId: 't', turnId: 'turn', attempt: 1, itemId: 'i1' };
+    const settled = upsertPushedMessage([reply], {
+      ...reply,
+      agentMeta: { failedSamplingAttempt: marker, turnCompleted: false },
+    });
+    expect(settled[0]!.agentMeta).toEqual({ turnCostUsd: 0.1, failedSamplingAttempt: marker, turnCompleted: false });
+    expect(upsertPushedMessage(settled, reply)).toBe(settled);
+    expect(upsertPushedMessage(settled, { ...settled[0]! })).toBe(settled);
+  });
+
+  it('applies an MCP App result to the card already shown, and keeps it over an older repeat', () => {
+    const record = {
+      version: 1,
+      serverId: 's',
+      serverRevision: 'r',
+      resourceUri: 'ui://x/card',
+      tool: { name: 'show', inputSchema: { type: 'object' } },
+      arguments: {},
+    };
+    const pending: RawMessage = {
+      id: 'm1',
+      clientId: 'c1',
+      role: 'assistant',
+      content: JSON.stringify({ mcpApp: record }),
+      agentMeta: { mcpApp: true },
+    };
+    const done: RawMessage = {
+      ...pending,
+      content: JSON.stringify({ mcpApp: { ...record, result: { content: [{ type: 'text', text: 'Sunny' }] } } }),
+    };
+    const updated = upsertPushedMessage([pending], done);
+    expect(updated[0]!.content).toBe(done.content);
+    expect(upsertPushedMessage(updated, pending)).toBe(updated);
+    expect(upsertPushedMessage(updated, done)).toBe(updated);
+  });
+
+  it('applies a projected MCP App result to the card already shown', () => {
+    const card = (text: string): RawMessage => ({
+      id: 'm2',
+      clientId: 'c2',
+      role: 'assistant',
+      content: JSON.stringify({ mcpAppHistory: { version: 1, title: 'Weather', text } }),
+      agentMeta: { mcpApp: true },
+    });
+    const updated = upsertPushedMessage([card('')], card('Sunny'));
+    expect(updated[0]!.content).toBe(card('Sunny').content);
+    expect(upsertPushedMessage(updated, card('Sunny'))).toBe(updated);
+    expect(upsertPushedMessage(updated, card(''))[0]!.content).toBe(card('').content);
+  });
+
+  it('never lets a settlement push replace a folded history group that shares its id', () => {
+    const group: RawMessage = { id: 'm3', role: 'nara_history_work', content: { kind: 'history_work' } };
+    const settled: RawMessage = {
+      id: 'm3',
+      clientId: 'c3',
+      role: 'assistant',
+      content: JSON.stringify({ mcpAppHistory: { version: 1, title: 'Weather', text: 'Sunny' } }),
+      agentMeta: { mcpApp: true, failedSamplingAttempt: { attempt: 1 } },
+    };
+    const prev = [group];
+    expect(upsertPushedMessage(prev, settled)).toBe(prev);
+  });
+
+  it('follows an MCP App card the host rewrites with newer results', () => {
+    const card = (text: string): RawMessage => ({
+      id: 'm4',
+      clientId: 'c4',
+      role: 'assistant',
+      content: JSON.stringify({ mcpAppHistory: { version: 1, title: 'PR', text } }),
+      agentMeta: { mcpApp: true },
+    });
+    let held = [card('Processing')];
+    for (const text of ['https://github.com/a/b/pull/1', 'https://github.com/a/b/pull/2', 'Saved']) {
+      held = upsertPushedMessage(held, card(text));
+      expect(held[0]!.content).toBe(card(text).content);
+    }
+  });
+
+  it('lets a pushed MCP App card version win over the read it raced', () => {
+    const card = (text: string): RawMessage => ({
+      id: 'm5',
+      clientId: 'c5',
+      role: 'assistant',
+      content: JSON.stringify({ mcpAppHistory: { version: 1, title: 'PR', text } }),
+      agentMeta: { mcpApp: true },
+    });
+    expect(replaceWithSettledRow([card('Processing')], card('Saved'))?.[0]!.content).toBe(card('Saved').content);
+    expect(replaceWithSettledRow([card('Saved')], card(''))?.[0]!.content).toBe(card('').content);
+  });
+
 });
+

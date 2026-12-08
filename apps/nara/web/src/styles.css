@@ -7017,6 +7017,59 @@ a.nara-pr-pop-check:focus-visible {
   color: var(--nara-fg-secondary);
 }
 
+.nara-mcp-app .nara-tcard-header {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.nara-mcp-app-name {
+  color: var(--nara-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-mcp-app-source {
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.nara-mcp-app-source.is-warning {
+  color: var(--nara-amber);
+}
+
+.nara-mcp-app-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.71875rem;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-mcp-app-text {
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: var(--nara-fg-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.nara-msg-failed-attempt {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-msg-assistant.is-failed-attempt {
+  color: var(--nara-fg-secondary);
+}
+
 .nara-tcard-plan {
   padding: 10px 12px;
   border-radius: 9px;
