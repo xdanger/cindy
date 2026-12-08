@@ -635,6 +635,7 @@ const zhCN: MessageCatalog = {
   'usage.pool.used': '{n} 个已用完',
   'usage.pool.nextReset': '最早重置',
   'usage.pool.average': '平均',
+  'usage.pool.weighted': '按套餐容量加权',
   'usage.history.title': '近 30 天',
   'usage.history.valueNote': '按 API 价格折算',
   'usage.history.today': '今天',

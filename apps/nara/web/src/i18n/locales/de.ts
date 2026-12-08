@@ -694,6 +694,7 @@ const de: MessageCatalog = {
   'usage.pool.used': '{n} aufgebraucht',
   'usage.pool.nextReset': 'erste Zurücksetzung',
   'usage.pool.average': 'Durchschnitt',
+  'usage.pool.weighted': 'Nach Tarifgröße gewichtet',
   'usage.history.title': 'Letzte 30 Tage',
   'usage.history.valueNote': 'Zu API-Preisen',
   'usage.history.today': 'Heute',

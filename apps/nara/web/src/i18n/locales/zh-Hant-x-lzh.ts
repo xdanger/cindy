@@ -694,6 +694,7 @@ const zhHantLzh: MessageCatalog = {
   'usage.pool.used': '{n} 已盡',
   'usage.pool.nextReset': '最早重置',
   'usage.pool.average': '平均',
+  'usage.pool.weighted': '依其量之大小權衡',
   'usage.history.title': '近三十日',
   'usage.history.valueNote': '依 API 價折',
   'usage.history.today': '今日',
