@@ -9444,7 +9444,7 @@ export function App() {
                 const sameSession = () =>
                   authScopeKeyRef.current === scopeAtSend &&
                   authSessionGenRef.current === sessionGenAtSend;
-                const cancelRetryTracking =
+                const retryTracking =
                   mutation.action === 'retry'
                     ? unsentRetryTracker.begin(targetId, mutation, () => {
                         if (
@@ -9469,14 +9469,15 @@ export function App() {
                 try {
                   proj = await api.mutateUnsentInput(targetId, mutation);
                 } catch (err) {
-                  if (!isUncertainDeliveryError(err)) cancelRetryTracking?.();
+                  if (!isUncertainDeliveryError(err)) retryTracking?.cancel();
                   throw err;
                 }
                 applyInputProjection(targetId, proj);
-                unsentRetryTracker.settle(targetId, proj, (clientId) =>
-                  activeThreadIdRef.current === targetId &&
-                  messagesRef.current.some((m) => Boolean(m.id) && m.clientId === clientId),
-                );
+                if (proj && !proj.unsentInputs?.some((entry) => entry.item.clientId === mutation.clientId)) {
+                  retryTracking?.confirm();
+                } else {
+                  retryTracking?.cancel();
+                }
               }}
               onWithdrawQueuedInput={async (targetId, clientId, opts) => {
                 const res = await api.withdrawQueuedInput(targetId, clientId, opts);

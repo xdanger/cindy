@@ -6687,6 +6687,7 @@ export class BrowserNaraRuntime {
       };
       const cancelKey = `${createdThread.threadId}::${queued.clientId}`;
       const untrackPending = this.trackPendingEnqueue(createdThread.threadId, queued.clientId);
+      const enqueueScopeGen = this.scopeGeneration;
       try {
         const enqueued = normalizeInputProjection(
           await this.controller.invoke(
@@ -6696,7 +6697,10 @@ export class BrowserNaraRuntime {
             invokeOpts,
           ),
         );
-        if (enqueued?.unsentInputs?.some((entry) => entry.item.clientId === queued.clientId)) {
+        if (
+          this.scopeGeneration === enqueueScopeGen &&
+          enqueued?.unsentInputs?.some((entry) => entry.item.clientId === queued.clientId)
+        ) {
           const snap = this.liveThreads.applyInputProjection(createdThread.threadId, enqueued);
           if (snap) this.emit({ type: 'thread-live-state', data: snap });
         }

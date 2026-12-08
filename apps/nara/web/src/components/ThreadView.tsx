@@ -3916,7 +3916,12 @@ export function ThreadView({
     const stillRetained = inputProjection.unsentInputs?.some(
       (entry) => entry.item.clientId === pending.clientId && entry.generation === pending.generation,
     );
-    if (stillRetained) return;
+    if (
+      stillRetained ||
+      inputProjection.queueInteractionLocks?.includes(`unsent-retry:${pending.generation}`)
+    ) {
+      return;
+    }
     const next = { ...unsentActionsRef.current };
     delete next[activeThread.id];
     unsentActionsRef.current = next;

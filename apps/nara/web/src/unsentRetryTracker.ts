@@ -15,25 +15,33 @@ export function isUnsentRetryConfirmed(
   if (!projection || projection.queueInteractionLocks?.includes(`unsent-retry:${retry.generation}`)) {
     return false;
   }
-  if (
+  return (
     projection.pendingQueue.some((item) => item.clientId === retry.clientId) ||
-    projection.steeringQueueClientIds?.includes(retry.clientId)
-  ) {
-    return true;
-  }
-  const entry = projection.unsentInputs?.find((candidate) => candidate.item.clientId === retry.clientId);
-  return Boolean(entry && entry.generation !== retry.generation);
+    Boolean(projection.steeringQueueClientIds?.includes(retry.clientId))
+  );
 }
 
 export function createUnsentRetryTracker() {
   const retries = new Map<string, RetryTarget & { threadId: string; onConfirmed: () => void }>();
   return {
-    begin(threadId: string, retry: RetryTarget, onConfirmed: () => void): () => void {
+    begin(
+      threadId: string,
+      retry: RetryTarget,
+      onConfirmed: () => void,
+    ): { cancel: () => void; confirm: () => void } {
       const key = `${threadId}\u0000${retry.clientId}`;
       const entry = { threadId, ...retry, onConfirmed };
       retries.set(key, entry);
-      return () => {
-        if (retries.get(key) === entry) retries.delete(key);
+      const release = () => {
+        if (retries.get(key) !== entry) return false;
+        retries.delete(key);
+        return true;
+      };
+      return {
+        cancel: () => void release(),
+        confirm: () => {
+          if (release()) onConfirmed();
+        },
       };
     },
     settle(

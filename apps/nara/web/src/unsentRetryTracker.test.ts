@@ -14,11 +14,11 @@ describe('isUnsentRetryConfirmed', () => {
     expect(isUnsentRetryConfirmed({ pendingQueue: [] }, retry, false)).toBe(false);
   });
 
-  it('confirms once the input is queued, steering, delivered or failed again under a new generation', () => {
+  it('confirms once the input is queued, steering or delivered, not from a newer unsent generation', () => {
     expect(isUnsentRetryConfirmed({ pendingQueue: [{ clientId: 'u-1', text: 'lost' }] }, retry, false)).toBe(true);
     expect(isUnsentRetryConfirmed({ pendingQueue: [], steeringQueueClientIds: ['u-1'] }, retry, false)).toBe(true);
     expect(isUnsentRetryConfirmed(null, retry, true)).toBe(true);
-    expect(isUnsentRetryConfirmed(retained('gen-2'), retry, false)).toBe(true);
+    expect(isUnsentRetryConfirmed(retained('gen-2'), retry, false)).toBe(false);
   });
 });
 
@@ -46,11 +46,14 @@ describe('createUnsentRetryTracker', () => {
     const tracker = createUnsentRetryTracker();
     const first = vi.fn();
     const second = vi.fn();
-    const cancelFirst = tracker.begin('t-1', retry, first);
+    const firstAttempt = tracker.begin('t-1', retry, first);
     tracker.begin('t-1', retry, second);
-    cancelFirst();
-    const cancelSecond = tracker.begin('t-2', retry, vi.fn());
-    cancelSecond();
+    firstAttempt.cancel();
+    firstAttempt.confirm();
+    const other = vi.fn();
+    tracker.begin('t-2', retry, other).cancel();
+    tracker.settle('t-2', { pendingQueue: [{ clientId: 'u-1', text: 'lost' }] }, () => false);
+    expect(other).not.toHaveBeenCalled();
     tracker.settle('t-1', { pendingQueue: [{ clientId: 'u-1', text: 'lost' }] }, () => false);
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledTimes(1);

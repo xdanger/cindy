@@ -739,4 +739,31 @@ describe('ThreadView unsent inputs', () => {
     await flushMicrotasks();
     expect(container.textContent).toContain('RPC timed out');
   });
+
+  it('keeps unsent actions locked while the computer is still saving a retry', async () => {
+    const onMutateUnsentInput = vi.fn(() => new Promise<void>(() => undefined));
+    const twoRows = projection({
+      unsentInputs: [
+        { generation: 'gen-1', receivedAt: T0 + 2_000, item: { clientId: 'u-1', text: 'lost follow-up' } },
+        { generation: 'gen-x', receivedAt: T0 + 2_500, item: { clientId: 'u-2', text: 'second' } },
+      ],
+    });
+    renderView({ onMutateUnsentInput, inputProjection: twoRows });
+    await flushMicrotasks();
+    await act(async () => {
+      button('Retry')!.click();
+    });
+    renderView({
+      onMutateUnsentInput,
+      inputProjection: projection({
+        unsentInputs: [{ generation: 'gen-x', receivedAt: T0 + 2_500, item: { clientId: 'u-2', text: 'second' } }],
+        pendingQueue: [{ clientId: 'u-1', text: 'lost follow-up' }],
+        queueInteractionLocks: ['unsent-retry:gen-1'],
+      }),
+    });
+    await flushMicrotasks();
+    expect(
+      container.querySelector<HTMLButtonElement>('[data-unsent-client-id="u-2"] button[aria-label="Delete"]')!.disabled,
+    ).toBe(true);
+  });
 });
