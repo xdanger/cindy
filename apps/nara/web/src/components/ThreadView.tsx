@@ -3917,6 +3917,13 @@ export function ThreadView({
     if (!el || prRowCount === 0 || !isChatTabActiveRef.current || locatingHashTargetRef.current) return;
     if (nearBottomRef.current) setScrollTopProgrammatically(el, el.scrollHeight);
   }, [prRowCount, setScrollTopProgrammatically]);
+  const trailingTurnRow = recoveryLabel ? 'retrying' : inTurn && !hasTrailingRunningActivity ? 'pulse' : null;
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !isChatTabActive || locatingHashTargetRef.current) return;
+    if (anchoredMessagesRef.current === messagesRef.current) return;
+    if (nearBottomRef.current) setScrollTopProgrammatically(el, el.scrollHeight);
+  }, [trailingTurnRow, isChatTabActive, setScrollTopProgrammatically]);
   // Which work folds the viewer has opened. Fold keys are unique across threads.
   const [expandedWorkKeys, setExpandedWorkKeys] = useState<ReadonlySet<string>>(() => new Set());
   const toggleWorkFold = useCallback((key: string) => {
@@ -5013,14 +5020,13 @@ export function ThreadView({
                 )
               )}
 
-              {recoveryLabel ? (
-                <div className="nara-turn-pulse is-retrying" role="status" title={recoveryLabel}>
+              {trailingTurnRow === 'retrying' ? (
+                <div className="nara-turn-pulse is-retrying" role="status" title={recoveryLabel ?? undefined}>
                   <RefreshCw size={11} className="nara-turn-pulse-icon" aria-hidden="true" />
                   <span className="nara-turn-pulse-label">{recoveryLabel}</span>
                 </div>
               ) : (
-                inTurn &&
-                !hasTrailingRunningActivity && (
+                trailingTurnRow === 'pulse' && (
                   <div className="nara-turn-pulse" aria-label={t('thread.runningLabel')}>
                     <span className="nara-turn-pulse-dot" />
                   </div>
