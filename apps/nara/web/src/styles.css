@@ -5444,6 +5444,19 @@ a.nara-pr-pop-check:focus-visible {
   animation: nara-hash-target-flash 1.6s ease-out;
 }
 
+.nara-tcard-anchor.is-hash-target > .nara-tcard {
+  animation: nara-hash-target-ring 1.6s ease-out;
+}
+
+@keyframes nara-hash-target-ring {
+  0% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--nara-blue) 22%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+
 @keyframes nara-hash-target-flash {
   0% {
     background: color-mix(in srgb, var(--nara-blue) 14%, transparent);
@@ -6887,7 +6900,12 @@ a.nara-pr-pop-check:focus-visible {
   color: var(--nara-fg);
 }
 
-.nara-tcard-answer-chip svg {
+.nara-tcard-answer-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nara-tcard-answer-chip > svg {
   color: var(--nara-green);
   flex-shrink: 0;
 }
@@ -17026,7 +17044,8 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   .nara-toast,
   .nara-msg-user-row.is-hash-target,
   .nara-msg-agent.is-hash-target,
-  .nara-msg-assistant.is-hash-target {
+  .nara-msg-assistant.is-hash-target,
+  .nara-tcard-anchor.is-hash-target > .nara-tcard {
     animation: none;
   }
 

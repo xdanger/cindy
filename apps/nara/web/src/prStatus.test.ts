@@ -283,4 +283,34 @@ describe('derivePrSignal', () => {
     expect(signal([...base, ...bash('t1', 'gh pr create --fill')])).not.toBe(quiet);
     expect(signal([...base, ...bash('t1', 'glab mr create')])).not.toBe(quiet);
   });
+
+  it.each([
+    ['answer', 'Which PR?', 'https://github.com/acme/app/pull/12'],
+    ['question', 'Merge https://github.com/acme/app/pull/12?', 'Yes'],
+  ])('changes when an answered question carries a request link in its %s', (_part, question, answer) => {
+    const quiet = signal(base);
+    expect(
+      signal([
+        ...base,
+        {
+          id: 'ask',
+          role: 'ask_user',
+          content: {
+            requestId: 'async-question:q:0',
+            questions: [{ id: 'q1', question }],
+            status: 'answered',
+            answers: { q1: answer },
+          },
+          createdAt: 3,
+        },
+        {
+          id: 'reply',
+          clientId: 'question-reply:answered:async-question:q:0:d',
+          role: 'user',
+          content: `${question}\n${answer}`,
+          createdAt: 4,
+        },
+      ]),
+    ).not.toBe(quiet);
+  });
 });

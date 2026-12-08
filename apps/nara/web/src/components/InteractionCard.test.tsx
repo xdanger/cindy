@@ -292,6 +292,33 @@ describe('InteractionCard and transcript history cards', () => {
     });
   });
 
+  it('renders links in questions, selected options, and free-text answers of TranscriptAskUserCard as anchors', () => {
+    const classification = classifyAskUserCard({
+      status: 'answered',
+      questions: [
+        {
+          id: 'q1',
+          question: 'Merge https://github.com/acme/app/pull/1?',
+          options: [{ label: 'https://github.com/acme/app/pull/2 (Recommended)' }],
+        },
+        { id: 'q2', question: 'Notes?' },
+      ],
+      answers: {
+        q1: 'https://github.com/acme/app/pull/2 (Recommended)',
+        q2: 'Use https://github.com/acme/app/pull/12 and [docs](https://example.com/docs)',
+      },
+    });
+    renderNode(<TranscriptAskUserCard classification={classification} />);
+    const hrefs = [...container.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+    expect(hrefs).toEqual([
+      'https://github.com/acme/app/pull/1',
+      'https://github.com/acme/app/pull/2',
+      'https://github.com/acme/app/pull/12',
+      'https://example.com/docs',
+    ]);
+    expect(container.textContent).not.toContain('(Recommended)');
+  });
+
   it('renders TranscriptAskUserCard and TranscriptPlanReviewCard cleanly without JSON', () => {
     const classification = classifyAskUserCard({
       status: 'answered',

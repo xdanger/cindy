@@ -533,6 +533,50 @@ describe('ThreadView older history recovery and lazy work-details expansion', ()
   // - Coverage gap: Existing `ThreadView` tests did not exercise `#msg=` repeat jumps or cross-thread `#msg=` URL guards.
   // - Minimal failing input: Clicking `/threads/dev-1/sess-1#msg=c-m-1` twice, then navigating to `/threads/dev-1/sess-2#msg=c-other` while `sess-1` is still mounted.
   // - Tier: unit
+  it('flashes the moved question card when a #msg= link targets its hidden reply', () => {
+    const replyClientId = 'question-reply:answered:async-question:a:0:d';
+    const prevHref = window.location.pathname + window.location.search + window.location.hash;
+    window.history.replaceState(null, '', `/threads/dev-1/sess-1#msg=${encodeURIComponent(replyClientId)}`);
+    const prevScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = vi.fn();
+    try {
+      const { container } = mountThreadView({
+        messages: [
+          { id: 'u-1', clientId: 'c-u-1', role: 'user', content: 'Plan the release', createdAt: 1_000 },
+          {
+            id: 'ask-1',
+            role: 'ask_user',
+            createdAt: 1_100,
+            content: {
+              requestId: 'async-question:a:0',
+              questions: [{ id: 'q1', question: 'Ship it?' }],
+              status: 'answered',
+              answers: { q1: 'Yes, see https://github.com/acme/app/pull/12' },
+            },
+          },
+          makeAssistant('m-1', 'Here is the proposal.', 1_200),
+          {
+            id: 'reply-1',
+            clientId: replyClientId,
+            role: 'user',
+            content: 'Ship it?\nYes, see https://github.com/acme/app/pull/12',
+            createdAt: 1_300,
+          },
+        ],
+      });
+      const target = container.querySelector<HTMLElement>(
+        `[data-message-client-id="${replyClientId}"]`,
+      );
+      expect(target?.classList.contains('nara-tcard-anchor')).toBe(true);
+      expect(target?.classList.contains('is-hash-target')).toBe(true);
+      expect(target?.querySelector('a')?.getAttribute('href')).toBe('https://github.com/acme/app/pull/12');
+      expect(container.querySelector('.nara-msg-user-row[data-message-client-id^="question-reply:"]')).toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = prevScrollIntoView;
+      window.history.replaceState(null, '', prevHref);
+    }
+  });
+
   it('re-scrolls on repeat #msg= jumps and skips anchor pagination when URL targets another thread', async () => {
     const prevHref = window.location.pathname + window.location.search + window.location.hash;
     window.history.replaceState(null, '', '/threads/dev-1/sess-1#msg=c-m-1');
