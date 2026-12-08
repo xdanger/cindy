@@ -208,6 +208,8 @@ const ko: MessageCatalog = {
   'thread.modelSwitchCurrent': '현재: {model}',
   'thread.modelSwitchTarget': '변경 대상: {model}',
   'thread.modelSwitchContextWindowConfirm': '더 작은 컨텍스트 창으로 전환하려면 호스트 기기에서 확인해야 합니다.',
+  'thread.companionModelRequired': '이 채팅에 사용 가능한 모델을 선택하거나, 주 컴퓨터의 설정 → 모델 제공자 → 스마트 라우팅에서 동반자의 모델을 설정한 뒤 원래 메시지를 다시 시도하세요.',
+  'thread.companionModelChoose': '모델과 제공자를 선택하세요',
   'codeBlock.copy': '복사',
   'codeBlock.copied': '복사됨',
   'filePreview.loadFailed': '이 파일을 열 수 없습니다',

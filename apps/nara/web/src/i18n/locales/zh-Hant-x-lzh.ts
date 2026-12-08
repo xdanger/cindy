@@ -208,6 +208,8 @@ const zhHantLzh: MessageCatalog = {
   'thread.modelSwitchCurrent': '今：{model}',
   'thread.modelSwitchTarget': '次：{model}',
   'thread.modelSwitchContextWindowConfirm': '欲換至上下文視窗較小之模型，須於宿主之機確認。',
+  'thread.companionModelRequired': '請為此言談擇可用模型，或於主力電腦「規制 → 模型供方 → 智能路由 → 同伴之模型」設定後，重試原訊息。',
+  'thread.companionModelChoose': '請選擇模型與供方',
   'codeBlock.copy': '錄之',
   'codeBlock.copied': '已錄',
   'filePreview.loadFailed': '此卷未能啟',

@@ -208,6 +208,8 @@ const ja: MessageCatalog = {
   'thread.modelSwitchCurrent': '現在：{model}',
   'thread.modelSwitchTarget': '切り替え先：{model}',
   'thread.modelSwitchContextWindowConfirm': 'より小さいコンテキストウィンドウへの切り替えは、ホストデバイス側での確認が必要です。',
+  'thread.companionModelRequired': 'このチャットで利用できるモデルを選ぶか、メインのコンピューターで「設定 → モデルプロバイダー → スマートルーティング」から仲間のモデルを設定し、元のメッセージを再試行してください。',
+  'thread.companionModelChoose': 'モデルとプロバイダーを選択',
   'codeBlock.copy': 'コピー',
   'codeBlock.copied': 'コピーしました',
   'filePreview.loadFailed': 'このファイルを開けませんでした',

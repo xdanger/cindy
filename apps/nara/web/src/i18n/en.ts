@@ -206,6 +206,8 @@ export const en = {
   'thread.modelSwitchCurrent': 'Current: {model}',
   'thread.modelSwitchTarget': 'Next: {model}',
   'thread.modelSwitchContextWindowConfirm': 'Switching to a smaller context window requires confirmation on the host device.',
+  'thread.companionModelRequired': 'Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.',
+  'thread.companionModelChoose': 'Select a model and provider',
   'composer.attach': 'Attach images or files',
   'composer.attachRemove': 'Remove {name}',
   'composer.attachRetry': 'Retry upload',

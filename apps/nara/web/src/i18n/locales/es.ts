@@ -208,6 +208,8 @@ const es: MessageCatalog = {
   'thread.modelSwitchCurrent': 'Actual: {model}',
   'thread.modelSwitchTarget': 'Siguiente: {model}',
   'thread.modelSwitchContextWindowConfirm': 'Cambiar a una ventana de contexto más pequeña requiere confirmación en el dispositivo anfitrión.',
+  'thread.companionModelRequired': 'Elige un modelo disponible para esta conversación o configura el modelo del amigo en Ajustes → Proveedores de modelos → Enrutamiento inteligente, en su ordenador principal. Después, reintenta el mensaje original.',
+  'thread.companionModelChoose': 'Selecciona modelo y proveedor',
   'codeBlock.copy': 'Copiar',
   'codeBlock.copied': 'Copiado',
   'filePreview.loadFailed': 'No se pudo abrir este archivo',

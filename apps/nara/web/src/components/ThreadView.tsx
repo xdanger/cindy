@@ -36,6 +36,7 @@ import {
   RefreshCw,
   RotateCcw,
   Square,
+  Sparkles,
   SquarePen,
   Terminal,
   Trash2,
@@ -193,6 +194,7 @@ import {
   type MarkdownComposerHandle,
 } from './MarkdownComposer';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
+import { isCompanionModelRequiredError } from '../companionModelRequired';
 import {
   RichAnswerHostProvider,
   claimRichAnswerSendId,
@@ -659,7 +661,7 @@ export const TranscriptItemRow = memo(
     if (item.kind === 'error') {
       return (
         <div className="nara-msg-error" data-transcript-key={item.key}>
-          {item.text}
+          {isCompanionModelRequiredError(item.text) ? t('thread.companionModelRequired') : item.text}
         </div>
       );
     }
@@ -2250,6 +2252,22 @@ export function ThreadView({
   );
   const modelCatalogRef = useRef(modelCatalog);
   modelCatalogRef.current = modelCatalog;
+
+  const renderCompanionModelChooser = () =>
+    canSwitchModel && modelCatalog.allItems.length > 0 && !hideComposerForInteraction ? (
+      <button
+        type="button"
+        className="nara-input-icon-btn"
+        title={t('thread.companionModelChoose')}
+        aria-label={t('thread.companionModelChoose')}
+        onClick={() => {
+          setPermissionPickerOpen(false);
+          setModelPickerOpen(true);
+        }}
+      >
+        <Sparkles size={13} />
+      </button>
+    ) : null;
 
   const committedModelRoute = useMemo<ThreadModelRoute>(
     () => ({
@@ -5137,9 +5155,14 @@ export function ThreadView({
             <div className="nara-msg-error nara-input-error-bar" role="alert">
               <span className="nara-input-error-text">
                 <AlertCircle size={14} className="nara-input-error-icon" />
-                <span>{inputProjection.error}</span>
+                <span>
+                  {isCompanionModelRequiredError(inputProjection.error)
+                    ? t('thread.companionModelRequired')
+                    : inputProjection.error}
+                </span>
               </span>
               <span className="nara-input-error-actions">
+                {isCompanionModelRequiredError(inputProjection.error) && renderCompanionModelChooser()}
                 {Boolean(inputProjection.errorRetryText) && onRetryInputError && acceptsInput && (
                   <button
                     type="button"
@@ -5454,8 +5477,18 @@ export function ThreadView({
             </div>
           )}
           {(sendError || attachments.notice) && (
-            <div className="nara-msg-error" style={{ marginBottom: hideComposerForInteraction ? 0 : 8 }}>
-              {sendError || attachments.notice}
+            <div
+              className={`nara-msg-error ${isCompanionModelRequiredError(sendError) ? 'nara-input-error-bar' : ''}`}
+              style={{ marginBottom: hideComposerForInteraction ? 0 : 8 }}
+            >
+              {isCompanionModelRequiredError(sendError) ? (
+                <>
+                  <span className="nara-input-error-text">{t('thread.companionModelRequired')}</span>
+                  <span className="nara-input-error-actions">{renderCompanionModelChooser()}</span>
+                </>
+              ) : (
+                sendError || attachments.notice
+              )}
             </div>
           )}
           {taskMoveFence && (

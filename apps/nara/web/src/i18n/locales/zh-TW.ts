@@ -208,6 +208,8 @@ const zhTW: MessageCatalog = {
   'thread.modelSwitchCurrent': '目前：{model}',
   'thread.modelSwitchTarget': '下一則：{model}',
   'thread.modelSwitchContextWindowConfirm': '切換至較小上下文視窗的模型需要在宿主裝置上確認。',
+  'thread.companionModelRequired': '為此對話選擇可用模型，或到主力電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」設定後重試原訊息。',
+  'thread.companionModelChoose': '請選擇模型與供應商',
   'codeBlock.copy': '複製',
   'codeBlock.copied': '已複製',
   'filePreview.loadFailed': '無法開啟此檔案',

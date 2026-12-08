@@ -208,6 +208,8 @@ const zhCN: MessageCatalog = {
   'thread.modelSwitchCurrent': '当前：{model}',
   'thread.modelSwitchTarget': '下一条：{model}',
   'thread.modelSwitchContextWindowConfirm': '切换到更小上下文窗口的模型需要在宿主设备上确认。',
+  'thread.companionModelRequired': '为此对话选择一个可用模型，或到主力电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」配置后重试原消息。',
+  'thread.companionModelChoose': '请选择模型和供应商',
   'composer.attach': '添加图片或文件',
   'composer.attachRemove': '移除 {name}',
   'composer.attachRetry': '重试上传',
