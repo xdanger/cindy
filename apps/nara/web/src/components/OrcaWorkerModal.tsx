@@ -26,6 +26,7 @@ import {
   isSubscriptionDirectModel,
   type Provider,
 } from '@cindy/model-providers';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
@@ -325,6 +326,13 @@ export function OrcaWorkerModal({
   }, [catalog.allItems, isSshLead, providersById, targetExecutorId, leadThread.executorId]);
 
   const effectiveRole = customRoleOpen ? customRoleInput.trim() : role.trim();
+  const unresolvedModel =
+    selectedModelKey !== '' && !modelChoices.some((choice) => choice.key === selectedModelKey);
+  const leadProjectMissing =
+    leadDirectoryAvailable &&
+    effectiveDirChoice.kind === 'lead' &&
+    Boolean(projectContext?.inherited.directory) &&
+    projectContext?.inherited.exists === false;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -398,7 +406,14 @@ export function OrcaWorkerModal({
     const trimmedTask = task.trim() || undefined;
     const explicitPermission =
       permissionChoice === 'default' ? undefined : permissionChoice;
-    if (executionUnreachable || (projectLookupPending && !remoteExecId)) return;
+    if (
+      executionUnreachable ||
+      unresolvedModel ||
+      leadProjectMissing ||
+      (projectLookupPending && !remoteExecId)
+    ) {
+      return;
+    }
 
     setSubmitting(true);
     let dirFields: OrcaWorkerDirectoryFields = {};
@@ -501,7 +516,11 @@ export function OrcaWorkerModal({
       key: 'lead',
       icon: <Folder size={15} aria-hidden="true" />,
       label: t('orca.workerDir.lead'),
-      sub: inheritedPath ? pathBasename(inheritedPath) : undefined,
+      sub: !inheritedPath
+        ? undefined
+        : projectContext.inherited.exists
+          ? pathBasename(inheritedPath)
+          : t('orca.workerDir.missing'),
       title: inheritedPath,
       selected: isChosen({ kind: 'lead' }),
       onPick: () => pickDirectory({ kind: 'lead' }),
@@ -524,7 +543,9 @@ export function OrcaWorkerModal({
     : null;
   const listedFolders =
     !remoteExecId && projectContext
-      ? projectContext.projects.filter((project) => project.path !== leadProjectPath)
+      ? projectContext.projects.filter(
+          (project) => project.path !== leadProjectPath && !isTeammateProjectPath(project.path),
+        )
       : [];
   if (
     effectiveDirChoice.kind === 'folder' &&
@@ -887,13 +908,18 @@ export function OrcaWorkerModal({
                   !effectiveRole ||
                   (!isEdit && executionUnreachable) ||
                 (!isEdit && projectLookupPending && !remoteExecId) ||
+                (!isEdit && (unresolvedModel || leadProjectMissing)) ||
                   (!isEdit &&
                     executionDeviceId !== leadThread.executorId &&
                     agent === 'acp' &&
                     !selectedModelKey)
                 }
               >
-                {!submitting && <Check size={14} />}
+                {!isEdit && (submitting || (projectLookupPending && !remoteExecId)) ? (
+                  <span className="nara-working-light" aria-hidden="true" />
+                ) : (
+                  !submitting && <Check size={14} />
+                )}
                 <span>{submitLabel}</span>
               </button>
             </div>

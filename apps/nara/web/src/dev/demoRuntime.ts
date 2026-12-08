@@ -4691,12 +4691,14 @@ export class DemoNaraRuntime {
   async getOrcaWorkerProjectContext(leadThreadId: string): Promise<OrcaWorkerProjectContext> {
     const lead = this.records.get(leadThreadId)?.thread;
     if (!lead) throw new Error('Thread not found');
-    const recordedDirectory = lead.workingDir ?? '/workspace/cindy';
+    const recordedDirectory = lead.workingDir ?? '';
     const state = this.demoProjectsOf(lead.executorId);
     return {
       recordedDirectory,
-      inherited: this.demoWorkerProjectInfo(lead.executorId, recordedDirectory),
-      dialogue: false,
+      inherited: recordedDirectory
+        ? this.demoWorkerProjectInfo(lead.executorId, recordedDirectory)
+        : { directory: '', baseRepo: null, exists: false },
+      dialogue: !recordedDirectory,
       projects: state.directories
         .filter((entry) => entry.path !== recordedDirectory)
         .map((entry) => ({

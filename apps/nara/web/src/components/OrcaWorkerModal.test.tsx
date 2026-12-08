@@ -74,15 +74,18 @@ const flush = async () => {
   }
 };
 
-function setup(support: OrcaWorkerProjectSupport | Promise<OrcaWorkerProjectSupport>) {
+function setup(
+  support: OrcaWorkerProjectSupport | Promise<OrcaWorkerProjectSupport>,
+  inherited = { directory: '/work/app', baseRepo: '/work/app', exists: true },
+) {
   vi.spyOn(api, 'listOrcaExecutionDevices').mockResolvedValue([
     { deviceId: 'dev-2', name: 'Linux box', platform: 'linux', supported: true },
     { deviceId: 'dev-3', name: 'Laptop', platform: 'darwin', supported: true },
   ]);
   vi.spyOn(api, 'readOrcaWorkerProjectSupport').mockReturnValue(Promise.resolve(support));
   const context = vi.spyOn(api, 'getOrcaWorkerProjectContext').mockResolvedValue({
-    recordedDirectory: '/work/app',
-    inherited: { directory: '/work/app', baseRepo: '/work/app', exists: true },
+    recordedDirectory: inherited.directory,
+    inherited,
     dialogue: false,
     projects: [{ path: '/work/docs', name: 'docs', missing: false }],
   });
@@ -217,6 +220,22 @@ describe('OrcaWorkerModal Worker directory', () => {
     await submit();
     expect(sentOptions(onCreateWorker)).toMatchObject({ workerDialogue: true });
     expect(sentOptions(onCreateWorker)).not.toHaveProperty('workingDir');
+  });
+
+  it('blocks inheriting a Lead project that no longer exists until another directory is chosen', async () => {
+    const { onCreateWorker } = setup(
+      { project: true, dialogue: true },
+      { directory: '/work/gone', baseRepo: null, exists: false },
+    );
+    await flush();
+    const submitButton = () => q<HTMLButtonElement>('.nara-orca-modal-footer button[type="submit"]')!;
+    expect(submitButton().disabled).toBe(true);
+    await click(dirChip());
+    expect(dirRow("Lead's project")?.textContent).toContain('Not found');
+    await click(dirRow('Chat'));
+    expect(submitButton().disabled).toBe(false);
+    await submit();
+    expect(sentOptions(onCreateWorker)).toMatchObject({ workerDialogue: true });
   });
 
   it('hides the dialogue choice when only the project capability is declared', async () => {
