@@ -8874,6 +8874,23 @@ a.nara-pr-pop-check:focus-visible {
   text-align: left;
 }
 
+.nara-md-file-link.is-pending .nara-md-file-link-icon {
+  animation: nara-settings-link-breathe 1.4s ease-in-out infinite;
+}
+
+@keyframes nara-settings-link-breathe {
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-md-file-link.is-pending .nara-md-file-link-icon {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
 .nara-tool-media {
   display: flex;
   flex-direction: column;
@@ -9598,6 +9615,15 @@ a.nara-pr-pop-check:focus-visible {
 .nara-src.is-wrap .nara-src-line {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.nara-src-line.is-target,
+.nara-src-line.is-target::before {
+  background: color-mix(in srgb, var(--nara-blue) 12%, var(--nara-fp-bg, var(--nara-surface)));
+}
+
+.nara-src-line.is-target::before {
+  color: var(--nara-blue);
 }
 
 .nara-src-line::before {
@@ -16692,6 +16718,76 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
 .nara-action-modal-err {
   font-size: 0.78125rem;
   color: var(--nara-red);
+}
+
+.nara-action-modal-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--nara-surface);
+  border: 1px solid var(--nara-border);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-action-modal-note-icon {
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.nara-action-modal-check {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  width: fit-content;
+  cursor: pointer;
+  user-select: none;
+  font-size: 0.8125rem;
+  color: var(--nara-fg);
+}
+
+.nara-action-modal-check input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.nara-action-modal-check:hover .nara-checkbox-box {
+  border-color: var(--nara-fg-secondary);
+}
+
+.nara-action-modal-check input:focus-visible + .nara-checkbox-box {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: 2px;
+}
+
+.nara-action-modal-footer.is-wrapping {
+  flex-wrap: wrap;
+}
+
+.nara-action-modal-footer.is-wrapping > button {
+  white-space: nowrap;
+}
+
+.nara-action-modal-swap {
+  display: inline-grid;
+}
+
+.nara-action-modal-swap > span {
+  grid-area: 1 / 1;
+  text-align: center;
+}
+
+.nara-action-modal-swap > span[data-hidden='true'] {
+  visibility: hidden;
 }
 
 .nara-action-modal-loading,

@@ -128,7 +128,11 @@ describe('ThreadView auto-continue wait', () => {
     vi.restoreAllMocks();
   });
 
-  function renderView(inputProjection: ThreadInputProjection, onCancelAutoContinue = vi.fn(async () => undefined)) {
+  function renderView(
+    inputProjection: ThreadInputProjection,
+    onCancelAutoContinue = vi.fn(async () => undefined),
+    onRetryInputError?: (confirmedRecoveryClientId: string | null) => Promise<void>,
+  ) {
     act(() => {
       root.render(
         <I18nProvider initialLocale="en">
@@ -149,6 +153,7 @@ describe('ThreadView auto-continue wait', () => {
             onSend={async () => undefined}
             onAbort={async () => undefined}
             onClearInputError={async () => undefined}
+            onRetryInputError={onRetryInputError}
             onCancelAutoContinue={onCancelAutoContinue}
             onArchiveToggle={async () => undefined}
             onResolveInteraction={async () => undefined}
@@ -276,5 +281,24 @@ describe('ThreadView auto-continue wait', () => {
     expect(errorBar().textContent).toContain(en['thread.companionModelRequired']);
     expect(errorBar().textContent).not.toContain('伙伴模型');
   });
-});
 
+  it('confirms the recovery item shown when the user clicks retry', async () => {
+    const onRetry = vi.fn(async (_confirmed: string | null) => undefined);
+    renderView({ ...base, errorRetryText: 'Try again', recoveryClientId: 'cid-recovery' }, undefined, onRetry);
+    const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${en['thread.inputRetry']}"]`);
+    expect(button).not.toBeNull();
+    await act(async () => {
+      button!.click();
+    });
+    expect(onRetry).toHaveBeenCalledWith('cid-recovery');
+  });
+
+  it('retries without confirming ownership when no recovery item is known', async () => {
+    const onRetry = vi.fn(async (_confirmed: string | null) => undefined);
+    renderView({ ...base, errorRetryText: 'Try again' }, undefined, onRetry);
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${en['thread.inputRetry']}"]`)!.click();
+    });
+    expect(onRetry).toHaveBeenCalledWith(null);
+  });
+});

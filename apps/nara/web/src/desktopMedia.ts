@@ -14,6 +14,7 @@ import {
   isRemoteAttachmentRefString,
   sanitizeAttachmentFilename,
 } from './attachments';
+import { isMessageDeepLink } from './messageLinks';
 import {
   MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,
   sentMediaPreviewCache,
@@ -60,6 +61,7 @@ export type ResolvedDesktopMediaTarget =
       fileName: string;
       mimeType?: string;
       mediaKind: 'video' | 'audio' | 'file';
+      line?: number;
     }
   | { kind: 'unresolvable' };
 
@@ -124,6 +126,12 @@ const SCHEME_RELATIVE_WEB_RE = /^\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9
 const HAS_FILE_EXT_RE = /\.[a-z0-9]{1,10}$/i;
 const TRAILING_SEP_RE = /[\\/]$/;
 const HOME_DIR_FROM_WORKDIR_RE = /^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:[\\/]Users[\\/][^\\/]+)/i;
+const URL_WITH_DOUBLE_SLASH_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+const BARE_FILE_LINE_LINK_RE = /^[^\s:/\\?#]+\.[a-z0-9]{1,10}:[1-9]\d{0,6}(?:[:-][1-9]\d{0,6})?(?:[?#]|$)/i;
+const POSITIVE_LINE_NUMBER_RE = /^[1-9]\d{0,6}$/;
+const LINE_RANGE_SUFFIX_RE = /^([1-9]\d{0,6})-([1-9]\d{0,6})$/;
+const LINE_ANCHOR_SUFFIX_RE =
+  /#L([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?(?:-L?([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?)?$/;
 
 interface PathUrlConstraints {
   baseDir?: string;
@@ -144,6 +152,53 @@ function stripQueryAndHash(value: string): string {
   const beforeHash = hashIdx >= 0 ? value.slice(0, hashIdx) : value;
   const queryIdx = beforeHash.indexOf('?');
   return queryIdx >= 0 ? beforeHash.slice(0, queryIdx) : beforeHash;
+}
+
+export function splitLocalLineSuffix(raw: string): { href: string; line?: number } {
+  const href = raw.trim();
+  if (!href) return { href };
+  if (URL_WITH_DOUBLE_SLASH_RE.test(href) && !href.toLowerCase().startsWith('file://')) {
+    return { href };
+  }
+
+  const anchor = LINE_ANCHOR_SUFFIX_RE.exec(href);
+  if (anchor && anchor.index > 0) {
+    const line = Number(anchor[1]);
+    const column = anchor[2] !== undefined ? Number(anchor[2]) : undefined;
+    const endLine = anchor[3] !== undefined ? Number(anchor[3]) : undefined;
+    const endColumn = anchor[4] !== undefined ? Number(anchor[4]) : undefined;
+    if (
+      endLine !== undefined &&
+      (endLine < line ||
+        (endLine === line && column !== undefined && endColumn !== undefined && endColumn < column))
+    ) {
+      return { href };
+    }
+    return { href: href.slice(0, anchor.index), line };
+  }
+
+  const cut = href.search(/[?#]/);
+  const path = cut >= 0 ? href.slice(0, cut) : href;
+  const rest = cut >= 0 ? href.slice(cut) : '';
+  const lastColon = path.lastIndexOf(':');
+  if (lastColon <= 0) return { href };
+  const lastPart = path.slice(lastColon + 1);
+  const beforeLastPart = path.slice(0, lastColon);
+
+  const rangeMatch = LINE_RANGE_SUFFIX_RE.exec(lastPart);
+  if (rangeMatch) {
+    const line = Number(rangeMatch[1]);
+    if (Number(rangeMatch[2]) < line) return { href };
+    return { href: beforeLastPart + rest, line };
+  }
+
+  if (!POSITIVE_LINE_NUMBER_RE.test(lastPart)) return { href };
+  const previousColon = beforeLastPart.lastIndexOf(':');
+  const previousPart = previousColon >= 0 ? beforeLastPart.slice(previousColon + 1) : '';
+  const hasColumn = POSITIVE_LINE_NUMBER_RE.test(previousPart);
+  const base = hasColumn ? beforeLastPart.slice(0, previousColon) : beforeLastPart;
+  if (!base) return { href };
+  return { href: base + rest, line: Number(hasColumn ? previousPart : lastPart) };
 }
 
 function extractBasename(pathOrUrl: string, fallback = 'attachment', isRawFsPath = false): string {
@@ -527,22 +582,28 @@ export function resolveDesktopMediaTarget(
     return resolvePathTarget(parsed.path, ctx, kindHint, parsed.constraints);
   }
 
+  const linked = fromMarkdown && kindHint === 'file' ? splitLocalLineSuffix(trimmed) : { href: trimmed };
+
   // 5. `file://...`
   if (/^file:\/\//i.test(trimmed)) {
-    const absPath = extractPathFromFileUrl(trimmed);
+    const absPath = extractPathFromFileUrl(linked.href);
     if (!absPath || TRAILING_SEP_RE.test(absPath)) return { kind: 'unresolvable' };
-    return resolvePathTarget(absPath, ctx, kindHint);
+    return withLinkedLine(resolvePathTarget(absPath, ctx, kindHint), linked.line);
   }
 
   // 6. Reject any other unknown URL scheme (e.g. `javascript:`, `ftp:`, `data:text/html`)
-  if (URL_SCHEME_RE.test(trimmed) && !WIN_ABS_RE.test(trimmed)) {
+  if (
+    URL_SCHEME_RE.test(trimmed) &&
+    !WIN_ABS_RE.test(trimmed) &&
+    !(linked.line !== undefined && BARE_FILE_LINE_LINK_RE.test(trimmed))
+  ) {
     return { kind: 'unresolvable' };
   }
 
   // 7. Raw filesystem path: POSIX absolute, Windows absolute, `~/...`, or workspace-relative.
   // Markdown destinations follow CommonMark URL syntax (query/hash + percent-encoding),
   // whereas raw Desktop attachment paths are literal filesystem paths that may contain `#`, `?`, or `%`.
-  const cleanPath = fromMarkdown ? safeDecodeURIComponent(stripQueryAndHash(trimmed)) : trimmed;
+  const cleanPath = fromMarkdown ? safeDecodeURIComponent(stripQueryAndHash(linked.href)) : trimmed;
   if (!cleanPath || TRAILING_SEP_RE.test(cleanPath)) {
     return { kind: 'unresolvable' };
   }
@@ -577,7 +638,11 @@ export function resolveDesktopMediaTarget(
   }
 
   if (!resolvedAbs) return { kind: 'unresolvable' };
-  return resolvePathTarget(resolvedAbs, ctx, kindHint);
+  return withLinkedLine(resolvePathTarget(resolvedAbs, ctx, kindHint), linked.line);
+}
+
+function withLinkedLine(target: ResolvedDesktopMediaTarget, line: number | undefined): ResolvedDesktopMediaTarget {
+  return line !== undefined && target.kind === 'desktop-file' ? { ...target, line } : target;
 }
 
 /**
@@ -616,7 +681,8 @@ export const desktopMediaUrlTransform: UrlTransform = (url, key) => {
     isFetchableDesktopMediaUrl(url) ||
     url.startsWith('file://') ||
     WIN_ABS_RE.test(url) ||
-    (key === 'src' && url.startsWith('data:image/'))
+    (key === 'src' && url.startsWith('data:image/')) ||
+    (key === 'href' && isMessageDeepLink(url))
   ) {
     return url;
   }
@@ -636,7 +702,8 @@ function isLocalMarkdownDestination(url: string): boolean {
     WIN_ABS_RE.test(url) ||
     url.startsWith('file://') ||
     /^xdt-(?:image|file):\/\/\//i.test(url) ||
-    !URL_SCHEME_RE.test(url)
+    !URL_SCHEME_RE.test(url) ||
+    BARE_FILE_LINE_LINK_RE.test(url)
   );
 }
 
