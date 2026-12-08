@@ -55,6 +55,8 @@ import {
   settleMarkdownStreamSplit,
   type MarkdownStreamSplit,
 } from '../markdownStreamBlocks';
+import { joinBlocksAcrossDisplayMath, normalizeMarkdownMath } from '../markdownMath';
+import { MarkdownMath } from './MarkdownMath';
 import {
   DesktopFileDownloadButton,
   DesktopMarkdownImage,
@@ -417,12 +419,26 @@ function CodeBlock({ className, diagrams = true, children }: {
   return <Block className={className} lang={lang} source={children} />;
 }
 
+function mathKind(className: string | undefined): 'inline' | 'display' | null {
+  const classes = className?.split(/\s+/) ?? [];
+  if (classes.includes('math-inline')) return 'inline';
+  return classes.includes('language-math') ? 'display' : null;
+}
+
+function MarkdownMathNode({ tex, display }: { tex: string; display: boolean }) {
+  const writing = useContext(MarkdownWritingContext);
+  const resized = useContext(MarkdownResizedContext);
+  return <MarkdownMath tex={tex} display={display} writing={writing} onResized={resized} />;
+}
+
 const BASE_MARKDOWN_COMPONENTS: Components = {
   pre({ children }) {
     return <>{children}</>;
   },
   code({ className, children, node: _node, ...rest }) {
     const raw = String(children ?? '');
+    const math = mathKind(className);
+    if (math) return <MarkdownMathNode tex={raw.replace(/\n$/, '')} display={math === 'display'} />;
     const isBlock = Boolean(className) || raw.includes('\n');
     if (isBlock) {
       return <CodeBlock className={className}>{raw.replace(/\n$/, '')}</CodeBlock>;
@@ -466,13 +482,14 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
   desktop: boolean;
   components: Components;
 }) {
+  const source = useMemo(() => normalizeMarkdownMath(text), [text]);
   return (
     <ReactMarkdown
       remarkPlugins={desktop ? DESKTOP_REMARK_PLUGINS : BASE_REMARK_PLUGINS}
       components={components}
       urlTransform={desktop ? desktopMediaUrlTransform : undefined}
     >
-      {text}
+      {source}
     </ReactMarkdown>
   );
 });
@@ -908,7 +925,7 @@ export function MarkdownProse({
   splitRef.current = streaming
     ? advanceMarkdownStreamSplit(splitRef.current, text)
     : settleMarkdownStreamSplit(splitRef.current, text);
-  const blocks = splitRef.current ? markdownStreamBlocks(splitRef.current) : [{ start: 0, text }];
+  const blocks = splitRef.current ? joinBlocksAcrossDisplayMath(markdownStreamBlocks(splitRef.current)) : [{ start: 0, text }];
 
   return (
     <div className="nara-prose">

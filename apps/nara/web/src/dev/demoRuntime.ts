@@ -1489,6 +1489,32 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         ].join('\n'),
         createdAt: now - 4 * DAY + 30_000,
       },
+      {
+        id: 'm-docs-3',
+        role: 'user',
+        content: '握手超时后的重试间隔怎么算？顺便估一下中转成本。',
+        createdAt: now - 4 * DAY + 60_000,
+      },
+      {
+        id: 'm-docs-4',
+        role: 'assistant',
+        content: [
+          '第 $n$ 次重试等待 $t_n = \\min(t_0 \\cdot 2^n,\\ t_{\\max})$，其中 \\(t_0 = 250\\,\\text{ms}\\)，并加上抖动：',
+          '',
+          '$$',
+          't_n^{\\ast} = t_n \\cdot (1 + \\varepsilon), \\quad \\varepsilon \\sim \\mathcal{U}\\!\\left(-\\tfrac{1}{4}, \\tfrac{1}{4}\\right)',
+          '$$',
+          '',
+          '$k$ 次内全部失败的概率为',
+          '',
+          '\\[',
+          'P_{\\text{fail}} = \\prod_{i=1}^{k} p_i \\approx p^{k}',
+          '\\]',
+          '',
+          '中转按流量计费，每月约 $5 到 $10，配置见 `$RELAY_HOME/wrangler.toml` 与 [\\[Relay\\] 计费说明](https://developers.cloudflare.com/workers/platform/pricing/)。',
+        ].join('\n'),
+        createdAt: now - 4 * DAY + 90_000,
+      },
     ],
   });
 
