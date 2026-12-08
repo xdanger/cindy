@@ -532,6 +532,7 @@ export interface ThreadInputProjection {
   autoResumeRecovery?: ModelRetryProgress;
   usageLimitWait?: UsageLimitWait;
   networkRecoveryWait?: NetworkRecoveryWait;
+  recoveryClientId?: string;
 }
 
 export interface ThreadMessagesResponse {

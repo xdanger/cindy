@@ -2366,6 +2366,15 @@ describe('BrowserNaraRuntime & review regressions', () => {
       ]);
       expect(calls[0]!.args).toEqual(['s-acp', { resumeExecution: true }]);
       expect(calls[3]!.args).toEqual(['s-acp']);
+      expect(calls[1]!.args).toEqual(['s-acp']);
+
+      calls.length = 0;
+      await rt.retryThreadInputError('dev-1::s-acp', ' cid-recovery ');
+      expect(calls[0]!.channel).toBe('maker:input:retry-last-error');
+      expect(calls[0]!.args).toEqual([
+        's-acp',
+        { ownerConfirmed: true, confirmedRecoveryClientId: 'cid-recovery' },
+      ]);
 
       // 5. Stop during session hydration fences and cancels a prepared send before dispatch
       let resolveSession!: (value: unknown) => void;
@@ -2559,6 +2568,21 @@ describe('BrowserNaraRuntime & review regressions', () => {
       });
       expect(normalizeInputProjection({ pendingQueue: [], queuePaused: false, queueInteractionLocks: [] })).not.toHaveProperty(
         'queueInteractionLocks',
+      );
+      expect(
+        normalizeInputProjection({
+          pendingQueue: [],
+          recovery: { kind: 'active-turn', item: { clientId: ' cid-turn ' } },
+        }),
+      ).toMatchObject({ recoveryClientId: 'cid-turn' });
+      expect(
+        normalizeInputProjection({ pendingQueue: [], recovery: { kind: 'queue-head', clientId: 'cid-head' } }),
+      ).toMatchObject({ recoveryClientId: 'cid-head' });
+      expect(
+        normalizeInputProjection({ pendingQueue: [], recovery: { kind: 'other', clientId: 'cid-x' } }),
+      ).not.toHaveProperty('recoveryClientId');
+      expect(normalizeInputProjection({ pendingQueue: [], recovery: null })).not.toHaveProperty(
+        'recoveryClientId',
       );
 
       // 10. normalizeInputProjection preserves explicit turnInProgress: false, queued files, edit locks, and non-editable/non-steerable rows

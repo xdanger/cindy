@@ -9093,10 +9093,10 @@ export function App() {
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'queue-resume', { silent: true }), 600);
               }}
-              onRetryInputError={async () => {
+              onRetryInputError={async (confirmedRecoveryClientId) => {
                 const targetId = activeThread.id;
                 const revBefore = liveStreamRevisionRef.current;
-                const proj = await api.retryThreadInputError(targetId);
+                const proj = await api.retryThreadInputError(targetId, confirmedRecoveryClientId);
                 const liveEventArrived = liveStreamRevisionRef.current !== revBefore;
                 const accepted = proj ? applyInputProjection(targetId, proj) : false;
                 if (accepted && proj && !isQueueEffectivelyPaused(proj) && !proj.error && !inTurnRef.current && !liveEventArrived) {

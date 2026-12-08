@@ -254,8 +254,11 @@ export const api = {
   resumeThreadQueue: (threadId: string): Promise<ThreadInputProjection | null> =>
     runtime.resumeThreadQueue(threadId),
 
-  retryThreadInputError: (threadId: string): Promise<ThreadInputProjection | null> =>
-    runtime.retryThreadInputError(threadId),
+  retryThreadInputError: (
+    threadId: string,
+    confirmedRecoveryClientId?: string | null,
+  ): Promise<ThreadInputProjection | null> =>
+    runtime.retryThreadInputError(threadId, confirmedRecoveryClientId),
 
   clearThreadInputError: (threadId: string): Promise<ThreadInputProjection | null> =>
     runtime.clearThreadInputError(threadId),

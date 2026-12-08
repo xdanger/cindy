@@ -1193,7 +1193,7 @@ export function ThreadView({
   ) => Promise<void>;
   onAbort: () => Promise<void>;
   onResumeQueue?: () => Promise<void>;
-  onRetryInputError?: () => Promise<void>;
+  onRetryInputError?: (confirmedRecoveryClientId: string | null) => Promise<void>;
   onClearInputError?: () => Promise<void>;
   onCancelAutoContinue?: () => Promise<void>;
   onRemoveQueuedInput?: (clientId: string) => Promise<void>;
@@ -5335,7 +5335,7 @@ export function ThreadView({
                     title={t('thread.inputRetry')}
                     aria-label={t('thread.inputRetry')}
                     onClick={() =>
-                      void onRetryInputError().catch((err) =>
+                      void onRetryInputError(inputProjection.recoveryClientId ?? null).catch((err) =>
                         setSendError(err instanceof Error ? err.message : String(err)),
                       )
                     }

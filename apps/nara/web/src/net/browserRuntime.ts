@@ -791,6 +791,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
   const autoResumeRecovery = readAutoResumeRecovery(rec.autoResumePending);
   const usageLimitWait = readUsageLimitWait(rec.usageLimitWait);
   const networkRecoveryWait = readNetworkRecoveryWait(rec.networkRecoveryWait);
+  const recoveryClientId = readRecoveryClientId(rec.recovery);
   return {
     pendingQueue,
     queuePaused,
@@ -806,7 +807,20 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
     ...(usageLimitWait ? { usageLimitWait } : {}),
     ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
+    ...(recoveryClientId ? { recoveryClientId } : {}),
   };
+}
+
+export function readRecoveryClientId(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as { kind?: unknown; clientId?: unknown; item?: { clientId?: unknown } | null };
+  const candidate =
+    rec.kind === 'active-turn'
+      ? rec.item?.clientId
+      : rec.kind === 'queue-head'
+        ? rec.clientId
+        : undefined;
+  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
 }
 
 /**
@@ -3488,7 +3502,7 @@ export class BrowserNaraRuntime {
       case 'resumeThreadQueue':
         return this.resumeThreadQueue(args[0] as string);
       case 'retryThreadInputError':
-        return this.retryThreadInputError(args[0] as string);
+        return this.retryThreadInputError(args[0] as string, args[1] as string | null | undefined);
       case 'clearThreadInputError':
         return this.clearThreadInputError(args[0] as string);
       case 'cancelThreadAutoContinue':
@@ -8593,14 +8607,20 @@ export class BrowserNaraRuntime {
     });
   }
 
-  async retryThreadInputError(threadId: string): Promise<ThreadInputProjection | null> {
-    return this.runOrProxy('retryThreadInputError', [threadId], async () => {
+  async retryThreadInputError(
+    threadId: string,
+    confirmedRecoveryClientId?: string | null,
+  ): Promise<ThreadInputProjection | null> {
+    const confirmed = confirmedRecoveryClientId?.trim() || null;
+    return this.runOrProxy('retryThreadInputError', [threadId, confirmed], async () => {
       const parsed = parseThreadKey(threadId);
       if (!parsed) throw new Error('Invalid thread id');
       const raw = await this.controller.invoke<unknown>(
         parsed.executorId,
         'maker:input:retry-last-error',
-        [parsed.sessionId],
+        confirmed
+          ? [parsed.sessionId, { ownerConfirmed: true, confirmedRecoveryClientId: confirmed }]
+          : [parsed.sessionId],
       );
       const projection = normalizeInputProjection(raw);
       if (projection) {
