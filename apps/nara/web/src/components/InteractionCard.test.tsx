@@ -350,7 +350,7 @@ describe('InteractionCard and transcript history cards', () => {
       fileLink.click();
     });
     expect(onPreviewFile).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: 'text', fileName: 'main.ts', absDir: '/repo/src/app' }),
+      expect.objectContaining({ kind: 'text', fileName: 'main.ts', absDir: '/repo/src/app', line: 12 }),
     );
     expect(container.querySelector('[role="radio"]')!.getAttribute('aria-checked')).toBe('false');
 
@@ -407,6 +407,7 @@ describe('InteractionCard and transcript history cards', () => {
               { label: 'Blank', preview: '   ' },
               { label: 'Box', preview: '┌──┐\n│ a │\n└──┘' },
               { label: 'Notes', preview: '1. **Ship** it\n2. Read [spec](https://example.com/spec)' },
+              { label: 'Table', preview: '| a | b |\n| - | - |\n| [x](https://example.com/x) | 2 |' },
               { label: 'Odd', preview: 42 },
             ],
           },
@@ -416,7 +417,8 @@ describe('InteractionCard and transcript history cards', () => {
     renderNode(<InteractionCard entry={entry} onResolve={onResolve} />);
 
     const previews = [...container.querySelectorAll('.nara-icard-option-preview')];
-    expect(previews).toHaveLength(3);
+    expect(previews).toHaveLength(4);
+    expect(previews[3]!.querySelector('table a')!.getAttribute('href')).toBe('https://example.com/x');
     expect(previews[1]!.querySelector('pre')!.textContent).toBe('┌──┐\n│ a │\n└──┘');
     expect(previews[2]!.querySelector('pre')).toBeNull();
     expect(previews[2]!.querySelector('ol strong')!.textContent).toBe('Ship');
@@ -634,6 +636,33 @@ describe('InteractionCard and transcript history cards', () => {
     });
     expect(versions.querySelector('button')).toBeNull();
     expect([...versions.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['#msg=id:12']);
+
+    onPreviewFile.mockClear();
+    const lines = render('Check `src/app.ts:42`, [notes](docs/notes.md#L7) and /repo/Makefile:3', {
+      executorId: 'runner-1',
+      executorOnline: true,
+      workingDir: '/repo',
+      onPreviewFile,
+    });
+    act(() => {
+      lines.querySelectorAll<HTMLButtonElement>('button.nara-md-file-link').forEach((b) => b.click());
+    });
+    expect(onPreviewFile.mock.calls.map(([target]) => [target.fileName, target.line])).toEqual([
+      ['app.ts', 42],
+      ['notes.md', 7],
+      ['Makefile', 3],
+    ]);
+
+    const onOpenSettingsLink = vi.fn(async () => {});
+    const deep = render(
+      '[earlier reply](/threads/dev-mac/task.v2#msg=m6) and [Providers](cindy://settings-link/providers?device=runner-1)',
+      { executorId: 'runner-1', executorOnline: true, workingDir: '/repo', onPreviewFile, onOpenSettingsLink },
+    );
+    expect(deep.querySelector('a')!.getAttribute('href')).toBe('/threads/dev-mac/task.v2#msg=m6');
+    act(() => {
+      (deep.querySelector('button.nara-md-file-link') as HTMLButtonElement).click();
+    });
+    expect(onOpenSettingsLink).toHaveBeenCalledTimes(1);
 
     const idn = render('看 https://例子。测试/path 吧');
     expect(idn.querySelector('a')!.getAttribute('href')).toBe('https://例子。测试/path');

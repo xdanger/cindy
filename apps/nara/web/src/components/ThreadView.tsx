@@ -792,6 +792,7 @@ export const TranscriptItemRow = memo(
               cacheScope: item.key,
               onPreviewImage,
               onPreviewFile: onOpenFile,
+              onOpenSettingsLink,
             }}
             attachments={
               item.images && (
@@ -5260,6 +5261,7 @@ export function ThreadView({
                 mediaContext={{
                   ...fileTabContext,
                   cacheScope: activeInteractionReqId ?? undefined,
+                  onOpenSettingsLink: handleOpenSettingsLink,
                   visible: isChatTabActive && !covered && !chatHidden && !lightboxImage && !filePreview,
                 }}
                 queueMeta={

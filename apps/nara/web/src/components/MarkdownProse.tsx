@@ -685,8 +685,6 @@ function MarkdownReferenceLink({
   return <Link href={href}>{children}</Link>;
 }
 
-const QUESTION_REFERENCE_LINE_SUFFIX = /:[1-9]\d*(?:-[1-9]\d*)?(?::[1-9]\d*)?$/;
-
 const QuestionReferenceContext = createContext<{ mediaContext?: MarkdownMediaContext } | null>(null);
 
 const QUESTION_MARKDOWN_LINK_RE = /^\[([^\]\n]+)\]\((?:<([^>\n]+)>|([^\s()]+(?:\([^\n()]*\)[^\s()]*)?))\)/;
@@ -695,15 +693,15 @@ const QUESTION_MARKDOWN_IMAGE_RE = /!\[[^\]\n]*\]\([^)\n]*\)/g;
 type LocalLinkFilter = ((url: string) => boolean) | null;
 
 function isInternalQuestionRoute(href: string): boolean {
-  const rawLastSegment = href.split(/[?#]/, 1)[0]!.split('/').pop() ?? '';
+  const rawLastSegment = splitLocalLineSuffix(href).href.split(/[?#]/, 1)[0]!.split('/').pop() ?? '';
   let lastSegment = rawLastSegment;
   try {
     lastSegment = decodeURIComponent(rawLastSegment);
   } catch {
     lastSegment = rawLastSegment;
   }
-  const fileName = lastSegment.replace(QUESTION_REFERENCE_LINE_SUFFIX, '');
-  return !/\.[a-z0-9]{1,10}$/i.test(fileName) && resolveInternalNaraLink(href) !== null;
+  if (resolveInternalNaraLink(href) === null) return false;
+  return /[?#&](?:msg|tab)=/.test(href) || !/\.[a-z0-9]{1,10}$/i.test(lastSegment);
 }
 
 const QUESTION_WEB_LINK_RE = /^(?:https?:\/\/|\/\/[^/\\]|#|mailto:|tel:)/i;
@@ -742,14 +740,16 @@ function questionLinkNode(
     );
   }
   if (!mediaContext?.executorId) return <Fragment key={key}>{fallback}</Fragment>;
-  const path = href.replace(QUESTION_REFERENCE_LINE_SUFFIX, '');
-  const fileUrl = /^file:\/\//i.test(path);
-  const devicePath = fileUrl ? path : toDevicePath(path, mediaContext);
+  const fileUrl = /^file:\/\//i.test(href);
+  const devicePath = fileUrl ? href : toDevicePath(href, mediaContext);
   const destination = encoded || fileUrl ? devicePath : devicePath.replace(/%/g, '%25');
   const resolved = resolveDesktopMediaTarget(destination, mediaContext, { kindHint: 'file', fromMarkdown: true });
   if (resolved.kind === 'unresolvable') return <Fragment key={key}>{fallback}</Fragment>;
-  const fileTarget =
-    !encoded && (resolved.kind === 'desktop-file' || resolved.kind === 'desktop-image') ? resolved.fetchUrl : destination;
+  const routeShadowed =
+    !encoded &&
+    (resolved.kind === 'desktop-file' || resolved.kind === 'desktop-image') &&
+    resolveInternalNaraLink(destination) !== null;
+  const fileTarget = routeShadowed ? resolved.fetchUrl : destination;
   return (
     <MarkdownReferenceLink key={key} href={fileTarget} mediaContext={mediaContext}>
       {label}

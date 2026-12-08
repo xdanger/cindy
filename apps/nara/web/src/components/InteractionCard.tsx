@@ -105,7 +105,7 @@ function isPreviewArt(preview: string): boolean {
   if (preview.includes('```')) return false;
   if (/[\u2500-\u257f]/.test(preview) || /^\s*\+[-=+]{2,}/m.test(preview)) return true;
   const fenced = preview.split('\n').filter((line) => /^\s*\|.*\|\s*$/.test(line));
-  return fenced.length >= 2 && !/^\s*\|?\s*:?-{3,}/m.test(preview);
+  return fenced.length >= 2 && !/^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/m.test(preview);
 }
 
 function formatByteSize(bytes: number): string {

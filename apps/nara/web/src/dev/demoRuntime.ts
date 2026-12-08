@@ -1197,7 +1197,7 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
             {
               id: 'shortcut_style',
               question:
-                '切换已打开的 Thread Tab 更偏好哪种快捷键方案？\n现有处理在 apps/nara/web/src/components/ThreadView.tsx，Chrome 的保留键见 https://support.google.com/chrome/answer/157179',
+                '切换已打开的 Thread Tab 更偏好哪种快捷键方案？\n现有处理在 apps/nara/web/src/components/ThreadView.tsx:24，Chrome 的保留键见 https://support.google.com/chrome/answer/157179',
               options: [
                 {
                   label: 'Alt + 1..9（推荐，不占浏览器标签切换）',
