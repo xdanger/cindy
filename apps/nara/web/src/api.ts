@@ -78,7 +78,9 @@ const runtime = (() => {
   if (import.meta.env.DEV && typeof window !== 'undefined') {
     const scenario = parseDemoScenario(window.location.search);
     if (scenario) {
-      return createDemoRuntime(scenario);
+      const demo = createDemoRuntime(scenario);
+      (window as unknown as { __naraDemo?: unknown }).__naraDemo = demo;
+      return demo;
     }
   }
   return browserRuntime;
