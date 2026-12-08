@@ -345,6 +345,25 @@ describe('pending move replacement and team tracking', () => {
     expect(move).toHaveBeenCalledOnce();
   });
 
+  it('keeps the roster evidence of a running Worker whose synced row still reads idle', async () => {
+    host.setRunning([]);
+    host.setRoster([{ id: 'dev::stale-worker', running: true, online: true }]);
+    const tracked = host.members(() => ['dev::lead', 'dev::stale-worker'], true);
+    await tracked.reloadRoster();
+    tracked.refresh();
+    expect(tracked.isRunning('dev::stale-worker')).toBe(true);
+    expect(tracked.anyBusy()).toBe(true);
+    const { move } = request(host, { choice: 'stop', tracked });
+    expect(host.stop).toHaveBeenCalledExactlyOnceWith('dev::stale-worker');
+    host.notify();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(move).not.toHaveBeenCalled();
+    host.setRoster([{ id: 'dev::stale-worker', running: false, online: true }]);
+    await vi.advanceTimersByTimeAsync(1_000 + 500);
+    expect(move).toHaveBeenCalledOnce();
+    expect(host.stop).toHaveBeenCalledOnce();
+  });
+
   it('drops a rostered Worker only once a fresh roster no longer lists it', async () => {
     host.setRunning([]);
     host.hidden.add('dev::w');

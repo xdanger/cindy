@@ -27,10 +27,13 @@ export interface TaskMoveMemberSource {
 }
 
 export class TaskMoveMembers {
-  private readonly known = new Map<string, { last: TaskMoveMemberState | null; fromRoster: boolean }>();
+  private readonly known = new Map<
+    string,
+    { last: TaskMoveMemberState | null; fromRoster: boolean; rosterRunning: boolean }
+  >();
 
   constructor(private readonly source: TaskMoveMemberSource) {
-    this.known.set(source.taskId, { last: null, fromRoster: false });
+    this.known.set(source.taskId, { last: null, fromRoster: false, rosterRunning: false });
     this.refresh();
   }
 
@@ -40,7 +43,7 @@ export class TaskMoveMembers {
 
   refresh(): void {
     for (const id of this.source.listed()) {
-      if (!this.known.has(id)) this.known.set(id, { last: null, fromRoster: false });
+      if (!this.known.has(id)) this.known.set(id, { last: null, fromRoster: false, rosterRunning: false });
     }
     for (const [id, entry] of this.known) {
       const observed = this.source.observe(id);
@@ -59,12 +62,14 @@ export class TaskMoveMembers {
     }
     for (const member of roster) {
       if (member.id === this.source.taskId) continue;
-      const entry = this.known.get(member.id) ?? { last: null, fromRoster: true };
+      const entry = this.known.get(member.id) ?? { last: null, fromRoster: true, rosterRunning: false };
       entry.fromRoster = true;
-      const observed = this.source.observe(member.id);
-      entry.last = observed
-        ? { ...observed, running: observed.running || member.running }
-        : { running: member.running, online: member.online, archived: false };
+      entry.rosterRunning = member.running;
+      entry.last = this.source.observe(member.id) ?? {
+        running: member.running,
+        online: member.online,
+        archived: false,
+      };
       this.known.set(member.id, entry);
     }
     this.refresh();
@@ -75,12 +80,13 @@ export class TaskMoveMembers {
   }
 
   isRunning(id: string): boolean {
-    return this.known.get(id)?.last?.running === true;
+    const entry = this.known.get(id);
+    return entry ? entry.rosterRunning || entry.last?.running === true : false;
   }
 
   isBusy(id: string): boolean {
     const last = this.known.get(id)?.last;
-    return last ? last.running || !last.online : false;
+    return this.isRunning(id) || last?.online === false;
   }
 
   anyBusy(): boolean {
