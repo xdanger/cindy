@@ -458,9 +458,14 @@ export function BackgroundCommandsIndicator({
   compact?: boolean;
 }) {
   const { t, tp } = useI18n();
-  const { commands, supported, removeCommand } = useBackgroundCommands(
+  const { commands: listed, supported, removeCommand } = useBackgroundCommands(
     threadId,
     visible && executorOnline && backgroundCommandsEngineEligible(agentKind, remoteExecution),
+  );
+  const stops = useStopStates();
+  const commands = useMemo(
+    () => listed.filter((cmd) => (acknowledgedStops.get(`${threadId}\n${cmd.taskId}`) ?? 0) <= Date.now()),
+    [listed, threadId, stops],
   );
   const shown = backgroundCommandsIndicatorVisible({ supported, executorOnline, commands });
   const [open, setOpen] = useState(false);
@@ -468,7 +473,6 @@ export function BackgroundCommandsIndicator({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const now = useSecondTicker(open && shown);
-  const stops = useStopStates();
   const stopKey = (taskId: string) => `${threadId}\n${taskId}`;
   const stopCommand = (taskId: string) => {
     const key = stopKey(taskId);
@@ -477,9 +481,9 @@ export function BackgroundCommandsIndicator({
     api
       .stopBackgroundCommand(threadId, taskId)
       .then(() => {
-        setStopState(key, null);
         acknowledgedStops.set(key, Date.now() + STOP_SETTLE_MS);
         removeCommand(taskId);
+        setStopState(key, null);
       })
       .catch((err: unknown) => setStopState(key, { stopping: false, error: backgroundCommandStopErrorKey(err) }));
   };

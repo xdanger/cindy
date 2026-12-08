@@ -365,6 +365,7 @@ const LIST_SCHEDULES_RPC_TIMEOUT_MS =
   OFFICIAL_FETCH_WITH_REFRESH_MS + 30_000 + RUNNER_INVOKE_BUDGET_MS + 5_000;
 // Also covers sequential Buddy session hydration (`local-db:sessions:get-many`) after `sessions:list`.
 const LIST_THREADS_RPC_TIMEOUT_MS = LIST_SCHEDULES_RPC_TIMEOUT_MS + RUNNER_INVOKE_BUDGET_MS;
+const RUNNER_INVOKE_RPC_TIMEOUT_MS = 30_000 + RUNNER_INVOKE_BUDGET_MS + 5_000;
 // Cold enrollment (with 401 refresh + rotation retry) + 10s directory + 10s Agent-Net PATCH + 18s Device-Link PATCH + slack.
 const RENAME_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 5_000;
 // Enrollment, the signed directory read, then the Device Link and Agent-Net deletes run in sequence.
@@ -10209,7 +10210,7 @@ export class BrowserNaraRuntime {
     if (!parsed) throw new Error('Invalid thread id');
     return this.runOrProxy('listBackgroundCommands', [threadId], () =>
       this.controller.invoke(parsed.executorId, 'maker:session-background-tasks:list', [parsed.sessionId]),
-    );
+    { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS });
   }
 
   async readBackgroundCommandOutput(threadId: string, taskId: string): Promise<unknown> {
@@ -10217,7 +10218,7 @@ export class BrowserNaraRuntime {
     if (!parsed) throw new Error('Invalid thread id');
     return this.runOrProxy('readBackgroundCommandOutput', [threadId, taskId], () =>
       this.controller.invoke(parsed.executorId, 'maker:background-task:output-tail', [parsed.sessionId, taskId]),
-    );
+    { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS });
   }
 
   async stopBackgroundCommand(threadId: string, taskId: string): Promise<void> {
@@ -10225,7 +10226,7 @@ export class BrowserNaraRuntime {
     if (!parsed) throw new Error('Invalid thread id');
     return this.runOrProxy('stopBackgroundCommand', [threadId, taskId], async () => {
       await this.controller.invoke(parsed.executorId, 'maker:agent-task:stop', [parsed.sessionId, taskId]);
-    });
+    }, { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS });
   }
 }
 
