@@ -4,7 +4,8 @@ import { isEditableEventTarget } from './shortcuts';
 
 export type ThreadListNavAction = 'next' | 'prev' | 'first' | 'last';
 
-export const THREAD_LIST_ROW_SELECTOR = 'button.nara-thread-row:not(:disabled)';
+export const THREAD_LIST_ROW_SELECTOR =
+  'button.nara-thread-row:not(:disabled), a.nara-thread-row';
 
 export function resolveThreadListNavAction(
   event: Pick<
@@ -25,14 +26,14 @@ export function resolveThreadListNavAction(
   return null;
 }
 
-function focusThreadRow(row: HTMLButtonElement): HTMLButtonElement {
+function focusThreadRow(row: HTMLElement): HTMLElement {
   row.focus();
   row.scrollIntoView?.({ block: 'nearest' });
   return row;
 }
 
-export function focusFirstThreadListRow(container: HTMLElement | null): HTMLButtonElement | null {
-  const first = container?.querySelector<HTMLButtonElement>(THREAD_LIST_ROW_SELECTOR) ?? null;
+export function focusFirstThreadListRow(container: HTMLElement | null): HTMLElement | null {
+  const first = container?.querySelector<HTMLElement>(THREAD_LIST_ROW_SELECTOR) ?? null;
   return first ? focusThreadRow(first) : null;
 }
 
@@ -73,7 +74,7 @@ export function handleThreadListKeyDown(
   if (!action) return false;
 
   const container = e.currentTarget;
-  const rows = [...container.querySelectorAll<HTMLButtonElement>(THREAD_LIST_ROW_SELECTOR)];
+  const rows = [...container.querySelectorAll<HTMLElement>(THREAD_LIST_ROW_SELECTOR)];
   if (rows.length === 0) return false;
 
   const targetEl =
@@ -83,10 +84,10 @@ export function handleThreadListKeyDown(
         ? document.activeElement
         : null;
 
-  const currentRow = targetEl?.closest<HTMLButtonElement>('button.nara-thread-row') ?? null;
+  const currentRow = targetEl?.closest<HTMLElement>('button.nara-thread-row, a.nara-thread-row') ?? null;
   const currentIndex = currentRow ? rows.indexOf(currentRow) : -1;
 
-  let nextRow: HTMLButtonElement | null = null;
+  let nextRow: HTMLElement | null = null;
   if (currentIndex !== -1) {
     if (action === 'next') {
       nextRow = rows[Math.min(currentIndex + 1, rows.length - 1)]!;

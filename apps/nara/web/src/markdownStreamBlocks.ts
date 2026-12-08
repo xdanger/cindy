@@ -1,11 +1,19 @@
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
+import remarkStrictInlineMath from './remarkStrictInlineMath';
 import { remarkUnicodeListMarkers } from './remarkUnicodeListMarkers';
 
 /** The syntax every Markdown reply is read with; the block finder below must read the same one. */
-export const MARKDOWN_SYNTAX_PLUGINS = [remarkUnicodeListMarkers, remarkGfm, remarkCjkFriendly];
+export const MARKDOWN_SYNTAX_PLUGINS = [
+  remarkUnicodeListMarkers,
+  remarkGfm,
+  remarkCjkFriendly,
+  remarkMath,
+  remarkStrictInlineMath,
+];
 
 export interface MarkdownBlock {
   /** Offset of the block in the reply; stable for as long as the reply only grows. */

@@ -243,10 +243,20 @@ describe('BrowserNaraRuntime & review regressions', () => {
       subscribe: async () => undefined,
       invoke: async <T = unknown>(_deviceId: string, channel: string): Promise<T> => {
         if (channel === 'local-db:sessions:list') {
-          return [{ id: 's1', title: 'Task 1', updatedAt: 100 }] as T;
+          return [
+            { id: 's1', title: 'Task 1', updatedAt: 100 },
+            { id: 's2', title: 'Task 2', updatedAt: 90 },
+            { id: 's3', title: 'Task 3', updatedAt: 80 },
+            { id: 's4', title: 'Task 4', updatedAt: 70 },
+          ] as T;
         }
         if (channel === 'maker:list-active') {
-          return [{ sessionId: 's1', activityPhase: 'needs-interaction', activityAttention: true }] as T;
+          return [
+            { sessionId: 's1', activityPhase: 'needs-interaction', activityAttention: true },
+            { sessionId: 's2', activityPhase: 'needs-interaction', activityAttention: true, hasPendingInteraction: true },
+            { sessionId: 's3', activityPhase: 'completed', activityAttention: true },
+            { sessionId: 's4', activityPhase: 'error', activityAttention: true, worktreeProvisioningStatus: 'failed' },
+          ] as T;
         }
         return [] as T;
       },
@@ -254,9 +264,10 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
     const agg = new BrowserThreadAggregator(port);
     const snap = await agg.syncAll();
-    expect(snap.counts.needsYou).toBe(1);
+    expect(snap.counts.needsYou).toBe(4);
     expect(snap.threads[0]?.needsYou).toBe(true);
     expect(snap.threads[0]?.waitingOn).toBe('user');
+    expect(snap.threads.map((t) => t.unreadAttention)).toEqual([undefined, undefined, true, undefined]);
 
     agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
       sessionId: 's1',
@@ -267,6 +278,18 @@ describe('BrowserNaraRuntime & review regressions', () => {
     const afterDone = agg.getCachedThread(makeThreadKey('dev-1', 's1'));
     expect(afterDone?.needsYou).toBe(false);
     expect(afterDone?.waitingOn).toBe('none');
+    expect(afterDone?.unreadAttention).toBe(false);
+
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', { sessionId: 's1', phase: 'error', attention: true });
+    expect(agg.getCachedThread(makeThreadKey('dev-1', 's1'))?.unreadAttention).toBe(true);
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', { sessionId: 's1', phase: 'needs-interaction', attention: true });
+    expect(agg.getCachedThread(makeThreadKey('dev-1', 's1'))?.unreadAttention).toBe(false);
+
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', { sessionId: 's3', phase: 'completed', attention: true });
+    agg.applyRemotePush('dev-1', 'maker:interaction-request', { sessionId: 's3', request: { requestId: 'r-1' } });
+    expect(agg.getCachedThread(makeThreadKey('dev-1', 's3'))?.unreadAttention).toBe(false);
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', { sessionId: 's3', phase: 'completed', attention: true });
+    expect(agg.getCachedThread(makeThreadKey('dev-1', 's3'))?.unreadAttention).toBe(false);
   });
 
   it('reconciles selected agent against target device roster including empty rosters', () => {
@@ -3647,6 +3670,28 @@ describe('BrowserNaraRuntime & review regressions', () => {
       await expect(second).resolves.toEqual({ ok: true, result: { id: 1 } });
       await expect(other).resolves.toEqual({ ok: true, result: { id: 2 } });
       expect(sent).toHaveBeenCalledTimes(2);
+      rt.dispose();
+    });
+
+    it('reports whether the device accepted clearing a thread attention, and still rejects real failures', async () => {
+      const rt = new BrowserNaraRuntime();
+      vi.spyOn(rt.controller, 'ensureLink').mockResolvedValue(undefined as never);
+      const invoke = vi.spyOn(rt.controller, 'invoke').mockResolvedValueOnce(null);
+      await expect(rt.clearThreadAttention('dev-1::s-1')).resolves.toBe(true);
+      expect(invoke).toHaveBeenLastCalledWith(
+        'dev-1',
+        'notification:clear-session-attention',
+        ['s-1', 'explicit'],
+        expect.anything(),
+      );
+      invoke.mockRejectedValueOnce(new Error('[CHANNEL_NOT_ALLOWED] notification:clear-session-attention'));
+      await expect(rt.clearThreadAttention('dev-1::s-1')).resolves.toBe(false);
+      invoke.mockRejectedValueOnce(
+        new Error('[IPC_ERROR] [NOT_FOUND] no local IPC handler for channel notification:clear-session-attention'),
+      );
+      await expect(rt.clearThreadAttention('dev-1::s-1')).resolves.toBe(false);
+      invoke.mockRejectedValueOnce(new Error('Request timed out'));
+      await expect(rt.clearThreadAttention('dev-1::s-1')).rejects.toThrow('timed out');
       rt.dispose();
     });
 

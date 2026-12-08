@@ -9,15 +9,10 @@ import { createPortal } from 'react-dom';
 import { api } from '../api';
 import { applyBrowserDownloadSizeCap } from '../desktopMedia';
 import { useI18n } from '../i18n';
+import { loadKatex } from '../katexLoader';
 import { useMermaidSvg } from '../mermaidDiagram';
 import { DesktopFileDownloadButton, DesktopVideoPreview, isManagedVideoUrl } from './DesktopMediaViews';
 import { useModalFocusScope } from './ThreadActionModals';
-
-type Katex = (typeof import('katex'))['default'];
-
-let katexLoading: Promise<Katex> | null = null;
-const loadKatex = (): Promise<Katex> =>
-  (katexLoading ??= Promise.all([import('katex'), import('katex/dist/katex.min.css')]).then(([mod]) => mod.default));
 
 /** Source stays readable while the library loads, while a formula or diagram is still being
  * written, and whenever it cannot be drawn. */

@@ -10634,14 +10634,14 @@ export class BrowserNaraRuntime {
    * setup or queuing is dropped once the user has moved on. It cannot cross tabs, so a follower
    * checks it before handing the receipt to the leader.
    */
-  async clearThreadAttention(threadKey: string, stillViewing?: () => boolean): Promise<void> {
+  async clearThreadAttention(threadKey: string, stillViewing?: () => boolean): Promise<boolean> {
     const assertStillViewing = () => {
       if (stillViewing && !stillViewing()) throw new Error('Read receipt superseded');
     };
     assertStillViewing();
     return this.runOrProxy('clearThreadAttention', [threadKey], async () => {
       const parsed = parseThreadKey(threadKey);
-      if (!parsed) return;
+      if (!parsed) return true;
       await this.controller.ensureLink(parsed.executorId);
       try {
         await this.controller.invoke(
@@ -10650,9 +10650,11 @@ export class BrowserNaraRuntime {
           [parsed.sessionId, 'explicit'],
           { beforeDispatch: assertStillViewing },
         );
+        return true;
       } catch (err) {
         // Older executors lack this channel; nothing to clear there.
-        if (!isUnsupportedScheduleChannelError(err)) throw err;
+        if (!isUnsupportedScheduleChannelError(err) && !deviceLacksChannel(err)) throw err;
+        return false;
       }
     });
   }

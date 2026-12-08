@@ -998,6 +998,7 @@ const zhTW: MessageCatalog = {
   // Thread Context Menu & Organization
   'threads.pinned': '置頂',
   'threadMenu.ariaLabel': '任務操作',
+  'threadMenu.markRead': '標為已讀',
   'threadMenu.pin': '置頂',
   'threadMenu.unpin': '取消置頂',
   'threadMenu.snooze.title': '稍後處理',
@@ -1115,6 +1116,8 @@ const zhTW: MessageCatalog = {
   'threadMenu.worktree.dirtyWarning': '此任務的 worktree 包含未提交的變更。',
   'threadMenu.worktree.unmergedWarning': '此任務的 worktree 包含未合併的提交或未提交的變更。',
   'threadMenu.worktree.unknownWarning': '歸檔前無法檢查 worktree 狀態。',
+  'threadMenu.toast.markReadFailed': '無法標為已讀',
+  'threadMenu.toast.markReadUnsupported': '請先更新那台裝置上的 Cindy，才能標為已讀。',
   'threadMenu.toast.linkCopied': '已複製連結',
   'threadMenu.toast.copyFailed': '複製連結失敗',
   'threadMenu.toast.pinned': '已置頂任務',
