@@ -1513,3 +1513,51 @@ export function DeleteMessageConfirmModal({
     </div>
   );
 }
+
+export function RunningTaskMoveModal({
+  name,
+  onChoose,
+}: {
+  name: string;
+  onChoose: (choice: 'wait' | 'stop' | null) => void;
+}) {
+  const { t } = useI18n();
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const waitBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusScope(modalRef, () => onChoose(null), waitBtnRef);
+
+  return (
+    <div
+      className="nara-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="nara-running-move-title"
+      aria-describedby="nara-running-move-desc"
+    >
+      <div className="nara-action-modal nara-confirm-dialog" ref={modalRef} tabIndex={-1}>
+        <h3 id="nara-running-move-title" className="nara-confirm-dialog-title">
+          {t('threadMove.running.title')}
+        </h3>
+        <p id="nara-running-move-desc" className="nara-confirm-dialog-desc">
+          {t('threadMove.running.description', { name })}
+        </p>
+        <div className="nara-confirm-dialog-footer nara-confirm-dialog-footer-wrap">
+          <button type="button" className="nara-confirm-pill-cancel" onClick={() => onChoose(null)}>
+            {t('common.cancel')}
+          </button>
+          <button type="button" className="nara-confirm-pill-danger" onClick={() => onChoose('stop')}>
+            {t('threadMove.running.stop')}
+          </button>
+          <button
+            ref={waitBtnRef}
+            type="button"
+            className="nara-confirm-pill-primary"
+            onClick={() => onChoose('wait')}
+          >
+            {t('threadMove.running.wait')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

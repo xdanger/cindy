@@ -16925,6 +16925,91 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   color: #ffffff;
 }
 
+.nara-confirm-dialog-footer-wrap {
+  flex-wrap: wrap;
+}
+
+.nara-task-move-waits {
+  position: fixed;
+  left: 50%;
+  bottom: 60px;
+  transform: translateX(-50%);
+  z-index: 140;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 24px);
+}
+
+.nara-task-move-wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 4px 4px 4px 12px;
+  border: 1px solid var(--nara-border);
+  border-radius: 999px;
+  background: var(--nara-surface);
+  color: var(--nara-fg);
+  font-size: 0.8125rem;
+  box-shadow: var(--nara-shadow-popover);
+  animation: nara-task-move-wait-in 0.16s ease-out;
+}
+
+.nara-task-move-wait-title {
+  max-width: 40%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.nara-task-move-wait-text {
+  min-width: 0;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-task-move-wait-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--nara-fg-muted);
+  cursor: pointer;
+}
+
+.nara-task-move-wait-cancel:hover,
+.nara-task-move-wait-cancel:focus-visible {
+  color: var(--nara-fg);
+}
+
+@keyframes nara-task-move-wait-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-task-move-wait {
+    animation: none;
+  }
+}
+
 @keyframes nara-toast-in {
   from {
     opacity: 0;

@@ -28,6 +28,7 @@ import {
   SquarePen,
   Sun,
   Users,
+  X,
 } from 'lucide-react';
 import { OverlayPanelModal } from './components/OverlayPanelModal';
 import { api } from './api';
@@ -375,6 +376,19 @@ import {
   saveCollapsedTopSlug,
   type NaraAnnouncement,
 } from './announcements';
+import {
+  TaskMoveMembers,
+  cancelAllTaskMoves,
+  cancelTaskMove,
+  isThreadTurnRunning,
+  moveTaskAfterTurn,
+  moveTaskNow,
+  taskMoveMemberIds,
+  taskMoveTargetName,
+  type RunningTaskMoveChoice,
+  type RunningTaskMoveNotice,
+  type TaskMoveMemberState,
+} from './runningTaskMove';
 
 function AppLoadingShell() {
   const { t } = useI18n();
@@ -482,6 +496,10 @@ const ThreadDeleteConfirmModal = lazyView(
   (mod) => mod.ThreadDeleteConfirmModal,
 );
 const ThreadShareModal = lazyView(loadThreadActionModals, (mod) => mod.ThreadShareModal);
+const RunningTaskMoveModal = lazyView(
+  loadThreadActionModals,
+  (mod) => mod.RunningTaskMoveModal,
+);
 const ThreadTagManagerModal = lazyView(
   loadThreadActionModals,
   (mod) => mod.ThreadTagManagerModal,
@@ -7268,34 +7286,183 @@ export function App() {
     [showToast, t],
   );
 
-  const handleMoveThreadToProject = useCallback(
+  const [runningMovePrompt, setRunningMovePrompt] = useState<{
+    threadId: string;
+    workingDir: string | null;
+    name: string | null;
+    members: TaskMoveMembers;
+  } | null>(null);
+  const [taskMoveNotices, setTaskMoveNotices] = useState<
+    { threadId: string; title: string | null; name: string | null; notice: RunningTaskMoveNotice }[]
+  >([]);
+  const taskActivityListenersRef = useRef(new Set<() => void>());
+  const moveRequestSeqRef = useRef(new Map<string, number>());
+  const activeLeadWorkersRef = useRef({ leadId: activeThread?.id ?? null, workers: activeLeadWorkerThreads });
+  activeLeadWorkersRef.current = { leadId: activeThread?.id ?? null, workers: activeLeadWorkerThreads };
+  const runnersRef = useRef(runners);
+  runnersRef.current = runners;
+  useEffect(() => {
+    for (const listener of [...taskActivityListenersRef.current]) listener();
+  }, [threads, deepLinkThread, activeLeadWorkerThreads]);
+  useEffect(() => {
+    setRunningMovePrompt(null);
+    return () => cancelAllTaskMoves();
+  }, [authScopeKey]);
+
+  const findLatestThread = useCallback(
+    (threadId: string): UnifiedThread | null =>
+      activeLeadWorkersRef.current.workers.find((th) => th.id === threadId) ??
+      threadsRef.current.find((th) => th.id === threadId) ??
+      (deepLinkThreadRef.current?.id === threadId ? deepLinkThreadRef.current : null),
+    [],
+  );
+  const createTaskMoveMembers = useCallback(
+    (thread: UnifiedThread) =>
+      new TaskMoveMembers({
+        taskId: thread.id,
+        listed: () => {
+          const ids = taskMoveMemberIds(threadsRef.current, findLatestThread(thread.id) ?? thread);
+          const activeLead = activeLeadWorkersRef.current;
+          return activeLead.leadId === thread.id
+            ? [...ids, ...activeLead.workers.map((worker) => worker.id)]
+            : ids;
+        },
+        observe: (id): TaskMoveMemberState | null => {
+          const latest = findLatestThread(id);
+          return latest
+            ? {
+                running: isThreadTurnRunning(latest),
+                online: latest.executorOnline,
+                archived: latest.status === 'archived',
+              }
+            : null;
+        },
+        loadRoster:
+          thread.orcaRole === 'lead'
+            ? async () => {
+                const lead = findLatestThread(thread.id) ?? thread;
+                const workers = await api.listOrcaWorkers(thread.id);
+                return buildRosterWorkerThreads(
+                  lead,
+                  workers,
+                  (id) => findLatestThread(id) ?? undefined,
+                  runnersRef.current,
+                ).map((worker) => ({
+                  id: worker.id,
+                  running: isThreadTurnRunning(worker),
+                  online: worker.executorOnline,
+                }));
+              }
+            : undefined,
+      }),
+    [findLatestThread],
+  );
+
+  const performThreadMove = useCallback(
     async (thread: UnifiedThread, workingDir: string | null) => {
-      if (!thread.executorOnline) return;
-      try {
-        const moved = await api.moveThreadToProject(thread.id, workingDir);
-        const nextName =
-          moved.workspaceKind === 'dialogue'
-            ? null
-            : moved.projectName ??
-              (moved.projectDir ? moved.projectDir.split(/[\\/]/).filter(Boolean).pop() ?? null : null);
-        patchThreadInUiState(thread.id, (th) => ({
-          ...th,
-          workingDir: moved.workingDir,
-          projectDir: moved.workspaceKind === 'dialogue' ? null : moved.projectDir,
-          projectName: nextName,
-          workspaceKind: moved.workspaceKind,
-        }));
-        showToast(
-          moved.workspaceKind === 'dialogue' || !workingDir
-            ? t('threadMenu.toast.movedToChat')
-            : t('threadMenu.toast.movedToProject', { project: nextName ?? workingDir }),
-        );
-        scheduleThreadsSync('move-project', true, [thread.executorId]);
-      } catch {
-        showToast(t('threadMenu.toast.moveFailed'), 'error');
-      }
+      const scope = authScopeKeyRef.current;
+      const moved = await api.moveThreadToProject(thread.id, workingDir);
+      if (authScopeKeyRef.current !== scope) return;
+      const nextName =
+        moved.workspaceKind === 'dialogue'
+          ? null
+          : moved.projectName ??
+            (moved.projectDir ? moved.projectDir.split(/[\\/]/).filter(Boolean).pop() ?? null : null);
+      patchThreadInUiState(thread.id, (th) => ({
+        ...th,
+        workingDir: moved.workingDir,
+        projectDir: moved.workspaceKind === 'dialogue' ? null : moved.projectDir,
+        projectName: nextName,
+        workspaceKind: moved.workspaceKind,
+      }));
+      showToast(
+        moved.workspaceKind === 'dialogue' || !workingDir
+          ? t('threadMenu.toast.movedToChat')
+          : t('threadMenu.toast.movedToProject', { project: nextName ?? workingDir }),
+      );
+      scheduleThreadsSync('move-project', true, [thread.executorId]);
     },
     [patchThreadInUiState, scheduleThreadsSync, showToast, t],
+  );
+
+  const performThreadMoveRef = useRef(performThreadMove);
+  performThreadMoveRef.current = performThreadMove;
+
+  const reportThreadMoveFailure = useCallback(() => {
+    showToast(t('threadMenu.toast.moveFailed'), 'error');
+  }, [showToast, t]);
+  const reportThreadMoveFailureRef = useRef(reportThreadMoveFailure);
+  reportThreadMoveFailureRef.current = reportThreadMoveFailure;
+
+  const handleMoveThreadToProject = useCallback(
+    async (thread: UnifiedThread, workingDir: string | null, projectName?: string) => {
+      if (!thread.executorOnline) return;
+      cancelTaskMove(thread.id);
+      const seq = (moveRequestSeqRef.current.get(thread.id) ?? 0) + 1;
+      moveRequestSeqRef.current.set(thread.id, seq);
+      const scope = authScopeKeyRef.current;
+      const members = createTaskMoveMembers(thread);
+      if (members.hasRoster) await members.reloadRoster();
+      if (moveRequestSeqRef.current.get(thread.id) !== seq || authScopeKeyRef.current !== scope) return;
+      if (members.anyBusy()) {
+        setRunningMovePrompt({
+          threadId: thread.id,
+          workingDir,
+          name: workingDir ? projectName?.trim() || taskMoveTargetName(workingDir, '') : null,
+          members,
+        });
+        return;
+      }
+      await moveTaskNow(thread.id, () => performThreadMove(thread, workingDir)).catch(
+        reportThreadMoveFailure,
+      );
+    },
+    [createTaskMoveMembers, performThreadMove, reportThreadMoveFailure],
+  );
+
+  const handleRunningMoveChoice = useCallback(
+    (choice: RunningTaskMoveChoice | null) => {
+      const prompt = runningMovePrompt;
+      setRunningMovePrompt(null);
+      if (!prompt || !choice) return;
+      const thread = findLatestThread(prompt.threadId);
+      if (!thread) return;
+      const scope = authScopeKeyRef.current;
+      moveTaskAfterTurn({
+        key: thread.id,
+        choice,
+        members: prompt.members,
+        stop: (id) => void api.abortThread(id).catch(() => undefined),
+        subscribe: (listener) => {
+          taskActivityListenersRef.current.add(listener);
+          return () => taskActivityListenersRef.current.delete(listener);
+        },
+        move: async () => {
+          const latest = findLatestThread(thread.id) ?? thread;
+          if (latest.taskMove) return;
+          await performThreadMoveRef.current(latest, prompt.workingDir);
+        },
+        onFailed: () => {
+          if (authScopeKeyRef.current === scope) reportThreadMoveFailureRef.current();
+        },
+        onNotice: (notice) =>
+          setTaskMoveNotices((prev) => {
+            const rest = prev.filter((entry) => entry.threadId !== thread.id);
+            return notice
+              ? [
+                  ...rest,
+                  {
+                    threadId: thread.id,
+                    title: thread.title,
+                    name: prompt.name,
+                    notice,
+                  },
+                ]
+              : rest;
+          }),
+      });
+    },
+    [findLatestThread, runningMovePrompt],
   );
 
   const executeArchiveThread = useCallback(
@@ -8977,7 +9144,9 @@ export function App() {
                 initialConfirm: 'close',
               })
             }
-            onMoveToProject={(th, workingDir) => void handleMoveThreadToProject(th, workingDir)}
+            onMoveToProject={(th, workingDir, projectName) =>
+              void handleMoveThreadToProject(th, workingDir, projectName)
+            }
             onArchiveToggle={(th, hint) => void handleRequestArchiveToggle(th, hint)}
             onRequestDelete={(th, hint) => void handleRequestDeleteThread(th, hint)}
             onError={(msg) => showToast(msg, 'error')}
@@ -9061,6 +9230,38 @@ export function App() {
           />
         );
       })()}
+
+      {runningMovePrompt && (
+        <RunningTaskMoveModal
+          name={runningMovePrompt.name ?? t('threadMove.chat')}
+          onChoose={handleRunningMoveChoice}
+        />
+      )}
+
+      {taskMoveNotices.length > 0 && (
+        <div className="nara-task-move-waits">
+          {taskMoveNotices.map((entry) => (
+            <div key={entry.threadId} className="nara-task-move-wait" role="status" aria-live="polite">
+              <span className="nara-working-light" aria-hidden="true" />
+              <span className="nara-task-move-wait-title">
+                {formatThreadDisplayTitle(entry.title, t)}
+              </span>
+              <span className="nara-task-move-wait-text">
+                {t('threadMove.waiting', { name: entry.name ?? t('threadMove.chat') })}
+              </span>
+              <button
+                type="button"
+                className="nara-task-move-wait-cancel"
+                aria-label={t('threadMove.cancel')}
+                title={t('threadMove.cancel')}
+                onClick={() => entry.notice.cancel()}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Minimal Action Toast */}
       {toastNotice && (
