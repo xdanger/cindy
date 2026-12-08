@@ -355,6 +355,20 @@ describe('ThreadView optimistic send', () => {
     const synced = threadDraftSync.getDraft(SCOPE, THREAD_A);
     expect(synced.text).toBe('written elsewhere');
     expect(synced.stashedDrafts.map((entry) => entry.text)).toEqual(['original ask']);
+    renderView({ onSend });
+    await flushMicrotasks();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nara-stashed-draft-main')!.click();
+    });
+    await flushMicrotasks();
+    expect(editor()!.editor!.getText()).toBe('original ask');
+    onSend.mockImplementation(async () => undefined);
+    await clickSend();
+    await flushMicrotasks();
+    expect(onSend).toHaveBeenCalledTimes(2);
+    expect((onSend.mock.calls[1]![3] as { clientId: string }).clientId).toBe(
+      (onSend.mock.calls[0]![3] as { clientId: string }).clientId,
+    );
   });
 
   it('does not duplicate a failed send when only the stash changed meanwhile', async () => {

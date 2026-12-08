@@ -283,6 +283,7 @@ interface ApplyWithdrawnPromptArgs {
   attachments: readonly { file: File | null; uploaded: NaraSerializedAttachment }[];
   focusAfter?: boolean;
   fromRecovery?: boolean;
+  sendClientId?: string;
 }
 
 // Allows an unmounted ThreadView instance whose in-flight withdrawal finishes late to
@@ -3144,6 +3145,7 @@ export function ThreadView({
           attachments.restoreReadyAttachments(restored.attachments, targetExecutorId, {
             reupload: Boolean(restored.reuploadOnRestore),
           });
+          if (restored.sendClientId) pendingSendClientIdRef.current = restored.sendClientId;
           if (focusAfter) focusComposerEnd();
         }
       } else {
@@ -3275,6 +3277,7 @@ export function ThreadView({
                 text: submittedDraft,
                 attachments: submittedAttachments,
                 createdAt: Date.now(),
+                sendClientId: clientId,
               }),
             ),
           },
@@ -3291,6 +3294,7 @@ export function ThreadView({
         attachments: submittedAttachments,
         focusAfter: viewing,
         fromRecovery: sharedChanged,
+        sendClientId: clientId,
       });
       pendingSendClientIdRef.current = viewing && !(sharedChanged && composerHadWork) ? clientId : null;
     };
@@ -3453,6 +3457,7 @@ export function ThreadView({
             text: opts.text,
             attachments: opts.attachments,
             createdAt: Date.now(),
+            ...(opts.sendClientId ? { sendClientId: opts.sendClientId } : {}),
           };
           const nextStashed = pushStashedDraft(
             stashedDraftsRef.current[opts.threadId] ?? EMPTY_STASHED_DRAFTS,
@@ -4200,7 +4205,7 @@ export function ThreadView({
       else delete next[targetThreadId];
       return next;
     });
-    pendingSendClientIdRef.current = null;
+    pendingSendClientIdRef.current = target.sendClientId ?? null;
     setDraft(target.text);
     const restoredAtts = target.attachments.map((a) => a.uploaded);
     lastSyncedAttachmentsKeyRef.current = restoredAtts.map((a) => a.path).join('\u0000');
