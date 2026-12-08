@@ -223,6 +223,39 @@ describe('BackgroundCommandsIndicator', () => {
     expect(container.querySelector('.nara-bgcmd-note')?.textContent).toContain("Can't read");
   });
 
+  it('shows the full command in the expanded row when the task has no title', async () => {
+    const longCommand = 'pnpm --filter @cindy/nara exec vitest --watch --reporter verbose transcriptModel threadView';
+    apiMock.listBackgroundCommands.mockResolvedValue({
+      tasks: [{ taskId: 'x', taskType: 'local_bash', toolUseId: 'tu-x' }],
+    });
+    render({
+      threadId: 'mac::no-title',
+      messages: [{ role: 'tool_use', toolUseId: 'tu-x', content: { toolName: 'Bash', input: { command: longCommand } } }],
+    });
+    await flush();
+    act(() => trigger()!.click());
+    await flush();
+    act(() => container.querySelector<HTMLButtonElement>('.nara-bgcmd-row-title')!.click());
+    await flush();
+    expect(container.querySelector('.nara-bgcmd-detail .nara-bgcmd-command')?.textContent).toBe(longCommand);
+  });
+
+  it('shows the full command alongside a title', async () => {
+    apiMock.listBackgroundCommands.mockResolvedValue({
+      tasks: [{ taskId: 'y', taskType: 'local_bash', title: 'Watch tests', toolUseId: 'tu-y' }],
+    });
+    render({
+      threadId: 'mac::titled',
+      messages: [{ role: 'tool_use', toolUseId: 'tu-y', content: { toolName: 'Bash', input: { command: 'make watch ARGS="-v"' } } }],
+    });
+    await flush();
+    act(() => trigger()!.click());
+    await flush();
+    act(() => container.querySelector<HTMLButtonElement>('.nara-bgcmd-row-title')!.click());
+    await flush();
+    expect(container.querySelector('.nara-bgcmd-detail .nara-bgcmd-command')?.textContent).toBe('make watch ARGS="-v"');
+  });
+
   it('offers no stop for a task that moved to another computer', async () => {
     render({ canStop: false });
     await flush();

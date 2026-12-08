@@ -1955,7 +1955,6 @@ export class DemoNaraRuntime {
           taskType: 'local_bash',
           provider: 'claude-code',
           backgroundCommandKind: 'work',
-          title: 'Watch transcriptModel tests',
           toolUseId: 'demo-bg-watch',
         },
       ],

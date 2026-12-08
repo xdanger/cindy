@@ -17460,6 +17460,17 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
 
 .nara-bgcmd-detail .nara-bgcmd-command {
   margin: 0;
+  max-height: 96px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--nara-code-bg);
+  color: var(--nara-fg);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
 }
 
 .nara-bgcmd-output {

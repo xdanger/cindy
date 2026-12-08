@@ -414,10 +414,10 @@ function BackgroundCommandRow({
       )}
       {expanded && (
         <div className="nara-bgcmd-detail" id={outputId}>
-          {commandText && commandText !== title && (
-            <div className="nara-bgcmd-command" title={commandText}>
+          {commandText && (
+            <pre className="nara-bgcmd-command" tabIndex={0}>
               {commandText}
-            </div>
+            </pre>
           )}
           {output === undefined ? (
             <div className="nara-bgcmd-loading" aria-hidden="true" />
