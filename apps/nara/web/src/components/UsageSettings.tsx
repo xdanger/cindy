@@ -1,6 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { ChevronRight, CircleAlert, CloudOff, Coins, LogOut, Monitor, Sparkles, Wallet } from 'lucide-react';
-import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { formatLocalizedList, formatLocalizedNumber, useI18n, type SupportedLocale } from '../i18n';
 import { modernLocaleOf } from '../i18n/locales';
@@ -145,10 +144,10 @@ function formatDay(isoDay: string, locale: SupportedLocale): string {
   }
 }
 
-function FamilyLogo({ family, brand, providerId }: { family: UsageFamily; brand: string; providerId: string }) {
+function FamilyLogo({ family, brand, harnessBrand }: { family: UsageFamily; brand: string; harnessBrand?: 'antigravity' }) {
   if (family === 'claude') return <ModelBrandIcon kind="anthropic" size={15} />;
   if (family === 'codex') return <ModelBrandIcon kind="openai" size={15} />;
-  if (family === 'plugin' && isAntigravityProviderId(providerId)) return <ModelBrandIcon kind="gemini" size={15} />;
+  if (family === 'plugin' && harnessBrand === 'antigravity') return <ModelBrandIcon kind="gemini" size={15} />;
   return <span className="nara-usage-monogram">{[...brand.trim()][0]?.toUpperCase() ?? '?'}</span>;
 }
 
@@ -381,7 +380,7 @@ function AccountRow({
         onClick={onToggle}
       >
         <span className="nara-usage-icon" aria-hidden="true">
-          {!member && <FamilyLogo family={account.family} brand={account.brand} providerId={account.providerId} />}
+          {!member && <FamilyLogo family={account.family} brand={account.brand} harnessBrand={account.harnessBrand} />}
         </span>
         <span className="nara-usage-name" title={spokenName}>
           <span className="nara-usage-name-main">{name}</span>
@@ -463,7 +462,7 @@ function PoolRows({
         onClick={() => toggle(pool.id)}
       >
         <span className="nara-usage-icon" aria-hidden="true">
-          <FamilyLogo family={pool.family} brand={pool.brand} providerId={pool.providerId} />
+          <FamilyLogo family={pool.family} brand={pool.brand} harnessBrand={pool.harnessBrand} />
         </span>
         <span className="nara-usage-name">
           <span className="nara-usage-name-main">{pool.brand}</span>

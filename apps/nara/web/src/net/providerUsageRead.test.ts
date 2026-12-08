@@ -638,19 +638,28 @@ describe('plugin engine accounts (Antigravity and the like)', () => {
     expect(result.accounts.map((a) => [a.brand, a.pooled, a.windows.length])).toEqual([['Google Gemini', false, 4]]);
   });
 
-  it('names the Antigravity provider Google Gemini while keeping a custom name', async () => {
+  it('marks the Antigravity provider Google Gemini by legacy id, legacy name or brand, keeping a custom name', async () => {
+    const LEGACY_ID = { key: 'legacy-agy:cli', providerId: 'acp-plugin:legacy-agy:cli', name: 'Antigravity' };
     const brandOf = async (extra: Record<string, unknown>) => {
       const { invoke } = recorder((channel) => {
         if (channel === 'maker:list-plugin-engines') return [engine({ accounts: undefined, ...extra })];
         if (channel === 'maker:get-plugin-engine-usage') return { updatedAt: NOW, windows: windows(70) };
         throw notAllowed(channel);
       }, { plugins: true });
-      return (await read(invoke, [])).accounts.map((a) => a.brand);
+      return (await read(invoke, [])).accounts.map((a) => [a.brand, a.harnessBrand]);
     };
 
-    expect(await brandOf({ name: 'Antigravity' })).toEqual(['Google Gemini']);
-    expect(await brandOf({ name: 'Antigravity 2' })).toEqual(['Google Gemini 2']);
-    expect(await brandOf({ name: 'Work Gemini' })).toEqual(['Work Gemini']);
+    expect(await brandOf({ name: 'Antigravity' })).toEqual([['Google Gemini', 'antigravity']]);
+    expect(await brandOf({ name: 'Antigravity 2' })).toEqual([['Google Gemini 2', 'antigravity']]);
+    expect(await brandOf({ name: 'Work Gemini' })).toEqual([['Work Gemini', 'antigravity']]);
+    expect(await brandOf(LEGACY_ID)).toEqual([['Google Gemini', 'antigravity']]);
+    expect(await brandOf({ ...LEGACY_ID, name: 'Google Gemini', harnessBrand: 'antigravity' })).toEqual([
+      ['Google Gemini', 'antigravity'],
+    ]);
+    expect(await brandOf({ ...LEGACY_ID, name: 'Work Gemini', harnessBrand: 'antigravity' })).toEqual([
+      ['Work Gemini', 'antigravity'],
+    ]);
+    expect(await brandOf({ ...LEGACY_ID, name: 'Other Engine' })).toEqual([['Other Engine', undefined]]);
   });
 
   it('never merges plugin readings on matching windows alone, even of one engine', async () => {

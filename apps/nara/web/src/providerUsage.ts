@@ -18,7 +18,7 @@ import {
   pluginQuotaWindowKind,
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
-import { isAntigravityProviderId, normalizeAntigravityProviderName } from '@cindy/maker-shared/branding';
+import { isAntigravityEngine, normalizeAntigravityProviderName } from '@cindy/maker-shared/branding';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
 import type { XaiSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
@@ -68,6 +68,7 @@ export interface UsageAccount {
   providerId: string;
   /** Product name: Claude, Codex, Grok, or the provider's own name. */
   brand: string;
+  harnessBrand?: 'antigravity';
   /** Name the owner gave this account or connection. */
   label: string | null;
   /** Account email or handle when the provider exposes one. */
@@ -592,6 +593,7 @@ export interface UsagePluginEngine {
   name: string;
   /** Keeps its logins in an account pool like Claude's (possibly just the original one). */
   pooled: boolean;
+  harnessBrand?: 'antigravity';
 }
 
 /**
@@ -614,7 +616,20 @@ export function usagePluginEnginesOf(raw: unknown): UsagePluginEngine[] {
     const detachedFrom = text(item.accountProviderOf);
     // A taken-out provider only ever holds pool accounts; its engine-level reading is the base's.
     if ((detachedFrom || key.includes('~')) && !pooled) continue;
-    out.push({ key, baseKey: detachedFrom ?? key.split('~')[0]!, providerId, name, pooled });
+    const antigravity = isAntigravityEngine({
+      ghostId: text(item.ghostId),
+      providerId,
+      name,
+      harnessBrand: item.harnessBrand,
+    });
+    out.push({
+      key,
+      baseKey: detachedFrom ?? key.split('~')[0]!,
+      providerId,
+      name,
+      pooled,
+      ...(antigravity ? { harnessBrand: 'antigravity' as const } : {}),
+    });
   }
   return out;
 }
@@ -666,9 +681,8 @@ function pluginCore(engine: UsagePluginEngine, usage: unknown, nowMs: number): A
     family: 'plugin',
     providerId: engine.providerId,
     // The product, like Claude and Codex cards; the provider is named after the models it serves.
-    brand: isAntigravityProviderId(engine.providerId)
-      ? normalizeAntigravityProviderName(engine.name)
-      : engine.name,
+    brand: engine.harnessBrand ? normalizeAntigravityProviderName(engine.name) : engine.name,
+    ...(engine.harnessBrand ? { harnessBrand: engine.harnessBrand } : {}),
     label: null,
     identity: null,
     plan: null,
@@ -691,7 +705,7 @@ function pluginKeyScope(engine: UsagePluginEngine): string {
 /** Antigravity plans are all Google's ("Google AI Ultra"); the card already says whose. */
 function pluginPlan(engine: UsagePluginEngine, raw: unknown): string | null {
   const plan = text(raw);
-  if (!plan || !isAntigravityProviderId(engine.providerId)) return plan;
+  if (!plan || !engine.harnessBrand) return plan;
   return plan.replace(/^google\s+/i, '') || plan;
 }
 

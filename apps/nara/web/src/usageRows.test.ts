@@ -90,7 +90,8 @@ describe('usageLine', () => {
     expect(usageLine(plugin)).toMatchObject({ remaining: 80, low: false });
     const antigravity = account('Antigravity', [grouped('Claude and GPT models', 90), grouped('Gemini Models', 8)], {
       family: 'plugin',
-      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:vendor:cli',
+      harnessBrand: 'antigravity',
     });
     expect(usageLine(antigravity)).toMatchObject({ remaining: 8, low: true });
   });
@@ -280,6 +281,20 @@ describe('buildUsageRows', () => {
     const pool = rows[0]!.kind === 'pool' ? rows[0]!.pool : null;
     expect(pool).toMatchObject({ brand: 'Claude', average: 75, level: 'normal', summary: null });
     expect(pool!.members.map((line) => line.remaining)).toEqual([90, 80, 70, 60]);
+  });
+
+  it('keeps the Antigravity identity on a folded Google Gemini pool', () => {
+    const gemini = (left: number) =>
+      account('Google Gemini', [win('week', left)], {
+        family: 'plugin',
+        providerId: 'acp-plugin:vendor:cli',
+        harnessBrand: 'antigravity',
+      });
+    const rows = buildUsageRows([90, 80, 70, 60, 50, 40, 30].map(gemini), null, NOW);
+    expect(rows[0]!.kind === 'pool' && rows[0]!.pool).toMatchObject({
+      brand: 'Google Gemini',
+      harnessBrand: 'antigravity',
+    });
   });
 
   it('lists up to two low accounts and sums up more, with the first reset', () => {
