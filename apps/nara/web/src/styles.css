@@ -19516,3 +19516,7 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+
+.nara-orca-unreachable {
+  margin: 0;
+}

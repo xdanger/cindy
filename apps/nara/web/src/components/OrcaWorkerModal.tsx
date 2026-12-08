@@ -141,6 +141,9 @@ export function OrcaWorkerModal({
   const taskInputRef = useRef<HTMLTextAreaElement | null>(null);
   const roleInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const dirChipRef = useRef<HTMLButtonElement | null>(null);
+  const dirListRef = useRef<HTMLDivElement | null>(null);
+  const previousStepRef = useRef(step);
 
   useModalFocusScope(
     modalRef,
@@ -153,11 +156,14 @@ export function OrcaWorkerModal({
     isEdit ? roleInputRef : taskInputRef,
   );
 
+  const leadUnreachable = !isRunnerReachable(runners, leadThread.executorId);
+
   useEffect(() => {
     if (isEdit || isSshLead) {
       setProjectLookupPending(false);
       return;
     }
+    if (leadUnreachable) return;
     let cancelled = false;
     setProjectLookupPending(true);
     void api
@@ -176,7 +182,7 @@ export function OrcaWorkerModal({
     return () => {
       cancelled = true;
     };
-  }, [isEdit, isSshLead, leadThread.executorId, mode.leadThreadId]);
+  }, [isEdit, isSshLead, leadThread.executorId, mode.leadThreadId, leadUnreachable]);
 
   // Query execution devices supported by the Lead's runner (never offered for SSH Leads).
   useEffect(() => {
@@ -204,7 +210,8 @@ export function OrcaWorkerModal({
     !isSshLead && executionDeviceId && executionDeviceId !== leadThread.executorId
       ? executionDeviceId
       : undefined;
-  const executionUnreachable = Boolean(remoteExecId) && !isRunnerReachable(runners, remoteExecId!);
+  const executionUnreachable =
+    !isEdit && (leadUnreachable || !isRunnerReachable(runners, targetExecutorId));
   const { catalog, runnerMeta } = useRunnerModelCatalog({
     executorId: targetExecutorId,
     enabled: !isEdit && Boolean(targetExecutorId) && !executionUnreachable,
@@ -212,7 +219,12 @@ export function OrcaWorkerModal({
   });
 
   const leadDirectoryAvailable =
-    !isEdit && !isSshLead && !remoteExecId && projectSupport?.project === true && projectContext !== null;
+    !isEdit &&
+    !isSshLead &&
+    !remoteExecId &&
+    !executionUnreachable &&
+    projectSupport?.project === true &&
+    projectContext !== null;
   const executionDirectoryAvailable = !isEdit && Boolean(remoteExecId) && !executionUnreachable;
   const directoryAvailable = leadDirectoryAvailable || executionDirectoryAvailable;
   const effectiveDirChoice: OrcaWorkerDirectoryChoice =
@@ -236,7 +248,21 @@ export function OrcaWorkerModal({
   }, [executionDeviceId]);
 
   useEffect(() => {
-    if (step === 'folder') folderInputRef.current?.focus();
+    const previous = previousStepRef.current;
+    previousStepRef.current = step;
+    if (previous === step) return;
+    if (step === 'folder') {
+      folderInputRef.current?.focus();
+    } else if (step === 'directory') {
+      const options = [...(dirListRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])];
+      const target =
+        (previous === 'folder'
+          ? options.find((option) => option.dataset.dirKey === 'other')
+          : options.find((option) => option.getAttribute('aria-selected') === 'true')) ?? options[0];
+      target?.focus();
+    } else {
+      (dirChipRef.current ?? taskInputRef.current)?.focus();
+    }
   }, [step]);
 
   useEffect(() => {
@@ -649,10 +675,16 @@ export function OrcaWorkerModal({
           {isStart && step === 'main' && <p className="nara-orca-modal-intro">{t('orca.modal.startIntro')}</p>}
 
           {!isEdit && step === 'directory' ? (
-            <div className="nara-orca-dir-list" role="listbox" aria-label={t('orca.workerDir.label')}>
+            <div
+              ref={dirListRef}
+              className="nara-orca-dir-list"
+              role="listbox"
+              aria-label={t('orca.workerDir.label')}
+            >
               {directoryRows.map((row) => (
                 <button
                   key={row.key}
+                  data-dir-key={row.key}
                   type="button"
                   role="option"
                   aria-selected={row.selected}
@@ -821,7 +853,11 @@ export function OrcaWorkerModal({
                     disabled={submitting}
                   >
                     <option value={leadThread.executorId}>
-                      {t('orca.modal.deviceCurrent', { name: leadThread.executorName })}
+                      {leadUnreachable
+                        ? t('orca.modal.deviceUnreachable', {
+                            name: t('orca.modal.deviceCurrent', { name: leadThread.executorName }),
+                          })
+                        : t('orca.modal.deviceCurrent', { name: leadThread.executorName })}
                     </option>
                     {executionDevices.map((device) => {
                       const reachable = isRunnerReachable(runners, device.deviceId);
@@ -840,6 +876,7 @@ export function OrcaWorkerModal({
                   <span className="nara-orca-field-label">{t('orca.workerDir.label')}</span>
                   <button
                     type="button"
+                    ref={dirChipRef}
                     className="nara-orca-dir-chip"
                     onClick={() => {
                       setErrorMsg(null);
@@ -859,6 +896,17 @@ export function OrcaWorkerModal({
                 </div>
               )}
             </>
+          )}
+
+          {!isEdit && step === 'main' && executionUnreachable && (
+            <p className="nara-orca-field-hint nara-orca-unreachable" role="status">
+              {t('orca.modal.deviceUnreachable', {
+                name: leadUnreachable
+                  ? leadThread.executorName
+                  : (executionDevices.find((device) => device.deviceId === targetExecutorId)?.name ??
+                    targetExecutorId),
+              })}
+            </p>
           )}
 
           {errorMsg && (

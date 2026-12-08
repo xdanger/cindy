@@ -3616,6 +3616,13 @@ export class DemoNaraRuntime {
           '/workspace/playground',
           '/workspace/playground/sketches',
           '/workspace/notes',
+          ...(deviceId === 'runner-studio'
+            ? [
+                '/workspace/cindy/.worktrees',
+                '/workspace/cindy/.worktrees/nara-ui-polish',
+                '/workspace/cindy/.worktrees/ws-reconnect',
+              ]
+            : []),
         ]),
         aliases: new Map(deviceId === 'runner-studio' ? [['/workspace/runcindy-docs', 'RunCindy docs']] : []),
         icons: new Map(

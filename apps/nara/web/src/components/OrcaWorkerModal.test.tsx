@@ -77,6 +77,7 @@ const flush = async () => {
 function setup(
   support: OrcaWorkerProjectSupport | Promise<OrcaWorkerProjectSupport>,
   inherited = { directory: '/work/app', baseRepo: '/work/app', exists: true },
+  runners: RunnerDevice[] = RUNNERS,
 ) {
   vi.spyOn(api, 'listOrcaExecutionDevices').mockResolvedValue([
     { deviceId: 'dev-2', name: 'Linux box', platform: 'linux', supported: true },
@@ -110,7 +111,7 @@ function setup(
           mode={{ kind: 'create', leadThreadId: 'dev-1::lead' }}
           leadThread={LEAD}
           existingWorkers={[]}
-          runners={RUNNERS}
+          runners={runners}
           onClose={vi.fn()}
           onStartCollab={vi.fn(async () => undefined)}
           onCreateWorker={onCreateWorker}
@@ -179,9 +180,80 @@ describe('OrcaWorkerModal execution device reachability', () => {
     expect(onCreateWorker).not.toHaveBeenCalled();
     expect(list).not.toHaveBeenCalled();
   });
+
+  it('treats the Lead computer going offline like an unreachable device', async () => {
+    const offlineLead = [runner('dev-1', 'Studio', false), ...RUNNERS.slice(1)];
+    const { onCreateWorker, context, list } = setup(
+      { project: true, dialogue: true },
+      undefined,
+      offlineLead,
+    );
+    await flush();
+    expect(catalogReads.filter((read) => read.enabled)).toEqual([]);
+    expect(api.readOrcaWorkerProjectSupport).not.toHaveBeenCalled();
+    expect(context).not.toHaveBeenCalled();
+    expect(dirChip()).toBeNull();
+    expect(q('.nara-orca-unreachable')?.textContent).toBe('Studio · Unreachable');
+    expect(q<HTMLButtonElement>('.nara-orca-modal-footer button[type="submit"]')!.disabled).toBe(true);
+    await submit();
+    expect(onCreateWorker).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('closes an open directory step when the Lead computer drops offline', async () => {
+    const { list } = setup({ project: true, dialogue: true });
+    await flush();
+    await click(dirChip());
+    expect(q('.nara-orca-dir-list')).not.toBeNull();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <OrcaWorkerModal
+            mode={{ kind: 'create', leadThreadId: 'dev-1::lead' }}
+            leadThread={LEAD}
+            existingWorkers={[]}
+            runners={[runner('dev-1', 'Studio', false), ...RUNNERS.slice(1)]}
+            onClose={vi.fn()}
+            onStartCollab={vi.fn(async () => undefined)}
+            onCreateWorker={vi.fn(async () => undefined)}
+            onUpdateWorker={vi.fn(async () => undefined)}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(q('.nara-orca-dir-list')).toBeNull();
+    expect(dirChip()).toBeNull();
+    expect(list).not.toHaveBeenCalled();
+    expect(q<HTMLButtonElement>('.nara-orca-modal-footer button[type="submit"]')!.disabled).toBe(true);
+  });
 });
 
 describe('OrcaWorkerModal Worker directory', () => {
+  it('keeps keyboard focus in place as the directory steps open and close', async () => {
+    setup({ project: true, dialogue: true });
+    await flush();
+    const escape = async () => {
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      await flush();
+    };
+    await click(dirChip());
+    expect(document.activeElement).toBe(dirRow("Lead's project"));
+    await click(dirRow('Another folder…'));
+    expect(document.activeElement?.getAttribute('role')).toBe('combobox');
+    await escape();
+    expect(document.activeElement).toBe(dirRow('Another folder…'));
+    await escape();
+    expect(document.activeElement).toBe(dirChip());
+    await click(dirChip());
+    await click(dirRow('Chat'));
+    expect(document.activeElement).toBe(dirChip());
+    await click(dirChip());
+    expect(document.activeElement).toBe(dirRow('Chat'));
+  });
+
   it('keeps the old request and offers no directory step when the host lacks the capability', async () => {
     const { onCreateWorker, context } = setup({ project: false, dialogue: false });
     await flush();
