@@ -153,6 +153,11 @@ import {
   resolveMessageSenderTarget,
   resolveWorkerViewThread,
 } from './orca';
+import {
+  isOrcaWorkerActivityThread,
+  isSidebarOnlyActivity,
+  notifiableActivityDescriptor,
+} from './orcaWorkerActivity';
 import type { TranscriptMessageSender } from './messageSender';
 import { useOrcaTeam } from './useOrcaTeam';
 import {
@@ -1105,6 +1110,7 @@ export function App() {
   const notificationTrackerRef = useRef<ThreadNotificationTracker>(new ThreadNotificationTracker());
   const activeAttentionThreadIdsRef = useRef<Set<string>>(new Set());
   const [activeAttentionCount, setActiveAttentionCount] = useState(0);
+  const orcaRosterWorkerThreadIdsRef = useRef<ReadonlySet<string>>(new Set());
   const tRef = useRef(t);
   tRef.current = t;
   const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(loadShortcutOverrides);
@@ -4540,6 +4546,14 @@ export function App() {
             typeof payload.completionToken === 'string' && payload.completionToken.trim()
               ? payload.completionToken.trim()
               : undefined;
+          const knownThread = threadsRef.current.find((t) => t.id === threadKey);
+          const orcaWorker = isOrcaWorkerActivityThread(threadKey, knownThread, orcaRosterWorkerThreadIdsRef.current);
+          const sidebarOnly = isSidebarOnlyActivity({
+            orcaWorker,
+            knownThread: knownThread !== undefined,
+            attention,
+            fromOrcaWorkerActivityHost: push.orcaWorkerActivityHost === true,
+          });
           const capturedScope = authScopeKeyRef.current;
           const meta = resolveThreadNotificationMeta(threadKey);
           const outcome = notificationTrackerRef.current.recordActivityPhase({
@@ -4559,9 +4573,10 @@ export function App() {
           if (outcome.shouldCloseExisting) {
             void closeThreadNotifications(threadKey);
           }
-          if (outcome.descriptor) {
+          const activityDescriptor = notifiableActivityDescriptor(outcome.descriptor, sidebarOnly);
+          if (activityDescriptor) {
             void showNaraNotification(
-              outcome.descriptor,
+              activityDescriptor,
               (openPayload) => handleOpenNotificationRef.current(openPayload),
               () => Boolean(capturedScope) && authScopeKeyRef.current === capturedScope && notificationsEnabledRef.current,
             );
@@ -5295,6 +5310,11 @@ export function App() {
     const synced = listSyncedWorkerThreads(activeThread.id, nonBuddyThreads);
     return synced.length > 0 ? synced : EMPTY_THREADS;
   }, [activeThread, activeIsOrcaLead, orcaTeam.rosterLoaded, orcaTeam.workers, threadById, runners, nonBuddyThreads]);
+  useEffect(() => {
+    orcaRosterWorkerThreadIdsRef.current = orcaTeam.rosterLoaded
+      ? new Set(activeLeadWorkerThreads.map((worker) => worker.id))
+      : new Set();
+  }, [orcaTeam.rosterLoaded, activeLeadWorkerThreads]);
   const sidebarThreads = useMemo(() => {
     if (!activeThread || !orcaTeam.rosterLoaded || statusMode !== 'active') return nonBuddyThreads;
     const listed = nonBuddyThreads.some((th) => th.id === activeThread.id);

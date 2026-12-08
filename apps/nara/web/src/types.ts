@@ -703,6 +703,7 @@ export interface RemotePushEvent {
   deviceId: string;
   channel: string;
   payload: Record<string, unknown>;
+  orcaWorkerActivityHost?: true;
 }
 
 export type ScheduleStatus = 'active' | 'paused' | 'expired';

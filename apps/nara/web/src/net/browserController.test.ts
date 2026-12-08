@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PROTOCOL_VERSION, RoutedDeviceLinkClient } from '@cindy/device-link';
+import {
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
+  PROTOCOL_VERSION,
+  RoutedDeviceLinkClient,
+} from '@cindy/device-link';
 import type { PresenceSnapshot } from '@cindy/device-link-protocol';
 import { certificatePayload } from '@cindy/agent-net-protocol';
 import { AgentNetSocket, toBase64Url, type PeerChannel, type TransportOptions } from '@cindy/agent-net/portable';
@@ -3836,6 +3840,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     const reliableTransport = opts?.reliableTransport === true;
     const hostLinkReady = new Set<string>();
     const hostLinkOpenCounts = new Map<string, number>();
+    const hostLinkOpenCapabilities = new Map<string, unknown>();
     const hostSubscribedTopics = new Map<string, Set<string>>();
     const hostExtraAcceptCapabilities = new Map<string, string[]>();
     const hostLinkAcceptAttestation = new Map<string, (requestId: string) => unknown>();
@@ -3957,6 +3962,10 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           }
           hostLinkReady.add(env.dst);
           hostLinkOpenCounts.set(env.dst, (hostLinkOpenCounts.get(env.dst) ?? 0) + 1);
+          hostLinkOpenCapabilities.set(
+            env.dst,
+            (env.payload as { capabilities?: unknown } | undefined)?.capabilities,
+          );
           const acceptPayload: Record<string, unknown> = {
             appVersion: '0.1.151',
             allowlistHash: 'test-hash',
@@ -4181,6 +4190,9 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       },
       getHostLinkOpenCount(deviceId: string) {
         return hostLinkOpenCounts.get(deviceId) ?? 0;
+      },
+      getHostLinkOpenCapabilities(deviceId: string) {
+        return hostLinkOpenCapabilities.get(deviceId);
       },
       getHostDroppedBeforeLinkCount() {
         return hostDroppedBeforeLinkCount;
@@ -4882,6 +4894,63 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await controller.stop();
       openBindingsSpy.mockRestore();
       restartPrimarySpy.mockRestore();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('declares Orca Worker activity and marks activity pushes only from computers that accepted it', async () => {
+    vi.useFakeTimers();
+    const env = installInMemoryRelayEnv('visible', { requireLinkReadyForInvoke: true });
+    const controller = makeLiveController();
+    const pushes: Array<Record<string, unknown>> = [];
+    controller.onEvent((ev) => {
+      if (ev.type === 'remote-push') pushes.push(ev.data as Record<string, unknown>);
+    });
+    const deliverActivity = (src: string) =>
+      env.deliverServerFrame(0, {
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src,
+        dst: 'web-self',
+        payload: {
+          channel: 'local-db:sessions:activity',
+          payload: { sessionId: 'worker-1', phase: 'running', compactDetail: '', attention: false },
+        },
+      });
+    try {
+      env.setHostExtraAcceptCapabilities('new-host', [CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]);
+      await controller.start();
+      await env.flushMicrotasks();
+      await controller.invoke('new-host', 'local-db:sessions:list', []);
+      await controller.invoke('old-host', 'local-db:sessions:list', []);
+      expect(env.getHostLinkOpenCapabilities('new-host')).toContain(CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1);
+      expect(env.getHostLinkOpenCapabilities('old-host')).toContain(CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1);
+
+      deliverActivity('new-host');
+      deliverActivity('old-host');
+      await env.flushMicrotasks();
+      expect(pushes).toEqual([
+        expect.objectContaining({ deviceId: 'new-host', orcaWorkerActivityHost: true }),
+        expect.not.objectContaining({ orcaWorkerActivityHost: expect.anything() }),
+      ]);
+
+      env.resetHostPeer('new-host');
+      env.deliverServerFrame(0, {
+        v: PROTOCOL_VERSION,
+        kind: 'link-close',
+        src: 'new-host',
+        dst: 'web-self',
+        payload: { reason: 'revoked' },
+      });
+      await env.flushMicrotasks();
+      pushes.length = 0;
+      deliverActivity('new-host');
+      await env.flushMicrotasks();
+      expect(pushes).toEqual([expect.not.objectContaining({ orcaWorkerActivityHost: expect.anything() })]);
+    } finally {
+      env.setHostExtraAcceptCapabilities('new-host', null);
+      await controller.stop();
       env.restore();
       vi.useRealTimers();
     }
