@@ -16,12 +16,15 @@ import {
   GOOGLE_GEMINI_MARK_PATH,
 } from '@cindy/maker-shared/branding';
 import { useI18n, type MessageKey } from '../i18n';
+import { lazyView } from '../lazyView';
 import {
   filterModelItems,
+  listedModelCatalog,
   resolveSelectedModel,
   selectionForItem,
   switchSelectionHarness,
   type FallbackModelDisplay,
+  type ListedSourceCurrent,
   type ModelIconKind,
   type ModelPickerCatalog,
   type ModelPickerItem,
@@ -39,6 +42,11 @@ const OPENAI_PATH =
 
 
 type ActiveSubmenu = 'harness' | 'effort' | 'speed' | null;
+
+const ModelAskBeforeUseModal = lazyView(
+  () => import('./ThreadActionModals'),
+  (mod) => mod.ModelAskBeforeUseModal,
+);
 
 export function ModelBrandIcon({
   kind,
@@ -244,6 +252,9 @@ export function ModelPicker({
   disabled,
   disabledTitle = null,
   changeCue = null,
+  homeDeviceName = null,
+  currentSource = null,
+  contextKey = '',
   open: controlledOpen,
   onOpenChange,
   onSelect,
@@ -260,6 +271,9 @@ export function ModelPicker({
   disabledTitle?: string | null;
   /** Emit when the selection changed without the user picking it: a spotlight sweeps the changed part(s) once. */
   changeCue?: ModelChangeCue | null;
+  homeDeviceName?: string | null;
+  currentSource?: ListedSourceCurrent | null;
+  contextKey?: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onSelect: (next: ModelSelectionState) => void;
@@ -336,6 +350,60 @@ export function ModelPicker({
     () => resolveSelectedModel(selection, catalog),
     [selection, catalog],
   );
+  const resolvedItem = resolved?.item ?? null;
+  const lastSourceRef = useRef<{
+    contextKey: string;
+    itemId: string;
+    source: ListedSourceCurrent | null;
+  } | null>(null);
+  if (resolvedItem && selection) {
+    lastSourceRef.current = {
+      contextKey,
+      itemId: selection.itemId,
+      source:
+        resolvedItem.kind === 'builtin'
+          ? { agentDeviceId: resolvedItem.agentDeviceId ?? null, providerId: resolvedItem.providerId }
+          : null,
+    };
+  }
+  const rememberedSource =
+    !resolvedItem &&
+    selection &&
+    lastSourceRef.current?.contextKey === contextKey &&
+    lastSourceRef.current.itemId === selection.itemId
+      ? lastSourceRef.current.source
+      : null;
+  const fallbackSource = rememberedSource ?? currentSource;
+  const currentProviderId = resolvedItem
+    ? resolvedItem.kind === 'builtin'
+      ? resolvedItem.providerId
+      : ''
+    : (fallbackSource?.providerId ?? '');
+  const currentDeviceId = resolvedItem
+    ? (resolvedItem.agentDeviceId ?? null)
+    : (fallbackSource?.agentDeviceId ?? null);
+  const listed = useMemo(
+    () =>
+      listedModelCatalog(
+        catalog,
+        currentProviderId
+          ? { agentDeviceId: currentDeviceId, providerId: currentProviderId }
+          : null,
+      ),
+    [catalog, currentProviderId, currentDeviceId],
+  );
+  const [askItemId, setAskItemId] = useState<string | null>(null);
+  const askItem = askItemId
+    ? (listed.allItems.find(
+        (item) => item.id === askItemId && !item.offline && item.askBeforeUse,
+      ) ?? null)
+    : null;
+  useEffect(() => {
+    setAskItemId(null);
+  }, [contextKey]);
+  useEffect(() => {
+    if (askItemId && (!askItem || disabled)) setAskItemId(null);
+  }, [askItemId, askItem, disabled]);
 
   const hasModels = catalog.allItems.length > 0;
   const layoutDepsKey = `${showOtherModels ? 'other' : 'main'}:${resolved?.item.id ?? ''}:${String(resolved?.speed ?? false)}`;
@@ -402,15 +470,15 @@ export function ModelPicker({
 
   const trimmedQuery = query.trim();
 
-  const mainBaseItems = catalog.hasPrimarySplit ? catalog.primaryItems : catalog.otherItems;
+  const mainBaseItems = listed.hasPrimarySplit ? listed.primaryItems : listed.otherItems;
   const filteredMainItems = useMemo(
     () => filterModelItems(mainBaseItems, trimmedQuery),
     [mainBaseItems, trimmedQuery],
   );
   const filteredOtherItems = useMemo(
     () =>
-      catalog.hasPrimarySplit ? filterModelItems(catalog.otherItems, trimmedQuery) : [],
-    [catalog.hasPrimarySplit, catalog.otherItems, trimmedQuery],
+      listed.hasPrimarySplit ? filterModelItems(listed.otherItems, trimmedQuery) : [],
+    [listed.hasPrimarySplit, listed.otherItems, trimmedQuery],
   );
   const otherGroups = useMemo(
     () => groupItemsByProvider(filteredOtherItems),
@@ -419,7 +487,7 @@ export function ModelPicker({
 
   const previewItem = useMemo(() => {
     if (previewItemId) {
-      const found = catalog.allItems.find((item) => item.id === previewItemId);
+      const found = listed.allItems.find((item) => item.id === previewItemId);
       if (found) return found;
     }
     if (showOtherModels && filteredOtherItems[0]) {
@@ -427,8 +495,8 @@ export function ModelPicker({
         ? resolved.item
         : filteredOtherItems[0];
     }
-    return resolved?.item ?? filteredMainItems[0] ?? catalog.allItems[0] ?? null;
-  }, [previewItemId, catalog.allItems, showOtherModels, filteredOtherItems, filteredMainItems, resolved]);
+    return resolved?.item ?? filteredMainItems[0] ?? listed.allItems[0] ?? null;
+  }, [previewItemId, listed.allItems, showOtherModels, filteredOtherItems, filteredMainItems, resolved]);
 
   const commitSelection = (next: ModelSelectionState) => {
     setPlayingCue(null);
@@ -437,6 +505,11 @@ export function ModelPicker({
 
   const handleChooseModel = (item: ModelPickerItem) => {
     if (item.offline) return;
+    if (item.askBeforeUse && resolved?.item.id !== item.id) {
+      setAskItemId(item.id);
+      setOpen(false);
+      return;
+    }
     const shouldMoveFocus = showOtherModels || query.trim().length > 0 || document.activeElement === searchRef.current;
     commitSelection(selectionForItem(item));
     setPreviewItemId(item.id);
@@ -560,7 +633,7 @@ export function ModelPicker({
   const speedChoices: ModelSpeed[] = resolved?.harness.supportsUltrafastMode
     ? [false, true, 'ultrafast']
     : [false, true];
-  const hasOtherModelsRow = catalog.hasPrimarySplit && catalog.otherItems.length > 0;
+  const hasOtherModelsRow = listed.hasPrimarySplit && listed.otherItems.length > 0;
   const activeOtherLabel =
     resolved && resolved.item.section === 'other' ? resolved.item.displayName : null;
 
@@ -997,7 +1070,7 @@ export function ModelPicker({
                         {filteredMainItems.map((item) =>
                           renderModelRow(item, {
                             showSource:
-                              trimmedQuery.length > 0 || !catalog.hasPrimarySplit,
+                              trimmedQuery.length > 0 || !listed.hasPrimarySplit,
                           }),
                         )}
                         {trimmedQuery && filteredOtherItems.length > 0 && (
@@ -1147,6 +1220,17 @@ export function ModelPicker({
             <div className="nara-model-right">{renderDetailCard()}</div>
           </div>
         </div>
+      )}
+      {askItem && (
+        <ModelAskBeforeUseModal
+          item={askItem}
+          homeDeviceName={homeDeviceName}
+          onAnswer={(accepted) => {
+            setAskItemId(null);
+            if (accepted && !disabled) commitSelection(selectionForItem(askItem));
+            window.requestAnimationFrame(() => triggerRef.current?.focus());
+          }}
+        />
       )}
     </div>
   );

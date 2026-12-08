@@ -22,6 +22,7 @@ import {
   type OrcaWorkerPermissionMode,
 } from '@cindy/maker-shared/orca-team';
 import {
+  effectiveSubscriptionAccountKeys,
   isLocalOnlyProviderForAgent,
   isSubscriptionDirectModel,
   type Provider,
@@ -29,6 +30,7 @@ import {
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
+import { listedModelCatalog } from '../modelPicker';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
 import {
   ORCA_WORKER_DIRECTORY_REFUSAL_KEYS,
@@ -295,8 +297,15 @@ export function OrcaWorkerModal({
       modelId: string;
       providerId: string | null;
       label: string;
+      folded: boolean;
     }> = [];
     const seen = new Set<string>();
+    const localSources = catalog.sources && { base: catalog.sources.base, others: [] };
+    const listedIds = new Set(
+      listedModelCatalog({ ...catalog, sources: localSources }, null).allItems.map(
+        (item) => item.id,
+      ),
+    );
     for (const item of catalog.allItems) {
       if (item.agentDeviceId) continue;
       let workerAgent: WorkerModalAgent | null = null;
@@ -346,10 +355,34 @@ export function OrcaWorkerModal({
         modelId: wireModelId,
         providerId: item.providerId || null,
         label: `${item.displayName || item.modelId}${item.providerName ? ` · ${item.providerName}` : ''}`,
+        folded: !listedIds.has(item.id),
       });
     }
-    return out;
-  }, [catalog.allItems, isSshLead, providersById, targetExecutorId, leadThread.executorId]);
+    const loginOf = (providerId: string | null) => {
+      const provider = catalog.sources?.base.find((entry) => entry.id === providerId);
+      const keys = provider ? effectiveSubscriptionAccountKeys(provider) : undefined;
+      return keys?.length ? [...keys].sort().join(',') : '';
+    };
+    const routeKey = (choice: (typeof out)[number]) =>
+      `${choice.agent}|${choice.modelId}|${loginOf(choice.providerId)}`;
+    const listedRoutes = new Set(out.filter((choice) => !choice.folded).map(routeKey));
+    return out
+      .filter(
+        (choice) =>
+          !choice.folded ||
+          choice.key === selectedModelKey ||
+          !loginOf(choice.providerId) ||
+          !listedRoutes.has(routeKey(choice)),
+      )
+      .map(({ folded: _folded, ...choice }) => choice);
+  }, [
+    catalog,
+    isSshLead,
+    providersById,
+    targetExecutorId,
+    leadThread.executorId,
+    selectedModelKey,
+  ]);
 
   const effectiveRole = customRoleOpen ? customRoleInput.trim() : role.trim();
   const unresolvedModel =

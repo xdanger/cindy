@@ -538,6 +538,10 @@ const zhTW: MessageCatalog = {
   'modelPicker.harness.plugin': '插件',
   'modelPicker.permission.default': '預設權限',
   'modelPicker.permission.fullAccess': '完整存取',
+  'modelPicker.askBeforeUse.title': '改用「{device}」上的 {provider}？',
+  'modelPicker.askBeforeUse.unavailable': '「{device}」上的 {provider} 現在無法使用。',
+  'modelPicker.askBeforeUse.confirm': '改用',
+  'modelPicker.askBeforeUse.cancel': '保持不變',
 
   // Status Page
   'status.kicker': '狀態',

@@ -8,10 +8,13 @@ import {
 import { isAntigravityEngine, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import {
   UNIFIED_AGENT_PRIORITY,
+  effectiveSubscriptionAccountKeys,
+  listedSourceFolds,
   remoteInvocationModels,
   resolveStoredModelEntry,
   unifiedModelEntries,
   withEffectiveModelContextWindows,
+  type ProviderView,
   type UnifiedModelEntry,
 } from '@cindy/model-providers';
 import { isModelVisible } from '@cindy/model-providers/sections';
@@ -37,6 +40,7 @@ import {
   type ModelIconKind,
   type ModelPickerCatalog,
   type ModelPickerItem,
+  type ModelPickerSources,
   type ModelSelectionState,
   type PickerHarnessId,
   type PickerHarnessOption,
@@ -171,6 +175,7 @@ interface CompiledRemoteCatalog {
   providerLabel?: string;
   favoriteSourceWireKey?: string;
   providerNameById: Map<string, string>;
+  providers: ProviderView[];
   unifiedEntries: UnifiedModelEntry[];
   pluginEngines: NaraPluginEngine[];
 }
@@ -308,6 +313,7 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
       ...(remote.providerLabel ? { providerLabel: remote.providerLabel } : {}),
       ...(favoriteSourceWireKey ? { favoriteSourceWireKey } : {}),
       providerNameById: remoteProviderNames,
+      providers: remoteProviders,
       unifiedEntries: remoteUnifiedEntries,
       pluginEngines: remotePlugins,
     };
@@ -780,7 +786,130 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
     availableAgents: availableAgents.filter(
       (a) => isBuiltinAgentKind(a.id) || a.id === 'acp' || a.id.length > 0,
     ),
+    sources: {
+      base: orderedProviders.filter((provider) => !hiddenProviderIds.has(provider.id)),
+      others: remoteCatalogs
+        .filter((remote) => !remote.isShare && !remote.offline)
+        .map((remote) => ({ deviceId: remote.deviceId, providers: remote.providers })),
+    },
   };
+}
+
+function hasLoginIdentity(provider: ProviderView): boolean {
+  return Boolean(
+    effectiveSubscriptionAccountKeys(provider)?.length ||
+      provider.subscriptionAccount?.identity?.trim() ||
+      provider.openAiAccount?.identity?.trim(),
+  );
+}
+
+export interface ListedSourceCurrent {
+  agentDeviceId?: string | null;
+  providerId: string;
+}
+
+function sourceKey(deviceId: string | null | undefined, providerId: string): string {
+  return `${deviceId ?? ''}\n${providerId}`;
+}
+
+function rowCovers(representative: ModelPickerItem, row: ModelPickerItem): boolean {
+  return row.harnesses.every((harness) => {
+    const match = representative.harnesses.find((candidate) => candidate.id === harness.id);
+    return (
+      !!match &&
+      harness.efforts.every((effort) => match.efforts.includes(effort)) &&
+      (!harness.supportsFastMode || match.supportsFastMode) &&
+      (!harness.supportsUltrafastMode || match.supportsUltrafastMode)
+    );
+  });
+}
+
+function finalRepresentative(
+  folds: ReturnType<typeof listedSourceFolds>,
+  deviceId: string | null | undefined,
+  providerId: string,
+) {
+  let ref = folds.foldedInto.get(sourceKey(deviceId, providerId));
+  for (let hop = 0; ref && hop < 8; hop += 1) {
+    const next = folds.foldedInto.get(sourceKey(ref.deviceId, ref.providerId));
+    if (!next) break;
+    ref = next;
+  }
+  return ref ?? null;
+}
+
+function listedSourcePolicy(
+  catalog: ModelPickerCatalog,
+  sources: ModelPickerSources,
+  current: ListedSourceCurrent | null,
+) {
+  const currentRef = current?.providerId
+    ? { deviceId: current.agentDeviceId ?? null, providerId: current.providerId }
+    : null;
+  const base = sources.base.filter((provider) => !(provider as { group?: unknown }).group);
+  const folds = listedSourceFolds({
+    base: base.filter((provider) => !provider.connected || hasLoginIdentity(provider)),
+    others: sources.others.map((other) => ({
+      deviceId: other.deviceId,
+      providers: other.providers.filter(hasLoginIdentity),
+    })),
+    current: currentRef,
+    honorRunLocation: true,
+  });
+  const askFolds = listedSourceFolds({
+    base: base.filter((provider) => !provider.connected),
+    others: sources.others,
+    current: currentRef?.deviceId === null ? currentRef : null,
+    honorRunLocation: true,
+  });
+  const isFolded = (item: ModelPickerItem): boolean => {
+    if (item.kind !== 'builtin' || item.section !== 'other') return false;
+    const ref = finalRepresentative(folds, item.agentDeviceId, item.providerId);
+    return (
+      !!ref &&
+      catalog.otherItems.some(
+        (row) =>
+          row.kind === 'builtin' &&
+          (row.agentDeviceId ?? null) === ref.deviceId &&
+          row.providerId === ref.providerId &&
+          row.modelId === item.modelId &&
+          rowCovers(row, item),
+      )
+    );
+  };
+  const askFor = (item: ModelPickerItem): string | undefined => {
+    if (item.kind !== 'builtin' || !item.agentDeviceId) return undefined;
+    if (currentRef?.deviceId === item.agentDeviceId && currentRef.providerId === item.providerId) {
+      return undefined;
+    }
+    const direct = askFolds.askBeforeUse.get(sourceKey(item.agentDeviceId, item.providerId));
+    if (direct) return direct;
+    const ref = finalRepresentative(askFolds, item.agentDeviceId, item.providerId);
+    return ref?.deviceId
+      ? askFolds.askBeforeUse.get(sourceKey(ref.deviceId, ref.providerId))
+      : undefined;
+  };
+  return { isFolded, askFor };
+}
+
+export function listedModelCatalog(
+  catalog: ModelPickerCatalog,
+  current: ListedSourceCurrent | null,
+): ModelPickerCatalog {
+  const sources: ModelPickerSources | undefined = catalog.sources;
+  if (!sources) return catalog;
+  const { isFolded, askFor } = listedSourcePolicy(catalog, sources, current);
+  const annotate = (item: ModelPickerItem): ModelPickerItem => {
+    const baseProviderId = askFor(item);
+    if (!baseProviderId) return item;
+    const baseProvider = sources.base.find((provider) => provider.id === baseProviderId);
+    return { ...item, askBeforeUse: { providerName: baseProvider?.name || baseProviderId } };
+  };
+  const changed = catalog.allItems.some((item) => isFolded(item) || askFor(item) !== undefined);
+  if (!changed) return catalog;
+  const primaryItems = catalog.primaryItems.map(annotate);
+  const otherItems = catalog.otherItems.filter((item) => !isFolded(item)).map(annotate);
+  return { ...catalog, primaryItems, otherItems, allItems: [...primaryItems, ...otherItems] };
 }
 
 export function selectionForItem(item: ModelPickerItem): ModelSelectionState {
@@ -846,9 +975,9 @@ export function reconcileModelSelection(
       return current;
     }
   }
-  const fallback =
-    catalog.primaryItems.find((item) => !item.offline) ??
-    catalog.otherItems.find((item) => !item.offline);
+  const listed = listedModelCatalog(catalog, null);
+  const usable = (item: ModelPickerItem) => !item.offline && !item.askBeforeUse;
+  const fallback = listed.primaryItems.find(usable) ?? listed.otherItems.find(usable);
   return fallback ? selectionForItem(fallback) : null;
 }
 
@@ -1002,6 +1131,12 @@ export function findLastThreadModelSelectionForDir(opts: {
     return (b.createdAt || 0) - (a.createdAt || 0);
   });
 
+  const askFor = opts.catalog.sources
+    ? listedSourcePolicy(opts.catalog, opts.catalog.sources, null).askFor
+    : () => undefined;
+  const askIds = new Set(
+    opts.catalog.allItems.filter((item) => askFor(item) !== undefined).map((item) => item.id),
+  );
   for (const th of candidates) {
     const matched = matchThreadModelSelection(
       {
@@ -1015,7 +1150,7 @@ export function findLastThreadModelSelectionForDir(opts: {
       opts.catalog,
       { localDeviceId: opts.executorId },
     );
-    if (matched) return matched;
+    if (matched && !askIds.has(matched.itemId)) return matched;
   }
   return null;
 }
@@ -1100,5 +1235,6 @@ export function filterCatalogForThread(
     allItems: [...primaryItems, ...otherItems],
     hasPrimarySplit: primaryItems.length > 0,
     availableAgents: catalog.availableAgents.filter((a) => a.id === committedHarness),
+    ...(catalog.sources ? { sources: { base: catalog.sources.base, others: [] } } : {}),
   };
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Check,
@@ -41,6 +42,7 @@ import {
   isUnmergedWorktreePreflight,
   resolveTagDisplayName,
 } from '../threadContextMenuModel';
+import type { ModelPickerItem } from '../modelPickerPure';
 import type { UnifiedThread, WorktreeRemovalPreflight } from '../types';
 import { isImeComposing } from './ComposerPickers';
 
@@ -1559,5 +1561,67 @@ export function RunningTaskMoveModal({
         </div>
       </div>
     </div>
+  );
+}
+
+export function ModelAskBeforeUseModal({
+  item,
+  homeDeviceName,
+  onAnswer,
+}: {
+  item: ModelPickerItem;
+  homeDeviceName: string | null;
+  onAnswer: (accepted: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const keepBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusScope(modalRef, () => onAnswer(false), keepBtnRef);
+  const provider = item.providerName;
+  const unavailableProvider = item.askBeforeUse?.providerName ?? item.providerName;
+  const device = item.agentDeviceName ?? '';
+
+  return createPortal(
+    <div
+      className="nara-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="nara-ask-before-use-title"
+      aria-describedby={homeDeviceName ? 'nara-ask-before-use-desc' : undefined}
+      onKeyDown={(event) => event.stopPropagation()}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <div className="nara-action-modal nara-confirm-dialog" ref={modalRef} tabIndex={-1}>
+        <h3 id="nara-ask-before-use-title" className="nara-confirm-dialog-title">
+          {t('modelPicker.askBeforeUse.title', { provider, device })}
+        </h3>
+        {homeDeviceName && (
+          <p id="nara-ask-before-use-desc" className="nara-confirm-dialog-desc">
+            {t('modelPicker.askBeforeUse.unavailable', {
+              provider: unavailableProvider,
+              device: homeDeviceName,
+            })}
+          </p>
+        )}
+        <div className="nara-confirm-dialog-footer">
+          <button
+            ref={keepBtnRef}
+            type="button"
+            className="nara-confirm-pill-cancel"
+            onClick={() => onAnswer(false)}
+          >
+            {t('modelPicker.askBeforeUse.cancel')}
+          </button>
+          <button
+            type="button"
+            className="nara-confirm-pill-primary"
+            onClick={() => onAnswer(true)}
+          >
+            {t('modelPicker.askBeforeUse.confirm')}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }

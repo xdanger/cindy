@@ -89,6 +89,12 @@ export interface ModelPickerItem {
   /** Provider or plugin name shown in metadata / Other Models grouping. */
   sourceTag?: string;
   harnessBrand?: 'antigravity';
+  askBeforeUse?: { providerName: string };
+}
+
+export interface ModelPickerSources {
+  base: ProviderView[];
+  others: { deviceId: string; providers: ProviderView[] }[];
 }
 
 export interface ModelPickerCatalog {
@@ -97,6 +103,7 @@ export interface ModelPickerCatalog {
   allItems: ModelPickerItem[];
   hasPrimarySplit: boolean;
   availableAgents: AgentOption[];
+  sources?: ModelPickerSources;
 }
 
 export interface ModelSelectionState {

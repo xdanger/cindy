@@ -538,6 +538,10 @@ const de: MessageCatalog = {
   'modelPicker.harness.plugin': 'Plugin',
   'modelPicker.permission.default': 'Standardberechtigungen',
   'modelPicker.permission.fullAccess': 'Vollzugriff',
+  'modelPicker.askBeforeUse.title': '{provider} auf „{device}“ verwenden?',
+  'modelPicker.askBeforeUse.unavailable': '{provider} auf „{device}“ ist gerade nicht verfügbar.',
+  'modelPicker.askBeforeUse.confirm': 'Verwenden',
+  'modelPicker.askBeforeUse.cancel': 'So beibehalten',
 
   // Status Page
   'status.kicker': 'Status',

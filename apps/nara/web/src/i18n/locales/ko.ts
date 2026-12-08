@@ -538,6 +538,10 @@ const ko: MessageCatalog = {
   'modelPicker.harness.plugin': '플러그인',
   'modelPicker.permission.default': '기본 권한',
   'modelPicker.permission.fullAccess': '전체 접근',
+  'modelPicker.askBeforeUse.title': '“{device}”의 {provider}을(를) 사용할까요?',
+  'modelPicker.askBeforeUse.unavailable': '“{device}”의 {provider}을(를) 지금 사용할 수 없습니다.',
+  'modelPicker.askBeforeUse.confirm': '사용',
+  'modelPicker.askBeforeUse.cancel': '그대로 두기',
 
   // Status Page
   'status.kicker': '상태',

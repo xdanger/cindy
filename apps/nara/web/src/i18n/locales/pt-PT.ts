@@ -538,6 +538,10 @@ const ptPT: MessageCatalog = {
   'modelPicker.harness.plugin': 'Plugin',
   'modelPicker.permission.default': 'Permissões predefinidas',
   'modelPicker.permission.fullAccess': 'Acesso total',
+  'modelPicker.askBeforeUse.title': 'Usar {provider} em «{device}»?',
+  'modelPicker.askBeforeUse.unavailable': '{provider} em «{device}» não está disponível de momento.',
+  'modelPicker.askBeforeUse.confirm': 'Usar',
+  'modelPicker.askBeforeUse.cancel': 'Manter como está',
 
   // Status Page
   'status.kicker': 'Estado',

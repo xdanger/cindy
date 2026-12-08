@@ -19,16 +19,18 @@ vi.hoisted(() => {
 });
 
 const catalogReads = vi.hoisted(() => [] as Array<{ executorId: string; enabled: boolean }>);
+const catalogState = vi.hoisted(() => ({ catalog: { allItems: [] } as unknown }));
 
 vi.mock('../useRunnerModelCatalog', () => ({
   useRunnerModelCatalog: (args: { executorId: string; enabled: boolean }) => {
     catalogReads.push({ executorId: args.executorId, enabled: args.enabled });
-    return { catalog: { allItems: [] }, runnerMeta: null, loading: false };
+    return { catalog: catalogState.catalog, runnerMeta: null, loading: false };
   },
 }));
 
 import { api } from '../api';
 import { I18nProvider } from '../i18n';
+import { buildModelPickerCatalog } from '../modelPicker';
 import type { OrcaWorkerProjectSupport, RunnerDevice, UnifiedThread } from '../types';
 import { OrcaWorkerModal } from './OrcaWorkerModal';
 
@@ -150,6 +152,7 @@ const sentOptions = (mock: ReturnType<typeof vi.fn>) => mock.mock.calls.at(-1)?.
 
 beforeEach(() => {
   catalogReads.length = 0;
+  catalogState.catalog = { allItems: [] };
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -377,5 +380,33 @@ describe('OrcaWorkerModal Worker directory', () => {
     expect(dirChip()?.textContent).toBe('Chat');
     await submit();
     expect(sentOptions(onCreateWorker)).toMatchObject({ workerDialogue: true });
+  });
+});
+
+describe('OrcaWorkerModal model choices', () => {
+  it('lists one choice for two connections to the same login on the Lead computer', async () => {
+    const claude = (id: string, name: string) => ({
+      id,
+      name,
+      connected: true,
+      subscriptionAccountKeys: ['anthropic:acct-1'],
+      agents: ['claude-code'],
+      routing: { 'claude-code': { wireProtocol: 'anthropic-messages' } },
+      models: {
+        'claude-code': [{ id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: [], contextWindow: 200_000 }],
+      },
+    });
+    catalogState.catalog = buildModelPickerCatalog({
+      deviceId: 'dev-1',
+      workdirs: [],
+      agents: [{ id: 'claude-code', name: 'Claude Code' }],
+      providers: [claude('anthropic', 'Claude'), claude('anthropic-2', 'Claude 2')],
+    });
+    setup({ project: false, dialogue: false });
+    await flush();
+    const labels = [...container.querySelectorAll<HTMLOptionElement>('option')].map(
+      (option) => option.textContent ?? '',
+    );
+    expect(labels.filter((label) => label.includes('Opus 5.5'))).toEqual(['Opus 5.5 · Claude']);
   });
 });
