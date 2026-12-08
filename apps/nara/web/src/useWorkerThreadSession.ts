@@ -114,7 +114,7 @@ export interface UseWorkerThreadSessionResult {
   ) => Promise<void>;
   onAbort: () => Promise<void>;
   onResumeQueue: () => Promise<void>;
-  onRetryInputError: () => Promise<void>;
+  onRetryInputError: (confirmedRecoveryClientId: string | null) => Promise<void>;
   onClearInputError: () => Promise<void>;
   onCancelAutoContinue: () => Promise<void>;
   onRemoveQueuedInput: (clientId: string) => Promise<void>;
@@ -965,10 +965,10 @@ export function useWorkerThreadSession({
     if (proj) applyInputProjection(activeId, proj);
   }, [applyInputProjection]);
 
-  const onRetryInputError = useCallback(async () => {
+  const onRetryInputError = useCallback(async (confirmedRecoveryClientId: string | null) => {
     const activeId = threadIdRef.current;
     if (!activeId) return;
-    const proj = await api.retryThreadInputError(activeId);
+    const proj = await api.retryThreadInputError(activeId, confirmedRecoveryClientId);
     if (proj) applyInputProjection(activeId, proj);
   }, [applyInputProjection]);
 

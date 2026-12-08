@@ -7341,6 +7341,42 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     expect(controller.getLatestDirectorySnapshot()).toBeNull();
   });
 
+  it('does not emit a devices event for a directory read superseded by a newer one', async () => {
+    const controller = makeLiveController();
+    const events: Array<{ type: string; data: unknown }> = [];
+    controller.onEvent((ev) => events.push(ev));
+    const internal = controller as unknown as {
+      status: string;
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: unknown;
+    };
+    internal.status = 'online';
+    internal.agentNetApi = null;
+    let resolveOlder!: (value: { devices: Array<Record<string, unknown>> }) => void;
+    internal.officialFetch = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOlder = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        devices: [{ deviceId: 'dl-1', name: 'DL', online: false, remoteControlEnabled: true }],
+      });
+
+    const older = controller.listDevices();
+    await controller.listDevices();
+    resolveOlder({ devices: [{ deviceId: 'dl-1', name: 'DL', online: true, remoteControlEnabled: true }] });
+    await older;
+
+    const emitted = events.filter((ev) => ev.type === 'devices') as Array<{
+      data: { runners: Array<{ online: boolean }> };
+    }>;
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]!.data.runners[0]!.online).toBe(false);
+  });
+
   // Basis: When OS/browser sleep advances `suspendWakeEpoch` while `listDevices()` is pending,
   // `BrowserNaraController.listDevices()` must return an explicitly interrupted snapshot preserving
   // `lastDirectorySnapshot` without emitting a stale `devices` event or false `device-removed`,

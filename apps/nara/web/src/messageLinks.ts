@@ -1,0 +1,157 @@
+import { createContext } from 'react';
+import { allDeepLinkSchemes } from '@cindy/maker-shared/brand-identity';
+import {
+  navigateRemoteSettings,
+  parseSettingsNavigationUrl,
+  type SettingsNavigationTarget,
+} from '@cindy/maker-shared/settings-navigation';
+import { makeThreadKey } from './net/threads';
+import { formatNaraUrl } from './router';
+
+const SESSION_LINK_PREFIXES = allDeepLinkSchemes().map((scheme) => `${scheme}://session/`);
+const BARE_SESSION_LINK_RE = new RegExp(
+  `(?:${allDeepLinkSchemes().join('|')}):\\/\\/session\\/[A-Za-z0-9%~_-]+(?:\\.[A-Za-z0-9%~_-]+)*\\/?(?:\\?[A-Za-z0-9%&=~._!*-]*)?`,
+  'g',
+);
+
+interface MdastNode {
+  type: string;
+  value?: string;
+  url?: string;
+  children?: MdastNode[];
+}
+
+function linkBareSessionUrls(node: MdastNode): void {
+  if (!node.children || node.type === 'link' || node.type === 'linkReference') return;
+  const next: MdastNode[] = [];
+  for (const child of node.children) {
+    if (child.type !== 'text' || !child.value) {
+      linkBareSessionUrls(child);
+      next.push(child);
+      continue;
+    }
+    const value = child.value;
+    let cursor = 0;
+    for (const match of value.matchAll(BARE_SESSION_LINK_RE)) {
+      const url = match[0].replace(/[.,;:!?]+$/, '');
+      if (!parseSessionDeepLink(url)) continue;
+      if (match.index > cursor) next.push({ type: 'text', value: value.slice(cursor, match.index) });
+      next.push({ type: 'link', url, children: [{ type: 'text', value: url }] });
+      cursor = match.index + url.length;
+    }
+    if (cursor === 0) next.push(child);
+    else if (cursor < value.length) next.push({ type: 'text', value: value.slice(cursor) });
+  }
+  node.children = next;
+}
+
+export function remarkSessionLinks() {
+  return (tree: MdastNode) => linkBareSessionUrls(tree);
+}
+
+export interface SessionDeepLink {
+  sessionId: string;
+  deviceId: string | null;
+  messageClientId: string | null;
+}
+
+export function parseSessionDeepLink(url: string): SessionDeepLink | null {
+  const prefix = SESSION_LINK_PREFIXES.find((candidate) => url.startsWith(candidate));
+  if (!prefix) return null;
+  const rest = url.slice(prefix.length);
+  const hashIdx = rest.indexOf('#');
+  const noHash = hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
+  const queryIdx = noHash.indexOf('?');
+  const rawId = (queryIdx >= 0 ? noHash.slice(0, queryIdx) : noHash).replace(/\/+$/, '');
+  const sessionId = decodeComponent(rawId);
+  if (!sessionId) return null;
+  let deviceId: string | null = null;
+  let messageClientId: string | null = null;
+  if (queryIdx >= 0) {
+    for (const pair of noHash.slice(queryIdx + 1).split('&')) {
+      const eqIdx = pair.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = pair.slice(0, eqIdx);
+      if (key !== 'message' && key !== 'device') continue;
+      if ((key === 'message' ? messageClientId : deviceId) !== null) continue;
+      const value = decodeComponent(pair.slice(eqIdx + 1));
+      if (!value) continue;
+      if (key === 'message') messageClientId = value;
+      else deviceId = value;
+    }
+  }
+  return { sessionId, deviceId, messageClientId };
+}
+
+function decodeComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value) || null;
+  } catch {
+    return null;
+  }
+}
+
+export const ArchivedThreadLookupContext = createContext<(threadId: string) => boolean>(() => false);
+
+export function sessionDeepLinkHref(
+  link: SessionDeepLink,
+  fallbackDeviceId: string,
+  isArchived: (threadId: string) => boolean = () => false,
+  currentSearch = typeof window !== 'undefined' ? window.location.search : '',
+): string | null {
+  const deviceId = link.deviceId ?? (fallbackDeviceId || null);
+  if (!deviceId) return null;
+  const threadId = makeThreadKey(deviceId, link.sessionId);
+  const statusMode = isArchived(threadId) ? 'archived' : 'active';
+  const path = formatNaraUrl({ kind: 'threads', statusMode, threadId }, currentSearch);
+  return link.messageClientId ? `${path}#msg=${encodeURIComponent(link.messageClientId)}` : path;
+}
+
+export function isMessageDeepLink(url: string): boolean {
+  return parseSessionDeepLink(url) !== null || parseSettingsNavigationUrl(url) !== null;
+}
+
+export type SettingsLinkOutcome = 'show-desktop' | 'opened' | 'unavailable';
+
+export async function openSettingsOnDevice(
+  target: SettingsNavigationTarget,
+  thread: { executorId: string; executorOnline: boolean },
+  navigate: (target: SettingsNavigationTarget) => Promise<unknown>,
+): Promise<SettingsLinkOutcome> {
+  const onThreadDevice = target.deviceId === thread.executorId;
+  if (onThreadDevice && !thread.executorOnline) return 'unavailable';
+  try {
+    await navigateRemoteSettings(target, () => navigate(target), () => undefined);
+  } catch {
+    return 'unavailable';
+  }
+  return onThreadDevice ? 'show-desktop' : 'opened';
+}
+
+export function createSettingsLinkOpener(deps: {
+  mounted: () => boolean;
+  inFront: () => boolean;
+  thread: () => { id: string; executorId: string; executorOnline: boolean };
+  activeTabId: () => string;
+  navigate: (target: SettingsNavigationTarget) => Promise<unknown>;
+  showRemoteDesktop: () => boolean;
+  notify: (outcome: Exclude<SettingsLinkOutcome, 'show-desktop'>) => void;
+}): (target: SettingsNavigationTarget) => Promise<void> {
+  let latest = 0;
+  return async (target) => {
+    const seq = ++latest;
+    const thread = deps.thread();
+    const tabAtClick = deps.activeTabId();
+    const outcome = await openSettingsOnDevice(target, thread, deps.navigate);
+    if (seq !== latest || !deps.mounted() || deps.thread().id !== thread.id) return;
+    if (
+      outcome === 'show-desktop' &&
+      deps.inFront() &&
+      deps.activeTabId() === tabAtClick &&
+      deps.showRemoteDesktop()
+    ) {
+      return;
+    }
+    deps.notify(outcome === 'unavailable' ? 'unavailable' : 'opened');
+  };
+}

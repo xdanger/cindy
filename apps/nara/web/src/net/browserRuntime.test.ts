@@ -11,6 +11,7 @@ import '../modelNameCatalog';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthApiError, type ProviderConfig } from '@cindy/auth-client';
 import { buildRemoteThumbCacheKey, remoteMediaCache } from './browserMedia';
+import { readRuntimeLocale, registerRuntimeI18nBridge } from '../i18n/runtimeBridge';
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -187,6 +188,35 @@ describe('BrowserNaraRuntime & review regressions', () => {
     const fallback = buildQueuedMessagePayload({ text: 'hi', agentKind: 'unknown-engine' });
     expect(fallback.clientId.length).toBeGreaterThan(0);
     expect(fallback.createOpts.agentKind).toBe('claude-code');
+  });
+
+  it('carries the UI language, plus the default classical style for 文言 locales', () => {
+    expect(buildQueuedMessagePayload({ text: 'hi', uiLanguage: 'en' })).toMatchObject({
+      uiLanguage: 'en',
+    });
+    expect(buildQueuedMessagePayload({ text: 'hi', uiLanguage: 'en' })).not.toHaveProperty(
+      'classicalStyle',
+    );
+    expect(buildQueuedMessagePayload({ text: 'hi', uiLanguage: 'zh-Hant-x-lzh' })).toMatchObject({
+      uiLanguage: 'zh-Hant-x-lzh',
+      classicalStyle: 'prose',
+    });
+    const unknown = buildQueuedMessagePayload({ text: 'hi', uiLanguage: null });
+    expect(unknown).not.toHaveProperty('uiLanguage');
+    expect(unknown).not.toHaveProperty('classicalStyle');
+  });
+
+  it('reads the active UI locale for outgoing messages from the i18n bridge', () => {
+    const scope = globalThis as { __NARA_I18N_BRIDGE__?: unknown };
+    const previous = scope.__NARA_I18N_BRIDGE__;
+    try {
+      delete scope.__NARA_I18N_BRIDGE__;
+      expect(readRuntimeLocale()).toBeNull();
+      registerRuntimeI18nBridge({ getActiveLocale: () => 'zh-Hans-x-lzh', translate: (_l, key) => key });
+      expect(readRuntimeLocale()).toBe('zh-Hans-x-lzh');
+    } finally {
+      scope.__NARA_I18N_BRIDGE__ = previous;
+    }
   });
 
   it('tracks needs-interaction and activityAttention in BrowserThreadAggregator', async () => {
@@ -1862,6 +1892,53 @@ describe('BrowserNaraRuntime & review regressions', () => {
     // Coverage gap: existing send/create tests only cover plain-text payloads without attachments.
     // Minimal failing input: calling sendMessage('dev-1::s1', '', 'send', [img]) or mode='steer' returning false.
     // Tier: unit
+    it('sends the calling tab’s UI language with sends, first prompts, and queued steers', async () => {
+      const scope = globalThis as { __NARA_I18N_BRIDGE__?: unknown };
+      const previousBridge = scope.__NARA_I18N_BRIDGE__;
+      registerRuntimeI18nBridge({ getActiveLocale: () => 'en', translate: (_l, key) => key });
+      const rt = stubAuthedRuntime(createSharedInMemoryIdb(), { userId: 'user-a', region: 'global' });
+      const calls: Array<{ channel: string; args: unknown[] }> = [];
+      vi.spyOn(rt.controller, 'subscribe').mockResolvedValue(undefined);
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel, args = []) => {
+        calls.push({ channel, args });
+        if (channel === 'local-db:sessions:get') {
+          return { id: 's1', agentKind: 'codex', workingDir: '/work/app', model: 'gpt-5' };
+        }
+        if (channel === 'maker:create-session') return { sessionId: 's-new' };
+        if (channel === 'maker:input:steer') return true;
+        return null;
+      });
+      const queuedFor = (channel: string) =>
+        calls.filter((c) => c.channel === channel).at(-1)!.args[1] as Record<string, unknown>;
+      try {
+        await rt.sendMessage('dev-1::s1', 'plain', 'send');
+        expect(queuedFor('maker:input:enqueue')).toMatchObject({ uiLanguage: 'en' });
+        expect(queuedFor('maker:input:enqueue')).not.toHaveProperty('classicalStyle');
+
+        await rt.sendMessage('dev-1::s1', 'from a 文言 tab', 'send', [], { uiLanguage: 'zh-Hans-x-lzh' });
+        expect(queuedFor('maker:input:enqueue')).toMatchObject({
+          uiLanguage: 'zh-Hans-x-lzh',
+          classicalStyle: 'prose',
+        });
+
+        await rt.createThread({
+          executorId: 'dev-1',
+          workingDir: '/work/app',
+          agentKind: 'codex',
+          model: 'gpt-5',
+          prompt: 'first',
+          uiLanguage: 'ja',
+        });
+        expect(queuedFor('maker:input:enqueue')).toMatchObject({ text: 'first', uiLanguage: 'ja' });
+
+        await rt.steerQueuedInput('dev-1::s1', { clientId: 'cid-q', text: 'steer', uiLanguage: 'ko' });
+        expect(queuedFor('maker:input:steer')).toMatchObject({ text: 'steer', uiLanguage: 'ko' });
+      } finally {
+        scope.__NARA_I18N_BRIDGE__ = previousBridge;
+        rt.dispose();
+      }
+    });
+
     it('routes attachment-bearing send, steer (with enqueue fallback), and createThread through Desktop input queue', async () => {
       const sharedIdb = createSharedInMemoryIdb();
       const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'global' });
@@ -2290,6 +2367,15 @@ describe('BrowserNaraRuntime & review regressions', () => {
       ]);
       expect(calls[0]!.args).toEqual(['s-acp', { resumeExecution: true }]);
       expect(calls[3]!.args).toEqual(['s-acp']);
+      expect(calls[1]!.args).toEqual(['s-acp']);
+
+      calls.length = 0;
+      await rt.retryThreadInputError('dev-1::s-acp', ' cid-recovery ');
+      expect(calls[0]!.channel).toBe('maker:input:retry-last-error');
+      expect(calls[0]!.args).toEqual([
+        's-acp',
+        { ownerConfirmed: true, confirmedRecoveryClientId: 'cid-recovery' },
+      ]);
 
       // 5. Stop during session hydration fences and cancels a prepared send before dispatch
       let resolveSession!: (value: unknown) => void;
@@ -2483,6 +2569,21 @@ describe('BrowserNaraRuntime & review regressions', () => {
       });
       expect(normalizeInputProjection({ pendingQueue: [], queuePaused: false, queueInteractionLocks: [] })).not.toHaveProperty(
         'queueInteractionLocks',
+      );
+      expect(
+        normalizeInputProjection({
+          pendingQueue: [],
+          recovery: { kind: 'active-turn', item: { clientId: ' cid-turn ' } },
+        }),
+      ).toMatchObject({ recoveryClientId: 'cid-turn' });
+      expect(
+        normalizeInputProjection({ pendingQueue: [], recovery: { kind: 'queue-head', clientId: 'cid-head' } }),
+      ).toMatchObject({ recoveryClientId: 'cid-head' });
+      expect(
+        normalizeInputProjection({ pendingQueue: [], recovery: { kind: 'other', clientId: 'cid-x' } }),
+      ).not.toHaveProperty('recoveryClientId');
+      expect(normalizeInputProjection({ pendingQueue: [], recovery: null })).not.toHaveProperty(
+        'recoveryClientId',
       );
 
       // 10. normalizeInputProjection preserves explicit turnInProgress: false, queued files, edit locks, and non-editable/non-steerable rows

@@ -57,6 +57,7 @@ import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListN
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 import { formatOrcaWorkerRowTitle, loadCollapsedOrcaLeads, saveCollapsedOrcaLeads } from '../orca';
 import { useSidebarScrollAnchor } from '../sidebarScrollAnchor';
+import { useExecutorPresence } from '../executorPresence';
 
 const TIME_RANGE_LABEL_KEYS: Record<TimeRangeFilter, MessageKey> = {
   all: 'threads.filter.time.all',
@@ -223,6 +224,7 @@ export function ThreadSidebar({
   isThreadPendingCreation?: (threadId: string) => boolean;
 }) {
   const { t } = useI18n();
+  const resolvePresence = useExecutorPresence();
   const hoverEnabled = !isMobile && !contextMenuThreadId && !renamingThreadId;
   const { hover, onRowPointerEnter, dismiss: dismissHover } = useThreadHoverCard(hoverEnabled);
   const prefetchIntent = useThreadPrefetchIntent(onPrefetchThread, selectedThreadId);
@@ -572,7 +574,9 @@ export function ThreadSidebar({
 
   const renderWorkerRow = (lead: UnifiedThread, worker: UnifiedThread) => {
     const active = worker.id === selectedThreadId;
-    const unreachable = worker.orcaWorkerState === 'unreachable' || !worker.executorOnline;
+    const unreachable =
+      worker.orcaWorkerState === 'unreachable' ||
+      resolvePresence(worker.executorId, worker.executorOnline) === 'offline';
     const iconClass = [
       'nara-thread-icon-wrap',
       worker.running && !unreachable ? 'running' : '',
@@ -655,6 +659,7 @@ export function ThreadSidebar({
       thread.id === selectedThreadId ||
       (treeCollapsed && workers.some((worker) => worker.id === selectedThreadId));
     const rowRunning = hasTree && !treeCollapsed && thread.orcaLeadOwn ? thread.orcaLeadOwn.running : thread.running;
+    const rowOffline = resolvePresence(thread.executorId, thread.executorOnline) === 'offline';
     const rowNeedsYou =
       hasTree && !treeCollapsed && thread.orcaLeadOwn ? thread.orcaLeadOwn.needsYou : thread.needsYou;
     const workersLabel = t('orca.sidebar.collabBadge', { count: workers.length });
@@ -704,14 +709,14 @@ export function ThreadSidebar({
       rowNeedsYou ? 'needs-you' : '',
       !rowRunning && hasActiveSchedule ? 'scheduled-active' : '',
       !rowRunning && hasPausedOnlySchedule ? 'scheduled-paused' : '',
-      !thread.executorOnline ? 'offline' : '',
+      rowOffline ? 'offline' : '',
     ]
       .filter(Boolean)
       .join(' ');
     const displayTitle = formatThreadDisplayTitle(thread.title, t);
-    const baseTooltip = thread.executorOnline
-      ? displayTitle
-      : t('threads.offlineTooltip', { title: displayTitle, device: thread.executorName });
+    const baseTooltip = rowOffline
+      ? t('threads.offlineTooltip', { title: displayTitle, device: thread.executorName })
+      : displayTitle;
     if (isRenaming) {
       return withWorkers(
         <div

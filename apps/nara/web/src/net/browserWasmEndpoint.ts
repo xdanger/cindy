@@ -266,14 +266,6 @@ export class BrowserWasmConnection extends TinyEvents {
     this.endpoint.closeConnection(this, 'local');
   }
 
-  async closeWhenDrained(timeoutMs = 2_000): Promise<void> {
-    const deadline = performance.now() + timeoutMs;
-    while (!this.closed && !this.drained && performance.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    this.close();
-  }
-
   stats(): BrowserConnectionStats | null {
     if (this.closed) return null;
     return this.endpoint.call((core, io) => {

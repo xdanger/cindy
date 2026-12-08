@@ -165,6 +165,18 @@ import {
   OrcaWorkerArchiveKeptError,
   setThreadArchiveStatus,
 } from './orcaWorkerArchive';
+import { createUnarchiveAfterSend } from './unarchiveAfterSend';
+import {
+  checkArchiveBoundSchedule,
+  collectArchiveBoundSchedules,
+  deleteArchiveBoundSchedules,
+  listArchiveScheduleExecutorIds,
+  listArchiveWorkerThreadIds,
+  readArchiveScheduleIndex,
+  keepCurrentWorkerSchedules,
+  readLeadRosterWorkerIds,
+  type ArchiveBoundSchedule,
+} from './archiveBoundSchedules';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import { useOrcaTeam } from './useOrcaTeam';
 import {
@@ -186,6 +198,12 @@ import {
   removeDeletedMessages,
   unwrapMessages,
 } from './messageOrder';
+import {
+  hasMessageAfterBoundary,
+  historyAfterBoundary,
+  sideChatCreatedAtOf,
+  sideChatHistoryBoundary,
+} from './sideChatHistory';
 import { HomeView } from './components/HomeView';
 import {
   COLOR_BLIND_STORAGE_KEY,
@@ -216,6 +234,19 @@ import { UpdateNoticeButton } from './components/UpdateNoticeButton';
 import { AnnouncementStack } from './components/AnnouncementStack';
 import { AnnouncementModal } from './components/AnnouncementModal';
 import { NaraLinkNavigationProvider } from './components/NaraLink';
+import {
+  ExecutorPresenceContext,
+  INITIAL_PRESENCE_CHECK,
+  PRESENCE_CHECK_GRACE_MS,
+  expirePresenceCheck,
+  newerPresenceEvidence,
+  noteDirectory,
+  notePresence,
+  resetPresenceCheck,
+  resolveBuddyPresence,
+  resolveExecutorPresence,
+  restartPresenceCheck,
+} from './executorPresence';
 import { isImeComposing } from './components/ComposerPickers';
 import { SidebarToggleButton, type MobileDrawerChromeProps } from './components/MobileDrawerChrome';
 import {
@@ -307,6 +338,8 @@ import {
   type ThreadFeatureTab,
   type ThreadTabsMap,
 } from './threadTabs';
+import { fileTabLine, withFileTabLine, withRememberedFileLine } from './filePreview';
+import { ArchivedThreadLookupContext } from './messageLinks';
 import {
   SEND_MODE_STORAGE_KEY,
   detectIsMac,
@@ -616,7 +649,9 @@ function synthesizeDeepLinkThread(
         ? session.orcaLeadSessionId.trim()
         : null,
     orcaRemoteLead: parseOrcaRemoteLead(session?.orcaRemoteLead),
+    source: typeof session?.source === 'string' && session.source.trim() ? session.source.trim() : null,
     taskMove: parseThreadTaskMove(session?.taskMove),
+    sideChatCreatedAt: sideChatCreatedAtOf(session),
     status,
     pinned: Boolean(session?.pinned),
     running: false,
@@ -629,7 +664,7 @@ function synthesizeDeepLinkThread(
 }
 
 export function App() {
-  const { t, locale } = useI18n();
+  const { t, tp, locale } = useI18n();
   const isMac = useMemo(detectIsMac, []);
   const [bootstrapped, setBootstrapped] = useState(false);
   const [auth, setAuth] = useState<AuthState | null>(null);
@@ -803,8 +838,24 @@ export function App() {
     setRunnersFresh(next);
   }, []);
   const [liveOnlineDeviceIds, setLiveOnlineDeviceIds] = useState<Set<string>>(() => new Set());
+  const [presenceCheck, setPresenceCheck] = useState(INITIAL_PRESENCE_CHECK);
+  useEffect(() => {
+    if (presenceCheck.expired) return;
+    const epoch = presenceCheck.epoch;
+    const timer = window.setTimeout(
+      () => setPresenceCheck((prev) => expirePresenceCheck(prev, epoch)),
+      PRESENCE_CHECK_GRACE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [presenceCheck.epoch, presenceCheck.expired]);
+  const resolvePresence = useCallback(
+    (executorId: string, executorOnline: boolean) =>
+      resolveExecutorPresence(presenceCheck, executorId, executorOnline),
+    [presenceCheck],
+  );
   const onlineEpochRef = useRef(0);
   const presenceEpochRef = useRef(0);
+  const directoryEvidenceEpochRef = useRef(0);
   const recentPresenceByDeviceRef = useRef<Map<string, RecentPresenceSnapshot>>(new Map());
   const [syncDiag, setSyncDiag] = useState<SyncDiagnosticsState>(INITIAL_SYNC_DIAGNOSTICS);
   const [tabLeadership, setTabLeadership] = useState<'leader' | 'standby'>(() => api.getTabLeadership());
@@ -910,6 +961,15 @@ export function App() {
     clearAwaitingTurnStart();
   }, [clearAwaitingTurnStart]);
 
+  const sideChatCreatedAtByThreadRef = useRef(new Map<string, number>());
+  const rememberSideChatCreatedAt = useCallback(
+    (threadId: string, session: Record<string, unknown> | null | undefined): number | undefined => {
+      const createdAt = sideChatCreatedAtOf(session);
+      if (createdAt !== undefined) sideChatCreatedAtByThreadRef.current.set(threadId, createdAt);
+      return createdAt;
+    },
+    [],
+  );
   const applySessionModelFieldsToThread = useCallback(
     (
       targetThreadId: string,
@@ -932,7 +992,8 @@ export function App() {
         'taskMove',
       ] as const;
       const presentFields = modelFields.filter((field) => field in patch);
-      if (presentFields.length === 0) return;
+      const sideChatCreatedAt = rememberSideChatCreatedAt(targetThreadId, patch);
+      if (presentFields.length === 0 && sideChatCreatedAt === undefined) return;
 
       let fieldRevs = sessionModelFieldRevRef.current.get(targetThreadId);
       if (opts?.authoritative) {
@@ -1046,6 +1107,10 @@ export function App() {
             changed = true;
           }
         }
+        if (sideChatCreatedAt !== undefined && next.sideChatCreatedAt !== sideChatCreatedAt) {
+          next.sideChatCreatedAt = sideChatCreatedAt;
+          changed = true;
+        }
         return changed ? next : t;
       };
       // Synchronously update refs so queued model switches drained before React commits
@@ -1068,7 +1133,7 @@ export function App() {
       });
       setDeepLinkThread((prev) => (prev ? patchThread(prev) : prev));
     },
-    [],
+    [rememberSideChatCreatedAt],
   );
 
   const markInputProjectionTurnIdle = useCallback((targetThreadId: string) => {
@@ -1244,6 +1309,7 @@ export function App() {
       deepLinkInFlightRef.current.clear();
       deepLinkFailedKeyRef.current.clear();
       deepLinkCacheCheckedRef.current.clear();
+      sideChatCreatedAtByThreadRef.current.clear();
     }
     // Only retire shared SW notifications when an established signed-in account is actually left.
     if (prevScope && prevScope !== authScopeKey) {
@@ -1279,7 +1345,12 @@ export function App() {
   );
 
   const navigate = useCallback(
-    (next: NaraRoute, replace = false, opts?: { preserveHash?: boolean; hash?: string }) => {
+    (
+      requested: NaraRoute,
+      replace = false,
+      opts?: { preserveHash?: boolean; hash?: string; exactLine?: boolean },
+    ) => {
+      const next = opts?.exactLine ? requested : withRememberedFileLine(requested, threadTabsRef.current);
       const prevRoute = routeRef.current;
       routeRef.current = next;
       let effectiveReplace = replace;
@@ -2027,7 +2098,18 @@ export function App() {
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
   }, []);
-  const hasRenderedMessages = messages.length > 0;
+  const hasRenderedMessages = useMemo(() => {
+    if (messages.length === 0) return false;
+    const viewed = activeThreadId
+      ? (threads.find((t) => t.id === activeThreadId) ??
+        (deepLinkThread?.id === activeThreadId ? deepLinkThread : null) ??
+        { id: activeThreadId })
+      : null;
+    return hasMessageAfterBoundary(
+      messages,
+      sideChatHistoryBoundary(viewed, sideChatCreatedAtByThreadRef.current),
+    );
+  }, [messages, activeThreadId, threads, deepLinkThread]);
   // A drawer, modal or overlay on top of the chat means the user is not reading it.
   const chatCovered =
     (isMobile && mobileDrawerOpen) ||
@@ -2392,6 +2474,19 @@ export function App() {
             ) {
               setRunnersFreshTracked(true);
               setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+              if (!res.runnersUnresolved && directoryEvidenceEpochRef.current <= syncPresenceEpoch) {
+                const newerPresence = newerPresenceEvidence(
+                  recentPresenceByDeviceRef.current,
+                  syncPresenceEpoch,
+                );
+                setPresenceCheck((prev) =>
+                  noteDirectory(
+                    prev,
+                    [...reconciledRunners, ...newerPresence],
+                    res.directoryConfirmed !== false && res.directoryComplete !== false,
+                  ),
+                );
+              }
             }
           } else {
             const targetSet = new Set(onlyRunnerIds!);
@@ -3245,6 +3340,10 @@ export function App() {
         (activeThreadRef.current?.id === targetThreadId ? activeThreadRef.current : null) ??
         threadsRef.current.find((t) => t.id === targetThreadId) ??
         (deepLinkThreadRef.current?.id === targetThreadId ? deepLinkThreadRef.current : null);
+      const sideChatBoundary = sideChatHistoryBoundary(activeT, sideChatCreatedAtByThreadRef.current);
+      if (historyAfterBoundary(messagesRef.current, sideChatBoundary).reachedBoundary) {
+        return { loadedCount: 0, hasMoreOlder: false };
+      }
       // Standby windows proxy `loadOlderThreadMessages` through the leader via TabSyncHub,
       // so remote pagination depends on shared connection + runner availability, not leadership.
       const canHitRemote =
@@ -3296,7 +3395,8 @@ export function App() {
         }
         return {
           loadedCount: addedCount,
-          hasMoreOlder: nextHasMore,
+          hasMoreOlder:
+            nextHasMore && !historyAfterBoundary(merged, sideChatBoundary).reachedBoundary,
         };
       } catch (err) {
         if (activeThreadIdRef.current === targetThreadId && olderLoadSeqRef.current === loadSeq) {
@@ -3326,7 +3426,12 @@ export function App() {
     ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }> => {
       const targetThreadId = activeThreadIdRef.current;
       if (!targetThreadId) return { messages: [], complete: true, nextCursor: null };
-      return api.loadThreadWorkDetails(targetThreadId, ref, opts);
+      const page = await api.loadThreadWorkDetails(targetThreadId, ref, opts);
+      const boundary = sideChatHistoryBoundary(
+        activeThreadRef.current?.id === targetThreadId ? activeThreadRef.current : null,
+        sideChatCreatedAtByThreadRef.current,
+      );
+      return { ...page, messages: historyAfterBoundary(page.messages, boundary).messages };
     },
     [],
   );
@@ -3437,6 +3542,7 @@ export function App() {
                 readStartedAtRev: 0,
               });
             }
+            rememberSideChatCreatedAt(thread.id, memCached.session);
             const unwrappedCached = unwrapMessages(memCached.messages);
             const cachedMsgs = mergeMessagesWithPendingCreation(unwrappedCached, pendingForThread);
             const cachedHasMore =
@@ -3701,6 +3807,7 @@ export function App() {
       applySessionModelFieldsToThread,
       loadMessagesForThread,
       navigate,
+      rememberSideChatCreatedAt,
       resetInputProjection,
       resetOlderMessagesState,
       subscribeActiveThread,
@@ -4241,6 +4348,7 @@ export function App() {
           recentPresenceByDeviceRef.current.clear();
           setRunnersFreshTracked(false);
           setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+          setPresenceCheck(resetPresenceCheck);
           setThreadTabsByThread({});
           setActiveThreadId(null);
           resetOlderMessagesState(false, null);
@@ -4288,6 +4396,7 @@ export function App() {
 
       if (event.type === 'status') {
         const next = event.data as ControllerStatus;
+        const prevControllerStatus = controllerStatusRef.current;
         setController(next);
         controllerStatusRef.current = next.status;
         const issueSig = next.issue ? next.issue.kind : null;
@@ -4313,6 +4422,7 @@ export function App() {
           recentPresenceByDeviceRef.current.clear();
           setRunnersFreshTracked(false);
           setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+          setPresenceCheck(restartPresenceCheck);
           setRunners((prev) =>
             prev.some((r) => r.rttMs !== null)
               ? prev.map((r) => (r.rttMs !== null ? { ...r, rttMs: null } : r))
@@ -4320,6 +4430,7 @@ export function App() {
           );
           needsThreadResubscribeRef.current = true;
         } else {
+          if (prevControllerStatus !== 'online') setPresenceCheck(restartPresenceCheck);
           heartbeatBackoffRef.current = createHeartbeatBackoffState();
           scheduleThreadsSync('status:online', true);
           scheduleSchedulesSync(true);
@@ -4387,6 +4498,14 @@ export function App() {
             );
             setRunnersFreshTracked(true);
             setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+            directoryEvidenceEpochRef.current = ++presenceEpochRef.current;
+            setPresenceCheck((prev) =>
+              noteDirectory(
+                prev,
+                snap.runners!,
+                snap.directoryConfirmed !== false && snap.directoryComplete !== false,
+              ),
+            );
           }
         }
         return;
@@ -4424,6 +4543,11 @@ export function App() {
             lastSeenAt: Math.max(parsedLastSeen, fallbackOfflineAt),
           });
           const deviceId = snap.deviceId;
+          if (controllerStatusRef.current === 'online') {
+            setPresenceCheck((prev) =>
+              notePresence(prev, deviceId, Boolean(snap.online) && snap.remoteControlEnabled !== false),
+            );
+          }
           if (
             controllerStatusRef.current === 'online' &&
             snap.online &&
@@ -5355,6 +5479,14 @@ export function App() {
   );
   const activeThread = activeThreadId ? threadById.get(activeThreadId) ?? null : null;
   activeThreadRef.current = activeThread;
+  const activeSideChatBoundary = sideChatHistoryBoundary(
+    activeThread,
+    sideChatCreatedAtByThreadRef.current,
+  );
+  const visibleHistory = useMemo(
+    () => historyAfterBoundary(messages, activeSideChatBoundary),
+    [messages, activeSideChatBoundary],
+  );
   const primaryThreadUrlAnchorContext = useMemo<ThreadUrlAnchorContext | undefined>(() => {
     if (
       !activeThread ||
@@ -5798,7 +5930,7 @@ export function App() {
       navigate(resolveDefaultHomeRoute(statusModeRef.current), true);
       return;
     }
-    const reconcileUrlTabForResolvedThread = (threadId: string, urlTabId?: string) => {
+    const reconcileUrlTabForResolvedThread = (threadId: string, urlTabId?: string, urlLine?: number) => {
       const existing = getThreadTabsState(threadTabsRef.current, threadId);
       if (!urlTabId) {
         if (existing.tabs.length > 0 && existing.activeTabId !== THREAD_CHAT_TAB_ID) {
@@ -5808,8 +5940,13 @@ export function App() {
         }
         return;
       }
-      if (existing.tabs.some((t) => t.id === urlTabId)) {
-        if (existing.activeTabId !== urlTabId) {
+      const urlTab = existing.tabs.find((t) => t.id === urlTabId);
+      if (urlTab) {
+        if (fileTabLine(urlTab) !== urlLine) {
+          updateThreadTabs(threadId, (prev) =>
+            openThreadFeatureTab(prev, threadId, withFileTabLine(urlTab, urlLine)),
+          );
+        } else if (existing.activeTabId !== urlTabId) {
           updateThreadTabs(threadId, (prev) => selectThreadTab(prev, threadId, urlTabId));
         }
       } else {
@@ -5836,7 +5973,7 @@ export function App() {
         setDeepLinkThread(cachedInOtherSnapshot);
         const cur = routeRef.current;
         if (cur.kind === navKind && cur.threadId === targetId) {
-          reconcileUrlTabForResolvedThread(targetId, cur.tabId);
+          reconcileUrlTabForResolvedThread(targetId, cur.tabId, cur.line);
         }
         void openThread(cachedInOtherSnapshot, navKind, { syncUrl: false });
         return;
@@ -5866,7 +6003,7 @@ export function App() {
                     readStartedAtRev: startModelPatchRev,
                   });
                 }
-                reconcileUrlTabForResolvedThread(targetId, cur.tabId);
+                reconcileUrlTabForResolvedThread(targetId, cur.tabId, cur.line);
                 void openThread(deepLinkThreadRef.current ?? synth, navKind, { syncUrl: false });
                 return;
               }
@@ -5917,7 +6054,7 @@ export function App() {
           deepLinkFailedKeyRef.current.delete(targetId);
           if (navKind === 'buddy') synth.isBuddyThread = true;
           setDeepLinkThread(synth);
-          reconcileUrlTabForResolvedThread(targetId, cur.tabId);
+          reconcileUrlTabForResolvedThread(targetId, cur.tabId, cur.line);
           void openThread(synth, navKind, {
             syncUrl: false,
             prefetchedData: data,
@@ -5957,7 +6094,7 @@ export function App() {
           const found = threadById.get(workspace.threadId);
           if (found) {
             deepLinkFailedKeyRef.current.delete(workspace.threadId);
-            reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId);
+            reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId, workspace.line);
             void openThread(found, 'buddy', { syncUrl: false });
           } else {
             if (activeThreadIdRef.current !== null) {
@@ -5967,7 +6104,7 @@ export function App() {
             tryHydrateDeepLink(workspace.threadId, 'buddy');
           }
         } else {
-          reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId);
+          reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId, workspace.line);
         }
       } else if (targetBuddy) {
         const primary = pickPrimaryThreadForBuddy(threads, targetBuddy) ?? buildBuddyCanonicalStub(targetBuddy);
@@ -6017,13 +6154,13 @@ export function App() {
         return;
       }
       if (activeThreadIdRef.current === workspace.threadId) {
-        reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId);
+        reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId, workspace.line);
         return;
       }
       const found = threadById.get(workspace.threadId);
       if (found) {
         deepLinkFailedKeyRef.current.delete(workspace.threadId);
-        reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId);
+        reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId, workspace.line);
         void openThread(found, 'threads', { syncUrl: false });
       } else {
         if (activeThreadIdRef.current !== null) {
@@ -6517,6 +6654,9 @@ export function App() {
             ) {
               setRunnersFreshTracked(true);
               setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+              if (directoryEvidenceEpochRef.current <= syncPresenceEpoch) {
+                setPresenceCheck((prev) => noteDirectory(prev, reconciledRunners, false));
+              }
             }
           }
         })
@@ -6999,6 +7139,22 @@ export function App() {
         ) {
           setRunnersFreshTracked(true);
           setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+          if (
+            !refreshed.runnersUnresolved &&
+            directoryEvidenceEpochRef.current <= syncPresenceEpoch
+          ) {
+            const newerPresence = newerPresenceEvidence(
+              recentPresenceByDeviceRef.current,
+              syncPresenceEpoch,
+            );
+            setPresenceCheck((prev) =>
+              noteDirectory(
+                prev,
+                [...reconciledRunners, ...newerPresence],
+                refreshed.directoryConfirmed !== false && refreshed.directoryComplete !== false,
+              ),
+            );
+          }
         }
       }
       const created = refreshed.threads.find((t) => t.id === res.threadId);
@@ -7051,7 +7207,9 @@ export function App() {
   );
 
   const handleDeleteSchedule = useCallback(
-    async (schedule: UnifiedSchedule) => {
+    async (
+      schedule: Pick<UnifiedSchedule, 'id' | 'executorId' | 'source' | 'workingDir' | 'projectConfigId'>,
+    ) => {
       await api.deleteSchedule(schedule.id, {
         source: schedule.source,
         workingDir: schedule.workingDir,
@@ -7205,7 +7363,13 @@ export function App() {
 
   type ThreadModalState =
     | { kind: 'delete'; threadId: string; preflight: WorktreeRemovalPreflight }
-    | { kind: 'archive'; threadId: string; preflight: WorktreeRemovalPreflight }
+    | {
+        kind: 'archive';
+        threadId: string;
+        preflight: WorktreeRemovalPreflight;
+        schedules: ArchiveBoundSchedule[];
+        thread: UnifiedThread;
+      }
     | { kind: 'custom-snooze'; threadId: string }
     | { kind: 'tags'; threadId: string }
     | {
@@ -7421,6 +7585,18 @@ export function App() {
     [buildUrlForThread],
   );
 
+  const isKnownArchivedThread = useMemo(() => {
+    let cachedArchived: Set<string> | null = null;
+    return (threadId: string) => {
+      const known = threadById.get(threadId);
+      if (known) return known.status === 'archived';
+      cachedArchived ??= new Set(
+        (api.getCachedThreads('archived')?.threads ?? []).filter((t) => t.status === 'archived').map((t) => t.id),
+      );
+      return cachedArchived.has(threadId);
+    };
+  }, [threadById]);
+
   const handleNavigateInternalLink = useCallback(
     (target: InternalNaraLink) => {
       fragmentScrollCleanupRef.current?.();
@@ -7433,12 +7609,25 @@ export function App() {
       setNewThreadWorkingDir(null);
       setMobileDrawerOpen(shouldAutoOpenMobileDrawer(target.route));
       setThreadModal(null);
-      navigate(target.route, false, { hash: target.hash });
+      const routed = target.route;
+      if ((routed.kind === 'threads' || routed.kind === 'buddy') && routed.threadId && routed.line !== undefined) {
+        const tab = getThreadTabsState(threadTabsRef.current, routed.threadId).tabs.find((t) => t.id === routed.tabId);
+        if (tab) {
+          const reopened = withFileTabLine(tab, routed.line);
+          updateThreadTabs(routed.threadId, (prev) =>
+            openThreadFeatureTab(prev, routed.threadId!, {
+              ...reopened,
+              params: { ...reopened.params, opened: String(Date.now()) },
+            }),
+          );
+        }
+      }
+      navigate(routed, false, { hash: target.hash, exactLine: true });
       if (target.hash && !target.hash.startsWith('#msg=')) {
         fragmentScrollCleanupRef.current = scrollToDomFragment(target.hash);
       }
     },
-    [navigate],
+    [navigate, updateThreadTabs],
   );
 
   const handleCopyShareInvite = useCallback(
@@ -7752,6 +7941,18 @@ export function App() {
     [findLatestThread, runningMovePrompt],
   );
 
+  const scheduleThreadsSyncRef = useRef(scheduleThreadsSync);
+  scheduleThreadsSyncRef.current = scheduleThreadsSync;
+  const [unarchiveAfterSend] = useState(() =>
+    createUnarchiveAfterSend({
+      readThread: (threadId) => findLatestThread(threadId),
+      writeActive: (threadId) => api.archiveThread(threadId, 'active').then(() => undefined),
+      onActive: (threadId) => patchThreadInUiState(threadId, (th) => ({ ...th, status: 'active' })),
+      onSettled: (thread) =>
+        scheduleThreadsSyncRef.current('unarchive-after-send', true, [thread.executorId]),
+    }),
+  );
+
   const executeArchiveThread = useCallback(
     async (
       thread: UnifiedThread,
@@ -7759,6 +7960,10 @@ export function App() {
       opts?: { discardWorktreeChanges?: true },
     ) => {
       const targetId = thread.id;
+      const scope = authScopeKeyRef.current;
+      const sessionGen = authSessionGenRef.current;
+      await unarchiveAfterSend.noteUserArchiveChange(targetId);
+      if (authScopeKeyRef.current !== scope || authSessionGenRef.current !== sessionGen) return false;
       try {
         await setThreadArchiveStatus(thread, nextStatus, opts, api);
       } catch (err) {
@@ -7809,9 +8014,21 @@ export function App() {
       }
       showToast(t(nextStatus === 'archived' ? 'threadMenu.toast.archived' : 'threadMenu.toast.restored'));
       scheduleThreadsSync('archive-toggle', true, [thread.executorId]);
+      return true;
     },
-    [activeBuddy, leaveActiveThread, patchThreadInUiState, scheduleThreadsSync, showToast, t],
+    [
+      activeBuddy,
+      leaveActiveThread,
+      patchThreadInUiState,
+      scheduleThreadsSync,
+      showToast,
+      t,
+      unarchiveAfterSend,
+    ],
   );
+
+  const scheduleIndexRef = useRef(scheduleIndex);
+  scheduleIndexRef.current = scheduleIndex;
 
   const describeArchiveFailure = useCallback(
     (err: unknown) =>
@@ -7838,14 +8055,50 @@ export function App() {
         showToast(t('threadMenu.archiveRunningBlocked'), 'error');
         return;
       }
+      const scope = authScopeKeyRef.current;
+      const activeLead = activeLeadWorkersRef.current;
+      const readArchiveBindings = async () => {
+        const roster = await readLeadRosterWorkerIds(thread, api.listOrcaWorkers);
+        const workerIds = listArchiveWorkerThreadIds(
+          thread,
+          threadsRef.current,
+          roster,
+          activeLead.leadId === thread.id ? activeLead.workers.map((worker) => worker.id) : [],
+        );
+        const index = await readArchiveScheduleIndex(
+          listArchiveScheduleExecutorIds(thread, workerIds, threadsRef.current),
+          scheduleIndexRef.current,
+          api.listSchedules,
+        );
+        return { workerIds, index, roster };
+      };
       // Only reuse a cached 'dirty' hint; clean/unknown must be queried fresh (Desktop safety invariant).
-      const preflight =
-        preflightHint && isDirtyWorktreePreflight(preflightHint)
-          ? preflightHint
-          : await api.getWorktreeRemovalPreview(thread.id);
-      if (preflight !== 'clean') {
+      const [preflight, bindings] =
+        await Promise.all([
+          preflightHint && isDirtyWorktreePreflight(preflightHint)
+            ? preflightHint
+            : api.getWorktreeRemovalPreview(thread.id),
+          readArchiveBindings(),
+        ]);
+      if (authScopeKeyRef.current !== scope) return;
+      const boundSchedules = collectArchiveBoundSchedules(
+        thread,
+        bindings.workerIds,
+        bindings.index,
+        bindings.roster,
+      );
+      if (preflight !== 'clean' || boundSchedules.length > 0) {
         // The preview is async: never replace a dialog the user opened in the meantime.
-        setThreadModal((prev) => prev ?? { kind: 'archive', threadId: thread.id, preflight });
+        setThreadModal(
+          (prev) =>
+            prev ?? {
+              kind: 'archive',
+              threadId: thread.id,
+              preflight,
+              schedules: boundSchedules,
+              thread,
+            },
+        );
         return;
       }
       try {
@@ -7855,6 +8108,31 @@ export function App() {
       }
     },
     [describeArchiveFailure, executeArchiveThread, showToast, t],
+  );
+
+  const deleteSchedulesAfterArchive = useCallback(
+    async (
+      items: readonly ArchiveBoundSchedule[],
+      scope: string,
+      sessionGen: number,
+      alreadyLeftAlone = 0,
+    ) => {
+      const stillAuthorized = () =>
+        authScopeKeyRef.current === scope && authSessionGenRef.current === sessionGen;
+      const { failed } = await deleteArchiveBoundSchedules(
+        items,
+        handleDeleteSchedule,
+        (item) => checkArchiveBoundSchedule(item, api.getSchedule),
+        stillAuthorized,
+      );
+      const notDeleted = failed.length + alreadyLeftAlone;
+      if (notDeleted === 0 || !stillAuthorized()) return;
+      showToast(
+        tp(notDeleted, 'threadMenu.toast.scheduleDeleteFailedOne', 'threadMenu.toast.scheduleDeleteFailed'),
+        'error',
+      );
+    },
+    [handleDeleteSchedule, showToast, tp],
   );
 
   // Sidebar quick archive: one flow at a time, so a slow worktree preview can never retarget
@@ -8555,6 +8833,8 @@ export function App() {
 
   return (
     <NaraLinkNavigationProvider onNavigate={handleNavigateInternalLink}>
+    <ArchivedThreadLookupContext.Provider value={isKnownArchivedThread}>
+    <ExecutorPresenceContext.Provider value={resolvePresence}>
     <div
       className={`nara-shell ${isMobile ? 'is-mobile' : 'is-desktop'} ${resizingSidebar ? 'is-resizing' : ''}`}
       style={shellStyle}
@@ -8577,7 +8857,7 @@ export function App() {
                   type="button"
                   className={`nara-rail-buddy-btn ${isSelected ? 'active' : ''}`}
                   onClick={() => selectBuddy(buddy)}
-                  title={`${buddy.executorOnline ? buddy.name : t('buddy.offlineLabel', { name: buddy.name })}${shortcutSuffix}`}
+                  title={`${resolveBuddyPresence(resolvePresence, buddy) === 'offline' ? t('buddy.offlineLabel', { name: buddy.name }) : buddy.name}${shortcutSuffix}`}
                   aria-label={t('buddy.ariaLabel', { name: buddy.name })}
                 >
                   <BuddyAvatar buddy={buddy} size={32} />
@@ -8848,7 +9128,7 @@ export function App() {
                   featureTabs={activeThreadTabsState.tabs}
                   activeTabId={activeThreadTabId}
                   activeThread={activeThread}
-                  messages={messages}
+                  messages={visibleHistory.messages}
                   streaming={streaming}
                   pendingInteractions={pendingInteractions}
                   pendingInteractionsKnown={pendingInteractionsKnown}
@@ -8859,7 +9139,7 @@ export function App() {
                   modelRetry={liveModelRetry?.threadId === activeThread.id ? liveModelRetry.progress : null}
                   awaitingTurnStart={awaitingTurnStart}
                   loadingMessages={loadingMessages}
-                  hasMoreOlder={hasMoreOlderMessages}
+                  hasMoreOlder={hasMoreOlderMessages && !visibleHistory.reachedBoundary}
                   loadingOlder={loadingOlderMessages}
                   canLoadOlderRemote={
                     controller?.status === 'online' && activeThread.executorOnline
@@ -9015,7 +9295,30 @@ export function App() {
                 const targetId = activeThread.id;
                 const wasInTurn = inTurnRef.current;
                 const revBeforeSend = liveStreamRevisionRef.current;
+                const threadAtSend = activeThread;
+                const archiveRevisionAtSend = unarchiveAfterSend.revisionOf(targetId);
+                const scopeAtSend = authScopeKeyRef.current;
+                const sessionGenAtSend = authSessionGenRef.current;
+                const sameSession = () =>
+                  authScopeKeyRef.current === scopeAtSend &&
+                  authSessionGenRef.current === sessionGenAtSend;
                 const res = await api.sendMessage(targetId, text, mode, attachments, opts);
+                if (
+                  sameSession() &&
+                  threadAtSend.status === 'archived' &&
+                  statusModeRef.current === 'archived' &&
+                  activeThreadIdRef.current === targetId &&
+                  deepLinkThreadRef.current?.id !== targetId
+                ) {
+                  const pinned = findLatestThread(targetId) ?? threadAtSend;
+                  deepLinkThreadRef.current = pinned;
+                  setDeepLinkThread(pinned);
+                }
+                void unarchiveAfterSend.afterSendAccepted(
+                  threadAtSend,
+                  archiveRevisionAtSend,
+                  sameSession,
+                );
                 const liveEventArrivedDuringSend = liveStreamRevisionRef.current !== revBeforeSend;
                 liveStreamRevisionRef.current += 1;
                 const accepted = res.inputProjection
@@ -9090,10 +9393,10 @@ export function App() {
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'queue-resume', { silent: true }), 600);
               }}
-              onRetryInputError={async () => {
+              onRetryInputError={async (confirmedRecoveryClientId) => {
                 const targetId = activeThread.id;
                 const revBefore = liveStreamRevisionRef.current;
-                const proj = await api.retryThreadInputError(targetId);
+                const proj = await api.retryThreadInputError(targetId, confirmedRecoveryClientId);
                 const liveEventArrived = liveStreamRevisionRef.current !== revBefore;
                 const accepted = proj ? applyInputProjection(targetId, proj) : false;
                 if (accepted && proj && !isQueueEffectivelyPaused(proj) && !proj.error && !inTurnRef.current && !liveEventArrived) {
@@ -9510,7 +9813,9 @@ export function App() {
 
       {/* Thread Action Modals (Delete / Dirty Archive / Custom Snooze / Tags / Share) */}
       {threadModal && (() => {
-        const target = findThreadById(threadModal.threadId);
+        const target =
+          findThreadById(threadModal.threadId) ??
+          (threadModal.kind === 'archive' ? threadModal.thread : null);
         if (!target) return null;
         if (threadModal.kind === 'delete') {
           return (
@@ -9523,18 +9828,40 @@ export function App() {
           );
         }
         if (threadModal.kind === 'archive') {
+          const archiveModal = threadModal;
+          const closeArchiveModal = () =>
+            setThreadModal((prev) => (prev === archiveModal ? null : prev));
           return (
             <ThreadArchiveConfirmModal
               thread={target}
               preflight={threadModal.preflight}
-              onClose={() => setThreadModal(null)}
-              onConfirm={(opts) =>
-                executeArchiveThread(target, 'archived', opts).catch((err: unknown) => {
+              schedules={threadModal.schedules}
+              onClose={closeArchiveModal}
+              onConfirm={async (opts) => {
+                const scope = authScopeKeyRef.current;
+                const sessionGen = authSessionGenRef.current;
+                const { kept: schedulesToDelete, dropped: schedulesLeftAlone } = opts?.deleteSchedules?.length
+                  ? await keepCurrentWorkerSchedules(target, opts.deleteSchedules, api.listOrcaWorkers)
+                  : { kept: [], dropped: [] };
+                if (authScopeKeyRef.current !== scope || authSessionGenRef.current !== sessionGen) return;
+                const archived = await executeArchiveThread(
+                  target,
+                  'archived',
+                  opts?.discardWorktreeChanges ? { discardWorktreeChanges: true } : undefined,
+                ).catch((err: unknown) => {
                   throw err instanceof OrcaWorkerArchiveKeptError
                     ? new Error(describeArchiveFailure(err))
                     : err;
-                })
-              }
+                });
+                if (archived && opts?.deleteSchedules?.length) {
+                  await deleteSchedulesAfterArchive(
+                    schedulesToDelete,
+                    scope,
+                    sessionGen,
+                    schedulesLeftAlone.length,
+                  );
+                }
+              }}
             />
           );
         }
@@ -9629,6 +9956,8 @@ export function App() {
         </div>
       )}
     </div>
+    </ExecutorPresenceContext.Provider>
+    </ArchivedThreadLookupContext.Provider>
     </NaraLinkNavigationProvider>
   );
 }

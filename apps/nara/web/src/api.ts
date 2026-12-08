@@ -9,6 +9,7 @@ import type {
 } from '@cindy/device-link';
 import type { PrDetailKind, PrDetails, PrIdentity, SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
 import type { OrcaCollaborationSettings, OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
+import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { NaraSerializedAttachment } from './attachments';
 import {
   browserRuntime,
@@ -255,8 +256,11 @@ export const api = {
   resumeThreadQueue: (threadId: string): Promise<ThreadInputProjection | null> =>
     runtime.resumeThreadQueue(threadId),
 
-  retryThreadInputError: (threadId: string): Promise<ThreadInputProjection | null> =>
-    runtime.retryThreadInputError(threadId),
+  retryThreadInputError: (
+    threadId: string,
+    confirmedRecoveryClientId?: string | null,
+  ): Promise<ThreadInputProjection | null> =>
+    runtime.retryThreadInputError(threadId, confirmedRecoveryClientId),
 
   clearThreadInputError: (threadId: string): Promise<ThreadInputProjection | null> =>
     runtime.clearThreadInputError(threadId),
@@ -383,6 +387,9 @@ export const api = {
 
   remoteDesktopIce: (deviceId: string): Promise<DesktopVideoIceConfig> =>
     runtime.remoteDesktopIce(deviceId),
+
+  navigateDeviceSettings: (target: SettingsNavigationTarget): Promise<unknown> =>
+    runtime.navigateDeviceSettings(target),
 
   listSchedules: (
     force = false,

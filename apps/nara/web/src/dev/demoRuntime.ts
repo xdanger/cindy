@@ -15,6 +15,7 @@ import {
   type UnsentInputMutation,
 } from '@cindy/device-link';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
+import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import {
   DEFAULT_ORCA_COLLABORATION_SETTINGS,
   type OrcaCollaborationSettings,
@@ -1357,6 +1358,9 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
           '- 发布说明草稿：[release-notes.txt](notes/release-notes.txt)',
           '- 打包产物：[architecture.zip](dist/architecture.zip)',
           '- 中转日志：[relay.log](logs/relay.log)',
+          '- 校验入口：[verify-handshake.ts:15](scripts/verify-handshake.ts:15)，补帧告警见 [relay.log#L12029](logs/relay.log#L12029)',
+          '- 协同任务：[Unity 回报](cindy://session/sess-orca-lead?device=runner-studio&message=m-orca-lead-from-unity)',
+          '- 设置入口：[打开设置 · MacBook Pro · Studio](cindy://settings-link/providers?device=runner-studio)，[打开设置 · Linux Build Box](cindy://settings-link/providers?device=runner-linux)',
           '',
           '握手的核心只有几行：',
           '',
@@ -1463,6 +1467,75 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         role: 'assistant',
         content: '中英文混排时建议 `line-height: 1.55`，标题用 `font-weight: 600` 并在中英之间保留标准空格。',
         createdAt: now - 45 * DAY + 12_000,
+      },
+    ],
+  });
+
+  const sideChatCreatedAt = now - 20 * 60 * 1000;
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-side-chat-promoted',
+      sessionId: 'sess-side-chat-promoted',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: '离线重放为什么按 rowid 排序？',
+      preview: '同一毫秒内的多条消息只能靠 rowid 保持写入顺序。',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+      source: 'desktop',
+      sideChatPromoted: true,
+      sideChatCreatedAt,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: sideChatCreatedAt,
+      updatedAt: now - 12 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      ...Array.from({ length: 80 }, (_, idx): RawMessage => ({
+        id: `m-side-parent-${idx + 1}`,
+        role: idx % 2 === 0 ? 'user' : 'assistant',
+        content:
+          idx % 2 === 0
+            ? `同步引擎第 ${idx / 2 + 1} 步：继续拆分离线队列。`
+            : `第 ${(idx + 1) / 2} 步已完成，离线队列按会话分片写入。`,
+        createdAt: sideChatCreatedAt - 2 * DAY + idx * 60_000,
+      })),
+      {
+        id: 'm-side-1',
+        role: 'user',
+        content: '离线重放为什么要按 rowid 排序，只按 createdAt 不够吗？',
+        createdAt: sideChatCreatedAt,
+      },
+      {
+        id: 'm-side-2',
+        role: 'assistant',
+        content: '同一毫秒内可能写入多条消息，`createdAt` 相同时只能靠 `rowid` 保持写入顺序。',
+        createdAt: sideChatCreatedAt + 15_000,
+      },
+      {
+        id: 'm-side-3',
+        role: 'user',
+        content: '那就开一个 Worker 把重放排序补上测试。',
+        createdAt: now - 14 * 60 * 1000,
+      },
+      {
+        id: 'm-side-4',
+        role: 'assistant',
+        content: '已交给 Worker 处理，完成后会在这里汇报。',
+        createdAt: now - 12 * 60 * 1000,
       },
     ],
   });
@@ -2367,6 +2440,8 @@ export class DemoNaraRuntime {
         return this.invokeSharedTaskHost(args[0] as string, args[1] as SharedTaskHostCommand);
       case 'remoteDesktopRequest':
         return this.remoteDesktopRequest(args[0] as string, args[1] as RemoteDesktopRequest);
+      case 'navigateDeviceSettings':
+        return this.navigateDeviceSettings(args[0] as SettingsNavigationTarget);
       case 'listRunners':
         return this.listRunners();
       case 'renameRunner':
@@ -2835,6 +2910,9 @@ export class DemoNaraRuntime {
         agentDeviceId: rec.thread.agentDeviceId ?? null,
         effort: rec.thread.effort ?? null,
         fastMode: rec.thread.fastMode ?? false,
+        createdAt: new Date(rec.thread.createdAt).toISOString(),
+        ...(rec.thread.source ? { source: rec.thread.source } : {}),
+        ...(rec.thread.sideChatPromoted ? { sideChatPromoted: true } : {}),
       },
       // Mirror Cindy Desktop/Host `local-db:messages:list`: newest-first with ISO-8601 `createdAt` + `rowid`.
       messages: [...page].reverse(),
@@ -3910,6 +3988,7 @@ export class DemoNaraRuntime {
       { id: 'demo-1', name: 'Built-in Display', width: 1440, height: 900 },
       { id: 'demo-2', name: 'Studio Display', width: 1920, height: 1080 },
     ];
+    if (request.op === 'privacyScreen') await new Promise((resolve) => setTimeout(resolve, 1200));
     const reply = (): unknown => {
       switch (request.op) {
         case 'capabilities':
@@ -3920,6 +3999,9 @@ export class DemoNaraRuntime {
             autoControl: true,
             automaticReconnect: true,
             connectionTakeover: true,
+            lockOnExit: true,
+            idleLock: true,
+            privacyScreen: true,
             platform: 'darwin',
             displays,
           };
@@ -3956,6 +4038,8 @@ export class DemoNaraRuntime {
           return { ok: true };
         case 'viewerHidden':
           return { hidden: request.hidden };
+        case 'privacyScreen':
+          return { enabled: request.enabled };
         default:
           throw Object.assign(new Error('[IPC_ERROR] DESKTOP_VIDEO_UNAVAILABLE'), { code: 'IPC_ERROR' });
       }
@@ -3965,6 +4049,18 @@ export class DemoNaraRuntime {
 
   async remoteDesktopIce(_deviceId: string): Promise<DesktopVideoIceConfig> {
     return { kind: 'stun' };
+  }
+
+  async navigateDeviceSettings(target: SettingsNavigationTarget): Promise<unknown> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('navigateDeviceSettings', [target]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    const runner = this.runners.find((r) => r.deviceId === target.deviceId);
+    if (!runner?.online || runner.platform !== 'darwin') {
+      throw Object.assign(new Error('[IPC_ERROR] CHANNEL_NOT_ALLOWED'), { code: 'IPC_ERROR' });
+    }
+    return { ok: true, deviceId: target.deviceId };
   }
 
   async invokeSharedTaskHost<T = unknown>(
