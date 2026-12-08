@@ -38,7 +38,12 @@ function deviceError(code: string): Error {
   return Object.assign(new Error(`[IPC_ERROR] ${code}`), { code: 'IPC_ERROR', deviceAnswered: true });
 }
 
-function mountViewer(reply: (request: RemoteDesktopRequest) => unknown, linkDirect = false) {
+function mountViewer(
+  reply: (request: RemoteDesktopRequest) => unknown,
+  linkDirect = false,
+  privacyScreen?: boolean,
+  resume?: { displayId: string; lease: string },
+) {
   const sent: RemoteDesktopRequest[] = [];
   const states: ViewerSnapshot[] = [];
   const root = document.createElement('div');
@@ -54,7 +59,7 @@ function mountViewer(reply: (request: RemoteDesktopRequest) => unknown, linkDire
     },
     root,
     (state) => states.push(state),
-    { macKeyboard: false, linkDirect },
+    { macKeyboard: false, linkDirect, privacyScreen, resume },
   );
   return { viewer, sent, states, last: () => states[states.length - 1]! };
 }
@@ -359,5 +364,499 @@ describe('NaraDesktopViewer', () => {
     expect(last().error).toBe('disconnected');
     expect(sent.filter((request) => request.op === 'start')).toHaveLength(1);
     viewer.dispose();
+  });
+
+  describe('safety', () => {
+    const SAFE_CAPS = { ...CAPS, automaticReconnect: true, lockOnExit: true, idleLock: true, privacyScreen: true };
+
+    function mountSafe(
+      options: {
+        caps?: unknown;
+        privacy?: (request: Extract<RemoteDesktopRequest, { op: 'privacyScreen' }>) => unknown;
+        start?: () => unknown;
+        heartbeat?: () => unknown;
+        stop?: () => unknown;
+        control?: () => unknown;
+        privacyScreen?: boolean;
+        resume?: { displayId: string; lease: string };
+      } = {},
+    ) {
+      let leases = 0;
+      const mounted = mountViewer(
+        (request) => {
+          switch (request.op) {
+            case 'capabilities':
+              return options.caps ?? SAFE_CAPS;
+            case 'start':
+              return options.start?.() ?? { lease: `lease-${++leases}`, display: CAPS.displays[0], controlling: true };
+            case 'heartbeat':
+              return options.heartbeat?.() ?? { controlling: true };
+            case 'privacyScreen':
+              return options.privacy ? options.privacy(request) : { enabled: request.enabled };
+            case 'stop':
+              return options.stop?.() ?? { ok: true };
+            case 'control':
+              return options.control?.() ?? { controlling: true };
+            case 'frame':
+              return { jpeg: null };
+            default:
+              return { ok: true };
+          }
+        },
+        false,
+        options.privacyScreen,
+        options.resume,
+      );
+      const present = (lease: string) =>
+        (mounted.viewer as unknown as { message(message: Record<string, unknown>): void }).message({
+          type: 'framePresented',
+          epoch: lease,
+        });
+      const ops = (op: RemoteDesktopRequest['op']) => mounted.sent.filter((request) => request.op === op);
+      return { ...mounted, present, ops };
+    }
+
+    it('asks the computer to lock on exit and to lock when idle, on start and on every heartbeat', async () => {
+      const { viewer, ops } = mountSafe();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(ops('start')[0]).toMatchObject({ lockOnExit: true, idleTimeoutMinutes: 5 });
+      expect(ops('heartbeat')[0]).toMatchObject({ lockOnExit: true, idleTimeoutMinutes: 5 });
+      viewer.dispose();
+    });
+
+    it('leaves the idle timeout out for a computer that cannot lock when idle', async () => {
+      const { viewer, ops } = mountSafe({ caps: { ...SAFE_CAPS, idleLock: false } });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(ops('start')[0]).toMatchObject({ lockOnExit: true });
+      expect(ops('start')[0]).not.toHaveProperty('idleTimeoutMinutes');
+      expect(ops('heartbeat')[0]).not.toHaveProperty('idleTimeoutMinutes');
+      viewer.dispose();
+    });
+
+    it('keeps the lease of a dropped connection so an idle-locking computer locks itself, and resumes with the same safety', async () => {
+      let dropped = false;
+      const { viewer, ops, present } = mountSafe({
+        heartbeat: () => {
+          if (dropped) throw deviceError('DESKTOP_VIDEO_UNAVAILABLE');
+          return { controlling: true };
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      present('lease-1');
+      dropped = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(ops('stop')).toEqual([]);
+      dropped = false;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(ops('start')[1]).toMatchObject({ resume: true, lockOnExit: true, idleTimeoutMinutes: 5 });
+      viewer.dispose();
+    });
+
+    it('ends the lease of a dropped connection on a computer without idle lock', async () => {
+      let dropped = false;
+      const { viewer, ops, present } = mountSafe({
+        caps: { ...SAFE_CAPS, idleLock: false },
+        heartbeat: () => {
+          if (dropped) throw deviceError('DESKTOP_VIDEO_UNAVAILABLE');
+          return { controlling: true };
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      present('lease-1');
+      dropped = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
+      viewer.dispose();
+    });
+
+    it('locks the computer when the user leaves', async () => {
+      const { viewer, ops } = mountSafe();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(viewer.dispose()).toBeNull();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1', lockScreen: true }]);
+    });
+
+    it('leaves the lease of a device that dropped out to lock itself, and hands the next viewer a resume', async () => {
+      const dropped = mountSafe();
+      await vi.advanceTimersByTimeAsync(0);
+      const resume = dropped.viewer.dispose(false);
+      expect(resume).toEqual({ displayId: 'd1', lease: 'lease-1' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dropped.ops('stop')).toEqual([]);
+      document.body.innerHTML = '';
+
+      const back = mountSafe({ resume: resume! });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(back.ops('start')[0]).toMatchObject({ displayId: 'd1', resume: true, lockOnExit: true });
+      back.viewer.dispose();
+      document.body.innerHTML = '';
+
+      const plain = mountSafe({ caps: { ...SAFE_CAPS, idleLock: false } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(plain.viewer.dispose(false)).toBeNull();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(plain.ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
+    });
+
+    it('locks a lease granted after the device dropped out mid-start, and does not offer to resume it', async () => {
+      let grant!: (lease: unknown) => void;
+      const { viewer, ops } = mountSafe({
+        start: () => new Promise((resolve) => (grant = resolve)),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(viewer.dispose(false)).toBeNull();
+      grant({ lease: 'lease-late', display: CAPS.displays[0], controlling: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-late', lockScreen: true }]);
+    });
+
+    it('offers no resume after the computer refused the lease', async () => {
+      const { viewer, last } = mountSafe({
+        start: () => {
+          throw deviceError('DESKTOP_BUSY');
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(last().error).toBe('connectionBusy');
+      expect(viewer.dispose(false)).toBeNull();
+    });
+
+    it('keeps the lease when the input path breaks, so the computer still locks while the error shows', async () => {
+      const { viewer, ops, present, last } = mountSafe();
+      await vi.advanceTimersByTimeAsync(0);
+      present('lease-1');
+      (viewer as unknown as { message(message: Record<string, unknown>): void }).message({
+        type: 'inputOverflow',
+        epoch: 'lease-1',
+      });
+      expect(last().error).toBe('controlUnavailable');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('stop')).toEqual([]);
+      viewer.retry();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('stop')).toEqual([]);
+      expect(ops('start')[1]).toMatchObject({ resume: true });
+      expect(ops('start')[1]).not.toHaveProperty('takeover');
+      viewer.dispose();
+    });
+
+    it('ends the lease plainly when the computer takes control back', async () => {
+      let viewOnly = false;
+      const { viewer, ops, present, last } = mountSafe({
+        heartbeat: () => ({ controlling: !viewOnly }),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      present('lease-1');
+      viewOnly = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(last().error).toBe('controlUnavailable');
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
+      viewer.dispose();
+    });
+
+    it('locks the kept lease when the user leaves a resumed pane before it reconnects', async () => {
+      const { viewer, ops } = mountSafe({
+        resume: { displayId: 'd1', lease: 'lease-old' },
+        caps: new Promise(() => {}),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      viewer.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-old', lockScreen: true }]);
+    });
+
+    it('locks a lease granted after the connection budget ran out', async () => {
+      let grant!: (lease: unknown) => void;
+      const { viewer, ops, last } = mountSafe({
+        start: () => new Promise((resolve) => (grant = resolve)),
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(last().error).toBe('connectionTimeout');
+      grant({ lease: 'lease-late', display: CAPS.displays[0], controlling: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-late', lockScreen: true }]);
+      viewer.dispose();
+    });
+
+    it('starts afresh on the next retry once the computer says the kept lease ended', async () => {
+      let ended = false;
+      const { viewer, ops, present, last } = mountSafe({
+        start: () => {
+          if (ended) throw deviceError('DESKTOP_STOPPED');
+          return undefined;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      present('lease-1');
+      (viewer as unknown as { message(message: Record<string, unknown>): void }).message({
+        type: 'inputOverflow',
+        epoch: 'lease-1',
+      });
+      ended = true;
+      viewer.retry();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('start')[1]).toMatchObject({ resume: true });
+      expect(last().error).toBe('disconnected');
+      ended = false;
+      viewer.retry();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('start')[2]).not.toHaveProperty('resume');
+      expect(ops('stop')).toEqual([]);
+      viewer.dispose();
+    });
+
+    it('lets go of the kept lease before switching displays, and keeps it while that fails', async () => {
+      let dropped = false;
+      let release: 'refuse' | 'gone' = 'refuse';
+      const { viewer, ops, present } = mountSafe({
+        caps: { ...SAFE_CAPS, displays: [...CAPS.displays, { id: 'd2', name: 'Studio', width: 1920, height: 1080 }] },
+        heartbeat: () => {
+          if (dropped) throw deviceError('DESKTOP_VIDEO_UNAVAILABLE');
+          return { controlling: true };
+        },
+        start: () => (dropped ? new Promise(() => {}) : undefined),
+        stop: () => {
+          if (dropped) throw deviceError(release === 'refuse' ? 'INVOKE_TIMEOUT' : 'DESKTOP_STOPPED');
+          return undefined;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      present('lease-1');
+      dropped = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      const startsBefore = ops('start').length;
+      viewer.selectDisplay('d2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
+      expect(ops('start')).toHaveLength(startsBefore);
+      release = 'gone';
+      await vi.advanceTimersByTimeAsync(3_000);
+      const latest = ops('start')[ops('start').length - 1];
+      expect(ops('stop').every((request) => request.lease === 'lease-1')).toBe(true);
+      expect(latest).toMatchObject({ displayId: 'd2' });
+      expect(latest).not.toHaveProperty('resume');
+      expect(latest).not.toHaveProperty('takeover');
+      viewer.dispose();
+    });
+
+    it('keeps the kept lease when a reply for the replaced connection comes back late', async () => {
+      let grantControl!: () => void;
+      const { viewer, ops } = mountSafe({
+        start: () => ({ lease: 'lease-1', display: CAPS.displays[0], controlling: false }),
+        control: () => new Promise((resolve) => (grantControl = () => resolve({ controlling: true }))),
+        heartbeat: () => {
+          throw deviceError('DESKTOP_VIDEO_UNAVAILABLE');
+        },
+      });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(ops('stop')).toEqual([]);
+      grantControl();
+      await vi.advanceTimersByTimeAsync(0);
+      viewer.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1', lockScreen: true }]);
+    });
+
+    it('starts afresh on retry once the computer no longer resumes', async () => {
+      const { viewer, ops, last } = mountSafe({
+        resume: { displayId: 'd1', lease: 'lease-old' },
+        caps: { ...SAFE_CAPS, automaticReconnect: false },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(last().error).toBe('upgrade');
+      viewer.retry();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('start')[0]).not.toHaveProperty('resume');
+      viewer.dispose();
+    });
+
+    it('still locks with the kept lease when the user leaves while reconnecting', async () => {
+      let dropped = false;
+      const { viewer, ops, present } = mountSafe({
+        heartbeat: () => {
+          if (dropped) throw deviceError('DESKTOP_VIDEO_UNAVAILABLE');
+          return { controlling: true };
+        },
+        start: () => (dropped ? new Promise(() => {}) : undefined),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      present('lease-1');
+      dropped = true;
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(ops('start')).toHaveLength(2);
+      expect(ops('stop')).toEqual([]);
+      viewer.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1', lockScreen: true }]);
+    });
+
+    it('locks on leaving even while the lease is still being granted', async () => {
+      let grant!: (lease: unknown) => void;
+      const { viewer, ops } = mountSafe({
+        start: () => new Promise((resolve) => (grant = resolve)),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      viewer.dispose();
+      grant({ lease: 'lease-late', display: CAPS.displays[0], controlling: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-late', lockScreen: true }]);
+    });
+
+    it('turns the privacy screen on as soon as the lease comes with control, and again for each new lease', async () => {
+      let dropped = false;
+      const { viewer, ops, present, last } = mountSafe({
+        heartbeat: () => {
+          if (dropped) throw deviceError('DESKTOP_VIDEO_UNAVAILABLE');
+          return { controlling: true };
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('privacyScreen')).toEqual([{ op: 'privacyScreen', lease: 'lease-1', enabled: true, lockOnExit: true }]);
+      present('lease-1');
+      expect(last()).toMatchObject({ privacyScreen: true, privacy: 'applied' });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(ops('privacyScreen')).toHaveLength(1);
+
+      dropped = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(last().privacy).toBe('pending');
+      dropped = false;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(ops('privacyScreen')[1]).toMatchObject({ lease: 'lease-2', enabled: true });
+      viewer.dispose();
+    });
+
+    it('sends the chosen privacy screen off as well, and nothing to a computer without one', async () => {
+      const off = mountSafe({ privacyScreen: false });
+      await vi.advanceTimersByTimeAsync(0);
+      off.present('lease-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(off.ops('privacyScreen')).toMatchObject([{ enabled: false }]);
+      off.viewer.dispose();
+      document.body.innerHTML = '';
+
+      const unsupported = mountSafe({ caps: { ...SAFE_CAPS, privacyScreen: false } });
+      await vi.advanceTimersByTimeAsync(0);
+      unsupported.present('lease-1');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(unsupported.ops('privacyScreen')).toEqual([]);
+      unsupported.viewer.dispose();
+    });
+
+    it('does not let a privacy request for an old lease hold up the new one', async () => {
+      let dropped = false;
+      const { viewer, ops, present, last } = mountSafe({
+        heartbeat: () => {
+          if (dropped) throw deviceError('DESKTOP_VIDEO_UNAVAILABLE');
+          return { controlling: true };
+        },
+        privacy: (request) => (request.lease === 'lease-1' ? new Promise(() => {}) : { enabled: request.enabled }),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      present('lease-1');
+      await vi.advanceTimersByTimeAsync(0);
+      dropped = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      dropped = false;
+      await vi.advanceTimersByTimeAsync(3_000);
+      present('lease-2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('privacyScreen').map((request) => (request as { lease: string }).lease)).toEqual([
+        'lease-1',
+        'lease-2',
+      ]);
+      expect(last().privacy).toBe('applied');
+      viewer.dispose();
+    });
+
+    it('follows the newest choice when the user switches while a request is out', async () => {
+      const answers: Array<() => void> = [];
+      const { viewer, ops, present, states, last } = mountSafe({
+        privacy: (request) => new Promise((resolve) => answers.push(() => resolve({ enabled: request.enabled }))),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      present('lease-1');
+      await vi.advanceTimersByTimeAsync(0);
+      viewer.setPrivacyScreen(false);
+      expect(last()).toMatchObject({ privacyScreen: false, privacy: 'pending' });
+      const before = states.length;
+      answers.shift()!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(states.slice(before).some((state) => state.privacy === 'applied')).toBe(false);
+      expect(ops('privacyScreen').map((request) => (request as { enabled: boolean }).enabled)).toEqual([true, false]);
+      answers.shift()!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(last()).toMatchObject({ privacyScreen: false, privacy: 'applied' });
+      viewer.dispose();
+    });
+
+    it('asks once more for a privacy screen refused before the video was up', async () => {
+      let refuse = true;
+      const { viewer, ops, last } = mountSafe({
+        privacy: (request) => {
+          if (refuse) throw deviceError('DESKTOP_PRIVACY_UNAVAILABLE');
+          return { enabled: request.enabled };
+        },
+      });
+      const streaming = () =>
+        (viewer as unknown as { message(message: Record<string, unknown>): void }).message({
+          type: 'streaming',
+          epoch: 'lease-1',
+        });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(last().privacy).toBe('failed');
+      refuse = false;
+      streaming();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('privacyScreen')).toHaveLength(2);
+      expect(last().privacy).toBe('applied');
+      streaming();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('privacyScreen')).toHaveLength(2);
+      viewer.dispose();
+    });
+
+    it('asks once more when the early refusal arrives after the video came up', async () => {
+      let refuse!: () => void;
+      const { viewer, ops, last } = mountSafe({
+        privacy: (request) =>
+          ops('privacyScreen').length === 1
+            ? new Promise((_, reject) => (refuse = () => reject(deviceError('DESKTOP_PRIVACY_UNAVAILABLE'))))
+            : { enabled: request.enabled },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      (viewer as unknown as { message(message: Record<string, unknown>): void }).message({
+        type: 'streaming',
+        epoch: 'lease-1',
+      });
+      refuse();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops('privacyScreen')).toHaveLength(2);
+      expect(last().privacy).toBe('applied');
+      viewer.dispose();
+    });
+
+    it('shows a privacy screen the computer refused or did not apply as failed, without asking again by itself', async () => {
+      const refused = mountSafe({
+        privacy: () => {
+          throw deviceError('DESKTOP_PRIVACY_UNAVAILABLE');
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      refused.present('lease-1');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(refused.last().privacy).toBe('failed');
+      expect(refused.ops('privacyScreen')).toHaveLength(1);
+      refused.viewer.dispose();
+      document.body.innerHTML = '';
+
+      const ignored = mountSafe({ privacy: () => ({ enabled: false }) });
+      await vi.advanceTimersByTimeAsync(0);
+      ignored.present('lease-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ignored.last().privacy).toBe('failed');
+      ignored.viewer.dispose();
+    });
   });
 });
