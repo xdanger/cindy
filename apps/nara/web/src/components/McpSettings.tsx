@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { Check, ChevronRight, KeyRound, Monitor, Plug, Plus, Trash2, X } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
 import {
+  DEVICE_MANAGE_INSECURE,
   DEVICE_MANAGE_OUTDATED,
   DEVICE_MANAGE_UNSUPPORTED,
   MCP_OPERATION_UNCONFIRMED,
@@ -17,15 +18,17 @@ import {
 import type { RunnerDevice } from '../types';
 
 const RETRY_UNREACHABLE_MS = 10_000;
+const KEEP_TICKETS_FRESH_MS = 4 * 60_000;
 const TRANSPORTS: readonly McpTransport[] = ['http', 'sse'];
 const TRANSPORT_LABELS: Readonly<Record<McpTransport, string>> = { http: 'HTTP', sse: 'SSE' };
 
 type DeviceState =
   | { status: 'loading' | 'unsupported' | 'outdated' | 'unreachable' }
-  | { status: 'ready'; servers: McpServer[] };
+  | { status: 'ready'; servers: McpServer[]; createTicket: string | null };
 
 const ACTION_ERROR_KEYS: Readonly<Record<string, MessageKey>> = {
   [MCP_SERVER_CHANGED]: 'settings.mcp.changed',
+  [DEVICE_MANAGE_INSECURE]: 'settings.mcp.insecure',
   [MCP_OPERATION_UNCONFIRMED]: 'settings.mcp.unconfirmed',
 };
 
@@ -76,29 +79,41 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
   const busyRef = useRef(false);
   const aliveRef = useRef(true);
   const readGenerationRef = useRef(0);
+  const readInFlightRef = useRef<Promise<McpServer[] | null> | null>(null);
 
-  const load = useCallback(async (): Promise<McpServer[] | null> => {
-    const generation = ++readGenerationRef.current;
-    const current = () => aliveRef.current && generation === readGenerationRef.current;
-    try {
-      const servers = await client.list(deviceId);
-      if (!current()) return null;
-      setState({ status: 'ready', servers });
-      setReconnecting(false);
-      return servers;
-    } catch (err) {
-      if (!current()) return null;
-      const unmanageable = unmanageableStatus(err);
-      if (unmanageable) {
-        setState({ status: unmanageable });
-        setReconnecting(false);
-      } else {
-        setState((previous) => (previous.status === 'ready' ? previous : { status: 'unreachable' }));
-        setReconnecting(true);
-      }
-      return null;
-    }
-  }, [client, deviceId]);
+  const load = useCallback(
+    (force = false): Promise<McpServer[] | null> => {
+      if (!force && readInFlightRef.current) return readInFlightRef.current;
+      const generation = ++readGenerationRef.current;
+      const current = () => aliveRef.current && generation === readGenerationRef.current;
+      const read = (async (): Promise<McpServer[] | null> => {
+        try {
+          const listing = await client.list(deviceId);
+          if (!current()) return null;
+          setState({ status: 'ready', ...listing });
+          setReconnecting(false);
+          return listing.servers;
+        } catch (err) {
+          if (!current()) return null;
+          const unmanageable = unmanageableStatus(err);
+          if (unmanageable) {
+            setState({ status: unmanageable });
+            setReconnecting(false);
+          } else {
+            setState((previous) => (previous.status === 'ready' ? previous : { status: 'unreachable' }));
+            setReconnecting(true);
+          }
+          return null;
+        }
+      })();
+      readInFlightRef.current = read;
+      void read.finally(() => {
+        if (readInFlightRef.current === read) readInFlightRef.current = null;
+      });
+      return read;
+    },
+    [client, deviceId],
+  );
 
   useEffect(() => {
     aliveRef.current = true;
@@ -113,13 +128,17 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
     };
   }, [load]);
 
+  const managed = state.status === 'ready' || state.status === 'unreachable';
   useEffect(() => {
-    if (!reconnecting) return;
-    const timer = window.setInterval(() => {
-      if (!busyRef.current) void load();
-    }, RETRY_UNREACHABLE_MS);
+    if (!managed) return;
+    const timer = window.setInterval(
+      () => {
+        if (!busyRef.current) void load();
+      },
+      reconnecting ? RETRY_UNREACHABLE_MS : KEEP_TICKETS_FRESH_MS,
+    );
     return () => window.clearInterval(timer);
-  }, [reconnecting, load]);
+  }, [managed, reconnecting, load]);
 
   const act = useCallback(
     async (id: string, run: () => Promise<void>): Promise<McpServer[] | null> => {
@@ -137,7 +156,7 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
           setErrorKey(ACTION_ERROR_KEYS[deviceManageErrorCode(err) ?? ''] ?? 'settings.mcp.failed');
         }
       }
-      const servers = aliveRef.current ? await load() : null;
+      const servers = aliveRef.current ? await load(true) : null;
       busyRef.current = false;
       if (aliveRef.current) setBusyId(null);
       return saved ? (servers ?? []) : null;
@@ -146,6 +165,7 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
   );
 
   const servers = state.status === 'ready' ? state.servers : [];
+  const createTicket = state.status === 'ready' ? state.createTicket : null;
 
   const submitAdd = async (event: FormEvent) => {
     event.preventDefault();
@@ -155,11 +175,12 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
       return;
     }
     const known = new Set(servers.map((server) => server.id));
-    const next = await act('add', () => client.add(deviceId, url));
+    const next = await act('add', () => client.add(deviceId, createTicket, url));
     if (!next) return;
     setAddUrl('');
-    const added = next.filter((server) => !known.has(server.id) && server.url === url);
-    setExpandedId(added.length === 1 ? added[0]!.id : null);
+    const added = next.filter((server) => !known.has(server.id));
+    const matching = added.length === 1 ? added : added.filter((server) => server.url === url);
+    setExpandedId(matching.length === 1 ? matching[0]!.id : null);
   };
 
   return (
@@ -186,9 +207,11 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
               disabled={busyId !== null}
               onToggle={() => setExpandedId((current) => (current === server.id ? null : server.id))}
               onUpdate={(patch) => void act(server.id, () => client.update(deviceId, server, patch))}
-              onSetToken={(token) => act(server.id, () => client.setToken(deviceId, server, token))}
+              onSetToken={(reviewed, token) => act(server.id, () => client.setToken(deviceId, reviewed, token))}
               onRemoveToken={() => void act(server.id, () => client.removeToken(deviceId, server))}
-              onSetHeader={(name, value) => act(server.id, () => client.setHeader(deviceId, server, name, value))}
+              onSetHeader={(reviewed, name, value) =>
+                act(server.id, () => client.setHeader(deviceId, reviewed, name, value))
+              }
               onRemoveHeader={(name) => void act(server.id, () => client.removeHeader(deviceId, server, name))}
               onDelete={() => void act(server.id, () => client.remove(deviceId, server))}
             />
@@ -305,9 +328,9 @@ function McpServerRow({
   disabled: boolean;
   onToggle: () => void;
   onUpdate: (patch: { name?: string; transport?: McpTransport }) => void;
-  onSetToken: (token: string) => Promise<unknown>;
+  onSetToken: (reviewed: McpServer, token: string) => Promise<unknown>;
   onRemoveToken: () => void;
-  onSetHeader: (name: string, value: string) => Promise<unknown>;
+  onSetHeader: (reviewed: McpServer, name: string, value: string) => Promise<unknown>;
   onRemoveHeader: (name: string) => void;
   onDelete: () => void;
 }) {
@@ -326,19 +349,37 @@ function McpServerRow({
     else if (next !== server.name) onUpdate({ name: next });
   };
 
+  const tokenReviewedRef = useRef<McpServer | null>(null);
+  const headerReviewedRef = useRef<McpServer | null>(null);
+
+  const editToken = (next: string) => {
+    if (!token) tokenReviewedRef.current = server;
+    setToken(next);
+  };
+
+  const editHeader = (nextName: string, nextValue: string) => {
+    if (!headerName && !headerValue) headerReviewedRef.current = server;
+    setHeaderName(nextName);
+    setHeaderValue(nextValue);
+  };
+
   const submitToken = async (event: FormEvent) => {
     event.preventDefault();
     if (!token) return;
-    if (await onSetToken(token)) setToken('');
+    const reviewed = tokenReviewedRef.current ?? server;
+    tokenReviewedRef.current = null;
+    setToken('');
+    await onSetToken(reviewed, token);
   };
 
   const submitHeader = async (event: FormEvent) => {
     event.preventDefault();
     if (!headerName.trim() || !headerValue) return;
-    if (await onSetHeader(headerName, headerValue)) {
-      setHeaderName('');
-      setHeaderValue('');
-    }
+    const reviewed = headerReviewedRef.current ?? server;
+    headerReviewedRef.current = null;
+    setHeaderName('');
+    setHeaderValue('');
+    await onSetHeader(reviewed, headerName, headerValue);
   };
 
   return (
@@ -407,7 +448,7 @@ function McpServerRow({
                 placeholder={server.hasToken ? '••••••••' : ''}
                 value={token}
                 disabled={disabled}
-                onChange={(event) => setToken(event.target.value)}
+                onChange={(event) => editToken(event.target.value)}
               />
               {token ? (
                 <button
@@ -458,7 +499,7 @@ function McpServerRow({
                   aria-label={t('settings.mcp.headerName')}
                   value={headerName}
                   disabled={disabled}
-                  onChange={(event) => setHeaderName(event.target.value)}
+                  onChange={(event) => editHeader(event.target.value, headerValue)}
                 />
                 <input
                   className="nara-input nara-mcp-input"
@@ -468,7 +509,7 @@ function McpServerRow({
                   aria-label={t('settings.mcp.headerValue')}
                   value={headerValue}
                   disabled={disabled}
-                  onChange={(event) => setHeaderValue(event.target.value)}
+                  onChange={(event) => editHeader(headerName, event.target.value)}
                 />
                 <button
                   type="submit"

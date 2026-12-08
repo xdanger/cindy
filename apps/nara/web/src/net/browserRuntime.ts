@@ -153,6 +153,7 @@ import {
 } from './providerUsageRead';
 import type { UsageOverview } from '../providerUsage';
 import {
+  DEVICE_MANAGE_INSECURE,
   DEVICE_MANAGE_OUTDATED,
   deviceManageError,
   parseDeviceManageReply,
@@ -11755,9 +11756,23 @@ export class BrowserNaraRuntime {
       async () => {
         let raw: unknown;
         try {
-          raw = await this.controller.invoke<unknown>(deviceId, DEVICE_REMOTE_SETTINGS_CHANNEL, [
-            { op: 'command', command: { kind: 'manage', command } },
-          ], { noResultCache: true });
+          raw = await this.controller.invoke<unknown>(
+            deviceId,
+            DEVICE_REMOTE_SETTINGS_CHANNEL,
+            [{ op: 'command', command: { kind: 'manage', command } }],
+            {
+              noResultCache: true,
+              ...(command.operation === 'run'
+                ? {
+                    checkCarrier: (carrier) => {
+                      if (!this.controller.isCarrierEndToEndEncrypted(deviceId, carrier)) {
+                        throw deviceManageError(DEVICE_MANAGE_INSECURE);
+                      }
+                    },
+                  }
+                : {}),
+            },
+          );
         } catch (err) {
           if (deviceLacksChannel(err)) throw deviceManageError(DEVICE_MANAGE_OUTDATED);
           throw err;

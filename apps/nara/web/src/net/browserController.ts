@@ -5989,6 +5989,17 @@ export class BrowserNaraController {
     return ws;
   }
 
+  isCarrierEndToEndEncrypted(
+    deviceId: string,
+    carrier: 'session' | 'primary' | 'legacy' | 'other',
+  ): boolean {
+    if (carrier === 'session') return true;
+    return (
+      carrier === 'primary' &&
+      Boolean(this.primaryEncrypted && !this.agentNetRefused && this.agentNetSocket?.supports(deviceId))
+    );
+  }
+
   private classifyOutboundCarrier(deviceId: string): 'session' | 'primary' | 'legacy' | 'other' {
     if (this.isOutboundOnAgentNetSession(deviceId)) return 'session';
     const routedConn =

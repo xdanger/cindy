@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createDemoMcpManagement } from '../dev/demoMcpManagement';
 import { I18nProvider } from '../i18n';
+import type { DeviceManageCommand, DeviceManageResult } from '../mcpSettings';
 import type { RunnerDevice } from '../types';
 import { McpSettings } from './McpSettings';
 
@@ -153,6 +154,52 @@ describe('McpSettings', () => {
 
     expect(container.querySelectorAll('.nara-mcp-server')).toHaveLength(2);
     expect(container.textContent).toContain('Reconnecting…');
+  });
+
+  it('saves a token with the ticket of the server it was typed for, even after a refresh', async () => {
+    const host = createDemoMcpManagement(0);
+    const pages: Array<Extract<DeviceManageResult, { kind: 'page' }>> = [];
+    const runs: Array<Extract<DeviceManageCommand, { operation: 'run' }>> = [];
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <McpSettings
+            runners={[runner('runner-studio', 'Studio')]}
+            manage={async (deviceId, command) => {
+              if (command.operation === 'run') runs.push(command);
+              const result = await host(deviceId, command);
+              if (result.kind === 'page') pages.push(result);
+              return result;
+            }}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+    const shownTicket = pages[0]!.items
+      .find((item) => item.id === 'mcp:mcp-sentry')!
+      .actions.find((action) => action.label === 'management.setToken')!.id;
+
+    const row = container.querySelector('[data-testid="nara-mcp-server-mcp:mcp-sentry"]')!;
+    act(() => row.querySelector<HTMLButtonElement>('.nara-mcp-server-head')!.click());
+    const tokenInput = row.querySelector<HTMLInputElement>('input[aria-label="Bearer token"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(tokenInput, 'secret');
+      tokenInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await settle();
+    expect(pages.length).toBeGreaterThan(1);
+
+    act(() => tokenInput.form!.requestSubmit());
+    await settle();
+
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.actionId).toBe(shownTicket);
+    expect(runs[0]!.values).toEqual({ bearerToken: 'secret' });
+    expect(tokenInput.value).toBe('');
   });
 
   it('says so when no device is online', async () => {

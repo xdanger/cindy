@@ -20,6 +20,7 @@ interface DemoMcpServer {
 const UNSUPPORTED_DEVICE_ID = 'runner-linux';
 const PAGE_SIZE = 8;
 const DEMO_LATENCY_MS = 450;
+const MAX_LIVE_TICKETS = 2000;
 
 function seedServers(): DemoMcpServer[] {
   return [
@@ -64,6 +65,10 @@ export function createDemoMcpManagement(latencyMs = DEMO_LATENCY_MS): DeviceMana
   ): DeviceManageAction => {
     const id = `demo-mcp-action-${++nextId}`;
     tickets.set(id, apply);
+    for (const stale of tickets.keys()) {
+      if (tickets.size <= MAX_LIVE_TICKETS) break;
+      tickets.delete(stale);
+    }
     return { id, label, fields };
   };
 
@@ -141,7 +146,6 @@ export function createDemoMcpManagement(latencyMs = DEMO_LATENCY_MS): DeviceMana
     if (deviceId === UNSUPPORTED_DEVICE_ID) throw deviceManageError(DEVICE_MANAGE_UNSUPPORTED);
     if (command.operation === 'list') {
       const offset = command.offset ?? 0;
-      if (offset === 0) tickets.clear();
       const items = itemsOf(deviceId);
       return {
         kind: 'page',

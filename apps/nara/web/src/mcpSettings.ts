@@ -43,6 +43,7 @@ export type DeviceManage = (
 
 export const DEVICE_MANAGE_UNSUPPORTED = 'DEVICE_MANAGE_UNSUPPORTED';
 export const DEVICE_MANAGE_OUTDATED = 'DEVICE_MANAGE_OUTDATED';
+export const DEVICE_MANAGE_INSECURE = 'DEVICE_MANAGE_INSECURE';
 export const DEVICE_MANAGE_INVALID = 'DEVICE_MANAGE_INVALID';
 export const MCP_OPERATION_FAILED = 'MCP_OPERATION_FAILED';
 export const MCP_OPERATION_UNCONFIRMED = 'MCP_OPERATION_UNCONFIRMED';
@@ -144,6 +145,12 @@ export interface McpServer {
   transport: McpTransport;
   hasToken: boolean;
   headerNames: string[];
+  tickets: Readonly<Record<string, string>>;
+}
+
+export interface McpListing {
+  servers: McpServer[];
+  createTicket: string | null;
 }
 
 const CREATE_ITEM_ID = 'mcp:create';
@@ -163,19 +170,26 @@ function fieldOf(item: DeviceManageItem, label: string, name: string): DeviceMan
     ?.fields.find((field) => field.name === name);
 }
 
-export function mcpServersFromItems(items: readonly DeviceManageItem[]): McpServer[] {
-  return items
-    .filter((item) => item.id !== CREATE_ITEM_ID)
-    .map((item) => ({
-      id: item.id,
-      name: item.label,
-      url: fieldOf(item, ACTION.edit, 'url')?.value || null,
-      transport: fieldOf(item, ACTION.edit, 'transport')?.value === 'sse' ? 'sse' : 'http',
-      hasToken: item.actions.some((action) => action.label === ACTION.removeToken),
-      headerNames: (fieldOf(item, ACTION.removeHeader, 'headerName')?.options ?? []).map(
-        (option) => option.value,
-      ),
-    }));
+export function mcpListingFromItems(items: readonly DeviceManageItem[]): McpListing {
+  return {
+    createTicket:
+      items
+        .find((item) => item.id === CREATE_ITEM_ID)
+        ?.actions.find((action) => action.label === ACTION.create)?.id ?? null,
+    servers: items
+      .filter((item) => item.id !== CREATE_ITEM_ID)
+      .map((item) => ({
+        id: item.id,
+        name: item.label,
+        url: fieldOf(item, ACTION.edit, 'url')?.value || null,
+        transport: fieldOf(item, ACTION.edit, 'transport')?.value === 'sse' ? 'sse' : 'http',
+        hasToken: item.actions.some((action) => action.label === ACTION.removeToken),
+        headerNames: (fieldOf(item, ACTION.removeHeader, 'headerName')?.options ?? []).map(
+          (option) => option.value,
+        ),
+        tickets: Object.fromEntries(item.actions.map((action) => [action.label, action.id])),
+      })),
+  };
 }
 
 export function normalizeMcpUrl(input: string): string | null {
@@ -227,16 +241,6 @@ function isDeviceRefusal(err: unknown): boolean {
   return code !== null && /^(?:MANAGEMENT_|DEVICE_MANAGE_|INVALID_PARAMS$)/.test(code);
 }
 
-function sameServer(a: McpServer, b: McpServer): boolean {
-  return (
-    a.name === b.name &&
-    a.url === b.url &&
-    a.transport === b.transport &&
-    a.hasToken === b.hasToken &&
-    a.headerNames.join('\n') === b.headerNames.join('\n')
-  );
-}
-
 export function createMcpSettingsClient(manage: DeviceManage, options: McpSettingsClientOptions = {}) {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? Date.now;
@@ -282,6 +286,7 @@ export function createMcpSettingsClient(manage: DeviceManage, options: McpSettin
       }
       if (result.kind !== 'operation') throw deviceManageError(DEVICE_MANAGE_INVALID);
       if (result.phase === 'succeeded') return;
+      if (result.phase === 'unknown') throw deviceManageError(MCP_OPERATION_UNCONFIRMED);
       if (result.phase !== 'running' && result.phase !== 'waiting') throw deviceManageError(MCP_OPERATION_FAILED);
       if (now() >= deadline) throw deviceManageError(MCP_OPERATION_UNCONFIRMED);
       await sleep(POLL_INTERVAL_MS);
@@ -291,47 +296,42 @@ export function createMcpSettingsClient(manage: DeviceManage, options: McpSettin
 
   async function run(
     deviceId: string,
-    reviewed: McpServer | null,
-    label: string,
+    reviewedTicket: string | null | undefined,
     values: Record<string, string>,
   ): Promise<void> {
-    const items = await listItems(deviceId);
-    const itemId = reviewed?.id ?? CREATE_ITEM_ID;
-    if (reviewed) {
-      const current = mcpServersFromItems(items).find((server) => server.id === itemId);
-      if (!current || !sameServer(current, reviewed)) throw deviceManageError(MCP_SERVER_CHANGED);
-    }
-    const action = items
-      .find((item) => item.id === itemId)
-      ?.actions.find((candidate) => candidate.label === label);
-    if (!action) throw deviceManageError(MCP_SERVER_CHANGED);
+    if (!reviewedTicket) throw deviceManageError(MCP_SERVER_CHANGED);
     const operationId = newId();
-    await settleOperation(deviceId, operationId, () =>
-      manage(deviceId, { operation: 'run', actionId: action.id, operationId, values }),
-    );
+    try {
+      await settleOperation(deviceId, operationId, () =>
+        manage(deviceId, { operation: 'run', actionId: reviewedTicket, operationId, values }),
+      );
+    } catch (err) {
+      if (deviceManageErrorCode(err) === 'MANAGEMENT_ACTION_EXPIRED') throw deviceManageError(MCP_SERVER_CHANGED);
+      throw err;
+    }
   }
 
   return {
-    list: async (deviceId: string) => mcpServersFromItems(await listItems(deviceId)),
-    add: (deviceId: string, url: string) =>
-      run(deviceId, null, ACTION.create, {
+    list: async (deviceId: string) => mcpListingFromItems(await listItems(deviceId)),
+    add: (deviceId: string, createTicket: string | null, url: string) =>
+      run(deviceId, createTicket, {
         name: mcpNameFromUrl(url),
         url,
         transport: mcpTransportFromUrl(url),
       }),
     update: (deviceId: string, server: McpServer, patch: { name?: string; transport?: McpTransport }) =>
-      run(deviceId, server, ACTION.edit, {
+      run(deviceId, server.tickets[ACTION.edit], {
         name: (patch.name ?? server.name).trim(),
         transport: patch.transport ?? server.transport,
       }),
     setToken: (deviceId: string, server: McpServer, bearerToken: string) =>
-      run(deviceId, server, ACTION.setToken, { bearerToken }),
-    removeToken: (deviceId: string, server: McpServer) => run(deviceId, server, ACTION.removeToken, {}),
+      run(deviceId, server.tickets[ACTION.setToken], { bearerToken }),
+    removeToken: (deviceId: string, server: McpServer) => run(deviceId, server.tickets[ACTION.removeToken], {}),
     setHeader: (deviceId: string, server: McpServer, headerName: string, headerValue: string) =>
-      run(deviceId, server, ACTION.setHeader, { headerName: headerName.trim(), headerValue }),
+      run(deviceId, server.tickets[ACTION.setHeader], { headerName: headerName.trim(), headerValue }),
     removeHeader: (deviceId: string, server: McpServer, headerName: string) =>
-      run(deviceId, server, ACTION.removeHeader, { headerName }),
-    remove: (deviceId: string, server: McpServer) => run(deviceId, server, ACTION.delete, {}),
+      run(deviceId, server.tickets[ACTION.removeHeader], { headerName }),
+    remove: (deviceId: string, server: McpServer) => run(deviceId, server.tickets[ACTION.delete], {}),
   };
 }
 
