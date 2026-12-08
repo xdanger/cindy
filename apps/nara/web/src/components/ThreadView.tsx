@@ -232,6 +232,7 @@ import { SlashCommandPalette } from './SlashCommandPalette';
 import type { SlashCommandRange } from '../slashCommands';
 import { useSlashCommands } from '../useSlashCommands';
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
+import { useExecutorPresence } from '../executorPresence';
 
 const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
   portal: 'thread.tab.portal',
@@ -1254,6 +1255,8 @@ export function ThreadView({
   );
   const taskMoveDeviceName = taskMoveFence?.deviceName ?? t('thread.taskMoveAnotherComputer');
   const acceptsInput = activeThread.executorOnline && !taskMoveFence;
+  const resolvedPresence = useExecutorPresence()(activeThread.executorId, activeThread.executorOnline);
+  const executorPresence = activeThread.orcaWorkerState === 'unreachable' ? 'offline' : resolvedPresence;
   const pendingInteractions = taskMoveFence ? NO_PENDING_INTERACTIONS : pendingInteractionsProp;
   const onSend: typeof onSendProp = taskMoveFence
     ? async () => {
@@ -4945,6 +4948,7 @@ export function ThreadView({
                 compact={true}
                 name={activeThread.executorName}
                 online={activeThread.executorOnline}
+                checking={executorPresence === 'checking'}
                 device={executorDevice ?? null}
                 hasSyncError={executorHasSyncError}
                 covered={covered}
@@ -5035,6 +5039,7 @@ export function ThreadView({
             <DeviceStatusPopover
               name={activeThread.executorName}
               online={activeThread.executorOnline}
+              checking={executorPresence === 'checking'}
               device={executorDevice ?? null}
               hasSyncError={executorHasSyncError}
               covered={covered}
@@ -5776,14 +5781,18 @@ export function ThreadView({
                     ? isStreaming
                       ? t('thread.composerInTurnPlaceholder')
                       : t('thread.composerPlaceholder')
-                    : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
+                    : executorPresence === 'checking'
+                      ? t('thread.composerCheckingPlaceholder', { device: activeThread.executorName })
+                      : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
                 }
                 ariaLabel={
                   activeThread.executorOnline
                     ? isStreaming
                       ? t('thread.composerInTurnPlaceholder')
                       : t('thread.composerPlaceholder')
-                    : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
+                    : executorPresence === 'checking'
+                      ? t('thread.composerCheckingPlaceholder', { device: activeThread.executorName })
+                      : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
                 }
                 value={draft}
                 disabled={!acceptsInput || composerLocked}

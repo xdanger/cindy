@@ -36,6 +36,7 @@ import {
 import type { CachedRunnerAliases } from './localCache';
 import { sortThreadsByRecency } from '../threadFilters';
 import { parseThreadTaskMove } from '../taskMoveRecord';
+import { sideChatCreatedAtOf } from '../sideChatHistory';
 
 export { collapseWorktreeDir, extractProjectBasename as extractProjectName };
 
@@ -2331,6 +2332,7 @@ export class BrowserThreadAggregator {
                   ? patchedFields.taskMove
                   : parseThreadTaskMove(row.taskMove),
               sideChatPromoted: row.sideChatPromoted === true,
+              sideChatCreatedAt: sideChatCreatedAtOf(row) ?? prev?.sideChatCreatedAt,
               ...(automationThread ? { isAutomationThread: true } : {}),
               status:
                 patchedStatus === 'archived' || patchedStatus === 'active'
