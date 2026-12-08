@@ -8535,6 +8535,11 @@ export function App() {
                 const proj = await api.clearThreadInputError(targetId);
                 applyInputProjection(targetId, proj);
               }}
+              onCancelAutoContinue={async () => {
+                const targetId = activeThread.id;
+                const proj = await api.cancelThreadAutoContinue(targetId);
+                applyInputProjection(targetId, proj);
+              }}
               onRemoveQueuedInput={async (clientId) => {
                 const targetId = activeThread.id;
                 const proj = await api.removeQueuedInput(targetId, clientId);

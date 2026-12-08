@@ -325,6 +325,7 @@ export function OrcaWorkerPane({
           onResumeQueue={workerSession.onResumeQueue}
           onRetryInputError={workerSession.onRetryInputError}
           onClearInputError={workerSession.onClearInputError}
+          onCancelAutoContinue={workerSession.onCancelAutoContinue}
           onRemoveQueuedInput={workerSession.onRemoveQueuedInput}
           onWithdrawQueuedInput={workerSession.onWithdrawQueuedInput}
           onGetQueuedInputReceipt={workerSession.onGetQueuedInputReceipt}

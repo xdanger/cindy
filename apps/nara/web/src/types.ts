@@ -1,6 +1,7 @@
 import type { SessionDeleteTarget, TaskTag } from '@cindy/maker-shared';
 import type { NaraSerializedAttachment } from './attachments';
 import type { ModelRetryProgress } from './modelRetry';
+import type { NetworkRecoveryWait, UsageLimitWait } from './autoContinueWait';
 
 export interface AuthUser {
   id: string;
@@ -500,6 +501,8 @@ export interface ThreadInputProjection {
   errorPersistId?: string | null;
   queueSnapshot?: { host: string; sequence: number } | null;
   autoResumeRecovery?: ModelRetryProgress;
+  usageLimitWait?: UsageLimitWait;
+  networkRecoveryWait?: NetworkRecoveryWait;
 }
 
 export interface ThreadMessagesResponse {

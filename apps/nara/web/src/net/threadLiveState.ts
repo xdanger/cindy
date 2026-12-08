@@ -26,6 +26,7 @@ import {
   readErrorRetryProgress,
   type ModelRetryProgress,
 } from '../modelRetry';
+import { readNetworkRecoveryWait, readUsageLimitWait } from '../autoContinueWait';
 import type {
   InteractionRequest,
   PendingInteractionEntry,
@@ -67,6 +68,8 @@ function cloneProjection(p: ThreadInputProjection): ThreadInputProjection {
     ...(p.steeringQueueClientIds ? { steeringQueueClientIds: [...p.steeringQueueClientIds] } : {}),
     ...(p.queueSnapshot ? { queueSnapshot: { ...p.queueSnapshot } } : {}),
     ...(p.autoResumeRecovery ? { autoResumeRecovery: { ...p.autoResumeRecovery } } : {}),
+    ...(p.usageLimitWait ? { usageLimitWait: { ...p.usageLimitWait } } : {}),
+    ...(p.networkRecoveryWait ? { networkRecoveryWait: { ...p.networkRecoveryWait } } : {}),
   };
 }
 
@@ -99,6 +102,8 @@ function normalizeProjection(raw: unknown): ThreadInputProjection | null {
         }
       : null;
   const autoResumeRecovery = readAutoResumeRecovery(obj.autoResumePending);
+  const usageLimitWait = readUsageLimitWait(obj.usageLimitWait);
+  const networkRecoveryWait = readNetworkRecoveryWait(obj.networkRecoveryWait);
   return {
     pendingQueue: obj.pendingQueue as ThreadInputProjection['pendingQueue'],
     queuePaused: Boolean(obj.queuePaused),
@@ -124,6 +129,8 @@ function normalizeProjection(raw: unknown): ThreadInputProjection | null {
     ...(typeof obj.errorPersistId === 'string' ? { errorPersistId: obj.errorPersistId } : {}),
     ...(queueSnapshot ? { queueSnapshot } : {}),
     ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
+    ...(usageLimitWait ? { usageLimitWait } : {}),
+    ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
   };
 }
 

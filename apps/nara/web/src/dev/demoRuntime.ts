@@ -3171,6 +3171,10 @@ export class DemoNaraRuntime {
     return null;
   }
 
+  async cancelThreadAutoContinue(_threadId: string): Promise<null> {
+    return null;
+  }
+
   async removeQueuedInput(_threadId: string, _clientId: string): Promise<null> {
     return null;
   }

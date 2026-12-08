@@ -7023,6 +7023,45 @@ a.nara-pr-pop-check:focus-visible {
   flex-shrink: 0;
 }
 
+.nara-msg-error.is-auto-continue {
+  border-color: var(--nara-border);
+  background: var(--nara-subtle);
+  color: var(--nara-fg-secondary);
+}
+
+.nara-auto-continue-icon {
+  animation: nara-dot-breathe 2.4s ease-in-out infinite;
+}
+
+.nara-auto-continue-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nara-auto-continue-toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.nara-auto-continue-detail {
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-auto-continue-icon {
+    animation: none;
+  }
+}
+
 .nara-input-error-actions {
   display: inline-flex;
   align-items: center;

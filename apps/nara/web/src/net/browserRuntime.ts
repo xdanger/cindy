@@ -136,6 +136,7 @@ import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpda
 import { getOrCreateShellSingleton } from '../shellHost';
 import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState';
 import { readAutoResumeRecovery } from '../modelRetry';
+import { readNetworkRecoveryWait, readUsageLimitWait } from '../autoContinueWait';
 import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
@@ -766,6 +767,8 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
       ? { host: rawSnapshot.host.trim(), sequence: rawSnapshot.sequence }
       : null;
   const autoResumeRecovery = readAutoResumeRecovery(rec.autoResumePending);
+  const usageLimitWait = readUsageLimitWait(rec.usageLimitWait);
+  const networkRecoveryWait = readNetworkRecoveryWait(rec.networkRecoveryWait);
   return {
     pendingQueue,
     queuePaused,
@@ -778,6 +781,8 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(errorPersistId ? { errorPersistId } : {}),
     ...(queueSnapshot ? { queueSnapshot } : {}),
     ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
+    ...(usageLimitWait ? { usageLimitWait } : {}),
+    ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
   };
 }
 
@@ -2407,6 +2412,8 @@ export class BrowserNaraRuntime {
         return this.retryThreadInputError(args[0] as string);
       case 'clearThreadInputError':
         return this.clearThreadInputError(args[0] as string);
+      case 'cancelThreadAutoContinue':
+        return this.cancelThreadAutoContinue(args[0] as string);
       case 'removeQueuedInput':
         return this.removeQueuedInput(args[0] as string, args[1] as string);
       case 'withdrawQueuedInput':
@@ -6950,6 +6957,24 @@ export class BrowserNaraRuntime {
       const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:clear-error', [
         parsed.sessionId,
       ]);
+      const projection = normalizeInputProjection(raw);
+      if (projection) {
+        const snap = this.liveThreads.applyInputProjection(threadId, projection);
+        if (snap) this.emit({ type: 'thread-live-state', data: snap });
+      }
+      return projection;
+    });
+  }
+
+  async cancelThreadAutoContinue(threadId: string): Promise<ThreadInputProjection | null> {
+    return this.runOrProxy('cancelThreadAutoContinue', [threadId], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      const raw = await this.controller.invoke<unknown>(
+        parsed.executorId,
+        'maker:input:cancel-usage-limit-wait',
+        [parsed.sessionId],
+      );
       const projection = normalizeInputProjection(raw);
       if (projection) {
         const snap = this.liveThreads.applyInputProjection(threadId, projection);
