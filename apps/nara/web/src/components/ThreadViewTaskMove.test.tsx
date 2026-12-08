@@ -84,6 +84,7 @@ afterEach(() => {
   }
   activeContainer?.remove();
   activeContainer = null;
+  vi.restoreAllMocks();
 });
 
 function mount(taskMove: ThreadTaskMove | null, opts?: { messages?: RawMessage[]; knownDevices?: RunnerDevice[] }) {
@@ -178,7 +179,43 @@ describe('ThreadView task moved to another computer', () => {
       ],
     });
     const divider = container.querySelector('.nara-task-move-divider');
+    expect(divider?.getAttribute('role')).toBe('separator');
     expect(divider?.getAttribute('aria-label')).toBe('Moved from Laptop to Studio');
+    expect(divider?.querySelector('.nara-task-move-divider-label')?.textContent).toBe('Moved from Laptop to Studio');
+    expect(divider?.querySelector('button')).toBeNull();
+    expect([...(divider?.querySelectorAll('.nara-task-move-divider-device') ?? [])].map((node) => node.textContent)).toEqual([
+      'Laptop',
+      'Studio',
+    ]);
     expect(divider?.textContent).toContain('opus isn’t available here, so it continues on sonnet');
+  });
+
+  it('shows the whole move label when the truncated line is pressed', () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('nara-task-move-divider-device') ? 120 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('nara-task-move-divider-device') ? 60 : 0;
+    });
+    const { container } = mount(null, {
+      messages: [
+        {
+          id: 'move',
+          role: 'assistant',
+          content: '',
+          agentMeta: { taskMove: { direction: 'in', from: 'MacBook Pro · Studio', to: 'Linux Build Box' } },
+        },
+      ],
+    });
+    const label = container.querySelector<HTMLButtonElement>('button.nara-task-move-divider-label');
+    expect(label?.getAttribute('title')).toBe('Moved from MacBook Pro · Studio to Linux Build Box');
+    expect(container.querySelector('.nara-task-move-divider')?.getAttribute('role')).toBeNull();
+    expect(label?.getAttribute('aria-expanded')).toBe('false');
+    act(() => {
+      label!.click();
+    });
+    expect(label?.getAttribute('aria-expanded')).toBe('true');
+    expect(label?.classList.contains('is-expanded')).toBe(true);
+    expect(label?.textContent).toBe('Moved from MacBook Pro · Studio to Linux Build Box');
   });
 });
