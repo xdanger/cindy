@@ -13,7 +13,7 @@ const apiMock = vi.hoisted(() => ({
 
 vi.mock('../api', () => ({ api: apiMock }));
 
-import { BackgroundCommandsIndicator, placePopoverInPane } from './BackgroundCommandsIndicator';
+import { BackgroundCommandsIndicator, placePopoverInPane, withoutAcknowledgedStops } from './BackgroundCommandsIndicator';
 
 const THREAD = 'mac::sess-1';
 let container: HTMLDivElement;
@@ -246,5 +246,22 @@ describe('placePopoverInPane', () => {
       right: 'auto',
       left: -192,
     });
+  });
+});
+
+describe('withoutAcknowledgedStops', () => {
+  it('hides a stopped command until the list drops it or the wait runs out', () => {
+    const listed = [
+      { taskId: 'a', service: false },
+      { taskId: 'b', service: false },
+    ];
+    const stopped = new Map([['t\na', 1_000]]);
+    expect(withoutAcknowledgedStops(listed, stopped, 500, 't').map((c) => c.taskId)).toEqual(['b']);
+    expect(stopped.has('t\na')).toBe(true);
+    expect(withoutAcknowledgedStops([listed[1]!], stopped, 600, 't').map((c) => c.taskId)).toEqual(['b']);
+    expect(stopped.size).toBe(0);
+    stopped.set('t\na', 1_000);
+    expect(withoutAcknowledgedStops(listed, stopped, 1_000, 't').map((c) => c.taskId)).toEqual(['a', 'b']);
+    expect(stopped.size).toBe(0);
   });
 });

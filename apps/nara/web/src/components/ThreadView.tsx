@@ -4794,7 +4794,7 @@ export function ThreadView({
                 executorOnline={activeThread.executorOnline}
                 messages={messages}
                 canStop={!taskMoveFence}
-                visible={isChatTabActive && !covered && !chatHidden}
+                visible={isChatTabActive && !covered && !chatHidden && !lightboxImage && !filePreview}
                 agentKind={activeThread.agentKind}
                 remoteExecution={Boolean(activeThread.remoteHostId || activeThread.agentDeviceId)}
                 outputReadable={!activeThread.remoteHostId}
@@ -4878,7 +4878,7 @@ export function ThreadView({
               executorOnline={activeThread.executorOnline}
               messages={messages}
               canStop={!taskMoveFence}
-              visible={isChatTabActive && !covered && !chatHidden}
+              visible={isChatTabActive && !covered && !chatHidden && !lightboxImage && !filePreview}
               agentKind={activeThread.agentKind}
               remoteExecution={Boolean(activeThread.remoteHostId || activeThread.agentDeviceId)}
               outputReadable={!activeThread.remoteHostId}

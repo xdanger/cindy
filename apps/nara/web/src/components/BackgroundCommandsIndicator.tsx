@@ -60,6 +60,30 @@ export function placePopoverInPane(
   return { width, right: 'auto', left: pane.left + PANE_GUTTER - trigger.left };
 }
 
+const STOP_SETTLE_MS = 30_000;
+
+export function withoutAcknowledgedStops(
+  listed: BackgroundCommand[],
+  stopped: Map<string, number>,
+  now: number,
+  threadId?: string,
+): BackgroundCommand[] {
+  if (stopped.size === 0) return listed;
+  const present = new Set<string>();
+  const kept = listed.filter((cmd) => {
+    for (const [key, until] of stopped) {
+      if (!key.endsWith(`\n${cmd.taskId}`) || (threadId && !key.startsWith(`${threadId}\n`))) continue;
+      present.add(key);
+      if (until > now) return false;
+    }
+    return true;
+  });
+  for (const [key, until] of [...stopped]) {
+    if (!present.has(key) || until <= now) stopped.delete(key);
+  }
+  return kept;
+}
+
 function useDocumentVisible(): boolean {
   const [visible, setVisible] = useState(() => typeof document === 'undefined' || !document.hidden);
   useEffect(() => {
@@ -88,6 +112,7 @@ export function useBackgroundCommands(
   });
   const syncRef = useRef<BackgroundCommandsSync | null>(null);
   const [probe, setProbe] = useState(0);
+  const stoppedRef = useRef(new Map<string, number>());
 
   useEffect(() => {
     if (supported) return;
@@ -102,12 +127,14 @@ export function useBackgroundCommands(
     setSupported(!knownMissing(unsupportedExecutors, executorId));
     const sync = new BackgroundCommandsSync({
       load: () => api.listBackgroundCommands(threadId),
-      onCommands: (commands) =>
+      onCommands: (listed) => {
+        const commands = withoutAcknowledgedStops(listed, stoppedRef.current, Date.now(), threadId);
         setState((prev) =>
           prev.threadId === threadId && sameBackgroundCommands(prev.commands, commands)
             ? prev
             : { threadId, commands },
-        ),
+        );
+      },
       onUnsupported: () => {
         markMissing(unsupportedExecutors, executorId);
         setSupported(false);
@@ -137,6 +164,7 @@ export function useBackgroundCommands(
 
   const removeCommand = useCallback(
     (taskId: string) => {
+      stoppedRef.current.set(`${threadId}\n${taskId}`, Date.now() + STOP_SETTLE_MS);
       setState((prev) =>
         prev.threadId === threadId
           ? { threadId, commands: prev.commands.filter((cmd) => cmd.taskId !== taskId) }
@@ -298,7 +326,7 @@ function BackgroundCommandRow({
     [messages, command.toolUseId],
   );
   const commandText = source.command ?? command.title ?? '';
-  const title = command.title ?? source.command ?? t('thread.bgCommands.title');
+  const title = command.title ?? source.command ?? command.taskId;
   const tooltip = source.command && source.command !== title ? `${title}\n${source.command}` : title;
   const last = output?.ok ? lastOutputLine(output.text) : undefined;
   const lines = output?.ok ? outputTailLines(output.text) : [];
@@ -470,18 +498,24 @@ export function BackgroundCommandsIndicator({
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isImeComposing(e)) {
+      const focusInside = !document.activeElement || document.activeElement === document.body || wrapRef.current?.contains(document.activeElement);
+      if (e.key === 'Escape' && focusInside && !isImeComposing(e)) {
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
         triggerRef.current?.focus();
       }
     };
+    const onFocusIn = (e: FocusEvent) => {
+      if (wrapRef.current && e.target instanceof Node && !wrapRef.current.contains(e.target)) setOpen(false);
+    };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('focusin', onFocusIn);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('focusin', onFocusIn);
     };
   }, [open]);
 
