@@ -11,6 +11,7 @@ import {
   createMcpSettingsClient,
   deviceManageErrorCode,
   isMcpHeaderName,
+  isMcpHeaderValue,
   normalizeMcpUrl,
   type DeviceManage,
   type McpServer,
@@ -75,7 +76,7 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
   const [state, setState] = useState<DeviceState>({ status: 'loading' });
   const [reconnecting, setReconnecting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<McpServer | null>(null);
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
   const [addUrl, setAddUrl] = useState('');
   const busyRef = useRef(false);
@@ -164,6 +165,9 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
         }
       }
       const servers = aliveRef.current ? await load(true) : null;
+      if (aliveRef.current && servers) {
+        setExpanded((open) => (open ? (servers.find((server) => server.id === open.id) ?? null) : null));
+      }
       busyRef.current = false;
       if (aliveRef.current) setBusyId(null);
       return saved ? (servers ?? []) : null;
@@ -187,7 +191,7 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
     setAddUrl('');
     const added = next.filter((server) => !known.has(server.id));
     const matching = added.length === 1 ? added : added.filter((server) => server.url === url);
-    setExpandedId(matching.length === 1 ? matching[0]!.id : null);
+    setExpanded(matching.length === 1 ? matching[0]! : null);
   };
 
   return (
@@ -205,24 +209,25 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
       {state.status === 'outdated' && <div className="nara-mcp-note">{t('settings.mcp.outdated')}</div>}
       {state.status === 'ready' && (
         <>
-          {servers.map((server) => (
-            <McpServerRow
-              key={server.id}
-              server={server}
-              expanded={expandedId === server.id}
-              busy={busyId === server.id}
-              disabled={busyId !== null}
-              onToggle={() => setExpandedId((current) => (current === server.id ? null : server.id))}
-              onUpdate={(patch) => void act(server.id, () => client.update(deviceId, server, patch))}
-              onSetToken={(reviewed, token) => act(server.id, () => client.setToken(deviceId, reviewed, token))}
-              onRemoveToken={(reviewed) => void act(server.id, () => client.removeToken(deviceId, reviewed))}
-              onSetHeader={(reviewed, name, value) =>
-                act(server.id, () => client.setHeader(deviceId, reviewed, name, value))
-              }
-              onRemoveHeader={(name) => void act(server.id, () => client.removeHeader(deviceId, server, name))}
-              onDelete={(reviewed) => void act(server.id, () => client.remove(deviceId, reviewed))}
-            />
-          ))}
+          {servers.map((listed) => {
+            const server = expanded?.id === listed.id ? expanded : listed;
+            return (
+              <McpServerRow
+                key={server.id}
+                server={server}
+                expanded={expanded?.id === server.id}
+                busy={busyId === server.id}
+                disabled={busyId !== null}
+                onToggle={() => setExpanded((open) => (open?.id === listed.id ? null : listed))}
+                onUpdate={(patch) => void act(server.id, () => client.update(deviceId, server, patch))}
+                onSetToken={(token) => act(server.id, () => client.setToken(deviceId, server, token))}
+                onRemoveToken={() => void act(server.id, () => client.removeToken(deviceId, server))}
+                onSetHeader={(name, value) => act(server.id, () => client.setHeader(deviceId, server, name, value))}
+                onRemoveHeader={(name) => void act(server.id, () => client.removeHeader(deviceId, server, name))}
+                onDelete={() => void act(server.id, () => client.remove(deviceId, server))}
+              />
+            );
+          })}
           {createTicket && (
             <form className="nara-mcp-add" onSubmit={(event) => void submitAdd(event)}>
               <input
@@ -339,11 +344,11 @@ function McpServerRow({
   disabled: boolean;
   onToggle: () => void;
   onUpdate: (patch: { name?: string; transport?: McpTransport }) => void;
-  onSetToken: (reviewed: McpServer, token: string) => Promise<unknown>;
-  onRemoveToken: (reviewed: McpServer) => void;
-  onSetHeader: (reviewed: McpServer, name: string, value: string) => Promise<unknown>;
+  onSetToken: (token: string) => Promise<unknown>;
+  onRemoveToken: () => void;
+  onSetHeader: (name: string, value: string) => Promise<unknown>;
   onRemoveHeader: (name: string) => void;
-  onDelete: (reviewed: McpServer) => void;
+  onDelete: () => void;
 }) {
   const { t } = useI18n();
   const [name, setName] = useState(server.name);
@@ -360,37 +365,30 @@ function McpServerRow({
     else if (next !== server.name) onUpdate({ name: next });
   };
 
-  const tokenReviewedRef = useRef<McpServer | null>(null);
-  const headerReviewedRef = useRef<McpServer | null>(null);
-
-  const editToken = (next: string) => {
-    if (!token) tokenReviewedRef.current = server;
-    setToken(next);
-  };
-
-  const editHeader = (nextName: string, nextValue: string) => {
-    if (!headerName && !headerValue) headerReviewedRef.current = server;
-    setHeaderName(nextName);
-    setHeaderValue(nextValue);
-  };
+  const headerReady = isMcpHeaderName(headerName) && isMcpHeaderValue(headerValue);
 
   const submitToken = async (event: FormEvent) => {
     event.preventDefault();
     if (!token) return;
-    const reviewed = tokenReviewedRef.current ?? server;
-    tokenReviewedRef.current = null;
     setToken('');
-    await onSetToken(reviewed, token);
+    await onSetToken(token);
   };
 
   const submitHeader = async (event: FormEvent) => {
     event.preventDefault();
-    if (!isMcpHeaderName(headerName) || !headerValue) return;
-    const reviewed = headerReviewedRef.current ?? server;
-    headerReviewedRef.current = null;
+    if (!headerReady) return;
     setHeaderName('');
     setHeaderValue('');
-    await onSetHeader(reviewed, headerName, headerValue);
+    await onSetHeader(headerName, headerValue);
+  };
+
+  const applyUpdate = (transport: McpTransport) => {
+    const renamed = name.trim();
+    const patch = {
+      ...(server.transport !== transport ? { transport } : {}),
+      ...(renamed && renamed !== server.name ? { name: renamed } : {}),
+    };
+    if (Object.keys(patch).length > 0) onUpdate(patch);
   };
 
   return (
@@ -431,22 +429,21 @@ function McpServerRow({
           <div className="nara-mcp-field">
             <span className="nara-mcp-field-label">{t('settings.mcp.transport')}</span>
             <div className="nara-appearance-segmented" role="radiogroup" aria-label={t('settings.mcp.transport')}>
-              {TRANSPORTS.map((transport) => (
+              {TRANSPORTS.map((transport, index) => (
                 <button
                   key={transport}
                   type="button"
                   role="radio"
                   aria-checked={server.transport === transport}
+                  tabIndex={server.transport === transport ? 0 : -1}
                   className={`nara-appearance-segment-btn ${server.transport === transport ? 'active' : ''}`}
                   disabled={disabled}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    const renamed = name.trim();
-                    const patch = {
-                      ...(server.transport !== transport ? { transport } : {}),
-                      ...(renamed && renamed !== server.name ? { name: renamed } : {}),
-                    };
-                    if (Object.keys(patch).length > 0) onUpdate(patch);
+                  onClick={() => applyUpdate(transport)}
+                  onKeyDown={(event) => {
+                    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                    event.preventDefault();
+                    applyUpdate(TRANSPORTS[(index + 1) % TRANSPORTS.length]!);
                   }}
                 >
                   {TRANSPORT_LABELS[transport]}
@@ -465,7 +462,7 @@ function McpServerRow({
                 placeholder={server.hasToken ? '••••••••' : ''}
                 value={token}
                 disabled={disabled}
-                onChange={(event) => editToken(event.target.value)}
+                onChange={(event) => setToken(event.target.value)}
               />
               {token ? (
                 <button
@@ -518,7 +515,7 @@ function McpServerRow({
                   aria-invalid={headerName.trim() !== '' && !isMcpHeaderName(headerName)}
                   value={headerName}
                   disabled={disabled}
-                  onChange={(event) => editHeader(event.target.value, headerValue)}
+                  onChange={(event) => setHeaderName(event.target.value)}
                 />
                 <input
                   className="nara-input nara-mcp-input"
@@ -526,16 +523,17 @@ function McpServerRow({
                   autoComplete="off"
                   placeholder={t('settings.mcp.headerValue')}
                   aria-label={t('settings.mcp.headerValue')}
+                  aria-invalid={headerValue !== '' && !isMcpHeaderValue(headerValue)}
                   value={headerValue}
                   disabled={disabled}
-                  onChange={(event) => editHeader(headerName, event.target.value)}
+                  onChange={(event) => setHeaderValue(event.target.value)}
                 />
                 <button
                   type="submit"
                   className="nara-icon-btn"
                   title={t('settings.mcp.save')}
                   aria-label={t('settings.mcp.save')}
-                  disabled={disabled || !isMcpHeaderName(headerName) || !headerValue}
+                  disabled={disabled || !headerReady}
                 >
                   <Check size={15} />
                 </button>

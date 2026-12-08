@@ -242,10 +242,17 @@ function isDeviceRefusal(err: unknown): boolean {
   return code !== null && code !== DEVICE_MANAGE_INVALID && /^(?:MANAGEMENT_|DEVICE_MANAGE_|INVALID_PARAMS$)/.test(code);
 }
 
-const HTTP_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,512}$/;
+const HTTP_HEADER_VALUE_RE = /^[\x20-\x7e]{1,8192}$/;
+const RESERVED_HEADER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
 export function isMcpHeaderName(name: string): boolean {
-  return HTTP_HEADER_NAME_RE.test(name.trim());
+  const trimmed = name.trim();
+  return HTTP_HEADER_NAME_RE.test(trimmed) && !RESERVED_HEADER_NAMES.has(trimmed);
+}
+
+export function isMcpHeaderValue(value: string): boolean {
+  return HTTP_HEADER_VALUE_RE.test(value) && value.trim() !== '';
 }
 
 export function createMcpSettingsClient(manage: DeviceManage, options: McpSettingsClientOptions = {}) {
@@ -281,7 +288,6 @@ export function createMcpSettingsClient(manage: DeviceManage, options: McpSettin
       let result: DeviceManageResult;
       try {
         result = await request();
-        lostReplies = 0;
       } catch (err) {
         if (isDeviceRefusal(err)) throw err;
         if (++lostReplies >= RECONCILE_ATTEMPTS || now() >= deadline) {
@@ -291,7 +297,14 @@ export function createMcpSettingsClient(manage: DeviceManage, options: McpSettin
         request = () => manage(deviceId, { operation: 'status', operationId });
         continue;
       }
-      if (result.kind !== 'operation') throw deviceManageError(DEVICE_MANAGE_INVALID);
+      if (result.kind !== 'operation' || result.operationId !== operationId) {
+        if (++lostReplies >= RECONCILE_ATTEMPTS || now() >= deadline) {
+          throw deviceManageError(MCP_OPERATION_UNCONFIRMED);
+        }
+        await sleep(POLL_INTERVAL_MS);
+        request = () => manage(deviceId, { operation: 'status', operationId });
+        continue;
+      }
       if (result.phase === 'succeeded') return;
       if (result.phase !== 'running' && result.phase !== 'waiting') {
         throw deviceManageError(MCP_OPERATION_UNCONFIRMED);

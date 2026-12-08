@@ -156,7 +156,7 @@ describe('McpSettings', () => {
     expect(container.textContent).toContain('Reconnecting…');
   });
 
-  it('saves a token with the ticket of the server it was typed for, even after a refresh', async () => {
+  it('saves a token with the ticket of the server as it was when opened, even after a refresh', async () => {
     const host = createDemoMcpManagement(0);
     const pages: Array<Extract<DeviceManageResult, { kind: 'page' }>> = [];
     const runs: Array<Extract<DeviceManageCommand, { operation: 'run' }>> = [];
@@ -184,14 +184,14 @@ describe('McpSettings', () => {
     act(() => row.querySelector<HTMLButtonElement>('.nara-mcp-server-head')!.click());
     const tokenInput = row.querySelector<HTMLInputElement>('input[aria-label="Bearer token"]')!;
     act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(tokenInput, 'secret');
-      tokenInput.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    act(() => {
       window.dispatchEvent(new Event('focus'));
     });
     await settle();
     expect(pages.length).toBeGreaterThan(1);
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(tokenInput, 'secret');
+      tokenInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
 
     act(() => tokenInput.form!.requestSubmit());
     await settle();

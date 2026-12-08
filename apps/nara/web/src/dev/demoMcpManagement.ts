@@ -43,6 +43,11 @@ function seedServers(): DemoMcpServer[] {
   ];
 }
 
+function shownUrl(href: string): string {
+  const url = new URL(href);
+  return url.username || url.password || url.search || url.hash ? '' : href;
+}
+
 export function createDemoMcpManagement(latencyMs = DEMO_LATENCY_MS): DeviceManage {
   const serversByDevice = new Map<string, DemoMcpServer[]>();
   const tickets = new Map<string, (values: Record<string, string>) => void>();
@@ -103,7 +108,7 @@ export function createDemoMcpManagement(latencyMs = DEMO_LATENCY_MS): DeviceMana
             'management.actions.edit',
             [
               { name: 'name', value: server.name },
-              { name: 'url', value: server.url },
+              { name: 'url', value: shownUrl(server.url) },
               { name: 'transport', value: server.transport },
             ],
             (values) => {

@@ -7,6 +7,7 @@ import {
   MCP_SERVER_CHANGED,
   createMcpSettingsClient,
   isMcpHeaderName,
+  isMcpHeaderValue,
   mcpNameFromUrl,
   mcpTransportFromUrl,
   normalizeMcpUrl,
@@ -101,10 +102,14 @@ describe('MCP URL helpers', () => {
     expect(mcpNameFromUrl('http://192.168.1.4/mcp')).toBe('192.168.1.4');
   });
 
-  it('accepts only header names the device will store', () => {
+  it('accepts only header names and values the device will store', () => {
     expect(isMcpHeaderName(' X-Org-Slug ')).toBe(true);
     expect(isMcpHeaderName('X Team')).toBe(false);
     expect(isMcpHeaderName('')).toBe(false);
+    expect(isMcpHeaderName('constructor')).toBe(false);
+    expect(isMcpHeaderValue('team-42')).toBe(true);
+    expect(isMcpHeaderValue('   ')).toBe(false);
+    expect(isMcpHeaderValue('密钥')).toBe(false);
   });
 
   it('picks SSE only for an /sse endpoint', () => {
@@ -252,6 +257,22 @@ describe('createMcpSettingsClient', () => {
     const client = createMcpSettingsClient(manage, instant);
     await client.add('device', (await client.list('device')).createTicket, 'https://mcp.notion.com/mcp');
     expect((await client.list('device')).servers).toHaveLength(3);
+  });
+
+  it('checks its own operation when the reply belongs to another one', async () => {
+    const host = createDemoMcpManagement(0);
+    const { manage, commands } = (() => {
+      const seen: DeviceManageCommand[] = [];
+      const wrapped: DeviceManage = async (deviceId, command) => {
+        seen.push(command);
+        const result = await host(deviceId, command);
+        return command.operation === 'run' ? { kind: 'operation', operationId: 'someone-else', phase: 'succeeded' } : result;
+      };
+      return { manage: wrapped, commands: seen };
+    })();
+    const client = createMcpSettingsClient(manage, instant);
+    await client.add('device', (await client.list('device')).createTicket, 'https://mcp.notion.com/mcp');
+    expect(commands.some((command) => command.operation === 'status')).toBe(true);
   });
 
   it('passes a refusal from the device straight through', async () => {
