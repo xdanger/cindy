@@ -710,4 +710,33 @@ describe('ThreadView unsent inputs', () => {
     await flushMicrotasks();
     expect((onSend.mock.calls[1]![3] as { clientId: string }).clientId).not.toBe(firstId);
   });
+
+  it('still reports a retry timeout while the computer is saving the retry', async () => {
+    let rejectRetry!: (err: unknown) => void;
+    const onMutateUnsentInput = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectRetry = reject;
+        }),
+    );
+    renderView({ onMutateUnsentInput });
+    await flushMicrotasks();
+    await act(async () => {
+      button('Retry')!.click();
+    });
+    renderView({
+      onMutateUnsentInput,
+      inputProjection: projection({
+        unsentInputs: [],
+        pendingQueue: [{ clientId: 'u-1', text: 'lost follow-up' }],
+        queueInteractionLocks: ['unsent-retry:gen-1'],
+      }),
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      rejectRetry(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }));
+    });
+    await flushMicrotasks();
+    expect(container.textContent).toContain('RPC timed out');
+  });
 });

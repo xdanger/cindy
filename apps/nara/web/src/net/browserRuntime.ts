@@ -6688,12 +6688,18 @@ export class BrowserNaraRuntime {
       const cancelKey = `${createdThread.threadId}::${queued.clientId}`;
       const untrackPending = this.trackPendingEnqueue(createdThread.threadId, queued.clientId);
       try {
-        await this.controller.invoke(
-          executorId,
-          'maker:input:enqueue',
-          [sessionId, queued, { sendAtMs: Date.now() }],
-          invokeOpts,
+        const enqueued = normalizeInputProjection(
+          await this.controller.invoke(
+            executorId,
+            'maker:input:enqueue',
+            [sessionId, queued, { sendAtMs: Date.now() }],
+            invokeOpts,
+          ),
         );
+        if (enqueued?.unsentInputs?.some((entry) => entry.item.clientId === queued.clientId)) {
+          const snap = this.liveThreads.applyInputProjection(createdThread.threadId, enqueued);
+          if (snap) this.emit({ type: 'thread-live-state', data: snap });
+        }
         if (this.cancelledEnqueueClientIds.delete(cancelKey)) {
           throw Object.assign(new Error('Message cancelled by Stop'), {
             code: 'CANCELLED_BY_STOP',
@@ -8791,24 +8797,31 @@ export class BrowserNaraRuntime {
           });
         }
       };
-      const raw = await this.controller.invoke<unknown>(
-        parsed.executorId,
-        'maker:input:remove',
-        [
-          parsed.sessionId,
-          null,
-          {
-            unsentInput: {
-              action: mutation.action,
-              clientId: mutation.clientId,
-              generation: mutation.generation,
+      const raw = await this.controller
+        .invoke<unknown>(
+          parsed.executorId,
+          'maker:input:remove',
+          [
+            parsed.sessionId,
+            null,
+            {
+              unsentInput: {
+                action: mutation.action,
+                clientId: mutation.clientId,
+                generation: mutation.generation,
+              },
             },
-          },
-        ],
-        mutation.action === 'retry'
-          ? { beforeDispatch: assertNotStopped, preSend: assertNotStopped }
-          : undefined,
-      );
+          ],
+          mutation.action === 'retry'
+            ? { beforeDispatch: assertNotStopped, preSend: assertNotStopped }
+            : undefined,
+        )
+        .catch((err: unknown) => {
+          if (err && typeof err === 'object' && (err as { inFlight?: unknown }).inFlight === true) {
+            throw Object.assign(err, { uncertainDelivery: true });
+          }
+          throw err;
+        });
       if (this.scopeGeneration !== startScopeGen) return null;
       const projection = normalizeInputProjection(raw);
       if (projection) {

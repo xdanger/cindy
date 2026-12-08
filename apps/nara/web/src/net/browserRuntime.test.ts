@@ -7820,6 +7820,22 @@ describe('resend of an input the computer kept as unsent', () => {
   });
 });
 
+describe('mutateUnsentInput on a dropped link', () => {
+  it('marks a retry that may have reached the computer as uncertain', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockRejectedValue(
+      Object.assign(new Error('[NOT_CONNECTED] link closed'), { code: 'NOT_CONNECTED', inFlight: true }),
+    );
+    try {
+      await expect(
+        runtime.mutateUnsentInput('dev-1::s-1', { action: 'retry', clientId: 'u-1', generation: 'gen-1' }),
+      ).rejects.toMatchObject({ uncertainDelivery: true });
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
 describe('mutateUnsentInput after Stop', () => {
   it('drops a retry that has not reached the computer when the task is stopped', async () => {
     const runtime = new BrowserNaraRuntime();

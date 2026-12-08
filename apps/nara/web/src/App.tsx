@@ -5293,6 +5293,10 @@ export function App() {
 
         if (channel === 'local-db:messages:created' && threadKey && payload.message) {
           const msg = payload.message as RawMessage;
+          if (msg.role === 'user' && msg.clientId) {
+            const createdClientId = msg.clientId;
+            unsentRetryTracker.settle(threadKey, null, (clientId) => clientId === createdClientId);
+          }
           const pendingForKey = pendingCreationsRef.current[threadKey];
           if (pendingForKey && isPendingCreationConfirmedByMessage(pendingForKey, msg)) {
             updatePendingCreations((prev) => {

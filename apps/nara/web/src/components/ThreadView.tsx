@@ -3883,6 +3883,7 @@ export function ThreadView({
         isUncertainDeliveryError(err) &&
         activeThreadIdRef.current === targetThreadId &&
         latestProjection !== null &&
+        !latestProjection.queueInteractionLocks?.includes(`unsent-retry:${mutation.generation}`) &&
         !latestProjection.unsentInputs?.some(
           (entry) =>
             entry.item.clientId === mutation.clientId && entry.generation === mutation.generation,
@@ -4097,7 +4098,14 @@ export function ThreadView({
   invalidatePendingSendRef.current = invalidatePendingSend;
   useEffect(() => {
     const failed = uncertainUnsentErrorRef.current;
-    if (!failed || failed.threadId !== activeThread.id || !inputProjection) return;
+    if (
+      !failed ||
+      failed.threadId !== activeThread.id ||
+      !inputProjection ||
+      inputProjection.queueInteractionLocks?.includes(`unsent-retry:${failed.generation}`)
+    ) {
+      return;
+    }
     const stillRetained = inputProjection.unsentInputs?.some(
       (entry) => entry.item.clientId === failed.clientId && entry.generation === failed.generation,
     );

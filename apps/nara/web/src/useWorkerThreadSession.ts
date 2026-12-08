@@ -12,6 +12,7 @@ import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { api } from './api';
 import { settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import {
+  INPUT_RETAINED_UNSENT_ERROR_CODE,
   normalizeInputProjection,
   shouldAcceptInputProjection,
 } from './net/browserRuntime';
@@ -941,7 +942,9 @@ export function useWorkerThreadSession({
         }
       } catch (err) {
         clearAwaitingTurnStart();
-        onToast?.(err instanceof Error ? err.message : String(err), 'error');
+        if ((err as { code?: unknown } | null)?.code !== INPUT_RETAINED_UNSENT_ERROR_CODE) {
+          onToast?.(err instanceof Error ? err.message : String(err), 'error');
+        }
         throw err;
       }
     },
