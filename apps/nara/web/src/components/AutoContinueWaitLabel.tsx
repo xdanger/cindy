@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react';
 import { Timer } from 'lucide-react';
 import {
   autoContinueWaitExpiry,
+  formatAutoContinueTime,
   formatAutoContinueWait,
   resolveAutoContinueWait,
   type AutoContinueWaitDisplay,
 } from '../autoContinueWait';
 import { useI18n } from '../i18n';
+import { splitSlottedText, textSlot } from '../slottedText';
 import type { ThreadInputProjection } from '../types';
 
 export function useAutoContinueWait(
@@ -33,6 +35,22 @@ function AutoContinueWaitLabel({ wait }: { wait: AutoContinueWaitDisplay }) {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [ticking]);
+  if (wait.kind === 'usage-limit' && !wait.countdown) {
+    const time = formatAutoContinueTime(wait.resumeAt, locale);
+    return (
+      <span>
+        {splitSlottedText(t('thread.autoContinue.at', { time: textSlot(0) }), [time]).map((part, index) =>
+          part.slot === null ? (
+            part.text
+          ) : (
+            <span key={index} className="nara-auto-continue-time">
+              {part.text}
+            </span>
+          ),
+        )}
+      </span>
+    );
+  }
   return (
     <span aria-live={ticking ? 'off' : undefined}>
       {formatAutoContinueWait(wait, locale, t, ticking ? now : Date.now())}
@@ -60,7 +78,11 @@ export function AutoContinueWaitText({
         <Timer size={14} className="nara-input-error-icon nara-auto-continue-icon" aria-hidden="true" />
         <AutoContinueWaitLabel wait={wait} />
       </button>
-      {expanded && <span className="nara-auto-continue-detail">{error}</span>}
+      {expanded && (
+        <span className="nara-auto-continue-detail" tabIndex={0}>
+          {error}
+        </span>
+      )}
     </span>
   );
 }

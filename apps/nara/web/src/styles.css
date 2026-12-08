@@ -7024,12 +7024,14 @@ a.nara-pr-pop-check:focus-visible {
 }
 
 .nara-msg-error.is-auto-continue {
+  align-items: flex-start;
   border-color: var(--nara-border);
   background: var(--nara-subtle);
   color: var(--nara-fg-secondary);
 }
 
 .nara-auto-continue-icon {
+  margin-top: 2px;
   animation: nara-dot-breathe 2.4s ease-in-out infinite;
 }
 
@@ -7041,18 +7043,28 @@ a.nara-pr-pop-check:focus-visible {
 }
 
 .nara-auto-continue-toggle {
-  padding: 0;
+  align-items: flex-start;
+  padding: 2px 0;
   border: 0;
   background: none;
   color: inherit;
   font: inherit;
+  line-height: 18px;
   text-align: start;
   cursor: pointer;
 }
 
+.nara-auto-continue-time {
+  white-space: nowrap;
+}
+
 .nara-auto-continue-detail {
+  max-height: 76px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   color: var(--nara-fg-muted);
   font-size: 0.75rem;
+  line-height: 17px;
   overflow-wrap: anywhere;
 }
 
