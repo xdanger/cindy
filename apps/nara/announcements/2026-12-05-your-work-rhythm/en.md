@@ -14,4 +14,4 @@ Also in this update:
 
 - **Accurate sidebar counts**: The **Need you** and **Running** counts, and the counts in the **Filters** menu, now follow your active filters, so a count never leads to an empty list.
 - **Times stay current**: Labels like "14 minutes ago" update as soon as you come back to the page.
-- **Calmer motion**: The current step in a plan, and a pull request card whose checks are running, now glow softly instead of spinning.
+- **Calmer motion**: The current step in a plan now glows softly instead of spinning.
