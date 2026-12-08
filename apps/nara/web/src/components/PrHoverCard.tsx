@@ -12,9 +12,15 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, Minus, X } from 'lucide-react';
-import { prNumberLabel, sessionPrUrl } from '@cindy/maker-shared';
+import {
+  prNumberLabel,
+  sessionPrUrl,
+  type PrCheckItem,
+  type PrCheckState,
+  type PrDetails,
+  type PrReviewer,
+} from '@cindy/maker-shared';
 import { useI18n, type MessageKey } from '../i18n';
-import type { PrCheckItem, PrCheckState, PrDetails, PrReviewer } from '../prDetails';
 import { prCommentCount, resolvePrHeadline, type OkPrStatus, type PrTone, type ThreadPrEntry } from '../prStatus';
 import { formatActivityDuration } from '../transcriptModel';
 import { usePrDetails } from '../usePrDetails';

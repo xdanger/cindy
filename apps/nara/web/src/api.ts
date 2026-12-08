@@ -6,7 +6,7 @@ import type {
   RemoteDesktopRequest,
   SharedTaskHostCommand,
 } from '@cindy/device-link';
-import type { PrIdentity, SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
+import type { PrDetailKind, PrDetails, PrIdentity, SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
 import type { OrcaCollaborationSettings, OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import type { NaraSerializedAttachment } from './attachments';
 import {
@@ -22,7 +22,6 @@ import {
 import { createDemoRuntime, parseDemoScenario } from './dev/demoRuntime';
 import type { PendingThreadCreation } from './pendingThreadCreation';
 import type { ThreadPrEntry } from './prStatus';
-import type { PrDetailKind, PrDetails } from './prDetails';
 import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
 import type { UsageOverview } from './providerUsage';
 import type { HistoryWorkReference } from './historyView';

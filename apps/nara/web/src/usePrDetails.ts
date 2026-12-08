@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react';
-import { prStatusKey } from '@cindy/maker-shared';
+import {
+  EMPTY_PR_DETAILS,
+  hasPrDetails,
+  prDetailKinds,
+  prStatusKey,
+  type PrDetailKind,
+  type PrDetails,
+} from '@cindy/maker-shared';
 import { api } from './api';
-import { EMPTY_PR_DETAILS, hasPrDetails, type PrDetailKind, type PrDetails } from './prDetails';
 import { prStatusSignature, type ThreadPrEntry } from './prStatus';
 import { threadPrCache, type CachedPrDetails } from './threadPrStatusCache';
 
@@ -15,25 +21,22 @@ const MAX_CACHED_REQUESTS = 64;
 const { details: cache, detailsInflight: inflight } = threadPrCache;
 
 /**
- * The kinds worth asking for: checks when the request has any, and always who has reviewed, which
- * the status does not count. Nothing for a request the computer could not read, and nothing for
- * GitLab, which has no details to give.
- */
-export function prDetailKinds(entry: ThreadPrEntry): PrDetailKind[] {
-  const status = entry.status;
-  if (!status?.ok || (entry.ref.provider ?? 'github') !== 'github') return [];
-  const kinds: PrDetailKind[] = [];
-  if (!status.checks || status.checks.total > 0) kinds.push('checks');
-  kinds.push('reviews');
-  return kinds;
-}
-
-/**
  * Whether what is held was read of the commit the request is at now. Checks belong to a commit:
  * after a push, the rows held are the previous commit's and must not be shown as this one's.
  */
 function sameCommit(held: CachedPrDetails, signature: string, headSha: string | null): boolean {
   return held.signature === signature || (headSha !== null && held.headSha === headSha);
+}
+
+function exceedsCheckCount(checks: PrDetails['checks'], entry: ThreadPrEntry): boolean {
+  const counted = entry.status?.ok ? entry.status.checks : null;
+  return !!counted && !!checks && checks.length > counted.total;
+}
+
+function shownDetails(details: PrDetails, entry: ThreadPrEntry, kinds: readonly PrDetailKind[]): PrDetails {
+  return details.checks && (!kinds.includes('checks') || exceedsCheckCount(details.checks, entry))
+    ? { ...details, checks: null }
+    : details;
 }
 
 /** One read per request at a time, shared by whoever asks. Never rejects. */
@@ -61,16 +64,17 @@ function readPrDetails(
       const before = held && sameCommit(held, signature, headSha) ? held.details : EMPTY_PR_DETAILS;
       const keep = <K extends keyof PrDetails>(kind: PrDetailKind, field: K): PrDetails[K] =>
         kinds.includes(kind) ? (next[field] ?? before[field]) : null;
+      const overCount = exceedsCheckCount(next.checks, entry);
       cache.delete(key);
       cache.set(key, {
         details: {
-          checks: keep('checks', 'checks'),
+          checks: overCount ? null : keep('checks', 'checks'),
           reviewers: keep('reviews', 'reviewers'),
         },
         signature,
         headSha,
         fetchedAt: Date.now(),
-        failed: !hasPrDetails(next),
+        failed: !hasPrDetails({ checks: overCount ? null : next.checks, reviewers: next.reviewers }),
       });
       if (cache.size > MAX_CACHED_REQUESTS) {
         const oldest = cache.keys().next().value;
@@ -102,7 +106,7 @@ export function usePrDetails(
 ): { details: PrDetails | null; loading: boolean } {
   const key = entry ? `${threadId}\n${prStatusKey(entry.ref)}` : '';
   const signature = entry ? prStatusSignature(entry.status) : '';
-  const kinds = entry ? prDetailKinds(entry) : [];
+  const kinds = entry ? prDetailKinds(entry.ref, entry.status) : [];
   const kindsKey = kinds.join(',');
   const settled = entry?.status?.ok === true && entry.status.status !== 'open' && entry.status.status !== 'draft';
   const observed = entry?.status ?? null;
@@ -145,7 +149,7 @@ export function usePrDetails(
   // What was read of an earlier commit is not shown while this one's is on its way.
   const cached = held && sameCommit(held, signature, headSha) ? held : undefined;
   return {
-    details: cached?.details ?? null,
+    details: cached && entry ? shownDetails(cached.details, entry, kinds) : null,
     loading: kinds.length > 0 && (!cached || inflight.has(key)),
   };
 }

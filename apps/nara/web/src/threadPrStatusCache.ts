@@ -1,4 +1,4 @@
-import type { PrDetails } from './prDetails';
+import type { PrDetails } from '@cindy/maker-shared';
 import type { ThreadPrEntry } from './prStatus';
 
 export interface CachedThreadPrs {

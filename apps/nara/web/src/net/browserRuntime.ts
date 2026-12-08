@@ -41,7 +41,11 @@ import {
   prStatusKey,
   prStatusQuery,
   queueItemVisibleText,
+  readPrDetails,
   remotePrStatuses,
+  EMPTY_PR_DETAILS,
+  type PrDetailKind,
+  type PrDetails,
   type PrIdentity,
   type PrStatusResult,
   type SessionDeleteTarget,
@@ -141,14 +145,6 @@ import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../richAnswerStore';
 import { selectSessionPrRefs, type ThreadPrEntry } from '../prStatus';
-import {
-  EMPTY_PR_DETAILS,
-  PR_DETAIL_PAGE,
-  normalizePrDetail,
-  readPrDetailRows,
-  type PrDetailKind,
-  type PrDetails,
-} from '../prDetails';
 import { clearThreadPrStatusCache } from '../threadPrStatusCache';
 import {
   RICH_ANSWER_CALL_CHANNEL,
@@ -7821,37 +7817,14 @@ export class BrowserNaraRuntime {
     const parsed = parseThreadKey(threadId);
     const pr = prStatusQuery(ref);
     if (!parsed || kinds.length === 0 || pr.provider === 'gitlab') return EMPTY_PR_DETAILS;
-    return this.runOrProxy('getPrDetails', [threadId, pr, kinds, refresh, headSha], async () => {
-      const answers = await Promise.all(
-        [...new Set(kinds)].map(async (kind) => {
-          try {
-            // The computer reads the whole kind once and hands it over a page at a time: only the
-            // first page may ask it to look afresh, or the later ones would not follow from it.
-            const rows = await readPrDetailRows(
-              (after) =>
-                this.controller.invoke(parsed.executorId, 'git-context:github-read', [
-                  {
-                    method: 'get_pr_details',
-                    args: {
-                      pr: { repo: `${pr.owner}/${pr.repo}`, number: pr.prNumber },
-                      kind,
-                      limit: PR_DETAIL_PAGE,
-                      ...(after ? { after } : refresh ? { freshness: 'refresh' } : {}),
-                    },
-                  },
-                ]),
-              // Checks belong to a commit; who has reviewed belongs to the request.
-              kind === 'checks' ? headSha : null,
-            );
-            return normalizePrDetail(pr, kind, rows);
-          } catch {
-            // An older computer, another account's task, or the link dropping: this kind is unknown.
-            return {};
-          }
-        }),
-      );
-      return Object.assign({}, EMPTY_PR_DETAILS, ...answers) as PrDetails;
-    });
+    return this.runOrProxy('getPrDetails', [threadId, pr, kinds, refresh, headSha], () =>
+      readPrDetails(
+        pr,
+        kinds,
+        (args) => this.controller.invoke(parsed.executorId, 'git-context:github-read', [{ method: 'get_pr_details', args }]),
+        { refresh, headSha },
+      ),
+    );
   }
 
   async executeTaskTags(executorId: string, request: TaskTagRequest): Promise<TaskTagResult> {
