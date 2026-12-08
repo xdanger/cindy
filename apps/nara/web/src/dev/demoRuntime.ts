@@ -1258,8 +1258,9 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       status: 'active',
       pinned: false,
       running: false,
-      needsYou: false,
-      waitingOn: 'none',
+      needsYou: true,
+      unreadAttention: true,
+      waitingOn: 'user',
       pendingInteractionCount: 0,
       createdAt: now - 8 * HOUR,
       updatedAt: now - 42 * 60 * 1000,
@@ -2509,6 +2510,8 @@ export class DemoNaraRuntime {
         );
       case 'patchThreadMeta':
         return this.patchThreadMeta(args[0] as string, args[1] as ThreadMetaPatch);
+      case 'clearThreadAttention':
+        return this.clearThreadAttention(args[0] as string);
       case 'deleteThread':
         return this.deleteThread(
           args[0] as string,
@@ -5002,7 +5005,20 @@ export class DemoNaraRuntime {
     this.emit({ type: 'schedules-changed', data: { reason: 'delete' } });
   }
 
-  async clearThreadAttention(_threadKey: string, _stillViewing?: () => boolean): Promise<void> {}
+  async clearThreadAttention(threadKey: string, stillViewing?: () => boolean): Promise<boolean> {
+    if (stillViewing && !stillViewing()) throw new Error('Read receipt superseded');
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc<boolean>('clearThreadAttention', [threadKey]);
+    }
+    const rec = this.records.get(threadKey);
+    if (rec?.thread.unreadAttention) {
+      rec.thread.unreadAttention = false;
+      rec.thread.needsYou = rec.thread.pendingInteractionCount > 0;
+      if (!rec.thread.needsYou && rec.thread.waitingOn === 'user') rec.thread.waitingOn = 'none';
+      this.emit({ type: 'threads-changed', data: { reason: 'attention-cleared', threadId: threadKey } });
+    }
+    return true;
+  }
 
   async markScheduleRunsRead(scheduleKey: string): Promise<void> {
     const now = Date.now();

@@ -975,6 +975,7 @@ const ko: MessageCatalog = {
   // Thread Context Menu & Organization
   'threads.pinned': '고정됨',
   'threadMenu.ariaLabel': '스레드 작업',
+  'threadMenu.markRead': '읽음으로 표시',
   'threadMenu.pin': '고정',
   'threadMenu.unpin': '고정 해제',
   'threadMenu.snooze.title': '나중에 처리',
@@ -1092,6 +1093,8 @@ const ko: MessageCatalog = {
   'threadMenu.worktree.dirtyWarning': '이 스레드의 worktree에 커밋되지 않은 변경 사항이 있습니다.',
   'threadMenu.worktree.unmergedWarning': '이 스레드의 worktree에 병합되지 않은 커밋 또는 커밋되지 않은 변경 사항이 있습니다.',
   'threadMenu.worktree.unknownWarning': '보관하기 전에 worktree 상태를 확인하지 못했습니다.',
+  'threadMenu.toast.markReadFailed': '읽음으로 표시하지 못했습니다',
+  'threadMenu.toast.markReadUnsupported': '읽음으로 표시하려면 해당 기기의 Cindy를 업데이트하세요.',
   'threadMenu.toast.linkCopied': '링크를 복사했습니다',
   'threadMenu.toast.copyFailed': '링크를 복사하지 못했습니다',
   'threadMenu.toast.pinned': '스레드를 고정했습니다',

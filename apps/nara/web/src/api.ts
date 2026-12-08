@@ -439,7 +439,7 @@ export const api = {
     return { ok: true };
   },
 
-  clearThreadAttention: (threadKey: string, stillViewing?: () => boolean): Promise<void> =>
+  clearThreadAttention: (threadKey: string, stillViewing?: () => boolean): Promise<boolean> =>
     runtime.clearThreadAttention(threadKey, stillViewing),
 
   listRunners: (): Promise<{

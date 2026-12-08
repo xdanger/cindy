@@ -975,6 +975,7 @@ const ja: MessageCatalog = {
   // Thread Context Menu & Organization
   'threads.pinned': 'ピン留め',
   'threadMenu.ariaLabel': 'スレッドの操作',
+  'threadMenu.markRead': '既読にする',
   'threadMenu.pin': 'ピン留め',
   'threadMenu.unpin': 'ピン留めを解除',
   'threadMenu.snooze.title': '後で処理',
@@ -1092,6 +1093,8 @@ const ja: MessageCatalog = {
   'threadMenu.worktree.dirtyWarning': 'このスレッドの worktree には未コミットの変更があります。',
   'threadMenu.worktree.unmergedWarning': 'このスレッドの worktree には未マージのコミットまたは未コミットの変更があります。',
   'threadMenu.worktree.unknownWarning': 'アーカイブ前に worktree の状態を確認できませんでした。',
+  'threadMenu.toast.markReadFailed': '既読にできませんでした',
+  'threadMenu.toast.markReadUnsupported': '既読にするには、そのデバイスの Cindy をアップデートしてください。',
   'threadMenu.toast.linkCopied': 'リンクをコピーしました',
   'threadMenu.toast.copyFailed': 'リンクをコピーできませんでした',
   'threadMenu.toast.pinned': 'スレッドをピン留めしました',

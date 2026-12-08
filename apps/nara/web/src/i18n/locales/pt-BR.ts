@@ -975,6 +975,7 @@ const ptBR: MessageCatalog = {
   // Thread Context Menu & Organization
   'threads.pinned': 'Fixados',
   'threadMenu.ariaLabel': 'Ações do tópico',
+  'threadMenu.markRead': 'Marcar como lido',
   'threadMenu.pin': 'Fixar',
   'threadMenu.unpin': 'Desafixar',
   'threadMenu.snooze.title': 'Adiar',
@@ -1092,6 +1093,8 @@ const ptBR: MessageCatalog = {
   'threadMenu.worktree.dirtyWarning': 'O worktree deste tópico tem alterações não confirmadas.',
   'threadMenu.worktree.unmergedWarning': 'O worktree deste tópico tem commits não mesclados ou alterações não confirmadas.',
   'threadMenu.worktree.unknownWarning': 'Não foi possível verificar o status do worktree antes de arquivar.',
+  'threadMenu.toast.markReadFailed': 'Não foi possível marcar como lido',
+  'threadMenu.toast.markReadUnsupported': 'Atualize o Cindy nesse dispositivo para marcar tópicos como lidos.',
   'threadMenu.toast.linkCopied': 'Link copiado',
   'threadMenu.toast.copyFailed': 'Falha ao copiar link',
   'threadMenu.toast.pinned': 'Tópico fixado',

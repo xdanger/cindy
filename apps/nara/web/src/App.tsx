@@ -120,6 +120,7 @@ import {
   copyTextToClipboard,
   isDirtyWorktreePreflight,
 } from './threadContextMenuModel';
+import { canMarkThreadRead, markReadSupportKey, nextUnreadAttention } from './threadMarkRead';
 import {
   applyThreadFilterStorageEvent,
   areThreadFiltersEqual,
@@ -5012,6 +5013,7 @@ export function App() {
                         classified === 'error'
                       ? false
                       : t.needsYou,
+                  unreadAttention: nextUnreadAttention(t.unreadAttention, phase, attention),
                   waitingOn: needsInteraction
                     ? 'user'
                     : (classified === 'running' || classified === 'completed' || classified === 'error') &&
@@ -7493,6 +7495,30 @@ export function App() {
     [patchThreadInUiState, showToast, t],
   );
 
+  const [markReadUnsupportedKeys, setMarkReadUnsupportedKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const handleMarkThreadRead = useCallback(
+    async (thread: UnifiedThread) => {
+      if (!thread.executorOnline) return;
+      const scope = authScopeKeyRef.current;
+      const supportKey = markReadSupportKey(thread, runners);
+      try {
+        const cleared = await api.clearThreadAttention(thread.id);
+        if (authScopeKeyRef.current !== scope) return;
+        if (cleared === false) {
+          setMarkReadUnsupportedKeys((prev) => new Set(prev).add(supportKey));
+          showToast(t('threadMenu.toast.markReadUnsupported'), 'error');
+          return;
+        }
+        scheduleThreadsSync('mark-read', true, [thread.executorId]);
+      } catch {
+        if (authScopeKeyRef.current === scope) showToast(t('threadMenu.toast.markReadFailed'), 'error');
+      }
+    },
+    [runners, scheduleThreadsSync, showToast, t],
+  );
+
   const handleSnoozeThread = useCallback(
     async (thread: UnifiedThread, untilIso: string | null, opts?: { rethrow?: boolean }) => {
       if (!thread.executorOnline) {
@@ -9839,6 +9865,11 @@ export function App() {
             position={threadContextMenu.position}
             isMainBuddyThread={threadContextMenu.isMainBuddyThread}
             onClose={() => setThreadContextMenu(null)}
+            onMarkRead={
+              canMarkThreadRead(target, runners, markReadUnsupportedKeys)
+                ? (th) => void handleMarkThreadRead(th)
+                : undefined
+            }
             onTogglePin={(th) => void handleTogglePinThread(th)}
             onSnooze={(th, untilIso) => void handleSnoozeThread(th, untilIso)}
             onOpenCustomSnooze={(th) => setThreadModal({ kind: 'custom-snooze', threadId: th.id })}
