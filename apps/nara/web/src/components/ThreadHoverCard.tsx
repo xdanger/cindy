@@ -10,6 +10,7 @@ import { createPortal } from 'react-dom';
 import { Clock, Folder, FolderClosed, Monitor } from 'lucide-react';
 import type { UnifiedThread } from '../types';
 import { useI18n } from '../i18n';
+import { useExecutorPresence } from '../executorPresence';
 import { formatRelativeMessageTime } from './MessageActionBar';
 
 const SHOW_DELAY_MS = 400;
@@ -118,6 +119,8 @@ export function ThreadHoverCard({
   anchor: ThreadHoverAnchor;
 }) {
   const { t, tp } = useI18n();
+  const resolvedPresence = useExecutorPresence()(thread.executorId, thread.executorOnline);
+  const offline = thread.orcaWorkerState === 'unreachable' || resolvedPresence === 'offline';
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [top, setTop] = useState(anchor.top);
   // The card only ever sits beside the row: it shrinks to the free space and never slides over it.
@@ -162,7 +165,7 @@ export function ThreadHoverCard({
         <dd>
           <Monitor size={12} aria-hidden="true" />
           <span>{thread.executorName}</span>
-          {!thread.executorOnline && (
+          {offline && (
             <span className="nara-thread-hover-offline">{t('status.devices.offline')}</span>
           )}
         </dd>

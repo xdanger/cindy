@@ -167,6 +167,7 @@ const es: MessageCatalog = {
   'thread.composerPlaceholder': 'Envía un mensaje…',
   'thread.composerInTurnPlaceholder': 'Poner un mensaje en cola…',
   'thread.composerOfflinePlaceholder': '{device} está sin conexión (solo lectura)',
+  'thread.composerCheckingPlaceholder': 'Conectando con {device}…',
   'thread.taskMoved': 'Continúa en {device} · aquí es de solo lectura',
   'thread.taskMoving': 'Moviendo a {device}…',
   'thread.taskMoveOpen': 'Abrir en {device}',

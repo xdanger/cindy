@@ -165,6 +165,7 @@ export const en = {
   'thread.composerPlaceholder': 'Send a message…',
   'thread.composerInTurnPlaceholder': 'Queue a message…',
   'thread.composerOfflinePlaceholder': '{device} is offline (read-only)',
+  'thread.composerCheckingPlaceholder': 'Connecting to {device}…',
   'thread.taskMoved': 'Continues on {device} · read-only here',
   'thread.taskMoving': 'Moving to {device}…',
   'thread.taskMoveOpen': 'Open on {device}',
