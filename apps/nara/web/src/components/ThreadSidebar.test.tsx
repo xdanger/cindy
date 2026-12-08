@@ -28,6 +28,7 @@ import type { BuddyProfile, UnifiedThread } from '../types';
 import { BuddySidebar } from './BuddySidebar';
 import type { MobileDrawerChromeProps } from './MobileDrawerChrome';
 import { ThreadSidebar } from './ThreadSidebar';
+import { workerRowKey } from '../threadRemovalNavigation';
 
 function makeThread(
   overrides: Partial<UnifiedThread> & { id: string; title: string },
@@ -281,6 +282,48 @@ describe('Thread list keyboard navigation', () => {
     expect(onSelectThread).toHaveBeenLastCalledWith(lead);
     expect(onSelectThread).toHaveBeenCalledTimes(2);
     expect(onSelectWorker).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes the task order it shows, skipping collapsed groups, and withdraws it when unmounted', () => {
+    const threads = [
+      makeThread({ id: 't-pin', title: 'Pinned', pinned: true, updatedAt: 9_000 }),
+      makeThread({ id: 't-a1', title: 'Alpha 1', projectName: 'alpha', projectDir: '/work/alpha', updatedAt: 8_000 }),
+      makeThread({ id: 't-b1', title: 'Beta 1', projectName: 'beta', projectDir: '/work/beta', updatedAt: 7_000 }),
+      makeThread({ id: 't-b2', title: 'Beta 2', projectName: 'beta', projectDir: '/work/beta', updatedAt: 6_000 }),
+    ];
+    localStorage.setItem('nara_collapsed_groups', JSON.stringify(['project:alpha']));
+    const displayedThreadIdsRef: { current: readonly string[] | null } = { current: null };
+
+    renderThreadSidebar({ threads, displayedThreadIdsRef });
+    expect(displayedThreadIdsRef.current).toEqual(['t-pin', 't-b1', 't-b2']);
+    expect(threadRows().map((row) => row.textContent)).toEqual(['Pinned', 'Beta 1', 'Beta 2']);
+
+    renderThreadSidebar({
+      threads,
+      displayedThreadIdsRef,
+      filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+    });
+    expect(displayedThreadIdsRef.current).toEqual(['t-pin', 't-a1', 't-b1', 't-b2']);
+
+    act(() => root.render(<></>));
+    expect(displayedThreadIdsRef.current).toBeNull();
+  });
+
+  it('publishes an unfolded Lead\'s Workers as rows after it, and drops them when folded', () => {
+    const worker = makeThread({ id: 'mac-1::w-1', sessionId: 'w-1', title: 'Worker · dev', orcaRole: 'worker' });
+    const lead = makeThread({ id: 'mac-1::lead', title: 'Lead', orcaRole: 'lead', orcaWorkers: [worker], updatedAt: 9_000 });
+    const other = makeThread({ id: 'mac-1::b', title: 'Other', updatedAt: 1_000 });
+    const displayedThreadIdsRef: { current: readonly string[] | null } = { current: null };
+    renderThreadSidebar({
+      threads: [lead, other],
+      displayedThreadIdsRef,
+      onSelectWorker: () => undefined,
+      filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+    });
+    expect(displayedThreadIdsRef.current).toEqual([lead.id, workerRowKey(lead.id, 'w-1'), other.id]);
+
+    act(() => container.querySelector<HTMLButtonElement>('.nara-thread-tree-toggle')!.click());
+    expect(displayedThreadIdsRef.current).toEqual([lead.id, other.id]);
   });
 
   it('links each row to its thread URL and leaves modified or middle clicks to the browser', () => {

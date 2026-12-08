@@ -121,6 +121,7 @@ import {
   isDirtyWorktreePreflight,
 } from './threadContextMenuModel';
 import { canMarkThreadRead, markReadSupportKey, nextUnreadAttention } from './threadMarkRead';
+import { parseRowKey, pickThreadAfterRemoval } from './threadRemovalNavigation';
 import {
   applyThreadFilterStorageEvent,
   areThreadFiltersEqual,
@@ -7995,6 +7996,30 @@ export function App() {
     }),
   );
 
+  const sidebarThreadOrderRef = useRef<readonly string[] | null>(null);
+  const sidebarThreadsRef = useRef(sidebarThreads);
+  sidebarThreadsRef.current = sidebarThreads;
+  const openThreadAfterRemoval = useCallback(
+    (removedId: string, orderBefore: readonly string[] | null): boolean => {
+      if (routeRef.current.kind !== 'threads') return false;
+      const findListed = (key: string) =>
+        sidebarThreadsRef.current.find((item) => item.id === parseRowKey(key).threadId);
+      const nextKey = pickThreadAfterRemoval(
+        orderBefore,
+        sidebarThreadOrderRef.current,
+        removedId,
+        (key) => findListed(key) !== undefined,
+      );
+      const next = nextKey ? findListed(nextKey) : undefined;
+      if (!nextKey || !next) return false;
+      const { workerSessionId } = parseRowKey(nextKey);
+      if (workerSessionId) openOrcaWorker(next, workerSessionId);
+      else void openThread(next, 'threads');
+      return true;
+    },
+    [openOrcaWorker, openThread],
+  );
+
   const executeArchiveThread = useCallback(
     async (
       thread: UnifiedThread,
@@ -8002,6 +8027,7 @@ export function App() {
       opts?: { discardWorktreeChanges?: true },
     ) => {
       const targetId = thread.id;
+      const orderBefore = sidebarThreadOrderRef.current;
       const scope = authScopeKeyRef.current;
       const sessionGen = authSessionGenRef.current;
       await unarchiveAfterSend.noteUserArchiveChange(targetId);
@@ -8042,7 +8068,10 @@ export function App() {
           return updated;
         });
       }
-      if (activeThreadIdRef.current === targetId) {
+      if (
+        activeThreadIdRef.current === targetId &&
+        !(nextStatus === 'archived' && openThreadAfterRemoval(targetId, orderBefore))
+      ) {
         const buddyFallback =
           routeRef.current.kind === 'buddy' && activeBuddy
             ? listThreadsForBuddy(
@@ -8061,6 +8090,7 @@ export function App() {
     [
       activeBuddy,
       leaveActiveThread,
+      openThreadAfterRemoval,
       patchThreadInUiState,
       scheduleThreadsSync,
       showToast,
@@ -8199,6 +8229,7 @@ export function App() {
   const executeDeleteThread = useCallback(
     async (thread: UnifiedThread) => {
       const targetId = thread.id;
+      const orderBefore = sidebarThreadOrderRef.current;
       const deleteTarget = thread.sideChatPromoted ? ('task' as const) : undefined;
       await api.deleteThread(targetId, deleteTarget ? { deleteTarget } : undefined);
       setThreads((prev) => {
@@ -8223,7 +8254,7 @@ export function App() {
         buddiesRef.current = updated;
         return updated;
       });
-      if (activeThreadIdRef.current === targetId) {
+      if (activeThreadIdRef.current === targetId && !openThreadAfterRemoval(targetId, orderBefore)) {
         const buddyFallback =
           routeRef.current.kind === 'buddy' && activeBuddy
             ? listThreadsForBuddy(
@@ -8238,7 +8269,7 @@ export function App() {
       showToast(t('threadMenu.toast.deleted'));
       scheduleThreadsSync('delete-thread', true, [thread.executorId]);
     },
-    [activeBuddy, leaveActiveThread, scheduleThreadsSync, showToast, t],
+    [activeBuddy, leaveActiveThread, openThreadAfterRemoval, scheduleThreadsSync, showToast, t],
   );
 
   const handleRequestDeleteThread = useCallback(
@@ -8596,6 +8627,7 @@ export function App() {
         renamingThreadId={renamingThreadId}
         onArchiveToggleThread={(thread) => void handleQuickArchiveToggle(thread)}
         isThreadPendingCreation={(threadId) => Boolean(pendingCreationsById[threadId])}
+        displayedThreadIdsRef={isMobile ? undefined : sidebarThreadOrderRef}
         rememberedTabId={(thread) => {
           const tabId = resolveActiveThreadTabId(getThreadTabsState(threadTabsByThread, thread.id));
           return tabId === THREAD_CHAT_TAB_ID ? undefined : tabId;
