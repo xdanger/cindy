@@ -17,6 +17,15 @@ import {
 } from '../streamingReconcile';
 import { unwrapMessages } from '../messageOrder';
 import { makeThreadKey } from './threads';
+import {
+  endsMakerTurn,
+  isBackgroundMakerEvent,
+  settlesMakerTurn,
+  isModelRetryRecoveryOutput,
+  readAutoResumeRecovery,
+  readErrorRetryProgress,
+  type ModelRetryProgress,
+} from '../modelRetry';
 import type {
   InteractionRequest,
   PendingInteractionEntry,
@@ -31,6 +40,8 @@ export interface ThreadLiveSnapshot {
   inTurn: boolean;
   pendingInteractions: PendingInteractionEntry[];
   inputProjection: ThreadInputProjection | null;
+  modelRetry?: ModelRetryProgress | null;
+  turnSettled?: boolean;
   updatedAt: number;
 }
 
@@ -55,6 +66,7 @@ function cloneProjection(p: ThreadInputProjection): ThreadInputProjection {
     ...(p.queueEditLocks ? { queueEditLocks: [...p.queueEditLocks] } : {}),
     ...(p.steeringQueueClientIds ? { steeringQueueClientIds: [...p.steeringQueueClientIds] } : {}),
     ...(p.queueSnapshot ? { queueSnapshot: { ...p.queueSnapshot } } : {}),
+    ...(p.autoResumeRecovery ? { autoResumeRecovery: { ...p.autoResumeRecovery } } : {}),
   };
 }
 
@@ -65,6 +77,8 @@ function cloneSnapshot(entry: ThreadLiveSnapshot): ThreadLiveSnapshot {
     inTurn: entry.inTurn,
     pendingInteractions: entry.pendingInteractions.map((p) => ({ ...p })),
     inputProjection: entry.inputProjection ? cloneProjection(entry.inputProjection) : null,
+    modelRetry: entry.modelRetry ? { ...entry.modelRetry } : null,
+    ...(entry.turnSettled ? { turnSettled: true } : {}),
     updatedAt: entry.updatedAt,
   };
 }
@@ -84,6 +98,7 @@ function normalizeProjection(raw: unknown): ThreadInputProjection | null {
           sequence: (rawSnap as { sequence: number }).sequence,
         }
       : null;
+  const autoResumeRecovery = readAutoResumeRecovery(obj.autoResumePending);
   return {
     pendingQueue: obj.pendingQueue as ThreadInputProjection['pendingQueue'],
     queuePaused: Boolean(obj.queuePaused),
@@ -108,7 +123,13 @@ function normalizeProjection(raw: unknown): ThreadInputProjection | null {
       typeof obj.errorRetryText === 'string' && obj.errorRetryText.trim() ? obj.errorRetryText : null,
     ...(typeof obj.errorPersistId === 'string' ? { errorPersistId: obj.errorPersistId } : {}),
     ...(queueSnapshot ? { queueSnapshot } : {}),
+    ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
   };
+}
+
+function streamingChanged(before: StreamingState, after: StreamingState): boolean {
+  const newBlock = Boolean(before.persistId) && Boolean(after.persistId) && before.persistId !== after.persistId;
+  return newBlock || before.text !== after.text || before.thinking !== after.thinking;
 }
 
 function extractSessionId(payload: Record<string, unknown>): string | null {
@@ -146,6 +167,22 @@ export class ThreadLiveStateStore {
     return next;
   }
 
+  private markSettled(entry: ThreadLiveSnapshot): void {
+    entry.inTurn = false;
+    entry.streaming = cloneStreaming(EMPTY_STREAMING);
+    entry.modelRetry = null;
+    entry.turnSettled = true;
+    if (entry.inputProjection?.turnInProgress) {
+      entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
+    }
+  }
+
+  private clearIdleBackgroundStream(entry: ThreadLiveSnapshot, ev: { turnScope?: unknown }): boolean {
+    if (!isBackgroundMakerEvent(ev) || entry.inTurn) return false;
+    entry.streaming = cloneStreaming(EMPTY_STREAMING);
+    return true;
+  }
+
   private getOrCreate(threadId: string): ThreadLiveSnapshot {
     let entry = this.entries.get(threadId);
     if (!entry) {
@@ -155,6 +192,7 @@ export class ThreadLiveStateStore {
         inTurn: false,
         pendingInteractions: [],
         inputProjection: null,
+        modelRetry: null,
         updatedAt: Date.now(),
       };
       this.entries.set(threadId, entry);
@@ -242,6 +280,7 @@ export class ThreadLiveStateStore {
       opts?.startedAtSeq !== undefined && this.getEventSeq(threadId) > opts.startedAtSeq;
     const nextInTurn = hasNewerLiveEvents ? entry.inTurn : Boolean(data.inTurn);
     entry.inTurn = nextInTurn;
+    if (!nextInTurn) entry.modelRetry = null;
     if (!hasNewerLiveEvents) {
       entry.pendingInteractions = Array.isArray(data.pendingInteractions)
         ? data.pendingInteractions.map((p) => ({ ...p }))
@@ -258,6 +297,8 @@ export class ThreadLiveStateStore {
     if (!this.mergeProjection(entry, projection)) return null;
     if (projection.turnInProgress === false) {
       entry.inTurn = false;
+      entry.modelRetry = null;
+      entry.turnSettled = true;
     }
     this.bumpEventSeq(threadId);
     entry.updatedAt = Date.now();
@@ -339,8 +380,37 @@ export class ThreadLiveStateStore {
     if (!threadId) return null;
 
     if (channel === 'maker:event' && payload.event && typeof payload.event === 'object') {
+      const ev = payload.event as { type?: string; turnScope?: unknown; data?: Record<string, unknown> };
+      if (ev.type === 'error' && !endsMakerTurn(ev)) {
+        if (isBackgroundMakerEvent(ev)) return null;
+        const progress = readErrorRetryProgress(ev.data);
+        const existing = this.entries.get(threadId);
+        if (!progress) {
+          if (ev.data?.willRetry !== true || !existing?.inTurn || !existing.modelRetry) return null;
+          existing.modelRetry = null;
+          existing.updatedAt = Date.now();
+          this.bumpEventSeq(threadId);
+          return cloneSnapshot(existing);
+        }
+        const running = this.getOrCreate(threadId);
+        if (!running.inTurn && running.inputProjection?.turnInProgress !== true && running.turnSettled) {
+          return null;
+        }
+        running.inTurn = true;
+        running.turnSettled = false;
+        running.modelRetry = progress;
+        running.updatedAt = Date.now();
+        this.bumpEventSeq(threadId);
+        return cloneSnapshot(running);
+      }
       const entry = this.getOrCreate(threadId);
-      const ev = payload.event as { type?: string; data?: Record<string, unknown> };
+      const streamingBefore = entry.streaming;
+      const retryRecovered =
+        Boolean(entry.modelRetry) &&
+        isModelRetryRecoveryOutput(ev) &&
+        ev.type !== 'text' &&
+        ev.type !== 'thinking';
+      if (retryRecovered) entry.modelRetry = null;
       const persistId =
         typeof payload.persistId === 'string' && payload.persistId.trim()
           ? payload.persistId.trim()
@@ -351,7 +421,7 @@ export class ThreadLiveStateStore {
         const full = Boolean(ev.data.isFullText);
         const final = ev.data.isFinal === true;
         entry.streaming = applyStreamingText(entry.streaming, { chunk, full, final, persistId });
-        entry.inTurn = true;
+        if (!isBackgroundMakerEvent(ev)) entry.inTurn = true;
       } else if (
         ev.type === 'thinking' &&
         (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')
@@ -362,7 +432,7 @@ export class ThreadLiveStateStore {
         const blockId =
           typeof rawBlockId === 'string' && rawBlockId.trim() ? rawBlockId.trim() : null;
         entry.streaming = applyStreamingThinking(entry.streaming, { chunk, full, blockId });
-        entry.inTurn = true;
+        if (!isBackgroundMakerEvent(ev)) entry.inTurn = true;
       } else if (ev.type === 'tool_use') {
         const name = String(ev.data?.name ?? ev.data?.toolName ?? 'tool');
         const input = ev.data?.input ?? ev.data?.arguments ?? ev.data;
@@ -388,23 +458,30 @@ export class ThreadLiveStateStore {
             ...(agentMeta ? { agentMeta } : {}),
           },
         });
-        entry.inTurn = true;
+        if (!isBackgroundMakerEvent(ev)) entry.inTurn = true;
       } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
-        entry.inTurn = ev.data.isRunning;
-        if (!ev.data.isRunning) {
-          entry.streaming = cloneStreaming(EMPTY_STREAMING);
-          if (entry.inputProjection?.turnInProgress) {
-            entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
-          }
+        if (ev.data.isRunning) {
+          if (isBackgroundMakerEvent(ev)) return null;
+          entry.inTurn = true;
+        } else if (settlesMakerTurn(ev)) {
+          this.markSettled(entry);
+        } else if (!this.clearIdleBackgroundStream(entry, ev)) {
+          return null;
         }
-      } else if (ev.type === 'done' || ev.type === 'error') {
-        entry.inTurn = false;
-        entry.streaming = cloneStreaming(EMPTY_STREAMING);
-        if (entry.inputProjection?.turnInProgress) {
-          entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
-        }
-      } else {
+      } else if (endsMakerTurn(ev)) {
+        this.markSettled(entry);
+      } else if (ev.type === 'done' && this.clearIdleBackgroundStream(entry, ev)) {
+        entry.updatedAt = Date.now();
+      } else if (!retryRecovered) {
         return null;
+      }
+      if (
+        entry.modelRetry &&
+        (ev.type === 'text' || ev.type === 'thinking') &&
+        isModelRetryRecoveryOutput(ev) &&
+        streamingChanged(streamingBefore, entry.streaming)
+      ) {
+        entry.modelRetry = null;
       }
       entry.updatedAt = Date.now();
       this.bumpEventSeq(threadId);
@@ -422,6 +499,7 @@ export class ThreadLiveStateStore {
           ? payload.persistId.trim()
           : null;
       if (ev?.type === 'text' && typeof ev.data?.text === 'string') {
+        const before = entry.streaming;
         entry.streaming = applyStreamingText(entry.streaming, {
           chunk: ev.data.text,
           full: true,
@@ -429,6 +507,14 @@ export class ThreadLiveStateStore {
         });
         const stillRunning = ev.data.isFinal !== true;
         entry.inTurn = stillRunning;
+        const hadBaseline = Boolean(before.persistId) || before.text.length > 0;
+        const showsNewOutput =
+          hadBaseline &&
+          isModelRetryRecoveryOutput(ev) &&
+          ((Boolean(before.persistId) && persistId !== null && persistId !== before.persistId) ||
+            entry.streaming.text !== before.text);
+        if (!stillRunning) entry.turnSettled = true;
+        if (!stillRunning || showsNewOutput) entry.modelRetry = null;
         if (!stillRunning && entry.inputProjection?.turnInProgress) {
           entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
         }
@@ -496,6 +582,10 @@ export class ThreadLiveStateStore {
           : status === 'running' || status === 'busy';
       const entry = this.getOrCreate(threadId);
       entry.inTurn = running;
+      if (!running) {
+        entry.modelRetry = null;
+        entry.turnSettled = true;
+      }
       if (!running && entry.inputProjection?.turnInProgress) {
         entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
       }
