@@ -154,7 +154,7 @@ import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './thread
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../richAnswerStore';
-import { selectSessionPrRefs, type ThreadPrEntry } from '../prStatus';
+import { isPrReadUnsupportedError, selectSessionPrRefs, type ThreadPrEntry } from '../prStatus';
 import { clearThreadPrStatusCache } from '../threadPrStatusCache';
 import {
   RICH_ANSWER_CALL_CHANNEL,
@@ -7862,14 +7862,27 @@ export class BrowserNaraRuntime {
     const parsed = parseThreadKey(threadId);
     const pr = prStatusQuery(ref);
     if (!parsed || kinds.length === 0 || pr.provider === 'gitlab') return EMPTY_PR_DETAILS;
-    return this.runOrProxy('getPrDetails', [threadId, pr, kinds, refresh, headSha], () =>
-      readPrDetails(
+    return this.runOrProxy('getPrDetails', [threadId, pr, kinds, refresh, headSha], async () => {
+      let unsupported: unknown = null;
+      const refused = new Set<unknown>();
+      const details = await readPrDetails(
         pr,
         kinds,
-        (args) => this.controller.invoke(parsed.executorId, 'git-context:github-read', [{ method: 'get_pr_details', args }]),
+        (args) =>
+          this.controller
+            .invoke(parsed.executorId, 'git-context:github-read', [{ method: 'get_pr_details', args }])
+            .catch((error: unknown) => {
+              if (isPrReadUnsupportedError(error)) {
+                unsupported ??= error;
+                refused.add(args.kind);
+              }
+              throw error;
+            }),
         { refresh, headSha },
-      ),
-    );
+      );
+      if (unsupported !== null && refused.size === new Set(kinds).size) throw unsupported;
+      return details;
+    });
   }
 
   async executeTaskTags(executorId: string, request: TaskTagRequest): Promise<TaskTagResult> {

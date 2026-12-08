@@ -28,6 +28,7 @@ export const threadPrCache = {
   inflight: new Map<string, Promise<boolean>>(),
   details: new Map<string, CachedPrDetails>(),
   detailsInflight: new Map<string, Promise<void>>(),
+  unsupportedReads: new Map<string, Set<'status' | 'details'>>(),
   generation: 0,
 };
 
@@ -36,5 +37,6 @@ export function clearThreadPrStatusCache(): void {
   threadPrCache.inflight.clear();
   threadPrCache.details.clear();
   threadPrCache.detailsInflight.clear();
+  threadPrCache.unsupportedReads.clear();
   threadPrCache.generation += 1;
 }
