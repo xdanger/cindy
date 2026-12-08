@@ -2226,7 +2226,7 @@ export function TranscriptAskUserCard({
             <div key={item.key || `ask-${idx}`} className="nara-tcard-qa">
               {questionText && (
                 <div className="nara-tcard-question">
-                  <InlineCodeText text={questionText} />
+                  <UserMessageMarkdown text={questionText} />
                 </div>
               )}
               {item.status === 'answered' && item.answerItems.length > 0 ? (
@@ -2238,15 +2238,11 @@ export function TranscriptAskUserCard({
                     return (
                       <div key={aIdx} className="nara-tcard-answer-chip">
                         <Check size={11} aria-hidden="true" />
-                        {matchedOption ? (
-                          <span>
-                            <InlineCodeText text={parseRecommendedOption(ans).displayLabel} />
-                          </span>
-                        ) : (
-                          <div className="nara-tcard-answer-text">
-                            <UserMessageMarkdown text={ans} />
-                          </div>
-                        )}
+                        <div className="nara-tcard-answer-text">
+                          <UserMessageMarkdown
+                            text={matchedOption ? parseRecommendedOption(ans).displayLabel : ans}
+                          />
+                        </div>
                       </div>
                     );
                   })}

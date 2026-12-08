@@ -689,7 +689,11 @@ export const TranscriptItemRow = memo(
     }
     if (item.kind === 'ask_user') {
       return (
-        <div data-transcript-key={item.key} data-message-client-id={item.answerClientId}>
+        <div
+          className="nara-tcard-anchor"
+          data-transcript-key={item.key}
+          data-message-client-id={item.answerClientId}
+        >
           <TranscriptAskUserCard
             classification={item.classification}
             attachments={
