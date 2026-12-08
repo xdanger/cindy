@@ -920,6 +920,7 @@ const zhHantLzh: MessageCatalog = {
   'runtime.errWorkdirNotFound': '遠端案目錄不存，請重擇案目錄。',
   'runtime.errWorkdirNotDirectory': '遠端案路徑非卷匣，請重擇案目錄。',
   'runtime.errWorkdirUnavailable': '遠端案目錄不可存取，請復網路盤連線而後再試。',
+  'runtime.errSendUnconfirmed': '未能察訊已遣否，請先閱對話而後再遣。',
   'runtime.errProjectSettingsUnsupported': '須先更新彼機之 Cindy，方可理其諸案。',
   'captcha.title': '安全驗證',
   'captcha.cancel': '罷',

@@ -920,6 +920,7 @@ const de: MessageCatalog = {
   'runtime.errWorkdirNotFound': 'Das entfernte Projektverzeichnis existiert nicht mehr. Wähle es erneut aus.',
   'runtime.errWorkdirNotDirectory': 'Der entfernte Projektpfad ist kein Ordner. Wähle ein Projektverzeichnis aus.',
   'runtime.errWorkdirUnavailable': 'Das entfernte Projektverzeichnis ist nicht verfügbar. Verbinde das Netzlaufwerk erneut und versuch es noch einmal.',
+  'runtime.errSendUnconfirmed': 'Nicht bestätigt, ob die Nachricht gesendet wurde. Prüfe die Unterhaltung, bevor du sie erneut sendest.',
   'runtime.errProjectSettingsUnsupported': 'Aktualisiere Cindy auf dem Gerät, um seine Projekte zu verwalten.',
   'captcha.title': 'Sicherheitsprüfung',
   'captcha.cancel': 'Abbrechen',

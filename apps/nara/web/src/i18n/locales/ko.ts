@@ -920,6 +920,7 @@ const ko: MessageCatalog = {
   'runtime.errWorkdirNotFound': '원격 프로젝트 폴더가 없습니다. 프로젝트 폴더를 다시 선택하세요.',
   'runtime.errWorkdirNotDirectory': '원격 프로젝트 경로가 폴더가 아닙니다. 프로젝트 폴더를 다시 선택하세요.',
   'runtime.errWorkdirUnavailable': '원격 프로젝트 폴더에 접근할 수 없습니다. 네트워크 드라이브를 다시 연결한 후 재시도하세요.',
+  'runtime.errSendUnconfirmed': '메시지가 전송되었는지 확인할 수 없습니다. 다시 보내기 전에 대화를 확인하세요.',
   'runtime.errProjectSettingsUnsupported': '프로젝트를 관리하려면 해당 기기의 Cindy를 업데이트하세요.',
   'captcha.title': '보안 확인',
   'captcha.cancel': '취소',

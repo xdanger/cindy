@@ -859,6 +859,7 @@ const zhCN: MessageCatalog = {
   'runtime.errWorkdirNotFound': '远程项目目录不存在，请重新选择项目目录。',
   'runtime.errWorkdirNotDirectory': '远程项目路径不是文件夹，请重新选择项目目录。',
   'runtime.errWorkdirUnavailable': '远程项目目录不可访问，请恢复网络盘连接后重试。',
+  'runtime.errSendUnconfirmed': '无法确认消息是否已发送，请先查看对话再重发。',
   'runtime.errProjectSettingsUnsupported': '请先更新那台设备上的 Cindy，才能管理它的项目。',
   'captcha.title': '安全验证',
   'captcha.cancel': '取消',

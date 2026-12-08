@@ -920,6 +920,7 @@ const ja: MessageCatalog = {
   'runtime.errWorkdirNotFound': 'リモートプロジェクトのディレクトリが見つかりません。選び直してください。',
   'runtime.errWorkdirNotDirectory': 'リモートプロジェクトのパスはディレクトリではありません。プロジェクトディレクトリを選び直してください。',
   'runtime.errWorkdirUnavailable': 'リモートプロジェクトのディレクトリにアクセスできません。ネットワークドライブを再接続してから、もう一度お試しください。',
+  'runtime.errSendUnconfirmed': 'メッセージが送信されたか確認できませんでした。再送する前に会話を確認してください。',
   'runtime.errProjectSettingsUnsupported': 'そのデバイスの Cindy を更新すると、プロジェクトを管理できます。',
   'captcha.title': 'セキュリティ認証',
   'captcha.cancel': 'キャンセル',

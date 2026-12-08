@@ -920,6 +920,7 @@ const ptBR: MessageCatalog = {
   'runtime.errWorkdirNotFound': 'O diretório do projeto remoto não existe mais. Escolha-o novamente.',
   'runtime.errWorkdirNotDirectory': 'O caminho do projeto remoto não é uma pasta. Escolha um diretório de projeto.',
   'runtime.errWorkdirUnavailable': 'O diretório do projeto remoto está indisponível. Reconecte a unidade de rede e tente novamente.',
+  'runtime.errSendUnconfirmed': 'Não foi possível confirmar se a mensagem foi enviada. Confira a conversa antes de enviar de novo.',
   'runtime.errProjectSettingsUnsupported': 'Atualize o Cindy nesse dispositivo para gerenciar os projetos dele.',
   'captcha.title': 'Verificação de segurança',
   'captcha.cancel': 'Cancelar',

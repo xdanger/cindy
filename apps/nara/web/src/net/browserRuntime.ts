@@ -8385,7 +8385,7 @@ export class BrowserNaraRuntime {
             (lookupErr as { code?: unknown } | null)?.code === 'NOT_FOUND' ||
             /\bNOT_FOUND\b/.test(lookupErr instanceof Error ? lookupErr.message : String(lookupErr));
           if (!notFound) {
-            throw Object.assign(new Error('Send could not be confirmed'), {
+            throw Object.assign(new Error(translateRuntime('runtime.errSendUnconfirmed')), {
               code: 'DELIVERY_UNCONFIRMED',
               uncertainDelivery: true,
             });
@@ -8395,7 +8395,7 @@ export class BrowserNaraRuntime {
         if (inHistory || this.isQueuedInLiveState(threadId, queued.clientId)) {
           return this.liveThreads.getSnapshot(threadId)?.inputProjection ?? null;
         }
-        throw Object.assign(new Error('Input kept as unsent'), {
+        throw Object.assign(new Error(translateRuntime('thread.unsentLabel')), {
           code: INPUT_RETAINED_UNSENT_ERROR_CODE,
           uncertainDelivery: false,
         });
@@ -8416,7 +8416,7 @@ export class BrowserNaraRuntime {
           queued.clientId,
         );
         if (delivery === 'retained') {
-          throw Object.assign(new Error('Input kept as unsent'), {
+          throw Object.assign(new Error(translateRuntime('thread.unsentLabel')), {
             code: INPUT_RETAINED_UNSENT_ERROR_CODE,
             uncertainDelivery: false,
           });

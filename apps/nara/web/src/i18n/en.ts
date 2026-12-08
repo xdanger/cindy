@@ -857,6 +857,7 @@ export const en = {
   'runtime.errWorkdirNotFound': 'The remote project directory does not exist. Choose it again.',
   'runtime.errWorkdirNotDirectory': 'The remote project path is not a folder. Choose a project directory.',
   'runtime.errWorkdirUnavailable': 'The remote project directory is unavailable. Reconnect the network drive and try again.',
+  'runtime.errSendUnconfirmed': "Couldn't confirm the message was sent. Check the conversation before sending again.",
   'runtime.errProjectSettingsUnsupported': 'Update Cindy on that device to manage its projects.',
   'captcha.title': 'Security verification',
   'captcha.cancel': 'Cancel',

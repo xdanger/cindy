@@ -920,6 +920,7 @@ const fr: MessageCatalog = {
   'runtime.errWorkdirNotFound': 'Le répertoire du projet distant n\'existe plus. Choisissez-le à nouveau.',
   'runtime.errWorkdirNotDirectory': 'Le chemin du projet distant n\'est pas un dossier. Choisissez un répertoire de projet.',
   'runtime.errWorkdirUnavailable': 'Le répertoire du projet distant est indisponible. Reconnectez le lecteur réseau et réessayez.',
+  'runtime.errSendUnconfirmed': "Impossible de confirmer l'envoi du message. Vérifiez la conversation avant de le renvoyer.",
   'runtime.errProjectSettingsUnsupported': 'Mettez à jour Cindy sur cet appareil pour gérer ses projets.',
   'captcha.title': 'Vérification de sécurité',
   'captcha.cancel': 'Annuler',
