@@ -988,6 +988,18 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
 
     renderModal({ threads: [] });
     await flushMicrotasks();
+    act(() => {
+      newThreadDraftStore.updateDraft('acct-dir-mem', {
+        prompt: 'draft typed before discovery',
+        executorId: 'dev-mac',
+        modelSelection: {
+          itemId: 'remote:peer:anthropic:claude-opus-5-5',
+          harness: 'claude-code',
+          effort: 'medium',
+          speed: false,
+        },
+      });
+    });
 
     metaByDevice.set('dev-mac', {
       ...localOnly,
@@ -1007,6 +1019,54 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
 
     expect(modelPillText()).toContain('GPT-6.2 Astra');
     expect(modelPillText()).not.toContain('Claude Opus 5.5');
+    expect(newThreadDraftStore.getDraft('acct-dir-mem').modelSelection?.itemId).not.toBe(
+      'remote:peer:anthropic:claude-opus-5-5',
+    );
+  });
+
+  it('does not carry another computer copy of a signed-out login into a directory with no model of its own', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    metaByDevice.set('dev-mac', {
+      ...full,
+      providers: [
+        {
+          ...(full.providers[0] as Record<string, unknown>),
+          connected: false,
+          subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+        },
+        full.providers[1]!,
+      ],
+      remoteCatalogs: [
+        {
+          deviceId: 'peer',
+          deviceName: 'Peer',
+          providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+          pluginEngines: [],
+        },
+      ],
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastModelByDir: {
+        '/workspace/repo-a': {
+          itemId: 'remote:peer:anthropic:claude-opus-5-5',
+          harness: 'claude-code',
+          effort: 'medium',
+          speed: false,
+        },
+      },
+      updatedAt: 1000,
+    });
+
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(newThreadDraftStore.getDraft('acct-dir-mem')?.modelSelection?.itemId).not.toBe(
+      'remote:peer:anthropic:claude-opus-5-5',
+    );
   });
 
   it('re-matches directory thread history when threads arrive after catalog and resets model when a synced draft switches directory without modelSelection', async () => {

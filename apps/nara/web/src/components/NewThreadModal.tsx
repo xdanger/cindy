@@ -823,6 +823,7 @@ export function NewThreadModal({
       setRunnerMeta(meta);
       const nextCatalog = buildModelPickerCatalog(meta);
       let nextSelection: ModelSelectionState | null;
+      const rejectedItemIds = new Set<string>();
       const source = selectionSourceRef.current;
       if (source === 'explicit' || source === 'dir-saved') {
         const desired = desiredSelectionRef.current;
@@ -857,6 +858,9 @@ export function NewThreadModal({
               allowFallback: false,
             });
           } else {
+            if ((source === 'dir-thread' || source === 'fallback') && desiredSelectionRef.current) {
+              rejectedItemIds.add(desiredSelectionRef.current.itemId);
+            }
             const savedExecutorFallback = readSavedExecutorFallbackModelSelection(
               accountScope,
               targetExecutorId,
@@ -865,6 +869,9 @@ export function NewThreadModal({
               savedExecutorFallback && !usesUnavailableSourceCopy(savedExecutorFallback, nextCatalog)
                 ? savedExecutorFallback
                 : null;
+            if (savedExecutorFallback && !executorFallback) {
+              rejectedItemIds.add(savedExecutorFallback.itemId);
+            }
             // Only auto-pick a default model when the user has no saved/explicit route yet.
             // Once a live draft acquires a usable default route, pin it in memory (without writing
             // to storage) so later background/remote discovery adds choices without changing
@@ -884,6 +891,34 @@ export function NewThreadModal({
       }
       modelSelectionRef.current = nextSelection;
       setModelSelection(nextSelection);
+      const draftOnTarget = (draftExecutorIdRef.current || targetExecutorId) === targetExecutorId;
+      if (
+        draftOnTarget &&
+        draftModelSelectionRef.current &&
+        rejectedItemIds.has(draftModelSelectionRef.current.itemId)
+      ) {
+        draftModelSelectionRef.current = nextSelection;
+      }
+      if (
+        rejectedItemIds.size > 0 &&
+        accountScope &&
+        !suppressDraftSyncRef.current &&
+        !isProjectLaunchRef.current &&
+        !preserveGlobalDraftDuringRestoreRef.current
+      ) {
+        const draft = newThreadDraftStore.getDraft(accountScope);
+        if (
+          draft.executorId === targetExecutorId &&
+          draft.modelSelection &&
+          rejectedItemIds.has(draft.modelSelection.itemId)
+        ) {
+          newThreadDraftStore.updateDraft(
+            accountScope,
+            { modelSelection: nextSelection },
+            { immediatePersist: true },
+          );
+        }
+      }
       if (nextCatalog.allItems.length === 0 && meta.providersLoadError) {
         setRosterLoadError(t('newThread.errLoadRoster', { error: meta.providersLoadError }));
       } else if (opts.isLive) {
@@ -2945,6 +2980,14 @@ export function NewThreadModal({
                       modelSelectionRef.current = threadMatch;
                       setModelSelection(threadMatch);
                     } else {
+                      const carried = modelSelectionRef.current;
+                      if (carried && usesUnavailableSourceCopy(carried, catalog)) {
+                        const replacement = reconcileModelSelection(null, catalog);
+                        draftModelSelectionRef.current = replacement;
+                        nextModel = replacement;
+                        modelSelectionRef.current = replacement;
+                        setModelSelection(replacement);
+                      }
                       desiredSelectionRef.current = modelSelectionRef.current;
                       selectionSourceRef.current = 'fallback';
                     }
