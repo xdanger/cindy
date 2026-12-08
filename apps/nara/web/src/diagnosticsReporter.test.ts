@@ -745,4 +745,146 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
     expect(reporter.getStatus().pendingCount).toBe(3);
     reporter.dispose();
   });
+
+  it('records securitypolicyviolation directives without leaking blocked URI query strings', () => {
+    const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    globalThis.window = {
+      location: { pathname: '/status' },
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window & typeof globalThis;
+    globalThis.document = {
+      visibilityState: 'visible',
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+        docListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Document;
+
+    try {
+      const storage = createMemoryStorage();
+      const reporter = new DiagnosticsReporter({
+        storage,
+        now: () => 1_700_000_000_000,
+        getOnline: () => false,
+      });
+      reporter.setEnabled(true);
+      const cleanup = reporter.installGlobalListeners();
+      for (const fn of docListeners.get('securitypolicyviolation') ?? []) {
+        fn({
+          effectiveDirective: 'connect-src',
+          violatedDirective: 'connect-src',
+          disposition: 'report',
+          blockedURI: 'https://localhost/proxy/diagnostics',
+        });
+        fn({
+          effectiveDirective: 'script-src',
+          violatedDirective: 'script-src',
+          disposition: 'enforce',
+          blockedURI: 'https://localhost/proxy/diagnostics',
+        });
+        fn({
+          effectiveDirective: 'connect-src',
+          violatedDirective: 'connect-src',
+          disposition: 'enforce',
+          blockedURI: 'https://evil.example/secret?token=abc',
+        });
+      }
+      expect(reporter.getStatus().pendingCount).toBe(2);
+      let storedKey: string | null = null;
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i);
+        if (key && key.startsWith(DIAGNOSTICS_QUEUE_PREFIX)) {
+          storedKey = key;
+          break;
+        }
+      }
+      expect(storedKey).toBeTruthy();
+      const rawStored = storage.getItem(storedKey!) ?? '';
+      expect(rawStored).not.toContain('evil.example');
+      expect(rawStored).not.toContain('token=abc');
+      const persisted = JSON.parse(rawStored) as {
+        entries: Array<{ event: { code?: string; meta?: Record<string, unknown> } }>;
+      };
+      expect(persisted.entries).toHaveLength(2);
+      expect(persisted.entries[0]?.event.meta).toEqual({
+        directive: 'script-src',
+        disposition: 'enforce',
+      });
+      expect(persisted.entries[1]?.event.code).toBe('CSP_VIOLATION');
+      expect(persisted.entries[1]?.event.meta).toEqual({
+        directive: 'connect-src',
+        disposition: 'enforce',
+      });
+      cleanup();
+      expect(docListeners.get('securitypolicyviolation')?.size ?? 0).toBe(0);
+      reporter.dispose();
+    } finally {
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+    }
+  });
+
+  it('does not coalesce events that differ in service, close code, disposition, or region metadata', () => {
+    const storage = createMemoryStorage();
+    const reporter = new DiagnosticsReporter({
+      storage,
+      now: () => 1_700_000_000_000,
+      getOnline: () => false,
+    });
+    reporter.setEnabled(true);
+    reporter.record({
+      ts: 1_000,
+      level: 'warn',
+      category: 'transport-issue',
+      code: 'WS_TICKET_503',
+      message: 'WebSocket ticket request failed (503)',
+      meta: { service: 'agent-net', status: 503 },
+    });
+    reporter.record({
+      ts: 2_000,
+      level: 'warn',
+      category: 'transport-issue',
+      code: 'WS_TICKET_503',
+      message: 'WebSocket ticket request failed (503)',
+      meta: { service: 'device-link', status: 503 },
+    });
+    reporter.record({
+      ts: 3_000,
+      level: 'warn',
+      category: 'transport-issue',
+      code: 'WS_TICKET_503',
+      message: 'WebSocket ticket request failed (503)',
+      meta: { service: 'device-link', status: 503 },
+    });
+    reporter.record({
+      ts: 4_000,
+      level: 'warn',
+      category: 'sync-error',
+      code: 'DRAFT_WS_CLOSED',
+      message: 'Draft sync WebSocket closed unexpectedly',
+      meta: { code: 1006, wasOpen: true },
+    });
+    reporter.record({
+      ts: 5_000,
+      level: 'warn',
+      category: 'sync-error',
+      code: 'DRAFT_WS_CLOSED',
+      message: 'Draft sync WebSocket closed unexpectedly',
+      meta: { code: 1006, wasOpen: false },
+    });
+    expect(reporter.getStatus().pendingCount).toBe(4);
+    reporter.dispose();
+  });
 });

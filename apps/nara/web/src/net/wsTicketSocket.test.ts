@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { diagnosticsReporter } from '../diagnosticsReporter';
 import {
   AGENT_NET_WS_TICKET_TIMEOUT_MS,
   createProxiedBinarySocket,
@@ -216,5 +217,69 @@ describe('wsTicketSocket weak-network timeouts and abort cleanup', () => {
     expect((err as Error).message).toBe('WS_TICKET_TIMEOUT');
     expect(beforeOpen).not.toHaveBeenCalled();
     expect(wsCtor).not.toHaveBeenCalled();
+  });
+
+  it('records WS_TICKET_INVALID on malformed JSON or missing ticketId and WS_TICKET_NETWORK_ERROR on body read failure', async () => {
+    const recordSpy = vi.spyOn(diagnosticsReporter, 'record');
+    const wsCtor = vi.fn().mockImplementation(() => ({ close: vi.fn() }));
+    vi.stubGlobal('WebSocket', wsCtor);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ ok: true }),
+      } as unknown as Response),
+    );
+    await openProxiedDeviceLinkWebSocket('wss://runcindy.com/proxy/cn/device-link/ws', {
+      authorization: 'Bearer test-token',
+    });
+    expect(recordSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 'WS_TICKET_INVALID',
+        meta: { service: 'device-link' },
+      }),
+    );
+
+    recordSpy.mockClear();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.reject(new SyntaxError('Unexpected token <')),
+      } as unknown as Response),
+    );
+    await openProxiedDeviceLinkWebSocket('wss://runcindy.com/proxy/cn/device-link/ws', {
+      authorization: 'Bearer test-token',
+    });
+    expect(recordSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 'WS_TICKET_INVALID',
+        meta: { service: 'device-link' },
+      }),
+    );
+
+    recordSpy.mockClear();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.reject(new TypeError('network stream closed')),
+      } as unknown as Response),
+    );
+    await expect(
+      openProxiedDeviceLinkWebSocket('wss://runcindy.com/proxy/cn/device-link/ws', {
+        authorization: 'Bearer test-token',
+      }),
+    ).rejects.toThrow('network stream closed');
+    expect(recordSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 'WS_TICKET_NETWORK_ERROR',
+        meta: { service: 'device-link' },
+      }),
+    );
   });
 });

@@ -793,6 +793,12 @@ export class DiagnosticsReporter {
       last.runnerId === runnerId &&
       last.meta?.tabRole === meta?.tabRole &&
       last.meta?.leaderBuildVersion === meta?.leaderBuildVersion &&
+      last.meta?.service === meta?.service &&
+      last.meta?.code === meta?.code &&
+      last.meta?.disposition === meta?.disposition &&
+      last.meta?.region === meta?.region &&
+      last.meta?.action === meta?.action &&
+      last.meta?.wasOpen === meta?.wasOpen &&
       ts - last.ts >= 0 &&
       ts - last.ts <= DEDUPE_WINDOW_MS
     ) {
@@ -1164,6 +1170,43 @@ export class DiagnosticsReporter {
       }
     };
 
+    const onSecurityPolicyViolation = (event: SecurityPolicyViolationEvent) => {
+      const directive =
+        typeof event.effectiveDirective === 'string' && event.effectiveDirective
+          ? event.effectiveDirective
+          : typeof event.violatedDirective === 'string'
+            ? event.violatedDirective
+            : 'unknown';
+      if (directive === 'connect-src' && typeof event.blockedURI === 'string' && event.blockedURI) {
+        try {
+          const baseUri =
+            (typeof document !== 'undefined' && document.baseURI) ||
+            (typeof window !== 'undefined' && window.location?.href) ||
+            (typeof window !== 'undefined' && window.location?.origin) ||
+            'https://localhost/';
+          const blockedUrl = new URL(event.blockedURI, baseUri);
+          const endpointUrl = new URL(this.endpoint, baseUri);
+          if (blockedUrl.origin === endpointUrl.origin && blockedUrl.pathname === endpointUrl.pathname) {
+            return;
+          }
+        } catch {
+          if (event.blockedURI === this.endpoint) return;
+        }
+      }
+      const disposition =
+        typeof event.disposition === 'string' && event.disposition ? event.disposition : 'enforce';
+      this.record({
+        level: 'warn',
+        category: 'runtime-error',
+        code: 'CSP_VIOLATION',
+        message: `CSP violation: ${directive}`,
+        meta: {
+          directive,
+          disposition,
+        },
+      });
+    };
+
     window.addEventListener('error', onError);
     window.addEventListener('unhandledrejection', onRejection);
     window.addEventListener('pagehide', onPageHide);
@@ -1172,6 +1215,7 @@ export class DiagnosticsReporter {
     window.addEventListener('storage', onStorage);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange);
+      document.addEventListener('securitypolicyviolation', onSecurityPolicyViolation);
     }
 
     this.ensurePeriodicTimer();
@@ -1185,6 +1229,7 @@ export class DiagnosticsReporter {
       window.removeEventListener('storage', onStorage);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
+        document.removeEventListener('securitypolicyviolation', onSecurityPolicyViolation);
       }
       this.clearDebounceTimer();
       this.clearPeriodicTimer();

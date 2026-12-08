@@ -4,6 +4,7 @@
  */
 import type { BinarySocket } from '@cindy/agent-net/portable';
 import type { WsLike } from '@cindy/device-link';
+import { diagnosticsReporter } from '../diagnosticsReporter';
 
 /**
  * HTTP timeout for Device Link `/proxy/ws-ticket` minting (`DeviceLinkClient` arms its WebSocket
@@ -44,6 +45,7 @@ async function plantWsTicket(
       controller.abort();
     }, timeoutMs);
   }
+  let recordedHttpFailure = false;
   try {
     const res = await fetch('/proxy/ws-ticket', {
       method: 'POST',
@@ -53,23 +55,64 @@ async function plantWsTicket(
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (!res.ok) {
+      recordedHttpFailure = true;
+      diagnosticsReporter.record({
+        level: 'warn',
+        category: 'transport-issue',
+        code: `WS_TICKET_${res.status}`,
+        message: `WebSocket ticket request failed (${res.status})`,
+        meta: { service, status: res.status },
+      });
       throw new Error(`WS_TICKET_${res.status}`);
     }
     try {
       const data = (await res.json()) as { ticketId?: unknown };
-      return typeof data?.ticketId === 'string' && data.ticketId ? data.ticketId : null;
-    } catch (jsonError) {
-      if (timedOut || external?.aborted || controller?.signal.aborted) {
-        throw jsonError;
+      if (typeof data?.ticketId === 'string' && data.ticketId) {
+        return data.ticketId;
       }
+      diagnosticsReporter.record({
+        level: 'warn',
+        category: 'transport-issue',
+        code: 'WS_TICKET_INVALID',
+        message: 'WebSocket ticket response was invalid',
+        meta: { service },
+      });
       return null;
+    } catch (jsonError) {
+      if (jsonError instanceof SyntaxError && !timedOut && !external?.aborted && !controller?.signal.aborted) {
+        diagnosticsReporter.record({
+          level: 'warn',
+          category: 'transport-issue',
+          code: 'WS_TICKET_INVALID',
+          message: 'WebSocket ticket response was invalid',
+          meta: { service },
+        });
+        return null;
+      }
+      throw jsonError;
     }
   } catch (error) {
     if (timedOut) {
+      diagnosticsReporter.record({
+        level: 'warn',
+        category: 'transport-issue',
+        code: 'WS_TICKET_TIMEOUT',
+        message: 'WebSocket ticket request timed out',
+        meta: { service, timeoutMs },
+      });
       throw new Error('WS_TICKET_TIMEOUT');
     }
     if (external?.aborted) {
       throw new Error('WS_TICKET_ABORTED');
+    }
+    if (!recordedHttpFailure) {
+      diagnosticsReporter.record({
+        level: 'warn',
+        category: 'transport-issue',
+        code: 'WS_TICKET_NETWORK_ERROR',
+        message: 'WebSocket ticket request rejected by network',
+        meta: { service },
+      });
     }
     throw error;
   } finally {

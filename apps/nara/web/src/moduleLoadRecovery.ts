@@ -4,6 +4,7 @@
  * Thin Shell UI hot-swap before falling back to a full page reload).
  */
 import { getNaraBootConfig, isSafeUiBundleManifest, type NaraShellHost } from './shellHost';
+import { diagnosticsReporter } from './diagnosticsReporter';
 import {
   extractAssetUrlsFromHtml,
   fetchVersionManifest,
@@ -276,6 +277,13 @@ export function installModuleLoadRecovery(
     if (disposed || reloadTimer !== null) return;
     if (!isOnline()) {
       waitingForOnline = true;
+      diagnosticsReporter.record({
+        level: 'warn',
+        category: 'runtime-error',
+        code: 'MODULE_LOAD_RECOVERY',
+        message: 'Deferred stale chunk recovery until network is back online',
+        meta: { action: 'wait-online' },
+      });
       return;
     }
     const delayMs = nextModuleLoadReloadDelayMs(storage, now());
@@ -283,6 +291,13 @@ export function installModuleLoadRecovery(
       reloadTimer = null;
       executeReload();
     }, delayMs);
+    diagnosticsReporter.record({
+      level: 'warn',
+      category: 'runtime-error',
+      code: 'MODULE_LOAD_RECOVERY',
+      message: 'Scheduled fallback reload after module load failure',
+      meta: { action: 'fallback-reload' },
+    });
   };
 
   const attemptRecovery = async (): Promise<void> => {
@@ -295,6 +310,13 @@ export function installModuleLoadRecovery(
     // Instead, check `/version.json` and, if a newer deploy is live, surface the standard update
     // notice non-disruptively via the observed version bus.
     if (uiAlreadyMounted) {
+      diagnosticsReporter.record({
+        level: 'warn',
+        category: 'runtime-error',
+        code: 'MODULE_LOAD_RECOVERY',
+        message: 'Skipped reload after module load failure because UI is mounted',
+        meta: { action: 'mounted-skip' },
+      });
       if (!isOnline() || !host || !host.runtimeVersion || host.runtimeVersion === 'dev') {
         return;
       }
@@ -313,13 +335,31 @@ export function installModuleLoadRecovery(
     // Boot-time failure (no UI mounted yet): recover automatically via zero-disconnect UI swap
     // when runtimeVersion matches, or fall back to backed-off reload (3s -> 10s -> 30s).
     if (!isOnline()) {
+      diagnosticsReporter.record({
+        level: 'warn',
+        category: 'runtime-error',
+        code: 'MODULE_LOAD_RECOVERY',
+        message: 'Deferred stale chunk recovery until network is back online',
+        meta: { action: 'wait-online' },
+      });
       waitingForOnline = true;
       return;
     }
+    const fromUiVersion = host?.currentUiVersion ?? null;
     try {
       const swapped = await swapToLiveUiBundle(host, { fetchImpl, isCancelled: () => disposed });
       if (disposed) return;
       if (swapped) {
+        diagnosticsReporter.record({
+          level: 'warn',
+          category: 'runtime-error',
+          code: 'MODULE_LOAD_RECOVERY',
+          message: 'Recovered from module load failure via live UI bundle swap',
+          meta: {
+            action: 'bundle-swap',
+            ...(fromUiVersion ? { fromUiVersion } : {}),
+          },
+        });
         clearScheduledReload();
         waitingForOnline = false;
         return;
