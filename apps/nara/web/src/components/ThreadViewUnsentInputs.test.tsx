@@ -766,4 +766,14 @@ describe('ThreadView unsent inputs', () => {
       container.querySelector<HTMLButtonElement>('[data-unsent-client-id="u-2"] button[aria-label="Delete"]')!.disabled,
     ).toBe(true);
   });
+
+  it('disables unsent actions while another tab is saving a retry', async () => {
+    renderView({
+      onMutateUnsentInput: vi.fn(async () => undefined),
+      inputProjection: projection({ queueInteractionLocks: ['unsent-retry:gen-other'] }),
+    });
+    await flushMicrotasks();
+    expect(button('Retry')!.disabled).toBe(true);
+    expect(button('Delete')!.disabled).toBe(true);
+  });
 });

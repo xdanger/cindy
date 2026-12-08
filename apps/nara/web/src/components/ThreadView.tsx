@@ -3870,6 +3870,9 @@ export function ThreadView({
     if (
       !onMutateUnsentInput ||
       !activeThread.executorOnline ||
+      inputProjectionRef.current?.queueInteractionLocks?.some((lock) =>
+        lock.startsWith('unsent-retry:'),
+      ) ||
       (mutation.action === 'retry' &&
         (aborting ||
           switchingModel ||
@@ -4831,7 +4834,10 @@ export function ThreadView({
     const pending = unsentActions[activeThread.id] ?? null;
     const busyAction =
       pending?.clientId === clientId && pending.generation === entry.generation ? pending.action : null;
-    const disabled = !activeThread.executorOnline || pending !== null;
+    const hostSavingRetry = Boolean(
+      inputProjection?.queueInteractionLocks?.some((lock) => lock.startsWith('unsent-retry:')),
+    );
+    const disabled = !activeThread.executorOnline || pending !== null || hostSavingRetry;
     const retryDisabled = disabled || aborting || switchingModel || switchingPermission;
     const mutate = (action: UnsentInputMutation['action']) =>
       void handleMutateUnsent({ action, clientId, generation: entry.generation });

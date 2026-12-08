@@ -9473,9 +9473,11 @@ export function App() {
                   throw err;
                 }
                 applyInputProjection(targetId, proj);
-                if (proj && !proj.unsentInputs?.some((entry) => entry.item.clientId === mutation.clientId)) {
-                  retryTracking?.confirm();
-                } else {
+                unsentRetryTracker.settle(targetId, proj, (clientId) =>
+                  activeThreadIdRef.current === targetId &&
+                  messagesRef.current.some((m) => Boolean(m.id) && m.clientId === clientId),
+                );
+                if (!proj || proj.unsentInputs?.some((entry) => entry.item.clientId === mutation.clientId)) {
                   retryTracking?.cancel();
                 }
               }}

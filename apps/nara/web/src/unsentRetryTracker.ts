@@ -28,19 +28,13 @@ export function createUnsentRetryTracker() {
       threadId: string,
       retry: RetryTarget,
       onConfirmed: () => void,
-    ): { cancel: () => void; confirm: () => void } {
+    ): { cancel: () => void } {
       const key = `${threadId}\u0000${retry.clientId}`;
       const entry = { threadId, ...retry, onConfirmed };
       retries.set(key, entry);
-      const release = () => {
-        if (retries.get(key) !== entry) return false;
-        retries.delete(key);
-        return true;
-      };
       return {
-        cancel: () => void release(),
-        confirm: () => {
-          if (release()) onConfirmed();
+        cancel: () => {
+          if (retries.get(key) === entry) retries.delete(key);
         },
       };
     },
@@ -51,9 +45,17 @@ export function createUnsentRetryTracker() {
     ): void {
       for (const [key, retry] of retries) {
         if (retry.threadId !== threadId) continue;
-        if (!isUnsentRetryConfirmed(projection, retry, inHistory(retry.clientId))) continue;
-        retries.delete(key);
-        retry.onConfirmed();
+        const delivered = inHistory(retry.clientId);
+        if (isUnsentRetryConfirmed(projection, retry, delivered)) {
+          retries.delete(key);
+          retry.onConfirmed();
+        } else if (
+          projection?.unsentInputs?.some(
+            (entry) => entry.item.clientId === retry.clientId && entry.generation !== retry.generation,
+          )
+        ) {
+          retries.delete(key);
+        }
       }
     },
   };

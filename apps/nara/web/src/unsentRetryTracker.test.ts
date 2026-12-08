@@ -49,7 +49,6 @@ describe('createUnsentRetryTracker', () => {
     const firstAttempt = tracker.begin('t-1', retry, first);
     tracker.begin('t-1', retry, second);
     firstAttempt.cancel();
-    firstAttempt.confirm();
     const other = vi.fn();
     tracker.begin('t-2', retry, other).cancel();
     tracker.settle('t-2', { pendingQueue: [{ clientId: 'u-1', text: 'lost' }] }, () => false);
@@ -57,6 +56,15 @@ describe('createUnsentRetryTracker', () => {
     tracker.settle('t-1', { pendingQueue: [{ clientId: 'u-1', text: 'lost' }] }, () => false);
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('forgets an attempt once the input is unsent again under a newer generation', () => {
+    const tracker = createUnsentRetryTracker();
+    const onConfirmed = vi.fn();
+    tracker.begin('t-1', retry, onConfirmed);
+    tracker.settle('t-1', retained('gen-2'), () => false);
+    tracker.settle('t-1', { pendingQueue: [{ clientId: 'u-1', text: 'lost' }] }, () => false);
+    expect(onConfirmed).not.toHaveBeenCalled();
   });
 
   it('confirms from history when the retried input already ran', () => {
