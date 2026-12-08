@@ -5868,7 +5868,7 @@ export function ThreadView({
                   }
                   loading={loadingModelCatalog}
                   switching={switchingModel}
-                  disabled={!canSwitchModel || hideComposerForInteraction}
+                  disabled={!canSwitchModel}
                   disabledTitle={
                     isReviewThread
                       ? t('thread.modelSwitchLockedReview')
@@ -5878,7 +5878,6 @@ export function ThreadView({
                   }
                   homeDeviceName={activeThread.executorName || null}
                   currentSource={currentModelSource}
-                  contextKey={activeThread.id}
                   open={modelPickerOpen}
                   onOpenChange={(next) => {
                     setModelPickerOpen(next);

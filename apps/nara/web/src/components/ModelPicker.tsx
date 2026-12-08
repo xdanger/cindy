@@ -16,7 +16,6 @@ import {
   GOOGLE_GEMINI_MARK_PATH,
 } from '@cindy/maker-shared/branding';
 import { useI18n, type MessageKey } from '../i18n';
-import { lazyView } from '../lazyView';
 import {
   filterModelItems,
   listedModelCatalog,
@@ -42,11 +41,6 @@ const OPENAI_PATH =
 
 
 type ActiveSubmenu = 'harness' | 'effort' | 'speed' | null;
-
-const ModelAskBeforeUseModal = lazyView(
-  () => import('./ThreadActionModals'),
-  (mod) => mod.ModelAskBeforeUseModal,
-);
 
 export function ModelBrandIcon({
   kind,
@@ -254,7 +248,6 @@ export function ModelPicker({
   changeCue = null,
   homeDeviceName = null,
   currentSource = null,
-  contextKey = '',
   open: controlledOpen,
   onOpenChange,
   onSelect,
@@ -273,7 +266,6 @@ export function ModelPicker({
   changeCue?: ModelChangeCue | null;
   homeDeviceName?: string | null;
   currentSource?: ListedSourceCurrent | null;
-  contextKey?: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onSelect: (next: ModelSelectionState) => void;
@@ -352,13 +344,11 @@ export function ModelPicker({
   );
   const resolvedItem = resolved?.item ?? null;
   const lastSourceRef = useRef<{
-    contextKey: string;
     itemId: string;
     source: ListedSourceCurrent | null;
   } | null>(null);
   if (resolvedItem && selection) {
     lastSourceRef.current = {
-      contextKey,
       itemId: selection.itemId,
       source:
         resolvedItem.kind === 'builtin'
@@ -369,8 +359,7 @@ export function ModelPicker({
   const rememberedSource =
     !resolvedItem &&
     selection &&
-    lastSourceRef.current?.contextKey === contextKey &&
-    lastSourceRef.current.itemId === selection.itemId
+    lastSourceRef.current?.itemId === selection.itemId
       ? lastSourceRef.current.source
       : null;
   const fallbackSource = rememberedSource ?? currentSource;
@@ -392,18 +381,6 @@ export function ModelPicker({
       ),
     [catalog, currentProviderId, currentDeviceId],
   );
-  const [askItemId, setAskItemId] = useState<string | null>(null);
-  const askItem = askItemId
-    ? (listed.allItems.find(
-        (item) => item.id === askItemId && !item.offline && item.askBeforeUse,
-      ) ?? null)
-    : null;
-  useEffect(() => {
-    setAskItemId(null);
-  }, [contextKey]);
-  useEffect(() => {
-    if (askItemId && (!askItem || disabled)) setAskItemId(null);
-  }, [askItemId, askItem, disabled]);
 
   const hasModels = catalog.allItems.length > 0;
   const layoutDepsKey = `${showOtherModels ? 'other' : 'main'}:${resolved?.item.id ?? ''}:${String(resolved?.speed ?? false)}`;
@@ -505,11 +482,6 @@ export function ModelPicker({
 
   const handleChooseModel = (item: ModelPickerItem) => {
     if (item.offline) return;
-    if (item.askBeforeUse && resolved?.item.id !== item.id) {
-      setAskItemId(item.id);
-      setOpen(false);
-      return;
-    }
     const shouldMoveFocus = showOtherModels || query.trim().length > 0 || document.activeElement === searchRef.current;
     commitSelection(selectionForItem(item));
     setPreviewItemId(item.id);
@@ -578,6 +550,13 @@ export function ModelPicker({
       : opts?.showSource || item.needsDisambiguation
         ? formatLocalizedDisambiguation(item, t) || item.sourceTag || item.description
         : item.description;
+    const unavailableNote =
+      item.askBeforeUse && homeDeviceName
+        ? t('modelPicker.unavailableOn', {
+            provider: item.askBeforeUse.providerName,
+            device: homeDeviceName,
+          })
+        : null;
     return (
       <button
         key={item.id}
@@ -602,6 +581,9 @@ export function ModelPicker({
         <span className="nara-model-row-body">
           <span className="nara-model-row-title">{item.displayName}</span>
           {secondary && <span className="nara-model-row-desc">{secondary}</span>}
+          {unavailableNote && (
+            <span className="nara-model-row-desc is-wrapping">{unavailableNote}</span>
+          )}
         </span>
         <span className="nara-model-row-trailing">
           {item.offline && (
@@ -1220,17 +1202,6 @@ export function ModelPicker({
             <div className="nara-model-right">{renderDetailCard()}</div>
           </div>
         </div>
-      )}
-      {askItem && (
-        <ModelAskBeforeUseModal
-          item={askItem}
-          homeDeviceName={homeDeviceName}
-          onAnswer={(accepted) => {
-            setAskItemId(null);
-            if (accepted && !disabled) commitSelection(selectionForItem(askItem));
-            window.requestAnimationFrame(() => triggerRef.current?.focus());
-          }}
-        />
       )}
     </div>
   );

@@ -480,10 +480,7 @@ const zhCN: MessageCatalog = {
   'modelPicker.harness.plugin': '插件',
   'modelPicker.permission.default': '默认权限',
   'modelPicker.permission.fullAccess': '完全访问',
-  'modelPicker.askBeforeUse.title': '改用「{device}」上的 {provider}？',
-  'modelPicker.askBeforeUse.unavailable': '「{device}」上的 {provider} 现在用不了。',
-  'modelPicker.askBeforeUse.confirm': '改用',
-  'modelPicker.askBeforeUse.cancel': '保持不变',
+  'modelPicker.unavailableOn': '「{device}」上的 {provider} 现在用不了。',
 
   // Status Page
   'status.kicker': '状态',

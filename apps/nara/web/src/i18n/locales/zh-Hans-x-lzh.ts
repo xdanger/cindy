@@ -539,10 +539,7 @@ const zhHansLzh: MessageCatalog = {
   'modelPicker.harness.plugin': '法器',
   'modelPicker.permission.default': '常例权柄',
   'modelPicker.permission.fullAccess': '完全访问',
-  'modelPicker.askBeforeUse.title': '改用「{device}」之 {provider} 乎？',
-  'modelPicker.askBeforeUse.unavailable': '「{device}」之 {provider} 今不可用。',
-  'modelPicker.askBeforeUse.confirm': '改用',
-  'modelPicker.askBeforeUse.cancel': '一仍其旧',
+  'modelPicker.unavailableOn': '「{device}」之 {provider} 今不可用。',
 
   // Status Page
   'status.kicker': '机况',

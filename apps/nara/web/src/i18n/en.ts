@@ -478,10 +478,7 @@ export const en = {
   'modelPicker.harness.plugin': 'Plugin',
   'modelPicker.permission.default': 'Default permissions',
   'modelPicker.permission.fullAccess': 'Full access',
-  'modelPicker.askBeforeUse.title': 'Use {provider} on “{device}”?',
-  'modelPicker.askBeforeUse.unavailable': '{provider} on “{device}” isn’t available right now.',
-  'modelPicker.askBeforeUse.confirm': 'Use it',
-  'modelPicker.askBeforeUse.cancel': 'Keep as is',
+  'modelPicker.unavailableOn': '{provider} on “{device}” isn’t available right now.',
 
   // Status Page
   'status.kicker': 'Status',

@@ -539,10 +539,7 @@ const ptBR: MessageCatalog = {
   'modelPicker.harness.plugin': 'Plugin',
   'modelPicker.permission.default': 'Permissões padrão',
   'modelPicker.permission.fullAccess': 'Acesso total',
-  'modelPicker.askBeforeUse.title': 'Usar {provider} em “{device}”?',
-  'modelPicker.askBeforeUse.unavailable': '{provider} em “{device}” não está disponível agora.',
-  'modelPicker.askBeforeUse.confirm': 'Usar',
-  'modelPicker.askBeforeUse.cancel': 'Manter como está',
+  'modelPicker.unavailableOn': '{provider} em “{device}” não está disponível agora.',
 
   // Status Page
   'status.kicker': 'Status',

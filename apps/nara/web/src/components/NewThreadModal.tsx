@@ -2995,7 +2995,6 @@ export function NewThreadModal({
               disabled={!executorId}
               changeCue={modelChangeCue}
               homeDeviceName={selectedRunner?.name || null}
-              contextKey={`${executorId}\n${normalizeWorkingDirPrefKey(workingDir)}`}
               open={openPicker === 'model'}
               onOpenChange={(next) => setOpenPicker(next ? 'model' : null)}
               onSelect={handleSelectModel}

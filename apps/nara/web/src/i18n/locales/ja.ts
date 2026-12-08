@@ -539,10 +539,7 @@ const ja: MessageCatalog = {
   'modelPicker.harness.plugin': 'プラグイン',
   'modelPicker.permission.default': '標準権限',
   'modelPicker.permission.fullAccess': 'フルアクセス',
-  'modelPicker.askBeforeUse.title': '「{device}」の {provider} を使いますか？',
-  'modelPicker.askBeforeUse.unavailable': '「{device}」の {provider} は現在使えません。',
-  'modelPicker.askBeforeUse.confirm': '使う',
-  'modelPicker.askBeforeUse.cancel': 'このままにする',
+  'modelPicker.unavailableOn': '「{device}」の {provider} は現在使えません。',
 
   // Status Page
   'status.kicker': 'ステータス',
