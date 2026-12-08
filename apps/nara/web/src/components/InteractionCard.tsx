@@ -101,20 +101,32 @@ function optionPreview(option: { preview?: unknown }): string | null {
   return typeof option.preview === 'string' && option.preview.trim() ? option.preview : null;
 }
 
-const PREVIEW_MARKDOWN_BLOCK_RE = /^ {0,3}(?:```|~~~|#{1,6}\s|[-*+]\s|\d+[.)]\s|>)/m;
-const PREVIEW_TABLE_DELIMITER_RE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/m;
-const PREVIEW_INLINE_MARKDOWN_RE = /\[[^\]\n]+\]\([^)\n]+\)|\*\*[^*\n]+\*\*|`[^`\n]+`/;
+const PREVIEW_MARKDOWN_BLOCK_RE = /^ {0,3}(?:```|~~~|#{1,6}\s|[-*+]\s|\d+[.)]\s|>)/;
+const PREVIEW_INLINE_MARKDOWN_RE = /\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|`[^`]+`/;
+const PREVIEW_ART_SCAN_MAX_LINES = 200;
+const PREVIEW_ART_SCAN_MAX_LINE_CHARS = 400;
+
+function isTableDelimiterRow(line: string): boolean {
+  return /^[|:\- ]+$/.test(line) && line.includes('-') && line.includes('|');
+}
 
 function isPreviewArt(preview: string): boolean {
-  if (!preview.includes('\n')) return false;
-  if (
-    PREVIEW_MARKDOWN_BLOCK_RE.test(preview) ||
-    PREVIEW_TABLE_DELIMITER_RE.test(preview) ||
-    PREVIEW_INLINE_MARKDOWN_RE.test(preview)
-  ) {
-    return false;
+  const lines = preview.split('\n');
+  if (lines.length < 2 || lines.length > PREVIEW_ART_SCAN_MAX_LINES) return false;
+  let art = false;
+  for (const line of lines) {
+    if (line.length > PREVIEW_ART_SCAN_MAX_LINE_CHARS) return false;
+    const trimmed = line.trim();
+    if (
+      PREVIEW_MARKDOWN_BLOCK_RE.test(line) ||
+      isTableDelimiterRow(trimmed) ||
+      PREVIEW_INLINE_MARKDOWN_RE.test(line)
+    ) {
+      return false;
+    }
+    if (/[\u2500-\u257f]/.test(line) || /^[+|].*[+|]$/.test(trimmed) || /^ {2,}\S/.test(line)) art = true;
   }
-  return /[\u2500-\u257f]/.test(preview) || /^\s*[+|].*[+|]\s*$/m.test(preview) || /^ {2,}\S/m.test(preview);
+  return art;
 }
 
 function formatByteSize(bytes: number): string {

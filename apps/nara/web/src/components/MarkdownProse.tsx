@@ -701,13 +701,18 @@ function isInternalQuestionRoute(href: string): boolean {
     lastSegment = rawLastSegment;
   }
   if (resolveInternalNaraLink(href) === null) return false;
-  return /[?#&](?:msg|tab)=/.test(href) || !/\.[a-z0-9]{1,10}$/i.test(lastSegment);
+  if (/[?#&](?:msg|tab|line|worker|archived)=/.test(href) || !/\.[a-z0-9]{1,10}$/i.test(lastSegment)) return true;
+  return categorizeAttachment(lastSegment) === 'file';
 }
 
 const QUESTION_WEB_LINK_RE = /^(?:https?:\/\/|\/\/[^/\\]|#|mailto:|tel:)/i;
 
 function isProseLookalike(text: string): boolean {
-  return /^v?\d+(?:\.\d+)+$/i.test(text) || /^[^\s/\\@]+@[^\s/\\@]+\.[a-z]{2,}$/i.test(text);
+  return (
+    /^v?\d+(?:\.\d+)+$/i.test(text) ||
+    /^[^\s/\\@]+@[^\s/\\@]+\.[a-z]{2,}$/i.test(text) ||
+    /[*?{}]|\[[^\]]*\]/.test(text)
+  );
 }
 
 function isQuestionReference(destination: string): boolean {
@@ -716,6 +721,18 @@ function isQuestionReference(destination: string): boolean {
 }
 
 const QUESTION_REFERENCE_SCAN_MAX_CHARS = 4_000;
+
+function routeSafeFileUrl(resolved: { fetchUrl: string; line?: number }): string {
+  let absPath = '';
+  try {
+    absPath = new URL(resolved.fetchUrl).searchParams.get('path') ?? '';
+  } catch {
+    absPath = '';
+  }
+  if (!absPath.startsWith('/')) return resolved.fetchUrl;
+  const fileUrl = `file://${absPath.split('/').map(encodeURIComponent).join('/')}`;
+  return resolved.line !== undefined ? `${fileUrl}:${resolved.line}` : fileUrl;
+}
 
 function questionLinkNode(
   key: string | undefined,
@@ -749,7 +766,7 @@ function questionLinkNode(
     !encoded &&
     (resolved.kind === 'desktop-file' || resolved.kind === 'desktop-image') &&
     resolveInternalNaraLink(destination) !== null;
-  const fileTarget = routeShadowed ? resolved.fetchUrl : destination;
+  const fileTarget = routeShadowed ? routeSafeFileUrl(resolved) : destination;
   return (
     <MarkdownReferenceLink key={key} href={fileTarget} mediaContext={mediaContext}>
       {label}
@@ -859,12 +876,16 @@ function InlineTextRun({ text, keyPrefix }: { text: string; keyPrefix: string })
 function InlineCodeRun({ text }: { text: string }) {
   const references = useContext(QuestionReferenceContext);
   const code = <code>{text}</code>;
-  const [head = '', ...rest] = text.trim().split(/\s+/);
+  if (references && /^https?:\/\//i.test(text) && isQuestionReference(text)) {
+    return <>{questionLinkNode(undefined, text, false, text, code, references.mediaContext)}</>;
+  }
+  const path = splitLocalLineSuffix(text).href;
+  const [head = '', ...rest] = path.trim().split(/\s+/);
   const commandLike =
     rest.length > 0 &&
     (!/^[A-Za-z]:[\\/]/.test(head) ||
       rest.some((token) => token.startsWith('-') || /^(?:\/|[A-Za-z]:[\\/])/.test(token)));
-  if (!references || commandLike || isProseLookalike(text) || !isQuestionReference(text)) return code;
+  if (!references || commandLike || isProseLookalike(path) || !isQuestionReference(path)) return code;
   return <>{questionLinkNode(undefined, text, false, text, code, references.mediaContext)}</>;
 }
 

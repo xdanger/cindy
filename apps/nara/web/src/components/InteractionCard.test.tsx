@@ -412,6 +412,8 @@ describe('InteractionCard and transcript history cards', () => {
               { label: 'Fence and art', preview: '┌──┐\n└──┘\n```ts\nconst a = 1;\n```' },
               { label: 'Tree', preview: 'repo\n├── src\n└── app.ts' },
               { label: 'Indented', preview: 'Header\n    left   right' },
+              { label: 'Single column', preview: '| Status |\n| --- |\n| Ready |' },
+              { label: 'Huge', preview: `|${' '.repeat(50_000)}\n|` },
               { label: 'Odd', preview: 42 },
             ],
           },
@@ -421,7 +423,9 @@ describe('InteractionCard and transcript history cards', () => {
     renderNode(<InteractionCard entry={entry} onResolve={onResolve} />);
 
     const previews = [...container.querySelectorAll('.nara-icard-option-preview')];
-    expect(previews).toHaveLength(8);
+    expect(previews).toHaveLength(10);
+    expect(previews[8]!.querySelector('table td')!.textContent).toBe('Ready');
+    expect(previews[9]!.querySelector('pre.nara-icard-option-preview-text')).toBeNull();
     expect(previews[3]!.querySelector('table a')!.getAttribute('href')).toBe('https://example.com/x');
     expect(previews[4]!.querySelector('pre')).toBeNull();
     expect(previews[4]!.querySelector('table td')!.textContent).toBe('├── src');
@@ -678,6 +682,30 @@ describe('InteractionCard and transcript history cards', () => {
       (deep.querySelector('button.nara-md-file-link') as HTMLButtonElement).click();
     });
     expect(onOpenSettingsLink).toHaveBeenCalledTimes(1);
+
+    onPreviewFile.mockClear();
+    const routed = render(
+      '[Worker](/threads/dev-mac/task.v2?worker=w1), [Archived](/threads/dev-mac/task.v2?archived=1), [Open task](/threads/dev-mac/task.v2), `https://example.com/spec?version=2`, /threads/project/report.html:12 and `src/**/*.ts`, `src/{a,b}.ts`, `docs/[id].md`, `src/app.ts#L42`',
+      { executorId: 'runner-1', executorOnline: true, workingDir: '/repo', onPreviewFile },
+    );
+    expect([...routed.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual([
+      '/threads/dev-mac/task.v2?worker=w1',
+      '/threads/dev-mac/task.v2?archived=1',
+      '/threads/dev-mac/task.v2',
+      'https://example.com/spec?version=2',
+    ]);
+    expect([...routed.querySelectorAll('code')].map((c) => c.textContent)).toEqual([
+      'src/**/*.ts',
+      'src/{a,b}.ts',
+      'docs/[id].md',
+    ]);
+    act(() => {
+      routed.querySelectorAll<HTMLButtonElement>('button.nara-md-file-link').forEach((b) => b.click());
+    });
+    expect(onPreviewFile.mock.calls.map(([target]) => [target.fileName, target.absDir, target.line])).toEqual([
+      ['report.html', '/threads/project', 12],
+      ['app.ts', '/repo/src', 42],
+    ]);
 
     const idn = render('看 https://例子。测试/path 吧');
     expect(idn.querySelector('a')!.getAttribute('href')).toBe('https://例子。测试/path');
