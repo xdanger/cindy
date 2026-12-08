@@ -56,6 +56,7 @@ import {
 import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 import { formatOrcaWorkerRowTitle, loadCollapsedOrcaLeads, saveCollapsedOrcaLeads } from '../orca';
+import { useSidebarScrollAnchor } from '../sidebarScrollAnchor';
 
 const TIME_RANGE_LABEL_KEYS: Record<TimeRangeFilter, MessageKey> = {
   all: 'threads.filter.time.all',
@@ -283,7 +284,9 @@ export function ThreadSidebar({
     }
   });
 
+  const scrollAnchorKeyRef = useRef<string | null>(null);
   const toggleGroupCollapsed = useCallback((groupKey: string) => {
+    scrollAnchorKeyRef.current = `g:${groupKey}`;
     setCollapsedGroups((prev) => {
       const next = new Set(prev);
       if (next.has(groupKey)) {
@@ -304,6 +307,7 @@ export function ThreadSidebar({
   // Workers slide in only under a Lead the user just opened, not on every list render.
   const [openedLeadId, setOpenedLeadId] = useState<string | null>(null);
   const toggleLeadCollapsed = useCallback((leadThreadId: string) => {
+    scrollAnchorKeyRef.current = `t:${leadThreadId}`;
     setCollapsedLeads((prev) => {
       const next = new Set(prev);
       if (next.has(leadThreadId)) {
@@ -482,6 +486,21 @@ export function ThreadSidebar({
     [unpinnedThreads, filters.groupByProject],
   );
 
+  const scrollLayoutKey = useMemo(() => {
+    const rowKeys = (list: UnifiedThread[]) =>
+      list.map((th) => `${th.id}(${(th.orcaWorkers ?? []).map((worker) => worker.id).join()})`).join();
+    return [
+      statusMode,
+      rowKeys(pinnedThreads),
+      filters.groupByProject
+        ? groupedThreads.map((group) => `${group.key}:${rowKeys(group.threads)}`).join(';')
+        : rowKeys(unpinnedThreads),
+      [...collapsedGroups].join(),
+      [...collapsedLeads].join(),
+    ].join('|');
+  }, [statusMode, pinnedThreads, filters.groupByProject, groupedThreads, unpinnedThreads, collapsedGroups, collapsedLeads]);
+  const scrollAnchor = useSidebarScrollAnchor(threadListRef, scrollLayoutKey, scrollAnchorKeyRef);
+
   const firstDisplayedThread = useMemo(() => {
     if (pinnedThreads.length > 0 && !collapsedGroups.has('section:pinned')) {
       return pinnedThreads[0] ?? null;
@@ -579,6 +598,7 @@ export function ThreadSidebar({
       <div
         key={worker.id}
         role="listitem"
+        data-scroll-key={`t:${worker.id}`}
         className="nara-thread-row-wrap nara-thread-child-wrap"
         onPointerEnter={(e) => {
           onRowPointerEnter(e, worker.id);
@@ -697,6 +717,7 @@ export function ThreadSidebar({
         <div
           key={thread.id}
           role={hasTree ? undefined : 'listitem'}
+          data-scroll-key={`t:${thread.id}`}
           className={`nara-thread-row editing ${active ? 'active' : ''}`}
         >
           <div className={iconClass}>
@@ -775,6 +796,7 @@ export function ThreadSidebar({
       <div
         key={thread.id}
         role={hasTree ? undefined : 'listitem'}
+        data-scroll-key={`t:${thread.id}`}
         className={`nara-thread-row-wrap ${archiveAction ? 'has-action' : ''} ${hasTree ? 'has-tree' : ''}`}
         onPointerEnter={(e) => {
           onRowPointerEnter(e, thread.id);
@@ -1291,6 +1313,7 @@ export function ThreadSidebar({
           });
         }}
       >
+        {scrollAnchor}
         {visibleThreads.length === 0 ? (
           <div className="nara-empty-muted">
             {initialLoading
@@ -1314,6 +1337,7 @@ export function ThreadSidebar({
                     type="button"
                     className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
                     aria-expanded={!collapsed}
+                    data-scroll-key={`g:${pinnedKey}`}
                     onClick={() => toggleGroupCollapsed(pinnedKey)}
                   >
                     <span className="nara-group-title-wrap">
@@ -1419,7 +1443,10 @@ export function ThreadSidebar({
                     className={`nara-project-group ${collapsed ? 'collapsed' : 'expanded'}`}
                   >
                     {projectTarget ? (
-                      <div className={`nara-group-header-row ${collapsed ? 'collapsed' : ''}`}>
+                      <div
+                        className={`nara-group-header-row ${collapsed ? 'collapsed' : ''}`}
+                        data-scroll-key={`g:${storageKey}`}
+                      >
                         <button
                           type="button"
                           className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
@@ -1498,6 +1525,7 @@ export function ThreadSidebar({
                         type="button"
                         className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
                         aria-expanded={!collapsed}
+                        data-scroll-key={`g:${storageKey}`}
                         onClick={() => toggleGroupCollapsed(storageKey)}
                         title={group.fullPath ?? groupLabel}
                       >
@@ -1527,6 +1555,7 @@ export function ThreadSidebar({
                       type="button"
                       className={`nara-group-header ${collapsed ? 'collapsed' : ''}`}
                       aria-expanded={!collapsed}
+                      data-scroll-key={`g:${flatKey}`}
                       onClick={() => toggleGroupCollapsed(flatKey)}
                     >
                       <span className="nara-group-title-wrap">
