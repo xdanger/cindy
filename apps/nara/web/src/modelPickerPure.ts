@@ -9,7 +9,11 @@
  * file may only use type imports and catalog-free subpaths (`/remote-models`); the Thin Shell
  * build fails when a catalog module is bundled (`naraShellCatalogGuardPlugin`).
  */
-import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityEngine } from '@cindy/maker-shared/branding';
+import {
+  isAntigravityEngine,
+  normalizeAntigravityProviderName,
+  pluginEngineProviderIconDataUrl,
+} from '@cindy/maker-shared/branding';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { remoteInvocationModels } from '@cindy/model-providers/remote-models';
 import { translateRuntime } from './i18n/runtimeBridge';
@@ -84,6 +88,7 @@ export interface ModelPickerItem {
   offline?: true;
   /** Provider or plugin name shown in metadata / Other Models grouping. */
   sourceTag?: string;
+  harnessBrand?: 'antigravity';
 }
 
 export interface ModelPickerCatalog {
@@ -227,11 +232,21 @@ export function normalizePluginEngines(raw: unknown): NaraPluginEngine[] {
         : permissionModes[0]!.id;
 
     const ghostId = typeof item.ghostId === 'string' ? item.ghostId : undefined;
-    const iconDataUrl = isAntigravityEngine({ ghostId, providerId, name })
-      ? ANTIGRAVITY_MARK_DATA_URL
-      : typeof item.iconDataUrl === 'string' && item.iconDataUrl.startsWith('data:image/')
-        ? item.iconDataUrl
-        : undefined;
+    const isAntigravity = isAntigravityEngine({
+      ghostId,
+      providerId,
+      name,
+      harnessBrand: item.harnessBrand,
+    });
+    const iconDataUrl = pluginEngineProviderIconDataUrl({
+      ghostId,
+      providerId,
+      name,
+      harnessBrand: item.harnessBrand,
+      ...(typeof item.iconDataUrl === 'string' && item.iconDataUrl.startsWith('data:image/')
+        ? { iconDataUrl: item.iconDataUrl }
+        : {}),
+    });
     const description = trimmedText(item.description, 200);
     const remoteUseObj =
       item.remoteUse && typeof item.remoteUse === 'object' && !Array.isArray(item.remoteUse)
@@ -248,12 +263,43 @@ export function normalizePluginEngines(raw: unknown): NaraPluginEngine[] {
       : undefined;
     const agentDeviceId = trimmedText(item.agentDeviceId, 128);
     const agentDeviceName = trimmedText(item.agentDeviceName, 128);
+    const rawRouting =
+      item.hostModelRouting &&
+      typeof item.hostModelRouting === 'object' &&
+      !Array.isArray(item.hostModelRouting)
+        ? (item.hostModelRouting as Record<string, unknown>)
+        : null;
+    const routingProtocols = Array.isArray(rawRouting?.protocols)
+      ? rawRouting.protocols.filter(
+          (p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' =>
+            p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages',
+        )
+      : [];
+    const routingProviders = Array.isArray(rawRouting?.providers)
+      ? rawRouting.providers.filter(
+          (s): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s),
+        )
+      : undefined;
+    const hostModelRouting =
+      routingProtocols.length > 0
+        ? {
+            protocols: routingProtocols,
+            ...(routingProviders?.length ? { providers: routingProviders } : {}),
+          }
+        : undefined;
+    const hasAccounts =
+      item.hasAccounts === true ||
+      Boolean(item.accounts && typeof item.accounts === 'object');
+    const standaloneProvider =
+      item.standaloneProvider === true ||
+      (Array.isArray(item.disabledModels) && item.disabledModels.length > 0);
 
     engines.push({
       key: providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length),
       ...(ghostId ? { ghostId } : {}),
       providerId,
-      name,
+      name: isAntigravity ? normalizeAntigravityProviderName(name) : name,
+      ...(isAntigravity ? { harnessBrand: 'antigravity' as const } : {}),
       ...(description ? { description } : {}),
       ...(iconDataUrl ? { iconDataUrl } : {}),
       availability: { state, ...(message ? { message } : {}) },
@@ -262,12 +308,27 @@ export function normalizePluginEngines(raw: unknown): NaraPluginEngine[] {
       ...(agentDeviceName ? { agentDeviceName } : {}),
       ...(item.hidden === true ? { hidden: true as const } : {}),
       ...(item.defaultModelAllowed === false ? { defaultModelAllowed: false as const } : {}),
+      ...(hostModelRouting ? { hostModelRouting } : {}),
+      ...(item.hostModelRoutingDeclared === true ? { hostModelRoutingDeclared: true as const } : {}),
+      ...(standaloneProvider ? { standaloneProvider: true as const } : {}),
+      ...(hasAccounts ? { hasAccounts: true as const } : {}),
       models,
       permissionModes,
       defaultPermissionMode,
     });
   }
   return engines;
+}
+
+export function isPureHostRoutedPluginEngine(
+  engine: Pick<
+    NaraPluginEngine,
+    'hostModelRouting' | 'hostModelRoutingDeclared' | 'standaloneProvider' | 'hasAccounts' | 'models'
+  >,
+): boolean {
+  if (engine.hasAccounts || engine.standaloneProvider) return false;
+  if (engine.models.length > 0) return false;
+  return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
 }
 
 /** True when a plugin engine on another same-account computer can run tasks for the selected runner. */

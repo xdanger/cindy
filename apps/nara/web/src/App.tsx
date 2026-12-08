@@ -136,8 +136,10 @@ import {
 import { formatInteractionNotificationSummary } from './components/InteractionCard';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
 import { ThreadView, type StreamingState } from './components/ThreadView';
+import { endsMakerTurn, settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import type { OrcaWorkerModalMode } from './components/OrcaWorkerModal';
 import { orcaWorkerSlotState } from '@cindy/maker-shared/orca-team';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { OrcaLeadMenu } from './components/OrcaLeadMenu';
 import {
   attachOrcaWorkers,
@@ -235,6 +237,7 @@ import {
   reconcileBuddyAttentionAfterTerminalThreadPatch,
 } from './net/buddies';
 import { makeThreadKey, parseThreadKey } from './net/threads';
+import { parseThreadTaskMove } from './taskMoveRecord';
 import { forgetWorkMemory } from './turnFold';
 import {
   formatNaraUrl,
@@ -588,6 +591,7 @@ function synthesizeDeepLinkThread(
         ? session.orcaLeadSessionId.trim()
         : null,
     orcaRemoteLead: parseOrcaRemoteLead(session?.orcaRemoteLead),
+    taskMove: parseThreadTaskMove(session?.taskMove),
     status,
     pinned: Boolean(session?.pinned),
     running: false,
@@ -818,6 +822,7 @@ export function App() {
   const sessionModelPatchRevRef = useRef<Map<string, number>>(new Map());
   const sessionModelFieldRevRef = useRef<Map<string, Map<string, number>>>(new Map());
   const [inTurn, setInTurn] = useState(false);
+  const [liveModelRetry, setLiveModelRetry] = useState<{ threadId: string; progress: ModelRetryProgress } | null>(null);
   const [awaitingTurnStart, setAwaitingTurnStart] = useState(false);
   const awaitingTurnStartRef = useRef(false);
   awaitingTurnStartRef.current = awaitingTurnStart;
@@ -880,10 +885,12 @@ export function App() {
   const applySessionModelFieldsToThread = useCallback(
     (
       targetThreadId: string,
-      patch: Record<string, unknown> | null | undefined,
-      opts?: { authoritative?: boolean; readStartedAtRev?: number },
+      rawPatch: Record<string, unknown> | null | undefined,
+      opts?: { authoritative?: boolean; readStartedAtRev?: number; freshRead?: true },
     ) => {
-      if (!patch || typeof patch !== 'object') return;
+      if (!rawPatch || typeof rawPatch !== 'object') return;
+      const patch: Record<string, unknown> =
+        opts?.freshRead && !('taskMove' in rawPatch) ? { ...rawPatch, taskMove: null } : rawPatch;
       const modelFields = [
         'agentKind',
         'model',
@@ -894,6 +901,7 @@ export function App() {
         'permissionMode',
         'remoteHostId',
         'source',
+        'taskMove',
       ] as const;
       const presentFields = modelFields.filter((field) => field in patch);
       if (presentFields.length === 0) return;
@@ -1000,6 +1008,13 @@ export function App() {
             typeof patch.source === 'string' && patch.source.trim() ? patch.source.trim() : null;
           if ((next.source ?? null) !== val) {
             next.source = val;
+            changed = true;
+          }
+        }
+        if (canApplyField('taskMove')) {
+          const val = parseThreadTaskMove(patch.taskMove);
+          if (JSON.stringify(next.taskMove ?? null) !== JSON.stringify(val)) {
+            next.taskMove = val;
             changed = true;
           }
         }
@@ -2875,6 +2890,7 @@ export function App() {
         if (data.session) {
           applySessionModelFieldsToThread(threadId, data.session, {
             readStartedAtRev: startModelPatchRev,
+            freshRead: true,
           });
         }
         setMessages(nextMessages);
@@ -3203,6 +3219,7 @@ export function App() {
       let hasImmediateCache = false;
       const pendingForThread = pendingCreationsRef.current[thread.id];
       const liveSnapshot = api.peekThreadLiveState(thread.id);
+      setLiveModelRetry(liveSnapshot?.modelRetry ? { threadId: thread.id, progress: liveSnapshot.modelRetry } : null);
       if (!sameThread) {
         setPendingInteractionsKnown(false);
         if (!opts?.prefetchedData) {
@@ -3410,6 +3427,7 @@ export function App() {
         if (opts.prefetchedData.session) {
           applySessionModelFieldsToThread(thread.id, opts.prefetchedData.session, {
             readStartedAtRev: opts.prefetchedModelPatchRev,
+            freshRead: true,
           });
         }
         const nextMessages = unwrapMessages(opts.prefetchedData.messages);
@@ -3770,6 +3788,7 @@ export function App() {
           threadFreshRevisionRef.current += 1;
           setStreaming(snap.streaming);
           setInTurn(snap.inTurn);
+          setLiveModelRetry(snap.modelRetry ? { threadId: snap.threadId, progress: snap.modelRetry } : null);
           if (snap.inTurn || snap.streaming.text || snap.streaming.thinking || snap.streaming.tools.length > 0) {
             clearAwaitingTurnStart();
           }
@@ -4910,7 +4929,7 @@ export function App() {
         if (channel === 'maker:event' && threadKey && threadKey === activeThreadIdRef.current && payload.event) {
           liveStreamRevisionRef.current += 1;
           threadFreshRevisionRef.current += 1;
-          const ev = payload.event as { type?: string; data?: Record<string, unknown> };
+          const ev = payload.event as { type?: string; turnScope?: unknown; data?: Record<string, unknown> };
           // Live streaming text / thinking / tools / inTurn are applied authoritatively via
           // `thread-live-state` snapshots from `ThreadLiveStateStore` so Leader & Follower windows
           // never double-append deltas. Here we only trigger history reconciliation on turn end.
@@ -4932,12 +4951,12 @@ export function App() {
               messagesRef.current = next;
               return next;
             });
-          } else if (ev.type === 'status' && ev.data?.isRunning === false) {
+          } else if (ev.type === 'status' && settlesMakerTurn(ev)) {
             livePlanRewritesRef.current = [];
             clearAwaitingTurnStart();
             markInputProjectionTurnIdle(threadKey);
             reconcileHistoryOnTurnEnd(threadKey, 'maker:status-idle');
-          } else if (ev.type === 'done' || ev.type === 'error') {
+          } else if (endsMakerTurn(ev)) {
             livePlanRewritesRef.current = [];
             clearAwaitingTurnStart();
             markInputProjectionTurnIdle(threadKey);
@@ -5394,7 +5413,7 @@ export function App() {
   const orcaAtWorkerLimit =
     orcaWorkerSlotState(orcaTeam.workers, orcaTeam.settings) === 'hard';
   const activeThreadCollabHeaderAction =
-    activeIsOrcaLead && activeThread ? (
+    activeThread?.taskMove ? undefined : activeIsOrcaLead && activeThread ? (
       <OrcaLeadMenu
         isMobile={isMobile}
         canAddWorker={orcaLeadOnline && !orcaAtWorkerLimit}
@@ -8308,6 +8327,7 @@ export function App() {
                   modelSwitchIntent={modelSwitchIntent}
                   pendingCreation={pendingCreationsById[activeThread.id] ?? null}
                   inTurn={inTurn}
+                  modelRetry={liveModelRetry?.threadId === activeThread.id ? liveModelRetry.progress : null}
                   awaitingTurnStart={awaitingTurnStart}
                   loadingMessages={loadingMessages}
                   hasMoreOlder={hasMoreOlderMessages}
@@ -8327,6 +8347,7 @@ export function App() {
                   executorDevice={
                     runners.find((r) => r.deviceId === activeThread.executorId) ?? null
                   }
+                  knownDevices={runners}
                   executorHasSyncError={syncDiag.lastRunnerErrors.some(
                     (e) => e.executorId === activeThread.executorId,
                   )}
@@ -8452,7 +8473,7 @@ export function App() {
                   : activeThreadIdRef.current === targetId;
                 if (accepted) {
                   const rejectedOrPaused = Boolean(
-                    res.inputProjection && (res.inputProjection.queuePaused || res.inputProjection.error),
+                    res.inputProjection && (isQueueEffectivelyPaused(res.inputProjection) || res.inputProjection.error),
                   );
                   if (rejectedOrPaused) {
                     clearAwaitingTurnStart();
@@ -8514,7 +8535,7 @@ export function App() {
                 const proj = await api.resumeThreadQueue(targetId);
                 const liveEventArrived = liveStreamRevisionRef.current !== revBefore;
                 const accepted = proj ? applyInputProjection(targetId, proj) : false;
-                if (accepted && proj && !proj.queuePaused && !proj.error && !inTurnRef.current && !liveEventArrived) {
+                if (accepted && proj && !isQueueEffectivelyPaused(proj) && !proj.error && !inTurnRef.current && !liveEventArrived) {
                   armAwaitingTurnStart(targetId);
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'queue-resume', { silent: true }), 600);
@@ -8525,7 +8546,7 @@ export function App() {
                 const proj = await api.retryThreadInputError(targetId);
                 const liveEventArrived = liveStreamRevisionRef.current !== revBefore;
                 const accepted = proj ? applyInputProjection(targetId, proj) : false;
-                if (accepted && proj && !proj.queuePaused && !proj.error && !inTurnRef.current && !liveEventArrived) {
+                if (accepted && proj && !isQueueEffectivelyPaused(proj) && !proj.error && !inTurnRef.current && !liveEventArrived) {
                   armAwaitingTurnStart(targetId);
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'input-retry', { silent: true }), 600);

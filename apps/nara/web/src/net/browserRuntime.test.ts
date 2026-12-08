@@ -2285,6 +2285,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         'maker:input:clear-error',
         'maker:input:remove',
       ]);
+      expect(calls[0]!.args).toEqual(['s-acp', { resumeExecution: true }]);
 
       // 5. Stop during session hydration fences and cancels a prepared send before dispatch
       let resolveSession!: (value: unknown) => void;
@@ -2464,6 +2465,21 @@ describe('BrowserNaraRuntime & review regressions', () => {
       });
       expect(shouldAcceptInputProjection(newer, stale)).toBe(false);
       expect(shouldAcceptInputProjection(newer, restartedHost)).toBe(true);
+
+      const executionPaused = normalizeInputProjection({
+        pendingQueue: [{ clientId: 'c-held', text: 'Held follow-up' }],
+        queuePaused: false,
+        queueInteractionLocks: [' execution-pause ', '', 42, 'profile-coexistence'],
+        error: null,
+        errorRetryText: null,
+      });
+      expect(executionPaused).toMatchObject({
+        queuePaused: false,
+        queueInteractionLocks: ['execution-pause', 'profile-coexistence'],
+      });
+      expect(normalizeInputProjection({ pendingQueue: [], queuePaused: false, queueInteractionLocks: [] })).not.toHaveProperty(
+        'queueInteractionLocks',
+      );
 
       // 10. normalizeInputProjection preserves explicit turnInProgress: false, queued files, edit locks, and non-editable/non-steerable rows
       const idleWithFiles = normalizeInputProjection({

@@ -289,6 +289,7 @@ export function OrcaWorkerPane({
           inputProjection={workerSession.inputProjection}
           modelSwitchIntent={workerSession.modelSwitchIntent}
           inTurn={workerSession.inTurn}
+          modelRetry={workerSession.modelRetry}
           awaitingTurnStart={workerSession.awaitingTurnStart}
           loadingMessages={workerSession.loadingMessages}
           hasMoreOlder={workerSession.hasMoreOlder}
@@ -318,6 +319,7 @@ export function OrcaWorkerPane({
             ) : undefined
           }
           executorDevice={runners.find((r) => r.deviceId === workerThread.executorId) ?? null}
+          knownDevices={runners}
           onOpenDeviceStatus={onOpenDeviceStatus}
           onSelectTab={() => undefined}
           onCloseTab={() => undefined}

@@ -1,5 +1,6 @@
 import type { SessionDeleteTarget, TaskTag } from '@cindy/maker-shared';
 import type { NaraSerializedAttachment } from './attachments';
+import type { ModelRetryProgress } from './modelRetry';
 
 export interface AuthUser {
   id: string;
@@ -128,6 +129,13 @@ export interface OrcaRemoteLeadInfo {
   releasedAt?: number | null;
 }
 
+export interface ThreadTaskMove {
+  state: 'moving' | 'moved';
+  deviceId: string;
+  deviceName: string | null;
+  sessionId: string;
+}
+
 export interface OrcaEnableTeamOptions {
   workerAgent: 'claude-code' | 'codex' | 'pi' | 'acp';
   role: string;
@@ -214,6 +222,7 @@ export interface UnifiedThread {
   orcaRole?: string | null;
   orcaLeadSessionId?: string | null;
   orcaRemoteLead?: OrcaRemoteLeadInfo | null;
+  taskMove?: ThreadTaskMove | null;
   /** Derived sidebar projection: count of active workers bound to this Lead. */
   orcaWorkerCount?: number;
   /** Derived sidebar projection: worker sessionId/key needing attention under this Lead. */
@@ -486,10 +495,12 @@ export interface ThreadInputProjection {
   steerUnsupported?: boolean;
   steeringQueueClientIds?: string[];
   queueEditLocks?: string[];
+  queueInteractionLocks?: string[];
   error: string | null;
   errorRetryText: string | null;
   errorPersistId?: string | null;
   queueSnapshot?: { host: string; sequence: number } | null;
+  autoResumeRecovery?: ModelRetryProgress;
 }
 
 export interface ThreadMessagesResponse {
@@ -526,6 +537,7 @@ export interface NaraPluginEngine {
   ghostId?: string;
   providerId: string;
   name: string;
+  harnessBrand?: 'antigravity';
   description?: string;
   iconDataUrl?: string;
   availability: { state: 'available' | 'unavailable' | 'unknown'; message?: string };
@@ -534,6 +546,13 @@ export interface NaraPluginEngine {
   agentDeviceName?: string;
   hidden?: true;
   defaultModelAllowed?: false;
+  hostModelRouting?: {
+    protocols: Array<'openai-responses' | 'openai-chat' | 'anthropic-messages'>;
+    providers?: string[];
+  };
+  hostModelRoutingDeclared?: true;
+  standaloneProvider?: true;
+  hasAccounts?: true;
   models: NaraPluginEngineModel[];
   permissionModes: Array<{ id: string; displayName: string }>;
   defaultPermissionMode: string;

@@ -5,7 +5,7 @@ import {
   providerShareFavoriteWireKey,
   type RemoteModelFavorite,
 } from '@cindy/device-link';
-import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+import { isAntigravityEngine, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import {
   UNIFIED_AGENT_PRIORITY,
   remoteInvocationModels,
@@ -23,6 +23,7 @@ import {
   isGeminiModel,
   isPluginEngineOfferedRemotely,
   isPluginEngineProviderId,
+  isPureHostRoutedPluginEngine,
   normalizeAgentDeviceId,
   normalizeAgentKindToHarness,
   normalizeModelSpeed,
@@ -133,7 +134,7 @@ function buildPluginHarness(
       : (efforts[0] ?? '');
   return {
     id: 'acp',
-    label: engine.name,
+    label: pluginEngineHarnessName(engine),
     wireModelId: model.id,
     efforts,
     defaultEffort,
@@ -233,7 +234,8 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
 
   const normalizedEngines = normalizePluginEngines(meta.pluginEngines ?? []);
   const availablePluginEngines = normalizedEngines.filter(
-    (engine) => engine.availability.state !== 'unavailable',
+    (engine) =>
+      engine.availability.state !== 'unavailable' && !isPureHostRoutedPluginEngine(engine),
   );
   const listedPluginEngines = availablePluginEngines.filter((engine) => engine.hidden !== true);
 
@@ -283,10 +285,12 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
           })
         : [];
     const remotePlugins = normalizePluginEngines(remote.pluginEngines ?? [])
-      .filter((engine) =>
-        isShare
-          ? engine.availability.state !== 'unavailable'
-          : isPluginEngineOfferedRemotely(engine),
+      .filter(
+        (engine) =>
+          !isPureHostRoutedPluginEngine(engine) &&
+          (isShare
+            ? engine.availability.state !== 'unavailable'
+            : isPluginEngineOfferedRemotely(engine)),
       )
       .map((engine) => ({
         ...engine,
@@ -364,11 +368,7 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
     favoriteUid?: string;
   }): ModelPickerItem => {
     const harness = buildPluginHarness(opts.engine, opts.model);
-    const isAg = isAntigravityEngine({
-      ghostId: opts.engine.ghostId,
-      providerId: opts.engine.providerId,
-      name: opts.engine.name,
-    });
+    const isAg = isAntigravityEngine(opts.engine);
     return {
       id: opts.id,
       section: opts.section,
@@ -380,10 +380,9 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
       modelId: opts.model.id,
       displayName: opts.model.displayName,
       ...(opts.model.description ? { description: opts.model.description } : {}),
-      iconKind: isGeminiModel(opts.model)
-        ? 'gemini'
-        : isAg
-          ? 'antigravity'
+      iconKind:
+        isGeminiModel(opts.model) || isAg
+          ? 'gemini'
           : inferModelIconKind(opts.model.id, opts.model.displayName, opts.engine.providerId),
       ...(opts.engine.iconDataUrl ? { iconDataUrl: opts.engine.iconDataUrl } : {}),
       harnesses: [harness],
@@ -393,6 +392,7 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
       defaultPermissionMode: opts.engine.defaultPermissionMode,
       permissionModes: opts.engine.permissionModes.map((m) => m.id),
       ...(opts.favoriteUid ? { favoriteUid: opts.favoriteUid } : {}),
+      ...(isAg ? { harnessBrand: 'antigravity' as const } : {}),
       sourceTag: opts.engine.agentDeviceName
         ? `${opts.engine.name} · ${opts.engine.agentDeviceName}`
         : opts.engine.name,
@@ -538,11 +538,7 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
       modelRouteKey(resolvedFav.agentDeviceId, resolvedFav.providerId, resolvedFav.modelId),
     );
     if (
-      resolvedFav.kind === 'plugin' &&
-      isAntigravityEngine({
-        providerId: resolvedFav.providerId,
-        name: resolvedFav.providerName,
-      }) &&
+      resolvedFav.harnessBrand === 'antigravity' &&
       isGeminiModel({ id: resolvedFav.modelId, displayName: resolvedFav.displayName })
     ) {
       primaryAntigravityModelIds.add(resolvedFav.modelId);
@@ -560,15 +556,7 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
 
   for (const engine of candidateAntigravityEngines) {
     if (engine.availability.state !== 'available') continue;
-    if (
-      !isAntigravityEngine({
-        ghostId: engine.ghostId,
-        providerId: engine.providerId,
-        name: engine.name,
-      })
-    ) {
-      continue;
-    }
+    if (!isAntigravityEngine(engine)) continue;
     for (const model of engine.models) {
       if (!isGeminiModel(model)) continue;
       const key = modelRouteKey(engine.agentDeviceId, engine.providerId, model.id);
@@ -892,6 +880,7 @@ export function filterModelItems(
       item.displayName.toLowerCase().includes(q) ||
       item.modelId.toLowerCase().includes(q) ||
       item.providerName.toLowerCase().includes(q) ||
+      (item.kind === 'plugin' && item.harnesses.some((h) => h.label.toLowerCase().includes(q))) ||
       (item.agentDeviceName?.toLowerCase().includes(q) ?? false) ||
       (item.description?.toLowerCase().includes(q) ?? false),
   );
@@ -1049,12 +1038,12 @@ export function formatFallbackModelDisplay(
   const isAg = isAntigravityEngine({ providerId, name: providerId });
   const iconKind: ModelIconKind =
     model && cachedDisplay?.iconKind
-      ? cachedDisplay.iconKind
-      : isGeminiModel({ id: model, displayName })
+      ? cachedDisplay.iconKind === 'antigravity'
         ? 'gemini'
-        : isAg
-          ? 'antigravity'
-          : inferModelIconKind(model, displayName, providerId);
+        : cachedDisplay.iconKind
+      : isGeminiModel({ id: model, displayName }) || isAg
+        ? 'gemini'
+        : inferModelIconKind(model, displayName, providerId);
 
   const effort = typeof route.effort === 'string' && route.effort.trim() ? route.effort.trim() : undefined;
   const speed = normalizeModelSpeed(route.fastMode);

@@ -8,7 +8,9 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { api } from './api';
+import { settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import {
   normalizeInputProjection,
   shouldAcceptInputProjection,
@@ -86,6 +88,7 @@ export interface UseWorkerThreadSessionResult {
   inputProjection: ThreadInputProjection | null;
   modelSwitchIntent: ThreadModelSwitchIntent | null;
   inTurn: boolean;
+  modelRetry: ModelRetryProgress | null;
   awaitingTurnStart: boolean;
   loadingMessages: boolean;
   hasMoreOlder: boolean;
@@ -184,6 +187,7 @@ export function useWorkerThreadSession({
   );
   const [modelSwitchIntent, setModelSwitchIntent] = useState<ThreadModelSwitchIntent | null>(null);
   const [inTurn, setInTurn] = useState(false);
+  const [modelRetry, setModelRetry] = useState<ModelRetryProgress | null>(null);
   const [awaitingTurnStart, setAwaitingTurnStart] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [hasMoreOlder, setHasMoreOlder] = useState(false);
@@ -376,6 +380,7 @@ export function useWorkerThreadSession({
       setInputProjection(null);
       setModelSwitchIntent(null);
       setInTurn(false);
+      setModelRetry(null);
       clearAwaitingTurnStart();
       setLoadingMessages(false);
       setHasMoreOlder(false);
@@ -398,6 +403,7 @@ export function useWorkerThreadSession({
     inputProjectionRef.current = initialProj;
     setInputProjection(initialProj);
     setInTurn(live?.inTurn ?? mem?.inTurn ?? Boolean(threadRef.current?.running));
+    setModelRetry(live?.modelRetry ?? null);
     clearAwaitingTurnStart();
     setModelSwitchIntent(null);
 
@@ -587,6 +593,7 @@ export function useWorkerThreadSession({
         liveRevisionRef.current += 1;
         setStreaming(snap.streaming);
         setInTurn(snap.inTurn);
+        setModelRetry(snap.modelRetry ?? null);
         if (
           snap.inTurn ||
           snap.streaming.text ||
@@ -818,7 +825,7 @@ export function useWorkerThreadSession({
 
       if (channel === 'maker:event' && payload.event) {
         liveRevisionRef.current += 1;
-        const ev = payload.event as { type?: string; data?: Record<string, unknown> };
+        const ev = payload.event as { type?: string; turnScope?: unknown; data?: Record<string, unknown> };
         if (ev.type === 'tool_use') {
           const data = ev.data;
           if (data && (data.name ?? data.toolName) === 'update_plan') {
@@ -838,11 +845,7 @@ export function useWorkerThreadSession({
             return next;
           });
         }
-        if (
-          (ev.type === 'status' && ev.data?.isRunning === false) ||
-          ev.type === 'done' ||
-          ev.type === 'error'
-        ) {
+        if (settlesMakerTurn(ev)) {
           livePlanRewritesRef.current = [];
           clearAwaitingTurnStart();
           void loadMessages(activeId, { silent: true });
@@ -929,6 +932,10 @@ export function useWorkerThreadSession({
         const res = await api.sendMessage(activeId, text, mode, attachments ?? [], opts);
         if (res.inputProjection) {
           applyInputProjection(activeId, res.inputProjection);
+          const current = threadIdRef.current === activeId ? inputProjectionRef.current : null;
+          if (current && (isQueueEffectivelyPaused(current) || current.error)) {
+            clearAwaitingTurnStart();
+          }
         }
       } catch (err) {
         clearAwaitingTurnStart();
@@ -1070,6 +1077,7 @@ export function useWorkerThreadSession({
     inputProjection,
     modelSwitchIntent,
     inTurn,
+    modelRetry,
     awaitingTurnStart,
     loadingMessages,
     hasMoreOlder,
