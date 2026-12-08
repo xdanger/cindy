@@ -110,6 +110,7 @@ describe('Answer components in assistant replies', () => {
     act(() => root.unmount());
     container.remove();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   function renderRow(item: TranscriptItem, opts: { streaming?: boolean } = {}): void {
@@ -780,5 +781,186 @@ describe('Answer components in assistant replies', () => {
 
     await act(async () => externalBtn.click());
     expect(openSpy).toHaveBeenCalledWith(externalUrl, '_blank', 'noopener,noreferrer');
+  });
+
+  it('lets model-authored buttons wrap long labels while host icon buttons stay as they are', () => {
+    const ops: Op[] = [
+      { id: 'grid', kind: 'grid', props: { columns: 3, expand: true } },
+      { id: 'opt-send', kind: 'button', parent: 'grid', props: { label: 'A long option label that must wrap inside its column', send: 'Pick plan one' } },
+      { id: 'opt-call', kind: 'button', parent: 'grid', props: { label: 'Fetch long test data from a plugin', call: { plugin: 'demo', tool: 'run', args: {} } } },
+      { id: 'opt-open', kind: 'button', parent: 'grid', props: { label: 'Open the external reference document', open: 'https://example.com/doc' } },
+      { id: 'opt-set', kind: 'button', props: { label: 'Switch a local option', set: { mode: 'a' } } },
+      { id: 'opt-form', kind: 'form', props: { label: 'Submit the local form' } },
+      { id: 'tabs', kind: 'tabs' },
+      { id: 'tab-a', kind: 'stack', parent: 'tabs', props: { label: 'A fairly long tab title' } },
+      { id: 'tbl', kind: 'table', props: { bind: 'rows', addLabel: 'Add another row', columns: [{ key: 'name', label: 'Name', input: 'text' }], default: [{ name: 'A' }] } },
+    ];
+    renderRow({ kind: 'assistant', key: 'm-wrap', text: fence(ops) });
+    const byText = (text: string) => [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.includes(text));
+    for (const label of [
+      'A long option label that must wrap inside its column',
+      'Fetch long test data from a plugin',
+      'Open the external reference document',
+      'Switch a local option',
+      'Submit the local form',
+      'A fairly long tab title',
+      'Add another row',
+    ]) {
+      expect(byText(label)?.classList.contains('rich-answer-button'), label).toBe(true);
+    }
+    expect(byText('Open the external reference document')?.querySelector('.rich-answer-button-label')?.textContent).toBe('Open the external reference document');
+    expect(byText('Add another row')?.querySelector('.rich-answer-button-label')?.textContent).toBe('Add another row');
+    expect(container.querySelector('.rich-answer-expand')?.classList.contains('rich-answer-button')).toBe(false);
+    expect(container.querySelector('.rich-answer-table-action button')?.classList.contains('rich-answer-button')).toBe(false);
+    expect(container.querySelector('[data-rich-node="grid"]')?.hasAttribute('data-choice-layout')).toBe(false);
+  });
+
+  it.each([
+    { name: 'a row of replies flows by width', kind: 'row', layout: {}, expected: 'flow' },
+    { name: 'a column grid of replies flows by width', kind: 'grid', layout: { columns: 2 }, expected: 'flow' },
+    { name: 'a weighted grid keeps fixed columns', kind: 'grid', layout: { weights: [1, 2] }, expected: 'fixed' },
+    { name: 'an aside grid keeps fixed columns', kind: 'grid', layout: { layout: 'aside' }, expected: 'fixed' },
+  ])('lays out grouped replies as choices: $name', ({ kind, layout, expected }) => {
+    const ops: Op[] = [
+      { id: 'pick', kind, props: layout },
+      { id: 'a', kind: 'button', parent: 'pick', props: { label: 'useLocalCache', send: 'Use the local cache for builds' } },
+      { id: 'b', kind: 'button', parent: 'pick', props: { label: 'Rebuild', send: 'Rebuild everything' } },
+    ];
+    renderRow({ kind: 'assistant', key: `m-choice-${kind}-${expected}`, text: fence(ops) });
+    expect(container.querySelector('[data-rich-node="pick"]')?.getAttribute('data-choice-layout')).toBe(expected);
+    const choices = [...container.querySelectorAll<HTMLElement>('.rich-answer-send[data-choice]')];
+    expect(choices).toHaveLength(2);
+    const [first] = choices;
+    const button = first!.querySelector<HTMLButtonElement>(':scope > button')!;
+    expect(button.textContent).toBe('useLocalCache');
+    expect(button.querySelectorAll('.rich-answer-choice-label wbr')).toHaveLength(2);
+    expect(button.querySelector('svg')).not.toBeNull();
+    const preview = first!.querySelector('.rich-answer-choice-details .rich-answer-send-preview p')!;
+    expect(preview.textContent).toBe('Use the local cache for builds');
+    expect(button.getAttribute('aria-describedby')?.split(' ')[0]).toBe(preview.id);
+    expect(first!.firstElementChild).toBe(button);
+  });
+
+  it('leaves a choice label with too many word breaks as one plain run of text', () => {
+    const label = Array.from({ length: 40 }, (_, index) => `part${index}`).join('X');
+    const ops: Op[] = [
+      { id: 'pick', kind: 'row' },
+      { id: 'a', kind: 'button', parent: 'pick', props: { label, send: 'A' } },
+      { id: 'b', kind: 'button', parent: 'pick', props: { label: 'B', send: 'B' } },
+    ];
+    renderRow({ kind: 'assistant', key: 'm-choice-long', text: fence(ops) });
+    const choice = container.querySelector('.rich-answer-send[data-choice] .rich-answer-choice-label')!;
+    expect(choice.textContent).toBe(label);
+    expect(choice.querySelector('wbr')).toBeNull();
+  });
+
+  it.each([
+    { name: 'a lone reply', ops: [{ id: 'only', kind: 'button', parent: 'pick', props: { label: 'Go', send: 'Go' } }] },
+    {
+      name: 'replies mixed with a link',
+      ops: [
+        { id: 'go', kind: 'button', parent: 'pick', props: { label: 'Go', send: 'Go' } },
+        { id: 'doc', kind: 'button', parent: 'pick', props: { label: 'Docs', open: 'https://example.com' } },
+      ],
+    },
+    {
+      name: 'replies mixed with a plugin call',
+      ops: [
+        { id: 'go', kind: 'button', parent: 'pick', props: { label: 'Go', send: 'Go' } },
+        { id: 'run', kind: 'button', parent: 'pick', props: { label: 'Run', call: { plugin: 'demo', tool: 'run', args: {} } } },
+      ],
+    },
+    {
+      name: 'a reply beside one that waits for a plugin result',
+      ops: [
+        { id: 'run', kind: 'button', props: { label: 'Run', call: { plugin: 'demo', tool: 'run', args: {} }, result: 'sample' } },
+        { id: 'go', kind: 'button', parent: 'pick', props: { label: 'Go', send: 'Go' } },
+        { id: 'later', kind: 'button', parent: 'pick', props: { label: { ref: 'sample.name' }, send: 'Later' } },
+      ],
+    },
+  ])('keeps the plain send layout for $name', ({ name, ops }) => {
+    renderRow({ kind: 'assistant', key: `m-plain-${name}`, text: fence([{ id: 'pick', kind: 'row' }, ...(ops as Op[])]) });
+    expect(container.querySelector('[data-rich-node="pick"]')?.hasAttribute('data-choice-layout')).toBe(false);
+    expect(container.querySelector('.rich-answer-send[data-choice]')).toBeNull();
+    const send = container.querySelector('[data-rich-node="pick"] .rich-answer-send')!;
+    expect(send.firstElementChild?.classList.contains('rich-answer-send-preview')).toBe(true);
+  });
+
+  it('keeps a sent choice labelled as itself and announces the outcome', async () => {
+    const onSend = vi.fn(async (..._args: unknown[]) => undefined);
+    const ops: Op[] = [
+      { id: 'pick', kind: 'row' },
+      { id: 'a', kind: 'button', parent: 'pick', props: { label: 'Keep it', send: 'Keep the current plan' } },
+      { id: 'b', kind: 'button', parent: 'pick', props: { label: 'Change it', send: 'Change the plan' } },
+    ];
+    renderThread({ messages: [{ id: 'm-choice-send', role: 'assistant', content: fence(ops), createdAt: 1_500 }], onSend });
+    await settle();
+    const first = () => container.querySelector<HTMLButtonElement>('.rich-answer-send[data-choice] > button')!;
+    const status = () => container.querySelector('.rich-answer-send[data-choice] > [role="status"]');
+    const icon = () => first().querySelector('svg')!.getAttribute('class');
+    const waiting = icon();
+    expect(status()?.textContent).toBe('');
+    await act(async () => first().click());
+    await settle();
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0]![0]).toBe('Keep the current plan');
+    expect(first().disabled).toBe(true);
+    expect(first().textContent).toBe('Keep it');
+    expect(status()?.textContent).toBe('Submitted');
+    expect(first().getAttribute('aria-describedby')?.split(' ')).toContain(status()!.id);
+    expect(icon()).not.toBe(waiting);
+  });
+
+  it('follows a resized answer at most once per frame, at its latest size, and drops the pending frame when it goes away', () => {
+    const observed: { target: Element; notify: (width: number) => void }[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        observed.push({ target, notify: (width) => this.callback([{ target, contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver) });
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    let answerWidth = 320;
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('rich-answer') ? answerWidth : 0;
+    });
+    const frames: FrameRequestCallback[] = [];
+    vi.mocked(window.requestAnimationFrame).mockImplementation((cb) => frames.push(cb));
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    const narrow = { op: 'lt', args: [{ ref: '$width' }, 480] };
+    renderRow({
+      kind: 'assistant',
+      key: 'm-resize',
+      text: fence([
+        { id: 'small', kind: 'text', props: { text: 'narrow view', hidden: { op: 'gt', args: [{ ref: '$width' }, 479] } } },
+        { id: 'large', kind: 'text', props: { text: 'wide view', hidden: narrow } },
+        { id: 'trend', kind: 'chart', props: { label: 'Trend', variant: 'line', data: [{ label: 'a', value: 1 }, { label: 'b', value: 2 }] } },
+      ]),
+    });
+    const shown = () => [...container.querySelectorAll('.rich-answer-text')].map((node) => node.textContent);
+    const chartWidth = () => Number(container.querySelector('.rich-answer-chart svg, svg[role="img"]')!.getAttribute('viewBox')!.split(' ')[2]);
+    const answer = observed.find(({ target }) => target.classList.contains('rich-answer'))!;
+    const chart = observed.find(({ target }) => target.firstElementChild?.matches('svg[role="img"]'))!;
+    expect(shown()).toEqual(['narrow view']);
+    act(() => frames.splice(0).forEach((frame) => frame(0)));
+
+    answerWidth = 900;
+    answer.notify(700);
+    answer.notify(800);
+    answer.notify(900);
+    chart.notify(300);
+    chart.notify(640);
+    expect(frames).toHaveLength(2);
+    expect(shown()).toEqual(['narrow view']);
+    act(() => frames.splice(0).forEach((frame) => frame(0)));
+    expect(shown()).toEqual(['wide view']);
+    expect(chartWidth()).toBe(640);
+
+    answer.notify(900);
+    expect(frames).toHaveLength(1);
+    act(() => root.unmount());
+    expect(cancel).toHaveBeenCalled();
+    root = createRoot(container);
   });
 });
