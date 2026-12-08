@@ -241,6 +241,24 @@ describe('resolveDesktopMediaTarget', () => {
     });
   });
 
+  it.each([
+    ['%E9%A2%84%E8%A7%88%2Fshot%20(100%).png', 'image', '/Users/alice/projects/demo/预览/shot (100%).png'],
+    ['/Users/alice/projects/demo/rate%20100%', 'file', '/Users/alice/projects/demo/rate 100%'],
+    ['xdt-file:///Users/alice/projects/demo/my%20report%20(100%).pdf', 'file', '/Users/alice/projects/demo/my report (100%).pdf'],
+    ['file:///Users/alice/projects/demo/shot%20(100%).png', 'image', '/Users/alice/projects/demo/shot (100%).png'],
+    ['assets/my%20photo.jpg', 'image', '/Users/alice/projects/demo/assets/my photo.jpg'],
+    ['assets/100%25.png', 'image', '/Users/alice/projects/demo/assets/100%.png'],
+    ['assets/100%2541.png', 'image', '/Users/alice/projects/demo/assets/100%41.png'],
+  ] as const)('decodes the valid escapes of markdown path %s once beside a literal %%', (target, kindHint, path) => {
+    const resolved = resolveDesktopMediaTarget(target, BASE_CTX, { kindHint, fromMarkdown: true });
+    expect('fetchUrl' in resolved ? new URL(resolved.fetchUrl).searchParams.get('path') : resolved.kind).toBe(path);
+  });
+
+  it('names an audio file from its decoded path without decoding it again', () => {
+    const resolved = resolveDesktopMediaTarget('xdt-audio:///tmp/mix%25-%2541.wav', BASE_CTX, { kindHint: 'file' });
+    expect(resolved.kind === 'desktop-file' ? resolved.fileName : resolved.kind).toBe('mix%-%41.wav');
+  });
+
   it('enforces SSH workdir boundaries and rejects unsafe or non-fetchable targets', () => {
     const inside = resolveDesktopMediaTarget('assets/chart.png', SSH_CTX, { kindHint: 'image' });
     expect(inside.kind).toBe('desktop-image');
