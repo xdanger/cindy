@@ -11,10 +11,10 @@ import { THREAD_CHAT_TAB_ID } from './threadTabs';
 import type { BuddyProfile } from './types';
 
 export type StatusTab = 'devices' | 'sync' | 'push' | 'logs';
-export type SettingsSection = 'general' | 'appearance' | 'shortcuts';
+export type SettingsSection = 'general' | 'appearance' | 'mcp' | 'shortcuts';
 
 export const STATUS_TABS: readonly StatusTab[] = ['devices', 'sync', 'push', 'logs'];
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'appearance', 'shortcuts'];
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'appearance', 'mcp', 'shortcuts'];
 
 export const NARA_HASH_ANCHOR_JUMP_EVENT = 'nara:hash-anchor-jump';
 

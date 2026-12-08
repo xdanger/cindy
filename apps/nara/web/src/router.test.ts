@@ -100,6 +100,7 @@ describe('Nara URL router', () => {
       { route: { kind: 'status', tab: 'logs' }, expected: '/status/logs' },
       { route: { kind: 'settings', section: 'general' }, expected: '/settings/general' },
       { route: { kind: 'settings', section: 'appearance' }, expected: '/settings/appearance' },
+      { route: { kind: 'settings', section: 'mcp' }, expected: '/settings/mcp' },
       { route: { kind: 'settings', section: 'shortcuts' }, expected: '/settings/shortcuts' },
       { route: { kind: 'usage' }, expected: '/usage' },
     ];

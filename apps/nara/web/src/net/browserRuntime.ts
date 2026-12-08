@@ -20,6 +20,7 @@ import {
   buildSharedTaskInvitationLink,
   confirmRemoteSessionDeletion,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DEVICE_REMOTE_SETTINGS_CHANNEL,
   ORCA_EXECUTION_DEVICES_CHANNEL,
   projectionContainsInput,
   resolveRemoteInvokeTimeoutMs,
@@ -151,6 +152,14 @@ import {
   type ProviderUsageDeviceRead,
 } from './providerUsageRead';
 import type { UsageOverview } from '../providerUsage';
+import {
+  DEVICE_MANAGE_INSECURE,
+  DEVICE_MANAGE_OUTDATED,
+  deviceManageError,
+  parseDeviceManageReply,
+  type DeviceManageCommand,
+  type DeviceManageResult,
+} from '../mcpSettings';
 import { TabSyncHub, type RpcHandlerContext } from './tabSyncHub';
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
 import { getOrCreateShellSingleton } from '../shellHost';
@@ -3619,6 +3628,8 @@ export class BrowserNaraRuntime {
         return this.readProviderUsage(args[0] as string, ctx.signal);
       case 'readUsageOverview':
         return this.readUsageOverview(args[0] as string, ctx.signal);
+      case 'manageDevice':
+        return this.manageDevice(args[0] as string, args[1] as DeviceManageCommand);
       case 'getOrcaCollaborationSettings':
         return this.getOrcaCollaborationSettings(args[0] as string);
       case 'getOrcaCollabPolicy':
@@ -11735,6 +11746,36 @@ export class BrowserNaraRuntime {
       [deviceId],
       () => readDeviceUsageOverview(this.usageInvoke(signal), deviceId),
       { retryOnFailover: true, ...(signal ? { signal } : {}) },
+    );
+  }
+
+  async manageDevice(deviceId: string, command: DeviceManageCommand): Promise<DeviceManageResult> {
+    return this.runOrProxy(
+      'manageDevice',
+      [deviceId, command],
+      async () => {
+        let raw: unknown;
+        try {
+          raw = await this.controller.invoke<unknown>(
+            deviceId,
+            DEVICE_REMOTE_SETTINGS_CHANNEL,
+            [{ op: 'command', command: { kind: 'manage', command } }],
+            {
+              noResultCache: true,
+              checkCarrier: (carrier) => {
+                if (!this.controller.isCarrierEndToEndEncrypted(deviceId, carrier)) {
+                  throw deviceManageError(DEVICE_MANAGE_INSECURE);
+                }
+              },
+            },
+          );
+        } catch (err) {
+          if (deviceLacksChannel(err)) throw deviceManageError(DEVICE_MANAGE_OUTDATED);
+          throw err;
+        }
+        return parseDeviceManageReply(raw);
+      },
+      { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS },
     );
   }
 

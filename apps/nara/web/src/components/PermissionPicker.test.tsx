@@ -109,6 +109,8 @@ describe('PermissionPicker & SettingsView default permission', () => {
         <I18nProvider>
           <SettingsView
             section="general"
+            runners={[]}
+            onManageDevice={async () => ({ kind: 'page', items: [] })}
             theme="system"
             palette="ocean"
             textSize="default"
