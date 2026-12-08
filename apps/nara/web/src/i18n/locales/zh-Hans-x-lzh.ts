@@ -220,7 +220,7 @@ const zhHansLzh: MessageCatalog = {
   'thread.bgCommands.stopUnsupported': "此令不可于此止",
   'thread.bgCommands.outputUnavailable': "暂不能读此令之所出",
   'thread.bgCommands.outputCleaned': "所出之档已清",
-  'thread.bgCommands.outputOutdated': "请于彼机更新 Cindy，乃可于此观其所出",
+  'thread.bgCommands.outputOutdated': "此机暂不可于此观令之所出",
   'thread.bgCommands.showOutput': "观所出",
   'thread.bgCommands.hideOutput': "收所出",
   'thread.modelSwitchLockedReview': '审阅差事不得易模型',

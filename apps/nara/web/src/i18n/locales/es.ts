@@ -220,7 +220,7 @@ const es: MessageCatalog = {
   'thread.bgCommands.stopUnsupported': "Este comando no se puede detener desde aquí",
   'thread.bgCommands.outputUnavailable': "Ahora no se puede leer la salida de este comando",
   'thread.bgCommands.outputCleaned': "El archivo de salida se ha eliminado",
-  'thread.bgCommands.outputOutdated': "Actualiza Cindy en ese ordenador para ver la salida aquí",
+  'thread.bgCommands.outputOutdated': "La salida de este ordenador no se puede ver aquí",
   'thread.bgCommands.showOutput': "Mostrar salida",
   'thread.bgCommands.hideOutput': "Ocultar salida",
   'thread.modelSwitchLockedReview': 'El modelo está fijado para los hilos de revisión',

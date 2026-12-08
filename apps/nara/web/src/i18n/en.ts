@@ -218,7 +218,7 @@ export const en = {
   'thread.bgCommands.stopUnsupported': "This command can't be stopped from here",
   'thread.bgCommands.outputUnavailable': "Can't read this command's output right now",
   'thread.bgCommands.outputCleaned': "The output file has been cleaned up",
-  'thread.bgCommands.outputOutdated': "Update Cindy on that computer to see output here",
+  'thread.bgCommands.outputOutdated': "Output from this computer can't be shown here",
   'thread.bgCommands.showOutput': "Show output",
   'thread.bgCommands.hideOutput': "Hide output",
   'thread.modelSwitchLockedReview': 'Model is fixed for review threads',

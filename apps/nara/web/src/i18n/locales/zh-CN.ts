@@ -220,7 +220,7 @@ const zhCN: MessageCatalog = {
   'thread.bgCommands.stopUnsupported': "这个命令无法在这里停止",
   'thread.bgCommands.outputUnavailable': "暂时读不到这个命令的输出",
   'thread.bgCommands.outputCleaned': "输出文件已被清理",
-  'thread.bgCommands.outputOutdated': "请在那台电脑上更新 Cindy，才能在这里查看输出",
+  'thread.bgCommands.outputOutdated': "这台电脑暂不支持在这里查看命令输出",
   'thread.bgCommands.showOutput': "查看输出",
   'thread.bgCommands.hideOutput': "收起输出",
   'thread.modelSwitchLockedReview': '审阅任务不支持切换模型',

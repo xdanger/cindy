@@ -154,7 +154,7 @@ describe('BackgroundCommandsIndicator', () => {
     apiMock.stopBackgroundCommand
       .mockRejectedValueOnce(Object.assign(new Error('host said something raw'), { code: 'INVOKE_TIMEOUT' }))
       .mockResolvedValueOnce(undefined);
-    render();
+    render({ threadId: 'mac::stop-once' });
     await flush();
     act(() => trigger()!.click());
     await flush();
@@ -167,7 +167,7 @@ describe('BackgroundCommandsIndicator', () => {
     expect(error).toContain('confirmed');
     act(() => stopFirst().click());
     await flush();
-    expect(apiMock.stopBackgroundCommand).toHaveBeenLastCalledWith(THREAD, 'a');
+    expect(apiMock.stopBackgroundCommand).toHaveBeenLastCalledWith('mac::stop-once', 'a');
     expect(container.querySelectorAll('.nara-bgcmd-row')).toHaveLength(1);
   });
 
@@ -194,7 +194,7 @@ describe('BackgroundCommandsIndicator', () => {
   it('keeps a pending stop across closing and reopening the popover', async () => {
     let reject: (err: unknown) => void = () => {};
     apiMock.stopBackgroundCommand.mockImplementationOnce(() => new Promise((_, r) => (reject = r)));
-    render();
+    render({ threadId: 'mac::stop-pending' });
     await flush();
     act(() => trigger()!.click());
     await flush();

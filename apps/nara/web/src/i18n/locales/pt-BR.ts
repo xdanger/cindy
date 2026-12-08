@@ -220,7 +220,7 @@ const ptBR: MessageCatalog = {
   'thread.bgCommands.stopUnsupported': "Este comando não pode ser parado daqui",
   'thread.bgCommands.outputUnavailable': "Não é possível ler a saída deste comando agora",
   'thread.bgCommands.outputCleaned': "O arquivo de saída foi removido",
-  'thread.bgCommands.outputOutdated': "Atualize o Cindy nesse computador para ver a saída aqui",
+  'thread.bgCommands.outputOutdated': "A saída deste computador não pode ser vista aqui",
   'thread.bgCommands.showOutput': "Mostrar saída",
   'thread.bgCommands.hideOutput': "Ocultar saída",
   'thread.modelSwitchLockedReview': 'O modelo é fixo para tópicos de revisão',

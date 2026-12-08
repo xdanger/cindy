@@ -220,7 +220,7 @@ const ja: MessageCatalog = {
   'thread.bgCommands.stopUnsupported': "このコマンドはここから停止できません",
   'thread.bgCommands.outputUnavailable': "このコマンドの出力を今は読み込めません",
   'thread.bgCommands.outputCleaned': "出力ファイルは削除されています",
-  'thread.bgCommands.outputOutdated': "ここで出力を見るには、そのコンピュータの Cindy を更新してください",
+  'thread.bgCommands.outputOutdated': "このコンピュータのコマンド出力はここでは表示できません",
   'thread.bgCommands.showOutput': "出力を表示",
   'thread.bgCommands.hideOutput': "出力を隠す",
   'thread.modelSwitchLockedReview': 'レビュースレッドではモデルを変更できません',

@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from 'react';
 import { ChevronDown, Server, Square, SquareTerminal } from 'lucide-react';
 import { api } from '../api';
 import {
@@ -61,6 +70,34 @@ export function placePopoverInPane(
 }
 
 const STOP_SETTLE_MS = 30_000;
+const acknowledgedStops = new Map<string, number>();
+
+interface StopState {
+  stopping: boolean;
+  error: MessageKey | null;
+}
+
+const IDLE_STOP: StopState = { stopping: false, error: null };
+let stopStates: ReadonlyMap<string, StopState> = new Map();
+const stopListeners = new Set<() => void>();
+
+function setStopState(key: string, next: StopState | null): void {
+  const copy = new Map(stopStates);
+  if (next) copy.set(key, next);
+  else copy.delete(key);
+  stopStates = copy;
+  for (const listener of stopListeners) listener();
+}
+
+function useStopStates(): ReadonlyMap<string, StopState> {
+  return useSyncExternalStore(
+    (listener) => {
+      stopListeners.add(listener);
+      return () => stopListeners.delete(listener);
+    },
+    () => stopStates,
+  );
+}
 
 export function withoutAcknowledgedStops(
   listed: BackgroundCommand[],
@@ -79,7 +116,8 @@ export function withoutAcknowledgedStops(
     return true;
   });
   for (const [key, until] of [...stopped]) {
-    if (!present.has(key) || until <= now) stopped.delete(key);
+    const ownThread = !threadId || key.startsWith(`${threadId}\n`);
+    if (until <= now || (ownThread && !present.has(key))) stopped.delete(key);
   }
   return kept;
 }
@@ -112,7 +150,6 @@ export function useBackgroundCommands(
   });
   const syncRef = useRef<BackgroundCommandsSync | null>(null);
   const [probe, setProbe] = useState(0);
-  const stoppedRef = useRef(new Map<string, number>());
 
   useEffect(() => {
     if (supported) return;
@@ -128,7 +165,7 @@ export function useBackgroundCommands(
     const sync = new BackgroundCommandsSync({
       load: () => api.listBackgroundCommands(threadId),
       onCommands: (listed) => {
-        const commands = withoutAcknowledgedStops(listed, stoppedRef.current, Date.now(), threadId);
+        const commands = withoutAcknowledgedStops(listed, acknowledgedStops, Date.now(), threadId);
         setState((prev) =>
           prev.threadId === threadId && sameBackgroundCommands(prev.commands, commands)
             ? prev
@@ -164,7 +201,6 @@ export function useBackgroundCommands(
 
   const removeCommand = useCallback(
     (taskId: string) => {
-      stoppedRef.current.set(`${threadId}\n${taskId}`, Date.now() + STOP_SETTLE_MS);
       setState((prev) =>
         prev.threadId === threadId
           ? { threadId, commands: prev.commands.filter((cmd) => cmd.taskId !== taskId) }
@@ -287,13 +323,6 @@ function OutputTail({ text }: { text: string }) {
     </pre>
   );
 }
-
-interface StopState {
-  stopping: boolean;
-  error: MessageKey | null;
-}
-
-const IDLE_STOP: StopState = { stopping: false, error: null };
 
 function BackgroundCommandRow({
   threadId,
@@ -439,26 +468,20 @@ export function BackgroundCommandsIndicator({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const now = useSecondTicker(open && shown);
-  const [stops, setStops] = useState<Record<string, StopState>>({});
+  const stops = useStopStates();
   const stopKey = (taskId: string) => `${threadId}\n${taskId}`;
-  const updateStop = (key: string, next: StopState | null) =>
-    setStops((prev) => {
-      const copy = { ...prev };
-      if (next) copy[key] = next;
-      else delete copy[key];
-      return copy;
-    });
   const stopCommand = (taskId: string) => {
     const key = stopKey(taskId);
-    if (stops[key]?.stopping) return;
-    updateStop(key, { stopping: true, error: null });
+    if (stopStates.get(key)?.stopping) return;
+    setStopState(key, { stopping: true, error: null });
     api
       .stopBackgroundCommand(threadId, taskId)
       .then(() => {
-        updateStop(key, null);
+        setStopState(key, null);
+        acknowledgedStops.set(key, Date.now() + STOP_SETTLE_MS);
         removeCommand(taskId);
       })
-      .catch((err: unknown) => updateStop(key, { stopping: false, error: backgroundCommandStopErrorKey(err) }));
+      .catch((err: unknown) => setStopState(key, { stopping: false, error: backgroundCommandStopErrorKey(err) }));
   };
   const [placement, setPlacement] = useState<CSSProperties | undefined>(undefined);
 
@@ -559,7 +582,7 @@ export function BackgroundCommandsIndicator({
                 canStop={canStop}
                 outputReadable={outputReadable}
                 expanded={expandedId === command.taskId}
-                stopState={stops[stopKey(command.taskId)] ?? IDLE_STOP}
+                stopState={stops.get(stopKey(command.taskId)) ?? IDLE_STOP}
                 onToggle={() =>
                   setExpandedId((current) => (current === command.taskId ? null : command.taskId))
                 }

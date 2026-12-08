@@ -220,7 +220,7 @@ const ko: MessageCatalog = {
   'thread.bgCommands.stopUnsupported': "이 명령은 여기서 중지할 수 없습니다",
   'thread.bgCommands.outputUnavailable': "지금은 이 명령의 출력을 읽을 수 없습니다",
   'thread.bgCommands.outputCleaned': "출력 파일이 정리되었습니다",
-  'thread.bgCommands.outputOutdated': "여기서 출력을 보려면 해당 컴퓨터에서 Cindy를 업데이트하세요",
+  'thread.bgCommands.outputOutdated': "이 컴퓨터의 명령 출력은 여기서 볼 수 없습니다",
   'thread.bgCommands.showOutput': "출력 보기",
   'thread.bgCommands.hideOutput': "출력 숨기기",
   'thread.modelSwitchLockedReview': '리뷰 스레드에서는 모델을 변경할 수 없습니다',
