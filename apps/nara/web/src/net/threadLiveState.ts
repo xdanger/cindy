@@ -54,6 +54,7 @@ function cloneProjection(p: ThreadInputProjection): ThreadInputProjection {
     pendingQueue: [...p.pendingQueue],
     ...(p.queueEditLocks ? { queueEditLocks: [...p.queueEditLocks] } : {}),
     ...(p.steeringQueueClientIds ? { steeringQueueClientIds: [...p.steeringQueueClientIds] } : {}),
+    ...(p.queueInteractionLocks ? { queueInteractionLocks: [...p.queueInteractionLocks] } : {}),
     ...(p.queueSnapshot ? { queueSnapshot: { ...p.queueSnapshot } } : {}),
   };
 }
@@ -101,6 +102,13 @@ function normalizeProjection(raw: unknown): ThreadInputProjection | null {
           queueEditLocks: obj.queueEditLocks.filter(
             (id): id is string => typeof id === 'string' && id.trim().length > 0,
           ),
+        }
+      : {}),
+    ...(Array.isArray(obj.queueInteractionLocks)
+      ? {
+          queueInteractionLocks: obj.queueInteractionLocks
+            .map((id) => (typeof id === 'string' ? id.trim() : ''))
+            .filter((id) => id.length > 0),
         }
       : {}),
     error: typeof obj.error === 'string' && obj.error.trim() ? obj.error.trim() : null,

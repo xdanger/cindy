@@ -138,6 +138,7 @@ import { clearAllInteractionDrafts } from './interactionQuestionModel';
 import { ThreadView, type StreamingState } from './components/ThreadView';
 import type { OrcaWorkerModalMode } from './components/OrcaWorkerModal';
 import { orcaWorkerSlotState } from '@cindy/maker-shared/orca-team';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { OrcaLeadMenu } from './components/OrcaLeadMenu';
 import {
   attachOrcaWorkers,
@@ -8432,7 +8433,7 @@ export function App() {
                   : activeThreadIdRef.current === targetId;
                 if (accepted) {
                   const rejectedOrPaused = Boolean(
-                    res.inputProjection && (res.inputProjection.queuePaused || res.inputProjection.error),
+                    res.inputProjection && (isQueueEffectivelyPaused(res.inputProjection) || res.inputProjection.error),
                   );
                   if (rejectedOrPaused) {
                     clearAwaitingTurnStart();
@@ -8494,7 +8495,7 @@ export function App() {
                 const proj = await api.resumeThreadQueue(targetId);
                 const liveEventArrived = liveStreamRevisionRef.current !== revBefore;
                 const accepted = proj ? applyInputProjection(targetId, proj) : false;
-                if (accepted && proj && !proj.queuePaused && !proj.error && !inTurnRef.current && !liveEventArrived) {
+                if (accepted && proj && !isQueueEffectivelyPaused(proj) && !proj.error && !inTurnRef.current && !liveEventArrived) {
                   armAwaitingTurnStart(targetId);
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'queue-resume', { silent: true }), 600);
@@ -8505,7 +8506,7 @@ export function App() {
                 const proj = await api.retryThreadInputError(targetId);
                 const liveEventArrived = liveStreamRevisionRef.current !== revBefore;
                 const accepted = proj ? applyInputProjection(targetId, proj) : false;
-                if (accepted && proj && !proj.queuePaused && !proj.error && !inTurnRef.current && !liveEventArrived) {
+                if (accepted && proj && !isQueueEffectivelyPaused(proj) && !proj.error && !inTurnRef.current && !liveEventArrived) {
                   armAwaitingTurnStart(targetId);
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'input-retry', { silent: true }), 600);

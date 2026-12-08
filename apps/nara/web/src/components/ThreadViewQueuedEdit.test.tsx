@@ -162,6 +162,8 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     onGetQueuedInputReceipt?: ReturnType<typeof vi.fn>;
     onRemoveQueuedInput?: ReturnType<typeof vi.fn>;
     onSetQueuedInputEditLock?: ReturnType<typeof vi.fn>;
+    onSteerQueuedInput?: ReturnType<typeof vi.fn>;
+    onResumeQueue?: ReturnType<typeof vi.fn>;
   }) {
     const thread = opts.activeThread ?? makeThread();
     const inputProjection = opts.inputProjection ?? {
@@ -220,6 +222,8 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
             onWithdrawQueuedInput={onWithdrawQueuedInput}
             onGetQueuedInputReceipt={onGetQueuedInputReceipt}
             onSetQueuedInputEditLock={onSetQueuedInputEditLock}
+            onSteerQueuedInput={opts.onSteerQueuedInput}
+            onResumeQueue={opts.onResumeQueue}
             onArchiveToggle={async () => undefined}
             onResolveInteraction={async () => undefined}
             modelSwitchIntent={opts.modelSwitchIntent ?? null}
@@ -303,6 +307,52 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
 
     // Sending restores the stashed draft automatically.
     expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').text).toBe('existing draft');
+  });
+
+  it('surfaces an execution pause as a paused queue with resume and keeps rows editable but not steerable', async () => {
+    const executionPaused: ThreadInputProjection = {
+      pendingQueue: [{ clientId: 'q-held', text: 'held follow-up' }],
+      queuePaused: false,
+      turnInProgress: false,
+      queueInteractionLocks: ['execution-pause'],
+      error: null,
+      errorRetryText: null,
+    };
+    const onResumeQueue = vi.fn(async () => undefined);
+    const onSteerQueuedInput = vi.fn(async () => true);
+    renderView({ inputProjection: executionPaused, inTurn: false, onResumeQueue, onSteerQueuedInput });
+    await flushMicrotasks();
+
+    expect(container.querySelector('.nara-input-queue-strip.is-paused')).not.toBeNull();
+    expect(container.querySelector('.nara-input-queue-label')?.textContent).toBe('Queue paused');
+    const resumeBtn = () => container.querySelector<HTMLButtonElement>('button[aria-label="Resume"]');
+    const steerBtn = () => container.querySelector<HTMLButtonElement>('.nara-queue-action-btn.is-steer');
+    const editBtn = () => container.querySelector<HTMLButtonElement>('button[title="Edit"]');
+    const removeBtn = () => container.querySelector<HTMLButtonElement>('button[aria-label="Delete queued message"]');
+    expect(resumeBtn()?.disabled).toBe(false);
+    expect(steerBtn()?.disabled).toBe(true);
+    expect(steerBtn()?.title).toBe('Queue paused');
+    expect(editBtn()?.disabled).toBe(false);
+    expect(removeBtn()?.disabled).toBe(false);
+
+    await act(async () => {
+      resumeBtn()!.click();
+      await Promise.resolve();
+    });
+    expect(onResumeQueue).toHaveBeenCalledTimes(1);
+
+    renderView({
+      inputProjection: { ...executionPaused, queueInteractionLocks: ['execution-pause', 'profile-coexistence'] },
+      inTurn: false,
+      onResumeQueue,
+      onSteerQueuedInput,
+    });
+    await flushMicrotasks();
+
+    expect(resumeBtn()?.disabled).toBe(true);
+    expect(steerBtn()?.disabled).toBe(true);
+    expect(editBtn()?.disabled).toBe(true);
+    expect(removeBtn()?.disabled).toBe(true);
   });
 
   it('leaves composer untouched when withdraw reports the queued item already started executing', async () => {

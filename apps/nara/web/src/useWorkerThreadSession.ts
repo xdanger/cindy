@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { api } from './api';
 import {
   normalizeInputProjection,
@@ -928,7 +929,10 @@ export function useWorkerThreadSession({
       try {
         const res = await api.sendMessage(activeId, text, mode, attachments ?? [], opts);
         if (res.inputProjection) {
-          applyInputProjection(activeId, res.inputProjection);
+          const accepted = applyInputProjection(activeId, res.inputProjection);
+          if (accepted && (isQueueEffectivelyPaused(res.inputProjection) || res.inputProjection.error)) {
+            clearAwaitingTurnStart();
+          }
         }
       } catch (err) {
         clearAwaitingTurnStart();

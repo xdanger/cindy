@@ -63,3 +63,22 @@ describe('ThreadLiveStateStore text events', () => {
     expect(snap?.streaming.text).toBe('Final answer');
   });
 });
+
+describe('ThreadLiveStateStore input projection', () => {
+  it('carries queue interaction locks from a projection push', () => {
+    const store = new ThreadLiveStateStore();
+    const snap = store.applyRemotePush('device-1', 'maker:input:projection', {
+      sessionId: 'session-1',
+      pendingQueue: [{ clientId: 'q-1', text: 'Held follow-up' }],
+      queuePaused: false,
+      queueInteractionLocks: [' execution-pause ', '', 7],
+      error: null,
+      errorRetryText: null,
+    });
+
+    expect(snap?.inputProjection).toMatchObject({
+      queuePaused: false,
+      queueInteractionLocks: ['execution-pause'],
+    });
+  });
+});

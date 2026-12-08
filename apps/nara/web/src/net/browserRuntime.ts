@@ -743,6 +743,11 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
         .map((id) => (typeof id === 'string' ? id.trim() : ''))
         .filter((id) => id.length > 0)
     : [];
+  const queueInteractionLocks = Array.isArray(rec.queueInteractionLocks)
+    ? rec.queueInteractionLocks
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => id.length > 0)
+    : [];
   const error = typeof rec.error === 'string' && rec.error.trim() ? rec.error.trim() : null;
   const errorRetryText =
     typeof rec.errorRetryText === 'string' && rec.errorRetryText.trim()
@@ -771,6 +776,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(steerUnsupported ? { steerUnsupported: true } : {}),
     ...(steeringQueueClientIds.length > 0 ? { steeringQueueClientIds } : {}),
     ...(queueEditLocks.length > 0 ? { queueEditLocks } : {}),
+    ...(queueInteractionLocks.length > 0 ? { queueInteractionLocks } : {}),
     error,
     errorRetryText,
     ...(errorPersistId ? { errorPersistId } : {}),
@@ -6912,6 +6918,7 @@ export class BrowserNaraRuntime {
       if (!parsed) throw new Error('Invalid thread id');
       const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:resume', [
         parsed.sessionId,
+        { resumeExecution: true },
       ]);
       const projection = normalizeInputProjection(raw);
       if (projection) {
