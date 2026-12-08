@@ -931,8 +931,9 @@ export function useWorkerThreadSession({
       try {
         const res = await api.sendMessage(activeId, text, mode, attachments ?? [], opts);
         if (res.inputProjection) {
-          const accepted = applyInputProjection(activeId, res.inputProjection);
-          if (accepted && (isQueueEffectivelyPaused(res.inputProjection) || res.inputProjection.error)) {
+          applyInputProjection(activeId, res.inputProjection);
+          const current = threadIdRef.current === activeId ? inputProjectionRef.current : null;
+          if (current && (isQueueEffectivelyPaused(current) || current.error)) {
             clearAwaitingTurnStart();
           }
         }
