@@ -696,6 +696,7 @@ const ja: MessageCatalog = {
   'usage.pool.used': '{n} 件使い切り',
   'usage.pool.nextReset': '最初のリセット',
   'usage.pool.average': '平均',
+  'usage.pool.weighted': 'プラン容量で加重平均',
   'usage.history.title': '過去 30 日間',
   'usage.history.valueNote': 'API 価格で換算',
   'usage.history.today': '今日',
