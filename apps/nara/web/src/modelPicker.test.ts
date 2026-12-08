@@ -1941,6 +1941,19 @@ describe('one entry per subscription login', () => {
     expect(usesUnavailableSourceCopy(selectionForItem(favorite!), catalog)).toBe(true);
   });
 
+  it('never treats an API-key connection as an unavailable copy of a signed-out login', () => {
+    const apiKey = { ...deepseek, auth: { method: 'apiKey' } };
+    const catalog = buildModelPickerCatalog(
+      meta([{ ...apiKey, connected: false, remoteInvocationEnabled: undefined }], [apiKey]),
+    );
+    const peer = listedModelCatalog(catalog, null).allItems.find(
+      (item) => item.id === 'remote:macbook:deepseek:deepseek-v4',
+    );
+    expect(peer).toBeTruthy();
+    expect(peer?.askBeforeUse).toBeUndefined();
+    expect(reconcileModelSelection(null, catalog)?.itemId).toBe('remote:macbook:deepseek:deepseek-v4');
+  });
+
   it('keeps an other computer row whose model the task computer hides', () => {
     const wider = {
       'claude-code': [

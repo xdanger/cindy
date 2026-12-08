@@ -409,4 +409,31 @@ describe('OrcaWorkerModal model choices', () => {
     );
     expect(labels.filter((label) => label.includes('Opus 5.5'))).toEqual(['Opus 5.5 · Claude']);
   });
+
+  it('lists one choice when the duplicate connection holds a favorite for the same model', async () => {
+    const claude = (id: string, name: string) => ({
+      id,
+      name,
+      connected: true,
+      subscriptionAccountKeys: ['anthropic:acct-1'],
+      agents: ['claude-code'],
+      routing: { 'claude-code': { wireProtocol: 'anthropic-messages' } },
+      models: {
+        'claude-code': [{ id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: [], contextWindow: 200_000 }],
+      },
+    });
+    catalogState.catalog = buildModelPickerCatalog({
+      deviceId: 'dev-1',
+      workdirs: [],
+      agents: [{ id: 'claude-code', name: 'Claude Code' }],
+      providers: [claude('anthropic', 'Claude'), claude('anthropic-2', 'Claude 2')],
+      favorites: [{ uid: 'fav-2', providerId: 'anthropic-2', modelId: 'claude-opus-5-5', agent: 'cc' }],
+    });
+    setup({ project: false, dialogue: false });
+    await flush();
+    const labels = [...container.querySelectorAll<HTMLOptionElement>('option')].map(
+      (option) => option.textContent ?? '',
+    );
+    expect(labels.filter((label) => label.includes('Opus 5.5'))).toEqual(['Opus 5.5 · Claude']);
+  });
 });

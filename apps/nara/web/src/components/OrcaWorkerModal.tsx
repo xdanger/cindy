@@ -306,6 +306,17 @@ export function OrcaWorkerModal({
         (item) => item.id,
       ),
     );
+    const normalRowOf = (item: (typeof catalog.allItems)[number]) =>
+      item.section === 'other'
+        ? item
+        : catalog.allItems.find(
+            (row) =>
+              row.section === 'other' &&
+              row.kind === item.kind &&
+              !row.agentDeviceId &&
+              row.providerId === item.providerId &&
+              row.modelId === item.modelId,
+          );
     for (const item of catalog.allItems) {
       if (item.agentDeviceId) continue;
       let workerAgent: WorkerModalAgent | null = null;
@@ -355,7 +366,7 @@ export function OrcaWorkerModal({
         modelId: wireModelId,
         providerId: item.providerId || null,
         label: `${item.displayName || item.modelId}${item.providerName ? ` · ${item.providerName}` : ''}`,
-        folded: !listedIds.has(item.id),
+        folded: !listedIds.has(normalRowOf(item)?.id ?? item.id),
       });
     }
     const loginOf = (providerId: string | null) => {

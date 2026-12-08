@@ -856,11 +856,13 @@ function listedSourcePolicy(
     current: currentRef,
     honorRunLocation: true,
   });
-  const disconnectedBase = base.filter((provider) => !provider.connected);
+  const usesApiKey = (provider: ProviderView) => provider.auth?.method === 'apiKey';
+  const disconnectedBase = base.filter((provider) => !provider.connected && !usesApiKey(provider));
   const sourceAsks = new Map<string, string>();
   const inheritedAsk = new Map<string, string>();
   for (const other of disconnectedBase.length > 0 ? sources.others : []) {
     for (const provider of other.providers) {
+      if (usesApiKey(provider)) continue;
       const key = sourceKey(other.deviceId, provider.id);
       const ask = listedSourceFolds({
         base: disconnectedBase,
