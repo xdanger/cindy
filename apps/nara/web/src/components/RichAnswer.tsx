@@ -10,6 +10,7 @@ import {
   Check,
   Clock,
   Coffee,
+  CornerDownLeft,
   ExternalLink,
   Folder,
   Image as ImageIcon,
@@ -26,9 +27,12 @@ import {
 import {
   Fragment,
   cloneElement,
+  createContext,
   createElement,
   isValidElement,
+  useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -178,9 +182,9 @@ function RichButton({
   return (
     <button
       type="button"
+      aria-busy={busy || undefined}
       {...rest}
       className={`rich-answer-btn${quiet ? ' is-quiet' : ''}${className ? ` ${className}` : ''}`}
-      aria-busy={busy || undefined}
     >
       {busy && (
         <span className="nara-spin" aria-hidden="true">
@@ -192,6 +196,29 @@ function RichButton({
   );
 }
 
+function observeSizeEachFrame(element: Element, measure: (entry?: ResizeObserverEntry) => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {};
+  let frame: number | null = null;
+  let latest: ResizeObserverEntry | undefined;
+  const observer = new ResizeObserver((entries) => {
+    latest = entries[0];
+    if (typeof requestAnimationFrame === 'undefined') {
+      measure(latest);
+      return;
+    }
+    if (frame !== null) return;
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      measure(latest);
+    });
+  });
+  observer.observe(element);
+  return () => {
+    observer.disconnect();
+    if (frame !== null) cancelAnimationFrame(frame);
+  };
+}
+
 /** The width an answer actually has, kept current as the window or split view changes
  * size; answers read it as `$width`. */
 function useAnswerWidth(): [number | undefined, (element: HTMLDivElement | null) => void] {
@@ -201,10 +228,7 @@ function useAnswerWidth(): [number | undefined, (element: HTMLDivElement | null)
     if (!element) return;
     const measure = () => setWidth(element.clientWidth || undefined);
     measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
+    return observeSizeEachFrame(element, measure);
   }, [element]);
   return [width, setElement];
 }
@@ -227,6 +251,7 @@ function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
   return (
     <div className="rich-answer-layout rich-answer-stack rich-answer-send">
       <RichButton
+        className="rich-answer-button"
         busy={busy}
         disabled={disabled}
         onClick={() => {
@@ -261,7 +286,7 @@ function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
 
 /** Long messages fold to four lines; the full text stays one click away, so the viewer
  * still sees exactly what will be sent. */
-function RichSendPreview({ text }: { text: string }) {
+function RichSendPreview({ text, id }: { text: string; id?: string }) {
   const { t } = useI18n();
   const ref = useRef<HTMLParagraphElement>(null);
   const [open, setOpen] = useState(false);
@@ -271,14 +296,11 @@ function RichSendPreview({ text }: { text: string }) {
     if (!element || open) return;
     const measure = () => setFoldable(element.scrollHeight > element.clientHeight + 1);
     measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
+    return observeSizeEachFrame(element, measure);
   }, [text, open]);
   return (
     <div className="rich-answer-send-preview">
-      <p ref={ref} className="rich-answer-caption" data-folded={open ? undefined : ''}>{text}</p>
+      <p id={id} ref={ref} className="rich-answer-caption" data-folded={open ? undefined : ''}>{text}</p>
       {(foldable || open) && (
         <button type="button" className="rich-answer-more" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
           {open ? t('richAnswer.showLess') : t('richAnswer.showMore')}
@@ -288,18 +310,52 @@ function RichSendPreview({ text }: { text: string }) {
   );
 }
 
+const SendChoiceGroup = createContext(false);
+const CHOICE_LABEL_BREAK_LIMIT = 32;
+
+function ChoiceLabel({ text }: { text: string }) {
+  const words = text.split(/(?<=[a-z0-9])(?=[A-Z])/, CHOICE_LABEL_BREAK_LIMIT + 1);
+  if (words.length > CHOICE_LABEL_BREAK_LIMIT) return <span className="rich-answer-choice-label">{text}</span>;
+  return (
+    <span className="rich-answer-choice-label">
+      {words.map((word, index) => (
+        <Fragment key={index}>{index > 0 && <wbr />}{word}</Fragment>
+      ))}
+    </span>
+  );
+}
+
 function RichSendAction({ node, text, issue, receiptKey, ready }: {
   node: RichNode; text?: string; issue?: RichSendIssue; receiptKey: string; ready: boolean;
 }) {
   const { t } = useI18n();
   const send = useRichAnswerHost().send;
+  const choice = useContext(SendChoiceGroup);
+  const previewId = useId();
+  const feedbackId = useId();
   const status = useSyncExternalStore(richAnswerSubmissions.subscribe, () => richAnswerSubmissions.status(receiptKey, text));
   const disabled = !ready || !send || !text || status === 'sending' || status === 'sent';
+  const preview = text && <RichSendPreview text={text} id={previewId} />;
+  const label = richString(node, 'label', richString(node, 'text')) || t('richAnswer.send');
+  const feedback = status === 'sending' ? t('richAnswer.sending') : status === 'sent' ? t('richAnswer.sent') : '';
+  const messages = (
+    <>
+      {ready && send && issue && (
+        <p className="rich-answer-caption" role="status">
+          {t(ISSUE_KEYS[issue], { limit: RICH_EXPRESSION_ARGUMENT_LIMIT })}
+        </p>
+      )}
+      {status === 'failed' && <p className="rich-answer-caption" role="alert">{t('richAnswer.sendFailed')}</p>}
+    </>
+  );
   return (
-    <div className="rich-answer-layout rich-answer-stack rich-answer-send">
-      {text && <RichSendPreview text={text} />}
+    <div className="rich-answer-layout rich-answer-stack rich-answer-send" data-choice={choice || undefined}>
+      {!choice && preview}
       <RichButton
-        busy={status === 'sending'}
+        className="rich-answer-button"
+        busy={!choice && status === 'sending'}
+        aria-busy={status === 'sending' || undefined}
+        aria-describedby={choice ? (text ? `${previewId} ${feedbackId}` : feedbackId) : undefined}
         disabled={disabled}
         onClick={() => {
           if (disabled || !text || !send) return;
@@ -307,18 +363,15 @@ function RichSendAction({ node, text, issue, receiptKey, ready }: {
           void richAnswerSubmissions.submit(receiptKey, text, (value) => send(value, receiptKey));
         }}
       >
-        {status === 'sending'
-          ? t('richAnswer.sending')
-          : status === 'sent'
-            ? t('richAnswer.sent')
-            : richString(node, 'label', richString(node, 'text')) || t('richAnswer.send')}
+        {choice ? <ChoiceLabel text={label} /> : feedback || label}
+        {choice && (status === 'sent'
+          ? <Check size={14} aria-hidden="true" />
+          : status === 'sending'
+            ? <Clock size={14} aria-hidden="true" />
+            : <CornerDownLeft size={14} aria-hidden="true" />)}
       </RichButton>
-      {ready && send && issue && (
-        <p className="rich-answer-caption" role="status">
-          {t(ISSUE_KEYS[issue], { limit: RICH_EXPRESSION_ARGUMENT_LIMIT })}
-        </p>
-      )}
-      {status === 'failed' && <p className="rich-answer-caption" role="alert">{t('richAnswer.sendFailed')}</p>}
+      {choice && <span id={feedbackId} className="rich-answer-sr-only" role="status">{feedback}</span>}
+      {choice ? <div className="rich-answer-choice-details">{preview}{messages}</div> : messages}
     </div>
   );
 }
@@ -658,10 +711,19 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
       case 'stack':
       case 'row':
       case 'grid':
-      case 'group':
+      case 'group': {
+        const drawn = (node.kind === 'row' || node.kind === 'grid') && node.children.length > 1
+          ? node.children.flatMap((child) => {
+              const item = nodeAt(child, values);
+              return item && !richReadsAwaited(item, awaited) ? [item] : [];
+            })
+          : [];
+        const choices = drawn.length > 1 && drawn.every((item) =>
+          item.kind === 'button' && 'send' in item.props && !('open' in item.props || 'call' in item.props));
         return (
           <div
             data-rich-node={id}
+            data-choice-layout={choices ? (node.props.weights || node.props.layout === 'aside' ? 'fixed' : 'flow') : undefined}
             className={`rich-answer-layout rich-answer-${node.kind}${Array.isArray(node.props.weights) ? ' rich-answer-grid' : ''}${richString(node, 'layout') === 'aside' ? ' rich-answer-aside' : ''}`}
             style={
               {
@@ -676,9 +738,10 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
               } as CSSProperties
             }
           >
-            {children()}
+            <SendChoiceGroup.Provider value={choices}>{children()}</SendChoiceGroup.Provider>
           </div>
         );
+      }
       case 'stat':
         return (
           <div className="rich-answer-stat">
@@ -775,8 +838,8 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
               : undefined);
           const isInternal = url ? isHashOnlyHref(url) || resolveInternalNaraLink(url) !== null : false;
           return (
-            <RichButton quiet disabled={!url} title={url} onClick={() => { if (url) openUrl(url); }}>
-              {label || richString(node, 'text')}
+            <RichButton quiet className="rich-answer-button" disabled={!url} title={url} onClick={() => { if (url) openUrl(url); }}>
+              <span className="rich-answer-button-label">{label || richString(node, 'text')}</span>
               {!isInternal && <ExternalLink size={14} aria-hidden="true" />}
             </RichButton>
           );
@@ -786,7 +849,7 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
         if (Object.prototype.hasOwnProperty.call(node.props, 'send'))
           return <RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}${path}`} ready={ready} />;
         return (
-          <RichButton quiet onClick={() => apply(node, values)}>
+          <RichButton quiet className="rich-answer-button" onClick={() => apply(node, values)}>
             {label || richString(node, 'text')}
           </RichButton>
         );
@@ -804,7 +867,7 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
             }}
           >
             {children()}
-            {label && <RichButton type="submit">{label}</RichButton>}
+            {label && <RichButton type="submit" className="rich-answer-button">{label}</RichButton>}
           </form>
         );
       case 'details':
@@ -825,7 +888,7 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
           <div>
             <div className="rich-answer-tabs" role="tablist" aria-label={label}>
               {node.children.map((child) => (
-                <RichButton key={child} quiet role="tab" aria-selected={selected === child} onClick={() => change(bind, child)}>
+                <RichButton key={child} quiet className="rich-answer-button" role="tab" aria-selected={selected === child} onClick={() => change(bind, child)}>
                   {richString(doc.nodes.get(child)!, 'label', child)}
                 </RichButton>
               ))}
@@ -948,9 +1011,9 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
               </tbody>
             </table>
             {editable && rows.length < 200 && (
-              <RichButton quiet className="rich-answer-table-add" onClick={() => change(bind, [...raw(), {}])}>
+              <RichButton quiet className="rich-answer-button rich-answer-table-add" onClick={() => change(bind, [...raw(), {}])}>
                 <Plus size={14} aria-hidden="true" />
-                {richString(node, 'addLabel') || t('richAnswer.addRow')}
+                <span className="rich-answer-button-label">{richString(node, 'addLabel') || t('richAnswer.addRow')}</span>
               </RichButton>
             )}
           </div>
@@ -1021,10 +1084,9 @@ function AnswerLineChart({ data, label, node, color = 'currentColor' }: {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(480);
   useEffect(() => {
-    if (!ref.current || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver((entries) => setWidth(entries[0]!.contentRect.width));
-    observer.observe(ref.current);
-    return () => observer.disconnect();
+    const element = ref.current;
+    if (!element) return;
+    return observeSizeEachFrame(element, (entry) => setWidth(entry?.contentRect.width ?? element.clientWidth));
   }, []);
   const plot = richLinePlot(data, width, node.props);
   return (
