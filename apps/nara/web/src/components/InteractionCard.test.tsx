@@ -34,6 +34,7 @@ import {
 } from '../interactionQuestionModel';
 import { ThreadLiveStateStore } from '../net/threadLiveState';
 import type { PendingInteractionEntry } from '../types';
+import type { MarkdownMediaContext } from './MarkdownProse';
 import {
   CollapsedInteractionBar,
   InteractionCard,
@@ -317,6 +318,429 @@ describe('InteractionCard and transcript history cards', () => {
       'https://example.com/docs',
     ]);
     expect(container.textContent).not.toContain('(Recommended)');
+  });
+
+  it('keeps question line breaks and opens question URLs and file paths like message prose', () => {
+    const onPreviewFile = vi.fn();
+    const question = 'Pick a layout.\nSee src/app/main.ts:12 and https://example.com/spec\nThen confirm.';
+    const entry: PendingInteractionEntry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'refs-1',
+        questions: [{ id: 'q1', question, options: [{ label: 'A' }] }],
+      },
+    };
+    const mediaContext = {
+      executorId: 'runner-1',
+      executorOnline: true,
+      workingDir: '/repo',
+      onPreviewFile,
+    };
+    renderNode(<InteractionCard entry={entry} mediaContext={mediaContext} onResolve={vi.fn()} />);
+
+    const qtext = container.querySelector('.nara-icard-qtext')!;
+    expect(qtext.textContent).toBe(question.replace(/\n/g, ''));
+    expect([...qtext.querySelectorAll('p')].map((p) => p.textContent)).toEqual(question.split('\n'));
+    expect([...qtext.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual([
+      'https://example.com/spec',
+    ]);
+    const fileLink = qtext.querySelector('button.nara-md-file-link') as HTMLButtonElement;
+    expect(fileLink.textContent).toBe('src/app/main.ts:12');
+    act(() => {
+      fileLink.click();
+    });
+    expect(onPreviewFile).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'text', fileName: 'main.ts', absDir: '/repo/src/app', line: 12 }),
+    );
+    expect(container.querySelector('[role="radio"]')!.getAttribute('aria-checked')).toBe('false');
+
+    renderNode(
+      <InteractionCard entry={entry} mediaContext={{ ...mediaContext, visible: false }} onResolve={vi.fn()} />,
+    );
+    expect(qtext.querySelector('button.nara-md-file-link')).toBe(fileLink);
+
+    renderNode(<InteractionCard entry={entry} onResolve={vi.fn()} />);
+    expect(container.querySelector('.nara-icard-qtext')!.textContent).toBe(question.replace(/\n/g, ''));
+    expect(container.querySelector('.nara-icard-qtext button')).toBeNull();
+    expect(container.querySelectorAll('.nara-icard-qtext a')).toHaveLength(1);
+  });
+
+  it('leaves card shortcuts alone while a question reference has focus', async () => {
+    const onResolve = vi.fn(async () => {});
+    const entry: PendingInteractionEntry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'refs-keys',
+        questions: [
+          { id: 'q1', question: 'See https://example.com/spec', multiSelect: true, options: [{ label: 'A' }] },
+        ],
+      },
+    };
+    renderNode(<InteractionCard entry={entry} onResolve={onResolve} />);
+    act(() => {
+      (container.querySelector('[role="checkbox"]') as HTMLButtonElement).click();
+    });
+    const link = container.querySelector('.nara-icard-qtext a') as HTMLAnchorElement;
+    link.focus();
+    await act(async () => {
+      link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+    });
+    expect(onResolve).not.toHaveBeenCalled();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+    });
+    expect(onResolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the focused preview control mounted while a viewer hides the card', () => {
+    const onPreviewFile = vi.fn();
+    const entry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'preview-focus',
+        questions: [
+          {
+            id: 'q1',
+            question: 'Which doc?',
+            options: [{ label: 'Spec', preview: 'See [spec](docs/spec.md) and ![shot](shot.png)' }, { label: 'Other' }],
+          },
+        ],
+      },
+    } as unknown as PendingInteractionEntry;
+    const mediaContext = { executorId: 'runner-1', executorOnline: true, workingDir: '/repo', onPreviewFile };
+    renderNode(<InteractionCard entry={entry} mediaContext={{ ...mediaContext, visible: true }} onResolve={vi.fn()} />);
+    const opener = container.querySelector('.nara-icard-option-preview button.nara-md-file-link') as HTMLButtonElement;
+    opener.focus();
+    act(() => {
+      opener.click();
+    });
+    renderNode(<InteractionCard entry={entry} mediaContext={{ ...mediaContext, visible: false }} onResolve={vi.fn()} />);
+    renderNode(<InteractionCard entry={entry} mediaContext={{ ...mediaContext, visible: true }} onResolve={vi.fn()} />);
+    expect(opener.isConnected).toBe(true);
+    expect(document.activeElement).toBe(opener);
+    act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    });
+    expect(container.querySelector('[role="radio"]')!.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('shows option previews beside their option without selecting it', () => {
+    const onResolve = vi.fn(async () => {});
+    const entry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'preview-1',
+        questions: [
+          {
+            id: 'q1',
+            question: 'Which shape?',
+            options: [
+              { label: 'Compact', preview: '```ts\nconst size = "compact";\n```' },
+              { label: 'Blank', preview: '   ' },
+              { label: 'Box', preview: '┌──┐\n│ a │\n└──┘' },
+              { label: 'Notes', preview: '1. **Ship** it\n2. Read [spec](https://example.com/spec)' },
+              { label: 'Table', preview: '| a | b |\n| - | - |\n| [x](https://example.com/x) | 2 |' },
+              { label: 'Tree table', preview: '| path | note |\n| --- | --- |\n| ├── src | [y](https://example.com/y) |' },
+              { label: 'Fence and art', preview: '┌──┐\n└──┘\n```ts\nconst a = 1;\n```' },
+              { label: 'Tree', preview: 'repo\n├── src\n└── app.ts' },
+              { label: 'Indented', preview: 'Header\n    left   right' },
+              { label: 'Single column', preview: '| Status |\n| --- |\n| Ready |' },
+              { label: 'Huge', preview: `|${' '.repeat(50_000)}\n|` },
+              { label: 'Odd', preview: 42 },
+            ],
+          },
+        ],
+      },
+    } as unknown as PendingInteractionEntry;
+    renderNode(<InteractionCard entry={entry} onResolve={onResolve} />);
+
+    const previews = [...container.querySelectorAll('.nara-icard-option-preview')];
+    expect(previews).toHaveLength(10);
+    expect(previews[8]!.querySelector('table td')!.textContent).toBe('Ready');
+    expect(previews[9]!.querySelector('pre.nara-icard-option-preview-text')).toBeNull();
+    expect(previews[3]!.querySelector('table a')!.getAttribute('href')).toBe('https://example.com/x');
+    expect(previews[4]!.querySelector('pre')).toBeNull();
+    expect(previews[4]!.querySelector('table td')!.textContent).toBe('├── src');
+    expect(previews[4]!.querySelector('table a')!.getAttribute('href')).toBe('https://example.com/y');
+    expect(previews[5]!.querySelector('pre.nara-icard-option-preview-text')).toBeNull();
+    expect(previews[5]!.textContent).toContain('const a = 1;');
+    expect(previews[6]!.querySelector('pre.nara-icard-option-preview-text')!.textContent).toBe(
+      'repo\n├── src\n└── app.ts',
+    );
+    expect(previews[7]!.querySelector('pre.nara-icard-option-preview-text')!.textContent).toBe(
+      'Header\n    left   right',
+    );
+    expect(previews[1]!.querySelector('pre')!.textContent).toBe('┌──┐\n│ a │\n└──┘');
+    expect(previews[2]!.querySelector('pre')).toBeNull();
+    expect(previews[2]!.querySelector('ol strong')!.textContent).toBe('Ship');
+    expect(previews[2]!.querySelector('a')!.getAttribute('href')).toBe('https://example.com/spec');
+    expect(previews[0]!.querySelector('code')!.textContent).toContain('const size = "compact";');
+    expect(previews[0]!.closest('button')).toBeNull();
+    const radios = [...container.querySelectorAll('[role="radio"]')];
+    expect(previews[0]!.previousElementSibling).toBe(radios[0]);
+    act(() => {
+      (previews[0] as HTMLElement).click();
+    });
+    expect(radios[0]!.getAttribute('aria-checked')).toBe('false');
+    expect(onResolve).not.toHaveBeenCalled();
+
+    for (const overlayClass of ['nara-file-preview-backdrop', 'nara-lightbox-backdrop']) {
+      const overlay = document.createElement('div');
+      overlay.className = overlayClass;
+      document.body.appendChild(overlay);
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+      });
+      overlay.remove();
+      expect(radios[0]!.getAttribute('aria-checked')).toBe('false');
+    }
+    act(() => {
+      previews[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    });
+    expect(radios[0]!.getAttribute('aria-checked')).toBe('false');
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    });
+    expect(radios[0]!.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('renders history question text through the same reference path as the pending card', () => {
+    const onPreviewFile = vi.fn();
+    const classification = classifyAskUserCard({
+      status: 'answered',
+      questions: [
+        {
+          id: 'q1',
+          question: 'Ship **both** changes?\nNotes in /repo/NOTES.md and `docs/a%20b.md`',
+          options: [{ label: 'Yes' }],
+        },
+      ],
+      answers: { q1: 'Yes' },
+    });
+    renderNode(
+      <TranscriptAskUserCard
+        classification={classification}
+        mediaContext={{ executorId: 'runner-1', executorOnline: true, workingDir: '/repo', onPreviewFile }}
+      />,
+    );
+    const questionEl = container.querySelector('.nara-tcard-question')!;
+    expect(questionEl.textContent).toBe('Ship both changes?Notes in /repo/NOTES.md and docs/a%20b.md');
+    expect(questionEl.querySelector('strong')!.textContent).toBe('both');
+    expect(questionEl.querySelectorAll('p')).toHaveLength(2);
+    const fileLinks = [...questionEl.querySelectorAll('button.nara-md-file-link')] as HTMLButtonElement[];
+    expect(fileLinks.map((b) => b.textContent)).toEqual(['/repo/NOTES.md', 'docs/a%20b.md']);
+    act(() => {
+      fileLinks[0]!.click();
+      fileLinks[1]!.click();
+    });
+    expect(onPreviewFile.mock.calls.map(([target]) => [target.fileName, target.absDir])).toEqual([
+      ['NOTES.md', '/repo'],
+      ['a%20b.md', '/repo/docs'],
+    ]);
+  });
+
+  it('keeps web URLs, encoded file URLs, formatted file links and image syntax intact in question text', () => {
+    const onPreviewFile = vi.fn();
+    const question =
+      '请看https://example.com/spec 与 [**design spec**](docs/spec.md)，file:///tmp/a%20b.md 和 ![diagram](https://example.com/d.png)';
+    const classification = classifyAskUserCard({
+      status: 'answered',
+      questions: [{ id: 'q1', question, options: [{ label: 'Yes' }] }],
+      answers: { q1: 'Yes' },
+    });
+    const mediaContext = { executorId: 'runner-1', executorOnline: true, workingDir: '/repo', onPreviewFile };
+    renderNode(<TranscriptAskUserCard classification={classification} mediaContext={mediaContext} />);
+    const questionEl = container.querySelector('.nara-tcard-question')!;
+    expect([...questionEl.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual([
+      'https://example.com/spec',
+    ]);
+    expect(questionEl.textContent).toContain('![diagram](https://example.com/d.png)');
+    const fileLinks = [...questionEl.querySelectorAll('button.nara-md-file-link')] as HTMLButtonElement[];
+    expect(fileLinks.map((b) => b.textContent)).toEqual(['design spec', 'file:///tmp/a%20b.md']);
+    expect(fileLinks[0]!.querySelector('strong')!.textContent).toBe('design spec');
+    act(() => {
+      fileLinks.forEach((b) => b.click());
+    });
+    expect(onPreviewFile.mock.calls.map(([target]) => [target.fileName, target.absDir])).toEqual([
+      ['spec.md', '/repo/docs'],
+      ['a b.md', '/tmp'],
+    ]);
+
+    renderNode(<TranscriptAskUserCard classification={classification} />);
+    const plainEl = container.querySelector('.nara-tcard-question')!;
+    expect(plainEl.querySelector('button')).toBeNull();
+    expect(plainEl.textContent).toContain('[design spec](docs/spec.md)');
+  });
+
+  it('falls back to the written reference when a question path cannot open', () => {
+    const onPreviewFile = vi.fn();
+    const render = (question: string, mediaContext?: MarkdownMediaContext) => {
+      const classification = classifyAskUserCard({
+        status: 'answered',
+        questions: [{ id: 'q1', question, options: [{ label: 'Yes' }] }],
+        answers: { q1: 'Yes' },
+      });
+      renderNode(<TranscriptAskUserCard classification={classification} mediaContext={mediaContext} />);
+      return container.querySelector('.nara-tcard-question')!;
+    };
+
+    const boundary = render('See https://example.org/spec—then decide');
+    expect(boundary.querySelector('a')!.getAttribute('href')).toBe('https://example.org/spec');
+    expect(boundary.textContent).toBe('See https://example.org/spec—then decide');
+
+    const unresolved = render('Read [design](<docs/spec.md>) and `src/app.ts`', {
+      executorId: 'runner-1',
+      executorOnline: true,
+      onPreviewFile,
+    });
+    expect(unresolved.querySelector('button')).toBeNull();
+    expect(unresolved.textContent).toBe('Read [design](<docs/spec.md>) and src/app.ts');
+    expect(unresolved.querySelector('code')!.textContent).toBe('src/app.ts');
+
+    expect(render('Open `src/app.ts`').querySelector('code')!.textContent).toBe('src/app.ts');
+
+    const windows = render('Open /e/work/spec.md', {
+      executorId: 'runner-1',
+      executorOnline: true,
+      workingDir: 'E:\\work',
+      onPreviewFile,
+    });
+    act(() => {
+      (windows.querySelector('button.nara-md-file-link') as HTMLButtonElement).click();
+    });
+    expect(onPreviewFile).toHaveBeenCalledTimes(1);
+    expect(decodeURIComponent(onPreviewFile.mock.calls[0]![0].fetchUrl)).toContain('E:\\work\\spec.md');
+
+    const drive = render('[spec](/e/work/spec.md)', {
+      executorId: 'runner-1',
+      executorOnline: true,
+      workingDir: 'E:\\work',
+      onPreviewFile,
+    });
+    act(() => {
+      (drive.querySelector('button.nara-md-file-link') as HTMLButtonElement).click();
+    });
+    expect(decodeURIComponent(onPreviewFile.mock.calls[1]![0].fetchUrl)).toContain('E:\\work\\spec.md');
+
+    const routes = render('[Shortcuts](/settings/shortcuts), [service](//example.com:8443), [spec](docs/spec.md)', {
+      executorId: 'runner-1',
+      executorOnline: true,
+      workingDir: '/workspace',
+      remoteHostId: 'ssh-1',
+      onPreviewFile,
+    });
+    expect([...routes.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual([
+      '/settings/shortcuts',
+      '//example.com:8443',
+    ]);
+    expect(routes.textContent).toContain('[spec](docs/spec.md)');
+
+    const offline = render('[Review](/threads/device/session?tab=review) then run `git diff src/app.ts`', {
+      executorId: 'runner-1',
+      executorOnline: true,
+      workingDir: '/repo',
+      onPreviewFile,
+    });
+    expect(offline.querySelector('a')!.getAttribute('href')).toBe('/threads/device/session?tab=review');
+    expect(offline.querySelector('button')).toBeNull();
+    expect(offline.querySelector('code')!.textContent).toBe('git diff src/app.ts');
+
+    const spaced = render(
+      '`docs/my final draft.md`, `git diff docs/a.md`, `./scripts/check --input docs/spec.md`, `./scripts/check docs/spec.md`, `/usr/bin/cat /etc/hosts`, `/bin/cat README.md`, `1.2.3`, `C:\\tools\\build.exe --dry-run`, `/Users/alice/My Documents/report.pdf`, `/projects/acme/Makefile`, [spec](docs/spec.md "Design"), [report](/threads/project/report.html:12), ![**diagram**](https://example.com/i.png "Diagram"), alice@example.com, [![d](https://example.com/i.png)](https://example.com/spec), `C:\\Program Files\\Cindy\\app.log`, ![**diagram**](https://example.com/a.png), ![see https://example.com/x](https://example.com/d.png "Diagram"), [report](/threads/project/report%2Ehtml), [build](scripts/build), [service](//example.com/path?q=1), Tool A / Tool B',
+      { executorId: 'runner-1', executorOnline: true, workingDir: '/repo', onPreviewFile },
+    );
+    expect([...spaced.querySelectorAll('button.nara-md-file-link')].map((b) => b.getAttribute('title'))).toEqual([
+      'Makefile',
+      'spec.md',
+      'report.html',
+      'app.log',
+      'report.html',
+      'build',
+    ]);
+    expect([...spaced.querySelectorAll('code')].map((c) => c.textContent)).toEqual([
+      'docs/my final draft.md',
+      'git diff docs/a.md',
+      './scripts/check --input docs/spec.md',
+      './scripts/check docs/spec.md',
+      '/usr/bin/cat /etc/hosts',
+      '/bin/cat README.md',
+      '1.2.3',
+      'C:\\tools\\build.exe --dry-run',
+      '/Users/alice/My Documents/report.pdf',
+    ]);
+    expect(spaced.textContent).toContain('![diagram](https://example.com/a.png)');
+    expect(spaced.textContent).toContain('![see https://example.com/x](https://example.com/d.png "Diagram")');
+    expect([...spaced.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual([
+      'https://example.com/spec',
+      '//example.com/path?q=1',
+    ]);
+    expect(spaced.querySelector('a')!.textContent).toBe('![d](https://example.com/i.png)');
+    expect(render('[Shortcuts](/settings/shortcuts)').querySelector('a')!.getAttribute('href')).toBe(
+      '/settings/shortcuts',
+    );
+
+    const versions = render('Upgrade from 1.2.3 to v2.0? [See reply](#msg=id:12)', {
+      executorId: 'runner-1',
+      executorOnline: true,
+      workingDir: '/repo',
+      onPreviewFile,
+    });
+    expect(versions.querySelector('button')).toBeNull();
+    expect([...versions.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['#msg=id:12']);
+
+    onPreviewFile.mockClear();
+    const lines = render('Check `src/app.ts:42`, [notes](docs/notes.md#L7) and /repo/Makefile:3', {
+      executorId: 'runner-1',
+      executorOnline: true,
+      workingDir: '/repo',
+      onPreviewFile,
+    });
+    act(() => {
+      lines.querySelectorAll<HTMLButtonElement>('button.nara-md-file-link').forEach((b) => b.click());
+    });
+    expect(onPreviewFile.mock.calls.map(([target]) => [target.fileName, target.line])).toEqual([
+      ['app.ts', 42],
+      ['notes.md', 7],
+      ['Makefile', 3],
+    ]);
+
+    const onOpenSettingsLink = vi.fn(async () => {});
+    const deep = render(
+      '[earlier reply](/threads/dev-mac/task.v2#msg=m6) and [Providers](cindy://settings-link/providers?device=runner-1)',
+      { executorId: 'runner-1', executorOnline: true, workingDir: '/repo', onPreviewFile, onOpenSettingsLink },
+    );
+    expect(deep.querySelector('a')!.getAttribute('href')).toBe('/threads/dev-mac/task.v2#msg=m6');
+    act(() => {
+      (deep.querySelector('button.nara-md-file-link') as HTMLButtonElement).click();
+    });
+    expect(onOpenSettingsLink).toHaveBeenCalledTimes(1);
+
+    onPreviewFile.mockClear();
+    const routed = render(
+      '[Worker](/threads/dev-mac/task.v2?worker=w1), [Archived](/threads/dev-mac/task.v2?archived=1), [Open task](/threads/dev-mac/task.v2), `https://example.com/spec?version=2`, /threads/project/report.html:12 and `src/**/*.ts`, `src/{a,b}.ts`, `docs/[id].md`, `src/app.ts#L42`',
+      { executorId: 'runner-1', executorOnline: true, workingDir: '/repo', onPreviewFile },
+    );
+    expect([...routed.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual([
+      '/threads/dev-mac/task.v2?worker=w1',
+      '/threads/dev-mac/task.v2?archived=1',
+      '/threads/dev-mac/task.v2',
+      'https://example.com/spec?version=2',
+    ]);
+    expect([...routed.querySelectorAll('code')].map((c) => c.textContent)).toEqual([
+      'src/**/*.ts',
+      'src/{a,b}.ts',
+      'docs/[id].md',
+    ]);
+    act(() => {
+      routed.querySelectorAll<HTMLButtonElement>('button.nara-md-file-link').forEach((b) => b.click());
+    });
+    expect(onPreviewFile.mock.calls.map(([target]) => [target.fileName, target.absDir, target.line])).toEqual([
+      ['report.html', '/threads/project', 12],
+      ['app.ts', '/repo/src', 42],
+    ]);
+
+    const idn = render('看 https://例子。测试/path 吧');
+    expect(idn.querySelector('a')!.getAttribute('href')).toBe('https://例子。测试/path');
   });
 
   it('renders TranscriptAskUserCard and TranscriptPlanReviewCard cleanly without JSON', () => {

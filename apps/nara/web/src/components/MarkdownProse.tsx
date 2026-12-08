@@ -15,10 +15,12 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import { getSchema } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
 import { Check, Copy, Image as ImageIcon, Loader2, Settings } from 'lucide-react';
+import { splitQuestionReferences } from '@cindy/maker-shared/interaction';
 import {
   parseSettingsNavigationUrl,
   type SettingsNavigationTarget,
 } from '@cindy/maker-shared/settings-navigation';
+import { BARE_HTTP_URL_RE_SOURCE, clipBareHttpAutolinkText } from '@cindy/maker-shared/url-text-boundary';
 import {
   RAW_NARA_IMAGE_SRC_PROP,
   RAW_NARA_LINK_HREF_PROP,
@@ -37,7 +39,7 @@ import {
 } from '../messageLinks';
 import { categorizeAttachment } from '../attachments';
 import { languageForFence } from '../fileHighlight';
-import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
+import { resolveLinkedFilePreviewTarget, toDevicePath, type FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import { mermaidNaturalWidth, useMermaidSvg } from '../mermaidDiagram';
 import { resolveInternalNaraLink } from '../router';
@@ -72,6 +74,7 @@ export interface MarkdownMediaContext extends DesktopMediaContext {
 }
 
 const InsideMarkdownLinkContext = createContext(false);
+const MarkdownVisibleContext = createContext(true);
 
 function TaskLink({ link, deviceId, children }: { link: SessionDeepLink; deviceId: string; children: ReactNode }) {
   const isArchived = useContext(ArchivedThreadLookupContext);
@@ -112,7 +115,6 @@ function MarkdownDesktopImageNode({
   rawSrc,
   altText,
   ctx,
-  visible,
   cacheScope,
   onPreviewImage,
   onPreviewFile,
@@ -120,12 +122,12 @@ function MarkdownDesktopImageNode({
   rawSrc: string | undefined;
   altText: string;
   ctx: DesktopMediaContext;
-  visible: boolean;
   cacheScope?: string;
   onPreviewImage?: (target: LightboxImageTarget) => void;
   onPreviewFile?: (target: FilePreviewTarget) => void;
 }) {
   const insideLink = useContext(InsideMarkdownLinkContext);
+  const visible = useContext(MarkdownVisibleContext);
   const resolved = resolveDesktopMediaTarget(rawSrc, ctx, { kindHint: 'image', fromMarkdown: true });
 
   if (resolved.kind === 'direct-image') {
@@ -475,20 +477,7 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
   );
 });
 
-export function MarkdownProse({
-  text,
-  streaming = false,
-  mediaContext,
-}: {
-  text: string;
-  /**
-   * The text is still growing. A long one is then read as finished blocks plus the block being
-   * written, so each update reads only that last block. Once it stops growing, the blocks stay
-   * if they read exactly as the whole text does; otherwise the text is read whole.
-   */
-  streaming?: boolean;
-  mediaContext?: MarkdownMediaContext;
-}) {
+function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): Components {
   const executorId = mediaContext?.executorId ?? '';
   const executorOnline = mediaContext?.executorOnline ?? false;
   const workingDir = mediaContext?.workingDir ?? null;
@@ -496,7 +485,6 @@ export function MarkdownProse({
   const sessionId = mediaContext?.sessionId ?? null;
   const remoteHostId = mediaContext?.remoteHostId ?? null;
   const relativeBaseDir = mediaContext?.relativeBaseDir ?? null;
-  const visible = mediaContext?.visible ?? true;
   const cacheScope = mediaContext?.cacheScope;
   const onPreviewImage = mediaContext?.onPreviewImage;
   const onPreviewFile = mediaContext?.onPreviewFile;
@@ -525,7 +513,6 @@ export function MarkdownProse({
             rawSrc={rawSrc}
             altText={altText}
             ctx={ctx}
-            visible={visible}
             cacheScope={cacheScope}
             onPreviewImage={onPreviewImage}
             onPreviewFile={onPreviewFile}
@@ -674,12 +661,246 @@ export function MarkdownProse({
     sessionId,
     remoteHostId,
     relativeBaseDir,
-    visible,
     cacheScope,
     onPreviewImage,
     onPreviewFile,
     onOpenSettingsLink,
   ]);
+  return components;
+}
+
+function MarkdownReferenceLink({
+  href,
+  mediaContext,
+  children,
+}: {
+  href: string;
+  mediaContext?: MarkdownMediaContext;
+  children: ReactNode;
+}) {
+  const Link = useMarkdownComponents(mediaContext && { ...mediaContext, cacheScope: undefined }).a!;
+  return <Link href={href}>{children}</Link>;
+}
+
+const QuestionReferenceContext = createContext<{ mediaContext?: MarkdownMediaContext } | null>(null);
+
+const QUESTION_MARKDOWN_LINK_RE = /^\[([^\]\n]+)\]\((?:<([^>\n]+)>|([^\s()]+(?:\([^\n()]*\)[^\s()]*)?))\)/;
+const QUESTION_MARKDOWN_IMAGE_RE = /!\[[^\]\n]*\]\([^)\n]*\)/g;
+
+type LocalLinkFilter = ((url: string) => boolean) | null;
+
+function isInternalQuestionRoute(href: string): boolean {
+  const rawLastSegment = splitLocalLineSuffix(href).href.split(/[?#]/, 1)[0]!.split('/').pop() ?? '';
+  let lastSegment = rawLastSegment;
+  try {
+    lastSegment = decodeURIComponent(rawLastSegment);
+  } catch {
+    lastSegment = rawLastSegment;
+  }
+  if (resolveInternalNaraLink(href) === null) return false;
+  if (/[?#&](?:msg|tab|line|worker|archived)=/.test(href) || !/\.[a-z0-9]{1,10}$/i.test(lastSegment)) return true;
+  return categorizeAttachment(lastSegment) === 'file';
+}
+
+const QUESTION_WEB_LINK_RE = /^(?:https?:\/\/|\/\/[^/\\]|#|mailto:|tel:)/i;
+
+function isProseLookalike(text: string): boolean {
+  return (
+    /^v?\d+(?:\.\d+)+$/i.test(text) ||
+    /^[^\s/\\@]+@[^\s/\\@]+\.[a-z]{2,}$/i.test(text) ||
+    /[*?{}]|\[[^\]]*\]/.test(text)
+  );
+}
+
+function isQuestionReference(destination: string): boolean {
+  const parts = splitQuestionReferences(`\u0060${destination}\u0060`);
+  return parts.length === 1 && parts[0]!.href !== undefined;
+}
+
+const QUESTION_REFERENCE_SCAN_MAX_CHARS = 4_000;
+
+function routeSafeFileUrl(resolved: { fetchUrl: string; line?: number }): string {
+  let absPath = '';
+  try {
+    absPath = new URL(resolved.fetchUrl).searchParams.get('path') ?? '';
+  } catch {
+    absPath = '';
+  }
+  if (!absPath.startsWith('/')) return resolved.fetchUrl;
+  const fileUrl = `file://${absPath.split('/').map(encodeURIComponent).join('/')}`;
+  return resolved.line !== undefined ? `${fileUrl}:${resolved.line}` : fileUrl;
+}
+
+function questionLinkNode(
+  key: string | undefined,
+  href: string,
+  encoded: boolean,
+  label: ReactNode,
+  fallback: ReactNode,
+  mediaContext: MarkdownMediaContext | undefined,
+): ReactNode {
+  if (QUESTION_WEB_LINK_RE.test(href)) {
+    return (
+      <NaraLink key={key} href={href}>
+        {label}
+      </NaraLink>
+    );
+  }
+  if (encoded && isInternalQuestionRoute(href)) {
+    return (
+      <NaraLink key={key} href={href}>
+        {label}
+      </NaraLink>
+    );
+  }
+  if (!mediaContext?.executorId) return <Fragment key={key}>{fallback}</Fragment>;
+  const fileUrl = /^file:\/\//i.test(href);
+  const devicePath = fileUrl ? href : toDevicePath(href, mediaContext);
+  const destination = encoded || fileUrl ? devicePath : devicePath.replace(/%/g, '%25');
+  const resolved = resolveDesktopMediaTarget(destination, mediaContext, { kindHint: 'file', fromMarkdown: true });
+  if (resolved.kind === 'unresolvable') return <Fragment key={key}>{fallback}</Fragment>;
+  const routeShadowed =
+    !encoded &&
+    (resolved.kind === 'desktop-file' || resolved.kind === 'desktop-image') &&
+    resolveInternalNaraLink(destination) !== null;
+  const fileTarget = routeShadowed ? routeSafeFileUrl(resolved) : destination;
+  return (
+    <MarkdownReferenceLink key={key} href={fileTarget} mediaContext={mediaContext}>
+      {label}
+    </MarkdownReferenceLink>
+  );
+}
+
+function fileReferenceNodes(
+  text: string,
+  mediaContext: MarkdownMediaContext | undefined,
+  keyPrefix: string,
+): ReactNode[] {
+  let cursor = 0;
+  return splitQuestionReferences(text).map((part, idx) => {
+    const key = `${keyPrefix}-r${idx}`;
+    if (!part.href) {
+      cursor += part.text.length;
+      return <Fragment key={key}>{part.text}</Fragment>;
+    }
+    const markdownLink = QUESTION_MARKDOWN_LINK_RE.exec(text.slice(cursor));
+    const encoded = markdownLink !== null && markdownLink[1] === part.text;
+    const raw = encoded
+      ? markdownLink[0]
+      : text.startsWith(`\u0060${part.text}\u0060`, cursor)
+        ? `\u0060${part.text}\u0060`
+        : part.text;
+    cursor += raw.length;
+    if (raw === part.text && isProseLookalike(part.href)) return <Fragment key={key}>{raw}</Fragment>;
+    return questionLinkNode(key, part.href, encoded, part.text, raw, mediaContext);
+  });
+}
+
+function urlAndFileReferenceNodes(
+  text: string,
+  offset: number,
+  mediaContext: MarkdownMediaContext | undefined,
+  keyPrefix: string,
+): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let from = 0;
+  const bareUrl = new RegExp(BARE_HTTP_URL_RE_SOURCE, 'gi');
+  let match: RegExpExecArray | null;
+  while ((match = bareUrl.exec(text)) !== null) {
+    const start = match.index;
+    const url = clipBareHttpAutolinkText(match[0], { prefix: text.slice(0, start) });
+    if (!url) continue;
+    nodes.push(...fileReferenceNodes(text.slice(from, start), mediaContext, `${keyPrefix}-${offset + from}`));
+    nodes.push(
+      <NaraLink key={`${keyPrefix}-u${offset + start}`} href={url}>
+        {url}
+      </NaraLink>,
+    );
+    from = start + url.length;
+    bareUrl.lastIndex = from;
+  }
+  nodes.push(...fileReferenceNodes(text.slice(from), mediaContext, `${keyPrefix}-${offset + from}`));
+  return nodes;
+}
+
+function questionReferenceNodes(
+  text: string,
+  mediaContext: MarkdownMediaContext | undefined,
+  keyPrefix: string,
+): ReactNode {
+  if (text.length > QUESTION_REFERENCE_SCAN_MAX_CHARS) return linkifyBareUrls(text, keyPrefix);
+  const nodes: ReactNode[] = [];
+  let from = 0;
+  for (const image of text.matchAll(QUESTION_MARKDOWN_IMAGE_RE)) {
+    nodes.push(...urlAndFileReferenceNodes(text.slice(from, image.index), from, mediaContext, keyPrefix));
+    nodes.push(<Fragment key={`${keyPrefix}-i${image.index}`}>{image[0]}</Fragment>);
+    from = image.index! + image[0].length;
+  }
+  nodes.push(...urlAndFileReferenceNodes(text.slice(from), from, mediaContext, keyPrefix));
+  return nodes;
+}
+
+function QuestionMarkdownLink({
+  href,
+  closeText,
+  children,
+}: {
+  href: string;
+  closeText: string;
+  children: ReactNode;
+}) {
+  const references = useContext(QuestionReferenceContext);
+  const fallback = (
+    <>
+      [{children}
+      {closeText}
+    </>
+  );
+  return <>{questionLinkNode(undefined, href, true, children, fallback, references?.mediaContext)}</>;
+}
+
+function InlineTextRun({ text, keyPrefix }: { text: string; keyPrefix: string }) {
+  const references = useContext(QuestionReferenceContext);
+  return (
+    <>
+      {references
+        ? questionReferenceNodes(text, references.mediaContext, keyPrefix)
+        : linkifyBareUrls(text, keyPrefix)}
+    </>
+  );
+}
+
+function InlineCodeRun({ text }: { text: string }) {
+  const references = useContext(QuestionReferenceContext);
+  const code = <code>{text}</code>;
+  if (references && /^https?:\/\//i.test(text) && isQuestionReference(text)) {
+    return <>{questionLinkNode(undefined, text, false, text, code, references.mediaContext)}</>;
+  }
+  const path = splitLocalLineSuffix(text).href;
+  const [head = '', ...rest] = path.trim().split(/\s+/);
+  const commandLike =
+    rest.length > 0 &&
+    (!/^[A-Za-z]:[\\/]/.test(head) ||
+      rest.some((token) => token.startsWith('-') || /^(?:\/|[A-Za-z]:[\\/])/.test(token)));
+  if (!references || commandLike || isProseLookalike(path) || !isQuestionReference(path)) return code;
+  return <>{questionLinkNode(undefined, text, false, text, code, references.mediaContext)}</>;
+}
+
+export function MarkdownProse({
+  text,
+  streaming = false,
+  mediaContext,
+}: {
+  text: string;
+  /**
+   * The text is still growing. A long one is then read as finished blocks plus the block being
+   * written, so each update reads only that last block. Once it stops growing, the blocks stay
+   * if they read exactly as the whole text does; otherwise the text is read whole.
+   */
+  streaming?: boolean;
+  mediaContext?: MarkdownMediaContext;
+}) {
+  const components = useMarkdownComponents(mediaContext);
 
   // Carried between updates of one growing text; any earlier state gives correct blocks, so a
   // render React throws away does no harm.
@@ -691,15 +912,17 @@ export function MarkdownProse({
 
   return (
     <div className="nara-prose">
-      <MarkdownWritingContext.Provider value={streaming}>
-        {blocks.map((block, index) => (
-          <Fragment key={block.start}>
-            {/* The line break the reader puts between two blocks of one text. */}
-            {index > 0 ? '\n' : null}
-            <MarkdownBlockView text={block.text} desktop={Boolean(executorId)} components={components} />
-          </Fragment>
-        ))}
-      </MarkdownWritingContext.Provider>
+      <MarkdownVisibleContext.Provider value={mediaContext?.visible ?? true}>
+        <MarkdownWritingContext.Provider value={streaming}>
+          {blocks.map((block, index) => (
+            <Fragment key={block.start}>
+              {/* The line break the reader puts between two blocks of one text. */}
+              {index > 0 ? '\n' : null}
+              <MarkdownBlockView text={block.text} desktop={Boolean(mediaContext?.executorId)} components={components} />
+            </Fragment>
+          ))}
+        </MarkdownWritingContext.Provider>
+      </MarkdownVisibleContext.Provider>
     </div>
   );
 }
@@ -749,6 +972,7 @@ const BARE_URL_CHARS =
   '[^\\s<>\'"\\u3000-\\u3002\\u3008-\\u3011\\u3014-\\u301f\\u2018-\\u201f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65]';
 const BARE_URL_RE = new RegExp(`https?:\\/\\/${BARE_URL_CHARS}+`, 'g');
 const MD_LINK_CLOSE_RE = /^\]\((https?:\/\/[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*)\)/;
+const MD_LOCAL_LINK_CLOSE_RE = /^\]\((?:<([^>\n]+)>|([^\s()]+(?:\([^\n()]*\)[^\s()]*)?))(?:\s+"[^"\n]*")?\)/;
 
 /** Check in O(distance since lastIndex) whether a URL at `start` is the destination of an inert `![alt](url)`. */
 function isInertMarkdownImageUrl(
@@ -831,8 +1055,10 @@ function wrapMarks(content: ReactNode, marks: InlineMarks): ReactNode {
 
 function renderInlinePart(part: InlinePart, key: string, linkify: boolean): ReactNode {
   if (part.kind === 'break') return <br key={key} />;
-  if (part.kind === 'code') return <code key={key}>{part.text}</code>;
-  const content = linkify ? linkifyBareUrls(part.text, key) : part.text;
+  if (part.kind === 'code') {
+    return linkify ? <InlineCodeRun key={key} text={part.text} /> : <code key={key}>{part.text}</code>;
+  }
+  const content = linkify ? <InlineTextRun text={part.text} keyPrefix={key} /> : part.text;
   return <Fragment key={key}>{wrapMarks(content, part.marks)}</Fragment>;
 }
 
@@ -870,6 +1096,10 @@ interface ResolvedLinkSpan {
   endPart: number;
   endOffset: number;
   url: string;
+  closeLength: number;
+  local: boolean;
+  image: boolean;
+  closeText: string;
 }
 
 function charBeforeOpenBracket(
@@ -892,12 +1122,14 @@ function charBeforeOpenBracket(
  * Single-pass O(N) Markdown link finder across inline mark runs.
  * Avoids quadratic re-scanning on paragraphs with many unmatched `[` characters.
  */
-function findExplicitLinkSpans(parts: readonly InlinePart[]): ResolvedLinkSpan[] {
+function findExplicitLinkSpans(parts: readonly InlinePart[], acceptLocalLink: LocalLinkFilter = null): ResolvedLinkSpan[] {
   let hasCloseCandidate = false;
   for (const part of parts) {
     if (
       part.kind === 'text' &&
-      (part.text.includes('](http://') || part.text.includes('](https://'))
+      (part.text.includes('](http://') ||
+        part.text.includes('](https://') ||
+        (acceptLocalLink !== null && part.text.includes('](')))
     ) {
       hasCloseCandidate = true;
       break;
@@ -926,8 +1158,12 @@ function findExplicitLinkSpans(parts: readonly InlinePart[]): ResolvedLinkSpan[]
         });
       } else if (ch === ']' && openStack.length > 0) {
         const opener = openStack.pop()!;
-        if (opener.isImage) continue;
-        const closeMatch = MD_LINK_CLOSE_RE.exec(part.text.slice(c));
+        if (opener.isImage && (!acceptLocalLink || openStack.length > 0)) continue;
+        const webMatch = MD_LINK_CLOSE_RE.exec(part.text.slice(c));
+        const localMatch = !webMatch && acceptLocalLink ? MD_LOCAL_LINK_CLOSE_RE.exec(part.text.slice(c)) : null;
+        const localUrl = localMatch ? (localMatch[1] ?? localMatch[2]!).trim() : null;
+        const closeMatch =
+          webMatch ?? (localUrl && (opener.isImage || acceptLocalLink?.(localUrl)) ? localMatch : null);
         if (!closeMatch) continue;
         const hasLabel = opener.partIdx !== pIdx || c > opener.offset + 1;
         if (!hasLabel) continue;
@@ -936,7 +1172,11 @@ function findExplicitLinkSpans(parts: readonly InlinePart[]): ResolvedLinkSpan[]
           startOffset: opener.offset,
           endPart: pIdx,
           endOffset: c + closeMatch[0].length,
-          url: closeMatch[1]!,
+          url: webMatch ? webMatch[1]! : localUrl!,
+          closeLength: closeMatch[0].length,
+          local: !webMatch,
+          image: opener.isImage,
+          closeText: closeMatch[0],
         });
         openStack.length = 0;
         c += closeMatch[0].length - 1;
@@ -971,9 +1211,9 @@ function sliceInlineParts(
 }
 
 /** Render inline children of a paragraph/heading, supporting `[formatted **label**](https://...)` in O(N). */
-function renderInlineChildren(parent: PMNode, keyPrefix: string): ReactNode[] {
+function renderInlineChildren(parent: PMNode, keyPrefix: string, acceptLocalLink: LocalLinkFilter): ReactNode[] {
   const parts = collectInlineParts(parent);
-  const linkSpans = findExplicitLinkSpans(parts);
+  const linkSpans = findExplicitLinkSpans(parts, acceptLocalLink);
   if (linkSpans.length === 0) {
     return parts.map((part, idx) => renderInlinePart(part, `${keyPrefix}-${idx}`, true));
   }
@@ -992,7 +1232,7 @@ function renderInlineChildren(parent: PMNode, keyPrefix: string): ReactNode[] {
 
   for (const span of linkSpans) {
     emitRange(span.startPart, span.startOffset);
-    const closeBracketOffset = span.endOffset - (span.url.length + 3); // minus `](url)`
+    const closeBracketOffset = span.endOffset - span.closeLength;
     const labelParts = sliceInlineParts(
       parts,
       span.startPart,
@@ -1001,10 +1241,22 @@ function renderInlineChildren(parent: PMNode, keyPrefix: string): ReactNode[] {
       closeBracketOffset,
     );
     const linkKey = `${keyPrefix}-l${keyCounter++}`;
+    const label = labelParts.map((lp, idx) => renderInlinePart(lp, `${linkKey}-${idx}`, false));
     out.push(
-      <NaraLink key={linkKey} href={span.url}>
-        {labelParts.map((lp, idx) => renderInlinePart(lp, `${linkKey}-${idx}`, false))}
-      </NaraLink>,
+      span.image ? (
+        <Fragment key={linkKey}>
+          [{label}
+          {span.closeText}
+        </Fragment>
+      ) : span.local ? (
+        <QuestionMarkdownLink key={linkKey} href={span.url} closeText={span.closeText}>
+          {label}
+        </QuestionMarkdownLink>
+      ) : (
+        <NaraLink key={linkKey} href={span.url}>
+          {label}
+        </NaraLink>
+      ),
     );
     curPart = span.endPart;
     curOffset = span.endOffset;
@@ -1024,15 +1276,15 @@ function renderInlineChildren(parent: PMNode, keyPrefix: string): ReactNode[] {
   return out;
 }
 
-function renderComposerChildren(parent: PMNode, keyPrefix: string): ReactNode[] {
+function renderComposerChildren(parent: PMNode, keyPrefix: string, acceptLocalLink: LocalLinkFilter): ReactNode[] {
   const nodes: ReactNode[] = [];
   for (let i = 0; i < parent.childCount; i += 1) {
-    nodes.push(renderComposerNode(parent.child(i), `${keyPrefix}-${i}`));
+    nodes.push(renderComposerNode(parent.child(i), `${keyPrefix}-${i}`, acceptLocalLink));
   }
   return nodes;
 }
 
-function renderComposerNode(node: PMNode, key: string): ReactNode {
+function renderComposerNode(node: PMNode, key: string, acceptLocalLink: LocalLinkFilter): ReactNode {
   switch (node.type.name) {
     case 'paragraph':
       if (node.childCount === 0) {
@@ -1042,28 +1294,28 @@ function renderComposerNode(node: PMNode, key: string): ReactNode {
           </p>
         );
       }
-      return <p key={key}>{renderInlineChildren(node, key)}</p>;
+      return <p key={key}>{renderInlineChildren(node, key, acceptLocalLink)}</p>;
     case 'heading': {
       const level = Math.min(3, Math.max(1, Number(node.attrs.level) || 1));
-      const children = renderInlineChildren(node, key);
+      const children = renderInlineChildren(node, key, acceptLocalLink);
       if (level === 1) return <h1 key={key}>{children}</h1>;
       if (level === 2) return <h2 key={key}>{children}</h2>;
       return <h3 key={key}>{children}</h3>;
     }
     case 'bulletList':
-      return <ul key={key}>{renderComposerChildren(node, key)}</ul>;
+      return <ul key={key}>{renderComposerChildren(node, key, acceptLocalLink)}</ul>;
     case 'orderedList': {
       const start = Number(node.attrs.start);
       return (
         <ol key={key} start={Number.isInteger(start) && start > 1 ? start : undefined}>
-          {renderComposerChildren(node, key)}
+          {renderComposerChildren(node, key, acceptLocalLink)}
         </ol>
       );
     }
     case 'listItem':
-      return <li key={key}>{renderComposerChildren(node, key)}</li>;
+      return <li key={key}>{renderComposerChildren(node, key, acceptLocalLink)}</li>;
     case 'blockquote':
-      return <blockquote key={key}>{renderComposerChildren(node, key)}</blockquote>;
+      return <blockquote key={key}>{renderComposerChildren(node, key, acceptLocalLink)}</blockquote>;
     case 'codeBlock': {
       const language = typeof node.attrs.language === 'string' ? node.attrs.language.trim() : '';
       const langToken = language.split(/\s+/)[0] ?? '';
@@ -1079,6 +1331,18 @@ function renderComposerNode(node: PMNode, key: string): ReactNode {
 }
 
 export function UserMessageMarkdown({ text }: { text: string }) {
+  const references = useContext(QuestionReferenceContext);
+  const acceptLocalLink = useMemo<LocalLinkFilter>(() => {
+    if (!references) return null;
+    const mediaContext = references.mediaContext;
+    return (url) =>
+      QUESTION_WEB_LINK_RE.test(url) ||
+      isInternalQuestionRoute(url) ||
+      (Boolean(mediaContext?.executorId) &&
+        (isQuestionReference(url) ||
+          resolveDesktopMediaTarget(url, mediaContext, { kindHint: 'file', fromMarkdown: true }).kind !==
+            'unresolvable'));
+  }, [references]);
   const doc = useMemo(() => {
     if (exceedsUserMarkdownBudget(text)) return null;
     try {
@@ -1092,5 +1356,14 @@ export function UserMessageMarkdown({ text }: { text: string }) {
     return <div className="nara-msg-user-plain">{text}</div>;
   }
 
-  return <div className="nara-prose nara-prose-user">{renderComposerChildren(doc, 'u')}</div>;
+  return <div className="nara-prose nara-prose-user">{renderComposerChildren(doc, 'u', acceptLocalLink)}</div>;
+}
+
+export function QuestionMarkdown({ text, mediaContext }: { text: string; mediaContext?: MarkdownMediaContext }) {
+  const references = useMemo(() => ({ mediaContext }), [mediaContext]);
+  return (
+    <QuestionReferenceContext.Provider value={references}>
+      <UserMessageMarkdown text={text} />
+    </QuestionReferenceContext.Provider>
+  );
 }

@@ -413,6 +413,7 @@ export interface RawMessage {
 export interface InteractionQuestionOption {
   label: string;
   description?: string;
+  preview?: string;
   recommended?: boolean;
 }
 

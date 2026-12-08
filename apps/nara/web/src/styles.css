@@ -6515,6 +6515,29 @@ a.nara-pr-pop-check:focus-visible {
   font-weight: 500;
 }
 
+.nara-icard-option-preview {
+  margin: 0 0 2px 38px;
+  max-height: 176px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 0.78125rem;
+  line-height: 1.5;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-icard-option-preview-text {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-code-bg);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: pre;
+  overflow-x: auto;
+}
+
 .nara-icard-indicator {
   width: 16px;
   height: 16px;
