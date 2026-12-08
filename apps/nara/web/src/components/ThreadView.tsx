@@ -4144,7 +4144,12 @@ export function ThreadView({
     if (unsentClientIdsKey.split('\u0000').includes(pending)) retainedSendClientIdRef.current = pending;
     if (!sendingRef.current && retainedSendClientIdRef.current === pending) {
       retainedSendClientIdRef.current = null;
-      invalidatePendingSendRef.current();
+      const latest = inputProjectionRef.current;
+      const deliveredSince =
+        latest?.pendingQueue.some((item) => item.clientId === pending) ||
+        latest?.steeringQueueClientIds?.includes(pending) ||
+        messagesRef.current.some((m) => m.clientId === pending);
+      if (!deliveredSince) invalidatePendingSendRef.current();
     }
   }, [unsentClientIdsKey, sending]);
 
@@ -4484,7 +4489,10 @@ export function ThreadView({
       // The empty range list marks the text as holding no command, so the device treats a
       // leading "/" as ordinary text instead of a slash command.
       await onSend(text, isStreaming ? 'enqueue' : 'send', undefined, { clientId, slashCommandRanges: [] });
-    } catch {
+    } catch (err) {
+      if ((err as { code?: unknown } | null)?.code === INPUT_RETAINED_UNSENT_ERROR_CODE) {
+        releaseRichAnswerSendId(receiptKey);
+      }
       return false;
     }
     // Signed out while the send was on its way: it went through, but nothing more is saved.

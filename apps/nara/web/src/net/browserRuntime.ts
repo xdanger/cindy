@@ -8126,6 +8126,7 @@ export class BrowserNaraRuntime {
       return true;
     }
     const latest = this.liveThreads.getSnapshot(threadId)?.inputProjection;
+    if (latest?.queueInteractionLocks?.some((lock) => lock.startsWith('unsent-retry:'))) return true;
     return !(
       latest?.pendingQueue.some((entry) => entry.clientId === clientId) ||
       latest?.steeringQueueClientIds?.includes(clientId)
@@ -8366,6 +8367,12 @@ export class BrowserNaraRuntime {
         !normalized.pendingQueue.some((entry) => entry.clientId === queued.clientId)
       ) {
         if (!this.publishRetainedInput(threadId, normalized, queued.clientId, enqueueScopeGen)) {
+          return this.liveThreads.getSnapshot(threadId)?.inputProjection ?? null;
+        }
+        const history = await this.controller
+          .invoke(parsed.executorId, 'local-db:messages:list', [parsed.sessionId, { limit: 15 }])
+          .catch(() => null);
+        if (unwrapMessages(history).some((m) => m.clientId === queued.clientId)) {
           return this.liveThreads.getSnapshot(threadId)?.inputProjection ?? null;
         }
         throw Object.assign(new Error('Input kept as unsent'), {

@@ -776,4 +776,46 @@ describe('ThreadView unsent inputs', () => {
     expect(button('Retry')!.disabled).toBe(true);
     expect(button('Delete')!.disabled).toBe(true);
   });
+
+  it('keeps the send id when another tab already retried the kept input', async () => {
+    threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: 'slow prompt', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
+    let rejectSend!: (err: unknown) => void;
+    const onSend = vi.fn(
+      (..._args: unknown[]) =>
+        new Promise<void>((_resolve, reject) => {
+          rejectSend = reject;
+        }),
+    );
+    const onMutateUnsentInput = vi.fn(async () => undefined);
+    renderView({ onMutateUnsentInput, onSend, inputProjection: projection({ unsentInputs: [] }) });
+    await flushMicrotasks();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click();
+    });
+    const clientId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    renderView({
+      onMutateUnsentInput,
+      onSend,
+      inputProjection: projection({
+        unsentInputs: [{ generation: 'gen-s', receivedAt: T0 + 5_000, item: { clientId, text: 'slow prompt' } }],
+      }),
+    });
+    await flushMicrotasks();
+    renderView({
+      onMutateUnsentInput,
+      onSend,
+      inputProjection: projection({ unsentInputs: [], pendingQueue: [{ clientId, text: 'slow prompt' }] }),
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      rejectSend(Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT', uncertainDelivery: true }));
+    });
+    await flushMicrotasks();
+    onSend.mockImplementation(async () => undefined);
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click();
+    });
+    await flushMicrotasks();
+    expect((onSend.mock.calls[1]![3] as { clientId: string }).clientId).toBe(clientId);
+  });
 });
