@@ -190,6 +190,39 @@ describe('ThreadView task moved to another computer', () => {
     expect(divider?.textContent).toContain('opus isn’t available here, so it continues on sonnet');
   });
 
+  it('renders engine, model and context dividers and a fallback notice on the sent message', () => {
+    const route = { agentKind: 'pi', model: 'qwen', providerId: 'xd', agentDeviceId: null };
+    const { container } = mount(null, {
+      messages: [
+        {
+          id: 'sw',
+          clientId: 'switch-1',
+          role: 'agent_switch',
+          content: { fromAgentKind: 'claude-code', toAgentKind: 'pi', toModel: 'qwen' },
+        },
+        {
+          id: 'u1',
+          role: 'user',
+          content: 'Go on',
+          agentMeta: { dispatchRoute: { ...route, selected: { ...route, model: 'kimi' } } },
+        },
+        { id: 'mc', role: 'assistant', content: '', agentMeta: { modelChange: { fromModel: 'qwen', toModel: 'kimi', modelOnly: true } } },
+        { id: 'cr', role: 'assistant', content: '', agentMeta: { contextRebuild: { reason: 'context-overflow' } } },
+      ],
+    });
+    expect([...container.querySelectorAll('.nara-route-divider')].map((node) => node.getAttribute('aria-label'))).toEqual([
+      'Switched from Claude Code to Pi · qwen',
+      'qwen → kimi',
+      'Context reorganized, continuing',
+    ]);
+    expect(container.textContent).not.toContain('fromAgentKind');
+    expect(container.querySelector('.nara-route-divider')?.getAttribute('data-message-client-id')).toBe('switch-1');
+    const userRow = container.querySelector('.nara-msg-user-row');
+    expect(userRow?.querySelector('.nara-dispatch-notice')?.textContent).toBe(
+      'This message uses Pi · xd · qwen; Pi · xd · kimi is not ready.',
+    );
+  });
+
   it('shows the whole move label when the truncated line is pressed', () => {
     vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
       return this.classList.contains('nara-task-move-divider-device') ? 120 : 0;
