@@ -210,7 +210,7 @@ import {
   resolvePagedMessages,
   unwrapMessages,
 } from '../messageOrder';
-import { replaceWithClosingPlanRow, type PendingThreadCreation } from '../pendingThreadCreation';
+import { replaceWithSettledRow, type PendingThreadCreation } from '../pendingThreadCreation';
 import {
   normalizeAgentKindToHarness,
   normalizeModelSpeed,
@@ -3096,7 +3096,7 @@ export class BrowserNaraRuntime {
             const dup = prevList.some(
               (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
             );
-            const closed = replaceWithClosingPlanRow(prevList, msg);
+            const closed = replaceWithSettledRow(prevList, msg);
             if (closed) {
               this.setMemThreadMessages(threadKey, { ...existing, messages: closed });
             } else if (!dup) {
@@ -4564,7 +4564,7 @@ export class BrowserNaraRuntime {
         const dupInBuf = inFlightBuf.some(
           (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
         );
-        const closedBuf = replaceWithClosingPlanRow(inFlightBuf, msg);
+        const closedBuf = replaceWithSettledRow(inFlightBuf, msg);
         if (closedBuf) {
           inFlightBuf.splice(0, inFlightBuf.length, ...closedBuf);
         } else if (!dupInBuf) {
@@ -4582,7 +4582,7 @@ export class BrowserNaraRuntime {
           prevList.some(
             (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
           ) || isMessageCoveredByHistoryWork(msg, prevList);
-        const closed = replaceWithClosingPlanRow(prevList, msg);
+        const closed = replaceWithSettledRow(prevList, msg);
         if (closed) {
           const updated = { ...existing, messages: closed };
           this.setMemThreadMessages(threadKey, updated);
@@ -6792,7 +6792,7 @@ export class BrowserNaraRuntime {
               (m) => (m.id && m.id === pushed.id) || (m.clientId && m.clientId === pushed.clientId),
             ) || isBufferedPushCoveredByHistoryWork(pushed, mergedList);
           // The read may predate the write that closed a plan row; its buffered closing version wins.
-          const closed = replaceWithClosingPlanRow(mergedList, pushed);
+          const closed = replaceWithSettledRow(mergedList, pushed);
           if (closed) mergedList = closed;
           else if (!dup) mergedList.push(pushed);
         }
