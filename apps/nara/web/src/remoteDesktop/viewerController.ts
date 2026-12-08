@@ -81,6 +81,53 @@ export function videoRoute(
   return linkDirect && !directFailed && caps?.iceTransportPolicy === true ? 'direct' : 'auto';
 }
 
+const DIRECT_OFFER_RESEND_MS = 600;
+const DIRECT_OFFER_EARLY_MS = 2000;
+const PASSING_OFFER_REFUSALS = new Set([
+  'DESKTOP_VIDEO_BUSY',
+  'DESKTOP_VIDEO_STOPPED',
+  'DESKTOP_VIDEO_UNAVAILABLE',
+]);
+const LOGGED_OFFER_CODES = new Set([
+  ...PASSING_OFFER_REFUSALS,
+  'DESKTOP_VIDEO_TIMEOUT',
+  'DESKTOP_CAPTURE_PENDING',
+  'DESKTOP_AUDIO_UNAVAILABLE',
+  'DESKTOP_SCREEN_PERMISSION_REQUIRED',
+  'DESKTOP_DISPLAY_MISSING',
+  'DESKTOP_LEASE_EXPIRED',
+  'DESKTOP_DISABLED',
+  'DESKTOP_STOPPED',
+  'DESKTOP_BUSY',
+  'DESKTOP_UNAVAILABLE',
+  'INVOKE_TIMEOUT',
+]);
+const LOGGED_ATTEMPT_REASONS = new Set([
+  'host',
+  'capture-pending',
+  'answer',
+  'answer-timeout',
+  'candidates',
+  'connect-timeout',
+  'transport',
+  'disconnected',
+  'setup',
+  'unsupported',
+]);
+
+export function directOfferResendable(
+  route: RemoteDesktopConnectionRoute | null,
+  error: unknown,
+  elapsedMs: number,
+): boolean {
+  return (
+    route === 'direct' &&
+    elapsedMs <= DIRECT_OFFER_EARLY_MS &&
+    (error as { deviceAnswered?: unknown } | null)?.deviceAnswered === true &&
+    PASSING_OFFER_REFUSALS.has(remoteDesktopErrorCode(error))
+  );
+}
+
 export function directRouteFailed(route: RemoteDesktopConnectionRoute | null, reason: unknown): boolean {
   return route === 'direct' && reason !== 'capture-pending';
 }
@@ -229,12 +276,35 @@ export class NaraDesktopViewer {
     beforeSend?.();
     // Leaving still tells the device, so its lease ends now instead of timing out.
     if (this.disposed && request.op !== 'stop') throw new Error('DESKTOP_STOPPED');
+    const sentAt = Date.now();
     try {
       return await this.transport.request<T>(request);
     } catch (error) {
-      throw new Error(remoteDesktopErrorCode(error));
+      const code = remoteDesktopErrorCode(error);
+      if (request.op !== 'offer') throw new Error(code);
+      const resend = directOfferResendable(this.route, error, Date.now() - sentAt);
+      this.logOfferRefusal(code, resend);
+      if (!resend) throw new Error(code);
+    }
+    await new Promise((resolve) => setTimeout(resolve, DIRECT_OFFER_RESEND_MS));
+    beforeSend?.();
+    if (this.disposed) throw new Error('DESKTOP_STOPPED');
+    try {
+      return await this.transport.request<T>(request);
+    } catch (error) {
+      const code = remoteDesktopErrorCode(error);
+      this.logOfferRefusal(code, false);
+      throw new Error(code);
     }
   };
+
+  private logOfferRefusal(code: string, resend: boolean): void {
+    console.info('[nara:remote-desktop] offer refused', {
+      route: this.route,
+      code: LOGGED_OFFER_CODES.has(code) ? code : 'OTHER',
+      resend,
+    });
+  }
 
   private cancel(preserveFrame = false): void {
     this.epoch++;
@@ -516,6 +586,10 @@ export class NaraDesktopViewer {
         break;
       case 'fallback':
         if (!this.media.fallback(message)) break;
+        console.info('[nara:remote-desktop] video attempt ended', {
+          route: this.route,
+          reason: LOGGED_ATTEMPT_REASONS.has(message.reason as string) ? message.reason : 'other',
+        });
         if (directRouteFailed(this.route, message.reason)) this.directFailed = true;
         this.route = null;
         this.streaming = false;
