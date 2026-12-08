@@ -44,6 +44,10 @@ function isTurnBoundary(item: TranscriptItem): boolean {
   return item.kind === 'user' && item.delivery !== 'steer';
 }
 
+function isFailedAttempt(item: TranscriptItem): boolean {
+  return item.kind === 'assistant' && item.failedAttempt === true;
+}
+
 function isThinkingOnly(item: ActivityItem): boolean {
   return item.steps.length > 0 && item.steps.every((step) => step.category === 'thinking');
 }
@@ -86,7 +90,9 @@ export function buildTranscriptRows(items: readonly TranscriptItem[], inTurn: bo
       end -= 1;
     }
     const answer = new Set<number>();
-    for (let i = end; i >= from && items[i]!.kind === 'assistant'; i -= 1) answer.add(i);
+    for (let i = end; i >= from && items[i]!.kind === 'assistant' && !isFailedAttempt(items[i]!); i -= 1) {
+      answer.add(i);
+    }
     if (answer.size === 0) lateThinking.clear();
 
     let lastWorkIndex = -1;
@@ -118,13 +124,15 @@ export function buildTranscriptRows(items: readonly TranscriptItem[], inTurn: bo
         openTail = 1;
         while (
           openTail < children.length &&
-          children[children.length - 1 - openTail]!.item.kind === 'assistant'
+          children[children.length - 1 - openTail]!.item.kind === 'assistant' &&
+          !isFailedAttempt(children[children.length - 1 - openTail]!.item)
         ) {
           openTail += 1;
         }
       }
-      const hasSteps = children.some((child) => child.item.kind === 'activity');
-      if (!hasSteps || children.length < 2 || openTail >= children.length) {
+      const hasFailedAttempt = children.some((child) => isFailedAttempt(child.item));
+      const hasSteps = hasFailedAttempt || children.some((child) => child.item.kind === 'activity');
+      if (!hasSteps || (children.length < 2 && !hasFailedAttempt) || openTail >= children.length) {
         for (const child of children) rows.push({ kind: 'item', item: child.item, index: child.index });
         return null;
       }
@@ -177,6 +185,7 @@ export function buildTranscriptRows(items: readonly TranscriptItem[], inTurn: bo
       }
       const folds =
         item.kind === 'activity' ||
+        isFailedAttempt(item) ||
         (item.kind === 'assistant' &&
           !answer.has(i) &&
           !item.isLive &&
@@ -305,7 +314,7 @@ function factOf(step: ActivityStep): StepFact {
   // A call that has not come back, or never did, changed nothing that can be vouched for.
   const succeeded = !error && !step.running && step.outputText !== undefined;
   const asked = level === 4 ? (step.changedFiles ?? (step.filePath ? [step.filePath] : [])) : [];
-  const thought = level === 1 && step.target ? headlineOf(step.target) : undefined;
+  const thought = level === 1 && step.target && step.verbKey !== 'failedAttempt' ? headlineOf(step.target) : undefined;
   return {
     level,
     error,
@@ -527,7 +536,7 @@ export function summarizeWorkPhases(children: readonly WorkFoldChild[], scope = 
   let narration: string | undefined;
   for (const { item } of children) {
     if (item.kind === 'assistant') {
-      narration = headlineOf(item.text) ?? narration;
+      if (!item.failedAttempt) narration = headlineOf(item.text) ?? narration;
       continue;
     }
     const { facts, counted } = knownFacts(item, scope);
