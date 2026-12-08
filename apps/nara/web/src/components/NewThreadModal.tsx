@@ -850,7 +850,8 @@ export function NewThreadModal({
             nextSelection = threadMatch;
           } else if (
             (source === 'dir-thread' || source === 'fallback') &&
-            desiredSelectionRef.current
+            desiredSelectionRef.current &&
+            !usesUnavailableSourceCopy(desiredSelectionRef.current, nextCatalog)
           ) {
             nextSelection = reconcileModelSelection(desiredSelectionRef.current, nextCatalog, {
               allowFallback: false,

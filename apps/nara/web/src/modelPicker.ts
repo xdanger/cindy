@@ -895,7 +895,13 @@ function listedSourcePolicy(
       return undefined;
     }
     const key = sourceKey(item.agentDeviceId, item.providerId);
-    return sourceAsks.get(key) ?? inheritedAsk.get(key);
+    const ref = finalRepresentative(folds, item.agentDeviceId, item.providerId);
+    const refKey = ref?.deviceId ? sourceKey(ref.deviceId, ref.providerId) : null;
+    return (
+      sourceAsks.get(key) ??
+      inheritedAsk.get(key) ??
+      (refKey ? (sourceAsks.get(refKey) ?? inheritedAsk.get(refKey)) : undefined)
+    );
   };
   return { isFolded, askFor };
 }

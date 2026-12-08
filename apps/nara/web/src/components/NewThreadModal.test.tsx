@@ -956,6 +956,59 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     });
   });
 
+  it('drops a computer-wide default that turns out to be a signed-out login on another computer', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a']);
+    const signedOut = {
+      ...(full.providers[0] as Record<string, unknown>),
+      connected: false,
+      subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+    };
+    const localOnly: RunnerMetaResponse = {
+      ...full,
+      providers: [signedOut, full.providers[1]!],
+    };
+    metaByDevice.set('dev-mac', localOnly);
+    let eventListener: ((ev: { type: string; data: { deviceId: string } }) => void) | null = null;
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((cb) => {
+      eventListener = cb as unknown as typeof eventListener;
+      return () => {
+        eventListener = null;
+      };
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastModel: {
+        itemId: 'remote:peer:anthropic:claude-opus-5-5',
+        harness: 'claude-code',
+        effort: 'medium',
+        speed: false,
+      },
+      updatedAt: 1000,
+    });
+
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+
+    metaByDevice.set('dev-mac', {
+      ...localOnly,
+      remoteCatalogs: [
+        {
+          deviceId: 'peer',
+          deviceName: 'Peer',
+          providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+          pluginEngines: [],
+        },
+      ],
+    });
+    act(() => {
+      eventListener?.({ type: 'device-config', data: { deviceId: 'dev-mac' } });
+    });
+    await flushMicrotasks();
+
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).not.toContain('Claude Opus 5.5');
+  });
+
   it('re-matches directory thread history when threads arrive after catalog and resets model when a synced draft switches directory without modelSelection', async () => {
     // Seed saved preference for repo-a (Claude Opus / Pi / Low) and executor fallback (Claude / Low)
     executorPrefsStore.set('dev-mac', {

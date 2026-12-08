@@ -1912,6 +1912,35 @@ describe('one entry per subscription login', () => {
     }
   });
 
+  it('gives a favorite on a folded peer alias the same reason as its listed entry', () => {
+    const local = claude({
+      connected: false,
+      subscriptionAccountKeys: undefined,
+      subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+    });
+    const catalog = buildModelPickerCatalog({
+      ...meta(
+        [local],
+        ['anthropic', 'anthropic-2'].map((id) => claude({ id, remoteInvocationEnabled: true })),
+      ),
+      favorites: [
+        {
+          uid: 'fav-alias',
+          providerId: 'agent-device-favorite:["macbook","anthropic-2"]',
+          modelId: 'claude-opus-5-5',
+          agent: 'cc',
+        },
+      ],
+    });
+    const favorite = listedModelCatalog(catalog, null).primaryItems.find(
+      (item) => item.favoriteUid === 'fav-alias',
+    );
+    expect(favorite?.providerId).toBe('anthropic-2');
+    expect(favorite?.askBeforeUse).toEqual({ providerName: 'Claude' });
+    expect(reconcileModelSelection(null, catalog)?.itemId).not.toBe(favorite?.id);
+    expect(usesUnavailableSourceCopy(selectionForItem(favorite!), catalog)).toBe(true);
+  });
+
   it('keeps an other computer row whose model the task computer hides', () => {
     const wider = {
       'claude-code': [
