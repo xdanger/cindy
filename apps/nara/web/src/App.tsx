@@ -9515,6 +9515,11 @@ export function App() {
                 const proj = await api.removeQueuedInput(targetId, clientId);
                 applyInputProjection(targetId, proj);
               }}
+              onMoveQueuedInput={async (clientId, anchorId, direction) => {
+                const targetId = activeThread.id;
+                const proj = await api.moveQueuedInput(targetId, clientId, anchorId, direction);
+                applyInputProjection(targetId, proj);
+              }}
               onMutateUnsentInput={async (mutation) => {
                 const targetId = activeThread.id;
                 const threadAtSend = activeThread;

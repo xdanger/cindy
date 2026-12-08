@@ -43,7 +43,9 @@ import {
   isAutoSentQueueItem,
   isOrcaQueueItem,
   isRemoteExecBackgroundWakeupClientId,
+  hasBlockingQueueInteractionLock,
   isSyntheticTriggerText,
+  mapVisibleQueueTargetIndex,
   normalizeTaskTags,
   patchSessionWithDeleteTarget,
   prStatusKey,
@@ -401,6 +403,7 @@ const LIST_SCHEDULES_RPC_TIMEOUT_MS =
 // Also covers sequential Buddy session hydration (`local-db:sessions:get-many`) after `sessions:list`.
 const LIST_THREADS_RPC_TIMEOUT_MS = LIST_SCHEDULES_RPC_TIMEOUT_MS + RUNNER_INVOKE_BUDGET_MS;
 const RUNNER_INVOKE_RPC_TIMEOUT_MS = 30_000 + RUNNER_INVOKE_BUDGET_MS + 5_000;
+const QUEUE_MOVE_RPC_TIMEOUT_MS = 30_000 + RUNNER_INVOKE_BUDGET_MS * 3 + 5_000;
 // Cold enrollment (with 401 refresh + rotation retry) + 10s directory + 10s Agent-Net PATCH + 18s Device-Link PATCH + slack.
 const RENAME_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 5_000;
 // Enrollment, the signed directory read, then the Device Link and Agent-Net deletes run in sequence.
@@ -761,10 +764,61 @@ function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedInputIte
         ...(synthetic ? { synthetic: true } : {}),
         ...(nonEditable && !synthetic ? { nonEditable: true } : {}),
         ...(nonSteerable && !synthetic ? { nonSteerable: true } : {}),
+        ...(item.held === true ? { held: true } : {}),
       };
     })
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
     .filter((entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId));
+}
+
+export type QueuedInputMoveDirection = 'up' | 'down';
+
+export const QUEUE_MOVE_UNSUPPORTED_ERROR_CODE = 'QUEUE_MOVE_UNSUPPORTED';
+
+function readQueueMoveView(rawProjection: unknown) {
+  const rec =
+    rawProjection && typeof rawProjection === 'object' && !Array.isArray(rawProjection)
+      ? (rawProjection as Record<string, unknown>)
+      : null;
+  const rawQueue: unknown[] = Array.isArray(rec?.pendingQueue) ? rec.pendingQueue : [];
+  const full = rawQueue.map((entry) => {
+    const id = entry && typeof entry === 'object' ? (entry as { clientId?: unknown }).clientId : null;
+    return { clientId: typeof id === 'string' ? id.trim() : '' };
+  });
+  const visible = normalizeQueuedInputItems(rawQueue);
+  const locked = new Set(
+    [rec?.steeringQueueClientIds, rec?.queueEditLocks].flatMap((ids) =>
+      Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [],
+    ),
+  );
+  const blocked = hasBlockingQueueInteractionLock(
+    Array.isArray(rec?.queueInteractionLocks)
+      ? rec.queueInteractionLocks.filter((id): id is string => typeof id === 'string')
+      : null,
+  );
+  return { full, visible, locked, blocked, stop: visible.findIndex((item) => item.held) };
+}
+
+function movableQueueIndex(view: ReturnType<typeof readQueueMoveView>, clientId: string): number {
+  const index = view.visible.findIndex((item) => item.clientId === clientId);
+  if (index < 0 || view.blocked || view.visible[index]?.synthetic || view.locked.has(clientId)) return -1;
+  return view.stop >= 0 && index >= view.stop ? -1 : index;
+}
+
+export function resolveQueuedInputMoveTarget(
+  rawProjection: unknown,
+  clientId: string,
+  anchorId: string,
+  direction: QueuedInputMoveDirection,
+): number | null {
+  const view = readQueueMoveView(rawProjection);
+  const from = movableQueueIndex(view, clientId);
+  const anchor = view.visible.findIndex((item) => item.clientId === anchorId);
+  if (from < 0 || anchor < 0) return null;
+  if (from === (direction === 'up' ? anchor - 1 : anchor + 1)) return null;
+  const target = direction === 'up' ? anchor : anchor + 1;
+  if (view.stop >= 0 && target > view.stop) return null;
+  return mapVisibleQueueTargetIndex(view.full, view.visible, target);
 }
 
 function normalizeUnsentInputs(raw: unknown): UnsentQueuedInput[] {
@@ -3573,6 +3627,13 @@ export class BrowserNaraRuntime {
         return this.cancelThreadAutoContinue(args[0] as string);
       case 'removeQueuedInput':
         return this.removeQueuedInput(args[0] as string, args[1] as string);
+      case 'moveQueuedInput':
+        return this.moveQueuedInput(
+          args[0] as string,
+          args[1] as string,
+          args[2] as string,
+          args[3] as QueuedInputMoveDirection,
+        );
       case 'mutateUnsentInput':
         return this.mutateUnsentInput(args[0] as string, args[1] as UnsentInputMutation);
       case 'withdrawQueuedInput':
@@ -8844,6 +8905,51 @@ export class BrowserNaraRuntime {
       }
       return projection;
     });
+  }
+
+  async moveQueuedInput(
+    threadId: string,
+    clientId: string,
+    anchorId: string,
+    direction: QueuedInputMoveDirection,
+  ): Promise<ThreadInputProjection | null> {
+    return this.runOrProxy('moveQueuedInput', [threadId, clientId, anchorId, direction], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      const startScopeGen = this.scopeGeneration;
+      const current = await this.controller.invoke<unknown>(
+        parsed.executorId,
+        'maker:input:get-projection',
+        [parsed.sessionId],
+      );
+      if (this.scopeGeneration !== startScopeGen) return null;
+      const order = (raw: unknown) =>
+        readQueueMoveView(raw)
+          .full.map((item) => item.clientId)
+          .join('\u0000');
+      let raw = current;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const targetIndex = resolveQueuedInputMoveTarget(raw, clientId, anchorId, direction);
+        if (targetIndex === null) break;
+        const before = order(raw);
+        raw = await this.controller
+          .invoke<unknown>(parsed.executorId, 'maker:input:move', [parsed.sessionId, clientId, targetIndex])
+          .catch((err: unknown) => {
+            if (!deviceLacksChannel(err)) throw err;
+            throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
+              code: QUEUE_MOVE_UNSUPPORTED_ERROR_CODE,
+            });
+          });
+        if (this.scopeGeneration !== startScopeGen) return null;
+        if (order(raw) === before) break;
+      }
+      const projection = normalizeInputProjection(raw);
+      if (projection) {
+        const snap = this.liveThreads.applyInputProjection(threadId, projection);
+        if (snap) this.emit({ type: 'thread-live-state', data: snap });
+      }
+      return projection;
+    }, { timeoutMs: QUEUE_MOVE_RPC_TIMEOUT_MS });
   }
 
   async mutateUnsentInput(

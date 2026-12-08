@@ -272,6 +272,14 @@ export const api = {
   removeQueuedInput: (threadId: string, clientId: string): Promise<ThreadInputProjection | null> =>
     runtime.removeQueuedInput(threadId, clientId),
 
+  moveQueuedInput: (
+    threadId: string,
+    clientId: string,
+    anchorId: string,
+    direction: 'up' | 'down',
+  ): Promise<ThreadInputProjection | null> =>
+    runtime.moveQueuedInput(threadId, clientId, anchorId, direction),
+
   mutateUnsentInput: (
     threadId: string,
     mutation: UnsentInputMutation,

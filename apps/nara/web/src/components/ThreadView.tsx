@@ -153,6 +153,11 @@ import {
   type UnsentTimelineRow,
 } from '../unsentInputs';
 import {
+  syncTruncatedTitle,
+  useQueueMove,
+  type QueueMoveDirection,
+} from '../queueMove';
+import {
   buildTranscriptRows,
   findWorkFoldKeyForClientId,
   forgetWorkMemory,
@@ -1180,6 +1185,7 @@ export function ThreadView({
   onClearInputError: onClearInputErrorProp,
   onCancelAutoContinue: onCancelAutoContinueProp,
   onRemoveQueuedInput: onRemoveQueuedInputProp,
+  onMoveQueuedInput: onMoveQueuedInputProp,
   onMutateUnsentInput: onMutateUnsentInputProp,
   onWithdrawQueuedInput: onWithdrawQueuedInputProp,
   onGetQueuedInputReceipt,
@@ -1285,6 +1291,11 @@ export function ThreadView({
   onClearInputError?: () => Promise<void>;
   onCancelAutoContinue?: () => Promise<void>;
   onRemoveQueuedInput?: (clientId: string) => Promise<void>;
+  onMoveQueuedInput?: (
+    clientId: string,
+    anchorId: string,
+    direction: QueueMoveDirection,
+  ) => Promise<void>;
   onMutateUnsentInput?: (mutation: UnsentInputMutation) => Promise<void>;
   onWithdrawQueuedInput?: (
     threadId: string,
@@ -1370,6 +1381,7 @@ export function ThreadView({
   const onClearInputError = taskMoveFence ? undefined : onClearInputErrorProp;
   const onCancelAutoContinue = taskMoveFence ? undefined : onCancelAutoContinueProp;
   const onRemoveQueuedInput = taskMoveFence ? undefined : onRemoveQueuedInputProp;
+  const onMoveQueuedInput = taskMoveFence ? undefined : onMoveQueuedInputProp;
   const onMutateUnsentInput = taskMoveFence ? undefined : onMutateUnsentInputProp;
   const [draft, setDraft] = useState(() =>
     accountScope ? threadDraftSync.getDraft(accountScope, activeThread.id).text : '',
@@ -1416,6 +1428,14 @@ export function ThreadView({
   const [plainEnterSends, setPlainEnterSends] = useState(() => sendMode !== 'mod-enter');
   const isTouchOnly = useVirtualKeyboardActive();
   const [sendError, setSendError] = useState<string | null>(null);
+  const queueMove = useQueueMove({
+    threadId: activeThread.id,
+    executorId: activeThread.executorId,
+    executorOnline: activeThread.executorOnline && !taskMoveFence,
+    queueOrderKey: (inputProjection?.pendingQueue ?? []).map((item) => item.clientId).join('\u0000'),
+    onMove: onMoveQueuedInput,
+    reportFailure: (failed) => setSendError(failed ? t('thread.queueMoveFailed') : null),
+  });
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [permissionPickerOpen, setPermissionPickerOpen] = useState(false);
   const [switchingPermissionThreads, setSwitchingPermissionThreads] = useState<ReadonlySet<string>>(
@@ -5870,6 +5890,8 @@ export function ThreadView({
           {inputProjection && (() => {
             const visibleQueue = inputProjection.pendingQueue;
             if (visibleQueue.length === 0 && !queuePause.showPausedStrip) return null;
+            const heldIndex = visibleQueue.findIndex((entry) => entry.held);
+            const moveLimit = heldIndex >= 0 ? heldIndex : visibleQueue.length;
             return (
               <div
                 className={`nara-input-queue-strip ${queuePause.showPausedStrip ? 'is-paused' : ''}`}
@@ -5900,7 +5922,7 @@ export function ThreadView({
                 </div>
                 {visibleQueue.length > 0 && (
                   <div className="nara-input-queue-items" role="list">
-                    {visibleQueue.map((item) => {
+                    {visibleQueue.map((item, index) => {
                       const isSteeringThis =
                         steeringClientId === item.clientId ||
                         Boolean(inputProjection.steeringQueueClientIds?.includes(item.clientId));
@@ -5917,9 +5939,18 @@ export function ThreadView({
                         !item.synthetic && !item.nonSteerable && Boolean(onSteerQueuedInput);
                       const canInlineRemoveEditable =
                         !item.synthetic && !item.nonEditable && Boolean(onRemoveQueuedInput);
+                      const canMoveItem =
+                        queueMove.available && !item.synthetic && index < moveLimit && moveLimit > 1;
+                      const moveBlocked =
+                        queuePause.rowsLocked ||
+                        isBusyThis ||
+                        queueMove.pending !== null ||
+                        withdrawingEditClientId !== null ||
+                        removingClientId !== null ||
+                        steeringClientId !== null;
                       const canAct =
                         acceptsInput &&
-                        (canEditItem || canSteerItem || canInlineRemoveEditable);
+                        (canEditItem || canSteerItem || canInlineRemoveEditable || canMoveItem);
                       const steerDisabled =
                         !canSteerItem ||
                         Boolean(inputProjection.steerUnsupported) ||
@@ -5946,6 +5977,14 @@ export function ThreadView({
                         removingClientId !== null ||
                         steeringClientId !== null;
                       const isMenuOpen = openQueueMenu?.clientId === item.clientId;
+                      const displayText = item.synthetic
+                        ? t('thread.queueAutoContinue')
+                        : (item.slashCommandRanges?.length
+                            ? projectSlashCommandsInText(item.text, item.slashCommandRanges)
+                            : item.text) ||
+                          (item.filesCount
+                            ? tp(item.filesCount, 'thread.queueAttachmentCountOne', 'thread.queueAttachmentCount')
+                            : '');
 
                       return (
                         <div
@@ -5954,15 +5993,11 @@ export function ThreadView({
                           className={`nara-input-queue-item ${isBusyThis ? 'is-busy' : ''} ${isMenuOpen ? 'is-menu-open' : ''}`}
                         >
                           <div className="nara-input-queue-item-body">
-                            <span className="nara-input-queue-item-text">
-                              {item.synthetic
-                                ? t('thread.queueAutoContinue')
-                                : (item.slashCommandRanges?.length
-                                    ? projectSlashCommandsInText(item.text, item.slashCommandRanges)
-                                    : item.text) ||
-                                  (item.filesCount
-                                    ? tp(item.filesCount, 'thread.queueAttachmentCountOne', 'thread.queueAttachmentCount')
-                                    : '')}
+                            <span
+                              className="nara-input-queue-item-text"
+                              onPointerEnter={(e) => syncTruncatedTitle(e.currentTarget, displayText)}
+                            >
+                              {displayText}
                             </span>
                             {!item.synthetic && Boolean(item.text) && Boolean(item.filesCount) && (
                               <span className="nara-input-queue-item-files">
@@ -6003,7 +6038,7 @@ export function ThreadView({
                             (useQueueDropdownMenu ? (
                               <button
                                 type="button"
-                                className={`nara-queue-menu-trigger ${isMenuOpen ? 'is-open' : ''}`}
+                                className={`nara-queue-menu-trigger ${isMenuOpen ? 'is-open' : ''} ${queueMove.pending?.clientId === item.clientId ? 'is-moving' : ''}`}
                                 data-queue-menu-trigger={item.clientId}
                                 aria-label={t('thread.queueMoreActions')}
                                 aria-haspopup="menu"
@@ -6032,6 +6067,36 @@ export function ThreadView({
                               </button>
                             ) : (
                               <div className="nara-queue-item-actions">
+                                {canMoveItem &&
+                                  (['up', 'down'] as const).map((direction) => {
+                                    const atEdge =
+                                      direction === 'up' ? index === 0 : index === moveLimit - 1;
+                                    const isPendingMove =
+                                      queueMove.pending?.clientId === item.clientId &&
+                                      queueMove.pending.direction === direction;
+                                    const label = t(
+                                      direction === 'up' ? 'thread.queueMoveUp' : 'thread.queueMoveDown',
+                                    );
+                                    return (
+                                      <button
+                                        key={direction}
+                                        type="button"
+                                        className={`nara-queue-action-btn nara-queue-move-btn ${isPendingMove ? 'is-pending' : ''}`}
+                                        data-queue-move={direction}
+                                        data-queue-move-id={item.clientId}
+                                        data-tooltip={label}
+                                        aria-label={label}
+                                        aria-busy={isPendingMove || undefined}
+                                        disabled={!isPendingMove && (atEdge || moveBlocked)}
+                                        onClick={() => {
+                                          const anchor = visibleQueue[direction === 'up' ? index - 1 : index + 1];
+                                          if (anchor) void queueMove.move(item.clientId, anchor.clientId, direction, true);
+                                        }}
+                                      >
+                                        {direction === 'up' ? <ArrowUp size={12} /> : <ArrowDown size={12} />}
+                                      </button>
+                                    );
+                                  })}
                                 {canEditItem && (
                                   <button
                                     type="button"
@@ -6364,7 +6429,22 @@ export function ThreadView({
         const canEditItem = !menuItem.nonEditable && Boolean(onWithdrawQueuedInput);
         const canSteerItem = !menuItem.nonSteerable && Boolean(onSteerQueuedInput);
         const canRemoveItem = !menuItem.nonEditable && Boolean(onRemoveQueuedInput);
-        if (!canEditItem && !canSteerItem && !canRemoveItem) return null;
+        const menuQueue = inputProjection?.pendingQueue ?? [];
+        const menuIndex = menuQueue.indexOf(menuItem);
+        const menuHeldIndex = menuQueue.findIndex((entry) => entry.held);
+        const menuMoveLimit = menuHeldIndex >= 0 ? menuHeldIndex : menuQueue.length;
+        const canMoveItem = queueMove.available && menuIndex >= 0 && menuIndex < menuMoveLimit;
+        const canMoveUp = canMoveItem && menuIndex > 0;
+        const canMoveDown = canMoveItem && menuIndex < menuMoveLimit - 1;
+        const moveDisabled =
+          queuePause.rowsLocked ||
+          Boolean(inputProjection?.queueEditLocks?.includes(menuItem.clientId)) ||
+          Boolean(inputProjection?.steeringQueueClientIds?.includes(menuItem.clientId)) ||
+          queueMove.pending !== null ||
+          steeringClientId !== null ||
+          withdrawingEditClientId !== null ||
+          removingClientId !== null;
+        if (!canEditItem && !canSteerItem && !canRemoveItem && !canMoveUp && !canMoveDown) return null;
         const steerDisabled =
           !canSteerItem ||
           Boolean(inputProjection?.steerUnsupported) ||
@@ -6426,6 +6506,25 @@ export function ThreadView({
                 <span>{t('thread.queueSteer')}</span>
               </button>
             )}
+            {(['up', 'down'] as const)
+              .filter((direction) => (direction === 'up' ? canMoveUp : canMoveDown))
+              .map((direction) => (
+                <button
+                  key={direction}
+                  type="button"
+                  role="menuitem"
+                  className="nara-queue-menu-item"
+                  disabled={moveDisabled}
+                  onClick={() => {
+                    setOpenQueueMenu(null);
+                    const anchor = menuQueue[direction === 'up' ? menuIndex - 1 : menuIndex + 1];
+                    if (anchor) void queueMove.move(menuItem.clientId, anchor.clientId, direction, false);
+                  }}
+                >
+                  {direction === 'up' ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
+                  <span>{t(direction === 'up' ? 'thread.queueMoveUp' : 'thread.queueMoveDown')}</span>
+                </button>
+              ))}
             {canRemoveItem && (
               <button
                 type="button"

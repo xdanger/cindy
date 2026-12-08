@@ -518,6 +518,7 @@ export interface QueuedInputItem {
   synthetic?: boolean;
   nonEditable?: boolean;
   nonSteerable?: boolean;
+  held?: boolean;
 }
 
 export interface UnsentQueuedInput {
