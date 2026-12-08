@@ -5664,7 +5664,7 @@ export function ThreadView({
           aria-hidden={hideComposerForInteraction && !hasComposerAuxStrip ? true : undefined}
           onPointerMove={handleComposerPointerMove}
         >
-          {inTurn && executorPresence === 'online' && (
+          {inTurn && executorPresence === 'online' && !activeInteractionEntry && (
             <LiveTokenRate
               key={`live-rate:${activeThread.id}`}
               threadId={activeThread.id}

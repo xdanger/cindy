@@ -20,7 +20,7 @@ vi.hoisted(() => {
 
 import { api } from '../api';
 import { I18nProvider } from '../i18n';
-import type { StreamingState, UnifiedThread } from '../types';
+import type { PendingInteractionEntry, StreamingState, UnifiedThread } from '../types';
 import { applyLiveGenerationStatus, type LiveGeneration } from '../liveGeneration';
 import { ThreadView } from './ThreadView';
 
@@ -128,7 +128,12 @@ describe('ThreadView live token rate', () => {
     vi.restoreAllMocks();
   });
 
-  function renderView(opts: { thread?: UnifiedThread; inTurn: boolean; generation: LiveGeneration | null }) {
+  function renderView(opts: {
+    thread?: UnifiedThread;
+    inTurn: boolean;
+    generation: LiveGeneration | null;
+    pendingInteractions?: PendingInteractionEntry[];
+  }) {
     act(() => {
       root.render(
         <I18nProvider initialLocale="en">
@@ -139,7 +144,7 @@ describe('ThreadView live token rate', () => {
             activeThread={opts.thread ?? makeThread()}
             messages={[]}
             streaming={{ ...EMPTY_STREAMING, active: false }}
-            pendingInteractions={[]}
+            pendingInteractions={opts.pendingInteractions ?? []}
             inputProjection={null}
             inTurn={opts.inTurn}
             liveGeneration={opts.generation}
@@ -175,6 +180,20 @@ describe('ThreadView live token rate', () => {
 
   it('hides the count while the computer is offline', () => {
     renderView({ thread: makeThread({ executorOnline: false }), inTurn: true, generation: usage(2_400) });
+    expect(pill()).toBeNull();
+  });
+
+  it('steps aside while an interaction waits above the composer', () => {
+    const pendingInteractions: PendingInteractionEntry[] = [
+      {
+        request: {
+          kind: 'ask_user_question',
+          requestId: 'ask-1',
+          questions: [{ id: 'q1', question: 'Pick one?', options: [{ label: 'A' }, { label: 'B' }] }],
+        },
+      } as PendingInteractionEntry,
+    ];
+    renderView({ inTurn: true, generation: usage(2_400), pendingInteractions });
     expect(pill()).toBeNull();
   });
 });
