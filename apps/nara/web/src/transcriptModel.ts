@@ -48,6 +48,16 @@ import {
   extractPayloadToolResultMedia,
   parseToolResultPayload,
 } from '@cindy/maker-shared/payload-summary';
+import { parseMcpAppHistory, type McpAppHistory } from '@cindy/maker-shared/mcp-apps';
+import {
+  pluginDisplayName,
+  pluginNameKey,
+  readPluginCall,
+  type PluginCallInput,
+  readPluginInfo,
+  readPluginInfoRequest,
+  type PluginNames,
+} from './pluginCalls';
 
 export type TranscriptPlanReviewStatus = 'pending' | 'approved' | 'revised' | 'cancelled' | 'expired';
 
@@ -80,7 +90,8 @@ export type ActivityVerbKey =
   | 'thought'
   | 'tool'
   | 'result'
-  | 'error';
+  | 'error'
+  | 'failedAttempt';
 
 const VERB_MESSAGE_KEYS: Readonly<Record<ActivityVerbKey, MessageKey>> = {
   ran: 'thread.activity.verb.ran',
@@ -97,6 +108,7 @@ const VERB_MESSAGE_KEYS: Readonly<Record<ActivityVerbKey, MessageKey>> = {
   tool: 'thread.activity.verb.tool',
   result: 'thread.activity.verb.result',
   error: 'thread.activity.verb.error',
+  failedAttempt: 'thread.activity.verb.failedAttempt',
 };
 
 export interface ActivityStep {
@@ -215,9 +227,16 @@ export type TranscriptItem =
        * their strip. Hiding the reply would hide the only copy.
        */
       carriesToolMedia?: boolean;
+      failedAttempt?: boolean;
     }
   | { kind: 'error'; key: string; text: string }
   | { kind: 'task_move'; key: string; divider: TaskMoveDivider }
+  | {
+      kind: 'mcp_app';
+      key: string;
+      clientId?: string;
+      app: McpAppHistory;
+    }
   | {
       kind: 'ask_user';
       key: string;
@@ -247,6 +266,7 @@ export type TranscriptItem =
       deferredWork?: {
         key: string;
         summary: HistoryWorkSummary;
+        pluginNames?: PluginNames;
       };
     };
 
@@ -254,6 +274,7 @@ export interface LiveStreamingTool {
   name: string;
   input?: unknown;
   acpKind?: string;
+  mcpToolName?: string;
   detail?: string;
   toolUseId?: string;
   /** Host metadata of the event; marks calls made inside a subagent. */
@@ -511,11 +532,33 @@ export function describeToolCall(opts: {
   acpKind?: string;
   toolUseId?: string;
   running?: boolean;
+  mcpToolName?: string;
 }): ActivityStep {
   const rawName = opts.toolName.trim() || 'Tool';
   const lower = rawName.toLowerCase();
   const inp = asRecord(opts.input);
   const acpKind = opts.acpKind?.toLowerCase();
+
+  const pluginCall = readPluginCall(opts.mcpToolName ?? rawName, opts.input);
+  if (pluginCall) {
+    const args = asRecord(pluginCall.args);
+    const argDetail =
+      readString(args?.description) ??
+      readString(args?.prompt) ??
+      readString(args?.query) ??
+      readString(args?.title) ??
+      readString(args?.url);
+    return {
+      id: opts.id,
+      category: 'other',
+      verb: pluginDisplayName(pluginCall),
+      target: collapseSingleLine([pluginCall.tool, argDetail].filter(Boolean).join(' · ')),
+      monoTarget: false,
+      toolUseId: opts.toolUseId,
+      inputText: formatJsonOrText(pluginCall.details),
+      running: opts.running,
+    };
+  }
 
   // 1. Shell / command execution
   const commandText =
@@ -911,10 +954,19 @@ type FlatEvent =
       isLive?: boolean;
       stateKey?: string;
       usage?: TranscriptTurnUsage;
+      failedAttempt?: boolean;
       timestampMs?: number;
       clock?: TimestampClock;
     }
   | { kind: 'error'; key: string; text: string; timestampMs?: number; clock?: TimestampClock }
+  | {
+      kind: 'mcp_app';
+      key: string;
+      clientId?: string;
+      app: McpAppHistory;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
   | { kind: 'task_move'; key: string; divider: TaskMoveDivider; timestampMs?: number; clock?: TimestampClock }
   | { kind: 'answer_reply'; key: string; timestampMs?: number; clock?: TimestampClock }
   | {
@@ -957,6 +1009,7 @@ type FlatEvent =
       key: string;
       step: ActivityStep;
       rawToolName?: string;
+      mcpToolName?: string;
       /** What the tool was called with: how its result reads depends on what it was asked. */
       rawInput?: unknown;
       timestampMs?: number;
@@ -1696,17 +1749,19 @@ function flattenMessage(
       (typeof parsed === 'string' ? parsed.trim() : null) ??
       'Tool';
     const acpKind = readString(obj?.acpKind) ?? undefined;
+    const mcpToolName = readString(obj?.mcpToolName) ?? undefined;
     const input = obj ? (obj.input ?? obj.arguments ?? obj.args ?? null) : null;
     return [
       {
         kind: 'tool_use',
         key,
         step: {
-          ...describeToolCall({ id: key, toolName, input, acpKind, toolUseId }),
+          ...describeToolCall({ id: key, toolName, input, acpKind, toolUseId, mcpToolName }),
           ...(msg.clientId ? { sourceKey: msg.clientId } : {}),
         },
         rawToolName: toolName,
         rawInput: input,
+        ...(mcpToolName ? { mcpToolName } : {}),
       },
     ];
   }
@@ -1812,6 +1867,11 @@ function flattenMessage(
           formatJsonOrText(parsed) ??
           '';
     return text ? [{ kind: 'error', key, text }] : [];
+  }
+
+  if (role === 'assistant' && asRecord(msg.agentMeta)?.mcpApp === true) {
+    const app = parseMcpAppHistory(parsed);
+    if (app) return [{ kind: 'mcp_app', key, app }];
   }
 
   // Assistant (or generic) messages: may be plain string, object, or Anthropic content-block array.
@@ -1925,11 +1985,122 @@ function flattenMessage(
   return [];
 }
 
+function collectPluginNames(
+  flat: readonly FlatEvent[],
+  known?: PluginNames,
+  onCall?: (ev: Extract<FlatEvent, { kind: 'tool_use' }>, call: PluginCallInput, names: PluginNames) => void,
+  onHistoryWork?: (ev: Extract<FlatEvent, { kind: 'history_work' }>, names: PluginNames) => void,
+  firstNames?: Map<string, string>,
+): Map<string, string> {
+  const requests = new Map<string, PluginCallInput>();
+  const names = new Map<string, string>(known);
+  let previous: FlatEvent | undefined;
+  for (const ev of flat) {
+    const before = previous;
+    previous = ev;
+    if (ev.kind === 'history_work') {
+      onHistoryWork?.(ev, names);
+    } else if (ev.kind === 'tool_use') {
+      const toolName = ev.mcpToolName ?? ev.rawToolName;
+      if (!toolName) continue;
+      const request = readPluginInfoRequest(toolName, ev.rawInput);
+      if (request && ev.step.toolUseId) requests.set(ev.step.toolUseId, request);
+      const call = onCall ? readPluginCall(toolName, ev.rawInput) : null;
+      if (call) onCall!(ev, call, names);
+    } else if (ev.kind === 'tool_result') {
+      const request = ev.toolUseId
+        ? requests.get(ev.toolUseId)
+        : before?.kind === 'tool_use' && (before.mcpToolName ?? before.rawToolName)
+          ? readPluginInfoRequest((before.mcpToolName ?? before.rawToolName)!, before.rawInput)
+          : null;
+      if (!request) continue;
+      const info =
+        readPluginInfo(ev.rawResult, request.id) ??
+        (ev.resultPreview ? readPluginInfo(ev.resultPreview, request.id) : undefined);
+      if (!info) continue;
+      const keys = [pluginNameKey(request), ...(info.namespace !== undefined ? [pluginNameKey(info)] : [])];
+      for (const key of keys) {
+        names.set(key, info.name);
+        if (!firstNames?.has(key)) firstNames?.set(key, info.name);
+      }
+    }
+  }
+  return names;
+}
+
+function isSavedPluginCall(ev: Extract<FlatEvent, { kind: 'tool_use' }>): boolean {
+  return readPluginCall(ev.mcpToolName ?? ev.rawToolName ?? '', ev.rawInput) !== null;
+}
+
+function adoptLivePluginCall(
+  persisted: Extract<FlatEvent, { kind: 'tool_use' }>,
+  live: ActivityStep,
+  tool: LiveStreamingTool,
+  input: unknown,
+  liveUpdated = false,
+): void {
+  const liveName = tool.mcpToolName ?? tool.name;
+  const liveInfo = readPluginInfoRequest(liveName, input);
+  if (liveInfo) {
+    const savedInfo = readPluginInfoRequest(persisted.mcpToolName ?? persisted.rawToolName ?? '', persisted.rawInput);
+    if (!savedInfo || (liveUpdated && pluginNameKey(savedInfo) !== pluginNameKey(liveInfo))) {
+      persisted.rawInput = input;
+      if (tool.mcpToolName) persisted.mcpToolName = tool.mcpToolName;
+    }
+    return;
+  }
+  const liveCall = readPluginCall(liveName, input);
+  if (!liveCall) return;
+  const saved = readPluginCall(persisted.mcpToolName ?? persisted.rawToolName ?? '', persisted.rawInput);
+  const corrected =
+    liveUpdated &&
+    saved &&
+    (saved.id !== liveCall.id ||
+      saved.namespace !== liveCall.namespace ||
+      saved.tool !== liveCall.tool ||
+      JSON.stringify(saved.details) !== JSON.stringify(liveCall.details));
+  if (saved?.tool && !corrected) return;
+  persisted.rawInput = input;
+  if (tool.mcpToolName) persisted.mcpToolName = tool.mcpToolName;
+  const step = persisted.step;
+  step.category = live.category;
+  step.verb = live.verb;
+  delete step.verbKey;
+  step.target = live.target;
+  step.monoTarget = live.monoTarget;
+  step.inputText = live.inputText;
+  delete step.filePath;
+}
+
+function applyPluginNames(
+  flat: readonly FlatEvent[],
+  finalNames: PluginNames,
+  known?: PluginNames,
+): Map<string, PluginNames> {
+  const byWork = new Map<string, PluginNames>();
+  if (finalNames.size === 0) return byWork;
+  const firstNames = new Map<string, string>(known);
+  collectPluginNames(flat, known, undefined, undefined, firstNames);
+  collectPluginNames(
+    flat,
+    known,
+    (ev, call, namesSoFar) => {
+      const key = pluginNameKey(call);
+      ev.step.verb = namesSoFar.get(key) ?? firstNames.get(key) ?? ev.step.verb;
+    },
+    (ev, namesSoFar) => {
+      byWork.set(ev.workKey, new Map([...firstNames, ...namesSoFar]));
+    },
+  );
+  return byWork;
+}
+
 /**
  * Converts persisted messages + live streaming state into grouped Amp-style transcript items.
  */
 export interface BuildTranscriptOptions {
   pendingInteractionIds?: ReadonlySet<string>;
+  pluginNames?: PluginNames;
 }
 
 export function buildTranscriptItems(
@@ -1988,6 +2159,7 @@ export function buildTranscriptItems(
       events = flattenMessage(msg, idx, options?.pendingInteractionIds);
     }
     let lastAssistantEvent: Extract<FlatEvent, { kind: 'assistant' }> | null = null;
+    const failedAttempt = msg.role === 'assistant' && Boolean(asRecord(msg.agentMeta)?.failedSamplingAttempt);
     for (const ev of events) {
       if (ts !== undefined) {
         ev.timestampMs = ts;
@@ -2009,8 +2181,11 @@ export function buildTranscriptItems(
         persistedToolByIdSinceUser.clear();
         persistedToolsBySigSinceUser.clear();
         persistedThinkingByIdSinceUser.clear();
+      } else if (ev.kind === 'mcp_app') {
+        if (msgClientId) ev.clientId = msgClientId;
       } else if (ev.kind === 'assistant') {
         if (msgClientId) ev.clientId = msgClientId;
+        if (failedAttempt) ev.failedAttempt = true;
         // The device announces a live reply by the client id it will save it under, so that id
         // comes first; the row key prefers the database id. A message's first text block takes
         // the bare id, which is what its live row used; later blocks keep their block suffix.
@@ -2088,13 +2263,13 @@ export function buildTranscriptItems(
         const idx = list.indexOf(matched);
         if (idx >= 0) list.splice(idx, 1);
       }
-      mergeToolClassification(matched.step, step, liveUpdated);
+      if (!isSavedPluginCall(matched)) mergeToolClassification(matched.step, step, liveUpdated);
       return matched;
     }
     const sig = toolSignature(step);
     const list = persistedToolsBySigSinceUser.get(sig);
     const matched = list && list.length > 0 ? list.shift()! : null;
-    if (matched) {
+    if (matched && !isSavedPluginCall(matched)) {
       mergeToolClassification(matched.step, step, liveUpdated);
     }
     return matched;
@@ -2161,9 +2336,11 @@ export function buildTranscriptItems(
             acpKind: entry.tool.acpKind,
             toolUseId: entry.tool.toolUseId,
             running: false,
+            mcpToolName: entry.tool.mcpToolName,
           });
           const matchedTool = reconcileLiveTool(step, Boolean(entry.updatedLive));
           if (matchedTool) {
+            adoptLivePluginCall(matchedTool, step, entry.tool, parsedInput, Boolean(entry.updatedLive));
             attachLocalAtMs(matchedTool, atMs);
             resolvedSlots.push({ kind: 'matched_activity', anchor: matchedTool });
             continue;
@@ -2189,6 +2366,7 @@ export function buildTranscriptItems(
               step,
               rawToolName: entry.tool.name,
               rawInput: parsedInput,
+              ...(entry.tool.mcpToolName ? { mcpToolName: entry.tool.mcpToolName } : {}),
               ...(atMs !== undefined ? { timestampMs: atMs, clock: 'local' as const } : {}),
             },
           });
@@ -2349,9 +2527,11 @@ export function buildTranscriptItems(
             acpKind: tool.acpKind,
             toolUseId: tool.toolUseId,
             running: false,
+            mcpToolName: tool.mcpToolName,
           });
           const matched = reconcileLiveTool(step);
           if (matched) {
+            adoptLivePluginCall(matched, step, tool, parsedInput);
             attachLocalAtMs(matched, nextLiveTs());
             return;
           }
@@ -2362,6 +2542,7 @@ export function buildTranscriptItems(
             step,
             rawToolName: tool.name,
             rawInput: parsedInput,
+            ...(tool.mcpToolName ? { mcpToolName: tool.mcpToolName } : {}),
             ...(ts !== undefined ? { timestampMs: ts, clock: 'local' as const } : {}),
           });
         });
@@ -2383,6 +2564,9 @@ export function buildTranscriptItems(
     }
   }
 
+  const pluginNames = collectPluginNames(flat, options?.pluginNames);
+  const pluginNamesByWork = applyPluginNames(flat, pluginNames, options?.pluginNames);
+
   interface ClockRange {
     start?: number;
     end?: number;
@@ -2403,6 +2587,7 @@ export function buildTranscriptItems(
     deferredWork?: {
       key: string;
       summary: HistoryWorkSummary;
+      pluginNames?: PluginNames;
     };
   }
 
@@ -2546,7 +2731,12 @@ export function buildTranscriptItems(
       }
       const isRunningWork = Boolean(ev.summary.isStreaming && inTurn);
       const group = ensureGroup(ev.workKey, isRunningWork);
-      group.deferredWork = { key: ev.workKey, summary: ev.summary };
+      const workPluginNames = pluginNamesByWork.get(ev.workKey) ?? pluginNames;
+      group.deferredWork = {
+        key: ev.workKey,
+        summary: ev.summary,
+        ...(workPluginNames.size > 0 ? { pluginNames: workPluginNames } : {}),
+      };
       if (Number.isFinite(ev.summary.startedAtMs)) {
         recordGroupTimestamp(group, ev.summary.startedAtMs, 'host');
       }
@@ -2557,7 +2747,12 @@ export function buildTranscriptItems(
         recordGroupTimestamp(group, ev.localAtMs, 'local');
       }
       if (isRunningWork && ev.summary.lines && ev.summary.lines.length > 0) {
-        const lineSteps = historyWorkLinesToActivitySteps(ev.summary.lines, ev.workKey);
+        const lineSteps = historyWorkLinesToActivitySteps(
+          ev.summary.lines,
+          ev.workKey,
+          workPluginNames,
+          ev.summary.pluginCalls,
+        );
         group.steps.push(...lineSteps);
       }
       continue;
@@ -2591,7 +2786,14 @@ export function buildTranscriptItems(
         ...(ev.isLive ? { isLive: true } : {}),
         ...(ev.stateKey ? { stateKey: ev.stateKey } : {}),
         ...(ev.usage ? { usage: ev.usage } : {}),
+        ...(ev.failedAttempt ? { failedAttempt: true } : {}),
       });
+      continue;
+    }
+    if (ev.kind === 'mcp_app') {
+      flushGroup({ settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
+      lastToolStep = null;
+      items.push({ kind: 'mcp_app', key: ev.key, ...(ev.clientId ? { clientId: ev.clientId } : {}), app: ev.app });
       continue;
     }
     if (ev.kind === 'error') {
@@ -2749,7 +2951,7 @@ export function buildTranscriptItems(
   for (let i = 0; i < items.length - 1; i += 1) {
     const cur = items[i]!;
     const next = items[i + 1]!;
-    if (cur.kind !== 'activity' || !cur.media?.length || next.kind !== 'assistant') continue;
+    if (cur.kind !== 'activity' || !cur.media?.length || next.kind !== 'assistant' || next.failedAttempt) continue;
     const renderedUrls = extractRenderedMarkdownMediaUrls(next.text);
     if (renderedUrls.size === 0) continue;
     const filtered = cur.media.filter((entry) => !renderedUrls.has(entry.url));
@@ -2771,9 +2973,10 @@ export function buildTranscriptItems(
  */
 export function buildActivityStepsFromWorkMessages(
   messages: readonly RawMessage[],
+  pluginNames?: PluginNames,
 ): { steps: ActivityStep[]; media: TranscriptToolMedia[] } {
   if (messages.length === 0) return { steps: [], media: [] };
-  const built = buildTranscriptItems(messages, null, false);
+  const built = buildTranscriptItems(messages, null, false, pluginNames ? { pluginNames } : undefined);
   const steps: ActivityStep[] = [];
   const media: TranscriptToolMedia[] = [];
   const mediaKeys = new Set<string>();
@@ -2795,8 +2998,8 @@ export function buildActivityStepsFromWorkMessages(
       steps.push({
         id: `work-prose-${item.key}`,
         category: 'thinking',
-        verb: 'Thought',
-        verbKey: 'thought',
+        verb: item.failedAttempt ? 'Failed attempt' : 'Thought',
+        verbKey: item.failedAttempt ? 'failedAttempt' : 'thought',
         target: collapseSingleLine(trimmed).slice(0, 160),
         monoTarget: false,
         outputText: trimmed,

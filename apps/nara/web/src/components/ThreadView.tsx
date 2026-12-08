@@ -20,6 +20,7 @@ import {
   ArrowUp,
   ArrowUpRight,
   ChevronDown,
+  CircleSlash,
   Clock,
   CornerDownRight,
   FileText,
@@ -212,6 +213,8 @@ import {
   type RichAnswerHost,
 } from '../richAnswerHost';
 import { AssistantBody, assistantPlainText } from './AssistantBody';
+import { McpAppCard } from './McpAppCard';
+import { pluginNamesSignature } from '../pluginCalls';
 import { MarkdownResizedContext, UserMessageMarkdown, type MarkdownMediaContext } from './MarkdownProse';
 import { ToolMediaStrip } from './DesktopMediaViews';
 import { MessageActionBar } from './MessageActionBar';
@@ -817,13 +820,26 @@ export const TranscriptItemRow = memo(
         </div>
       );
     }
+    if (item.kind === 'mcp_app') {
+      return (
+        <div className="nara-tcard-anchor" data-transcript-key={item.key} data-message-client-id={item.clientId}>
+          <McpAppCard app={item.app} />
+        </div>
+      );
+    }
     const clientId = item.clientId;
     return (
       <div
-        className="nara-msg-assistant"
+        className={`nara-msg-assistant ${item.failedAttempt ? 'is-failed-attempt' : ''}`}
         data-transcript-key={item.key}
         data-message-client-id={clientId}
       >
+        {item.failedAttempt && (
+          <div className="nara-msg-failed-attempt">
+            <CircleSlash size={12} aria-hidden="true" />
+            <span>{t('thread.activity.verb.failedAttempt')}</span>
+          </div>
+        )}
         <AssistantBody
           text={item.text}
           streaming={streaming || Boolean(item.isLive)}
@@ -905,6 +921,7 @@ export const TranscriptItemRow = memo(
         a.clientId === b.clientId &&
         a.createdAtMs === b.createdAtMs &&
         a.isLive === b.isLive &&
+        a.failedAttempt === b.failedAttempt &&
         a.stateKey === b.stateKey &&
         a.usage?.money?.amount === b.usage?.money?.amount &&
         a.usage?.money?.currency === b.usage?.money?.currency &&
@@ -920,6 +937,9 @@ export const TranscriptItemRow = memo(
       );
     }
     if (a.kind === 'error' && b.kind === 'error') return a.text === b.text;
+    if (a.kind === 'mcp_app' && b.kind === 'mcp_app') {
+      return a.clientId === b.clientId && JSON.stringify(a.app) === JSON.stringify(b.app);
+    }
     if (a.kind === 'task_move' && b.kind === 'task_move') {
       return (
         a.divider.from === b.divider.from &&
@@ -1000,6 +1020,7 @@ export const TranscriptItemRow = memo(
         a.deferredWork?.key !== b.deferredWork?.key ||
         a.deferredWork?.summary.revision !== b.deferredWork?.summary.revision ||
         a.deferredWork?.summary.toolCount !== b.deferredWork?.summary.toolCount ||
+        pluginNamesSignature(a.deferredWork?.pluginNames) !== pluginNamesSignature(b.deferredWork?.pluginNames) ||
         a.steps.length !== b.steps.length
       ) {
         return false;
@@ -4176,7 +4197,7 @@ export function ThreadView({
         continue;
       }
       if (item.kind === 'assistant') {
-        if (item.isLive) continue;
+        if (item.isLive || item.failedAttempt) continue;
         let nextUserIdx = -1;
         for (let j = i + 1; j < transcriptItems.length; j += 1) {
           const candidate = transcriptItems[j]!;
@@ -4211,7 +4232,7 @@ export function ThreadView({
       for (let i = transcriptItems.length - 1; i >= 0; i -= 1) {
         const item = transcriptItems[i]!;
         if (item.kind === 'assistant') {
-          growingAssistantIndex = i;
+          if (!item.failedAttempt) growingAssistantIndex = i;
           break;
         }
         if (item.kind === 'user' && item.delivery !== 'steer') break;
