@@ -998,6 +998,7 @@ const fr: MessageCatalog = {
   // Thread Context Menu & Organization
   'threads.pinned': 'Épinglés',
   'threadMenu.ariaLabel': 'Actions du fil',
+  'threadMenu.markRead': 'Marquer comme lu',
   'threadMenu.pin': 'Épingler',
   'threadMenu.unpin': 'Désépingler',
   'threadMenu.snooze.title': 'Reporter',
@@ -1115,6 +1116,8 @@ const fr: MessageCatalog = {
   'threadMenu.worktree.dirtyWarning': 'Le worktree de ce fil contient des modifications non validées.',
   'threadMenu.worktree.unmergedWarning': 'Le worktree de ce fil contient des commits non fusionnés ou des modifications non validées.',
   'threadMenu.worktree.unknownWarning': 'Impossible de vérifier l’état du worktree avant l’archivage.',
+  'threadMenu.toast.markReadFailed': 'Impossible de marquer comme lu',
+  'threadMenu.toast.markReadUnsupported': 'Mettez à jour Cindy sur cet appareil pour marquer les fils comme lus.',
   'threadMenu.toast.linkCopied': 'Lien copié',
   'threadMenu.toast.copyFailed': 'Impossible de copier le lien',
   'threadMenu.toast.pinned': 'Fil épinglé',

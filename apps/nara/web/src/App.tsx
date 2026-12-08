@@ -121,6 +121,13 @@ import {
   isDirtyWorktreePreflight,
 } from './threadContextMenuModel';
 import {
+  canMarkThreadRead,
+  LiveInteractionIds,
+  markReadSupportKey,
+  nextUnreadAttention,
+} from './threadMarkRead';
+import { parseRowKey, pickThreadAfterRemoval } from './threadRemovalNavigation';
+import {
   applyThreadFilterStorageEvent,
   areThreadFiltersEqual,
   diffThreadFilters,
@@ -1325,6 +1332,7 @@ export function App() {
   const streamingRef = useRef(streaming);
   streamingRef.current = streaming;
   const pendingInteractionsRef = useRef(pendingInteractions);
+  const [liveInteractionIds] = useState(() => new LiveInteractionIds());
   pendingInteractionsRef.current = pendingInteractions;
   const syncStatusKnownRef = useRef(false);
   syncStatusKnownRef.current = syncDiag.lastThreadsSyncAt !== null && !loadingStatusSwitch;
@@ -4934,6 +4942,7 @@ export function App() {
           const phase = typeof payload.phase === 'string' ? payload.phase : '';
           const classified = classifyActivityPhase(phase);
           const running = classified === 'running';
+          if (running) liveInteractionIds.clear(threadKey);
           const needsInteraction = classified === 'interaction';
           const attention = typeof payload.attention === 'boolean' ? payload.attention : undefined;
           const compactDetail =
@@ -5012,6 +5021,9 @@ export function App() {
                         classified === 'error'
                       ? false
                       : t.needsYou,
+                  unreadAttention: liveInteractionIds.has(threadKey)
+                    ? false
+                    : nextUnreadAttention(t.unreadAttention, phase, attention),
                   waitingOn: needsInteraction
                     ? 'user'
                     : (classified === 'running' || classified === 'completed' || classified === 'error') &&
@@ -5123,9 +5135,16 @@ export function App() {
             );
           }
           setThreadActiveAttention(threadKey, true);
+          liveInteractionIds.add(threadKey, typeof req.requestId === 'string' ? req.requestId : null);
           const nextThreads = threadsRef.current.map((t) =>
             t.id === threadKey
-              ? { ...t, needsYou: true, waitingOn: 'user' as const, pendingInteractionCount: t.pendingInteractionCount + 1 }
+              ? {
+                  ...t,
+                  needsYou: true,
+                  unreadAttention: false,
+                  waitingOn: 'user' as const,
+                  pendingInteractionCount: t.pendingInteractionCount + 1,
+                }
               : t,
           );
           threadsRef.current = nextThreads;
@@ -5194,6 +5213,7 @@ export function App() {
 
         if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
           const reqId = payload.requestId;
+          liveInteractionIds.dismiss(reqId);
           threadFreshRevisionRef.current += 1;
           const dismissedThreadId = threadKey ?? activeThreadIdRef.current;
           const nextPending = pendingInteractionsRef.current.filter(
@@ -7493,6 +7513,30 @@ export function App() {
     [patchThreadInUiState, showToast, t],
   );
 
+  const [markReadUnsupportedKeys, setMarkReadUnsupportedKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const handleMarkThreadRead = useCallback(
+    async (thread: UnifiedThread) => {
+      if (!thread.executorOnline) return;
+      const scope = authScopeKeyRef.current;
+      const supportKey = markReadSupportKey(thread, runners);
+      try {
+        const cleared = await api.clearThreadAttention(thread.id);
+        if (authScopeKeyRef.current !== scope) return;
+        if (cleared === false) {
+          setMarkReadUnsupportedKeys((prev) => new Set(prev).add(supportKey));
+          showToast(t('threadMenu.toast.markReadUnsupported'), 'error');
+          return;
+        }
+        scheduleThreadsSync('mark-read', true, [thread.executorId]);
+      } catch {
+        if (authScopeKeyRef.current === scope) showToast(t('threadMenu.toast.markReadFailed'), 'error');
+      }
+    },
+    [runners, scheduleThreadsSync, showToast, t],
+  );
+
   const handleSnoozeThread = useCallback(
     async (thread: UnifiedThread, untilIso: string | null, opts?: { rethrow?: boolean }) => {
       if (!thread.executorOnline) {
@@ -7974,6 +8018,30 @@ export function App() {
     }),
   );
 
+  const sidebarThreadOrderRef = useRef<readonly string[] | null>(null);
+  const sidebarThreadsRef = useRef(sidebarThreads);
+  sidebarThreadsRef.current = sidebarThreads;
+  const openThreadAfterRemoval = useCallback(
+    (removedId: string, orderBefore: readonly string[] | null): boolean => {
+      if (routeRef.current.kind !== 'threads') return false;
+      const findListed = (key: string) =>
+        sidebarThreadsRef.current.find((item) => item.id === parseRowKey(key).threadId);
+      const nextKey = pickThreadAfterRemoval(
+        orderBefore,
+        sidebarThreadOrderRef.current,
+        removedId,
+        (key) => findListed(key) !== undefined,
+      );
+      const next = nextKey ? findListed(nextKey) : undefined;
+      if (!nextKey || !next) return false;
+      const { workerSessionId } = parseRowKey(nextKey);
+      if (workerSessionId) openOrcaWorker(next, workerSessionId);
+      else void openThread(next, 'threads');
+      return true;
+    },
+    [openOrcaWorker, openThread],
+  );
+
   const executeArchiveThread = useCallback(
     async (
       thread: UnifiedThread,
@@ -7981,6 +8049,7 @@ export function App() {
       opts?: { discardWorktreeChanges?: true },
     ) => {
       const targetId = thread.id;
+      const orderBefore = sidebarThreadOrderRef.current;
       const scope = authScopeKeyRef.current;
       const sessionGen = authSessionGenRef.current;
       await unarchiveAfterSend.noteUserArchiveChange(targetId);
@@ -8021,7 +8090,10 @@ export function App() {
           return updated;
         });
       }
-      if (activeThreadIdRef.current === targetId) {
+      if (
+        activeThreadIdRef.current === targetId &&
+        !(nextStatus === 'archived' && openThreadAfterRemoval(targetId, orderBefore))
+      ) {
         const buddyFallback =
           routeRef.current.kind === 'buddy' && activeBuddy
             ? listThreadsForBuddy(
@@ -8040,6 +8112,7 @@ export function App() {
     [
       activeBuddy,
       leaveActiveThread,
+      openThreadAfterRemoval,
       patchThreadInUiState,
       scheduleThreadsSync,
       showToast,
@@ -8178,6 +8251,7 @@ export function App() {
   const executeDeleteThread = useCallback(
     async (thread: UnifiedThread) => {
       const targetId = thread.id;
+      const orderBefore = sidebarThreadOrderRef.current;
       const deleteTarget = thread.sideChatPromoted ? ('task' as const) : undefined;
       await api.deleteThread(targetId, deleteTarget ? { deleteTarget } : undefined);
       setThreads((prev) => {
@@ -8202,7 +8276,7 @@ export function App() {
         buddiesRef.current = updated;
         return updated;
       });
-      if (activeThreadIdRef.current === targetId) {
+      if (activeThreadIdRef.current === targetId && !openThreadAfterRemoval(targetId, orderBefore)) {
         const buddyFallback =
           routeRef.current.kind === 'buddy' && activeBuddy
             ? listThreadsForBuddy(
@@ -8217,7 +8291,7 @@ export function App() {
       showToast(t('threadMenu.toast.deleted'));
       scheduleThreadsSync('delete-thread', true, [thread.executorId]);
     },
-    [activeBuddy, leaveActiveThread, scheduleThreadsSync, showToast, t],
+    [activeBuddy, leaveActiveThread, openThreadAfterRemoval, scheduleThreadsSync, showToast, t],
   );
 
   const handleRequestDeleteThread = useCallback(
@@ -8575,6 +8649,11 @@ export function App() {
         renamingThreadId={renamingThreadId}
         onArchiveToggleThread={(thread) => void handleQuickArchiveToggle(thread)}
         isThreadPendingCreation={(threadId) => Boolean(pendingCreationsById[threadId])}
+        displayedThreadIdsRef={isMobile ? undefined : sidebarThreadOrderRef}
+        rememberedTabId={(thread) => {
+          const tabId = resolveActiveThreadTabId(getThreadTabsState(threadTabsByThread, thread.id));
+          return tabId === THREAD_CHAT_TAB_ID ? undefined : tabId;
+        }}
         onToggleSidebar={() => setSidebarOpen(false)}
         onToggleSearch={() =>
           setSearchOpen((v) => {
@@ -9843,6 +9922,11 @@ export function App() {
             position={threadContextMenu.position}
             isMainBuddyThread={threadContextMenu.isMainBuddyThread}
             onClose={() => setThreadContextMenu(null)}
+            onMarkRead={
+              canMarkThreadRead(target, runners, markReadUnsupportedKeys)
+                ? (th) => void handleMarkThreadRead(th)
+                : undefined
+            }
             onTogglePin={(th) => void handleTogglePinThread(th)}
             onSnooze={(th, untilIso) => void handleSnoozeThread(th, untilIso)}
             onOpenCustomSnooze={(th) => setThreadModal({ kind: 'custom-snooze', threadId: th.id })}

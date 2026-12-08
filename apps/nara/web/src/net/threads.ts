@@ -37,6 +37,7 @@ import type { CachedRunnerAliases } from './localCache';
 import { sortThreadsByRecency } from '../threadFilters';
 import { parseThreadTaskMove } from '../taskMoveRecord';
 import { sideChatCreatedAtOf } from '../sideChatHistory';
+import { isClearableUnreadActivity, nextUnreadAttention } from '../threadMarkRead';
 
 export { collapseWorktreeDir, extractProjectBasename as extractProjectName };
 
@@ -610,6 +611,7 @@ export class BrowserThreadAggregator {
         executorOnline: false,
         running: false,
         needsYou: false,
+        unreadAttention: false,
         pendingInteractionCount: 0,
         waitingOn: thread.waitingOn === 'user' ? 'none' : thread.waitingOn,
       });
@@ -780,6 +782,14 @@ export class BrowserThreadAggregator {
         phase === 'waiting_input' ||
         phase === 'needs_input';
       thread.running = phase === 'running';
+      thread.unreadAttention =
+        (this.liveInteractions.get(key)?.size ?? 0) > 0
+          ? false
+          : nextUnreadAttention(
+              thread.unreadAttention,
+              phase,
+              typeof p.attention === 'boolean' ? p.attention : undefined,
+            );
       if (needsInteraction) {
         thread.needsYou = true;
         thread.waitingOn = 'user';
@@ -812,6 +822,7 @@ export class BrowserThreadAggregator {
       if (thread) {
         thread.pendingInteractionCount = Math.max(1, this.liveInteractions.get(key)?.size ?? 1);
         thread.needsYou = true;
+        thread.unreadAttention = false;
         thread.waitingOn = 'user';
         this.liveTouchedThreads.add(key);
         return true;
@@ -1990,7 +2001,10 @@ export class BrowserThreadAggregator {
             return;
           }
 
-          const activeBySession = new Map<string, { running: boolean; needsYou: boolean; pendingCount: number }>();
+          const activeBySession = new Map<
+            string,
+            { running: boolean; needsYou: boolean; unreadAttention: boolean; pendingCount: number }
+          >();
           for (const row of unwrapArray(rawActive)) {
             const sid =
               (typeof row.sessionId === 'string' && row.sessionId) ||
@@ -2013,7 +2027,18 @@ export class BrowserThreadAggregator {
                 : needsInteraction
                   ? 1
                   : 0;
-            activeBySession.set(sid, { running, needsYou: pendingCount > 0 || needsInteraction, pendingCount });
+            activeBySession.set(sid, {
+              running,
+              needsYou: pendingCount > 0 || needsInteraction,
+              unreadAttention: isClearableUnreadActivity(
+                running ? 'running' : phase,
+                row.activityAttention === true && row.worktreeProvisioningStatus !== 'failed',
+                Boolean(row.hasPendingInteraction) ||
+                  Boolean(row.waitingForApproval) ||
+                  (typeof row.pendingInteractionCount === 'number' && row.pendingInteractionCount > 0),
+              ),
+              pendingCount,
+            });
           }
 
           const botsFetchOk = botsResult.ok;
@@ -2350,6 +2375,7 @@ export class BrowserThreadAggregator {
               tags: effectiveTags,
               running: activeMeta?.running ?? false,
               needsYou,
+              ...(activeMeta?.unreadAttention && liveCount === 0 ? { unreadAttention: true } : {}),
               waitingOn: resolveWaitingOn(
                 {
                   ...row,
