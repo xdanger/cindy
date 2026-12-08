@@ -15,6 +15,7 @@ import {
 } from '@cindy/maker-shared/message-window';
 import type { ToolUseDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 import { parseMessageTimestamp } from './messageOrder';
+import { isPluginCallToolName, pluginDisplayName, prettifyPluginId, type PluginNames } from './pluginCalls';
 import type { ActivityCategory, ActivityStep, ActivityVerbKey } from './transcriptModel';
 import type { RawMessage } from './types';
 
@@ -481,6 +482,8 @@ function summarizeLineDescriptor(
 export function historyWorkLinesToActivitySteps(
   lines: readonly HistoryWorkLine[] | undefined,
   keyPrefix: string,
+  pluginNames?: PluginNames,
+  pluginCalls?: HistoryWorkSummary['pluginCalls'],
 ): ActivityStep[] {
   if (!Array.isArray(lines) || lines.length === 0) return [];
   const steps: ActivityStep[] = [];
@@ -505,7 +508,26 @@ export function historyWorkLinesToActivitySteps(
       continue;
     }
     if (line.kind === 'tool') {
-      const summary = summarizeLineDescriptor(line.descriptor, line.toolName);
+      const ghost =
+        line.ghost &&
+        isPluginCallToolName(line.toolName) &&
+        typeof line.ghost.id === 'string' &&
+        line.ghost.id &&
+        typeof line.ghost.tool === 'string' &&
+        line.ghost.tool
+          ? line.ghost
+          : null;
+      const call = ghost && source ? pluginCalls?.find((entry) => entry.clientId === source) : undefined;
+      const summary = ghost
+        ? {
+            ...summarizeLineDescriptor(line.descriptor, line.toolName),
+            verb: call
+              ? pluginDisplayName({ id: call.ghostId, namespace: call.namespace }, pluginNames)
+              : prettifyPluginId(ghost.id),
+            verbKey: undefined,
+            target: ghost.tool,
+          }
+        : summarizeLineDescriptor(line.descriptor, line.toolName);
       const repeatSuffix =
         typeof line.repeatCount === 'number' && line.repeatCount > 1 ? ` ×${line.repeatCount}` : '';
       steps.push({

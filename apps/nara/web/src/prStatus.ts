@@ -213,8 +213,14 @@ export function derivePrSignal(items: readonly TranscriptItem[]): string {
   const links = new Set<string>();
   let commands = 0;
   for (const item of items) {
-    if (item.kind === 'user' || item.kind === 'ask_user' || (item.kind === 'assistant' && !item.isLive)) {
-      const text = item.kind === 'ask_user' ? (item.answerText ?? '') : item.text;
+    if (
+      item.kind === 'user' ||
+      item.kind === 'ask_user' ||
+      item.kind === 'mcp_app' ||
+      (item.kind === 'assistant' && !item.isLive)
+    ) {
+      const text =
+        item.kind === 'ask_user' ? (item.answerText ?? '') : item.kind === 'mcp_app' ? item.app.text : item.text;
       if (!text.includes('/pull/') && !text.includes('/merge_requests/')) continue;
       for (const match of text.matchAll(PR_URL_RE)) {
         const ref = parseSessionPrUrl(match[0].replace(/[.,;:!?]+$/, ''));
@@ -223,7 +229,7 @@ export function derivePrSignal(items: readonly TranscriptItem[]): string {
     } else if (item.kind === 'activity') {
       for (const step of item.steps) {
         if (step.outputText === undefined || step.category === 'thinking') continue;
-        if (PR_COMMAND_RE.test(step.inputText ?? step.target)) commands += 1;
+        if (PR_COMMAND_RE.test(step.inputText ?? step.target) || PR_COMMAND_RE.test(step.target)) commands += 1;
       }
     }
   }

@@ -3,6 +3,7 @@ import { ChevronRight, FileText, Image as ImageIcon, Loader2 } from 'lucide-reac
 import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import type { HistoryWorkReference, HistoryWorkSummary } from '../historyView';
+import { pluginNamesSignature, type PluginNames } from '../pluginCalls';
 import type { RawMessage } from '../types';
 import { useElapsedMs } from '../useElapsedMs';
 import {
@@ -84,7 +85,7 @@ function ActivityStepRow({
   const showDetail = expanded && hasDetail;
   const verbLabel = formatActivityVerb(step, locale);
   const targetLabel = formatActivityTarget(step, locale);
-  const isThinking = step.category === 'thinking';
+  const isThinking = step.category === 'thinking' && step.verbKey !== 'failedAttempt';
   const rowTitle = isThinking
     ? targetLabel || verbLabel
     : targetLabel
@@ -222,8 +223,8 @@ function ActivityStepRow({
       )}
 
       {showDetail && (
-        <div ref={detailRef} className={`nara-activity-detail ${isThinking ? 'prose' : 'mono'}`}>
-          {isThinking ? (
+        <div ref={detailRef} className={`nara-activity-detail ${step.category === 'thinking' ? 'prose' : 'mono'}`}>
+          {step.category === 'thinking' ? (
             step.outputText
           ) : (
             <>
@@ -303,6 +304,7 @@ export function ActivityGroup({
   deferredWork?: {
     key: string;
     summary: HistoryWorkSummary;
+    pluginNames?: PluginNames;
   };
   onLoadWorkDetails?: (
     ref: HistoryWorkReference & { revision?: string },
@@ -337,6 +339,8 @@ export function ActivityGroup({
     if (!expanded) setExpanded(true);
   }
   const revealNonce = reveal && reveal.nonce !== doneReveal ? reveal.nonce : undefined;
+  const pluginNamesRef = useRef(deferredWork?.pluginNames);
+  pluginNamesRef.current = deferredWork?.pluginNames;
   const revealDoneRef = useRef(reveal?.done);
   revealDoneRef.current = reveal?.done;
   const [expandedStepIds, setExpandedStepIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -354,6 +358,14 @@ export function ActivityGroup({
   } | null>(null);
   const loadedDetailsRef = useRef(loadedDetails);
   loadedDetailsRef.current = loadedDetails;
+  const pluginNamesKey = pluginNamesSignature(deferredWork?.pluginNames);
+  useEffect(() => {
+    setLoadedDetails((current) =>
+      current
+        ? { ...current, steps: buildActivityStepsFromWorkMessages(current.messages, pluginNamesRef.current).steps }
+        : current,
+    );
+  }, [pluginNamesKey]);
   const [loadedPreview, setLoadedPreview] = useState<{
     key: string;
     revision: string;
@@ -451,7 +463,7 @@ export function ActivityGroup({
           ? mergeDetailMessages(resumeFrom.messages, result.messages)
           : result.messages;
         const { steps: hydratedSteps, media: hydratedMedia } =
-          buildActivityStepsFromWorkMessages(combinedMessages);
+          buildActivityStepsFromWorkMessages(combinedMessages, pluginNamesRef.current);
         setLoadedDetails({
           key: targetKey,
           revision: targetRevision,
@@ -545,7 +557,7 @@ export function ActivityGroup({
           return;
         }
         previewInFlightRef.current = false;
-        const { steps: previewSteps } = buildActivityStepsFromWorkMessages(result.messages);
+        const { steps: previewSteps } = buildActivityStepsFromWorkMessages(result.messages, pluginNamesRef.current);
         setLoadedPreview({ key: targetKey, revision: targetRevision, steps: previewSteps });
       })
       .catch(() => {

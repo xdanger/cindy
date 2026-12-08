@@ -452,6 +452,8 @@ export class ThreadLiveStateStore {
         const name = String(ev.data?.name ?? ev.data?.toolName ?? 'tool');
         const input = ev.data?.input ?? ev.data?.arguments ?? ev.data;
         const acpKind = typeof ev.data?.acpKind === 'string' ? ev.data.acpKind : undefined;
+        const mcpToolName =
+          typeof ev.data?.mcpToolName === 'string' && ev.data.mcpToolName.trim() ? ev.data.mcpToolName.trim() : undefined;
         const rawToolUseId = ev.data?.toolUseId ?? ev.data?.id ?? ev.data?.callId;
         const toolUseId =
           typeof rawToolUseId === 'string' && rawToolUseId.trim()
@@ -468,6 +470,7 @@ export class ThreadLiveStateStore {
             name,
             input,
             acpKind,
+            ...(mcpToolName ? { mcpToolName } : {}),
             detail,
             ...(toolUseId ? { toolUseId } : {}),
             ...(agentMeta ? { agentMeta } : {}),
