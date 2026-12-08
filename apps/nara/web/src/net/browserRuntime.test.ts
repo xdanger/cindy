@@ -7683,6 +7683,7 @@ describe('normalizeInputProjection hidden and unsent inputs', () => {
         { generation: '', item: { clientId: 'u-4', text: 'no generation' } },
         { generation: 'gen-5', item: { text: 'no client id' } },
         { generation: 'gen-6', item: wakeup },
+        { generation: 'gen-7', item: { clientId: 'question-reply:answered:q-1:a', text: 'answer' } },
         null,
       ],
     });
@@ -7830,6 +7831,36 @@ describe('mutateUnsentInput on a dropped link', () => {
       await expect(
         runtime.mutateUnsentInput('dev-1::s-1', { action: 'retry', clientId: 'u-1', generation: 'gen-1' }),
       ).rejects.toMatchObject({ uncertainDelivery: true });
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
+describe('resend reply older than a known retry', () => {
+  it('treats the send as delivered when a newer snapshot already shows it queued', async () => {
+    const runtime = new BrowserNaraRuntime();
+    runtime.liveThreads.applyInputProjection('dev-1::s-1', {
+      pendingQueue: [{ clientId: 'c-1', text: 'hello' }],
+      queuePaused: false,
+      error: null,
+      errorRetryText: null,
+      queueSnapshot: { host: 'h', sequence: 5 },
+    });
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's-1', agentKind: 'claude-code', workingDir: '/w' };
+      if (channel === 'maker:input:enqueue') {
+        return {
+          sessionId: 's-1',
+          pendingQueue: [],
+          unsentInputs: [{ generation: 'gen-1', item: { clientId: 'c-1', text: 'hello' } }],
+          queueSnapshot: { host: 'h', sequence: 4 },
+        };
+      }
+      return null;
+    });
+    try {
+      await expect(runtime.sendMessage('dev-1::s-1', 'hello', 'send', [], { clientId: 'c-1' })).resolves.toBeDefined();
     } finally {
       runtime.dispose();
     }

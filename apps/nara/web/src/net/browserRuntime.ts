@@ -37,6 +37,7 @@ import {
   type UnsentInputMutation,
 } from '@cindy/device-link';
 import {
+  isAnsweredAsyncQuestionClientId,
   isAsyncQuestionReplyClientId,
   isAutoSentQueueItem,
   isOrcaQueueItem,
@@ -765,7 +766,7 @@ function normalizeUnsentInputs(raw: unknown): UnsentQueuedInput[] {
     const generation = typeof entry.generation === 'string' ? entry.generation : '';
     if (!generation || generation.length > 64) return [];
     const [item] = normalizeQueuedInputItems([entry.item]);
-    if (!item) return [];
+    if (!item || isAnsweredAsyncQuestionClientId(item.clientId)) return [];
     const rawItem = entry.item as Record<string, unknown>;
     const persistedContent =
       typeof rawItem.persistedContent === 'string' && rawItem.persistedContent
@@ -8112,6 +8113,25 @@ export class BrowserNaraRuntime {
     return 'unknown';
   }
 
+  private publishRetainedInput(
+    threadId: string,
+    projection: ThreadInputProjection,
+    clientId: string,
+    scopeGeneration: number,
+  ): boolean {
+    if (this.scopeGeneration !== scopeGeneration) return true;
+    const snap = this.liveThreads.applyInputProjection(threadId, projection);
+    if (snap) {
+      this.emit({ type: 'thread-live-state', data: snap });
+      return true;
+    }
+    const latest = this.liveThreads.getSnapshot(threadId)?.inputProjection;
+    return !(
+      latest?.pendingQueue.some((entry) => entry.clientId === clientId) ||
+      latest?.steeringQueueClientIds?.includes(clientId)
+    );
+  }
+
   private async wasMessageAccepted(
     executorId: string,
     sessionId: string,
@@ -8148,14 +8168,15 @@ export class BrowserNaraRuntime {
         const retained =
           Boolean(normalized?.unsentInputs?.some((entry) => entry.item.clientId === clientId)) &&
           !normalized?.pendingQueue.some((entry) => entry.clientId === clientId);
-        if (retained && this.scopeGeneration === startScopeGen) {
-          const snap = this.liveThreads.applyInputProjection(
-            makeThreadKey(executorId, sessionId),
-            normalized,
-          );
-          if (snap) this.emit({ type: 'thread-live-state', data: snap });
-        }
-        return retained ? 'retained' : true;
+        if (!retained) return true;
+        return this.publishRetainedInput(
+          makeThreadKey(executorId, sessionId),
+          normalized!,
+          clientId,
+          startScopeGen,
+        )
+          ? 'retained'
+          : true;
       }
     } catch {
       // ignore reconciliation failure
@@ -8344,9 +8365,8 @@ export class BrowserNaraRuntime {
         normalized?.unsentInputs?.some((entry) => entry.item.clientId === queued.clientId) &&
         !normalized.pendingQueue.some((entry) => entry.clientId === queued.clientId)
       ) {
-        if (this.scopeGeneration === enqueueScopeGen) {
-          const snap = this.liveThreads.applyInputProjection(threadId, normalized);
-          if (snap) this.emit({ type: 'thread-live-state', data: snap });
+        if (!this.publishRetainedInput(threadId, normalized, queued.clientId, enqueueScopeGen)) {
+          return this.liveThreads.getSnapshot(threadId)?.inputProjection ?? null;
         }
         throw Object.assign(new Error('Input kept as unsent'), {
           code: INPUT_RETAINED_UNSENT_ERROR_CODE,
