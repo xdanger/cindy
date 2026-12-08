@@ -2058,12 +2058,67 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(replyOnly[0]).toMatchObject({ kind: 'user', clientId: replyClientId, text: 'Ship it?\nYes' });
     });
 
+    it('keeps the reply visible when the card cannot show the answer', () => {
+      const headerKeyed = {
+        id: 'ask-header',
+        role: 'ask_user',
+        content: {
+          requestId: 'async-question:h:0',
+          questions: [{ id: 'q1', header: 'Release', question: 'Ship it?' }],
+          status: 'answered',
+          answers: { Release: 'Tomorrow at 9' },
+        },
+      };
+      const image = { url: 'xdt-file:///Users/demo/shot.png', mimeType: 'image/png', originalName: 'shot.png' };
+      const imageOnly = {
+        id: 'ask-image',
+        role: 'ask_user',
+        content: {
+          requestId: 'async-question:i:0',
+          questions: [{ id: 'q1', question: 'Show me?' }],
+          status: 'answered',
+          answers: {},
+          images: [image],
+        },
+      };
+      const items = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Plan the release' },
+        headerKeyed,
+        imageOnly,
+        { id: 'proposal', role: 'assistant', content: 'Here is the proposal.' },
+        {
+          id: 'reply-header',
+          clientId: 'question-reply:answered:async-question:h:0:d1',
+          role: 'user',
+          content: 'Ship it?\nTomorrow at 9',
+        },
+        {
+          id: 'reply-image',
+          clientId: 'question-reply:answered:async-question:i:0:d2',
+          role: 'user',
+          content: { text: '', images: [image] },
+        },
+      ]);
+      expect(items.map((item) => item.key)).toEqual([
+        'u1',
+        'proposal',
+        'reply-header',
+        'ask-header',
+        'reply-image',
+        'ask-image',
+      ]);
+      expect(items[2]).toMatchObject({ kind: 'user', text: 'Ship it?\nTomorrow at 9' });
+      expect(items[3]).not.toHaveProperty('answerClientId');
+      expect(items[4]).toMatchObject({ kind: 'user', images: [{ url: image.url }] });
+      expect(items[5]).not.toHaveProperty('images');
+    });
+
     it('carries the answer images onto the moved card', () => {
       const image = { url: 'xdt-file:///Users/demo/shot.png', mimeType: 'image/png', originalName: 'shot.png' };
       const ask = answeredAsk('ask-async', 'async-question:abc-1:0');
       const items = buildTranscriptItems([
         { id: 'u1', role: 'user', content: 'Plan the release' },
-        { ...ask, content: { ...ask.content, answers: {}, images: [image] } },
+        { ...ask, content: { ...ask.content, images: [image] } },
         { id: 'proposal', role: 'assistant', content: 'Here is the proposal.' },
         { id: 'reply', clientId: replyClientId, role: 'user', content: { text: '', images: [image] } },
       ]);

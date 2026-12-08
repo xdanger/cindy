@@ -1482,7 +1482,7 @@ function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[]): {
   pairedReplies: ReadonlySet<RawMessage>;
   replyClientIdByRequestId: ReadonlyMap<string, string>;
 } {
-  const answeredRequestIds = new Set<string>();
+  const fullyShownRequestIds = new Set<string>();
   const replies: Array<{ msg: RawMessage; requestId: string }> = [];
   const roles = new Map<RawMessage, AsyncQuestionPlacementRole>();
   for (const msg of messages) {
@@ -1492,7 +1492,10 @@ function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[]): {
       const requestId = readString(content?.requestId);
       if (content?.status === 'answered' && requestId) {
         role = { kind: 'answered-ask', requestId };
-        answeredRequestIds.add(requestId);
+        const card = flattenMessage(msg, 0).find((ev) => ev.kind === 'ask_user');
+        if (card?.kind === 'ask_user' && card.classification.unansweredCount === 0) {
+          fullyShownRequestIds.add(requestId);
+        }
       }
     } else if (msg.role === 'user') {
       const requestId = answeredAsyncQuestionRequestId(msg.clientId);
@@ -1506,7 +1509,7 @@ function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[]): {
   const pairedReplies = new Set<RawMessage>();
   const replyClientIdByRequestId = new Map<string, string>();
   for (const { msg, requestId } of replies) {
-    if (!answeredRequestIds.has(requestId)) continue;
+    if (!fullyShownRequestIds.has(requestId)) continue;
     pairedReplies.add(msg);
     if (!replyClientIdByRequestId.has(requestId)) replyClientIdByRequestId.set(requestId, msg.clientId as string);
   }
@@ -1755,7 +1758,8 @@ function flattenMessage(
       answeredBy,
     });
     if (classification.items.length === 0) return [];
-    const images = rawStatus === 'answered' ? parseTranscriptUserImages(obj.images) : [];
+    const images =
+      rawStatus === 'answered' && classification.unansweredCount === 0 ? parseTranscriptUserImages(obj.images) : [];
     return [
       {
         kind: 'ask_user',

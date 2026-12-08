@@ -68,7 +68,7 @@ import {
   unwrapInteractionRequest,
 } from '../interactionQuestionModel';
 import { isImeComposing } from './ComposerPickers';
-import { MarkdownProse } from './MarkdownProse';
+import { MarkdownProse, UserMessageMarkdown } from './MarkdownProse';
 
 type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string;
 
@@ -2235,16 +2235,19 @@ export function TranscriptAskUserCard({
                     const matchedOption =
                       Array.isArray(item.question.options) &&
                       item.question.options.some((opt) => opt.label === ans);
-                    const displayAns = matchedOption
-                      ? parseRecommendedOption(ans).displayLabel
-                      : ans;
                     return (
-                      <span key={aIdx} className="nara-tcard-answer-chip">
+                      <div key={aIdx} className="nara-tcard-answer-chip">
                         <Check size={11} aria-hidden="true" />
-                        <span>
-                          <InlineCodeText text={displayAns} />
-                        </span>
-                      </span>
+                        {matchedOption ? (
+                          <span>
+                            <InlineCodeText text={parseRecommendedOption(ans).displayLabel} />
+                          </span>
+                        ) : (
+                          <div className="nara-tcard-answer-text">
+                            <UserMessageMarkdown text={ans} />
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
