@@ -170,6 +170,7 @@ const ptPT: MessageCatalog = {
   'thread.composerPlaceholder': 'Enviar uma mensagem…',
   'thread.composerInTurnPlaceholder': 'Colocar mensagem em fila…',
   'thread.composerOfflinePlaceholder': '{device} está offline (só de leitura)',
+  'thread.composerCheckingPlaceholder': 'A ligar a {device}…',
   'thread.taskMoved': 'Continua em {device} · só de leitura aqui',
   'thread.taskMoving': 'A mover para {device}…',
   'thread.taskMoveOpen': 'Abrir em {device}',

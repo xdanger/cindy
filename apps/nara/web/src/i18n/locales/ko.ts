@@ -170,6 +170,7 @@ const ko: MessageCatalog = {
   'thread.composerPlaceholder': '메시지 보내기…',
   'thread.composerInTurnPlaceholder': '대기열에 메시지 추가…',
   'thread.composerOfflinePlaceholder': '{device} 오프라인 (읽기 전용)',
+  'thread.composerCheckingPlaceholder': '{device}에 연결 중…',
   'thread.taskMoved': '{device}에서 계속됩니다 · 여기는 읽기 전용',
   'thread.taskMoving': '{device}(으)로 옮기는 중…',
   'thread.taskMoveOpen': '{device}에서 열기',

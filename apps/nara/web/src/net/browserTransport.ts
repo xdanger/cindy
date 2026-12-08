@@ -68,10 +68,11 @@ const SESSION_LANE_BY_KIND = new Map<number, SessionLaneName>([
   [SESSION_LANE_KINDS.background, 'background'],
 ]);
 
-class BrowserCoreChannel implements PeerChannel {
+export class BrowserCoreChannel implements PeerChannel {
   readonly remoteId: string;
   readonly sessionBodies = true;
   private readonly events = new ChannelEvents();
+  private closeTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly outbound: BrowserSendStream;
   private readonly control: BrowserSendStream;
   private sessionCapable = false;
@@ -126,7 +127,7 @@ class BrowserCoreChannel implements PeerChannel {
         }
         if (kind === SESSION_BODY_KIND) {
           if (!this.bodiesDeclared) {
-            this.close();
+            this.close({ drain: false });
             return;
           }
           while (bodyKey === null && chunk.length) {
@@ -145,13 +146,13 @@ class BrowserCoreChannel implements PeerChannel {
           return;
         }
         if (kind !== CONTROL || chunk.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES * 4) {
-          this.close();
+          this.close({ drain: false });
           return;
         }
         text += decodeUtf8(chunk);
         for (let end = text.indexOf('\n'); end >= 0; end = text.indexOf('\n')) {
           if (end > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) {
-            this.close();
+            this.close({ drain: false });
             return;
           }
           this.onControl(text.slice(0, end));
@@ -159,7 +160,7 @@ class BrowserCoreChannel implements PeerChannel {
           if (this.events.closed) return;
         }
         if (text.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) {
-          this.close();
+          this.close({ drain: false });
           return;
         }
       });
@@ -171,6 +172,8 @@ class BrowserCoreChannel implements PeerChannel {
     });
 
     connection.on('close', () => {
+      clearTimeout(this.closeTimer);
+      this.closeTimer = undefined;
       if (this.webrtcDeviceId && this.webrtcPort) {
         this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
         this.webrtcPort = null;
@@ -237,7 +240,7 @@ class BrowserCoreChannel implements PeerChannel {
     } catch {
       return;
     }
-    if (!message || typeof message !== 'object') return;
+    if (!message || typeof message !== 'object' || this.events.closed) return;
     if (message.relayVia === 'udp' || message.relayVia === 'websocket' || message.relayVia === 'webrtc') {
       this.peerRelayVia = message.relayVia;
     }
@@ -257,14 +260,14 @@ class BrowserCoreChannel implements PeerChannel {
     if (nextPreferRelay !== this.peerPreferRelay) {
       this.peerPreferRelay = nextPreferRelay;
       if (this.webrtcDeviceId && this.webrtcPort) {
-        this.webrtcOverlay?.setRelayPreferred(this.webrtcDeviceId, nextPreferRelay);
+        this.webrtcOverlay?.setRelayPreferred(this.webrtcDeviceId, nextPreferRelay, this.webrtcPort);
       }
     }
     if (this.webrtcDeviceId) {
       const record = message as Record<string, unknown>;
       if (record.rtc !== undefined || record.rtcSignal !== undefined) {
         if (this.webrtcPort) {
-          this.webrtcOverlay?.onControl(this.webrtcDeviceId, record);
+          this.webrtcOverlay?.onControl(this.webrtcDeviceId, record, this.webrtcPort);
         } else if (this.earlyRtcControls.length < 8) {
           this.earlyRtcControls.push(record);
         }
@@ -405,7 +408,7 @@ class BrowserCoreChannel implements PeerChannel {
     }
     this.earlySessionBytes += (bytes?.length ?? 0) + EARLY_BODY_EVENT_BYTES;
     if (this.earlySessionBytes > MAX_EARLY_SESSION_BYTES) {
-      this.close();
+      this.close({ drain: false });
       return;
     }
     this.earlyBodies.push([key, bytes && bytes.slice()]);
@@ -418,7 +421,7 @@ class BrowserCoreChannel implements PeerChannel {
     }
     this.earlySessionBytes += bytes.length;
     if (this.earlySessionBytes > MAX_EARLY_SESSION_BYTES) {
-      this.close();
+      this.close({ drain: false });
       return;
     }
     this.earlySession.push([lane, bytes.slice()]);
@@ -463,22 +466,20 @@ class BrowserCoreChannel implements PeerChannel {
   }
 
   close(options?: { drain?: boolean }): void {
-    if (this.events.closed) return;
-    if (this.webrtcDeviceId && this.webrtcPort) {
-      this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
-      this.webrtcPort = null;
-    }
-    this.events.close();
+    if (this.connection.closed) return;
     if (options?.drain === false) {
+      this.events.close();
       this.connection.close();
       return;
     }
+    if (this.events.closed) return;
+    this.events.close();
     this.outbound.finish();
     this.control.finish();
     if (this.sessionStreams) {
       for (const stream of Object.values(this.sessionStreams)) stream.finish();
     }
-    void this.connection.closeWhenDrained(DRAIN_TIMEOUT_MS);
+    this.closeTimer = setTimeout(() => this.connection.close(), DRAIN_TIMEOUT_MS);
   }
 }
 

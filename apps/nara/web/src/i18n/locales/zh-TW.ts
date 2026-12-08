@@ -170,6 +170,7 @@ const zhTW: MessageCatalog = {
   'thread.composerPlaceholder': '傳送訊息…',
   'thread.composerInTurnPlaceholder': '輸入佇列訊息…',
   'thread.composerOfflinePlaceholder': '裝置 {device} 目前離線（唯讀）',
+  'thread.composerCheckingPlaceholder': '正在連線裝置 {device}…',
   'thread.taskMoved': '已移到 {device} 繼續，這裡唯讀',
   'thread.taskMoving': '正在移到 {device}…',
   'thread.taskMoveOpen': '在 {device} 上開啟',

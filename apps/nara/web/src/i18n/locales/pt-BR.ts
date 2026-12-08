@@ -170,6 +170,7 @@ const ptBR: MessageCatalog = {
   'thread.composerPlaceholder': 'Envie uma mensagem…',
   'thread.composerInTurnPlaceholder': 'Enfileirar mensagem…',
   'thread.composerOfflinePlaceholder': '{device} está offline (somente leitura)',
+  'thread.composerCheckingPlaceholder': 'Conectando a {device}…',
   'thread.taskMoved': 'Continua em {device} · somente leitura aqui',
   'thread.taskMoving': 'Movendo para {device}…',
   'thread.taskMoveOpen': 'Abrir em {device}',

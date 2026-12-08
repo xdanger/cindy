@@ -170,6 +170,7 @@ const ja: MessageCatalog = {
   'thread.composerPlaceholder': 'メッセージを送信…',
   'thread.composerInTurnPlaceholder': 'メッセージをキューに追加…',
   'thread.composerOfflinePlaceholder': '{device} はオフラインです（読み取り専用）',
+  'thread.composerCheckingPlaceholder': '{device} に接続中…',
   'thread.taskMoved': '{device} で続いています · ここは読み取り専用',
   'thread.taskMoving': '{device} に移動中…',
   'thread.taskMoveOpen': '{device} で開く',

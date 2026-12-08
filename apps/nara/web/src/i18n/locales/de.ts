@@ -170,6 +170,7 @@ const de: MessageCatalog = {
   'thread.composerPlaceholder': 'Nachricht senden…',
   'thread.composerInTurnPlaceholder': 'Nachricht einreihen…',
   'thread.composerOfflinePlaceholder': '{device} ist offline (schreibgeschützt)',
+  'thread.composerCheckingPlaceholder': 'Verbinde mit {device}…',
   'thread.taskMoved': 'Läuft auf {device} weiter · hier schreibgeschützt',
   'thread.taskMoving': 'Wird nach {device} verschoben…',
   'thread.taskMoveOpen': 'Auf {device} öffnen',

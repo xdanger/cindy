@@ -265,6 +265,7 @@ export interface UnifiedThread {
   /** Derived sidebar projection on a Worker row: what the open Lead's roster reports about it. */
   orcaWorkerState?: 'done' | 'error' | 'unreachable' | null;
   sideChatPromoted?: boolean;
+  sideChatCreatedAt?: number;
   isAutomationThread?: boolean;
   status: 'active' | 'archived';
   pinned: boolean;

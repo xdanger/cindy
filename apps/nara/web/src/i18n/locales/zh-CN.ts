@@ -170,6 +170,7 @@ const zhCN: MessageCatalog = {
   'thread.composerPlaceholder': '发送消息…',
   'thread.composerInTurnPlaceholder': '输入排队消息…',
   'thread.composerOfflinePlaceholder': '设备 {device} 当前离线，暂时只读',
+  'thread.composerCheckingPlaceholder': '正在连接设备 {device}…',
   'thread.taskMoved': '已移到 {device} 继续，这里只读',
   'thread.taskMoving': '正在移到 {device}…',
   'thread.taskMoveOpen': '在 {device} 上打开',
