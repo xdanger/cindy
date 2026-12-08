@@ -13,6 +13,7 @@ import {
   ArchiveRestore,
   Bell,
   Check,
+  CheckCheck,
   ChevronRight,
   Clock,
   Copy,
@@ -302,6 +303,7 @@ export interface ThreadContextMenuProps {
   position: Point;
   isMainBuddyThread?: boolean;
   onClose: () => void;
+  onMarkRead?: (thread: UnifiedThread) => void;
   onTogglePin: (thread: UnifiedThread) => void;
   onSnooze: (thread: UnifiedThread, untilIso: string | null) => void;
   onOpenCustomSnooze: (thread: UnifiedThread) => void;
@@ -332,6 +334,7 @@ export function ThreadContextMenu({
   position,
   isMainBuddyThread = false,
   onClose,
+  onMarkRead,
   onTogglePin,
   onSnooze,
   onOpenCustomSnooze,
@@ -813,7 +816,8 @@ export function ThreadContextMenu({
     : t('tags.title');
 
   const showForkRow = caps.canFork && Boolean(onFork);
-  const showTopGroup = caps.canPin || caps.canSnooze || caps.canRename || showForkRow;
+  const showTopGroup =
+    Boolean(onMarkRead) || caps.canPin || caps.canSnooze || caps.canRename || showForkRow;
   const showTagStrip = caps.canTag && !tagsUnavailable && !caps.writesBlocked;
   const showShareRow = caps.canShare && !shareExplicitlyUnavailable;
   const showMoveRow = caps.canMoveProject;
@@ -840,6 +844,25 @@ export function ThreadContextMenu({
       >
         {showTopGroup && (
           <>
+            {onMarkRead && (
+              <button
+                type="button"
+                role="menuitem"
+                className="nara-ctx-item"
+                disabled={caps.writesBlocked}
+                onMouseEnter={() => scheduleSubmenuClose()}
+                onClick={() => {
+                  onClose();
+                  onMarkRead(thread);
+                }}
+              >
+                <span className="nara-ctx-icon">
+                  <CheckCheck size={14} />
+                </span>
+                <span className="nara-ctx-label">{t('threadMenu.markRead')}</span>
+              </button>
+            )}
+
             {caps.canPin && (
               <button
                 type="button"

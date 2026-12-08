@@ -144,6 +144,13 @@ describe('readSelectionContent', () => {
       'before\n\n```mermaid\ngraph TD\n  A-->B\n```\n\nafter',
     ],
     [
+      'reads typeset formulas as their TeX source',
+      '<p>Mass <span class="nara-math-inline" data-math-source="E=mc^2"><span class="katex"><math><semantics><mi>E</mi><annotation>E=mc^2</annotation></semantics></math><span aria-hidden="true">E</span></span></span> holds</p><div class="nara-math-block" data-math-source="\\frac{1}{2}"><span class="katex-display"><math><mn>1</mn></math></span></div><p>after</p>',
+      'Mass',
+      'after',
+      'Mass $E=mc^2$ holds\n\n```math\n\\frac{1}{2}\n```\n\nafter',
+    ],
+    [
       'continues list numbering when the selection runs on past the list',
       '<ol><li>one</li><li>two</li><li>three</li></ol><p>tail</p>',
       'two',
@@ -160,6 +167,13 @@ describe('readSelectionContent', () => {
   ])('%s', (_name, html, from, to, expected) => {
     const root = mount(html);
     expect(readSelectionContent(select(root, from, to), root).markdown).toBe(expected);
+  });
+
+  it('reads a selection made inside a formula as the whole formula', () => {
+    const root = mount('<p>Mass <span class="nara-math-inline" data-math-source="E=mc^2"><span class="katex"><span aria-hidden="true">E=mc</span></span></span> holds</p>');
+    const range = select(root, 'E=mc', 'E=mc');
+    expect(isSelectionLeftOut(range, root)).toBe(false);
+    expect(readSelectionContent(range, root)).toEqual({ markdown: '$E=mc^2$', html: '$E=mc^2$', text: '$E=mc^2$' });
   });
 
   it('keeps the indentation and blank lines of code in the plain text', () => {

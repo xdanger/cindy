@@ -1000,6 +1000,7 @@ const zhHantLzh: MessageCatalog = {
   // Thread Context Menu & Organization
   'threads.pinned': '置首',
   'threadMenu.ariaLabel': '差事操作',
+  'threadMenu.markRead': '標為已閱',
   'threadMenu.pin': '置首',
   'threadMenu.unpin': '除置首',
   'threadMenu.snooze.title': '留待後辦',
@@ -1118,6 +1119,8 @@ const zhHantLzh: MessageCatalog = {
   'threadMenu.worktree.dirtyWarning': '此差事所繫 worktree 尚有未提交之改動。',
   'threadMenu.worktree.unmergedWarning': '此差事所繫 worktree 尚有未合併之提交或未提交改動。',
   'threadMenu.worktree.unknownWarning': '封存前未能查驗 worktree 之狀。',
+  'threadMenu.toast.markReadFailed': '未能標為已閱',
+  'threadMenu.toast.markReadUnsupported': '須先更新彼機之 Cindy，方可標為已閱。',
   'threadMenu.toast.linkCopied': '已錄之，不必謝吾',
   'threadMenu.toast.copyFailed': '錄連結未成',
   'threadMenu.toast.pinned': '已置首',

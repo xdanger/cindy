@@ -937,6 +937,7 @@ export const en = {
   // Thread Context Menu & Organization
   'threads.pinned': 'Pinned',
   'threadMenu.ariaLabel': 'Thread actions',
+  'threadMenu.markRead': 'Mark as read',
   'threadMenu.pin': 'Pin',
   'threadMenu.unpin': 'Unpin',
   'threadMenu.snooze.title': 'Snooze',
@@ -1055,6 +1056,8 @@ export const en = {
   'threadMenu.worktree.dirtyWarning': 'This thread’s worktree has uncommitted changes.',
   'threadMenu.worktree.unmergedWarning': 'This thread’s worktree has unmerged commits or uncommitted changes.',
   'threadMenu.worktree.unknownWarning': 'Could not check worktree status before archiving.',
+  'threadMenu.toast.markReadFailed': 'Couldn\'t mark as read',
+  'threadMenu.toast.markReadUnsupported': 'Update Cindy on that device to mark threads as read.',
   'threadMenu.toast.linkCopied': 'Link copied',
   'threadMenu.toast.copyFailed': 'Failed to copy link',
   'threadMenu.toast.pinned': 'Thread pinned',

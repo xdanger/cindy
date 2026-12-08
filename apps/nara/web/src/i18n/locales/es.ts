@@ -1000,6 +1000,7 @@ const es: MessageCatalog = {
   // Thread Context Menu & Organization
   'threads.pinned': 'Fijados',
   'threadMenu.ariaLabel': 'Acciones del hilo',
+  'threadMenu.markRead': 'Marcar como leído',
   'threadMenu.pin': 'Fijar',
   'threadMenu.unpin': 'Desfijar',
   'threadMenu.snooze.title': 'Posponer',
@@ -1118,6 +1119,8 @@ const es: MessageCatalog = {
   'threadMenu.worktree.dirtyWarning': 'El worktree de este hilo tiene cambios sin confirmar.',
   'threadMenu.worktree.unmergedWarning': 'El worktree de este hilo tiene commits sin fusionar o cambios sin confirmar.',
   'threadMenu.worktree.unknownWarning': 'No se pudo comprobar el estado del worktree antes de archivar.',
+  'threadMenu.toast.markReadFailed': 'No se pudo marcar como leído',
+  'threadMenu.toast.markReadUnsupported': 'Actualiza Cindy en ese dispositivo para marcar hilos como leídos.',
   'threadMenu.toast.linkCopied': 'Enlace copiado',
   'threadMenu.toast.copyFailed': 'No se pudo copiar el enlace',
   'threadMenu.toast.pinned': 'Hilo fijado',
