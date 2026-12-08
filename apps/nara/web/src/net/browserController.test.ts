@@ -11775,6 +11775,50 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         expect(() => staleWs.send(mediaReplayFrame)).toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
         expect(staleRawSendSpy).toHaveBeenCalledTimes(1);
 
+        const settingsFrame = (seq: number, segmented: boolean) =>
+          JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'invoke',
+            id: `req-settings-${seq}`,
+            dst: 'settings-peer',
+            payload: {
+              __cindyDeviceLinkTransport: {
+                version: 1,
+                streamId: 's-2',
+                seq,
+                baseSeq: 1,
+                ...(segmented ? { segment: { index: 0, total: 2, totalBytes: 200_000 } } : {}),
+              },
+              data: JSON.stringify({
+                channel: 'device-link:remote-settings:v1',
+                args: [{ op: 'command', command: { kind: 'manage', command: { operation: 'run' } } }],
+              }).slice(0, segmented ? 60 : undefined),
+            },
+          });
+        const settingsRawSendSpy = vi.fn();
+        const settingsWs = liveInternal.guardPlaintextMediaSocket(
+          { send: settingsRawSendSpy },
+          () => routed,
+          () => true,
+        );
+        liveInternal.authenticatedPeerAgentNetMode.set('settings-peer', true);
+        expect(() => settingsWs.send(settingsFrame(3, false))).toThrow('DEVICE_SETTINGS_ENCRYPTED_ROUTE_REQUIRED');
+        expect(() => settingsWs.send(settingsFrame(4, true))).toThrow('DEVICE_SETTINGS_ENCRYPTED_ROUTE_REQUIRED');
+        expect(() =>
+          settingsWs.send(
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              kind: 'invoke',
+              id: 'req-settings-raw',
+              dst: 'settings-peer',
+              payload: { channel: 'device-link:remote-settings:v1', args: [{ op: 'open' }] },
+            }),
+          ),
+        ).toThrow('DEVICE_SETTINGS_ENCRYPTED_ROUTE_REQUIRED');
+        expect(settingsRawSendSpy).not.toHaveBeenCalled();
+        settingsWs.send(chatMentionFrame.replace('device-link:media:fetch', 'device-link:remote-settings:v1'));
+        expect(settingsRawSendSpy).toHaveBeenCalledTimes(1);
+
         dlProtoDepthSpy.mockRestore();
         dlProtoCloseSpy.mockRestore();
 

@@ -123,13 +123,15 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
   useEffect(() => {
     aliveRef.current = true;
     void load();
-    const onFocus = () => {
-      if (!busyRef.current) void load();
+    const onReturn = () => {
+      if (!busyRef.current && document.visibilityState === 'visible') void load();
     };
-    window.addEventListener('focus', onFocus);
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
     return () => {
       aliveRef.current = false;
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
     };
   }, [load]);
 
@@ -138,7 +140,7 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
     if (!managed) return;
     const timer = window.setInterval(
       () => {
-        if (!busyRef.current) void load();
+        if (!busyRef.current && document.visibilityState === 'visible') void load();
       },
       reconnecting ? RETRY_UNREACHABLE_MS : KEEP_TICKETS_FRESH_MS,
     );

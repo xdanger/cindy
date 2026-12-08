@@ -22,6 +22,7 @@ import {
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DeviceLinkClient,
   DeviceLinkError,
+  DEVICE_REMOTE_SETTINGS_CHANNEL,
   DL_MEDIA_FETCH_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
@@ -5877,10 +5878,23 @@ export class BrowserNaraController {
     resolveConn: () => DeviceLinkClient | null,
     isCurrent: () => boolean,
   ): T {
+    const guardedChannelOf = (channel: unknown): string | null =>
+      channel === DL_MEDIA_FETCH_CHANNEL || channel === DEVICE_REMOTE_SETTINGS_CHANNEL ? channel : null;
     const extractMediaInvoke = (
       data: string,
-    ): { dst: string; reliable: boolean; frameKey: string | null; rejectKey: string | null } | null => {
-      if (typeof data !== 'string' || !data.includes(DL_MEDIA_FETCH_CHANNEL)) return null;
+    ): {
+      dst: string;
+      channel: string;
+      reliable: boolean;
+      frameKey: string | null;
+      rejectKey: string | null;
+    } | null => {
+      if (
+        typeof data !== 'string' ||
+        (!data.includes(DL_MEDIA_FETCH_CHANNEL) && !data.includes(DEVICE_REMOTE_SETTINGS_CHANNEL))
+      ) {
+        return null;
+      }
       let env: Envelope;
       try {
         env = JSON.parse(data) as Envelope;
@@ -5894,22 +5908,19 @@ export class BrowserNaraController {
         const rejectKey = `${frameKey}\0${typeof env.id === 'string' ? env.id : ''}`;
         if (parsed.meta.segment) {
           if (parsed.meta.segment.index !== 0) return null;
-          if (!/^\{\s*"channel"\s*:\s*"device-link:media:fetch"/.test(parsed.data)) return null;
-          return { dst: env.dst, reliable: true, frameKey, rejectKey };
+          const channel = guardedChannelOf(/^\{\s*"channel"\s*:\s*"([^"]+)"/.exec(parsed.data)?.[1]);
+          return channel ? { dst: env.dst, channel, reliable: true, frameKey, rejectKey } : null;
         }
         try {
           const inner = JSON.parse(parsed.data) as { channel?: unknown };
-          return inner?.channel === DL_MEDIA_FETCH_CHANNEL
-            ? { dst: env.dst, reliable: true, frameKey, rejectKey }
-            : null;
+          const channel = guardedChannelOf(inner?.channel);
+          return channel ? { dst: env.dst, channel, reliable: true, frameKey, rejectKey } : null;
         } catch {
           return null;
         }
       }
-      const rawPayload = env.payload as { channel?: unknown } | undefined;
-      return rawPayload?.channel === DL_MEDIA_FETCH_CHANNEL
-        ? { dst: env.dst, reliable: false, frameKey: null, rejectKey: null }
-        : null;
+      const channel = guardedChannelOf((env.payload as { channel?: unknown } | undefined)?.channel);
+      return channel ? { dst: env.dst, channel, reliable: false, frameKey: null, rejectKey: null } : null;
     };
 
     const recordBounded = (set: Set<string>, key: string) => {
@@ -5923,11 +5934,16 @@ export class BrowserNaraController {
     const assertPlaintextMediaAllowed = (data: string): { conn: DeviceLinkClient | null; frameKey: string | null } | null => {
       const match = extractMediaInvoke(data);
       if (!match) return null;
+      const settings = match.channel === DEVICE_REMOTE_SETTINGS_CHANNEL;
+      const refusal = settings ? 'DEVICE_SETTINGS_ENCRYPTED_ROUTE_REQUIRED' : 'AGENT_NET_ENCRYPTED_MEDIA_REQUIRED';
       if (!isCurrent()) {
-        throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+        throw new Error(refusal);
       }
       const conn = match.reliable ? resolveConn() : null;
-      if (!this.isKnownAgentNetPeer(match.dst) || this.isPeerAgentNetFallbackAuthenticated(match.dst)) {
+      if (
+        !settings &&
+        (!this.isKnownAgentNetPeer(match.dst) || this.isPeerAgentNetFallbackAuthenticated(match.dst))
+      ) {
         return match.reliable && match.frameKey ? { conn, frameKey: match.frameKey } : null;
       }
       if (match.reliable && conn && match.frameKey && match.rejectKey) {
@@ -5962,7 +5978,7 @@ export class BrowserNaraController {
           });
         }
       }
-      throw new Error('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      throw new Error(refusal);
     };
 
     const recordWritten = (written: { conn: DeviceLinkClient | null; frameKey: string | null } | null) => {

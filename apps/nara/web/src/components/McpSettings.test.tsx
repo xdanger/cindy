@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDemoMcpManagement } from '../dev/demoMcpManagement';
 import { I18nProvider } from '../i18n';
 import type { DeviceManageCommand, DeviceManageResult } from '../mcpSettings';
@@ -200,6 +200,49 @@ describe('McpSettings', () => {
     expect(runs[0]!.actionId).toBe(shownTicket);
     expect(runs[0]!.values).toEqual({ bearerToken: 'secret' });
     expect(tokenInput.value).toBe('');
+  });
+
+  it('stops refreshing while the page is hidden and catches up when it is shown again', async () => {
+    vi.useFakeTimers();
+    const host = createDemoMcpManagement(0);
+    let lists = 0;
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <McpSettings
+              runners={[runner('runner-studio', 'Studio')]}
+              manage={async (deviceId, command) => {
+                if (command.operation === 'list') lists += 1;
+                return host(deviceId, command);
+              }}
+            />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      const afterFirstRead = lists;
+      expect(afterFirstRead).toBeGreaterThan(0);
+
+      visibility.mockReturnValue('hidden');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20 * 60_000);
+      });
+      expect(lists).toBe(afterFirstRead);
+
+      visibility.mockReturnValue('visible');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(lists).toBeGreaterThan(afterFirstRead);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('says so when no device is online', async () => {
