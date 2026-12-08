@@ -245,6 +245,8 @@ const es: MessageCatalog = {
   'filePreview.lineCountOne': '1 línea',
   'filePreview.lineCount': '{count} líneas',
   'filePreview.wrapLines': 'Ajustar líneas',
+  'settingsLink.unavailable': 'No se pudo abrir la configuración en ese ordenador',
+  'settingsLink.opened': 'Configuración abierta en ese ordenador',
   'filePreview.outline': 'Esquema',
   'filePreview.rowsShown': 'Primeras {shown} de {total} filas',
   'filePreview.columnsShown': 'Primeras {shown} de {total} columnas',

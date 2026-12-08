@@ -1009,6 +1009,8 @@ const zhCN: MessageCatalog = {
   'filePreview.lineCountOne': '1 行',
   'filePreview.lineCount': '{count} 行',
   'filePreview.wrapLines': '自动换行',
+  'settingsLink.unavailable': '无法在那台电脑上打开设置',
+  'settingsLink.opened': '已在那台电脑上打开设置',
   'filePreview.outline': '大纲',
   'filePreview.rowsShown': '显示前 {shown} 行，共 {total} 行',
   'filePreview.columnsShown': '显示前 {shown} 列，共 {total} 列',

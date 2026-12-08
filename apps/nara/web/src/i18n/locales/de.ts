@@ -245,6 +245,8 @@ const de: MessageCatalog = {
   'filePreview.lineCountOne': '1 Zeile',
   'filePreview.lineCount': '{count} Zeilen',
   'filePreview.wrapLines': 'Zeilen umbrechen',
+  'settingsLink.unavailable': 'Einstellungen auf dem Computer nicht geöffnet',
+  'settingsLink.opened': 'Einstellungen auf dem Computer geöffnet',
   'filePreview.outline': 'Gliederung',
   'filePreview.rowsShown': 'Erste {shown} von {total} Zeilen',
   'filePreview.columnsShown': 'Erste {shown} von {total} Spalten',

@@ -1007,6 +1007,8 @@ export const en = {
   'filePreview.lineCountOne': '1 line',
   'filePreview.lineCount': '{count} lines',
   'filePreview.wrapLines': 'Wrap lines',
+  'settingsLink.unavailable': "Couldn't open settings on that computer",
+  'settingsLink.opened': 'Settings opened on that computer',
   'filePreview.outline': 'Outline',
   'filePreview.rowsShown': 'First {shown} of {total} rows',
   'filePreview.columnsShown': 'First {shown} of {total} columns',

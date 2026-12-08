@@ -14,15 +14,27 @@ import {
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { getSchema } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
-import { Check, Copy, Image as ImageIcon, Loader2 } from 'lucide-react';
+import { Check, Copy, Image as ImageIcon, Loader2, Settings } from 'lucide-react';
+import {
+  parseSettingsNavigationUrl,
+  type SettingsNavigationTarget,
+} from '@cindy/maker-shared/settings-navigation';
 import {
   RAW_NARA_IMAGE_SRC_PROP,
   RAW_NARA_LINK_HREF_PROP,
   desktopMediaUrlTransform,
   remarkPreserveDesktopDestinations,
   resolveDesktopMediaTarget,
+  splitLocalLineSuffix,
   type DesktopMediaContext,
 } from '../desktopMedia';
+import {
+  ArchivedThreadLookupContext,
+  parseSessionDeepLink,
+  remarkSessionLinks,
+  sessionDeepLinkHref,
+  type SessionDeepLink,
+} from '../messageLinks';
 import { categorizeAttachment } from '../attachments';
 import { languageForFence } from '../fileHighlight';
 import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
@@ -56,9 +68,45 @@ export interface MarkdownMediaContext extends DesktopMediaContext {
   cacheScope?: string;
   onPreviewImage?: (target: LightboxImageTarget) => void;
   onPreviewFile?: (target: FilePreviewTarget) => void;
+  onOpenSettingsLink?: (target: SettingsNavigationTarget) => Promise<void>;
 }
 
 const InsideMarkdownLinkContext = createContext(false);
+
+function TaskLink({ link, deviceId, children }: { link: SessionDeepLink; deviceId: string; children: ReactNode }) {
+  const isArchived = useContext(ArchivedThreadLookupContext);
+  const href = sessionDeepLinkHref(link, deviceId, isArchived);
+  return href ? <NaraLink href={href}>{children}</NaraLink> : <>{children}</>;
+}
+
+function SettingsLinkButton({
+  target,
+  onOpen,
+  children,
+}: {
+  target: SettingsNavigationTarget;
+  onOpen: (target: SettingsNavigationTarget) => Promise<void>;
+  children: ReactNode;
+}) {
+  const [pending, setPending] = useState(false);
+  return (
+    <button
+      type="button"
+      className={`nara-md-file-link ${pending ? 'is-pending' : ''}`}
+      aria-busy={pending}
+      onClick={() => {
+        if (pending) return;
+        setPending(true);
+        void onOpen(target).finally(() => setPending(false));
+      }}
+    >
+      <span className="nara-md-file-link-icon" aria-hidden="true">
+        <Settings size={12.5} />
+      </span>
+      <span className="nara-md-file-link-text">{children}</span>
+    </button>
+  );
+}
 
 function MarkdownDesktopImageNode({
   rawSrc,
@@ -193,7 +241,7 @@ export const USER_MARKDOWN_MAX_LINES = 400;
 export const USER_MARKDOWN_MAX_QUOTE_DEPTH = 16;
 
 const BASE_REMARK_PLUGINS = MARKDOWN_SYNTAX_PLUGINS;
-const DESKTOP_REMARK_PLUGINS = [...MARKDOWN_SYNTAX_PLUGINS, remarkPreserveDesktopDestinations];
+const DESKTOP_REMARK_PLUGINS = [...MARKDOWN_SYNTAX_PLUGINS, remarkSessionLinks, remarkPreserveDesktopDestinations];
 
 /** The text is still being written: a diagram in it waits until its source stops changing. */
 const MarkdownWritingContext = createContext(false);
@@ -452,6 +500,7 @@ export function MarkdownProse({
   const cacheScope = mediaContext?.cacheScope;
   const onPreviewImage = mediaContext?.onPreviewImage;
   const onPreviewFile = mediaContext?.onPreviewFile;
+  const onOpenSettingsLink = mediaContext?.onOpenSettingsLink;
 
   const components = useMemo<Components>(() => {
     if (!executorId) return BASE_MARKDOWN_COMPONENTS;
@@ -495,8 +544,27 @@ export function MarkdownProse({
         // Route recognized Nara SPA links (including root-relative `/settings/...`, `/threads/...`)
         // before Desktop filesystem path resolution can turn them into file downloads, while
         // letting file-like root-relative paths (e.g. `/threads/project/report.html` or `%2Ehtml`) reach the file resolver.
+        const settingsTarget = rawHref ? parseSettingsNavigationUrl(rawHref) : null;
+        if (settingsTarget) {
+          return onOpenSettingsLink ? (
+            <SettingsLinkButton target={settingsTarget} onOpen={onOpenSettingsLink}>
+              {linkChildren}
+            </SettingsLinkButton>
+          ) : (
+            <>{children}</>
+          );
+        }
+        const sessionLink = rawHref ? parseSessionDeepLink(rawHref) : null;
+        if (sessionLink) {
+          return (
+            <TaskLink link={sessionLink} deviceId={executorId}>
+              {linkChildren}
+            </TaskLink>
+          );
+        }
+
         const looksLikeRootFilePath = (() => {
-          const trimmed = rawHref?.trim() ?? '';
+          const trimmed = splitLocalLineSuffix(rawHref ?? '').href;
           if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return false;
           const pathname = trimmed.split(/[?#]/, 1)[0] ?? '';
           const rawLastSeg = pathname.split('/').filter(Boolean).pop() ?? '';
@@ -610,6 +678,7 @@ export function MarkdownProse({
     cacheScope,
     onPreviewImage,
     onPreviewFile,
+    onOpenSettingsLink,
   ]);
 
   // Carried between updates of one growing text; any earlier state gives correct blocks, so a
