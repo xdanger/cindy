@@ -111,6 +111,8 @@ import {
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import { makeThreadKey } from '../net/threads';
 import { resolveTaskMoveFence } from '../taskMove';
+import { sameRouteDivider } from '../routeDivider';
+import { FallbackRouteNotice, RouteDeviceNameContext, RouteDividerRow } from './RouteDivider';
 import { splitSlottedText, textSlot } from '../slottedText';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { StreamingState } from '../streamingReconcile';
@@ -645,6 +647,7 @@ export const TranscriptItemRow = memo(
         />
       ) : null;
       const sender = item.sender;
+      const fallbackNotice = item.fallbackRoute ? <FallbackRouteNotice route={item.fallbackRoute} /> : null;
       const actionBar = showActionBar ? (
         <MessageActionBar
           align={sender ? 'left' : 'right'}
@@ -685,7 +688,16 @@ export const TranscriptItemRow = memo(
               onPreviewFile: !senderHome || senderHome.executorId === executorId ? onOpenFile : undefined,
               onOpenSettingsLink,
             }}
-            attachments={attachments}
+            attachments={
+              fallbackNotice ? (
+                <>
+                  {fallbackNotice}
+                  {attachments}
+                </>
+              ) : (
+                attachments
+              )
+            }
             onOpen={
               onOpenSender && sender.kind !== 'workers' && sender.sessionId
                 ? () => onOpenSender(sender)
@@ -722,6 +734,7 @@ export const TranscriptItemRow = memo(
               )}
             </div>
           )}
+          {fallbackNotice}
           <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
             {attachments}
             {item.text && (
@@ -831,6 +844,16 @@ export const TranscriptItemRow = memo(
     }
     if (item.kind === 'task_move') {
       return <TaskMoveDividerRow item={item} />;
+    }
+    if (item.kind === 'route_divider') {
+      return (
+        <RouteDividerRow
+          itemKey={item.key}
+          clientId={item.clientId}
+          collapsedClientIds={item.collapsedClientIds}
+          divider={item.divider}
+        />
+      );
     }
     if (item.kind === 'plan_review') {
       return (
@@ -964,6 +987,13 @@ export const TranscriptItemRow = memo(
     if (a.kind === 'mcp_app' && b.kind === 'mcp_app') {
       return a.clientId === b.clientId && JSON.stringify(a.app) === JSON.stringify(b.app);
     }
+    if (a.kind === 'route_divider' && b.kind === 'route_divider') {
+      return (
+        a.clientId === b.clientId &&
+        a.collapsedClientIds?.join('\n') === b.collapsedClientIds?.join('\n') &&
+        sameRouteDivider(a.divider, b.divider)
+      );
+    }
     if (a.kind === 'task_move' && b.kind === 'task_move') {
       return (
         a.divider.from === b.divider.from &&
@@ -1012,6 +1042,7 @@ export const TranscriptItemRow = memo(
         return false;
       }
       if (!sameMessageSender(a.sender, b.sender)) return false;
+      if (JSON.stringify(a.fallbackRoute ?? null) !== JSON.stringify(b.fallbackRoute ?? null)) return false;
       if (
         a.automationOrigin?.scheduleId !== b.automationOrigin?.scheduleId ||
         a.automationOrigin?.scheduleName !== b.automationOrigin?.scheduleName
@@ -4802,6 +4833,11 @@ export function ThreadView({
     expandedWorkKeys,
   ]);
 
+  const routeDeviceName = useCallback(
+    (deviceId: string) => knownDevices.find((device) => device.deviceId === deviceId)?.name || null,
+    [knownDevices],
+  );
+
   const renderTranscriptItem = (
     item: TranscriptItem,
     idx: number,
@@ -5476,6 +5512,7 @@ export function ThreadView({
           >
             <RichAnswerHostProvider value={answerHost}>
             <MarkdownResizedContext.Provider value={handleReplyResized}>
+            <RouteDeviceNameContext.Provider value={routeDeviceName}>
             <div className="nara-thread-column">
               {hasMoreOlder && !loadingOlder && !loadingMessages && transcriptItems.length > 0 && autoBackfillPaused && (
                 <div className="nara-load-older-wrap">
@@ -5535,6 +5572,7 @@ export function ThreadView({
                   messages are cleared. */}
               <PrStatusPanel threadId={activeThread.id} entries={prEntries} />
             </div>
+            </RouteDeviceNameContext.Provider>
             </MarkdownResizedContext.Provider>
             </RichAnswerHostProvider>
           </div>

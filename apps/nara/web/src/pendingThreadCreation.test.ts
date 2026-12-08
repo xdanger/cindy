@@ -299,5 +299,31 @@ describe('pendingThreadCreation helpers', () => {
     expect(replaceWithSettledRow([card('Saved')], card(''))?.[0]!.content).toBe(card('').content);
   });
 
+  it('takes a corrected engine switch boundary pushed under the same id', () => {
+    const boundary = (resumed: boolean, handoff: string): RawMessage => ({
+      id: 'sw1',
+      clientId: 'switch-1',
+      role: 'agent_switch',
+      content: JSON.stringify({ fromAgentKind: 'codex', toAgentKind: 'pi', toModel: 'qwen', resumed, handoff }),
+    });
+    const user: RawMessage = { id: 'u1', clientId: 'cu1', role: 'user', content: 'Go' };
+    const updated = upsertPushedMessage([boundary(true, ''), user], boundary(false, 'Summary'));
+    expect(updated.map((m) => m.id)).toEqual(['sw1', 'u1']);
+    expect(updated[0]!.content).toBe(boundary(false, 'Summary').content);
+    expect(upsertPushedMessage(updated, boundary(false, 'Summary'))).toBe(updated);
+    expect(upsertPushedMessage(updated, boundary(true, ''))).toBe(updated);
+    const settledFirst = [boundary(false, 'Summary'), user];
+    expect(replaceWithSettledRow(settledFirst, boundary(true, ''))).toBeNull();
+    expect(upsertPushedMessage([user], { ...user, content: 'Edited' })).toEqual([user]);
+    const compacted: RawMessage = {
+      ...boundary(false, ''),
+      content: '[remote content truncated: payload too large]',
+      agentMeta: { remoteContentTruncated: true },
+    };
+    const full = { ...boundary(true, ''), agentMeta: {} };
+    expect(upsertPushedMessage([compacted], full)[0]!.content).toBe(full.content);
+    expect(replaceWithSettledRow([full], compacted)).toBeNull();
+  });
+
 });
 
