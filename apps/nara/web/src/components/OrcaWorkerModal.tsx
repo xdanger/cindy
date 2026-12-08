@@ -134,6 +134,7 @@ export function OrcaWorkerModal({
   const [projectSupport, setProjectSupport] = useState<OrcaWorkerProjectSupport | null>(null);
   const [projectContext, setProjectContext] = useState<OrcaWorkerProjectContext | null>(null);
   const [dirChoice, setDirChoice] = useState<OrcaWorkerDirectoryChoice | null>(null);
+  const [projectLookupPending, setProjectLookupPending] = useState(() => !isEdit && !isSshLead);
 
   const modalRef = useRef<HTMLDivElement | null>(null);
   const taskInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -152,8 +153,12 @@ export function OrcaWorkerModal({
   );
 
   useEffect(() => {
-    if (isEdit || isSshLead) return;
+    if (isEdit || isSshLead) {
+      setProjectLookupPending(false);
+      return;
+    }
     let cancelled = false;
+    setProjectLookupPending(true);
     void api
       .readOrcaWorkerProjectSupport(leadThread.executorId)
       .then(async (support) => {
@@ -163,7 +168,10 @@ export function OrcaWorkerModal({
         setProjectSupport(support);
         setProjectContext(context);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setProjectLookupPending(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -211,7 +219,7 @@ export function OrcaWorkerModal({
   const folderDeviceId = remoteExecId ?? leadThread.executorId;
   const folderRunner = runners.find((runner) => runner.deviceId === folderDeviceId);
   const folderBrowser = useFolderPathBrowser({
-    deviceId: step === 'folder' ? folderDeviceId : '',
+    deviceId: step === 'folder' && !executionUnreachable ? folderDeviceId : '',
     platform: folderRunner?.platform ?? null,
     inputRef: folderInputRef,
     disabled: submitting,
@@ -229,6 +237,10 @@ export function OrcaWorkerModal({
   useEffect(() => {
     if (step === 'folder') folderInputRef.current?.focus();
   }, [step]);
+
+  useEffect(() => {
+    if (!directoryAvailable) setStep('main');
+  }, [directoryAvailable]);
 
   const providersById = useMemo(() => {
     const map = new Map<string, Partial<Provider> & { id: string; localOnlyForSsh?: boolean }>();
@@ -386,7 +398,7 @@ export function OrcaWorkerModal({
     const trimmedTask = task.trim() || undefined;
     const explicitPermission =
       permissionChoice === 'default' ? undefined : permissionChoice;
-    if (executionUnreachable) return;
+    if (executionUnreachable || (projectLookupPending && !remoteExecId)) return;
 
     setSubmitting(true);
     let dirFields: OrcaWorkerDirectoryFields = {};
@@ -507,7 +519,13 @@ export function OrcaWorkerModal({
       onPick: () => pickDirectory({ kind: 'dialogue' }),
     });
   }
-  const listedFolders = !remoteExecId && projectContext ? projectContext.projects : [];
+  const leadProjectPath = projectContext
+    ? projectContext.inherited.baseRepo ?? projectContext.recordedDirectory
+    : null;
+  const listedFolders =
+    !remoteExecId && projectContext
+      ? projectContext.projects.filter((project) => project.path !== leadProjectPath)
+      : [];
   if (
     effectiveDirChoice.kind === 'folder' &&
     !listedFolders.some((project) => project.path === effectiveDirChoice.path)
@@ -868,6 +886,7 @@ export function OrcaWorkerModal({
                   submitting ||
                   !effectiveRole ||
                   (!isEdit && executionUnreachable) ||
+                (!isEdit && projectLookupPending && !remoteExecId) ||
                   (!isEdit &&
                     executionDeviceId !== leadThread.executorId &&
                     agent === 'acp' &&

@@ -133,7 +133,10 @@ const LEAD_DIRECTORY_REJECTIONS = [
   'Absolute workingDir required',
   'Absolute projectPath required',
 ];
-const EXECUTION_DIRECTORY_REJECTION = 'working_dir must be an absolute directory on the execution device';
+const EXECUTION_DIRECTORY_REJECTIONS = [
+  'working_dir must be an absolute directory on the execution device',
+  '上找不到这个目录或不允许使用',
+];
 const EXECUTION_DIRECTORY_CODES = new Set([
   'REMOTE_WORKDIR_NOT_FOUND',
   'REMOTE_WORKDIR_NOT_DIRECTORY',
@@ -164,7 +167,11 @@ export function readOrcaWorkerDirectoryRefusal(
   if (placement.executionDeviceId) {
     if (codes.includes('REMOTE_AGENT_DEVICE_UNREACHABLE')) return 'deviceUnreachable';
     if (codes.some((code) => EXECUTION_DIRECTORY_CODES.has(code))) return 'directory';
-    if (placement.workingDir && codes.includes('INVALID_PARAMS') && text.includes(EXECUTION_DIRECTORY_REJECTION)) {
+    if (
+      placement.workingDir &&
+      codes.includes('INVALID_PARAMS') &&
+      EXECUTION_DIRECTORY_REJECTIONS.some((message) => text.includes(message))
+    ) {
       return 'directory';
     }
     return null;

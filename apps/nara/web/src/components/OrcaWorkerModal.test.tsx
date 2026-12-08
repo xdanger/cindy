@@ -74,12 +74,12 @@ const flush = async () => {
   }
 };
 
-function setup(support: OrcaWorkerProjectSupport) {
+function setup(support: OrcaWorkerProjectSupport | Promise<OrcaWorkerProjectSupport>) {
   vi.spyOn(api, 'listOrcaExecutionDevices').mockResolvedValue([
     { deviceId: 'dev-2', name: 'Linux box', platform: 'linux', supported: true },
     { deviceId: 'dev-3', name: 'Laptop', platform: 'darwin', supported: true },
   ]);
-  vi.spyOn(api, 'readOrcaWorkerProjectSupport').mockResolvedValue(support);
+  vi.spyOn(api, 'readOrcaWorkerProjectSupport').mockReturnValue(Promise.resolve(support));
   const context = vi.spyOn(api, 'getOrcaWorkerProjectContext').mockResolvedValue({
     recordedDirectory: '/work/app',
     inherited: { directory: '/work/app', baseRepo: '/work/app', exists: true },
@@ -190,6 +190,16 @@ describe('OrcaWorkerModal Worker directory', () => {
       label: expect.any(String),
       agent: 'claude-code',
     });
+  });
+
+  it('waits for the Lead directory lookup before allowing a Worker on the Lead computer', async () => {
+    const { onCreateWorker } = setup(new Promise<OrcaWorkerProjectSupport>(() => undefined));
+    await flush();
+    expect(q<HTMLButtonElement>('.nara-orca-modal-footer button[type="submit"]')!.disabled).toBe(true);
+    await submit();
+    expect(onCreateWorker).not.toHaveBeenCalled();
+    await selectDevice('dev-2');
+    expect(q<HTMLButtonElement>('.nara-orca-modal-footer button[type="submit"]')!.disabled).toBe(false);
   });
 
   it('inherits the Lead project by default and sends a dialogue Worker when chosen', async () => {

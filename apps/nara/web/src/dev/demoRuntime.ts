@@ -149,10 +149,13 @@ export function parseDemoScenario(search: string): DemoScenario | null {
 }
 
 function demoWorkerPlacement(
-  options: { workingDir?: string; projectPath?: string; workerDialogue?: true },
+  options: { workingDir?: string; projectPath?: string; workerDialogue?: true; executionDeviceId?: string },
   lead: UnifiedThread,
 ): Pick<UnifiedThread, 'workingDir' | 'projectDir' | 'projectName'> {
-  if (options.workerDialogue) return { workingDir: null, projectDir: null, projectName: null };
+  const remote = Boolean(options.executionDeviceId) && options.executionDeviceId !== lead.executorId;
+  if (options.workerDialogue || (remote && !options.workingDir)) {
+    return { workingDir: null, projectDir: null, projectName: null };
+  }
   if (!options.workingDir) {
     return { workingDir: lead.workingDir, projectDir: lead.projectDir, projectName: lead.projectName };
   }
@@ -4680,7 +4683,8 @@ export class DemoNaraRuntime {
   }
 
   private demoWorkerProjectInfo(deviceId: string, directory: string): OrcaWorkerProjectInfo {
-    const exists = this.demoProjectsOf(deviceId).folders.has(directory);
+    const exists =
+      directory === '/' || directory === '/workspace' || this.demoProjectsOf(deviceId).folders.has(directory);
     return { directory, baseRepo: exists ? directory : null, exists };
   }
 

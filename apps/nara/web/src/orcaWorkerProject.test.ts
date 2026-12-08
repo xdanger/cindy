@@ -136,6 +136,12 @@ describe('orca worker directory refusals', () => {
         executionDeviceId: 'dev-2',
       }),
     ).toBe('deviceUnreachable');
+    expect(
+      readOrcaWorkerDirectoryRefusal(
+        new Error('[INVALID_PARAMS] Linux box 上找不到这个目录或不允许使用：/srv/x。Worker 没有创建。'),
+        { executionDeviceId: 'dev-2', workingDir: '/srv/x' },
+      ),
+    ).toBe('directory');
     expect(readOrcaWorkerDirectoryRefusal(new Error('boom'), {})).toBeNull();
   });
 });
