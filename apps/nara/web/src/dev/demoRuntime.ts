@@ -4984,7 +4984,7 @@ export class DemoNaraRuntime {
     const leadRec = this.records.get(leadThreadId);
     const list = this.orcaWorkersByLead.get(leadThreadId);
     if (!leadRec || !list) return;
-    const target = list.find((w) => w.workerId === workerId);
+    const target = list.find((w) => w.workerId === workerId || w.sessionId === workerId);
     if (target) {
       const wKey = target.executionDevice
         ? `${target.executionDevice.deviceId}::${target.executionDevice.remoteSessionId}`
@@ -4994,7 +4994,7 @@ export class DemoNaraRuntime {
         wRec.thread = { ...wRec.thread, status: 'archived', running: false };
       }
     }
-    const remaining = list.filter((w) => w.workerId !== workerId);
+    const remaining = list.filter((w) => w !== target);
     if (remaining.length > 0 && !remaining.some((w) => w.focused)) {
       remaining[0] = { ...remaining[0]!, focused: true };
     }

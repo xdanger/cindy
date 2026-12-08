@@ -349,6 +349,8 @@ const THREAD_PREFETCH_WARMUP_FALLBACK_DELAY_MS = 300;
 
 const ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS =
   (resolveRemoteInvokeTimeoutMs(RICH_ANSWER_CALL_CHANNEL) ?? 330_000) + 15_000;
+const ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS = 65_000;
+const ORCA_WORKER_ARCHIVE_RPC_TIMEOUT_MS = ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS + 30_000 + 10_000 + 5_000;
 /**
  * Standby-tab RPC budgets sized above the leader's sequential weak-network deadlines so follower
  * tabs do not discard valid in-flight leader work at TabSyncHub's 35s default.
@@ -9719,7 +9721,7 @@ export class BrowserNaraRuntime {
         );
         return parseOrcaTeamWorkers(raw);
       },
-      { retryOnFailover: true },
+      { retryOnFailover: true, timeoutMs: LIST_SCHEDULES_RPC_TIMEOUT_MS },
     );
   }
 
@@ -9738,7 +9740,7 @@ export class BrowserNaraRuntime {
         const leadSessionId = readOrcaTeamLeadSessionId(raw);
         return leadSessionId ? makeThreadKey(parsed.executorId, leadSessionId) : null;
       },
-      { retryOnFailover: true },
+      { retryOnFailover: true, timeoutMs: LIST_SCHEDULES_RPC_TIMEOUT_MS },
     );
   }
 
@@ -10167,19 +10169,25 @@ export class BrowserNaraRuntime {
     const parsed = parseThreadKey(leadThreadId);
     if (!parsed) throw new Error('Invalid thread id');
     return this.runOrProxy('archiveOrcaWorker', [leadThreadId, workerId], async () => {
-      await this.controller.invoke(parsed.executorId, 'maker:worker:archive', [
-        { leadSessionId: parsed.sessionId, workerId },
-      ]);
-      this.emit({
-        type: 'orca-workers-changed',
-        data: {
-          executorId: parsed.executorId,
-          leadSessionId: parsed.sessionId,
-          leadThreadId,
-        },
-      });
-      this.emit({ type: 'threads-changed', data: { reason: 'orca-worker-archive', threadId: leadThreadId } });
-    });
+      try {
+        await this.controller.invoke(
+          parsed.executorId,
+          'maker:worker:archive',
+          [{ leadSessionId: parsed.sessionId, workerId }],
+          { timeoutMs: ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS },
+        );
+      } finally {
+        this.emit({
+          type: 'orca-workers-changed',
+          data: {
+            executorId: parsed.executorId,
+            leadSessionId: parsed.sessionId,
+            leadThreadId,
+          },
+        });
+        this.emit({ type: 'threads-changed', data: { reason: 'orca-worker-archive', threadId: leadThreadId } });
+      }
+    }, { timeoutMs: ORCA_WORKER_ARCHIVE_RPC_TIMEOUT_MS });
   }
 }
 

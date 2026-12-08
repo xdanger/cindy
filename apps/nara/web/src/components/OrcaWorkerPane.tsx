@@ -17,6 +17,10 @@ import { useWorkerThreadSession } from '../useWorkerThreadSession';
 import { useModalFocusScope } from './ThreadActionModals';
 import { ThreadCrystal } from './ThreadCrystal';
 import { ThreadView } from './ThreadView';
+import {
+  ORCA_WORKER_ARCHIVE_REFUSAL_KEYS,
+  readOrcaWorkerArchiveRefusal,
+} from '../orcaWorkerArchive';
 
 function OrcaConfirmDialog({
   title,
@@ -216,7 +220,7 @@ export function OrcaWorkerPane({
       await onArchiveWorker(targetLeadId, targetWorker);
       setConfirmArchiveWorker(null);
     } catch (err) {
-      onToast?.(err instanceof Error ? err.message : String(err), 'error');
+      onToast?.(t(ORCA_WORKER_ARCHIVE_REFUSAL_KEYS[readOrcaWorkerArchiveRefusal(err)]), 'error');
     } finally {
       setMutating(false);
     }
