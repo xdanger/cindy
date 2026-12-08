@@ -74,6 +74,7 @@ export interface MarkdownMediaContext extends DesktopMediaContext {
 }
 
 const InsideMarkdownLinkContext = createContext(false);
+const MarkdownVisibleContext = createContext(true);
 
 function TaskLink({ link, deviceId, children }: { link: SessionDeepLink; deviceId: string; children: ReactNode }) {
   const isArchived = useContext(ArchivedThreadLookupContext);
@@ -114,7 +115,6 @@ function MarkdownDesktopImageNode({
   rawSrc,
   altText,
   ctx,
-  visible,
   cacheScope,
   onPreviewImage,
   onPreviewFile,
@@ -122,12 +122,12 @@ function MarkdownDesktopImageNode({
   rawSrc: string | undefined;
   altText: string;
   ctx: DesktopMediaContext;
-  visible: boolean;
   cacheScope?: string;
   onPreviewImage?: (target: LightboxImageTarget) => void;
   onPreviewFile?: (target: FilePreviewTarget) => void;
 }) {
   const insideLink = useContext(InsideMarkdownLinkContext);
+  const visible = useContext(MarkdownVisibleContext);
   const resolved = resolveDesktopMediaTarget(rawSrc, ctx, { kindHint: 'image', fromMarkdown: true });
 
   if (resolved.kind === 'direct-image') {
@@ -485,7 +485,6 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
   const sessionId = mediaContext?.sessionId ?? null;
   const remoteHostId = mediaContext?.remoteHostId ?? null;
   const relativeBaseDir = mediaContext?.relativeBaseDir ?? null;
-  const visible = mediaContext?.visible ?? true;
   const cacheScope = mediaContext?.cacheScope;
   const onPreviewImage = mediaContext?.onPreviewImage;
   const onPreviewFile = mediaContext?.onPreviewFile;
@@ -514,7 +513,6 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
             rawSrc={rawSrc}
             altText={altText}
             ctx={ctx}
-            visible={visible}
             cacheScope={cacheScope}
             onPreviewImage={onPreviewImage}
             onPreviewFile={onPreviewFile}
@@ -663,7 +661,6 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
     sessionId,
     remoteHostId,
     relativeBaseDir,
-    visible,
     cacheScope,
     onPreviewImage,
     onPreviewFile,
@@ -681,7 +678,7 @@ function MarkdownReferenceLink({
   mediaContext?: MarkdownMediaContext;
   children: ReactNode;
 }) {
-  const Link = useMarkdownComponents(mediaContext && { ...mediaContext, visible: undefined, cacheScope: undefined }).a!;
+  const Link = useMarkdownComponents(mediaContext && { ...mediaContext, cacheScope: undefined }).a!;
   return <Link href={href}>{children}</Link>;
 }
 
@@ -915,15 +912,17 @@ export function MarkdownProse({
 
   return (
     <div className="nara-prose">
-      <MarkdownWritingContext.Provider value={streaming}>
-        {blocks.map((block, index) => (
-          <Fragment key={block.start}>
-            {/* The line break the reader puts between two blocks of one text. */}
-            {index > 0 ? '\n' : null}
-            <MarkdownBlockView text={block.text} desktop={Boolean(mediaContext?.executorId)} components={components} />
-          </Fragment>
-        ))}
-      </MarkdownWritingContext.Provider>
+      <MarkdownVisibleContext.Provider value={mediaContext?.visible ?? true}>
+        <MarkdownWritingContext.Provider value={streaming}>
+          {blocks.map((block, index) => (
+            <Fragment key={block.start}>
+              {/* The line break the reader puts between two blocks of one text. */}
+              {index > 0 ? '\n' : null}
+              <MarkdownBlockView text={block.text} desktop={Boolean(mediaContext?.executorId)} components={components} />
+            </Fragment>
+          ))}
+        </MarkdownWritingContext.Provider>
+      </MarkdownVisibleContext.Provider>
     </div>
   );
 }

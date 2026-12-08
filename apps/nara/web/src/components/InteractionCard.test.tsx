@@ -392,6 +392,38 @@ describe('InteractionCard and transcript history cards', () => {
     expect(onResolve).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the focused preview control mounted while a viewer hides the card', () => {
+    const onPreviewFile = vi.fn();
+    const entry = {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'preview-focus',
+        questions: [
+          {
+            id: 'q1',
+            question: 'Which doc?',
+            options: [{ label: 'Spec', preview: 'See [spec](docs/spec.md) and ![shot](shot.png)' }, { label: 'Other' }],
+          },
+        ],
+      },
+    } as unknown as PendingInteractionEntry;
+    const mediaContext = { executorId: 'runner-1', executorOnline: true, workingDir: '/repo', onPreviewFile };
+    renderNode(<InteractionCard entry={entry} mediaContext={{ ...mediaContext, visible: true }} onResolve={vi.fn()} />);
+    const opener = container.querySelector('.nara-icard-option-preview button.nara-md-file-link') as HTMLButtonElement;
+    opener.focus();
+    act(() => {
+      opener.click();
+    });
+    renderNode(<InteractionCard entry={entry} mediaContext={{ ...mediaContext, visible: false }} onResolve={vi.fn()} />);
+    renderNode(<InteractionCard entry={entry} mediaContext={{ ...mediaContext, visible: true }} onResolve={vi.fn()} />);
+    expect(opener.isConnected).toBe(true);
+    expect(document.activeElement).toBe(opener);
+    act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    });
+    expect(container.querySelector('[role="radio"]')!.getAttribute('aria-checked')).toBe('false');
+  });
+
   it('shows option previews beside their option without selecting it', () => {
     const onResolve = vi.fn(async () => {});
     const entry = {
