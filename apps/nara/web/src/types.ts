@@ -392,6 +392,8 @@ export interface ThreadsResponse {
   interruptedBySuspend?: boolean;
   /** True when an interrupted directory read had no confirmed snapshot to preserve. */
   runnersUnresolved?: boolean;
+  cancelled?: boolean;
+  cancelledByScopeReset?: boolean;
   /** Online runner IDs whose read-only sync was interrupted mid-flight by OS sleep/freeze. */
   interruptedRunnerIds?: string[];
   /** Provenance of the tab/leader attempt that executed this sync. */

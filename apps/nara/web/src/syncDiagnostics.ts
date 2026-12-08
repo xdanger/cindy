@@ -48,10 +48,10 @@ export interface AuthSyncDecisionInput {
 export function isCleanThreadsSyncResult(
   res: Pick<
     ThreadsResponse,
-    'authoritative' | 'directoryComplete' | 'interruptedBySuspend' | 'runners' | 'errors' | 'unhealthyRunners'
+    'authoritative' | 'directoryComplete' | 'interruptedBySuspend' | 'cancelled' | 'runners' | 'errors' | 'unhealthyRunners'
   >,
 ): boolean {
-  if (res.interruptedBySuspend) return false;
+  if (res.interruptedBySuspend || res.cancelled) return false;
   if (res.directoryComplete === false) return false;
   if (res.errors.length > 0 || (res.unhealthyRunners?.length ?? 0) > 0) return false;
   if (res.authoritative !== false) return true;
@@ -315,6 +315,12 @@ export function pushSyncRun(
           : state.lastRunnerErrors
       : state.lastRunnerErrors;
 
+  const isCompletedThreadsSync =
+    record.target === 'threads' &&
+    record.finishedAt != null &&
+    record.outcome !== 'stale-dropped' &&
+    record.outcome !== 'coalesced';
+
   return {
     ...state,
     inFlightThreads:
@@ -329,12 +335,12 @@ export function pushSyncRun(
           ? true
           : state.runs.some((r) => r.id !== record.id && r.target === 'messages' && r.outcome === 'running')
         : state.inFlightMessages,
-    lastThreadsSyncAt:
-      record.target === 'threads' && record.finishedAt != null ? record.finishedAt : state.lastThreadsSyncAt,
+    lastThreadsSyncAt: isCompletedThreadsSync ? record.finishedAt : state.lastThreadsSyncAt,
     lastThreadsDurationMs:
-      record.target === 'threads' && record.durationMs != null ? record.durationMs : state.lastThreadsDurationMs,
-    lastThreadsReason:
-      record.target === 'threads' && record.outcome !== 'coalesced' ? record.reason : state.lastThreadsReason,
+      isCompletedThreadsSync && record.durationMs != null
+        ? record.durationMs
+        : state.lastThreadsDurationMs,
+    lastThreadsReason: isCompletedThreadsSync ? record.reason : state.lastThreadsReason,
     totalRuns: record.outcome === 'running' ? state.totalRuns + 1 : state.totalRuns,
     coalescedCount: record.outcome === 'coalesced' ? state.coalescedCount + 1 : state.coalescedCount,
     staleDroppedCount: record.outcome === 'stale-dropped' ? state.staleDroppedCount + 1 : state.staleDroppedCount,

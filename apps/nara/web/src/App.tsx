@@ -638,6 +638,7 @@ export function App() {
     auth?.authenticated && auth.user?.id ? `${auth.region}:${auth.user.id}` : '';
   const authScopeKeyRef = useRef(authScopeKey);
   authScopeKeyRef.current = authScopeKey;
+  const authSessionGenRef = useRef(0);
   const [controller, setController] = useState<ControllerStatus | null>(null);
   const [rejoiningDevice, setRejoiningDevice] = useState(false);
   const [rejoinDeviceError, setRejoinDeviceError] = useState<string | null>(null);
@@ -782,6 +783,8 @@ export function App() {
   const [failedScheduleRunnerIds, setFailedScheduleRunnerIds] = useState<Set<string>>(() => new Set());
   const scheduleSyncTimerRef = useRef<number | null>(null);
   const schedulesInFlightRef = useRef(false);
+  const schedulesRunIdRef = useRef(0);
+  const schedulesActiveRunIdRef = useRef<number | null>(null);
   const pendingScheduleSyncAllRef = useRef(false);
   const pendingScheduleSyncDevicesRef = useRef<Set<string>>(new Set());
   const [buddies, setBuddies] = useState<BuddyProfile[]>([]);
@@ -2239,6 +2242,8 @@ export function App() {
       }
       const targetMode = mode ?? statusModeRef.current;
       const targetLimit = limit ?? limitPerRunnerRef.current;
+      const startAuthScope = authScopeKeyRef.current;
+      const startAuthSessionGen = authSessionGenRef.current;
       const runId = diagSeqRef.current++;
       const seq = ++threadsSyncSeqRef.current;
       const syncOnlineEpoch = onlineEpochRef.current;
@@ -2266,7 +2271,31 @@ export function App() {
         const res = await api.listThreads(targetMode, targetLimit, null, force, onlyRunnerIds);
         const finishedAt = Date.now();
         const onlineCount = res.runners.filter((r) => r.online && r.remoteControlEnabled).length;
-        if (seq !== threadsSyncSeqRef.current) {
+        if (seq !== threadsSyncSeqRef.current || res.cancelled) {
+          if (seq === threadsSyncSeqRef.current) {
+            setLoadingStatusSwitch(false);
+          }
+          if (
+            res.cancelledByScopeReset ||
+            authSessionGenRef.current !== startAuthSessionGen ||
+            authScopeKeyRef.current !== startAuthScope ||
+            !authRef.current?.authenticated
+          ) {
+            setSyncDiag((prev) =>
+              prev.runs.some((r) => r.id === runId)
+                ? pushSyncRun(prev, {
+                    id: runId,
+                    target: 'threads',
+                    reason,
+                    startedAt,
+                    finishedAt,
+                    durationMs: finishedAt - startedAt,
+                    outcome: 'stale-dropped',
+                  })
+                : prev,
+            );
+            return;
+          }
           setSyncDiag((prev) =>
             pushSyncRun(prev, {
               id: runId,
@@ -2467,17 +2496,49 @@ export function App() {
           syncSchedulerRef.current?.request('suspend-wake', false, retryIds);
         }
       } catch (err) {
-        if (seq === threadsSyncSeqRef.current) {
-          cleanSyncedStatusesRef.current.delete(targetMode);
-          setLoadingStatusSwitch(false);
-          if (!isTargetedRetry) {
-            heartbeatBackoffRef.current = recordHeartbeatDirectoryOutcome(
-              heartbeatBackoffRef.current,
-              false,
-            );
-          }
-        }
         const finishedAt = Date.now();
+        if (seq !== threadsSyncSeqRef.current) {
+          if (
+            authSessionGenRef.current !== startAuthSessionGen ||
+            authScopeKeyRef.current !== startAuthScope ||
+            !authRef.current?.authenticated
+          ) {
+            setSyncDiag((prev) =>
+              prev.runs.some((r) => r.id === runId)
+                ? pushSyncRun(prev, {
+                    id: runId,
+                    target: 'threads',
+                    reason,
+                    startedAt,
+                    finishedAt,
+                    durationMs: finishedAt - startedAt,
+                    outcome: 'stale-dropped',
+                  })
+                : prev,
+            );
+            return;
+          }
+          setSyncDiag((prev) =>
+            pushSyncRun(prev, {
+              id: runId,
+              target: 'threads',
+              reason,
+              startedAt,
+              finishedAt,
+              durationMs: finishedAt - startedAt,
+              outcome: 'stale-dropped',
+            }),
+          );
+          return;
+        }
+        cleanSyncedStatusesRef.current.delete(targetMode);
+        setLoadingStatusSwitch(false);
+        if (!isTargetedRetry) {
+          heartbeatBackoffRef.current = recordHeartbeatDirectoryOutcome(
+            heartbeatBackoffRef.current,
+            false,
+          );
+        }
         const message = err instanceof Error ? err.message : String(err);
         const rawCode =
           err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
@@ -2612,9 +2673,15 @@ export function App() {
   const refreshSchedulesNow = useCallback(
     async (force = false, targetDeviceIds?: readonly string[] | null) => {
       if (!authRef.current?.authenticated) return;
+      const startAuthScope = authScopeKeyRef.current;
+      const startAuthSessionGen = authSessionGenRef.current;
+      const isStaleScheduleRun = () =>
+        authSessionGenRef.current !== startAuthSessionGen ||
+        authScopeKeyRef.current !== startAuthScope ||
+        !authRef.current?.authenticated;
       const normalizedTargets =
         targetDeviceIds && targetDeviceIds.length > 0 ? [...new Set(targetDeviceIds)] : null;
-      if (schedulesInFlightRef.current) {
+      if (schedulesActiveRunIdRef.current !== null) {
         if (normalizedTargets) {
           for (const id of normalizedTargets) pendingScheduleSyncDevicesRef.current.add(id);
         } else {
@@ -2622,10 +2689,15 @@ export function App() {
         }
         return;
       }
+      const runId = ++schedulesRunIdRef.current;
+      schedulesActiveRunIdRef.current = runId;
       schedulesInFlightRef.current = true;
       setSchedulesLoading(true);
       try {
         const res = await api.listSchedules(force, normalizedTargets);
+        if (isStaleScheduleRun()) {
+          return;
+        }
         if (res.interruptedBySuspend) {
           schedulesLiveSyncedRef.current = false;
           if (
@@ -2679,6 +2751,9 @@ export function App() {
           });
         }
       } catch (err) {
+        if (isStaleScheduleRun()) {
+          return;
+        }
         schedulesLiveSyncedRef.current = false;
         setSyncDiag((prev) =>
           pushTraceEvent(prev, {
@@ -2690,10 +2765,16 @@ export function App() {
           }),
         );
       } finally {
+        if (schedulesActiveRunIdRef.current !== runId) {
+          return;
+        }
+        schedulesActiveRunIdRef.current = null;
         schedulesInFlightRef.current = false;
         setSchedulesLoading(false);
-        // Drain any mid-sync schedule notification without querying unrelated runners.
-        if (pendingScheduleSyncAllRef.current || pendingScheduleSyncDevicesRef.current.size > 0) {
+        if (
+          authRef.current?.authenticated &&
+          (pendingScheduleSyncAllRef.current || pendingScheduleSyncDevicesRef.current.size > 0)
+        ) {
           if (scheduleSyncTimerRef.current !== null) {
             window.clearTimeout(scheduleSyncTimerRef.current);
             scheduleSyncTimerRef.current = null;
@@ -2767,6 +2848,8 @@ export function App() {
       const silent = opts?.silent ?? false;
       const forceReplace = opts?.forceReplace ?? false;
       const startRev = liveStreamRevisionRef.current;
+      const startAuthScope = authScopeKeyRef.current;
+      const startAuthSessionGen = authSessionGenRef.current;
       const loadSeq = ++messageLoadSeqRef.current;
       const runId = diagSeqRef.current++;
       const startedAt = Date.now();
@@ -2831,6 +2914,26 @@ export function App() {
         const startModelPatchRev = sessionModelPatchRevRef.current.get(threadId) ?? 0;
         const data = await api.getThreadMessages(threadId, 80);
         const finishedAt = Date.now();
+        if (
+          authSessionGenRef.current !== startAuthSessionGen ||
+          authScopeKeyRef.current !== startAuthScope ||
+          !authRef.current?.authenticated
+        ) {
+          setSyncDiag((prev) =>
+            prev.runs.some((r) => r.id === runId)
+              ? pushSyncRun(prev, {
+                  id: runId,
+                  target: 'messages',
+                  reason: `${reason} · ${threadId.split('::')[1]?.slice(0, 8) ?? threadId.slice(0, 8)}`,
+                  startedAt,
+                  finishedAt,
+                  durationMs: finishedAt - startedAt,
+                  outcome: 'stale-dropped',
+                })
+              : prev,
+          );
+          return;
+        }
         if (activeThreadIdRef.current !== threadId || loadSeq !== messageLoadSeqRef.current) {
           setSyncDiag((prev) =>
             pushSyncRun(prev, {
@@ -2954,6 +3057,26 @@ export function App() {
         );
       } catch (err) {
         const finishedAt = Date.now();
+        if (
+          authSessionGenRef.current !== startAuthSessionGen ||
+          authScopeKeyRef.current !== startAuthScope ||
+          !authRef.current?.authenticated
+        ) {
+          setSyncDiag((prev) =>
+            prev.runs.some((r) => r.id === runId)
+              ? pushSyncRun(prev, {
+                  id: runId,
+                  target: 'messages',
+                  reason: `${reason} · ${threadId.split('::')[1]?.slice(0, 8) ?? threadId.slice(0, 8)}`,
+                  startedAt,
+                  finishedAt,
+                  durationMs: finishedAt - startedAt,
+                  outcome: 'stale-dropped',
+                })
+              : prev,
+          );
+          return;
+        }
         const message = err instanceof Error ? err.message : String(err);
         // A failed refresh may be hiding a newer result; nothing on screen is proven current.
         setFreshHistoryThreadId((prev) => (prev === threadId ? null : prev));
@@ -3621,6 +3744,9 @@ export function App() {
     try {
       const state = await api.getState();
       authRef.current = state.auth;
+      authScopeKeyRef.current = state.auth.authenticated
+        ? `${state.auth.region}:${state.auth.user?.id ?? ''}:${state.auth.user?.orgId ?? ''}`
+        : '';
       setAuth(state.auth);
       setController(state.controller);
       controllerStatusRef.current = state.controller?.status ?? null;
@@ -3647,6 +3773,15 @@ export function App() {
       setBootstrapped(true);
     }
   }, [applyHydratedThreadsSnapshot, scheduleThreadsSync, scheduleSchedulesSync]);
+
+  const lastHydratedScopeKeyRef = useRef<string>(threadDraftScope);
+  useEffect(() => {
+    const prevScope = lastHydratedScopeKeyRef.current;
+    lastHydratedScopeKeyRef.current = threadDraftScope;
+    if (prevScope && threadDraftScope && prevScope !== threadDraftScope) {
+      applyHydratedThreadsSnapshot(statusModeRef.current);
+    }
+  }, [threadDraftScope, applyHydratedThreadsSnapshot]);
 
   useEffect(() => {
     void bootstrap();
@@ -3794,8 +3929,13 @@ export function App() {
   useEffect(() => {
     return api.subscribeEvents((event) => {
       if (event.type === 'tab-leadership') {
+        const wasLeader = tabLeadershipRef.current === 'leader';
         setTabLeadership(event.data);
         tabLeadershipRef.current = event.data;
+        if (wasLeader && event.data !== 'leader') {
+          threadsSyncSeqRef.current += 1;
+          setLoadingStatusSwitch(false);
+        }
         if (event.data === 'leader' && authRef.current?.authenticated) {
           if (controllerStatusRef.current === 'online') {
             scheduleThreadsSync('tab:leader', true);
@@ -3832,6 +3972,32 @@ export function App() {
       if (event.type === 'threads-changed') {
         if (authRef.current?.authenticated && controllerStatusRef.current === 'online') {
           scheduleThreadsSync(`hub:${event.data.reason}`, true);
+          if (event.data.reason === 'leader-buffer-overflow') {
+            const curId = activeThreadIdRef.current;
+            if (curId) {
+              const recoveredSnap = api.peekThreadLiveState(curId);
+              liveStreamRevisionRef.current += 1;
+              threadFreshRevisionRef.current += 1;
+              setStreaming(recoveredSnap?.streaming ?? EMPTY_STREAMING);
+              setInTurn(Boolean(recoveredSnap?.inTurn));
+              setLiveModelRetry(
+                recoveredSnap?.modelRetry
+                  ? { threadId: curId, progress: recoveredSnap.modelRetry }
+                  : null,
+              );
+              pendingInteractionsRef.current = recoveredSnap?.pendingInteractions ?? [];
+              setPendingInteractions(recoveredSnap?.pendingInteractions ?? []);
+              if (recoveredSnap?.inputProjection) {
+                applyInputProjection(curId, recoveredSnap.inputProjection);
+              } else {
+                resetInputProjection();
+              }
+              void loadMessagesForThread(curId, 'hub:buffer-overflow', {
+                silent: true,
+                forceReplace: true,
+              });
+            }
+          }
         }
         return;
       }
@@ -3975,13 +4141,78 @@ export function App() {
       if (event.type === 'auth') {
         const prevAuth = authRef.current;
         const next = event.data;
+        const prevCacheScope =
+          prevAuth?.authenticated && prevAuth.user?.id
+            ? `${prevAuth.region}:${prevAuth.user.id}`
+            : '';
+        const nextCacheScope =
+          next.authenticated && next.user?.id ? `${next.region}:${next.user.id}` : '';
+        const nextScope = next.authenticated
+          ? `${next.region}:${next.user?.id ?? ''}:${next.user?.orgId ?? ''}`
+          : '';
+        const authScopeSwitched =
+          prevCacheScope !== '' && nextCacheScope !== '' && prevCacheScope !== nextCacheScope;
         authRef.current = next;
+        authScopeKeyRef.current = nextScope;
         setAuth(next);
-        if (!next.authenticated) {
+        const clearAccountScopedUiState = () => {
+          authSessionGenRef.current += 1;
+          threadsSyncSeqRef.current += 1;
+          liveSyncedStatusesRef.current.clear();
+          cleanSyncedStatusesRef.current.clear();
+          schedulesLiveSyncedRef.current = false;
+          schedulesActiveRunIdRef.current = null;
+          schedulesInFlightRef.current = false;
+          pendingScheduleSyncAllRef.current = false;
+          pendingScheduleSyncDevicesRef.current.clear();
+          if (scheduleSyncTimerRef.current !== null) {
+            window.clearTimeout(scheduleSyncTimerRef.current);
+            scheduleSyncTimerRef.current = null;
+          }
+          setSchedulesLoading(false);
+          deepLinkThreadRef.current = null;
+          setDeepLinkThread(null);
+          setDeepLinkUnavailableId(null);
+          deepLinkInFlightRef.current.clear();
+          deepLinkFailedKeyRef.current.clear();
+          deepLinkCacheCheckedRef.current.clear();
+          pendingSubscribeThreadIdRef.current = null;
+          subscribedThreadIdRef.current = null;
+          threadOpenEpochRef.current += 1;
+          threadFreshRevisionRef.current += 1;
+          activeThreadIdRef.current = null;
+          threadTabsRef.current = {};
+          threadsRef.current = [];
+          setThreads([]);
+          setSchedules([]);
+          setSchedulesSyncedOnce(false);
+          setFailedScheduleRunnerIds(new Set());
+          buddiesRef.current = [];
+          setBuddies([]);
+          runnersRef.current = [];
+          setRunners([]);
+          onlineEpochRef.current += 1;
+          recentPresenceByDeviceRef.current.clear();
+          setRunnersFreshTracked(false);
+          setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+          setThreadTabsByThread({});
+          setActiveThreadId(null);
+          resetOlderMessagesState(false, null);
+          messagesRef.current = [];
+          setMessages([]);
+          setPendingInteractions([]);
+          resetInputProjection();
+          setStreaming(EMPTY_STREAMING);
+          setInTurn(false);
+          setLoadingMessages(false);
+          setLoadingStatusSwitch(false);
+        };
+        if (!next.authenticated || authScopeSwitched) {
           diagnosticsReporter.clearPendingQueue();
           lastControllerIssueSigRef.current = null;
           setLogs([]);
           setSyncDiag(INITIAL_SYNC_DIAGNOSTICS);
+          clearAccountScopedUiState();
         }
         if (next.authenticated) {
           const controllerOnline = controllerStatusRef.current === 'online';
@@ -4005,43 +4236,6 @@ export function App() {
           ) {
             scheduleSchedulesSync(true);
           }
-        } else {
-          liveSyncedStatusesRef.current.clear();
-          cleanSyncedStatusesRef.current.clear();
-          schedulesLiveSyncedRef.current = false;
-          deepLinkThreadRef.current = null;
-          setDeepLinkThread(null);
-          setDeepLinkUnavailableId(null);
-          deepLinkInFlightRef.current.clear();
-          deepLinkFailedKeyRef.current.clear();
-          deepLinkCacheCheckedRef.current.clear();
-          pendingSubscribeThreadIdRef.current = null;
-          subscribedThreadIdRef.current = null;
-          threadOpenEpochRef.current += 1;
-          threadFreshRevisionRef.current += 1;
-          activeThreadIdRef.current = null;
-          threadTabsRef.current = {};
-          setThreads([]);
-          setSchedules([]);
-          setSchedulesSyncedOnce(false);
-          setFailedScheduleRunnerIds(new Set());
-          setBuddies([]);
-          setRunners([]);
-          onlineEpochRef.current += 1;
-          recentPresenceByDeviceRef.current.clear();
-          setRunnersFreshTracked(false);
-          setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
-          setThreadTabsByThread({});
-          setActiveThreadId(null);
-          resetOlderMessagesState(false, null);
-          messagesRef.current = [];
-          setMessages([]);
-          setPendingInteractions([]);
-          resetInputProjection();
-          setStreaming(EMPTY_STREAMING);
-          setInTurn(false);
-          setLoadingMessages(false);
-          setLoadingStatusSwitch(false);
         }
         return;
       }
@@ -4083,9 +4277,12 @@ export function App() {
           heartbeatBackoffRef.current = createHeartbeatBackoffState();
           scheduleThreadsSync('status:online', true);
           scheduleSchedulesSync(true);
-          if (needsThreadResubscribeRef.current) {
+          const curId = activeThreadIdRef.current;
+          if (
+            needsThreadResubscribeRef.current ||
+            (curId && pendingSubscribeThreadIdRef.current === curId)
+          ) {
             needsThreadResubscribeRef.current = false;
-            const curId = activeThreadIdRef.current;
             if (curId) {
               void subscribeActiveThread(curId);
               void loadMessagesForThread(curId, 'status:resubscribe', { silent: true });
@@ -6698,12 +6895,33 @@ export function App() {
     [leaveActiveThread, updatePendingCreations],
   );
 
-  const handleThreadCreated = async (res: { threadId: string; executorId: string; sessionId: string }) => {
+  const handleThreadCreated = async (
+    res: { threadId: string; executorId: string; sessionId: string },
+    originAuthScope?: string,
+    originAuthSessionGen?: number,
+  ) => {
+    const startAuthScope = originAuthScope ?? authScopeKeyRef.current;
+    const startAuthSessionGen = originAuthSessionGen ?? authSessionGenRef.current;
+    if (
+      authSessionGenRef.current !== startAuthSessionGen ||
+      authScopeKeyRef.current !== startAuthScope ||
+      !authRef.current?.authenticated
+    ) {
+      return;
+    }
     setStatusMode('active');
     const syncOnlineEpoch = onlineEpochRef.current;
     const syncPresenceEpoch = presenceEpochRef.current;
     const refreshed = await api.listThreads('active', 80).catch(() => null);
-    if (refreshed) {
+    if (
+      refreshed?.cancelledByScopeReset ||
+      authSessionGenRef.current !== startAuthSessionGen ||
+      authScopeKeyRef.current !== startAuthScope ||
+      !authRef.current?.authenticated
+    ) {
+      return;
+    }
+    if (refreshed && !refreshed.cancelled) {
       setThreads(refreshed.threads);
       if (onlineEpochRef.current === syncOnlineEpoch) {
         const reconciledRunners = reconcileRunnersWithNewerPresence(
@@ -7247,12 +7465,21 @@ export function App() {
 
   const executeForkThread = useCallback(
     async (thread: UnifiedThread, messageClientId?: string, draftText?: string) => {
+      const startAuthScope = authScopeKeyRef.current;
+      const startAuthSessionGen = authSessionGenRef.current;
       if (messageClientId) setForkingMessageClientId(messageClientId);
       try {
         const result = await api.forkThread(
           thread.id,
           messageClientId ? { messageClientId } : undefined,
         );
+        if (
+          authSessionGenRef.current !== startAuthSessionGen ||
+          authScopeKeyRef.current !== startAuthScope ||
+          !authRef.current?.authenticated
+        ) {
+          return;
+        }
         if (draftText && draftText.trim() && threadDraftScope) {
           threadDraftSync.updateDraft(
             threadDraftScope,
@@ -7261,7 +7488,14 @@ export function App() {
             { immediatePersist: true },
           );
         }
-        await handleThreadCreated(result);
+        await handleThreadCreated(result, startAuthScope, startAuthSessionGen);
+        if (
+          authSessionGenRef.current !== startAuthSessionGen ||
+          authScopeKeyRef.current !== startAuthScope ||
+          !authRef.current?.authenticated
+        ) {
+          return;
+        }
         showToast(t('messageActionBar.forkSuccess'));
       } finally {
         setForkingMessageClientId((cur) => (cur === messageClientId ? null : cur));
@@ -7678,6 +7912,15 @@ export function App() {
           liveSyncedStatusesRef.current.clear();
           cleanSyncedStatusesRef.current.clear();
           schedulesLiveSyncedRef.current = false;
+          schedulesActiveRunIdRef.current = null;
+          schedulesInFlightRef.current = false;
+          pendingScheduleSyncAllRef.current = false;
+          pendingScheduleSyncDevicesRef.current.clear();
+          if (scheduleSyncTimerRef.current !== null) {
+            window.clearTimeout(scheduleSyncTimerRef.current);
+            scheduleSyncTimerRef.current = null;
+          }
+          setSchedulesLoading(false);
           setSchedulesSyncedOnce(false);
           const state = await api.setRegion(next, opts);
           authRef.current = state.auth;

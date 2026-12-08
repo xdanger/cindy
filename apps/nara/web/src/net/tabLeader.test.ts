@@ -1487,4 +1487,63 @@ describe('TabConnectionLeader', () => {
       Object.defineProperty(navigator, 'locks', { configurable: true, value: origLocks });
     }
   });
+
+  it('triggers cooperative upgrade handoff on demand via requestUpgradeHandoff', async () => {
+    vi.useFakeTimers();
+    const origLocks = navigator.locks;
+    let now = 1_796_200_500_000;
+    const lockName = 'nara_test_req_handoff_lock';
+    const storageKey = 'nara_test_req_handoff_lease';
+    const channelName = 'nara_test_req_handoff_chan';
+    let allowYield = false;
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: createFakeLockManager(),
+    });
+    try {
+      const tabOld = new TabConnectionLeader({
+        tabId: 'handoff-old',
+        buildVersion: 'aaaaaaaaaa-1796200000000',
+        runtimeVersion: 'rt-old',
+        lockName,
+        storageKey,
+        channelName,
+        useWebLocks: true,
+        now: () => now,
+        beforeUpgradeYield: () => allowYield,
+      });
+      const tabNew = new TabConnectionLeader({
+        tabId: 'handoff-new',
+        buildVersion: 'bbbbbbbbbb-1796200100000',
+        runtimeVersion: 'rt-new',
+        lockName,
+        storageKey,
+        channelName,
+        useWebLocks: true,
+        now: () => now,
+      });
+
+      tabOld.start();
+      expect(await tabOld.waitForInitialElection()).toBe('leader');
+
+      tabNew.start();
+      expect(await tabNew.waitForInitialElection()).toBe('standby');
+      await vi.advanceTimersByTimeAsync(1_200);
+      expect(tabOld.getState()).toBe('leader');
+
+      allowYield = true;
+      now += 25_000;
+      await vi.advanceTimersByTimeAsync(1_200);
+      tabNew.requestUpgradeHandoff();
+      await vi.advanceTimersByTimeAsync(1_200);
+      expect(tabNew.getState()).toBe('leader');
+      expect(tabOld.getState()).toBe('standby');
+
+      tabNew.dispose();
+      tabOld.dispose();
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: origLocks });
+    }
+  });
 });

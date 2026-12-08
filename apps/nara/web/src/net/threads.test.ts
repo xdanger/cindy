@@ -3039,4 +3039,258 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
     expect(devAPlainCall?.[2]).toEqual([80, 'active', { includePinned: true }]);
     expect(devBScopedForcedCall?.[2]).toEqual([80, 'active', { includePinned: true, fresh: true }]);
   });
+
+  it('cancels in-flight syncs on leader demotion without emitting LINK_NOT_OPEN, poisoning backoff, or wiping caches', async () => {
+    const devA: RunnerDevice = {
+      deviceId: 'dev-a',
+      name: 'Mac Studio',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      platform: 'darwin',
+      appVersion: '0.1.167',
+      lastSeenAt: 1000,
+    };
+    let now = 50_000;
+    let rejectEnsureLink: ((err: Error) => void) | null = null;
+    let rejectListDevices: ((err: Error) => void) | null = null;
+    let mode: 'ok' | 'hang-link' | 'hang-list' = 'ok';
+
+    const listDevicesMock = vi.fn(async () => {
+      if (mode === 'hang-list') {
+        return new Promise<RunnerDevice[]>((_resolve, reject) => {
+          rejectListDevices = reject;
+        });
+      }
+      return [devA];
+    });
+    const ensureLinkMock = vi.fn(async () => {
+      if (mode === 'hang-link') {
+        return new Promise<void>((_resolve, reject) => {
+          rejectEnsureLink = reject;
+        });
+      }
+    });
+    const invokeMock = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') {
+        return [{ id: 'sess-1', title: 'Initial Thread', updatedAt: now, createdAt: now - 1000 }];
+      }
+      return [];
+    });
+
+    const controller: ThreadControllerPort = {
+      listDevices: listDevicesMock,
+      ensureLink: ensureLinkMock,
+      subscribe: vi.fn(async () => undefined),
+      invoke: invokeMock,
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const initial = await agg.syncAllDetailed({ status: 'active' });
+    expect(initial.response.threads).toHaveLength(1);
+    expect(initial.response.errors).toEqual([]);
+
+    mode = 'hang-link';
+    const demotedSync = agg.syncAllDetailed({ status: 'active', force: true });
+    await vi.waitFor(() => {
+      expect(rejectEnsureLink).not.toBeNull();
+    });
+    agg.cancelInFlightSyncs();
+    rejectEnsureLink!(
+      Object.assign(new Error('Control link attempt superseded or closed'), { code: 'LINK_NOT_OPEN' }),
+    );
+    const demotedResult = await demotedSync;
+    expect(demotedResult.hasAuthoritativeUpdate).toBe(false);
+    expect(demotedResult.authoritativeRunnerIds).toEqual([]);
+    expect(demotedResult.response.cancelled).toBe(true);
+    expect(demotedResult.response.runnersUnresolved).toBe(true);
+    expect(demotedResult.response.errors).toEqual([]);
+    expect(demotedResult.response.unhealthyRunners).toEqual([]);
+    expect(demotedResult.response.threads.map((t) => t.sessionId)).toEqual(['sess-1']);
+    expect(demotedResult.response.runners.map((r) => r.deviceId)).toEqual(['dev-a']);
+
+    mode = 'ok';
+    now += 1_000;
+    invokeMock.mockClear();
+    const afterRePromotion = await agg.syncAllDetailed({ status: 'active' });
+    expect(afterRePromotion.response.cancelled).toBeUndefined();
+    expect(afterRePromotion.response.errors).toEqual([]);
+    expect(invokeMock).toHaveBeenCalledWith(
+      'dev-a',
+      'local-db:sessions:list',
+      [80, 'active', { includePinned: true }],
+    );
+
+    mode = 'hang-list';
+    const listDemotedSync = agg.syncAllDetailed({ status: 'active', force: true });
+    await vi.waitFor(() => {
+      expect(rejectListDevices).not.toBeNull();
+    });
+    agg.cancelInFlightSyncs();
+    const listDemotedResult = await listDemotedSync;
+    expect(listDemotedResult.response.cancelled).toBe(true);
+    expect(listDemotedResult.response.runnersUnresolved).toBe(true);
+    expect(listDemotedResult.response.errors).toEqual([]);
+    expect(listDemotedResult.response.threads.map((t) => t.sessionId)).toEqual(['sess-1']);
+    rejectListDevices!(Object.assign(new Error('Controller stopped'), { code: 'CONTROLLER_NOT_STARTED' }));
+    await Promise.resolve();
+  });
+
+  it('returns an empty cancelled response after clear() even if another account hydrates before the old sync settles', async () => {
+    const devA: RunnerDevice = {
+      deviceId: 'dev-a',
+      name: 'Account A Mac',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      platform: 'darwin',
+      appVersion: '0.1.167',
+      lastSeenAt: 1000,
+    };
+    const devB: RunnerDevice = {
+      deviceId: 'dev-b',
+      name: 'Account B Mac',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      platform: 'darwin',
+      appVersion: '0.1.167',
+      lastSeenAt: 2000,
+    };
+    let resolveListA: ((runners: RunnerDevice[]) => void) | null = null;
+    let listCall = 0;
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => {
+        listCall += 1;
+        if (listCall === 1) {
+          return new Promise<RunnerDevice[]>((resolve) => {
+            resolveListA = resolve;
+          });
+        }
+        return [devB];
+      }),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'local-db:sessions:list') {
+          return [{ id: 'sess-b', title: 'Account B Secret', updatedAt: 5000, createdAt: 4000 }];
+        }
+        if (channel === 'local-db:bots:list') {
+          return [{ id: 'bot-b', name: 'Buddy B', canonicalSessionId: 'sess-b', sessionIds: ['sess-b'] }];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => 10_000);
+    const accountASync = agg.syncAllDetailed({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(resolveListA).not.toBeNull();
+    });
+
+    agg.clear();
+    const accountBSync = await agg.syncAllDetailed({ status: 'active' });
+    expect(accountBSync.response.threads.map((t) => t.sessionId)).toEqual(['sess-b']);
+    expect(accountBSync.response.runners.map((r) => r.deviceId)).toEqual(['dev-b']);
+    expect(accountBSync.response.buddies.map((b) => b.botId)).toEqual(['bot-b']);
+
+    resolveListA!([devA]);
+    const staleAccountAResult = await accountASync;
+    expect(staleAccountAResult.response.cancelled).toBe(true);
+    expect(staleAccountAResult.response.cancelledByScopeReset).toBe(true);
+    expect(staleAccountAResult.response.runnersUnresolved).toBe(true);
+    expect(staleAccountAResult.response.threads).toEqual([]);
+    expect(staleAccountAResult.response.buddies).toEqual([]);
+    expect(staleAccountAResult.response.runners).toEqual([]);
+    expect(staleAccountAResult.response.errors).toEqual([]);
+  });
+
+  it('does not mark runner metadata fresh when cancelled during Buddy session hydration', async () => {
+    const devA: RunnerDevice = {
+      deviceId: 'dev-a',
+      name: 'Mac A',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      platform: 'darwin',
+      appVersion: '0.1.167',
+      lastSeenAt: 1000,
+    };
+    let now = 10_000;
+    let resolveBuddyGetMany: ((rows: unknown[]) => void) | null = null;
+    let firstGetMany = true;
+    const invokeMock = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') {
+        return [{ id: 'sess-1', title: 'Ordinary Task', updatedAt: 5000, createdAt: 4000 }];
+      }
+      if (channel === 'local-db:bots:list') {
+        return [
+          {
+            id: 'bot-1',
+            name: 'Buddy One',
+            canonicalSessionId: 'buddy-sess-1',
+            sessionIds: ['buddy-sess-1'],
+          },
+        ];
+      }
+      if (channel === 'local-db:sessions:get-many') {
+        if (firstGetMany) {
+          firstGetMany = false;
+          return new Promise<unknown[]>((resolve) => {
+            resolveBuddyGetMany = resolve;
+          });
+        }
+        return [
+          {
+            id: 'buddy-sess-1',
+            title: 'Buddy Chat',
+            source: 'bot',
+            updatedAt: 6000,
+            createdAt: 4000,
+          },
+        ];
+      }
+      return [];
+    });
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => [devA]),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: invokeMock,
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => now);
+    const cancelledSync = agg.syncAllDetailed({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(resolveBuddyGetMany).not.toBeNull();
+    });
+
+    agg.cancelInFlightSyncs();
+    const cancelledRes = await cancelledSync;
+    expect(cancelledRes.response.cancelled).toBe(true);
+    expect(cancelledRes.response.cancelledByScopeReset).toBeUndefined();
+    expect(cancelledRes.response.buddies).toEqual([]);
+
+    resolveBuddyGetMany!([
+      {
+        id: 'buddy-sess-1',
+        title: 'Buddy Chat',
+        source: 'bot',
+        updatedAt: 6000,
+        createdAt: 4000,
+      },
+    ]);
+    await Promise.resolve();
+
+    now += 1_000;
+    invokeMock.mockClear();
+    const followUp = await agg.syncAllDetailed({ status: 'active' });
+    expect(followUp.response.cancelled).toBeUndefined();
+    expect(
+      invokeMock.mock.calls.some(([, channel]) => channel === 'local-db:bots:list'),
+    ).toBe(true);
+    expect(followUp.response.buddies.map((b) => b.botId)).toEqual(['bot-1']);
+  });
 });

@@ -1098,4 +1098,89 @@ describe('CoalescedSyncScheduler & SyncDiagnostics', () => {
     scheduler.dispose();
     busyScheduler.dispose();
   });
+
+  it('treats cancelled thread sync responses as not clean', () => {
+    expect(
+      isCleanThreadsSyncResult({
+        authoritative: true,
+        directoryComplete: true,
+        cancelled: true,
+        runners: [],
+        errors: [],
+        unhealthyRunners: [],
+      }),
+    ).toBe(false);
+  });
+
+  it('does not mark threads as loaded when a sync finishes as stale-dropped', () => {
+    let diag = pushSyncRun(INITIAL_SYNC_DIAGNOSTICS, {
+      id: 1,
+      target: 'threads',
+      reason: 'status:online',
+      startedAt: 1000,
+      finishedAt: null,
+      durationMs: null,
+      outcome: 'running',
+    });
+    expect(diag.inFlightThreads).toBe(true);
+
+    diag = pushSyncRun(diag, {
+      id: 1,
+      target: 'threads',
+      reason: 'status:online',
+      startedAt: 1000,
+      finishedAt: 1200,
+      durationMs: 200,
+      outcome: 'stale-dropped',
+      threadCount: 0,
+      runnerCount: 0,
+      onlineRunnerCount: 0,
+    });
+    expect(diag.inFlightThreads).toBe(false);
+    expect(diag.lastThreadsSyncAt).toBeNull();
+    expect(diag.lastThreadsDurationMs).toBeNull();
+    expect(diag.staleDroppedCount).toBe(1);
+    expect(diag.runs[0]?.outcome).toBe('stale-dropped');
+
+    diag = pushSyncRun(diag, {
+      id: 2,
+      target: 'threads',
+      reason: 'status:online',
+      startedAt: 1300,
+      finishedAt: 1550,
+      durationMs: 250,
+      outcome: 'ok',
+      threadCount: 3,
+      runnerCount: 1,
+      onlineRunnerCount: 1,
+    });
+    expect(diag.lastThreadsSyncAt).toBe(1550);
+    expect(diag.lastThreadsDurationMs).toBe(250);
+    expect(diag.lastThreadsReason).toBe('status:online');
+
+    diag = pushSyncRun(diag, {
+      id: 3,
+      target: 'threads',
+      reason: 'heartbeat:30s',
+      startedAt: 2000,
+      finishedAt: null,
+      durationMs: null,
+      outcome: 'running',
+    });
+    expect(diag.lastThreadsReason).toBe('status:online');
+
+    diag = pushSyncRun(diag, {
+      id: 3,
+      target: 'threads',
+      reason: 'heartbeat:30s',
+      startedAt: 2000,
+      finishedAt: 2090,
+      durationMs: 90,
+      outcome: 'stale-dropped',
+    });
+    expect(diag.lastThreadsSyncAt).toBe(1550);
+    expect(diag.lastThreadsDurationMs).toBe(250);
+    expect(diag.lastThreadsReason).toBe('status:online');
+    expect(diag.staleDroppedCount).toBe(2);
+  });
 });

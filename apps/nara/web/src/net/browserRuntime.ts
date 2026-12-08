@@ -965,12 +965,45 @@ export class BrowserNaraRuntime {
   private activeScopeModelNameGens: { scope: string; gens: ModelNameInvalidationGenerations } | null =
     null;
   private scopeGeneration = 0;
+  private leadershipTerm = 0;
   private hydrationPromise: Promise<void> | null = null;
   private readonly hydratedStatuses = new Set<ThreadsSnapshotStatus>();
   private cachedRunners: RunnerDevice[] = [];
+  private cachedRunnersVersion = 0;
+  private cachedRunnersReplaceSeq = 0;
+  private readonly cachedRunnersReplaceSeqByLeader = new Map<string, number>();
+  private readonly pendingRunnerPatches = new Map<
+    string,
+    Map<
+      string,
+      {
+        snapshot?: { seq: number; runner: RunnerDevice };
+        presence?: { seq: number; online: boolean; remoteControlEnabled?: boolean; busy?: boolean };
+        linkClosedSeq?: number;
+        renamed?: { seq: number; name: string };
+        removedSeq?: number;
+      }
+    >
+  >();
   private mirroredAppState: AppStateResponse | null = null;
+  private mirroredAppStateLeaderTabId: string | null = null;
   private readonly mirroredDeviceConfigs = new Map<string, DeviceConfigSnapshot>();
   private mirroredPendingCreations: Record<string, PendingThreadCreation> = {};
+  private pendingCreationsVersion = 0;
+  private pendingCreationsSnapshotSeq = 0;
+  private readonly pendingCreationsSnapshotSeqByLeader = new Map<string, number>();
+  private readonly pendingCreationOps = new Map<
+    string,
+    Map<string, { seq: number; entry: PendingThreadCreation | null }>
+  >();
+  private activeFullSyncCount = 0;
+  private scopeMismatchSyncInFlight: Promise<AppStateResponse | null> | null = null;
+  private pendingLeaderSyncTabId: string | null = null;
+  private deferredLeaderConfirm: { leaderTabId: string; overflowed: boolean } | null = null;
+  private overflowRecoveryLeaderTabId: string | null = null;
+  private overflowRecoveryRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private overflowRecoveryRetryAttempt = 0;
+  private overflowRecoverySyncInFlight = false;
   private readonly leaderConfigRetainers = new Map<string, () => void>();
   private readonly inFlightThreadSubscribes = new Map<string, Promise<void>>();
   private readonly answerPluginCalls = new Map<string, Promise<AnswerPluginCallOutcome>>();
@@ -1100,6 +1133,14 @@ export class BrowserNaraRuntime {
     scope: string | null;
     issue: AppStateResponse['controller']['issue'];
   } | null = null;
+  private remoteControllerSeq = 0;
+  private latestRemoteController: {
+    seq: number;
+    leaderTabId: string | null;
+    authInvalidationGen: number;
+    scope: string | null;
+    controller: AppStateResponse['controller'];
+  } | null = null;
 
   constructor(opts: BrowserNaraRuntimeOptions = {}) {
     this.tabLeader =
@@ -1142,9 +1183,46 @@ export class BrowserNaraRuntime {
       leader: this.tabLeader,
       channelName: opts.hubChannelName,
       handleRpc: (method, args, ctx) => this.handleHubRpc(method, args, ctx),
-      onRemoteEvent: (event) => this.handleRemoteHubEvent(event),
-      onLeaderReady: () => {
-        void this.syncFromLeader('leader-ready');
+      onRemoteEvent: (event, meta) => this.handleRemoteHubEvent(event, meta),
+      onLeaderReady: (leaderTabId) => {
+        void this.syncFromLeader('leader-ready', leaderTabId);
+      },
+      onLeaderConfirmed: (leaderTabId, info) => {
+        if (!this.isFollowerProxy()) return;
+        const overflowed = info?.bufferOverflowed === true;
+        const replacementConfirmed = info?.replacementConfirmed === true;
+        if (overflowed) {
+          this.overflowRecoveryLeaderTabId = leaderTabId;
+          this.clearOverflowRecoveryRetry(true);
+          this.threadMessagesMemCache.clear();
+          this.speculativeThreadKeys.clear();
+          this.localTranscriptReadEpoch += 1;
+        } else if (
+          this.overflowRecoveryLeaderTabId !== null &&
+          this.overflowRecoveryLeaderTabId !== leaderTabId
+        ) {
+          this.overflowRecoveryLeaderTabId = null;
+          this.clearOverflowRecoveryRetry(true);
+        }
+        const needsSync =
+          overflowed || replacementConfirmed || this.pendingLeaderSyncTabId === leaderTabId;
+        if (!this.hasCompletedInitialBootstrap) {
+          if (needsSync) {
+            const prevSame = this.deferredLeaderConfirm?.leaderTabId === leaderTabId;
+            this.deferredLeaderConfirm = {
+              leaderTabId,
+              overflowed: overflowed || (prevSame && this.deferredLeaderConfirm!.overflowed),
+            };
+          }
+          return;
+        }
+        if (overflowed) {
+          this.pendingLeaderSyncTabId = null;
+          void this.runOverflowRecoverySync(leaderTabId);
+        } else if (needsSync) {
+          this.pendingLeaderSyncTabId = null;
+          void this.syncFromLeader('leader-elected', leaderTabId);
+        }
       },
       onThreadSubscriptionDiff: ({ added, removed }) => {
         if (!this.auth.getState().authenticated) return;
@@ -1181,6 +1259,7 @@ export class BrowserNaraRuntime {
         if (!this.auth.getState().authenticated) return;
         this.controller.notifyForegroundResume?.();
       },
+      getAccountScope: () => this.activeScope ?? this.getCurrentScope(),
     });
 
     // Purge any stale pre-logout project filters and cached model names left behind if an older
@@ -1215,7 +1294,12 @@ export class BrowserNaraRuntime {
         this.activeScope = null;
         this.hydrationPromise = null;
         this.mirroredAppState = null;
+        this.mirroredAppStateLeaderTabId = null;
         this.latestRemoteIssue = null;
+        this.latestRemoteController = null;
+        this.tabHub.clearAccountScopedSubscriptions({ markBoundary: Boolean(currentScope) });
+        this.releaseAllLeaderConfigRetainers();
+        this.inFlightListThreads.clear();
         this.aggregator.clear();
         this.clearMemoryCaches();
         void this.controller.stop();
@@ -1297,6 +1381,13 @@ export class BrowserNaraRuntime {
     }
 
     this.tabLeader.onChange((leadership) => {
+      this.leadershipTerm += 1;
+      if (leadership === 'leader') {
+        this.pendingLeaderSyncTabId = null;
+        this.deferredLeaderConfirm = null;
+        this.overflowRecoveryLeaderTabId = null;
+        this.clearOverflowRecoveryRetry(true);
+      }
       if (this.hasCompletedInitialBootstrap && leadership === 'leader') {
         // Replace stale leader-mirrored `online` status with our real local controller status
         // before announcing promotion, so UI subscribers wait for `status:online` instead of
@@ -1307,10 +1398,11 @@ export class BrowserNaraRuntime {
       if (leadership !== 'leader') {
         this.clearBackgroundAuthRetry(true);
         this.confirmedThreadSubscriptions.clear();
+        this.inFlightThreadSubscribes.clear();
         this.releaseAllLeaderConfigRetainers();
+        this.inFlightListThreads.clear();
+        this.aggregator.cancelInFlightSyncs();
         draftCloudSocket.setSession(null);
-        // Same-account demotion: keep already-fetched media preview blob URLs valid in this tab's UI
-        // (sign-out / region switch / dispose still call `stop()` without `preserveMediaCache`).
         void this.controller.stop({ preserveMediaCache: true });
         return;
       }
@@ -1327,12 +1419,24 @@ export class BrowserNaraRuntime {
         }
       }
       this.mirroredAppState = null;
+      this.mirroredAppStateLeaderTabId = null;
       this.latestRemoteIssue = null;
+      this.latestRemoteController = null;
       const nextScope = state.authenticated ? resolveAuthCacheScope(state) : null;
       if (state.authenticated) {
         // Activate the scope synchronously BEFORE publishing `auth` so synchronous listeners
         // handling the new account can never acquire the previous account's cached media.
         if (nextScope && (nextScope !== this.activeScope || nextScope !== this.activeMediaScope)) {
+          if (
+            this.activeScope &&
+            this.activeScope !== nextScope &&
+            this.tabLeader.getState() === 'leader'
+          ) {
+            this.confirmedThreadSubscriptions.clear();
+            this.releaseAllLeaderConfigRetainers();
+            this.controller.clearLogs();
+            void this.controller.stop();
+          }
           void this.activateScope(nextScope);
         }
       } else if (!this.auth.hasPersistedSession()) {
@@ -1360,13 +1464,15 @@ export class BrowserNaraRuntime {
         const definitiveLogout = !this.auth.hasPersistedSession();
         this.confirmedThreadSubscriptions.clear();
         this.releaseAllLeaderConfigRetainers();
-        void this.controller.stop();
+        this.inFlightListThreads.clear();
         if (definitiveLogout) {
           this.scopeGeneration += 1;
           this.activeScope = null;
           this.hydrationPromise = null;
+          this.tabHub.clearAccountScopedSubscriptions({ markBoundary: Boolean(prevScope) });
           this.aggregator.clear();
           this.clearMemoryCaches();
+          void this.controller.stop();
           draftCloudSocket.disconnect();
           if (prevScope) {
             threadDraftSync.clearScope(prevScope);
@@ -1377,6 +1483,9 @@ export class BrowserNaraRuntime {
             clearThreadPrStatusCache();
             void this.localCache.clearScope(prevScope);
           }
+        } else {
+          this.aggregator.cancelInFlightSyncs();
+          void this.controller.stop();
         }
       }
       this.syncDraftCloudSocket();
@@ -1573,7 +1682,10 @@ export class BrowserNaraRuntime {
     if (!opts?.force && this.confirmedThreadSubscriptions.has(threadId)) {
       return Promise.resolve();
     }
-    const existing = this.inFlightThreadSubscribes.get(threadId);
+    const startGen = this.scopeGeneration;
+    const startTerm = this.leadershipTerm;
+    const inflightKey = `${startTerm}:${startGen}:${threadId}`;
+    const existing = this.inFlightThreadSubscribes.get(inflightKey);
     if (existing) return existing;
     const parsed = parseThreadKey(threadId);
     if (!parsed) return Promise.reject(new Error('Invalid thread id'));
@@ -1583,16 +1695,21 @@ export class BrowserNaraRuntime {
         force: true,
       })
       .then(() => {
-        if (this.tabLeader.getState() === 'leader' && this.tabHub.isThreadSubscribed(threadId)) {
+        if (
+          this.leadershipTerm === startTerm &&
+          this.scopeGeneration === startGen &&
+          this.tabLeader.getState() === 'leader' &&
+          this.tabHub.isThreadSubscribed(threadId)
+        ) {
           this.confirmedThreadSubscriptions.add(threadId);
         }
       })
       .finally(() => {
-        if (this.inFlightThreadSubscribes.get(threadId) === work) {
-          this.inFlightThreadSubscribes.delete(threadId);
+        if (this.inFlightThreadSubscribes.get(inflightKey) === work) {
+          this.inFlightThreadSubscribes.delete(inflightKey);
         }
       });
-    this.inFlightThreadSubscribes.set(threadId, work);
+    this.inFlightThreadSubscribes.set(inflightKey, work);
     return work;
   }
 
@@ -1651,7 +1768,9 @@ export class BrowserNaraRuntime {
         }
         if (this.tabLeader.getState() !== 'leader') return;
         this.mirroredAppState = null;
+        this.mirroredAppStateLeaderTabId = null;
         this.latestRemoteIssue = null;
+        this.latestRemoteController = null;
         if (this.auth.getState().authenticated) {
           const scope = this.getCurrentScope();
           if (scope && (scope !== this.activeScope || scope !== this.activeMediaScope)) {
@@ -1743,25 +1862,40 @@ export class BrowserNaraRuntime {
       signal?: AbortSignal;
       onProgress?: (loadedBytes: number, totalBytes: number) => void;
       retryOnFailover?: boolean;
+      shouldRetry?: () => boolean;
       onAttempt?: (provenance: SyncProvenance) => void;
+      onLeaderId?: (leaderTabId: string | null) => void;
     },
   ): Promise<T> {
     const runLocal = async (): Promise<T> => {
       if (this.promotionPromise) await this.promotionPromise;
+      if (opts?.shouldRetry && !opts.shouldRetry()) {
+        throw Object.assign(new Error('Tab leader changed while request was in flight'), {
+          code: 'LEADER_CHANGED',
+          uncertainDelivery: false,
+        });
+      }
+      if (opts?.retryOnFailover && this.isFollowerProxy()) {
+        throw Object.assign(new Error('Tab leader changed while request was in flight'), {
+          code: 'LEADER_CHANGED',
+          uncertainDelivery: false,
+        });
+      }
       opts?.onAttempt?.({ tabRole: 'leader' });
       return this.runTrackedLeaderOp(localFn);
     };
     const runProxy = (): Promise<T> => {
-      if (!opts?.onAttempt) {
+      if (!opts?.onAttempt && !opts?.onLeaderId) {
         return this.tabHub.callRpc<T>(method, args, opts);
       }
-      opts.onAttempt({
+      opts.onAttempt?.({
         tabRole: 'standby',
         leaderBuildVersion: this.tabLeader.getLeaderBuildVersion() ?? 'unknown',
       });
       return this.tabHub.callRpc<T>(method, args, {
         ...opts,
-        onLeaderResolved: ({ leaderBuildVersion }) => {
+        onLeaderResolved: ({ leaderTabId, leaderBuildVersion }) => {
+          opts.onLeaderId?.(leaderTabId);
           opts.onAttempt?.({
             tabRole: 'standby',
             leaderBuildVersion: leaderBuildVersion ?? 'unknown',
@@ -1769,60 +1903,177 @@ export class BrowserNaraRuntime {
         },
       });
     };
+    const runLocalOrFailover = async (): Promise<T> => {
+      try {
+        return await runLocal();
+      } catch (localErr) {
+        const localCode =
+          localErr && typeof localErr === 'object'
+            ? (localErr as { code?: unknown }).code
+            : undefined;
+        const preDispatch =
+          localErr && typeof localErr === 'object'
+            ? (localErr as { uncertainDelivery?: unknown }).uncertainDelivery === false
+            : false;
+        if (
+          opts?.retryOnFailover &&
+          localCode === 'LEADER_CHANGED' &&
+          preDispatch &&
+          this.isFollowerProxy() &&
+          (!opts?.shouldRetry || opts.shouldRetry())
+        ) {
+          const nextRole = await this.tabHub
+            .waitForLeader(undefined, { excludeLeaderTabId: this.tabLeader.tabId })
+            .catch(() => null);
+          if (opts?.shouldRetry && !opts.shouldRetry()) {
+            throw localErr;
+          }
+          if (nextRole === 'leader') {
+            return runLocal();
+          }
+          if (nextRole === 'follower') {
+            return runProxy();
+          }
+        }
+        throw localErr;
+      }
+    };
     if (this.tabLeader.isLegacyLeader()) {
       // A pre-update tab without TabSyncHub took over at runtime; reclaim leadership so
       // this hub-capable tab serves requests cleanly while the legacy tab yields into standby.
       const nextState = await this.tabLeader.claimFromLegacy().catch(() => this.tabLeader.getState());
       if (nextState === 'leader') {
-        return runLocal();
+        return runLocalOrFailover();
       }
     }
     if (!this.isFollowerProxy()) {
-      return runLocal();
+      return runLocalOrFailover();
     }
     try {
       return await runProxy();
     } catch (err) {
       const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
       if (code === 'PROMOTED_TO_LEADER') {
-        return runLocal();
+        if (opts?.shouldRetry && !opts.shouldRetry()) {
+          throw err;
+        }
+        return runLocalOrFailover();
       }
       if (
         code === 'LEADER_CHANGED_BEFORE_DISPATCH' ||
         (code === 'LEADER_CHANGED' && opts?.retryOnFailover)
       ) {
-        const role = await this.tabHub.waitForLeader().catch(() => null);
+        if (opts?.shouldRetry && !opts.shouldRetry()) {
+          throw err;
+        }
+        const attemptedLeaderTabId =
+          err &&
+          typeof err === 'object' &&
+          typeof (err as { attemptedLeaderTabId?: unknown }).attemptedLeaderTabId === 'string'
+            ? (err as { attemptedLeaderTabId: string }).attemptedLeaderTabId
+            : null;
+        const attemptedLeaderTerm =
+          err &&
+          typeof err === 'object' &&
+          typeof (err as { attemptedLeaderTerm?: unknown }).attemptedLeaderTerm === 'number'
+            ? (err as { attemptedLeaderTerm: number }).attemptedLeaderTerm
+            : undefined;
+        const attemptedElectionSeq =
+          err &&
+          typeof err === 'object' &&
+          typeof (err as { attemptedElectionSeq?: unknown }).attemptedElectionSeq === 'number'
+            ? (err as { attemptedElectionSeq: number }).attemptedElectionSeq
+            : undefined;
+        const role = await this.tabHub
+          .waitForLeader(
+            undefined,
+            attemptedLeaderTabId
+              ? {
+                  excludeLeaderTabId: attemptedLeaderTabId,
+                  ...(attemptedLeaderTerm !== undefined
+                    ? { excludeLeaderTerm: attemptedLeaderTerm }
+                    : {}),
+                  ...(attemptedElectionSeq !== undefined
+                    ? { excludeElectionSeq: attemptedElectionSeq }
+                    : {}),
+                }
+              : undefined,
+          )
+          .catch(() => null);
+        if (opts?.shouldRetry && !opts.shouldRetry()) {
+          throw err;
+        }
         if (role === 'leader') {
-          return runLocal();
+          return runLocalOrFailover();
         }
         if (role === 'follower') {
           return runProxy();
         }
       }
+      if (code === 'ACCOUNT_SCOPE_CHANGED') {
+        this.triggerScopeMismatchSync();
+      }
       throw err;
     }
   }
 
-  private async syncFromLeader(reason: string): Promise<AppStateResponse | null> {
+  private async syncFromLeader(
+    reason: string,
+    expectedLeaderTabId?: string | null,
+  ): Promise<AppStateResponse | null> {
     if (this.tabLeader.isLegacyLeader()) {
       await this.tabLeader.claimFromLegacy().catch(() => undefined);
       return null;
     }
     if (!this.isFollowerProxy()) return null;
     const startInvalidationGen = this.authInvalidationGen;
+    const startScopeGen = this.scopeGeneration;
     const startMediaScopeGen = this.mediaScopeGeneration;
-    const startLeaderId = this.tabLeader.getLeaderTabId();
+    let resolvedLeaderId = expectedLeaderTabId ?? this.tabLeader.getLeaderTabId();
+    let prevObservedElectedId = this.tabLeader.getLeaderTabId();
+    let leaderDeparted = false;
+    const unsubLeaderWatch = this.tabLeader.onLeaderChange((nextLeaderId) => {
+      const departingId = prevObservedElectedId;
+      prevObservedElectedId = nextLeaderId;
+      if (!resolvedLeaderId || nextLeaderId === resolvedLeaderId) return;
+      if (nextLeaderId !== null || departingId === resolvedLeaderId) {
+        leaderDeparted = true;
+      }
+    });
     const preSyncSeqs = this.liveThreads.snapshotEventSeqs();
     const preSyncIssueSeq = this.remoteIssueSeq;
+    const preSyncControllerSeq = this.remoteControllerSeq;
+    let runnersReplaceSeqBaseline = this.cachedRunnersReplaceSeq;
+    let runnersPatchSeqBaseline = this.cachedRunnersVersion;
+    let pendingCreationsVersionBaseline = this.pendingCreationsVersion;
+    this.activeFullSyncCount += 1;
     try {
       const full = await this.tabHub.callRpc<FullSyncStatePayload>('getFullSyncState', [], {
         timeoutMs: 12_000,
+        onLeaderResolved: (info) => {
+          if (info.leaderTabId) {
+            resolvedLeaderId = info.leaderTabId;
+          }
+        },
       });
+      const effectiveLeaderId = resolvedLeaderId ?? this.tabLeader.getLeaderTabId();
+      const currentLeaderIdAfterRpc = this.tabLeader.getLeaderTabId();
       if (
         !this.isFollowerProxy() ||
+        leaderDeparted ||
         this.authInvalidationGen !== startInvalidationGen ||
-        (startLeaderId && this.tabLeader.getLeaderTabId() !== startLeaderId)
+        (effectiveLeaderId && currentLeaderIdAfterRpc && currentLeaderIdAfterRpc !== effectiveLeaderId)
       ) {
+        if (
+          this.isFollowerProxy() &&
+          !leaderDeparted &&
+          this.authInvalidationGen === startInvalidationGen &&
+          effectiveLeaderId &&
+          currentLeaderIdAfterRpc &&
+          currentLeaderIdAfterRpc !== effectiveLeaderId
+        ) {
+          this.pendingLeaderSyncTabId = effectiveLeaderId;
+        }
         return null;
       }
       // If a newer auth event already switched this tab to a different account scope while
@@ -1837,20 +2088,93 @@ export class BrowserNaraRuntime {
       // Activate the account scope BEFORE hydrating mirrored live/config snapshots so
       // `activateScope()`'s `clearMemoryCaches()` cannot wipe the fresh state just fetched.
       let switchedScope = false;
+      let earlyEmittedState = false;
+      let resolvedOverflowRecovery = false;
       if (full.state.auth.authenticated) {
-        if (nextScope && (nextScope !== this.activeScope || nextScope !== this.activeMediaScope)) {
+        if (
+          nextScope &&
+          (nextScope !== this.activeScope ||
+            nextScope !== this.activeMediaScope ||
+            this.pendingScopeActivation?.scope === nextScope)
+        ) {
           switchedScope = nextScope !== this.activeScope;
-          const activated = await this.activateScope(nextScope);
+          const activationPromise = this.activateScope(nextScope);
+          if (switchedScope) {
+            if (Array.isArray(full.cachedRunners) && full.cachedRunners.length > 0) {
+              this.cachedRunners = full.cachedRunners.map((r) => ({ ...r }));
+            }
+            runnersReplaceSeqBaseline = this.cachedRunnersReplaceSeq;
+            runnersPatchSeqBaseline = this.cachedRunnersVersion;
+            this.mirroredPendingCreations = { ...(full.pendingCreations ?? {}) };
+            pendingCreationsVersionBaseline = this.pendingCreationsVersion;
+            if (full.scopePrefs && !this.scopePrefsTouched) {
+              this.cachedScopePrefs = { ...full.scopePrefs };
+            }
+            if (Array.isArray(full.executorPrefs)) {
+              for (const [deviceId, prefs] of full.executorPrefs) {
+                if (!this.executorPrefsTouched.has(deviceId)) {
+                  this.cachedExecutorPrefs.set(deviceId, cloneExecutorComposerPrefs(prefs));
+                }
+              }
+            }
+            const earlyState = this.mergePendingRemoteState(full.state, {
+              preSyncIssueSeq,
+              preSyncControllerSeq,
+              startLeaderId: effectiveLeaderId,
+              startInvalidationGen,
+              fullScope: nextScope,
+            });
+            this.mirroredAppState = earlyState;
+            this.mirroredAppStateLeaderTabId = effectiveLeaderId;
+            if (this.overflowRecoveryLeaderTabId === effectiveLeaderId) {
+              this.overflowRecoveryLeaderTabId = null;
+              this.clearOverflowRecoveryRetry(true);
+              resolvedOverflowRecovery = true;
+            }
+            earlyEmittedState = true;
+            this.emitLocal({ type: 'auth', data: earlyState.auth });
+            this.emitLocal({ type: 'status', data: earlyState.controller });
+            this.emitLocal({
+              type: 'pending-creations',
+              data: {
+                senderTabId: '__leader-sync__',
+                snapshot: { ...this.mirroredPendingCreations },
+              },
+            });
+          } else if (this.overflowRecoveryLeaderTabId === effectiveLeaderId) {
+            this.overflowRecoveryLeaderTabId = null;
+            this.clearOverflowRecoveryRetry(true);
+            resolvedOverflowRecovery = true;
+          }
+          const activated = await activationPromise;
           if (!activated) {
             return null;
           }
+        } else if (this.overflowRecoveryLeaderTabId === effectiveLeaderId) {
+          this.overflowRecoveryLeaderTabId = null;
+          this.clearOverflowRecoveryRetry(true);
+          resolvedOverflowRecovery = true;
         }
+        const currentLeaderIdAfterActivate = this.tabLeader.getLeaderTabId();
         if (
           !this.isFollowerProxy() ||
+          leaderDeparted ||
           this.authInvalidationGen !== startInvalidationGen ||
-          (startLeaderId && this.tabLeader.getLeaderTabId() !== startLeaderId) ||
+          (effectiveLeaderId &&
+            currentLeaderIdAfterActivate &&
+            currentLeaderIdAfterActivate !== effectiveLeaderId) ||
           (nextScope && (this.activeScope !== nextScope || this.activeMediaScope !== nextScope))
         ) {
+          if (
+            this.isFollowerProxy() &&
+            !leaderDeparted &&
+            this.authInvalidationGen === startInvalidationGen &&
+            effectiveLeaderId &&
+            currentLeaderIdAfterActivate &&
+            currentLeaderIdAfterActivate !== effectiveLeaderId
+          ) {
+            this.pendingLeaderSyncTabId = effectiveLeaderId;
+          }
           return null;
         }
       } else {
@@ -1869,6 +2193,7 @@ export class BrowserNaraRuntime {
         const definitiveLogout = !this.auth.hasPersistedSession();
         if (definitiveLogout || !sameRegion) {
           this.latestRemoteIssue = null;
+          this.latestRemoteController = null;
           resetSlashCommandCache();
           // A full-sync unauthenticated snapshot does not identify which account logged out (e.g.,
           // after a missed region switch or overlapping A -> B switch + B logout), and the leader
@@ -1878,6 +2203,9 @@ export class BrowserNaraRuntime {
           this.scopeGeneration += 1;
           this.activeScope = null;
           this.hydrationPromise = null;
+          if (prevScope) {
+            this.tabHub.clearAccountScopedSubscriptions();
+          }
           this.aggregator.clear();
           this.clearMemoryCaches();
           draftCloudSocket.disconnect();
@@ -1888,34 +2216,238 @@ export class BrowserNaraRuntime {
             this.auth.clearLocalSession();
           }
         }
+        if (this.overflowRecoveryLeaderTabId === effectiveLeaderId) {
+          this.overflowRecoveryLeaderTabId = null;
+          this.clearOverflowRecoveryRetry(true);
+          resolvedOverflowRecovery = true;
+        }
       }
       // Preserve any live push events that arrived during `getFullSyncState` or `activateScope`:
       // if `activateScope` cleared `liveThreads` synchronously before awaiting IndexedDB, any event
       // arriving during hydration has `eventSeq > 0` (baseline `new Map()`); otherwise compare vs `preSyncSeqs`.
-      const baselineSeqs = switchedScope ? new Map<string, number>() : preSyncSeqs;
+      const baselineSeqs =
+        switchedScope || this.scopeGeneration !== startScopeGen
+          ? new Map<string, number>()
+          : preSyncSeqs;
       const fullScope = resolveAuthCacheScope(full.state.auth);
-      this.applyFullSyncState(full, baselineSeqs, {
-        preSyncIssueSeq,
-        startLeaderId,
-        startInvalidationGen,
-        fullScope,
-      });
+      this.applyFullSyncState(
+        full,
+        baselineSeqs,
+        {
+          preSyncIssueSeq,
+          preSyncControllerSeq,
+          startLeaderId: effectiveLeaderId,
+          startInvalidationGen,
+          fullScope,
+        },
+        {
+          expectedRunnersReplaceSeq: runnersReplaceSeqBaseline,
+          expectedRunnersPatchSeq: runnersPatchSeqBaseline,
+          expectedPendingCreationsVersion: pendingCreationsVersionBaseline,
+        },
+      );
+      if (effectiveLeaderId && this.pendingLeaderSyncTabId === effectiveLeaderId) {
+        this.pendingLeaderSyncTabId = null;
+      }
+      if (this.overflowRecoveryLeaderTabId === effectiveLeaderId) {
+        this.overflowRecoveryLeaderTabId = null;
+        this.clearOverflowRecoveryRetry(true);
+        resolvedOverflowRecovery = true;
+      }
       const appliedState = this.mirroredAppState ?? full.state;
-      this.emitLocal({ type: 'auth', data: appliedState.auth });
-      this.emitLocal({ type: 'status', data: appliedState.controller });
-      this.emitLocal({
-        type: 'pending-creations',
-        data: { senderTabId: '__leader-sync__', snapshot: { ...this.mirroredPendingCreations } },
-      });
+      if (!earlyEmittedState) {
+        this.emitLocal({ type: 'auth', data: appliedState.auth });
+        this.emitLocal({ type: 'status', data: appliedState.controller });
+        const leaderPendingSnapshotSeq = effectiveLeaderId
+          ? (this.pendingCreationsSnapshotSeqByLeader.get(effectiveLeaderId) ?? 0)
+          : this.pendingCreationsSnapshotSeq;
+        if (leaderPendingSnapshotSeq <= pendingCreationsVersionBaseline) {
+          this.emitLocal({
+            type: 'pending-creations',
+            data: { senderTabId: '__leader-sync__', snapshot: { ...this.mirroredPendingCreations } },
+          });
+        }
+      }
+      const shouldEmitOverflowRefresh =
+        reason === 'leader-buffer-overflow' || resolvedOverflowRecovery;
       // When `controller.status === 'online'`, emitting `status` above already schedules
       // a single directory refresh in `App.tsx`; avoid triggering a duplicate serial sync.
-      if (appliedState.auth.authenticated && appliedState.controller.status !== 'online') {
-        this.emitLocal({ type: 'threads-changed', data: { reason } });
+      if (
+        appliedState.auth.authenticated &&
+        (appliedState.controller.status !== 'online' || shouldEmitOverflowRefresh)
+      ) {
+        this.emitLocal({
+          type: 'threads-changed',
+          data: { reason: shouldEmitOverflowRefresh ? 'leader-buffer-overflow' : reason },
+        });
       }
       return appliedState;
     } catch {
       return null;
+    } finally {
+      unsubLeaderWatch();
+      this.activeFullSyncCount = Math.max(0, this.activeFullSyncCount - 1);
+      if (this.activeFullSyncCount === 0) {
+        this.pendingRunnerPatches.clear();
+        this.pendingCreationOps.clear();
+      }
     }
+  }
+
+  private triggerScopeMismatchSync(): void {
+    if (!this.isFollowerProxy() || this.scopeMismatchSyncInFlight) return;
+    const work = this.syncFromLeader('scope-mismatch').finally(() => {
+      if (this.scopeMismatchSyncInFlight === work) {
+        this.scopeMismatchSyncInFlight = null;
+      }
+    });
+    this.scopeMismatchSyncInFlight = work;
+  }
+
+  private clearOverflowRecoveryRetry(resetAttempt = false): void {
+    if (this.overflowRecoveryRetryTimer !== null) {
+      clearTimeout(this.overflowRecoveryRetryTimer);
+      this.overflowRecoveryRetryTimer = null;
+    }
+    if (resetAttempt) {
+      this.overflowRecoveryRetryAttempt = 0;
+    }
+  }
+
+  private async runOverflowRecoverySync(leaderTabId: string): Promise<void> {
+    if (this.overflowRecoverySyncInFlight) return;
+    this.clearOverflowRecoveryRetry(false);
+    this.overflowRecoverySyncInFlight = true;
+    let res: AppStateResponse | null = null;
+    try {
+      res = await this.syncFromLeader('leader-buffer-overflow', leaderTabId);
+    } finally {
+      this.overflowRecoverySyncInFlight = false;
+    }
+    if (
+      res !== null ||
+      this.disposed ||
+      !this.isFollowerProxy() ||
+      this.overflowRecoveryLeaderTabId !== leaderTabId ||
+      this.tabLeader.getLeaderTabId() !== leaderTabId
+    ) {
+      return;
+    }
+    const delays = [1_000, 2_000, 4_000, 8_000, 15_000];
+    if (this.overflowRecoveryRetryAttempt >= delays.length) {
+      return;
+    }
+    const delayMs = delays[this.overflowRecoveryRetryAttempt]!;
+    this.overflowRecoveryRetryAttempt += 1;
+    this.overflowRecoveryRetryTimer = setTimeout(() => {
+      this.overflowRecoveryRetryTimer = null;
+      if (
+        this.disposed ||
+        !this.isFollowerProxy() ||
+        this.overflowRecoveryLeaderTabId !== leaderTabId ||
+        this.tabLeader.getLeaderTabId() !== leaderTabId
+      ) {
+        return;
+      }
+      void this.runOverflowRecoverySync(leaderTabId);
+    }, delayMs);
+  }
+
+  private async verifyPreUpgradeLeaderScope(
+    startGen: number,
+    startScope: string | null,
+    expectedLeaderTabId: string | null,
+    preRpcMirroredLeaderId: string | null,
+    preRpcMirroredScope: string | null,
+    hasLeaderChanged: () => boolean,
+  ): Promise<boolean> {
+    if (
+      !expectedLeaderTabId ||
+      hasLeaderChanged() ||
+      !this.isFollowerProxy() ||
+      this.tabHub.hasCrossedAccountBoundary() ||
+      this.tabLeader.getLeaderTabId() !== expectedLeaderTabId
+    ) {
+      return false;
+    }
+    if (preRpcMirroredLeaderId !== expectedLeaderTabId || preRpcMirroredScope !== startScope) {
+      this.triggerScopeMismatchSync();
+      return false;
+    }
+    try {
+      let verifiedLeaderTabId: string | null = null;
+      const full = await this.tabHub.callRpc<FullSyncStatePayload>('getFullSyncState', [], {
+        timeoutMs: 5_000,
+        onLeaderResolved: ({ leaderTabId }) => {
+          verifiedLeaderTabId = leaderTabId;
+        },
+      });
+      if (
+        hasLeaderChanged() ||
+        verifiedLeaderTabId !== expectedLeaderTabId ||
+        this.tabLeader.getLeaderTabId() !== expectedLeaderTabId ||
+        this.scopeGeneration !== startGen ||
+        (this.activeScope ?? this.getCurrentScope()) !== startScope ||
+        this.tabHub.hasCrossedAccountBoundary()
+      ) {
+        return false;
+      }
+      const leaderScope = full?.state?.auth?.authenticated
+        ? resolveAuthCacheScope(full.state.auth)
+        : null;
+      if (leaderScope !== startScope) {
+        this.triggerScopeMismatchSync();
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private mergePendingRemoteState(
+    state: AppStateResponse,
+    syncCtx?: {
+      preSyncIssueSeq: number;
+      preSyncControllerSeq: number;
+      startLeaderId: string | null;
+      startInvalidationGen: number;
+      fullScope: string | null;
+    },
+  ): AppStateResponse {
+    let nextState = state;
+    const pendingController = this.latestRemoteController;
+    if (
+      syncCtx &&
+      pendingController &&
+      pendingController.seq > syncCtx.preSyncControllerSeq &&
+      pendingController.leaderTabId === syncCtx.startLeaderId &&
+      pendingController.authInvalidationGen === syncCtx.startInvalidationGen &&
+      (pendingController.scope === null || pendingController.scope === syncCtx.fullScope)
+    ) {
+      nextState = {
+        ...nextState,
+        controller: pendingController.controller,
+      };
+    }
+    const pendingIssue = this.latestRemoteIssue;
+    if (
+      syncCtx &&
+      pendingIssue &&
+      pendingIssue.seq > syncCtx.preSyncIssueSeq &&
+      pendingIssue.leaderTabId === syncCtx.startLeaderId &&
+      pendingIssue.authInvalidationGen === syncCtx.startInvalidationGen &&
+      (pendingIssue.scope === null || pendingIssue.scope === syncCtx.fullScope)
+    ) {
+      nextState = {
+        ...nextState,
+        controller: {
+          ...nextState.controller,
+          issue: pendingIssue.issue,
+        },
+      };
+    }
+    return nextState;
   }
 
   private applyFullSyncState(
@@ -1923,38 +2455,127 @@ export class BrowserNaraRuntime {
     baselineSeqs?: ReadonlyMap<string, number>,
     issueSync?: {
       preSyncIssueSeq: number;
+      preSyncControllerSeq: number;
       startLeaderId: string | null;
       startInvalidationGen: number;
       fullScope: string | null;
     },
+    opts?: {
+      expectedRunnersReplaceSeq?: number;
+      expectedRunnersPatchSeq?: number;
+      expectedPendingCreationsVersion?: number;
+    },
   ): void {
-    let nextState = full.state;
-    const pendingIssue = this.latestRemoteIssue;
-    if (
-      issueSync &&
-      pendingIssue &&
-      pendingIssue.seq > issueSync.preSyncIssueSeq &&
-      pendingIssue.leaderTabId === issueSync.startLeaderId &&
-      pendingIssue.authInvalidationGen === issueSync.startInvalidationGen &&
-      (pendingIssue.scope === null || pendingIssue.scope === issueSync.fullScope)
-    ) {
-      nextState = {
-        ...full.state,
-        controller: {
-          ...full.state.controller,
-          issue: pendingIssue.issue,
-        },
-      };
-    }
+    const nextState = this.mergePendingRemoteState(full.state, issueSync);
     this.mirroredAppState = nextState;
+    if (issueSync) {
+      this.mirroredAppStateLeaderTabId = issueSync.startLeaderId;
+    }
     this.liveThreads.hydrateAll(full.liveSnapshots ?? [], { baselineSeqs });
     this.mirroredDeviceConfigs.clear();
     for (const [deviceId, snap] of full.deviceConfigs ?? []) {
       this.mirroredDeviceConfigs.set(deviceId, snap);
     }
-    this.mirroredPendingCreations = { ...(full.pendingCreations ?? {}) };
-    if (Array.isArray(full.cachedRunners) && full.cachedRunners.length > 0) {
-      this.cachedRunners = full.cachedRunners.map((r) => ({ ...r }));
+    const syncLeaderKey = issueSync?.startLeaderId ?? null;
+    const pendingSnapshotSeq = syncLeaderKey
+      ? (this.pendingCreationsSnapshotSeqByLeader.get(syncLeaderKey) ?? 0)
+      : this.pendingCreationsSnapshotSeq;
+    if (
+      opts?.expectedPendingCreationsVersion === undefined ||
+      pendingSnapshotSeq <= opts.expectedPendingCreationsVersion
+    ) {
+      const mergedPending = { ...(full.pendingCreations ?? {}) };
+      if (opts?.expectedPendingCreationsVersion !== undefined) {
+        const baseline = opts.expectedPendingCreationsVersion;
+        const opsToReplay: Array<[string, { seq: number; entry: PendingThreadCreation | null }]> =
+          [];
+        const localOps = this.pendingCreationOps.get('__local__');
+        if (localOps) {
+          for (const pair of localOps.entries()) {
+            if (pair[1].seq > baseline) opsToReplay.push(pair);
+          }
+        }
+        const leaderCreationOps = syncLeaderKey
+          ? this.pendingCreationOps.get(syncLeaderKey)
+          : undefined;
+        if (leaderCreationOps) {
+          for (const pair of leaderCreationOps.entries()) {
+            if (pair[1].seq > baseline) opsToReplay.push(pair);
+          }
+        }
+        opsToReplay.sort((a, b) => a[1].seq - b[1].seq);
+        for (const [id, op] of opsToReplay) {
+          if (op.entry === null) {
+            delete mergedPending[id];
+          } else {
+            mergedPending[id] = op.entry;
+          }
+        }
+      }
+      this.mirroredPendingCreations = mergedPending;
+    }
+    const runnersReplaceSeq = syncLeaderKey
+      ? (this.cachedRunnersReplaceSeqByLeader.get(syncLeaderKey) ?? 0)
+      : this.cachedRunnersReplaceSeq;
+    if (
+      Array.isArray(full.cachedRunners) &&
+      full.cachedRunners.length > 0 &&
+      (opts?.expectedRunnersReplaceSeq === undefined ||
+        runnersReplaceSeq <= opts.expectedRunnersReplaceSeq)
+    ) {
+      let nextRunners = full.cachedRunners.map((r) => ({ ...r }));
+      const leaderRunnerPatches = syncLeaderKey
+        ? this.pendingRunnerPatches.get(syncLeaderKey)
+        : undefined;
+      if (opts?.expectedRunnersPatchSeq !== undefined && leaderRunnerPatches) {
+        const baseline = opts.expectedRunnersPatchSeq;
+        const removedIds = new Set<string>();
+        for (const [deviceId, patch] of leaderRunnerPatches.entries()) {
+          if (
+            patch.removedSeq !== undefined &&
+            patch.removedSeq > baseline &&
+            !(patch.snapshot && patch.snapshot.seq > patch.removedSeq)
+          ) {
+            removedIds.add(deviceId);
+          }
+        }
+        if (removedIds.size > 0) {
+          nextRunners = nextRunners.filter((r) => !removedIds.has(r.deviceId));
+        }
+        const byId = new Map<string, RunnerDevice>(nextRunners.map((r) => [r.deviceId, r]));
+        for (const [deviceId, patch] of leaderRunnerPatches.entries()) {
+          if (removedIds.has(deviceId)) continue;
+          if (patch.snapshot && patch.snapshot.seq > baseline) {
+            byId.set(deviceId, { ...patch.snapshot.runner });
+          }
+        }
+        nextRunners = [...byId.values()].map((r) => {
+          const patch = leaderRunnerPatches.get(r.deviceId);
+          if (!patch) return r;
+          let updated = r;
+          const snapSeq = patch.snapshot && patch.snapshot.seq > baseline ? patch.snapshot.seq : baseline;
+          if (patch.renamed && patch.renamed.seq > snapSeq) {
+            updated = { ...updated, name: patch.renamed.name };
+          }
+          if (patch.presence && patch.presence.seq > snapSeq) {
+            updated = {
+              ...updated,
+              online: patch.presence.online,
+              remoteControlEnabled:
+                patch.presence.remoteControlEnabled !== undefined
+                  ? patch.presence.remoteControlEnabled
+                  : updated.remoteControlEnabled,
+              busy: patch.presence.busy !== undefined ? patch.presence.busy : updated.busy,
+              rttMs: patch.presence.online ? updated.rttMs : null,
+            };
+          }
+          if (patch.linkClosedSeq !== undefined && patch.linkClosedSeq > snapSeq) {
+            updated = { ...updated, linked: false, rttMs: null };
+          }
+          return updated;
+        });
+      }
+      this.cachedRunners = nextRunners;
     }
     if (full.scopePrefs && !this.scopePrefsTouched) {
       this.cachedScopePrefs = { ...full.scopePrefs };
@@ -1968,16 +2589,93 @@ export class BrowserNaraRuntime {
     }
   }
 
-  private handleRemoteHubEvent(ev: NaraRuntimeEvent): void {
+  private getPendingRunnerPatchesForLeader(leaderTabId: string | null) {
+    const key = leaderTabId ?? '__unknown__';
+    let map = this.pendingRunnerPatches.get(key);
+    if (!map) {
+      map = new Map();
+      this.pendingRunnerPatches.set(key, map);
+    }
+    return map;
+  }
+
+  private getPendingCreationOpsForLeader(leaderTabId: string | null) {
+    const key = leaderTabId ?? '__unknown__';
+    let map = this.pendingCreationOps.get(key);
+    if (!map) {
+      map = new Map();
+      this.pendingCreationOps.set(key, map);
+    }
+    return map;
+  }
+
+  private handleRemoteHubEvent(
+    ev: NaraRuntimeEvent,
+    meta?:
+      | string
+      | {
+          fromLeaderTabId: string;
+          hasAccountScope?: boolean;
+          accountScope?: string | null;
+          isReplay?: boolean;
+        },
+  ): void {
+    const fromLeaderTabId = typeof meta === 'string' ? meta : meta?.fromLeaderTabId;
+    const hasAccountScope = typeof meta === 'object' && meta?.hasAccountScope === true;
+    const eventAccountScope = hasAccountScope ? (meta.accountScope ?? null) : null;
+    const isReplay = typeof meta === 'object' && meta?.isReplay === true;
+    const electedLeaderId = this.tabLeader.getLeaderTabId();
+    if (fromLeaderTabId && electedLeaderId && fromLeaderTabId !== electedLeaderId) {
+      return;
+    }
+    const eventLeaderTabId = fromLeaderTabId ?? electedLeaderId;
+    if (ev.type !== 'auth') {
+      if (this.overflowRecoveryLeaderTabId !== null) {
+        if (
+          this.overflowRecoveryRetryTimer === null &&
+          !this.overflowRecoverySyncInFlight &&
+          this.isFollowerProxy() &&
+          eventLeaderTabId &&
+          eventLeaderTabId === this.overflowRecoveryLeaderTabId
+        ) {
+          this.overflowRecoveryRetryAttempt = 0;
+          void this.runOverflowRecoverySync(eventLeaderTabId);
+        }
+        return;
+      }
+      if (hasAccountScope) {
+        const localScope = this.activeScope ?? this.getCurrentScope();
+        if (eventAccountScope !== localScope) {
+          this.triggerScopeMismatchSync();
+          return;
+        }
+      } else if (isReplay || this.tabHub.hasCrossedAccountBoundary()) {
+        if (isReplay) {
+          this.triggerScopeMismatchSync();
+        }
+        return;
+      }
+    } else if (this.overflowRecoveryLeaderTabId !== null) {
+      const nextAuthScope = ev.data.authenticated ? resolveAuthCacheScope(ev.data) : null;
+      const prevScope = this.activeScope ?? this.getCurrentScope();
+      if (nextAuthScope !== prevScope) {
+        this.overflowRecoveryLeaderTabId = null;
+        this.clearOverflowRecoveryRetry(true);
+      }
+    }
     if (ev.type === 'auth') {
       const prevScope = this.activeScope;
       if (this.mirroredAppState) {
         this.mirroredAppState = { ...this.mirroredAppState, auth: ev.data };
+        if (eventLeaderTabId) {
+          this.mirroredAppStateLeaderTabId = eventLeaderTabId;
+        }
       }
       if (ev.data.authenticated) {
         const nextScope = resolveAuthCacheScope(ev.data);
         if (nextScope && (nextScope !== this.activeScope || nextScope !== this.activeMediaScope)) {
           this.latestRemoteIssue = null;
+          this.latestRemoteController = null;
           resetSlashCommandCache();
           void this.activateScope(nextScope);
         }
@@ -1990,6 +2688,7 @@ export class BrowserNaraRuntime {
           (!prevMediaScope || prevMediaRegion === ev.data.region);
         const sameAccount = !prevScope || prevMediaScope === null || prevMediaScope === prevScope;
         this.latestRemoteIssue = null;
+        this.latestRemoteController = null;
         resetSlashCommandCache();
         this.authInvalidationGen += 1;
         this.auth.syncRegionFromStorage(
@@ -2002,6 +2701,7 @@ export class BrowserNaraRuntime {
           this.scopeGeneration += 1;
           this.activeScope = null;
           this.hydrationPromise = null;
+          this.tabHub.clearAccountScopedSubscriptions({ markBoundary: Boolean(prevScope) });
           this.aggregator.clear();
           this.clearMemoryCaches();
           draftCloudSocket.disconnect();
@@ -2028,10 +2728,18 @@ export class BrowserNaraRuntime {
     } else if (ev.type === 'status') {
       if (ev.data && typeof ev.data === 'object') {
         const nextController = ev.data as AppStateResponse['controller'];
+        this.remoteControllerSeq += 1;
+        this.latestRemoteController = {
+          seq: this.remoteControllerSeq,
+          leaderTabId: eventLeaderTabId,
+          authInvalidationGen: this.authInvalidationGen,
+          scope: this.activeScope,
+          controller: nextController,
+        };
         this.remoteIssueSeq += 1;
         this.latestRemoteIssue = {
           seq: this.remoteIssueSeq,
-          leaderTabId: this.tabLeader.getLeaderTabId(),
+          leaderTabId: eventLeaderTabId,
           authInvalidationGen: this.authInvalidationGen,
           scope: this.activeScope,
           issue: nextController.issue ?? null,
@@ -2058,7 +2766,7 @@ export class BrowserNaraRuntime {
       this.remoteIssueSeq += 1;
       this.latestRemoteIssue = {
         seq: this.remoteIssueSeq,
-        leaderTabId: this.tabLeader.getLeaderTabId(),
+        leaderTabId: eventLeaderTabId,
         authInvalidationGen: this.authInvalidationGen,
         scope: this.activeScope,
         issue: nextIssue,
@@ -2077,6 +2785,22 @@ export class BrowserNaraRuntime {
         busy?: boolean;
       };
       if (snap.deviceId) {
+        const seq = ++this.cachedRunnersVersion;
+        if (this.activeFullSyncCount > 0) {
+          const leaderPatches = this.getPendingRunnerPatchesForLeader(eventLeaderTabId);
+          const prevPatch = leaderPatches.get(snap.deviceId) ?? {};
+          leaderPatches.set(snap.deviceId, {
+            ...prevPatch,
+            presence: {
+              seq,
+              online: Boolean(snap.online),
+              ...(typeof snap.remoteControlEnabled === 'boolean'
+                ? { remoteControlEnabled: snap.remoteControlEnabled }
+                : {}),
+              ...(typeof snap.busy === 'boolean' ? { busy: snap.busy } : {}),
+            },
+          });
+        }
         this.cachedRunners = this.cachedRunners.map((r) =>
           r.deviceId === snap.deviceId
             ? {
@@ -2095,14 +2819,57 @@ export class BrowserNaraRuntime {
     } else if (ev.type === 'link-closed' && ev.data && typeof ev.data === 'object') {
       const closedDeviceId = (ev.data as { deviceId?: unknown }).deviceId;
       if (typeof closedDeviceId === 'string' && closedDeviceId) {
+        const seq = ++this.cachedRunnersVersion;
+        if (this.activeFullSyncCount > 0) {
+          const leaderPatches = this.getPendingRunnerPatchesForLeader(eventLeaderTabId);
+          const prevPatch = leaderPatches.get(closedDeviceId) ?? {};
+          leaderPatches.set(closedDeviceId, { ...prevPatch, linkClosedSeq: seq });
+        }
         this.cachedRunners = this.cachedRunners.map((r) =>
           r.deviceId === closedDeviceId ? { ...r, linked: false, rttMs: null } : r,
         );
       }
     } else if (ev.type === 'devices' && ev.data && typeof ev.data === 'object') {
-      const snap = ev.data as { runners?: RunnerDevice[]; directoryConfirmed?: boolean };
+      const snap = ev.data as {
+        runners?: RunnerDevice[];
+        directoryConfirmed?: boolean;
+        directoryComplete?: boolean;
+      };
       if (Array.isArray(snap.runners) && (snap.directoryConfirmed !== false || snap.runners.length > 0)) {
-        this.cachedRunners = snap.runners.map((r) => ({ ...r }));
+        const isCompleteDirectory =
+          snap.directoryConfirmed !== false && snap.directoryComplete !== false;
+        if (isCompleteDirectory) {
+          this.cachedRunners = snap.runners.map((r) => ({ ...r }));
+          this.cachedRunnersVersion += 1;
+          this.cachedRunnersReplaceSeq += 1;
+          if (eventLeaderTabId) {
+            this.cachedRunnersReplaceSeqByLeader.set(
+              eventLeaderTabId,
+              this.cachedRunnersReplaceSeq,
+            );
+            this.pendingRunnerPatches.delete(eventLeaderTabId);
+          } else {
+            this.pendingRunnerPatches.clear();
+          }
+        } else if (snap.runners.length > 0) {
+          const byId = new Map<string, RunnerDevice>(this.cachedRunners.map((r) => [r.deviceId, r]));
+          const seq = ++this.cachedRunnersVersion;
+          const leaderPatches =
+            this.activeFullSyncCount > 0
+              ? this.getPendingRunnerPatchesForLeader(eventLeaderTabId)
+              : null;
+          for (const runner of snap.runners) {
+            byId.set(runner.deviceId, { ...runner });
+            if (leaderPatches) {
+              const prevPatch = leaderPatches.get(runner.deviceId) ?? {};
+              leaderPatches.set(runner.deviceId, {
+                ...prevPatch,
+                snapshot: { seq, runner: { ...runner } },
+              });
+            }
+          }
+          this.cachedRunners = [...byId.values()];
+        }
       }
     } else if (ev.type === 'device-config') {
       if (ev.data.snapshot) {
@@ -2118,20 +2885,54 @@ export class BrowserNaraRuntime {
       }
       if (ev.data.snapshot) {
         this.mirroredPendingCreations = { ...ev.data.snapshot };
+        this.pendingCreationsVersion += 1;
+        this.pendingCreationsSnapshotSeq = this.pendingCreationsVersion;
+        if (eventLeaderTabId) {
+          this.pendingCreationsSnapshotSeqByLeader.set(
+            eventLeaderTabId,
+            this.pendingCreationsVersion,
+          );
+          this.pendingCreationOps.delete(eventLeaderTabId);
+        } else {
+          this.pendingCreationOps.clear();
+        }
       } else if (ev.data.patch) {
         const next = { ...this.mirroredPendingCreations };
+        const seq = ++this.pendingCreationsVersion;
+        const leaderOps =
+          this.activeFullSyncCount > 0
+            ? this.getPendingCreationOpsForLeader(eventLeaderTabId)
+            : null;
         for (const [id, entry] of Object.entries(ev.data.patch)) {
+          if (leaderOps) {
+            leaderOps.set(id, { seq, entry });
+          }
           if (entry === null) delete next[id];
           else next[id] = entry;
         }
         this.mirroredPendingCreations = next;
       }
     } else if (ev.type === 'runner-renamed') {
+      const seq = ++this.cachedRunnersVersion;
+      if (this.activeFullSyncCount > 0) {
+        const leaderPatches = this.getPendingRunnerPatchesForLeader(eventLeaderTabId);
+        const prevPatch = leaderPatches.get(ev.data.deviceId) ?? {};
+        leaderPatches.set(ev.data.deviceId, {
+          ...prevPatch,
+          renamed: { seq, name: ev.data.name },
+        });
+      }
       this.cachedRunners = this.cachedRunners.map((r) =>
         r.deviceId === ev.data.deviceId ? { ...r, name: ev.data.name } : r,
       );
     } else if (ev.type === 'runner-removed') {
       this.recentDeletes.set(ev.data.deviceId, ++this.deleteEpoch);
+      const seq = ++this.cachedRunnersVersion;
+      if (this.activeFullSyncCount > 0) {
+        const leaderPatches = this.getPendingRunnerPatchesForLeader(eventLeaderTabId);
+        const prevPatch = leaderPatches.get(ev.data.deviceId) ?? {};
+        leaderPatches.set(ev.data.deviceId, { ...prevPatch, removedSeq: seq });
+      }
       this.cachedRunners = this.cachedRunners.filter((r) => r.deviceId !== ev.data.deviceId);
       this.mirroredDeviceConfigs.delete(ev.data.deviceId);
       this.runnerMetaMemCache.delete(ev.data.deviceId);
@@ -2255,8 +3056,48 @@ export class BrowserNaraRuntime {
     args: unknown[],
     ctx: RpcHandlerContext,
   ): Promise<unknown> {
+    const startTerm = this.leadershipTerm;
     if (this.promotionPromise) {
       await this.promotionPromise;
+    }
+    if (this.tabLeader.getState() !== 'leader' || this.leadershipTerm !== startTerm) {
+      throw Object.assign(new Error('Tab leader changed before dispatch'), {
+        code: 'LEADER_CHANGED_BEFORE_DISPATCH',
+        uncertainDelivery: false,
+      });
+    }
+    if (ctx?.signal?.aborted) {
+      throw Object.assign(new Error('Aborted'), {
+        name: 'AbortError',
+        code: 'ABORTED',
+        uncertainDelivery: false,
+      });
+    }
+    const isUnscopedAuthRpc =
+      method === 'getFullSyncState' ||
+      method === 'setRegion' ||
+      method === 'getDiagnosticsAuthContext' ||
+      method === 'getProviders' ||
+      method === 'startSocial' ||
+      method === 'discoverSso' ||
+      method === 'startSso' ||
+      method === 'getSsoStatus' ||
+      method === 'requestCode' ||
+      method === 'verifyCode' ||
+      method === 'selectAccount' ||
+      method === 'requestSsoCode' ||
+      method === 'verifySsoCode' ||
+      method === 'logout';
+    if (
+      !isUnscopedAuthRpc &&
+      method !== 'listThreads' &&
+      ctx?.hasAccountScope &&
+      ctx.accountScope !== (this.activeScope ?? this.getCurrentScope())
+    ) {
+      throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
+        code: 'ACCOUNT_SCOPE_CHANGED',
+        uncertainDelivery: false,
+      });
     }
     switch (method) {
       case 'getFullSyncState': {
@@ -2314,8 +3155,41 @@ export class BrowserNaraRuntime {
         return this.verifySsoCode(args[0] as string, args[1] as string);
       case 'logout':
         return this.logout();
-      case 'listThreads':
-        return this.listThreadsForCaller(
+      case 'listThreads': {
+        const hasExpectedScope = args.length >= 6;
+        const expectedScope =
+          typeof args[5] === 'string' && args[5].trim() ? args[5].trim() : null;
+        const currentLeaderScope = () => this.activeScope ?? this.getCurrentScope();
+        const isUnverifiedLegacyAfterBoundary = () =>
+          !hasExpectedScope && this.tabHub.hasCrossedAccountBoundary();
+        const isScopeMismatch = () =>
+          hasExpectedScope && currentLeaderScope() !== expectedScope;
+        const buildLegacyScopeError = () =>
+          Object.assign(new Error(translateRuntime('runtime.errSessionExpired')), {
+            code: 'ACCOUNT_SCOPE_CHANGED',
+            uncertainDelivery: false,
+          });
+        const buildLeaderScopeReset = (): ThreadsResponse => ({
+          threads: [],
+          buddies: [],
+          counts: { total: 0, running: 0, needsYou: 0 },
+          runners: [],
+          errors: [],
+          unhealthyRunners: [],
+          directoryConfirmed: false,
+          directoryComplete: false,
+          runnersUnresolved: true,
+          cancelled: true,
+          cancelledByScopeReset: true,
+          authoritative: false,
+        });
+        if (isUnverifiedLegacyAfterBoundary()) {
+          throw buildLegacyScopeError();
+        }
+        if (isScopeMismatch()) {
+          return buildLeaderScopeReset();
+        }
+        const res = await this.listThreadsForCaller(
           args[0] as 'active' | 'archived' | undefined,
           args[1] as number | undefined,
           args[2] as string | null | undefined,
@@ -2323,6 +3197,26 @@ export class BrowserNaraRuntime {
           ctx.fromTabId,
           args[4] as readonly string[] | null | undefined,
         );
+        if (isUnverifiedLegacyAfterBoundary()) {
+          throw buildLegacyScopeError();
+        }
+        if (isScopeMismatch()) {
+          return buildLeaderScopeReset();
+        }
+        if (
+          res.cancelled &&
+          !res.cancelledByScopeReset &&
+          (ctx?.signal?.aborted ||
+            this.tabLeader.getState() !== 'leader' ||
+            this.leadershipTerm !== startTerm)
+        ) {
+          throw Object.assign(new Error('Tab leader changed while request was in flight'), {
+            code: 'LEADER_CHANGED',
+            uncertainDelivery: false,
+          });
+        }
+        return { ...res, accountScope: currentLeaderScope() };
+      }
       case 'createThread':
         return this.createThread(args[0] as CreateThreadPayload);
       case 'getThreadMessages':
@@ -2360,9 +3254,60 @@ export class BrowserNaraRuntime {
         return this.setThreadPermissionMode(args[0] as string, args[1] as string);
       case 'subscribeThreadForPeer': {
         const threadId = args[0] as string;
+        const hasExpectedScope = args.length >= 2;
+        const expectedScope = hasExpectedScope ? ((args[1] as string | null) ?? null) : undefined;
+        const currentScope = this.activeScope ?? this.getCurrentScope();
+        if (
+          (hasExpectedScope && expectedScope !== currentScope) ||
+          (!hasExpectedScope && this.tabHub.hasCrossedAccountBoundary())
+        ) {
+          throw Object.assign(new Error('Account scope changed before thread subscription'), {
+            code: 'ACCOUNT_SCOPE_CHANGED',
+            uncertainDelivery: false,
+          });
+        }
+        const startGen = this.scopeGeneration;
+        const startSubTerm = this.leadershipTerm;
+        const classifyInFlightChange = (): Error | null => {
+          if (this.scopeGeneration !== startGen) {
+            return Object.assign(new Error('Account scope changed during thread subscription'), {
+              code: 'ACCOUNT_SCOPE_CHANGED',
+              uncertainDelivery: false,
+            });
+          }
+          if (this.tabLeader.getState() !== 'leader' || this.leadershipTerm !== startSubTerm) {
+            return Object.assign(new Error('Tab leader changed while request was in flight'), {
+              code: 'LEADER_CHANGED',
+              uncertainDelivery: false,
+            });
+          }
+          if (ctx?.signal?.aborted) {
+            return Object.assign(new Error('Aborted'), {
+              name: 'AbortError',
+              code: 'ABORTED',
+              uncertainDelivery: false,
+            });
+          }
+          return null;
+        };
         this.creationOnlySubscriptions.delete(threadId);
-        await this.subscribeThreadRemoteDeduped(threadId);
-        return { liveSnapshot: this.liveThreads.getSnapshot(threadId) };
+        try {
+          await this.subscribeThreadRemoteDeduped(threadId);
+        } catch (err) {
+          const transitionErr = classifyInFlightChange();
+          if (transitionErr) {
+            throw transitionErr;
+          }
+          throw err;
+        }
+        const transitionErr = classifyInFlightChange();
+        if (transitionErr) {
+          throw transitionErr;
+        }
+        return {
+          liveSnapshot: this.liveThreads.getSnapshot(threadId),
+          accountScope: currentScope,
+        };
       }
       case 'unsubscribeOrphanThread': {
         const threadId = args[0] as string;
@@ -2735,8 +3680,12 @@ export class BrowserNaraRuntime {
     this.creationOnlySubscriptions.clear();
     this.hydratedStatuses.clear();
     this.cachedRunners = [];
+    this.cachedRunnersVersion += 1;
+    this.pendingRunnerPatches.clear();
     this.mirroredDeviceConfigs.clear();
     this.mirroredPendingCreations = {};
+    this.pendingCreationsVersion += 1;
+    this.pendingCreationOps.clear();
     this.liveThreads.clear();
     this.recentRenames.clear();
     this.schedulesCacheByDevice.clear();
@@ -3000,35 +3949,52 @@ export class BrowserNaraRuntime {
       this.activeMediaScope = scope;
       this.clearMediaCaches();
     }
+    const prevScope = this.activeScope;
+    const alreadyActiveWithHydration =
+      scope === prevScope && (scope === null || this.hydrationPromise !== null);
+    let gen = this.scopeGeneration;
+    if (!alreadyActiveWithHydration) {
+      const switchingFromPrev = Boolean(prevScope && prevScope !== scope);
+      if (switchingFromPrev) {
+        this.releaseAllLeaderConfigRetainers();
+        this.inFlightListThreads.clear();
+        this.aggregator.clear();
+      }
+      this.scopeGeneration += 1;
+      gen = this.scopeGeneration;
+      this.activeScope = scope;
+      if (switchingFromPrev) {
+        this.tabHub.clearAccountScopedSubscriptions();
+      }
+      this.activeScopeModelNameGens = scope
+        ? { scope, gens: readModelNameInvalidationGenerations(scope) }
+        : null;
+      this.hydrationPromise = null;
+      this.clearMemoryCaches({ preserveMediaCaches: true });
+    }
+    const startRunnersReplaceSeq = this.cachedRunnersReplaceSeq;
+    const startDeleteEpoch = this.deleteEpoch;
     const run = (async (): Promise<boolean> => {
       try {
-        if (scope === this.activeScope && (scope === null || this.hydrationPromise !== null)) {
+        if (alreadyActiveWithHydration) {
           await this.hydrationPromise;
           return this.scopeActivationSeq === activationSeq;
         }
-        const prevScope = this.activeScope;
         if (prevScope && prevScope !== scope) {
           await this.localCache.flushPendingWrites(prevScope);
           if (this.scopeActivationSeq !== activationSeq) {
             return false;
           }
-          this.aggregator.clear();
         }
-        if (this.scopeActivationSeq !== activationSeq) {
-          return false;
-        }
-        this.scopeGeneration += 1;
-        const gen = this.scopeGeneration;
-        this.activeScope = scope;
-        this.activeScopeModelNameGens = scope
-          ? { scope, gens: readModelNameInvalidationGenerations(scope) }
-          : null;
-        this.clearMemoryCaches({ preserveMediaCaches: true });
         if (!scope) {
-          this.hydrationPromise = null;
           return true;
         }
-        const promise = this.hydrateFromLocalCache(scope, gen);
+        const promise = this.hydrateFromLocalCache(
+          scope,
+          gen,
+          startRunnersReplaceSeq,
+          startDeleteEpoch,
+        );
         this.hydrationPromise = promise;
         await promise;
         return this.scopeActivationSeq === activationSeq;
@@ -3042,7 +4008,12 @@ export class BrowserNaraRuntime {
     return run;
   }
 
-  private async hydrateFromLocalCache(scope: string, gen: number): Promise<void> {
+  private async hydrateFromLocalCache(
+    scope: string,
+    gen: number,
+    startRunnersReplaceSeq = this.cachedRunnersReplaceSeq,
+    startDeleteEpoch = this.deleteEpoch,
+  ): Promise<void> {
     try {
       const [activeSnap, archivedSnap, allRunnerMeta, allUserPrefs] = await Promise.all([
         this.localCache.getThreadsSnapshot(scope, 'active'),
@@ -3084,7 +4055,11 @@ export class BrowserNaraRuntime {
         );
       }
 
+      const isRecentlyDeletedDevice = (deviceId: string | null | undefined): boolean =>
+        Boolean(deviceId && (this.recentDeletes.get(deviceId) ?? 0) > startDeleteEpoch);
+
       for (const entry of allRunnerMeta) {
+        if (isRecentlyDeletedDevice(entry.deviceId)) continue;
         const persistedAliases = entry.projectAliases ?? entry.meta?.projectAliases;
         if (persistedAliases) {
           this.lastPersistedRunnerMetaFp.set(
@@ -3150,6 +4125,7 @@ export class BrowserNaraRuntime {
       const mergedThreadsById = new Map<string, ThreadsResponse['threads'][number]>();
       for (const snap of snapshotsNewestFirst) {
         for (const thread of snap.data.threads) {
+          if (isRecentlyDeletedDevice(thread.executorId)) continue;
           const existing = mergedThreadsById.get(thread.id);
           if (!existing || (snap.savedAt === snapshotsNewestFirst[0]!.savedAt && thread.updatedAt > existing.updatedAt)) {
             mergedThreadsById.set(thread.id, thread);
@@ -3157,11 +4133,15 @@ export class BrowserNaraRuntime {
         }
       }
       const combinedThreads = [...mergedThreadsById.values()];
-      const combinedBuddies = snapshotsNewestFirst.flatMap((s) => s.data.buddies ?? []);
+      const combinedBuddies = snapshotsNewestFirst
+        .flatMap((s) => s.data.buddies ?? [])
+        .filter((b) => !isRecentlyDeletedDevice(b.executorId));
       const newestWithRunners = snapshotsNewestFirst.find((s) => s.data.runners.length > 0);
       const hydratedRunnerNames = new Map<string, string>();
       for (const r of newestWithRunners?.data.runners ?? []) {
-        if (r?.deviceId && r.name) hydratedRunnerNames.set(r.deviceId, r.name);
+        if (r?.deviceId && r.name && !isRecentlyDeletedDevice(r.deviceId)) {
+          hydratedRunnerNames.set(r.deviceId, r.name);
+        }
       }
 
       if (
@@ -3169,28 +4149,42 @@ export class BrowserNaraRuntime {
           threads: combinedThreads,
           buddies: combinedBuddies,
           runnerNames: hydratedRunnerNames,
-          runnerMeta: allRunnerMeta.map((rm) => ({
-            deviceId: rm.deviceId,
-            projectAliases: rm.projectAliases,
-            recentWorkdirs: rm.recentWorkdirs,
-            buddies: rm.buddies,
-          })),
+          runnerMeta: allRunnerMeta
+            .filter((rm) => !isRecentlyDeletedDevice(rm.deviceId))
+            .map((rm) => ({
+              deviceId: rm.deviceId,
+              projectAliases: rm.projectAliases,
+              recentWorkdirs: rm.recentWorkdirs,
+              buddies: rm.buddies,
+            })),
         })
       ) {
         hydratedAny = true;
       }
 
-      if (this.cachedRunners.length === 0 && newestWithRunners) {
-        // Require live presence/directory before offering any hydrated runner as online.
-        this.cachedRunners = newestWithRunners.data.runners.map(hydrateOfflineRunner);
-        hydratedAny = true;
+      if (
+        this.cachedRunners.length === 0 &&
+        this.cachedRunnersReplaceSeq === startRunnersReplaceSeq &&
+        newestWithRunners
+      ) {
+        const survivingRunners = newestWithRunners.data.runners
+          .filter((r) => !isRecentlyDeletedDevice(r.deviceId))
+          .map(hydrateOfflineRunner);
+        if (survivingRunners.length > 0) {
+          this.cachedRunners = survivingRunners;
+          hydratedAny = true;
+        }
       }
 
       if (hydratedAny || this.hydratedStatuses.size > 0) {
         this.emit({ type: 'cache-hydrated', data: { scope } });
       }
       if (activeSnap) {
-        this.scheduleRecentThreadWarmup(scope, gen, activeSnap.data.threads);
+        this.scheduleRecentThreadWarmup(
+          scope,
+          gen,
+          activeSnap.data.threads.filter((t) => !isRecentlyDeletedDevice(t.executorId)),
+        );
       }
     } catch {
       // ignore IndexedDB errors
@@ -3574,6 +4568,11 @@ export class BrowserNaraRuntime {
     this.releaseAllLeaderConfigRetainers();
     this.cacheInvalidationUnsub?.();
     this.cacheInvalidationUnsub = null;
+    this.pendingLeaderSyncTabId = null;
+    this.deferredLeaderConfirm = null;
+    this.overflowRecoveryLeaderTabId = null;
+    this.clearOverflowRecoveryRetry(true);
+    this.mirroredAppStateLeaderTabId = null;
     this.flushListenersDispose?.();
     this.flushListenersDispose = null;
     this.tabHub.dispose();
@@ -3634,6 +4633,7 @@ export class BrowserNaraRuntime {
       }
     }
     this.mirroredPendingCreations = next;
+    this.pendingCreationsVersion += 1;
     const ev: NaraRuntimeEvent = {
       type: 'pending-creations',
       data: { senderTabId, patch: sanitizedPatch },
@@ -3648,10 +4648,27 @@ export class BrowserNaraRuntime {
     if (Object.keys(patch).length === 0) return;
     if (this.isFollowerProxy()) {
       const sanitizedPatch: Record<string, PendingThreadCreation | null> = {};
+      const next = { ...this.mirroredPendingCreations };
+      const seq = ++this.pendingCreationsVersion;
+      const localOps =
+        this.activeFullSyncCount > 0 ? this.getPendingCreationOpsForLeader('__local__') : null;
       for (const [id, entry] of Object.entries(patch)) {
-        sanitizedPatch[id] =
-          entry === null ? null : sanitizePendingCreationsForBroadcast({ [id]: entry })[id]!;
+        if (entry === null) {
+          delete next[id];
+          sanitizedPatch[id] = null;
+          if (localOps) {
+            localOps.set(id, { seq, entry: null });
+          }
+        } else {
+          const clean = sanitizePendingCreationsForBroadcast({ [id]: entry })[id]!;
+          next[id] = clean;
+          sanitizedPatch[id] = clean;
+          if (localOps) {
+            localOps.set(id, { seq, entry: clean });
+          }
+        }
       }
+      this.mirroredPendingCreations = next;
       void this.tabHub
         .callRpc('publishPendingCreationsPatch', [sanitizedPatch, this.tabLeader.tabId])
         .catch(() => undefined);
@@ -3722,6 +4739,16 @@ export class BrowserNaraRuntime {
         if (this.disposed) return;
         if (this.auth.getRegion() !== startRegion) {
           if (!this.auth.getState().authenticated) {
+            this.inFlightListThreads.clear();
+            if (!this.auth.hasPersistedSession()) {
+              this.scopeGeneration += 1;
+              this.activeScope = null;
+              this.hydrationPromise = null;
+              this.aggregator.clear();
+              this.clearMemoryCaches();
+            } else {
+              this.aggregator.cancelInFlightSyncs();
+            }
             void this.controller.stop();
           }
           return;
@@ -3730,11 +4757,15 @@ export class BrowserNaraRuntime {
           const restoredScope = this.getCurrentScope();
           if (this.wasRestoredScopeInvalidated(restoredScope)) {
             this.clearBackgroundAuthRetry(true);
+            this.inFlightListThreads.clear();
+            this.scopeGeneration += 1;
+            this.hydrationPromise = null;
             this.aggregator.clear();
             this.clearMemoryCaches();
             void this.controller.stop();
             const emitted = this.auth.clearLocalSession();
             if (!emitted) {
+              this.activeScope = null;
               this.emit({
                 type: 'auth',
                 data: { ...this.auth.getState(), authenticated: false, user: null },
@@ -3755,7 +4786,16 @@ export class BrowserNaraRuntime {
           }
         } else if (expectedScope && this.tabLeader.getState() === 'leader') {
           this.clearBackgroundAuthRetry(true);
-          // Tear down any optimistically started Agent-Net connection if background auth failed permanently.
+          this.inFlightListThreads.clear();
+          if (!this.auth.hasPersistedSession()) {
+            this.scopeGeneration += 1;
+            this.activeScope = null;
+            this.hydrationPromise = null;
+            this.aggregator.clear();
+            this.clearMemoryCaches();
+          } else {
+            this.aggregator.cancelInFlightSyncs();
+          }
           void this.controller.stop();
           this.tabHub.announceLeaderReady();
         }
@@ -3910,8 +4950,27 @@ export class BrowserNaraRuntime {
           }
         }
       })()
-        .then(() => {
+        .then(async () => {
           this.hasCompletedInitialBootstrap = true;
+          if (this.deferredLeaderConfirm && this.isFollowerProxy()) {
+            const deferred = this.deferredLeaderConfirm;
+            this.deferredLeaderConfirm = null;
+            if (this.tabLeader.getLeaderTabId() === deferred.leaderTabId) {
+              if (deferred.overflowed) {
+                this.threadMessagesMemCache.clear();
+                this.speculativeThreadKeys.clear();
+                this.localTranscriptReadEpoch += 1;
+              }
+              if (this.pendingLeaderSyncTabId === deferred.leaderTabId) {
+                this.pendingLeaderSyncTabId = null;
+              }
+              if (deferred.overflowed) {
+                await this.runOverflowRecoverySync(deferred.leaderTabId);
+              } else {
+                await this.syncFromLeader('leader-elected', deferred.leaderTabId);
+              }
+            }
+          }
         })
         .catch((err) => {
         this.isRestoringSession = false;
@@ -4016,6 +5075,7 @@ export class BrowserNaraRuntime {
   ): Promise<AppStateResponse> {
     return this.runOrProxy('setRegion', [region, opts], async () => {
       this.clearBackgroundAuthRetry(true);
+      const hadActiveScope = Boolean(this.activeScope ?? this.getCurrentScope());
       if (this.activeScope) {
         await this.localCache.flushPendingWrites(this.activeScope);
       }
@@ -4023,6 +5083,8 @@ export class BrowserNaraRuntime {
       resetSlashCommandCache();
       this.activeScope = null;
       this.hydrationPromise = null;
+      this.tabHub.clearAccountScopedSubscriptions({ markBoundary: hadActiveScope });
+      this.releaseAllLeaderConfigRetainers();
       this.aggregator.clear();
       this.controller.clearLogs();
       this.clearMemoryCaches();
@@ -4121,6 +5183,8 @@ export class BrowserNaraRuntime {
         this.activeScope = null;
         this.hydrationPromise = null;
         this.mirroredAppState = null;
+        this.mirroredAppStateLeaderTabId = null;
+        this.tabHub.clearAccountScopedSubscriptions({ markBoundary: Boolean(prevScope) });
         this.releaseAllLeaderConfigRetainers();
         this.aggregator.clear();
         this.controller.clearLogs();
@@ -4156,6 +5220,7 @@ export class BrowserNaraRuntime {
           this.scopeGeneration += 1;
           this.activeScope = null;
           this.hydrationPromise = null;
+          this.tabHub.clearAccountScopedSubscriptions({ markBoundary: true });
           this.aggregator.clear();
           this.clearMemoryCaches();
           threadDraftSync.clearScope(followerScope);
@@ -4750,43 +5815,158 @@ export class BrowserNaraRuntime {
       }
     };
     if (this.isFollowerProxy()) {
+      const resolveFollowerScope = () => this.activeScope ?? this.getCurrentScope();
+      const startScope = resolveFollowerScope();
+      const startGen = this.scopeGeneration;
+      const buildCancelledResponse = (byScopeReset: boolean): ThreadsResponse => ({
+        threads: [],
+        buddies: [],
+        counts: { total: 0, running: 0, needsYou: 0 },
+        runners: [],
+        errors: [],
+        unhealthyRunners: [],
+        directoryConfirmed: false,
+        directoryComplete: false,
+        runnersUnresolved: true,
+        cancelled: true,
+        ...(byScopeReset ? { cancelledByScopeReset: true } : {}),
+        syncProvenance: attemptProvenance,
+      });
       let attemptProvenance: SyncProvenance = {
         tabRole: 'standby',
         leaderBuildVersion: this.tabLeader.getLeaderBuildVersion() ?? 'unknown',
       };
+      const preRpcMirroredLeaderId = this.mirroredAppStateLeaderTabId;
+      const preRpcMirroredScope = this.mirroredAppState?.auth?.authenticated
+        ? resolveAuthCacheScope(this.mirroredAppState.auth)
+        : null;
+      let resolvedListLeaderId: string | null = this.tabLeader.getLeaderTabId();
+      let leaderChangedDuringList = false;
+      const unsubListLeaderWatch = this.tabLeader.onLeaderChange((nextId) => {
+        if (nextId !== resolvedListLeaderId) {
+          leaderChangedDuringList = true;
+        }
+      });
       try {
-        const res = await this.runOrProxy<ThreadsResponse>(
+        const rawRes = await this.runOrProxy<ThreadsResponse & { accountScope?: string | null }>(
           'listThreads',
-          [status, limit, executorId, force, normalizedOnlyRunners],
-          () =>
-            this.listThreadsForCaller(
+          [status, limit, executorId, force, normalizedOnlyRunners, startScope],
+          async () => {
+            const localRes = await this.listThreadsForCaller(
               status,
               limit,
               executorId,
               force,
               this.tabLeader.tabId,
               normalizedOnlyRunners,
-            ),
+            );
+            return {
+              ...localRes,
+              accountScope:
+                this.scopeGeneration === startGen && resolveFollowerScope() === startScope
+                  ? startScope
+                  : (resolveFollowerScope() ?? null),
+            };
+          },
           {
             retryOnFailover: true,
+            shouldRetry: () =>
+              this.scopeGeneration === startGen && resolveFollowerScope() === startScope,
             timeoutMs: LIST_THREADS_RPC_TIMEOUT_MS,
+            onLeaderId: (leaderTabId) => {
+              if (leaderTabId && resolvedListLeaderId && leaderTabId !== resolvedListLeaderId) {
+                leaderChangedDuringList = true;
+              }
+              if (leaderTabId) {
+                resolvedListLeaderId = leaderTabId;
+              }
+            },
             onAttempt: (prov) => {
               attemptProvenance = prov;
             },
           },
         );
+        if (this.scopeGeneration !== startGen || resolveFollowerScope() !== startScope) {
+          return buildCancelledResponse(true);
+        }
+        const hasAccountScopeAck = Boolean(
+          rawRes && typeof rawRes === 'object' && 'accountScope' in rawRes,
+        );
+        if (rawRes.cancelledByScopeReset) {
+          this.triggerScopeMismatchSync();
+          return buildCancelledResponse(true);
+        }
+        if (!hasAccountScopeAck) {
+          this.tabLeader.requestUpgradeHandoff();
+          const runnersVerBeforeVerify = this.cachedRunnersVersion;
+          const deleteEpochBeforeVerify = this.deleteEpoch;
+          if (
+            !(await this.verifyPreUpgradeLeaderScope(
+              startGen,
+              startScope,
+              resolvedListLeaderId,
+              preRpcMirroredLeaderId,
+              preRpcMirroredScope,
+              () => leaderChangedDuringList,
+            )) ||
+            this.cachedRunnersVersion !== runnersVerBeforeVerify ||
+            this.deleteEpoch !== deleteEpochBeforeVerify
+          ) {
+            return buildCancelledResponse(false);
+          }
+        } else if (rawRes.accountScope !== startScope) {
+          this.triggerScopeMismatchSync();
+          return buildCancelledResponse(true);
+        }
+        const { accountScope: _ackScope, ...res } = rawRes;
         if (
           !executorId &&
           !normalizedOnlyRunners &&
           Array.isArray(res.runners) &&
           !res.runnersUnresolved
         ) {
-          this.cachedRunners = res.runners.map((r) => ({ ...r }));
+          if (res.directoryConfirmed !== false && res.directoryComplete !== false) {
+            this.cachedRunners = res.runners.map((r) => ({ ...r }));
+            this.cachedRunnersVersion += 1;
+            this.cachedRunnersReplaceSeq += 1;
+            if (resolvedListLeaderId) {
+              this.cachedRunnersReplaceSeqByLeader.set(
+                resolvedListLeaderId,
+                this.cachedRunnersReplaceSeq,
+              );
+              this.pendingRunnerPatches.delete(resolvedListLeaderId);
+            } else {
+              this.pendingRunnerPatches.clear();
+            }
+          } else if (res.runners.length > 0) {
+            const byId = new Map<string, RunnerDevice>(this.cachedRunners.map((r) => [r.deviceId, r]));
+            const seq = ++this.cachedRunnersVersion;
+            const leaderPatches =
+              this.activeFullSyncCount > 0
+                ? this.getPendingRunnerPatchesForLeader(resolvedListLeaderId)
+                : null;
+            for (const runner of res.runners) {
+              byId.set(runner.deviceId, { ...runner });
+              if (leaderPatches) {
+                const prevPatch = leaderPatches.get(runner.deviceId) ?? {};
+                leaderPatches.set(runner.deviceId, {
+                  ...prevPatch,
+                  snapshot: { seq, runner: { ...runner } },
+                });
+              }
+            }
+            this.cachedRunners = [...byId.values()];
+          }
         }
         return { ...res, syncProvenance: attemptProvenance };
       } catch (err) {
+        if (this.scopeGeneration !== startGen || resolveFollowerScope() !== startScope) {
+          return buildCancelledResponse(true);
+        }
         attachProvenance(err, attemptProvenance);
         throw err;
+      } finally {
+        unsubListLeaderWatch();
       }
     }
     const localProvenance: SyncProvenance = { tabRole: 'leader' };
@@ -4860,7 +6040,23 @@ export class BrowserNaraRuntime {
         onlyRunnerIds,
         force,
       });
-      if (this.scopeGeneration === startGen && authoritativeRunnerIds.length > 0) {
+      if (this.scopeGeneration !== startGen) {
+        return {
+          threads: [],
+          buddies: [],
+          counts: { total: 0, running: 0, needsYou: 0 },
+          runners: [],
+          errors: [],
+          unhealthyRunners: [],
+          directoryConfirmed: false,
+          directoryComplete: false,
+          runnersUnresolved: true,
+          cancelled: true,
+          cancelledByScopeReset: true,
+          authoritative: false,
+        };
+      }
+      if (authoritativeRunnerIds.length > 0) {
         const authoritativeSet = new Set(authoritativeRunnerIds);
         for (let i = 0; i < rawRes.threads.length; i += 1) {
           const thread = rawRes.threads[i]!;
@@ -4898,7 +6094,10 @@ export class BrowserNaraRuntime {
           : rawRes;
       const unresolvedInterruptedRunners = res.runnersUnresolved === true;
       const effectiveRes =
-        unresolvedInterruptedRunners && onlyKey === '*' && this.cachedRunners.length > 0
+        this.scopeGeneration === startGen &&
+        unresolvedInterruptedRunners &&
+        onlyKey === '*' &&
+        this.cachedRunners.length > 0
           ? { ...res, runners: this.cachedRunners.map((r) => ({ ...r })) }
           : res;
       if (
@@ -4908,7 +6107,24 @@ export class BrowserNaraRuntime {
         !executorId
       ) {
         if (onlyKey === '*' && !unresolvedInterruptedRunners) {
-          this.cachedRunners = effectiveRes.runners.map((r) => ({ ...r }));
+          if (
+            effectiveRes.directoryConfirmed !== false &&
+            effectiveRes.directoryComplete !== false
+          ) {
+            this.cachedRunners = effectiveRes.runners.map((r) => ({ ...r }));
+            this.cachedRunnersVersion += 1;
+            this.cachedRunnersReplaceSeq += 1;
+            this.pendingRunnerPatches.clear();
+          } else if (effectiveRes.runners.length > 0) {
+            const byId = new Map<string, RunnerDevice>(
+              this.cachedRunners.map((r) => [r.deviceId, r]),
+            );
+            for (const runner of effectiveRes.runners) {
+              byId.set(runner.deviceId, { ...runner });
+            }
+            this.cachedRunners = [...byId.values()];
+            this.cachedRunnersVersion += 1;
+          }
         }
         if (hasAuthoritativeUpdate) {
           this.hydratedStatuses.add(status);
@@ -6275,21 +7491,157 @@ export class BrowserNaraRuntime {
     this.creationOnlySubscriptions.delete(threadId);
     const { removed } = this.tabHub.setLocalThreadSubscription(threadId, previousThreadId);
     if (this.isFollowerProxy()) {
-      const res = await this.runOrProxy<{ liveSnapshot: ThreadLiveSnapshot | null }>(
-        'subscribeThreadForPeer',
-        [threadId],
-        async () => {
-          await this.subscribeThreadRemoteDeduped(threadId);
-          return { liveSnapshot: this.liveThreads.getSnapshot(threadId) };
-        },
-        { retryOnFailover: true },
-      );
-      if (res?.liveSnapshot) {
-        this.liveThreads.applySnapshot(res.liveSnapshot);
-        this.emitLocal({ type: 'thread-live-state', data: res.liveSnapshot });
+      const resolveFollowerScope = () => this.activeScope ?? this.getCurrentScope();
+      const startScope = resolveFollowerScope();
+      const startGen = this.scopeGeneration;
+      const scopeChangedError = () =>
+        Object.assign(new Error('Account scope changed during thread subscription'), {
+          code: 'ACCOUNT_SCOPE_CHANGED',
+          uncertainDelivery: false,
+        });
+      let res: {
+        liveSnapshot: ThreadLiveSnapshot | null;
+        accountScope?: string | null;
+      };
+      const preRpcMirroredLeaderId = this.mirroredAppStateLeaderTabId;
+      const preRpcMirroredScope = this.mirroredAppState?.auth?.authenticated
+        ? resolveAuthCacheScope(this.mirroredAppState.auth)
+        : null;
+      let resolvedSubLeaderId: string | null = this.tabLeader.getLeaderTabId();
+      let leaderChangedDuringSub = false;
+      const unsubSubLeaderWatch = this.tabLeader.onLeaderChange((nextId) => {
+        if (nextId !== resolvedSubLeaderId) {
+          leaderChangedDuringSub = true;
+        }
+      });
+      try {
+        try {
+          res = await this.runOrProxy<{
+            liveSnapshot: ThreadLiveSnapshot | null;
+            accountScope?: string | null;
+          }>(
+            'subscribeThreadForPeer',
+            [threadId, startScope],
+            async () => {
+              const startSubTerm = this.leadershipTerm;
+              if (this.scopeGeneration !== startGen || resolveFollowerScope() !== startScope) {
+                throw scopeChangedError();
+              }
+              if (this.tabLeader.getState() !== 'leader') {
+                throw Object.assign(new Error('Tab leader changed while request was in flight'), {
+                  code: 'LEADER_CHANGED',
+                  uncertainDelivery: false,
+                });
+              }
+              try {
+                await this.subscribeThreadRemoteDeduped(threadId);
+              } catch (err) {
+                if (this.scopeGeneration !== startGen || resolveFollowerScope() !== startScope) {
+                  throw scopeChangedError();
+                }
+                if (this.tabLeader.getState() !== 'leader' || this.leadershipTerm !== startSubTerm) {
+                  throw Object.assign(new Error('Tab leader changed while request was in flight'), {
+                    code: 'LEADER_CHANGED',
+                    uncertainDelivery: false,
+                  });
+                }
+                throw err;
+              }
+              if (this.scopeGeneration !== startGen || resolveFollowerScope() !== startScope) {
+                throw scopeChangedError();
+              }
+              if (this.tabLeader.getState() !== 'leader' || this.leadershipTerm !== startSubTerm) {
+                throw Object.assign(new Error('Tab leader changed while request was in flight'), {
+                  code: 'LEADER_CHANGED',
+                  uncertainDelivery: false,
+                });
+              }
+              return {
+                liveSnapshot: this.liveThreads.getSnapshot(threadId),
+                accountScope: startScope,
+              };
+            },
+            {
+              retryOnFailover: true,
+              shouldRetry: () =>
+                this.scopeGeneration === startGen && resolveFollowerScope() === startScope,
+              onLeaderId: (leaderTabId) => {
+                if (leaderTabId && resolvedSubLeaderId && leaderTabId !== resolvedSubLeaderId) {
+                  leaderChangedDuringSub = true;
+                }
+                if (leaderTabId) {
+                  resolvedSubLeaderId = leaderTabId;
+                }
+              },
+            },
+          );
+        } catch (err) {
+          const errCode = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+          if (
+            errCode === 'ACCOUNT_SCOPE_CHANGED' &&
+            this.scopeGeneration === startGen &&
+            resolveFollowerScope() === startScope
+          ) {
+            this.triggerScopeMismatchSync();
+          }
+          throw err;
+        }
+        if (this.scopeGeneration !== startGen || resolveFollowerScope() !== startScope || !res) {
+          throw scopeChangedError();
+        }
+        let liveSeqBeforeVerify: number | null = null;
+        if (!('accountScope' in res)) {
+          this.tabLeader.requestUpgradeHandoff();
+          liveSeqBeforeVerify = this.liveThreads.snapshotEventSeqs().get(threadId) ?? 0;
+          if (
+            !(await this.verifyPreUpgradeLeaderScope(
+              startGen,
+              startScope,
+              resolvedSubLeaderId,
+              preRpcMirroredLeaderId,
+              preRpcMirroredScope,
+              () => leaderChangedDuringSub,
+            ))
+          ) {
+            throw scopeChangedError();
+          }
+        } else if (res.accountScope !== startScope) {
+          this.triggerScopeMismatchSync();
+          throw scopeChangedError();
+        }
+        if (
+          res.liveSnapshot &&
+          (liveSeqBeforeVerify === null ||
+            (this.liveThreads.snapshotEventSeqs().get(threadId) ?? 0) === liveSeqBeforeVerify)
+        ) {
+          this.liveThreads.applySnapshot(res.liveSnapshot);
+          this.emitLocal({ type: 'thread-live-state', data: res.liveSnapshot });
+        }
+        return;
+      } finally {
+        unsubSubLeaderWatch();
       }
-      return;
     }
+    const startGen = this.scopeGeneration;
+    const startTerm = this.leadershipTerm;
+    const startScope = this.activeScope ?? this.getCurrentScope();
+    const checkLocalSubTransition = () => {
+      if (
+        this.scopeGeneration !== startGen ||
+        (this.activeScope ?? this.getCurrentScope()) !== startScope
+      ) {
+        throw Object.assign(new Error('Account scope changed during thread subscription'), {
+          code: 'ACCOUNT_SCOPE_CHANGED',
+          uncertainDelivery: false,
+        });
+      }
+      if (this.tabLeader.getState() !== 'leader' || this.leadershipTerm !== startTerm) {
+        throw Object.assign(new Error('Tab leader changed while request was in flight'), {
+          code: 'LEADER_CHANGED',
+          uncertainDelivery: false,
+        });
+      }
+    };
     // Only unsubscribe `previousThreadId` when NO sibling window is still viewing it.
     for (const removedId of removed) {
       this.confirmedThreadSubscriptions.delete(removedId);
@@ -6301,10 +7653,18 @@ export class BrowserNaraRuntime {
           .unsubscribe(prevParsed.executorId, [`session:${prevParsed.sessionId}` as Topic])
           .catch(() => undefined);
       }
+      checkLocalSubTransition();
     }
+    checkLocalSubTransition();
     // Reuse healthy Desktop subscription when another window is already observing this thread;
     // force subscribe only on first observer or reconnect (`resubscribeAllHubPeers`).
-    await this.subscribeThreadRemoteDeduped(threadId);
+    try {
+      await this.subscribeThreadRemoteDeduped(threadId);
+    } catch (err) {
+      checkLocalSubTransition();
+      throw err;
+    }
+    checkLocalSubTransition();
   }
 
   private async hydrateQueuedContext(
