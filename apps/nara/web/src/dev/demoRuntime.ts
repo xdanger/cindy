@@ -1300,6 +1300,78 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         content: 'Transient diagnostic example: previous relay probe timed out after 3000ms before switching to direct path.',
         createdAt: now - 43 * 60 * 1000,
       },
+      {
+        id: 'm-long-switch',
+        role: 'agent_switch',
+        content: JSON.stringify({
+          fromAgentKind: 'claude-code',
+          toAgentKind: 'pi',
+          fromModel: 'claude-opus-5-5',
+          toModel: 'claude-sonnet-4-5',
+          handoff: '== Conversation so far ==\nUser: WebSocket keeps failing with 4001 after wake from sleep.\nAssistant: Root cause is a cached short-lived ticket reused after close(4001); fixed by clearing it.\n== end; the user\'s new message follows ==',
+          handoffCoverage: 'complete',
+          resumed: false,
+        }),
+        createdAt: now - 42.5 * 60 * 1000,
+      },
+      {
+        id: 'm-long-fallback',
+        role: 'user',
+        content: '再加一个回归测试，覆盖 4401 的情况。',
+        agentMeta: {
+          dispatchRoute: {
+            agentKind: 'pi',
+            model: 'claude-sonnet-4-5',
+            providerId: 'anthropic',
+            agentDeviceId: null,
+            selected: { agentKind: 'pi', model: 'kimi-k3', providerId: 'moonshot', agentDeviceId: null },
+            switchError: 'moonshot: provider key expired (401)',
+          },
+        },
+        createdAt: now - 42 * 60 * 1000,
+      },
+      {
+        id: 'm-long-fallback-reply',
+        role: 'assistant',
+        content: '已补充 `4401` 关闭码的回归测试，确认重连前会丢弃缓存的 ticket。',
+        createdAt: now - 41.5 * 60 * 1000,
+      },
+      {
+        id: 'm-long-model',
+        role: 'assistant',
+        content: '',
+        agentMeta: { modelChange: { fromModel: 'claude-sonnet-4-5', toModel: 'kimi-k3', modelOnly: true } },
+        createdAt: now - 41 * 60 * 1000,
+      },
+      {
+        id: 'm-long-relocate',
+        role: 'agent_switch',
+        content: JSON.stringify({
+          fromAgentKind: 'pi',
+          toAgentKind: 'pi',
+          fromModel: 'kimi-k3',
+          toModel: 'kimi-k3',
+          toAgentDeviceId: 'runner-linux',
+          toAgentDeviceName: 'Linux Build Box',
+          switchReason: 'quota-rebalance',
+          handoff: '',
+          resumed: true,
+        }),
+        createdAt: now - 40.5 * 60 * 1000,
+      },
+      {
+        id: 'm-long-rebuild',
+        role: 'assistant',
+        content: '',
+        agentMeta: {
+          contextRebuild: {
+            reason: 'context-overflow',
+            handoff: '交接摘要：已修复休眠唤醒后 4001/4401 重连复用过期 ticket 的问题，并补了回归测试。',
+            handoffCoverage: 'condensed',
+          },
+        },
+        createdAt: now - 40 * 60 * 1000,
+      },
     ],
   });
 

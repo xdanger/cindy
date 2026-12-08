@@ -263,11 +263,38 @@ function replaceWithMcpAppResultRow(prev: readonly RawMessage[], incoming: RawMe
   return next;
 }
 
+function agentSwitchResumed(message: RawMessage): boolean | null {
+  let content: unknown = message.content;
+  if (typeof content === 'string') {
+    try {
+      content = JSON.parse(content);
+    } catch {
+      return null;
+    }
+  }
+  if (!content || typeof content !== 'object' || Array.isArray(content)) return null;
+  return (content as Record<string, unknown>).resumed === true;
+}
+
+function replaceWithAgentSwitchRow(prev: readonly RawMessage[], incoming: RawMessage): RawMessage[] | null {
+  if (!incoming.id || incoming.role !== 'agent_switch') return null;
+  const heldIdx = prev.findIndex((m) => m.id === incoming.id);
+  const held = prev[heldIdx];
+  if (held?.role !== 'agent_switch') return null;
+  const truncated = (message: RawMessage) => message.agentMeta?.remoteContentTruncated === true;
+  const completes = truncated(held) && !truncated(incoming);
+  if (!completes && (agentSwitchResumed(held) !== true || agentSwitchResumed(incoming) !== false)) return null;
+  const next = [...prev];
+  next[heldIdx] = { ...held, ...incoming };
+  return next;
+}
+
 export function replaceWithSettledRow(prev: readonly RawMessage[], incoming: RawMessage): RawMessage[] | null {
   return (
     replaceWithClosingPlanRow(prev, incoming) ??
     replaceWithFailedAttemptRow(prev, incoming) ??
-    replaceWithMcpAppResultRow(prev, incoming)
+    replaceWithMcpAppResultRow(prev, incoming) ??
+    replaceWithAgentSwitchRow(prev, incoming)
   );
 }
 
