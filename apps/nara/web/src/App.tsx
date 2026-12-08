@@ -9209,6 +9209,7 @@ export function App() {
                 sendMessage: displayShortcuts.sendMessage,
                 closeTab: displayShortcuts.closeTab,
               }}
+              shortcutBindings={shortcutBindings}
               sendMode={sendMode}
               defaultPermissionMode={defaultPermissionMode}
               onSetPermissionMode={async (targetId: string, nextMode: SharedPermissionMode) => {
@@ -9562,6 +9563,7 @@ export function App() {
                     sendMessage: displayShortcuts.sendMessage,
                     closeTab: displayShortcuts.closeTab,
                   }}
+                  shortcutBindings={shortcutBindings}
                   leadingControl={sidebarToggleControl}
                   onBackToLead={(hash) => void openThread(activeThread, 'threads', hash ? { hash } : undefined)}
                   onOpenMessageSender={handleOpenMessageSender}
