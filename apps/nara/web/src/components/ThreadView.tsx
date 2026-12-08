@@ -103,7 +103,10 @@ import {
   type ThreadModelRoute,
 } from '../modelPicker';
 import { randomUuid } from '../net/browserCrypto';
-import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../net/browserRuntime';
+import {
+  CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE,
+  INPUT_RETAINED_UNSENT_ERROR_CODE,
+} from '../net/browserRuntime';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import { makeThreadKey } from '../net/threads';
 import { resolveTaskMoveFence } from '../taskMove';
@@ -3182,11 +3185,20 @@ export function ThreadView({
       const cancelledByStop =
         err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
       const isUncertainTimeout = isUncertainDeliveryError(err);
+      const retainedUnsent =
+        err &&
+        typeof err === 'object' &&
+        (err as { code?: unknown }).code === INPUT_RETAINED_UNSENT_ERROR_CODE;
       attachments.endSubmission(ready, {
         accepted: false,
-        keepProtected: isUncertainTimeout,
+        keepProtected: isUncertainTimeout || Boolean(retainedUnsent),
       });
-      if (!cancelledByStop) {
+      if (retainedUnsent) {
+        if (pendingSendClientIdRef.current === clientId) invalidatePendingSend();
+        if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+          setSendError(t('thread.unsentLabel'));
+        }
+      } else if (!cancelledByStop) {
         setSendError(msg);
       }
       if (submittedScope) {
@@ -3896,6 +3908,19 @@ export function ThreadView({
       }
     }
   };
+
+  useEffect(() => {
+    const pending = unsentActionsRef.current[activeThread.id];
+    if (!pending || !inputProjection) return;
+    const stillRetained = inputProjection.unsentInputs?.some(
+      (entry) => entry.item.clientId === pending.clientId && entry.generation === pending.generation,
+    );
+    if (stillRetained) return;
+    const next = { ...unsentActionsRef.current };
+    delete next[activeThread.id];
+    unsentActionsRef.current = next;
+    setUnsentActions(next);
+  }, [activeThread.id, inputProjection]);
 
   const handleSteerQueuedItem = async (item: QueuedInputItem) => {
     if (

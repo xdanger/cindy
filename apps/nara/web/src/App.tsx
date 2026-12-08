@@ -166,6 +166,7 @@ import {
   setThreadArchiveStatus,
 } from './orcaWorkerArchive';
 import { createUnarchiveAfterSend } from './unarchiveAfterSend';
+import { createUnsentRetryTracker } from './unsentRetryTracker';
 import {
   checkArchiveBoundSchedule,
   collectArchiveBoundSchedules,
@@ -1516,6 +1517,7 @@ export function App() {
   const livePlanRewritesRef = useRef<LivePlanRewrite[]>([]);
   const statusModeRef = useRef<'active' | 'archived'>(statusMode);
   statusModeRef.current = statusMode;
+  const [unsentRetryTracker] = useState(createUnsentRetryTracker);
   const settleRetainedCreation = useCallback(
     (threadId: string, pending: PendingThreadCreation) => {
       updatePendingCreations((prev) => {
@@ -4103,6 +4105,9 @@ export function App() {
         ) {
           settleRetainedCreation(snap.threadId, retainedCreation);
           scheduleThreadsSync('pending-retained-push', true, [retainedCreation.executorId]);
+        }
+        if (snap.inputProjection && snap.threadId !== activeThreadIdRef.current) {
+          unsentRetryTracker.settle(snap.threadId, snap.inputProjection, () => false);
         }
         if (snap.threadId === activeThreadIdRef.current) {
           liveStreamRevisionRef.current += 1;
@@ -7943,6 +7948,13 @@ export function App() {
 
   const scheduleThreadsSyncRef = useRef(scheduleThreadsSync);
   scheduleThreadsSyncRef.current = scheduleThreadsSync;
+  useEffect(() => {
+    if (!activeThreadId) return;
+    unsentRetryTracker.settle(activeThreadId, inputProjection, (clientId) =>
+      messages.some((m) => Boolean(m.id) && m.clientId === clientId),
+    );
+  }, [activeThreadId, inputProjection, messages, unsentRetryTracker]);
+
   const [unarchiveAfterSend] = useState(() =>
     createUnarchiveAfterSend({
       readThread: (threadId) => findLatestThread(threadId),
@@ -9425,20 +9437,23 @@ export function App() {
                 const archiveRevisionAtSend = unarchiveAfterSend.revisionOf(targetId);
                 const scopeAtSend = authScopeKeyRef.current;
                 const sessionGenAtSend = authSessionGenRef.current;
+                if (mutation.action === 'retry') {
+                  unsentRetryTracker.begin(targetId, mutation, () => {
+                    void unarchiveAfterSend.afterSendAccepted(
+                      threadAtSend,
+                      archiveRevisionAtSend,
+                      () =>
+                        authScopeKeyRef.current === scopeAtSend &&
+                        authSessionGenRef.current === sessionGenAtSend,
+                    );
+                  });
+                }
                 const proj = await api.mutateUnsentInput(targetId, mutation);
                 applyInputProjection(targetId, proj);
-                if (
-                  mutation.action === 'retry' &&
-                  proj?.pendingQueue.some((item) => item.clientId === mutation.clientId)
-                ) {
-                  void unarchiveAfterSend.afterSendAccepted(
-                    threadAtSend,
-                    archiveRevisionAtSend,
-                    () =>
-                      authScopeKeyRef.current === scopeAtSend &&
-                      authSessionGenRef.current === sessionGenAtSend,
-                  );
-                }
+                unsentRetryTracker.settle(targetId, proj, (clientId) =>
+                  activeThreadIdRef.current === targetId &&
+                  messagesRef.current.some((m) => Boolean(m.id) && m.clientId === clientId),
+                );
               }}
               onWithdrawQueuedInput={async (targetId, clientId, opts) => {
                 const res = await api.withdrawQueuedInput(targetId, clientId, opts);

@@ -265,7 +265,15 @@ describe('ThreadView unsent inputs', () => {
     });
     await flushMicrotasks();
     expect(button('Retry')!.getAttribute('aria-busy')).toBeNull();
+    expect(button('Retry')!.disabled).toBe(false);
+    expect(button('Delete')!.disabled).toBe(false);
+    const releaseFirst = release;
     await act(async () => {
+      button('Delete')!.click();
+    });
+    expect(onMutateUnsentInput).toHaveBeenLastCalledWith({ action: 'delete', clientId: 'u-1', generation: 'gen-2' });
+    await act(async () => {
+      releaseFirst();
       release();
     });
     await flushMicrotasks();
@@ -678,5 +686,28 @@ describe('ThreadView unsent inputs', () => {
     });
     await flushMicrotasks();
     expect(container.textContent).not.toContain('RPC timed out');
+  });
+
+  it('keeps the draft and drops the old send id when the computer kept a timed-out send as unsent', async () => {
+    threadDraftSync.updateDraft('user-1', 'dev-1::s-1', { text: 'kept prompt', attachments: [], stashedDrafts: [] }, { immediatePersist: true });
+    const onSend = vi.fn(async (..._args: unknown[]) => {
+      throw Object.assign(new Error('Input kept as unsent'), { code: 'INPUT_RETAINED_UNSENT', uncertainDelivery: false });
+    });
+    renderView({ onMutateUnsentInput: vi.fn(async () => undefined), onSend, inputProjection: projection({ unsentInputs: [] }) });
+    await flushMicrotasks();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click();
+    });
+    await flushMicrotasks();
+    expect(threadDraftSync.getDraft('user-1', 'dev-1::s-1').text).toBe('kept prompt');
+    expect(container.textContent).toContain('Not sent');
+    expect(container.textContent).not.toContain('Input kept as unsent');
+    const firstId = (onSend.mock.calls[0]![3] as { clientId: string }).clientId;
+    onSend.mockImplementation(async () => undefined);
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nara-send-circle')!.click();
+    });
+    await flushMicrotasks();
+    expect((onSend.mock.calls[1]![3] as { clientId: string }).clientId).not.toBe(firstId);
   });
 });

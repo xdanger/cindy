@@ -70,6 +70,7 @@ vi.hoisted(() => {
 
 import {
   BrowserNaraRuntime,
+  INPUT_RETAINED_UNSENT_ERROR_CODE,
   buildQueuedMessagePayload,
   normalizeInputProjection,
   shouldAcceptInputProjection,
@@ -7754,13 +7755,40 @@ describe('send reconciliation with unsent inputs', () => {
     try {
       const accepted = await (
         runtime as unknown as {
-          wasMessageAccepted: (executorId: string, sessionId: string, clientId: string) => Promise<boolean>;
+          wasMessageAccepted: (executorId: string, sessionId: string, clientId: string) => Promise<boolean | 'retained'>;
         }
       ).wasMessageAccepted('dev-1', 's-1', 'u-1');
-      expect(accepted).toBe(true);
+      expect(accepted).toBe('retained');
       expect(runtime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.unsentInputs).toEqual([
         { generation: 'gen-1', item: { clientId: 'u-1', text: 'lost' } },
       ]);
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
+describe('timed-out send kept as unsent', () => {
+  it('reports the send as not sent instead of delivered', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's-1', agentKind: 'claude-code', workingDir: '/w' };
+      if (channel === 'maker:input:enqueue') throw Object.assign(new Error('timed out'), { code: 'TIMEOUT' });
+      if (channel === 'local-db:messages:list') return [];
+      if (channel === 'maker:input:get-projection') {
+        return {
+          sessionId: 's-1',
+          pendingQueue: [],
+          unsentInputs: [{ generation: 'gen-1', item: { clientId: 'c-1', text: 'hello' } }],
+        };
+      }
+      return null;
+    });
+    try {
+      await expect(
+        runtime.sendMessage('dev-1::s-1', 'hello', 'send', [], { clientId: 'c-1' }),
+      ).rejects.toMatchObject({ code: INPUT_RETAINED_UNSENT_ERROR_CODE });
+      expect(runtime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.unsentInputs).toHaveLength(1);
     } finally {
       runtime.dispose();
     }

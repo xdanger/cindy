@@ -786,6 +786,8 @@ function normalizeUnsentInputs(raw: unknown): UnsentQueuedInput[] {
   });
 }
 
+export const INPUT_RETAINED_UNSENT_ERROR_CODE = 'INPUT_RETAINED_UNSENT';
+
 export function normalizeInputProjection(raw: unknown): ThreadInputProjection | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
@@ -8105,7 +8107,7 @@ export class BrowserNaraRuntime {
     sessionId: string,
     clientId: string,
     opts?: { steer?: boolean },
-  ): Promise<boolean> {
+  ): Promise<boolean | 'retained'> {
     if (!clientId) return false;
     if (opts?.steer) {
       return (await this.inspectSteerDelivery(executorId, sessionId, clientId)) === 'accepted';
@@ -8133,17 +8135,17 @@ export class BrowserNaraRuntime {
         projectionContainsInput(projection as Parameters<typeof projectionContainsInput>[0], clientId)
       ) {
         const normalized = normalizeInputProjection(projection);
-        if (
-          this.scopeGeneration === startScopeGen &&
-          normalized?.unsentInputs?.some((entry) => entry.item.clientId === clientId)
-        ) {
+        const retained =
+          Boolean(normalized?.unsentInputs?.some((entry) => entry.item.clientId === clientId)) &&
+          !normalized?.pendingQueue.some((entry) => entry.clientId === clientId);
+        if (retained && this.scopeGeneration === startScopeGen) {
           const snap = this.liveThreads.applyInputProjection(
             makeThreadKey(executorId, sessionId),
             normalized,
           );
           if (snap) this.emit({ type: 'thread-live-state', data: snap });
         }
-        return true;
+        return retained ? 'retained' : true;
       }
     } catch {
       // ignore reconciliation failure
@@ -8335,11 +8337,19 @@ export class BrowserNaraRuntime {
       if (this.cancelledEnqueueClientIds.delete(cancelKey)) {
         throw Object.assign(new Error('Message cancelled by Stop'), { code: 'CANCELLED_BY_STOP' });
       }
-      if (
-        isTimeoutInvokeError(err) &&
-        (await this.wasMessageAccepted(parsed.executorId, parsed.sessionId, queued.clientId))
-      ) {
-        return null;
+      if (isTimeoutInvokeError(err)) {
+        const delivery = await this.wasMessageAccepted(
+          parsed.executorId,
+          parsed.sessionId,
+          queued.clientId,
+        );
+        if (delivery === 'retained') {
+          throw Object.assign(new Error('Input kept as unsent'), {
+            code: INPUT_RETAINED_UNSENT_ERROR_CODE,
+            uncertainDelivery: false,
+          });
+        }
+        if (delivery) return null;
       }
       throw err;
     } finally {
