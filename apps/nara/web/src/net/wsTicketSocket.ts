@@ -45,6 +45,7 @@ async function plantWsTicket(
       controller.abort();
     }, timeoutMs);
   }
+  let recordedHttpFailure = false;
   try {
     const res = await fetch('/proxy/ws-ticket', {
       method: 'POST',
@@ -54,6 +55,7 @@ async function plantWsTicket(
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (!res.ok) {
+      recordedHttpFailure = true;
       diagnosticsReporter.record({
         level: 'warn',
         category: 'transport-issue',
@@ -85,6 +87,15 @@ async function plantWsTicket(
     }
     if (external?.aborted) {
       throw new Error('WS_TICKET_ABORTED');
+    }
+    if (!recordedHttpFailure) {
+      diagnosticsReporter.record({
+        level: 'warn',
+        category: 'transport-issue',
+        code: 'WS_TICKET_NETWORK_ERROR',
+        message: 'WebSocket ticket request rejected by network',
+        meta: { service },
+      });
     }
     throw error;
   } finally {

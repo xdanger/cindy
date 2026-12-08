@@ -824,8 +824,12 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     }
 
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let ticketTimedOut = false;
     if (controller && this.wsTicketTimeoutMs > 0) {
-      timer = setTimeout(() => controller.abort(), this.wsTicketTimeoutMs);
+      timer = setTimeout(() => {
+        ticketTimedOut = true;
+        controller.abort();
+      }, this.wsTicketTimeoutMs);
     }
     try {
       const res = await this.fetchFn('/proxy/ws-ticket', {
@@ -850,9 +854,27 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         return { status: 'failed' };
       }
       const body = (await res.json().catch(() => null)) as { ok?: boolean; ticketId?: string } | null;
-      if (!body?.ok || typeof body.ticketId !== 'string' || !body.ticketId) return { status: 'failed' };
+      if (!body?.ok || typeof body.ticketId !== 'string' || !body.ticketId) {
+        diagnosticsReporter.record({
+          level: 'warn',
+          category: 'sync-error',
+          code: 'DRAFT_WS_TICKET_INVALID',
+          message: 'Draft sync ticket response was invalid',
+        });
+        return { status: 'failed' };
+      }
       return { status: 'ok', ticketId: body.ticketId, region: auth.region };
     } catch {
+      if (this.sessionGen === gen && this.session) {
+        diagnosticsReporter.record({
+          level: 'warn',
+          category: 'sync-error',
+          code: ticketTimedOut ? 'DRAFT_WS_TICKET_TIMEOUT' : 'DRAFT_WS_TICKET_NETWORK_ERROR',
+          message: ticketTimedOut
+            ? 'Draft sync ticket request timed out'
+            : 'Draft sync ticket request rejected by network',
+        });
+      }
       return { status: 'failed' };
     } finally {
       if (timer !== null) clearTimeout(timer);

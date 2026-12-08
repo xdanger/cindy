@@ -72,7 +72,17 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
     }
     const fetchOnce = async (
       bearer: string | null,
-    ): Promise<{ status: number; ok: boolean; retryAfter: string | null; data: { iceServers?: unknown; ttlSeconds?: unknown } | null } | null> => {
+    ): Promise<
+      | {
+          kind: 'response';
+          status: number;
+          ok: boolean;
+          retryAfter: string | null;
+          data: { iceServers?: unknown; ttlSeconds?: unknown; degraded?: unknown } | null;
+        }
+      | { kind: 'timeout' }
+      | { kind: 'network-error' }
+    > => {
       const controller = typeof AbortController === 'function' ? new AbortController() : null;
       let timedOut = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
@@ -95,17 +105,25 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
             ...(controller ? { signal: controller.signal } : {}),
           });
           const data = res.ok
-            ? ((await res.json().catch(() => null)) as { iceServers?: unknown; ttlSeconds?: unknown } | null)
+            ? ((await res.json().catch(() => null)) as {
+                iceServers?: unknown;
+                ttlSeconds?: unknown;
+                degraded?: unknown;
+              } | null)
             : null;
           return {
+            kind: 'response' as const,
             status: res.status,
             ok: res.ok,
             retryAfter: res.headers.get('retry-after'),
             data,
           };
-        })().catch(() => null);
-        const result = await Promise.race([readPromise, timeoutPromise]);
-        return timedOut ? null : result;
+        })().catch(() => ({ kind: 'network-error' as const }));
+        const result = await Promise.race([
+          readPromise,
+          timeoutPromise.then(() => ({ kind: 'timeout' as const })),
+        ]);
+        return timedOut ? { kind: 'timeout' as const } : result;
       } finally {
         if (timer !== null) clearTimeout(timer);
       }
@@ -115,19 +133,29 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
       try {
         let activeScope = scope;
         let res = await fetchOnce(token);
-        if (res?.status === 401 && options.refreshAccessToken) {
+        if (res.kind === 'response' && res.status === 401 && options.refreshAccessToken) {
           const refreshed = await options.refreshAccessToken().catch(() => null);
           if (refreshed && options.getRegion() === region) {
             activeScope = `${region}:${refreshed.slice(-12)}`;
             res = await fetchOnce(refreshed);
           }
         }
-        if (!res) {
+        if (res.kind === 'timeout') {
           diagnosticsReporter.record({
             level: 'warn',
             category: 'transport-issue',
             code: 'TURN_CREDENTIALS_TIMEOUT',
-            message: 'TURN credentials fetch failed or timed out',
+            message: 'TURN credentials fetch timed out',
+            meta: { region },
+          });
+          return DEFAULT_CLOUDFLARE_STUN_SERVERS;
+        }
+        if (res.kind === 'network-error') {
+          diagnosticsReporter.record({
+            level: 'warn',
+            category: 'transport-issue',
+            code: 'TURN_CREDENTIALS_NETWORK_ERROR',
+            message: 'TURN credentials fetch rejected by network',
             meta: { region },
           });
           return DEFAULT_CLOUDFLARE_STUN_SERVERS;
@@ -155,6 +183,15 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
           return DEFAULT_CLOUDFLARE_STUN_SERVERS;
         }
         const data = res.data;
+        if (data?.degraded === true) {
+          diagnosticsReporter.record({
+            level: 'warn',
+            category: 'transport-issue',
+            code: 'TURN_CREDENTIALS_DEGRADED',
+            message: 'TURN credentials returned degraded STUN-only fallback',
+            meta: { region },
+          });
+        }
         const valid = validateAgentNetIceServers(data?.iceServers);
         const servers = valid.length > 0 ? valid : DEFAULT_CLOUDFLARE_STUN_SERVERS;
         const ttlSec = typeof data?.ttlSeconds === 'number' && Number.isFinite(data.ttlSeconds) && data.ttlSeconds > 60

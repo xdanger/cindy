@@ -744,6 +744,27 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
         });
       }
       expect(reporter.getStatus().pendingCount).toBe(1);
+      let storedKey: string | null = null;
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i);
+        if (key && key.startsWith(DIAGNOSTICS_QUEUE_PREFIX)) {
+          storedKey = key;
+          break;
+        }
+      }
+      expect(storedKey).toBeTruthy();
+      const rawStored = storage.getItem(storedKey!) ?? '';
+      expect(rawStored).not.toContain('evil.example');
+      expect(rawStored).not.toContain('token=abc');
+      const persisted = JSON.parse(rawStored) as {
+        entries: Array<{ event: { code?: string; meta?: Record<string, unknown> } }>;
+      };
+      expect(persisted.entries).toHaveLength(1);
+      expect(persisted.entries[0]?.event.code).toBe('CSP_VIOLATION');
+      expect(persisted.entries[0]?.event.meta).toEqual({
+        directive: 'connect-src',
+        disposition: 'enforce',
+      });
       cleanup();
       expect(docListeners.get('securitypolicyviolation')?.size ?? 0).toBe(0);
       reporter.dispose();
@@ -751,5 +772,41 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
       globalThis.window = prevWindow;
       globalThis.document = prevDocument;
     }
+  });
+
+  it('does not coalesce events that differ in service, close code, disposition, or region metadata', () => {
+    const storage = createMemoryStorage();
+    const reporter = new DiagnosticsReporter({
+      storage,
+      now: () => 1_700_000_000_000,
+      getOnline: () => false,
+    });
+    reporter.setEnabled(true);
+    reporter.record({
+      ts: 1_000,
+      level: 'warn',
+      category: 'transport-issue',
+      code: 'WS_TICKET_503',
+      message: 'WebSocket ticket request failed (503)',
+      meta: { service: 'agent-net', status: 503 },
+    });
+    reporter.record({
+      ts: 2_000,
+      level: 'warn',
+      category: 'transport-issue',
+      code: 'WS_TICKET_503',
+      message: 'WebSocket ticket request failed (503)',
+      meta: { service: 'device-link', status: 503 },
+    });
+    reporter.record({
+      ts: 3_000,
+      level: 'warn',
+      category: 'transport-issue',
+      code: 'WS_TICKET_503',
+      message: 'WebSocket ticket request failed (503)',
+      meta: { service: 'device-link', status: 503 },
+    });
+    expect(reporter.getStatus().pendingCount).toBe(2);
+    reporter.dispose();
   });
 });

@@ -672,6 +672,10 @@ export class DiagnosticsReporter {
       last.runnerId === runnerId &&
       last.meta?.tabRole === meta?.tabRole &&
       last.meta?.leaderBuildVersion === meta?.leaderBuildVersion &&
+      last.meta?.service === meta?.service &&
+      last.meta?.code === meta?.code &&
+      last.meta?.disposition === meta?.disposition &&
+      last.meta?.region === meta?.region &&
       ts - last.ts >= 0 &&
       ts - last.ts <= DEDUPE_WINDOW_MS
     ) {
