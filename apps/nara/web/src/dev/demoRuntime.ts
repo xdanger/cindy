@@ -90,6 +90,7 @@ import type {
   RunnerMetaResponse,
   RunnerDirectoryListing,
   RunnerProjectAliasesSnapshot,
+  NaraProjectOrderSnapshot,
   RunnerProjectCatalog,
   RunnerProjectOption,
   SaveRunnerProjectInput,
@@ -2569,6 +2570,8 @@ export class DemoNaraRuntime {
         return this.createRunnerDirectory(args[0] as string, args[1] as string);
       case 'getRunnerProjectIconImage':
         return this.getRunnerProjectIconImage(args[0] as string, args[1] as string);
+      case 'getRunnerProjectOrder':
+        return this.getRunnerProjectOrder(args[0] as string);
       case 'resolveInteraction':
         return this.resolveInteraction(args[0] as string, args[1] as string, args[2]);
       case 'getThreadModelSwitchIntent':
@@ -4574,6 +4577,15 @@ export class DemoNaraRuntime {
 
   peekCachedRunnerProjectAliases(_deviceId: string): RunnerProjectAliasesSnapshot | null {
     return null;
+  }
+
+  async getRunnerProjectOrder(deviceId: string): Promise<NaraProjectOrderSnapshot | null> {
+    return deviceId === 'runner-studio'
+      ? {
+          projectOrder: 'custom',
+          manualProjectOrder: ['local:/workspace/runcindy-docs', 'local:/workspace/cindy', 'local:/workspace/caocao-3d'],
+        }
+      : { projectOrder: 'activity', manualProjectOrder: [] };
   }
 
   async getRunnerProjectAliases(deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> {

@@ -50,6 +50,7 @@ import type {
   RunnerMetaResponse,
   RunnerDirectoryListing,
   RunnerProjectAliasesSnapshot,
+  NaraProjectOrderSnapshot,
   RunnerProjectCatalog,
   RunnerProjectOption,
   SaveRunnerProjectInput,
@@ -513,6 +514,9 @@ export const api = {
 
   getRunnerProjectAliases: (deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> =>
     runtime.getRunnerProjectAliases(deviceId),
+
+  getRunnerProjectOrder: (deviceId: string): Promise<NaraProjectOrderSnapshot | null> =>
+    runtime.getRunnerProjectOrder(deviceId),
 
   getRunnerRemoteCatalogs: (deviceId: string): Promise<RunnerRemoteCatalogsResult> =>
     runtime.getRunnerRemoteCatalogs(deviceId),

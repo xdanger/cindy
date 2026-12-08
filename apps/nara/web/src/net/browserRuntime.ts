@@ -261,6 +261,7 @@ import type {
   RunnerDevice,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
+  NaraProjectOrderSnapshot,
   RunnerDirectoryListing,
   RunnerProjectCatalog,
   RunnerProjectOption,
@@ -3796,6 +3797,8 @@ export class BrowserNaraRuntime {
         return this.createRunnerDirectory(args[0] as string, args[1] as string);
       case 'getRunnerProjectIconImage':
         return this.getRunnerProjectIconImage(args[0] as string, args[1] as string);
+      case 'getRunnerProjectOrder':
+        return this.getRunnerProjectOrder(args[0] as string);
       case 'getRunnerRemoteCatalogs':
         return this.getRunnerRemoteCatalogs(args[0] as string);
       case 'listSlashCommands':
@@ -6018,6 +6021,15 @@ export class BrowserNaraRuntime {
     const cachedMeta = this.runnerMetaMemCache.get(deviceId);
     if (cachedMeta?.projectAliases) return cachedMeta.projectAliases;
     return this.aggregator.peekRunnerProjectAliases(deviceId);
+  }
+
+  async getRunnerProjectOrder(deviceId: string): Promise<NaraProjectOrderSnapshot | null> {
+    return this.runOrProxy(
+      'getRunnerProjectOrder',
+      [deviceId],
+      () => this.deviceConfigs.readProjectOrder(deviceId),
+      { retryOnFailover: true },
+    );
   }
 
   async getRunnerProjectAliases(deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> {

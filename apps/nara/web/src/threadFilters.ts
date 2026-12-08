@@ -1,5 +1,6 @@
+import { foldProjectOrderKey, hostLocalProjectKeysOnly } from '@cindy/maker-shared/project-order-sync';
 import { collapseWorktreeDir } from './net/projectNaming';
-import type { UnifiedThread } from './types';
+import type { NaraProjectOrderSnapshot, UnifiedThread } from './types';
 
 export type SidebarStatusFilter = 'all' | 'needs_you' | 'running';
 export type TimeRangeFilter = 'all' | '6h' | '12h' | '24h' | '72h';
@@ -690,6 +691,29 @@ export function filterThreads(
     .sort(compareThreadsByRecency);
 }
 
+export type CustomProjectOrders = ReadonlyMap<string, readonly string[]>;
+
+export function customProjectOrders(
+  snapshots: ReadonlyMap<string, NaraProjectOrderSnapshot>,
+): CustomProjectOrders {
+  const orders = new Map<string, string[]>();
+  for (const [deviceId, snapshot] of snapshots) {
+    if (snapshot.projectOrder !== 'custom') continue;
+    const keys = hostLocalProjectKeysOnly(snapshot.manualProjectOrder).map(foldProjectOrderKey);
+    if (keys.length > 0) orders.set(deviceId, keys);
+  }
+  return orders;
+}
+
+function projectOrderRank(thread: UnifiedThread, orders: CustomProjectOrders): number | null {
+  if (thread.remoteHostId || thread.workspaceKind === 'dialogue') return null;
+  const order = orders.get(thread.executorId);
+  const dir = (thread.projectDir ?? thread.workingDir ?? '').trim();
+  if (!order || !dir) return null;
+  const index = order.indexOf(foldProjectOrderKey(`local:${dir}`));
+  return index < 0 ? null : index;
+}
+
 /**
  * Group threads by project ("Group by Project" mode).
  * - Runner-agnostic: threads from different runners in the same project merge into one group.
@@ -697,8 +721,12 @@ export function filterThreads(
  * - Groups are ordered by their most recently updated thread first, with named projects
  *   ahead of `No Project` and alphabetical label order as deterministic tie-breakers.
  */
-export function groupThreadsByProject(threads: UnifiedThread[]): ThreadProjectGroup[] {
+export function groupThreadsByProject(
+  threads: UnifiedThread[],
+  orders: CustomProjectOrders = new Map(),
+): ThreadProjectGroup[] {
   const map = new Map<string, ThreadProjectGroup>();
+  const ranks = new Map<string, number>();
   for (const thread of sortThreadsByRecency(threads)) {
     const proj = deriveThreadProject(thread);
     let group = map.get(proj.key);
@@ -713,9 +741,13 @@ export function groupThreadsByProject(threads: UnifiedThread[]): ThreadProjectGr
       map.set(proj.key, group);
     }
     group.threads.push(thread);
+    const rank = projectOrderRank(thread, orders);
+    if (rank !== null && rank < (ranks.get(proj.key) ?? Infinity)) ranks.set(proj.key, rank);
   }
 
   return [...map.values()].sort((a, b) => {
+    const rankDiff = (ranks.get(a.key) ?? Infinity) - (ranks.get(b.key) ?? Infinity);
+    if (rankDiff !== 0 && !Number.isNaN(rankDiff)) return rankDiff;
     const aLatest = a.threads[0];
     const bLatest = b.threads[0];
     const recencyDiff =

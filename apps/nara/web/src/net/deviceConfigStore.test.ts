@@ -1292,4 +1292,69 @@ describe('DeviceConfigSyncStore', () => {
     });
     expect(store.peekProjectAliases('dev-1')?.icons).toEqual([['local:/work/cindy', '🐎']]);
   });
+
+  it('reads the project order once, treats a push as a cue to read again, and reads again after reconnect', async () => {
+    let answer: unknown = { authoritative: true, projectOrder: 'custom', manualProjectOrder: ['local:/w/a'] };
+    let mode: 'answer' | 'hold' | 'timeout' | 'unsupported' = 'answer';
+    let release!: () => void;
+    let reads = 0;
+    const store = new DeviceConfigSyncStore({
+      invoke: async <T,>(_deviceId: string, channel: string) => {
+        if (channel !== 'sidebar-settings:get-project-order') return null as T;
+        reads += 1;
+        if (mode === 'timeout') throw new Error('timeout');
+        if (mode === 'unsupported') throw new Error('[CHANNEL_NOT_ALLOWED] nope');
+        if (mode === 'hold') await new Promise<void>((resolve) => (release = resolve));
+        return answer as T;
+      },
+      listRunners: async () => [makeRunner('dev-1', 'siena')],
+      getCachedRunners: () => [makeRunner('dev-1', 'siena')],
+      getScopeGeneration: () => 1,
+      recordLog: () => undefined,
+      onMetaUpdated: () => undefined,
+      onChanged: () => undefined,
+    });
+
+    expect(await store.readProjectOrder('dev-1')).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/a'] });
+    expect(await store.readProjectOrder('dev-1')).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/a'] });
+    expect(reads).toBe(1);
+
+    store.handleDevicePresence('dev-1', false, false);
+    mode = 'timeout';
+    expect(await store.readProjectOrder('dev-1')).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/a'] });
+    expect(reads).toBe(2);
+
+    mode = 'hold';
+    answer = { authoritative: true, projectOrder: 'custom', manualProjectOrder: ['local:/w/old'] };
+    const inFlight = store.readProjectOrder('dev-1');
+    await Promise.resolve();
+    store.handleRemotePush('dev-1', 'sidebar-settings:project-order-changed', {
+      projectOrder: 'custom',
+      manualProjectOrder: ['local:/w/new'],
+    });
+    const joined = store.readProjectOrder('dev-1');
+    mode = 'answer';
+    answer = { authoritative: true, projectOrder: 'custom', manualProjectOrder: ['local:/w/new'] };
+    release();
+    expect(await inFlight).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/new'] });
+    expect(await joined).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/new'] });
+
+    store.handleRemotePush('dev-1', 'sidebar-settings:project-order-changed', {
+      projectOrder: 'custom',
+      manualProjectOrder: ['local:/w/unverified'],
+    });
+    mode = 'timeout';
+    expect(await store.readProjectOrder('dev-1')).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/new'] });
+    mode = 'answer';
+    answer = { authoritative: false, available: true, projectOrder: 'activity', manualProjectOrder: [] };
+    expect(await store.readProjectOrder('dev-1')).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/new'] });
+    answer = { authoritative: true, projectOrder: 'custom', manualProjectOrder: ['local:/w/device'] };
+    const readsBefore = reads;
+    expect(await store.readProjectOrder('dev-1')).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/device'] });
+    expect(reads).toBe(readsBefore + 1);
+
+    store.handleDevicePresence('dev-1', true, true);
+    mode = 'unsupported';
+    expect(await store.readProjectOrder('dev-1')).toEqual({});
+  });
 });

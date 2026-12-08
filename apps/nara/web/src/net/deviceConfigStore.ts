@@ -33,6 +33,10 @@ import {
   normalizePluginEngines,
   parseProviderListPayload,
 } from '../modelPickerPure';
+import {
+  parseSyncedProjectOrderSnapshot,
+  SIDEBAR_GET_PROJECT_ORDER_CHANNEL,
+} from '@cindy/maker-shared/project-order-sync';
 import { parseHostProjectAliases } from './projectNaming';
 import type {
   NaraAgentCapabilitySnapshot,
@@ -181,6 +185,7 @@ interface InternalDeviceState {
   /** Live-only confirmation flags so delayed cache hydration never clobbers fresher live data. */
   workdirsLive: boolean;
   projectAliasesLive: boolean;
+  projectOrderConfirmed: NaraProjectOrderSnapshot | null;
   agentsLive: boolean;
   providersLive: boolean;
   favoritesLive: boolean;
@@ -805,6 +810,7 @@ export class DeviceConfigSyncStore {
         projectAliasesFetchedAt: 0,
         workdirsLive: false,
         projectAliasesLive: false,
+        projectOrderConfirmed: null,
         agentsLive: false,
         providersLive: false,
         favoritesLive: false,
@@ -1259,6 +1265,52 @@ export class DeviceConfigSyncStore {
         return { ok: false, snapshot: null };
       }
     }, mode);
+  }
+
+  readProjectOrder(deviceId: string): Promise<NaraProjectOrderSnapshot | null> {
+    const state = this.devices.get(deviceId);
+    if (state?.projectOrderConfirmed && !state.staleDomains.has('projectOrder')) {
+      return Promise.resolve(state.projectOrderConfirmed);
+    }
+    const startGen = this.deps.getScopeGeneration();
+    const target = this.getOrCreate(deviceId);
+    target.tracked = true;
+    return this.runCoalesced(deviceId, 'projectOrder', async () => {
+      const startLinkEpoch = target.linkEpoch;
+      for (let attempt = 0; ; attempt += 1) {
+        const startDomainVersion = this.getDomainVersion(target, 'projectOrder');
+        let order: NaraProjectOrderSnapshot;
+        try {
+          const raw = await this.deps.invoke<unknown>(deviceId, SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
+          const synced = parseSyncedProjectOrderSnapshot(raw);
+          if (!synced.authoritative && !synced.ownerStamp) throw new Error('project order not yet readable');
+          order = parseProjectOrder(raw) ?? {};
+        } catch (err) {
+          if (!isExplicitUnsupportedError(err)) {
+            if (this.deps.getScopeGeneration() === startGen) target.staleDomains.add('projectOrder');
+            return target.projectOrderConfirmed;
+          }
+          order = {};
+        }
+        if (!this.isReadStillCurrent(target, startGen, startLinkEpoch, 'projectOrder', startDomainVersion)) {
+          const onlyOrderChanged =
+            this.deps.getScopeGeneration() === startGen &&
+            this.devices.get(deviceId) === target &&
+            target.linkEpoch === startLinkEpoch;
+          if (attempt === 0 && onlyOrderChanged) continue;
+          return target.projectOrderConfirmed;
+        }
+        const changed = JSON.stringify(target.meta.projectOrder ?? null) !== JSON.stringify(order);
+        target.projectOrderConfirmed = order;
+        target.staleDomains.delete('projectOrder');
+        target.meta = { ...target.meta, projectOrder: order };
+        if (changed) {
+          this.persistIfValid(target, startGen);
+          this.emit(deviceId, ['projectOrder']);
+        }
+        return order;
+      }
+    });
   }
 
   refreshProjectAliases(
@@ -2644,6 +2696,7 @@ export class DeviceConfigSyncStore {
     this.markStale(state, 'plugins');
     this.markStale(state, 'workdirs');
     this.markStale(state, 'projectAliases');
+    this.markStale(state, 'projectOrder');
     this.markStale(state, 'remoteCatalogs');
   }
 
@@ -2968,6 +3021,7 @@ export class DeviceConfigSyncStore {
       const order = parseProjectOrder(payload);
       if (isTrackedSource && state && order) {
         const startGen = this.deps.getScopeGeneration();
+        this.markStale(state, 'projectOrder');
         state.meta = { ...state.meta, projectOrder: order };
         this.persistIfValid(state, startGen);
         this.emit(sourceDeviceId, ['projectOrder']);

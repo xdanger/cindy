@@ -40,6 +40,7 @@ import {
 } from './MobileDrawerChrome';
 import {
   countWaitingOnFacets,
+  type CustomProjectOrders,
   DEFAULT_THREAD_FILTERS,
   filterThreads,
   getThreadRecencyTimestamp,
@@ -140,6 +141,7 @@ function useThreadPrefetchIntent(
 
 export function ThreadSidebar({
   threads,
+  projectOrders,
   scheduleIndex,
   selectedThreadId,
   statusMode,
@@ -179,6 +181,7 @@ export function ThreadSidebar({
   isThreadPendingCreation,
 }: {
   threads: UnifiedThread[];
+  projectOrders?: CustomProjectOrders;
   scheduleIndex?: ThreadScheduleIndex;
   selectedThreadId: string | null;
   statusMode: 'active' | 'archived';
@@ -485,8 +488,8 @@ export function ThreadSidebar({
   );
 
   const groupedThreads = useMemo(
-    () => (filters.groupByProject ? groupThreadsByProject(unpinnedThreads) : []),
-    [unpinnedThreads, filters.groupByProject],
+    () => (filters.groupByProject ? groupThreadsByProject(unpinnedThreads, projectOrders) : []),
+    [unpinnedThreads, filters.groupByProject, projectOrders],
   );
 
   const scrollLayoutKey = useMemo(() => {
