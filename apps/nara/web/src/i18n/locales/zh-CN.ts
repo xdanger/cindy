@@ -937,6 +937,7 @@ const zhCN: MessageCatalog = {
   // Thread Context Menu & Organization
   'threads.pinned': '置顶',
   'threadMenu.ariaLabel': '任务操作',
+  'threadMenu.markRead': '标为已读',
   'threadMenu.pin': '置顶',
   'threadMenu.unpin': '取消置顶',
   'threadMenu.snooze.title': '稍后处理',
@@ -1054,6 +1055,8 @@ const zhCN: MessageCatalog = {
   'threadMenu.worktree.dirtyWarning': '此任务关联的 worktree 存在未提交的改动。',
   'threadMenu.worktree.unmergedWarning': '此任务关联的 worktree 存在未合并的提交或未提交改动。',
   'threadMenu.worktree.unknownWarning': '归档前无法检查 worktree 状态。',
+  'threadMenu.toast.markReadFailed': '未能标为已读',
+  'threadMenu.toast.markReadUnsupported': '请先更新那台设备上的 Cindy，才能标为已读。',
   'threadMenu.toast.linkCopied': '已复制链接',
   'threadMenu.toast.copyFailed': '复制链接失败',
   'threadMenu.toast.pinned': '已置顶',

@@ -2197,6 +2197,15 @@ button:disabled {
   outline-offset: -2px;
 }
 
+a.nara-thread-row {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
 .nara-thread-icon-wrap {
   position: relative;
   width: 16px;

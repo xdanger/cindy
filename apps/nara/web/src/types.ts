@@ -276,6 +276,7 @@ export interface UnifiedThread {
   tags?: TaskTag[];
   running: boolean;
   needsYou: boolean;
+  unreadAttention?: boolean;
   waitingOn: ThreadWaitingOn;
   pendingInteractionCount: number;
   createdAt: number;

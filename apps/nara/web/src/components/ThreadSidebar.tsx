@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Archive,
@@ -58,6 +58,8 @@ import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 import { formatOrcaWorkerRowTitle, loadCollapsedOrcaLeads, saveCollapsedOrcaLeads } from '../orca';
 import { useSidebarScrollAnchor } from '../sidebarScrollAnchor';
 import { useExecutorPresence } from '../executorPresence';
+import { threadRowHref, threadRowLinkProps } from '../threadRowLink';
+import { workerRowKey } from '../threadRemovalNavigation';
 
 const TIME_RANGE_LABEL_KEYS: Record<TimeRangeFilter, MessageKey> = {
   all: 'threads.filter.time.all',
@@ -176,6 +178,8 @@ export function ThreadSidebar({
   onRenameError,
   onArchiveToggleThread,
   isThreadPendingCreation,
+  displayedThreadIdsRef,
+  rememberedTabId,
 }: {
   threads: UnifiedThread[];
   scheduleIndex?: ThreadScheduleIndex;
@@ -222,6 +226,8 @@ export function ThreadSidebar({
   onArchiveToggleThread?: (thread: UnifiedThread) => void;
   /** Optimistic rows whose thread does not exist on the runner yet cannot be archived. */
   isThreadPendingCreation?: (threadId: string) => boolean;
+  displayedThreadIdsRef?: MutableRefObject<readonly string[] | null>;
+  rememberedTabId?: (thread: UnifiedThread) => string | undefined;
 }) {
   const { t } = useI18n();
   const resolvePresence = useExecutorPresence();
@@ -527,6 +533,43 @@ export function ThreadSidebar({
     unpinnedThreads,
   ]);
 
+  const displayedThreadIds = useMemo(() => {
+    const ids: string[] = [];
+    const push = (list: readonly UnifiedThread[]) => {
+      for (const th of list) {
+        ids.push(th.id);
+        if (!onSelectWorker || collapsedLeads.has(th.id)) continue;
+        for (const worker of th.orcaWorkers ?? []) ids.push(workerRowKey(th.id, worker.sessionId));
+      }
+    };
+    if (!collapsedGroups.has('section:pinned')) push(pinnedThreads);
+    if (filters.groupByProject) {
+      for (const group of groupedThreads) {
+        if (!collapsedGroups.has(`project:${group.key}`)) push(group.threads);
+      }
+    } else if (!collapsedGroups.has(statusMode === 'archived' ? 'section:archived' : 'section:threads')) {
+      push(unpinnedThreads);
+    }
+    return ids;
+  }, [
+    pinnedThreads,
+    filters.groupByProject,
+    groupedThreads,
+    collapsedGroups,
+    collapsedLeads,
+    onSelectWorker,
+    statusMode,
+    unpinnedThreads,
+  ]);
+
+  useLayoutEffect(() => {
+    if (!displayedThreadIdsRef) return;
+    displayedThreadIdsRef.current = displayedThreadIds;
+    return () => {
+      if (displayedThreadIdsRef.current === displayedThreadIds) displayedThreadIdsRef.current = null;
+    };
+  }, [displayedThreadIdsRef, displayedThreadIds]);
+
   const filtersActive = hasActiveFilters(filters);
   const filterBadge = useMemo(() => {
     const activeLabels: Array<{ kind: 'project' | 'time' | 'waiting'; label: string }> = [];
@@ -614,12 +657,14 @@ export function ThreadSidebar({
         }}
         onPointerDown={dismissHover}
       >
-        <button
-          type="button"
+        <a
+          {...threadRowLinkProps(
+            threadRowHref(lead, { workerId: worker.sessionId, statusMode }),
+            () => onSelectWorker?.(lead, worker),
+          )}
           className={`nara-thread-row ${active ? 'active' : ''} ${worker.needsYou ? 'needs-you' : ''}`}
           aria-current={active ? 'true' : undefined}
           aria-describedby={hoverShown ? threadHoverCardId(worker.id) : undefined}
-          onClick={() => onSelectWorker?.(lead, worker)}
           onPointerDown={(e) => {
             if (e.button === 0) prefetchIntent.now(worker);
           }}
@@ -645,7 +690,7 @@ export function ThreadSidebar({
             </div>
             {worker.preview && <div className="nara-thread-preview">{worker.preview}</div>}
           </div>
-        </button>
+        </a>
       </div>
     );
   };
@@ -815,12 +860,14 @@ export function ThreadSidebar({
           onThreadContextMenu(thread, resolveContextMenuAnchor(e));
         }}
       >
-      <button
-        type="button"
+      <a
+        {...threadRowLinkProps(
+          isThreadPendingCreation?.(thread.id) ? null : threadRowHref(thread, { statusMode, tabId: rememberedTabId?.(thread) }),
+          () => onSelectThread(thread),
+        )}
         className={`nara-thread-row ${active ? 'active' : ''} ${rowNeedsYou ? 'needs-you' : ''} ${isContextOpen ? 'context-open' : ''}`}
         aria-describedby={hoverShown ? threadHoverCardId(thread.id) : undefined}
         aria-current={active ? 'true' : undefined}
-        onClick={() => onSelectThread(thread)}
         onPointerDown={(e) => {
           if (e.button === 0) prefetchIntent.now(thread);
         }}
@@ -860,7 +907,7 @@ export function ThreadSidebar({
           </div>
           {thread.preview && <div className="nara-thread-preview">{thread.preview}</div>}
         </div>
-      </button>
+      </a>
       {archiveAction && (
         <button
           type="button"
