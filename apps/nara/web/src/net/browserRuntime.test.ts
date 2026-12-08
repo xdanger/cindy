@@ -4055,6 +4055,11 @@ describe('BrowserNaraRuntime & review regressions', () => {
       ).toEqual({ checks: null, reviewers: null });
       expect(invokeCalls).toEqual([]);
 
+      vi.mocked(rt.controller.invoke).mockRejectedValue(
+        new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'),
+      );
+      await expect(rt.getPrDetails('dev-1::s1', ref, ['checks', 'reviews'])).rejects.toThrow('GITHUB_READ_UNSUPPORTED');
+
       rt.dispose();
     });
 

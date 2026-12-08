@@ -228,3 +228,10 @@ export function derivePrSignal(items: readonly TranscriptItem[]): string {
   }
   return `${[...links].sort().join(',')}#${commands}`;
 }
+
+const PR_READ_REFUSED =
+  /GITHUB_READ_UNSUPPORTED|\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\] channel 'git-context:(?:pr-refs:list|pr-status|github-read)' not allowed remotely/;
+
+export function isPrReadUnsupportedError(error: unknown): boolean {
+  return PR_READ_REFUSED.test(String(error));
+}

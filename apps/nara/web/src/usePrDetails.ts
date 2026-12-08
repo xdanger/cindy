@@ -9,6 +9,12 @@ import {
 } from '@cindy/maker-shared';
 import { api } from './api';
 import { prStatusSignature, type ThreadPrEntry } from './prStatus';
+import {
+  arePrReadsUnsupported,
+  notePrReadFailure,
+  onPrReadSupportReset,
+  prReadLinkEpoch,
+} from './prReadSupport';
 import { threadPrCache, type CachedPrDetails } from './threadPrStatusCache';
 
 /** The computer answers detail reads from a cache of a minute; asking sooner returns the same. */
@@ -52,10 +58,14 @@ function readPrDetails(
   const pending = inflight.get(key);
   if (pending) return pending;
   const startedIn = threadPrCache.generation;
+  const linkEpoch = prReadLinkEpoch(threadId);
   const read = api
     .getPrDetails(threadId, entry.ref, kinds, refresh, headSha)
     // The computer is away or too old to answer: the card keeps showing its counts.
-    .catch(() => EMPTY_PR_DETAILS)
+    .catch((error: unknown) => {
+      if (startedIn === threadPrCache.generation) notePrReadFailure(threadId, 'details', error, linkEpoch);
+      return EMPTY_PR_DETAILS;
+    })
     .then((next) => {
       if (startedIn !== threadPrCache.generation) return;
       const held = cache.get(key);
@@ -112,14 +122,27 @@ export function usePrDetails(
   const observed = entry?.status ?? null;
   const headSha = (observed?.ok && observed.headSha) || null;
   const [, setRevision] = useState(0);
+  const unsupported = arePrReadsUnsupported(threadId, 'details');
+
+  useEffect(
+    () =>
+      unsupported
+        ? onPrReadSupportReset(threadId, () => {
+            if (cache.get(key)?.failed) cache.delete(key);
+            setRevision((n) => n + 1);
+          })
+        : undefined,
+    [threadId, key, unsupported],
+  );
 
   useEffect(() => {
-    if (!entry || !key || !kindsKey || !looking) return;
+    if (!entry || !key || !kindsKey || !looking || unsupported) return;
     let disposed = false;
     void (async () => {
       // A read already on its way may have been asked for an earlier status: let it land, then
       // look once more.
       for (let round = 0; round < 2 && !disposed; round += 1) {
+        if (arePrReadsUnsupported(threadId, 'details')) return;
         const cached = cache.get(key);
         const freshFor = cached?.failed ? FAILED_RETRY_MS : settled ? SETTLED_FRESH_MS : FRESH_MS;
         if (cached && cached.signature === signature && Date.now() - cached.fetchedAt < freshFor) return;
@@ -143,13 +166,13 @@ export function usePrDetails(
     // `entry` and `kinds` are covered by the key, the signature and the kinds asked for; `observed`
     // is a new object for every status the card reads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadId, key, signature, kindsKey, settled, looking, observed]);
+  }, [threadId, key, signature, kindsKey, settled, looking, observed, unsupported]);
 
   const held = key ? cache.get(key) : undefined;
   // What was read of an earlier commit is not shown while this one's is on its way.
   const cached = held && sameCommit(held, signature, headSha) ? held : undefined;
   return {
     details: cached && entry ? shownDetails(cached.details, entry, kinds) : null,
-    loading: kinds.length > 0 && (!cached || inflight.has(key)),
+    loading: kinds.length > 0 && !unsupported && (!cached || inflight.has(key)),
   };
 }
