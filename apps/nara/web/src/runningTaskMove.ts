@@ -3,19 +3,94 @@ import type { UnifiedThread } from './types';
 
 export type RunningTaskMoveChoice = 'wait' | 'stop';
 
-export interface RunningTaskMoveActivity {
-  members(): readonly string[];
-  isRunning(threadId: string): boolean;
-  stop(threadId: string): void;
-  subscribe(listener: () => void): () => void;
-}
-
 export interface RunningTaskMoveNotice {
   cancel(): void;
 }
 
+export interface TaskMoveMemberState {
+  running: boolean;
+  online: boolean;
+  archived: boolean;
+}
+
+export interface TaskMoveRosterMember {
+  id: string;
+  running: boolean;
+  online: boolean;
+}
+
+export interface TaskMoveMemberSource {
+  taskId: string;
+  listed(): readonly string[];
+  observe(id: string): TaskMoveMemberState | null;
+  loadRoster?(): Promise<readonly TaskMoveRosterMember[] | null>;
+}
+
+export class TaskMoveMembers {
+  private readonly known = new Map<string, { last: TaskMoveMemberState | null; fromRoster: boolean }>();
+
+  constructor(private readonly source: TaskMoveMemberSource) {
+    this.known.set(source.taskId, { last: null, fromRoster: false });
+    this.refresh();
+  }
+
+  get hasRoster(): boolean {
+    return Boolean(this.source.loadRoster);
+  }
+
+  refresh(): void {
+    for (const id of this.source.listed()) {
+      if (!this.known.has(id)) this.known.set(id, { last: null, fromRoster: false });
+    }
+    for (const [id, entry] of this.known) {
+      const observed = this.source.observe(id);
+      if (!observed) continue;
+      if (observed.archived && id !== this.source.taskId) this.known.delete(id);
+      else entry.last = observed;
+    }
+  }
+
+  async reloadRoster(): Promise<void> {
+    const roster = await this.source.loadRoster?.().catch(() => null);
+    if (!roster) return;
+    const rosterIds = new Set(roster.map((member) => member.id));
+    for (const [id, entry] of this.known) {
+      if (entry.fromRoster && !rosterIds.has(id) && id !== this.source.taskId) this.known.delete(id);
+    }
+    for (const member of roster) {
+      if (member.id === this.source.taskId) continue;
+      const entry = this.known.get(member.id) ?? { last: null, fromRoster: true };
+      entry.fromRoster = true;
+      const observed = this.source.observe(member.id);
+      entry.last = observed
+        ? { ...observed, running: observed.running || member.running }
+        : { running: member.running, online: member.online, archived: false };
+      this.known.set(member.id, entry);
+    }
+    this.refresh();
+  }
+
+  ids(): string[] {
+    return [...this.known.keys()];
+  }
+
+  isRunning(id: string): boolean {
+    return this.known.get(id)?.last?.running === true;
+  }
+
+  isBusy(id: string): boolean {
+    const last = this.known.get(id)?.last;
+    return last ? last.running || !last.online : false;
+  }
+
+  anyBusy(): boolean {
+    return this.ids().some((id) => this.isBusy(id));
+  }
+}
+
 const SETTLE_MS = 500;
 const RETRY_DELAYS_MS = [1000, 2000, 4000];
+const ROSTER_POLL_MS = 5000;
 
 const pendingTaskMoves = new Map<string, () => void>();
 const inFlightMoves = new Map<string, Promise<void>>();
@@ -77,6 +152,10 @@ export async function moveTaskNow(key: string, move: () => Promise<void>): Promi
   });
 }
 
+export function cancelTaskMove(key: string): void {
+  pendingTaskMoves.get(key)?.();
+}
+
 export function cancelAllTaskMoves(): void {
   for (const cancel of [...pendingTaskMoves.values()]) cancel();
 }
@@ -84,26 +163,34 @@ export function cancelAllTaskMoves(): void {
 export function moveTaskAfterTurn({
   key,
   choice,
-  activity,
+  members,
+  stop,
+  subscribe,
   move,
   onFailed,
   onNotice,
 }: {
   key: string;
   choice: RunningTaskMoveChoice;
-  activity: RunningTaskMoveActivity;
+  members: TaskMoveMembers;
+  stop(id: string): void;
+  subscribe(listener: () => void): () => void;
   move(): Promise<void>;
   onFailed(error: unknown): void;
   onNotice(notice: RunningTaskMoveNotice | null): void;
 }): void {
   pendingTaskMoves.get(key)?.();
-  const busy = () => activity.members().some((id) => activity.isRunning(id));
+  const busy = () => {
+    members.refresh();
+    return members.anyBusy();
+  };
   let disposed = false;
   let moving = false;
   let stopping = false;
   const stopRequested = new Set<string>();
   let retries = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let rosterTimer: ReturnType<typeof setInterval> | undefined;
   let notice: RunningTaskMoveNotice | null = null;
   let unsubscribe: (() => void) | undefined;
   const hideNotice = () => {
@@ -115,6 +202,7 @@ export function moveTaskAfterTurn({
     if (disposed) return;
     disposed = true;
     clearTimeout(timer);
+    clearInterval(rosterTimer);
     unsubscribe?.();
     hideNotice();
     if (pendingTaskMoves.get(key) === dispose) pendingTaskMoves.delete(key);
@@ -138,11 +226,12 @@ export function moveTaskAfterTurn({
     let sent = false;
     stopping = true;
     try {
-      for (const id of activity.members()) {
+      members.refresh();
+      for (const id of members.ids()) {
         if (disposed) break;
-        if (stopRequested.has(id) || !activity.isRunning(id)) continue;
+        if (stopRequested.has(id) || !members.isRunning(id)) continue;
         stopRequested.add(id);
-        activity.stop(id);
+        stop(id);
         sent = true;
       }
     } finally {
@@ -171,6 +260,8 @@ export function moveTaskAfterTurn({
     try {
       await dispatchTaskMove(key, async () => {
         if (disposed || busy()) return;
+        if (members.hasRoster) await members.reloadRoster();
+        if (disposed) return;
         if (stopRunningMembers()) {
           retries = 0;
           return;
@@ -196,6 +287,11 @@ export function moveTaskAfterTurn({
     }
   }
   pendingTaskMoves.set(key, dispose);
-  unsubscribe = activity.subscribe(check);
+  unsubscribe = subscribe(check);
+  if (members.hasRoster) {
+    rosterTimer = setInterval(() => {
+      void members.reloadRoster().then(check);
+    }, ROSTER_POLL_MS);
+  }
   check();
 }

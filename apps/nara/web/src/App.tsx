@@ -377,7 +377,9 @@ import {
   type NaraAnnouncement,
 } from './announcements';
 import {
+  TaskMoveMembers,
   cancelAllTaskMoves,
+  cancelTaskMove,
   isThreadTurnRunning,
   moveTaskAfterTurn,
   moveTaskNow,
@@ -385,6 +387,7 @@ import {
   taskMoveTargetName,
   type RunningTaskMoveChoice,
   type RunningTaskMoveNotice,
+  type TaskMoveMemberState,
 } from './runningTaskMove';
 
 function AppLoadingShell() {
@@ -7287,52 +7290,71 @@ export function App() {
     threadId: string;
     workingDir: string | null;
     name: string | null;
+    members: TaskMoveMembers;
   } | null>(null);
   const [taskMoveNotices, setTaskMoveNotices] = useState<
     { threadId: string; title: string | null; name: string | null; notice: RunningTaskMoveNotice }[]
   >([]);
   const taskActivityListenersRef = useRef(new Set<() => void>());
-  const lastSeenTaskActivityRef = useRef(new Map<string, UnifiedThread>());
+  const moveRequestSeqRef = useRef(new Map<string, number>());
   const activeLeadWorkersRef = useRef({ leadId: activeThread?.id ?? null, workers: activeLeadWorkerThreads });
   activeLeadWorkersRef.current = { leadId: activeThread?.id ?? null, workers: activeLeadWorkerThreads };
+  const runnersRef = useRef(runners);
+  runnersRef.current = runners;
   useEffect(() => {
-    const seen = lastSeenTaskActivityRef.current;
-    for (const th of threads) seen.set(th.id, th);
-    if (deepLinkThread) seen.set(deepLinkThread.id, deepLinkThread);
-    for (const worker of activeLeadWorkerThreads) seen.set(worker.id, worker);
     for (const listener of [...taskActivityListenersRef.current]) listener();
   }, [threads, deepLinkThread, activeLeadWorkerThreads]);
   useEffect(() => {
     setRunningMovePrompt(null);
-    return () => {
-      cancelAllTaskMoves();
-      lastSeenTaskActivityRef.current.clear();
-    };
+    return () => cancelAllTaskMoves();
   }, [authScopeKey]);
 
   const findLatestThread = useCallback(
     (threadId: string): UnifiedThread | null =>
       activeLeadWorkersRef.current.workers.find((th) => th.id === threadId) ??
       threadsRef.current.find((th) => th.id === threadId) ??
-      (deepLinkThreadRef.current?.id === threadId ? deepLinkThreadRef.current : null) ??
-      lastSeenTaskActivityRef.current.get(threadId) ??
-      null,
+      (deepLinkThreadRef.current?.id === threadId ? deepLinkThreadRef.current : null),
     [],
   );
-  const isTaskMemberRunning = useCallback(
-    (threadId: string) => {
-      const latest = findLatestThread(threadId);
-      return latest ? isThreadTurnRunning(latest) : false;
-    },
-    [findLatestThread],
-  );
-  const taskMoveMembersOf = useCallback(
-    (thread: UnifiedThread) => {
-      const ids = taskMoveMemberIds(threadsRef.current, findLatestThread(thread.id) ?? thread);
-      const activeLead = activeLeadWorkersRef.current;
-      if (activeLead.leadId !== thread.id) return ids;
-      return [...new Set([...ids, ...activeLead.workers.map((worker) => worker.id)])];
-    },
+  const createTaskMoveMembers = useCallback(
+    (thread: UnifiedThread) =>
+      new TaskMoveMembers({
+        taskId: thread.id,
+        listed: () => {
+          const ids = taskMoveMemberIds(threadsRef.current, findLatestThread(thread.id) ?? thread);
+          const activeLead = activeLeadWorkersRef.current;
+          return activeLead.leadId === thread.id
+            ? [...ids, ...activeLead.workers.map((worker) => worker.id)]
+            : ids;
+        },
+        observe: (id): TaskMoveMemberState | null => {
+          const latest = findLatestThread(id);
+          return latest
+            ? {
+                running: isThreadTurnRunning(latest),
+                online: latest.executorOnline,
+                archived: latest.status === 'archived',
+              }
+            : null;
+        },
+        loadRoster:
+          thread.orcaRole === 'lead'
+            ? async () => {
+                const lead = findLatestThread(thread.id) ?? thread;
+                const workers = await api.listOrcaWorkers(thread.id);
+                return buildRosterWorkerThreads(
+                  lead,
+                  workers,
+                  (id) => findLatestThread(id) ?? undefined,
+                  runnersRef.current,
+                ).map((worker) => ({
+                  id: worker.id,
+                  running: isThreadTurnRunning(worker),
+                  online: worker.executorOnline,
+                }));
+              }
+            : undefined,
+      }),
     [findLatestThread],
   );
 
@@ -7375,11 +7397,19 @@ export function App() {
   const handleMoveThreadToProject = useCallback(
     async (thread: UnifiedThread, workingDir: string | null, projectName?: string) => {
       if (!thread.executorOnline) return;
-      if (taskMoveMembersOf(thread).some(isTaskMemberRunning)) {
+      cancelTaskMove(thread.id);
+      const seq = (moveRequestSeqRef.current.get(thread.id) ?? 0) + 1;
+      moveRequestSeqRef.current.set(thread.id, seq);
+      const scope = authScopeKeyRef.current;
+      const members = createTaskMoveMembers(thread);
+      if (members.hasRoster) await members.reloadRoster();
+      if (moveRequestSeqRef.current.get(thread.id) !== seq || authScopeKeyRef.current !== scope) return;
+      if (members.anyBusy()) {
         setRunningMovePrompt({
           threadId: thread.id,
           workingDir,
           name: workingDir ? projectName?.trim() || taskMoveTargetName(workingDir, '') : null,
+          members,
         });
         return;
       }
@@ -7387,7 +7417,7 @@ export function App() {
         reportThreadMoveFailure,
       );
     },
-    [isTaskMemberRunning, performThreadMove, reportThreadMoveFailure, taskMoveMembersOf],
+    [createTaskMoveMembers, performThreadMove, reportThreadMoveFailure],
   );
 
   const handleRunningMoveChoice = useCallback(
@@ -7398,19 +7428,14 @@ export function App() {
       const thread = findLatestThread(prompt.threadId);
       if (!thread) return;
       const scope = authScopeKeyRef.current;
-      const knownMembers = taskMoveMembersOf(thread);
       moveTaskAfterTurn({
         key: thread.id,
         choice,
-        activity: {
-          members: () => [...new Set([...knownMembers, ...taskMoveMembersOf(thread)])],
-          isRunning: (id) =>
-            isTaskMemberRunning(id) || (id === thread.id && findLatestThread(id)?.executorOnline === false),
-          stop: (id) => void api.abortThread(id).catch(() => undefined),
-          subscribe: (listener) => {
-            taskActivityListenersRef.current.add(listener);
-            return () => taskActivityListenersRef.current.delete(listener);
-          },
+        members: prompt.members,
+        stop: (id) => void api.abortThread(id).catch(() => undefined),
+        subscribe: (listener) => {
+          taskActivityListenersRef.current.add(listener);
+          return () => taskActivityListenersRef.current.delete(listener);
         },
         move: async () => {
           const latest = findLatestThread(thread.id) ?? thread;
@@ -7437,7 +7462,7 @@ export function App() {
           }),
       });
     },
-    [findLatestThread, isTaskMemberRunning, runningMovePrompt, taskMoveMembersOf],
+    [findLatestThread, runningMovePrompt],
   );
 
   const executeArchiveThread = useCallback(

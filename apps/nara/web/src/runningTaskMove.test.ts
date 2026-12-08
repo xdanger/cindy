@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  TaskMoveMembers,
   cancelAllTaskMoves,
+  cancelTaskMove,
   isThreadTurnRunning,
   moveTaskAfterTurn,
   moveTaskNow,
@@ -14,8 +16,15 @@ import type { UnifiedThread } from './types';
 function makeHost(initialRunning: string[]) {
   const listeners = new Set<() => void>();
   let running = new Set(initialRunning);
+  const hidden = new Set<string>();
+  const offline = new Set<string>();
+  const archived = new Set<string>();
+  let roster: { id: string; running: boolean; online: boolean }[] | null = null;
   const queue = { paused: false, pending: ['queued message'] };
   const stopsLeavingTurnRunning = new Set<string>();
+  const notify = () => {
+    for (const listener of [...listeners]) listener();
+  };
   const stop = vi.fn((id: string) => {
     queue.paused = true;
     if (stopsLeavingTurnRunning.has(id)) return;
@@ -23,23 +32,35 @@ function makeHost(initialRunning: string[]) {
   });
   function setRunning(ids: string[]) {
     running = new Set(ids);
-    for (const listener of [...listeners]) listener();
+    notify();
   }
   return {
     queue,
     stop,
     setRunning,
     stopsLeavingTurnRunning,
+    hidden,
+    offline,
+    archived,
+    notify,
+    setRoster(next: typeof roster) {
+      roster = next;
+    },
     listenerCount: () => listeners.size,
-    activity: (members: () => readonly string[]) => ({
-      members,
-      isRunning: (id: string) => running.has(id),
-      stop,
-      subscribe: (listener: () => void) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-    }),
+    members: (listed: () => readonly string[], withRoster = false) =>
+      new TaskMoveMembers({
+        taskId: 'dev::lead',
+        listed: () => listed().filter((id) => !hidden.has(id)),
+        observe: (id) =>
+          hidden.has(id)
+            ? null
+            : { running: running.has(id), online: !offline.has(id), archived: archived.has(id) },
+        loadRoster: withRoster ? async () => roster : undefined,
+      }),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
   };
 }
 
@@ -51,6 +72,7 @@ function request(
     key?: string;
     choice?: RunningTaskMoveChoice;
     members?: () => readonly string[];
+    tracked?: TaskMoveMembers;
     move?: () => Promise<void>;
   } = {},
 ) {
@@ -60,7 +82,10 @@ function request(
   moveTaskAfterTurn({
     key: overrides.key ?? 'dev::lead',
     choice: overrides.choice ?? 'wait',
-    activity: host.activity(overrides.members ?? (() => ['dev::lead', 'dev::worker'])),
+    members:
+      overrides.tracked ?? host.members(overrides.members ?? (() => ['dev::lead', 'dev::worker'])),
+    stop: host.stop,
+    subscribe: host.subscribe,
     move,
     onFailed,
     onNotice: (notice) => notices.push(notice),
@@ -230,6 +255,109 @@ describe('moveTaskAfterTurn', () => {
     host.setRunning([]);
     await vi.advanceTimersByTimeAsync(500);
     expect(move).toHaveBeenCalledOnce();
+  });
+});
+
+describe('pending move replacement and team tracking', () => {
+  it('drops the waiting move as soon as the user picks another destination, even if that dialog is cancelled', async () => {
+    const toA = request(host);
+    cancelTaskMove('dev::lead');
+    expect(toA.currentNotice()).toBeNull();
+    expect(host.listenerCount()).toBe(0);
+    host.setRunning([]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(toA.move).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a member whose computer went offline as idle', async () => {
+    const { move } = request(host);
+    host.offline.add('dev::worker');
+    host.setRunning([]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(move).not.toHaveBeenCalled();
+    host.offline.delete('dev::worker');
+    host.notify();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(move).toHaveBeenCalledOnce();
+  });
+
+  it('keeps stopping only members that are running, and waits for an offline one to come back', async () => {
+    host.setRunning(['dev::lead']);
+    host.offline.add('dev::worker');
+    const { move } = request(host, { choice: 'stop' });
+    expect(host.stop).toHaveBeenCalledExactlyOnceWith('dev::lead');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(move).not.toHaveBeenCalled();
+    host.offline.delete('dev::worker');
+    host.notify();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(move).toHaveBeenCalledOnce();
+  });
+
+  it('judges a Lead that is not open by its loaded roster, and stops rostered Workers', async () => {
+    host.setRunning([]);
+    host.hidden.add('dev::far-worker');
+    host.setRoster([{ id: 'dev::far-worker', running: true, online: true }]);
+    const tracked = host.members(() => ['dev::lead'], true);
+    expect(tracked.anyBusy()).toBe(false);
+    await tracked.reloadRoster();
+    expect(tracked.ids()).toEqual(['dev::lead', 'dev::far-worker']);
+    expect(tracked.anyBusy()).toBe(true);
+    const { move } = request(host, { choice: 'stop', tracked });
+    expect(host.stop).toHaveBeenCalledExactlyOnceWith('dev::far-worker');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(move).not.toHaveBeenCalled();
+    host.setRoster([{ id: 'dev::far-worker', running: false, online: true }]);
+    await vi.advanceTimersByTimeAsync(5_000 + 500);
+    expect(move).toHaveBeenCalledOnce();
+  });
+
+  it('reloads the roster before sending the move and waits for a Worker it reveals', async () => {
+    host.setRunning([]);
+    host.setRoster([]);
+    const tracked = host.members(() => ['dev::lead'], true);
+    await tracked.reloadRoster();
+    const { move } = request(host, { tracked });
+    host.hidden.add('dev::new-worker');
+    host.setRoster([{ id: 'dev::new-worker', running: true, online: true }]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(move).not.toHaveBeenCalled();
+    host.setRoster([{ id: 'dev::new-worker', running: false, online: true }]);
+    await vi.advanceTimersByTimeAsync(5_000 + 500);
+    expect(move).toHaveBeenCalledOnce();
+  });
+
+  it('keeps waiting on a discovered Worker after it leaves view, until it is archived', async () => {
+    let listed = ['dev::lead'];
+    host.setRunning(['dev::late-worker']);
+    const { move } = request(host, { members: () => listed });
+    listed = ['dev::lead', 'dev::late-worker'];
+    host.notify();
+    listed = ['dev::lead'];
+    host.hidden.add('dev::late-worker');
+    host.setRunning([]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(move).not.toHaveBeenCalled();
+    host.hidden.delete('dev::late-worker');
+    host.archived.add('dev::late-worker');
+    host.notify();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(move).toHaveBeenCalledOnce();
+  });
+
+  it('drops a rostered Worker only once a fresh roster no longer lists it', async () => {
+    host.setRunning([]);
+    host.hidden.add('dev::w');
+    host.setRoster([{ id: 'dev::w', running: true, online: true }]);
+    const tracked = host.members(() => ['dev::lead'], true);
+    await tracked.reloadRoster();
+    host.setRoster(null);
+    await tracked.reloadRoster();
+    expect(tracked.ids()).toContain('dev::w');
+    host.setRoster([]);
+    await tracked.reloadRoster();
+    expect(tracked.ids()).toEqual(['dev::lead']);
+    expect(tracked.anyBusy()).toBe(false);
   });
 });
 
