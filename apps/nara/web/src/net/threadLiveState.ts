@@ -279,22 +279,22 @@ export class ThreadLiveStateStore {
     this.pruneIfNeeded();
   }
 
-  dropGenerations(deviceId?: string): ThreadLiveSnapshot[] {
-    const dropped: ThreadLiveSnapshot[] = [];
+  dropGenerations(deviceId?: string): string[] {
+    const dropped: string[] = [];
     for (const entry of this.entries.values()) {
       if (!entry.generation) continue;
       if (deviceId !== undefined && !entry.threadId.startsWith(`${deviceId}::`)) continue;
       entry.generation = null;
-      dropped.push(cloneSnapshot(entry));
+      dropped.push(entry.threadId);
     }
     return dropped;
   }
 
-  dropGeneration(threadId: string): ThreadLiveSnapshot | null {
+  dropGeneration(threadId: string): boolean {
     const entry = this.entries.get(threadId);
-    if (!entry?.generation) return null;
+    if (!entry?.generation) return false;
     entry.generation = null;
-    return cloneSnapshot(entry);
+    return true;
   }
 
   clear(): void {

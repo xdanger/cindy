@@ -534,7 +534,7 @@ describe('ThreadLiveStateStore live generation', () => {
     pushEvent(store, usage({ tokenUsage: 10 }));
     store.applyRemotePush('device-2', 'maker:event', { sessionId: 'session-2', event: usage({ tokenUsage: 20 }) });
     const dropped = store.dropGenerations('device-1');
-    expect(dropped.map((snap) => snap.threadId)).toEqual(['device-1::session-1']);
+    expect(dropped).toEqual(['device-1::session-1']);
     expect(store.getSnapshot('device-1::session-1')?.generation).toBeUndefined();
     expect(store.getSnapshot('device-1::session-1')?.inTurn).toBe(true);
     expect(store.getSnapshot('device-2::session-2')?.generation?.tokenUsage).toBe(20);
@@ -555,7 +555,7 @@ describe('ThreadLiveStateStore live generation', () => {
     pushEvent(store, usage({ tokenUsage: 10 }));
     const startedAtSeq = store.getEventSeq('device-1::session-1');
     store.dropGenerations('device-1');
-    expect(store.dropGeneration('device-1::session-1')).toBeNull();
+    expect(store.dropGeneration('device-1::session-1')).toBe(false);
     const reloaded = store.applyMessagesResponse(
       'device-1::session-1',
       { messages: [], inTurn: false, pendingInteractions: [] } as never,

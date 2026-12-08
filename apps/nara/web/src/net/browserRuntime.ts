@@ -4822,7 +4822,7 @@ export class BrowserNaraRuntime {
   }
 
   private dropLiveGenerations(deviceId?: string): void {
-    const threadIds = this.liveThreads.dropGenerations(deviceId).map((snap) => snap.threadId);
+    const threadIds = this.liveThreads.dropGenerations(deviceId);
     if (threadIds.length > 0) this.emit({ type: 'thread-live-generation-cleared', data: { threadIds } });
   }
 
