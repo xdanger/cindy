@@ -133,7 +133,7 @@ interface PathUrlConstraints {
 function safeDecodeURIComponent(value: string): string {
   if (!value.includes('%')) return value;
   try {
-    return decodeURIComponent(value);
+    return decodeURIComponent(value.replace(/%(?![\da-f]{2})/gi, '%25'));
   } catch {
     return value;
   }
@@ -515,7 +515,7 @@ export function resolveDesktopMediaTarget(
     return {
       kind: 'desktop-file',
       fetchUrl,
-      fileName: extractBasename(parsed.path, 'audio.mp3'),
+      fileName: extractBasename(parsed.path, 'audio.mp3', true),
       mediaKind: 'audio',
     };
   }

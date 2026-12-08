@@ -38,11 +38,13 @@ import {
   Square,
   SquarePen,
   Terminal,
+  TimerOff,
   Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../api';
 import { formatModelRetryProgress, type ModelRetryProgress } from '../modelRetry';
+import { AutoContinueWaitText, useAutoContinueWait } from './AutoContinueWaitLabel';
 import { lazyView } from '../lazyView';
 import {
   NARA_HASH_ANCHOR_JUMP_EVENT,
@@ -71,6 +73,7 @@ import {
   resolveComposerActionButton,
   type StashedComposerDraft,
 } from '../composerState';
+import { resolveQueuePauseState } from '../queuePauseState';
 import {
   deserializeStashedDrafts,
   serializeStashedDrafts,
@@ -994,6 +997,7 @@ export function ThreadView({
   onResumeQueue: onResumeQueueProp,
   onRetryInputError: onRetryInputErrorProp,
   onClearInputError: onClearInputErrorProp,
+  onCancelAutoContinue: onCancelAutoContinueProp,
   onRemoveQueuedInput: onRemoveQueuedInputProp,
   onWithdrawQueuedInput: onWithdrawQueuedInputProp,
   onGetQueuedInputReceipt,
@@ -1094,6 +1098,7 @@ export function ThreadView({
   onResumeQueue?: () => Promise<void>;
   onRetryInputError?: () => Promise<void>;
   onClearInputError?: () => Promise<void>;
+  onCancelAutoContinue?: () => Promise<void>;
   onRemoveQueuedInput?: (clientId: string) => Promise<void>;
   onWithdrawQueuedInput?: (
     threadId: string,
@@ -1166,6 +1171,7 @@ export function ThreadView({
   const onWithdrawQueuedInput = taskMoveFence ? undefined : onWithdrawQueuedInputProp;
   const onSteerQueuedInput = taskMoveFence ? undefined : onSteerQueuedInputProp;
   const onClearInputError = taskMoveFence ? undefined : onClearInputErrorProp;
+  const onCancelAutoContinue = taskMoveFence ? undefined : onCancelAutoContinueProp;
   const onRemoveQueuedInput = taskMoveFence ? undefined : onRemoveQueuedInputProp;
   const [draft, setDraft] = useState(() =>
     accountScope ? threadDraftSync.getDraft(accountScope, activeThread.id).text : '',
@@ -3356,7 +3362,13 @@ export function ThreadView({
         const isSteeringNow = Boolean(
           lockedProjection?.steeringQueueClientIds?.includes(item.clientId),
         );
-        if (!lockedRow || isSteeringNow || lockedRow.synthetic || lockedRow.nonEditable) {
+        if (
+          !lockedRow ||
+          isSteeringNow ||
+          lockedRow.synthetic ||
+          lockedRow.nonEditable ||
+          resolveQueuePauseState(lockedProjection).rowsLocked
+        ) {
           if (priorPending) {
             // Re-enable background receipt reconciliation in case the earlier withdrawal
             // already completed on Desktop while this UI still showed the stale row.
@@ -3831,6 +3843,7 @@ export function ThreadView({
     trailingTranscriptItem?.kind === 'activity' && trailingTranscriptItem.running;
   const recoveryProgress = inputProjection?.autoResumeRecovery ?? (inTurn ? modelRetry : null);
   const recoveryLabel = recoveryProgress ? formatModelRetryProgress(recoveryProgress, t) : null;
+  const autoContinueWait = useAutoContinueWait(inputProjection);
   const transcriptRows = useMemo(
     () => buildTranscriptRows(transcriptItems, inTurn),
     [transcriptItems, inTurn],
@@ -4627,11 +4640,12 @@ export function ThreadView({
   );
   const activeInteractionCollapsed = hasAnyBlockingInteraction && interactionsCollapsed;
   const hideComposerForInteraction = hasAnyBlockingInteraction && !interactionsCollapsed;
+  const queuePause = resolveQueuePauseState(inputProjection);
   const hasComposerAuxStrip = Boolean(
     (pendingCreation?.status === 'error' && pendingCreation.error) ||
       inputProjection?.error ||
       (inputProjection &&
-        (inputProjection.pendingQueue.length > 0 || inputProjection.queuePaused)) ||
+        (inputProjection.pendingQueue.length > 0 || queuePause.showPausedStrip)) ||
       stashedDrafts.length > 0 ||
       sendError ||
       attachments.notice,
@@ -5126,12 +5140,39 @@ export function ThreadView({
             </div>
           )}
           {inputProjection?.error && (
-            <div className="nara-msg-error nara-input-error-bar" role="alert">
-              <span className="nara-input-error-text">
-                <AlertCircle size={14} className="nara-input-error-icon" />
-                <span>{inputProjection.error}</span>
-              </span>
+            <div
+              className={
+                autoContinueWait
+                  ? 'nara-msg-error nara-input-error-bar is-auto-continue'
+                  : 'nara-msg-error nara-input-error-bar'
+              }
+              role={autoContinueWait ? 'status' : 'alert'}
+              data-auto-continue={autoContinueWait?.kind}
+            >
+              {autoContinueWait ? (
+                <AutoContinueWaitText wait={autoContinueWait} error={inputProjection.error} />
+              ) : (
+                <span className="nara-input-error-text">
+                  <AlertCircle size={14} className="nara-input-error-icon" />
+                  <span>{inputProjection.error}</span>
+                </span>
+              )}
               <span className="nara-input-error-actions">
+                {autoContinueWait && onCancelAutoContinue && activeThread.executorOnline && (
+                  <button
+                    type="button"
+                    className="nara-input-icon-btn"
+                    title={t('thread.autoContinue.cancel')}
+                    aria-label={t('thread.autoContinue.cancel')}
+                    onClick={() =>
+                      void onCancelAutoContinue().catch((err) =>
+                        setSendError(err instanceof Error ? err.message : String(err)),
+                      )
+                    }
+                  >
+                    <TimerOff size={13} />
+                  </button>
+                )}
                 {Boolean(inputProjection.errorRetryText) && onRetryInputError && acceptsInput && (
                   <button
                     type="button"
@@ -5167,21 +5208,22 @@ export function ThreadView({
           )}
           {inputProjection && (() => {
             const visibleQueue = inputProjection.pendingQueue;
-            if (visibleQueue.length === 0 && !inputProjection.queuePaused) return null;
+            if (visibleQueue.length === 0 && !queuePause.showPausedStrip) return null;
             return (
-              <div className={`nara-input-queue-strip ${inputProjection.queuePaused ? 'is-paused' : ''}`}>
+              <div className={`nara-input-queue-strip ${queuePause.showPausedStrip ? 'is-paused' : ''}`}>
                 <div className="nara-input-queue-header">
                   <span className="nara-input-queue-label">
-                    {inputProjection.queuePaused
+                    {queuePause.showPausedStrip
                       ? t('thread.queuePaused')
                       : t('thread.queueCount', { count: visibleQueue.length })}
                   </span>
-                  {inputProjection.queuePaused && onResumeQueue && acceptsInput && (
+                  {queuePause.showPausedStrip && onResumeQueue && acceptsInput && (
                     <button
                       type="button"
                       className="nara-input-icon-btn"
                       title={t('thread.queueResume')}
                       aria-label={t('thread.queueResume')}
+                      disabled={queuePause.rowsLocked}
                       onClick={() =>
                         void onResumeQueue().catch((err) =>
                           setSendError(err instanceof Error ? err.message : String(err)),
@@ -5217,12 +5259,15 @@ export function ThreadView({
                       const steerDisabled =
                         !canSteerItem ||
                         Boolean(inputProjection.steerUnsupported) ||
+                        queuePause.executionPaused ||
+                        queuePause.rowsLocked ||
                         isBusyThis ||
                         steeringClientId !== null ||
                         withdrawingEditClientId !== null ||
                         removingClientId !== null;
                       const editDisabled =
                         !canEditItem ||
+                        queuePause.rowsLocked ||
                         isBusyThis ||
                         sending ||
                         withdrawingEditClientId !== null ||
@@ -5231,6 +5276,7 @@ export function ThreadView({
                         attachments.hasUploading ||
                         attachments.hasFailed;
                       const removeDisabled =
+                        queuePause.rowsLocked ||
                         isBusyThis ||
                         withdrawingEditClientId !== null ||
                         removingClientId !== null ||
@@ -5298,7 +5344,7 @@ export function ThreadView({
                                 aria-label={t('thread.queueMoreActions')}
                                 aria-haspopup="menu"
                                 aria-expanded={isMenuOpen}
-                                disabled={isBusyThis}
+                                disabled={isBusyThis || queuePause.rowsLocked}
                                 onClick={(e) => {
                                   if (isMenuOpen) {
                                     setOpenQueueMenu(null);
@@ -5347,9 +5393,11 @@ export function ThreadView({
                                     disabled={steerDisabled}
                                     onClick={() => void handleSteerQueuedItem(item)}
                                     title={
-                                      inputProjection.steerUnsupported
-                                        ? t('thread.steerUnsupportedNotice')
-                                        : t('thread.queueSteer')
+                                      queuePause.executionPaused
+                                        ? t('thread.queuePaused')
+                                        : inputProjection.steerUnsupported
+                                          ? t('thread.steerUnsupportedNotice')
+                                          : t('thread.queueSteer')
                                     }
                                   >
                                     {isSteeringThis ? (
@@ -5724,11 +5772,14 @@ export function ThreadView({
         const steerDisabled =
           !canSteerItem ||
           Boolean(inputProjection?.steerUnsupported) ||
+          queuePause.executionPaused ||
+          queuePause.rowsLocked ||
           steeringClientId !== null ||
           withdrawingEditClientId !== null ||
           removingClientId !== null;
         const editDisabled =
           !canEditItem ||
+          queuePause.rowsLocked ||
           sending ||
           withdrawingEditClientId !== null ||
           removingClientId !== null ||
@@ -5737,6 +5788,7 @@ export function ThreadView({
           attachments.hasFailed;
         const removeDisabled =
           !canRemoveItem ||
+          queuePause.rowsLocked ||
           withdrawingEditClientId !== null ||
           removingClientId !== null ||
           steeringClientId !== null;
@@ -5765,7 +5817,13 @@ export function ThreadView({
                 role="menuitem"
                 className="nara-queue-menu-item is-steer"
                 disabled={steerDisabled}
-                title={inputProjection?.steerUnsupported ? t('thread.steerUnsupportedNotice') : undefined}
+                title={
+                  queuePause.executionPaused
+                    ? t('thread.queuePaused')
+                    : inputProjection?.steerUnsupported
+                      ? t('thread.steerUnsupportedNotice')
+                      : undefined
+                }
                 onClick={() => void handleSteerQueuedItem(menuItem)}
               >
                 <CornerDownRight size={13} />

@@ -65,6 +65,25 @@ describe('ThreadLiveStateStore text events', () => {
   });
 });
 
+describe('ThreadLiveStateStore input projection', () => {
+  it('carries queue interaction locks from a projection push', () => {
+    const store = new ThreadLiveStateStore();
+    const snap = store.applyRemotePush('device-1', 'maker:input:projection', {
+      sessionId: 'session-1',
+      pendingQueue: [{ clientId: 'q-1', text: 'Held follow-up' }],
+      queuePaused: false,
+      queueInteractionLocks: [' execution-pause ', '', 7],
+      error: null,
+      errorRetryText: null,
+    });
+
+    expect(snap?.inputProjection).toMatchObject({
+      queuePaused: false,
+      queueInteractionLocks: ['execution-pause'],
+    });
+  });
+});
+
 function pushEvent(store: ThreadLiveStateStore, event: Record<string, unknown>) {
   return store.applyRemotePush('device-1', 'maker:event', { sessionId: 'session-1', event });
 }
@@ -398,5 +417,39 @@ describe('ThreadLiveStateStore model retry errors', () => {
     });
 
     expect(snap?.modelRetry).toEqual({ recoveryAction: 'retry', attempt: 2, maxAttempts: 5 });
+  });
+});
+
+describe('ThreadLiveStateStore auto-continue waits', () => {
+  it('carries the usage limit and network recovery waits from a projection push', () => {
+    const store = new ThreadLiveStateStore();
+    const snap = store.applyRemotePush('device-1', 'maker:input:projection', {
+      sessionId: 'session-1',
+      pendingQueue: [],
+      error: 'fetch failed',
+      usageLimitWait: { resumeAt: 5_000 },
+      networkRecoveryWait: { expiresAt: 9_000, reason: 'network' },
+    });
+
+    expect(snap?.inputProjection?.usageLimitWait).toEqual({ resumeAt: 5_000 });
+    expect(snap?.inputProjection?.networkRecoveryWait).toEqual({ expiresAt: 9_000, reason: 'network' });
+  });
+
+  it('drops a cleared wait on the next push', () => {
+    const store = new ThreadLiveStateStore();
+    store.applyRemotePush('device-1', 'maker:input:projection', {
+      sessionId: 'session-1',
+      pendingQueue: [],
+      error: 'fetch failed',
+      networkRecoveryWait: { expiresAt: 9_000 },
+    });
+    const snap = store.applyRemotePush('device-1', 'maker:input:projection', {
+      sessionId: 'session-1',
+      pendingQueue: [],
+      error: 'fetch failed',
+      networkRecoveryWait: null,
+    });
+
+    expect(snap?.inputProjection).not.toHaveProperty('networkRecoveryWait');
   });
 });

@@ -139,6 +139,7 @@ import { ThreadView, type StreamingState } from './components/ThreadView';
 import { endsMakerTurn, settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import type { OrcaWorkerModalMode } from './components/OrcaWorkerModal';
 import { orcaWorkerSlotState } from '@cindy/maker-shared/orca-team';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { OrcaLeadMenu } from './components/OrcaLeadMenu';
 import {
   attachOrcaWorkers,
@@ -158,6 +159,11 @@ import {
   isSidebarOnlyActivity,
   notifiableActivityDescriptor,
 } from './orcaWorkerActivity';
+import {
+  ORCA_WORKER_ARCHIVE_REFUSAL_KEYS,
+  OrcaWorkerArchiveKeptError,
+  setThreadArchiveStatus,
+} from './orcaWorkerArchive';
 import type { TranscriptMessageSender } from './messageSender';
 import { useOrcaTeam } from './useOrcaTeam';
 import {
@@ -7291,7 +7297,14 @@ export function App() {
       opts?: { discardWorktreeChanges?: true },
     ) => {
       const targetId = thread.id;
-      await api.archiveThread(targetId, nextStatus, opts);
+      try {
+        await setThreadArchiveStatus(thread, nextStatus, opts, api);
+      } catch (err) {
+        if (err instanceof OrcaWorkerArchiveKeptError) {
+          scheduleThreadsSync('archive-refused', true, [thread.executorId]);
+        }
+        throw err;
+      }
       if (nextStatus !== statusModeRef.current) {
         setThreads((prev) => {
           const filtered = prev.filter((item) => item.id !== targetId);
@@ -7338,6 +7351,14 @@ export function App() {
     [activeBuddy, leaveActiveThread, patchThreadInUiState, scheduleThreadsSync, showToast, t],
   );
 
+  const describeArchiveFailure = useCallback(
+    (err: unknown) =>
+      err instanceof OrcaWorkerArchiveKeptError
+        ? t(ORCA_WORKER_ARCHIVE_REFUSAL_KEYS[err.refusal])
+        : t('threadMenu.toast.archiveFailed'),
+    [t],
+  );
+
   const handleRequestArchiveToggle = useCallback(
     async (thread: UnifiedThread, preflightHint?: WorktreeRemovalPreflight | null) => {
       if (!thread.executorOnline) return;
@@ -7367,11 +7388,11 @@ export function App() {
       }
       try {
         await executeArchiveThread(thread, 'archived');
-      } catch {
-        showToast(t('threadMenu.toast.archiveFailed'), 'error');
+      } catch (err) {
+        showToast(describeArchiveFailure(err), 'error');
       }
     },
-    [executeArchiveThread, showToast, t],
+    [describeArchiveFailure, executeArchiveThread, showToast, t],
   );
 
   // Sidebar quick archive: one flow at a time, so a slow worktree preview can never retarget
@@ -8472,7 +8493,7 @@ export function App() {
                   : activeThreadIdRef.current === targetId;
                 if (accepted) {
                   const rejectedOrPaused = Boolean(
-                    res.inputProjection && (res.inputProjection.queuePaused || res.inputProjection.error),
+                    res.inputProjection && (isQueueEffectivelyPaused(res.inputProjection) || res.inputProjection.error),
                   );
                   if (rejectedOrPaused) {
                     clearAwaitingTurnStart();
@@ -8534,7 +8555,7 @@ export function App() {
                 const proj = await api.resumeThreadQueue(targetId);
                 const liveEventArrived = liveStreamRevisionRef.current !== revBefore;
                 const accepted = proj ? applyInputProjection(targetId, proj) : false;
-                if (accepted && proj && !proj.queuePaused && !proj.error && !inTurnRef.current && !liveEventArrived) {
+                if (accepted && proj && !isQueueEffectivelyPaused(proj) && !proj.error && !inTurnRef.current && !liveEventArrived) {
                   armAwaitingTurnStart(targetId);
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'queue-resume', { silent: true }), 600);
@@ -8545,7 +8566,7 @@ export function App() {
                 const proj = await api.retryThreadInputError(targetId);
                 const liveEventArrived = liveStreamRevisionRef.current !== revBefore;
                 const accepted = proj ? applyInputProjection(targetId, proj) : false;
-                if (accepted && proj && !proj.queuePaused && !proj.error && !inTurnRef.current && !liveEventArrived) {
+                if (accepted && proj && !isQueueEffectivelyPaused(proj) && !proj.error && !inTurnRef.current && !liveEventArrived) {
                   armAwaitingTurnStart(targetId);
                 }
                 setTimeout(() => void loadMessagesForThread(targetId, 'input-retry', { silent: true }), 600);
@@ -8553,6 +8574,11 @@ export function App() {
               onClearInputError={async () => {
                 const targetId = activeThread.id;
                 const proj = await api.clearThreadInputError(targetId);
+                applyInputProjection(targetId, proj);
+              }}
+              onCancelAutoContinue={async () => {
+                const targetId = activeThread.id;
+                const proj = await api.cancelThreadAutoContinue(targetId);
                 applyInputProjection(targetId, proj);
               }}
               onRemoveQueuedInput={async (clientId) => {
@@ -8964,7 +8990,13 @@ export function App() {
               thread={target}
               preflight={threadModal.preflight}
               onClose={() => setThreadModal(null)}
-              onConfirm={(opts) => executeArchiveThread(target, 'archived', opts)}
+              onConfirm={(opts) =>
+                executeArchiveThread(target, 'archived', opts).catch((err: unknown) => {
+                  throw err instanceof OrcaWorkerArchiveKeptError
+                    ? new Error(describeArchiveFailure(err))
+                    : err;
+                })
+              }
             />
           );
         }

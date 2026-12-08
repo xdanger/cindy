@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { api } from './api';
 import { settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import {
@@ -115,6 +116,7 @@ export interface UseWorkerThreadSessionResult {
   onResumeQueue: () => Promise<void>;
   onRetryInputError: () => Promise<void>;
   onClearInputError: () => Promise<void>;
+  onCancelAutoContinue: () => Promise<void>;
   onRemoveQueuedInput: (clientId: string) => Promise<void>;
   onWithdrawQueuedInput: (
     threadId: string,
@@ -931,6 +933,10 @@ export function useWorkerThreadSession({
         const res = await api.sendMessage(activeId, text, mode, attachments ?? [], opts);
         if (res.inputProjection) {
           applyInputProjection(activeId, res.inputProjection);
+          const current = threadIdRef.current === activeId ? inputProjectionRef.current : null;
+          if (current && (isQueueEffectivelyPaused(current) || current.error)) {
+            clearAwaitingTurnStart();
+          }
         }
       } catch (err) {
         clearAwaitingTurnStart();
@@ -969,6 +975,13 @@ export function useWorkerThreadSession({
     const activeId = threadIdRef.current;
     if (!activeId) return;
     const proj = await api.clearThreadInputError(activeId);
+    if (proj) applyInputProjection(activeId, proj);
+  }, [applyInputProjection]);
+
+  const onCancelAutoContinue = useCallback(async () => {
+    const activeId = threadIdRef.current;
+    if (!activeId) return;
+    const proj = await api.cancelThreadAutoContinue(activeId);
     if (proj) applyInputProjection(activeId, proj);
   }, [applyInputProjection]);
 
@@ -1087,6 +1100,7 @@ export function useWorkerThreadSession({
     onResumeQueue,
     onRetryInputError,
     onClearInputError,
+    onCancelAutoContinue,
     onRemoveQueuedInput,
     onWithdrawQueuedInput,
     onGetQueuedInputReceipt,
