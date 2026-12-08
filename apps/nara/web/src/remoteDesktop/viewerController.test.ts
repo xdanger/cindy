@@ -37,7 +37,7 @@ function deviceError(code: string): Error {
   return Object.assign(new Error(`[IPC_ERROR] ${code}`), { code: 'IPC_ERROR', deviceAnswered: true });
 }
 
-function mountViewer(reply: (request: RemoteDesktopRequest) => unknown) {
+function mountViewer(reply: (request: RemoteDesktopRequest) => unknown, linkDirect = false) {
   const sent: RemoteDesktopRequest[] = [];
   const states: ViewerSnapshot[] = [];
   const root = document.createElement('div');
@@ -53,7 +53,7 @@ function mountViewer(reply: (request: RemoteDesktopRequest) => unknown) {
     },
     root,
     (state) => states.push(state),
-    { macKeyboard: false },
+    { macKeyboard: false, linkDirect },
   );
   return { viewer, sent, states, last: () => states[states.length - 1]! };
 }
@@ -143,6 +143,75 @@ describe('NaraDesktopViewer', () => {
     viewer.dispose();
     await vi.advanceTimersByTimeAsync(0);
     expect(sent[sent.length - 1]).toEqual({ op: 'stop', lease: 'lease-1' });
+  });
+
+  describe('video route', () => {
+    function mountDirect() {
+      const mounted = mountViewer(
+        (request) =>
+          request.op === 'capabilities'
+            ? { ...CAPS, iceTransportPolicy: true }
+            : request.op === 'start'
+              ? { lease: 'lease-1', display: CAPS.displays[0], controlling: true }
+              : request.op === 'offer'
+                ? { sdp: 'answer' }
+                : { ok: true },
+        true,
+      );
+      const receive = (message: Record<string, unknown>) =>
+        (mounted.viewer as unknown as { message(message: Record<string, unknown>): void }).message({
+          epoch: 'lease-1',
+          ...message,
+        });
+      const offerRoute = async (attemptId: string) => {
+        receive({ type: 'iceConfig', attemptId });
+        await vi.advanceTimersByTimeAsync(0);
+        receive({ type: 'offer', attemptId, sdp: 'offer' });
+        await vi.advanceTimersByTimeAsync(0);
+        const offers = mounted.sent.filter((request) => request.op === 'offer');
+        return (offers[offers.length - 1] as { iceRoute?: string }).iceRoute;
+      };
+      return { ...mounted, receive, offerRoute };
+    }
+
+    it('asks for a direct picture first and leaves the choice to the service after it fails', async () => {
+      const { receive, offerRoute } = mountDirect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await offerRoute('a1')).toBe('direct');
+      receive({ type: 'fallback', attemptId: 'a1', reason: 'connect-timeout' });
+      expect(await offerRoute('a2')).toBeUndefined();
+      receive({ type: 'fallback', attemptId: 'a2', reason: 'connect-timeout' });
+      expect(await offerRoute('a3')).not.toBe('direct');
+    });
+
+    it('keeps asking for direct while the computer is still waiting for screen capture', async () => {
+      const { receive, offerRoute } = mountDirect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await offerRoute('a1')).toBe('direct');
+      receive({ type: 'fallback', attemptId: 'a1', reason: 'capture-pending' });
+      expect(await offerRoute('a2')).toBe('direct');
+    });
+
+    it('tries direct again when the user retries', async () => {
+      const { viewer, receive, offerRoute } = mountDirect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await offerRoute('a1')).toBe('direct');
+      receive({ type: 'fallback', attemptId: 'a1', reason: 'transport' });
+      expect(await offerRoute('a2')).toBeUndefined();
+      viewer.retry();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await offerRoute('a3')).toBe('direct');
+    });
+
+    it('follows a device link that stopped being direct once the connection is rebuilt', async () => {
+      const { viewer, offerRoute } = mountDirect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await offerRoute('a1')).toBe('direct');
+      viewer.setLinkDirect(false);
+      viewer.retry();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await offerRoute('a2')).toBeUndefined();
+    });
   });
 
   it('reports a busy computer and takes over only on retry', async () => {

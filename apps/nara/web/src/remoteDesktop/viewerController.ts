@@ -244,6 +244,7 @@ export class NaraDesktopViewer {
     this.videoStream++;
     this.videoHidden = false;
     this.media.reset();
+    this.route = null;
     this.runtime?.receive({ type: 'releaseInput' });
     void this.session.stop().catch(() => {});
     this.runtime?.receive({ type: 'stop', preserveFrame });
@@ -351,7 +352,6 @@ export class NaraDesktopViewer {
     this.cancel(true);
     this.resuming = false;
     this.directFailed = false;
-    this.route = null;
     this.publish({ displayId, error: null });
     void this.connect();
   }
