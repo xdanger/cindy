@@ -45,6 +45,10 @@ const PASTE_DENIED_MS = 2500;
 const FORWARDED_KEYS: ReadonlySet<string> = new Set(DESKTOP_KEY_CODES);
 const MODIFIER_KEY = /^(Shift|Control|Alt|Meta)(Left|Right)$/;
 
+function chorded(event: KeyboardEvent): boolean {
+  return event.ctrlKey || event.metaKey || event.altKey;
+}
+
 function hasCoarsePointer(): boolean {
   return typeof window !== 'undefined' && window.matchMedia?.(COARSE_POINTER_QUERY).matches === true;
 }
@@ -94,6 +98,7 @@ export function RemoteDesktopPane({
   const [sticky, setSticky] = useState<readonly string[]>([]);
   const [pasteDenied, setPasteDenied] = useState(false);
   const pasteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pasteBusy = useRef(false);
   const trackpadRef = useRef(trackpad);
   const keyboardOpenRef = useRef(keyboardOpen);
   const stickyRef = useRef(sticky);
@@ -156,9 +161,7 @@ export function RemoteDesktopPane({
         event.target !== keyboardInput ||
         held.length === 0 ||
         event.isComposing ||
-        event.key.length === 1 ||
-        event.code === 'Backspace' ||
-        event.code === 'Enter' ||
+        (!chorded(event) && (event.key.length === 1 || event.code === 'Backspace' || event.code === 'Enter')) ||
         MODIFIER_KEY.test(event.code) ||
         !FORWARDED_KEYS.has(event.code)
       )
@@ -187,6 +190,7 @@ export function RemoteDesktopPane({
       root.removeEventListener('compositionend', onCompositionEnd, true);
       if (pasteTimer.current !== null) clearTimeout(pasteTimer.current);
       pasteTimer.current = null;
+      pasteBusy.current = false;
       root.removeEventListener('focusin', onFocus);
       root.removeEventListener('focusout', onBlur);
       root.removeEventListener('beforeinput', onBeforeInput, true);
@@ -264,16 +268,18 @@ export function RemoteDesktopPane({
   const canPaste = typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function';
   const paste = () => {
     const viewer = viewerRef.current;
-    if (!viewer || pasteTimer.current !== null) return;
+    if (!viewer || pasteBusy.current) return;
+    pasteBusy.current = true;
     void navigator.clipboard.readText().then(
       (text) => {
         const pieces = textInput(text);
         const send = () => {
           pasteTimer.current = null;
           const piece = pieces.shift();
-          if (!piece || viewerRef.current !== viewer) return;
-          viewer.inject([piece]);
-          if (pieces.length > 0) pasteTimer.current = setTimeout(send, PASTE_PACE_MS);
+          if (piece && viewerRef.current === viewer) viewer.inject([piece]);
+          if (pieces.length > 0 && viewerRef.current === viewer) {
+            pasteTimer.current = setTimeout(send, PASTE_PACE_MS);
+          } else pasteBusy.current = false;
         };
         send();
       },
@@ -281,6 +287,7 @@ export function RemoteDesktopPane({
         setPasteDenied(true);
         pasteTimer.current = setTimeout(() => {
           pasteTimer.current = null;
+          pasteBusy.current = false;
           setPasteDenied(false);
         }, PASTE_DENIED_MS);
       },
