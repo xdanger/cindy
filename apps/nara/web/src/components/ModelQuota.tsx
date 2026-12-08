@@ -1,0 +1,120 @@
+import { useContext, useEffect, useMemo, useState } from 'react';
+import { formatLocalizedNumber, useI18n, type SupportedLocale } from '../i18n';
+import { modelQuota, type ModelQuota } from '../modelQuota';
+import type { ModelPickerItem } from '../modelPicker';
+import type { UsageRunner } from '../providerUsageStore';
+import { ProviderUsageScopeContext, useProviderUsageOf } from '../providerUsageScope';
+import { formatCountdown } from './usageCountdown';
+
+const QUOTA_CLOCK_MS = 30_000;
+const NO_RUNNERS: readonly UsageRunner[] = [];
+
+function quotaDeviceOf(item: ModelPickerItem, homeDeviceId: string | null): string | null {
+  return item.offline ? null : (item.agentDeviceId ?? homeDeviceId);
+}
+
+export function useModelQuotas(
+  open: boolean,
+  items: readonly ModelPickerItem[],
+  homeDeviceId: string | null,
+): { quotas: ReadonlyMap<string, ModelQuota>; nowMs: number } {
+  const scope = useContext(ProviderUsageScopeContext);
+  const runners = useMemo(() => {
+    if (!open || !scope) return NO_RUNNERS;
+    const wanted = new Set(items.map((item) => quotaDeviceOf(item, homeDeviceId)));
+    const matched = scope.runners.filter((runner) => wanted.has(runner.deviceId));
+    return matched.length > 0 ? matched : NO_RUNNERS;
+  }, [open, scope, items, homeDeviceId]);
+  const active = runners.length > 0;
+  const usage = useProviderUsageOf(
+    active && scope ? scope.connect : null,
+    runners,
+    scope?.accountScope ?? '',
+  );
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setTick((value) => value + 1), QUOTA_CLOCK_MS);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  return useMemo(() => {
+    const nowMs = Date.now();
+    const quotas = new Map<string, ModelQuota>();
+    if (!active) return { quotas, nowMs };
+    for (const item of items) {
+      const deviceId = quotaDeviceOf(item, homeDeviceId);
+      if (!deviceId) continue;
+      const quota = modelQuota(
+        usage.currentByDevice[deviceId],
+        { providerId: item.providerId, modelId: item.modelId, displayName: item.displayName },
+        nowMs,
+      );
+      if (quota) quotas.set(item.id, quota);
+    }
+    return { quotas, nowMs };
+  }, [active, items, homeDeviceId, usage.currentByDevice, tick]);
+}
+
+function formatPercent(value: number, locale: SupportedLocale): string {
+  return formatLocalizedNumber(value / 100, locale, { style: 'percent', maximumFractionDigits: 0 });
+}
+
+function QuotaBar({ remaining, level }: { remaining: number; level: ModelQuota['level'] }) {
+  return (
+    <span className={`nara-model-quota-bar ${level}`} aria-hidden="true">
+      {remaining > 0 && <span className="nara-model-quota-fill" style={{ width: `${remaining}%` }} />}
+    </span>
+  );
+}
+
+export function ModelQuotaMeter({ quota, nowMs }: { quota: ModelQuota; nowMs: number }) {
+  const { t, locale } = useI18n();
+  const percent = formatPercent(quota.remaining, locale);
+  const parts = [t('modelPicker.quotaLeft', { percent })];
+  if (quota.accounts.length > 1) {
+    parts.push(
+      quota.weighted ? t('usage.pool.weighted') : t('usage.pool.average'),
+      t('usage.verdict.count', { n: quota.accounts.length }),
+    );
+  } else if (quota.resetsAtMs !== null && quota.resetsAtMs > nowMs) {
+    parts.push(t('usage.resetsIn', { time: formatCountdown(quota.resetsAtMs - nowMs, t, locale) }));
+  }
+  const label = parts.join(' · ');
+  return (
+    <span className={`nara-model-quota ${quota.level}`} title={label} aria-label={label} role="img">
+      <QuotaBar remaining={quota.remaining} level={quota.level} />
+      <span className="nara-model-quota-value" aria-hidden="true">
+        {percent}
+      </span>
+    </span>
+  );
+}
+
+export function ModelQuotaDetail({ quota, nowMs }: { quota: ModelQuota; nowMs: number }) {
+  const { t, locale } = useI18n();
+  return (
+    <div className="nara-model-detail-quota" aria-label={t('usage.quotaAria')} role="group">
+      {quota.accounts.map((account) => {
+        const percent = formatPercent(account.remaining, locale);
+        const reset =
+          account.resetsAtMs !== null && account.resetsAtMs > nowMs
+            ? formatCountdown(account.resetsAtMs - nowMs, t, locale)
+            : null;
+        return (
+          <div
+            key={account.id}
+            className={`nara-model-detail-quota-row ${account.level}`}
+            title={[t('modelPicker.quotaLeft', { percent }), reset ? t('usage.resetsIn', { time: reset }) : null]
+              .filter(Boolean)
+              .join(' · ')}
+          >
+            <span className="nara-model-detail-quota-name">{account.name ?? ''}</span>
+            <QuotaBar remaining={account.remaining} level={account.level} />
+            <span className="nara-model-detail-quota-value">{percent}</span>
+            <span className="nara-model-detail-quota-reset">{reset ?? ''}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}

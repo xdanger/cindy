@@ -553,6 +553,7 @@ const zhHantLzh: MessageCatalog = {
   'modelPicker.harness.plugin': '法器',
   'modelPicker.permission.default': '常例權柄',
   'modelPicker.permission.fullAccess': '完全存取',
+  'modelPicker.quotaLeft': '餘 {percent}',
   'modelPicker.unavailableOn': '「{device}」之 {provider} 今不可用。',
 
   // Status Page

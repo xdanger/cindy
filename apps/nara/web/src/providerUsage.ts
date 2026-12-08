@@ -19,6 +19,7 @@ import {
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { isAntigravityEngine, normalizeAntigravityProviderName } from '@cindy/maker-shared/branding';
+import type { BalanceAccountUsage } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import {
   capacityPlanLabel,
@@ -97,6 +98,8 @@ export interface UsageAccount {
   devices: UsageDeviceRef[];
   /** Set when every computer holding this account is unreachable: the reading is from this time. */
   lastSeenAtMs?: number | null;
+  usage?: BalanceAccountUsage;
+  coolingScopes?: Record<string, number>;
 }
 
 export type UsageReader = 'claude' | 'codex' | 'xai' | 'kimi' | 'opencode-go' | 'zhipu';
@@ -307,6 +310,7 @@ export function claudeUsage(provider: ProviderView, snapshot: unknown, nowMs: nu
     prepaidUsd: null,
     updatedAtMs: finite(snap?.updatedAt),
     accountKeys: identityKeys('claude', provider, [['fp', snap?.accountFingerprint]]),
+    ...(snap ? { usage: { claude: snap as NonNullable<BalanceAccountUsage['claude']> } } : {}),
   };
 }
 
@@ -322,6 +326,17 @@ function codexWindow(id: string, raw: unknown, nowMs: number): UsageWindow | nul
   return { id, kind, label: null, usedPercent: clampPercent(used), resetsAtMs, windowMinutes: minutes };
 }
 
+function withStatedMinutes(window: unknown): unknown {
+  if (!isRecord(window) || finite(window.windowMinutes) !== null) return window;
+  const stated = finite(window.windowDurationMins);
+  return stated === null ? window : { ...window, windowMinutes: stated };
+}
+
+function codexPoolBucket(bucket: unknown): unknown {
+  if (!isRecord(bucket)) return bucket;
+  return { ...bucket, primary: withStatedMinutes(bucket.primary), secondary: withStatedMinutes(bucket.secondary) };
+}
+
 export function codexUsage(provider: ProviderView, payload: unknown, nowMs: number): AccountCore {
   const full = isRecord(payload) ? payload : null;
   const appBuckets =
@@ -333,6 +348,10 @@ export function codexUsage(provider: ProviderView, payload: unknown, nowMs: numb
   // Only the account's generic bucket describes the account; model promotions never stand in.
   const matched = matchCodexBucketForModel(appBuckets as never, undefined, nowMs) as Rec | null;
   const bucket = matched ?? (isRecord(full?.webSnapshot) ? full.webSnapshot : null);
+  const buckets: Record<string, unknown> = Object.fromEntries([
+    ...Object.entries(appBuckets ?? {}).map(([key, value]) => [key, codexPoolBucket(value)] as const),
+    ...(!matched && bucket ? [['codex', codexPoolBucket(bucket)] as const] : []),
+  ]);
   const windows = [codexWindow('primary', bucket?.primary, nowMs), codexWindow('secondary', bucket?.secondary, nowMs)]
     .filter((window): window is UsageWindow => window !== null)
     .sort((a, b) => a.windowMinutes - b.windowMinutes)
@@ -360,6 +379,9 @@ export function codexUsage(provider: ProviderView, payload: unknown, nowMs: numb
     prepaidUsd: null,
     updatedAtMs: finite(bucket?.updatedAt) ?? finite(full?.updatedAt),
     accountKeys: identityKeys('codex', provider, [['id', full?.accountId]]),
+    ...(Object.keys(buckets).length > 0
+      ? { usage: { codex: { buckets: buckets as NonNullable<BalanceAccountUsage['codex']>['buckets'] } } }
+      : {}),
   };
 }
 
@@ -512,6 +534,14 @@ export function zhipuUsage(provider: ProviderView, result: unknown, nowMs: numbe
   );
 }
 
+function coolingScopesOf(raw: unknown): { coolingScopes?: Record<string, number> } {
+  if (!isRecord(raw)) return {};
+  const scopes = Object.fromEntries(
+    Object.entries(raw).filter((entry): entry is [string, number] => finite(entry[1]) !== null),
+  );
+  return Object.keys(scopes).length > 0 ? { coolingScopes: scopes } : {};
+}
+
 /** Validates the pool envelope; a mismatched or malformed answer reads as "no pool here". */
 function parsePoolAccounts(pool: unknown, providerId: string): Rec[] | null {
   if (!isRecord(pool) || pool.providerId !== providerId || pool.configured !== true) return null;
@@ -590,6 +620,7 @@ export function poolUsage(
       status,
       running: Math.max(0, Math.floor(account.running as number)),
       pooled: true,
+      ...coolingScopesOf(account.coolingScopes),
       accountKeys: [
         ...core.accountKeys,
         ...(verified ? [`${core.family}:verified:${verified}`] : []),
@@ -651,8 +682,7 @@ export function usagePluginEnginesOf(raw: unknown): UsagePluginEngine[] {
   return out;
 }
 
-/** Projects a plugin's usage snapshot into windows, each group ordered shortest first. */
-function pluginWindows(raw: unknown, nowMs: number): UsageWindow[] {
+function pluginQuotaRows(raw: unknown): PluginQuotaWindow[] {
   const rows: PluginQuotaWindow[] = [];
   for (const row of isRecord(raw) && Array.isArray(raw.windows) ? raw.windows : []) {
     if (!isRecord(row)) continue;
@@ -660,17 +690,26 @@ function pluginWindows(raw: unknown, nowMs: number): UsageWindow[] {
     const remaining = finite(row.remainingPercent);
     if (!label || remaining === null) continue;
     const resetsAt = finite(row.resetsAt);
-    if (resetsAt !== null && resetsAt <= nowMs) continue;
     const minutes = finite(row.windowMinutes);
+    const models = Array.isArray(row.models)
+      ? row.models.filter((model): model is string => typeof model === 'string')
+      : null;
     rows.push({
       label,
       remainingPercent: remaining,
       ...(resetsAt !== null ? { resetsAt } : {}),
       ...(minutes !== null && minutes > 0 ? { windowMinutes: minutes } : {}),
+      ...(models ? { models } : {}),
     });
   }
+  return rows;
+}
+
+/** Projects a plugin's usage snapshot into windows, each group ordered shortest first. */
+function pluginWindows(rows: readonly PluginQuotaWindow[], nowMs: number): UsageWindow[] {
+  const live = rows.filter((row) => row.resetsAt === undefined || row.resetsAt > nowMs);
   const seen = new Set<string>();
-  return orderPluginUsageCardWindows(rows).map((row) => {
+  return orderPluginUsageCardWindows(live).map((row) => {
     const parsed = parsePluginQuotaWindowLabel(row.label);
     let id = row.label;
     for (let n = 2; seen.has(id); n += 1) id = `${row.label}#${n}`;
@@ -693,7 +732,8 @@ function pluginWindows(raw: unknown, nowMs: number): UsageWindow[] {
 }
 
 function pluginCore(engine: UsagePluginEngine, usage: unknown, nowMs: number): AccountCore {
-  const windows = pluginWindows(usage, nowMs);
+  const rows = pluginQuotaRows(usage);
+  const windows = pluginWindows(rows, nowMs);
   return {
     family: 'plugin',
     providerId: engine.providerId,
@@ -709,6 +749,7 @@ function pluginCore(engine: UsagePluginEngine, usage: unknown, nowMs: number): A
     prepaidUsd: null,
     updatedAtMs: windows.length > 0 && isRecord(usage) ? finite(usage.updatedAt) : null,
     accountKeys: [],
+    ...(rows.length > 0 ? { usage: { plugin: { windows: rows } } } : {}),
   };
 }
 
@@ -767,6 +808,7 @@ export function pluginPoolUsage(
       status,
       running: Math.max(0, Math.floor(account.running as number)),
       pooled: true,
+      ...coolingScopesOf(account.coolingScopes),
       // The runner's login fingerprint decides; the shown identity can be a mere display name.
       accountKeys: [
         // Already scoped to the plugin by the runner, so the same login matches across installs.

@@ -4460,6 +4460,13 @@ export class DemoNaraRuntime {
                   efforts: ['low', 'medium', 'high'],
                   defaultEffort: 'high',
                 },
+                {
+                  id: 'claude-sonnet-5-thinking',
+                  displayName: 'Claude Sonnet 5 (Thinking)',
+                  description: 'Claude through Antigravity',
+                  efforts: ['low', 'medium', 'high'],
+                  defaultEffort: 'medium',
+                },
               ],
               permissionModes: [
                 { id: 'ask', displayName: 'Default permissions' },

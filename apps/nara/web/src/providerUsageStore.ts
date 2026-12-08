@@ -27,6 +27,7 @@ export const USAGE_OVERVIEW_POLL_MS = 300_000;
 export const USAGE_PUSH_MERGE_MS = 5_000;
 export const USAGE_PUSH_MIN_GAP_MS = 15_000;
 export const USAGE_RETAIN_MS = 10 * 60_000;
+export const USAGE_CURRENT_MS = 2 * USAGE_POLL_MS;
 const DEVICE_FANOUT = 3;
 
 /** Runner pushes that mean "a quota or the account list changed; re-read if you care". */
@@ -66,12 +67,13 @@ export interface ProviderUsageSnapshot {
   hasOnlineRunner: boolean;
   /** Online runners whose latest read failed entirely. */
   unreadableDeviceIds: string[];
+  currentByDevice: Readonly<Record<string, readonly UsageAccount[]>>;
 }
 
 export interface ProviderUsageStoreDeps {
   /** `signal` aborts when the page stops watching: nothing not yet sent may be sent after. */
   readDevice(deviceId: string, signal: AbortSignal): Promise<ProviderUsageDeviceRead>;
-  readOverview(deviceId: string, signal: AbortSignal): Promise<UsageOverview | null>;
+  readOverview?(deviceId: string, signal: AbortSignal): Promise<UsageOverview | null>;
   now(): number;
 }
 
@@ -88,13 +90,14 @@ interface DeviceState {
   pushTimer: ReturnType<typeof setTimeout> | null;
 }
 
-const EMPTY_SNAPSHOT: ProviderUsageSnapshot = {
+export const EMPTY_USAGE_SNAPSHOT: ProviderUsageSnapshot = {
   accounts: [],
   overview: null,
   overviewDeviceName: null,
   loading: false,
   hasOnlineRunner: false,
   unreadableDeviceIds: [],
+  currentByDevice: {},
 };
 
 export class ProviderUsageStore {
@@ -103,7 +106,7 @@ export class ProviderUsageStore {
   private readonly listeners = new Set<() => void>();
   private visible = true;
   private generation = 0;
-  private snapshot: ProviderUsageSnapshot = EMPTY_SNAPSHOT;
+  private snapshot: ProviderUsageSnapshot = EMPTY_USAGE_SNAPSHOT;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private retainTimer: ReturnType<typeof setTimeout> | null = null;
   private running = 0;
@@ -307,6 +310,7 @@ export class ProviderUsageStore {
     }
     this.publish();
     if (
+      this.deps.readOverview &&
       !this.overviewInFlight &&
       this.runners.some((runner) => runner.online) &&
       (this.overviewReadAtMs === 0 || now - this.overviewReadAtMs >= USAGE_OVERVIEW_POLL_MS)
@@ -402,7 +406,7 @@ export class ProviderUsageStore {
       // The page may have closed while the previous runner was answering.
       if (!this.isActive()) break;
       try {
-        overview = await this.deps.readOverview(runner.deviceId, signal);
+        overview = (await this.deps.readOverview?.(runner.deviceId, signal)) ?? null;
       } catch {
         overview = null;
       }
@@ -432,6 +436,7 @@ export class ProviderUsageStore {
     const now = this.deps.now();
     const accounts: UsageAccount[] = [];
     const unreadableDeviceIds: string[] = [];
+    const currentByDevice: Record<string, UsageAccount[]> = {};
     let loading = false;
     let hasOnlineRunner = false;
     for (const runner of this.runners) {
@@ -442,6 +447,9 @@ export class ProviderUsageStore {
         if (state?.failed && !state.read) unreadableDeviceIds.push(runner.deviceId);
       }
       if (!state?.read) continue;
+      if (runner.online && !state.failed && now - state.read.readAtMs <= USAGE_CURRENT_MS) {
+        currentByDevice[runner.deviceId] = state.read.accounts.filter((account) => account.lastSeenAtMs == null);
+      }
       const device = { id: runner.deviceId, name: runner.name };
       for (const account of state.read.accounts) {
         const named = { ...account, devices: [device] };
@@ -463,6 +471,7 @@ export class ProviderUsageStore {
       loading,
       hasOnlineRunner,
       unreadableDeviceIds,
+      currentByDevice,
     };
     for (const listener of [...this.listeners]) listener();
   }

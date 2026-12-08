@@ -1,0 +1,231 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { I18nProvider } from '../i18n';
+import { buildModelPickerCatalog, selectionForItem, type ModelPickerCatalog } from '../modelPicker';
+import type { ProviderUsageDeviceRead } from '../net/providerUsageRead';
+import { poolUsage, type UsageAccount } from '../providerUsage';
+import type { RunnerMetaResponse } from '../types';
+import { ProviderUsageScopeContext, type ProviderUsageScope } from '../providerUsageScope';
+import { ProviderUsageStore } from '../providerUsageStore';
+import { ModelPicker } from './ModelPicker';
+
+const reads = {
+  byDevice: new Map<string, ProviderUsageDeviceRead>(),
+  calls: [] as string[],
+};
+
+function testStore(): ProviderUsageStore {
+  return new ProviderUsageStore({
+    readDevice: async (deviceId) => {
+      reads.calls.push(deviceId);
+      const read = reads.byDevice.get(deviceId);
+      if (!read) throw new Error('offline');
+      return read;
+    },
+    readOverview: async () => null,
+    now: () => Date.now(),
+  });
+}
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+const claudeProvider = (extra: Record<string, unknown> = {}) => ({
+  id: 'anthropic',
+  name: 'Claude',
+  connected: true,
+  subscriptionAccountKeys: ['anthropic:acct-1'],
+  agents: ['claude-code'],
+  routing: { 'claude-code': { wireProtocol: 'anthropic-messages' } },
+  models: {
+    'claude-code': [
+      { id: 'claude-opus-5-5', name: 'Opus 5.5', group: 'anthropic', efforts: ['medium'], defaultEffort: 'medium' },
+      { id: 'claude-sonnet-4-5', name: 'Sonnet 4.5', group: 'anthropic', efforts: ['medium'], defaultEffort: 'medium' },
+    ],
+  },
+  ...extra,
+});
+
+function catalog(): ModelPickerCatalog {
+  const meta: RunnerMetaResponse = {
+    deviceId: 'studio',
+    workdirs: [],
+    agents: [{ id: 'claude-code', name: 'Claude Code' }],
+    providers: [claudeProvider()],
+    favorites: [],
+    pluginEngines: [],
+    remoteCatalogs: [],
+  };
+  return buildModelPickerCatalog(meta);
+}
+
+function claudeRead(deviceId: string, weeklyUsed: number, opusUsed: number): ProviderUsageDeviceRead {
+  const now = Date.now();
+  const accounts: UsageAccount[] = (
+    poolUsage(
+      { id: 'anthropic', name: 'Claude', connected: true, auth: { method: 'oauth' } } as never,
+      {
+        providerId: 'anthropic',
+        configured: true,
+        accounts: [
+          {
+            id: 'default',
+            paused: false,
+            running: 0,
+            status: 'ready',
+            identity: 'work@acme.dev',
+            usage: {
+              claude: {
+                fiveHour: { utilization: 10, resetsAt: (now + 2 * HOUR) / 1000 },
+                sevenDay: { utilization: weeklyUsed, resetsAt: (now + 3 * DAY) / 1000 },
+                scoped: [
+                  { modelDisplayName: 'Opus', modelId: 'opus', utilization: opusUsed, resetsAt: (now + 3 * DAY) / 1000 },
+                ],
+              },
+            },
+          },
+        ],
+      },
+      now,
+    ) ?? []
+  ).map(({ accountId, ...account }) => ({
+    ...account,
+    id: `${deviceId}:anthropic:${accountId}`,
+    devices: [{ id: deviceId, name: deviceId }],
+  }));
+  return { deviceId, accounts, failedProviderIds: [], readAtMs: now };
+}
+
+describe('ModelPicker shows what each model has left', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let scope: ProviderUsageScope;
+  let store: ProviderUsageStore;
+
+  const render = (opts: { scope?: ProviderUsageScope | null; homeDeviceId?: string | null } = {}) => {
+    const items = catalog();
+    const picker = (
+      <I18nProvider>
+        <ModelPicker
+          catalog={items}
+          selection={selectionForItem(items.allItems.find((item) => item.modelId === 'claude-sonnet-4-5')!)}
+          loading={false}
+          disabled={false}
+          homeDeviceName="Studio"
+          homeDeviceId={opts.homeDeviceId === undefined ? 'studio' : opts.homeDeviceId}
+          onSelect={() => {}}
+        />
+      </I18nProvider>
+    );
+    act(() => {
+      root.render(
+        opts.scope === null ? (
+          picker
+        ) : (
+          <ProviderUsageScopeContext.Provider value={opts.scope ?? scope}>{picker}</ProviderUsageScopeContext.Provider>
+        ),
+      );
+    });
+  };
+  const openPicker = async () => {
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.nara-model-pill')!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+  };
+  const row = (name: string) =>
+    Array.from(container.querySelectorAll<HTMLElement>('[role="option"]')).find((el) =>
+      el.textContent?.includes(name),
+    )!;
+
+  beforeEach(() => {
+    if (!HTMLElement.prototype.scrollTo) HTMLElement.prototype.scrollTo = () => {};
+    reads.byDevice.clear();
+    reads.calls.length = 0;
+    store = testStore();
+    scope = {
+      runners: [{ deviceId: 'studio', name: 'Studio', online: true }],
+      accountScope: 'test:user:',
+      connect: () => store,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    store.dispose();
+  });
+
+  it('reads nothing while the picker is closed, then shows each model through its own limits', async () => {
+    reads.byDevice.set('studio', claudeRead('studio', 30, 88));
+    render();
+    expect(reads.calls).toEqual([]);
+
+    await openPicker();
+    expect(reads.calls).toEqual(['studio']);
+    expect(row('Opus 5.5').querySelector('.nara-model-quota')?.getAttribute('aria-label')).toMatch(/^12% left/);
+    expect(row('Opus 5.5').querySelector('.nara-model-quota')?.classList.contains('warn')).toBe(true);
+    expect(row('Sonnet 4.5').querySelector('.nara-model-quota-value')?.textContent).toBe('70%');
+    expect(container.querySelector('.nara-model-right .nara-model-detail-quota')?.textContent).toContain('work@acme.dev');
+    expect(container.querySelector('.nara-model-quota-inline .nara-model-detail-quota')?.textContent).toContain('70%');
+  });
+
+  it('reads only the computer the listed models run on', async () => {
+    reads.byDevice.set('studio', claudeRead('studio', 30, 88));
+    render({
+      scope: {
+        ...scope,
+        runners: [
+          { deviceId: 'studio', name: 'Studio', online: true },
+          { deviceId: 'laptop', name: 'Laptop', online: true },
+        ],
+      },
+    });
+    await openPicker();
+    expect(reads.calls).toEqual(['studio']);
+  });
+
+  it('shows nothing when the task computer has no current reading', async () => {
+    render();
+    await openPicker();
+    expect(reads.calls).toEqual(['studio']);
+    expect(container.querySelector('.nara-model-quota')).toBeNull();
+    expect(container.querySelector('.nara-model-detail-quota')).toBeNull();
+  });
+
+  it('shows nothing and reads nothing without a quota scope or a task computer', async () => {
+    reads.byDevice.set('studio', claudeRead('studio', 30, 88));
+    render({ scope: null });
+    await openPicker();
+    expect(reads.calls).toEqual([]);
+    expect(container.querySelector('.nara-model-quota')).toBeNull();
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    render({ homeDeviceId: null });
+    await openPicker();
+    expect(container.querySelector('.nara-model-quota')).toBeNull();
+  });
+
+  it('hides the numbers once the task computer goes offline', async () => {
+    reads.byDevice.set('studio', claudeRead('studio', 30, 88));
+    render();
+    await openPicker();
+    expect(row('Sonnet 4.5').querySelector('.nara-model-quota')).not.toBeNull();
+
+    render({ scope: { ...scope, runners: [{ deviceId: 'studio', name: 'Studio', online: false }] } });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(row('Sonnet 4.5').querySelector('.nara-model-quota')).toBeNull();
+  });
+});

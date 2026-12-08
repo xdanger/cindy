@@ -553,6 +553,7 @@ const ko: MessageCatalog = {
   'modelPicker.harness.plugin': '플러그인',
   'modelPicker.permission.default': '기본 권한',
   'modelPicker.permission.fullAccess': '전체 접근',
+  'modelPicker.quotaLeft': '{percent} 남음',
   'modelPicker.unavailableOn': '“{device}”의 {provider}을(를) 지금 사용할 수 없습니다.',
 
   // Status Page

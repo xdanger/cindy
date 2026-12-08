@@ -15,6 +15,7 @@ import { PLUGIN_ENGINE_LIST_FAILED, type ProviderUsageDeviceRead } from './net/p
 import type { UsageAccount, UsageOverview } from './providerUsage';
 import {
   ProviderUsageStore,
+  USAGE_CURRENT_MS,
   USAGE_POLL_MS,
   USAGE_PUSH_MERGE_MS,
   USAGE_PUSH_MIN_GAP_MS,
@@ -567,6 +568,84 @@ describe('ProviderUsageStore', () => {
     expect(store.getSnapshot().accounts.map((a) => [a.providerId, a.lastSeenAtMs])).toEqual([
       ['acp-plugin:agy', firstReadAt],
     ]);
+  });
+
+  it('offers each runner its own current readings, without merged or carried-over cards', async () => {
+    const { store, settle } = harness();
+    store.setRunners([runner('mac'), runner('pc')]);
+    store.subscribe(() => undefined);
+    await settle(30);
+
+    const current = store.getSnapshot().currentByDevice;
+    expect(Object.keys(current).sort()).toEqual(['mac', 'pc']);
+    expect(current.mac).toMatchObject([{ id: 'mac:anthropic', devices: [{ id: 'mac' }] }]);
+  });
+
+  it('withholds a runner\'s readings once its latest read failed, it went offline or a provider read failed', async () => {
+    const { store, pending, settle, fail } = harness();
+    store.setRunners([runner('mac'), runner('pc')]);
+    store.subscribe(() => undefined);
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    pending.find((read) => read.deviceId === 'mac')!.reject(new Error('offline'));
+    pending
+      .find((read) => read.deviceId === 'pc')!
+      .resolve({ deviceId: 'pc', accounts: [], failedProviderIds: ['anthropic'], readAtMs: Date.now() });
+    pending.splice(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().currentByDevice).toEqual({ pc: [] });
+
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    await settle();
+    expect(Object.keys(store.getSnapshot().currentByDevice).sort()).toEqual(['mac', 'pc']);
+
+    store.setRunners([runner('mac', false), runner('pc')]);
+    expect(Object.keys(store.getSnapshot().currentByDevice)).toEqual(['pc']);
+    await fail();
+  });
+
+  it('stops offering a reading that has aged past two polls while the runner gives no new answer', async () => {
+    const { store, settle } = harness();
+    store.setRunners([runner('mac')]);
+    const unsubscribe = store.subscribe(() => undefined);
+    await settle();
+    unsubscribe();
+
+    await vi.advanceTimersByTimeAsync(USAGE_CURRENT_MS + 1);
+    store.subscribe(() => undefined);
+    expect(store.getSnapshot().currentByDevice).toEqual({});
+    await settle();
+    expect(Object.keys(store.getSnapshot().currentByDevice)).toEqual(['mac']);
+  });
+
+  it('drops current readings when the signed-in identity changes', async () => {
+    const { store, settle } = harness();
+    store.setAccountScope('us:a:');
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    await settle();
+    expect(Object.keys(store.getSnapshot().currentByDevice)).toEqual(['mac']);
+
+    store.setAccountScope('us:b:');
+    expect(store.getSnapshot().currentByDevice).toEqual({});
+  });
+
+  it('never asks for the 30-day summary when the owner does not read it', async () => {
+    const readDevice = vi.fn(async (deviceId: string) => ({
+      deviceId,
+      accounts: [card(deviceId)],
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }));
+    const store = new ProviderUsageStore({ readDevice, now: () => Date.now() });
+    store.setRunners([runner('mac')]);
+    store.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(USAGE_POLL_MS * 2);
+
+    expect(readDevice).toHaveBeenCalled();
+    expect(store.getSnapshot().overview).toBeNull();
+    store.dispose();
   });
 
   it('treats only quota and account-list pushes as change notifications', () => {

@@ -341,6 +341,8 @@ import {
 } from './threadTabs';
 import { fileTabLine, withFileTabLine, withRememberedFileLine } from './filePreview';
 import { ArchivedThreadLookupContext } from './messageLinks';
+import { ProviderUsageScopeContext } from './providerUsageScope';
+import { connectModelPickerUsage, usageAccountScope, usageRunnersOf } from './useProviderUsage';
 import {
   SEND_MODE_STORAGE_KEY,
   detectIsMac,
@@ -853,6 +855,11 @@ export function App() {
     (executorId: string, executorOnline: boolean) =>
       resolveExecutorPresence(presenceCheck, executorId, executorOnline),
     [presenceCheck],
+  );
+  const accountUsageScope = usageAccountScope(auth);
+  const providerUsageScope = useMemo(
+    () => ({ runners: usageRunnersOf(runners), accountScope: accountUsageScope, connect: connectModelPickerUsage }),
+    [runners, accountUsageScope],
   );
   const onlineEpochRef = useRef(0);
   const presenceEpochRef = useRef(0);
@@ -8851,6 +8858,7 @@ export function App() {
     <NaraLinkNavigationProvider onNavigate={handleNavigateInternalLink}>
     <ArchivedThreadLookupContext.Provider value={isKnownArchivedThread}>
     <ExecutorPresenceContext.Provider value={resolvePresence}>
+    <ProviderUsageScopeContext.Provider value={providerUsageScope}>
     <div
       className={`nara-shell ${isMobile ? 'is-mobile' : 'is-desktop'} ${resizingSidebar ? 'is-resizing' : ''}`}
       style={shellStyle}
@@ -10013,6 +10021,7 @@ export function App() {
         </div>
       )}
     </div>
+    </ProviderUsageScopeContext.Provider>
     </ExecutorPresenceContext.Provider>
     </ArchivedThreadLookupContext.Provider>
     </NaraLinkNavigationProvider>
