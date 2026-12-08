@@ -253,8 +253,6 @@ export interface UnifiedThread {
   taskMove?: ThreadTaskMove | null;
   /** Derived sidebar projection: count of active workers bound to this Lead. */
   orcaWorkerCount?: number;
-  /** Derived sidebar projection: worker sessionId/key needing attention under this Lead. */
-  orcaAttentionWorkerId?: string | null;
   /** Derived sidebar projection: this Lead's active Workers in creation order, shown as its child rows. */
   orcaWorkers?: UnifiedThread[];
   /** Derived sidebar projection: the Lead's own state, before its Workers' state is folded in. */

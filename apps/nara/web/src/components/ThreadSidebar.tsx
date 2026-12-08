@@ -774,10 +774,6 @@ export function ThreadSidebar({
             : null
         : null;
     const archiveBlocked = archiveAction === 'archive' && thread.running;
-    const attentionWorker =
-      treeCollapsed && thread.orcaAttentionWorkerId
-        ? workers.find((worker) => worker.sessionId === thread.orcaAttentionWorkerId)
-        : undefined;
     const archiveLabel = archiveBlocked
       ? t('threadMenu.archiveRunningBlocked')
       : t(archiveAction === 'unarchive' ? 'threadMenu.unarchive' : 'threadMenu.archive');
@@ -819,11 +815,7 @@ export function ThreadSidebar({
         className={`nara-thread-row ${active ? 'active' : ''} ${rowNeedsYou ? 'needs-you' : ''} ${isContextOpen ? 'context-open' : ''}`}
         aria-describedby={hoverShown ? threadHoverCardId(thread.id) : undefined}
         aria-current={active ? 'true' : undefined}
-        onClick={() => {
-          // The Worker asking for the user is out of sight under a collapsed Lead: go to it.
-          if (attentionWorker) onSelectWorker?.(thread, attentionWorker);
-          else onSelectThread(thread);
-        }}
+        onClick={() => onSelectThread(thread)}
         onPointerDown={(e) => {
           if (e.button === 0) prefetchIntent.now(thread);
         }}
