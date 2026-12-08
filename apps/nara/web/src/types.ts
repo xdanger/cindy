@@ -534,6 +534,13 @@ export interface NaraPluginEngine {
   agentDeviceName?: string;
   hidden?: true;
   defaultModelAllowed?: false;
+  hostModelRouting?: {
+    protocols: Array<'openai-responses' | 'openai-chat' | 'anthropic-messages'>;
+    providers?: string[];
+  };
+  hostModelRoutingDeclared?: true;
+  standaloneProvider?: true;
+  hasAccounts?: true;
   models: NaraPluginEngineModel[];
   permissionModes: Array<{ id: string; displayName: string }>;
   defaultPermissionMode: string;

@@ -829,4 +829,32 @@ describe('modelNameCache', () => {
       ),
     ).toEqual({ displayName: 'Model 0', iconKind: 'other' });
   });
+
+  it('keeps the name of a pure host-routed Harness a thread already runs on', () => {
+    const storage = createMemoryStorage();
+    const meta = makeRunnerMeta({ deviceId: 'dev-1', includeRemote: false });
+    meta.pluginEngines = [
+      {
+        key: 'grok-harness:grok',
+        providerId: 'acp-plugin:grok-harness:grok',
+        name: 'Relay Harness',
+        availability: { state: 'available' },
+        hostModelRouting: { protocols: ['openai-responses'] },
+        models: [],
+        permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+        defaultPermissionMode: 'ask',
+      },
+    ];
+    recordRunnerMetaModelNames('cn:user-1', meta, { storage, now: 100_000 });
+    expect(
+      buildModelPickerCatalog(meta).allItems.some((item) => item.providerId.includes('grok-harness')),
+    ).toBe(false);
+    expect(
+      resolveCachedModelDisplay(
+        'cn:user-1',
+        { agentKind: 'acp', model: 'default', providerId: 'acp-plugin:grok-harness:grok' },
+        { executorId: 'dev-1', storage, now: 100_000 },
+      ),
+    ).toEqual({ displayName: 'Relay Harness', iconKind: 'other' });
+  });
 });

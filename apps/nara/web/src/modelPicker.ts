@@ -23,6 +23,7 @@ import {
   isGeminiModel,
   isPluginEngineOfferedRemotely,
   isPluginEngineProviderId,
+  isPureHostRoutedPluginEngine,
   normalizeAgentDeviceId,
   normalizeAgentKindToHarness,
   normalizeModelSpeed,
@@ -233,7 +234,8 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
 
   const normalizedEngines = normalizePluginEngines(meta.pluginEngines ?? []);
   const availablePluginEngines = normalizedEngines.filter(
-    (engine) => engine.availability.state !== 'unavailable',
+    (engine) =>
+      engine.availability.state !== 'unavailable' && !isPureHostRoutedPluginEngine(engine),
   );
   const listedPluginEngines = availablePluginEngines.filter((engine) => engine.hidden !== true);
 
@@ -283,10 +285,12 @@ export function buildModelPickerCatalog(meta: RunnerMetaResponse): ModelPickerCa
           })
         : [];
     const remotePlugins = normalizePluginEngines(remote.pluginEngines ?? [])
-      .filter((engine) =>
-        isShare
-          ? engine.availability.state !== 'unavailable'
-          : isPluginEngineOfferedRemotely(engine),
+      .filter(
+        (engine) =>
+          !isPureHostRoutedPluginEngine(engine) &&
+          (isShare
+            ? engine.availability.state !== 'unavailable'
+            : isPluginEngineOfferedRemotely(engine)),
       )
       .map((engine) => ({
         ...engine,

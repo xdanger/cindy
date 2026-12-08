@@ -20,6 +20,7 @@ import {
   filterModelItems,
   findLastThreadModelSelectionForDir,
   formatFallbackModelDisplay,
+  isPureHostRoutedPluginEngine,
   matchThreadModelSelection,
   normalizePluginEngines,
   parseProviderListPayload,
@@ -1386,5 +1387,149 @@ describe('modelPicker catalog & selection', () => {
         catalog,
       }),
     ).toBeNull();
+  });
+});
+
+describe('pure host-routed plugin Harnesses', () => {
+  const pureHarness = {
+    key: 'grok-harness:grok',
+    ghostId: 'grok-harness',
+    providerId: 'acp-plugin:grok-harness:grok',
+    name: 'Grok Harness',
+    availability: { state: 'available' },
+    hostModelRouting: { protocols: ['openai-responses', 'bogus'], providers: ['xai', 'Bad Slug'] },
+    models: [],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask',
+  };
+  const declaredOnlyHarness = {
+    key: 'declared:main',
+    providerId: 'acp-plugin:declared:main',
+    name: 'Declared Harness',
+    availability: { state: 'available' },
+    hostModelRoutingDeclared: true,
+    hidden: true,
+    models: [],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask',
+  };
+  const accountHarness = {
+    key: 'gemini-cli:gemini',
+    providerId: 'acp-plugin:gemini-cli:gemini',
+    name: 'Gemini Account',
+    availability: { state: 'available' },
+    hostModelRouting: { protocols: ['openai-chat'] },
+    accounts: { methods: [] },
+    models: [],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask',
+  };
+  const plainEngine = {
+    key: 'plain:main',
+    providerId: 'acp-plugin:plain:main',
+    name: 'Plain Engine',
+    availability: { state: 'available' },
+    models: [],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask',
+  };
+
+  it('parses host routing fields and survives a cache round trip', () => {
+    const [pure, declared, account, plain] = normalizePluginEngines([
+      pureHarness,
+      declaredOnlyHarness,
+      accountHarness,
+      plainEngine,
+    ]);
+    expect(pure!.hostModelRouting).toEqual({ protocols: ['openai-responses'], providers: ['xai'] });
+    expect(declared!.hostModelRoutingDeclared).toBe(true);
+    expect(account!.hasAccounts).toBe(true);
+    expect(isPureHostRoutedPluginEngine(pure!)).toBe(true);
+    expect(isPureHostRoutedPluginEngine(declared!)).toBe(true);
+    expect(isPureHostRoutedPluginEngine(account!)).toBe(false);
+    expect(isPureHostRoutedPluginEngine(plain!)).toBe(false);
+
+    const roundTripped = normalizePluginEngines([pure, declared, account, plain]);
+    expect(roundTripped.map(isPureHostRoutedPluginEngine)).toEqual([true, true, false, false]);
+  });
+
+  it('treats a Harness with its own models or disabled models as a standalone provider', () => {
+    const [withModels, withDisabled, flagged] = normalizePluginEngines([
+      {
+        ...pureHarness,
+        models: [{ id: 'grok-4', displayName: 'Grok 4', efforts: [] }],
+      },
+      { ...pureHarness, providerId: 'acp-plugin:grok-harness:off', disabledModels: [{ id: 'x' }] },
+      { ...pureHarness, providerId: 'acp-plugin:grok-harness:own', standaloneProvider: true },
+    ]);
+    expect(isPureHostRoutedPluginEngine(withModels!)).toBe(false);
+    expect(isPureHostRoutedPluginEngine(withDisabled!)).toBe(false);
+    expect(isPureHostRoutedPluginEngine(flagged!)).toBe(false);
+  });
+
+  it('never lists a pure Harness as a provider, locally, remotely, or via a favorite', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'dev-local',
+        favorites: [
+          {
+            uid: 'fav-pure',
+            providerId: 'acp-plugin:grok-harness:grok',
+            modelId: 'default',
+            agent: 'cc',
+          },
+        ],
+        pluginEngines: [
+          pureHarness,
+          declaredOnlyHarness,
+          accountHarness,
+          plainEngine,
+        ] as unknown as RunnerMetaResponse['pluginEngines'],
+        remoteCatalogs: [
+          {
+            deviceId: 'dev-siena',
+            deviceName: 'siena',
+            providers: [],
+            pluginEngines: [
+              { ...pureHarness, remoteUse: { supported: true, enabled: true } },
+            ] as unknown as RunnerMetaResponse['pluginEngines'],
+          },
+        ],
+      }),
+    );
+    const pluginProviders = catalog.allItems
+      .filter((item) => item.kind === 'plugin')
+      .map((item) => item.providerId);
+    expect(pluginProviders).toEqual(['acp-plugin:gemini-cli:gemini', 'acp-plugin:plain:main']);
+    expect(catalog.primaryItems).toEqual([]);
+  });
+
+  it('falls back from a remembered pure Harness selection and keeps its running thread readable', () => {
+    const meta = makeBaseMeta({
+      favorites: [],
+      pluginEngines: [pureHarness] as unknown as RunnerMetaResponse['pluginEngines'],
+    });
+    const catalog = buildModelPickerCatalog(meta);
+    const remembered = reconcileModelSelection(
+      {
+        itemId: 'plugin:acp-plugin:grok-harness:grok:default',
+        harness: 'acp',
+        effort: '',
+        speed: false,
+      },
+      catalog,
+    );
+    expect(remembered).not.toBeNull();
+    expect(remembered!.itemId).not.toContain('grok-harness');
+
+    const runningRoute = {
+      agentKind: 'acp',
+      model: 'default',
+      providerId: 'acp-plugin:grok-harness:grok',
+    };
+    expect(matchThreadModelSelection(runningRoute, catalog)).toBeNull();
+    expect(
+      formatFallbackModelDisplay(runningRoute, { displayName: 'Grok Harness', iconKind: 'other' }),
+    ).toEqual({ displayName: 'Grok Harness', iconKind: 'other' });
   });
 });

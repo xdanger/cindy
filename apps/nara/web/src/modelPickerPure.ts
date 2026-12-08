@@ -248,6 +248,36 @@ export function normalizePluginEngines(raw: unknown): NaraPluginEngine[] {
       : undefined;
     const agentDeviceId = trimmedText(item.agentDeviceId, 128);
     const agentDeviceName = trimmedText(item.agentDeviceName, 128);
+    const rawRouting =
+      item.hostModelRouting &&
+      typeof item.hostModelRouting === 'object' &&
+      !Array.isArray(item.hostModelRouting)
+        ? (item.hostModelRouting as Record<string, unknown>)
+        : null;
+    const routingProtocols = Array.isArray(rawRouting?.protocols)
+      ? rawRouting.protocols.filter(
+          (p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' =>
+            p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages',
+        )
+      : [];
+    const routingProviders = Array.isArray(rawRouting?.providers)
+      ? rawRouting.providers.filter(
+          (s): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s),
+        )
+      : undefined;
+    const hostModelRouting =
+      routingProtocols.length > 0
+        ? {
+            protocols: routingProtocols,
+            ...(routingProviders?.length ? { providers: routingProviders } : {}),
+          }
+        : undefined;
+    const hasAccounts =
+      item.hasAccounts === true ||
+      Boolean(item.accounts && typeof item.accounts === 'object');
+    const standaloneProvider =
+      item.standaloneProvider === true ||
+      (Array.isArray(item.disabledModels) && item.disabledModels.length > 0);
 
     engines.push({
       key: providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length),
@@ -262,12 +292,27 @@ export function normalizePluginEngines(raw: unknown): NaraPluginEngine[] {
       ...(agentDeviceName ? { agentDeviceName } : {}),
       ...(item.hidden === true ? { hidden: true as const } : {}),
       ...(item.defaultModelAllowed === false ? { defaultModelAllowed: false as const } : {}),
+      ...(hostModelRouting ? { hostModelRouting } : {}),
+      ...(item.hostModelRoutingDeclared === true ? { hostModelRoutingDeclared: true as const } : {}),
+      ...(standaloneProvider ? { standaloneProvider: true as const } : {}),
+      ...(hasAccounts ? { hasAccounts: true as const } : {}),
       models,
       permissionModes,
       defaultPermissionMode,
     });
   }
   return engines;
+}
+
+export function isPureHostRoutedPluginEngine(
+  engine: Pick<
+    NaraPluginEngine,
+    'hostModelRouting' | 'hostModelRoutingDeclared' | 'standaloneProvider' | 'hasAccounts' | 'models'
+  >,
+): boolean {
+  if (engine.hasAccounts || engine.standaloneProvider) return false;
+  if (engine.models.length > 0) return false;
+  return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
 }
 
 /** True when a plugin engine on another same-account computer can run tasks for the selected runner. */
