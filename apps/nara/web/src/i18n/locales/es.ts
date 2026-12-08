@@ -551,6 +551,7 @@ const es: MessageCatalog = {
   'modelPicker.harness.plugin': 'Complemento',
   'modelPicker.permission.default': 'Permisos predeterminados',
   'modelPicker.permission.fullAccess': 'Acceso total',
+  'modelPicker.unavailableOn': '{provider} en “{device}” no está disponible ahora.',
 
   // Status Page
   'status.kicker': 'Estado',

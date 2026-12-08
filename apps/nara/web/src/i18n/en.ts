@@ -488,6 +488,7 @@ export const en = {
   'modelPicker.harness.plugin': 'Plugin',
   'modelPicker.permission.default': 'Default permissions',
   'modelPicker.permission.fullAccess': 'Full access',
+  'modelPicker.unavailableOn': '{provider} on “{device}” isn’t available right now.',
 
   // Status Page
   'status.kicker': 'Status',

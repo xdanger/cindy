@@ -22,6 +22,7 @@ import {
   findLastThreadModelSelectionForDir,
   formatFallbackModelDisplay,
   isPureHostRoutedPluginEngine,
+  listedModelCatalog,
   matchThreadModelSelection,
   normalizePluginEngines,
   parseProviderListPayload,
@@ -30,6 +31,7 @@ import {
   resolveSelectedModel,
   selectionForItem,
   switchSelectionHarness,
+  usesUnavailableSourceCopy,
 } from './modelPicker';
 import type { RunnerMetaResponse } from './types';
 
@@ -1613,5 +1615,456 @@ describe('Antigravity provider versus Harness identity', () => {
         { displayName: 'Antigravity Auto', iconKind: 'antigravity' },
       ),
     ).toEqual({ displayName: 'Antigravity Auto', iconKind: 'gemini' });
+  });
+});
+
+describe('one entry per subscription login', () => {
+  const claudeModels = {
+    'claude-code': [
+      {
+        id: 'claude-opus-5-5',
+        name: 'Opus 5.5',
+        group: 'anthropic',
+        efforts: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
+        supportsFastMode: true,
+        contextWindow: 200_000,
+      },
+    ],
+  };
+  const claude = (overrides: Record<string, unknown> = {}) => ({
+    id: 'anthropic',
+    name: 'Claude',
+    connected: true,
+    subscriptionAccountKeys: ['anthropic:acct-1'],
+    agents: ['claude-code'],
+    routing: { 'claude-code': { wireProtocol: 'anthropic-messages' } },
+    models: claudeModels,
+    ...overrides,
+  });
+  const deepseek = {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    connected: true,
+    remoteInvocationEnabled: true,
+    agents: ['claude-code'],
+    routing: { 'claude-code': { wireProtocol: 'anthropic-messages' } },
+    models: {
+      'claude-code': [
+        { id: 'deepseek-v4', name: 'DeepSeek V4', efforts: [], contextWindow: 128_000 },
+      ],
+    },
+  };
+  const kimiEngine = {
+    key: 'kimi:main',
+    providerId: 'acp-plugin:kimi:main',
+    name: 'Kimi',
+    availability: { state: 'available' },
+    remoteUse: { supported: true, enabled: true },
+    models: [{ id: 'kimi-k3', displayName: 'Kimi K3', efforts: ['high'] }],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask',
+  };
+  const meta = (
+    localProviders: unknown[],
+    macbookProviders: unknown[] = [claude({ remoteInvocationEnabled: true }), deepseek],
+  ): RunnerMetaResponse =>
+    makeBaseMeta({
+      deviceId: 'studio',
+      favorites: [],
+      pluginEngines: [],
+      providers: localProviders,
+      providerOrder: undefined,
+      remoteCatalogs: [
+        {
+          deviceId: 'macbook',
+          deviceName: 'MacBook',
+          providers: macbookProviders,
+          pluginEngines: [kimiEngine],
+        },
+        {
+          deviceId: 'share:s1',
+          deviceName: 'Ana',
+          isShare: true,
+          providers: [claude()],
+          pluginEngines: [],
+        },
+      ],
+    });
+  const ids = (catalog: { otherItems: { id: string }[] }) => catalog.otherItems.map((i) => i.id);
+
+  it('folds other computer copies and same-computer duplicates into the task computer entry', () => {
+    const catalog = buildModelPickerCatalog(
+      meta([claude(), claude({ id: 'anthropic-2', name: 'Claude 2' })]),
+    );
+    const listed = listedModelCatalog(catalog, null);
+    expect(ids(listed)).toEqual([
+      'model:anthropic:claude-opus-5-5',
+      'remote:macbook:deepseek:deepseek-v4',
+      'plugin:macbook:acp-plugin:kimi:main:kimi-k3',
+      'remote:share:s1:anthropic:claude-opus-5-5',
+    ]);
+    expect(listed.allItems.every((item) => !item.askBeforeUse)).toBe(true);
+    expect(catalog.allItems.map((i) => i.id)).toContain('remote:macbook:anthropic:claude-opus-5-5');
+    expect(catalog.allItems.map((i) => i.id)).toContain('model:anthropic-2:claude-opus-5-5');
+  });
+
+  it('keeps the entry the task uses and folds the task computer entry into it', () => {
+    const catalog = buildModelPickerCatalog(meta([claude()]));
+    const remoteCopy = catalog.allItems.find(
+      (i) => i.id === 'remote:macbook:anthropic:claude-opus-5-5',
+    )!;
+    expect(ids(listedModelCatalog(catalog, remoteCopy))).toEqual([
+      'remote:macbook:anthropic:claude-opus-5-5',
+      'remote:macbook:deepseek:deepseek-v4',
+      'plugin:macbook:acp-plugin:kimi:main:kimi-k3',
+      'remote:share:s1:anthropic:claude-opus-5-5',
+    ]);
+
+    const dupCatalog = buildModelPickerCatalog(
+      meta([claude(), claude({ id: 'anthropic-2', name: 'Claude 2' })]),
+    );
+    const duplicate = dupCatalog.allItems.find((i) => i.id === 'model:anthropic-2:claude-opus-5-5')!;
+    expect(ids(listedModelCatalog(dupCatalog, duplicate))).toContain(
+      'model:anthropic-2:claude-opus-5-5',
+    );
+    expect(ids(listedModelCatalog(dupCatalog, duplicate))).not.toContain(
+      'model:anthropic:claude-opus-5-5',
+    );
+  });
+
+  it('lists the other computer copy with a question when this copy is signed out', () => {
+    const signedOut = claude({
+      connected: false,
+      subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+    });
+    const catalog = buildModelPickerCatalog(meta([signedOut]));
+    const listed = listedModelCatalog(catalog, null);
+    const askOf = (id: string) => listed.allItems.find((i) => i.id === id)?.askBeforeUse;
+    expect(askOf('remote:macbook:anthropic:claude-opus-5-5')).toEqual({ providerName: 'Claude' });
+    expect(askOf('remote:share:s1:anthropic:claude-opus-5-5')).toBeUndefined();
+    expect(askOf('remote:macbook:deepseek:deepseek-v4')).toBeUndefined();
+    expect(reconcileModelSelection(null, catalog)?.itemId).toBe(
+      'remote:macbook:deepseek:deepseek-v4',
+    );
+
+    const onlyCopy = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'studio',
+        favorites: [],
+        pluginEngines: [],
+        providers: [claude({ connected: false })],
+        remoteCatalogs: [
+          {
+            deviceId: 'macbook',
+            deviceName: 'MacBook',
+            providers: [claude({ remoteInvocationEnabled: true })],
+            pluginEngines: [],
+          },
+        ],
+      }),
+    );
+    expect(onlyCopy.allItems.map((i) => i.id)).toEqual(['remote:macbook:anthropic:claude-opus-5-5']);
+    expect(reconcileModelSelection(null, onlyCopy)).toBeNull();
+
+    const remoteCopy = catalog.allItems.find(
+      (i) => i.id === 'remote:macbook:anthropic:claude-opus-5-5',
+    )!;
+    const inUse = listedModelCatalog(catalog, remoteCopy).allItems.find(
+      (i) => i.id === remoteCopy.id,
+    );
+    expect(inUse?.askBeforeUse).toBeUndefined();
+  });
+
+  it('keeps both entries when the other computer offers models this one lacks', () => {
+    const wider = {
+      'claude-code': [
+        ...claudeModels['claude-code'],
+        { id: 'claude-haiku-5', name: 'Haiku 5', efforts: [], contextWindow: 200_000 },
+      ],
+    };
+    const catalog = buildModelPickerCatalog(
+      meta([claude()], [claude({ remoteInvocationEnabled: true, models: wider })]),
+    );
+    expect(ids(listedModelCatalog(catalog, null))).toEqual(
+      expect.arrayContaining([
+        'model:anthropic:claude-opus-5-5',
+        'remote:macbook:anthropic:claude-opus-5-5',
+        'remote:macbook:anthropic:claude-haiku-5',
+      ]),
+    );
+  });
+
+  it('leaves the other computer copy listed when the task computer hides its own', () => {
+    const catalog = buildModelPickerCatalog(meta([claude({ hidden: true })]));
+    expect(ids(listedModelCatalog(catalog, null))).toContain(
+      'remote:macbook:anthropic:claude-opus-5-5',
+    );
+  });
+
+  it('keeps the listing rule through SSH thread filtering', () => {
+    const catalog = buildModelPickerCatalog(
+      meta([claude(), claude({ id: 'anthropic-2', name: 'Claude 2' })]),
+    );
+    const ssh = filterCatalogForThread(catalog, {
+      remoteHostId: 'host-1',
+      agentKind: 'claude-code',
+    });
+    expect(ids(listedModelCatalog(ssh, null))).toEqual(['model:anthropic:claude-opus-5-5']);
+    expect(ssh.sources?.others).toEqual([]);
+  });
+
+  it('keeps API-key connections on each computer selectable', () => {
+    const catalog = buildModelPickerCatalog(
+      meta([claude(), { ...deepseek, remoteInvocationEnabled: undefined }]),
+    );
+    expect(ids(listedModelCatalog(catalog, null))).toEqual(
+      expect.arrayContaining(['model:deepseek:deepseek-v4', 'remote:macbook:deepseek:deepseek-v4']),
+    );
+  });
+
+  it('asks before a peer subscription that omits account metadata', () => {
+    const catalog = buildModelPickerCatalog(
+      meta(
+        [claude({ connected: false })],
+        [claude({ remoteInvocationEnabled: true, subscriptionAccountKeys: undefined })],
+      ),
+    );
+    const copy = listedModelCatalog(catalog, null).allItems.find(
+      (i) => i.id === 'remote:macbook:anthropic:claude-opus-5-5',
+    );
+    expect(copy?.askBeforeUse).toEqual({ providerName: 'Claude' });
+  });
+
+  it('leaves a provider group on the task computer out of folding', () => {
+    const catalog = buildModelPickerCatalog(meta([claude({ group: { id: 'g1' } })]));
+    expect(ids(listedModelCatalog(catalog, null))).toContain(
+      'remote:macbook:anthropic:claude-opus-5-5',
+    );
+  });
+
+  it('does not infer a peer copy that needs a question from directory history', () => {
+    const catalog = buildModelPickerCatalog(meta([claude({ connected: false })]));
+    const thread = {
+      executorId: 'studio',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      agentDeviceId: 'macbook',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const find = (threads: (typeof thread)[]) =>
+      findLastThreadModelSelectionForDir({
+        threads,
+        executorId: 'studio',
+        workingDir: '/workspace/cindy',
+        catalog,
+      });
+    expect(find([thread])).toBeNull();
+
+    const twoPeers = buildModelPickerCatalog({
+      ...meta([claude({ connected: false })]),
+      remoteCatalogs: ['macbook', 'mini'].map((deviceId) => ({
+        deviceId,
+        deviceName: deviceId,
+        providers: [claude({ remoteInvocationEnabled: true })],
+        pluginEngines: [],
+      })),
+    });
+    expect(
+      findLastThreadModelSelectionForDir({
+        threads: [{ ...thread, agentDeviceId: 'mini' }],
+        executorId: 'studio',
+        workingDir: '/workspace/cindy',
+        catalog: twoPeers,
+      }),
+    ).toBeNull();
+    expect(
+      find([{ ...thread, providerId: 'deepseek', model: 'deepseek-v4' }])?.itemId,
+    ).toBe('remote:macbook:deepseek:deepseek-v4');
+  });
+
+  it('keeps the reason whichever peer alias of the login is listed', () => {
+    const local = claude({
+      connected: false,
+      subscriptionAccountKeys: undefined,
+      subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+    });
+    for (const order of [['anthropic-2', 'anthropic'], ['anthropic', 'anthropic-2']]) {
+      const catalog = buildModelPickerCatalog(
+        meta(
+          [local],
+          order.map((id) => claude({ id, remoteInvocationEnabled: true })),
+        ),
+      );
+      const peerRows = listedModelCatalog(catalog, null).allItems.filter(
+        (item) => item.agentDeviceId === 'macbook' && item.providerId.startsWith('anthropic'),
+      );
+      expect(peerRows).toHaveLength(1);
+      expect(peerRows[0]!.askBeforeUse).toEqual({ providerName: 'Claude' });
+      expect(reconcileModelSelection(null, catalog)?.itemId).toBe(
+        'plugin:macbook:acp-plugin:kimi:main:kimi-k3',
+      );
+      expect(usesUnavailableSourceCopy(selectionForItem(peerRows[0]!), catalog)).toBe(true);
+    }
+  });
+
+  it('gives a favorite on a folded peer alias the same reason as its listed entry', () => {
+    const local = claude({
+      connected: false,
+      subscriptionAccountKeys: undefined,
+      subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+    });
+    const catalog = buildModelPickerCatalog({
+      ...meta(
+        [local],
+        ['anthropic', 'anthropic-2'].map((id) => claude({ id, remoteInvocationEnabled: true })),
+      ),
+      favorites: [
+        {
+          uid: 'fav-alias',
+          providerId: 'agent-device-favorite:["macbook","anthropic-2"]',
+          modelId: 'claude-opus-5-5',
+          agent: 'cc',
+        },
+      ],
+    });
+    const favorite = listedModelCatalog(catalog, null).primaryItems.find(
+      (item) => item.favoriteUid === 'fav-alias',
+    );
+    expect(favorite?.providerId).toBe('anthropic-2');
+    expect(favorite?.askBeforeUse).toEqual({ providerName: 'Claude' });
+    expect(reconcileModelSelection(null, catalog)?.itemId).not.toBe(favorite?.id);
+    expect(usesUnavailableSourceCopy(selectionForItem(favorite!), catalog)).toBe(true);
+  });
+
+  it('never treats a non-subscription connection as an unavailable copy of a signed-out login', () => {
+    const peerRow = (localAuth: unknown, remoteAuth: unknown) => {
+      const catalog = buildModelPickerCatalog(
+        meta(
+          [{ ...deepseek, auth: localAuth, connected: false, remoteInvocationEnabled: undefined }],
+          [{ ...deepseek, auth: remoteAuth }],
+        ),
+      );
+      return {
+        catalog,
+        row: listedModelCatalog(catalog, null).allItems.find(
+          (item) => item.id === 'remote:macbook:deepseek:deepseek-v4',
+        ),
+      };
+    };
+    for (const method of ['apiKey', 'none', 'managed']) {
+      for (const [localAuth, remoteAuth] of [
+        [{ method }, { method }],
+        [{ method }, undefined],
+        [undefined, { method }],
+      ]) {
+        const { catalog, row } = peerRow(localAuth, remoteAuth);
+        expect(row).toBeTruthy();
+        expect(row?.askBeforeUse).toBeUndefined();
+        expect(reconcileModelSelection(null, catalog)?.itemId).toBe(
+          'remote:macbook:deepseek:deepseek-v4',
+        );
+      }
+    }
+    expect(peerRow({ method: 'oauth' }, { method: 'oauth' }).row?.askBeforeUse).toEqual({
+      providerName: 'DeepSeek',
+    });
+    expect(peerRow(undefined, undefined).row?.askBeforeUse).toEqual({ providerName: 'DeepSeek' });
+  });
+
+  it('keeps a second peer login listed while the task uses the first', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'studio',
+        favorites: [],
+        pluginEngines: [],
+        providers: [claude({ connected: false, subscriptionAccountKeys: undefined })],
+        remoteCatalogs: [
+          ['macbook', 'anthropic:work'],
+          ['mini', 'anthropic:home'],
+        ].map(([deviceId, key]) => ({
+          deviceId: deviceId!,
+          deviceName: deviceId!,
+          providers: [claude({ remoteInvocationEnabled: true, subscriptionAccountKeys: [key!] })],
+          pluginEngines: [],
+        })),
+      }),
+    );
+    const listed = ids(listedModelCatalog(catalog, { agentDeviceId: 'macbook', providerId: 'anthropic' }));
+    expect(listed).toContain('remote:macbook:anthropic:claude-opus-5-5');
+    expect(listed).toContain('remote:mini:anthropic:claude-opus-5-5');
+  });
+
+  it('keeps an other computer row whose model the task computer hides', () => {
+    const wider = {
+      'claude-code': [
+        ...claudeModels['claude-code'],
+        { id: 'claude-haiku-5', name: 'Haiku 5', efforts: [], contextWindow: 200_000 },
+      ],
+    };
+    const catalog = buildModelPickerCatalog({
+      ...meta([claude({ models: wider })], [claude({ remoteInvocationEnabled: true, models: wider })]),
+      modelVisibilityOverrides: { 'claude-code:anthropic:claude-haiku-5': false },
+    });
+    const listed = ids(listedModelCatalog(catalog, null));
+    expect(listed).toContain('model:anthropic:claude-opus-5-5');
+    expect(listed).not.toContain('remote:macbook:anthropic:claude-opus-5-5');
+    expect(listed).toContain('remote:macbook:anthropic:claude-haiku-5');
+  });
+
+  it('asks before a favorite pinned to a second equivalent computer', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'studio',
+        favorites: [
+          {
+            uid: 'fav-mini',
+            providerId: 'agent-device-favorite:["mini","anthropic"]',
+            modelId: 'claude-opus-5-5',
+            agent: 'cc',
+          },
+        ],
+        pluginEngines: [],
+        providers: [claude({ connected: false })],
+        remoteCatalogs: ['macbook', 'mini'].map((deviceId) => ({
+          deviceId,
+          deviceName: deviceId,
+          providers: [claude({ remoteInvocationEnabled: true })],
+          pluginEngines: [],
+        })),
+      }),
+    );
+    const listed = listedModelCatalog(catalog, null);
+    const favorite = listed.primaryItems.find((item) => item.favoriteUid === 'fav-mini');
+    expect(favorite?.agentDeviceId).toBe('mini');
+    expect(favorite?.askBeforeUse).toEqual({ providerName: 'Claude' });
+    expect(ids(listed)).toEqual(['remote:macbook:anthropic:claude-opus-5-5']);
+    expect(reconcileModelSelection(null, catalog)).toBeNull();
+
+    const onMacbook = listedModelCatalog(catalog, { agentDeviceId: 'macbook', providerId: 'anthropic' });
+    expect(
+      onMacbook.primaryItems.find((item) => item.favoriteUid === 'fav-mini')?.askBeforeUse,
+    ).toEqual({ providerName: 'Claude' });
+    expect(
+      onMacbook.allItems.find((item) => item.id === 'remote:macbook:anthropic:claude-opus-5-5')
+        ?.askBeforeUse,
+    ).toBeUndefined();
+  });
+
+  it('asks for a signed-out built-in slot only while the task still names it', () => {
+    const slot = claude({ connected: false, source: 'builtin', subscriptionAccountKeys: undefined });
+    const catalog = buildModelPickerCatalog(meta([slot]));
+    const askOf = (current: { agentDeviceId: null; providerId: string } | null) =>
+      listedModelCatalog(catalog, current).allItems.find(
+        (item) => item.id === 'remote:macbook:anthropic:claude-opus-5-5',
+      )?.askBeforeUse;
+    expect(askOf(null)).toBeUndefined();
+    expect(askOf({ agentDeviceId: null, providerId: 'anthropic' })).toEqual({
+      providerName: 'Claude',
+    });
   });
 });

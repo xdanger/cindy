@@ -94,6 +94,7 @@ import {
   formatFallbackModelDisplay,
   isPluginEngineProviderId,
   matchThreadModelSelection,
+  normalizeAgentDeviceId,
   normalizeAgentKindToHarness,
   resolveSelectedModel,
   type FallbackModelDisplay,
@@ -2448,6 +2449,20 @@ export function ThreadView({
     }
     return committedModelRoute;
   }, [modelSwitchIntent, committedModelRoute, activeThread.agentDeviceId]);
+
+  const currentModelSource = useMemo(
+    () =>
+      effectiveModelRoute.providerId?.trim()
+        ? {
+            agentDeviceId: normalizeAgentDeviceId(
+              effectiveModelRoute.agentDeviceId,
+              activeThread.executorId,
+            ),
+            providerId: effectiveModelRoute.providerId.trim(),
+          }
+        : null,
+    [effectiveModelRoute.providerId, effectiveModelRoute.agentDeviceId, activeThread.executorId],
+  );
 
   const slashPluginEngineActive =
     isPluginEngineProviderId(effectiveModelRoute.providerId) ||
@@ -5935,6 +5950,8 @@ export function ThreadView({
                         ? t('thread.modelSwitchLockedSshCodex')
                         : null
                   }
+                  homeDeviceName={activeThread.executorName || null}
+                  currentSource={currentModelSource}
                   open={modelPickerOpen}
                   onOpenChange={(next) => {
                     setModelPickerOpen(next);

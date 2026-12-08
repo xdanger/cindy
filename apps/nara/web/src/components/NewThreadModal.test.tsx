@@ -956,6 +956,423 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     });
   });
 
+  it('drops a computer-wide default that turns out to be a signed-out login on another computer', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a']);
+    const signedOut = {
+      ...(full.providers[0] as Record<string, unknown>),
+      connected: false,
+      subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+    };
+    const localOnly: RunnerMetaResponse = {
+      ...full,
+      providers: [signedOut, full.providers[1]!],
+    };
+    metaByDevice.set('dev-mac', localOnly);
+    let eventListener: ((ev: { type: string; data: { deviceId: string } }) => void) | null = null;
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((cb) => {
+      eventListener = cb as unknown as typeof eventListener;
+      return () => {
+        eventListener = null;
+      };
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastModel: {
+        itemId: 'remote:peer:anthropic:claude-opus-5-5',
+        harness: 'claude-code',
+        effort: 'medium',
+        speed: false,
+      },
+      updatedAt: 1000,
+    });
+
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    act(() => {
+      newThreadDraftStore.updateDraft('acct-dir-mem', {
+        prompt: 'draft typed before discovery',
+        executorId: 'dev-mac',
+        modelSelection: {
+          itemId: 'remote:peer:anthropic:claude-opus-5-5',
+          harness: 'claude-code',
+          effort: 'medium',
+          speed: false,
+        },
+      });
+    });
+
+    metaByDevice.set('dev-mac', {
+      ...localOnly,
+      remoteCatalogs: [
+        {
+          deviceId: 'peer',
+          deviceName: 'Peer',
+          providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+          pluginEngines: [],
+        },
+      ],
+    });
+    act(() => {
+      eventListener?.({ type: 'device-config', data: { deviceId: 'dev-mac' } });
+    });
+    await flushMicrotasks();
+
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).not.toContain('Claude Opus 5.5');
+    expect(newThreadDraftStore.getDraft('acct-dir-mem').modelSelection?.itemId).not.toBe(
+      'remote:peer:anthropic:claude-opus-5-5',
+    );
+  });
+
+  it('does not carry another computer copy of a signed-out login into a directory with no model of its own', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    metaByDevice.set('dev-mac', {
+      ...full,
+      providers: [
+        {
+          ...(full.providers[0] as Record<string, unknown>),
+          connected: false,
+          subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+        },
+        full.providers[1]!,
+      ],
+      remoteCatalogs: [
+        {
+          deviceId: 'peer',
+          deviceName: 'Peer',
+          providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+          pluginEngines: [],
+        },
+      ],
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastModelByDir: {
+        '/workspace/repo-a': {
+          itemId: 'remote:peer:anthropic:claude-opus-5-5',
+          harness: 'claude-code',
+          effort: 'medium',
+          speed: false,
+        },
+      },
+      updatedAt: 1000,
+    });
+
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(newThreadDraftStore.getDraft('acct-dir-mem')?.modelSelection?.itemId).not.toBe(
+      'remote:peer:anthropic:claude-opus-5-5',
+    );
+  });
+
+  it('does not restore an automatic peer default as the user choice after a reload', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    const localOnly: RunnerMetaResponse = {
+      ...full,
+      providers: [
+        {
+          ...(full.providers[0] as Record<string, unknown>),
+          connected: false,
+          subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+        },
+        full.providers[1]!,
+      ],
+    };
+    metaByDevice.set('dev-mac', localOnly);
+    let eventListener: ((ev: { type: string; data: { deviceId: string } }) => void) | null = null;
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((cb) => {
+      eventListener = cb as unknown as typeof eventListener;
+      return () => {
+        eventListener = null;
+      };
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastModel: {
+        itemId: 'remote:peer:anthropic:claude-opus-5-5',
+        harness: 'claude-code',
+        effort: 'medium',
+        speed: false,
+      },
+      updatedAt: 1000,
+    });
+
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-b');
+    expect(newThreadDraftStore.getDraft('acct-dir-mem').modelSelection?.itemId).not.toBe(
+      'remote:peer:anthropic:claude-opus-5-5',
+    );
+
+    act(() => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+
+    metaByDevice.set('dev-mac', {
+      ...localOnly,
+      remoteCatalogs: [
+        {
+          deviceId: 'peer',
+          deviceName: 'Peer',
+          providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+          pluginEngines: [],
+        },
+      ],
+    });
+    act(() => {
+      eventListener?.({ type: 'device-config', data: { deviceId: 'dev-mac' } });
+    });
+    await flushMicrotasks();
+
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).not.toContain('Claude Opus 5.5');
+  });
+
+  it('drops a carried peer copy when another tab moves the draft to a directory with no model', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    metaByDevice.set('dev-mac', {
+      ...full,
+      providers: [
+        {
+          ...(full.providers[0] as Record<string, unknown>),
+          connected: false,
+          subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+        },
+        full.providers[1]!,
+      ],
+      remoteCatalogs: [
+        {
+          deviceId: 'peer',
+          deviceName: 'Peer',
+          providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+          pluginEngines: [],
+        },
+      ],
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastModelByDir: {
+        '/workspace/repo-a': {
+          itemId: 'remote:peer:anthropic:claude-opus-5-5',
+          harness: 'claude-code',
+          effort: 'medium',
+          speed: false,
+        },
+      },
+      updatedAt: 1000,
+    });
+
+    renderModal({ threads: [], accountScope: 'acct-other-tab' });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-other-tab', {
+        schemaVersion: 1,
+        prompt: 'moved in another tab',
+        executorId: 'dev-mac',
+        workingDir: '/workspace/repo-b',
+        modelSelection: null,
+        attachments: [],
+        serverRev: 1,
+        updatedAt: Date.now() + 1000,
+        cleared: false,
+      });
+    });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+  });
+
+  it('keeps the default that replaced a carried peer copy automatic across a reopen', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    metaByDevice.set('dev-mac', {
+      ...full,
+      providers: [
+        {
+          ...(full.providers[0] as Record<string, unknown>),
+          connected: false,
+          subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+        },
+        full.providers[1]!,
+      ],
+      remoteCatalogs: [
+        {
+          deviceId: 'peer',
+          deviceName: 'Peer',
+          providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+          pluginEngines: [],
+        },
+      ],
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastModelByDir: {
+        '/workspace/repo-a': {
+          itemId: 'remote:peer:anthropic:claude-opus-5-5',
+          harness: 'claude-code',
+          effort: 'medium',
+          speed: false,
+        },
+      },
+      updatedAt: 1000,
+    });
+
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).not.toContain('Extra high');
+
+    renderModal({ threads: [], open: false });
+    await flushMicrotasks();
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+
+    const history: UnifiedThread = {
+      id: 'dev-mac::s-b',
+      sessionId: 's-b',
+      executorId: 'dev-mac',
+      executorName: 'MacBook',
+      executorOnline: true,
+      title: 'Codex task in repo-b',
+      preview: null,
+      workingDir: '/workspace/repo-b',
+      projectDir: '/workspace/repo-b',
+      projectName: 'repo-b',
+      agentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      effort: 'xhigh',
+      fastMode: false,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: 3000,
+      updatedAt: 3000,
+    };
+    renderModal({ threads: [history] });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Extra high');
+    expect(newThreadDraftStore.getDraft('acct-dir-mem').modelSelection).toBeNull();
+  });
+
+  it('rechecks a directory-history peer route after a reopen', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    const peerCatalogs = [
+      {
+        deviceId: 'peer',
+        deviceName: 'Peer',
+        providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+        pluginEngines: [],
+      },
+    ];
+    metaByDevice.set('dev-mac', { ...full, remoteCatalogs: peerCatalogs });
+    executorPrefsStore.set('dev-mac', { lastWorkingDir: '/workspace/repo-a', updatedAt: 1000 });
+    const history: UnifiedThread = {
+      id: 'dev-mac::s-peer',
+      sessionId: 's-peer',
+      executorId: 'dev-mac',
+      executorName: 'MacBook',
+      executorOnline: true,
+      title: 'Peer task in repo-b',
+      preview: null,
+      workingDir: '/workspace/repo-b',
+      projectDir: '/workspace/repo-b',
+      projectName: 'repo-b',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      agentDeviceId: 'peer',
+      effort: 'medium',
+      fastMode: false,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: 3000,
+      updatedAt: 3000,
+    };
+
+    renderModal({ threads: [history] });
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+
+    renderModal({ threads: [history], open: false });
+    await flushMicrotasks();
+    metaByDevice.set('dev-mac', {
+      ...full,
+      providers: [
+        {
+          ...(full.providers[0] as Record<string, unknown>),
+          connected: false,
+          subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+        },
+        full.providers[1]!,
+      ],
+      remoteCatalogs: peerCatalogs,
+    });
+    renderModal({ threads: [history] });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+  });
+
+  it('rechecks a picked peer carried into a new directory after a reopen', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    const peerCatalogs = [
+      {
+        deviceId: 'peer',
+        deviceName: 'Peer',
+        providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+        pluginEngines: [],
+      },
+    ];
+    metaByDevice.set('dev-mac', { ...full, remoteCatalogs: peerCatalogs });
+    executorPrefsStore.set('dev-mac', { lastWorkingDir: '/workspace/repo-a', updatedAt: 1000 });
+
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    ensureModelPopoverOpen();
+    const peerRow = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.nara-model-popover [role="option"]'),
+    ).find((el) => el.textContent?.includes('Claude Opus 5.5') && el.textContent.includes('Peer'));
+    if (!peerRow) throw new Error('Peer row not found');
+    clickButton(peerRow);
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-b');
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+
+    renderModal({ threads: [], open: false });
+    await flushMicrotasks();
+    metaByDevice.set('dev-mac', {
+      ...full,
+      providers: [
+        {
+          ...(full.providers[0] as Record<string, unknown>),
+          connected: false,
+          subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+        },
+        full.providers[1]!,
+      ],
+      remoteCatalogs: peerCatalogs,
+    });
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+  });
+
   it('re-matches directory thread history when threads arrive after catalog and resets model when a synced draft switches directory without modelSelection', async () => {
     // Seed saved preference for repo-a (Claude Opus / Pi / Low) and executor fallback (Claude / Low)
     executorPrefsStore.set('dev-mac', {
