@@ -6,7 +6,7 @@
  * file only gives it a place to draw and shows what the connection is doing.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Hand, Images, Keyboard, Maximize, Minimize, MousePointer2, RotateCw } from 'lucide-react';
+import { Cloud, Hand, Images, Keyboard, Maximize, Minimize, MousePointer2, RotateCw, Zap } from 'lucide-react';
 import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
 import {
@@ -78,9 +78,11 @@ export function RemoteDesktopPane({
   deviceId,
   online,
   active,
+  linkDirect,
 }: {
   deviceId: string;
   online: boolean;
+  linkDirect: boolean;
   /** In front: a pane behind another one pauses the picture and lets go of the keys. */
   active: boolean;
 }) {
@@ -91,6 +93,8 @@ export function RemoteDesktopPane({
   const [state, setState] = useState<ViewerSnapshot | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const surfaceRef = useRef<RemoteDesktopTouchSurface | null>(null);
+  const linkDirectRef = useRef(linkDirect);
+  linkDirectRef.current = linkDirect;
   const [coarse, setCoarse] = useState(hasCoarsePointer);
   const [extraKeys, setExtraKeys] = useState(() => readFlag(EXTRA_KEYS_STORAGE_KEY) ?? hasCoarsePointer());
   const [trackpad, setTrackpad] = useState(() => readFlag(TRACKPAD_STORAGE_KEY) ?? true);
@@ -142,7 +146,7 @@ export function RemoteDesktopPane({
       },
       root,
       setState,
-      { macKeyboard: isApplePlatform() },
+      { macKeyboard: isApplePlatform(), linkDirect: linkDirectRef.current },
     );
     viewerRef.current = viewer;
     const keyboardInput = root.querySelector<HTMLTextAreaElement>('#keyboard-input');
@@ -231,6 +235,10 @@ export function RemoteDesktopPane({
       setSticky([]);
     };
   }, [deviceId, online]);
+
+  useEffect(() => {
+    viewerRef.current?.setLinkDirect(linkDirect);
+  }, [linkDirect, deviceId, online]);
 
   const controlling = state?.controlling === true;
   useEffect(() => {
@@ -344,6 +352,18 @@ export function RemoteDesktopPane({
             <span className="nara-rd-link">
               <LatencyBars rttMs={state.latency} online />
               {state.latency !== null && <span className="nara-rd-latency">{state.latency} ms</span>}
+              {(state.transport === 'direct' || state.transport === 'relay') && (
+                <span className={`nara-rd-route${state.transport === 'direct' ? ' is-direct' : ''}`}>
+                  {state.transport === 'direct' ? (
+                    <Zap size={11} aria-hidden="true" />
+                  ) : (
+                    <Cloud size={11} aria-hidden="true" />
+                  )}
+                  <span>
+                    {t(state.transport === 'direct' ? 'status.devices.routeDirect' : 'status.devices.routeRelay')}
+                  </span>
+                </span>
+              )}
             </span>
           ))}
         <span className="nara-rd-bar-space" />
