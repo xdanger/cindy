@@ -167,6 +167,7 @@ const zhHansLzh: MessageCatalog = {
   'thread.composerPlaceholder': '遣讯…',
   'thread.composerInTurnPlaceholder': '入列待遣…',
   'thread.composerOfflinePlaceholder': '{device} 已离线（唯可览）',
+  'thread.composerCheckingPlaceholder': '方连 {device}…',
   'thread.taskMoved': '已移至 {device} 续行，此处唯可阅之',
   'thread.taskMoving': '方移至 {device}…',
   'thread.taskMoveOpen': '于 {device} 启之',

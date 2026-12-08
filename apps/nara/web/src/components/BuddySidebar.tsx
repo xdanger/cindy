@@ -11,6 +11,7 @@ import { InlineThreadRename } from './ThreadContextMenu';
 import { ThreadCrystal } from './ThreadCrystal';
 import { resolveContextMenuAnchor } from '../threadContextMenuModel';
 import { handleThreadListKeyDown } from '../threadListNavigation';
+import { resolveBuddyPresence, useExecutorPresence } from '../executorPresence';
 
 function isImageAvatar(avatar: string | null): boolean {
   if (!avatar) return false;
@@ -88,6 +89,8 @@ export function BuddySidebar({
   onRenameError?: (message: string) => void;
 }) {
   const { t } = useI18n();
+  const resolvePresence = useExecutorPresence();
+  const buddyPresence = resolveBuddyPresence(resolvePresence, buddy);
   const hideLabel = t('nav.hideSidebar', { shortcut: toggleSidebarShortcut });
 
   return (
@@ -109,7 +112,7 @@ export function BuddySidebar({
             <PanelLeftClose size={16} />
           </button>
           <div className="nara-buddy-top-meta">
-            <span className={`nara-dot ${buddy.executorOnline ? 'online' : ''}`} />
+            <span className={`nara-dot ${buddyPresence === 'online' ? 'online' : buddyPresence === 'checking' ? 'pulsing' : ''}`} />
             <span className="nara-buddy-top-device">{buddy.executorName}</span>
           </div>
         </div>
@@ -121,7 +124,7 @@ export function BuddySidebar({
           <div className="nara-buddy-card-name">
             {isMobile ? (
               <span className="nara-buddy-top-meta">
-                <span className={`nara-dot ${buddy.executorOnline ? 'online' : ''}`} />
+                <span className={`nara-dot ${buddyPresence === 'online' ? 'online' : buddyPresence === 'checking' ? 'pulsing' : ''}`} />
                 <span className="nara-buddy-top-device">{buddy.executorName}</span>
               </span>
             ) : (
@@ -155,7 +158,7 @@ export function BuddySidebar({
               'nara-thread-icon-wrap',
               thread.running ? 'running' : '',
               thread.needsYou ? 'needs-you' : '',
-              !thread.executorOnline ? 'offline' : '',
+              resolvePresence(thread.executorId, thread.executorOnline) === 'offline' ? 'offline' : '',
             ]
               .filter(Boolean)
               .join(' ');

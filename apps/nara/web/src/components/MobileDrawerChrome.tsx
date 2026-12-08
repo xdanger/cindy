@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Clock, Folders, MessageSquare, PanelLeftOpen, Search, SquarePen, Users, X } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { resolveBuddyPresence, useExecutorPresence } from '../executorPresence';
 import { resolveHorizontalScrollEdges, type HorizontalScrollEdges } from '../responsive';
 import type { BuddyProfile } from '../types';
 import { AccountAvatarButton, type ServerConnectionState } from './AccountAvatarButton';
@@ -100,6 +101,7 @@ export function MobileDrawerHeader({
   | 'onCloseDrawer'
 >) {
   const { t } = useI18n();
+  const resolvePresence = useExecutorPresence();
 
   return (
     <div className="nara-mobile-drawer-head">
@@ -115,7 +117,11 @@ export function MobileDrawerHeader({
                   type="button"
                   className={`nara-mobile-buddy-btn ${isSelected ? 'active' : ''}`}
                   onClick={() => onSelectBuddy(buddy)}
-                  title={buddy.executorOnline ? buddy.name : t('buddy.offlineLabel', { name: buddy.name })}
+                  title={
+                    resolveBuddyPresence(resolvePresence, buddy) === 'offline'
+                      ? t('buddy.offlineLabel', { name: buddy.name })
+                      : buddy.name
+                  }
                   aria-label={t('buddy.ariaLabel', { name: buddy.name })}
                   aria-pressed={isSelected}
                 >

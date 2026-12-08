@@ -46,6 +46,7 @@ export interface DeviceStatusPopoverProps {
   /** Shown even when the device record is missing, e.g. before the device list has loaded. */
   name: string;
   online: boolean;
+  checking?: boolean;
   device: RunnerDevice | null;
   /** The device's last background sync failed; details stay in Status → Sync. */
   hasSyncError?: boolean;
@@ -63,6 +64,7 @@ export interface DeviceStatusPopoverProps {
 export function DeviceStatusPopover({
   name,
   online,
+  checking = false,
   device,
   hasSyncError = false,
   compact = false,
@@ -205,11 +207,13 @@ export function DeviceStatusPopover({
     }
   };
 
-  const stateKind = device ? runnerStateKind(device) : online ? null : 'offline';
-  const stateLabel = stateKind
-    ? t(RUNNER_STATE_LABEL_KEY[stateKind])
-    : t('status.devices.groupOnline');
-  const lastSeen = device && !device.online ? formatLastSeenKey(device.lastSeenAt) : null;
+  const stateKind = checking ? null : device ? runnerStateKind(device) : online ? null : 'offline';
+  const stateLabel = checking
+    ? t('status.transport.connecting')
+    : stateKind
+      ? t(RUNNER_STATE_LABEL_KEY[stateKind])
+      : t('status.devices.groupOnline');
+  const lastSeen = !checking && device && !device.online ? formatLastSeenKey(device.lastSeenAt) : null;
   const lastSeenLabel = lastSeen
     ? lastSeen.n != null
       ? t(lastSeen.key, { n: lastSeen.n })
@@ -247,7 +251,7 @@ export function DeviceStatusPopover({
         aria-expanded={open}
         aria-controls={open ? cardId : undefined}
       >
-        <span className={`nara-dot ${online ? 'online' : ''}`} />
+        <span className={`nara-dot ${online ? 'online' : checking ? 'pulsing' : ''}`} />
         {!compact && <span className="nara-device-trigger-name">{name}</span>}
       </button>
 
@@ -302,7 +306,7 @@ export function DeviceStatusPopover({
                 ) : (
                   <>
                     <span
-                      className={`nara-dot ${stateKind === 'busy' ? 'busy pulsing' : 'online'}`}
+                      className={`nara-dot ${stateKind === 'busy' ? 'busy pulsing' : checking ? 'pulsing' : 'online'}`}
                       aria-hidden="true"
                     />
                     {stateKind === 'busy' ? (

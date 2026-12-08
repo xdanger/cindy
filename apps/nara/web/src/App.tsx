@@ -234,6 +234,19 @@ import { UpdateNoticeButton } from './components/UpdateNoticeButton';
 import { AnnouncementStack } from './components/AnnouncementStack';
 import { AnnouncementModal } from './components/AnnouncementModal';
 import { NaraLinkNavigationProvider } from './components/NaraLink';
+import {
+  ExecutorPresenceContext,
+  INITIAL_PRESENCE_CHECK,
+  PRESENCE_CHECK_GRACE_MS,
+  expirePresenceCheck,
+  newerPresenceEvidence,
+  noteDirectory,
+  notePresence,
+  resetPresenceCheck,
+  resolveBuddyPresence,
+  resolveExecutorPresence,
+  restartPresenceCheck,
+} from './executorPresence';
 import { isImeComposing } from './components/ComposerPickers';
 import { SidebarToggleButton, type MobileDrawerChromeProps } from './components/MobileDrawerChrome';
 import {
@@ -823,8 +836,24 @@ export function App() {
     setRunnersFresh(next);
   }, []);
   const [liveOnlineDeviceIds, setLiveOnlineDeviceIds] = useState<Set<string>>(() => new Set());
+  const [presenceCheck, setPresenceCheck] = useState(INITIAL_PRESENCE_CHECK);
+  useEffect(() => {
+    if (presenceCheck.expired) return;
+    const epoch = presenceCheck.epoch;
+    const timer = window.setTimeout(
+      () => setPresenceCheck((prev) => expirePresenceCheck(prev, epoch)),
+      PRESENCE_CHECK_GRACE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [presenceCheck.epoch, presenceCheck.expired]);
+  const resolvePresence = useCallback(
+    (executorId: string, executorOnline: boolean) =>
+      resolveExecutorPresence(presenceCheck, executorId, executorOnline),
+    [presenceCheck],
+  );
   const onlineEpochRef = useRef(0);
   const presenceEpochRef = useRef(0);
+  const directoryEvidenceEpochRef = useRef(0);
   const recentPresenceByDeviceRef = useRef<Map<string, RecentPresenceSnapshot>>(new Map());
   const [syncDiag, setSyncDiag] = useState<SyncDiagnosticsState>(INITIAL_SYNC_DIAGNOSTICS);
   const [tabLeadership, setTabLeadership] = useState<'leader' | 'standby'>(() => api.getTabLeadership());
@@ -2405,6 +2434,19 @@ export function App() {
             ) {
               setRunnersFreshTracked(true);
               setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+              if (!res.runnersUnresolved && directoryEvidenceEpochRef.current <= syncPresenceEpoch) {
+                const newerPresence = newerPresenceEvidence(
+                  recentPresenceByDeviceRef.current,
+                  syncPresenceEpoch,
+                );
+                setPresenceCheck((prev) =>
+                  noteDirectory(
+                    prev,
+                    [...reconciledRunners, ...newerPresence],
+                    res.directoryConfirmed !== false && res.directoryComplete !== false,
+                  ),
+                );
+              }
             }
           } else {
             const targetSet = new Set(onlyRunnerIds!);
@@ -4256,6 +4298,7 @@ export function App() {
           recentPresenceByDeviceRef.current.clear();
           setRunnersFreshTracked(false);
           setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+          setPresenceCheck(resetPresenceCheck);
           setThreadTabsByThread({});
           setActiveThreadId(null);
           resetOlderMessagesState(false, null);
@@ -4303,6 +4346,7 @@ export function App() {
 
       if (event.type === 'status') {
         const next = event.data as ControllerStatus;
+        const prevControllerStatus = controllerStatusRef.current;
         setController(next);
         controllerStatusRef.current = next.status;
         const issueSig = next.issue ? next.issue.kind : null;
@@ -4328,6 +4372,7 @@ export function App() {
           recentPresenceByDeviceRef.current.clear();
           setRunnersFreshTracked(false);
           setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+          setPresenceCheck(restartPresenceCheck);
           setRunners((prev) =>
             prev.some((r) => r.rttMs !== null)
               ? prev.map((r) => (r.rttMs !== null ? { ...r, rttMs: null } : r))
@@ -4335,6 +4380,7 @@ export function App() {
           );
           needsThreadResubscribeRef.current = true;
         } else {
+          if (prevControllerStatus !== 'online') setPresenceCheck(restartPresenceCheck);
           heartbeatBackoffRef.current = createHeartbeatBackoffState();
           scheduleThreadsSync('status:online', true);
           scheduleSchedulesSync(true);
@@ -4402,6 +4448,14 @@ export function App() {
             );
             setRunnersFreshTracked(true);
             setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+            directoryEvidenceEpochRef.current = ++presenceEpochRef.current;
+            setPresenceCheck((prev) =>
+              noteDirectory(
+                prev,
+                snap.runners!,
+                snap.directoryConfirmed !== false && snap.directoryComplete !== false,
+              ),
+            );
           }
         }
         return;
@@ -4439,6 +4493,11 @@ export function App() {
             lastSeenAt: Math.max(parsedLastSeen, fallbackOfflineAt),
           });
           const deviceId = snap.deviceId;
+          if (controllerStatusRef.current === 'online') {
+            setPresenceCheck((prev) =>
+              notePresence(prev, deviceId, Boolean(snap.online) && snap.remoteControlEnabled !== false),
+            );
+          }
           if (
             controllerStatusRef.current === 'online' &&
             snap.online &&
@@ -6540,6 +6599,9 @@ export function App() {
             ) {
               setRunnersFreshTracked(true);
               setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+              if (directoryEvidenceEpochRef.current <= syncPresenceEpoch) {
+                setPresenceCheck((prev) => noteDirectory(prev, reconciledRunners, false));
+              }
             }
           }
         })
@@ -7015,6 +7077,22 @@ export function App() {
         ) {
           setRunnersFreshTracked(true);
           setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
+          if (
+            !refreshed.runnersUnresolved &&
+            directoryEvidenceEpochRef.current <= syncPresenceEpoch
+          ) {
+            const newerPresence = newerPresenceEvidence(
+              recentPresenceByDeviceRef.current,
+              syncPresenceEpoch,
+            );
+            setPresenceCheck((prev) =>
+              noteDirectory(
+                prev,
+                [...reconciledRunners, ...newerPresence],
+                refreshed.directoryConfirmed !== false && refreshed.directoryComplete !== false,
+              ),
+            );
+          }
         }
       }
       const created = refreshed.threads.find((t) => t.id === res.threadId);
@@ -8668,6 +8746,7 @@ export function App() {
 
   return (
     <NaraLinkNavigationProvider onNavigate={handleNavigateInternalLink}>
+    <ExecutorPresenceContext.Provider value={resolvePresence}>
     <div
       className={`nara-shell ${isMobile ? 'is-mobile' : 'is-desktop'} ${resizingSidebar ? 'is-resizing' : ''}`}
       style={shellStyle}
@@ -8690,7 +8769,7 @@ export function App() {
                   type="button"
                   className={`nara-rail-buddy-btn ${isSelected ? 'active' : ''}`}
                   onClick={() => selectBuddy(buddy)}
-                  title={`${buddy.executorOnline ? buddy.name : t('buddy.offlineLabel', { name: buddy.name })}${shortcutSuffix}`}
+                  title={`${resolveBuddyPresence(resolvePresence, buddy) === 'offline' ? t('buddy.offlineLabel', { name: buddy.name }) : buddy.name}${shortcutSuffix}`}
                   aria-label={t('buddy.ariaLabel', { name: buddy.name })}
                 >
                   <BuddyAvatar buddy={buddy} size={32} />
@@ -9779,6 +9858,7 @@ export function App() {
         </div>
       )}
     </div>
+    </ExecutorPresenceContext.Provider>
     </NaraLinkNavigationProvider>
   );
 }

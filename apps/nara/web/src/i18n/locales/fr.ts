@@ -167,6 +167,7 @@ const fr: MessageCatalog = {
   'thread.composerPlaceholder': 'Envoyer un message…',
   'thread.composerInTurnPlaceholder': 'Mettre un message en file…',
   'thread.composerOfflinePlaceholder': '{device} est hors ligne (lecture seule)',
+  'thread.composerCheckingPlaceholder': 'Connexion à {device}…',
   'thread.taskMoved': 'Se poursuit sur {device} · lecture seule ici',
   'thread.taskMoving': 'Déplacement vers {device}…',
   'thread.taskMoveOpen': 'Ouvrir sur {device}',
