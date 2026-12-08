@@ -231,6 +231,7 @@ import {
   reconcileBuddyAttentionAfterTerminalThreadPatch,
 } from './net/buddies';
 import { makeThreadKey, parseThreadKey } from './net/threads';
+import { parseThreadTaskMove } from './taskMoveRecord';
 import { forgetWorkMemory } from './turnFold';
 import {
   formatNaraUrl,
@@ -584,6 +585,7 @@ function synthesizeDeepLinkThread(
         ? session.orcaLeadSessionId.trim()
         : null,
     orcaRemoteLead: parseOrcaRemoteLead(session?.orcaRemoteLead),
+    taskMove: parseThreadTaskMove(session?.taskMove),
     status,
     pinned: Boolean(session?.pinned),
     running: false,
@@ -877,10 +879,12 @@ export function App() {
   const applySessionModelFieldsToThread = useCallback(
     (
       targetThreadId: string,
-      patch: Record<string, unknown> | null | undefined,
-      opts?: { authoritative?: boolean; readStartedAtRev?: number },
+      rawPatch: Record<string, unknown> | null | undefined,
+      opts?: { authoritative?: boolean; readStartedAtRev?: number; freshRead?: true },
     ) => {
-      if (!patch || typeof patch !== 'object') return;
+      if (!rawPatch || typeof rawPatch !== 'object') return;
+      const patch: Record<string, unknown> =
+        opts?.freshRead && !('taskMove' in rawPatch) ? { ...rawPatch, taskMove: null } : rawPatch;
       const modelFields = [
         'agentKind',
         'model',
@@ -891,6 +895,7 @@ export function App() {
         'permissionMode',
         'remoteHostId',
         'source',
+        'taskMove',
       ] as const;
       const presentFields = modelFields.filter((field) => field in patch);
       if (presentFields.length === 0) return;
@@ -997,6 +1002,13 @@ export function App() {
             typeof patch.source === 'string' && patch.source.trim() ? patch.source.trim() : null;
           if ((next.source ?? null) !== val) {
             next.source = val;
+            changed = true;
+          }
+        }
+        if (canApplyField('taskMove')) {
+          const val = parseThreadTaskMove(patch.taskMove);
+          if (JSON.stringify(next.taskMove ?? null) !== JSON.stringify(val)) {
+            next.taskMove = val;
             changed = true;
           }
         }
@@ -2872,6 +2884,7 @@ export function App() {
         if (data.session) {
           applySessionModelFieldsToThread(threadId, data.session, {
             readStartedAtRev: startModelPatchRev,
+            freshRead: true,
           });
         }
         setMessages(nextMessages);
@@ -3408,6 +3421,7 @@ export function App() {
         if (opts.prefetchedData.session) {
           applySessionModelFieldsToThread(thread.id, opts.prefetchedData.session, {
             readStartedAtRev: opts.prefetchedModelPatchRev,
+            freshRead: true,
           });
         }
         const nextMessages = unwrapMessages(opts.prefetchedData.messages);
@@ -5393,7 +5407,7 @@ export function App() {
   const orcaAtWorkerLimit =
     orcaWorkerSlotState(orcaTeam.workers, orcaTeam.settings) === 'hard';
   const activeThreadCollabHeaderAction =
-    activeIsOrcaLead && activeThread ? (
+    activeThread?.taskMove ? undefined : activeIsOrcaLead && activeThread ? (
       <OrcaLeadMenu
         isMobile={isMobile}
         canAddWorker={orcaLeadOnline && !orcaAtWorkerLimit}
@@ -8312,6 +8326,7 @@ export function App() {
                   executorDevice={
                     runners.find((r) => r.deviceId === activeThread.executorId) ?? null
                   }
+                  knownDevices={runners}
                   executorHasSyncError={syncDiag.lastRunnerErrors.some(
                     (e) => e.executorId === activeThread.executorId,
                   )}

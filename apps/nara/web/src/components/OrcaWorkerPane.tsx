@@ -315,6 +315,7 @@ export function OrcaWorkerPane({
             ) : undefined
           }
           executorDevice={runners.find((r) => r.deviceId === workerThread.executorId) ?? null}
+          knownDevices={runners}
           onOpenDeviceStatus={onOpenDeviceStatus}
           onSelectTab={() => undefined}
           onCloseTab={() => undefined}

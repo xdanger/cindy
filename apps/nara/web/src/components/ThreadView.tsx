@@ -18,6 +18,7 @@ import {
   ArchiveRestore,
   ArrowDown,
   ArrowUp,
+  ArrowUpRight,
   ChevronDown,
   Clock,
   CornerDownRight,
@@ -28,6 +29,7 @@ import {
   Layers,
   Loader2,
   Monitor,
+  MonitorUp,
   Paperclip,
   Pencil,
   Play,
@@ -52,6 +54,7 @@ import {
 } from '../router';
 import {
   NaraHashLinkProvider,
+  NaraLink,
   NaraLinkNavigationProvider,
   useInternalLinkNavigator,
 } from './NaraLink';
@@ -97,6 +100,7 @@ import { randomUuid } from '../net/browserCrypto';
 import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../net/browserRuntime';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import { makeThreadKey } from '../net/threads';
+import { resolveTaskMoveFence } from '../taskMove';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { StreamingState } from '../streamingReconcile';
 import type { StatusTab } from '../router';
@@ -665,6 +669,26 @@ export const TranscriptItemRow = memo(
         </div>
       );
     }
+    if (item.kind === 'task_move') {
+      const other = t('thread.taskMoveAnotherComputer');
+      const label = t('thread.taskMoveDivider', {
+        from: item.divider.from ?? other,
+        to: item.divider.to ?? other,
+      });
+      return (
+        <div className="nara-task-move-divider" role="separator" aria-label={label} data-transcript-key={item.key}>
+          <span className="nara-task-move-divider-pill">
+            <MonitorUp size={12} strokeWidth={1.9} aria-hidden="true" />
+            <span>{label}</span>
+          </span>
+          {item.divider.model && (
+            <span className="nara-task-move-divider-note">
+              {t('thread.taskMoveModelChanged', item.divider.model)}
+            </span>
+          )}
+        </div>
+      );
+    }
     if (item.kind === 'plan_review') {
       return (
         <div data-transcript-key={item.key}>
@@ -778,6 +802,14 @@ export const TranscriptItemRow = memo(
       );
     }
     if (a.kind === 'error' && b.kind === 'error') return a.text === b.text;
+    if (a.kind === 'task_move' && b.kind === 'task_move') {
+      return (
+        a.divider.from === b.divider.from &&
+        a.divider.to === b.divider.to &&
+        a.divider.model?.from === b.divider.model?.from &&
+        a.divider.model?.to === b.divider.model?.to
+      );
+    }
     if (a.kind === 'plan_review' && b.kind === 'plan_review') {
       return (
         a.requestId === b.requestId &&
@@ -904,6 +936,8 @@ export const TranscriptItemRow = memo(
 );
 
 const EMPTY_STASHED_DRAFTS: readonly StashedComposerDraft[] = [];
+const NO_PENDING_INTERACTIONS: PendingInteractionEntry[] = [];
+const NO_KNOWN_DEVICES: readonly RunnerDevice[] = [];
 const MAX_AUTO_BACKFILL_PAGES = 5;
 /** Allow deeper bounded auto-backfill while collapsed tool blocks still leave the viewport unfilled. */
 const MAX_UNFILLED_VIEWPORT_AUTO_BACKFILL_PAGES = 15;
@@ -918,7 +952,7 @@ export function ThreadView({
   activeThread,
   messages,
   streaming,
-  pendingInteractions,
+  pendingInteractions: pendingInteractionsProp,
   pendingInteractionsKnown = true,
   inputProjection = null,
   modelSwitchIntent = null,
@@ -945,6 +979,7 @@ export function ThreadView({
   leadingControl,
   headerExtraAction,
   executorDevice = null,
+  knownDevices = NO_KNOWN_DEVICES,
   executorHasSyncError = false,
   onOpenDeviceStatus,
   onSelectTab,
@@ -954,16 +989,16 @@ export function ThreadView({
   onSwitchModel,
   onSetPermissionMode,
   renderFeatureTab,
-  onSend,
+  onSend: onSendProp,
   onAbort,
-  onResumeQueue,
-  onRetryInputError,
-  onClearInputError,
-  onRemoveQueuedInput,
-  onWithdrawQueuedInput,
+  onResumeQueue: onResumeQueueProp,
+  onRetryInputError: onRetryInputErrorProp,
+  onClearInputError: onClearInputErrorProp,
+  onRemoveQueuedInput: onRemoveQueuedInputProp,
+  onWithdrawQueuedInput: onWithdrawQueuedInputProp,
   onGetQueuedInputReceipt,
   onSetQueuedInputEditLock,
-  onSteerQueuedInput,
+  onSteerQueuedInput: onSteerQueuedInputProp,
   onEditPendingCreation,
   onRetryPendingCreation,
   onDismissPendingCreation,
@@ -1032,6 +1067,7 @@ export function ThreadView({
   headerExtraAction?: ReactNode;
   /** Live record of the device running this thread, for the header device card. */
   executorDevice?: RunnerDevice | null;
+  knownDevices?: readonly RunnerDevice[];
   executorHasSyncError?: boolean;
   onOpenDeviceStatus?: (tab: StatusTab) => void;
   onSelectTab: (tabId: string) => void;
@@ -1109,6 +1145,28 @@ export function ThreadView({
   onToast?: (message: string, kind?: 'info' | 'error') => void;
 }) {
   const { t, tp } = useI18n();
+  const taskMoveFence = useMemo(
+    () => resolveTaskMoveFence(activeThread.taskMove, knownDevices),
+    [activeThread.taskMove, knownDevices],
+  );
+  const taskMoveDeviceName = taskMoveFence?.deviceName ?? t('thread.taskMoveAnotherComputer');
+  const acceptsInput = activeThread.executorOnline && !taskMoveFence;
+  const pendingInteractions = taskMoveFence ? NO_PENDING_INTERACTIONS : pendingInteractionsProp;
+  const onSend: typeof onSendProp = taskMoveFence
+    ? async () => {
+        throw new Error(
+          t(taskMoveFence.state === 'moved' ? 'thread.taskMoved' : 'thread.taskMoving', {
+            device: taskMoveDeviceName,
+          }),
+        );
+      }
+    : onSendProp;
+  const onResumeQueue = taskMoveFence ? undefined : onResumeQueueProp;
+  const onRetryInputError = taskMoveFence ? undefined : onRetryInputErrorProp;
+  const onWithdrawQueuedInput = taskMoveFence ? undefined : onWithdrawQueuedInputProp;
+  const onSteerQueuedInput = taskMoveFence ? undefined : onSteerQueuedInputProp;
+  const onClearInputError = taskMoveFence ? undefined : onClearInputErrorProp;
+  const onRemoveQueuedInput = taskMoveFence ? undefined : onRemoveQueuedInputProp;
   const [draft, setDraft] = useState(() =>
     accountScope ? threadDraftSync.getDraft(accountScope, activeThread.id).text : '',
   );
@@ -2129,7 +2187,7 @@ export function ThreadView({
   const switchingPermission = switchingPermissionThreads.has(activeThread.id);
   const canSwitchModel =
     Boolean(onSwitchModel) &&
-    activeThread.executorOnline &&
+    acceptsInput &&
     !creationPending &&
     !isReviewThread &&
     !isSshCodexThread &&
@@ -2139,7 +2197,7 @@ export function ThreadView({
   // so an ACP admission snapshot cannot overwrite a newly narrowed permission mode.
   const canSwitchPermission =
     Boolean(onSetPermissionMode) &&
-    activeThread.executorOnline &&
+    acceptsInput &&
     !creationPending &&
     !isReviewThread &&
     !switchingModel &&
@@ -2232,7 +2290,7 @@ export function ThreadView({
     isPluginEngineProviderId(effectiveModelRoute.providerId) ||
     effectiveModelRoute.agentKind === 'acp';
   const slash = useSlashCommands({
-    enabled: !covered && activeThread.executorOnline && !creationPending && isChatTabActive,
+    enabled: !covered && acceptsInput && !creationPending && isChatTabActive,
     accountScope,
     executorId: activeThread.executorId,
     agentKind: effectiveModelRoute.agentKind,
@@ -2702,7 +2760,7 @@ export function ThreadView({
   }, []);
 
   const actionButton = resolveComposerActionButton({
-    executorOnline: activeThread.executorOnline,
+    executorOnline: acceptsInput,
     creationPending,
     sending,
     switchingModel: switchingModel || switchingPermission,
@@ -3580,6 +3638,7 @@ export function ThreadView({
 
   const handleRestoreStashedDraft = (target: StashedComposerDraft) => {
     if (
+      taskMoveFence ||
       sending ||
       withdrawingEditClientId !== null ||
       attachments.hasUploading ||
@@ -3683,14 +3742,14 @@ export function ThreadView({
   };
 
   const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!activeThread.executorOnline || composerLocked || !hasDraggedFiles(e.dataTransfer)) return;
+    if (!acceptsInput || composerLocked || !hasDraggedFiles(e.dataTransfer)) return;
     e.preventDefault();
     dragDepthRef.current += 1;
     setIsDragOver(true);
   };
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!activeThread.executorOnline || composerLocked || !hasDraggedFiles(e.dataTransfer)) return;
+    if (!acceptsInput || composerLocked || !hasDraggedFiles(e.dataTransfer)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
   };
@@ -3715,7 +3774,7 @@ export function ThreadView({
     e.preventDefault();
     dragDepthRef.current = 0;
     setIsDragOver(false);
-    if (!activeThread.executorOnline || composerLocked) return;
+    if (!acceptsInput || composerLocked) return;
     const dropped = e.dataTransfer.files;
     if (dropped && dropped.length > 0) {
       invalidatePendingSend();
@@ -3746,12 +3805,12 @@ export function ThreadView({
   const pendingInteractionIds = useMemo(() => {
     if (!pendingInteractionsKnown) return undefined;
     const ids = new Set<string>();
-    for (const entry of pendingInteractions) {
+    for (const entry of pendingInteractionsProp) {
       const reqId = entry.request?.requestId ?? entry.requestId;
       if (typeof reqId === 'string' && reqId) ids.add(reqId);
     }
     return ids;
-  }, [pendingInteractions, pendingInteractionsKnown]);
+  }, [pendingInteractionsProp, pendingInteractionsKnown]);
   const transcriptItems = useMemo(
     () =>
       buildTranscriptItems(visibleMessages, hasStreaming ? streaming : null, inTurn, {
@@ -3835,7 +3894,7 @@ export function ThreadView({
   }, []);
 
   const threadCanFork = !activeThread.isBuddyThread && !activeThread.remoteHostId;
-  const threadCanDeleteMessage = !activeThread.remoteHostId;
+  const threadCanDeleteMessage = !activeThread.remoteHostId && !taskMoveFence;
   const messageOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 
   // Keep row action callbacks referentially stable across streaming updates so
@@ -4027,7 +4086,7 @@ export function ThreadView({
     }
   };
   const answerCanSend =
-    activeThread.executorOnline && !creationPending && !switchingModel && !switchingPermission;
+    acceptsInput && !creationPending && !switchingModel && !switchingPermission;
   const answerHost = useMemo<RichAnswerHost>(
     () => ({
       stateScope: `${accountScope}:${activeThread.executorId}:${activeThread.id}`,
@@ -5073,7 +5132,7 @@ export function ThreadView({
                 <span>{inputProjection.error}</span>
               </span>
               <span className="nara-input-error-actions">
-                {Boolean(inputProjection.errorRetryText) && onRetryInputError && activeThread.executorOnline && (
+                {Boolean(inputProjection.errorRetryText) && onRetryInputError && acceptsInput && (
                   <button
                     type="button"
                     className="nara-input-icon-btn"
@@ -5117,7 +5176,7 @@ export function ThreadView({
                       ? t('thread.queuePaused')
                       : t('thread.queueCount', { count: visibleQueue.length })}
                   </span>
-                  {inputProjection.queuePaused && onResumeQueue && activeThread.executorOnline && (
+                  {inputProjection.queuePaused && onResumeQueue && acceptsInput && (
                     <button
                       type="button"
                       className="nara-input-icon-btn"
@@ -5153,7 +5212,7 @@ export function ThreadView({
                       const canInlineRemoveEditable =
                         !item.synthetic && !item.nonEditable && Boolean(onRemoveQueuedInput);
                       const canAct =
-                        activeThread.executorOnline &&
+                        acceptsInput &&
                         (canEditItem || canSteerItem || canInlineRemoveEditable);
                       const steerDisabled =
                         !canSteerItem ||
@@ -5346,6 +5405,7 @@ export function ThreadView({
                       className="nara-stashed-draft-main"
                       disabled={
                         composerLocked ||
+                        Boolean(taskMoveFence) ||
                         attachments.hasUploading ||
                         attachments.hasFailed
                       }
@@ -5383,6 +5443,32 @@ export function ThreadView({
               {sendError || attachments.notice}
             </div>
           )}
+          {taskMoveFence && (
+            <div
+              className={`nara-task-move-notice ${taskMoveFence.state === 'moving' ? 'is-moving' : ''}`}
+              role="status"
+            >
+              <MonitorUp size={14} strokeWidth={1.9} className="nara-task-move-notice-icon" aria-hidden="true" />
+              <span className="nara-task-move-notice-text">
+                {t(taskMoveFence.state === 'moved' ? 'thread.taskMoved' : 'thread.taskMoving', {
+                  device: taskMoveDeviceName,
+                })}
+              </span>
+              {taskMoveFence.destinationThreadKey && (
+                <NaraLink
+                  className="nara-input-icon-btn nara-task-move-notice-link"
+                  href={formatNaraUrl(
+                    { kind: 'threads', statusMode: 'active', threadId: taskMoveFence.destinationThreadKey },
+                    window.location.search,
+                  )}
+                  title={t('thread.taskMoveOpen', { device: taskMoveDeviceName })}
+                  aria-label={t('thread.taskMoveOpen', { device: taskMoveDeviceName })}
+                >
+                  <ArrowUpRight size={13} />
+                </NaraLink>
+              )}
+            </div>
+          )}
           <div
             ref={composerBoxRef}
             className={`nara-composer-box nara-dock ${
@@ -5395,10 +5481,10 @@ export function ThreadView({
                 : ''
             } ${isDragOver ? 'is-drag-over' : ''} ${
               hideComposerForInteraction ? 'is-hidden-by-interaction' : ''
-            }`}
-            hidden={hideComposerForInteraction}
-            inert={hideComposerForInteraction || undefined}
-            aria-hidden={hideComposerForInteraction ? true : undefined}
+            } ${taskMoveFence ? 'is-task-moved' : ''}`}
+            hidden={hideComposerForInteraction || Boolean(taskMoveFence)}
+            inert={hideComposerForInteraction || Boolean(taskMoveFence) || undefined}
+            aria-hidden={hideComposerForInteraction || taskMoveFence ? true : undefined}
             data-composer-busy={
               composerLocked ||
               attachments.items.length > 0 ||
@@ -5472,7 +5558,7 @@ export function ThreadView({
                     : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName })
                 }
                 value={draft}
-                disabled={!activeThread.executorOnline || composerLocked}
+                disabled={!acceptsInput || composerLocked}
                 sendMode={sendMode}
                 hasAttachments={attachments.readyAttachments.length > 0}
                 ariaExpanded={slash.open}
@@ -5506,7 +5592,7 @@ export function ThreadView({
                 <button
                   type="button"
                   className="nara-attach-btn"
-                  disabled={!activeThread.executorOnline || composerLocked}
+                  disabled={!acceptsInput || composerLocked}
                   onClick={() => fileInputRef.current?.click()}
                   title={t('composer.attach')}
                   aria-label={t('composer.attach')}
@@ -5705,7 +5791,7 @@ export function ThreadView({
       <SelectionToolbar
         rootRef={scrollRef}
         active={!covered && isChatTabActive}
-        canReply={activeThread.executorOnline && !composerLocked && !hideComposerForInteraction}
+        canReply={acceptsInput && !composerLocked && !hideComposerForInteraction}
         onReply={handleReplyToSelection}
         onCopied={handleSelectionCopied}
       />
