@@ -252,6 +252,7 @@ const ALLOWED_DIAGNOSTIC_CATEGORIES = new Set([
   'react-error',
   'sync-error',
   'transport-issue',
+  'media-error',
   'manual-snapshot',
 ]);
 
@@ -1096,6 +1097,121 @@ function isValidAuthorizationHeader(value: unknown): value is string {
   return ALLOWED_AUTH_PREFIXES.some((prefix) => value.startsWith(prefix) && value.length > prefix.length);
 }
 
+const LEGACY_MEDIA_UPLOAD_MAX_BYTES = 95 * 1024 * 1024;
+const LEGACY_MEDIA_PRESIGN_MAX_RESPONSE_BYTES = 16 * 1024;
+const LEGACY_MEDIA_UPLOAD_EXT_RE = /^[A-Za-z0-9]{1,16}$/;
+const LEGACY_MEDIA_UPLOAD_ROUTE_RE = /^\/proxy\/(cn|global)\/device-link\/media-upload$/;
+const ALIYUN_OSS_HOST_RE = /^[a-z0-9][a-z0-9-]{0,62}\.oss-[a-z0-9-]+\.aliyuncs\.com$/;
+const AWS_S3_HOST_RE = /^[a-z0-9][a-z0-9.-]{0,62}\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com$/;
+const CF_R2_HOST_RE = /^[a-z0-9][a-z0-9-]{0,62}\.r2\.cloudflarestorage\.com$/;
+
+function isAllowlistedStorageHost(host: string, region: ProxyRegion): boolean {
+  if (host.startsWith('.') || host.includes('..')) return false;
+  if (ALIYUN_OSS_HOST_RE.test(host)) return true;
+  if (region === 'cn') {
+    return host === 'device-link.cindy.com.cn' || host.endsWith('.cindy.com.cn');
+  }
+  return (
+    host === 'device-link.cindy.app' ||
+    host.endsWith('.cindy.app') ||
+    AWS_S3_HOST_RE.test(host) ||
+    CF_R2_HOST_RE.test(host)
+  );
+}
+
+function validatePresignedStorageUrl(raw: unknown, region: ProxyRegion): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 4096 || /[\r\n\0\s]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (parsed.port !== '' && parsed.port !== '443') return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    if (!host || !isAllowlistedStorageHost(host, region)) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+async function readResponseTextWithByteLimit(
+  response: Response,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; reason: 'too-large' | 'read-error' }> {
+  const declaredLength = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false, reason: 'too-large' };
+  }
+  if (!response.body) {
+    try {
+      const text = await response.text();
+      if (new TextEncoder().encode(text).byteLength > maxBytes) {
+        return { ok: false, reason: 'too-large' };
+      }
+      return { ok: true, text };
+    } catch {
+      return { ok: false, reason: 'read-error' };
+    }
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, reason: 'too-large' };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { ok: false, reason: 'read-error' };
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(merged) };
+}
+
+function extractUpstreamErrorDetail(
+  parsed: unknown,
+  fallbackCode: string,
+  fallbackMessage: string,
+): { code: string; message: string } {
+  const errObj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  const nestedErr =
+    errObj?.error && typeof errObj.error === 'object' ? (errObj.error as Record<string, unknown>) : null;
+  const rawCode =
+    typeof nestedErr?.code === 'string'
+      ? nestedErr.code
+      : typeof errObj?.code === 'string'
+        ? errObj.code
+        : '';
+  const code = rawCode ? rawCode.replace(/[^A-Za-z0-9_.:/-]/g, '_').slice(0, 64) || fallbackCode : fallbackCode;
+  const rawMessage =
+    typeof nestedErr?.message === 'string'
+      ? nestedErr.message
+      : typeof errObj?.message === 'string'
+        ? errObj.message
+        : typeof errObj?.error === 'string'
+          ? errObj.error
+          : '';
+  const message = scrubServerText(rawMessage, 240) || fallbackMessage;
+  return { code, message };
+}
+
 function parseProxyTarget(pathname: string): { region: ProxyRegion; service: ProxyService; upstreamPath: string } | null {
   const match = /^\/proxy\/(cn|global)\/(auth|device-link|agent-net)(\/.*)$/.exec(pathname);
   if (!match) return null;
@@ -1170,6 +1286,7 @@ export async function handleProxyRequest(
     turnLimiter,
     diagnosticsLimiter,
     draftsLimiter,
+    ctx,
   );
   if (!isProxyPath || isWebSocketUpgrade || response.status === 101 || !env.ASSETS) {
     return response;
@@ -1198,6 +1315,7 @@ async function handleProxyRequestInner(
   turnLimiter: TurnCredentialLimiter,
   diagnosticsLimiter: DiagnosticsIngestLimiter,
   draftsLimiter: DiagnosticsIngestLimiter,
+  ctx?: { waitUntil?: (promise: Promise<unknown>) => void },
 ): Promise<Response> {
   if (url.pathname === '/proxy/health') {
     return jsonResponse(200, { ok: true, service: 'nara', regions: ['cn', 'global'] });
@@ -2269,6 +2387,333 @@ async function handleProxyRequestInner(
     }
 
     return jsonResponse(200, { ok: true, draft: tombstone });
+  }
+
+  const legacyMediaUploadMatch = LEGACY_MEDIA_UPLOAD_ROUTE_RE.exec(url.pathname);
+  if (legacyMediaUploadMatch) {
+    const cancelRequestBody = async () => {
+      if (request.body && !request.body.locked) {
+        await request.body.cancel().catch(() => undefined);
+      }
+    };
+    if (request.method !== 'PUT') {
+      await cancelRequestBody();
+      return jsonResponse(405, { error: 'Method not allowed' });
+    }
+    const fetchSite = request.headers.get('sec-fetch-site');
+    if (fetchSite && fetchSite !== 'same-origin' && !(isLocalhost(url.hostname) && fetchSite === 'same-site')) {
+      await cancelRequestBody();
+      return jsonResponse(403, { error: 'Cross-site media upload request rejected' });
+    }
+    const authHeader = request.headers.get('authorization');
+    if (!isValidAuthorizationHeader(authHeader) || !authHeader.startsWith('Bearer ')) {
+      await cancelRequestBody();
+      return jsonResponse(401, { error: 'Bearer authorization required for media upload' });
+    }
+    if (request.headers.has('content-encoding')) {
+      await cancelRequestBody();
+      return jsonResponse(400, { code: 'INVALID_UPLOAD_ENCODING', error: 'Encoded upload bodies are not supported', retryable: false });
+    }
+    const rawContentLength = request.headers.get('content-length')?.trim();
+    if (!rawContentLength) {
+      await cancelRequestBody();
+      return jsonResponse(411, { code: 'LENGTH_REQUIRED', error: 'Content-Length header is required', retryable: false });
+    }
+    if (!/^\d+$/.test(rawContentLength)) {
+      await cancelRequestBody();
+      return jsonResponse(400, { code: 'INVALID_CONTENT_LENGTH', error: 'Invalid Content-Length header', retryable: false });
+    }
+    const size = Number(rawContentLength);
+    if (!Number.isSafeInteger(size) || size <= 0) {
+      await cancelRequestBody();
+      return jsonResponse(400, { code: 'INVALID_MEDIA_SIZE', error: 'Upload body must be non-empty', retryable: false });
+    }
+    if (size > LEGACY_MEDIA_UPLOAD_MAX_BYTES) {
+      await cancelRequestBody();
+      return jsonResponse(413, { code: 'MEDIA_TOO_LARGE', error: 'Attachment exceeds maximum upload size', retryable: false });
+    }
+    if (!request.body) {
+      return jsonResponse(400, { code: 'EMPTY_UPLOAD_BODY', error: 'Missing upload body', retryable: false });
+    }
+
+    const region = legacyMediaUploadMatch[1] as ProxyRegion;
+    const contentType = sanitizeMimeTypeHeader(request.headers.get('content-type'));
+    const rawExt = (url.searchParams.get('ext') ?? '').trim().replace(/^\.+/, '');
+    const ext = LEGACY_MEDIA_UPLOAD_EXT_RE.test(rawExt) ? rawExt.toLowerCase() : 'bin';
+    const preferAccelerate = url.searchParams.get('route') === 'accelerate';
+    const deviceLinkOrigin = UPSTREAM_ORIGINS[region]['device-link'];
+
+    const presignSignal = request.signal
+      ? AbortSignal.any([AbortSignal.timeout(12_000), request.signal])
+      : AbortSignal.timeout(12_000);
+    let presignRes: Response;
+    try {
+      presignRes = await upstreamFetch(`${deviceLinkOrigin}/api/device-link/media/presign-put`, {
+        method: 'POST',
+        headers: {
+          authorization: authHeader,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ size, contentType, ext }),
+        redirect: 'manual',
+        signal: presignSignal,
+      });
+    } catch (err) {
+      await cancelRequestBody();
+      if (request.signal?.aborted) {
+        return jsonResponse(408, { code: 'UPLOAD_ABORTED', error: 'Attachment upload aborted', retryable: false });
+      }
+      const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      return jsonResponse(isTimeout ? 504 : 502, {
+        code: isTimeout ? 'PRESIGN_TIMEOUT' : 'PRESIGN_NETWORK_ERROR',
+        error: isTimeout ? 'Attachment presign timed out' : 'Attachment presign request failed',
+        retryable: true,
+      });
+    }
+
+    if (!presignRes.ok) {
+      await cancelRequestBody();
+      const errRead = await readResponseTextWithByteLimit(presignRes, LEGACY_MEDIA_PRESIGN_MAX_RESPONSE_BYTES);
+      let parsedErr: unknown = null;
+      if (errRead.ok && errRead.text) {
+        try {
+          parsedErr = JSON.parse(errRead.text);
+        } catch {
+          parsedErr = null;
+        }
+      }
+      const status = presignRes.status >= 300 && presignRes.status < 400 ? 502 : presignRes.status;
+      const detail = extractUpstreamErrorDetail(
+        parsedErr,
+        `HTTP_${status}`,
+        `Attachment presign failed (HTTP ${status})`,
+      );
+      const retryAfter = presignRes.headers.get('retry-after');
+      const retryable =
+        detail.code !== 'MEDIA_QUOTA' && (status === 408 || status === 429 || status >= 500);
+      return jsonResponse(
+        status,
+        { code: detail.code, error: detail.message, retryable },
+        retryAfter && (status === 429 || status === 503) ? { 'retry-after': retryAfter } : undefined,
+      );
+    }
+
+    const presignRead = await readResponseTextWithByteLimit(presignRes, LEGACY_MEDIA_PRESIGN_MAX_RESPONSE_BYTES);
+    if (!presignRead.ok && presignRead.reason === 'read-error') {
+      await cancelRequestBody();
+      if (request.signal?.aborted) {
+        return jsonResponse(408, { code: 'UPLOAD_ABORTED', error: 'Attachment upload aborted', retryable: false });
+      }
+      const isTimeout = presignSignal.aborted;
+      return jsonResponse(isTimeout ? 504 : 502, {
+        code: isTimeout ? 'PRESIGN_TIMEOUT' : 'PRESIGN_NETWORK_ERROR',
+        error: isTimeout ? 'Attachment presign timed out' : 'Attachment presign response read failed',
+        retryable: true,
+      });
+    }
+    let presigned: { putUrl?: unknown; key?: unknown; accelerateUrl?: unknown } | null = null;
+    if (presignRead.ok && presignRead.text) {
+      try {
+        const parsed = JSON.parse(presignRead.text);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          presigned = parsed as { putUrl?: unknown; key?: unknown; accelerateUrl?: unknown };
+        }
+      } catch {
+        presigned = null;
+      }
+    }
+    const key = typeof presigned?.key === 'string' ? presigned.key.trim() : '';
+    const safePutUrl = validatePresignedStorageUrl(presigned?.putUrl, region);
+    const safeAccelerateUrl =
+      presigned?.accelerateUrl !== presigned?.putUrl
+        ? validatePresignedStorageUrl(presigned?.accelerateUrl, region)
+        : null;
+
+    const cleanupPresignedObject = async (objectKey: string): Promise<boolean> => {
+      const work = upstreamFetch(`${deviceLinkOrigin}/api/device-link/media`, {
+        method: 'DELETE',
+        headers: {
+          authorization: authHeader,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ key: objectKey }),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5_000),
+      })
+        .then(async (res) => {
+          await res.body?.cancel().catch(() => undefined);
+          return res.ok || res.status === 404;
+        })
+        .catch(() => false);
+      if (typeof ctx?.waitUntil === 'function') {
+        ctx.waitUntil(work);
+      }
+      return work;
+    };
+
+    if (!key || !safePutUrl) {
+      await cancelRequestBody();
+      const cleaned = key ? await cleanupPresignedObject(key) : true;
+      return jsonResponse(502, {
+        code: 'INVALID_PRESIGN_URL',
+        error: 'Invalid attachment upload URL',
+        retryable: false,
+        ...(!cleaned && key ? { cleanupPendingKey: key } : {}),
+      });
+    }
+
+    const uploadUrl = preferAccelerate && safeAccelerateUrl ? safeAccelerateUrl : safePutUrl;
+    const hasAccelerate = Boolean(safeAccelerateUrl);
+    const FixedLengthStreamCtor = (
+      globalThis as unknown as {
+        FixedLengthStream?: new (length: number) => TransformStream<Uint8Array, Uint8Array>;
+      }
+    ).FixedLengthStream;
+    let outgoingBody: BodyInit = request.body;
+    let pipeFailed = false;
+    let pipePromise: Promise<void> | null = null;
+    if (typeof FixedLengthStreamCtor === 'function') {
+      const fixedStream = new FixedLengthStreamCtor(size);
+      pipePromise = request.body.pipeTo(fixedStream.writable).catch(() => {
+        pipeFailed = true;
+      });
+      outgoingBody = fixedStream.readable;
+    }
+
+    const putHeaders = new Headers({
+      'content-type': contentType,
+      'x-oss-object-acl': 'private',
+    });
+    if (typeof FixedLengthStreamCtor !== 'function') {
+      putHeaders.set('content-length', String(size));
+    }
+
+    try {
+      const putRes = await upstreamFetch(uploadUrl, {
+        method: 'PUT',
+        headers: putHeaders,
+        body: outgoingBody,
+        redirect: 'manual',
+        ...(request.signal ? { signal: request.signal } : {}),
+      });
+      await putRes.body?.cancel().catch(() => undefined);
+      if (putRes.ok) {
+        if (pipePromise) {
+          await pipePromise;
+        }
+        if (request.signal?.aborted) {
+          const cleaned = await cleanupPresignedObject(key);
+          return jsonResponse(408, {
+            code: 'UPLOAD_ABORTED',
+            error: 'Attachment upload aborted',
+            retryable: false,
+            hasAccelerate,
+            ...(!cleaned ? { cleanupPendingKey: key } : {}),
+          });
+        }
+        if (pipeFailed) {
+          const cleaned = await cleanupPresignedObject(key);
+          return jsonResponse(502, {
+            code: 'OSS_PUT_NETWORK_ERROR',
+            error: 'Attachment upload stream failed',
+            retryable: true,
+            hasAccelerate,
+            ...(!cleaned ? { cleanupPendingKey: key } : {}),
+          });
+        }
+        return jsonResponse(
+          200,
+          { key },
+          !/[\r\n]/.test(key) ? { 'x-nara-media-key': key } : undefined,
+        );
+      }
+      if (outgoingBody instanceof ReadableStream && !outgoingBody.locked) {
+        await outgoingBody.cancel().catch(() => undefined);
+      }
+      const cleaned = await cleanupPresignedObject(key);
+      const cleanupExtra = !cleaned ? { cleanupPendingKey: key } : {};
+      if (putRes.status === 408 || putRes.status === 504) {
+        return jsonResponse(504, {
+          code: 'OSS_PUT_TIMEOUT',
+          error: `Attachment upload timed out (HTTP ${putRes.status})`,
+          upstreamStatus: putRes.status,
+          retryable: true,
+          hasAccelerate,
+          ...cleanupExtra,
+        });
+      }
+      if (putRes.status === 429) {
+        const ossRetryAfter = putRes.headers.get('retry-after');
+        return jsonResponse(
+          429,
+          {
+            code: 'OSS_PUT_RATE_LIMITED',
+            error: 'Attachment upload rate limited (HTTP 429)',
+            upstreamStatus: 429,
+            retryable: true,
+            hasAccelerate,
+            ...cleanupExtra,
+          },
+          ossRetryAfter ? { 'retry-after': ossRetryAfter } : undefined,
+        );
+      }
+      if (putRes.status === 413) {
+        return jsonResponse(413, {
+          code: 'MEDIA_TOO_LARGE',
+          error: 'Attachment exceeds upload size limit',
+          upstreamStatus: 413,
+          retryable: false,
+          hasAccelerate,
+          ...cleanupExtra,
+        });
+      }
+      if (putRes.status >= 500) {
+        const ossRetryAfter = putRes.status === 503 ? putRes.headers.get('retry-after') : null;
+        return jsonResponse(
+          502,
+          {
+            code: 'OSS_PUT_UPSTREAM_ERROR',
+            error: `Attachment upload failed (HTTP ${putRes.status})`,
+            upstreamStatus: putRes.status,
+            retryable: true,
+            hasAccelerate,
+            ...cleanupExtra,
+          },
+          ossRetryAfter ? { 'retry-after': ossRetryAfter } : undefined,
+        );
+      }
+      return jsonResponse(502, {
+        code: 'OSS_PUT_REJECTED',
+        error: `Attachment upload rejected (HTTP ${putRes.status})`,
+        upstreamStatus: putRes.status,
+        retryable: false,
+        hasAccelerate,
+        ...cleanupExtra,
+      });
+    } catch (err) {
+      if (outgoingBody instanceof ReadableStream && !outgoingBody.locked) {
+        await outgoingBody.cancel().catch(() => undefined);
+      }
+      const cleaned = await cleanupPresignedObject(key);
+      const cleanupExtra = !cleaned ? { cleanupPendingKey: key } : {};
+      if (request.signal?.aborted) {
+        return jsonResponse(408, {
+          code: 'UPLOAD_ABORTED',
+          error: 'Attachment upload aborted',
+          retryable: false,
+          hasAccelerate,
+          ...cleanupExtra,
+        });
+      }
+      const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      return jsonResponse(isTimeout ? 504 : 502, {
+        code: isTimeout ? 'OSS_PUT_TIMEOUT' : 'OSS_PUT_NETWORK_ERROR',
+        error: isTimeout ? 'Attachment upload timed out' : 'Attachment upload failed',
+        retryable: true,
+        hasAccelerate,
+        ...cleanupExtra,
+      });
+    }
   }
 
   const target = parseProxyTarget(url.pathname);

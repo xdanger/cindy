@@ -25,6 +25,7 @@ import {
 } from './browserMedia';
 import { createBrowserCoreTransport } from './browserTransport';
 import { BrowserThreadAggregator } from './threads';
+import { diagnosticsReporter } from '../diagnosticsReporter';
 
 // Pass-through by default; a test swaps in an in-memory transport to hand over Agent-Net connections.
 vi.mock('./browserTransport', async (importOriginal) => {
@@ -1042,22 +1043,28 @@ describe('BrowserNaraController device naming & rename', () => {
       ),
     };
     let keySeq = 0;
-    internal.officialFetch = vi.fn(async (_service: string, path: string) => {
-      if (path === '/api/device-link/media/presign-put') {
-        keySeq += 1;
-        return { putUrl: `https://oss.example/put/${keySeq}`, key: `dl/legacy/file-${keySeq}.txt` };
-      }
-      return {};
-    });
-
+    const seenUrls: string[] = [];
+    internal.officialFetch = vi.fn();
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = vi.fn(async () => new Response('', { status: 200 })) as unknown as typeof fetch;
+    vi.stubGlobal('window', { location: { origin: 'https://runcindy.com', protocol: 'https:' } });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      seenUrls.push(url);
+      expect(init?.method).toBe('PUT');
+      expect(init?.credentials).toBe('same-origin');
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toBe('Bearer tok');
+      keySeq += 1;
+      return new Response(JSON.stringify({ key: `dl/legacy/file-${keySeq}.txt` }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
     try {
       const f1 = new File([new Uint8Array([1, 2])], 'a.txt', { type: 'text/plain' });
       const f2 = new File([new Uint8Array([3, 4])], 'b.txt', { type: 'text/plain' });
       const p1 = controller.uploadAttachment('legacy-peer', f1);
       const p2 = controller.uploadAttachment('legacy-peer', f2);
-      // Let both uploads reach directory lookup before resolving the single shared request.
       await Promise.resolve();
       await Promise.resolve();
       resolveDir([]);
@@ -1065,22 +1072,27 @@ describe('BrowserNaraController device naming & rename', () => {
       expect(r1.path).toMatch(/^xdt-oss-attach:\/\/m\//);
       expect(r2.path).toMatch(/^xdt-oss-attach:\/\/m\//);
 
-      // Follow-up upload within the same batch reuses the fresh discovery result without another /directory call.
       const f3 = new File([new Uint8Array([5, 6])], 'c.txt', { type: 'text/plain' });
       const r3 = await controller.uploadAttachment('legacy-peer', f3);
       expect(r3.path).toMatch(/^xdt-oss-attach:\/\/m\//);
       expect(internal.agentNetApi.directory).toHaveBeenCalledTimes(1);
+      expect(seenUrls).toEqual([
+        'https://runcindy.com/proxy/cn/device-link/media-upload?ext=txt',
+        'https://runcindy.com/proxy/cn/device-link/media-upload?ext=txt',
+        'https://runcindy.com/proxy/cn/device-link/media-upload?ext=txt',
+      ]);
+      expect(internal.officialFetch).not.toHaveBeenCalledWith(
+        'device-link',
+        '/api/device-link/media/presign-put',
+        expect.anything(),
+      );
     } finally {
       globalThis.fetch = originalFetch;
+      vi.unstubAllGlobals();
     }
   });
 
-  // Basis: Aborting a legacy OSS upload after presign-put must attempt best-effort DELETE cleanup
-  // under the initiating session while rethrowing the original abort error.
-  // Coverage gap: prior tests did not cover cancellation cleanup for legacy presign-put uploads.
-  // Minimal failing input: caller aborts while PUT fetch is pending.
-  // Tier: unit
-  it('cleans up presigned legacy OSS object on upload cancellation and preserves the abort error', async () => {
+  it('aborts in-flight proxied legacy upload cleanly, cleans up late-completed keys, and skips failure diagnostics on cancel', async () => {
     const { controller } = makeControllerHarness();
     const internal = controller as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
@@ -1092,17 +1104,16 @@ describe('BrowserNaraController device naming & rename', () => {
     internal.agentNetIdentity = null;
     internal.agentNetSocket = null;
     internal.officialFetch = vi.fn(async (_service: string, path: string, opts?: { method?: string }) => {
-      if (path === '/api/device-link/media/presign-put') {
-        return { putUrl: 'https://oss.example/put/cancel-me', key: 'dl/legacy/cancel-me.txt' };
-      }
       if (path === '/api/device-link/media' && opts?.method === 'DELETE') {
         return { deleted: true };
       }
       return {};
     });
 
+    const recordSpy = vi.spyOn(diagnosticsReporter, 'record');
     const ac = new AbortController();
     const originalFetch = globalThis.fetch;
+    vi.stubGlobal('window', { location: { origin: 'https://runcindy.com', protocol: 'https:' } });
     globalThis.fetch = vi.fn(
       (_url: string, init?: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
@@ -1115,22 +1126,400 @@ describe('BrowserNaraController device naming & rename', () => {
     try {
       const file = new File([new Uint8Array([9, 8, 7])], 'cancel.txt', { type: 'text/plain' });
       const uploadPromise = controller.uploadAttachment('legacy-peer', file, { signal: ac.signal });
-      // Wait until PUT fetch has been invoked, then cancel.
       await vi.waitFor(() => {
         expect(globalThis.fetch).toHaveBeenCalledTimes(1);
       });
       ac.abort();
       await expect(uploadPromise).rejects.toMatchObject({ name: 'AbortError' });
+      expect(recordSpy).not.toHaveBeenCalled();
+
+      const lateAc = new AbortController();
+      globalThis.fetch = vi.fn(async () => {
+        lateAc.abort();
+        return new Response(JSON.stringify({ key: 'dl/legacy/late-cancel.txt' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as unknown as typeof fetch;
+      await expect(
+        controller.uploadAttachment('legacy-peer', file, { signal: lateAc.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
       expect(internal.officialFetch).toHaveBeenCalledWith(
         'device-link',
         '/api/device-link/media',
         expect.objectContaining({
           method: 'DELETE',
-          body: { key: 'dl/legacy/cancel-me.txt' },
+          body: { key: 'dl/legacy/late-cancel.txt' },
+        }),
+      );
+      expect(recordSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = originalFetch;
+      vi.unstubAllGlobals();
+      recordSpy.mockRestore();
+    }
+  });
+
+  it('refreshes tokens on 401, retries via accelerate route on transient proxy errors, and records redacted diagnostics on failure', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      auth: { getAccessToken: ReturnType<typeof vi.fn>; refreshAccessToken: ReturnType<typeof vi.fn> };
+      agentNetApi: null;
+      agentNetIdentity: null;
+      agentNetSocket: null;
+    };
+    internal.agentNetApi = null;
+    internal.agentNetIdentity = null;
+    internal.agentNetSocket = null;
+    internal.auth.getAccessToken.mockResolvedValue('tok-old');
+    internal.auth.refreshAccessToken.mockResolvedValue('tok-fresh');
+
+    const recordSpy = vi.spyOn(diagnosticsReporter, 'record');
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal('window', { location: { origin: 'https://runcindy.com', protocol: 'https:' } });
+    const seen: Array<{ url: string; auth: string | null }> = [];
+    let step = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      seen.push({ url: String(input), auth: headers.get('authorization') });
+      step += 1;
+      if (step === 1) {
+        return new Response(JSON.stringify({ error: 'Expired' }), { status: 401 });
+      }
+      if (step === 2) {
+        return new Response(
+          JSON.stringify({
+            code: 'OSS_PUT_UPSTREAM_ERROR',
+            error: 'Attachment upload failed (HTTP 503)',
+            upstreamStatus: 503,
+            retryable: true,
+            hasAccelerate: true,
+          }),
+          { status: 502, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (step === 3) {
+        return new Response(JSON.stringify({ key: 'dl/legacy/recovered.las' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          code: 'OSS_PUT_REJECTED',
+          error: 'Attachment upload rejected (HTTP 403)',
+          upstreamStatus: 403,
+          retryable: false,
+          hasAccelerate: true,
+        }),
+        { status: 502, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    try {
+      const lasFile = new File([new Uint8Array([1, 2, 3, 4])], 'secret-site.las', {
+        type: 'application/octet-stream',
+      });
+      const uploaded = await controller.uploadAttachment('legacy-peer', lasFile);
+      expect(uploaded.id).toBe('nara-upload:dl/legacy/recovered.las');
+      expect(uploaded.path).toMatch(/^xdt-oss-attach:\/\/m\//);
+      expect(seen).toEqual([
+        { url: 'https://runcindy.com/proxy/cn/device-link/media-upload?ext=las', auth: 'Bearer tok-old' },
+        { url: 'https://runcindy.com/proxy/cn/device-link/media-upload?ext=las', auth: 'Bearer tok-fresh' },
+        {
+          url: 'https://runcindy.com/proxy/cn/device-link/media-upload?ext=las&route=accelerate',
+          auth: 'Bearer tok-fresh',
+        },
+      ]);
+      expect(recordSpy).not.toHaveBeenCalled();
+
+      await expect(controller.uploadAttachment('legacy-peer', lasFile)).rejects.toMatchObject({
+        code: 'OSS_PUT_REJECTED',
+        status: 502,
+      });
+      expect(seen).toHaveLength(4);
+      expect(recordSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: 'error',
+          category: 'media-error',
+          code: 'UPLOAD_STORAGE_REJECTED',
+          message: 'Attachment upload failed (UPLOAD_STORAGE_REJECTED)',
+          runnerId: 'legacy-peer',
+          meta: expect.objectContaining({
+            transport: 'legacy-oss',
+            stage: 'legacy-oss',
+            status: 502,
+            upstreamStatus: 403,
+            errorCode: 'OSS_PUT_REJECTED',
+            sizeBucket: '<1MB',
+          }),
+        }),
+      );
+      const recordedArg = JSON.stringify(recordSpy.mock.calls[0]?.[0] ?? {});
+      expect(recordedArg).not.toContain('secret-site.las');
+    } finally {
+      globalThis.fetch = originalFetch;
+      vi.unstubAllGlobals();
+      recordSpy.mockRestore();
+    }
+  });
+
+  it('uses direct presigned PUT above 95 MiB, never replays lost proxy responses, honors Retry-After, and guards cross-session diagnostics', async () => {
+    const { controller } = makeControllerHarness();
+    const internal = controller as unknown as {
+      auth: {
+        getAccessToken: ReturnType<typeof vi.fn>;
+        refreshAccessToken: ReturnType<typeof vi.fn>;
+        getUserId: ReturnType<typeof vi.fn>;
+      };
+      officialFetch: ReturnType<typeof vi.fn>;
+      agentNetApi: null;
+      agentNetIdentity: null;
+      agentNetSocket: null;
+    };
+    internal.agentNetApi = null;
+    internal.agentNetIdentity = null;
+    internal.agentNetSocket = null;
+
+    const recordSpy = vi.spyOn(diagnosticsReporter, 'record');
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal('window', { location: { origin: 'https://runcindy.com', protocol: 'https:' } });
+
+    try {
+      const directPutUrls: string[] = [];
+      internal.officialFetch = vi.fn(async (_service: string, path: string) => {
+        if (path === '/api/device-link/media/presign-put') {
+          return {
+            putUrl: 'https://cindy-prod-private.oss-cn-shanghai.aliyuncs.com/dl/large.las?sig=1',
+            key: 'dl/legacy/large.las',
+          };
+        }
+        return { deleted: true };
+      });
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        directPutUrls.push(String(input));
+        return new Response('', { status: 200 });
+      }) as unknown as typeof fetch;
+
+      const largeSize = 96 * 1024 * 1024;
+      const largeFile = {
+        name: 'huge.las',
+        type: 'application/octet-stream',
+        size: largeSize,
+        slice: () => ({ arrayBuffer: async () => new ArrayBuffer(0) }),
+      } as unknown as File;
+      const largeUploaded = await controller.uploadAttachment('legacy-peer', largeFile);
+      expect(largeUploaded.id).toBe('nara-upload:dl/legacy/large.las');
+      expect(internal.officialFetch).toHaveBeenCalledWith(
+        'device-link',
+        '/api/device-link/media/presign-put',
+        expect.objectContaining({
+          method: 'POST',
+          body: { size: largeSize, contentType: 'application/octet-stream', ext: 'las' },
+        }),
+      );
+      expect(directPutUrls).toEqual(['https://cindy-prod-private.oss-cn-shanghai.aliyuncs.com/dl/large.las?sig=1']);
+
+      const smallFile = new File([new Uint8Array([1, 2, 3])], 'probe.las', { type: 'application/octet-stream' });
+
+      const lostFetch = vi.fn(async () => {
+        throw new TypeError('Load failed');
+      });
+      globalThis.fetch = lostFetch as unknown as typeof fetch;
+      await expect(controller.uploadAttachment('legacy-peer', smallFile)).rejects.toThrow('Load failed');
+      expect(lostFetch).toHaveBeenCalledTimes(1);
+
+      const longRetryAfterFetch = vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            code: 'OSS_PUT_RATE_LIMITED',
+            error: 'Rate limited',
+            retryable: true,
+          }),
+          { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '60' } },
+        ),
+      );
+      globalThis.fetch = longRetryAfterFetch as unknown as typeof fetch;
+      await expect(controller.uploadAttachment('legacy-peer', smallFile)).rejects.toMatchObject({
+        code: 'OSS_PUT_RATE_LIMITED',
+        status: 429,
+      });
+      expect(longRetryAfterFetch).toHaveBeenCalledTimes(1);
+
+      let shortRetryAttempt = 0;
+      const shortRetryFetch = vi.fn(async () => {
+        shortRetryAttempt += 1;
+        if (shortRetryAttempt === 1) {
+          return new Response(
+            JSON.stringify({
+              code: 'OSS_PUT_RATE_LIMITED',
+              error: 'Try again',
+              retryable: true,
+              hasAccelerate: true,
+            }),
+            { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '0' } },
+          );
+        }
+        return new Response(JSON.stringify({ key: 'dl/legacy/after-retry-after.las' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+      globalThis.fetch = shortRetryFetch as unknown as typeof fetch;
+      const retryAfterUploaded = await controller.uploadAttachment('legacy-peer', smallFile);
+      expect(retryAfterUploaded.id).toBe('nara-upload:dl/legacy/after-retry-after.las');
+      expect(shortRetryFetch).toHaveBeenCalledTimes(2);
+
+      recordSpy.mockClear();
+      globalThis.fetch = vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            code: 'LEAKED_SECRET_IDENTIFIER_42',
+            error: 'Server rejected',
+            retryable: false,
+          }),
+          { status: 400, headers: { 'content-type': 'application/json' } },
+        ),
+      ) as unknown as typeof fetch;
+      await expect(controller.uploadAttachment('legacy-peer', smallFile)).rejects.toMatchObject({
+        code: 'LEAKED_SECRET_IDENTIFIER_42',
+      });
+      expect(recordSpy).toHaveBeenCalledTimes(1);
+      const sanitizedMeta = (recordSpy.mock.calls[0]?.[0] as { meta?: Record<string, unknown> })?.meta;
+      expect(sanitizedMeta?.errorCode).toBeUndefined();
+      expect(JSON.stringify(recordSpy.mock.calls[0]?.[0])).not.toContain('LEAKED_SECRET_IDENTIFIER_42');
+
+      recordSpy.mockClear();
+      let currentUser = 'user-a';
+      const userIdSpy = vi.spyOn(internal.auth, 'getUserId').mockImplementation(() => currentUser);
+      globalThis.fetch = vi.fn(async () => {
+        currentUser = 'user-b';
+        return new Response(JSON.stringify({ code: 'OSS_PUT_REJECTED', retryable: false }), {
+          status: 502,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as unknown as typeof fetch;
+      await expect(controller.uploadAttachment('legacy-peer', smallFile)).rejects.toMatchObject({
+        code: 'SESSION_CHANGED',
+      });
+      expect(recordSpy).not.toHaveBeenCalled();
+      userIdSpy.mockRestore();
+
+      internal.officialFetch.mockClear();
+      globalThis.fetch = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'x-nara-media-key': 'dl/legacy/header-recovered.las' }),
+        text: async () => {
+          throw new TypeError('body truncated');
+        },
+      })) as unknown as typeof fetch;
+      const recoveredViaHeader = await controller.uploadAttachment('legacy-peer', smallFile);
+      expect(recoveredViaHeader.id).toBe('nara-upload:dl/legacy/header-recovered.las');
+
+      internal.officialFetch.mockClear();
+      const bodyAbortAc = new AbortController();
+      globalThis.fetch = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'x-nara-media-key': 'dl/legacy/body-aborted.las' }),
+        text: async () => {
+          bodyAbortAc.abort();
+          throw new DOMException('Aborted', 'AbortError');
+        },
+      })) as unknown as typeof fetch;
+      await expect(
+        controller.uploadAttachment('legacy-peer', smallFile, { signal: bodyAbortAc.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(internal.officialFetch).toHaveBeenCalledWith(
+        'device-link',
+        '/api/device-link/media',
+        expect.objectContaining({
+          method: 'DELETE',
+          body: { key: 'dl/legacy/body-aborted.las' },
+        }),
+      );
+
+      internal.officialFetch.mockClear();
+      globalThis.fetch = vi.fn(async () =>
+        new Response(JSON.stringify({ key: 'dl/legacy/progress-throw.las' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ) as unknown as typeof fetch;
+      await expect(
+        controller.uploadAttachment('legacy-peer', smallFile, {
+          onProgress: () => {
+            throw new Error('progress listener failed');
+          },
+        }),
+      ).rejects.toThrow('progress listener failed');
+      expect(internal.officialFetch).toHaveBeenCalledWith(
+        'device-link',
+        '/api/device-link/media',
+        expect.objectContaining({
+          method: 'DELETE',
+          body: { key: 'dl/legacy/progress-throw.las' },
+        }),
+      );
+
+      internal.officialFetch.mockClear();
+      let cleanupAttempt = 0;
+      globalThis.fetch = vi.fn(async () => {
+        cleanupAttempt += 1;
+        if (cleanupAttempt === 1) {
+          return new Response(
+            JSON.stringify({
+              code: 'OSS_PUT_UPSTREAM_ERROR',
+              error: 'Attachment upload failed (HTTP 503)',
+              upstreamStatus: 503,
+              retryable: true,
+              cleanupPendingKey: 'dl/legacy/uncleaned-401.las',
+            }),
+            { status: 502, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ key: 'dl/legacy/after-client-cleanup.las' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as unknown as typeof fetch;
+      const cleanedAndRecovered = await controller.uploadAttachment('legacy-peer', smallFile);
+      expect(cleanedAndRecovered.id).toBe('nara-upload:dl/legacy/after-client-cleanup.las');
+      expect(internal.officialFetch).toHaveBeenCalledWith(
+        'device-link',
+        '/api/device-link/media',
+        expect.objectContaining({
+          method: 'DELETE',
+          body: { key: 'dl/legacy/uncleaned-401.las' },
+        }),
+      );
+
+      recordSpy.mockClear();
+      internal.officialFetch = vi.fn(async (_service: string, path: string) => {
+        if (path === '/api/device-link/media/presign-put') {
+          return {
+            putUrl: 'https://cindy-prod-private.oss-cn-shanghai.aliyuncs.com/dl/large-403.las?sig=1',
+            key: 'dl/legacy/large-403.las',
+          };
+        }
+        return { deleted: true };
+      });
+      globalThis.fetch = vi.fn(async () => new Response('<Error>Denied</Error>', { status: 403 })) as unknown as typeof fetch;
+      await expect(controller.uploadAttachment('legacy-peer', largeFile)).rejects.toMatchObject({
+        code: 'OSS_PUT_REJECTED',
+        status: 403,
+      });
+      expect(recordSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          category: 'media-error',
+          code: 'UPLOAD_STORAGE_REJECTED',
         }),
       );
     } finally {
       globalThis.fetch = originalFetch;
+      vi.unstubAllGlobals();
+      recordSpy.mockRestore();
     }
   });
 
