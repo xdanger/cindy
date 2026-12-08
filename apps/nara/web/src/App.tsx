@@ -8570,6 +8570,10 @@ export function App() {
         renamingThreadId={renamingThreadId}
         onArchiveToggleThread={(thread) => void handleQuickArchiveToggle(thread)}
         isThreadPendingCreation={(threadId) => Boolean(pendingCreationsById[threadId])}
+        rememberedTabId={(thread) => {
+          const tabId = resolveActiveThreadTabId(getThreadTabsState(threadTabsByThread, thread.id));
+          return tabId === THREAD_CHAT_TAB_ID ? undefined : tabId;
+        }}
         onToggleSidebar={() => setSidebarOpen(false)}
         onToggleSearch={() =>
           setSearchOpen((v) => {
