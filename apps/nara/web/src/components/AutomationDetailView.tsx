@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowUpRight,
   CheckCircle2,
+  ChevronRight,
   Clock,
   FolderClosed,
   Loader2,
@@ -20,6 +21,7 @@ import {
   formatScheduleCadence,
   formatScheduleRunDuration,
 } from '../schedules';
+import { describeScheduleRunFailure, latestUnrecoveredFailedRun } from '../scheduleFailureReason';
 import { MarkdownProse } from './MarkdownProse';
 
 interface ScopedRunsState {
@@ -216,6 +218,10 @@ export function AutomationDetailView({
       : null;
 
   const canControl = schedule.executorOnline && busyAction === null;
+  const latestRun = latestUnrecoveredFailedRun(runs);
+  const latestFailure = latestRun
+    ? describeScheduleRunFailure(latestRun, t, locale) ?? latestRun.errorMsg
+    : null;
   const isToggleable = schedule.status !== 'expired';
   const displayedRecent =
     runs.length > 0
@@ -502,6 +508,12 @@ export function AutomationDetailView({
             </div>
           )}
 
+          {latestFailure && (
+            <div className="nara-msg-error" role="status" title={latestRun?.errorMsg ?? undefined}>
+              {latestFailure}
+            </div>
+          )}
+
           {/* Amp-style visual metadata cards */}
           <section className="nara-auto-summary-grid" aria-label={t('automations.field.schedule')}>
             <div className="nara-auto-metric-card">
@@ -622,7 +634,8 @@ export function AutomationDetailView({
                       ? formatScheduleRunDuration(run.firedAt, run.finishedAt, undefined, locale)
                       : null;
                   const statusLabel = t(`automations.runs.status.${run.status}`);
-                  const preview = run.errorMsg ?? run.resultText;
+                  const failureReason = describeScheduleRunFailure(run, t, locale);
+                  const preview = failureReason ?? run.errorMsg ?? run.resultText;
                   const targetThreadId = run.threadId ?? schedule.targetThreadId;
 
                   return (
@@ -659,10 +672,20 @@ export function AutomationDetailView({
                             {rel ?? abs ?? '—'}
                           </span>
                         </div>
-                        {preview && (
-                          <div className={`nara-auto-run-preview ${run.errorMsg ? 'is-error' : ''}`}>
-                            {preview}
-                          </div>
+                        {failureReason && run.errorMsg ? (
+                          <details className="nara-auto-run-failure">
+                            <summary className="nara-auto-run-preview is-error">
+                              <ChevronRight size={12} className="nara-auto-run-failure-chevron" aria-hidden="true" />
+                              {failureReason}
+                            </summary>
+                            <div className="nara-auto-run-failure-detail mono">{run.errorMsg}</div>
+                          </details>
+                        ) : (
+                          preview && (
+                            <div className={`nara-auto-run-preview ${failureReason || run.errorMsg ? 'is-error' : ''}`}>
+                              {preview}
+                            </div>
+                          )
                         )}
                       </div>
 

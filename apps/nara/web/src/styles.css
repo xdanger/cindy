@@ -18091,6 +18091,47 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   color: var(--nara-red);
 }
 
+.nara-auto-run-failure > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.nara-auto-run-failure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.nara-auto-run-failure[open] > summary {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
+.nara-auto-run-failure-chevron {
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: -1px;
+  transition: transform 160ms ease;
+}
+
+.nara-auto-run-failure[open] .nara-auto-run-failure-chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-auto-run-failure-chevron {
+    transition: none;
+  }
+}
+
+.nara-auto-run-failure-detail {
+  margin-top: 4px;
+  font-size: 0.71875rem;
+  line-height: 1.45;
+  color: var(--nara-fg-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .nara-auto-run-open {
   flex-shrink: 0;
   margin-top: -2px;

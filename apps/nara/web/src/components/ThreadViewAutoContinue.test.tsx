@@ -20,6 +20,7 @@ vi.hoisted(() => {
 
 import { api } from '../api';
 import { I18nProvider } from '../i18n';
+import { en } from '../i18n/en';
 import type { StreamingState, ThreadInputProjection, UnifiedThread } from '../types';
 import { ThreadView } from './ThreadView';
 
@@ -248,4 +249,30 @@ describe('ThreadView auto-continue wait', () => {
     expect(bar.textContent).toContain('ECONNRESET');
     expect(container.querySelector('button[aria-label="Cancel auto-continue"]')).toBeNull();
   });
+
+  it('localizes the buddy-model refusal in the plain error bar', () => {
+    renderView({ ...base, error: '[IPC_ERROR] [PRECONDITION_FAILED] 请先选择已开启的伙伴模型' });
+    const bar = errorBar();
+    expect(bar.getAttribute('role')).toBe('alert');
+    expect(bar.textContent).toContain(en['thread.companionModelRequired']);
+    expect(bar.textContent).not.toContain('PRECONDITION_FAILED');
+  });
+
+  it('lets an active wait take over a buddy-model refusal and reveals only localized detail', () => {
+    renderView({
+      ...base,
+      error: '[PRECONDITION_FAILED] 请先选择已开启的伙伴模型',
+      networkRecoveryWait: { expiresAt: Date.now() + 60_000, reason: 'network' },
+    });
+    const bar = errorBar();
+    expect(bar.getAttribute('role')).toBe('status');
+    expect(bar.textContent).toContain('Continues automatically when network returns');
+    expect(bar.querySelector('button[aria-label="Select a model and provider"]')).toBeNull();
+    act(() => {
+      container.querySelector<HTMLButtonElement>('.nara-auto-continue-toggle')!.click();
+    });
+    expect(errorBar().textContent).toContain(en['thread.companionModelRequired']);
+    expect(errorBar().textContent).not.toContain('伙伴模型');
+  });
 });
+
