@@ -282,7 +282,7 @@ describe('modelNameCache', () => {
         { agentKind: 'acp', model: 'default', providerId: 'acp-plugin:antigravity:agy' },
         { executorId: 'dev-1', storage, now },
       ),
-    ).toEqual({ displayName: 'Antigravity Auto', iconKind: 'antigravity' });
+    ).toEqual({ displayName: 'Antigravity Auto', iconKind: 'gemini' });
     expect(
       resolveCachedModelDisplay(
         'cn:user-1',

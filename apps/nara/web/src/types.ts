@@ -526,6 +526,7 @@ export interface NaraPluginEngine {
   ghostId?: string;
   providerId: string;
   name: string;
+  harnessBrand?: 'antigravity';
   description?: string;
   iconDataUrl?: string;
   availability: { state: 'available' | 'unavailable' | 'unknown'; message?: string };

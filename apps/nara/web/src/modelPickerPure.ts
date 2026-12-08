@@ -9,7 +9,11 @@
  * file may only use type imports and catalog-free subpaths (`/remote-models`); the Thin Shell
  * build fails when a catalog module is bundled (`naraShellCatalogGuardPlugin`).
  */
-import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityEngine } from '@cindy/maker-shared/branding';
+import {
+  isAntigravityEngine,
+  normalizeAntigravityProviderName,
+  pluginEngineProviderIconDataUrl,
+} from '@cindy/maker-shared/branding';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { remoteInvocationModels } from '@cindy/model-providers/remote-models';
 import { translateRuntime } from './i18n/runtimeBridge';
@@ -84,6 +88,7 @@ export interface ModelPickerItem {
   offline?: true;
   /** Provider or plugin name shown in metadata / Other Models grouping. */
   sourceTag?: string;
+  harnessBrand?: 'antigravity';
 }
 
 export interface ModelPickerCatalog {
@@ -227,11 +232,21 @@ export function normalizePluginEngines(raw: unknown): NaraPluginEngine[] {
         : permissionModes[0]!.id;
 
     const ghostId = typeof item.ghostId === 'string' ? item.ghostId : undefined;
-    const iconDataUrl = isAntigravityEngine({ ghostId, providerId, name })
-      ? ANTIGRAVITY_MARK_DATA_URL
-      : typeof item.iconDataUrl === 'string' && item.iconDataUrl.startsWith('data:image/')
-        ? item.iconDataUrl
-        : undefined;
+    const isAntigravity = isAntigravityEngine({
+      ghostId,
+      providerId,
+      name,
+      harnessBrand: item.harnessBrand,
+    });
+    const iconDataUrl = pluginEngineProviderIconDataUrl({
+      ghostId,
+      providerId,
+      name,
+      harnessBrand: item.harnessBrand,
+      ...(typeof item.iconDataUrl === 'string' && item.iconDataUrl.startsWith('data:image/')
+        ? { iconDataUrl: item.iconDataUrl }
+        : {}),
+    });
     const description = trimmedText(item.description, 200);
     const remoteUseObj =
       item.remoteUse && typeof item.remoteUse === 'object' && !Array.isArray(item.remoteUse)
@@ -283,7 +298,8 @@ export function normalizePluginEngines(raw: unknown): NaraPluginEngine[] {
       key: providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length),
       ...(ghostId ? { ghostId } : {}),
       providerId,
-      name,
+      name: isAntigravity ? normalizeAntigravityProviderName(name) : name,
+      ...(isAntigravity ? { harnessBrand: 'antigravity' as const } : {}),
       ...(description ? { description } : {}),
       ...(iconDataUrl ? { iconDataUrl } : {}),
       availability: { state, ...(message ? { message } : {}) },

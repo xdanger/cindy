@@ -879,19 +879,14 @@ function collectEntriesFromProviders(rawProviders: unknown, out: ExtractedModelE
 function collectEntriesFromPluginEngines(rawEngines: unknown, out: ExtractedModelEntry[]): void {
   const engines = normalizePluginEngines(rawEngines);
   for (const engine of engines) {
-    const isAg = isAntigravityEngine({
-      ghostId: engine.ghostId,
-      providerId: engine.providerId,
-      name: engine.name,
-    });
+    const isAg = isAntigravityEngine(engine);
     for (const model of pluginEngineModelsOrDefault(engine)) {
       const id = model.id.trim();
       const displayName = sanitizeDisplayName(model.displayName);
       if (!id || !displayName) continue;
-      const iconKind: ModelIconKind = isGeminiModel(model)
-        ? 'gemini'
-        : isAg
-          ? 'antigravity'
+      const iconKind: ModelIconKind =
+        isGeminiModel(model) || isAg
+          ? 'gemini'
           : inferModelIconKind(id, displayName, engine.providerId);
       out.push({
         providerId: engine.providerId,

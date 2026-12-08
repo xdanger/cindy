@@ -14,6 +14,7 @@
  * - tier：unit（纯函数，零网络/DOM 依赖，单文件耗时 < 10ms）。
  */
 import { describe, expect, it } from 'vitest';
+import { ANTIGRAVITY_MARK_DATA_URL, GOOGLE_GEMINI_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import {
   buildModelPickerCatalog,
   filterCatalogForThread,
@@ -1531,5 +1532,86 @@ describe('pure host-routed plugin Harnesses', () => {
     expect(
       formatFallbackModelDisplay(runningRoute, { displayName: 'Grok Harness', iconKind: 'other' }),
     ).toEqual({ displayName: 'Grok Harness', iconKind: 'other' });
+  });
+});
+
+describe('Antigravity provider versus Harness identity', () => {
+  const legacyAntigravity = {
+    key: 'legacy-agy:cli',
+    providerId: 'acp-plugin:legacy-agy:cli',
+    name: 'Antigravity',
+    iconDataUrl: ANTIGRAVITY_MARK_DATA_URL,
+    availability: { state: 'available' },
+    models: [
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] },
+      { id: 'agy-claude-sonnet', displayName: 'Claude via Antigravity', efforts: [] },
+    ],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask',
+  };
+
+  it('names the provider Google Gemini with the Gemini mark across cache round trips', () => {
+    const [engine] = normalizePluginEngines([legacyAntigravity]);
+    expect(engine).toMatchObject({
+      name: 'Google Gemini',
+      harnessBrand: 'antigravity',
+      iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL,
+    });
+    const [roundTripped] = normalizePluginEngines([engine]);
+    expect(roundTripped).toMatchObject({ name: 'Google Gemini', harnessBrand: 'antigravity' });
+
+    const [fromNewHost] = normalizePluginEngines([
+      {
+        ...legacyAntigravity,
+        name: 'Google Gemini',
+        harnessBrand: 'antigravity',
+        iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL,
+      },
+    ]);
+    expect(fromNewHost).toMatchObject({ name: 'Google Gemini', harnessBrand: 'antigravity' });
+
+    const [renamed] = normalizePluginEngines([{ ...legacyAntigravity, name: 'Work Gemini', harnessBrand: 'antigravity' }]);
+    expect(renamed!.name).toBe('Work Gemini');
+  });
+
+  it('groups models under Google Gemini while the Harness keeps the Antigravity name', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        favorites: [],
+        pluginEngines: [legacyAntigravity] as unknown as RunnerMetaResponse['pluginEngines'],
+      }),
+    );
+    const neon = catalog.primaryItems.find((item) => item.modelId === 'gemini-4-neon');
+    expect(neon).toMatchObject({
+      section: 'antigravity',
+      providerName: 'Google Gemini',
+      iconKind: 'gemini',
+      harnessBrand: 'antigravity',
+    });
+    expect(neon!.harnesses[0]!.label).toBe('Antigravity');
+
+    const claude = catalog.otherItems.find((item) => item.modelId === 'agy-claude-sonnet');
+    expect(claude).toMatchObject({ providerName: 'Google Gemini', iconKind: 'gemini' });
+    expect(claude!.harnesses[0]!.label).toBe('Antigravity');
+  });
+
+  it('finds Antigravity-served models by their Harness name and upgrades cached Antigravity marks', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        favorites: [],
+        pluginEngines: [legacyAntigravity] as unknown as RunnerMetaResponse['pluginEngines'],
+      }),
+    );
+    expect(filterModelItems(catalog.allItems, 'antigravity').map((item) => item.modelId).sort()).toEqual([
+      'agy-claude-sonnet',
+      'gemini-4-neon',
+    ]);
+    expect(filterModelItems(catalog.allItems, 'codex').some((item) => item.kind === 'builtin')).toBe(false);
+    expect(
+      formatFallbackModelDisplay(
+        { agentKind: 'acp', model: 'default', providerId: 'acp-plugin:legacy-agy:cli' },
+        { displayName: 'Antigravity Auto', iconKind: 'antigravity' },
+      ),
+    ).toEqual({ displayName: 'Antigravity Auto', iconKind: 'gemini' });
   });
 });

@@ -18,7 +18,7 @@ import {
   pluginQuotaWindowKind,
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
-import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { isAntigravityProviderId, normalizeAntigravityProviderName } from '@cindy/maker-shared/branding';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
 import type { XaiSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
@@ -666,7 +666,9 @@ function pluginCore(engine: UsagePluginEngine, usage: unknown, nowMs: number): A
     family: 'plugin',
     providerId: engine.providerId,
     // The product, like Claude and Codex cards; the provider is named after the models it serves.
-    brand: isAntigravityProviderId(engine.providerId) ? 'Antigravity' : engine.name,
+    brand: isAntigravityProviderId(engine.providerId)
+      ? normalizeAntigravityProviderName(engine.name)
+      : engine.name,
     label: null,
     identity: null,
     plan: null,

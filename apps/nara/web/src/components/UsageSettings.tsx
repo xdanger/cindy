@@ -148,7 +148,7 @@ function formatDay(isoDay: string, locale: SupportedLocale): string {
 function FamilyLogo({ family, brand, providerId }: { family: UsageFamily; brand: string; providerId: string }) {
   if (family === 'claude') return <ModelBrandIcon kind="anthropic" size={15} />;
   if (family === 'codex') return <ModelBrandIcon kind="openai" size={15} />;
-  if (family === 'plugin' && isAntigravityProviderId(providerId)) return <ModelBrandIcon kind="antigravity" size={15} />;
+  if (family === 'plugin' && isAntigravityProviderId(providerId)) return <ModelBrandIcon kind="gemini" size={15} />;
   return <span className="nara-usage-monogram">{[...brand.trim()][0]?.toUpperCase() ?? '?'}</span>;
 }
 
