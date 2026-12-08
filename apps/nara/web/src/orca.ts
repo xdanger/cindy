@@ -5,7 +5,7 @@
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from './net/threads';
 import type { RunnerDevice, UnifiedThread } from './types';
-import type { TranscriptMessageSender } from './messageSender';
+import type { MessageSender } from '@cindy/maker-shared/message-sender';
 
 export { parseOrcaRemoteLead };
 
@@ -454,11 +454,12 @@ export function saveCollapsedOrcaLeads(leadThreadIds: ReadonlySet<string>): void
  */
 export function resolveMessageSenderTarget(
   thread: Pick<UnifiedThread, 'executorId'>,
-  sender: TranscriptMessageSender,
+  sender: MessageSender,
   workers: readonly OrcaTeamWorker[],
-): { threadId: string; worker?: OrcaTeamWorker } | null {
+): { threadId: string; worker?: OrcaTeamWorker; hash?: string } | null {
   if (sender.kind === 'workers' || !sender.sessionId) return null;
   const { sessionId, deviceId } = sender;
+  const hash = messageSenderAnchor(sender);
   const worker =
     sender.kind === 'worker'
       ? workers.find((w) =>
@@ -467,8 +468,18 @@ export function resolveMessageSenderTarget(
             : w.sessionId === sessionId,
         )
       : undefined;
-  if (worker) return { threadId: resolveWorkerThreadKey(thread.executorId, worker), worker };
-  return { threadId: makeThreadKey(deviceId ?? thread.executorId, sessionId) };
+  const anchor = hash ? { hash } : {};
+  if (worker) return { threadId: resolveWorkerThreadKey(thread.executorId, worker), worker, ...anchor };
+  return { threadId: makeThreadKey(deviceId ?? thread.executorId, sessionId), ...anchor };
+}
+
+export function messageSenderAnchor(sender: MessageSender): string | undefined {
+  if (sender.kind === 'workers' || !sender.messageClientId) return undefined;
+  try {
+    return `#msg=${encodeURIComponent(sender.messageClientId)}`;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Where the files and images a thread's messages name are read. */

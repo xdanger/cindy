@@ -6,10 +6,11 @@ import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import {
   formatOrcaWorkerPillLabel,
   getOrcaWorkerRouteIds,
+  messageSenderAnchor,
   resolveMessageSenderHome,
   resolveMessageSenderTarget,
 } from '../orca';
-import type { TranscriptMessageSender } from '../messageSender';
+import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import { THREAD_CHAT_TAB_ID } from '../threadTabs';
 import type { StatusTab, ThreadUrlAnchorContext } from '../router';
 import type { RunnerDevice, UnifiedThread } from '../types';
@@ -176,8 +177,8 @@ export function OrcaWorkerPane({
     closeTab: string;
   };
   leadingControl?: ReactNode;
-  onBackToLead: () => void;
-  onOpenMessageSender?: (thread: UnifiedThread, sender: TranscriptMessageSender) => void;
+  onBackToLead: (hash?: string) => void;
+  onOpenMessageSender?: (thread: UnifiedThread, sender: MessageSender) => void;
   onOpenEditWorker: (worker: OrcaTeamWorker) => void;
   onArchiveWorker: (leadThreadId: string, worker: OrcaTeamWorker) => Promise<void>;
   onOpenDeviceStatus?: (tab: StatusTab) => void;
@@ -237,7 +238,7 @@ export function OrcaWorkerPane({
       <button
         type="button"
         className="nara-orca-crumb"
-        onClick={onBackToLead}
+        onClick={() => onBackToLead()}
         title={leadTitle}
         aria-label={leadTitle}
       >
@@ -343,7 +344,7 @@ export function OrcaWorkerPane({
           onResolveInteraction={workerSession.onResolveInteraction}
           // The Lead is the conversation this one is shown in place of.
           onOpenMessageSender={(thread, sender) =>
-            sender.kind === 'lead' ? onBackToLead() : onOpenMessageSender?.(thread, sender)
+            sender.kind === 'lead' ? onBackToLead(messageSenderAnchor(sender)) : onOpenMessageSender?.(thread, sender)
           }
           // Files the Lead names live on the Lead's device, which a Worker's may not be.
           resolveMessageSenderHome={(thread, sender) =>

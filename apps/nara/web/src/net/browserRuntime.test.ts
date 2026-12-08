@@ -3984,7 +3984,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           args: [
             {
               method: 'get_pr_details',
-              args: { pr: { repo: 'acme/app', number: 7 }, kind, limit: 100, freshness: 'refresh' },
+              args: { pr: { repo: 'acme/app', number: 7 }, kind, limit: 100, view: 'panel', freshness: 'refresh' },
             },
           ],
         })),
@@ -3996,6 +3996,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         pr: { repo: 'acme/app', number: 7 },
         kind: 'reviews',
         limit: 100,
+        view: 'panel',
       });
 
       // More reviews than one answer holds: the rest is asked for by cursor, and a later verdict
@@ -4013,8 +4014,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
         reviewers: [{ login: 'mia', verdict: 'changesRequested' }],
       });
       expect(invokeCalls.map((call) => (call.args[0] as { args: object }).args)).toEqual([
-        { pr: { repo: 'acme/app', number: 7 }, kind: 'reviews', limit: 100, freshness: 'refresh' },
-        { pr: { repo: 'acme/app', number: 7 }, kind: 'reviews', limit: 100, after: 'c1' },
+        { pr: { repo: 'acme/app', number: 7 }, kind: 'reviews', limit: 100, view: 'panel', freshness: 'refresh' },
+        { pr: { repo: 'acme/app', number: 7 }, kind: 'reviews', limit: 100, view: 'panel', after: 'c1' },
       ]);
 
       // Checks the computer read of a newer commit than the card shows are not this commit's.
@@ -4025,6 +4026,24 @@ describe('BrowserNaraRuntime & review regressions', () => {
       });
       expect((await rt.getPrDetails('dev-1::s1', ref, ['checks'], false, 'abc')).checks).toBeNull();
       expect((await rt.getPrDetails('dev-1::s1', ref, ['checks'], false, 'newer')).checks).toHaveLength(1);
+
+      const attempt = (databaseId: number, suiteId: number, conclusion: string) => ({
+        __typename: 'CheckRun',
+        id: `run-${databaseId}`,
+        databaseId,
+        name: 'unit',
+        status: 'COMPLETED',
+        conclusion,
+        checkSuite: { databaseId: suiteId, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: 9, name: 'CI' } } },
+      });
+      vi.mocked(rt.controller.invoke).mockResolvedValue({
+        ok: true,
+        head_sha: 'abc',
+        items: [attempt(1, 10, 'FAILURE'), attempt(2, 11, 'SUCCESS')],
+      });
+      expect((await rt.getPrDetails('dev-1::s1', ref, ['checks'], false, 'abc')).checks).toEqual([
+        expect.objectContaining({ id: 'run-2', name: 'CI / unit', state: 'passed' }),
+      ]);
 
       invokeCalls.length = 0;
       vi.mocked(rt.controller.invoke).mockImplementation(async (deviceId, channel, args = []) => {

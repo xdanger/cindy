@@ -9,8 +9,7 @@
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
-import type { PrDetails } from './prDetails';
+import type { PrDetails, PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
 import type { ThreadPrEntry } from './prStatus';
 
 const { getThreadPrStatus, getPrDetails } = vi.hoisted(() => {
@@ -531,6 +530,60 @@ describe('PrStatusPanel details', () => {
     await advance(400);
     expect(getPrDetails).toHaveBeenCalledTimes(2);
     expect(getPrDetails.mock.calls[1]![3]).toBe(false);
+  });
+
+  it('shows only the counts when the checks are more than the panel lists or than the card counts', async () => {
+    render([open({ checks: { total: 301, failed: 0, passed: 300, pending: 1, skipped: 0 } })]);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails.mock.calls[0]![2]).toEqual(['reviews']);
+
+    clearThreadPrStatusCache();
+    getPrDetails.mockResolvedValue({
+      ...details,
+      checks: [...details.checks!, { id: 'c4', name: 'CI / again', state: 'passed' }],
+    });
+    render([open({ headSha: 'def456' })]);
+    pointer(card(), 'pointerout');
+    await advance(200);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails.mock.calls.at(-1)![2]).toEqual(['checks', 'reviews']);
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(0);
+    expect(panel()!.querySelector('.nara-pr-pop-reviewers')!.textContent).toBe('mia');
+  });
+
+  it('drops the checks it held once a same-commit refresh lists more than the card counts', async () => {
+    render([open()]);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+
+    getPrDetails.mockResolvedValue({
+      ...details,
+      checks: [...details.checks!, { id: 'c4', name: 'CI / again', state: 'failed' }],
+    });
+    render([open({ checks: { total: 3, failed: 0, passed: 3, pending: 0, skipped: 0 } })]);
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(2);
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(0);
+    expect(panel()!.querySelector('.nara-pr-pop-reviewers')!.textContent).toBe('mia');
+  });
+
+  it('does not fall back to held checks that outnumber a lower count on the same commit', async () => {
+    render([open()]);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+
+    let answer: (value: PrDetails) => void = () => undefined;
+    getPrDetails.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    render([open({ checks: { total: 2, failed: 0, passed: 2, pending: 0, skipped: 0 } })]);
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(2);
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(0);
+    await act(async () => answer({ ...details, checks: null }));
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(0);
   });
 
   it('asks the computer to look afresh when the status changes under the open panel', async () => {

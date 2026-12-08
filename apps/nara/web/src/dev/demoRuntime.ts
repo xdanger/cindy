@@ -20,7 +20,12 @@ import {
   type OrcaTeamWorker,
 } from '@cindy/maker-shared/orca-team';
 import {
+  EMPTY_PR_DETAILS,
   TASK_TAG_PRESETS,
+  normalizePrDetail,
+  readPrDetailRows,
+  type PrDetailKind,
+  type PrDetails,
   type PrIdentity,
   type SessionDeleteTarget,
   type TaskTag,
@@ -110,13 +115,6 @@ import {
   demoThreadPrEntries,
 } from './demoWorkFold';
 import type { ThreadPrEntry } from '../prStatus';
-import {
-  EMPTY_PR_DETAILS,
-  normalizePrDetail,
-  readPrDetailRows,
-  type PrDetailKind,
-  type PrDetails,
-} from '../prDetails';
 import type { ProviderUsageDeviceRead } from '../net/providerUsageRead';
 import type { UsageOverview } from '../providerUsage';
 
