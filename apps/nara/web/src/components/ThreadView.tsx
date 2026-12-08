@@ -3125,6 +3125,7 @@ export function ThreadView({
     const effectiveMode = isStreaming ? 'enqueue' : 'send';
     const clientId = pendingSendClientIdRef.current ?? randomUuid();
     pendingSendClientIdRef.current = clientId;
+    uncertainUnsentErrorRef.current = null;
     setSending(true);
     sendingRef.current = true;
     setSendError(null);
@@ -3835,6 +3836,7 @@ export function ThreadView({
       return;
     }
     const action = { ...mutation };
+    uncertainUnsentErrorRef.current = null;
     unsentActionsRef.current = { ...unsentActionsRef.current, [targetThreadId]: action };
     setUnsentActions(unsentActionsRef.current);
     setSendError(null);

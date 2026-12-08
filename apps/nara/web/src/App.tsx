@@ -9421,8 +9421,24 @@ export function App() {
               }}
               onMutateUnsentInput={async (mutation) => {
                 const targetId = activeThread.id;
+                const threadAtSend = activeThread;
+                const archiveRevisionAtSend = unarchiveAfterSend.revisionOf(targetId);
+                const scopeAtSend = authScopeKeyRef.current;
+                const sessionGenAtSend = authSessionGenRef.current;
                 const proj = await api.mutateUnsentInput(targetId, mutation);
                 applyInputProjection(targetId, proj);
+                if (
+                  mutation.action === 'retry' &&
+                  proj?.pendingQueue.some((item) => item.clientId === mutation.clientId)
+                ) {
+                  void unarchiveAfterSend.afterSendAccepted(
+                    threadAtSend,
+                    archiveRevisionAtSend,
+                    () =>
+                      authScopeKeyRef.current === scopeAtSend &&
+                      authSessionGenRef.current === sessionGenAtSend,
+                  );
+                }
               }}
               onWithdrawQueuedInput={async (targetId, clientId, opts) => {
                 const res = await api.withdrawQueuedInput(targetId, clientId, opts);
