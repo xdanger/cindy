@@ -490,6 +490,8 @@ export function NewThreadModal({
   const draftExecutorIdRef = useRef<string>('');
   const draftWorkingDirRef = useRef<string | null>(null);
   const draftModelSelectionRef = useRef<ModelSelectionState | null>(null);
+  const chosenModelSelection = (): ModelSelectionState | null =>
+    selectionSourceRef.current === 'explicit' ? modelSelectionRef.current : null;
   const openRef = useRef(open);
   openRef.current = open;
   const accountScopeRef = useRef(accountScope);
@@ -897,7 +899,14 @@ export function NewThreadModal({
         draftModelSelectionRef.current &&
         rejectedItemIds.has(draftModelSelectionRef.current.itemId)
       ) {
-        draftModelSelectionRef.current = nextSelection;
+        draftModelSelectionRef.current = null;
+      }
+      if (
+        desiredSelectionRef.current &&
+        rejectedItemIds.has(desiredSelectionRef.current.itemId)
+      ) {
+        desiredSelectionRef.current = null;
+        selectionSourceRef.current = null;
       }
       if (
         rejectedItemIds.size > 0 &&
@@ -914,7 +923,7 @@ export function NewThreadModal({
         ) {
           newThreadDraftStore.updateDraft(
             accountScope,
-            { modelSelection: nextSelection },
+            { modelSelection: null },
             { immediatePersist: true },
           );
         }
@@ -1088,15 +1097,16 @@ export function NewThreadModal({
           const snapMeta =
             api.getDeviceConfigSnapshot(targetExec)?.meta ??
             api.peekCachedRunnerMeta(targetExec);
-          const threadMatch =
-            snapMeta && !snapMeta.agentsLoadError
-              ? findLastThreadModelSelectionForDir({
-                  threads: threadsRef.current,
-                  executorId: targetExec,
-                  workingDir: resolvedDir,
-                  catalog: buildModelPickerCatalog(snapMeta),
-                })
-              : null;
+          const snapCatalog =
+            snapMeta && !snapMeta.agentsLoadError ? buildModelPickerCatalog(snapMeta) : null;
+          const threadMatch = snapCatalog
+            ? findLastThreadModelSelectionForDir({
+                threads: threadsRef.current,
+                executorId: targetExec,
+                workingDir: resolvedDir,
+                catalog: snapCatalog,
+              })
+            : null;
           if (threadMatch) {
             desiredSelectionRef.current = threadMatch;
             selectionSourceRef.current = 'dir-thread';
@@ -1105,6 +1115,12 @@ export function NewThreadModal({
           } else {
             desiredSelectionRef.current = null;
             selectionSourceRef.current = null;
+            const carried = modelSelectionRef.current;
+            if (carried && snapCatalog && usesUnavailableSourceCopy(carried, snapCatalog)) {
+              const replacement = reconcileModelSelection(null, snapCatalog);
+              modelSelectionRef.current = replacement;
+              setModelSelection(replacement);
+            }
           }
         }
       }
@@ -1317,7 +1333,7 @@ export function NewThreadModal({
           : workingDirRef.current,
         modelSelection: retainOfflineTarget
           ? draftModelSelectionRef.current
-          : modelSelectionRef.current,
+          : chosenModelSelection(),
         permissionMode: retainOfflineTarget
           ? draftPermissionModeRef.current
           : permissionSourceRef.current === 'explicit'
@@ -2757,7 +2773,7 @@ export function NewThreadModal({
                     : workingDirRef.current,
                   modelSelection: retainOfflineTarget
                     ? draftModelSelectionRef.current
-                    : modelSelectionRef.current,
+                    : chosenModelSelection(),
                   permissionMode: retainOfflineTarget
                     ? draftPermissionModeRef.current
                     : permissionSourceRef.current === 'explicit'
@@ -2882,26 +2898,12 @@ export function NewThreadModal({
                     attachments.items.length > 0)
                 ) {
                   const nextDir = readSavedWorkingDir(nextId);
-                  let nextDraftModel = readSavedDirModelSelection(nextId, nextDir);
-                  if (!nextDraftModel) {
-                    const nextMeta =
-                      api.getDeviceConfigSnapshot(nextId)?.meta ??
-                      api.peekCachedRunnerMeta(nextId);
-                    if (nextMeta && !nextMeta.agentsLoadError) {
-                      nextDraftModel = findLastThreadModelSelectionForDir({
-                        threads,
-                        executorId: nextId,
-                        workingDir: nextDir,
-                        catalog: buildModelPickerCatalog(nextMeta),
-                      });
-                    }
-                  }
                   newThreadDraftStore.updateDraft(
                     accountScope,
                     {
                       executorId: nextId,
                       workingDir: nextDir,
-                      modelSelection: nextDraftModel,
+                      modelSelection: null,
                       permissionMode: null,
                     },
                     { immediatePersist: true },
@@ -3028,7 +3030,7 @@ export function NewThreadModal({
                     {
                       workingDir: nextDir,
                       executorId: activeExecutorIdRef.current,
-                      modelSelection: nextModel,
+                      modelSelection: selectionSourceRef.current === 'explicit' ? nextModel : null,
                       ...(dirChanged ? { permissionMode: null } : {}),
                     },
                     { immediatePersist: true },

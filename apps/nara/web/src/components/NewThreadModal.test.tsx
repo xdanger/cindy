@@ -1069,6 +1069,127 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     );
   });
 
+  it('does not restore an automatic peer default as the user choice after a reload', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    const localOnly: RunnerMetaResponse = {
+      ...full,
+      providers: [
+        {
+          ...(full.providers[0] as Record<string, unknown>),
+          connected: false,
+          subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+        },
+        full.providers[1]!,
+      ],
+    };
+    metaByDevice.set('dev-mac', localOnly);
+    let eventListener: ((ev: { type: string; data: { deviceId: string } }) => void) | null = null;
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((cb) => {
+      eventListener = cb as unknown as typeof eventListener;
+      return () => {
+        eventListener = null;
+      };
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastModel: {
+        itemId: 'remote:peer:anthropic:claude-opus-5-5',
+        harness: 'claude-code',
+        effort: 'medium',
+        speed: false,
+      },
+      updatedAt: 1000,
+    });
+
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-b');
+    expect(newThreadDraftStore.getDraft('acct-dir-mem').modelSelection?.itemId).not.toBe(
+      'remote:peer:anthropic:claude-opus-5-5',
+    );
+
+    act(() => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    renderModal({ threads: [] });
+    await flushMicrotasks();
+
+    metaByDevice.set('dev-mac', {
+      ...localOnly,
+      remoteCatalogs: [
+        {
+          deviceId: 'peer',
+          deviceName: 'Peer',
+          providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+          pluginEngines: [],
+        },
+      ],
+    });
+    act(() => {
+      eventListener?.({ type: 'device-config', data: { deviceId: 'dev-mac' } });
+    });
+    await flushMicrotasks();
+
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+    expect(modelPillText()).not.toContain('Claude Opus 5.5');
+  });
+
+  it('drops a carried peer copy when another tab moves the draft to a directory with no model', async () => {
+    const full = makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']);
+    metaByDevice.set('dev-mac', {
+      ...full,
+      providers: [
+        {
+          ...(full.providers[0] as Record<string, unknown>),
+          connected: false,
+          subscriptionAccount: { source: 'oauth', reconnectRequired: true },
+        },
+        full.providers[1]!,
+      ],
+      remoteCatalogs: [
+        {
+          deviceId: 'peer',
+          deviceName: 'Peer',
+          providers: [{ ...(full.providers[0] as Record<string, unknown>), remoteInvocationEnabled: true }],
+          pluginEngines: [],
+        },
+      ],
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastModelByDir: {
+        '/workspace/repo-a': {
+          itemId: 'remote:peer:anthropic:claude-opus-5-5',
+          harness: 'claude-code',
+          effort: 'medium',
+          speed: false,
+        },
+      },
+      updatedAt: 1000,
+    });
+
+    renderModal({ threads: [], accountScope: 'acct-other-tab' });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-other-tab', {
+        schemaVersion: 1,
+        prompt: 'moved in another tab',
+        executorId: 'dev-mac',
+        workingDir: '/workspace/repo-b',
+        modelSelection: null,
+        attachments: [],
+        serverRev: 1,
+        updatedAt: Date.now() + 1000,
+        cleared: false,
+      });
+    });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+  });
+
   it('re-matches directory thread history when threads arrive after catalog and resets model when a synced draft switches directory without modelSelection', async () => {
     // Seed saved preference for repo-a (Claude Opus / Pi / Low) and executor fallback (Claude / Low)
     executorPrefsStore.set('dev-mac', {

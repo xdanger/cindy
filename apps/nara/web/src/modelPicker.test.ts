@@ -1941,17 +1941,39 @@ describe('one entry per subscription login', () => {
     expect(usesUnavailableSourceCopy(selectionForItem(favorite!), catalog)).toBe(true);
   });
 
-  it('never treats an API-key connection as an unavailable copy of a signed-out login', () => {
-    const apiKey = { ...deepseek, auth: { method: 'apiKey' } };
-    const catalog = buildModelPickerCatalog(
-      meta([{ ...apiKey, connected: false, remoteInvocationEnabled: undefined }], [apiKey]),
-    );
-    const peer = listedModelCatalog(catalog, null).allItems.find(
-      (item) => item.id === 'remote:macbook:deepseek:deepseek-v4',
-    );
-    expect(peer).toBeTruthy();
-    expect(peer?.askBeforeUse).toBeUndefined();
-    expect(reconcileModelSelection(null, catalog)?.itemId).toBe('remote:macbook:deepseek:deepseek-v4');
+  it('never treats a non-subscription connection as an unavailable copy of a signed-out login', () => {
+    const peerRow = (localAuth: unknown, remoteAuth: unknown) => {
+      const catalog = buildModelPickerCatalog(
+        meta(
+          [{ ...deepseek, auth: localAuth, connected: false, remoteInvocationEnabled: undefined }],
+          [{ ...deepseek, auth: remoteAuth }],
+        ),
+      );
+      return {
+        catalog,
+        row: listedModelCatalog(catalog, null).allItems.find(
+          (item) => item.id === 'remote:macbook:deepseek:deepseek-v4',
+        ),
+      };
+    };
+    for (const method of ['apiKey', 'none', 'managed']) {
+      for (const [localAuth, remoteAuth] of [
+        [{ method }, { method }],
+        [{ method }, undefined],
+        [undefined, { method }],
+      ]) {
+        const { catalog, row } = peerRow(localAuth, remoteAuth);
+        expect(row).toBeTruthy();
+        expect(row?.askBeforeUse).toBeUndefined();
+        expect(reconcileModelSelection(null, catalog)?.itemId).toBe(
+          'remote:macbook:deepseek:deepseek-v4',
+        );
+      }
+    }
+    expect(peerRow({ method: 'oauth' }, { method: 'oauth' }).row?.askBeforeUse).toEqual({
+      providerName: 'DeepSeek',
+    });
+    expect(peerRow(undefined, undefined).row?.askBeforeUse).toEqual({ providerName: 'DeepSeek' });
   });
 
   it('keeps an other computer row whose model the task computer hides', () => {
