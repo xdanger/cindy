@@ -135,6 +135,14 @@ describe('cutting a growing Markdown reply into blocks', () => {
       ['Intro.\n\n    code\n\n    more code\n\n-\nplain\n\n', 'After the code.\n'],
     ],
     ['a heading underline stays with its text', ['Title\n=====\n\n', 'Body.\n\n', 'After the heading.\n']],
+    [
+      'a loose list with pasted bullets and em-space children is one block',
+      ['• 第一项\n\n• 第二项\n\n ◦ 子项\n  ▪ 孙项\n\n', 'After the list.\n'],
+    ],
+    [
+      'a quoted list with pasted bullets is one block',
+      ['> 1. 调用说明：\n>    ◦ **国内**\n>      ▪ 细节\n>    ◦ 海外\n> 2. 后续工作\n\n', 'After the quote.\n'],
+    ],
   ])('%s', (_name, parts) => {
     const allowed = parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('').length);
     for (const pieces of [[1], [7], [4_000]]) {
@@ -161,6 +169,15 @@ describe('cutting a growing Markdown reply into blocks', () => {
     for (const pieces of [[1], [13], [400]]) {
       expect(markdownStreamBlocks(stream(doc, pieces))).toEqual([{ start: 0, text: doc }]);
     }
+  });
+
+  it('reads the reply whole once a long pasted list gains a definition behind its bullet', () => {
+    const list = Array.from({ length: 300 }, (_, i) => `• item ${i}\n`).join('');
+    const before = `${HEAD}See [the docs][docs].\n\n${list}`;
+    const split = stream(before, [4_000]);
+    expect(markdownStreamBlocks(split).length).toBeGreaterThan(1);
+    const doc = `${before}• [docs]: https://example.com/docs\n`;
+    expect(markdownStreamBlocks(advanceMarkdownStreamSplit(split, doc))).toEqual([{ start: 0, text: doc }]);
   });
 
   it('gives every block its own place from its first character and never merges two', () => {

@@ -1026,7 +1026,7 @@ function isLikelyCodeOrCommandOutput(text: string): boolean {
 function safeDecodePathSegment(raw: string): string {
   if (!raw.includes('%')) return raw;
   try {
-    return decodeURIComponent(raw);
+    return decodeURIComponent(raw.replace(/%(?![\da-f]{2})/gi, '%25'));
   } catch {
     return raw;
   }
