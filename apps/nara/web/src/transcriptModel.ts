@@ -24,6 +24,13 @@ import {
 import { parseMessageTimestamp } from './messageOrder';
 import { parseTaskMoveDivider, type TaskMoveDivider } from './taskMove';
 import {
+  isRepeatedIdleGap,
+  parseRouteDivider,
+  readFallbackDispatchRoute,
+  type FallbackDispatchRoute,
+  type RouteDivider,
+} from './routeDivider';
+import {
   historyWorkLinesToActivitySteps,
   isLiveToolCoveredByWorkLines,
   parseHistoryWorkMessage,
@@ -208,6 +215,7 @@ export type TranscriptItem =
       automationOrigin?: MessageAutomationOriginInfo;
       /** Set when an agent sent this row, not the person. */
       sender?: MessageSender;
+      fallbackRoute?: FallbackDispatchRoute;
     }
   | {
       kind: 'assistant';
@@ -232,6 +240,13 @@ export type TranscriptItem =
     }
   | { kind: 'error'; key: string; text: string }
   | { kind: 'task_move'; key: string; divider: TaskMoveDivider }
+  | {
+      kind: 'route_divider';
+      key: string;
+      clientId?: string;
+      collapsedClientIds?: readonly string[];
+      divider: RouteDivider;
+    }
   | {
       kind: 'mcp_app';
       key: string;
@@ -944,6 +959,7 @@ type FlatEvent =
       automationOrigin?: MessageAutomationOriginInfo;
       /** Set when an agent sent this row, not the person. */
       sender?: MessageSender;
+      fallbackRoute?: FallbackDispatchRoute;
       timestampMs?: number;
       clock?: TimestampClock;
     }
@@ -969,6 +985,14 @@ type FlatEvent =
       clock?: TimestampClock;
     }
   | { kind: 'task_move'; key: string; divider: TaskMoveDivider; timestampMs?: number; clock?: TimestampClock }
+  | {
+      kind: 'route_divider';
+      key: string;
+      clientId?: string;
+      divider: RouteDivider;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
   | { kind: 'answer_reply'; key: string; timestampMs?: number; clock?: TimestampClock }
   | {
       kind: 'ask_user';
@@ -1597,14 +1621,18 @@ function flattenMessage(
   const taskMoveDivider = role === 'assistant' ? parseTaskMoveDivider(msg.agentMeta) : null;
   if (taskMoveDivider) return [{ kind: 'task_move', key, divider: taskMoveDivider }];
   const parsed = parseContent(msg.content);
+  const routeDivider = parseRouteDivider(role, parsed, msg.agentMeta, msg.agentKind);
+  if (routeDivider) return [{ kind: 'route_divider', key, divider: routeDivider }];
   const msgToolUseId = readString(msg.toolUseId) ?? undefined;
 
   if (role === 'user') {
     const automationOrigin = extractMessageAutomationOrigin(msg.agentMeta);
     const sender = readMessageSender(parsed, msg.agentMeta);
+    const fallbackRoute = readFallbackDispatchRoute(msg.agentMeta);
     const originField = {
       ...(automationOrigin ? { automationOrigin } : {}),
       ...(sender ? { sender } : {}),
+      ...(fallbackRoute ? { fallbackRoute } : {}),
     };
     if (typeof parsed === 'string') {
       return parsed.trim() ? [{ kind: 'user', key, text: parsed, ...originField }] : [];
@@ -2183,7 +2211,7 @@ export function buildTranscriptItems(
         persistedToolByIdSinceUser.clear();
         persistedToolsBySigSinceUser.clear();
         persistedThinkingByIdSinceUser.clear();
-      } else if (ev.kind === 'mcp_app') {
+      } else if (ev.kind === 'mcp_app' || ev.kind === 'route_divider') {
         if (msgClientId) ev.clientId = msgClientId;
       } else if (ev.kind === 'assistant') {
         if (msgClientId) ev.clientId = msgClientId;
@@ -2773,6 +2801,7 @@ export function buildTranscriptItems(
         ...(ev.files ? { files: ev.files } : {}),
         ...(ev.automationOrigin ? { automationOrigin: ev.automationOrigin } : {}),
         ...(ev.sender ? { sender: ev.sender } : {}),
+        ...(ev.fallbackRoute ? { fallbackRoute: ev.fallbackRoute } : {}),
       });
       continue;
     }
@@ -2808,6 +2837,25 @@ export function buildTranscriptItems(
       flushGroup({ settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
       lastToolStep = null;
       items.push({ kind: 'task_move', key: ev.key, divider: ev.divider });
+      continue;
+    }
+    if (ev.kind === 'route_divider') {
+      flushGroup({ settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
+      lastToolStep = null;
+      const previous = items[items.length - 1];
+      const collapsedClientIds: string[] = [];
+      if (previous?.kind === 'route_divider' && isRepeatedIdleGap(previous.divider, ev.divider)) {
+        items.pop();
+        collapsedClientIds.push(...(previous.collapsedClientIds ?? []));
+        if (previous.clientId) collapsedClientIds.push(previous.clientId);
+      }
+      items.push({
+        kind: 'route_divider',
+        key: ev.key,
+        ...(ev.clientId ? { clientId: ev.clientId } : {}),
+        ...(collapsedClientIds.length > 0 ? { collapsedClientIds } : {}),
+        divider: ev.divider,
+      });
       continue;
     }
     if (ev.kind === 'answer_reply') {
