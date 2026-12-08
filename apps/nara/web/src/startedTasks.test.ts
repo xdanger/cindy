@@ -296,6 +296,49 @@ describe('placeStartedTasks', () => {
     expect(result.get('a-end')?.map((task) => task.sessionId)).toEqual(['sess-b']);
   });
 
+  it('keeps every turn’s tasks when completed replies share one fold', () => {
+    const messages = [
+      user('u1', 'go', 1_000),
+      sendCall('t1', {}, 2_000),
+      sendResult('t1', receipt({ target_session_id: 'sess-a' }), 3_000),
+      reply('a1', 'A handed off.', 4_000, { turnCompleted: true }),
+      sendCall('t2', {}, 5_000),
+      sendResult('t2', receipt({ target_session_id: 'sess-b' }), 6_000),
+      reply('a2', 'B handed off.', 7_000, { turnCompleted: true }),
+      sendCall('t3', {}, 8_000),
+      sendResult('t3', receipt({ target_session_id: 'sess-c' }), 9_000),
+      reply('a3', 'All done.', 10_000, { turnCompleted: true }),
+    ];
+    const rows = buildTranscriptRows(buildTranscriptItems(messages, null, false), false);
+    const fold = rows.find((row) => row.kind === 'work');
+    expect(fold?.kind === 'work' && fold.children.map((child) => child.item.key)).toContain('a2');
+    const result = placeStartedTasks(rows, 'dev-mac');
+    expect(result.get(fold!.kind === 'work' ? fold!.key : '')?.map((task) => task.sessionId)).toEqual([
+      'sess-a',
+      'sess-b',
+    ]);
+    expect(result.get('a3')?.map((task) => task.sessionId)).toEqual(['sess-c']);
+  });
+
+  it('merges one target sent in two turns of the same fold', () => {
+    const result = placed([
+      user('u1', 'go', 1_000),
+      sendCall('t1', {}, 2_000),
+      sendResult('t1', receipt({ target_title: 'A' }), 3_000),
+      reply('a1', 'Sent.', 4_000, { turnCompleted: true }),
+      sendCall('t2', {}, 5_000),
+      sendResult('t2', receipt({ wake_kind: 'created', target_title: null }), 6_000),
+      reply('a2', 'Sent again.', 7_000, { turnCompleted: true }),
+      sendCall('t3', {}, 8_000),
+      sendResult('t3', receipt({ target_session_id: 'sess-c' }), 9_000),
+      reply('a3', 'All done.', 10_000, { turnCompleted: true }),
+    ]);
+    const inFold = [...result.entries()].filter(([key]) => key !== 'a3').flatMap(([, tasks]) => tasks);
+    expect(inFold).toHaveLength(1);
+    expect(inFold[0]).toMatchObject({ sessionId: 'sess-b', created: true, title: 'A' });
+    expect(result.get('a3')?.map((task) => task.sessionId)).toEqual(['sess-c']);
+  });
+
   it('ends a turn at a reply marked complete even without usage', () => {
     const rows = placed([
       user('u1', 'go', 1_000),

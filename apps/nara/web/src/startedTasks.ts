@@ -21,21 +21,22 @@ function startedTaskKey(task: StartedTask, executorId: string): string {
   return link ? `${link.deviceId ?? executorId}\0${link.sessionId}\0${link.messageClientId ?? ''}` : task.sessionId;
 }
 
+function addTask(tasks: Map<string, StartedTask>, task: StartedTask, executorId: string) {
+  const key = startedTaskKey(task, executorId);
+  const previous = tasks.get(key);
+  tasks.set(
+    key,
+    previous ? { ...task, created: task.created || previous.created, title: task.title ?? previous.title } : task,
+  );
+}
+
 function collectFrom(item: TranscriptItem, tasks: Map<string, StartedTask>, executorId: string): boolean {
   if (item.kind !== 'activity') return false;
   let found = false;
   for (const step of item.steps) {
-    const task = step.startedTask;
-    if (!task) continue;
+    if (!step.startedTask) continue;
     found = true;
-    const key = startedTaskKey(task, executorId);
-    const previous = tasks.get(key);
-    tasks.set(
-      key,
-      previous
-        ? { ...task, created: task.created || previous.created, title: task.title ?? previous.title }
-        : task,
-    );
+    addTask(tasks, step.startedTask, executorId);
   }
   return found;
 }
@@ -57,7 +58,11 @@ export function placeStartedTasks(rows: readonly TranscriptRow[], executorId: st
   let lastKey: string | null = null;
   const finish = () => {
     const key = replyKey ?? lastKey;
-    if (key && tasks.size > 0) placed.set(key, [...tasks.values()]);
+    if (key && tasks.size > 0) {
+      const merged = new Map<string, StartedTask>();
+      for (const task of [...(placed.get(key) ?? []), ...tasks.values()]) addTask(merged, task, executorId);
+      placed.set(key, [...merged.values()]);
+    }
     tasks = new Map();
     replyKey = null;
     lastKey = null;
