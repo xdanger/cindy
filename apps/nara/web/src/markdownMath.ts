@@ -127,7 +127,6 @@ function collectLiterals(
       LITERAL_NODE_TYPES.has(node.type) &&
       start?.offset !== undefined &&
       end?.offset !== undefined &&
-      start.line === end.line &&
       start.offset >= from &&
       end.offset <= to
     ) {
@@ -151,8 +150,16 @@ function normalizeRun(text: string, from: number, to: number, nodes: readonly Sy
   let cursor = from;
   for (const [start, end] of ranges) {
     if (start < cursor) continue;
-    masked += `${text.slice(cursor, start)}${MASK_OPEN}${literals.length}${MASK_CLOSE}`;
-    literals.push(text.slice(start, end));
+    masked += text.slice(cursor, start);
+    masked += text
+      .slice(start, end)
+      .split('\n')
+      .map((line) => {
+        if (!line) return line;
+        literals.push(line);
+        return `${MASK_OPEN}${literals.length - 1}${MASK_CLOSE}`;
+      })
+      .join('\n');
     cursor = end;
   }
   masked += text.slice(cursor, to);

@@ -91,6 +91,16 @@ describe('normalizeMarkdownMath', () => {
     expect(find(nodes, 'inlineMath').map((node) => node.value)).toEqual(['y']);
   });
 
+  it.each([
+    ['label', '[Doc\npage](https://example.com/$$/file)\nThen $$x$$.'],
+    ['address', '[doc](\nhttps://example.com/$$/file\n)\nThen $$x$$.'],
+  ])('leaves dollars alone in a link whose %s wraps onto the next line', (_name, text) => {
+    const nodes = read(text);
+    expect(find(nodes, 'link').map((node) => node.url)).toEqual(['https://example.com/$$/file']);
+    expect(find(nodes, 'inlineMath').map((node) => node.value)).toEqual(['x']);
+    expect(find(nodes, 'math')).toEqual([]);
+  });
+
   it('typesets a formula inside a link label and keeps the link', () => {
     const nodes = read('[The \\(x^2\\) axis](https://example.com/$$/a) and [\\[Schedule\\] run](https://example.com/b)');
     expect(find(nodes, 'link').map((node) => node.url)).toEqual(['https://example.com/$$/a', 'https://example.com/b']);
