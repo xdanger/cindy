@@ -36,6 +36,9 @@ import type {
   OrcaCreateWorkerOptions,
   OrcaEnableTeamOptions,
   OrcaExecutionDeviceOption,
+  OrcaWorkerProjectContext,
+  OrcaWorkerProjectInfo,
+  OrcaWorkerProjectSupport,
   OrcaTeamMutationResult,
   OrcaUpdateWorkerOptions,
   PendingSsoLogin,
@@ -575,6 +578,15 @@ export const api = {
 
   listOrcaExecutionDevices: (executorId: string): Promise<OrcaExecutionDeviceOption[]> =>
     runtime.listOrcaExecutionDevices(executorId),
+
+  readOrcaWorkerProjectSupport: (executorId: string): Promise<OrcaWorkerProjectSupport> =>
+    runtime.readOrcaWorkerProjectSupport(executorId),
+
+  getOrcaWorkerProjectContext: (leadThreadId: string): Promise<OrcaWorkerProjectContext> =>
+    runtime.getOrcaWorkerProjectContext(leadThreadId),
+
+  probeOrcaWorkerProject: (leadThreadId: string, directory: string): Promise<OrcaWorkerProjectInfo> =>
+    runtime.probeOrcaWorkerProject(leadThreadId, directory),
 
   enableOrcaTeam: (
     leadThreadId: string,

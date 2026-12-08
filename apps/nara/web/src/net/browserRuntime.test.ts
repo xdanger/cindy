@@ -7515,3 +7515,139 @@ describe('normalizeInputProjection auto-continue waits', () => {
     expect(projection).not.toHaveProperty('networkRecoveryWait');
   });
 });
+
+describe('Orca Worker project capability re-read', () => {
+  type Capabilities = Record<string, unknown> | Error;
+
+  function stubLeadHost(read: () => Capabilities) {
+    const runtime = new BrowserNaraRuntime();
+    const calls: Array<{ channel: string; args: unknown }> = [];
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+      calls.push({ channel, args });
+      if (channel === 'maker:list-available-agents') return [{ id: 'claude-code' }];
+      if (channel === 'maker:get-capabilities') {
+        const caps = read();
+        if (caps instanceof Error) throw caps;
+        return caps;
+      }
+      if (channel === 'maker:worker:project-context') {
+        const directory = Array.isArray(args) ? args[1] : undefined;
+        return directory
+          ? { directory, baseRepo: '/work/docs', exists: true }
+          : {
+              recordedDirectory: '/work/app',
+              inherited: { directory: '/work/app', baseRepo: '/work/app', exists: true },
+              selected: { directory: '/work/app' },
+              dialogue: false,
+              projects: [{ path: '/work/docs', name: 'docs', missing: false }],
+            };
+      }
+      return { workerId: 'w-1', workerSessionId: 's-w' };
+    });
+    const sent = () => calls.filter((call) => call.channel === 'maker:worker:create' || call.channel === 'maker:session:enable-orca');
+    return { runtime, calls, sent };
+  }
+
+  const worker = { role: 'developer', label: 'developer', agent: 'claude-code' as const };
+  const full = { supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: true };
+
+  it('refuses project fields when the Lead host does not declare the project capability', async () => {
+    const { runtime, sent } = stubLeadHost(() => ({ supportsOrcaWorkerPermissionMode: true }));
+    await expect(
+      runtime.createOrcaWorker('dev-1::lead', { ...worker, workingDir: '/work/docs', projectPath: '/work/docs' }),
+    ).rejects.toThrow('[ORCA_WORKER_PROJECT_UNSUPPORTED]');
+    expect(sent()).toEqual([]);
+  });
+
+  it('refuses instead of stripping the fields when the capability read fails', async () => {
+    const { runtime, sent } = stubLeadHost(() => new Error('[DEVICE_LINK_TIMEOUT] timed out'));
+    await expect(
+      runtime.enableOrcaTeam('dev-1::lead', {
+        workerAgent: 'claude-code',
+        role: 'developer',
+        label: 'developer',
+        workerDialogue: true,
+      }),
+    ).rejects.toThrow('[ORCA_WORKER_PROJECT_UNSUPPORTED]');
+    expect(sent()).toEqual([]);
+  });
+
+  it('refuses a dialogue Worker when only the project capability is declared', async () => {
+    const { runtime, sent } = stubLeadHost(() => ({
+      supportsOrcaWorkerPermissionMode: true,
+      supportsOrcaWorkerProject: true,
+    }));
+    await expect(runtime.createOrcaWorker('dev-1::lead', { ...worker, workerDialogue: true })).rejects.toThrow(
+      '[ORCA_WORKER_PROJECT_UNSUPPORTED]',
+    );
+    expect(sent()).toEqual([]);
+  });
+
+  it('re-reads the capability for every send and passes the fields through untouched', async () => {
+    let reads = 0;
+    const { runtime, sent } = stubLeadHost(() => {
+      reads += 1;
+      return reads === 1 ? full : { supportsOrcaWorkerPermissionMode: true };
+    });
+    await runtime.createOrcaWorker('dev-1::lead', { ...worker, workingDir: '/work/docs', projectPath: '/work/docs' });
+    expect(sent()).toEqual([
+      {
+        channel: 'maker:worker:create',
+        args: [{ leadSessionId: 'lead', ...worker, workingDir: '/work/docs', projectPath: '/work/docs' }],
+      },
+    ]);
+    await expect(
+      runtime.createOrcaWorker('dev-1::lead', { ...worker, workingDir: '/work/docs', projectPath: '/work/docs' }),
+    ).rejects.toThrow('[ORCA_WORKER_PROJECT_UNSUPPORTED]');
+    expect(sent()).toHaveLength(1);
+  });
+
+  it('sends a dialogue Worker to enable-orca when both capabilities are declared', async () => {
+    const { runtime, sent } = stubLeadHost(() => full);
+    await runtime.enableOrcaTeam('dev-1::lead', {
+      workerAgent: 'claude-code',
+      role: 'developer',
+      label: 'developer',
+      workerDialogue: true,
+    });
+    expect(sent()).toEqual([
+      {
+        channel: 'maker:session:enable-orca',
+        args: ['lead', { workerAgent: 'claude-code', role: 'developer', label: 'developer', workerDialogue: true }],
+      },
+    ]);
+  });
+
+  it('keeps today\'s behaviour for old hosts when no project field is sent', async () => {
+    const { runtime, sent } = stubLeadHost(() => ({ supportsOrcaWorkerPermissionMode: true }));
+    await runtime.createOrcaWorker('dev-1::lead', worker);
+    await runtime.createOrcaWorker('dev-1::lead', { ...worker, executionDeviceId: 'dev-2', workingDir: '/srv/repo' });
+    expect(sent().map((call) => call.args)).toEqual([
+      [{ leadSessionId: 'lead', ...worker }],
+      [{ leadSessionId: 'lead', ...worker, executionDeviceId: 'dev-2', workingDir: '/srv/repo' }],
+    ]);
+  });
+
+  it('reads the project support flags, the Lead project context and a probed directory', async () => {
+    const { runtime, calls } = stubLeadHost(() => full);
+    await expect(runtime.readOrcaWorkerProjectSupport('dev-1')).resolves.toEqual({ project: true, dialogue: true });
+    await expect(runtime.getOrcaWorkerProjectContext('dev-1::lead')).resolves.toMatchObject({
+      recordedDirectory: '/work/app',
+      projects: [{ path: '/work/docs', name: 'docs', missing: false }],
+    });
+    await expect(runtime.probeOrcaWorkerProject('dev-1::lead', '/work/docs/site')).resolves.toEqual({
+      directory: '/work/docs/site',
+      baseRepo: '/work/docs',
+      exists: true,
+    });
+    expect(calls.filter((call) => call.channel === 'maker:worker:project-context').map((call) => call.args)).toEqual([
+      ['lead'],
+      ['lead', '/work/docs/site'],
+    ]);
+    const failing = stubLeadHost(() => new Error('offline'));
+    await expect(failing.runtime.readOrcaWorkerProjectSupport('dev-1')).resolves.toEqual({
+      project: false,
+      dialogue: false,
+    });
+  });
+});
