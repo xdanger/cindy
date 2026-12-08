@@ -43,7 +43,7 @@ const { createMemoryStorage } = vi.hoisted(() => {
 import { BrowserNaraRuntime, type NaraRuntimeEvent } from './browserRuntime';
 import { NaraLocalCache } from './localCache';
 import { TabConnectionLeader } from './tabLeader';
-import { isUncertainDeliveryError } from './tabSyncHub';
+import { deserializeRpcError, isUncertainDeliveryError, serializeRpcError } from './tabSyncHub';
 import { ThreadLiveStateStore } from './threadLiveState';
 import type { AuthState, RunnerDevice } from '../types';
 
@@ -690,5 +690,23 @@ describe('Multi-window Leader-Hub sync (BrowserNaraRuntime + TabSyncHub + Thread
       rtB.dispose();
       rtA.dispose();
     }
+  });
+});
+
+describe('cross-tab RPC errors', () => {
+  it('tell a follower tab that the device answered with the refusal', () => {
+    const refused = Object.assign(new Error('[IPC_ERROR] DESKTOP_VIDEO_BUSY'), { code: 'IPC_ERROR', deviceAnswered: true });
+    expect(deserializeRpcError(serializeRpcError(refused))).toMatchObject({
+      message: '[IPC_ERROR] DESKTOP_VIDEO_BUSY',
+      code: 'IPC_ERROR',
+      deviceAnswered: true,
+    });
+  });
+
+  it('do not claim an answer the device never gave', () => {
+    const lost = Object.assign(new Error('timeout'), { code: 'RPC_TIMEOUT', uncertainDelivery: true });
+    expect(deserializeRpcError(serializeRpcError(lost))).not.toHaveProperty('deviceAnswered');
+    const forged = Object.assign(new Error('odd'), { deviceAnswered: 'yes' });
+    expect(deserializeRpcError(serializeRpcError(forged))).not.toHaveProperty('deviceAnswered');
   });
 });
