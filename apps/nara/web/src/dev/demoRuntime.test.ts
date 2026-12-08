@@ -1,4 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { unwrapMessages } from '../messageOrder';
+import {
+  historyAfterBoundary,
+  sideChatCreatedAtOf,
+  sideChatHistoryBoundary,
+} from '../sideChatHistory';
 import { createDemoRuntime, parseDemoScenario } from './demoRuntime';
 
 describe('demoRuntime', () => {
@@ -81,5 +87,22 @@ describe('demoRuntime', () => {
     expect(roster.some((worker) => worker.sessionId === 'sess-orca-w-unity')).toBe(false);
     const archived = await rt.listThreads('archived');
     expect(archived.threads.some((thread) => thread.id === 'runner-studio::sess-orca-w-unity')).toBe(true);
+  });
+
+  it('serves a linked follow-up whose first page still carries the parent history', async () => {
+    const rt = createDemoRuntime('default');
+    await rt.bootstrap();
+    const threadId = 'runner-studio::sess-side-chat-promoted';
+    const thread = (await rt.listThreads('active')).threads.find((t) => t.id === threadId);
+    const boundary = sideChatHistoryBoundary(thread);
+    expect(thread?.sideChatPromoted).toBe(true);
+    expect(boundary).toBe(thread?.createdAt);
+    expect(boundary).toBeGreaterThan(0);
+    const page = await rt.getThreadMessages(threadId);
+    expect(sideChatCreatedAtOf(page.session)).toBe(boundary);
+    expect(page.hasMoreOlder).toBe(true);
+    const visible = historyAfterBoundary(unwrapMessages(page.messages), boundary);
+    expect(visible.reachedBoundary).toBe(true);
+    expect(visible.messages.map((m) => m.id)).toEqual(['m-side-1', 'm-side-2', 'm-side-3', 'm-side-4']);
   });
 });

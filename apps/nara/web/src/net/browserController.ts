@@ -3378,6 +3378,7 @@ export class BrowserNaraController {
           b.lastSeenAt - a.lastSeenAt,
       );
     const snapshotPresenceEpoch = this.presenceEpoch;
+    const superseded = directorySeq < this.lastDirectoryCompletedSeq;
     if (
       this.startGeneration === startGen &&
       this.statusOnlineEpoch === listOnlineEpoch &&
@@ -3397,7 +3398,7 @@ export class BrowserNaraController {
         this.lastDirectorySnapshot = null;
       }
     }
-    if (this.status === 'online' && this.statusOnlineEpoch === listOnlineEpoch) {
+    if (!superseded && this.status === 'online' && this.statusOnlineEpoch === listOnlineEpoch) {
       this.emit({
         type: 'devices',
         data: {

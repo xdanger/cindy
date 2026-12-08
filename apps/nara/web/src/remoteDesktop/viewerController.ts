@@ -11,6 +11,7 @@
 import {
   DESKTOP_KEY_CODES,
   REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS,
+  REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
   REMOTE_DESKTOP_ICE_SERVERS,
   REMOTE_DESKTOP_MAX_FRAME_BYTES,
   REMOTE_DESKTOP_NETWORK,
@@ -57,6 +58,19 @@ export interface ViewerSnapshot {
   displayId: string;
   transport: '' | 'video' | 'direct' | 'relay' | 'screenshots';
   latency: number | null;
+  privacyScreen: boolean;
+  privacy: 'pending' | 'applied' | 'failed';
+}
+
+const LOCK_ON_EXIT = true;
+
+export interface ViewerResume {
+  displayId: string;
+  lease: string;
+}
+
+export function leavingStop(resume: ViewerResume): RemoteDesktopRequest {
+  return { op: 'stop', lease: resume.lease, lockScreen: LOCK_ON_EXIT };
 }
 
 const VIEWER_FAILURES: ReadonlySet<string> = new Set<ViewerFailure>([
@@ -133,6 +147,9 @@ export function directRouteFailed(route: RemoteDesktopConnectionRoute | null, re
 }
 
 const SETTINGS: RemoteDesktopVideoSettings = { fps: 30, quality: 'auto', audio: false };
+const LEASE_ENDED = /DESKTOP_(LEASE_EXPIRED|STOPPED|IDLE_TIMEOUT)/;
+const RESUME_ENDED = /DESKTOP_(LEASE_EXPIRED|STOPPED|IDLE_TIMEOUT)|CHANNEL_NOT_ALLOWED/;
+const CONNECTION_LOST = /DESKTOP_(CONNECTION_TIMEOUT|INPUT_(BUSY|UNAVAILABLE|TIMEOUT))/;
 const HIDDEN_VIDEO_PAUSE_MS = 1500;
 
 /**
@@ -180,6 +197,8 @@ export class NaraDesktopViewer {
     displayId: '',
     transport: '',
     latency: null,
+    privacyScreen: true,
+    privacy: 'pending',
   };
   private disposed = false;
   private opening = false;
@@ -202,6 +221,11 @@ export class NaraDesktopViewer {
   /** Counts host video streams; each new offer starts unpaused. */
   private videoStream = 0;
   private videoHidden = false;
+  private privacyLease: RemoteDesktopLease | null = null;
+  private privacySent = false;
+  private privacyInFlight: RemoteDesktopLease | null = null;
+  private keptLease: ViewerResume | null = null;
+  private privacyRetried: RemoteDesktopLease | null = null;
   private readonly session: RemoteDesktopViewerSession;
   private readonly media: RemoteDesktopViewerMedia;
   private readonly runtime: ReturnType<typeof mountRemoteDesktopViewer>;
@@ -211,9 +235,20 @@ export class NaraDesktopViewer {
     private readonly transport: RemoteDesktopTransport,
     root: HTMLElement,
     private readonly changed: (state: ViewerSnapshot) => void,
-    private readonly options: { macKeyboard: boolean; linkDirect?: boolean },
+    private readonly options: {
+      macKeyboard: boolean;
+      linkDirect?: boolean;
+      privacyScreen?: boolean;
+      resume?: ViewerResume;
+    },
   ) {
     this.linkDirect = options.linkDirect === true;
+    this.state.privacyScreen = options.privacyScreen !== false;
+    if (options.resume) {
+      this.resuming = true;
+      this.keptLease = options.resume;
+      this.state.displayId = options.resume.displayId;
+    }
     this.session = new RemoteDesktopViewerSession(this.request);
     this.media = new RemoteDesktopViewerMedia({
       request: this.request,
@@ -273,6 +308,12 @@ export class NaraDesktopViewer {
   }
 
   private request = async <T>(request: RemoteDesktopRequest, beforeSend?: () => void): Promise<T> => {
+    if (request.op === 'start' || request.op === 'heartbeat')
+      request = {
+        ...request,
+        lockOnExit: LOCK_ON_EXIT,
+        ...(this.state.caps?.idleLock === true ? { idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES } : {}),
+      };
     beforeSend?.();
     // Leaving still tells the device, so its lease ends now instead of timing out.
     if (this.disposed && request.op !== 'stop') throw new Error('DESKTOP_STOPPED');
@@ -306,7 +347,7 @@ export class NaraDesktopViewer {
     });
   }
 
-  private cancel(preserveFrame = false): void {
+  private cancel(preserveFrame = false, preserveLease = false, lockScreen = false): void {
     this.epoch++;
     this.opening = false;
     this.streaming = false;
@@ -315,10 +356,11 @@ export class NaraDesktopViewer {
     this.videoHidden = false;
     this.media.reset();
     this.route = null;
+    this.privacyLease = null;
     this.runtime?.receive({ type: 'releaseInput' });
-    void this.session.stop().catch(() => {});
+    void this.session.stop(lockScreen, preserveLease).catch(() => {});
     this.runtime?.receive({ type: 'stop', preserveFrame });
-    this.publish({ controlling: false, ready: false, transport: '', latency: null });
+    this.publish({ controlling: false, ready: false, transport: '', latency: null, privacy: 'pending' });
   }
 
   private async connect(takeover = false): Promise<void> {
@@ -327,6 +369,14 @@ export class NaraDesktopViewer {
     const epoch = this.epoch;
     this.publish({ error: null, status: this.resuming ? 'reconnecting' : 'connecting', ready: false });
     try {
+      const kept = this.resuming ? null : this.keptLease;
+      if (kept !== null) {
+        await this.request({ op: 'stop', lease: kept.lease }).catch((error: Error) => {
+          if (!LEASE_ENDED.test(error.message)) throw error;
+        });
+        if (this.keptLease === kept) this.keptLease = null;
+        if (epoch !== this.epoch) return;
+      }
       const { caps, lease } = await this.session.connect({
         displayId: this.state.displayId || undefined,
         resume: this.resuming,
@@ -339,6 +389,7 @@ export class NaraDesktopViewer {
         },
       });
       if (epoch !== this.epoch) return;
+      this.keptLease = null;
       this.publish({ caps, displayId: lease.display.id, status: 'connecting' });
       this.runtime.receive({
         type: 'init',
@@ -359,18 +410,34 @@ export class NaraDesktopViewer {
       if (lease.controlling) this.syncControl();
       else await this.acquireControl(lease);
     } catch (error) {
-      if (epoch === this.epoch) this.fail(error);
+      if (epoch !== this.epoch) return;
+      if (this.resuming && error instanceof Error && RESUME_ENDED.test(error.message)) this.keptLease = null;
+      this.fail(error);
     } finally {
       if (epoch === this.epoch) this.opening = false;
     }
   }
 
   private fail(error: unknown): void {
-    const blocked = failureOf(error instanceof Error ? error.message : '');
-    this.cancel(true);
+    const code = error instanceof Error ? error.message : '';
+    const blocked = failureOf(code);
+    const keep = (blocked === null || CONNECTION_LOST.test(code)) && this.keepsLease();
+    const owned = this.session.lease !== null;
+    const held = this.session.lease;
+    if (keep && held) this.keptLease = { lease: held.lease, displayId: held.display.id };
+    this.cancel(true, keep, keep && !owned && this.canLockOnExit());
     this.publish({ status: 'reconnecting', error: blocked });
     this.retryAt = Date.now() + this.retryDelay;
     this.retryDelay = Math.min(15000, this.retryDelay * 2);
+  }
+
+  private canLockOnExit(): boolean {
+    return LOCK_ON_EXIT && this.state.caps?.lockOnExit === true;
+  }
+
+  private keepsLease(): boolean {
+    const caps = this.state.caps;
+    return caps === null ? this.keptLease !== null : caps.idleLock === true && caps.automaticReconnect === true;
   }
 
   setLinkDirect(direct: boolean): void {
@@ -383,7 +450,8 @@ export class NaraDesktopViewer {
     this.route = null;
     const takeover = this.state.error === 'connectionBusy';
     this.cancel(true);
-    this.resuming = false;
+    this.resuming = this.keptLease !== null;
+    if (this.keptLease) this.publish({ displayId: this.keptLease.displayId });
     this.retryDelay = 1000;
     void this.connect(takeover);
   }
@@ -408,9 +476,62 @@ export class NaraDesktopViewer {
   private syncControl(): void {
     const controlling =
       this.state.ready && !this.controlPending && this.session.lease?.controlling === true;
-    if (controlling === this.state.controlling) return;
-    this.publish({ controlling });
-    this.runtime.receive({ type: 'control', enabled: controlling });
+    if (controlling !== this.state.controlling) {
+      this.publish({ controlling });
+      this.runtime.receive({ type: 'control', enabled: controlling });
+    }
+    void this.syncPrivacy();
+  }
+
+  setPrivacyScreen(enabled: boolean): void {
+    if (enabled === this.state.privacyScreen) return;
+    this.publish({ privacyScreen: enabled, privacy: 'pending' });
+    void this.syncPrivacy();
+  }
+
+  private retryPrivacy(): void {
+    const lease = this.session.lease;
+    if (!lease || this.state.privacy !== 'failed' || this.privacyRetried === lease) return;
+    this.privacyRetried = lease;
+    this.privacyLease = null;
+    void this.syncPrivacy();
+  }
+
+  private async syncPrivacy(): Promise<void> {
+    const lease = this.session.lease;
+    const enabled = this.state.privacyScreen;
+    if (
+      this.privacyInFlight === lease ||
+      this.disposed ||
+      !lease?.controlling ||
+      this.controlPending ||
+      this.state.caps?.privacyScreen !== true ||
+      (this.privacyLease === lease && this.privacySent === enabled)
+    )
+      return;
+    this.privacyInFlight = lease;
+    const beforeVideo = !this.streaming;
+    let privacy: ViewerSnapshot['privacy'];
+    try {
+      const result = await this.request<{ enabled?: unknown }>({
+        op: 'privacyScreen',
+        lease: lease.lease,
+        enabled,
+        lockOnExit: LOCK_ON_EXIT,
+      });
+      privacy = result?.enabled === enabled ? 'applied' : 'failed';
+    } catch {
+      privacy = 'failed';
+    } finally {
+      if (this.privacyInFlight === lease) this.privacyInFlight = null;
+    }
+    if (!this.disposed && this.session.lease === lease) {
+      this.privacyLease = lease;
+      this.privacySent = enabled;
+      if (enabled === this.state.privacyScreen) this.publish({ privacy });
+      if (privacy === 'failed' && beforeVideo && this.streaming) this.retryPrivacy();
+    }
+    void this.syncPrivacy();
   }
 
   selectDisplay(displayId: string): void {
@@ -577,6 +698,7 @@ export class NaraDesktopViewer {
         this.streaming = true;
         this.publish({ transport: 'video', latency: null });
         this.present('live');
+        this.retryPrivacy();
         void this.syncHidden();
         break;
       case 'framePresented':
@@ -663,14 +785,24 @@ export class NaraDesktopViewer {
     this.syncControl();
   }
 
-  dispose(): void {
-    if (this.disposed) return;
-    this.cancel();
+  dispose(leaving = true): ViewerResume | null {
+    if (this.disposed) return null;
+    const keep = !leaving && this.keepsLease();
+    const owned = this.session.lease;
+    const canLock = this.canLockOnExit();
+    const lockScreen = canLock && (leaving || (keep && owned === null));
+    const kept = this.keptLease;
+    this.keptLease = null;
+    if (leaving && kept !== null) void this.request(leavingStop(kept)).catch(() => {});
+    const held = owned ? { lease: owned.lease, displayId: owned.display.id } : kept;
+    const resume = keep ? held : null;
+    this.cancel(false, keep, lockScreen);
     this.disposed = true;
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer);
     if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
     this.connectionTimer = null;
     for (const timer of this.timers) clearInterval(timer);
     this.runtime.dispose();
+    return resume;
   }
 }

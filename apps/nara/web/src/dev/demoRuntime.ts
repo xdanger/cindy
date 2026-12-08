@@ -1488,6 +1488,75 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
     ],
   });
 
+  const sideChatCreatedAt = now - 20 * 60 * 1000;
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-side-chat-promoted',
+      sessionId: 'sess-side-chat-promoted',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: '离线重放为什么按 rowid 排序？',
+      preview: '同一毫秒内的多条消息只能靠 rowid 保持写入顺序。',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+      source: 'desktop',
+      sideChatPromoted: true,
+      sideChatCreatedAt,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: sideChatCreatedAt,
+      updatedAt: now - 12 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      ...Array.from({ length: 80 }, (_, idx): RawMessage => ({
+        id: `m-side-parent-${idx + 1}`,
+        role: idx % 2 === 0 ? 'user' : 'assistant',
+        content:
+          idx % 2 === 0
+            ? `同步引擎第 ${idx / 2 + 1} 步：继续拆分离线队列。`
+            : `第 ${(idx + 1) / 2} 步已完成，离线队列按会话分片写入。`,
+        createdAt: sideChatCreatedAt - 2 * DAY + idx * 60_000,
+      })),
+      {
+        id: 'm-side-1',
+        role: 'user',
+        content: '离线重放为什么要按 rowid 排序，只按 createdAt 不够吗？',
+        createdAt: sideChatCreatedAt,
+      },
+      {
+        id: 'm-side-2',
+        role: 'assistant',
+        content: '同一毫秒内可能写入多条消息，`createdAt` 相同时只能靠 `rowid` 保持写入顺序。',
+        createdAt: sideChatCreatedAt + 15_000,
+      },
+      {
+        id: 'm-side-3',
+        role: 'user',
+        content: '那就开一个 Worker 把重放排序补上测试。',
+        createdAt: now - 14 * 60 * 1000,
+      },
+      {
+        id: 'm-side-4',
+        role: 'assistant',
+        content: '已交给 Worker 处理，完成后会在这里汇报。',
+        createdAt: now - 12 * 60 * 1000,
+      },
+    ],
+  });
+
   // Messages sent with attachments: mixed image sizes, files, and images that cannot be shown.
   addRecord({
     thread: {
@@ -2785,6 +2854,9 @@ export class DemoNaraRuntime {
         agentDeviceId: rec.thread.agentDeviceId ?? null,
         effort: rec.thread.effort ?? null,
         fastMode: rec.thread.fastMode ?? false,
+        createdAt: new Date(rec.thread.createdAt).toISOString(),
+        ...(rec.thread.source ? { source: rec.thread.source } : {}),
+        ...(rec.thread.sideChatPromoted ? { sideChatPromoted: true } : {}),
       },
       // Mirror Cindy Desktop/Host `local-db:messages:list`: newest-first with ISO-8601 `createdAt` + `rowid`.
       messages: [...page].reverse(),
@@ -3835,6 +3907,7 @@ export class DemoNaraRuntime {
       { id: 'demo-1', name: 'Built-in Display', width: 1440, height: 900 },
       { id: 'demo-2', name: 'Studio Display', width: 1920, height: 1080 },
     ];
+    if (request.op === 'privacyScreen') await new Promise((resolve) => setTimeout(resolve, 1200));
     const reply = (): unknown => {
       switch (request.op) {
         case 'capabilities':
@@ -3845,6 +3918,9 @@ export class DemoNaraRuntime {
             autoControl: true,
             automaticReconnect: true,
             connectionTakeover: true,
+            lockOnExit: true,
+            idleLock: true,
+            privacyScreen: true,
             platform: 'darwin',
             displays,
           };
@@ -3881,6 +3957,8 @@ export class DemoNaraRuntime {
           return { ok: true };
         case 'viewerHidden':
           return { hidden: request.hidden };
+        case 'privacyScreen':
+          return { enabled: request.enabled };
         default:
           throw Object.assign(new Error('[IPC_ERROR] DESKTOP_VIDEO_UNAVAILABLE'), { code: 'IPC_ERROR' });
       }

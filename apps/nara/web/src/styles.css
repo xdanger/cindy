@@ -2673,6 +2673,31 @@ button:disabled {
   box-shadow: inset 0 0 0 1px var(--nara-border);
 }
 
+.nara-rd-privacy.is-failed,
+.nara-rd-privacy.is-failed:hover:not(:disabled) {
+  color: var(--nara-amber);
+}
+
+.nara-rd-privacy.is-unconfirmed svg {
+  opacity: 0.45;
+}
+
+.nara-rd-privacy.is-pending svg {
+  animation: nara-rd-privacy-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes nara-rd-privacy-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-rd-privacy.is-pending svg {
+    animation: none;
+    opacity: 0.45;
+  }
+}
+
 .nara-rd-content {
   --foreground: var(--nara-fg);
   /* Letterbox around another computer's screen, the same in light and dark themes. */
