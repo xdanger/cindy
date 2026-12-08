@@ -166,6 +166,7 @@ import {
   setThreadArchiveStatus,
 } from './orcaWorkerArchive';
 import { createUnarchiveAfterSend } from './unarchiveAfterSend';
+import { createUnsentRetryTracker } from './unsentRetryTracker';
 import {
   checkArchiveBoundSchedule,
   collectArchiveBoundSchedules,
@@ -1516,6 +1517,40 @@ export function App() {
   const livePlanRewritesRef = useRef<LivePlanRewrite[]>([]);
   const statusModeRef = useRef<'active' | 'archived'>(statusMode);
   statusModeRef.current = statusMode;
+  const [unsentRetryTracker] = useState(createUnsentRetryTracker);
+  const settleRetainedCreation = useCallback(
+    (threadId: string, pending: PendingThreadCreation) => {
+      updatePendingCreations((prev) => {
+        if (prev[threadId] !== pending) return prev;
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
+      if (statusModeRef.current === 'active') {
+        setThreads((prev) => {
+          if (prev.some((item) => item.id === threadId)) return prev;
+          const next = [{ ...pending.optimisticThread, running: false }, ...prev];
+          threadsRef.current = next;
+          return next;
+        });
+      }
+    },
+    [updatePendingCreations],
+  );
+
+  useEffect(() => {
+    if (!activeThreadId || !inputProjection?.unsentInputs?.length) return;
+    const retained = new Set(inputProjection.unsentInputs.map((entry) => entry.item.clientId));
+    const withoutPlaceholders = messagesRef.current.filter(
+      (m) => Boolean(m.id) || !m.clientId || !retained.has(m.clientId),
+    );
+    if (withoutPlaceholders.length !== messagesRef.current.length) {
+      messagesRef.current = withoutPlaceholders;
+      setMessages(withoutPlaceholders);
+    }
+    const pending = pendingCreationsById[activeThreadId];
+    if (pending && retained.has(pending.clientId)) settleRetainedCreation(activeThreadId, pending);
+  }, [activeThreadId, inputProjection, pendingCreationsById, settleRetainedCreation]);
   const limitPerRunnerRef = useRef<number>(limitPerRunner);
   limitPerRunnerRef.current = limitPerRunner;
   const diagSeqRef = useRef<number>(1);
@@ -4061,6 +4096,19 @@ export function App() {
 
       if (event.type === 'thread-live-state') {
         const snap = event.data;
+        const retainedCreation = pendingCreationsRef.current[snap.threadId];
+        if (
+          retainedCreation &&
+          snap.inputProjection?.unsentInputs?.some(
+            (entry) => entry.item.clientId === retainedCreation.clientId,
+          )
+        ) {
+          settleRetainedCreation(snap.threadId, retainedCreation);
+          scheduleThreadsSync('pending-retained-push', true, [retainedCreation.executorId]);
+        }
+        if (snap.inputProjection && snap.threadId !== activeThreadIdRef.current) {
+          unsentRetryTracker.settle(snap.threadId, snap.inputProjection, () => false);
+        }
         if (snap.threadId === activeThreadIdRef.current) {
           liveStreamRevisionRef.current += 1;
           threadFreshRevisionRef.current += 1;
@@ -5245,6 +5293,10 @@ export function App() {
 
         if (channel === 'local-db:messages:created' && threadKey && payload.message) {
           const msg = payload.message as RawMessage;
+          if (msg.role === 'user' && msg.clientId) {
+            const createdClientId = msg.clientId;
+            unsentRetryTracker.settle(threadKey, null, (clientId) => clientId === createdClientId);
+          }
           const pendingForKey = pendingCreationsRef.current[threadKey];
           if (pendingForKey && isPendingCreationConfirmedByMessage(pendingForKey, msg)) {
             updatePendingCreations((prev) => {
@@ -6761,6 +6813,13 @@ export function App() {
             controllerStatusRef.current === 'online'
           ) {
             void api.unsubscribeThread(actualThreadId).catch(() => undefined);
+          } else if (
+            (createdThread || entry.sessionCreated) &&
+            activeThreadIdRef.current === actualThreadId &&
+            subscribedThreadIdRef.current !== actualThreadId &&
+            controllerStatusRef.current === 'online'
+          ) {
+            void subscribeActiveThread(actualThreadId, subscribedThreadIdRef.current);
           }
           return;
         }
@@ -7893,6 +7952,13 @@ export function App() {
 
   const scheduleThreadsSyncRef = useRef(scheduleThreadsSync);
   scheduleThreadsSyncRef.current = scheduleThreadsSync;
+  useEffect(() => {
+    if (!activeThreadId) return;
+    unsentRetryTracker.settle(activeThreadId, inputProjection, (clientId) =>
+      messages.some((m) => Boolean(m.id) && m.clientId === clientId),
+    );
+  }, [activeThreadId, inputProjection, messages, unsentRetryTracker]);
+
   const [unarchiveAfterSend] = useState(() =>
     createUnarchiveAfterSend({
       readThread: (threadId) => findLatestThread(threadId),
@@ -9368,6 +9434,50 @@ export function App() {
                 const targetId = activeThread.id;
                 const proj = await api.removeQueuedInput(targetId, clientId);
                 applyInputProjection(targetId, proj);
+              }}
+              onMutateUnsentInput={async (mutation) => {
+                const targetId = activeThread.id;
+                const threadAtSend = activeThread;
+                const archiveRevisionAtSend = unarchiveAfterSend.revisionOf(targetId);
+                const scopeAtSend = authScopeKeyRef.current;
+                const sessionGenAtSend = authSessionGenRef.current;
+                const sameSession = () =>
+                  authScopeKeyRef.current === scopeAtSend &&
+                  authSessionGenRef.current === sessionGenAtSend;
+                const retryTracking =
+                  mutation.action === 'retry'
+                    ? unsentRetryTracker.begin(targetId, mutation, () => {
+                        if (
+                          sameSession() &&
+                          threadAtSend.status === 'archived' &&
+                          statusModeRef.current === 'archived' &&
+                          activeThreadIdRef.current === targetId &&
+                          deepLinkThreadRef.current?.id !== targetId
+                        ) {
+                          const pinned = findLatestThread(targetId) ?? threadAtSend;
+                          deepLinkThreadRef.current = pinned;
+                          setDeepLinkThread(pinned);
+                        }
+                        void unarchiveAfterSend.afterSendAccepted(
+                          threadAtSend,
+                          archiveRevisionAtSend,
+                          sameSession,
+                        );
+                      })
+                    : null;
+                let proj: ThreadInputProjection | null;
+                try {
+                  proj = await api.mutateUnsentInput(targetId, mutation);
+                } catch (err) {
+                  if (!isUncertainDeliveryError(err)) retryTracking?.cancel();
+                  throw err;
+                }
+                applyInputProjection(targetId, proj);
+                retryTracking?.settle(
+                  proj,
+                  activeThreadIdRef.current === targetId &&
+                    messagesRef.current.some((m) => Boolean(m.id) && m.clientId === mutation.clientId),
+                );
               }}
               onWithdrawQueuedInput={async (targetId, clientId, opts) => {
                 const res = await api.withdrawQueuedInput(targetId, clientId, opts);

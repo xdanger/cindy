@@ -333,6 +333,7 @@ export function OrcaWorkerPane({
           onClearInputError={workerSession.onClearInputError}
           onCancelAutoContinue={workerSession.onCancelAutoContinue}
           onRemoveQueuedInput={workerSession.onRemoveQueuedInput}
+          onMutateUnsentInput={workerSession.onMutateUnsentInput}
           onWithdrawQueuedInput={workerSession.onWithdrawQueuedInput}
           onGetQueuedInputReceipt={workerSession.onGetQueuedInputReceipt}
           onSetQueuedInputEditLock={workerSession.onSetQueuedInputEditLock}

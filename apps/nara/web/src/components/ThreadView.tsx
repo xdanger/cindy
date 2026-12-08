@@ -44,6 +44,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import type { UnsentInputMutation } from '@cindy/device-link';
 import { api } from '../api';
 import { formatModelRetryProgress, type ModelRetryProgress } from '../modelRetry';
 import { AutoContinueWaitText, useAutoContinueWait } from './AutoContinueWaitLabel';
@@ -75,7 +76,7 @@ import {
   resolveComposerActionButton,
   type StashedComposerDraft,
 } from '../composerState';
-import { resolveQueuePauseState } from '../queuePauseState';
+import { resolveQueuePauseState, withoutHiddenQueueItems } from '../queuePauseState';
 import {
   deserializeStashedDrafts,
   serializeStashedDrafts,
@@ -103,7 +104,10 @@ import {
   type ThreadModelRoute,
 } from '../modelPicker';
 import { randomUuid } from '../net/browserCrypto';
-import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../net/browserRuntime';
+import {
+  CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE,
+  INPUT_RETAINED_UNSENT_ERROR_CODE,
+} from '../net/browserRuntime';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import { makeThreadKey } from '../net/threads';
 import { resolveTaskMoveFence } from '../taskMove';
@@ -140,6 +144,12 @@ import {
   type TranscriptToolMedia,
   type TranscriptUserImage,
 } from '../transcriptModel';
+import {
+  placeUnsentRows,
+  unsentTimelineRow,
+  visibleUnsentInputs,
+  type UnsentTimelineRow,
+} from '../unsentInputs';
 import {
   buildTranscriptRows,
   findWorkFoldKeyForClientId,
@@ -1093,7 +1103,7 @@ export function ThreadView({
   streaming,
   pendingInteractions: pendingInteractionsProp,
   pendingInteractionsKnown = true,
-  inputProjection = null,
+  inputProjection: inputProjectionProp = null,
   modelSwitchIntent = null,
   pendingCreation = null,
   inTurn,
@@ -1137,6 +1147,7 @@ export function ThreadView({
   onClearInputError: onClearInputErrorProp,
   onCancelAutoContinue: onCancelAutoContinueProp,
   onRemoveQueuedInput: onRemoveQueuedInputProp,
+  onMutateUnsentInput: onMutateUnsentInputProp,
   onWithdrawQueuedInput: onWithdrawQueuedInputProp,
   onGetQueuedInputReceipt,
   onSetQueuedInputEditLock,
@@ -1240,6 +1251,7 @@ export function ThreadView({
   onClearInputError?: () => Promise<void>;
   onCancelAutoContinue?: () => Promise<void>;
   onRemoveQueuedInput?: (clientId: string) => Promise<void>;
+  onMutateUnsentInput?: (mutation: UnsentInputMutation) => Promise<void>;
   onWithdrawQueuedInput?: (
     threadId: string,
     clientId: string,
@@ -1308,6 +1320,15 @@ export function ThreadView({
         );
       }
     : onSendProp;
+  const inputProjection = useMemo(
+    () => withoutHiddenQueueItems(inputProjectionProp),
+    [inputProjectionProp],
+  );
+  const inputProjectionRef = useRef(inputProjection);
+  inputProjectionRef.current = inputProjection;
+  const uncertainUnsentErrorRef = useRef<
+    (UnsentInputMutation & { threadId: string; message: string }) | null
+  >(null);
   const onResumeQueue = taskMoveFence ? undefined : onResumeQueueProp;
   const onRetryInputError = taskMoveFence ? undefined : onRetryInputErrorProp;
   const onWithdrawQueuedInput = taskMoveFence ? undefined : onWithdrawQueuedInputProp;
@@ -1315,6 +1336,7 @@ export function ThreadView({
   const onClearInputError = taskMoveFence ? undefined : onClearInputErrorProp;
   const onCancelAutoContinue = taskMoveFence ? undefined : onCancelAutoContinueProp;
   const onRemoveQueuedInput = taskMoveFence ? undefined : onRemoveQueuedInputProp;
+  const onMutateUnsentInput = taskMoveFence ? undefined : onMutateUnsentInputProp;
   const [draft, setDraft] = useState(() =>
     accountScope ? threadDraftSync.getDraft(accountScope, activeThread.id).text : '',
   );
@@ -1330,6 +1352,8 @@ export function ThreadView({
   const [aborting, setAborting] = useState(false);
   const [withdrawingEditClientId, setWithdrawingEditClientId] = useState<string | null>(null);
   const [removingClientId, setRemovingClientId] = useState<string | null>(null);
+  const [unsentActions, setUnsentActions] = useState<Record<string, UnsentInputMutation>>({});
+  const unsentActionsRef = useRef(unsentActions);
   const pendingTempLockRef = useRef<{ threadId: string; clientId: string } | null>(null);
   const editAbortControllerRef = useRef<AbortController | null>(null);
   const uncertainEditLocksRef = useRef<Map<string, { threadId: string; clientId: string }>>(new Map());
@@ -2098,6 +2122,17 @@ export function ThreadView({
     };
   }, [captureScrollAnchor, onRegisterScrollAnchorCapture]);
 
+  const unsentLayoutKey = (inputProjection?.unsentInputs ?? [])
+    .map((entry) => `${entry.item.clientId}\u0000${entry.generation}`)
+    .join('\u0001');
+  const unsentLayoutKeyRef = useRef(unsentLayoutKey);
+  if (unsentLayoutKeyRef.current !== unsentLayoutKey) {
+    unsentLayoutKeyRef.current = unsentLayoutKey;
+    if (isChatTabActiveRef.current && !pendingPrependAnchorRef.current) {
+      captureScrollAnchor(activeThread.id, 'revalidate');
+    }
+  }
+
   // Restore exact viewport scroll position before paint when older messages are prepended, trimmed, or revalidated.
   useLayoutEffect(() => {
     const anchor = pendingPrependAnchorRef.current;
@@ -2151,7 +2186,7 @@ export function ThreadView({
     }
     setScrollTopProgrammatically(el, nextTop);
     setShowScrollToBottom(!nearBottomRef.current && el.scrollHeight - el.clientHeight > 120);
-  }, [activeThread.id, messages, setScrollTopProgrammatically]);
+  }, [activeThread.id, messages, unsentLayoutKey, setScrollTopProgrammatically]);
 
   // Keep the latest reply anchored at the bottom when the transcript viewport resizes
   // (e.g. mobile software keyboard opening) if the user was already following the bottom.
@@ -3142,6 +3177,7 @@ export function ThreadView({
     const effectiveMode = isStreaming ? 'enqueue' : 'send';
     const clientId = pendingSendClientIdRef.current ?? randomUuid();
     pendingSendClientIdRef.current = clientId;
+    uncertainUnsentErrorRef.current = null;
     setSending(true);
     sendingRef.current = true;
     setSendError(null);
@@ -3177,11 +3213,20 @@ export function ThreadView({
       const cancelledByStop =
         err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
       const isUncertainTimeout = isUncertainDeliveryError(err);
+      const retainedUnsent =
+        err &&
+        typeof err === 'object' &&
+        (err as { code?: unknown }).code === INPUT_RETAINED_UNSENT_ERROR_CODE;
       attachments.endSubmission(ready, {
         accepted: false,
-        keepProtected: isUncertainTimeout,
+        keepProtected: isUncertainTimeout || Boolean(retainedUnsent),
       });
-      if (!cancelledByStop) {
+      if (retainedUnsent) {
+        if (pendingSendClientIdRef.current === clientId) invalidatePendingSend();
+        if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+          setSendError(t('thread.unsentLabel'));
+        }
+      } else if (!cancelledByStop) {
         setSendError(msg);
       }
       if (submittedScope) {
@@ -3369,13 +3414,22 @@ export function ThreadView({
   const pendingQueueIdsKey = inputProjection
     ? inputProjection.pendingQueue.map((item) => item.clientId).join('\u0000')
     : '';
+  const unsentClientIdsKey = (inputProjection?.unsentInputs ?? [])
+    .map((entry) => entry.item.clientId)
+    .join('\u0000');
+  const retainedSeenAtRef = useRef(new Map<string, number>());
+  for (const entry of inputProjection?.unsentInputs ?? []) {
+    retainedSeenAtRef.current.set(`${activeThread.id}::${entry.item.clientId}`, Date.now());
+  }
+  const retainedSince = (key: string, since: number) =>
+    (retainedSeenAtRef.current.get(key) ?? Number.NEGATIVE_INFINITY) >= since;
   useEffect(() => {
     if (!activeThread.executorOnline) {
       // Clear per-connection check markers so reconnect performs a fresh receipt check.
       reconciledQueueStateRef.current.clear();
       return;
     }
-    if (!onGetQueuedInputReceiptRef.current || sending) return;
+    if (!onGetQueuedInputReceiptRef.current) return;
     const scope = accountScopeRef.current;
     const stored = loadPendingWithdrawals(scope);
     for (const rec of stored) {
@@ -3385,10 +3439,26 @@ export function ThreadView({
       }
     }
     const pendingSet = new Set(pendingQueueIdsKey ? pendingQueueIdsKey.split('\u0000') : []);
+    const retireRetained = (key: string, rec: PendingQueueWithdrawalRecord) => {
+      uncertainWithdrawalsRef.current.delete(key);
+      reconciledQueueStateRef.current.delete(key);
+      if (
+        !claimWithdrawalConsumption(rec.scope ?? scope, rec.threadId, rec.clientId, rec.withdrawalId)
+      ) {
+        return;
+      }
+      for (const att of rec.freshlyUploaded) {
+        void api.discardUploadedAttachment(att);
+      }
+    };
     for (const [key, rec] of uncertainWithdrawalsRef.current.entries()) {
       if (rec.threadId !== activeThread.id) continue;
       if (withdrawingEditClientId === rec.clientId) continue;
-      if (reconcilingWithdrawalsRef.current.has(key)) continue;
+      if (retainedSince(key, rec.createdAt)) {
+        retireRetained(key, rec);
+        continue;
+      }
+      if (sending || reconcilingWithdrawalsRef.current.has(key)) continue;
       const inQueueNow = pendingSet.has(rec.clientId);
       const stateToken = `${activeThread.id}:${inQueueNow ? 'in' : 'out'}`;
       if (reconciledQueueStateRef.current.get(key) === stateToken) continue;
@@ -3399,6 +3469,14 @@ export function ThreadView({
         sinceTimestamp: rec.createdAt,
       })
         .then((receipt) => {
+          if (uncertainWithdrawalsRef.current.get(key) !== rec) return;
+          if (
+            retainedSince(key, rec.createdAt) ||
+            receipt.inputProjection?.unsentInputs?.some((entry) => entry.item.clientId === rec.clientId)
+          ) {
+            retireRetained(key, rec);
+            return;
+          }
           if (receipt.state === 'removed') {
             uncertainWithdrawalsRef.current.delete(key);
             reconciledQueueStateRef.current.delete(key);
@@ -3460,6 +3538,7 @@ export function ThreadView({
     activeThread.executorOnline,
     activeThread.id,
     pendingQueueIdsKey,
+    unsentClientIdsKey,
     sending,
     withdrawingEditClientId,
     applyWithdrawnPromptToDraft,
@@ -3676,7 +3755,15 @@ export function ThreadView({
                 sinceTimestamp: pendingRecord.createdAt,
               }).catch(() => null)
             : null;
-        if (receipt?.state === 'removed') {
+        const retainedClientId = pendingRecord.clientId;
+        const retainedByHost =
+          retainedSince(`${targetThreadId}::${retainedClientId}`, pendingRecord.createdAt) ||
+          Boolean(
+            receipt?.inputProjection?.unsentInputs?.some(
+              (entry) => entry.item.clientId === retainedClientId,
+            ),
+          );
+        if (receipt?.state === 'removed' && !retainedByHost) {
           uncertainWithdrawalsRef.current.delete(lockKey);
           reconciledQueueStateRef.current.delete(lockKey);
           maybeLocked = false;
@@ -3699,7 +3786,16 @@ export function ThreadView({
           }
           return;
         }
-        if (receipt?.state === 'accepted') {
+        if (retainedByHost) {
+          uncertainWithdrawalsRef.current.delete(lockKey);
+          reconciledQueueStateRef.current.delete(lockKey);
+          keepFreshlyUploaded = !claimWithdrawalConsumption(
+            editScope,
+            targetThreadId,
+            pendingRecord.clientId,
+            pendingRecord.withdrawalId,
+          );
+        } else if (receipt?.state === 'accepted') {
           clearPendingWithdrawal(editScope, targetThreadId, pendingRecord.clientId);
           uncertainWithdrawalsRef.current.delete(lockKey);
           reconciledQueueStateRef.current.delete(lockKey);
@@ -3783,6 +3879,85 @@ export function ThreadView({
       }
     }
   };
+
+  const handleMutateUnsent = async (mutation: UnsentInputMutation) => {
+    const targetThreadId = activeThread.id;
+    if (
+      !onMutateUnsentInput ||
+      !activeThread.executorOnline ||
+      inputProjectionRef.current?.queueInteractionLocks?.some((lock) =>
+        lock.startsWith('unsent-retry:'),
+      ) ||
+      (mutation.action === 'retry' &&
+        (aborting ||
+          switchingModel ||
+          switchingPermission ||
+          inFlightModelSwitchThreadsRef.current.has(targetThreadId) ||
+          inFlightPermissionSwitchThreadsRef.current.has(targetThreadId) ||
+          queuedPermissionSwitchesRef.current.has(targetThreadId))) ||
+      unsentActionsRef.current[targetThreadId]
+    ) {
+      return;
+    }
+    const action = { ...mutation };
+    uncertainUnsentErrorRef.current = null;
+    unsentActionsRef.current = { ...unsentActionsRef.current, [targetThreadId]: action };
+    setUnsentActions(unsentActionsRef.current);
+    setSendError(null);
+    try {
+      await onMutateUnsentInput(mutation);
+    } catch (err) {
+      const cancelledByStop =
+        err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP';
+      const latestProjection = inputProjectionRef.current;
+      const settledElsewhere =
+        isUncertainDeliveryError(err) &&
+        activeThreadIdRef.current === targetThreadId &&
+        latestProjection !== null &&
+        !latestProjection.queueInteractionLocks?.includes(`unsent-retry:${mutation.generation}`) &&
+        !latestProjection.unsentInputs?.some(
+          (entry) =>
+            entry.item.clientId === mutation.clientId && entry.generation === mutation.generation,
+        );
+      if (
+        !cancelledByStop &&
+        !settledElsewhere &&
+        mountedRef.current &&
+        activeThreadIdRef.current === targetThreadId
+      ) {
+        const message = err instanceof Error ? err.message : String(err);
+        uncertainUnsentErrorRef.current = isUncertainDeliveryError(err)
+          ? { threadId: targetThreadId, ...mutation, message }
+          : null;
+        setSendError(message);
+      }
+    } finally {
+      if (unsentActionsRef.current[targetThreadId] === action) {
+        const next = { ...unsentActionsRef.current };
+        delete next[targetThreadId];
+        unsentActionsRef.current = next;
+        if (mountedRef.current) setUnsentActions(next);
+      }
+    }
+  };
+
+  useEffect(() => {
+    const pending = unsentActionsRef.current[activeThread.id];
+    if (!pending || !inputProjection) return;
+    const stillRetained = inputProjection.unsentInputs?.some(
+      (entry) => entry.item.clientId === pending.clientId && entry.generation === pending.generation,
+    );
+    if (
+      stillRetained ||
+      inputProjection.queueInteractionLocks?.includes(`unsent-retry:${pending.generation}`)
+    ) {
+      return;
+    }
+    const next = { ...unsentActionsRef.current };
+    delete next[activeThread.id];
+    unsentActionsRef.current = next;
+    setUnsentActions(next);
+  }, [activeThread.id, inputProjection]);
 
   const handleSteerQueuedItem = async (item: QueuedInputItem) => {
     if (
@@ -3913,7 +4088,10 @@ export function ThreadView({
     for (const item of attachmentsItemsRef.current) {
       if (item.uploaded?.path) retainedPaths.add(item.uploaded.path);
     }
-    for (const queued of inputProjection?.pendingQueue ?? []) {
+    for (const queued of [
+      ...(inputProjection?.pendingQueue ?? []),
+      ...(inputProjection?.unsentInputs ?? []).map((entry) => entry.item),
+    ]) {
       for (const file of queued.files ?? []) {
         if (file.path) retainedPaths.add(file.path);
       }
@@ -3952,6 +4130,43 @@ export function ThreadView({
       attachments.reuploadProtectedItems();
     }
   };
+  const invalidatePendingSendRef = useRef(invalidatePendingSend);
+  invalidatePendingSendRef.current = invalidatePendingSend;
+  useEffect(() => {
+    const failed = uncertainUnsentErrorRef.current;
+    if (
+      !failed ||
+      failed.threadId !== activeThread.id ||
+      !inputProjection ||
+      inputProjection.queueInteractionLocks?.includes(`unsent-retry:${failed.generation}`)
+    ) {
+      return;
+    }
+    const stillRetained = inputProjection.unsentInputs?.some(
+      (entry) => entry.item.clientId === failed.clientId && entry.generation === failed.generation,
+    );
+    if (stillRetained) return;
+    uncertainUnsentErrorRef.current = null;
+    setSendError((current) => (current === failed.message ? null : current));
+  }, [activeThread.id, inputProjection]);
+  const retainedSendClientIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const pending = pendingSendClientIdRef.current;
+    if (!pending) {
+      retainedSendClientIdRef.current = null;
+      return;
+    }
+    if (unsentClientIdsKey.split('\u0000').includes(pending)) retainedSendClientIdRef.current = pending;
+    if (!sendingRef.current && retainedSendClientIdRef.current === pending) {
+      retainedSendClientIdRef.current = null;
+      const latest = inputProjectionRef.current;
+      const deliveredSince =
+        latest?.pendingQueue.some((item) => item.clientId === pending) ||
+        latest?.steeringQueueClientIds?.includes(pending) ||
+        messagesRef.current.some((m) => m.clientId === pending);
+      if (!deliveredSince) invalidatePendingSendRef.current();
+    }
+  }, [unsentClientIdsKey, sending]);
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     if (!hasDraggedFiles(e.dataTransfer)) return;
@@ -3974,17 +4189,18 @@ export function ThreadView({
 
   const activeErrorPersistId =
     inputProjection?.error && inputProjection.errorPersistId ? inputProjection.errorPersistId : null;
-  const visibleMessages = useMemo(
-    () =>
-      activeErrorPersistId
-        ? messages.filter(
-            (m) =>
-              m.role !== 'error' ||
-              (m.id !== activeErrorPersistId && m.clientId !== activeErrorPersistId),
-          )
-        : messages,
-    [messages, activeErrorPersistId],
-  );
+  const visibleMessages = useMemo(() => {
+    const shown = activeErrorPersistId
+      ? messages.filter(
+          (m) =>
+            m.role !== 'error' ||
+            (m.id !== activeErrorPersistId && m.clientId !== activeErrorPersistId),
+        )
+      : messages;
+    if (!unsentClientIdsKey) return shown;
+    const retained = new Set(unsentClientIdsKey.split('\u0000'));
+    return shown.filter((m) => Boolean(m.id) || !m.clientId || !retained.has(m.clientId));
+  }, [messages, activeErrorPersistId, unsentClientIdsKey]);
   visibleMessagesRef.current = visibleMessages;
   const pendingInteractionIds = useMemo(() => {
     if (!pendingInteractionsKnown) return undefined;
@@ -4025,6 +4241,18 @@ export function ThreadView({
   );
   const transcriptRowsRef = useRef(transcriptRows);
   transcriptRowsRef.current = transcriptRows;
+  const historyClientIds = useMemo(
+    () => new Set(visibleMessages.flatMap((m) => (m.clientId ? [m.clientId] : []))),
+    [visibleMessages],
+  );
+  const unsentRows = useMemo(
+    () => visibleUnsentInputs(inputProjection, historyClientIds).map(unsentTimelineRow),
+    [inputProjection, historyClientIds],
+  );
+  const timelineRows = useMemo(
+    () => placeUnsentRows(transcriptRows, unsentRows),
+    [transcriptRows, unsentRows],
+  );
   const hashOpenedFoldRef = useRef<string | null>(null);
 
   // Requests linked to this task. The computer links them from what the transcript shows and
@@ -4276,7 +4504,10 @@ export function ThreadView({
       // The empty range list marks the text as holding no command, so the device treats a
       // leading "/" as ordinary text instead of a slash command.
       await onSend(text, isStreaming ? 'enqueue' : 'send', undefined, { clientId, slashCommandRanges: [] });
-    } catch {
+    } catch (err) {
+      if ((err as { code?: unknown } | null)?.code === INPUT_RETAINED_UNSENT_ERROR_CODE) {
+        releaseRichAnswerSendId(receiptKey);
+      }
       return false;
     }
     // Signed out while the send was on its way: it went through, but nothing more is saved.
@@ -4618,6 +4849,55 @@ export function ThreadView({
         onLoadWorkDetails={onLoadWorkDetails}
         workDetailsInvalidationRev={workDetailsInvalidationRev}
       />
+    );
+  };
+  const renderUnsentRow = (row: UnsentTimelineRow) => {
+    const { entry } = row;
+    const clientId = entry.item.clientId;
+    const pending = unsentActions[activeThread.id] ?? null;
+    const busyAction =
+      pending?.clientId === clientId && pending.generation === entry.generation ? pending.action : null;
+    const hostSavingRetry = Boolean(
+      inputProjection?.queueInteractionLocks?.some((lock) => lock.startsWith('unsent-retry:')),
+    );
+    const disabled = !activeThread.executorOnline || pending !== null || hostSavingRetry;
+    const retryDisabled = disabled || aborting || switchingModel || switchingPermission;
+    const mutate = (action: UnsentInputMutation['action']) =>
+      void handleMutateUnsent({ action, clientId, generation: entry.generation });
+    return (
+      <div key={row.key} className="nara-unsent-row" data-unsent-client-id={clientId}>
+        {renderTranscriptItem(row.item, Number.NaN, false)}
+        <div className="nara-unsent-status">
+          <AlertCircle size={12} aria-hidden="true" />
+          <span>{t('thread.unsentLabel')}</span>
+          {onMutateUnsentInput && (
+            <>
+              <button
+                type="button"
+                className={`nara-unsent-btn ${busyAction === 'retry' ? 'is-busy' : ''}`}
+                title={t('thread.inputRetry')}
+                aria-label={t('thread.inputRetry')}
+                aria-busy={busyAction === 'retry' || undefined}
+                disabled={retryDisabled}
+                onClick={() => mutate('retry')}
+              >
+                <RotateCcw size={12} />
+              </button>
+              <button
+                type="button"
+                className={`nara-unsent-btn ${busyAction === 'delete' ? 'is-busy' : ''}`}
+                title={t('thread.unsentDelete')}
+                aria-label={t('thread.unsentDelete')}
+                aria-busy={busyAction === 'delete' || undefined}
+                disabled={disabled}
+                onClick={() => mutate('delete')}
+              >
+                <Trash2 size={12} />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
     );
   };
   const renderWorkChild = (child: WorkFoldChild, liveTail: boolean, reveal?: WorkReveal) =>
@@ -5205,18 +5485,20 @@ export function ThreadView({
                   </button>
                 </div>
               )}
-              {loadingMessages && transcriptItems.length === 0 ? (
+              {loadingMessages && timelineRows.length === 0 ? (
                 <div className="nara-empty-muted" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
                   <span className="nara-spin" aria-hidden="true">
                     <Loader2 size={14} />
                   </span>
                   <span>{t('thread.loadingMessages')}</span>
                 </div>
-              ) : transcriptItems.length === 0 && !inTurn ? (
+              ) : timelineRows.length === 0 && !inTurn ? (
                 <div className="nara-empty-muted">{t('thread.emptyMessages')}</div>
               ) : (
-                transcriptRows.map((row) =>
-                  row.kind === 'work' ? (
+                timelineRows.map((row) =>
+                  row.kind === 'unsent' ? (
+                    renderUnsentRow(row)
+                  ) : row.kind === 'work' ? (
                     <TurnFold
                       key={row.key}
                       row={row}

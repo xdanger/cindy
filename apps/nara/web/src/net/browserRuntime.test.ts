@@ -70,11 +70,13 @@ vi.hoisted(() => {
 
 import {
   BrowserNaraRuntime,
+  INPUT_RETAINED_UNSENT_ERROR_CODE,
   buildQueuedMessagePayload,
   normalizeInputProjection,
   shouldAcceptInputProjection,
 } from './browserRuntime';
 import { buildUploadedAttachment } from '../attachments';
+import { resolveQueuePauseState } from '../queuePauseState';
 import { NaraLocalCache, type CachedThreadMessagesEntry } from './localCache';
 import { BrowserThreadAggregator, makeThreadKey, type ThreadControllerPort } from './threads';
 import type { AuthState, RunnerDevice } from '../types';
@@ -7639,6 +7641,329 @@ describe('normalizeInputProjection auto-continue waits', () => {
     });
     expect(projection).not.toHaveProperty('usageLimitWait');
     expect(projection).not.toHaveProperty('networkRecoveryWait');
+  });
+});
+
+describe('normalizeInputProjection hidden and unsent inputs', () => {
+  const wakeup = {
+    clientId: 'remote-exec-bg:job-1',
+    text: '[UI_ACTION_TRIGGER]Background command bg_1 completed (exit code 0).',
+  };
+
+  it('drops background command wake-ups and keeps the rest of the queue in order', () => {
+    const projection = normalizeInputProjection({
+      pendingQueue: [{ clientId: 'a', text: 'first' }, wakeup, { clientId: 'b', text: 'second' }],
+    });
+    expect(projection?.pendingQueue.map((item) => item.clientId)).toEqual(['a', 'b']);
+  });
+
+  it('keeps Resume for an execution pause whose only queued work is a hidden wake-up', () => {
+    const projection = normalizeInputProjection({
+      pendingQueue: [wakeup],
+      queueInteractionLocks: ['execution-pause'],
+    });
+    expect(projection?.pendingQueue).toEqual([]);
+    expect(projection?.hasHiddenQueuedInput).toBe(true);
+    expect(resolveQueuePauseState(projection).showPausedStrip).toBe(true);
+    expect(normalizeInputProjection({ pendingQueue: [] })).not.toHaveProperty('hasHiddenQueuedInput');
+  });
+
+  it('reads unsent inputs with their generation, host time and original content', () => {
+    const persistedContent = JSON.stringify({ text: 'retry me' });
+    const projection = normalizeInputProjection({
+      pendingQueue: [],
+      unsentInputs: [
+        {
+          generation: 'gen-1',
+          receivedAt: 1_000,
+          item: { clientId: 'u-1', text: 'retry me', persistedContent },
+        },
+        { generation: 'gen-2', item: { clientId: 'u-2', text: 'no time' } },
+        { generation: 'x'.repeat(65), item: { clientId: 'u-3', text: 'long generation' } },
+        { generation: '', item: { clientId: 'u-4', text: 'no generation' } },
+        { generation: 'gen-5', item: { text: 'no client id' } },
+        { generation: 'gen-6', item: wakeup },
+        { generation: 'gen-7', item: { clientId: 'question-reply:answered:q-1:a', text: 'answer' } },
+        null,
+      ],
+    });
+    expect(projection?.unsentInputs).toEqual([
+      { generation: 'gen-1', receivedAt: 1_000, persistedContent, item: { clientId: 'u-1', text: 'retry me' } },
+      { generation: 'gen-2', item: { clientId: 'u-2', text: 'no time' } },
+    ]);
+  });
+
+  it('omits unsent inputs from older hosts', () => {
+    expect(normalizeInputProjection({ pendingQueue: [] })).not.toHaveProperty('unsentInputs');
+    expect(normalizeInputProjection({ pendingQueue: [], unsentInputs: 'bad' })).not.toHaveProperty('unsentInputs');
+  });
+});
+
+describe('mutateUnsentInput', () => {
+  it('sends the retained generation on the remove channel without a positional client id', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const calls: Array<{ deviceId: string; channel: string; args: unknown }> = [];
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (deviceId, channel, args) => {
+      calls.push({ deviceId, channel, args });
+      return {
+        pendingQueue: [{ clientId: 'u-1', text: 'retry me' }],
+        queuePaused: false,
+        queueSnapshot: { host: 'h', sequence: 3 },
+      };
+    });
+    try {
+      const projection = await runtime.mutateUnsentInput('dev-1::s-1', {
+        action: 'retry',
+        clientId: 'u-1',
+        generation: 'gen-1',
+      });
+      await runtime.mutateUnsentInput('dev-1::s-1', { action: 'delete', clientId: 'u-2', generation: 'gen-2' });
+      expect(calls).toEqual([
+        {
+          deviceId: 'dev-1',
+          channel: 'maker:input:remove',
+          args: ['s-1', null, { unsentInput: { action: 'retry', clientId: 'u-1', generation: 'gen-1' } }],
+        },
+        {
+          deviceId: 'dev-1',
+          channel: 'maker:input:remove',
+          args: ['s-1', null, { unsentInput: { action: 'delete', clientId: 'u-2', generation: 'gen-2' } }],
+        },
+      ]);
+      expect(projection?.pendingQueue).toEqual([{ clientId: 'u-1', text: 'retry me' }]);
+      expect(runtime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.queueSnapshot).toEqual({
+        host: 'h',
+        sequence: 3,
+      });
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
+describe('send reconciliation with unsent inputs', () => {
+  it('publishes the projection that shows a timed-out send was kept as unsent', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:messages:list') return [];
+      return {
+        sessionId: 's-1',
+        pendingQueue: [],
+        unsentInputs: [{ generation: 'gen-1', item: { clientId: 'u-1', text: 'lost' } }],
+        queueSnapshot: { host: 'h', sequence: 9 },
+      };
+    });
+    try {
+      const accepted = await (
+        runtime as unknown as {
+          wasMessageAccepted: (executorId: string, sessionId: string, clientId: string) => Promise<boolean | 'retained'>;
+        }
+      ).wasMessageAccepted('dev-1', 's-1', 'u-1');
+      expect(accepted).toBe('retained');
+      expect(runtime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.unsentInputs).toEqual([
+        { generation: 'gen-1', item: { clientId: 'u-1', text: 'lost' } },
+      ]);
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
+describe('timed-out send kept as unsent', () => {
+  it('reports the send as not sent instead of delivered', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's-1', agentKind: 'claude-code', workingDir: '/w' };
+      if (channel === 'maker:input:enqueue') throw Object.assign(new Error('timed out'), { code: 'TIMEOUT' });
+      if (channel === 'local-db:messages:list') return [];
+      if (channel === 'maker:input:get-projection') {
+        return {
+          sessionId: 's-1',
+          pendingQueue: [],
+          unsentInputs: [{ generation: 'gen-1', item: { clientId: 'c-1', text: 'hello' } }],
+        };
+      }
+      return null;
+    });
+    try {
+      await expect(
+        runtime.sendMessage('dev-1::s-1', 'hello', 'send', [], { clientId: 'c-1' }),
+      ).rejects.toMatchObject({ code: INPUT_RETAINED_UNSENT_ERROR_CODE });
+      expect(runtime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.unsentInputs).toHaveLength(1);
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
+describe('resend of an input the computer kept as unsent', () => {
+  it('reports not sent when the enqueue reply still lists the input as unsent', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's-1', agentKind: 'claude-code', workingDir: '/w' };
+      if (channel === 'maker:input:enqueue') {
+        return {
+          sessionId: 's-1',
+          pendingQueue: [],
+          unsentInputs: [{ generation: 'gen-1', item: { clientId: 'c-1', text: 'hello' } }],
+        };
+      }
+      return null;
+    });
+    try {
+      await expect(
+        runtime.sendMessage('dev-1::s-1', 'hello', 'send', [], { clientId: 'c-1' }),
+      ).rejects.toMatchObject({ code: INPUT_RETAINED_UNSENT_ERROR_CODE });
+      expect(runtime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.unsentInputs).toHaveLength(1);
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
+describe('mutateUnsentInput on a dropped link', () => {
+  it('marks a retry that may have reached the computer as uncertain', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockRejectedValue(
+      Object.assign(new Error('[NOT_CONNECTED] link closed'), { code: 'NOT_CONNECTED', inFlight: true }),
+    );
+    try {
+      await expect(
+        runtime.mutateUnsentInput('dev-1::s-1', { action: 'retry', clientId: 'u-1', generation: 'gen-1' }),
+      ).rejects.toMatchObject({ uncertainDelivery: true });
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
+describe('resend reply older than a known retry', () => {
+  it('treats the send as delivered when a newer snapshot already shows it queued', async () => {
+    const runtime = new BrowserNaraRuntime();
+    runtime.liveThreads.applyInputProjection('dev-1::s-1', {
+      pendingQueue: [{ clientId: 'c-1', text: 'hello' }],
+      queuePaused: false,
+      error: null,
+      errorRetryText: null,
+      queueSnapshot: { host: 'h', sequence: 5 },
+    });
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's-1', agentKind: 'claude-code', workingDir: '/w' };
+      if (channel === 'maker:input:enqueue') {
+        return {
+          sessionId: 's-1',
+          pendingQueue: [],
+          unsentInputs: [{ generation: 'gen-1', item: { clientId: 'c-1', text: 'hello' } }],
+          queueSnapshot: { host: 'h', sequence: 4 },
+        };
+      }
+      return null;
+    });
+    try {
+      await expect(runtime.sendMessage('dev-1::s-1', 'hello', 'send', [], { clientId: 'c-1' })).resolves.toBeDefined();
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
+describe('resend reply listing an input that already ran', () => {
+  it('treats the send as delivered when history has the exact input', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's-1', agentKind: 'claude-code', workingDir: '/w' };
+      if (channel === 'maker:input:enqueue') {
+        return {
+          sessionId: 's-1',
+          pendingQueue: [],
+          unsentInputs: [{ generation: 'gen-1', item: { clientId: 'c-1', text: 'hello' } }],
+        };
+      }
+      if (channel === 'local-db:messages:around-client-id') {
+        return [{ id: 'm-1', clientId: 'c-1', role: 'user', content: 'hello' }];
+      }
+      return null;
+    });
+    try {
+      await expect(runtime.sendMessage('dev-1::s-1', 'hello', 'send', [], { clientId: 'c-1' })).resolves.toBeDefined();
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
+describe('resend reply when history cannot be read', () => {
+  it('stays uncertain instead of reporting the input as not sent', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's-1', agentKind: 'claude-code', workingDir: '/w' };
+      if (channel === 'maker:input:enqueue') {
+        return {
+          sessionId: 's-1',
+          pendingQueue: [],
+          unsentInputs: [{ generation: 'gen-1', item: { clientId: 'c-1', text: 'hello' } }],
+        };
+      }
+      if (channel === 'local-db:messages:around-client-id') throw new Error('[NOT_CONNECTED] link closed');
+      return null;
+    });
+    try {
+      await expect(
+        runtime.sendMessage('dev-1::s-1', 'hello', 'send', [], { clientId: 'c-1' }),
+      ).rejects.toMatchObject({ code: 'DELIVERY_UNCONFIRMED', uncertainDelivery: true });
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('reports not sent when history says the input is missing', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's-1', agentKind: 'claude-code', workingDir: '/w' };
+      if (channel === 'maker:input:enqueue') {
+        return {
+          sessionId: 's-1',
+          pendingQueue: [],
+          unsentInputs: [{ generation: 'gen-1', item: { clientId: 'c-1', text: 'hello' } }],
+        };
+      }
+      if (channel === 'local-db:messages:around-client-id') {
+        throw Object.assign(new Error('[NOT_FOUND] message not found'), { code: 'NOT_FOUND' });
+      }
+      return null;
+    });
+    try {
+      await expect(
+        runtime.sendMessage('dev-1::s-1', 'hello', 'send', [], { clientId: 'c-1' }),
+      ).rejects.toMatchObject({ code: INPUT_RETAINED_UNSENT_ERROR_CODE });
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
+describe('mutateUnsentInput after Stop', () => {
+  it('drops a retry that has not reached the computer when the task is stopped', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const stops = (runtime as unknown as { threadStopGeneration: Map<string, number> }).threadStopGeneration;
+    const dispatched: string[] = [];
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel, args, opts) => {
+      stops.set('dev-1::s-1', (stops.get('dev-1::s-1') ?? 0) + 1);
+      (opts as { beforeDispatch?: () => void } | undefined)?.beforeDispatch?.();
+      dispatched.push(`${channel}:${JSON.stringify((args as unknown[])[2])}`);
+      return { pendingQueue: [], queuePaused: false };
+    });
+    try {
+      await expect(
+        runtime.mutateUnsentInput('dev-1::s-1', { action: 'retry', clientId: 'u-1', generation: 'gen-1' }),
+      ).rejects.toMatchObject({ code: 'CANCELLED_BY_STOP' });
+      await runtime.mutateUnsentInput('dev-1::s-1', { action: 'delete', clientId: 'u-1', generation: 'gen-1' });
+      expect(dispatched).toEqual([
+        'maker:input:remove:{"unsentInput":{"action":"delete","clientId":"u-1","generation":"gen-1"}}',
+      ]);
+    } finally {
+      runtime.dispose();
+    }
   });
 });
 

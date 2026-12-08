@@ -34,11 +34,14 @@ import {
   type RemoteDesktopRequest,
   REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS,
   REMOTE_DESKTOP_INVOKE_MS,
+  type UnsentInputMutation,
 } from '@cindy/device-link';
 import {
+  isAnsweredAsyncQuestionClientId,
   isAsyncQuestionReplyClientId,
   isAutoSentQueueItem,
   isOrcaQueueItem,
+  isRemoteExecBackgroundWakeupClientId,
   isSyntheticTriggerText,
   normalizeTaskTags,
   patchSessionWithDeleteTarget,
@@ -266,6 +269,8 @@ import type {
   ThreadMetaPatch,
   UnifiedSchedule,
   UnifiedThread,
+  UnsentQueuedInput,
+  QueuedInputItem,
   ThreadModelSwitchIntent,
   SyncProvenance,
   ThreadsResponse,
@@ -662,11 +667,8 @@ export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitc
   };
 }
 
-export function normalizeInputProjection(raw: unknown): ThreadInputProjection | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  const rawQueue = Array.isArray(rec.pendingQueue) ? rec.pendingQueue : [];
-  const pendingQueue = rawQueue
+function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedInputItem[] {
+  return rawQueue
     .map((entry) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
       const item = entry as Record<string, unknown>;
@@ -752,7 +754,53 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
         ...(nonSteerable && !synthetic ? { nonSteerable: true } : {}),
       };
     })
-    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+    .filter((entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId));
+}
+
+function normalizeUnsentInputs(raw: unknown): UnsentQueuedInput[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((value): UnsentQueuedInput[] => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+    const entry = value as Record<string, unknown>;
+    const generation = typeof entry.generation === 'string' ? entry.generation : '';
+    if (!generation || generation.length > 64) return [];
+    const [item] = normalizeQueuedInputItems([entry.item]);
+    if (!item || isAnsweredAsyncQuestionClientId(item.clientId)) return [];
+    const rawItem = entry.item as Record<string, unknown>;
+    const persistedContent =
+      typeof rawItem.persistedContent === 'string' && rawItem.persistedContent
+        ? rawItem.persistedContent
+        : undefined;
+    const receivedAt =
+      typeof entry.receivedAt === 'number' && Number.isFinite(entry.receivedAt)
+        ? entry.receivedAt
+        : undefined;
+    return [
+      {
+        generation,
+        item,
+        ...(persistedContent ? { persistedContent } : {}),
+        ...(receivedAt !== undefined ? { receivedAt } : {}),
+      },
+    ];
+  });
+}
+
+export const INPUT_RETAINED_UNSENT_ERROR_CODE = 'INPUT_RETAINED_UNSENT';
+
+export function normalizeInputProjection(raw: unknown): ThreadInputProjection | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const rawQueue = Array.isArray(rec.pendingQueue) ? rec.pendingQueue : [];
+  const pendingQueue = normalizeQueuedInputItems(rawQueue);
+  const hasHiddenQueuedInput = rawQueue.some(
+    (entry) =>
+      Boolean(entry) &&
+      typeof entry === 'object' &&
+      isRemoteExecBackgroundWakeupClientId((entry as { clientId?: unknown }).clientId),
+  );
+  const unsentInputs = normalizeUnsentInputs(rec.unsentInputs);
   const queuePaused = rec.queuePaused === true;
   const hasTurnInProgress = typeof rec.turnInProgress === 'boolean';
   const turnInProgress = rec.turnInProgress === true;
@@ -799,6 +847,8 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
   const recoveryClientId = readRecoveryClientId(rec.recovery);
   return {
     pendingQueue,
+    ...(unsentInputs.length > 0 ? { unsentInputs } : {}),
+    ...(hasHiddenQueuedInput ? { hasHiddenQueuedInput: true } : {}),
     queuePaused,
     ...(hasTurnInProgress ? { turnInProgress } : {}),
     ...(steerUnsupported ? { steerUnsupported: true } : {}),
@@ -3514,6 +3564,8 @@ export class BrowserNaraRuntime {
         return this.cancelThreadAutoContinue(args[0] as string);
       case 'removeQueuedInput':
         return this.removeQueuedInput(args[0] as string, args[1] as string);
+      case 'mutateUnsentInput':
+        return this.mutateUnsentInput(args[0] as string, args[1] as UnsentInputMutation);
       case 'withdrawQueuedInput':
         return this.withdrawQueuedInput(
           args[0] as string,
@@ -6636,13 +6688,23 @@ export class BrowserNaraRuntime {
       };
       const cancelKey = `${createdThread.threadId}::${queued.clientId}`;
       const untrackPending = this.trackPendingEnqueue(createdThread.threadId, queued.clientId);
+      const enqueueScopeGen = this.scopeGeneration;
       try {
-        await this.controller.invoke(
-          executorId,
-          'maker:input:enqueue',
-          [sessionId, queued, { sendAtMs: Date.now() }],
-          invokeOpts,
+        const enqueued = normalizeInputProjection(
+          await this.controller.invoke(
+            executorId,
+            'maker:input:enqueue',
+            [sessionId, queued, { sendAtMs: Date.now() }],
+            invokeOpts,
+          ),
         );
+        if (
+          this.scopeGeneration === enqueueScopeGen &&
+          enqueued?.unsentInputs?.some((entry) => entry.item.clientId === queued.clientId)
+        ) {
+          const snap = this.liveThreads.applyInputProjection(createdThread.threadId, enqueued);
+          if (snap) this.emit({ type: 'thread-live-state', data: snap });
+        }
         if (this.cancelledEnqueueClientIds.delete(cancelKey)) {
           throw Object.assign(new Error('Message cancelled by Stop'), {
             code: 'CANCELLED_BY_STOP',
@@ -8051,16 +8113,40 @@ export class BrowserNaraRuntime {
     return 'unknown';
   }
 
+  private publishRetainedInput(
+    threadId: string,
+    projection: ThreadInputProjection,
+    clientId: string,
+    scopeGeneration: number,
+  ): boolean {
+    if (this.scopeGeneration !== scopeGeneration) return true;
+    const snap = this.liveThreads.applyInputProjection(threadId, projection);
+    if (snap) {
+      this.emit({ type: 'thread-live-state', data: snap });
+      return true;
+    }
+    return !this.isQueuedInLiveState(threadId, clientId);
+  }
+
+  private isQueuedInLiveState(threadId: string, clientId: string): boolean {
+    const latest = this.liveThreads.getSnapshot(threadId)?.inputProjection;
+    return Boolean(
+      latest?.pendingQueue.some((entry) => entry.clientId === clientId) ||
+        latest?.steeringQueueClientIds?.includes(clientId),
+    );
+  }
+
   private async wasMessageAccepted(
     executorId: string,
     sessionId: string,
     clientId: string,
     opts?: { steer?: boolean },
-  ): Promise<boolean> {
+  ): Promise<boolean | 'retained'> {
     if (!clientId) return false;
     if (opts?.steer) {
       return (await this.inspectSteerDelivery(executorId, sessionId, clientId)) === 'accepted';
     }
+    const startScopeGen = this.scopeGeneration;
     try {
       const [messages, projection] = await Promise.all([
         this.controller
@@ -8082,7 +8168,19 @@ export class BrowserNaraRuntime {
         Array.isArray((projection as { pendingQueue?: unknown }).pendingQueue) &&
         projectionContainsInput(projection as Parameters<typeof projectionContainsInput>[0], clientId)
       ) {
-        return true;
+        const normalized = normalizeInputProjection(projection);
+        const retained =
+          Boolean(normalized?.unsentInputs?.some((entry) => entry.item.clientId === clientId)) &&
+          !normalized?.pendingQueue.some((entry) => entry.clientId === clientId);
+        if (!retained) return true;
+        return this.publishRetainedInput(
+          makeThreadKey(executorId, sessionId),
+          normalized!,
+          clientId,
+          startScopeGen,
+        )
+          ? 'retained'
+          : true;
       }
     } catch {
       // ignore reconciliation failure
@@ -8255,6 +8353,7 @@ export class BrowserNaraRuntime {
 
     const cancelKey = `${threadId}::${queued.clientId}`;
     const untrackPending = this.trackPendingEnqueue(threadId, queued.clientId);
+    const enqueueScopeGen = this.scopeGeneration;
     try {
       const projection = await this.controller.invoke<unknown>(
         parsed.executorId,
@@ -8265,7 +8364,43 @@ export class BrowserNaraRuntime {
       if (this.cancelledEnqueueClientIds.delete(cancelKey)) {
         throw Object.assign(new Error('Message cancelled by Stop'), { code: 'CANCELLED_BY_STOP' });
       }
-      return normalizeInputProjection(projection);
+      const normalized = normalizeInputProjection(projection);
+      if (
+        normalized?.unsentInputs?.some((entry) => entry.item.clientId === queued.clientId) &&
+        !normalized.pendingQueue.some((entry) => entry.clientId === queued.clientId)
+      ) {
+        if (!this.publishRetainedInput(threadId, normalized, queued.clientId, enqueueScopeGen)) {
+          return this.liveThreads.getSnapshot(threadId)?.inputProjection ?? null;
+        }
+        let inHistory: boolean;
+        try {
+          const around = await this.controller.invoke(
+            parsed.executorId,
+            'local-db:messages:around-client-id',
+            [parsed.sessionId, queued.clientId, { radius: 0 }],
+          );
+          inHistory = unwrapMessages(around).some((m) => m.clientId === queued.clientId);
+        } catch (lookupErr) {
+          const notFound =
+            (lookupErr as { code?: unknown } | null)?.code === 'NOT_FOUND' ||
+            /\bNOT_FOUND\b/.test(lookupErr instanceof Error ? lookupErr.message : String(lookupErr));
+          if (!notFound) {
+            throw Object.assign(new Error(translateRuntime('runtime.errSendUnconfirmed')), {
+              code: 'DELIVERY_UNCONFIRMED',
+              uncertainDelivery: true,
+            });
+          }
+          inHistory = false;
+        }
+        if (inHistory || this.isQueuedInLiveState(threadId, queued.clientId)) {
+          return this.liveThreads.getSnapshot(threadId)?.inputProjection ?? null;
+        }
+        throw Object.assign(new Error(translateRuntime('thread.unsentLabel')), {
+          code: INPUT_RETAINED_UNSENT_ERROR_CODE,
+          uncertainDelivery: false,
+        });
+      }
+      return normalized;
     } catch (err) {
       if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP') {
         this.cancelledEnqueueClientIds.delete(cancelKey);
@@ -8274,11 +8409,19 @@ export class BrowserNaraRuntime {
       if (this.cancelledEnqueueClientIds.delete(cancelKey)) {
         throw Object.assign(new Error('Message cancelled by Stop'), { code: 'CANCELLED_BY_STOP' });
       }
-      if (
-        isTimeoutInvokeError(err) &&
-        (await this.wasMessageAccepted(parsed.executorId, parsed.sessionId, queued.clientId))
-      ) {
-        return null;
+      if (isTimeoutInvokeError(err)) {
+        const delivery = await this.wasMessageAccepted(
+          parsed.executorId,
+          parsed.sessionId,
+          queued.clientId,
+        );
+        if (delivery === 'retained') {
+          throw Object.assign(new Error(translateRuntime('thread.unsentLabel')), {
+            code: INPUT_RETAINED_UNSENT_ERROR_CODE,
+            uncertainDelivery: false,
+          });
+        }
+        if (delivery) return null;
       }
       throw err;
     } finally {
@@ -8683,6 +8826,57 @@ export class BrowserNaraRuntime {
         parsed.sessionId,
         clientId,
       ]);
+      const projection = normalizeInputProjection(raw);
+      if (projection) {
+        const snap = this.liveThreads.applyInputProjection(threadId, projection);
+        if (snap) this.emit({ type: 'thread-live-state', data: snap });
+      }
+      return projection;
+    });
+  }
+
+  async mutateUnsentInput(
+    threadId: string,
+    mutation: UnsentInputMutation,
+  ): Promise<ThreadInputProjection | null> {
+    return this.runOrProxy('mutateUnsentInput', [threadId, mutation], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      const stopGen = this.threadStopGeneration.get(threadId) ?? 0;
+      const startScopeGen = this.scopeGeneration;
+      const assertNotStopped = () => {
+        if ((this.threadStopGeneration.get(threadId) ?? 0) !== stopGen) {
+          throw Object.assign(new Error('Message cancelled by Stop'), {
+            code: 'CANCELLED_BY_STOP',
+          });
+        }
+      };
+      const raw = await this.controller
+        .invoke<unknown>(
+          parsed.executorId,
+          'maker:input:remove',
+          [
+            parsed.sessionId,
+            null,
+            {
+              unsentInput: {
+                action: mutation.action,
+                clientId: mutation.clientId,
+                generation: mutation.generation,
+              },
+            },
+          ],
+          mutation.action === 'retry'
+            ? { beforeDispatch: assertNotStopped, preSend: assertNotStopped }
+            : undefined,
+        )
+        .catch((err: unknown) => {
+          if (err && typeof err === 'object' && (err as { inFlight?: unknown }).inFlight === true) {
+            throw Object.assign(err, { uncertainDelivery: true });
+          }
+          throw err;
+        });
+      if (this.scopeGeneration !== startScopeGen) return null;
       const projection = normalizeInputProjection(raw);
       if (projection) {
         const snap = this.liveThreads.applyInputProjection(threadId, projection);

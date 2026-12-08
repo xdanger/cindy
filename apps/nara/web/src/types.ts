@@ -518,8 +518,17 @@ export interface QueuedInputItem {
   nonSteerable?: boolean;
 }
 
+export interface UnsentQueuedInput {
+  generation: string;
+  item: QueuedInputItem;
+  persistedContent?: string;
+  receivedAt?: number;
+}
+
 export interface ThreadInputProjection {
   pendingQueue: QueuedInputItem[];
+  unsentInputs?: UnsentQueuedInput[];
+  hasHiddenQueuedInput?: boolean;
   queuePaused: boolean;
   turnInProgress?: boolean;
   steerUnsupported?: boolean;

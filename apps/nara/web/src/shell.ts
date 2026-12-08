@@ -50,6 +50,7 @@ import {
 } from './net/browserMedia';
 import {
   CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE,
+  INPUT_RETAINED_UNSENT_ERROR_CODE,
   browserRuntime,
   extractVisibleWorkdirs,
   normalizeInputProjection,
@@ -128,6 +129,7 @@ const runtimeModules: ShellRuntimeModuleContract = {
   'net/browserRuntime': {
     browserRuntime,
     CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE,
+    INPUT_RETAINED_UNSENT_ERROR_CODE,
     extractVisibleWorkdirs,
     normalizeInputProjection,
     normalizeThreadModelSwitchIntent,
