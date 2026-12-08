@@ -217,6 +217,7 @@ const ko: MessageCatalog = {
   'thread.bgCommands.stopOutdated': "여기서 명령을 중지하려면 해당 컴퓨터에서 Cindy를 업데이트하세요",
   'thread.bgCommands.stopUnreachable': "해당 컴퓨터가 응답하지 않아 중지 여부를 확인하지 못했습니다. 잠시 후 다시 시도하세요",
   'thread.bgCommands.stopFailed': "명령을 중지하지 못했습니다. 다시 시도하세요",
+  'thread.bgCommands.stopUnsupported': "이 명령은 여기서 중지할 수 없습니다",
   'thread.bgCommands.outputUnavailable': "지금은 이 명령의 출력을 읽을 수 없습니다",
   'thread.bgCommands.outputCleaned': "출력 파일이 정리되었습니다",
   'thread.bgCommands.outputOutdated': "여기서 출력을 보려면 해당 컴퓨터에서 Cindy를 업데이트하세요",

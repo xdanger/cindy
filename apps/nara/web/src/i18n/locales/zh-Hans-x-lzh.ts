@@ -217,6 +217,7 @@ const zhHansLzh: MessageCatalog = {
   'thread.bgCommands.stopOutdated': "请于彼机更新 Cindy，乃可于此止令",
   'thread.bgCommands.stopUnreachable': "彼机未应，未能确知令止否，请稍后再试",
   'thread.bgCommands.stopFailed': "未能止此令，请再试",
+  'thread.bgCommands.stopUnsupported': "此令不可于此止",
   'thread.bgCommands.outputUnavailable': "暂不能读此令之所出",
   'thread.bgCommands.outputCleaned': "所出之档已清",
   'thread.bgCommands.outputOutdated': "请于彼机更新 Cindy，乃可于此观其所出",

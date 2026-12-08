@@ -217,6 +217,7 @@ const ptPT: MessageCatalog = {
   'thread.bgCommands.stopOutdated': "Atualize o Cindy nesse computador para parar comandos a partir daqui",
   'thread.bgCommands.stopUnreachable': "Esse computador não respondeu, por isso não foi possível confirmar a paragem. Tente novamente dentro de momentos",
   'thread.bgCommands.stopFailed': "Não foi possível parar o comando. Tente novamente",
+  'thread.bgCommands.stopUnsupported': "Este comando não pode ser parado a partir daqui",
   'thread.bgCommands.outputUnavailable': "Não é possível ler a saída deste comando neste momento",
   'thread.bgCommands.outputCleaned': "O ficheiro de saída foi removido",
   'thread.bgCommands.outputOutdated': "Atualize o Cindy nesse computador para ver a saída aqui",

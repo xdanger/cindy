@@ -217,6 +217,7 @@ const zhCN: MessageCatalog = {
   'thread.bgCommands.stopOutdated': "请在那台电脑上更新 Cindy，才能在这里停止命令",
   'thread.bgCommands.stopUnreachable': "那台电脑没有响应，无法确认命令是否已停止，请稍后重试",
   'thread.bgCommands.stopFailed': "没能停止这个命令，请重试",
+  'thread.bgCommands.stopUnsupported': "这个命令无法在这里停止",
   'thread.bgCommands.outputUnavailable': "暂时读不到这个命令的输出",
   'thread.bgCommands.outputCleaned': "输出文件已被清理",
   'thread.bgCommands.outputOutdated': "请在那台电脑上更新 Cindy，才能在这里查看输出",

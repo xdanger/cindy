@@ -215,6 +215,7 @@ export const en = {
   'thread.bgCommands.stopOutdated': "Update Cindy on that computer to stop commands from here",
   'thread.bgCommands.stopUnreachable': "That computer didn't respond, so the stop couldn't be confirmed. Try again shortly",
   'thread.bgCommands.stopFailed': "Couldn't stop the command. Try again",
+  'thread.bgCommands.stopUnsupported': "This command can't be stopped from here",
   'thread.bgCommands.outputUnavailable': "Can't read this command's output right now",
   'thread.bgCommands.outputCleaned': "The output file has been cleaned up",
   'thread.bgCommands.outputOutdated': "Update Cindy on that computer to see output here",

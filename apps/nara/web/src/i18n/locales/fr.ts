@@ -217,6 +217,7 @@ const fr: MessageCatalog = {
   'thread.bgCommands.stopOutdated': "Mettez à jour Cindy sur cet ordinateur pour arrêter les commandes d’ici",
   'thread.bgCommands.stopUnreachable': "Cet ordinateur n’a pas répondu, l’arrêt n’a donc pas pu être confirmé. Réessayez dans un instant",
   'thread.bgCommands.stopFailed': "Impossible d’arrêter la commande. Réessayez",
+  'thread.bgCommands.stopUnsupported': "Cette commande ne peut pas être arrêtée d’ici",
   'thread.bgCommands.outputUnavailable': "Impossible de lire la sortie de cette commande pour l’instant",
   'thread.bgCommands.outputCleaned': "Le fichier de sortie a été nettoyé",
   'thread.bgCommands.outputOutdated': "Mettez à jour Cindy sur cet ordinateur pour voir la sortie ici",

@@ -164,6 +164,17 @@ export function useBackgroundCommandOutput(
     knownMissing(outdatedOutputExecutors, executorId) ? { ok: false, reason: 'outdated' } : undefined,
   );
   const readOnceRef = useRef(false);
+  const [probe, setProbe] = useState(0);
+  const outdated = output?.ok === false && output.reason === 'outdated';
+
+  useEffect(() => {
+    if (!outdated || !poll || !documentVisible) return;
+    const timer = setTimeout(
+      () => setProbe((n) => n + 1),
+      msUntilRecheck(outdatedOutputExecutors, executorId) + 50,
+    );
+    return () => clearTimeout(timer);
+  }, [outdated, poll, documentVisible, executorId, probe]);
 
   useEffect(() => {
     if (knownMissing(outdatedOutputExecutors, executorId)) {
@@ -207,7 +218,7 @@ export function useBackgroundCommandOutput(
       disposed = true;
       if (timer !== null) clearInterval(timer);
     };
-  }, [threadId, taskId, executorId, poll, documentVisible]);
+  }, [threadId, taskId, executorId, poll, documentVisible, probe]);
 
   return output;
 }
@@ -370,6 +381,7 @@ export function BackgroundCommandsIndicator({
   canStop,
   visible,
   agentKind,
+  remoteExecution = false,
   compact = false,
 }: {
   threadId: string;
@@ -378,12 +390,13 @@ export function BackgroundCommandsIndicator({
   canStop: boolean;
   visible: boolean;
   agentKind?: string | null;
+  remoteExecution?: boolean;
   compact?: boolean;
 }) {
   const { t, tp } = useI18n();
   const { commands, supported, removeCommand } = useBackgroundCommands(
     threadId,
-    visible && executorOnline && backgroundCommandsEngineEligible(agentKind),
+    visible && executorOnline && backgroundCommandsEngineEligible(agentKind, remoteExecution),
   );
   const shown = backgroundCommandsIndicatorVisible({ supported, executorOnline, commands });
   const [open, setOpen] = useState(false);
@@ -397,7 +410,16 @@ export function BackgroundCommandsIndicator({
     const wrap = wrapRef.current;
     const pane = wrap?.closest('.nara-thread-primary-pane, .nara-orca-worker-pane') ?? null;
     if (!wrap || !pane) return;
-    setPlacement(placePopoverInPane(wrap.getBoundingClientRect(), pane.getBoundingClientRect()));
+    const place = () =>
+      setPlacement(placePopoverInPane(wrap.getBoundingClientRect(), pane.getBoundingClientRect()));
+    place();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+    observer?.observe(pane);
+    window.addEventListener('resize', place);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', place);
+    };
   }, [open, compact]);
 
   useEffect(() => {

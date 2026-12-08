@@ -119,6 +119,13 @@ describe('resolveBackgroundCommandSource', () => {
     });
   });
 
+  it('reads a standalone assistant tool call', () => {
+    const standalone = [
+      { role: 'assistant', toolUseId: 'tu-9', content: { toolName: 'Bash', input: { command: 'make watch' } }, createdAt: 7_000_000_000_000 },
+    ];
+    expect(resolveBackgroundCommandSource(standalone, 'tu-9')).toEqual({ command: 'make watch', startedAtMs: 7_000_000_000_000 });
+  });
+
   it('ignores a quoted call in a later user message', () => {
     const quoted = [
       ...messages,
@@ -151,6 +158,7 @@ describe('backgroundCommandsEngineEligible', () => {
     expect(backgroundCommandsEngineEligible('acp')).toBe(false);
     expect(backgroundCommandsEngineEligible('claude-code')).toBe(true);
     expect(backgroundCommandsEngineEligible(null)).toBe(true);
+    expect(backgroundCommandsEngineEligible('acp', true)).toBe(true);
   });
 });
 
@@ -170,6 +178,9 @@ describe('stop error mapping', () => {
     expect(backgroundCommandStopErrorKey(new Error('[DEVICE_OFFLINE] gone'))).toBe('thread.bgCommands.stopUnreachable');
     expect(backgroundCommandStopErrorKey(new Error('[INVALID_PARAMS] Unknown background task'))).toBe('thread.bgCommands.stopFailed');
     expect(backgroundCommandStopErrorKey('boom')).toBe('thread.bgCommands.stopFailed');
+    expect(backgroundCommandStopErrorKey(new Error('[IPC_ERROR] [UNSUPPORTED_CAPABILITY] stopBackgroundTask is not supported'))).toBe(
+      'thread.bgCommands.stopUnsupported',
+    );
     expect(backgroundCommandStopErrorKey(Object.assign(new Error('tab gone'), { code: 'LEADER_CHANGED', uncertainDelivery: true }))).toBe(
       'thread.bgCommands.stopUnreachable',
     );

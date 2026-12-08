@@ -107,6 +107,11 @@ function findToolCall(
     return id === toolUseId ? (obj ?? {}) : null;
   }
   if (msg.role !== 'assistant') return null;
+  if (isRecord(parsed) && !Array.isArray(parsed) && parsed.type !== 'tool_use') {
+    const named = nonEmptyString(parsed.toolName) ?? nonEmptyString(parsed.name);
+    const id = nonEmptyString(msg.toolUseId) ?? nonEmptyString(parsed.toolUseId) ?? nonEmptyString(parsed.id);
+    return named && id === toolUseId ? parsed : null;
+  }
   const blocks = Array.isArray(parsed) ? parsed : isRecord(parsed) ? [parsed] : [];
   for (const block of blocks) {
     if (!isRecord(block) || block.type !== 'tool_use') continue;
@@ -135,8 +140,11 @@ export function resolveBackgroundCommandSource(
   return {};
 }
 
-export function backgroundCommandsEngineEligible(agentKind: string | null | undefined): boolean {
-  return agentKind !== 'codex' && agentKind !== 'pi' && agentKind !== 'acp';
+export function backgroundCommandsEngineEligible(
+  agentKind: string | null | undefined,
+  remoteExecution = false,
+): boolean {
+  return remoteExecution || (agentKind !== 'codex' && agentKind !== 'pi' && agentKind !== 'acp');
 }
 
 export function backgroundCommandsIndicatorVisible(input: {
@@ -154,6 +162,13 @@ export function isBackgroundCommandChannelMissing(err: unknown): boolean {
   return /\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]|\[NOT_FOUND\] no local IPC handler\b/.test(message);
 }
 
+function readsUnsupportedCapability(err: unknown): boolean {
+  const code = isRecord(err) || err instanceof Error ? (err as { code?: unknown }).code : undefined;
+  if (code === 'UNSUPPORTED_CAPABILITY') return true;
+  const message = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  return /\[UNSUPPORTED_CAPABILITY\]/.test(message);
+}
+
 const UNCERTAIN_DELIVERY_CODES = new Set(['LEADER_CHANGED', 'RPC_TIMEOUT']);
 
 export function backgroundCommandStopErrorKey(err: unknown): MessageKey {
@@ -162,6 +177,7 @@ export function backgroundCommandStopErrorKey(err: unknown): MessageKey {
   if (record?.uncertainDelivery === true || (typeof record?.code === 'string' && UNCERTAIN_DELIVERY_CODES.has(record.code))) {
     return 'thread.bgCommands.stopUnreachable';
   }
+  if (readsUnsupportedCapability(err)) return 'thread.bgCommands.stopUnsupported';
   const kind = remoteSubagentStopFailureKind(err);
   if (kind === 'unsupported') return 'thread.bgCommands.stopOutdated';
   if (kind === 'unreachable') return 'thread.bgCommands.stopUnreachable';

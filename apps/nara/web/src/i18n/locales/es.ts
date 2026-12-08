@@ -217,6 +217,7 @@ const es: MessageCatalog = {
   'thread.bgCommands.stopOutdated': "Actualiza Cindy en ese ordenador para detener comandos desde aquí",
   'thread.bgCommands.stopUnreachable': "Ese ordenador no respondió, así que no se pudo confirmar la detención. Inténtalo de nuevo en breve",
   'thread.bgCommands.stopFailed': "No se pudo detener el comando. Inténtalo de nuevo",
+  'thread.bgCommands.stopUnsupported': "Este comando no se puede detener desde aquí",
   'thread.bgCommands.outputUnavailable': "Ahora no se puede leer la salida de este comando",
   'thread.bgCommands.outputCleaned': "El archivo de salida se ha eliminado",
   'thread.bgCommands.outputOutdated': "Actualiza Cindy en ese ordenador para ver la salida aquí",
