@@ -5091,7 +5091,29 @@ a.nara-pr-pop-check:focus-visible {
 .nara-turn-pulse {
   display: flex;
   align-items: center;
+  gap: 6px;
+  height: 7px;
   padding: 4px 0 2px 1px;
+}
+
+.nara-turn-pulse.is-retrying {
+  color: var(--nara-fg-secondary);
+  min-width: 0;
+}
+
+.nara-turn-pulse-icon {
+  flex: none;
+  animation: nara-dot-breathe 1.6s ease-in-out infinite;
+}
+
+.nara-turn-pulse-label {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
 
 @keyframes nara-dot-breathe {
@@ -5132,7 +5154,8 @@ a.nara-pr-pop-check:focus-visible {
   .nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-target {
     color: var(--nara-fg);
   }
-  .nara-turn-pulse-dot {
+  .nara-turn-pulse-dot,
+  .nara-turn-pulse-icon {
     animation: none;
     opacity: 1;
   }
