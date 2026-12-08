@@ -63,6 +63,15 @@ import {
 } from '@cindy/maker-shared/orca-team';
 import { normalizeMobileAgentCapabilities } from '@cindy/maker-shared/agent-capabilities';
 import {
+  hasOrcaWorkerProjectFields,
+  ORCA_WORKER_PROJECT_CONTEXT_CHANNEL,
+  orcaWorkerProjectAllowed,
+  orcaWorkerProjectUnsupportedError,
+  parseOrcaWorkerProjectContext,
+  parseOrcaWorkerProjectInfo,
+  readOrcaWorkerProjectSupport,
+} from '../orcaWorkerProject';
+import {
   createForkRequestId,
   recoverForkRequest,
   shouldForgetForkRequest,
@@ -222,6 +231,9 @@ import type {
   OrcaEnableTeamOptions,
   OrcaExecutionDeviceOption,
   OrcaTeamMutationResult,
+  OrcaWorkerProjectContext,
+  OrcaWorkerProjectInfo,
+  OrcaWorkerProjectSupport,
   OrcaUpdateWorkerOptions,
   PendingSsoLogin,
   RawMessage,
@@ -2482,6 +2494,12 @@ export class BrowserNaraRuntime {
         );
       case 'listOrcaExecutionDevices':
         return this.listOrcaExecutionDevices(args[0] as string);
+      case 'readOrcaWorkerProjectSupport':
+        return this.readOrcaWorkerProjectSupport(args[0] as string);
+      case 'getOrcaWorkerProjectContext':
+        return this.getOrcaWorkerProjectContext(args[0] as string);
+      case 'probeOrcaWorkerProject':
+        return this.probeOrcaWorkerProject(args[0] as string, args[1] as string);
       case 'enableOrcaTeam':
         return this.enableOrcaTeam(args[0] as string, args[1] as OrcaEnableTeamOptions);
       case 'disableOrcaTeam':
@@ -9941,31 +9959,17 @@ export class BrowserNaraRuntime {
     };
   }
 
-  private async assertOrcaWorkerCapabilities(
+  private async readOrcaWorkerHostCapabilities(
     executorId: string,
-    agent: 'claude-code' | 'codex' | 'pi' | 'acp',
-    placement: {
-      executionDeviceId?: string;
-      agentDeviceId?: string | null;
-      modelGroup?: string;
-    },
-  ): Promise<void> {
-    // Capability flags belong to the Lead host. When the Worker runs via ACP, a model group,
-    // another execution device, or a remote agent provider, probe any registered agent on the
-    // Lead host so we do not require the Lead host to also have the Worker's agent installed.
+    agent: string | null,
+  ): Promise<ReturnType<typeof normalizeMobileAgentCapabilities>> {
     let probeAgent: string | null = agent;
-    if (
-      agent === 'acp' ||
-      placement.modelGroup ||
-      placement.executionDeviceId ||
-      typeof placement.agentDeviceId === 'string'
-    ) {
+    if (!probeAgent) {
       const agentsRaw = await this.controller.invoke<unknown>(
         executorId,
         'maker:list-available-agents',
         [],
       );
-      probeAgent = null;
       if (Array.isArray(agentsRaw)) {
         for (const entry of agentsRaw) {
           if (typeof entry === 'string' && entry.trim()) {
@@ -9992,7 +9996,92 @@ export class BrowserNaraRuntime {
     const rawCap = probeAgent
       ? await this.controller.invoke<unknown>(executorId, 'maker:get-capabilities', [probeAgent])
       : null;
-    const cap = normalizeMobileAgentCapabilities(rawCap);
+    return normalizeMobileAgentCapabilities(rawCap);
+  }
+
+  async readOrcaWorkerProjectSupport(executorId: string): Promise<OrcaWorkerProjectSupport> {
+    if (!executorId) return { project: false, dialogue: false };
+    return this.runOrProxy(
+      'readOrcaWorkerProjectSupport',
+      [executorId],
+      async () => {
+        try {
+          return readOrcaWorkerProjectSupport(
+            await this.readOrcaWorkerHostCapabilities(executorId, null),
+          );
+        } catch {
+          return { project: false, dialogue: false };
+        }
+      },
+      { retryOnFailover: true },
+    );
+  }
+
+  async getOrcaWorkerProjectContext(leadThreadId: string): Promise<OrcaWorkerProjectContext> {
+    const parsed = parseThreadKey(leadThreadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    return this.runOrProxy(
+      'getOrcaWorkerProjectContext',
+      [leadThreadId],
+      async () =>
+        parseOrcaWorkerProjectContext(
+          await this.controller.invoke<unknown>(parsed.executorId, ORCA_WORKER_PROJECT_CONTEXT_CHANNEL, [
+            parsed.sessionId,
+          ]),
+        ),
+      { retryOnFailover: true },
+    );
+  }
+
+  async probeOrcaWorkerProject(
+    leadThreadId: string,
+    directory: string,
+  ): Promise<OrcaWorkerProjectInfo> {
+    const parsed = parseThreadKey(leadThreadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    return this.runOrProxy(
+      'probeOrcaWorkerProject',
+      [leadThreadId, directory],
+      async () =>
+        parseOrcaWorkerProjectInfo(
+          await this.controller.invoke<unknown>(parsed.executorId, ORCA_WORKER_PROJECT_CONTEXT_CHANNEL, [
+            parsed.sessionId,
+            directory,
+          ]),
+        ),
+      { retryOnFailover: true },
+    );
+  }
+
+  private async assertOrcaWorkerCapabilities(
+    executorId: string,
+    agent: 'claude-code' | 'codex' | 'pi' | 'acp',
+    placement: {
+      executionDeviceId?: string;
+      agentDeviceId?: string | null;
+      modelGroup?: string;
+      workingDir?: string;
+      projectPath?: string;
+      workerDialogue?: true;
+    },
+  ): Promise<void> {
+    const projectRequested = hasOrcaWorkerProjectFields(placement);
+    const probeAnyAgent =
+      agent === 'acp' ||
+      projectRequested ||
+      Boolean(placement.modelGroup) ||
+      Boolean(placement.executionDeviceId) ||
+      typeof placement.agentDeviceId === 'string';
+    let cap: ReturnType<typeof normalizeMobileAgentCapabilities>;
+    try {
+      cap = await this.readOrcaWorkerHostCapabilities(executorId, probeAnyAgent ? null : agent);
+    } catch (err) {
+      if (projectRequested) throw orcaWorkerProjectUnsupportedError();
+      throw err;
+    }
+    if (!orcaWorkerProjectAllowed(readOrcaWorkerProjectSupport(cap), placement)) {
+      throw orcaWorkerProjectUnsupportedError();
+    }
     // Older runners silently ignore workerPermissionMode and fall back to their own default
     // (which may be full access); fail closed rather than creating a Worker with wrong permissions.
     if (cap?.supportsOrcaWorkerPermissionMode !== true) {
