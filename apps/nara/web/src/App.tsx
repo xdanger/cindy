@@ -154,6 +154,11 @@ import {
   resolveMessageSenderTarget,
   resolveWorkerViewThread,
 } from './orca';
+import {
+  ORCA_WORKER_ARCHIVE_REFUSAL_KEYS,
+  OrcaWorkerArchiveKeptError,
+  setThreadArchiveStatus,
+} from './orcaWorkerArchive';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import { useOrcaTeam } from './useOrcaTeam';
 import {
@@ -7280,7 +7285,14 @@ export function App() {
       opts?: { discardWorktreeChanges?: true },
     ) => {
       const targetId = thread.id;
-      await api.archiveThread(targetId, nextStatus, opts);
+      try {
+        await setThreadArchiveStatus(thread, nextStatus, opts, api);
+      } catch (err) {
+        if (err instanceof OrcaWorkerArchiveKeptError) {
+          scheduleThreadsSync('archive-refused', true, [thread.executorId]);
+        }
+        throw err;
+      }
       if (nextStatus !== statusModeRef.current) {
         setThreads((prev) => {
           const filtered = prev.filter((item) => item.id !== targetId);
@@ -7327,6 +7339,14 @@ export function App() {
     [activeBuddy, leaveActiveThread, patchThreadInUiState, scheduleThreadsSync, showToast, t],
   );
 
+  const describeArchiveFailure = useCallback(
+    (err: unknown) =>
+      err instanceof OrcaWorkerArchiveKeptError
+        ? t(ORCA_WORKER_ARCHIVE_REFUSAL_KEYS[err.refusal])
+        : t('threadMenu.toast.archiveFailed'),
+    [t],
+  );
+
   const handleRequestArchiveToggle = useCallback(
     async (thread: UnifiedThread, preflightHint?: WorktreeRemovalPreflight | null) => {
       if (!thread.executorOnline) return;
@@ -7356,11 +7376,11 @@ export function App() {
       }
       try {
         await executeArchiveThread(thread, 'archived');
-      } catch {
-        showToast(t('threadMenu.toast.archiveFailed'), 'error');
+      } catch (err) {
+        showToast(describeArchiveFailure(err), 'error');
       }
     },
-    [executeArchiveThread, showToast, t],
+    [describeArchiveFailure, executeArchiveThread, showToast, t],
   );
 
   // Sidebar quick archive: one flow at a time, so a slow worktree preview can never retarget
@@ -8953,7 +8973,13 @@ export function App() {
               thread={target}
               preflight={threadModal.preflight}
               onClose={() => setThreadModal(null)}
-              onConfirm={(opts) => executeArchiveThread(target, 'archived', opts)}
+              onConfirm={(opts) =>
+                executeArchiveThread(target, 'archived', opts).catch((err: unknown) => {
+                  throw err instanceof OrcaWorkerArchiveKeptError
+                    ? new Error(describeArchiveFailure(err))
+                    : err;
+                })
+              }
             />
           );
         }
