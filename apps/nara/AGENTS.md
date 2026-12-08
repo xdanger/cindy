@@ -21,6 +21,12 @@
 - **答案组件跟随桌面端**：`cindy-ui` 的解析与求值只用 `@cindy/maker-shared/rich-answer`；[RichAnswer.tsx](web/src/components/RichAnswer.tsx) 与 [rich-answer.css](web/src/rich-answer.css) 移植自桌面端 `apps/desktop/src/renderer/components/chat/` 下的同名文件，合并 upstream 后对照桌面端的改动同步过来。
 - **更新公告**：按 [announcements/README.md](announcements/README.md) 的目录制多语言格式编写；封面图跨语言共用，禁止嵌入内容型文字（仅允许美术性装饰文字）。
 
+## 演示模式
+
+- 开发服务器（`pnpm --filter @cindy/nara dev:web`）的地址加 `?demo=1` 时，由 [demoRuntime.ts](web/src/dev/demoRuntime.ts) 代替真实宿主；实例挂在 `window.__naraDemo`，浏览器脚本可用它的 `emit()` 推送宿主事件。
+- 新增运行时方法时，同时在 demoRuntime 与 [browserRuntime.ts](web/src/net/browserRuntime.ts) 的跟随标签页代理里实现，并补上能展示新界面的演示数据。
+- 界面改动在开 PR 前，于演示模式的真实浏览器里检查浅色与深色、桌面宽度与约 380px 窄屏。
+
 ## Branch and Merge Workflow
 
 - Keep `main` and `origin/main` as `--ff-only` mirrors of `upstream/main`; never commit directly.
