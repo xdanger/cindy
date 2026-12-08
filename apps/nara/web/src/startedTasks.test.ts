@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { projectHistoryView } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_VERSION, flattenHistoryViewPage } from './historyView';
 import { startedTaskFromTool } from './startedTaskReceipt';
 import { linkedTaskStatus, placeStartedTasks, startedTaskLink, startedTasksEqual } from './startedTasks';
 import { buildTranscriptItems, type TranscriptItem } from './transcriptModel';
@@ -360,6 +362,48 @@ describe('placeStartedTasks', () => {
       true,
     );
     expect(rows.size).toBe(0);
+  });
+
+  it('keeps the send visible when reopened history folds the other tools', () => {
+    const at = (seconds: number) => new Date(1_800_000_000_000 + seconds * 1000).toISOString();
+    const source = (id: string, role: string, content: unknown, seconds: number, toolUseId?: string) => ({
+      id,
+      clientId: id,
+      role,
+      content,
+      createdAt: at(seconds),
+      ...(toolUseId ? { toolUseId } : {}),
+    });
+    const bash = (id: string, seconds: number) => [
+      source(id, 'tool_use', { toolName: 'Bash', input: { command: `ls ${id}` }, toolUseId: id }, seconds, id),
+      source(`${id}-r`, 'tool_result', 'out', seconds + 1, id),
+    ];
+    const items = projectHistoryView(
+      [
+        source('u1', 'user', 'go', 0),
+        ...bash('b1', 1),
+        ...bash('b2', 3),
+        source('n1', 'assistant', 'Handing off.', 5),
+        source(
+          's1',
+          'tool_use',
+          {
+            toolName: 'mcp__cindy_helper__call_tool',
+            input: { name: 'send_to_session', args: { target_session_id: 'sess-b' } },
+            toolUseId: 's1',
+          },
+          6,
+          's1',
+        ),
+        source('s1-r', 'tool_result', receipt({}), 7, 's1'),
+        source('a1', 'assistant', 'Handed off.', 8),
+      ],
+      false,
+      true,
+    );
+    expect(items.some((item) => item.type === 'work')).toBe(true);
+    const { messages } = flattenHistoryViewPage({ version: HISTORY_VIEW_VERSION, items, nextCursor: null, hasMore: false });
+    expect(placed(messages).get('a1')?.map((task) => task.sessionId)).toEqual(['sess-b']);
   });
 
   it('merges a bare id and the same id qualified by this computer into one task', () => {
