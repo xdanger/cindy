@@ -269,7 +269,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     });
     await flushMicrotasks();
 
-    const editBtn = container.querySelector<HTMLButtonElement>('button[title="Edit"]');
+    const editBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Edit"]');
     expect(editBtn).not.toBeNull();
 
     await act(async () => {
@@ -327,7 +327,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     expect(container.querySelector('.nara-input-queue-label')?.textContent).toBe('Queue paused');
     const resumeBtn = () => container.querySelector<HTMLButtonElement>('button[aria-label="Resume"]');
     const steerBtn = () => container.querySelector<HTMLButtonElement>('.nara-queue-action-btn.is-steer');
-    const editBtn = () => container.querySelector<HTMLButtonElement>('button[title="Edit"]');
+    const editBtn = () => container.querySelector<HTMLButtonElement>('button[aria-label="Edit"]');
     const removeBtn = () => container.querySelector<HTMLButtonElement>('button[aria-label="Delete queued message"]');
     expect(resumeBtn()?.disabled).toBe(false);
     expect(steerBtn()?.disabled).toBe(true);
@@ -386,7 +386,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     });
     await flushMicrotasks();
 
-    const editBtn = container.querySelector<HTMLButtonElement>('button[title="Edit"]');
+    const editBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Edit"]');
     await act(async () => {
       editBtn!.click();
       await Promise.resolve();
@@ -476,7 +476,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     });
     await flushMicrotasks();
 
-    const editBtn = container.querySelector<HTMLButtonElement>('button[title="Edit"]');
+    const editBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Edit"]');
     await act(async () => {
       editBtn!.click();
       await Promise.resolve();
@@ -540,7 +540,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     });
     await flushMicrotasks();
 
-    const editBtn = container.querySelector<HTMLButtonElement>('button[title="Edit"]');
+    const editBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Edit"]');
     await act(async () => {
       editBtn!.click();
       await Promise.resolve();
@@ -580,7 +580,7 @@ describe('ThreadView queued prompt edit (withdraw + prefill)', () => {
     });
     await flushMicrotasks();
 
-    const editBtn = container.querySelector<HTMLButtonElement>('button[title="Edit"]');
+    const editBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Edit"]');
     await act(async () => {
       editBtn!.click();
       await Promise.resolve();
