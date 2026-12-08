@@ -7795,6 +7795,31 @@ describe('timed-out send kept as unsent', () => {
   });
 });
 
+describe('resend of an input the computer kept as unsent', () => {
+  it('reports not sent when the enqueue reply still lists the input as unsent', async () => {
+    const runtime = new BrowserNaraRuntime();
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's-1', agentKind: 'claude-code', workingDir: '/w' };
+      if (channel === 'maker:input:enqueue') {
+        return {
+          sessionId: 's-1',
+          pendingQueue: [],
+          unsentInputs: [{ generation: 'gen-1', item: { clientId: 'c-1', text: 'hello' } }],
+        };
+      }
+      return null;
+    });
+    try {
+      await expect(
+        runtime.sendMessage('dev-1::s-1', 'hello', 'send', [], { clientId: 'c-1' }),
+      ).rejects.toMatchObject({ code: INPUT_RETAINED_UNSENT_ERROR_CODE });
+      expect(runtime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.unsentInputs).toHaveLength(1);
+    } finally {
+      runtime.dispose();
+    }
+  });
+});
+
 describe('mutateUnsentInput after Stop', () => {
   it('drops a retry that has not reached the computer when the task is stopped', async () => {
     const runtime = new BrowserNaraRuntime();

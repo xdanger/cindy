@@ -9437,18 +9437,37 @@ export function App() {
                 const archiveRevisionAtSend = unarchiveAfterSend.revisionOf(targetId);
                 const scopeAtSend = authScopeKeyRef.current;
                 const sessionGenAtSend = authSessionGenRef.current;
-                if (mutation.action === 'retry') {
-                  unsentRetryTracker.begin(targetId, mutation, () => {
-                    void unarchiveAfterSend.afterSendAccepted(
-                      threadAtSend,
-                      archiveRevisionAtSend,
-                      () =>
-                        authScopeKeyRef.current === scopeAtSend &&
-                        authSessionGenRef.current === sessionGenAtSend,
-                    );
-                  });
+                const sameSession = () =>
+                  authScopeKeyRef.current === scopeAtSend &&
+                  authSessionGenRef.current === sessionGenAtSend;
+                const cancelRetryTracking =
+                  mutation.action === 'retry'
+                    ? unsentRetryTracker.begin(targetId, mutation, () => {
+                        if (
+                          sameSession() &&
+                          threadAtSend.status === 'archived' &&
+                          statusModeRef.current === 'archived' &&
+                          activeThreadIdRef.current === targetId &&
+                          deepLinkThreadRef.current?.id !== targetId
+                        ) {
+                          const pinned = findLatestThread(targetId) ?? threadAtSend;
+                          deepLinkThreadRef.current = pinned;
+                          setDeepLinkThread(pinned);
+                        }
+                        void unarchiveAfterSend.afterSendAccepted(
+                          threadAtSend,
+                          archiveRevisionAtSend,
+                          sameSession,
+                        );
+                      })
+                    : null;
+                let proj: ThreadInputProjection | null;
+                try {
+                  proj = await api.mutateUnsentInput(targetId, mutation);
+                } catch (err) {
+                  if (!isUncertainDeliveryError(err)) cancelRetryTracking?.();
+                  throw err;
                 }
-                const proj = await api.mutateUnsentInput(targetId, mutation);
                 applyInputProjection(targetId, proj);
                 unsentRetryTracker.settle(targetId, proj, (clientId) =>
                   activeThreadIdRef.current === targetId &&

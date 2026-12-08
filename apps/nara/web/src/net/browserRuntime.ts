@@ -8328,7 +8328,19 @@ export class BrowserNaraRuntime {
       if (this.cancelledEnqueueClientIds.delete(cancelKey)) {
         throw Object.assign(new Error('Message cancelled by Stop'), { code: 'CANCELLED_BY_STOP' });
       }
-      return normalizeInputProjection(projection);
+      const normalized = normalizeInputProjection(projection);
+      if (
+        normalized?.unsentInputs?.some((entry) => entry.item.clientId === queued.clientId) &&
+        !normalized.pendingQueue.some((entry) => entry.clientId === queued.clientId)
+      ) {
+        const snap = this.liveThreads.applyInputProjection(threadId, normalized);
+        if (snap) this.emit({ type: 'thread-live-state', data: snap });
+        throw Object.assign(new Error('Input kept as unsent'), {
+          code: INPUT_RETAINED_UNSENT_ERROR_CODE,
+          uncertainDelivery: false,
+        });
+      }
+      return normalized;
     } catch (err) {
       if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'CANCELLED_BY_STOP') {
         this.cancelledEnqueueClientIds.delete(cancelKey);

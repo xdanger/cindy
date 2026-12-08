@@ -35,6 +35,27 @@ describe('createUnsentRetryTracker', () => {
     expect(onConfirmed).toHaveBeenCalledTimes(1);
   });
 
+  it('waits for the retry to be saved before confirming it, and forgets a cancelled attempt', () => {
+    expect(
+      isUnsentRetryConfirmed(
+        { pendingQueue: [{ clientId: 'u-1', text: 'lost' }], queueInteractionLocks: ['unsent-retry:gen-1'] },
+        retry,
+        false,
+      ),
+    ).toBe(false);
+    const tracker = createUnsentRetryTracker();
+    const first = vi.fn();
+    const second = vi.fn();
+    const cancelFirst = tracker.begin('t-1', retry, first);
+    tracker.begin('t-1', retry, second);
+    cancelFirst();
+    const cancelSecond = tracker.begin('t-2', retry, vi.fn());
+    cancelSecond();
+    tracker.settle('t-1', { pendingQueue: [{ clientId: 'u-1', text: 'lost' }] }, () => false);
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
   it('confirms from history when the retried input already ran', () => {
     const tracker = createUnsentRetryTracker();
     const onConfirmed = vi.fn();

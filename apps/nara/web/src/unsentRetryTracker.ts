@@ -4,12 +4,17 @@ import type { ThreadInputProjection } from './types';
 type RetryTarget = Pick<UnsentInputMutation, 'clientId' | 'generation'>;
 
 export function isUnsentRetryConfirmed(
-  projection: Pick<ThreadInputProjection, 'pendingQueue' | 'unsentInputs' | 'steeringQueueClientIds'> | null,
+  projection: Pick<
+    ThreadInputProjection,
+    'pendingQueue' | 'unsentInputs' | 'steeringQueueClientIds' | 'queueInteractionLocks'
+  > | null,
   retry: RetryTarget,
   inHistory: boolean,
 ): boolean {
   if (inHistory) return true;
-  if (!projection) return false;
+  if (!projection || projection.queueInteractionLocks?.includes(`unsent-retry:${retry.generation}`)) {
+    return false;
+  }
   if (
     projection.pendingQueue.some((item) => item.clientId === retry.clientId) ||
     projection.steeringQueueClientIds?.includes(retry.clientId)
@@ -23,8 +28,13 @@ export function isUnsentRetryConfirmed(
 export function createUnsentRetryTracker() {
   const retries = new Map<string, RetryTarget & { threadId: string; onConfirmed: () => void }>();
   return {
-    begin(threadId: string, retry: RetryTarget, onConfirmed: () => void): void {
-      retries.set(`${threadId}\u0000${retry.clientId}`, { threadId, ...retry, onConfirmed });
+    begin(threadId: string, retry: RetryTarget, onConfirmed: () => void): () => void {
+      const key = `${threadId}\u0000${retry.clientId}`;
+      const entry = { threadId, ...retry, onConfirmed };
+      retries.set(key, entry);
+      return () => {
+        if (retries.get(key) === entry) retries.delete(key);
+      };
     },
     settle(
       threadId: string,
