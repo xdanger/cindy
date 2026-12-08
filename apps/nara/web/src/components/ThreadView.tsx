@@ -1,4 +1,5 @@
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -44,7 +45,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { UnsentInputMutation } from '@cindy/device-link';
+import { isSharedTaskPeer, type UnsentInputMutation } from '@cindy/device-link';
 import { api } from '../api';
 import { formatModelRetryProgress, type ModelRetryProgress } from '../modelRetry';
 import { AutoContinueWaitText, useAutoContinueWait } from './AutoContinueWaitLabel';
@@ -157,6 +158,9 @@ import {
   workMemoryKey,
   type WorkFoldChild,
 } from '../turnFold';
+import type { StartedTask } from '../startedTaskReceipt';
+import { placeStartedTasks, startedTasksEqual } from '../startedTasks';
+import { StartedTaskLinks } from './StartedTaskLinks';
 import { derivePrSignal } from '../prStatus';
 import { useThreadPrStatus } from '../useThreadPrStatus';
 import { fileTabForTarget, resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
@@ -557,6 +561,7 @@ export const TranscriptItemRow = memo(
     onOpenAutomationById,
     onOpenSender,
     senderHome,
+    startedTasks,
     onLoadWorkDetails,
     workDetailsInvalidationRev,
   }: {
@@ -593,6 +598,7 @@ export const TranscriptItemRow = memo(
     onOpenSender?: (sender: MessageSender) => void;
     /** Where the files this row names are read, when not where the thread runs. */
     senderHome?: MessageSenderHome;
+    startedTasks?: readonly StartedTask[];
     onLoadWorkDetails?: (
       ref: HistoryWorkReference & { revision?: string },
       opts?: { signal?: AbortSignal; after?: string },
@@ -881,6 +887,7 @@ export const TranscriptItemRow = memo(
             onOpenSettingsLink,
           }}
         />
+        {startedTasks && <StartedTaskLinks tasks={startedTasks} executorId={executorId} />}
         {showActionBar && (
           <MessageActionBar
             align="left"
@@ -929,6 +936,7 @@ export const TranscriptItemRow = memo(
       prev.onOpenAutomationById !== next.onOpenAutomationById ||
       prev.onOpenSender !== next.onOpenSender ||
       !sameSenderHome(prev.senderHome, next.senderHome) ||
+      !startedTasksEqual(prev.startedTasks, next.startedTasks) ||
       prev.onLoadWorkDetails !== next.onLoadWorkDetails ||
       prev.workDetailsInvalidationRev !== next.workDetailsInvalidationRev
     ) {
@@ -4241,6 +4249,13 @@ export function ThreadView({
   );
   const transcriptRowsRef = useRef(transcriptRows);
   transcriptRowsRef.current = transcriptRows;
+  const startedTasksByKey = useMemo(
+    () =>
+      isSharedTaskPeer(activeThread.executorId)
+        ? new Map<string, StartedTask[]>()
+        : placeStartedTasks(transcriptRows, activeThread.executorId),
+    [transcriptRows, activeThread.executorId],
+  );
   const historyClientIds = useMemo(
     () => new Set(visibleMessages.flatMap((m) => (m.clientId ? [m.clientId] : []))),
     [visibleMessages],
@@ -4846,10 +4861,15 @@ export function ThreadView({
             ? resolveMessageSenderHome?.(activeThread, item.sender)
             : undefined
         }
+        startedTasks={!inFold && item.kind === 'assistant' ? startedTasksByKey.get(item.key) : undefined}
         onLoadWorkDetails={onLoadWorkDetails}
         workDetailsInvalidationRev={workDetailsInvalidationRev}
       />
     );
+  };
+  const renderTrailingStartedTasks = (key: string) => {
+    const tasks = startedTasksByKey.get(key);
+    return tasks ? <StartedTaskLinks tasks={tasks} executorId={activeThread.executorId} /> : null;
   };
   const renderUnsentRow = (row: UnsentTimelineRow) => {
     const { entry } = row;
@@ -5499,18 +5519,25 @@ export function ThreadView({
                   row.kind === 'unsent' ? (
                     renderUnsentRow(row)
                   ) : row.kind === 'work' ? (
-                    <TurnFold
-                      key={row.key}
-                      row={row}
-                      expanded={expandedWorkKeys.has(row.key)}
-                      onToggle={toggleWorkFold}
-                      visible={isChatTabActive}
-                      scope={workScope}
-                      renderChild={renderWorkChild}
-                      renderMedia={renderWorkMedia}
-                    />
-                  ) : (
+                    <Fragment key={row.key}>
+                      <TurnFold
+                        row={row}
+                        expanded={expandedWorkKeys.has(row.key)}
+                        onToggle={toggleWorkFold}
+                        visible={isChatTabActive}
+                        scope={workScope}
+                        renderChild={renderWorkChild}
+                        renderMedia={renderWorkMedia}
+                      />
+                      {renderTrailingStartedTasks(row.key)}
+                    </Fragment>
+                  ) : row.item.kind === 'assistant' ? (
                     renderTranscriptItem(row.item, row.index, false)
+                  ) : (
+                    <Fragment key={row.item.key}>
+                      {renderTranscriptItem(row.item, row.index, false)}
+                      {renderTrailingStartedTasks(row.item.key)}
+                    </Fragment>
                   ),
                 )
               )}

@@ -1791,6 +1791,32 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         content: '已经帮你整理好了今天的进展：\n\n- 侧边栏与消息流已按 Amp 风格完成精简，工具调用行对齐了流光动画；\n- `Buddy` 入口已经放到左侧最上方，点击头像可直接切换你的日常伙伴对话。',
         createdAt: now - 12 * 60 * 1000,
       },
+      {
+        id: 'm-bc-3',
+        role: 'user',
+        content: '把这些细节分给对应的任务跟进，再开一个写周报的任务。',
+        createdAt: now - 11 * 60 * 1000,
+      },
+      ...demoSendToSessionRows(now - 11 * 60 * 1000 + 5_000, [
+        { id: 'bc-send-stream', target: 'sess-stream', title: 'Refine Nara sidebar spacing and dark-mode contrast', wake: 'queued' },
+        { id: 'bc-send-approval', target: 'sess-approval', title: 'Migrate Cloudflare Worker proxy headers & cache policy', wake: 'resumed' },
+        {
+          id: 'bc-send-linux',
+          target: 'sess-question',
+          title: 'Design keyboard shortcuts for tab switching & search',
+          wake: 'resumed',
+          taskLink: 'cindy://session/sess-question?device=runner-linux',
+        },
+        { id: 'bc-send-archived', target: 'sess-archived-1', title: 'Initial prototype: legacy local server bootstrap', wake: 'resumed' },
+        { id: 'bc-send-gone', target: 'sess-retired-checklist', title: 'Old release checklist', wake: 'resumed' },
+        { id: 'bc-send-created', target: 'sess-weekly-notes', title: 'Weekly release notes draft', wake: 'created', gateway: true },
+      ]),
+      {
+        id: 'm-bc-4',
+        role: 'assistant',
+        content: '已经交给对应的任务：侧边栏对比度、代理头部迁移和快捷键设计各自继续推进；归档的原型任务也补了一条说明。周报草稿开了新任务在写。',
+        createdAt: now - 10 * 60 * 1000,
+      },
     ],
   });
 
@@ -1887,7 +1913,92 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
     ],
   });
 
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-weekly-notes',
+      sessionId: 'sess-weekly-notes',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Weekly release notes draft',
+      preview: 'Collecting merged PRs from the past week…',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 11 * 60 * 1000,
+      updatedAt: now - 9 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-wn-1',
+        role: 'user',
+        content: '整理过去一周合入 nara 的 PR，起草周报。',
+        createdAt: now - 11 * 60 * 1000,
+      },
+      {
+        id: 'm-wn-2',
+        role: 'assistant',
+        content: '周报草稿已整理好，共 12 个合入的 PR，按功能分成 4 组。',
+        createdAt: now - 9 * 60 * 1000,
+      },
+    ],
+  });
+
   return { runners, records, orcaWorkersByLead, logs };
+}
+
+function demoSendToSessionRows(
+  startAt: number,
+  sends: ReadonlyArray<{
+    id: string;
+    target: string;
+    title: string;
+    wake: string;
+    taskLink?: string;
+    gateway?: boolean;
+  }>,
+): RawMessage[] {
+  return sends.flatMap((send, index) => {
+    const args = { target_session_id: send.target, message: send.title };
+    const at = startAt + index * 4_000;
+    return [
+      {
+        id: `m-${send.id}`,
+        toolUseId: send.id,
+        role: 'tool_use',
+        content: send.gateway
+          ? {
+              toolName: 'cindy_mcp_call_tool',
+              input: { server: 'cindy_helper', tool: 'call_tool', args: { name: 'send_to_session', args } },
+            }
+          : { toolName: 'mcp__cindy_helper__call_tool', input: { name: 'send_to_session', args } },
+        createdAt: at,
+      },
+      {
+        id: `m-${send.id}-result`,
+        toolUseId: send.id,
+        role: 'tool_result',
+        content: JSON.stringify({
+          ok: true,
+          target_session_id: send.target,
+          target_title: send.title,
+          wake_kind: send.wake,
+          ...(send.taskLink ? { task_link: send.taskLink } : {}),
+        }),
+        createdAt: at + 1_500,
+      },
+    ];
+  });
 }
 
 function buildDemoSchedules(

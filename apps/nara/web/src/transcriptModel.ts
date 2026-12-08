@@ -58,6 +58,7 @@ import {
   readPluginInfoRequest,
   type PluginNames,
 } from './pluginCalls';
+import { startedTaskFromTool, type StartedTask } from './startedTaskReceipt';
 
 export type TranscriptPlanReviewStatus = 'pending' | 'approved' | 'revised' | 'cancelled' | 'expired';
 
@@ -134,6 +135,7 @@ export interface ActivityStep {
   outputText?: string;
   isError?: boolean;
   running?: boolean;
+  startedTask?: StartedTask;
 }
 
 export function formatActivityVerb(
@@ -228,6 +230,7 @@ export type TranscriptItem =
        */
       carriesToolMedia?: boolean;
       failedAttempt?: boolean;
+      turnCompleted?: boolean;
     }
   | { kind: 'error'; key: string; text: string }
   | { kind: 'task_move'; key: string; divider: TaskMoveDivider }
@@ -954,6 +957,7 @@ type FlatEvent =
       isLive?: boolean;
       stateKey?: string;
       usage?: TranscriptTurnUsage;
+      turnCompleted?: boolean;
       failedAttempt?: boolean;
       timestampMs?: number;
       clock?: TimestampClock;
@@ -2212,6 +2216,9 @@ export function buildTranscriptItems(
     if (lastAssistantEvent && effectiveMsgUsage) {
       lastAssistantEvent.usage = effectiveMsgUsage;
     }
+    if (lastAssistantEvent && asRecord(msg.agentMeta)?.turnCompleted === true) {
+      lastAssistantEvent.turnCompleted = true;
+    }
     flat.push(...events);
   });
 
@@ -2594,13 +2601,20 @@ export function buildTranscriptItems(
   const items: TranscriptItem[] = [];
   const stepByToolUseId = new Map<
     string,
-    { step: ActivityStep; group: PendingActivityGroup; rawToolName?: string; rawInput?: unknown }
+    {
+      step: ActivityStep;
+      group: PendingActivityGroup;
+      rawToolName?: string;
+      mcpToolName?: string;
+      rawInput?: unknown;
+    }
   >();
   let currentGroup: PendingActivityGroup | null = null;
   let lastToolStep: {
     step: ActivityStep;
     group: PendingActivityGroup;
     rawToolName?: string;
+    mcpToolName?: string;
     rawInput?: unknown;
   } | null = null;
 
@@ -2786,6 +2800,7 @@ export function buildTranscriptItems(
         ...(ev.isLive ? { isLive: true } : {}),
         ...(ev.stateKey ? { stateKey: ev.stateKey } : {}),
         ...(ev.usage ? { usage: ev.usage } : {}),
+        ...(ev.turnCompleted ? { turnCompleted: true } : {}),
         ...(ev.failedAttempt ? { failedAttempt: true } : {}),
       });
       continue;
@@ -2881,7 +2896,13 @@ export function buildTranscriptItems(
         recordGroupTimestamp(group, ev.localAtMs, 'local');
       }
       group.steps.push(ev.step);
-      const entry = { step: ev.step, group, rawToolName: ev.rawToolName, rawInput: ev.rawInput };
+      const entry = {
+        step: ev.step,
+        group,
+        rawToolName: ev.rawToolName,
+        mcpToolName: ev.mcpToolName,
+        rawInput: ev.rawInput,
+      };
       if (ev.step.toolUseId) {
         stepByToolUseId.set(ev.step.toolUseId, entry);
       }
@@ -2889,8 +2910,9 @@ export function buildTranscriptItems(
       continue;
     }
     if (ev.kind === 'tool_result') {
+      const pairedById = ev.toolUseId ? stepByToolUseId.get(ev.toolUseId) : undefined;
       const targetEntry =
-        (ev.toolUseId ? stepByToolUseId.get(ev.toolUseId) : undefined) ??
+        pairedById ??
         (lastToolStep && lastToolStep.step.outputText === undefined ? lastToolStep : undefined);
       // Shell, file-read, edit, and search tools return raw command output, source files, or test
       // fixtures — never promote arbitrary JSON/text from those tools into auto-previewed media or
@@ -2905,6 +2927,15 @@ export function buildTranscriptItems(
         targetEntry.step.outputText = ev.outputText;
         targetEntry.step.isError = ev.isError || resultSaysFailed(ev, targetEntry);
         targetEntry.step.running = false;
+        const startedTask =
+          targetEntry.step.isError || (!pairedById && ev.toolUseId && targetEntry.step.toolUseId)
+          ? null
+          : startedTaskFromTool(targetEntry.mcpToolName ?? targetEntry.rawToolName, targetEntry.rawInput, [
+              ev.rawResult,
+              ev.outputText,
+            ]);
+        if (startedTask) targetEntry.step.startedTask = startedTask;
+        else delete targetEntry.step.startedTask;
         appendGroupMedia(targetEntry.group, media);
       } else {
         const group = ensureGroup(ev.key, false);

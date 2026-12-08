@@ -340,7 +340,7 @@ import {
   type ThreadTabsMap,
 } from './threadTabs';
 import { fileTabLine, withFileTabLine, withRememberedFileLine } from './filePreview';
-import { ArchivedThreadLookupContext } from './messageLinks';
+import { ArchivedThreadLookupContext, KnownThreadLookupContext } from './messageLinks';
 import {
   SEND_MODE_STORAGE_KEY,
   detectIsMac,
@@ -7605,6 +7605,11 @@ export function App() {
       return cachedArchived.has(threadId);
     };
   }, [threadById]);
+  const listedThreadById = useMemo(() => new Map(threads.map((thread) => [thread.id, thread])), [threads]);
+  const lookupKnownThread = useCallback(
+    (threadId: string) => listedThreadById.get(threadId),
+    [listedThreadById],
+  );
 
   const handleNavigateInternalLink = useCallback(
     (target: InternalNaraLink) => {
@@ -8850,6 +8855,7 @@ export function App() {
   return (
     <NaraLinkNavigationProvider onNavigate={handleNavigateInternalLink}>
     <ArchivedThreadLookupContext.Provider value={isKnownArchivedThread}>
+    <KnownThreadLookupContext.Provider value={lookupKnownThread}>
     <ExecutorPresenceContext.Provider value={resolvePresence}>
     <div
       className={`nara-shell ${isMobile ? 'is-mobile' : 'is-desktop'} ${resizingSidebar ? 'is-resizing' : ''}`}
@@ -10014,6 +10020,7 @@ export function App() {
       )}
     </div>
     </ExecutorPresenceContext.Provider>
+    </KnownThreadLookupContext.Provider>
     </ArchivedThreadLookupContext.Provider>
     </NaraLinkNavigationProvider>
   );
