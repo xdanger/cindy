@@ -76,6 +76,9 @@ import type {
   OrcaEnableTeamOptions,
   OrcaExecutionDeviceOption,
   OrcaTeamMutationResult,
+  OrcaWorkerProjectContext,
+  OrcaWorkerProjectInfo,
+  OrcaWorkerProjectSupport,
   OrcaUpdateWorkerOptions,
   PendingInteractionEntry,
   PendingSsoLogin,
@@ -143,6 +146,22 @@ export function parseDemoScenario(search: string): DemoScenario | null {
   if (raw === 'offline') return 'offline';
   if (raw === 'login') return 'login';
   return 'default';
+}
+
+function demoWorkerPlacement(
+  options: { workingDir?: string; projectPath?: string; workerDialogue?: true },
+  lead: UnifiedThread,
+): Pick<UnifiedThread, 'workingDir' | 'projectDir' | 'projectName'> {
+  if (options.workerDialogue) return { workingDir: null, projectDir: null, projectName: null };
+  if (!options.workingDir) {
+    return { workingDir: lead.workingDir, projectDir: lead.projectDir, projectName: lead.projectName };
+  }
+  const projectDir = options.projectPath ?? options.workingDir;
+  return {
+    workingDir: options.workingDir,
+    projectDir,
+    projectName: projectDir.split('/').filter(Boolean).pop() ?? projectDir,
+  };
 }
 
 /** Files the demo device can serve, by name, so a step's file link opens something. */
@@ -4647,13 +4666,47 @@ export class DemoNaraRuntime {
 
   async listOrcaExecutionDevices(executorId: string): Promise<OrcaExecutionDeviceOption[]> {
     return this.runners
-      .filter((r) => r.online && r.remoteControlEnabled && r.deviceId !== executorId)
+      .filter((r) => r.remoteControlEnabled && r.deviceId !== executorId)
       .map((r) => ({
         deviceId: r.deviceId,
         name: r.name,
         platform: r.platform,
         supported: true,
       }));
+  }
+
+  async readOrcaWorkerProjectSupport(_executorId: string): Promise<OrcaWorkerProjectSupport> {
+    return { project: true, dialogue: true };
+  }
+
+  private demoWorkerProjectInfo(deviceId: string, directory: string): OrcaWorkerProjectInfo {
+    const exists = this.demoProjectsOf(deviceId).folders.has(directory);
+    return { directory, baseRepo: exists ? directory : null, exists };
+  }
+
+  async getOrcaWorkerProjectContext(leadThreadId: string): Promise<OrcaWorkerProjectContext> {
+    const lead = this.records.get(leadThreadId)?.thread;
+    if (!lead) throw new Error('Thread not found');
+    const recordedDirectory = lead.workingDir ?? '/workspace/cindy';
+    const state = this.demoProjectsOf(lead.executorId);
+    return {
+      recordedDirectory,
+      inherited: this.demoWorkerProjectInfo(lead.executorId, recordedDirectory),
+      dialogue: false,
+      projects: state.directories
+        .filter((entry) => entry.path !== recordedDirectory)
+        .map((entry) => ({
+          path: entry.path,
+          name: state.aliases.get(entry.path) ?? entry.path.split('/').pop() ?? entry.path,
+          missing: !state.folders.has(entry.path),
+        })),
+    };
+  }
+
+  async probeOrcaWorkerProject(leadThreadId: string, directory: string): Promise<OrcaWorkerProjectInfo> {
+    const lead = this.records.get(leadThreadId)?.thread;
+    if (!lead) throw new Error('Thread not found');
+    return this.demoWorkerProjectInfo(lead.executorId, directory);
   }
 
   async enableOrcaTeam(
@@ -4712,9 +4765,7 @@ export class DemoNaraRuntime {
         executorOnline: targetRunner?.online ?? leadRec.thread.executorOnline,
         title: `Worker · ${options.role}`,
         preview: options.delegateTask?.trim() || null,
-        workingDir: options.workingDir ?? leadRec.thread.workingDir,
-        projectDir: leadRec.thread.projectDir,
-        projectName: leadRec.thread.projectName,
+        ...demoWorkerPlacement(options, leadRec.thread),
         agentKind: options.workerAgent,
         model: workerRecord.model,
         providerId: options.providerId ?? leadRec.thread.providerId ?? null,
@@ -4859,9 +4910,7 @@ export class DemoNaraRuntime {
         executorOnline: targetRunner?.online ?? leadRec.thread.executorOnline,
         title: `Worker · ${options.role}`,
         preview: options.initialTask?.trim() || null,
-        workingDir: options.workingDir ?? leadRec.thread.workingDir,
-        projectDir: leadRec.thread.projectDir,
-        projectName: leadRec.thread.projectName,
+        ...demoWorkerPlacement(options, leadRec.thread),
         agentKind: options.agent,
         model: nextWorker.model,
         providerId: options.providerId ?? leadRec.thread.providerId ?? null,

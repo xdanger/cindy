@@ -1,5 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, Plus, Shield, ShieldCheck, Users, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  ChevronRight,
+  Folder,
+  FolderClosed,
+  FolderSearch,
+  MessageCircle,
+  Plus,
+  Shield,
+  ShieldCheck,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   createWorkerLabel,
   normalizeOrcaWorkerLabel,
@@ -16,12 +29,23 @@ import {
 import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
 import { useRunnerModelCatalog } from '../useRunnerModelCatalog';
+import {
+  ORCA_WORKER_DIRECTORY_REFUSAL_KEYS,
+  orcaWorkerDirectoryFields,
+  readOrcaWorkerDirectoryRefusal,
+  type OrcaWorkerDirectoryChoice,
+  type OrcaWorkerDirectoryFields,
+} from '../orcaWorkerProject';
+import { FolderPathField, useFolderPathBrowser } from './FolderPathField';
 import { useModalFocusScope } from './ThreadActionModals';
 import type {
   OrcaCreateWorkerOptions,
   OrcaEnableTeamOptions,
   OrcaExecutionDeviceOption,
   OrcaUpdateWorkerOptions,
+  OrcaWorkerProjectContext,
+  OrcaWorkerProjectSupport,
+  RunnerDevice,
   UnifiedThread,
 } from '../types';
 
@@ -46,6 +70,14 @@ function defaultAgentForLead(leadThread: UnifiedThread): WorkerModalAgent {
   return 'claude-code';
 }
 
+export function isRunnerReachable(runners: readonly RunnerDevice[], deviceId: string): boolean {
+  return runners.some((runner) => runner.deviceId === deviceId && runner.online && runner.remoteControlEnabled);
+}
+
+function pathBasename(path: string): string {
+  return path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+}
+
 function agentDisplayName(agent: WorkerModalAgent): string {
   if (agent === 'codex') return 'Codex';
   if (agent === 'pi') return 'Pi';
@@ -57,6 +89,7 @@ export function OrcaWorkerModal({
   mode,
   leadThread,
   existingWorkers,
+  runners,
   onClose,
   onStartCollab,
   onCreateWorker,
@@ -65,6 +98,7 @@ export function OrcaWorkerModal({
   mode: OrcaWorkerModalMode;
   leadThread: UnifiedThread;
   existingWorkers: readonly OrcaTeamWorker[];
+  runners: readonly RunnerDevice[];
   onClose: () => void;
   onStartCollab: (leadThreadId: string, options: OrcaEnableTeamOptions) => Promise<void>;
   onCreateWorker: (leadThreadId: string, options: OrcaCreateWorkerOptions) => Promise<void>;
@@ -96,18 +130,44 @@ export function OrcaWorkerModal({
   const [executionDevices, setExecutionDevices] = useState<OrcaExecutionDeviceOption[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [step, setStep] = useState<'main' | 'directory' | 'folder'>('main');
+  const [projectSupport, setProjectSupport] = useState<OrcaWorkerProjectSupport | null>(null);
+  const [projectContext, setProjectContext] = useState<OrcaWorkerProjectContext | null>(null);
+  const [dirChoice, setDirChoice] = useState<OrcaWorkerDirectoryChoice | null>(null);
 
   const modalRef = useRef<HTMLDivElement | null>(null);
   const taskInputRef = useRef<HTMLTextAreaElement | null>(null);
   const roleInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   useModalFocusScope(
     modalRef,
     () => {
-      if (!submitting) onClose();
+      if (submitting) return;
+      if (step === 'folder') setStep('directory');
+      else if (step === 'directory') setStep('main');
+      else onClose();
     },
     isEdit ? roleInputRef : taskInputRef,
   );
+
+  useEffect(() => {
+    if (isEdit || isSshLead) return;
+    let cancelled = false;
+    void api
+      .readOrcaWorkerProjectSupport(leadThread.executorId)
+      .then(async (support) => {
+        if (cancelled || !support.project) return;
+        const context = await api.getOrcaWorkerProjectContext(mode.leadThreadId);
+        if (cancelled) return;
+        setProjectSupport(support);
+        setProjectContext(context);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isEdit, isSshLead, leadThread.executorId, mode.leadThreadId]);
 
   // Query execution devices supported by the Lead's runner (never offered for SSH Leads).
   useEffect(() => {
@@ -131,11 +191,44 @@ export function OrcaWorkerModal({
   }, [isEdit, isSshLead, leadThread.executorId]);
 
   const targetExecutorId = isEdit ? leadThread.executorId : executionDeviceId || leadThread.executorId;
+  const remoteExecId =
+    !isSshLead && executionDeviceId && executionDeviceId !== leadThread.executorId
+      ? executionDeviceId
+      : undefined;
+  const executionUnreachable = Boolean(remoteExecId) && !isRunnerReachable(runners, remoteExecId!);
   const { catalog, runnerMeta } = useRunnerModelCatalog({
     executorId: targetExecutorId,
-    enabled: !isEdit && Boolean(targetExecutorId),
+    enabled: !isEdit && Boolean(targetExecutorId) && !executionUnreachable,
     pickerOpen: !isEdit,
   });
+
+  const leadDirectoryAvailable =
+    !isEdit && !isSshLead && !remoteExecId && projectSupport?.project === true && projectContext !== null;
+  const executionDirectoryAvailable = !isEdit && Boolean(remoteExecId) && !executionUnreachable;
+  const directoryAvailable = leadDirectoryAvailable || executionDirectoryAvailable;
+  const effectiveDirChoice: OrcaWorkerDirectoryChoice =
+    dirChoice ?? (remoteExecId ? { kind: 'dialogue' } : { kind: 'lead' });
+  const folderDeviceId = remoteExecId ?? leadThread.executorId;
+  const folderRunner = runners.find((runner) => runner.deviceId === folderDeviceId);
+  const folderBrowser = useFolderPathBrowser({
+    deviceId: step === 'folder' ? folderDeviceId : '',
+    platform: folderRunner?.platform ?? null,
+    inputRef: folderInputRef,
+    disabled: submitting,
+    allowCreate: false,
+    onError: setErrorMsg,
+  });
+  const executionDeviceName =
+    executionDevices.find((device) => device.deviceId === remoteExecId)?.name ?? leadThread.executorName;
+
+  useEffect(() => {
+    setDirChoice(null);
+    setStep('main');
+  }, [executionDeviceId]);
+
+  useEffect(() => {
+    if (step === 'folder') folderInputRef.current?.focus();
+  }, [step]);
 
   const providersById = useMemo(() => {
     const map = new Map<string, Partial<Provider> & { id: string; localOnlyForSsh?: boolean }>();
@@ -267,10 +360,6 @@ export function OrcaWorkerModal({
       .filter((v): v is string => typeof v === 'string' && v.length > 0);
     const derivedLabel = createWorkerLabel(validatedRole.value, existingLabels);
     const chosenModel = modelChoices.find((m) => m.key === selectedModelKey) ?? null;
-    const remoteExecId =
-      !isSshLead && executionDeviceId && executionDeviceId !== leadThread.executorId
-        ? executionDeviceId
-        : undefined;
     // Preserve ACP identity for ACP Leads when inheriting default model on the Lead host.
     const inheritedAcp =
       !chosenModel &&
@@ -297,9 +386,26 @@ export function OrcaWorkerModal({
     const trimmedTask = task.trim() || undefined;
     const explicitPermission =
       permissionChoice === 'default' ? undefined : permissionChoice;
+    if (executionUnreachable) return;
 
     setSubmitting(true);
+    let dirFields: OrcaWorkerDirectoryFields = {};
     try {
+      if (directoryAvailable) {
+        const probesFolder = !remoteExecId && effectiveDirChoice.kind === 'folder';
+        const probed = probesFolder
+          ? await api.probeOrcaWorkerProject(mode.leadThreadId, effectiveDirChoice.path).catch(() => null)
+          : null;
+        if (probesFolder && !probed?.exists) {
+          setErrorMsg(t(ORCA_WORKER_DIRECTORY_REFUSAL_KEYS.directory));
+          return;
+        }
+        dirFields = orcaWorkerDirectoryFields(effectiveDirChoice, {
+          executionDeviceId: remoteExecId,
+          context: projectContext,
+          probed,
+        });
+      }
       if (isStart) {
         await onStartCollab(mode.leadThreadId, {
           workerAgent: effectiveAgent,
@@ -311,6 +417,7 @@ export function OrcaWorkerModal({
           ...(explicitAgentDeviceId !== undefined ? { agentDeviceId: explicitAgentDeviceId } : {}),
           ...(explicitPermission ? { workerPermissionMode: explicitPermission } : {}),
           ...(remoteExecId ? { executionDeviceId: remoteExecId } : {}),
+          ...dirFields,
         });
       } else {
         await onCreateWorker(mode.leadThreadId, {
@@ -323,15 +430,121 @@ export function OrcaWorkerModal({
           ...(explicitAgentDeviceId !== undefined ? { agentDeviceId: explicitAgentDeviceId } : {}),
           ...(explicitPermission ? { workerPermissionMode: explicitPermission } : {}),
           ...(remoteExecId ? { executionDeviceId: remoteExecId } : {}),
+          ...dirFields,
         });
       }
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      const refusal = readOrcaWorkerDirectoryRefusal(err, {
+        ...dirFields,
+        ...(remoteExecId ? { executionDeviceId: remoteExecId } : {}),
+      });
+      setErrorMsg(
+        refusal
+          ? t(ORCA_WORKER_DIRECTORY_REFUSAL_KEYS[refusal])
+          : err instanceof Error
+            ? err.message
+            : String(err),
+      );
     } finally {
       setSubmitting(false);
     }
   };
+
+  const directoryChoiceLabel = (choice: OrcaWorkerDirectoryChoice): string =>
+    choice.kind === 'lead'
+      ? t('orca.workerDir.lead')
+      : choice.kind === 'dialogue'
+        ? t('orca.workerDir.dialogue')
+        : pathBasename(choice.path);
+
+  const pickDirectory = (choice: OrcaWorkerDirectoryChoice) => {
+    setDirChoice(choice);
+    setErrorMsg(null);
+    setStep('main');
+  };
+
+  const chooseFolder = () => {
+    const picked = folderBrowser.choice;
+    if (picked) pickDirectory({ kind: 'folder', path: picked.path });
+  };
+
+  const isChosen = (choice: OrcaWorkerDirectoryChoice) =>
+    choice.kind === effectiveDirChoice.kind &&
+    (choice.kind !== 'folder' || (effectiveDirChoice.kind === 'folder' && effectiveDirChoice.path === choice.path));
+
+  const directoryRows: Array<{
+    key: string;
+    icon: React.ReactNode;
+    label: string;
+    sub?: string;
+    title?: string;
+    selected: boolean;
+    disabled?: boolean;
+    onPick: () => void;
+  }> = [];
+  if (!remoteExecId && projectContext) {
+    const inheritedPath = projectContext.inherited.baseRepo ?? projectContext.inherited.directory;
+    directoryRows.push({
+      key: 'lead',
+      icon: <Folder size={15} aria-hidden="true" />,
+      label: t('orca.workerDir.lead'),
+      sub: inheritedPath ? pathBasename(inheritedPath) : undefined,
+      title: inheritedPath,
+      selected: isChosen({ kind: 'lead' }),
+      onPick: () => pickDirectory({ kind: 'lead' }),
+    });
+  }
+  if (remoteExecId || projectSupport?.dialogue) {
+    directoryRows.push({
+      key: 'dialogue',
+      icon: <MessageCircle size={15} aria-hidden="true" />,
+      label: t('orca.workerDir.dialogue'),
+      sub: t('orca.workerDir.dialogueHint', {
+        device: remoteExecId ? executionDeviceName : leadThread.executorName,
+      }),
+      selected: isChosen({ kind: 'dialogue' }),
+      onPick: () => pickDirectory({ kind: 'dialogue' }),
+    });
+  }
+  const listedFolders = !remoteExecId && projectContext ? projectContext.projects : [];
+  if (
+    effectiveDirChoice.kind === 'folder' &&
+    !listedFolders.some((project) => project.path === effectiveDirChoice.path)
+  ) {
+    const chosenPath = effectiveDirChoice.path;
+    directoryRows.push({
+      key: `folder:${chosenPath}`,
+      icon: <FolderClosed size={15} aria-hidden="true" />,
+      label: pathBasename(chosenPath),
+      sub: chosenPath,
+      title: chosenPath,
+      selected: true,
+      onPick: () => pickDirectory({ kind: 'folder', path: chosenPath }),
+    });
+  }
+  for (const project of listedFolders) {
+    directoryRows.push({
+      key: `folder:${project.path}`,
+      icon: <FolderClosed size={15} aria-hidden="true" />,
+      label: project.name,
+      sub: project.missing ? t('orca.workerDir.missing') : project.path,
+      title: project.path,
+      selected: isChosen({ kind: 'folder', path: project.path }),
+      disabled: project.missing,
+      onPick: () => pickDirectory({ kind: 'folder', path: project.path }),
+    });
+  }
+  directoryRows.push({
+    key: 'other',
+    icon: <FolderSearch size={15} aria-hidden="true" />,
+    label: t('orca.workerDir.other'),
+    selected: false,
+    onPick: () => {
+      setErrorMsg(null);
+      setStep('folder');
+    },
+  });
 
   const titleText = isEdit
     ? t('orca.action.editWorker')
@@ -394,9 +607,36 @@ export function OrcaWorkerModal({
         </div>
 
         <form className="nara-orca-modal-body" onSubmit={(e) => void handleSubmit(e)}>
-          {isStart && <p className="nara-orca-modal-intro">{t('orca.modal.startIntro')}</p>}
+          {isStart && step === 'main' && <p className="nara-orca-modal-intro">{t('orca.modal.startIntro')}</p>}
 
-          {isEdit ? (
+          {!isEdit && step === 'directory' ? (
+            <div className="nara-orca-dir-list" role="listbox" aria-label={t('orca.workerDir.label')}>
+              {directoryRows.map((row) => (
+                <button
+                  key={row.key}
+                  type="button"
+                  role="option"
+                  aria-selected={row.selected}
+                  className={`nara-popover-row${row.selected ? ' is-selected' : ''}`}
+                  disabled={submitting || row.disabled}
+                  title={row.title}
+                  onClick={row.onPick}
+                >
+                  <span className="nara-popover-row-icon">{row.icon}</span>
+                  <span className="nara-popover-row-body">
+                    <span className="nara-popover-row-title">{row.label}</span>
+                    {row.sub && <span className="nara-popover-row-sub">{row.sub}</span>}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : !isEdit && step === 'folder' ? (
+            <FolderPathField
+              browser={folderBrowser}
+              idPrefix="nara-orca-worker-dir"
+              onConfirm={chooseFolder}
+            />
+          ) : isEdit ? (
             <>
               <label className="nara-orca-field">
                 <span className="nara-orca-field-label">{t('orca.modal.roleLabel')}</span>
@@ -544,13 +784,40 @@ export function OrcaWorkerModal({
                     <option value={leadThread.executorId}>
                       {t('orca.modal.deviceCurrent', { name: leadThread.executorName })}
                     </option>
-                    {executionDevices.map((device) => (
-                      <option key={device.deviceId} value={device.deviceId}>
-                        {device.name}
-                      </option>
-                    ))}
+                    {executionDevices.map((device) => {
+                      const reachable = isRunnerReachable(runners, device.deviceId);
+                      return (
+                        <option key={device.deviceId} value={device.deviceId} disabled={!reachable}>
+                          {reachable ? device.name : t('orca.modal.deviceUnreachable', { name: device.name })}
+                        </option>
+                      );
+                    })}
                   </select>
                 </label>
+              )}
+
+              {directoryAvailable && (
+                <div className="nara-orca-field">
+                  <span className="nara-orca-field-label">{t('orca.workerDir.label')}</span>
+                  <button
+                    type="button"
+                    className="nara-orca-dir-chip"
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setStep('directory');
+                    }}
+                    disabled={submitting}
+                    title={effectiveDirChoice.kind === 'folder' ? effectiveDirChoice.path : undefined}
+                  >
+                    {effectiveDirChoice.kind === 'dialogue' ? (
+                      <MessageCircle size={14} aria-hidden="true" />
+                    ) : (
+                      <Folder size={14} aria-hidden="true" />
+                    )}
+                    <span className="nara-orca-dir-chip-label">{directoryChoiceLabel(effectiveDirChoice)}</span>
+                    <ChevronRight size={13} aria-hidden="true" />
+                  </button>
+                </div>
               )}
             </>
           )}
@@ -562,31 +829,56 @@ export function OrcaWorkerModal({
             </div>
           )}
 
-          <div className="nara-orca-modal-footer">
-            <button
-              type="button"
-              className="nara-btn-secondary"
-              onClick={onClose}
-              disabled={submitting}
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="submit"
-              className="nara-btn-primary"
-              disabled={
-                submitting ||
-                !effectiveRole ||
-                (!isEdit &&
-                  executionDeviceId !== leadThread.executorId &&
-                  agent === 'acp' &&
-                  !selectedModelKey)
-              }
-            >
-              {!submitting && <Check size={14} />}
-              <span>{submitLabel}</span>
-            </button>
-          </div>
+          {!isEdit && step !== 'main' ? (
+            <div className="nara-orca-modal-footer">
+              <button
+                type="button"
+                className="nara-btn-secondary"
+                onClick={() => setStep(step === 'folder' ? 'directory' : 'main')}
+                disabled={submitting}
+              >
+                {t('projects.back')}
+              </button>
+              {step === 'folder' && (
+                <button
+                  type="button"
+                  className="nara-btn-primary"
+                  onClick={chooseFolder}
+                  disabled={submitting || !folderBrowser.choice}
+                >
+                  <Check size={14} />
+                  <span>{t('orca.workerDir.choose')}</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="nara-orca-modal-footer">
+              <button
+                type="button"
+                className="nara-btn-secondary"
+                onClick={onClose}
+                disabled={submitting}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="submit"
+                className="nara-btn-primary"
+                disabled={
+                  submitting ||
+                  !effectiveRole ||
+                  (!isEdit && executionUnreachable) ||
+                  (!isEdit &&
+                    executionDeviceId !== leadThread.executorId &&
+                    agent === 'acp' &&
+                    !selectedModelKey)
+                }
+              >
+                {!submitting && <Check size={14} />}
+                <span>{submitLabel}</span>
+              </button>
+            </div>
+          )}
         </form>
       </div>
     </div>

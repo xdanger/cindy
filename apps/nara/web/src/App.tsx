@@ -8686,6 +8686,7 @@ export function App() {
           mode={orcaModalMode}
           leadThread={activeThread}
           existingWorkers={orcaTeam.workers}
+          runners={runners}
           onClose={() => setOrcaModalMode(null)}
           onStartCollab={async (targetLeadId, opts) => {
             const res = await orcaTeam.enableTeam(targetLeadId, opts);
