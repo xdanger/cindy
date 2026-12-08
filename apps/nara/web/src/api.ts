@@ -26,6 +26,7 @@ import type { PendingThreadCreation } from './pendingThreadCreation';
 import type { ThreadPrEntry } from './prStatus';
 import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
 import type { UsageOverview } from './providerUsage';
+import type { DeviceManageCommand, DeviceManageResult } from './mcpSettings';
 import type { HistoryWorkReference } from './historyView';
 import type {
   AppStateResponse,
@@ -580,6 +581,9 @@ export const api = {
 
   getOrcaLeadByWorkerThread: (workerThreadId: string): Promise<string | null> =>
     runtime.getOrcaLeadByWorkerThread(workerThreadId),
+
+  manageDevice: (deviceId: string, command: DeviceManageCommand): Promise<DeviceManageResult> =>
+    runtime.manageDevice(deviceId, command),
 
   getOrcaCollaborationSettings: (executorId: string): Promise<OrcaCollaborationSettings> =>
     runtime.getOrcaCollaborationSettings(executorId),

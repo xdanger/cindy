@@ -1,0 +1,120 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createDemoMcpManagement } from '../dev/demoMcpManagement';
+import { I18nProvider } from '../i18n';
+import type { RunnerDevice } from '../types';
+import { McpSettings } from './McpSettings';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function runner(deviceId: string, name: string, online = true): RunnerDevice {
+  return {
+    deviceId,
+    name,
+    online,
+    remoteControlEnabled: true,
+    busy: false,
+    platform: 'darwin',
+    appVersion: '1.0.0',
+    lastSeenAt: 0,
+    transport: 'agent-net',
+    path: null,
+    rttMs: null,
+    linked: online,
+    isSelf: false,
+  };
+}
+
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 12; turn++) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
+
+describe('McpSettings', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  const render = (runners: RunnerDevice[]) =>
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <McpSettings runners={runners} manage={createDemoMcpManagement(0)} />
+        </I18nProvider>,
+      );
+    });
+
+  it('lists each online device with its servers and marks a device that cannot be managed', async () => {
+    render([runner('runner-studio', 'Studio'), runner('runner-linux', 'Linux'), runner('runner-mini', 'Mini', false)]);
+    await settle();
+
+    const studio = container.querySelector('[data-testid="nara-mcp-device-runner-studio"]')!;
+    expect([...studio.querySelectorAll('.nara-mcp-server .nara-shortcut-label')].map((node) => node.textContent)).toEqual([
+      'Linear',
+      'Sentry',
+    ]);
+    expect(container.querySelector('[data-testid="nara-mcp-device-runner-linux"]')!.textContent).toContain(
+      'Update Cindy on this device',
+    );
+    expect(container.querySelector('[data-testid="nara-mcp-device-runner-mini"]')).toBeNull();
+  });
+
+  it('adds a server from its address and opens it for credentials', async () => {
+    render([runner('runner-studio', 'Studio')]);
+    await settle();
+
+    const input = container.querySelector<HTMLInputElement>('.nara-mcp-add input')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'mcp.notion.com/mcp');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      container.querySelector<HTMLFormElement>('.nara-mcp-add')!.requestSubmit();
+    });
+    await settle();
+
+    const expanded = container.querySelector('.nara-mcp-server.expanded')!;
+    expect(expanded.querySelector('.nara-shortcut-label')!.textContent).toBe('Notion');
+    expect(expanded.querySelector('.nara-mcp-server-url')!.textContent).toBe('https://mcp.notion.com/mcp');
+    expect(input.value).toBe('');
+  });
+
+  it('rejects an address that is not a web URL without calling the device', async () => {
+    render([runner('runner-studio', 'Studio')]);
+    await settle();
+
+    const input = container.querySelector<HTMLInputElement>('.nara-mcp-add input')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'notion');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      container.querySelector<HTMLFormElement>('.nara-mcp-add')!.requestSubmit();
+    });
+    await settle();
+
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe('Enter a valid http(s) URL');
+    expect(container.querySelectorAll('.nara-mcp-server')).toHaveLength(2);
+  });
+
+  it('says so when no device is online', async () => {
+    render([runner('runner-mini', 'Mini', false)]);
+    await settle();
+    expect(container.textContent).toBe('No device online');
+  });
+});

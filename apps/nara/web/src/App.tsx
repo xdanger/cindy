@@ -9741,6 +9741,8 @@ export function App() {
       {route.kind === 'settings' && (
         <SettingsView
           section={settingsSection}
+          runners={runners}
+          onManageDevice={api.manageDevice}
           theme={theme}
           palette={palette}
           textSize={textSize}

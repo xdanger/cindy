@@ -1,0 +1,287 @@
+export type McpTransport = 'http' | 'sse';
+
+export type DeviceManageCommand =
+  | { operation: 'list'; section: 'mcp'; offset?: number }
+  | { operation: 'run'; actionId: string; operationId: string; values: Record<string, string> }
+  | { operation: 'status'; operationId: string };
+
+export interface DeviceManageField {
+  name: string;
+  value?: string;
+  options?: Array<{ value: string }>;
+}
+
+export interface DeviceManageAction {
+  id: string;
+  label: string;
+  fields: DeviceManageField[];
+}
+
+export interface DeviceManageItem {
+  id: string;
+  label: string;
+  actions: DeviceManageAction[];
+}
+
+export type DeviceManagePhase =
+  | 'running'
+  | 'waiting'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'expired'
+  | 'unknown';
+
+export type DeviceManageResult =
+  | { kind: 'page'; items: DeviceManageItem[]; nextOffset?: number }
+  | { kind: 'operation'; operationId: string; phase: DeviceManagePhase };
+
+export type DeviceManage = (
+  deviceId: string,
+  command: DeviceManageCommand,
+) => Promise<DeviceManageResult>;
+
+export const DEVICE_MANAGE_UNSUPPORTED = 'DEVICE_MANAGE_UNSUPPORTED';
+export const DEVICE_MANAGE_INVALID = 'DEVICE_MANAGE_INVALID';
+export const MCP_OPERATION_FAILED = 'MCP_OPERATION_FAILED';
+export const MCP_SERVER_GONE = 'MCP_SERVER_GONE';
+
+const PHASES: readonly DeviceManagePhase[] = [
+  'running',
+  'waiting',
+  'succeeded',
+  'failed',
+  'cancelled',
+  'expired',
+  'unknown',
+];
+
+const UNSUPPORTED_REPLY_CODES = new Set(['MANAGEMENT_UNAVAILABLE', 'UNSUPPORTED_CAPABILITY']);
+
+export function deviceManageError(code: string): Error & { code: string } {
+  return Object.assign(new Error(code), { code });
+}
+
+export function deviceManageErrorCode(err: unknown): string | null {
+  const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+  return typeof code === 'string' ? code : null;
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function parseField(raw: unknown): DeviceManageField | null {
+  const field = record(raw);
+  if (!field || typeof field.name !== 'string') return null;
+  const options = Array.isArray(field.options)
+    ? field.options.flatMap((option) => {
+        const value = record(option)?.value;
+        return typeof value === 'string' ? [{ value }] : [];
+      })
+    : undefined;
+  return {
+    name: field.name,
+    ...(typeof field.value === 'string' ? { value: field.value } : {}),
+    ...(options ? { options } : {}),
+  };
+}
+
+function parseItem(raw: unknown): DeviceManageItem | null {
+  const item = record(raw);
+  if (!item || typeof item.id !== 'string' || typeof item.label !== 'string') return null;
+  if (!Array.isArray(item.actions)) return null;
+  const actions: DeviceManageAction[] = [];
+  for (const rawAction of item.actions) {
+    const action = record(rawAction);
+    if (!action || typeof action.id !== 'string' || typeof action.label !== 'string') return null;
+    const fields = Array.isArray(action.fields) ? action.fields.map(parseField) : [];
+    if (fields.some((field) => field === null)) return null;
+    actions.push({ id: action.id, label: action.label, fields: fields as DeviceManageField[] });
+  }
+  return { id: item.id, label: item.label, actions };
+}
+
+export function parseDeviceManageReply(raw: unknown): DeviceManageResult {
+  const reply = record(raw);
+  if (!reply) throw deviceManageError(DEVICE_MANAGE_INVALID);
+  if (reply.ok !== true) {
+    const code = typeof reply.code === 'string' ? reply.code : DEVICE_MANAGE_INVALID;
+    throw deviceManageError(UNSUPPORTED_REPLY_CODES.has(code) ? DEVICE_MANAGE_UNSUPPORTED : code);
+  }
+  const management = record(reply.management);
+  if (management?.kind === 'page' && Array.isArray(management.items)) {
+    const items = management.items.map(parseItem);
+    if (items.some((item) => item === null)) throw deviceManageError(DEVICE_MANAGE_INVALID);
+    return {
+      kind: 'page',
+      items: items as DeviceManageItem[],
+      ...(typeof management.nextOffset === 'number' ? { nextOffset: management.nextOffset } : {}),
+    };
+  }
+  if (
+    management?.kind === 'operation' &&
+    typeof management.operationId === 'string' &&
+    PHASES.includes(management.phase as DeviceManagePhase)
+  ) {
+    return {
+      kind: 'operation',
+      operationId: management.operationId,
+      phase: management.phase as DeviceManagePhase,
+    };
+  }
+  throw deviceManageError(DEVICE_MANAGE_INVALID);
+}
+
+export interface McpServer {
+  id: string;
+  name: string;
+  url: string | null;
+  transport: McpTransport;
+  hasToken: boolean;
+  headerNames: string[];
+}
+
+const CREATE_ITEM_ID = 'mcp:create';
+const ACTION = {
+  create: 'management.actions.create',
+  edit: 'management.actions.edit',
+  setToken: 'management.setToken',
+  removeToken: 'management.removeToken',
+  setHeader: 'management.setHeader',
+  removeHeader: 'management.removeHeader',
+  delete: 'management.actions.delete',
+} as const;
+
+function fieldOf(item: DeviceManageItem, label: string, name: string): DeviceManageField | undefined {
+  return item.actions
+    .find((action) => action.label === label)
+    ?.fields.find((field) => field.name === name);
+}
+
+export function mcpServersFromItems(items: readonly DeviceManageItem[]): McpServer[] {
+  return items
+    .filter((item) => item.id !== CREATE_ITEM_ID)
+    .map((item) => ({
+      id: item.id,
+      name: item.label,
+      url: fieldOf(item, ACTION.edit, 'url')?.value || null,
+      transport: fieldOf(item, ACTION.edit, 'transport')?.value === 'sse' ? 'sse' : 'http',
+      hasToken: item.actions.some((action) => action.label === ACTION.removeToken),
+      headerNames: (fieldOf(item, ACTION.removeHeader, 'headerName')?.options ?? []).map(
+        (option) => option.value,
+      ),
+    }));
+}
+
+export function normalizeMcpUrl(input: string): string | null {
+  const text = input.trim();
+  if (!text) return null;
+  let url: URL;
+  try {
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+  } catch {
+    return null;
+  }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.hash) {
+    return null;
+  }
+  if (!url.hostname.includes('.') && url.hostname !== 'localhost') return null;
+  return url.href;
+}
+
+const GENERIC_HOST_LABELS = new Set(['mcp', 'api', 'www', 'app']);
+const MCP_NAME_MAX = 60;
+
+export function mcpNameFromUrl(href: string): string {
+  const host = new URL(href).hostname;
+  if (/^[\d.]+$/.test(host) || host.includes(':') || !host.includes('.')) return host.slice(0, MCP_NAME_MAX);
+  const labels = host.split('.').slice(0, -1);
+  const meaningful = labels.filter((label) => !GENERIC_HOST_LABELS.has(label));
+  const label = meaningful[meaningful.length - 1] ?? labels[labels.length - 1] ?? host;
+  return (label.charAt(0).toUpperCase() + label.slice(1)).slice(0, MCP_NAME_MAX);
+}
+
+export function mcpTransportFromUrl(href: string): McpTransport {
+  return /\/sse\/?$/i.test(new URL(href).pathname) ? 'sse' : 'http';
+}
+
+const POLL_INTERVAL_MS = 350;
+const POLL_BUDGET_MS = 60_000;
+const MAX_PAGES = 64;
+
+export interface McpSettingsClientOptions {
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  newId?: () => string;
+}
+
+export function createMcpSettingsClient(manage: DeviceManage, options: McpSettingsClientOptions = {}) {
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const now = options.now ?? Date.now;
+  const newId = options.newId ?? (() => crypto.randomUUID());
+
+  async function listItems(deviceId: string): Promise<DeviceManageItem[]> {
+    const items: DeviceManageItem[] = [];
+    let offset: number | undefined = 0;
+    for (let page = 0; offset !== undefined && page < MAX_PAGES; page++) {
+      const result = await manage(deviceId, { operation: 'list', section: 'mcp', offset });
+      if (result.kind !== 'page') throw deviceManageError(DEVICE_MANAGE_INVALID);
+      items.push(...result.items);
+      offset = result.nextOffset;
+    }
+    return items;
+  }
+
+  async function run(
+    deviceId: string,
+    itemId: string,
+    label: string,
+    values: Record<string, string>,
+  ): Promise<McpServer[]> {
+    const action = (await listItems(deviceId))
+      .find((item) => item.id === itemId)
+      ?.actions.find((candidate) => candidate.label === label);
+    if (!action) throw deviceManageError(MCP_SERVER_GONE);
+    const operationId = newId();
+    const deadline = now() + POLL_BUDGET_MS;
+    let result = await manage(deviceId, { operation: 'run', actionId: action.id, operationId, values });
+    while (result.kind === 'operation' && (result.phase === 'running' || result.phase === 'waiting')) {
+      if (now() >= deadline) throw deviceManageError(MCP_OPERATION_FAILED);
+      await sleep(POLL_INTERVAL_MS);
+      result = await manage(deviceId, { operation: 'status', operationId });
+    }
+    if (result.kind !== 'operation' || result.phase !== 'succeeded') {
+      throw deviceManageError(MCP_OPERATION_FAILED);
+    }
+    return mcpServersFromItems(await listItems(deviceId));
+  }
+
+  return {
+    list: async (deviceId: string) => mcpServersFromItems(await listItems(deviceId)),
+    add: (deviceId: string, url: string) =>
+      run(deviceId, CREATE_ITEM_ID, ACTION.create, {
+        name: mcpNameFromUrl(url),
+        url,
+        transport: mcpTransportFromUrl(url),
+      }),
+    update: (deviceId: string, server: McpServer, patch: { name?: string; transport?: McpTransport }) =>
+      run(deviceId, server.id, ACTION.edit, {
+        name: (patch.name ?? server.name).trim(),
+        transport: patch.transport ?? server.transport,
+      }),
+    setToken: (deviceId: string, serverId: string, bearerToken: string) =>
+      run(deviceId, serverId, ACTION.setToken, { bearerToken }),
+    removeToken: (deviceId: string, serverId: string) =>
+      run(deviceId, serverId, ACTION.removeToken, {}),
+    setHeader: (deviceId: string, serverId: string, headerName: string, headerValue: string) =>
+      run(deviceId, serverId, ACTION.setHeader, { headerName: headerName.trim(), headerValue }),
+    removeHeader: (deviceId: string, serverId: string, headerName: string) =>
+      run(deviceId, serverId, ACTION.removeHeader, { headerName }),
+    remove: (deviceId: string, serverId: string) => run(deviceId, serverId, ACTION.delete, {}),
+  };
+}
+
+export type McpSettingsClient = ReturnType<typeof createMcpSettingsClient>;

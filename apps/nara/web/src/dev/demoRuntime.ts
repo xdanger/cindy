@@ -136,6 +136,8 @@ import {
 import type { ThreadPrEntry } from '../prStatus';
 import type { ProviderUsageDeviceRead } from '../net/providerUsageRead';
 import type { UsageOverview } from '../providerUsage';
+import type { DeviceManageCommand, DeviceManageResult } from '../mcpSettings';
+import { createDemoMcpManagement } from './demoMcpManagement';
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login';
 
@@ -2541,6 +2543,8 @@ export class DemoNaraRuntime {
         return this.remoteDesktopRequest(args[0] as string, args[1] as RemoteDesktopRequest);
       case 'navigateDeviceSettings':
         return this.navigateDeviceSettings(args[0] as SettingsNavigationTarget);
+      case 'manageDevice':
+        return this.manageDevice(args[0] as string, args[1] as DeviceManageCommand);
       case 'listRunners':
         return this.listRunners();
       case 'renameRunner':
@@ -5058,6 +5062,15 @@ export class DemoNaraRuntime {
   async readUsageOverview(deviceId: string, _signal?: AbortSignal): Promise<UsageOverview | null> {
     if (this.scenario === 'empty') return null;
     return readDemoUsageOverview(deviceId, Date.now());
+  }
+
+  private readonly mcpManagement = createDemoMcpManagement();
+
+  async manageDevice(deviceId: string, command: DeviceManageCommand): Promise<DeviceManageResult> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc('manageDevice', [deviceId, command]);
+    }
+    return this.mcpManagement(deviceId, command);
   }
 
   async getOrcaCollaborationSettings(_executorId: string): Promise<OrcaCollaborationSettings> {

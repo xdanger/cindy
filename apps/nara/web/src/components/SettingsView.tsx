@@ -17,6 +17,7 @@ import {
   Monitor,
   Moon,
   Palette,
+  Plug,
   RefreshCw,
   RotateCcw,
   Search,
@@ -26,6 +27,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import { McpSettings } from './McpSettings';
 import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
 import { permissionModeLabelKey } from './PermissionPicker';
 import {
@@ -51,6 +53,8 @@ import {
 } from '../i18n';
 import type { InstallHintKind, NotificationCapability, ThemeMode } from '../pwa';
 import type { SettingsSection } from '../router';
+import type { DeviceManage } from '../mcpSettings';
+import type { RunnerDevice } from '../types';
 import {
   SHORTCUT_CATEGORIES,
   SHORTCUT_DEFINITIONS,
@@ -101,6 +105,8 @@ function handleRadioGroupKeyDown<T>(
 
 export function SettingsView({
   section,
+  runners,
+  onManageDevice,
   theme,
   palette,
   textSize,
@@ -134,6 +140,8 @@ export function SettingsView({
   onClose,
 }: {
   section: SettingsSection;
+  runners: readonly RunnerDevice[];
+  onManageDevice: DeviceManage;
   theme: ThemeMode;
   palette: ColorPaletteId;
   textSize: TextSize;
@@ -322,6 +330,12 @@ export function SettingsView({
       title: t('settings.tab.appearance'),
     },
     {
+      id: 'mcp',
+      label: t('settings.tab.mcp'),
+      icon: <Plug size={15} />,
+      title: t('settings.tab.mcp'),
+    },
+    {
       id: 'shortcuts',
       label: t('settings.tab.shortcuts'),
       icon: <Keyboard size={15} />,
@@ -333,9 +347,11 @@ export function SettingsView({
   const activeTitle =
     section === 'appearance'
       ? t('settings.tab.appearance')
-      : section === 'shortcuts'
-        ? t('settings.tab.shortcuts')
-        : t('settings.tab.general');
+      : section === 'mcp'
+        ? t('settings.tab.mcp')
+        : section === 'shortcuts'
+          ? t('settings.tab.shortcuts')
+          : t('settings.tab.general');
 
   return (
     <OverlayPanelModal
@@ -766,6 +782,8 @@ export function SettingsView({
             </section>
           </div>
         )}
+
+        {section === 'mcp' && <McpSettings runners={runners} manage={onManageDevice} />}
 
         {section === 'shortcuts' && (
           <div className="nara-settings-stack">
