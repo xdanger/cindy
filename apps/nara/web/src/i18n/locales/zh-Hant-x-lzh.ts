@@ -150,6 +150,7 @@ const zhHantLzh: MessageCatalog = {
   'remoteDesktop.error.permissionHint': '請於彼機許螢幕錄製與輔助使用',
   'remoteDesktop.error.controlUnavailable': '暫不可控彼機',
   'remoteDesktop.error.disconnected': '已斷',
+  'remoteDesktop.error.loadFailed': '遠端案面未能載',
   'thread.deviceMeta': '機：{device}',
   'thread.archive': '封存此差事',
   'thread.unarchive': '復入活躍差事',

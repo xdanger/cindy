@@ -150,6 +150,7 @@ const ja: MessageCatalog = {
   'remoteDesktop.error.permissionHint': 'そのコンピュータで画面収録とアクセシビリティを許可してください',
   'remoteDesktop.error.controlUnavailable': '現在そのコンピュータを操作できません',
   'remoteDesktop.error.disconnected': '切断されました',
+  'remoteDesktop.error.loadFailed': 'リモートデスクトップを読み込めませんでした',
   'thread.deviceMeta': 'デバイス：{device}',
   'thread.archive': 'スレッドをアーカイブ',
   'thread.unarchive': 'アクティブなスレッドに戻す',

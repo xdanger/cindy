@@ -16,6 +16,7 @@ import {
   createElement,
   lazy,
   useEffect,
+  useRef,
   useState,
   type ComponentType,
   type ReactElement,
@@ -37,27 +38,50 @@ export type LazyComponent<P> = ((props: P) => ReactElement) & {
 
 /** "Is the view still on screen?" checks of the views waiting on the recovery in flight. */
 const viewsAwaitingRecovery = new Set<() => boolean>();
-let recoveryInFlight: Promise<boolean> | null = null;
+let recoveryInFlight: Promise<{ swapped: boolean; aborted: boolean }> | null = null;
 
 /**
  * One live-bundle lookup serves every view that fails at the same time. It is abandoned, and a
  * staged swap is not committed, once none of those views is still on screen.
  */
-function swapToLiveUiBundleWhileWanted(isWanted: () => boolean): Promise<boolean> {
-  viewsAwaitingRecovery.add(isWanted);
-  if (!recoveryInFlight) {
-    const anyWanted = () => [...viewsAwaitingRecovery].some((wanted) => wanted());
-    recoveryInFlight = swapToLiveUiBundle(getNaraShellHost(), {
-      isCancelled: () => !anyWanted(),
-      shouldCommit: anyWanted,
-    })
-      .catch(() => false)
-      .finally(() => {
-        recoveryInFlight = null;
-        viewsAwaitingRecovery.clear();
-      });
+function isDocumentVisible(): boolean {
+  return typeof document === 'undefined' || document.visibilityState !== 'hidden';
+}
+
+export async function swapToLiveUiBundleWhileWanted(isWanted: () => boolean): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (!isDocumentVisible() || !isWanted()) return false;
+    const joinedExisting = recoveryInFlight !== null;
+    viewsAwaitingRecovery.add(isWanted);
+    if (!recoveryInFlight) {
+      let aborted = false;
+      const anyWanted = () =>
+        isDocumentVisible() && [...viewsAwaitingRecovery].some((wanted) => wanted());
+      recoveryInFlight = swapToLiveUiBundle(getNaraShellHost(), {
+        isCancelled: () => {
+          const cancelled = !anyWanted();
+          if (cancelled) aborted = true;
+          return cancelled;
+        },
+        shouldCommit: () => {
+          const commit = anyWanted();
+          if (!commit) aborted = true;
+          return commit;
+        },
+      })
+        .then((swapped) => ({ swapped, aborted }))
+        .catch(() => ({ swapped: false, aborted }))
+        .finally(() => {
+          recoveryInFlight = null;
+          viewsAwaitingRecovery.clear();
+        });
+    }
+    const { swapped, aborted } = await recoveryInFlight;
+    if (swapped || !joinedExisting || !aborted || !isDocumentVisible() || !isWanted()) {
+      return swapped;
+    }
   }
-  return recoveryInFlight;
+  return false;
 }
 
 async function loadWithRecovery<M>(load: () => Promise<M>, isWanted: () => boolean): Promise<M> {
@@ -144,16 +168,27 @@ function createLazyComponent<M, P extends object>(
 export function lazyView<M, P extends object>(
   load: () => Promise<M>,
   pick: (mod: M) => ComponentType<P>,
-  options: { fallback?: ReactNode | ((props: P) => ReactNode) } = {},
+  options: {
+    fallback?: ReactNode | ((props: P) => ReactNode);
+    isWanted?: (props: P) => boolean;
+  } = {},
 ): LazyComponent<P> {
-  let mountedCount = 0;
-  const Inner = createLazyComponent(load, pick, () => mountedCount > 0);
-  const { fallback = null } = options;
+  const mountedViews = new Set<() => boolean>();
+  const Inner = createLazyComponent(load, pick, () => {
+    for (const wanted of mountedViews) {
+      if (wanted()) return true;
+    }
+    return false;
+  });
+  const { fallback = null, isWanted } = options;
   const View = (props: P): ReactElement => {
+    const wantedRef = useRef(isWanted ? isWanted(props) : true);
+    wantedRef.current = isWanted ? isWanted(props) : true;
     useEffect(() => {
-      mountedCount += 1;
+      const check = () => wantedRef.current;
+      mountedViews.add(check);
       return () => {
-        mountedCount -= 1;
+        mountedViews.delete(check);
       };
     }, []);
     return createElement(

@@ -150,6 +150,7 @@ const zhTW: MessageCatalog = {
   'remoteDesktop.error.permissionHint': '請在那台電腦上允許螢幕錄製和輔助使用',
   'remoteDesktop.error.controlUnavailable': '暫時無法控制那台電腦',
   'remoteDesktop.error.disconnected': '已中斷',
+  'remoteDesktop.error.loadFailed': '無法載入遠端桌面',
   'thread.deviceMeta': '裝置：{device}',
   'thread.archive': '歸檔此任務',
   'thread.unarchive': '恢復至活躍任務',

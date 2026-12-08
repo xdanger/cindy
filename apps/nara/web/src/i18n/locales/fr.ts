@@ -150,6 +150,7 @@ const fr: MessageCatalog = {
   'remoteDesktop.error.permissionHint': 'Autorisez l’enregistrement de l’écran et l’accessibilité sur cet ordinateur',
   'remoteDesktop.error.controlUnavailable': 'Impossible de contrôler cet ordinateur pour le moment',
   'remoteDesktop.error.disconnected': 'Déconnecté',
+  'remoteDesktop.error.loadFailed': 'Impossible de charger le bureau à distance',
   'thread.deviceMeta': 'Appareil : {device}',
   'thread.archive': 'Archiver le fil',
   'thread.unarchive': 'Restaurer dans les fils actifs',

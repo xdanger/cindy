@@ -148,6 +148,7 @@ export const en = {
   'remoteDesktop.error.permissionHint': 'Allow screen recording and accessibility on that computer',
   'remoteDesktop.error.controlUnavailable': "Can't control that computer right now",
   'remoteDesktop.error.disconnected': 'Disconnected',
+  'remoteDesktop.error.loadFailed': "Couldn't load remote desktop",
   'thread.deviceMeta': 'Device: {device}',
   'thread.archive': 'Archive thread',
   'thread.unarchive': 'Restore to active threads',
