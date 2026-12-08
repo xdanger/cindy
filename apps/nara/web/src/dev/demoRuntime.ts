@@ -1170,6 +1170,23 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 29 * 60 * 1000,
       },
       {
+        id: 'm-q-ask',
+        role: 'ask_user',
+        content: JSON.stringify({
+          requestId: 'req-ask-0',
+          status: 'answered',
+          questions: [
+            {
+              id: 'shortcut_scope',
+              question: '快捷键只在 Thread 页生效，还是**全站**生效？\n约定见 /workspace/cindy/AGENTS.md',
+              options: [{ label: '全站' }, { label: '仅 Thread 页' }],
+            },
+          ],
+          answers: { shortcut_scope: '全站' },
+        }),
+        createdAt: now - 20 * 60 * 1000,
+      },
+      {
         id: 'm-q-2',
         role: 'assistant',
         content:
@@ -1185,11 +1202,24 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
           questions: [
             {
               id: 'shortcut_style',
-              question: '切换已打开的 Thread Tab 更偏好哪种快捷键方案？',
+              question:
+                '切换已打开的 Thread Tab 更偏好哪种快捷键方案？\n现有处理在 apps/nara/web/src/components/ThreadView.tsx:24，Chrome 的保留键见 https://support.google.com/chrome/answer/157179',
               options: [
-                { label: 'Alt + 1..9（推荐，不占浏览器标签切换）', description: 'Avoids colliding with Chrome Cmd+1..9' },
-                { label: 'Cmd + Shift + [ / ]', description: 'Cycles previous/next open thread tab' },
-                { label: '仅靠鼠标与 Cmd+K 搜索', description: 'Keep keyboard surface minimal' },
+                {
+                  label: 'Alt + 1..9（推荐，不占浏览器标签切换）',
+                  description: 'Avoids colliding with Chrome Cmd+1..9',
+                  preview: "```ts\n{ id: 'tab.goto', keys: ['Alt+1', 'Alt+9'] }\n```",
+                },
+                {
+                  label: 'Cmd + Shift + [ / ]',
+                  description: 'Cycles previous/next open thread tab',
+                  preview: '与 **Safari** 一致，见 https://support.apple.com/HT201236',
+                },
+                {
+                  label: '仅靠鼠标与 Cmd+K 搜索',
+                  description: 'Keep keyboard surface minimal',
+                  preview: '+---------------+\n| Cmd+K  Search |\n+---------------+',
+                },
               ],
             },
           ],
