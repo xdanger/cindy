@@ -25,6 +25,7 @@ export interface SerializedRpcError {
   status?: number;
   appliedName?: string;
   uncertainDelivery?: boolean;
+  deviceAnswered?: boolean;
   createdThread?: unknown;
 }
 
@@ -137,7 +138,7 @@ interface PendingRpc {
   cleanupAbort?: () => void;
 }
 
-function serializeError(err: unknown): SerializedRpcError {
+export function serializeRpcError(err: unknown): SerializedRpcError {
   if (err && typeof err === 'object') {
     const e = err as {
       message?: unknown;
@@ -145,6 +146,7 @@ function serializeError(err: unknown): SerializedRpcError {
       status?: unknown;
       appliedName?: unknown;
       uncertainDelivery?: unknown;
+      deviceAnswered?: unknown;
       createdThread?: unknown;
     };
     return {
@@ -153,13 +155,14 @@ function serializeError(err: unknown): SerializedRpcError {
       ...(typeof e.status === 'number' ? { status: e.status } : {}),
       ...(typeof e.appliedName === 'string' ? { appliedName: e.appliedName } : {}),
       ...(typeof e.uncertainDelivery === 'boolean' ? { uncertainDelivery: e.uncertainDelivery } : {}),
+      ...(e.deviceAnswered === true ? { deviceAnswered: true } : {}),
       ...(e.createdThread !== undefined ? { createdThread: e.createdThread } : {}),
     };
   }
   return { message: String(err) };
 }
 
-function deserializeError(payload: SerializedRpcError): Error {
+export function deserializeRpcError(payload: SerializedRpcError): Error {
   const err = new Error(payload.message || 'Cross-tab RPC failed');
   if (payload.code !== undefined) {
     (err as Error & { code?: string }).code = payload.code;
@@ -172,6 +175,9 @@ function deserializeError(payload: SerializedRpcError): Error {
   }
   if (typeof payload.uncertainDelivery === 'boolean') {
     (err as Error & { uncertainDelivery?: boolean }).uncertainDelivery = payload.uncertainDelivery;
+  }
+  if (payload.deviceAnswered === true) {
+    (err as Error & { deviceAnswered?: boolean }).deviceAnswered = true;
   }
   if (payload.createdThread !== undefined) {
     (err as Error & { createdThread?: unknown }).createdThread = payload.createdThread;
@@ -813,7 +819,7 @@ export class TabSyncHub<TEvent> {
       if (msg.ok) {
         pending.resolve(msg.result);
       } else {
-        pending.reject(deserializeError(msg.error));
+        pending.reject(deserializeRpcError(msg.error));
       }
       return;
     }
@@ -933,7 +939,7 @@ export class TabSyncHub<TEvent> {
             ...(leaderBuild ? { fromBuildVersion: leaderBuild } : {}),
             toTabId: msg.fromTabId,
             ok: false,
-            error: serializeError(err),
+            error: serializeRpcError(err),
           });
         })
         .finally(() => {

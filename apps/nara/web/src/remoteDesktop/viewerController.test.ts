@@ -10,6 +10,7 @@ import type { RemoteDesktopRequest } from '@cindy/device-link';
 import {
   NaraDesktopViewer,
   remoteDesktopErrorCode,
+  directOfferResendable,
   directRouteFailed,
   videoRoute,
   type ViewerSnapshot,
@@ -108,6 +109,33 @@ describe('directRouteFailed', () => {
   });
 });
 
+describe('directOfferResendable', () => {
+  it('sends a direct offer again after a passing refusal the computer answered early', () => {
+    expect(directOfferResendable('direct', deviceError('DESKTOP_VIDEO_BUSY'), 300)).toBe(true);
+    expect(directOfferResendable('direct', deviceError('DESKTOP_VIDEO_STOPPED'), 300)).toBe(true);
+    expect(directOfferResendable('direct', deviceError('DESKTOP_VIDEO_UNAVAILABLE'), 2000)).toBe(true);
+  });
+  it('leaves refusals that will not pass, a pending capture and a timeout alone', () => {
+    expect(directOfferResendable('direct', deviceError('DESKTOP_SCREEN_PERMISSION_REQUIRED'), 300)).toBe(false);
+    expect(directOfferResendable('direct', deviceError('DESKTOP_LEASE_EXPIRED'), 300)).toBe(false);
+    expect(directOfferResendable('direct', deviceError('DESKTOP_STOPPED'), 300)).toBe(false);
+    expect(directOfferResendable('direct', deviceError('DESKTOP_CAPTURE_PENDING'), 300)).toBe(false);
+    expect(directOfferResendable('direct', deviceError('INVOKE_TIMEOUT'), 300)).toBe(false);
+  });
+  it('does not replay an offer that may have been delivered', () => {
+    const uncertain = Object.assign(new Error('LEADER_CHANGED'), { code: 'LEADER_CHANGED', uncertainDelivery: true });
+    expect(directOfferResendable('direct', uncertain, 300)).toBe(false);
+    expect(directOfferResendable('direct', new Error('DESKTOP_VIDEO_BUSY'), 300)).toBe(false);
+  });
+  it('does not resend once the computer has spent the early window', () => {
+    expect(directOfferResendable('direct', deviceError('DESKTOP_VIDEO_UNAVAILABLE'), 2001)).toBe(false);
+  });
+  it('never resends on the route the service chose', () => {
+    expect(directOfferResendable('auto', deviceError('DESKTOP_VIDEO_BUSY'), 300)).toBe(false);
+    expect(directOfferResendable(null, deviceError('DESKTOP_VIDEO_BUSY'), 300)).toBe(false);
+  });
+});
+
 describe('NaraDesktopViewer', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -119,10 +147,12 @@ describe('NaraDesktopViewer', () => {
       },
     );
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    vi.spyOn(console, 'info').mockImplementation(() => {});
   });
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     document.body.innerHTML = '';
   });
 
@@ -146,7 +176,7 @@ describe('NaraDesktopViewer', () => {
   });
 
   describe('video route', () => {
-    function mountDirect() {
+    function mountDirect(offer: () => unknown = () => ({ sdp: 'answer' }), linkDirect = true) {
       const mounted = mountViewer(
         (request) =>
           request.op === 'capabilities'
@@ -154,9 +184,9 @@ describe('NaraDesktopViewer', () => {
             : request.op === 'start'
               ? { lease: 'lease-1', display: CAPS.displays[0], controlling: true }
               : request.op === 'offer'
-                ? { sdp: 'answer' }
+                ? offer()
                 : { ok: true },
-        true,
+        linkDirect,
       );
       const receive = (message: Record<string, unknown>) =>
         (mounted.viewer as unknown as { message(message: Record<string, unknown>): void }).message({
@@ -182,6 +212,40 @@ describe('NaraDesktopViewer', () => {
       expect(await offerRoute('a2')).toBeUndefined();
       receive({ type: 'fallback', attemptId: 'a2', reason: 'connect-timeout' });
       expect(await offerRoute('a3')).not.toBe('direct');
+    });
+
+    it('sends a refused direct offer once more inside the same attempt', async () => {
+      let offers = 0;
+      const { viewer, sent, offerRoute } = mountDirect(() => {
+        if (++offers === 1) throw deviceError('DESKTOP_VIDEO_BUSY');
+        return { sdp: 'answer' };
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const toRuntime = vi.spyOn(
+        (viewer as unknown as { runtime: { receive(message: unknown): void } }).runtime,
+        'receive',
+      );
+      expect(await offerRoute('a1')).toBe('direct');
+      expect(sent.filter((request) => request.op === 'offer')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(600);
+      const resent = sent.filter((request) => request.op === 'offer');
+      expect(resent).toHaveLength(2);
+      expect(resent[1]).toEqual(resent[0]);
+      const forAttempt = toRuntime.mock.calls
+        .map(([message]) => message as { type: string; attemptId?: string; sdp?: string })
+        .filter((message) => message.attemptId === 'a1');
+      expect(forAttempt.filter((message) => message.type === 'fallback')).toEqual([]);
+      expect(forAttempt.filter((message) => message.type === 'answer')).toMatchObject([{ sdp: 'answer' }]);
+    });
+
+    it('does not resend an offer refused on the route the service chose', async () => {
+      const { sent, offerRoute } = mountDirect(() => {
+        throw deviceError('DESKTOP_VIDEO_BUSY');
+      }, false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await offerRoute('a1')).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sent.filter((request) => request.op === 'offer')).toHaveLength(1);
     });
 
     it('keeps asking for direct while the computer is still waiting for screen capture', async () => {
