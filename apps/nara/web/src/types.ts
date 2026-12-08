@@ -532,6 +532,7 @@ export interface ThreadInputProjection {
   autoResumeRecovery?: ModelRetryProgress;
   usageLimitWait?: UsageLimitWait;
   networkRecoveryWait?: NetworkRecoveryWait;
+  recoveryClientId?: string;
 }
 
 export interface ThreadMessagesResponse {
@@ -664,6 +665,7 @@ export interface SwitchThreadModelResult {
 
 export interface CreateThreadPayload {
   executorId: string;
+  uiLanguage?: string | null;
   /** Optional client pre-generated session ID for optimistic navigation (idempotent on Desktop). */
   sessionId?: string;
   workingDir?: string;

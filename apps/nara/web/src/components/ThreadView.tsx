@@ -149,6 +149,8 @@ import {
 import { derivePrSignal } from '../prStatus';
 import { useThreadPrStatus } from '../useThreadPrStatus';
 import { fileTabForTarget, resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
+import { createSettingsLinkOpener } from '../messageLinks';
+import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import { deriveThreadPlan } from '../agentPlan';
 import type { HistoryWorkReference } from '../historyView';
 import { ActivityGroup, type ActivityFileLinks } from './ActivityGroup';
@@ -538,6 +540,7 @@ export const TranscriptItemRow = memo(
     onCopiedLink,
     onPreviewImage,
     onOpenFile,
+    onOpenSettingsLink,
     onOpenAutomationById,
     onOpenSender,
     senderHome,
@@ -572,6 +575,7 @@ export const TranscriptItemRow = memo(
     onCopiedLink?: (ok: boolean) => void;
     onPreviewImage: (target: LightboxImageTarget) => void;
     onOpenFile?: (target: FilePreviewTarget) => void;
+    onOpenSettingsLink?: (target: SettingsNavigationTarget) => Promise<void>;
     onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
     onOpenSender?: (sender: MessageSender) => void;
     /** Where the files this row names are read, when not where the thread runs. */
@@ -665,6 +669,7 @@ export const TranscriptItemRow = memo(
               cacheScope: item.key,
               onPreviewImage,
               onPreviewFile: !senderHome || senderHome.executorId === executorId ? onOpenFile : undefined,
+              onOpenSettingsLink,
             }}
             attachments={attachments}
             onOpen={
@@ -834,6 +839,7 @@ export const TranscriptItemRow = memo(
             cacheScope: item.key,
             onPreviewImage,
             onPreviewFile: onOpenFile,
+            onOpenSettingsLink,
           }}
         />
         {showActionBar && (
@@ -880,6 +886,7 @@ export const TranscriptItemRow = memo(
       prev.onCopiedLink !== next.onCopiedLink ||
       prev.onPreviewImage !== next.onPreviewImage ||
       prev.onOpenFile !== next.onOpenFile ||
+      prev.onOpenSettingsLink !== next.onOpenSettingsLink ||
       prev.onOpenAutomationById !== next.onOpenAutomationById ||
       prev.onOpenSender !== next.onOpenSender ||
       !sameSenderHome(prev.senderHome, next.senderHome) ||
@@ -1195,7 +1202,7 @@ export function ThreadView({
   ) => Promise<void>;
   onAbort: () => Promise<void>;
   onResumeQueue?: () => Promise<void>;
-  onRetryInputError?: () => Promise<void>;
+  onRetryInputError?: (confirmedRecoveryClientId: string | null) => Promise<void>;
   onClearInputError?: () => Promise<void>;
   onCancelAutoContinue?: () => Promise<void>;
   onRemoveQueuedInput?: (clientId: string) => Promise<void>;
@@ -4103,7 +4110,7 @@ export function ThreadView({
   onOpenFeatureTabRef.current = onOpenFeatureTab;
   const handleOpenFile = useCallback((target: FilePreviewTarget) => {
     if (target.kind !== 'image') {
-      if (onOpenFeatureTabRef.current) onOpenFeatureTabRef.current(fileTabForTarget(target));
+      if (onOpenFeatureTabRef.current) onOpenFeatureTabRef.current(fileTabForTarget(target, Date.now()));
       else setFilePreview(target);
       return;
     }
@@ -4116,6 +4123,32 @@ export function ThreadView({
       isLocalPreview: false,
     });
   }, []);
+
+  const chatInFrontRef = useRef(false);
+  chatInFrontRef.current = !covered && !panelCovered && !chatHidden && !lightboxImage && !filePreview;
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
+  const handleOpenSettingsLink = useMemo(
+    () =>
+      createSettingsLinkOpener({
+        mounted: () => mountedRef.current,
+        inFront: () => chatInFrontRef.current,
+        thread: () => activeThreadRef.current,
+        activeTabId: () => activeTabIdRef.current,
+        navigate: (target) => api.navigateDeviceSettings(target),
+        showRemoteDesktop: () => {
+          const openTab = onOpenFeatureTabRef.current;
+          openTab?.({ id: 'remote-desktop', kind: 'remote-desktop' });
+          return Boolean(openTab);
+        },
+        notify: (outcome) =>
+          onToastRef.current?.(
+            tRef.current(outcome === 'unavailable' ? 'settingsLink.unavailable' : 'settingsLink.opened'),
+            outcome === 'unavailable' ? 'error' : 'info',
+          ),
+      }),
+    [],
+  );
 
   // Compute per-row action bar visibility matching Desktop rules:
   // - User rows show the bar (with Fork disabled on the session's very first user message).
@@ -4540,6 +4573,7 @@ export function ThreadView({
         onCopiedLink={handleMessageLinkCopied}
         onPreviewImage={setLightboxImage}
         onOpenFile={handleOpenFile}
+        onOpenSettingsLink={handleOpenSettingsLink}
         onOpenAutomationById={onOpenAutomationById}
         onOpenSender={onOpenMessageSender ? handleOpenSender : undefined}
         senderHome={
@@ -5355,7 +5389,7 @@ export function ThreadView({
                     title={t('thread.inputRetry')}
                     aria-label={t('thread.inputRetry')}
                     onClick={() =>
-                      void onRetryInputError().catch((err) =>
+                      void onRetryInputError(inputProjection.recoveryClientId ?? null).catch((err) =>
                         setSendError(err instanceof Error ? err.message : String(err)),
                       )
                     }

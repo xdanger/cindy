@@ -13,7 +13,8 @@ import {
   type DesktopMediaContext,
 } from './desktopMedia';
 import { parseMediaExceedsMaxBytesError } from './net/browserMedia';
-import type { ThreadFeatureTab } from './threadTabs';
+import type { NaraRoute } from './router';
+import { getThreadTabsState, type ThreadFeatureTab, type ThreadTabsMap } from './threadTabs';
 
 /** Larger files are offered as a download instead of being drawn in the page. */
 export const FILE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
@@ -47,6 +48,7 @@ export interface FilePreviewTarget {
   absDir: string;
   markdown: boolean;
   html?: boolean;
+  line?: number;
 }
 
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
@@ -80,6 +82,7 @@ function targetFor(
   fileName: string,
   kind: FilePreviewTarget['kind'],
   ctx: DesktopMediaContext,
+  line?: number,
 ): FilePreviewTarget {
   let absPath = '';
   try {
@@ -97,6 +100,7 @@ function targetFor(
     absDir,
     markdown: kind === 'text' && MARKDOWN_EXTS.has(ext),
     html: kind === 'text' && HTML_EXTS.has(ext),
+    ...(kind === 'text' && line !== undefined ? { line } : {}),
   };
 }
 
@@ -121,13 +125,13 @@ export function resolveFilePreviewTarget(
  * text is drawn, anything else is offered there as a download.
  */
 export function resolveLinkedFilePreviewTarget(
-  resolved: { fetchUrl: string; fileName: string; mediaKind?: 'video' | 'audio' | 'file' },
+  resolved: { fetchUrl: string; fileName: string; mediaKind?: 'video' | 'audio' | 'file'; line?: number },
   ctx: DesktopMediaContext,
 ): FilePreviewTarget | null {
   if (ctx.remoteHostId?.trim()) return null;
   const binary =
     (resolved.mediaKind ?? 'file') !== 'file' || BINARY_EXTS.has(extractFileExt(resolved.fileName));
-  return targetFor(resolved.fetchUrl, resolved.fileName, binary ? 'binary' : 'text', ctx);
+  return targetFor(resolved.fetchUrl, resolved.fileName, binary ? 'binary' : 'text', ctx, resolved.line);
 }
 
 const FILE_TAB_PREFIX = 'file:';
@@ -152,13 +156,39 @@ function shortHash(text: string): string {
  * The tab's id goes into the page URL, which the server that hosts Nara sees, so it only names the
  * file by a hash. Where the file is stays with the tab in this browser.
  */
-export function fileTabForTarget(target: FilePreviewTarget): ThreadFeatureTab {
+export function fileTabForTarget(target: FilePreviewTarget, openedAt?: number): ThreadFeatureTab {
   return {
     id: `${FILE_TAB_PREFIX}${shortHash(target.fetchUrl)}`,
     kind: 'file',
     title: target.fileName,
-    params: { url: target.fetchUrl, name: target.fileName, kind: target.kind },
+    params: {
+      url: target.fetchUrl,
+      name: target.fileName,
+      kind: target.kind,
+      ...(target.line !== undefined ? { line: String(target.line) } : {}),
+      ...(openedAt !== undefined ? { opened: String(openedAt) } : {}),
+    },
   };
+}
+
+export function fileTabLine(tab: ThreadFeatureTab | null | undefined): number | undefined {
+  return tab?.kind === 'file' ? parseFileLine(tab.params?.line) : undefined;
+}
+
+export function parseFileLine(raw: string | null | undefined): number | undefined {
+  return raw && /^[1-9]\d{0,6}$/.test(raw) ? Number(raw) : undefined;
+}
+
+export function withRememberedFileLine(route: NaraRoute, tabs: ThreadTabsMap): NaraRoute {
+  if (route.kind !== 'threads' && route.kind !== 'buddy') return route;
+  if (!route.threadId || !route.tabId || route.line !== undefined) return route;
+  const line = fileTabLine(getThreadTabsState(tabs, route.threadId).tabs.find((t) => t.id === route.tabId));
+  return line === undefined ? route : { ...route, line };
+}
+
+export function withFileTabLine(tab: ThreadFeatureTab, line: number | undefined): ThreadFeatureTab {
+  const { line: _previous, ...params } = tab.params ?? {};
+  return { ...tab, params: line !== undefined ? { ...params, line: String(line) } : params };
 }
 
 /** The file a `file` tab shows, or null for a tab that does not say where its file is. */
@@ -167,7 +197,7 @@ export function resolveFileTabTarget(tab: ThreadFeatureTab, ctx: DesktopMediaCon
   if (tab.kind !== 'file' || !url || !name || (kind !== 'text' && kind !== 'binary')) return null;
   // An SSH task's text files cannot be read, wherever the tab came from.
   if (ctx.remoteHostId?.trim()) return null;
-  return targetFor(url, name, kind, ctx);
+  return targetFor(url, name, kind, ctx, fileTabLine(tab));
 }
 
 /** How a text file is drawn when it is not shown as plain source. */

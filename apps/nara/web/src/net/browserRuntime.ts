@@ -2,7 +2,11 @@
  * Unified browser-direct runtime wiring `BrowserAuth`, `BrowserNaraController`,
  * and `BrowserThreadAggregator` into one event-emitting facade for the React UI.
  */
-import { translateRuntime } from '../i18n/runtimeBridge';
+import { readRuntimeLocale, translateRuntime } from '../i18n/runtimeBridge';
+import {
+  defaultClassicalReplyStyleFor,
+  replyStyleFamilyOf,
+} from '@cindy/maker-shared/classical-reply';
 import {
   buildRemoteThumbCacheKey,
   createMediaExceedsMaxBytesError,
@@ -168,6 +172,11 @@ import {
   type HostProjectAliasesSnapshot,
 } from '@cindy/maker-shared/project-alias-sync';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
+import {
+  SETTINGS_NAVIGATE_CHANNEL,
+  parseSettingsNavigationTarget,
+  type SettingsNavigationTarget,
+} from '@cindy/maker-shared/settings-navigation';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../draftCloudSocket';
 import {
   applyTurnCostPatchToMessages,
@@ -534,6 +543,8 @@ export interface QueuedMessagePayload {
   durableDelivery: true;
   clientId: string;
   text: string;
+  uiLanguage?: string;
+  classicalStyle?: string;
   persistedContent: string;
   files?: NaraSerializedAttachment[];
   model: string;
@@ -785,6 +796,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
   const autoResumeRecovery = readAutoResumeRecovery(rec.autoResumePending);
   const usageLimitWait = readUsageLimitWait(rec.usageLimitWait);
   const networkRecoveryWait = readNetworkRecoveryWait(rec.networkRecoveryWait);
+  const recoveryClientId = readRecoveryClientId(rec.recovery);
   return {
     pendingQueue,
     queuePaused,
@@ -800,7 +812,20 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
     ...(usageLimitWait ? { usageLimitWait } : {}),
     ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
+    ...(recoveryClientId ? { recoveryClientId } : {}),
   };
+}
+
+export function readRecoveryClientId(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as { kind?: unknown; clientId?: unknown; item?: { clientId?: unknown } | null };
+  const candidate =
+    rec.kind === 'active-turn'
+      ? rec.item?.clientId
+      : rec.kind === 'queue-head'
+        ? rec.clientId
+        : undefined;
+  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
 }
 
 /**
@@ -836,8 +861,12 @@ export function buildQueuedMessagePayload(opts: {
   slashCommandRanges?: readonly SlashCommandRange[];
   clientId?: string;
   createdAt?: string;
+  uiLanguage?: string | null;
 }): QueuedMessagePayload {
   const trimmed = opts.text.trim();
+  const uiLanguage = opts.uiLanguage?.trim() || undefined;
+  const classicalStyle =
+    uiLanguage && replyStyleFamilyOf(uiLanguage) ? defaultClassicalReplyStyleFor(uiLanguage) : undefined;
   const attachments = opts.attachments ? [...opts.attachments] : [];
   const clientId = opts.clientId && opts.clientId.trim() ? opts.clientId.trim() : randomUuid();
   const agentKind = normalizeQueuedAgentKind(opts.agentKind);
@@ -880,6 +909,8 @@ export function buildQueuedMessagePayload(opts: {
     durableDelivery: true,
     clientId,
     text: trimmed,
+    ...(uiLanguage ? { uiLanguage } : {}),
+    ...(classicalStyle ? { classicalStyle } : {}),
     persistedContent,
     ...(attachments.length > 0 ? { files: attachments } : {}),
     model,
@@ -3435,7 +3466,7 @@ export class BrowserNaraRuntime {
           args[1] as string,
           args[2] as 'send' | 'steer' | 'enqueue' | undefined,
           args[3] as readonly NaraSerializedAttachment[] | undefined,
-          args[4] as { clientId?: string } | undefined,
+          args[4] as { clientId?: string; uiLanguage?: string | null } | undefined,
         );
       case 'uploadAttachment':
         return this.controller.uploadAttachment(args[0] as string, args[1] as File, {
@@ -3476,7 +3507,7 @@ export class BrowserNaraRuntime {
       case 'resumeThreadQueue':
         return this.resumeThreadQueue(args[0] as string);
       case 'retryThreadInputError':
-        return this.retryThreadInputError(args[0] as string);
+        return this.retryThreadInputError(args[0] as string, args[1] as string | null | undefined);
       case 'clearThreadInputError':
         return this.clearThreadInputError(args[0] as string);
       case 'cancelThreadAutoContinue':
@@ -3505,6 +3536,7 @@ export class BrowserNaraRuntime {
             text: string;
             files?: readonly NaraSerializedAttachment[];
             slashCommandRanges?: readonly SlashCommandRange[];
+            uiLanguage?: string | null;
           },
         );
       case 'archiveThread':
@@ -3611,6 +3643,11 @@ export class BrowserNaraRuntime {
         return this.remoteDesktopRequest(args[0] as string, args[1] as RemoteDesktopRequest);
       case 'remoteDesktopIce':
         return this.remoteDesktopIce(args[0] as string);
+      case 'navigateDeviceSettings': {
+        const target = parseSettingsNavigationTarget(args[0]);
+        if (!target) throw new Error('Invalid settings target');
+        return this.navigateDeviceSettings(target);
+      }
       case 'listSchedules':
         return this.listSchedules(
           args[0] as boolean | undefined,
@@ -6454,11 +6491,13 @@ export class BrowserNaraRuntime {
       120_000 +
       Math.max(60_000, attachmentInvokeTimeoutMs(payload.attachments ?? [])) +
       15_000;
+    const located =
+      payload.uiLanguage !== undefined ? payload : { ...payload, uiLanguage: readRuntimeLocale() };
     return this.runOrProxy(
       'createThread',
-      [payload],
+      [located],
       async () => {
-        const res = await this.createThreadLocal(payload);
+        const res = await this.createThreadLocal(located);
         this.emit({
           type: 'threads-changed',
           data: { reason: 'create-thread', threadId: res.threadId ?? undefined },
@@ -6589,6 +6628,7 @@ export class BrowserNaraRuntime {
         providerId,
         slashCommandRanges: payload.slashCommandRanges,
         clientId: payload.clientId,
+        uiLanguage: payload.uiLanguage ?? readRuntimeLocale(),
       });
       const invokeOpts = {
         ...(attachments.length > 0 ? { timeoutMs: attachmentInvokeTimeoutMs(attachments) } : {}),
@@ -8087,13 +8127,21 @@ export class BrowserNaraRuntime {
     text: string,
     mode: 'send' | 'steer' | 'enqueue' = 'send',
     attachments: readonly NaraSerializedAttachment[] = [],
-    opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
+    opts?: {
+      clientId?: string;
+      slashCommandRanges?: readonly SlashCommandRange[];
+      uiLanguage?: string | null;
+    },
   ): Promise<ThreadInputProjection | null> {
+    const sendOpts = {
+      ...opts,
+      uiLanguage: opts?.uiLanguage !== undefined ? opts.uiLanguage : readRuntimeLocale(),
+    };
     return this.runOrProxy(
       'sendMessage',
-      [threadId, text, mode, attachments, opts],
+      [threadId, text, mode, attachments, sendOpts],
       async () => {
-        const projection = await this.sendMessageLocal(threadId, text, mode, attachments, opts);
+        const projection = await this.sendMessageLocal(threadId, text, mode, attachments, sendOpts);
         if (projection) {
           const snap = this.liveThreads.applyInputProjection(threadId, projection);
           if (snap) this.emit({ type: 'thread-live-state', data: snap });
@@ -8110,7 +8158,11 @@ export class BrowserNaraRuntime {
     text: string,
     mode: 'send' | 'steer' | 'enqueue' = 'send',
     attachments: readonly NaraSerializedAttachment[] = [],
-    opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
+    opts?: {
+      clientId?: string;
+      slashCommandRanges?: readonly SlashCommandRange[];
+      uiLanguage?: string | null;
+    },
   ): Promise<ThreadInputProjection | null> {
     const parsed = parseThreadKey(threadId);
     if (!parsed) throw new Error('Invalid thread id');
@@ -8132,6 +8184,7 @@ export class BrowserNaraRuntime {
       attachments,
       clientId: opts?.clientId,
       slashCommandRanges: opts?.slashCommandRanges,
+      uiLanguage: opts?.uiLanguage ?? readRuntimeLocale(),
       ...ctx,
     });
     const invokeOpts = {
@@ -8564,14 +8617,20 @@ export class BrowserNaraRuntime {
     });
   }
 
-  async retryThreadInputError(threadId: string): Promise<ThreadInputProjection | null> {
-    return this.runOrProxy('retryThreadInputError', [threadId], async () => {
+  async retryThreadInputError(
+    threadId: string,
+    confirmedRecoveryClientId?: string | null,
+  ): Promise<ThreadInputProjection | null> {
+    const confirmed = confirmedRecoveryClientId?.trim() || null;
+    return this.runOrProxy('retryThreadInputError', [threadId, confirmed], async () => {
       const parsed = parseThreadKey(threadId);
       if (!parsed) throw new Error('Invalid thread id');
       const raw = await this.controller.invoke<unknown>(
         parsed.executorId,
         'maker:input:retry-last-error',
-        [parsed.sessionId],
+        confirmed
+          ? [parsed.sessionId, { ownerConfirmed: true, confirmedRecoveryClientId: confirmed }]
+          : [parsed.sessionId],
       );
       const projection = normalizeInputProjection(raw);
       if (projection) {
@@ -8797,9 +8856,12 @@ export class BrowserNaraRuntime {
       text: string;
       files?: readonly NaraSerializedAttachment[];
       slashCommandRanges?: readonly SlashCommandRange[];
+      uiLanguage?: string | null;
     },
   ): Promise<{ steered: boolean; inputProjection: ThreadInputProjection | null }> {
-    return this.runOrProxy('steerQueuedInput', [threadId, item], async () => {
+    const located =
+      item.uiLanguage !== undefined ? item : { ...item, uiLanguage: readRuntimeLocale() };
+    return this.runOrProxy('steerQueuedInput', [threadId, located], async () => {
       const parsed = parseThreadKey(threadId);
       if (!parsed) throw new Error('Invalid thread id');
       const stopGen = this.threadStopGeneration.get(threadId) ?? 0;
@@ -8815,6 +8877,7 @@ export class BrowserNaraRuntime {
         attachments: item.files ?? [],
         slashCommandRanges: item.slashCommandRanges,
         clientId: item.clientId,
+        uiLanguage: located.uiLanguage ?? readRuntimeLocale(),
         ...ctx,
       });
       const steered = await this.controller.invoke<boolean | undefined>(
@@ -9799,6 +9862,12 @@ export class BrowserNaraRuntime {
   async remoteDesktopIce(deviceId: string): Promise<DesktopVideoIceConfig> {
     return this.runOrProxy('remoteDesktopIce', [deviceId], () =>
       this.controller.loadRemoteDesktopIce(deviceId),
+    );
+  }
+
+  async navigateDeviceSettings(target: SettingsNavigationTarget): Promise<unknown> {
+    return this.runOrProxy('navigateDeviceSettings', [target], () =>
+      this.controller.invoke(target.deviceId, SETTINGS_NAVIGATE_CHANNEL, [target]),
     );
   }
 

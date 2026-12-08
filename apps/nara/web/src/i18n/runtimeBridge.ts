@@ -59,6 +59,10 @@ export function registerRuntimeI18nBridge(bridge: RuntimeI18nBridge): void {
   scope.__NARA_I18N_BRIDGE__ = bridge;
 }
 
+export function readRuntimeLocale(): string | null {
+  return (globalThis as BridgeGlobalScope).__NARA_I18N_BRIDGE__?.getActiveLocale() ?? null;
+}
+
 export function translateRuntime(
   key: MessageKey,
   params?: Record<string, string | number>,
