@@ -86,8 +86,12 @@ export function shortcutKeys(target: KeyTarget): ExtraKey[] {
   return keys;
 }
 
-export function keyTap(code: string, modifiers: readonly string[]): DesktopInput[] {
-  const held = [...new Set(modifiers)].filter((modifier) => modifier !== code);
+export function keyTap(
+  code: string,
+  modifiers: readonly string[],
+  alreadyDown: ReadonlySet<string> = new Set(),
+): DesktopInput[] {
+  const held = [...new Set(modifiers)].filter((modifier) => modifier !== code && !alreadyDown.has(modifier));
   return [
     ...held.map((modifier): DesktopInput => ({ kind: 'key', code: modifier, down: true })),
     { kind: 'key', code, down: true },
@@ -111,10 +115,47 @@ const PUNCTUATION_CODES: Readonly<Record<string, string>> = {
   '/': 'Slash',
 };
 
-export function codeOfCharacter(character: string): string | null {
-  if (/^[a-z]$/i.test(character)) return `Key${character.toUpperCase()}`;
+const SHIFTED_CHARACTERS: Readonly<Record<string, string>> = {
+  '!': '1',
+  '@': '2',
+  '#': '3',
+  $: '4',
+  '%': '5',
+  '^': '6',
+  '&': '7',
+  '*': '8',
+  '(': '9',
+  ')': '0',
+  _: '-',
+  '+': '=',
+  '{': '[',
+  '}': ']',
+  '|': '\\',
+  ':': ';',
+  '"': "'",
+  '~': '`',
+  '<': ',',
+  '>': '.',
+  '?': '/',
+};
+
+export interface CharacterKey {
+  code: string;
+  modifiers: readonly string[];
+}
+
+function plainCode(character: string): string | null {
+  if (/^[a-z]$/.test(character)) return `Key${character.toUpperCase()}`;
   if (/^[0-9]$/.test(character)) return `Digit${character}`;
   return PUNCTUATION_CODES[character] ?? null;
+}
+
+export function keyOfCharacter(character: string): CharacterKey | null {
+  const plain = plainCode(character);
+  if (plain !== null) return { code: plain, modifiers: [] };
+  const base = /^[A-Z]$/.test(character) ? character.toLowerCase() : SHIFTED_CHARACTERS[character];
+  const shifted = base === undefined ? null : plainCode(base);
+  return shifted === null ? null : { code: shifted, modifiers: ['ShiftLeft'] };
 }
 
 const TEXT_CHUNK = 2000;

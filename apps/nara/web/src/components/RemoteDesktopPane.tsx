@@ -15,7 +15,7 @@ import {
   type ViewerSnapshot,
 } from '../remoteDesktop/viewerController';
 import { DESKTOP_KEY_CODES } from '@cindy/device-link';
-import { codeOfCharacter, keyTap, keyTargetOf, textInput } from '../remoteDesktop/extraKeys';
+import { keyOfCharacter, keyTap, keyTargetOf, textInput } from '../remoteDesktop/extraKeys';
 import { RemoteDesktopTouchSurface } from '../remoteDesktop/touchSurface';
 import { LatencyBars } from './deviceVisuals';
 import { RemoteDesktopExtraKeys } from './RemoteDesktopExtraKeys';
@@ -99,6 +99,7 @@ export function RemoteDesktopPane({
   const [pasteDenied, setPasteDenied] = useState(false);
   const pasteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pasteBusy = useRef(false);
+  const physicalModifiers = useRef(new Set<string>());
   const trackpadRef = useRef(trackpad);
   const keyboardOpenRef = useRef(keyboardOpen);
   const stickyRef = useRef(sticky);
@@ -107,8 +108,28 @@ export function RemoteDesktopPane({
   stickyRef.current = sticky;
 
   const tapKey = useCallback((code: string, modifiers: readonly string[]) => {
-    viewerRef.current?.inject(keyTap(code, [...stickyRef.current, ...modifiers]));
+    viewerRef.current?.inject(keyTap(code, [...stickyRef.current, ...modifiers], physicalModifiers.current));
     setSticky([]);
+  }, []);
+
+  useEffect(() => {
+    const held = physicalModifiers.current;
+    const track = (event: KeyboardEvent) => {
+      if (!MODIFIER_KEY.test(event.code)) return;
+      const code = event.code.replace(/Right$/, 'Left');
+      if (event.type === 'keydown') held.add(code);
+      else held.delete(code);
+    };
+    const forget = () => held.clear();
+    document.addEventListener('keydown', track, true);
+    document.addEventListener('keyup', track, true);
+    window.addEventListener('blur', forget);
+    return () => {
+      document.removeEventListener('keydown', track, true);
+      document.removeEventListener('keyup', track, true);
+      window.removeEventListener('blur', forget);
+      held.clear();
+    };
   }, []);
 
   useEffect(() => {
@@ -141,21 +162,21 @@ export function RemoteDesktopPane({
     const onBeforeInput = (event: InputEvent) => {
       const held = stickyRef.current;
       if (event.target !== keyboardInput || held.length === 0 || event.isComposing) return;
-      const code =
+      const key =
         event.inputType === 'deleteContentBackward'
-          ? 'Backspace'
+          ? { code: 'Backspace', modifiers: [] }
           : event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph'
-            ? 'Enter'
+            ? { code: 'Enter', modifiers: [] }
             : event.inputType === 'insertText' && event.data
-              ? codeOfCharacter(event.data)
+              ? keyOfCharacter(event.data)
               : null;
-      if (code === null) {
+      if (key === null) {
         if (event.inputType.startsWith('insert') && event.data) setSticky([]);
         return;
       }
       event.preventDefault();
       event.stopPropagation();
-      viewer.inject(keyTap(code, held));
+      viewer.inject(keyTap(key.code, [...held, ...key.modifiers], physicalModifiers.current));
       setSticky([]);
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -172,19 +193,19 @@ export function RemoteDesktopPane({
         return;
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) viewer.inject(keyTap(event.code, held));
+      if (!event.repeat) viewer.inject(keyTap(event.code, held, physicalModifiers.current));
       setSticky([]);
     };
     const onCompositionEnd = (event: CompositionEvent) => {
       const held = stickyRef.current;
       if (event.target !== keyboardInput || held.length === 0 || !keyboardInput) return;
-      const code = [...event.data].length === 1 ? codeOfCharacter(event.data) : null;
-      if (code === null) {
+      const key = [...event.data].length === 1 ? keyOfCharacter(event.data) : null;
+      if (key === null) {
         if (event.data) setSticky([]);
         return;
       }
       keyboardInput.value = '\u200b';
-      viewer.inject(keyTap(code, held));
+      viewer.inject(keyTap(key.code, [...held, ...key.modifiers], physicalModifiers.current));
       setSticky([]);
     };
     root.addEventListener('keydown', onKeyDown, true);
@@ -286,9 +307,10 @@ export function RemoteDesktopPane({
             pasteTimer.current = setTimeout(send, PASTE_PACE_MS);
             return;
           }
-          const piece = pieces.shift();
-          if (piece && viewerRef.current === viewer) viewer.inject([piece]);
-          if (pieces.length > 0 && viewerRef.current === viewer) {
+          const piece = pieces[0];
+          const sent = piece !== undefined && viewerRef.current === viewer && viewer.inject([piece]);
+          if (sent) pieces.shift();
+          if (sent && pieces.length > 0) {
             pasteTimer.current = setTimeout(send, PASTE_PACE_MS);
           } else pasteBusy.current = false;
         };

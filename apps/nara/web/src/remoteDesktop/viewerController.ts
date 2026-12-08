@@ -339,8 +339,10 @@ export class NaraDesktopViewer {
     return this.inputsInFlight === 0;
   }
 
-  inject(events: DesktopInput[]): void {
-    if (this.state.controlling && events.length > 0) this.runtime.receive({ type: 'events', events });
+  inject(events: DesktopInput[]): boolean {
+    if (!this.state.controlling) return false;
+    if (events.length > 0) this.runtime.receive({ type: 'events', events });
+    return true;
   }
 
   releaseInput(): void {

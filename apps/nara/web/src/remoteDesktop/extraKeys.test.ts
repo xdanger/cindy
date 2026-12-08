@@ -5,7 +5,7 @@ import {
   EDGE_KEYS,
   FUNCTION_KEYS,
   PASTE_LIMIT,
-  codeOfCharacter,
+  keyOfCharacter,
   keyTap,
   keyTargetOf,
   modifierKeys,
@@ -59,16 +59,25 @@ describe('extra keys', () => {
     ]);
     expect(events.every(isDesktopInput)).toBe(true);
     expect(keyTap('MetaLeft', ['MetaLeft'])).toHaveLength(2);
+    expect(keyTap('Tab', ['MetaLeft', 'ShiftLeft'], new Set(['MetaLeft']))).toEqual([
+      { kind: 'key', code: 'ShiftLeft', down: true },
+      { kind: 'key', code: 'Tab', down: true },
+      { kind: 'key', code: 'Tab', down: false },
+      { kind: 'key', code: 'ShiftLeft', down: false },
+    ]);
   });
 
   it('maps typed characters to keys so a held modifier applies to them', () => {
-    expect(codeOfCharacter('c')).toBe('KeyC');
-    expect(codeOfCharacter('C')).toBe('KeyC');
-    expect(codeOfCharacter('7')).toBe('Digit7');
-    expect(codeOfCharacter(' ')).toBe('Space');
-    expect(codeOfCharacter('/')).toBe('Slash');
-    expect(codeOfCharacter('é')).toBeNull();
-    expect(codeOfCharacter('你')).toBeNull();
+    expect(keyOfCharacter('c')).toEqual({ code: 'KeyC', modifiers: [] });
+    expect(keyOfCharacter('7')).toEqual({ code: 'Digit7', modifiers: [] });
+    expect(keyOfCharacter(' ')).toEqual({ code: 'Space', modifiers: [] });
+    expect(keyOfCharacter('/')).toEqual({ code: 'Slash', modifiers: [] });
+    expect(keyOfCharacter('C')).toEqual({ code: 'KeyC', modifiers: ['ShiftLeft'] });
+    expect(keyOfCharacter('+')).toEqual({ code: 'Equal', modifiers: ['ShiftLeft'] });
+    expect(keyOfCharacter('?')).toEqual({ code: 'Slash', modifiers: ['ShiftLeft'] });
+    expect(keyOfCharacter('|')).toEqual({ code: 'Backslash', modifiers: ['ShiftLeft'] });
+    expect(keyOfCharacter('é')).toBeNull();
+    expect(keyOfCharacter('你')).toBeNull();
   });
 
   it('splits pasted text into pieces the computer accepts without breaking characters', () => {
