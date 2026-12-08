@@ -696,6 +696,7 @@ const es: MessageCatalog = {
   'usage.pool.used': '{n} agotadas',
   'usage.pool.nextReset': 'primer reinicio',
   'usage.pool.average': 'Promedio',
+  'usage.pool.weighted': 'Ponderada por tamaño del plan',
   'usage.history.title': 'Últimos 30 días',
   'usage.history.valueNote': 'A precios de API',
   'usage.history.today': 'Hoy',

@@ -696,6 +696,7 @@ const ko: MessageCatalog = {
   'usage.pool.used': '{n}개 다 씀',
   'usage.pool.nextReset': '가장 빠른 초기화',
   'usage.pool.average': '평균',
+  'usage.pool.weighted': '플랜 용량 기준 가중 평균',
   'usage.history.title': '최근 30일',
   'usage.history.valueNote': 'API 가격 기준',
   'usage.history.today': '오늘',

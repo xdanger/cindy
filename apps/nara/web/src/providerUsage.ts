@@ -20,6 +20,11 @@ import {
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { isAntigravityEngine, normalizeAntigravityProviderName } from '@cindy/maker-shared/branding';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
+import {
+  capacityPlanLabel,
+  sanitizeSubscriptionCapacityEstimates,
+  type SubscriptionCapacityEstimate,
+} from '@cindy/maker-shared/subscription-capacity';
 import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
 import type { XaiSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 
@@ -76,6 +81,8 @@ export interface UsageAccount {
   plan: string | null;
   status: UsageAccountStatus;
   windows: UsageWindow[];
+  capacity?: SubscriptionCapacityEstimate[];
+  capacityPlan?: string;
   /** Codex extra credits; null when the account reports none. */
   credits: number | null;
   creditsUnlimited: boolean;
@@ -281,6 +288,11 @@ export function claudeUsage(provider: ProviderView, snapshot: unknown, nowMs: nu
     add(`scoped:${text(scoped.modelId) ?? name}`, 'scoped', WEEK_MINUTES, scoped, name);
   }
   const custom = customProviderName(provider);
+  const capacityPlan = capacityPlanLabel('claude', {
+    planTier: snap?.planTier,
+    planDisplayName: snap?.planDisplayName,
+    plan: snap?.subscriptionType,
+  });
   return {
     family: 'claude',
     providerId: provider.id,
@@ -288,6 +300,7 @@ export function claudeUsage(provider: ProviderView, snapshot: unknown, nowMs: nu
     label: custom,
     identity: provider.id === 'anthropic' ? null : accountIdentity(provider),
     plan: formatClaudePlan(snap?.subscriptionType, snap?.planTier, snap?.planDisplayName),
+    ...(capacityPlan ? { capacityPlan } : {}),
     windows,
     credits: null,
     creditsUnlimited: false,
@@ -564,12 +577,16 @@ export function poolUsage(
       (core.family === 'claude'
         ? formatClaudePlan(account.plan, account.planTier, account.planDisplayName)
         : formatCodexPlan(account.planType ?? account.plan)) ?? core.plan;
+    const capacity = signedIn ? sanitizeSubscriptionCapacityEstimates(account.capacity) : undefined;
+    const capacityPlan = capacityPlanLabel(core.family, account);
     return {
       ...core,
       accountId: account.id as string,
       label,
       identity,
       plan,
+      ...(capacity ? { capacity } : {}),
+      ...(capacityPlan ? { capacityPlan } : {}),
       status,
       running: Math.max(0, Math.floor(account.running as number)),
       pooled: true,
@@ -737,12 +754,16 @@ export function pluginPoolUsage(
     const identity = text(account.identity);
     const verified = text(account.accountKey);
     const scope = pluginKeyScope(engine);
+    const capacity = signedIn ? sanitizeSubscriptionCapacityEstimates(account.capacity) : undefined;
+    const capacityPlan = capacityPlanLabel(engine.providerId, account);
     return {
       ...pluginCore(engine, usage, nowMs),
       accountId: account.id as string,
       label: text(account.label),
       identity,
       plan: pluginPlan(engine, account.plan),
+      ...(capacity ? { capacity } : {}),
+      ...(capacityPlan ? { capacityPlan } : {}),
       status,
       running: Math.max(0, Math.floor(account.running as number)),
       pooled: true,
@@ -848,6 +869,22 @@ function pluginEngineOf(providerId: string): string {
   return providerId.replace(/~[^:]*$/, '');
 }
 
+function mergeCapacity(
+  fresh: SubscriptionCapacityEstimate[] | undefined,
+  other: SubscriptionCapacityEstimate[] | undefined,
+): { capacity?: SubscriptionCapacityEstimate[] } {
+  if (!other?.length) return fresh ? { capacity: fresh } : {};
+  const merged = [...(fresh ?? [])];
+  for (const estimate of other) {
+    const index = merged.findIndex(
+      (entry) => entry.poolKey === estimate.poolKey && entry.windowMinutes === estimate.windowMinutes,
+    );
+    if (index < 0) merged.push(estimate);
+    else if (merged[index]!.status !== 'ready' && estimate.status === 'ready') merged[index] = estimate;
+  }
+  return { capacity: merged };
+}
+
 function hasReading(account: UsageAccount): boolean {
   return account.windows.length > 0 || account.credits !== null || account.prepaidUsd !== null;
 }
@@ -883,6 +920,7 @@ export function mergeUsageAccounts(accounts: readonly UsageAccount[]): UsageAcco
       label: target.label ?? (account.providerId === target.providerId ? account.label : null),
       identity: target.identity ?? account.identity,
       plan: target.plan ?? account.plan,
+      ...mergeCapacity(target.capacity, target.capacityPlan && target.capacityPlan === account.capacityPlan ? account.capacity : undefined),
       accountKeys: [...new Set([...target.accountKeys, ...account.accountKeys])],
     };
   }
