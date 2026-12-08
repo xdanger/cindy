@@ -5,13 +5,28 @@
  * (`@cindy/maker-shared/remote-desktop-viewer`), which finds the elements below by id; this
  * file only gives it a place to draw and shows what the connection is doing.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Cloud, Hand, Images, Keyboard, Maximize, Minimize, MousePointer2, RotateCw, Zap } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import {
+  AlertTriangle,
+  Cloud,
+  Eye,
+  EyeOff,
+  Hand,
+  Images,
+  Keyboard,
+  Maximize,
+  Minimize,
+  MousePointer2,
+  RotateCw,
+  Zap,
+} from 'lucide-react';
 import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
 import {
   NaraDesktopViewer,
+  leavingStop,
   type ViewerFailure,
+  type ViewerResume,
   type ViewerSnapshot,
 } from '../remoteDesktop/viewerController';
 import { DESKTOP_KEY_CODES } from '@cindy/device-link';
@@ -40,7 +55,9 @@ type KeyboardLock = { lock?: () => Promise<void>; unlock?: () => void };
 const COARSE_POINTER_QUERY = '(any-pointer: coarse)';
 const EXTRA_KEYS_STORAGE_KEY = 'nara:rd-extra-keys';
 const TRACKPAD_STORAGE_KEY = 'nara:rd-trackpad';
+const privacyScreenStorageKey = (deviceId: string) => `nara:rd-privacy-screen:${encodeURIComponent(deviceId)}`;
 const PASTE_PACE_MS = 120;
+const UNLOAD_CANCELLED_MS = 3000;
 const PASTE_DENIED_MS = 2500;
 const FORWARDED_KEYS: ReadonlySet<string> = new Set(DESKTOP_KEY_CODES);
 const MODIFIER_KEY = /^(Shift|Control|Alt|Meta)(Left|Right)$/;
@@ -70,6 +87,14 @@ function writeFlag(key: string, value: boolean): void {
   }
 }
 
+type KeptResume = { deviceId: string; resume: ViewerResume };
+
+function leaveKept(ref: MutableRefObject<KeptResume | null>): void {
+  const kept = ref.current;
+  ref.current = null;
+  if (kept) void api.remoteDesktopRequest(kept.deviceId, leavingStop(kept.resume)).catch(() => {});
+}
+
 function isApplePlatform(): boolean {
   return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 }
@@ -95,6 +120,12 @@ export function RemoteDesktopPane({
   const surfaceRef = useRef<RemoteDesktopTouchSurface | null>(null);
   const linkDirectRef = useRef(linkDirect);
   linkDirectRef.current = linkDirect;
+  const onlineRef = useRef(online);
+  onlineRef.current = online;
+  const deviceIdRef = useRef(deviceId);
+  deviceIdRef.current = deviceId;
+  const [pageShows, setPageShows] = useState(0);
+  const resumeRef = useRef<KeptResume | null>(null);
   const [coarse, setCoarse] = useState(hasCoarsePointer);
   const [extraKeys, setExtraKeys] = useState(() => readFlag(EXTRA_KEYS_STORAGE_KEY) ?? hasCoarsePointer());
   const [trackpad, setTrackpad] = useState(() => readFlag(TRACKPAD_STORAGE_KEY) ?? true);
@@ -137,8 +168,11 @@ export function RemoteDesktopPane({
   }, []);
 
   useEffect(() => {
+    if (resumeRef.current?.deviceId !== deviceId) leaveKept(resumeRef);
     const root = rootRef.current;
     if (!root || !online) return;
+    const resume = resumeRef.current?.resume;
+    resumeRef.current = null;
     const viewer = new NaraDesktopViewer(
       {
         request: (request) => api.remoteDesktopRequest(deviceId, request),
@@ -146,7 +180,12 @@ export function RemoteDesktopPane({
       },
       root,
       setState,
-      { macKeyboard: isApplePlatform(), linkDirect: linkDirectRef.current },
+      {
+        macKeyboard: isApplePlatform(),
+        linkDirect: linkDirectRef.current,
+        privacyScreen: readFlag(privacyScreenStorageKey(deviceId)) ?? true,
+        resume,
+      },
     );
     viewerRef.current = viewer;
     const keyboardInput = root.querySelector<HTMLTextAreaElement>('#keyboard-input');
@@ -229,12 +268,48 @@ export function RemoteDesktopPane({
       surfaceRef.current = null;
       surface.dispose();
       viewerRef.current = null;
-      viewer.dispose();
+      const kept = viewer.dispose(onlineRef.current || deviceIdRef.current !== deviceId);
+      resumeRef.current = kept ? { deviceId, resume: kept } : null;
       setState(null);
       setKeyboardOpen(false);
       setSticky([]);
     };
-  }, [deviceId, online]);
+  }, [deviceId, online, pageShows]);
+
+  useEffect(() => {
+    let stayed: ReturnType<typeof setTimeout> | null = null;
+    const settle = () => {
+      if (stayed !== null) clearTimeout(stayed);
+      stayed = null;
+    };
+    const unloading = () => {
+      viewerRef.current?.dispose();
+      leaveKept(resumeRef);
+      settle();
+      stayed = setTimeout(() => {
+        stayed = null;
+        setPageShows((count) => count + 1);
+      }, UNLOAD_CANCELLED_MS);
+    };
+    const hide = () => {
+      settle();
+      viewerRef.current?.dispose();
+      leaveKept(resumeRef);
+    };
+    const show = (event: PageTransitionEvent) => {
+      if (event.persisted) setPageShows((count) => count + 1);
+    };
+    window.addEventListener('beforeunload', unloading, true);
+    window.addEventListener('pagehide', hide, true);
+    window.addEventListener('pageshow', show);
+    return () => {
+      settle();
+      leaveKept(resumeRef);
+      window.removeEventListener('beforeunload', unloading, true);
+      window.removeEventListener('pagehide', hide, true);
+      window.removeEventListener('pageshow', show);
+    };
+  }, []);
 
   useEffect(() => {
     viewerRef.current?.setLinkDirect(linkDirect);
@@ -263,7 +338,7 @@ export function RemoteDesktopPane({
     sync();
     document.addEventListener('visibilitychange', sync);
     return () => document.removeEventListener('visibilitychange', sync);
-  }, [active, deviceId, online]);
+  }, [active, deviceId, online, pageShows]);
 
   useEffect(() => {
     const onChange = () => {
@@ -296,6 +371,20 @@ export function RemoteDesktopPane({
   const toggleExtraKeys = () => {
     writeFlag(EXTRA_KEYS_STORAGE_KEY, !extraKeys);
     setExtraKeys(!extraKeys);
+  };
+  const privacyScreen = state?.privacyScreen === true;
+  const privacyUnconfirmed = state?.privacy === 'pending';
+  const privacyBusy = privacyUnconfirmed && !state?.error;
+  const privacyLabel = t(
+    state?.privacy === 'failed'
+      ? 'remoteDesktop.privacyFailed'
+      : privacyScreen && privacyUnconfirmed
+        ? 'remoteDesktop.privacyPending'
+        : 'remoteDesktop.privacyScreen',
+  );
+  const togglePrivacyScreen = () => {
+    writeFlag(privacyScreenStorageKey(deviceId), !privacyScreen);
+    viewerRef.current?.setPrivacyScreen(!privacyScreen);
   };
   const toggleTrackpad = () => {
     writeFlag(TRACKPAD_STORAGE_KEY, !trackpad);
@@ -381,6 +470,33 @@ export function RemoteDesktopPane({
               {index + 1}
             </button>
           ))}
+        {state?.caps?.privacyScreen === true && (
+          <button
+            type="button"
+            className={`nara-icon-btn nara-rd-display nara-rd-privacy${privacyScreen ? ' on' : ''}${
+              state.privacy === 'failed'
+                ? ' is-failed'
+                : privacyBusy
+                  ? ' is-pending'
+                  : privacyUnconfirmed
+                    ? ' is-unconfirmed'
+                    : ''
+            }`}
+            aria-pressed={privacyScreen}
+            aria-busy={privacyBusy}
+            title={privacyLabel}
+            aria-label={privacyLabel}
+            onClick={togglePrivacyScreen}
+          >
+            {state.privacy === 'failed' ? (
+              <AlertTriangle size={14} />
+            ) : privacyScreen ? (
+              <EyeOff size={14} />
+            ) : (
+              <Eye size={14} />
+            )}
+          </button>
+        )}
         {coarse && (
           <button
             type="button"

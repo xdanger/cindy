@@ -3880,6 +3880,7 @@ export class DemoNaraRuntime {
       { id: 'demo-1', name: 'Built-in Display', width: 1440, height: 900 },
       { id: 'demo-2', name: 'Studio Display', width: 1920, height: 1080 },
     ];
+    if (request.op === 'privacyScreen') await new Promise((resolve) => setTimeout(resolve, 1200));
     const reply = (): unknown => {
       switch (request.op) {
         case 'capabilities':
@@ -3890,6 +3891,9 @@ export class DemoNaraRuntime {
             autoControl: true,
             automaticReconnect: true,
             connectionTakeover: true,
+            lockOnExit: true,
+            idleLock: true,
+            privacyScreen: true,
             platform: 'darwin',
             displays,
           };
@@ -3926,6 +3930,8 @@ export class DemoNaraRuntime {
           return { ok: true };
         case 'viewerHidden':
           return { hidden: request.hidden };
+        case 'privacyScreen':
+          return { enabled: request.enabled };
         default:
           throw Object.assign(new Error('[IPC_ERROR] DESKTOP_VIDEO_UNAVAILABLE'), { code: 'IPC_ERROR' });
       }
