@@ -12,6 +12,7 @@ import {
   type SharedTaskHostState,
   type DesktopVideoIceConfig,
   type RemoteDesktopRequest,
+  type UnsentInputMutation,
 } from '@cindy/device-link';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import {
@@ -97,6 +98,7 @@ import type {
   SsoDiscovery,
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
+  ThreadInputProjection,
   ThreadMessagesResponse,
   ThreadMetaPatch,
   ThreadModelSwitchIntent,
@@ -107,6 +109,12 @@ import type {
 } from '../types';
 import { sortUnifiedSchedules } from '../schedules';
 import { DEMO_ATTACHMENTS_SESSION_ID, buildDemoAttachmentMessages } from './demoAttachments';
+import {
+  DEMO_QUEUE_SESSION_ID,
+  applyDemoUnsentMutation,
+  buildDemoQueueMessages,
+  buildDemoQueueProjection,
+} from './demoQueue';
 import { readDemoProviderUsage, readDemoUsageOverview } from './demoProviderUsage';
 import type { RichCallRequest, RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import { DEMO_RICH_ANSWER } from './demoRichAnswer';
@@ -364,6 +372,7 @@ interface DemoThreadRecord {
   pendingInteractions: PendingInteractionEntry[];
   pendingModelIntent?: ThreadModelSwitchIntent | null;
   inTurn: boolean;
+  inputProjection?: Record<string, unknown>;
   liveStream?: {
     thinking: string;
     tool: { name: string; input: Record<string, unknown> };
@@ -1490,6 +1499,38 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
     messages: buildDemoAttachmentMessages(now),
   });
 
+  addRecord({
+    thread: {
+      id: `runner-studio::${DEMO_QUEUE_SESSION_ID}`,
+      sessionId: DEMO_QUEUE_SESSION_ID,
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'End-to-end run on build-runner',
+      preview: '`pnpm lint` 没有新增告警，端到端测试仍在后台运行。',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 30 * 60 * 1000,
+      updatedAt: now - 11 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: buildDemoQueueMessages(now),
+    inputProjection: buildDemoQueueProjection(now),
+  });
+
   // 9. Archived thread
   addRecord({
     thread: {
@@ -2008,6 +2049,9 @@ export class DemoNaraRuntime {
     const schedSeed = buildDemoSchedules(scenario, now);
     this.schedules = schedSeed.schedules;
     this.runsByScheduleId = schedSeed.runsByScheduleId;
+    if (typeof window !== 'undefined') {
+      void this.loadInputProjectionNormalizer().catch(() => undefined);
+    }
 
     this.tabLeader = new TabConnectionLeader({
       buildVersion: getCurrentBuildVersion(),
@@ -2052,15 +2096,47 @@ export class DemoNaraRuntime {
     }
   }
 
+  private emitLiveSnapshot(snap: ThreadLiveSnapshot): void {
+    this.emitLocal({ type: 'thread-live-state', data: snap });
+    if (this.tabLeader.getState() === 'leader') {
+      this.tabHub.broadcastEvent({ type: 'thread-live-state', data: snap });
+    }
+  }
+
+  private inputProjectionNormalizer: ((raw: unknown) => ThreadInputProjection | null) | null = null;
+
+  private loadInputProjectionNormalizer(): Promise<(raw: unknown) => ThreadInputProjection | null> {
+    if (this.inputProjectionNormalizer) return Promise.resolve(this.inputProjectionNormalizer);
+    return import('../net/browserRuntime').then(({ normalizeInputProjection }) => {
+      this.inputProjectionNormalizer = normalizeInputProjection;
+      return normalizeInputProjection;
+    });
+  }
+
+  private applyInputProjectionPush(deviceId: string, payload: unknown): void {
+    const sessionId =
+      payload && typeof payload === 'object' ? (payload as { sessionId?: unknown }).sessionId : null;
+    if (typeof sessionId !== 'string' || !sessionId) return;
+    const threadId = `${deviceId}::${sessionId}`;
+    const apply = (normalize: (raw: unknown) => ThreadInputProjection | null) => {
+      const snap = this.liveThreads.applyInputProjection(threadId, normalize(payload));
+      if (!snap) return;
+      const rec = this.records.get(threadId);
+      if (rec) rec.inputProjection = payload as Record<string, unknown>;
+      this.emitLiveSnapshot(snap);
+    };
+    if (this.inputProjectionNormalizer) apply(this.inputProjectionNormalizer);
+    else void this.loadInputProjectionNormalizer().then(apply);
+  }
+
   private emit(event: NaraRuntimeEvent): void {
     if (event.type === 'remote-push' && event.data && typeof event.data === 'object') {
       const push = event.data as { deviceId: string; channel: string; payload: unknown };
-      const snap = this.liveThreads.applyRemotePush(push.deviceId, push.channel, push.payload);
-      if (snap) {
-        this.emitLocal({ type: 'thread-live-state', data: snap });
-        if (this.tabLeader.getState() === 'leader') {
-          this.tabHub.broadcastEvent({ type: 'thread-live-state', data: snap });
-        }
+      if (push.channel === 'maker:input:projection') {
+        this.applyInputProjectionPush(push.deviceId, push.payload);
+      } else {
+        const snap = this.liveThreads.applyRemotePush(push.deviceId, push.channel, push.payload);
+        if (snap) this.emitLiveSnapshot(snap);
       }
     }
     this.emitLocal(event);
@@ -2208,6 +2284,10 @@ export class DemoNaraRuntime {
         };
       case 'getDemoRecords':
         return [...this.records.entries()];
+      case 'getThreadInputProjection':
+        return this.getThreadInputProjection(args[0] as string);
+      case 'mutateUnsentInput':
+        return this.mutateUnsentInput(args[0] as string, args[1] as UnsentInputMutation);
       case 'listThreads':
         return this.listThreads(
           args[0] as 'active' | 'archived' | undefined,
@@ -3248,8 +3328,33 @@ export class DemoNaraRuntime {
     return null;
   }
 
-  async getThreadInputProjection(_threadId: string): Promise<null> {
-    return null;
+  async getThreadInputProjection(threadId: string): Promise<ThreadInputProjection | null> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc<ThreadInputProjection | null>('getThreadInputProjection', [threadId]);
+    }
+    const raw = this.records.get(threadId)?.inputProjection;
+    if (!raw) return null;
+    return (await this.loadInputProjectionNormalizer())(raw);
+  }
+
+  async mutateUnsentInput(
+    threadId: string,
+    mutation: UnsentInputMutation,
+  ): Promise<ThreadInputProjection | null> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc<ThreadInputProjection | null>('mutateUnsentInput', [
+        threadId,
+        mutation,
+      ]);
+    }
+    const rec = this.records.get(threadId);
+    if (!rec?.inputProjection) return null;
+    rec.inputProjection = applyDemoUnsentMutation(rec.inputProjection, mutation);
+    const projection = await this.getThreadInputProjection(threadId);
+    const snap = this.liveThreads.applyInputProjection(threadId, projection);
+    if (snap) this.emit({ type: 'thread-live-state', data: snap });
+    this.emit({ type: 'threads-changed', data: { reason: 'unsent-input' } });
+    return projection;
   }
 
   async retryThreadInputError(_threadId: string): Promise<null> {

@@ -204,6 +204,8 @@ const zhTW: MessageCatalog = {
   'thread.inputEdit': '編輯',
   'thread.inputRetry': '重試',
   'thread.inputDismiss': '關閉',
+  'thread.unsentLabel': '未傳送',
+  'thread.unsentDelete': '刪除',
   'thread.autoContinue.at': '將於 {time} 自動繼續',
   'thread.autoContinue.retryIn': '{seconds} 秒後自動重試',
   'thread.autoContinue.networkReturn': '網路恢復後自動繼續',

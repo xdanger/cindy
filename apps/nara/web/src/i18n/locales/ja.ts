@@ -204,6 +204,8 @@ const ja: MessageCatalog = {
   'thread.inputEdit': '編集',
   'thread.inputRetry': '再試行',
   'thread.inputDismiss': '閉じる',
+  'thread.unsentLabel': '未送信',
+  'thread.unsentDelete': '削除',
   'thread.autoContinue.at': '{time} に自動で続行',
   'thread.autoContinue.retryIn': '{seconds} 秒後に自動で再試行',
   'thread.autoContinue.networkReturn': 'ネットワーク復旧後に自動で続行',

@@ -5,6 +5,7 @@ import type {
   DesktopVideoIceConfig,
   RemoteDesktopRequest,
   SharedTaskHostCommand,
+  UnsentInputMutation,
 } from '@cindy/device-link';
 import type { PrDetailKind, PrDetails, PrIdentity, SessionDeleteTarget, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
 import type { OrcaCollaborationSettings, OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
@@ -265,6 +266,11 @@ export const api = {
 
   removeQueuedInput: (threadId: string, clientId: string): Promise<ThreadInputProjection | null> =>
     runtime.removeQueuedInput(threadId, clientId),
+
+  mutateUnsentInput: (
+    threadId: string,
+    mutation: UnsentInputMutation,
+  ): Promise<ThreadInputProjection | null> => runtime.mutateUnsentInput(threadId, mutation),
 
   withdrawQueuedInput: (
     threadId: string,

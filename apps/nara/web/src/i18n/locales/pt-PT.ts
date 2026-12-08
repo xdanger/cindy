@@ -204,6 +204,8 @@ const ptPT: MessageCatalog = {
   'thread.inputEdit': 'Editar',
   'thread.inputRetry': 'Tentar novamente',
   'thread.inputDismiss': 'Fechar',
+  'thread.unsentLabel': 'Não enviado',
+  'thread.unsentDelete': 'Eliminar',
   'thread.autoContinue.at': 'Continua automaticamente às {time}',
   'thread.autoContinue.retryIn': 'Nova tentativa automática dentro de {seconds} s',
   'thread.autoContinue.networkReturn': 'Continua automaticamente quando a rede regressar',

@@ -7,7 +7,7 @@
  * strictly scoped to `workerThread.id`.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { SESSION_SYNC_CHANNEL, type UnsentInputMutation } from '@cindy/device-link';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { api } from './api';
 import { settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
@@ -118,6 +118,7 @@ export interface UseWorkerThreadSessionResult {
   onClearInputError: () => Promise<void>;
   onCancelAutoContinue: () => Promise<void>;
   onRemoveQueuedInput: (clientId: string) => Promise<void>;
+  onMutateUnsentInput: (mutation: UnsentInputMutation) => Promise<void>;
   onWithdrawQueuedInput: (
     threadId: string,
     clientId: string,
@@ -992,6 +993,13 @@ export function useWorkerThreadSession({
     if (proj) applyInputProjection(activeId, proj);
   }, [applyInputProjection]);
 
+  const onMutateUnsentInput = useCallback(async (mutation: UnsentInputMutation) => {
+    const activeId = threadIdRef.current;
+    if (!activeId) return;
+    const proj = await api.mutateUnsentInput(activeId, mutation);
+    if (proj) applyInputProjection(activeId, proj);
+  }, [applyInputProjection]);
+
   const onWithdrawQueuedInput = useCallback(
     async (targetThreadId: string, clientId: string, opts?: { hadEditLock?: boolean }) => {
       const res = await api.withdrawQueuedInput(targetThreadId, clientId, opts);
@@ -1102,6 +1110,7 @@ export function useWorkerThreadSession({
     onClearInputError,
     onCancelAutoContinue,
     onRemoveQueuedInput,
+    onMutateUnsentInput,
     onWithdrawQueuedInput,
     onGetQueuedInputReceipt,
     onSetQueuedInputEditLock,

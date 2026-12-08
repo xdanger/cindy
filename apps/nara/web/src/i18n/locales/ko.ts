@@ -204,6 +204,8 @@ const ko: MessageCatalog = {
   'thread.inputEdit': '편집',
   'thread.inputRetry': '다시 시도',
   'thread.inputDismiss': '닫기',
+  'thread.unsentLabel': '전송 안 됨',
+  'thread.unsentDelete': '삭제',
   'thread.autoContinue.at': '{time}에 자동으로 계속',
   'thread.autoContinue.retryIn': '{seconds}초 후 자동 재시도',
   'thread.autoContinue.networkReturn': '네트워크 복구 후 자동으로 계속',

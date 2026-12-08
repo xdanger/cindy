@@ -204,6 +204,8 @@ const fr: MessageCatalog = {
   'thread.inputEdit': 'Modifier',
   'thread.inputRetry': 'Réessayer',
   'thread.inputDismiss': 'Fermer',
+  'thread.unsentLabel': 'Non envoyé',
+  'thread.unsentDelete': 'Supprimer',
   'thread.autoContinue.at': 'Reprise automatique à {time}',
   'thread.autoContinue.retryIn': 'Nouvelle tentative automatique dans {seconds} s',
   'thread.autoContinue.networkReturn': 'Reprise automatique au retour du réseau',

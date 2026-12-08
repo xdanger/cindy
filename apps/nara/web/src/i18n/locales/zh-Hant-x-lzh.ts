@@ -204,6 +204,8 @@ const zhHantLzh: MessageCatalog = {
   'thread.inputEdit': '修',
   'thread.inputRetry': '再試',
   'thread.inputDismiss': '闔',
+  'thread.unsentLabel': '未遣',
+  'thread.unsentDelete': '刪',
   'thread.autoContinue.at': '將於 {time} 自續',
   'thread.autoContinue.retryIn': '{seconds} 秒後自試',
   'thread.autoContinue.networkReturn': '待網路復通後自續',

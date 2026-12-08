@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveQueuePauseState } from './queuePauseState';
+import { resolveQueuePauseState, withoutHiddenQueueItems } from './queuePauseState';
 
 const queued = [{ clientId: 'q-1', text: 'Follow-up' }];
 
@@ -32,6 +32,20 @@ describe('resolveQueuePauseState', () => {
     ).toEqual({ paused: true, showPausedStrip: true, executionPaused: true, rowsLocked: false });
   });
 
+  it('shows the paused strip for an execution pause with only hidden queued work', () => {
+    expect(
+      resolveQueuePauseState({
+        pendingQueue: [],
+        hasHiddenQueuedInput: true,
+        queuePaused: false,
+        queueInteractionLocks: ['execution-pause'],
+      }),
+    ).toMatchObject({ showPausedStrip: true, executionPaused: true });
+    expect(
+      resolveQueuePauseState({ pendingQueue: [], hasHiddenQueuedInput: true, queuePaused: false }),
+    ).toMatchObject({ paused: false, showPausedStrip: false });
+  });
+
   it('hides the paused strip for an execution pause with nothing queued', () => {
     expect(
       resolveQueuePauseState({
@@ -60,5 +74,22 @@ describe('resolveQueuePauseState', () => {
         queueInteractionLocks: ['session-rewind'],
       }),
     ).toEqual({ paused: false, showPausedStrip: false, executionPaused: false, rowsLocked: true });
+  });
+});
+
+describe('withoutHiddenQueueItems', () => {
+  it('hides wake-ups that arrive already normalized and remembers that work is waiting', () => {
+    const projection = {
+      pendingQueue: [{ clientId: 'remote-exec-bg:job', text: '' }, ...queued],
+      queuePaused: false,
+    };
+    expect(withoutHiddenQueueItems(projection)).toEqual({
+      pendingQueue: queued,
+      queuePaused: false,
+      hasHiddenQueuedInput: true,
+    });
+    const plain = { pendingQueue: queued, queuePaused: false };
+    expect(withoutHiddenQueueItems(plain)).toBe(plain);
+    expect(withoutHiddenQueueItems(null)).toBeNull();
   });
 });

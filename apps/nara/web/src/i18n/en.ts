@@ -202,6 +202,8 @@ export const en = {
   'thread.inputEdit': 'Edit',
   'thread.inputRetry': 'Retry',
   'thread.inputDismiss': 'Dismiss',
+  'thread.unsentLabel': 'Not sent',
+  'thread.unsentDelete': 'Delete',
   'thread.autoContinue.at': 'Continues automatically at {time}',
   'thread.autoContinue.retryIn': 'Retrying automatically in {seconds} s',
   'thread.autoContinue.networkReturn': 'Continues automatically when network returns',

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
+  CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
   PROTOCOL_VERSION,
   RoutedDeviceLinkClient,
 } from '@cindy/device-link';
@@ -4894,6 +4895,22 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await controller.stop();
       openBindingsSpy.mockRestore();
       restartPrimarySpy.mockRestore();
+      env.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('declares unsent inputs when opening a link', async () => {
+    vi.useFakeTimers();
+    const env = installInMemoryRelayEnv('visible', { requireLinkReadyForInvoke: true });
+    const controller = makeLiveController();
+    try {
+      await controller.start();
+      await env.flushMicrotasks();
+      await controller.invoke('new-host', 'local-db:sessions:list', []);
+      expect(env.getHostLinkOpenCapabilities('new-host')).toContain(CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1);
+    } finally {
+      await controller.stop();
       env.restore();
       vi.useRealTimers();
     }

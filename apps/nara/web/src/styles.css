@@ -3244,6 +3244,76 @@ button:disabled {
   align-items: flex-end;
 }
 
+.nara-unsent-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.nara-unsent-row .nara-msg-user-bubble {
+  opacity: 0.72;
+}
+
+.nara-unsent-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  color: var(--nara-red);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.nara-unsent-status > span {
+  margin-right: 2px;
+}
+
+.nara-unsent-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nara-fg-muted);
+  cursor: pointer;
+}
+
+.nara-unsent-btn:hover:not(:disabled) {
+  color: var(--nara-fg);
+}
+
+.nara-unsent-btn:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+.nara-unsent-btn:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.nara-unsent-btn.is-busy {
+  color: var(--nara-fg);
+  opacity: 1;
+}
+
+.nara-unsent-btn.is-busy svg {
+  animation: nara-dot-breathe 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-unsent-btn.is-busy svg {
+    animation: none;
+  }
+}
+
 .nara-msg-user-bubble {
   max-width: 78%;
   min-width: 0;

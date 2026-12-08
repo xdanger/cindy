@@ -64,6 +64,7 @@ function cloneProjection(p: ThreadInputProjection): ThreadInputProjection {
   return {
     ...p,
     pendingQueue: [...p.pendingQueue],
+    ...(p.unsentInputs ? { unsentInputs: [...p.unsentInputs] } : {}),
     ...(p.queueEditLocks ? { queueEditLocks: [...p.queueEditLocks] } : {}),
     ...(p.steeringQueueClientIds ? { steeringQueueClientIds: [...p.steeringQueueClientIds] } : {}),
     ...(p.queueInteractionLocks ? { queueInteractionLocks: [...p.queueInteractionLocks] } : {}),

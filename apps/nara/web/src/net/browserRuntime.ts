@@ -30,11 +30,13 @@ import {
   type RemoteDesktopRequest,
   REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS,
   REMOTE_DESKTOP_INVOKE_MS,
+  type UnsentInputMutation,
 } from '@cindy/device-link';
 import {
   isAsyncQuestionReplyClientId,
   isAutoSentQueueItem,
   isOrcaQueueItem,
+  isRemoteExecBackgroundWakeupClientId,
   isSyntheticTriggerText,
   normalizeTaskTags,
   patchSessionWithDeleteTarget,
@@ -257,6 +259,8 @@ import type {
   ThreadMetaPatch,
   UnifiedSchedule,
   UnifiedThread,
+  UnsentQueuedInput,
+  QueuedInputItem,
   ThreadModelSwitchIntent,
   SyncProvenance,
   ThreadsResponse,
@@ -651,11 +655,8 @@ export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitc
   };
 }
 
-export function normalizeInputProjection(raw: unknown): ThreadInputProjection | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  const rawQueue = Array.isArray(rec.pendingQueue) ? rec.pendingQueue : [];
-  const pendingQueue = rawQueue
+function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedInputItem[] {
+  return rawQueue
     .map((entry) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
       const item = entry as Record<string, unknown>;
@@ -741,7 +742,51 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
         ...(nonSteerable && !synthetic ? { nonSteerable: true } : {}),
       };
     })
-    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+    .filter((entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId));
+}
+
+function normalizeUnsentInputs(raw: unknown): UnsentQueuedInput[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((value): UnsentQueuedInput[] => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+    const entry = value as Record<string, unknown>;
+    const generation = typeof entry.generation === 'string' ? entry.generation : '';
+    if (!generation || generation.length > 64) return [];
+    const [item] = normalizeQueuedInputItems([entry.item]);
+    if (!item) return [];
+    const rawItem = entry.item as Record<string, unknown>;
+    const persistedContent =
+      typeof rawItem.persistedContent === 'string' && rawItem.persistedContent
+        ? rawItem.persistedContent
+        : undefined;
+    const receivedAt =
+      typeof entry.receivedAt === 'number' && Number.isFinite(entry.receivedAt)
+        ? entry.receivedAt
+        : undefined;
+    return [
+      {
+        generation,
+        item,
+        ...(persistedContent ? { persistedContent } : {}),
+        ...(receivedAt !== undefined ? { receivedAt } : {}),
+      },
+    ];
+  });
+}
+
+export function normalizeInputProjection(raw: unknown): ThreadInputProjection | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const rawQueue = Array.isArray(rec.pendingQueue) ? rec.pendingQueue : [];
+  const pendingQueue = normalizeQueuedInputItems(rawQueue);
+  const hasHiddenQueuedInput = rawQueue.some(
+    (entry) =>
+      Boolean(entry) &&
+      typeof entry === 'object' &&
+      isRemoteExecBackgroundWakeupClientId((entry as { clientId?: unknown }).clientId),
+  );
+  const unsentInputs = normalizeUnsentInputs(rec.unsentInputs);
   const queuePaused = rec.queuePaused === true;
   const hasTurnInProgress = typeof rec.turnInProgress === 'boolean';
   const turnInProgress = rec.turnInProgress === true;
@@ -787,6 +832,8 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
   const networkRecoveryWait = readNetworkRecoveryWait(rec.networkRecoveryWait);
   return {
     pendingQueue,
+    ...(unsentInputs.length > 0 ? { unsentInputs } : {}),
+    ...(hasHiddenQueuedInput ? { hasHiddenQueuedInput: true } : {}),
     queuePaused,
     ...(hasTurnInProgress ? { turnInProgress } : {}),
     ...(steerUnsupported ? { steerUnsupported: true } : {}),
@@ -3483,6 +3530,8 @@ export class BrowserNaraRuntime {
         return this.cancelThreadAutoContinue(args[0] as string);
       case 'removeQueuedInput':
         return this.removeQueuedInput(args[0] as string, args[1] as string);
+      case 'mutateUnsentInput':
+        return this.mutateUnsentInput(args[0] as string, args[1] as UnsentInputMutation);
       case 'withdrawQueuedInput':
         return this.withdrawQueuedInput(
           args[0] as string,
@@ -8021,6 +8070,7 @@ export class BrowserNaraRuntime {
     if (opts?.steer) {
       return (await this.inspectSteerDelivery(executorId, sessionId, clientId)) === 'accepted';
     }
+    const startScopeGen = this.scopeGeneration;
     try {
       const [messages, projection] = await Promise.all([
         this.controller
@@ -8042,6 +8092,17 @@ export class BrowserNaraRuntime {
         Array.isArray((projection as { pendingQueue?: unknown }).pendingQueue) &&
         projectionContainsInput(projection as Parameters<typeof projectionContainsInput>[0], clientId)
       ) {
+        const normalized = normalizeInputProjection(projection);
+        if (
+          this.scopeGeneration === startScopeGen &&
+          normalized?.unsentInputs?.some((entry) => entry.item.clientId === clientId)
+        ) {
+          const snap = this.liveThreads.applyInputProjection(
+            makeThreadKey(executorId, sessionId),
+            normalized,
+          );
+          if (snap) this.emit({ type: 'thread-live-state', data: snap });
+        }
         return true;
       }
     } catch {
@@ -8624,6 +8685,50 @@ export class BrowserNaraRuntime {
         parsed.sessionId,
         clientId,
       ]);
+      const projection = normalizeInputProjection(raw);
+      if (projection) {
+        const snap = this.liveThreads.applyInputProjection(threadId, projection);
+        if (snap) this.emit({ type: 'thread-live-state', data: snap });
+      }
+      return projection;
+    });
+  }
+
+  async mutateUnsentInput(
+    threadId: string,
+    mutation: UnsentInputMutation,
+  ): Promise<ThreadInputProjection | null> {
+    return this.runOrProxy('mutateUnsentInput', [threadId, mutation], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      const stopGen = this.threadStopGeneration.get(threadId) ?? 0;
+      const startScopeGen = this.scopeGeneration;
+      const assertNotStopped = () => {
+        if ((this.threadStopGeneration.get(threadId) ?? 0) !== stopGen) {
+          throw Object.assign(new Error('Message cancelled by Stop'), {
+            code: 'CANCELLED_BY_STOP',
+          });
+        }
+      };
+      const raw = await this.controller.invoke<unknown>(
+        parsed.executorId,
+        'maker:input:remove',
+        [
+          parsed.sessionId,
+          null,
+          {
+            unsentInput: {
+              action: mutation.action,
+              clientId: mutation.clientId,
+              generation: mutation.generation,
+            },
+          },
+        ],
+        mutation.action === 'retry'
+          ? { beforeDispatch: assertNotStopped, preSend: assertNotStopped }
+          : undefined,
+      );
+      if (this.scopeGeneration !== startScopeGen) return null;
       const projection = normalizeInputProjection(raw);
       if (projection) {
         const snap = this.liveThreads.applyInputProjection(threadId, projection);

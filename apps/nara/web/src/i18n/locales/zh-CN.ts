@@ -204,6 +204,8 @@ const zhCN: MessageCatalog = {
   'thread.inputEdit': '编辑',
   'thread.inputRetry': '重试',
   'thread.inputDismiss': '关闭',
+  'thread.unsentLabel': '未发送',
+  'thread.unsentDelete': '删除',
   'thread.autoContinue.at': '将于 {time} 自动继续',
   'thread.autoContinue.retryIn': '{seconds} 秒后自动重试',
   'thread.autoContinue.networkReturn': '网络恢复后自动继续',
