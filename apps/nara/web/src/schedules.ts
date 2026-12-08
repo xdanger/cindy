@@ -3,6 +3,12 @@
  * reverse thread binding index, and device-agnostic sorting for Nara.
  */
 import { projectScheduleEvent } from '@cindy/maker-shared/schedule-events';
+import {
+  classifyScheduleFailure,
+  readPrCheckDiagnosis,
+  scheduleRunMissingPlugin,
+} from '@cindy/maker-shared/schedule-model';
+import type { RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import type {
   MessageAutomationOriginInfo,
   ScheduleRecentRun,
@@ -331,6 +337,36 @@ export function parseRemoteSchedule(
   };
 }
 
+function toRemoteFailureFields(row: Record<string, unknown>, errorMsg: string | null): RemoteScheduleRun {
+  const failureKind =
+    row.failureKind === 'precheck' || row.failureKind === 'rate-limit' || row.failureKind === 'execution'
+      ? row.failureKind
+      : undefined;
+  const hook =
+    row.preRunHookResult && typeof row.preRunHookResult === 'object'
+      ? (row.preRunHookResult as Record<string, unknown>)
+      : undefined;
+  return {
+    id: '',
+    scheduleId: '',
+    status: 'failed',
+    ...(errorMsg ? { errorMsg } : {}),
+    ...(failureKind ? { failureKind } : {}),
+    ...(row.missingPlugin !== undefined ? { missingPlugin: row.missingPlugin } : {}),
+    ...(row.prCheckDiagnosis !== undefined ? { prCheckDiagnosis: row.prCheckDiagnosis } : {}),
+    ...(hook
+      ? {
+          preRunHookResult: {
+            ...(typeof hook.decision === 'string' ? { decision: hook.decision } : {}),
+            ...(typeof hook.stderr === 'string' ? { stderr: hook.stderr } : {}),
+            ...(hook.missingPlugin !== undefined ? { missingPlugin: hook.missingPlugin } : {}),
+            ...(hook.prCheckDiagnosis !== undefined ? { prCheckDiagnosis: hook.prCheckDiagnosis } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
 export function parseScheduleRuns(raw: unknown, executorId: string): ScheduleRunEntry[] {
   if (!Array.isArray(raw)) return [];
   const out: ScheduleRunEntry[] = [];
@@ -346,6 +382,14 @@ export function parseScheduleRuns(raw: unknown, executorId: string): ScheduleRun
       triggerRaw === 'webhook' || triggerRaw === 'pr-status' || triggerRaw === 'pr-check'
         ? triggerRaw
         : null;
+    const status = parseRunStatus(row.status);
+    const errorMsg = readNonEmptyString(row.errorMsg);
+    const remote = toRemoteFailureFields(row, errorMsg);
+    const missingPlugin = status === 'failed' ? scheduleRunMissingPlugin(remote) : undefined;
+    const prCheckDiagnosis =
+      status === 'failed'
+        ? readPrCheckDiagnosis(remote.prCheckDiagnosis ?? remote.preRunHookResult?.prCheckDiagnosis)
+        : undefined;
     out.push({
       id,
       scheduleId,
@@ -354,13 +398,19 @@ export function parseScheduleRuns(raw: unknown, executorId: string): ScheduleRun
       threadId: sessionId ? makeThreadKey(executorId, sessionId) : null,
       firedAt: asTimestamp(row.firedAt) ?? 0,
       finishedAt: asTimestamp(row.finishedAt),
-      status: parseRunStatus(row.status),
-      errorMsg: readNonEmptyString(row.errorMsg),
+      status,
+      errorMsg,
       resultText: typeof row.resultText === 'string' && row.resultText.trim() ? row.resultText.trim() : null,
       triggerSource,
       readAt: asTimestamp(row.readAt),
       ...(row.failureRecovered === true ? { failureRecovered: true } : {}),
       totalTokens: asPositiveNumber(row.totalTokens),
+      ...(status === 'failed' ? { failureKind: classifyScheduleFailure(remote) } : {}),
+      ...(status === 'failed' && remote.preRunHookResult?.decision === 'block'
+        ? { preRunBlocked: true as const }
+        : {}),
+      ...(missingPlugin ? { missingPlugin } : {}),
+      ...(prCheckDiagnosis ? { prCheckDiagnosis } : {}),
     });
   }
   out.sort((a, b) => b.firedAt - a.firedAt);

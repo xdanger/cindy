@@ -1,4 +1,9 @@
 import type { SessionDeleteTarget, TaskTag } from '@cindy/maker-shared';
+import type {
+  PrCheckDiagnosis,
+  ScheduleFailureKind,
+  ScheduleMissingPlugin,
+} from '@cindy/maker-shared/schedule-model';
 import type { NaraSerializedAttachment } from './attachments';
 import type { ModelRetryProgress } from './modelRetry';
 
@@ -743,6 +748,10 @@ export interface ScheduleRunEntry {
   readAt: number | null;
   failureRecovered?: boolean;
   totalTokens?: number | null;
+  failureKind?: ScheduleFailureKind;
+  preRunBlocked?: true;
+  missingPlugin?: ScheduleMissingPlugin;
+  prCheckDiagnosis?: PrCheckDiagnosis;
 }
 
 export interface UnifiedSchedule {
