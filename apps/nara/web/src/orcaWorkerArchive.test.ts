@@ -116,6 +116,24 @@ describe('setThreadArchiveStatus', () => {
     expect(deps.archiveThread).not.toHaveBeenCalled();
   });
 
+  it('leaves a Worker untouched when looking up its Lead fails', async () => {
+    const deps = makeDeps();
+    deps.getOrcaLeadByWorkerThread.mockRejectedValueOnce(
+      Object.assign(new Error('timed out'), { code: 'INVOKE_TIMEOUT' }),
+    );
+    const error = await setThreadArchiveStatus(
+      { ...proxyThread, orcaLeadSessionId: null },
+      'archived',
+      undefined,
+      deps,
+    ).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(OrcaWorkerArchiveKeptError);
+    expect((error as OrcaWorkerArchiveKeptError).refusal).toBe('failed');
+    expect(deps.listOrcaWorkers).not.toHaveBeenCalled();
+    expect(deps.archiveThread).not.toHaveBeenCalled();
+    expect(deps.archiveOrcaWorker).not.toHaveBeenCalled();
+  });
+
   it('keeps the ordinary archive for a Worker on the Lead computer', async () => {
     const deps = makeDeps();
     await setThreadArchiveStatus(localWorkerThread, 'archived', { discardWorktreeChanges: true }, deps);

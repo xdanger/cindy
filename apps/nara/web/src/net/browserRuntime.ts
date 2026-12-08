@@ -9742,11 +9742,11 @@ export class BrowserNaraRuntime {
       'getOrcaLeadByWorkerThread',
       [workerThreadId],
       async () => {
-        const raw = await this.controller
-          .invoke<unknown>(parsed.executorId, 'local-db:orca-workflows:get-by-worker-session', [
-            parsed.sessionId,
-          ])
-          .catch(() => null);
+        const raw = await this.controller.invoke<unknown>(
+          parsed.executorId,
+          'local-db:orca-workflows:get-by-worker-session',
+          [parsed.sessionId],
+        );
         const leadSessionId = readOrcaTeamLeadSessionId(raw);
         return leadSessionId ? makeThreadKey(parsed.executorId, leadSessionId) : null;
       },
