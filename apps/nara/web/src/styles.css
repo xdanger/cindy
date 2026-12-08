@@ -7817,12 +7817,40 @@ a.nara-pr-pop-check:focus-visible {
    The agent's task list above the composer. One quiet row at rest; it opens
    into the full list. */
 .nara-plan-dock {
-  margin-bottom: 6px;
-  border-radius: 12px;
-  border: 1px solid var(--nara-border);
-  background: var(--nara-subtle);
+  position: relative;
+  margin-bottom: 8px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--nara-composer-outline) 55%, transparent);
+  background: var(--nara-background);
   font-size: 0.78125rem;
   overflow: hidden;
+  transition: border-color 0.28s ease;
+  animation: nara-queue-tray-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nara-plan-dock:has(+ .nara-dock:not([hidden])),
+.nara-plan-dock:has(+ .nara-input-queue-strip) {
+  margin-bottom: 0;
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+}
+
+.nara-plan-dock:has(+ .nara-dock:not([hidden])) {
+  margin: 0 16px -1px;
+  padding-bottom: 1px;
+}
+
+.nara-plan-dock:has(+ .nara-input-queue-strip + .nara-dock:not([hidden])) {
+  margin-inline: 16px;
+}
+
+.nara-composer-outer > .nara-plan-dock + .nara-input-queue-strip {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.nara-composer-outer:hover > .nara-plan-dock {
+  border-color: var(--nara-composer-outline);
 }
 
 .nara-plan-head {
@@ -7831,24 +7859,25 @@ a.nara-pr-pop-check:focus-visible {
   gap: 8px;
   width: 100%;
   min-height: 34px;
-  padding: 0 10px;
+  padding: 0 9px;
   border: none;
   background: transparent;
-  color: var(--nara-fg);
+  color: var(--nara-fg-secondary);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s ease;
+  transition: color 0.18s ease;
 }
 
-.nara-plan-head:hover {
-  background: var(--nara-hover);
+.nara-plan-head:hover,
+.nara-plan-head:focus-visible {
+  color: var(--nara-fg);
 }
 
 .nara-plan-head:focus-visible {
   outline: 2px solid var(--nara-ring);
-  outline-offset: -2px;
-  border-radius: 12px;
+  outline-offset: -3px;
+  border-radius: 11px;
 }
 
 .nara-plan-ring {
@@ -7901,7 +7930,12 @@ a.nara-pr-pop-check:focus-visible {
 .nara-plan-chevron {
   flex-shrink: 0;
   color: var(--nara-fg-muted);
-  transition: transform 0.18s ease;
+  transition: transform 0.18s ease, color 0.18s ease;
+}
+
+.nara-plan-head:hover .nara-plan-chevron,
+.nara-plan-head:focus-visible .nara-plan-chevron {
+  color: var(--nara-fg);
 }
 
 .nara-plan-dock.is-expanded .nara-plan-chevron {
@@ -7913,7 +7947,7 @@ a.nara-pr-pop-check:focus-visible {
   flex-direction: column;
   max-height: min(40vh, 264px);
   margin: 0;
-  padding: 0 10px 8px;
+  padding: 0 9px 8px;
   overflow-y: auto;
   list-style: none;
 }
@@ -8018,6 +8052,11 @@ a.nara-pr-pop-check:focus-visible {
   .nara-plan-step-icon.is-running .nara-plan-step-light {
     animation: none;
   }
+  .nara-plan-dock {
+    animation: none;
+  }
+  .nara-plan-dock,
+  .nara-plan-head,
   .nara-plan-ring-fill,
   .nara-plan-chevron {
     transition: none;
