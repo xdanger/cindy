@@ -10,7 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { ArrowRight, X } from 'lucide-react';
-import { localizeAnnouncement, type NaraAnnouncement } from '../announcements';
+import { filterRecentAnnouncements, localizeAnnouncement, type NaraAnnouncement } from '../announcements';
 import { useI18n } from '../i18n';
 import { isImeComposing } from './ComposerPickers';
 
@@ -51,15 +51,16 @@ function CoverImage({ src, className }: { src: string; className?: string }) {
 }
 
 export interface NewsButtonProps {
-  cards: readonly NaraAnnouncement[];
+  announcements: readonly NaraAnnouncement[];
   seenSlugs: ReadonlySet<string>;
   placement: 'rail' | 'drawer';
   onSeen: (slug: string) => void;
   onOpen: (card: NaraAnnouncement) => void;
 }
 
-export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: NewsButtonProps) {
+export function NewsButton({ announcements, seenSlugs, placement, onSeen, onOpen }: NewsButtonProps) {
   const { locale, t } = useI18n();
+  const cards = filterRecentAnnouncements(announcements);
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [activeSlug, setActiveSlug] = useState<string | null>(null);

@@ -527,6 +527,18 @@ button:disabled {
   gap: 6px;
 }
 
+.nara-rail-group:first-child {
+  align-self: stretch;
+  min-height: 0;
+  padding-block: 2px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.nara-rail-group:first-child::-webkit-scrollbar {
+  display: none;
+}
+
 .nara-rail-btn {
   position: relative;
   width: 36px;

@@ -418,7 +418,6 @@ import {
 import {
   ANNOUNCEMENTS_SEEN_KEY,
   fetchAnnouncementsManifest,
-  filterRecentAnnouncements,
   loadSeenAnnouncementSlugs,
   persistSeenAnnouncementSlug,
   type NaraAnnouncement,
@@ -6351,7 +6350,7 @@ export function App() {
     const hasViewStateToLose = () => {
       if (olderPagesLoadedRef.current) return true;
       if (typeof document === 'undefined') return false;
-      if (document.querySelector('.nara-fold-header[aria-expanded="true"], .nara-relay-fold-head[aria-expanded="true"]')) return true;
+      if (document.querySelector('.nara-fold-header[aria-expanded="true"], .nara-relay-fold-head[aria-expanded="true"], .nara-news-panel')) return true;
       const fields = document.querySelectorAll<HTMLInputElement>(
         'input[type="search"], .nara-search-input, .nara-mobile-search-input, .nara-diag-filter-input',
       );
@@ -6416,8 +6415,6 @@ export function App() {
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, []);
-
-  const recentAnnouncements = useMemo(() => filterRecentAnnouncements(allAnnouncements), [allAnnouncements]);
 
   const handleSeenAnnouncement = useCallback((slug: string) => {
     const next = persistSeenAnnouncementSlug(typeof window !== 'undefined' ? window.localStorage : null, slug);
@@ -8440,7 +8437,7 @@ export function App() {
 
   const renderNewsButton = (placement: 'rail' | 'drawer') => (
     <NewsButton
-      cards={recentAnnouncements}
+      announcements={allAnnouncements}
       seenSlugs={seenAnnouncementSlugs}
       placement={placement}
       onSeen={handleSeenAnnouncement}

@@ -22,11 +22,15 @@ import type { NaraAnnouncement } from '../announcements';
 import { I18nProvider } from '../i18n';
 import { NewsButton } from './NewsButton';
 
-function makeCard(slug: string, title: string): NaraAnnouncement {
-  return { slug, publishedAt: '2026-12-08', featured: false, title, summary: `${title} summary` };
+function daysAgo(days: number): string {
+  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
 }
 
-const CARDS = [makeCard('a', 'First'), makeCard('b', 'Second'), makeCard('c', 'Third')];
+function makeCard(slug: string, title: string, publishedAt = daysAgo(0)): NaraAnnouncement {
+  return { slug, publishedAt, featured: false, title, summary: `${title} summary` };
+}
+
+const CARDS = [makeCard('a', 'First', daysAgo(1)), makeCard('b', 'Second', daysAgo(2)), makeCard('c', 'Third', daysAgo(3))];
 
 function Harness({
   cards,
@@ -41,7 +45,7 @@ function Harness({
   return (
     <I18nProvider>
       <NewsButton
-        cards={cards}
+        announcements={cards}
         seenSlugs={seen}
         placement="rail"
         onSeen={(slug) => setSeen((prev) => new Set([...prev, slug]))}
@@ -81,6 +85,11 @@ describe('NewsButton', () => {
 
   it('renders nothing without announcements', () => {
     render([]);
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('leaves out announcements that have aged past the visibility window', () => {
+    render([makeCard('old', 'Old', '2020-01-01')]);
     expect(container.innerHTML).toBe('');
   });
 
