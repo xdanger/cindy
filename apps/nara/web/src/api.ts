@@ -50,6 +50,7 @@ import type {
   RunnerMetaResponse,
   RunnerDirectoryListing,
   RunnerProjectAliasesSnapshot,
+  NaraProjectOrderSnapshot,
   RunnerProjectCatalog,
   RunnerProjectOption,
   SaveRunnerProjectInput,
@@ -271,6 +272,14 @@ export const api = {
 
   removeQueuedInput: (threadId: string, clientId: string): Promise<ThreadInputProjection | null> =>
     runtime.removeQueuedInput(threadId, clientId),
+
+  moveQueuedInput: (
+    threadId: string,
+    clientId: string,
+    anchorId: string,
+    direction: 'up' | 'down',
+  ): Promise<ThreadInputProjection | null> =>
+    runtime.moveQueuedInput(threadId, clientId, anchorId, direction),
 
   mutateUnsentInput: (
     threadId: string,
@@ -513,6 +522,9 @@ export const api = {
 
   getRunnerProjectAliases: (deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> =>
     runtime.getRunnerProjectAliases(deviceId),
+
+  getRunnerProjectOrder: (deviceId: string): Promise<NaraProjectOrderSnapshot | null> =>
+    runtime.getRunnerProjectOrder(deviceId),
 
   getRunnerRemoteCatalogs: (deviceId: string): Promise<RunnerRemoteCatalogsResult> =>
     runtime.getRunnerRemoteCatalogs(deviceId),

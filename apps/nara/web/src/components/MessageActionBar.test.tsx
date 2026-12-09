@@ -23,7 +23,7 @@ vi.hoisted(() => {
 });
 
 import { I18nProvider } from '../i18n';
-import { MessageActionBar } from './MessageActionBar';
+import { MessageActionBar, buildUsageDisplay } from './MessageActionBar';
 import { ForkSessionConfirmModal } from './ThreadActionModals';
 
 describe('MessageActionBar and ForkSessionConfirmModal', () => {
@@ -155,5 +155,18 @@ describe('MessageActionBar and ForkSessionConfirmModal', () => {
     });
     expect(onConfirm).toHaveBeenCalledTimes(2);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds the finished turn speed to the usage tooltip', () => {
+    const t = (key: string, params?: Record<string, string | number>) =>
+      key === 'thread.liveRate.rate' ? `${params?.rate} tok/s` : key.split('.').pop()!;
+    const details = { totalTokens: 1_000, outputTokens: 600, durationMs: 15_000 };
+    const display = buildUsageDisplay({ totalTokens: 1_000, outputTokens: 600, rawDetails: details }, t as never);
+    expect(display?.tooltip.split('\n')).toContain('speed: 40 tok/s');
+    const merged = buildUsageDisplay(
+      { totalTokens: 2_000, outputTokens: 600, aggregated: true, rawDetails: details },
+      t as never,
+    );
+    expect(merged?.tooltip).not.toContain('tok/s');
   });
 });

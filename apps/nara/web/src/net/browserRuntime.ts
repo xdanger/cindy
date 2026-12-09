@@ -43,7 +43,9 @@ import {
   isAutoSentQueueItem,
   isOrcaQueueItem,
   isRemoteExecBackgroundWakeupClientId,
+  hasBlockingQueueInteractionLock,
   isSyntheticTriggerText,
+  mapVisibleQueueTargetIndex,
   normalizeTaskTags,
   patchSessionWithDeleteTarget,
   prStatusKey,
@@ -261,6 +263,7 @@ import type {
   RunnerDevice,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
+  NaraProjectOrderSnapshot,
   RunnerDirectoryListing,
   RunnerProjectCatalog,
   RunnerProjectOption,
@@ -343,6 +346,7 @@ export type NaraRuntimeEvent =
       };
     }
   | { type: 'thread-live-state'; data: ThreadLiveSnapshot }
+  | { type: 'thread-live-generation-cleared'; data: { threadIds: string[] } }
   | { type: 'threads-changed'; data: { reason: string; threadId?: string } }
   | { type: 'orca-workers-changed'; data: { executorId: string; leadSessionId: string; leadThreadId: string } }
   | { type: 'schedules-changed'; data: { reason: string; executorId?: string; scheduleId?: string } }
@@ -401,6 +405,7 @@ const LIST_SCHEDULES_RPC_TIMEOUT_MS =
 // Also covers sequential Buddy session hydration (`local-db:sessions:get-many`) after `sessions:list`.
 const LIST_THREADS_RPC_TIMEOUT_MS = LIST_SCHEDULES_RPC_TIMEOUT_MS + RUNNER_INVOKE_BUDGET_MS;
 const RUNNER_INVOKE_RPC_TIMEOUT_MS = 30_000 + RUNNER_INVOKE_BUDGET_MS + 5_000;
+const QUEUE_MOVE_RPC_TIMEOUT_MS = 30_000 + RUNNER_INVOKE_BUDGET_MS * 3 + 5_000;
 // Cold enrollment (with 401 refresh + rotation retry) + 10s directory + 10s Agent-Net PATCH + 18s Device-Link PATCH + slack.
 const RENAME_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 5_000;
 // Enrollment, the signed directory read, then the Device Link and Agent-Net deletes run in sequence.
@@ -761,10 +766,61 @@ function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedInputIte
         ...(synthetic ? { synthetic: true } : {}),
         ...(nonEditable && !synthetic ? { nonEditable: true } : {}),
         ...(nonSteerable && !synthetic ? { nonSteerable: true } : {}),
+        ...(item.held === true ? { held: true } : {}),
       };
     })
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
     .filter((entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId));
+}
+
+export type QueuedInputMoveDirection = 'up' | 'down';
+
+export const QUEUE_MOVE_UNSUPPORTED_ERROR_CODE = 'QUEUE_MOVE_UNSUPPORTED';
+
+function readQueueMoveView(rawProjection: unknown) {
+  const rec =
+    rawProjection && typeof rawProjection === 'object' && !Array.isArray(rawProjection)
+      ? (rawProjection as Record<string, unknown>)
+      : null;
+  const rawQueue: unknown[] = Array.isArray(rec?.pendingQueue) ? rec.pendingQueue : [];
+  const full = rawQueue.map((entry) => {
+    const id = entry && typeof entry === 'object' ? (entry as { clientId?: unknown }).clientId : null;
+    return { clientId: typeof id === 'string' ? id.trim() : '' };
+  });
+  const visible = normalizeQueuedInputItems(rawQueue);
+  const locked = new Set(
+    [rec?.steeringQueueClientIds, rec?.queueEditLocks].flatMap((ids) =>
+      Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [],
+    ),
+  );
+  const blocked = hasBlockingQueueInteractionLock(
+    Array.isArray(rec?.queueInteractionLocks)
+      ? rec.queueInteractionLocks.filter((id): id is string => typeof id === 'string')
+      : null,
+  );
+  return { full, visible, locked, blocked, stop: visible.findIndex((item) => item.held) };
+}
+
+function movableQueueIndex(view: ReturnType<typeof readQueueMoveView>, clientId: string): number {
+  const index = view.visible.findIndex((item) => item.clientId === clientId);
+  if (index < 0 || view.blocked || view.visible[index]?.synthetic || view.locked.has(clientId)) return -1;
+  return view.stop >= 0 && index >= view.stop ? -1 : index;
+}
+
+export function resolveQueuedInputMoveTarget(
+  rawProjection: unknown,
+  clientId: string,
+  anchorId: string,
+  direction: QueuedInputMoveDirection,
+): number | null {
+  const view = readQueueMoveView(rawProjection);
+  const from = movableQueueIndex(view, clientId);
+  const anchor = view.visible.findIndex((item) => item.clientId === anchorId);
+  if (from < 0 || anchor < 0) return null;
+  if (from === (direction === 'up' ? anchor - 1 : anchor + 1)) return null;
+  const target = direction === 'up' ? anchor : anchor + 1;
+  if (view.stop >= 0 && target > view.stop) return null;
+  return mapVisibleQueueTargetIndex(view.full, view.visible, target);
 }
 
 function normalizeUnsentInputs(raw: unknown): UnsentQueuedInput[] {
@@ -1341,6 +1397,7 @@ export class BrowserNaraRuntime {
           this.confirmedThreadSubscriptions.delete(threadId);
           this.validatedOlderAnchors.delete(threadId);
           this.pendingOfflineRevalidations.delete(threadId);
+          this.dropLiveGeneration(threadId);
           const parsed = parseThreadKey(threadId);
           if (!parsed) continue;
           void this.controller
@@ -1644,6 +1701,7 @@ export class BrowserNaraRuntime {
           if (!connectable || becameConnectable) this.invalidateUsageProviderList(snap.deviceId);
           if (!connectable) {
             this.clearValidatedAnchorsForDevice(snap.deviceId);
+            this.dropLiveGenerations(snap.deviceId);
           } else if (becameConnectable) {
             this.flushPendingOfflineRevalidationsForDevice(snap.deviceId);
           }
@@ -1669,6 +1727,7 @@ export class BrowserNaraRuntime {
           this.deviceConfigs.handleLinkClosed(closedDeviceId);
           this.invalidateUsageProviderList(closedDeviceId);
           this.clearValidatedAnchorsForDevice(closedDeviceId);
+          this.dropLiveGenerations(closedDeviceId);
           this.cachedRunners = this.cachedRunners.map((r) =>
             r.deviceId === closedDeviceId ? { ...r, linked: false, rttMs: null } : r,
           );
@@ -1677,6 +1736,7 @@ export class BrowserNaraRuntime {
         const nextStatus = (ev.data as { status?: string }).status;
         if (nextStatus !== 'online') {
           this.confirmedThreadSubscriptions.clear();
+          this.dropLiveGenerations();
           if (this.cachedRunners.some((r) => r.rttMs !== null)) {
             this.cachedRunners = this.cachedRunners.map((r) =>
               r.rttMs !== null ? { ...r, rttMs: null } : r,
@@ -3034,6 +3094,8 @@ export class BrowserNaraRuntime {
       }
     } else if (ev.type === 'thread-live-state') {
       this.liveThreads.applySnapshot(ev.data);
+    } else if (ev.type === 'thread-live-generation-cleared') {
+      for (const threadId of ev.data.threadIds) this.liveThreads.dropGeneration(threadId);
     } else if (ev.type === 'pending-creations') {
       if (ev.data.senderTabId === this.tabLeader.tabId) {
         // Ignore echoed broadcasts of our own pending-creation updates so local `File` handles stay intact.
@@ -3510,6 +3572,7 @@ export class BrowserNaraRuntime {
           this.confirmedThreadSubscriptions.delete(threadId);
           this.validatedOlderAnchors.delete(threadId);
           this.pendingOfflineRevalidations.delete(threadId);
+          this.dropLiveGeneration(threadId);
           const parsed = parseThreadKey(threadId);
           if (parsed) {
             await this.controller
@@ -3573,6 +3636,13 @@ export class BrowserNaraRuntime {
         return this.cancelThreadAutoContinue(args[0] as string);
       case 'removeQueuedInput':
         return this.removeQueuedInput(args[0] as string, args[1] as string);
+      case 'moveQueuedInput':
+        return this.moveQueuedInput(
+          args[0] as string,
+          args[1] as string,
+          args[2] as string,
+          args[3] as QueuedInputMoveDirection,
+        );
       case 'mutateUnsentInput':
         return this.mutateUnsentInput(args[0] as string, args[1] as UnsentInputMutation);
       case 'withdrawQueuedInput':
@@ -3796,6 +3866,8 @@ export class BrowserNaraRuntime {
         return this.createRunnerDirectory(args[0] as string, args[1] as string);
       case 'getRunnerProjectIconImage':
         return this.getRunnerProjectIconImage(args[0] as string, args[1] as string);
+      case 'getRunnerProjectOrder':
+        return this.getRunnerProjectOrder(args[0] as string);
       case 'getRunnerRemoteCatalogs':
         return this.getRunnerRemoteCatalogs(args[0] as string);
       case 'listSlashCommands':
@@ -4283,9 +4355,11 @@ export class BrowserNaraRuntime {
         }
         if (entry.meta && !entry.meta.agentsLoadError) {
           const { projectAliases: _legacyMetaAliases, ...baseMeta } = entry.meta;
-          const hydratedMeta: RunnerMetaResponse = persistedAliases
-            ? { ...baseMeta, projectAliases: persistedAliases }
-            : baseMeta;
+          const hydratedMeta: RunnerMetaResponse = {
+            ...baseMeta,
+            ...(persistedAliases ? { projectAliases: persistedAliases } : {}),
+            ...(entry.projectOrder ? { projectOrder: entry.projectOrder } : {}),
+          };
           this.lastPersistedRunnerMetaFp.set(
             `${scope}::${entry.deviceId}::modal`,
             JSON.stringify({
@@ -4318,6 +4392,13 @@ export class BrowserNaraRuntime {
             live: false,
           });
           hydratedAny = true;
+        }
+        if (entry.projectOrder) {
+          this.lastPersistedRunnerMetaFp.set(
+            `${scope}::${entry.deviceId}::projectOrder`,
+            JSON.stringify(entry.projectOrder),
+          );
+          this.deviceConfigs.seedProjectOrder(entry.deviceId, entry.projectOrder);
         }
       }
 
@@ -4810,6 +4891,17 @@ export class BrowserNaraRuntime {
       event.type !== 'cache-hydrated'
     ) {
       this.tabHub.broadcastEvent(event);
+    }
+  }
+
+  private dropLiveGenerations(deviceId?: string): void {
+    const threadIds = this.liveThreads.dropGenerations(deviceId);
+    if (threadIds.length > 0) this.emit({ type: 'thread-live-generation-cleared', data: { threadIds } });
+  }
+
+  private dropLiveGeneration(threadId: string): void {
+    if (this.liveThreads.dropGeneration(threadId)) {
+      this.emit({ type: 'thread-live-generation-cleared', data: { threadIds: [threadId] } });
     }
   }
 
@@ -6020,6 +6112,15 @@ export class BrowserNaraRuntime {
     return this.aggregator.peekRunnerProjectAliases(deviceId);
   }
 
+  async getRunnerProjectOrder(deviceId: string): Promise<NaraProjectOrderSnapshot | null> {
+    return this.runOrProxy(
+      'getRunnerProjectOrder',
+      [deviceId],
+      () => this.deviceConfigs.readProjectOrder(deviceId),
+      { retryOnFailover: true },
+    );
+  }
+
   async getRunnerProjectAliases(deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> {
     return this.runOrProxy(
       'getRunnerProjectAliases',
@@ -6040,11 +6141,14 @@ export class BrowserNaraRuntime {
     if (persistedAliases) {
       this.deviceConfigs.seedProjectAliases(deviceId, persistedAliases, { live: false });
     }
+    if (entry?.projectOrder) this.deviceConfigs.seedProjectOrder(deviceId, entry.projectOrder);
     if (entry?.meta && !entry.meta.agentsLoadError) {
       const { projectAliases: _legacyMetaAliases, ...baseMeta } = entry.meta;
-      const hydratedMeta: RunnerMetaResponse = persistedAliases
-        ? { ...baseMeta, projectAliases: persistedAliases }
-        : baseMeta;
+      const hydratedMeta: RunnerMetaResponse = {
+        ...baseMeta,
+        ...(persistedAliases ? { projectAliases: persistedAliases } : {}),
+        ...(entry.projectOrder ? { projectOrder: entry.projectOrder } : {}),
+      };
       // Backfill only unconfirmed domains so an early live workdir read never blocks
       // hydrating previously cached providers, favorites, plugins, or remote catalogs.
       this.deviceConfigs.hydrateFromCache(deviceId, hydratedMeta);
@@ -7830,6 +7934,7 @@ export class BrowserNaraRuntime {
     this.confirmedThreadSubscriptions.delete(threadId);
     this.validatedOlderAnchors.delete(threadId);
     this.pendingOfflineRevalidations.delete(threadId);
+    this.dropLiveGeneration(threadId);
     const parsed = parseThreadKey(threadId);
     if (!parsed) return;
     await this.controller
@@ -8002,6 +8107,7 @@ export class BrowserNaraRuntime {
       this.confirmedThreadSubscriptions.delete(removedId);
       this.validatedOlderAnchors.delete(removedId);
       this.pendingOfflineRevalidations.delete(removedId);
+      this.dropLiveGeneration(removedId);
       const prevParsed = parseThreadKey(removedId);
       if (prevParsed) {
         await this.controller
@@ -8844,6 +8950,51 @@ export class BrowserNaraRuntime {
       }
       return projection;
     });
+  }
+
+  async moveQueuedInput(
+    threadId: string,
+    clientId: string,
+    anchorId: string,
+    direction: QueuedInputMoveDirection,
+  ): Promise<ThreadInputProjection | null> {
+    return this.runOrProxy('moveQueuedInput', [threadId, clientId, anchorId, direction], async () => {
+      const parsed = parseThreadKey(threadId);
+      if (!parsed) throw new Error('Invalid thread id');
+      const startScopeGen = this.scopeGeneration;
+      const current = await this.controller.invoke<unknown>(
+        parsed.executorId,
+        'maker:input:get-projection',
+        [parsed.sessionId],
+      );
+      if (this.scopeGeneration !== startScopeGen) return null;
+      const order = (raw: unknown) =>
+        readQueueMoveView(raw)
+          .full.map((item) => item.clientId)
+          .join('\u0000');
+      let raw = current;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const targetIndex = resolveQueuedInputMoveTarget(raw, clientId, anchorId, direction);
+        if (targetIndex === null) break;
+        const before = order(raw);
+        raw = await this.controller
+          .invoke<unknown>(parsed.executorId, 'maker:input:move', [parsed.sessionId, clientId, targetIndex])
+          .catch((err: unknown) => {
+            if (!deviceLacksChannel(err)) throw err;
+            throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
+              code: QUEUE_MOVE_UNSUPPORTED_ERROR_CODE,
+            });
+          });
+        if (this.scopeGeneration !== startScopeGen) return null;
+        if (order(raw) === before) break;
+      }
+      const projection = normalizeInputProjection(raw);
+      if (projection) {
+        const snap = this.liveThreads.applyInputProjection(threadId, projection);
+        if (snap) this.emit({ type: 'thread-live-state', data: snap });
+      }
+      return projection;
+    }, { timeoutMs: QUEUE_MOVE_RPC_TIMEOUT_MS });
   }
 
   async mutateUnsentInput(
@@ -9856,6 +10007,7 @@ export class BrowserNaraRuntime {
         workingDir: patched?.workingDir ?? nextWorkingDir,
         projectDir: patched?.projectDir ?? nextProjectDir,
         projectName: patched?.projectName ?? null,
+        projectIcon: patched?.projectIcon ?? null,
         workspaceKind: patched?.workspaceKind ?? nextWorkspaceKind,
       };
     });
@@ -10871,7 +11023,7 @@ export class BrowserNaraRuntime {
     this.purgeRunnerThreadCaches(id, startScope);
     this.aggregator.removeRunner(id);
     if (startScope) {
-      for (const suffix of ['projectAliases', 'agg', 'modal']) {
+      for (const suffix of ['projectAliases', 'projectOrder', 'agg', 'modal']) {
         this.lastPersistedRunnerMetaFp.delete(`${startScope}::${id}::${suffix}`);
       }
       void this.localCache.deleteRunnerMeta(startScope, id);
@@ -10925,6 +11077,10 @@ export class BrowserNaraRuntime {
     const writeAliases = !preserve.projectAliases && persistedAliases !== undefined;
     const aliasFpKey = `${startScope}::${deviceId}::projectAliases`;
     const nextAliasFp = writeAliases ? JSON.stringify(persistedAliases) : null;
+    const orderFpKey = `${startScope}::${deviceId}::projectOrder`;
+    const confirmedOrder = this.deviceConfigs.peekConfirmedProjectOrder(deviceId);
+    const nextOrderFp = confirmedOrder ? JSON.stringify(confirmedOrder) : null;
+    const writeOrder = nextOrderFp !== null && this.lastPersistedRunnerMetaFp.get(orderFpKey) !== nextOrderFp;
     const allOtherMetaUnconfirmed =
       preserve.workdirs &&
       preserve.agents &&
@@ -10933,12 +11089,19 @@ export class BrowserNaraRuntime {
       preserve.pluginEngines &&
       preserve.remoteCatalogs;
     if (allOtherMetaUnconfirmed && writeAliases && nextAliasFp !== null) {
-      if (this.lastPersistedRunnerMetaFp.get(aliasFpKey) !== nextAliasFp) {
+      const aliasChanged = this.lastPersistedRunnerMetaFp.get(aliasFpKey) !== nextAliasFp;
+      if (aliasChanged || writeOrder) {
+        if (writeOrder && nextOrderFp !== null) this.lastPersistedRunnerMetaFp.set(orderFpKey, nextOrderFp);
         void this.localCache
-          .putRunnerMeta(startScope, deviceId, { projectAliases: persistedAliases })
+          .putRunnerMeta(startScope, deviceId, {
+            projectAliases: persistedAliases,
+            ...(writeOrder && confirmedOrder ? { projectOrder: confirmedOrder } : {}),
+          })
           .then((ok) => {
             if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
               this.lastPersistedRunnerMetaFp.set(aliasFpKey, nextAliasFp);
+            } else if (!ok && this.lastPersistedRunnerMetaFp.get(orderFpKey) === nextOrderFp) {
+              this.lastPersistedRunnerMetaFp.delete(orderFpKey);
             }
           });
       }
@@ -10957,7 +11120,8 @@ export class BrowserNaraRuntime {
     const modalMetaChanged = this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp;
     const aliasChanged =
       nextAliasFp !== null && this.lastPersistedRunnerMetaFp.get(aliasFpKey) !== nextAliasFp;
-    if (modalMetaChanged || aliasChanged) {
+    if (modalMetaChanged || aliasChanged || writeOrder) {
+      if (writeOrder && nextOrderFp !== null) this.lastPersistedRunnerMetaFp.set(orderFpKey, nextOrderFp);
       void this.localCache
         .putRunnerMeta(startScope, deviceId, {
           meta: metaWithoutAliases,
@@ -10968,6 +11132,7 @@ export class BrowserNaraRuntime {
           preserveMetaPluginEngines: preserve.pluginEngines,
           preserveMetaRemoteCatalogs: preserve.remoteCatalogs,
           ...(writeAliases ? { projectAliases: persistedAliases } : {}),
+          ...(writeOrder && confirmedOrder ? { projectOrder: confirmedOrder } : {}),
         })
         .then((ok) => {
           if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
@@ -10975,6 +11140,8 @@ export class BrowserNaraRuntime {
             if (nextAliasFp !== null) {
               this.lastPersistedRunnerMetaFp.set(aliasFpKey, nextAliasFp);
             }
+          } else if (!ok && writeOrder && this.lastPersistedRunnerMetaFp.get(orderFpKey) === nextOrderFp) {
+            this.lastPersistedRunnerMetaFp.delete(orderFpKey);
           }
         });
     }

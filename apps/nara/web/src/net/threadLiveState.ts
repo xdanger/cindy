@@ -27,6 +27,7 @@ import {
   type ModelRetryProgress,
 } from '../modelRetry';
 import { readNetworkRecoveryWait, readUsageLimitWait } from '../autoContinueWait';
+import { applyLiveGenerationStatus, type LiveGeneration } from '../liveGeneration';
 import type {
   InteractionRequest,
   PendingInteractionEntry,
@@ -42,6 +43,7 @@ export interface ThreadLiveSnapshot {
   pendingInteractions: PendingInteractionEntry[];
   inputProjection: ThreadInputProjection | null;
   modelRetry?: ModelRetryProgress | null;
+  generation?: LiveGeneration | null;
   turnSettled?: boolean;
   updatedAt: number;
 }
@@ -83,6 +85,7 @@ function cloneSnapshot(entry: ThreadLiveSnapshot): ThreadLiveSnapshot {
     pendingInteractions: entry.pendingInteractions.map((p) => ({ ...p })),
     inputProjection: entry.inputProjection ? cloneProjection(entry.inputProjection) : null,
     modelRetry: entry.modelRetry ? { ...entry.modelRetry } : null,
+    ...(entry.generation ? { generation: entry.generation } : {}),
     ...(entry.turnSettled ? { turnSettled: true } : {}),
     updatedAt: entry.updatedAt,
   };
@@ -187,6 +190,7 @@ export class ThreadLiveStateStore {
     entry.inTurn = false;
     entry.streaming = cloneStreaming(EMPTY_STREAMING);
     entry.modelRetry = null;
+    entry.generation = null;
     entry.turnSettled = true;
     if (entry.inputProjection?.turnInProgress) {
       entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
@@ -275,6 +279,24 @@ export class ThreadLiveStateStore {
     this.pruneIfNeeded();
   }
 
+  dropGenerations(deviceId?: string): string[] {
+    const dropped: string[] = [];
+    for (const entry of this.entries.values()) {
+      if (!entry.generation) continue;
+      if (deviceId !== undefined && !entry.threadId.startsWith(`${deviceId}::`)) continue;
+      entry.generation = null;
+      dropped.push(entry.threadId);
+    }
+    return dropped;
+  }
+
+  dropGeneration(threadId: string): boolean {
+    const entry = this.entries.get(threadId);
+    if (!entry?.generation) return false;
+    entry.generation = null;
+    return true;
+  }
+
   clear(): void {
     this.entries.clear();
     this.eventSeqs.clear();
@@ -296,7 +318,10 @@ export class ThreadLiveStateStore {
       opts?.startedAtSeq !== undefined && this.getEventSeq(threadId) > opts.startedAtSeq;
     const nextInTurn = hasNewerLiveEvents ? entry.inTurn : Boolean(data.inTurn);
     entry.inTurn = nextInTurn;
-    if (!nextInTurn) entry.modelRetry = null;
+    if (!nextInTurn) {
+      entry.modelRetry = null;
+      entry.generation = null;
+    }
     if (!hasNewerLiveEvents) {
       entry.pendingInteractions = Array.isArray(data.pendingInteractions)
         ? data.pendingInteractions.map((p) => ({ ...p }))
@@ -314,6 +339,7 @@ export class ThreadLiveStateStore {
     if (projection.turnInProgress === false) {
       entry.inTurn = false;
       entry.modelRetry = null;
+      entry.generation = null;
       entry.turnSettled = true;
     }
     this.bumpEventSeq(threadId);
@@ -481,6 +507,7 @@ export class ThreadLiveStateStore {
       } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
         if (ev.data.isRunning) {
           if (isBackgroundMakerEvent(ev)) return null;
+          entry.generation = applyLiveGenerationStatus(entry.inTurn ? (entry.generation ?? null) : null, ev.data);
           entry.inTurn = true;
         } else if (settlesMakerTurn(ev)) {
           this.markSettled(entry);
@@ -509,6 +536,7 @@ export class ThreadLiveStateStore {
 
     if (channel === SESSION_SYNC_CHANNEL) {
       const entry = this.getOrCreate(threadId);
+      if (payload.resyncRequired === true) entry.generation = null;
       const ev =
         payload.event && typeof payload.event === 'object'
           ? (payload.event as { type?: string; data?: Record<string, unknown> })
@@ -532,7 +560,10 @@ export class ThreadLiveStateStore {
           isModelRetryRecoveryOutput(ev) &&
           ((Boolean(before.persistId) && persistId !== null && persistId !== before.persistId) ||
             entry.streaming.text !== before.text);
-        if (!stillRunning) entry.turnSettled = true;
+        if (!stillRunning) {
+          entry.turnSettled = true;
+          entry.generation = null;
+        }
         if (!stillRunning || showsNewOutput) entry.modelRetry = null;
         if (!stillRunning && entry.inputProjection?.turnInProgress) {
           entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
@@ -603,6 +634,7 @@ export class ThreadLiveStateStore {
       entry.inTurn = running;
       if (!running) {
         entry.modelRetry = null;
+        entry.generation = null;
         entry.turnSettled = true;
       }
       if (!running && entry.inputProjection?.turnInProgress) {

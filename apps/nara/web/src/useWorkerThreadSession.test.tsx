@@ -121,4 +121,51 @@ describe('useWorkerThreadSession send', () => {
     expect(latest.current!.inputProjection?.queueInteractionLocks).toEqual(['execution-pause']);
     expect(latest.current!.awaitingTurnStart).toBe(false);
   });
+
+  it('follows the worker live token reading and drops it when the turn ends', () => {
+    act(() => root.render(<Harness />));
+    const push = (inTurn: boolean, generation: unknown) =>
+      act(() => {
+        for (const listener of listeners) {
+          listener({
+            type: 'thread-live-state',
+            data: {
+              threadId: workerThread.id,
+              streaming: { active: false, text: '', thinking: '', tools: [], persistId: null },
+              inTurn,
+              pendingInteractions: [],
+              inputProjection: null,
+              ...(generation ? { generation } : {}),
+              updatedAt: 3_000,
+            },
+          } as NaraRuntimeEvent);
+        }
+      });
+    const generation = {
+      startedAt: 1_000,
+      receivedAt: 2_000,
+      tokenUsage: 900,
+      outputTokens: 120,
+      generationDurationMs: 3_000,
+      generationReliable: true,
+    };
+    push(true, generation);
+    expect(latest.current!.liveGeneration).toEqual(generation);
+    act(() => {
+      for (const listener of listeners) {
+        listener({ type: 'thread-live-generation-cleared', data: { threadIds: ['dev-1::other'] } });
+      }
+    });
+    expect(latest.current!.liveGeneration).toEqual(generation);
+    act(() => {
+      for (const listener of listeners) {
+        listener({ type: 'thread-live-generation-cleared', data: { threadIds: [workerThread.id] } });
+      }
+    });
+    expect(latest.current!.liveGeneration).toBeNull();
+    expect(latest.current!.inTurn).toBe(true);
+    push(true, generation);
+    push(false, null);
+    expect(latest.current!.liveGeneration).toBeNull();
+  });
 });

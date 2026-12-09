@@ -1,3 +1,5 @@
+import { validProjectIcon } from '@cindy/maker-shared/project-alias-sync';
+
 /**
  * Project display-name resolution aligned with Cindy Desktop (`projectGrouping.ts`
  * and `packages/maker-shared/src/projectAliasSync.ts`).
@@ -110,6 +112,13 @@ export function projectComparisonKey(rawKey: string, platform: string): string |
 export interface ParsedHostProjectAliases {
   platform: string;
   aliases: Map<string, string>;
+  icons: Map<string, string>;
+}
+
+function addProjectIcon(icons: Map<string, string>, rawKey: unknown, icon: unknown, platform: string): void {
+  if (typeof rawKey !== 'string' || !validProjectIcon(icon)) return;
+  const comparison = projectComparisonKey(rawKey, platform);
+  if (comparison && !icons.has(comparison)) icons.set(comparison, icon);
 }
 
 export function parseHostProjectAliases(
@@ -118,6 +127,7 @@ export function parseHostProjectAliases(
 ): ParsedHostProjectAliases {
   let platform = fallbackPlatform || 'darwin';
   let rows: unknown[] = [];
+  let rawIcons: unknown = null;
 
   if (Array.isArray(raw)) {
     rows = raw;
@@ -129,6 +139,7 @@ export function parseHostProjectAliases(
     if (Array.isArray(obj.aliases)) {
       rows = obj.aliases;
     }
+    if (obj.settingsSupported === true) rawIcons = obj.icons;
   }
 
   const aliases = new Map<string, string>();
@@ -143,12 +154,20 @@ export function parseHostProjectAliases(
       aliases.set(comparison, trimmed);
     }
   }
-  return { platform, aliases };
+  const icons = new Map<string, string>();
+  if (rawIcons && typeof rawIcons === 'object' && !Array.isArray(rawIcons)) {
+    for (const [key, icon] of Object.entries(rawIcons)) addProjectIcon(icons, key, icon, platform);
+  }
+  return { platform, aliases, icons };
 }
 
 export function toProjectAliasMap(
   snapshot:
-    | { platform?: string; aliases?: ReadonlyArray<readonly [string, string]> }
+    | {
+        platform?: string;
+        aliases?: ReadonlyArray<readonly [string, string]>;
+        icons?: ReadonlyArray<readonly [string, string]>;
+      }
     | null
     | undefined,
   fallbackPlatform = 'darwin',
@@ -166,7 +185,11 @@ export function toProjectAliasMap(
       aliases.set(comparison, trimmed);
     }
   }
-  return { platform, aliases };
+  const icons = new Map<string, string>();
+  for (const entry of snapshot?.icons ?? []) {
+    if (Array.isArray(entry)) addProjectIcon(icons, entry[0], entry[1], platform);
+  }
+  return { platform, aliases, icons };
 }
 
 export function resolveWorkdirDisplayName(
