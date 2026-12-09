@@ -67,6 +67,7 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const swipeStartRef = useRef<{ id: number; x: number; y: number } | null>(null);
+  const suppressClickRef = useRef(false);
 
   const unseenCount = cards.reduce((n, card) => (seenSlugs.has(card.slug) ? n : n + 1), 0);
   const foundIndex = cards.findIndex((card) => card.slug === activeSlug);
@@ -112,9 +113,10 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || isImeComposing(e)) return;
+      if (!wrapRef.current?.contains(document.activeElement)) return;
       e.preventDefault();
       e.stopPropagation();
-      close(panelRef.current?.contains(document.activeElement) ?? false);
+      close(true);
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown, true);
@@ -137,6 +139,7 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
   };
 
   const handleSwipeStart = (e: ReactPointerEvent<HTMLElement>) => {
+    suppressClickRef.current = false;
     if (e.pointerType === 'mouse' || cards.length < 2) return;
     swipeStartRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
   };
@@ -148,6 +151,7 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
     if (Math.abs(dx) < SWIPE_THRESHOLD_PX || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+    suppressClickRef.current = true;
     showIndex(activeIndex + (dx < 0 ? 1 : -1), dx < 0 ? 'next' : 'prev');
   };
 
@@ -156,7 +160,13 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
   const localized = activeCard ? localizeAnnouncement(activeCard, locale) : null;
 
   return (
-    <div ref={wrapRef} className={`nara-news is-${placement}`}>
+    <div
+      ref={wrapRef}
+      className={`nara-news is-${placement}`}
+      onBlur={(e) => {
+        if (visible && e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) close(false);
+      }}
+    >
       <button
         ref={buttonRef}
         type="button"
@@ -204,6 +214,12 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
             onPointerCancel={() => {
               swipeStartRef.current = null;
             }}
+            onClickCapture={(e) => {
+              if (!suppressClickRef.current) return;
+              suppressClickRef.current = false;
+              e.preventDefault();
+              e.stopPropagation();
+            }}
           >
             <div key={activeCard.slug} className="nara-news-card-content" data-direction={direction ?? undefined}>
               {activeCard.imageUrl && <CoverImage src={activeCard.imageUrl} className="nara-news-card-cover" />}
@@ -226,7 +242,7 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
                 className="nara-news-read"
                 data-testid="nara-news-read"
                 onClick={() => {
-                  close(false);
+                  close(true);
                   onOpen(activeCard);
                 }}
               >

@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// Basis: release announcements used to sit expanded at the bottom of the sidebar and take room from the task list. They now stay behind a News button and open as a card deck on demand.
-// Coverage gap: announcements.test.ts covers ordering and storage helpers only; nothing mounted the button, the deck, or the unseen marker.
-// Minimal failing input: three recent announcements with the first one already seen. The button must start collapsed with an unseen dot, open on the second card, and mark each card it shows as seen.
-// Tier: unit
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -153,5 +149,24 @@ describe('NewsButton', () => {
 
     expect(onOpen).toHaveBeenCalledWith(CARDS[1]);
     expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(button());
+  });
+
+  it('folds away when focus moves to another surface and leaves its Escape alone', () => {
+    const outside = document.createElement('input');
+    document.body.appendChild(outside);
+    const onOutsideEscape = vi.fn();
+    outside.addEventListener('keydown', onOutsideEscape);
+    render(CARDS);
+    click(button());
+
+    act(() => outside.focus());
+    expect(panel()).toBeNull();
+
+    act(() => {
+      outside.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(onOutsideEscape).toHaveBeenCalledTimes(1);
+    outside.remove();
   });
 });

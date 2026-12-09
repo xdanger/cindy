@@ -15689,7 +15689,6 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
 }
 
 
-/* ─── Version Update Notice & What's New ──────────────────────────────────── */
 :root {
   --nara-news-eyebrow: color-mix(in srgb, var(--nara-fg) 35%, #a96522e6);
   --nara-news-accent: #d4882f;
@@ -15932,7 +15931,6 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   }
 }
 
-/* Sidebar Notice Slot (Mobile Update Bar) */
 .nara-sidebar-notice-slot {
   flex-shrink: 0;
   display: flex;
@@ -15941,7 +15939,6 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   padding: 6px 8px 4px;
 }
 
-/* What's New Button */
 .nara-news {
   position: relative;
   display: inline-flex;
@@ -16023,7 +16020,6 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   transition-delay: 0.06s;
 }
 
-/* What's New Card Deck */
 .nara-mobile-drawer-head {
   position: relative;
 }
@@ -16090,7 +16086,10 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
 .nara-news-card {
   position: relative;
   z-index: 3;
-  overflow: hidden;
+  max-height: calc(var(--nara-shell-height, 100dvh) - 112px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   box-shadow: var(--nara-shadow-popover);
   touch-action: pan-y;
 }
@@ -18000,7 +17999,7 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   .nara-sparkle-plus,
   .nara-sparkle-dot,
   .nara-news-panel,
-  .nara-news-card-content,
+  .nara-news-card-content[data-direction],
   .nara-overlay-panel,
   .nara-announcement-modal {
     animation: none;
