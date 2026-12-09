@@ -13,6 +13,7 @@ import { prNumberLabel, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
 import { useI18n } from '../i18n';
 import { prCardTitle, resolvePrHeadline, type ThreadPrEntry } from '../prStatus';
 import { resolveHorizontalScrollEdges } from '../responsive';
+import { edgeOrbitLapFractionNearest, startEdgeOrbitAt } from './prEdgeLight';
 import { PrHoverCard, usePrHoverCard } from './PrHoverCard';
 import {
   ChecksMeter,
@@ -58,11 +59,14 @@ function usePointerFollowingEdgeLight(hoverProps: HTMLAttributes<HTMLElement>): 
       if (event.pointerType !== 'mouse' || reducedMotion()) return;
       const el = event.currentTarget;
       const rect = el.getBoundingClientRect();
-      el.style.setProperty('--nara-pr-light-x', `${Math.round(event.clientX - rect.left)}px`);
-      el.style.setProperty('--nara-pr-light-y', `${Math.round(event.clientY - rect.top)}px`);
+      const pointerX = event.clientX - rect.left;
+      const pointerY = event.clientY - rect.top;
+      el.style.setProperty('--nara-pr-light-x', `${Math.round(pointerX)}px`);
+      el.style.setProperty('--nara-pr-light-y', `${Math.round(pointerY)}px`);
       el.dataset.light = 'follow';
       window.clearTimeout(restTimer.current);
       restTimer.current = window.setTimeout(() => {
+        startEdgeOrbitAt(el, edgeOrbitLapFractionNearest(pointerX, pointerY, rect.width, rect.height));
         delete el.dataset.light;
       }, EDGE_LIGHT_RESUMES_ORBIT_AFTER_POINTER_REST_MS);
     },
