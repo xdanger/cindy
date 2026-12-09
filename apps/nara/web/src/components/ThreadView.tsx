@@ -5873,6 +5873,7 @@ export function ThreadView({
                       key={row.key}
                       row={row}
                       expanded={isRelayFoldOpen(row, expandedWorkKeys)}
+                      openWorkKeys={expandedWorkKeys}
                       onToggle={toggleRelayFold}
                       renderRow={renderTimelineRow}
                     />

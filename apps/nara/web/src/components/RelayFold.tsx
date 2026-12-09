@@ -15,11 +15,14 @@ const SHOWN_SENDERS = 3;
 export function RelayFold({
   row,
   expanded,
+  openWorkKeys,
   onToggle,
   renderRow,
 }: {
   row: RelayFoldRow;
   expanded: boolean;
+  /** Work folds the reader opened; an exchange holding one stays in view until it is closed. */
+  openWorkKeys: ReadonlySet<string>;
   onToggle: (row: RelayFoldRow) => void;
   renderRow: (row: TranscriptRow) => ReactNode;
 }) {
@@ -63,8 +66,9 @@ export function RelayFold({
       )}
       {row.rounds.map((round, index) => {
         const tail = index >= folded;
+        const reading = round.some((inner) => inner.kind === 'work' && openWorkKeys.has(inner.key));
         return (
-          <FoldSection key={row.turnKeys[index]} open={expanded || tail} tail={tail}>
+          <FoldSection key={row.turnKeys[index]} open={expanded || tail || reading} tail={tail}>
             <div className="nara-relay-fold-rows">{round.map(renderRow)}</div>
           </FoldSection>
         );
