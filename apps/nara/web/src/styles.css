@@ -539,6 +539,10 @@ button:disabled {
   display: none;
 }
 
+.nara-rail-group:first-child > * {
+  flex-shrink: 0;
+}
+
 .nara-rail-btn {
   position: relative;
   width: 36px;
@@ -16274,6 +16278,22 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   .nara-news-dot {
     height: 32px;
     padding: 0 7px;
+  }
+}
+
+@media (forced-colors: active) {
+  .nara-news-dot::before,
+  .nara-news-unseen-dot {
+    forced-color-adjust: none;
+    background: GrayText;
+  }
+
+  .nara-news-dot[aria-current="true"]::before {
+    background: CanvasText;
+  }
+
+  .nara-news-unseen-dot {
+    background: Highlight;
   }
 }
 

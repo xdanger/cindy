@@ -992,7 +992,7 @@ const ptBR: MessageCatalog = {
   'announcements.ageToday': 'Hoje',
   'announcements.ageOneDay': 'Há 1 dia',
   'announcements.ageDaysAgo': 'Há {count} dias',
-  'announcements.unseenLabel': 'Novidades ({count} não lidas)',
+  'announcements.unseenLabel': 'Novidades ({count} para ler)',
   'announcements.showCard': 'Mostrar “{title}”',
   'announcements.close': 'Fechar',
   'announcements.done': 'Entendi',

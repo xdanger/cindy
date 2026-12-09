@@ -992,7 +992,7 @@ const fr: MessageCatalog = {
   'announcements.ageToday': 'Aujourd’hui',
   'announcements.ageOneDay': 'Il y a 1 jour',
   'announcements.ageDaysAgo': 'Il y a {count} jours',
-  'announcements.unseenLabel': 'Nouveautés ({count} non lues)',
+  'announcements.unseenLabel': 'Nouveautés ({count} à lire)',
   'announcements.showCard': 'Afficher « {title} »',
   'announcements.close': 'Fermer',
   'announcements.done': 'Compris',
