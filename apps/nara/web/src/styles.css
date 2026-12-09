@@ -3278,6 +3278,33 @@ a.nara-thread-row {
   align-items: flex-end;
 }
 
+.nara-pending-send-row {
+  display: contents;
+}
+
+.nara-pending-send-row:not(.is-acked) .nara-msg-user-bubble,
+.nara-input-queue-item.is-pending:not(.is-acked) .nara-input-queue-item-body {
+  animation: nara-pending-send-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes nara-pending-send-breathe {
+  0%,
+  100% {
+    opacity: 0.6;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-pending-send-row:not(.is-acked) .nara-msg-user-bubble,
+  .nara-input-queue-item.is-pending:not(.is-acked) .nara-input-queue-item-body {
+    animation: none;
+    opacity: 0.72;
+  }
+}
+
 .nara-unsent-row {
   display: flex;
   flex-direction: column;
