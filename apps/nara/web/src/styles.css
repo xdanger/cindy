@@ -16185,9 +16185,10 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
 
 .nara-news-card-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 14px 16px 16px;
 }
 
@@ -16223,6 +16224,7 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   display: flex;
   align-items: center;
   flex-shrink: 0;
+  margin-left: auto;
 }
 
 .nara-news-dot {
@@ -16254,6 +16256,13 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
 .nara-news-dot:focus-visible {
   outline: 2px solid var(--nara-ring);
   outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .nara-news-dot {
+    height: 32px;
+    padding: 0 7px;
+  }
 }
 
 /* ─── Amp-style Floating Overlay Panel (Status & Settings) ─────────────────── */

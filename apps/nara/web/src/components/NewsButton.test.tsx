@@ -84,6 +84,15 @@ describe('NewsButton', () => {
     expect(container.innerHTML).toBe('');
   });
 
+  it('starts closed again when announcements return after the list emptied', () => {
+    render(CARDS);
+    click(button());
+    render([]);
+    render(CARDS);
+
+    expect(panel()).toBeNull();
+  });
+
   it('starts collapsed with an unseen marker and opens on the first unseen card', () => {
     render(CARDS, ['a']);
 

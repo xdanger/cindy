@@ -102,6 +102,10 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
   };
 
   useEffect(() => {
+    if (cards.length === 0) setOpen(false);
+  }, [cards.length]);
+
+  useEffect(() => {
     if (visible && activeCard && !seenSlugs.has(activeCard.slug)) onSeen(activeCard.slug);
   }, [visible, activeCard, seenSlugs, onSeen]);
 
@@ -223,10 +227,12 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
               e.stopPropagation();
             }}
           >
-            <div key={activeCard.slug} className="nara-news-card-content" data-direction={direction ?? undefined}>
-              {activeCard.imageUrl && <CoverImage src={activeCard.imageUrl} className="nara-news-card-cover" />}
-              <h3 className="nara-news-card-title">{localized.title}</h3>
-              {localized.summary && <p className="nara-news-card-summary">{localized.summary}</p>}
+            <div aria-live="polite">
+              <div key={activeCard.slug} className="nara-news-card-content" data-direction={direction ?? undefined}>
+                {activeCard.imageUrl && <CoverImage src={activeCard.imageUrl} className="nara-news-card-cover" />}
+                <h3 className="nara-news-card-title">{localized.title}</h3>
+                {localized.summary && <p className="nara-news-card-summary">{localized.summary}</p>}
+              </div>
             </div>
             <button
               type="button"
