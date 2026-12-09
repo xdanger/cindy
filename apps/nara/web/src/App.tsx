@@ -8437,6 +8437,7 @@ export function App() {
 
   const renderNewsButton = (placement: 'rail' | 'drawer') => (
     <NewsButton
+      key={placement === 'drawer' && !mobileDrawerOpen ? 'drawer-closed' : placement}
       announcements={allAnnouncements}
       seenSlugs={seenAnnouncementSlugs}
       placement={placement}

@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -60,14 +61,14 @@ export interface NewsButtonProps {
 
 export function NewsButton({ announcements, seenSlugs, placement, onSeen, onOpen }: NewsButtonProps) {
   const { locale, t } = useI18n();
-  const cards = filterRecentAnnouncements(announcements);
+  const today = new Date().toDateString();
+  const cards = useMemo(() => filterRecentAnnouncements(announcements, { now: Date.parse(today) }), [announcements, today]);
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [activeSlug, setActiveSlug] = useState<string | null>(null);
   const [direction, setDirection] = useState<Direction | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
-  const panelRef = useRef<HTMLDivElement | null>(null);
   const readRef = useRef<HTMLButtonElement | null>(null);
   const cardRef = useRef<HTMLElement | null>(null);
   const swipeStartRef = useRef<{ id: number; x: number; y: number } | null>(null);
@@ -118,14 +119,15 @@ export function NewsButton({ announcements, seenSlugs, placement, onSeen, onOpen
 
   useEffect(() => {
     if (!visible) return;
-    (readRef.current ?? panelRef.current)?.focus({ preventScroll: true });
+    readRef.current?.focus({ preventScroll: true });
     const onPointerDown = (e: PointerEvent) => {
       if (e.target instanceof Node && wrapRef.current?.contains(e.target)) return;
       close(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || isImeComposing(e)) return;
-      if (!wrapRef.current?.contains(document.activeElement)) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && !wrapRef.current?.contains(active)) return;
       e.preventDefault();
       e.stopPropagation();
       close(true);
@@ -198,12 +200,10 @@ export function NewsButton({ announcements, seenSlugs, placement, onSeen, onOpen
 
       {visible && activeCard && localized && (
         <div
-          ref={panelRef}
           id={panelId}
           className="nara-news-panel"
           role="dialog"
           aria-label={t('announcements.eyebrow')}
-          tabIndex={-1}
           data-testid="nara-news-panel"
           style={{ '--news-layers': layers.length } as CSSProperties}
           onKeyDown={handlePanelKeyDown}
