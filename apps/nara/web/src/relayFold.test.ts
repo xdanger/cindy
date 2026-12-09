@@ -5,10 +5,17 @@
 //   six rows; it must render one relay row holding both turns.
 // Tier: unit (pure functions over transcript items, through the real turn fold)
 import { describe, expect, it } from 'vitest';
-import type { MessageSender } from '@cindy/maker-shared/message-sender';
+import { ORCA_AUTO_BRIDGE_FAILURE_MARKER, type MessageSender } from '@cindy/maker-shared/message-sender';
 import type { TranscriptItem } from './transcriptModel';
 import { buildTranscriptRows } from './turnFold';
-import { findRelayFoldKeyForClientId, foldRelayRounds, type DisplayRow, type RelayFoldRow } from './relayFold';
+import {
+  findRelayFoldKeyForClientId,
+  foldRelayRounds,
+  isRelayFoldOpen,
+  type DisplayRow,
+  type RelayFoldRow,
+} from './relayFold';
+import type { TimelineRow, UnsentTimelineRow } from './unsentInputs';
 
 const worker = (role: string): MessageSender => ({ kind: 'worker', role, sessionId: `s-${role}` });
 
@@ -20,12 +27,13 @@ const report = (key: string, sender: MessageSender, text = `report ${key}`): Tra
   sender,
 });
 const ask = (key: string, text = `ask ${key}`): TranscriptItem => ({ kind: 'user', key, clientId: key, text });
-const tool = (key: string): TranscriptItem => ({
+const tool = (key: string, step: Record<string, unknown> = {}): TranscriptItem => ({
   kind: 'activity',
   key,
   running: false,
-  steps: [{ id: `${key}-1`, verb: 'Ran', target: 'gh pr view', category: 'command' } as never],
+  steps: [{ id: `${key}-1`, verb: 'Ran', target: 'gh pr view', category: 'command', ...step } as never],
 });
+const thinking = (key: string): TranscriptItem => tool(key, { verb: 'Thought', target: 'hm', category: 'thinking' });
 const reply = (key: string, text = `Silenced: noted ${key}.`): TranscriptItem => ({
   kind: 'assistant',
   key,
@@ -132,10 +140,66 @@ describe('foldRelayRounds', () => {
     expect(shape(rows)).toEqual(['relay(l1,a1)']);
   });
 
-  it('finds the fold holding a message for a link to it', () => {
-    const rows = fold([ask('u1'), reply('a0'), report('w1', worker('a')), tool('t1'), reply('a1')]);
-    expect(findRelayFoldKeyForClientId(rows, 'a1')).toBe('relay-w1');
-    expect(findRelayFoldKeyForClientId(rows, 'w1')).toBe('relay-w1');
-    expect(findRelayFoldKeyForClientId(rows, 'a0')).toBeNull();
+  it('leaves a report out when it failed or carries a picture or a file', () => {
+    const rows = fold([
+      report('w1', { ...worker('a'), auto: true }, `${ORCA_AUTO_BRIDGE_FAILURE_MARKER}\n\nQuota exceeded.`),
+      reply('a1'),
+      { ...report('w2', worker('a')), images: [{ src: 'x.png' } as never] },
+      reply('a2'),
+      { ...report('w3', worker('a')), files: [{ path: '/tmp/r.md' } as never] },
+      reply('a3'),
+      report('w4', worker('a')),
+      reply('a4'),
+    ]);
+    expect(shape(rows)).toEqual(['w1', 'a1', 'w2', 'a2', 'w3', 'a3', 'relay(w4,a4)']);
+  });
+
+  it('leaves a report out when one of its steps failed', () => {
+    const rows = fold([report('w1', worker('a')), tool('t1', { isError: true }), reply('a1')]);
+    expect(shape(rows)).toEqual(['w1', 't1', 'a1']);
+  });
+
+  it('keeps the running turn out when an unsent input sits after it', () => {
+    const unsent = { kind: 'unsent', key: 'unsent:x', entry: {}, item: ask('x') } as unknown as UnsentTimelineRow;
+    const rows: TimelineRow[] = [
+      ...buildTranscriptRows([report('w1', worker('a')), reply('a1'), report('w2', worker('a')), reply('a2')], true),
+      unsent,
+    ];
+    expect(shape(foldRelayRounds(rows, true))).toEqual(['relay(w1,a1)', 'w2', 'a2', 'unsent:x']);
+  });
+
+  it('folds a turn whose thinking was saved after its reply', () => {
+    const rows = fold([report('w1', worker('a')), reply('a1'), thinking('k1'), report('w2', worker('a')), reply('a2')]);
+    expect(shape(rows)).toEqual(['relay(w1,a1,k1,w2,a2)']);
+  });
+
+  it('counts each report a batch carries', () => {
+    const relay = fold([report('w1', { kind: 'workers', count: 3 }), reply('a1')])[0] as RelayFoldRow;
+    expect(relay.messages).toBe(3);
+  });
+
+  it('stays open when older turns join it from above', () => {
+    const newer = [report('w2', worker('a')), reply('a2')];
+    const opened = fold(newer)[0] as RelayFoldRow;
+    const open = new Set([opened.key]);
+    const extended = fold([report('w1', worker('a')), reply('a1'), ...newer])[0] as RelayFoldRow;
+    expect(extended.key).not.toBe(opened.key);
+    expect(isRelayFoldOpen(extended, open)).toBe(true);
+  });
+
+  it('finds the turn holding a message for a link to it, only while the fold is closed', () => {
+    const rows = fold([
+      ask('u1'),
+      reply('a0'),
+      report('w1', worker('a')),
+      tool('t1'),
+      reply('a1'),
+      report('w2', worker('a')),
+      reply('a2'),
+    ]);
+    expect(findRelayFoldKeyForClientId(rows, 'a1', new Set())).toBe('relay-w1');
+    expect(findRelayFoldKeyForClientId(rows, 'a2', new Set())).toBe('relay-w2');
+    expect(findRelayFoldKeyForClientId(rows, 'a0', new Set())).toBeNull();
+    expect(findRelayFoldKeyForClientId(rows, 'a2', new Set(['relay-w1']))).toBeNull();
   });
 });

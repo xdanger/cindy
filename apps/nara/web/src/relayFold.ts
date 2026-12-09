@@ -4,6 +4,9 @@ import type { TranscriptItem } from './transcriptModel';
 import { headlineOf, isTurnBoundary, type TranscriptRow } from './turnFold';
 import type { TimelineRow } from './unsentInputs';
 
+type AgentMessageItem = Extract<TranscriptItem, { kind: 'user' }> & { sender: MessageSender };
+type ActivityItem = Extract<TranscriptItem, { kind: 'activity' }>;
+
 /**
  * Turns started by another agent's message that end on a short reply, folded into one line.
  * In a team, workers report to the lead all the time and most of those exchanges are bookkeeping.
@@ -11,9 +14,15 @@ import type { TimelineRow } from './unsentInputs';
 export interface RelayFoldRow {
   kind: 'relay';
   key: string;
+  /**
+   * One key per turn in the fold. The fold is open while any of them is marked open, so it stays
+   * open when older history extends it from above or newer turns join it from below.
+   */
+  turnKeys: string[];
   rows: TranscriptRow[];
   /** Who sent the messages, each once, in the order they first wrote. */
   senders: MessageSender[];
+  /** Reports received, a batch counted by the reports it carries. */
   messages: number;
   /** The opening line of the latest reply, else of the latest message. */
   latest?: string;
@@ -21,8 +30,18 @@ export interface RelayFoldRow {
 
 export type DisplayRow = TimelineRow | RelayFoldRow;
 
-function isAgentMessage(item: TranscriptItem): item is Extract<TranscriptItem, { kind: 'user' }> & { sender: MessageSender } {
+function isAgentMessage(item: TranscriptItem): item is AgentMessageItem {
   return item.kind === 'user' && item.sender !== undefined;
+}
+
+/** A report with nothing in it that needs a look: no failure, no picture, no file. */
+function isQuietMessage(item: TranscriptItem): item is AgentMessageItem {
+  return (
+    isAgentMessage(item) &&
+    !item.images?.length &&
+    !item.files?.length &&
+    messageSenderDisplay(item.sender, item.text).autoReport !== 'failed'
+  );
 }
 
 function isQuietReply(item: TranscriptItem): boolean {
@@ -34,6 +53,20 @@ function isQuietReply(item: TranscriptItem): boolean {
   );
 }
 
+function isQuietActivity(item: ActivityItem): boolean {
+  return !item.running && !item.media?.length && !item.steps.some((step) => step.isError);
+}
+
+function isLateThinking(row: TimelineRow): boolean {
+  return (
+    row.kind === 'item' &&
+    row.item.kind === 'activity' &&
+    isQuietActivity(row.item) &&
+    row.item.steps.length > 0 &&
+    row.item.steps.every((step) => step.category === 'thinking')
+  );
+}
+
 /** Whether a row can go into the fold: the process, a short reply, or another agent's message. */
 function isQuietRow(row: TimelineRow, keepsOut: (key: string) => boolean): boolean {
   if (row.kind === 'unsent') return false;
@@ -42,24 +75,30 @@ function isQuietRow(row: TimelineRow, keepsOut: (key: string) => boolean): boole
       !keepsOut(row.key) &&
       !row.running &&
       row.openTail === 0 &&
-      !row.children.some((child) => child.item.kind === 'activity' && child.item.media?.length)
+      row.children.every((child) => (child.item.kind === 'activity' ? isQuietActivity(child.item) : !child.item.failedAttempt))
     );
   }
   const item = row.item;
   if (keepsOut(item.key)) return false;
-  return (item.kind === 'activity' && !item.running && !item.media?.length) || isQuietReply(item) || isAgentMessage(item);
+  return (item.kind === 'activity' && isQuietActivity(item)) || isQuietReply(item) || isQuietMessage(item);
+}
+
+export function relayTurnKey(anchor: TranscriptItem): string {
+  return `relay-${anchor.key}`;
 }
 
 function relayRow(rows: TranscriptRow[]): RelayFoldRow {
   const senders: MessageSender[] = [];
+  const turnKeys: string[] = [];
   let messages = 0;
   let latestReply: string | undefined;
   let latestMessage: string | undefined;
   for (const row of rows) {
+    if (row.kind === 'item' && isTurnBoundary(row.item)) turnKeys.push(relayTurnKey(row.item));
     const items = row.kind === 'work' ? row.children.map((child) => child.item) : [row.item];
     for (const item of items) {
       if (isAgentMessage(item)) {
-        messages += 1;
+        messages += item.sender.kind === 'workers' ? item.sender.count : 1;
         if (!senders.some((known) => sameMessageSender(known, item.sender))) senders.push(item.sender);
         latestMessage = headlineOf(messageSenderDisplay(item.sender, item.text).text) ?? latestMessage;
       } else if (item.kind === 'assistant' && !item.failedAttempt && row.kind === 'item') {
@@ -70,7 +109,8 @@ function relayRow(rows: TranscriptRow[]): RelayFoldRow {
   const latest = latestReply ?? latestMessage;
   return {
     kind: 'relay',
-    key: `relay-${rows[0]!.kind === 'work' ? rows[0]!.key : rows[0]!.item.key}`,
+    key: turnKeys[0]!,
+    turnKeys,
     rows,
     senders,
     messages,
@@ -80,14 +120,19 @@ function relayRow(rows: TranscriptRow[]): RelayFoldRow {
 
 /**
  * Folds runs of turns that another agent started and the reply settled quietly. A turn stays out
- * when the person wrote in it, when it ends on a delivery, a card, an error or anything a step
- * produced, when `keepsOut` names one of its rows, and while it is the turn still running.
+ * when the person wrote in it; when it holds a failure, a picture or file, a delivery, a card or
+ * an error; when `keepsOut` names one of its rows; and while it is the turn still running.
  */
 export function foldRelayRounds(
   rows: readonly TimelineRow[],
   inTurn: boolean,
   keepsOut: (key: string) => boolean = () => false,
 ): DisplayRow[] {
+  let lastTurnStart = -1;
+  rows.forEach((row, index) => {
+    if (row.kind === 'item' && isTurnBoundary(row.item)) lastTurnStart = index;
+  });
+
   const out: DisplayRow[] = [];
   let pending: TranscriptRow[] = [];
   const flushPending = () => {
@@ -98,8 +143,7 @@ export function foldRelayRounds(
   let i = 0;
   while (i < rows.length) {
     const row = rows[i]!;
-    const opens = row.kind === 'item' && isTurnBoundary(row.item);
-    if (!opens) {
+    if (!(row.kind === 'item' && isTurnBoundary(row.item))) {
       flushPending();
       out.push(row);
       i += 1;
@@ -108,19 +152,20 @@ export function foldRelayRounds(
     let end = i + 1;
     while (end < rows.length) {
       const next = rows[end]!;
-      if (next.kind === 'item' && isTurnBoundary(next.item)) break;
-      if (next.kind === 'unsent') break;
+      if (next.kind === 'unsent' || (next.kind === 'item' && isTurnBoundary(next.item))) break;
       end += 1;
     }
     const round = rows.slice(i, end);
-    const last = round[round.length - 1]!;
+    let replyAt = round.length - 1;
+    while (replyAt > 0 && isLateThinking(round[replyAt]!)) replyAt -= 1;
+    const reply = round[replyAt]!;
     const foldable =
-      isAgentMessage(row.item) &&
+      isQuietMessage(row.item) &&
       !keepsOut(row.item.key) &&
-      round.length > 1 &&
-      !(inTurn && end === rows.length) &&
-      last.kind === 'item' &&
-      isQuietReply(last.item) &&
+      replyAt > 0 &&
+      !(inTurn && i === lastTurnStart) &&
+      reply.kind === 'item' &&
+      isQuietReply(reply.item) &&
       round.slice(1).every((candidate) => isQuietRow(candidate, keepsOut));
     if (foldable) {
       pending.push(...(round as TranscriptRow[]));
@@ -134,15 +179,31 @@ export function foldRelayRounds(
   return out;
 }
 
+export function isRelayFoldOpen(row: RelayFoldRow, openKeys: ReadonlySet<string>): boolean {
+  return row.turnKeys.some((key) => openKeys.has(key));
+}
+
 function rowHoldsClientId(row: TranscriptRow, clientId: string): boolean {
   const items = row.kind === 'work' ? row.children.map((child) => child.item) : [row.item];
   return items.some((item) => 'clientId' in item && item.clientId === clientId);
 }
 
-/** The fold holding a message, for opening it when a link points at that message. */
-export function findRelayFoldKeyForClientId(rows: readonly DisplayRow[], clientId: string): string | null {
+/**
+ * The fold holding a message, for opening it when a link points at that message: the key of the
+ * message's own turn, unless the fold is already open.
+ */
+export function findRelayFoldKeyForClientId(
+  rows: readonly DisplayRow[],
+  clientId: string,
+  openKeys: ReadonlySet<string>,
+): string | null {
   for (const row of rows) {
-    if (row.kind === 'relay' && row.rows.some((inner) => rowHoldsClientId(inner, clientId))) return row.key;
+    if (row.kind !== 'relay') continue;
+    let turnKey: string | null = null;
+    for (const inner of row.rows) {
+      if (inner.kind === 'item' && isTurnBoundary(inner.item)) turnKey = relayTurnKey(inner.item);
+      if (rowHoldsClientId(inner, clientId)) return isRelayFoldOpen(row, openKeys) ? null : turnKey;
+    }
   }
   return null;
 }

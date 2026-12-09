@@ -154,7 +154,12 @@ import {
   type TimelineRow,
   type UnsentTimelineRow,
 } from '../unsentInputs';
-import { findRelayFoldKeyForClientId, foldRelayRounds } from '../relayFold';
+import {
+  findRelayFoldKeyForClientId,
+  foldRelayRounds,
+  isRelayFoldOpen,
+  type RelayFoldRow,
+} from '../relayFold';
 import {
   ACKED_PENDING_SEND_TTL_MS,
   createPendingSend,
@@ -4635,6 +4640,14 @@ export function ThreadView({
       return next;
     });
   }, []);
+  const toggleRelayFold = useCallback((row: RelayFoldRow) => {
+    setExpandedWorkKeys((prev) => {
+      const next = new Set(prev);
+      if (isRelayFoldOpen(row, prev)) for (const key of row.turnKeys) next.delete(key);
+      else next.add(row.key);
+      return next;
+    });
+  }, []);
 
   const threadCanFork = !activeThread.isBuddyThread && !activeThread.remoteHostId;
   const threadCanDeleteMessage = !activeThread.remoteHostId && !taskMoveFence;
@@ -5044,7 +5057,7 @@ export function ThreadView({
     }
     // The message is loaded but folded away with its turn's work: open that fold, then locate again.
     const holdingFoldKey = [
-      findRelayFoldKeyForClientId(displayRowsRef.current, targetClientId),
+      findRelayFoldKeyForClientId(displayRowsRef.current, targetClientId, expandedWorkKeys),
       findWorkFoldKeyForClientId(transcriptRowsRef.current, targetClientId),
     ].find((key) => key !== null && !expandedWorkKeys.has(key));
     if (holdingFoldKey) {
@@ -5859,8 +5872,8 @@ export function ThreadView({
                     <RelayFold
                       key={row.key}
                       row={row}
-                      expanded={expandedWorkKeys.has(row.key)}
-                      onToggle={toggleWorkFold}
+                      expanded={isRelayFoldOpen(row, expandedWorkKeys)}
+                      onToggle={toggleRelayFold}
                       renderRow={renderTimelineRow}
                     />
                   ) : (

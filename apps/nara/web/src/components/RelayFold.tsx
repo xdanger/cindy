@@ -20,7 +20,7 @@ export function RelayFold({
 }: {
   row: RelayFoldRow;
   expanded: boolean;
-  onToggle: (key: string) => void;
+  onToggle: (row: RelayFoldRow) => void;
   renderRow: (row: TranscriptRow) => ReactNode;
 }) {
   const { t, tp } = useI18n();
@@ -34,7 +34,7 @@ export function RelayFold({
         type="button"
         className="nara-relay-fold-head"
         aria-expanded={expanded}
-        onClick={() => onToggle(row.key)}
+        onClick={() => onToggle(row)}
       >
         <span className="nara-relay-fold-line">
           <span className="nara-msg-agent-glyph" aria-hidden="true">
