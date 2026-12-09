@@ -94,6 +94,7 @@ export interface UseWorkerThreadSessionResult {
   liveGeneration: LiveGeneration | null;
   awaitingTurnStart: boolean;
   loadingMessages: boolean;
+  historyFresh: boolean;
   hasMoreOlder: boolean;
   loadingOlder: boolean;
   onLoadOlder: (opts?: { beforeApply?: () => void }) => Promise<{
@@ -149,6 +150,8 @@ export interface UseWorkerThreadSessionResult {
   ) => Promise<SwitchThreadModelResult>;
 }
 
+const EMPTY_WORKER_MESSAGES: RawMessage[] = [];
+
 export function useWorkerThreadSession({
   workerThread,
   enabled,
@@ -171,9 +174,14 @@ export function useWorkerThreadSession({
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
 
+  const [hydratedThreadId, setHydratedThreadId] = useState<string | null>(null);
+  const hydratedThreadIdRef = useRef<string | null>(null);
+  hydratedThreadIdRef.current = hydratedThreadId;
   const [messages, setMessages] = useState<RawMessage[]>([]);
+  const isHydratedForThread = Boolean(threadId && hydratedThreadId === threadId);
+  const effectiveMessages = isHydratedForThread ? messages : EMPTY_WORKER_MESSAGES;
   const messagesRef = useRef<RawMessage[]>([]);
-  messagesRef.current = messages;
+  messagesRef.current = effectiveMessages;
 
   const [streaming, setStreaming] = useState<StreamingState>(EMPTY_STREAMING);
   const [pendingInteractions, setPendingInteractions] = useState<PendingInteractionEntry[]>([]);
@@ -198,8 +206,9 @@ export function useWorkerThreadSession({
   const [awaitingTurnStart, setAwaitingTurnStart] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [hasMoreOlder, setHasMoreOlder] = useState(false);
+  const effectiveHasMoreOlder = isHydratedForThread ? hasMoreOlder : false;
   const hasMoreOlderRef = useRef(false);
-  hasMoreOlderRef.current = hasMoreOlder;
+  hasMoreOlderRef.current = effectiveHasMoreOlder;
   const [loadingOlder, setLoadingOlder] = useState(false);
 
   const clearedAtRef = useRef<number | null>(null);
@@ -378,6 +387,8 @@ export function useWorkerThreadSession({
     pendingHistoryRefreshRef.current = null;
     setFreshHistoryThreadId(null);
     if (!threadId) {
+      setHydratedThreadId(null);
+      hydratedThreadIdRef.current = null;
       setMessages([]);
       messagesRef.current = [];
       setStreaming(EMPTY_STREAMING);
@@ -400,6 +411,8 @@ export function useWorkerThreadSession({
     const mem = api.peekCachedThreadMessages(threadId);
     const live = api.peekThreadLiveState(threadId);
     const initialMsgs = mem ? unwrapMessages(mem.messages) : [];
+    setHydratedThreadId(threadId);
+    hydratedThreadIdRef.current = threadId;
     messagesRef.current = initialMsgs;
     setMessages(initialMsgs);
     setHasMoreOlder(Boolean(mem?.hasMoreOlder));
@@ -872,11 +885,17 @@ export function useWorkerThreadSession({
   const onLoadOlder = useCallback(
     async (opts?: { beforeApply?: () => void }) => {
       const activeId = threadIdRef.current;
-      if (!activeId || loadingOlder || messagesRef.current.length === 0) {
-        return { loadedCount: 0, hasMoreOlder };
+      if (
+        !activeId ||
+        hydratedThreadIdRef.current !== activeId ||
+        loadingOlder ||
+        messagesRef.current.length === 0
+      ) {
+        return { loadedCount: 0, hasMoreOlder: effectiveHasMoreOlder };
       }
       const oldest = messagesRef.current[0];
       if (!oldest) return { loadedCount: 0, hasMoreOlder: false };
+      const canHitRemote = Boolean(controllerOnline && threadRef.current?.executorOnline);
       setLoadingOlder(true);
       try {
         const res = await api.loadOlderThreadMessages(activeId, {
@@ -885,11 +904,15 @@ export function useWorkerThreadSession({
           beforeRowid: typeof oldest.rowid === 'number' ? oldest.rowid : undefined,
           limit: 50,
           clearedAt: clearedAtRef.current,
+          cacheOnly: !canHitRemote,
         });
         if (threadIdRef.current !== activeId) {
           return { loadedCount: 0, hasMoreOlder: false };
         }
         const olderRows = unwrapMessages(res.messages);
+        if (!canHitRemote && olderRows.length === 0 && res.hasMoreOlder) {
+          return { loadedCount: 0, hasMoreOlder: true, cacheExhaustedOffline: true };
+        }
         if (olderRows.length > 0) {
           opts?.beforeApply?.();
           setMessages((prev) => {
@@ -906,12 +929,12 @@ export function useWorkerThreadSession({
           hasMoreOlder: Boolean(res.hasMoreOlder),
         };
       } catch {
-        return { loadedCount: 0, hasMoreOlder, failed: true };
+        return { loadedCount: 0, hasMoreOlder: effectiveHasMoreOlder, failed: true };
       } finally {
         setLoadingOlder(false);
       }
     },
-    [hasMoreOlder, loadingOlder],
+    [controllerOnline, effectiveHasMoreOlder, loadingOlder],
   );
 
   const onTrimToRecentWindow = useCallback(() => {
@@ -1108,7 +1131,7 @@ export function useWorkerThreadSession({
   );
 
   return {
-    messages,
+    messages: effectiveMessages,
     streaming,
     pendingInteractions,
     pendingInteractionsKnown,
@@ -1119,7 +1142,8 @@ export function useWorkerThreadSession({
     liveGeneration,
     awaitingTurnStart,
     loadingMessages,
-    hasMoreOlder,
+    historyFresh: Boolean(threadId && freshHistoryThreadId === threadId),
+    hasMoreOlder: effectiveHasMoreOlder,
     loadingOlder,
     onLoadOlder,
     onLoadWorkDetails,

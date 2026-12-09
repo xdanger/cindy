@@ -111,6 +111,14 @@ import {
 } from '../net/browserRuntime';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import { makeThreadKey } from '../net/threads';
+import {
+  captureVisibleTranscriptAnchors,
+  flushThreadScrollStore,
+  getThreadScrollSnapshot,
+  resolveRestoredScrollTop,
+  saveThreadScrollSnapshot,
+  type ThreadScrollSnapshot,
+} from '../threadScrollStore';
 import { resolveTaskMoveFence } from '../taskMove';
 import { sameRouteDivider } from '../routeDivider';
 import { FallbackRouteNotice, RouteDeviceNameContext, RouteDividerRow } from './RouteDivider';
@@ -1159,6 +1167,8 @@ const MAX_UNFILLED_VIEWPORT_AUTO_BACKFILL_PAGES = 15;
 const MAX_FAILED_AUTO_RETRIES = 3;
 const OLDER_RETRY_COOLDOWN_MS = 5_000;
 const TOUCH_PULL_OLDER_THRESHOLD_PX = 18;
+const MAX_RESTORE_OLDER_PAGES = 8;
+const SCROLL_ANCHOR_SETTLE_MS = 150;
 
 export function ThreadView({
   accountScope = '',
@@ -1177,6 +1187,7 @@ export function ThreadView({
   liveGeneration = null,
   awaitingTurnStart = false,
   loadingMessages,
+  historyFresh = true,
   hasMoreOlder = false,
   loadingOlder = false,
   canLoadOlderRemote = false,
@@ -1259,6 +1270,7 @@ export function ThreadView({
   liveGeneration?: LiveGeneration | null;
   awaitingTurnStart?: boolean;
   loadingMessages: boolean;
+  historyFresh?: boolean;
   hasMoreOlder?: boolean;
   loadingOlder?: boolean;
   canLoadOlderRemote?: boolean;
@@ -1576,7 +1588,24 @@ export function ThreadView({
   const pendingSendClientIdRef = useRef<string | null>(null);
   const tablistRef = useRef<HTMLDivElement | null>(null);
   const tabButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const hasScrolledThreadRef = useRef<string | null>(null);
+  const hasPositionedThreadRef = useRef<string | null>(null);
+  const pendingThreadRestoreRef = useRef<{
+    threadId: string;
+    accountScope: string;
+    snapshot: ThreadScrollSnapshot;
+    appliedOnce: boolean;
+    olderPagesWalked: number;
+    walkingOlder: boolean;
+    offlineExhausted: boolean;
+  } | null>(null);
+  const activeOlderRestoreTokenRef = useRef<typeof pendingThreadRestoreRef.current>(null);
+  const [restoreTick, setRestoreTick] = useState(0);
+  const hasTranscriptContentRef = useRef(false);
+  const coveredRef = useRef(covered);
+  coveredRef.current = covered;
+  const canLoadOlderRemoteRef = useRef(canLoadOlderRemote);
+  canLoadOlderRemoteRef.current = canLoadOlderRemote;
+  const scrollAnchorSettleTimerRef = useRef<number | null>(null);
   const prevThreadIdRef = useRef<string>(activeThread.id);
   const prevFeatureTabIdsRef = useRef<readonly string[]>(featureTabs.map((t) => t.id));
   const shownFileTabsRef = useRef<{ threadId: string; ids: Set<string> }>({
@@ -1722,6 +1751,86 @@ export function ThreadView({
     }
   }, []);
 
+  const clearScrollAnchorSettleTimer = useCallback(() => {
+    if (scrollAnchorSettleTimerRef.current !== null) {
+      window.clearTimeout(scrollAnchorSettleTimerRef.current);
+      scrollAnchorSettleTimerRef.current = null;
+    }
+  }, []);
+
+  const captureAndSaveScrollPosition = useCallback(
+    (
+      scope: string,
+      threadId: string,
+      opts?: { withAnchors?: boolean; immediate?: boolean; allowUnpositioned?: boolean },
+    ) => {
+      if (!threadId) return;
+      if (!opts?.allowUnpositioned && hasPositionedThreadRef.current !== threadId) return;
+      if (!hasTranscriptContentRef.current) return;
+      if (locatingHashTargetRef.current) return;
+      const pending = pendingThreadRestoreRef.current;
+      if (pending && pending.threadId === threadId) return;
+      const el = scrollRef.current;
+      if (!el) return;
+      if (el.clientHeight <= 0 && el.scrollHeight <= 0 && el.scrollTop <= 0) return;
+      saveThreadScrollSnapshot(
+        scope,
+        threadId,
+        {
+          scrollTop: el.scrollTop,
+          visibleAnchors: opts?.withAnchors ? captureVisibleTranscriptAnchors(el) : [],
+          savedAt: Date.now(),
+          wasNearBottom: nearBottomRef.current,
+        },
+        { immediate: opts?.immediate },
+      );
+    },
+    [],
+  );
+
+  const scheduleScrollAnchorSettle = useCallback(() => {
+    clearScrollAnchorSettleTimer();
+    const targetScope = accountScopeRef.current;
+    const targetThreadId = activeThreadIdRef.current;
+    scrollAnchorSettleTimerRef.current = window.setTimeout(() => {
+      scrollAnchorSettleTimerRef.current = null;
+      if (!mountedRef.current || activeThreadIdRef.current !== targetThreadId) return;
+      if (!isChatTabActiveRef.current) return;
+      captureAndSaveScrollPosition(targetScope, targetThreadId, { withAnchors: true });
+    }, SCROLL_ANCHOR_SETTLE_MS);
+  }, [captureAndSaveScrollPosition, clearScrollAnchorSettleTimer]);
+
+  const prevRenderedThreadIdRef = useRef(activeThread.id);
+  const prevRenderedAccountScopeRef = useRef(accountScope);
+  const prevRenderedChatActiveRef = useRef(isChatTabActive);
+  const prevRenderedCoveredRef = useRef(covered);
+  if (
+    prevRenderedThreadIdRef.current !== activeThread.id ||
+    prevRenderedAccountScopeRef.current !== accountScope
+  ) {
+    if (prevRenderedChatActiveRef.current) {
+      captureAndSaveScrollPosition(
+        prevRenderedAccountScopeRef.current,
+        prevRenderedThreadIdRef.current,
+        { withAnchors: true, immediate: true },
+      );
+    }
+    prevRenderedThreadIdRef.current = activeThread.id;
+    prevRenderedAccountScopeRef.current = accountScope;
+  } else if (prevRenderedChatActiveRef.current && !isChatTabActive) {
+    captureAndSaveScrollPosition(accountScope, activeThread.id, {
+      withAnchors: true,
+      immediate: true,
+    });
+  } else if (!prevRenderedCoveredRef.current && covered && isChatTabActive) {
+    captureAndSaveScrollPosition(accountScope, activeThread.id, {
+      withAnchors: true,
+      immediate: true,
+    });
+  }
+  prevRenderedChatActiveRef.current = isChatTabActive;
+  prevRenderedCoveredRef.current = covered;
+
   const setScrollTopProgrammatically = useCallback(
     (el: HTMLDivElement, nextTop: number) => {
       smoothScrollingToBottomRef.current = false;
@@ -1859,6 +1968,10 @@ export function ThreadView({
     (behavior: ScrollBehavior = 'auto') => {
       const el = scrollRef.current;
       if (!el) return;
+      pendingThreadRestoreRef.current = null;
+      if (hasTranscriptContentRef.current) {
+        hasPositionedThreadRef.current = activeThreadIdRef.current;
+      }
       nearBottomRef.current = true;
       setShowScrollToBottom(false);
       const reducedMotion =
@@ -1874,9 +1987,18 @@ export function ThreadView({
         smoothScrollingToBottomRef.current = false;
         setScrollTopProgrammatically(el, el.scrollHeight);
         maybeTrimToRecentWindow(el, { nearBottom: true, scrolledUp: false });
+        captureAndSaveScrollPosition(accountScopeRef.current, activeThreadIdRef.current, {
+          withAnchors: false,
+        });
+        scheduleScrollAnchorSettle();
       }
     },
-    [maybeTrimToRecentWindow, setScrollTopProgrammatically],
+    [
+      captureAndSaveScrollPosition,
+      maybeTrimToRecentWindow,
+      scheduleScrollAnchorSettle,
+      setScrollTopProgrammatically,
+    ],
   );
 
   const maybeTriggerLoadOlder = useCallback(
@@ -2029,7 +2151,7 @@ export function ThreadView({
 
   const handleTranscriptScroll = useCallback(() => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || !isChatTabActiveRef.current) return;
     if (
       ignoreProgrammaticScrollRef.current &&
       Math.abs(el.scrollTop - lastScrollTopRef.current) < 1.5
@@ -2039,8 +2161,25 @@ export function ThreadView({
       return;
     }
     ignoreProgrammaticScrollRef.current = false;
+    const pendingRestore = pendingThreadRestoreRef.current;
+    if (
+      !hasTranscriptContentRef.current ||
+      (pendingRestore &&
+        pendingRestore.threadId === activeThreadIdRef.current &&
+        !pendingRestore.appliedOnce)
+    ) {
+      lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
     const prevScrollTop = lastScrollTopRef.current;
     lastScrollTopRef.current = el.scrollTop;
+    if (pendingRestore && pendingRestore.threadId === activeThreadIdRef.current) {
+      if (Math.abs(el.scrollTop - prevScrollTop) < 1) {
+        return;
+      }
+      pendingThreadRestoreRef.current = null;
+      hasPositionedThreadRef.current = activeThreadIdRef.current;
+    }
 
     const { nearBottom, scrolledUp, atBottom, upwardTravelPx } = resolveNextNearBottom({
       prevNearBottom: nearBottomRef.current,
@@ -2056,6 +2195,10 @@ export function ThreadView({
         smoothScrollingToBottomRef.current = false;
       } else {
         nearBottomRef.current = true;
+        captureAndSaveScrollPosition(accountScopeRef.current, activeThreadIdRef.current, {
+          withAnchors: false,
+        });
+        scheduleScrollAnchorSettle();
         return;
       }
     }
@@ -2063,12 +2206,21 @@ export function ThreadView({
     setShowScrollToBottom(!nearBottom && el.scrollHeight - el.clientHeight > 120);
     autoBackfillCountRef.current = 0;
     failedAutoRetryCountRef.current = 0;
+    captureAndSaveScrollPosition(accountScopeRef.current, activeThreadIdRef.current, {
+      withAnchors: false,
+    });
+    scheduleScrollAnchorSettle();
     maybeTrimToRecentWindow(el, { nearBottom, scrolledUp });
     const scrolledDown = el.scrollTop > prevScrollTop + 1;
     if (!scrolledDown) {
       maybeTriggerLoadOlder('scroll');
     }
-  }, [maybeTriggerLoadOlder, maybeTrimToRecentWindow]);
+  }, [
+    captureAndSaveScrollPosition,
+    maybeTriggerLoadOlder,
+    maybeTrimToRecentWindow,
+    scheduleScrollAnchorSettle,
+  ]);
 
   // Track coarse/touch pointers so touch tablets also get the explicit dropdown menu
   useEffect(() => {
@@ -2130,13 +2282,51 @@ export function ThreadView({
     }
   }, [inputProjection?.pendingQueue, openQueueMenu]);
 
-  // Release any transient edit locks when unmounting (e.g. navigating to Settings)
+  useLayoutEffect(() => {
+    return () => {
+      if (isChatTabActiveRef.current && !coveredRef.current) {
+        captureAndSaveScrollPosition(accountScopeRef.current, activeThreadIdRef.current, {
+          withAnchors: true,
+        });
+      }
+      flushThreadScrollStore();
+    };
+  }, [captureAndSaveScrollPosition]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const persistActivePosition = () => {
+      if (isChatTabActiveRef.current && !coveredRef.current) {
+        captureAndSaveScrollPosition(accountScopeRef.current, activeThreadIdRef.current, {
+          withAnchors: true,
+        });
+      }
+      flushThreadScrollStore();
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        persistActivePosition();
+      }
+    };
+    window.addEventListener('pagehide', persistActivePosition);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      window.removeEventListener('pagehide', persistActivePosition);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [captureAndSaveScrollPosition]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       clearOlderRetryTimer();
       clearProgrammaticScrollRaf();
+      clearScrollAnchorSettleTimer();
       editAbortControllerRef.current?.abort();
       editAbortControllerRef.current = null;
       const pendingLock = pendingTempLockRef.current;
@@ -2184,8 +2374,7 @@ export function ThreadView({
     }
   }, [activeThread.executorOnline, activeThread.id, inputProjection?.queueEditLocks]);
 
-  // Reset scroll anchor & composer transient state when switching threads
-  useEffect(() => {
+  useLayoutEffect(() => {
     editAbortControllerRef.current?.abort();
     editAbortControllerRef.current = null;
     const pendingLock = pendingTempLockRef.current;
@@ -2201,13 +2390,48 @@ export function ThreadView({
           });
         });
     }
-    nearBottomRef.current = true;
+    const urlTargetsMsgHash =
+      typeof window !== 'undefined' &&
+      window.location.hash.startsWith('#msg=') &&
+      doesUrlTargetThread(
+        window.location.pathname,
+        window.location.search,
+        activeThread,
+        embedded,
+        urlAnchorContext,
+      );
+    const savedSnapshot = urlTargetsMsgHash
+      ? null
+      : getThreadScrollSnapshot(accountScope, activeThread.id);
+    hasPositionedThreadRef.current = null;
+    if (urlTargetsMsgHash) {
+      pendingThreadRestoreRef.current = null;
+      nearBottomRef.current = false;
+      locatingHashTargetRef.current = true;
+    } else if (savedSnapshot) {
+      pendingThreadRestoreRef.current = {
+        threadId: activeThread.id,
+        accountScope,
+        snapshot: savedSnapshot,
+        appliedOnce: false,
+        olderPagesWalked: 0,
+        walkingOlder: false,
+        offlineExhausted: false,
+      };
+      nearBottomRef.current = false;
+      locatingHashTargetRef.current = false;
+    } else {
+      pendingThreadRestoreRef.current = null;
+      nearBottomRef.current = true;
+      locatingHashTargetRef.current = false;
+    }
     lastScrollTopRef.current = 0;
     upwardScrollTravelRef.current = 0;
     smoothScrollingToBottomRef.current = false;
     anchoredMessagesRef.current = null;
     lastFollowTrimCheckedMessagesRef.current = null;
     pendingPrependAnchorRef.current = null;
+    activeOlderRestoreTokenRef.current = null;
     olderLoadInFlightRef.current = false;
     autoBackfillCountRef.current = 0;
     setAutoBackfillPaused(false);
@@ -2217,6 +2441,7 @@ export function ThreadView({
     olderRetryAfterRef.current = 0;
     clearOlderRetryTimer();
     clearProgrammaticScrollRaf();
+    clearScrollAnchorSettleTimer();
     ignoreProgrammaticScrollRef.current = false;
     setShowScrollToBottom(false);
     setSendError(null);
@@ -2235,13 +2460,13 @@ export function ThreadView({
     setActiveInteractionId(null);
     setInteractionsCollapsed(false);
     seenBlockingInteractionIdsRef.current = new Set();
-    if (!isChatTabActiveRef.current) return;
-    const el = scrollRef.current;
-    if (el) {
-      setScrollTopProgrammatically(el, el.scrollHeight);
-      hasScrolledThreadRef.current = activeThread.id;
-    }
-  }, [activeThread.id, clearOlderRetryTimer, clearProgrammaticScrollRaf, setScrollTopProgrammatically]);
+  }, [
+    accountScope,
+    activeThread.id,
+    clearOlderRetryTimer,
+    clearProgrammaticScrollRaf,
+    clearScrollAnchorSettleTimer,
+  ]);
 
   // Register pre-mutation scroll anchor capture so external history mutations (e.g. SWR
   // revalidation replacing/removing rows) preserve exact reading position anchored to a
@@ -2333,7 +2558,7 @@ export function ThreadView({
       const nextHeight = el.clientHeight;
       if (nextHeight === prevHeight) return;
       prevHeight = nextHeight;
-      if (!isChatTabActive || !nearBottomRef.current) return;
+      if (!isChatTabActive || coveredRef.current || !nearBottomRef.current) return;
       setScrollTopProgrammatically(el, Math.max(0, el.scrollHeight - nextHeight));
       setShowScrollToBottom(false);
     });
@@ -2350,6 +2575,11 @@ export function ThreadView({
       failedAutoRetryCountRef.current = 0;
       setAutoBackfillPaused(false);
       clearOlderRetryTimer();
+      const pending = pendingThreadRestoreRef.current;
+      if (pending && pending.threadId === activeThreadIdRef.current && pending.offlineExhausted) {
+        pending.offlineExhausted = false;
+        setRestoreTick((n) => n + 1);
+      }
     }
   }, [canLoadOlderRemote, clearOlderRetryTimer]);
 
@@ -2377,9 +2607,9 @@ export function ThreadView({
     maybeTriggerLoadOlder,
   ]);
 
-  // Auto-scroll to bottom on new messages / streaming updates while chat is visible and user is near bottom
   useEffect(() => {
-    if (!isChatTabActiveRef.current || locatingHashTargetRef.current) return;
+    if (!isChatTabActiveRef.current || coveredRef.current || locatingHashTargetRef.current) return;
+    if (pendingThreadRestoreRef.current?.threadId === activeThread.id) return;
     const el = scrollRef.current;
     if (!el) return;
     if (anchoredMessagesRef.current === messages) {
@@ -2388,11 +2618,15 @@ export function ThreadView({
     }
     if (nearBottomRef.current) {
       setScrollTopProgrammatically(el, el.scrollHeight);
-      hasScrolledThreadRef.current = activeThread.id;
+      if (hasTranscriptContentRef.current && !loadingMessagesRef.current) {
+        hasPositionedThreadRef.current = activeThread.id;
+      }
       if (lastFollowTrimCheckedMessagesRef.current !== messages) {
         lastFollowTrimCheckedMessagesRef.current = messages;
         maybeTrimToRecentWindow(el, { nearBottom: true, scrolledUp: false });
       }
+    } else if (hasPositionedThreadRef.current === activeThread.id) {
+      setShowScrollToBottom(el.scrollHeight - el.clientHeight > 120);
     }
   }, [
     activeThread.id,
@@ -2404,33 +2638,6 @@ export function ThreadView({
     maybeTrimToRecentWindow,
     setScrollTopProgrammatically,
   ]);
-
-  useEffect(() => {
-    if (
-      !isChatTabActive ||
-      locatingHashTargetRef.current ||
-      hasScrolledThreadRef.current === activeThread.id
-    ) {
-      return;
-    }
-    if (
-      typeof window !== 'undefined' &&
-      window.location.hash.startsWith('#msg=') &&
-      doesUrlTargetThread(
-        window.location.pathname,
-        window.location.search,
-        activeThread,
-        embedded,
-        urlAnchorContext,
-      )
-    ) {
-      return;
-    }
-    const el = scrollRef.current;
-    if (!el) return;
-    setScrollTopProgrammatically(el, el.scrollHeight);
-    hasScrolledThreadRef.current = activeThread.id;
-  }, [activeThread.id, isChatTabActive, setScrollTopProgrammatically]);
 
   // Restore focus to the surviving active tab when a removed tab (via close button or
   // global close-tab shortcut) previously held focus inside the tab strip.
@@ -3146,9 +3353,6 @@ export function ThreadView({
                 shortcut: activeSendShortcut,
                 ariaShortcut: activeSendAriaShortcut,
               };
-
-  const coveredRef = useRef(covered);
-  coveredRef.current = covered;
 
   const focusComposerEnd = useCallback(() => {
     if (coveredRef.current) return;
@@ -4575,6 +4779,157 @@ export function ThreadView({
     ? visiblePendingSends.filter((entry) => entry.mode === 'enqueue')
     : [];
   const tailPendingSends = visiblePendingSends.filter((entry) => !queuedPendingSends.includes(entry));
+  const hasTranscriptContent = timelineRows.length > 0 || tailPendingSends.length > 0;
+  hasTranscriptContentRef.current = hasTranscriptContent;
+  const prevChatActiveEffectRef = useRef(isChatTabActive);
+  const prevCoveredEffectRef = useRef(covered);
+  useLayoutEffect(() => {
+    const chatBecameActive = !prevChatActiveEffectRef.current && isChatTabActive;
+    const uncovered = prevCoveredEffectRef.current && !covered;
+    prevChatActiveEffectRef.current = isChatTabActive;
+    prevCoveredEffectRef.current = covered;
+
+    if (!isChatTabActive || covered || locatingHashTargetRef.current) return;
+    const el = scrollRef.current;
+    if (!el) return;
+
+    if (
+      (chatBecameActive || uncovered) &&
+      !pendingThreadRestoreRef.current &&
+      hasPositionedThreadRef.current === activeThread.id
+    ) {
+      const saved = getThreadScrollSnapshot(accountScope, activeThread.id);
+      if (saved) {
+        pendingThreadRestoreRef.current = {
+          threadId: activeThread.id,
+          accountScope,
+          snapshot: saved,
+          appliedOnce: false,
+          olderPagesWalked: 0,
+          walkingOlder: false,
+          offlineExhausted: false,
+        };
+      }
+    }
+
+    const pending = pendingThreadRestoreRef.current;
+    if (pending && pending.threadId === activeThread.id) {
+      if (!hasTranscriptContent) {
+        if (!loadingMessages && historyFresh) {
+          pendingThreadRestoreRef.current = null;
+          nearBottomRef.current = true;
+          setShowScrollToBottom(false);
+          hasPositionedThreadRef.current = activeThread.id;
+        }
+        return;
+      }
+      const { top, matchedAnchor } = resolveRestoredScrollTop(el, pending.snapshot);
+      if (
+        !matchedAnchor &&
+        pending.snapshot.visibleAnchors.length > 0 &&
+        hasMoreOlderRef.current &&
+        onLoadOlderRef.current &&
+        pending.olderPagesWalked < MAX_RESTORE_OLDER_PAGES
+      ) {
+        setScrollTopProgrammatically(el, top);
+        pending.appliedOnce = true;
+        if (pending.offlineExhausted) {
+          hasPositionedThreadRef.current = activeThread.id;
+          nearBottomRef.current = false;
+          setShowScrollToBottom(el.scrollHeight - el.clientHeight > 120);
+          return;
+        }
+        if (!pending.walkingOlder && !olderLoadInFlightRef.current && !loadingMessagesRef.current) {
+          const restoreToken = pending;
+          restoreToken.walkingOlder = true;
+          restoreToken.olderPagesWalked += 1;
+          activeOlderRestoreTokenRef.current = restoreToken;
+          olderLoadInFlightRef.current = true;
+          void onLoadOlderRef
+            .current({
+              beforeApply: () => {
+                if (pendingThreadRestoreRef.current !== restoreToken) {
+                  captureScrollAnchor(activeThreadIdRef.current, 'prepend');
+                }
+              },
+            })
+            .then((res) => {
+              if (pendingThreadRestoreRef.current !== restoreToken) return;
+              if (res.cacheExhaustedOffline) {
+                restoreToken.olderPagesWalked = Math.max(0, restoreToken.olderPagesWalked - 1);
+                if (!canLoadOlderRemoteRef.current) {
+                  restoreToken.offlineExhausted = true;
+                }
+                setRestoreTick((n) => n + 1);
+                return;
+              }
+              if (res.failed || !res.hasMoreOlder) {
+                restoreToken.olderPagesWalked = MAX_RESTORE_OLDER_PAGES;
+                setRestoreTick((n) => n + 1);
+              }
+            })
+            .catch(() => {
+              if (pendingThreadRestoreRef.current !== restoreToken) return;
+              restoreToken.olderPagesWalked = MAX_RESTORE_OLDER_PAGES;
+              setRestoreTick((n) => n + 1);
+            })
+            .finally(() => {
+              if (activeOlderRestoreTokenRef.current === restoreToken) {
+                activeOlderRestoreTokenRef.current = null;
+                olderLoadInFlightRef.current = false;
+              }
+              if (pendingThreadRestoreRef.current === restoreToken) {
+                restoreToken.walkingOlder = false;
+                setRestoreTick((n) => n + 1);
+              }
+            });
+        }
+        return;
+      }
+
+      setScrollTopProgrammatically(el, top);
+      pending.appliedOnce = true;
+      hasPositionedThreadRef.current = activeThread.id;
+      const atRestoredBottom =
+        el.scrollHeight - el.scrollTop - el.clientHeight <= 2 &&
+        pending.snapshot.wasNearBottom !== false;
+      setShowScrollToBottom(!atRestoredBottom && el.scrollHeight - el.clientHeight > 120);
+      if (historyFresh) {
+        nearBottomRef.current = atRestoredBottom;
+        pendingThreadRestoreRef.current = null;
+        captureAndSaveScrollPosition(accountScope, activeThread.id, { withAnchors: true });
+      } else {
+        nearBottomRef.current = false;
+      }
+      return;
+    }
+
+    if (hasPositionedThreadRef.current === activeThread.id) return;
+    setScrollTopProgrammatically(el, el.scrollHeight);
+    nearBottomRef.current = true;
+    setShowScrollToBottom(false);
+    if (hasTranscriptContent && !loadingMessages) {
+      hasPositionedThreadRef.current = activeThread.id;
+      if (historyFresh) {
+        captureAndSaveScrollPosition(accountScope, activeThread.id, { withAnchors: true });
+      }
+    }
+  }, [
+    accountScope,
+    activeThread.id,
+    canLoadOlderRemote,
+    captureAndSaveScrollPosition,
+    captureScrollAnchor,
+    covered,
+    hasMoreOlder,
+    hasTranscriptContent,
+    historyFresh,
+    isChatTabActive,
+    loadingMessages,
+    messages,
+    restoreTick,
+    setScrollTopProgrammatically,
+  ]);
   const newestTailPendingSendId = tailPendingSends[tailPendingSends.length - 1]?.clientId ?? null;
   useLayoutEffect(() => {
     if (newestTailPendingSendId && nearBottomRef.current) scrollToBottom('auto');
@@ -4607,7 +4962,7 @@ export function ThreadView({
   const handleReplyResized = useCallback(
     (block: HTMLElement, grewBy: number) => {
       const el = scrollRef.current;
-      if (!el || !isChatTabActiveRef.current || locatingHashTargetRef.current) return;
+      if (!el || !isChatTabActiveRef.current || coveredRef.current || locatingHashTargetRef.current) return;
       if (nearBottomRef.current) {
         setScrollTopProgrammatically(el, el.scrollHeight);
         return;
@@ -4622,13 +4977,13 @@ export function ThreadView({
   const prRowCount = prEntries.length;
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || prRowCount === 0 || !isChatTabActiveRef.current || locatingHashTargetRef.current) return;
+    if (!el || prRowCount === 0 || !isChatTabActiveRef.current || coveredRef.current || locatingHashTargetRef.current) return;
     if (nearBottomRef.current) setScrollTopProgrammatically(el, el.scrollHeight);
   }, [prRowCount, setScrollTopProgrammatically]);
   const trailingTurnRow = recoveryLabel ? 'retrying' : inTurn && !hasTrailingRunningActivity ? 'pulse' : null;
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (!el || !isChatTabActive || locatingHashTargetRef.current) return;
+    if (!el || !isChatTabActive || covered || locatingHashTargetRef.current) return;
     if (anchoredMessagesRef.current === messagesRef.current) return;
     if (nearBottomRef.current) setScrollTopProgrammatically(el, el.scrollHeight);
   }, [trailingTurnRow, isChatTabActive, setScrollTopProgrammatically]);
@@ -4889,18 +5244,21 @@ export function ThreadView({
 
   // Track URL hash reactively so fragment-only navigation (`#msg=...`) and browser
   // Back/Forward re-target within the currently open thread.
-  const [urlHash, setUrlHash] = useState(() =>
-    typeof window !== 'undefined' &&
-    doesUrlTargetThread(
-      window.location.pathname,
-      window.location.search,
-      activeThread,
-      embedded,
-      urlAnchorContext,
-    )
-      ? window.location.hash
-      : '',
-  );
+  const [urlHashState, setUrlHashState] = useState<{ threadId: string; hash: string }>(() => ({
+    threadId: activeThread.id,
+    hash:
+      typeof window !== 'undefined' &&
+      doesUrlTargetThread(
+        window.location.pathname,
+        window.location.search,
+        activeThread,
+        embedded,
+        urlAnchorContext,
+      )
+        ? window.location.hash
+        : '',
+  }));
+  const urlHash = urlHashState.threadId === activeThread.id ? urlHashState.hash : '';
   const [hashJumpSeq, setHashJumpSeq] = useState(0);
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -4919,12 +5277,13 @@ export function ThreadView({
         fetchedAnchorHashRef.current = null;
       }
       if (next.startsWith('#msg=') && lastAnchoredHashRef.current !== nextKey) {
+        pendingThreadRestoreRef.current = null;
         locatingHashTargetRef.current = true;
         nearBottomRef.current = false;
       } else {
         locatingHashTargetRef.current = false;
       }
-      setUrlHash(next);
+      setUrlHashState({ threadId: activeThread.id, hash: next });
       if (forceJump && next.startsWith('#msg=')) {
         setHashJumpSeq((seq) => seq + 1);
       }
@@ -5009,7 +5368,7 @@ export function ThreadView({
       locatingHashTargetRef.current = false;
       return;
     }
-    // Pause tail auto-follow and recent-window trimming while locating the `#msg=` target.
+    pendingThreadRestoreRef.current = null;
     locatingHashTargetRef.current = true;
     nearBottomRef.current = false;
     if (loadingMessages) return;
@@ -5019,7 +5378,7 @@ export function ThreadView({
     for (const node of nodes) {
       if (node.dataset.messageClientId === targetClientId) {
         lastAnchoredHashRef.current = anchorKey;
-        hasScrolledThreadRef.current = activeThread.id;
+        hasPositionedThreadRef.current = activeThread.id;
         locatingHashTargetRef.current = false;
         anchorFetchInFlightRef.current = null;
         nearBottomRef.current = false;
@@ -5035,6 +5394,9 @@ export function ThreadView({
             hashHighlightTimerRef.current = null;
           }
           node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          captureAndSaveScrollPosition(accountScopeRef.current, activeThread.id, {
+            withAnchors: true,
+          });
           node.classList.remove('is-hash-target');
           void node.offsetWidth;
           node.classList.add('is-hash-target');
