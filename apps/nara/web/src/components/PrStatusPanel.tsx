@@ -47,14 +47,9 @@ function Swap({ className, animate, children }: { className: string; animate: bo
   );
 }
 
-/** How long the pointer holds still on a card before its edge lights go back to circling. */
-const POINTER_REST_MS = 420;
+const EDGE_LIGHT_RESUMES_ORBIT_AFTER_POINTER_REST_MS = 420;
 
-/**
- * The light on a card's edge keeps beside a moving pointer, and is let go once the pointer rests
- * or leaves. Written straight to the element, so pointer movement never re-renders the row.
- */
-function useEdgeLight(hoverProps: HTMLAttributes<HTMLElement>): HTMLAttributes<HTMLElement> {
+function usePointerFollowingEdgeLight(hoverProps: HTMLAttributes<HTMLElement>): HTMLAttributes<HTMLElement> {
   const restTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(restTimer.current), []);
   return {
@@ -69,7 +64,7 @@ function useEdgeLight(hoverProps: HTMLAttributes<HTMLElement>): HTMLAttributes<H
       window.clearTimeout(restTimer.current);
       restTimer.current = window.setTimeout(() => {
         delete el.dataset.light;
-      }, POINTER_REST_MS);
+      }, EDGE_LIGHT_RESUMES_ORBIT_AFTER_POINTER_REST_MS);
     },
     onPointerLeave: (event: ReactPointerEvent<HTMLElement>) => {
       window.clearTimeout(restTimer.current);
@@ -114,7 +109,7 @@ function PrCard({
   const title = status?.title?.trim() || repo;
   const unresolved = status?.unresolvedCount ?? 0;
   const HeadlineIcon = HEADLINE_ICONS[headline.key];
-  const lightProps = useEdgeLight(hoverProps);
+  const lightProps = usePointerFollowingEdgeLight(hoverProps);
 
   const checksLabel = prChecksLabel(checks, t);
   const facts = [

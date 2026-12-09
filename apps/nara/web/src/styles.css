@@ -4617,10 +4617,6 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   --pr-state: var(--pr-bad);
 }
 
-/* Pointing at a card lets a soft glow in its own colour fall off around it, and sets two lights,
-   always opposite each other, walking clockwise round its edge. While the pointer is moving the
-   two give way to one light that stays beside it, as the composer's does. Nothing else moves and
-   the surface keeps its colour. */
 a.nara-pr-card:hover,
 a.nara-pr-card:focus-visible,
 .nara-pr-card[aria-expanded='true'] {
@@ -4705,7 +4701,6 @@ a.nara-pr-card:focus-visible,
   }
 }
 
-/* One lap of the edge at an even pace: the long sides take as much longer as they are longer. */
 @keyframes nara-pr-orbit {
   0% {
     --nara-pr-orbit-x: 0%;
