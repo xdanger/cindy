@@ -236,17 +236,20 @@ import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, ini
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
+import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { deriveSkillhubIdentityPolicy } from '../../desktop/src/shared/skillhubIdentityPolicy.js';
 import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
 import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.js';
+import { connectAssembledGitWatch, resumeAssembledGitWatches } from './assembly/git-github.js';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
 import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostProfile } from './ipc-bindings/profile.js';
 import { createHostAssemblyContext } from './assembly/context.js';
+import { hostBackgroundTaskReadSources } from './assembly/maker-background-task-control.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
 import { migrateAssembledBotResources } from './assembly/bot-resources.js';
@@ -276,6 +279,7 @@ import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
 import { getActiveCatalog, getActiveCustomProviderConfigs, getXdGatewayModels, isXdGatewayPaymentRequiredRoute, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
 import { cindyAiAccountName } from '../../desktop/src/shared/cindyAiPresentation.js';
+import { resolveSessionContextWindow } from '../../desktop/src/shared/sessionContextWindow.js';
 import { createHostAuxiliaryModels, hostOneshotCredentials } from './agent/auxiliary-models.js';
 import {
   setClaudeBackgroundActivityBroadcaster,
@@ -736,6 +740,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
     getPlugins: () => plugins, refreshPlugins: () => pluginGateway?.refresh(),
     setState: state => { runtime.coexistence = state; },
     onInputReleased() {
+      resumeAssembledGitWatches(hostAssemblyContext);
       hostLearn.recover();
       publishMemorySettingsChanged();
       void agentGraph?.refreshNativeMemoryAfterHold().catch(error => hostLog.warn('native memory reapply postponed', { error }));
@@ -1981,6 +1986,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
       feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly, id => taskRestore.restoreArchivedSessionForSend(id)),
       isCurrent: telegramCurrent,
+      taskDefaults: { owner: getActiveDataOwnerPushStamp, read: (signal, register) => platformClient?.readImTaskDefaults(signal, register) },
       onStatusInvalidated: provider => {
         if (telegramCurrent()) eventHub.publish({
           type: 'plugin_push', channel: HOST_IM_STATUS_INVALIDATED, ownerStamp: getActiveDataOwnerPushStamp(), payload: { provider },
@@ -3002,6 +3008,10 @@ const hostAssemblyContext = createHostAssemblyContext({
     getImBindingWrites: () => telegram?.bindingWrites,
   },
   remoteSsh: { getSshRuntime: () => hostSsh },
+  sessionReads: {
+    startupResumeSummary: () => startupResume.summary(),
+    resolveContextWindow: session => resolveSessionContextWindow(getActiveCatalog(), session),
+  },
   ownerLocationResets: () => ({ ...ownerLocations, ...taskWriteAdmission }),
   profile: hostProfile,
   github: {
@@ -3031,6 +3041,9 @@ const hostAssemblyContext = createHostAssemblyContext({
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   },
   auxiliaryModels: hostAuxiliaryModels.ipc,
+  backgroundTaskControl: { piSubagent: piSubagentControl, readSources: hostBackgroundTaskReadSources({
+    maker: () => agentGraph?.maker, db: getDbClient, homeDir: os.homedir,
+  }) },
   claudeOAuth: hostClaudeOAuthPorts({
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     refresh: async maxAgeMs => { await providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
@@ -3416,6 +3429,7 @@ const serverDeps = {
   ipcRoute,
   requiresNativeOwnerEvent,
   readSessionOwnerStamp,
+  connectGitWatch: (stream: string, owner: HostIpcOwnerStamp) => connectAssembledGitWatch(hostAssemblyContext, stream, owner),
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
   isNativeSkillDraining: () => nativeSkillDraining?.() ?? false,
   profileHold: hostWriteRefusal,
