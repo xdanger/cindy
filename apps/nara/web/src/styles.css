@@ -4617,8 +4617,10 @@ button.nara-activity-file:disabled .nara-activity-file-name {
   --pr-state: var(--pr-bad);
 }
 
-/* Pointing at a card brightens its edge and lets a soft glow in its own colour fall off around it.
-   Nothing moves and the surface keeps its colour. */
+/* Pointing at a card lets a soft glow in its own colour fall off around it, and sets two lights,
+   always opposite each other, walking clockwise round its edge. While the pointer is moving the
+   two give way to one light that stays beside it, as the composer's does. Nothing else moves and
+   the surface keeps its colour. */
 a.nara-pr-card:hover,
 a.nara-pr-card:focus-visible,
 .nara-pr-card[aria-expanded='true'] {
@@ -4627,6 +4629,104 @@ a.nara-pr-card:focus-visible,
     0 1px 2px color-mix(in srgb, var(--pr-state) 12%, transparent),
     0 4px 10px color-mix(in srgb, var(--pr-state) 9%, transparent),
     0 10px 22px color-mix(in srgb, var(--pr-state) 6%, transparent);
+}
+
+@property --nara-pr-orbit-x {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+@property --nara-pr-orbit-y {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  a.nara-pr-card:hover,
+  a.nara-pr-card:focus-visible,
+  .nara-pr-card[aria-expanded='true'] {
+    border-color: color-mix(in srgb, var(--pr-state) 36%, var(--nara-border));
+  }
+
+  .nara-pr-card::before,
+  .nara-pr-card::after {
+    --pr-light: color-mix(in srgb, var(--pr-state) 80%, var(--nara-fg));
+    content: "";
+    position: absolute;
+    inset: -1px;
+    padding: 1.5px;
+    border-radius: inherit;
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--pr-state) 70%, transparent));
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.4s ease;
+  }
+
+  .nara-pr-card::before {
+    background:
+      radial-gradient(
+        96px circle at var(--nara-pr-orbit-x) var(--nara-pr-orbit-y),
+        var(--pr-light),
+        color-mix(in srgb, var(--pr-light) 26%, transparent) 46%,
+        transparent 78%
+      ),
+      radial-gradient(
+        96px circle at calc(100% - var(--nara-pr-orbit-x)) calc(100% - var(--nara-pr-orbit-y)),
+        var(--pr-light),
+        color-mix(in srgb, var(--pr-light) 26%, transparent) 46%,
+        transparent 78%
+      );
+    animation: nara-pr-orbit 4.2s linear infinite paused;
+  }
+
+  .nara-pr-card::after {
+    background: radial-gradient(
+      120px circle at calc(var(--nara-pr-light-x, 50%) + 1px) calc(var(--nara-pr-light-y, 100%) + 1px),
+      var(--pr-light),
+      color-mix(in srgb, var(--pr-light) 26%, transparent) 46%,
+      transparent 78%
+    );
+  }
+
+  a.nara-pr-card:hover:not([data-light='follow'])::before,
+  a.nara-pr-card:focus-visible:not([data-light='follow'])::before,
+  .nara-pr-card[aria-expanded='true']:not([data-light='follow'])::before {
+    opacity: 1;
+    animation-play-state: running;
+  }
+
+  .nara-pr-card[data-light='follow']::after {
+    opacity: 1;
+  }
+}
+
+/* One lap of the edge at an even pace: the long sides take as much longer as they are longer. */
+@keyframes nara-pr-orbit {
+  0% {
+    --nara-pr-orbit-x: 0%;
+    --nara-pr-orbit-y: 0%;
+  }
+  40.7% {
+    --nara-pr-orbit-x: 100%;
+    --nara-pr-orbit-y: 0%;
+  }
+  50% {
+    --nara-pr-orbit-x: 100%;
+    --nara-pr-orbit-y: 100%;
+  }
+  90.7% {
+    --nara-pr-orbit-x: 0%;
+    --nara-pr-orbit-y: 100%;
+  }
+  100% {
+    --nara-pr-orbit-x: 0%;
+    --nara-pr-orbit-y: 0%;
+  }
 }
 
 a.nara-pr-card:focus-visible {
