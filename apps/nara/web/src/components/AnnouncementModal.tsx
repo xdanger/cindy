@@ -82,7 +82,7 @@ export function AnnouncementModal({ announcement, onClose }: AnnouncementModalPr
       } else {
         const fallback = [
           ...document.querySelectorAll<HTMLElement>(
-            '[data-testid="nara-announcement-stack"] button, [data-testid="nara-announcement-stack-collapsed"], .nara-sidebar-toggle-btn, .nara-sidebar button, .nara-rail button',
+            '.nara-sidebar-toggle-btn, .nara-sidebar button, .nara-rail button',
           ),
         ].find(
           (el) => el.closest('[aria-hidden="true"], [inert]') === null && el.offsetParent !== null,

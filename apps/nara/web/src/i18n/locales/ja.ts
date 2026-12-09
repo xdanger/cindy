@@ -992,13 +992,12 @@ const ja: MessageCatalog = {
   'announcements.ageToday': '今日',
   'announcements.ageOneDay': '1 日前',
   'announcements.ageDaysAgo': '{count} 日前',
-  'announcements.collapse': 'お知らせを折りたたむ',
-  'announcements.dismiss': '閉じる',
-  'announcements.expandCount': '新機能を展開（{count}）',
-  'announcements.openCard': '「{title}」を読む',
+  'announcements.unseenLabel': '新機能（未読 {count} 件）',
+  'announcements.showCard': '「{title}」を表示',
   'announcements.close': '閉じる',
   'announcements.done': '了解',
   'announcements.learnMore': '詳しく見る',
+  'announcements.readMore': '続きを読む',
 
   // Common Actions
   'common.cancel': 'キャンセル',

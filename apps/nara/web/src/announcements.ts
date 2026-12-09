@@ -34,9 +34,8 @@ export interface LocalizedAnnouncementContent {
   body: string | null;
 }
 
-export const ANNOUNCEMENTS_DISMISSED_KEY = 'nara_announcements_dismissed_v1';
-export const ANNOUNCEMENTS_COLLAPSED_TOP_KEY = 'nara_announcements_collapsed_top_v1';
-export const MAX_DISMISSED_ANNOUNCEMENTS = 100;
+export const ANNOUNCEMENTS_SEEN_KEY = 'nara_announcements_dismissed_v1';
+export const MAX_SEEN_ANNOUNCEMENTS = 100;
 export const DEFAULT_MAX_ANNOUNCEMENT_AGE_DAYS = 60;
 export const DEFAULT_MAX_VISIBLE_ANNOUNCEMENTS = 6;
 
@@ -86,9 +85,8 @@ export function getAnnouncementAgeDays(publishedAt: string, now = Date.now()): n
   return Math.max(0, Math.round((todayUtcMs - publishedMs) / MS_PER_DAY));
 }
 
-export function filterUnreadAnnouncements(
+export function filterRecentAnnouncements(
   items: readonly NaraAnnouncement[],
-  dismissedSlugs: ReadonlySet<string>,
   options?: {
     now?: number;
     maxAgeDays?: number;
@@ -103,8 +101,6 @@ export function filterUnreadAnnouncements(
   const todayUtcMs = Date.UTC(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
 
   const filtered = items.filter((item) => {
-    if (dismissedSlugs.has(item.slug)) return false;
-
     if (item.expiresAt) {
       const expiresMs = parseIsoDateToUtcMs(item.expiresAt);
       if (expiresMs !== null && todayUtcMs > expiresMs) {
@@ -170,19 +166,12 @@ export function isSafeAnnouncementHref(href: string | undefined): href is string
   return typeof href === 'string' && SAFE_HREF_RE.test(href.trim());
 }
 
-export function isAnnouncementStackCollapsed(
-  topSlug: string | null | undefined,
-  collapsedTopSlug: string | null | undefined,
-): boolean {
-  return Boolean(topSlug && collapsedTopSlug && topSlug === collapsedTopSlug);
-}
-
-export function loadDismissedAnnouncementSlugs(
+export function loadSeenAnnouncementSlugs(
   storage: Pick<Storage, 'getItem'> | null | undefined,
 ): Set<string> {
   if (!storage) return new Set();
   try {
-    const raw = storage.getItem(ANNOUNCEMENTS_DISMISSED_KEY);
+    const raw = storage.getItem(ANNOUNCEMENTS_SEEN_KEY);
     if (!raw) return new Set();
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return new Set();
@@ -192,48 +181,20 @@ export function loadDismissedAnnouncementSlugs(
   }
 }
 
-export function persistDismissedAnnouncementSlug(
+export function persistSeenAnnouncementSlug(
   storage: Pick<Storage, 'getItem' | 'setItem'> | null | undefined,
   slug: string,
 ): Set<string> {
-  const existing = [...loadDismissedAnnouncementSlugs(storage)];
-  const next = [slug, ...existing.filter((item) => item !== slug)].slice(0, MAX_DISMISSED_ANNOUNCEMENTS);
+  const existing = [...loadSeenAnnouncementSlugs(storage)];
+  const next = [slug, ...existing.filter((item) => item !== slug)].slice(0, MAX_SEEN_ANNOUNCEMENTS);
   if (storage) {
     try {
-      storage.setItem(ANNOUNCEMENTS_DISMISSED_KEY, JSON.stringify(next));
+      storage.setItem(ANNOUNCEMENTS_SEEN_KEY, JSON.stringify(next));
     } catch {
       // Ignore storage quota errors
     }
   }
   return new Set(next);
-}
-
-export function loadCollapsedTopSlug(
-  storage: Pick<Storage, 'getItem'> | null | undefined,
-): string | null {
-  if (!storage) return null;
-  try {
-    const raw = storage.getItem(ANNOUNCEMENTS_COLLAPSED_TOP_KEY);
-    return raw && raw.trim() ? raw.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-export function saveCollapsedTopSlug(
-  storage: Pick<Storage, 'setItem' | 'removeItem'> | null | undefined,
-  slug: string | null,
-): void {
-  if (!storage) return;
-  try {
-    if (slug && slug.trim()) {
-      storage.setItem(ANNOUNCEMENTS_COLLAPSED_TOP_KEY, slug.trim());
-    } else {
-      storage.removeItem(ANNOUNCEMENTS_COLLAPSED_TOP_KEY);
-    }
-  } catch {
-    // Ignore storage quota errors
-  }
 }
 
 function parseAnnouncementText(value: unknown): AnnouncementText | null {

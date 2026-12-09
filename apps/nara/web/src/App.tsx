@@ -246,7 +246,7 @@ import { projectDeviceId } from './projects';
 import { useProjects } from './useProjects';
 import { useProjectOrders } from './useProjectOrders';
 import { UpdateNoticeButton } from './components/UpdateNoticeButton';
-import { AnnouncementStack } from './components/AnnouncementStack';
+import { NewsButton } from './components/NewsButton';
 import { AnnouncementModal } from './components/AnnouncementModal';
 import { NaraLinkNavigationProvider } from './components/NaraLink';
 import {
@@ -416,15 +416,10 @@ import {
   type VersionUpdateState,
 } from './versionUpdate';
 import {
-  ANNOUNCEMENTS_COLLAPSED_TOP_KEY,
-  ANNOUNCEMENTS_DISMISSED_KEY,
+  ANNOUNCEMENTS_SEEN_KEY,
   fetchAnnouncementsManifest,
-  filterUnreadAnnouncements,
-  isAnnouncementStackCollapsed,
-  loadCollapsedTopSlug,
-  loadDismissedAnnouncementSlugs,
-  persistDismissedAnnouncementSlug,
-  saveCollapsedTopSlug,
+  loadSeenAnnouncementSlugs,
+  persistSeenAnnouncementSlug,
   type NaraAnnouncement,
 } from './announcements';
 import {
@@ -1265,11 +1260,8 @@ export function App() {
     () => announcementsByLocale[locale] ?? [],
     [announcementsByLocale, locale],
   );
-  const [dismissedAnnouncementSlugs, setDismissedAnnouncementSlugs] = useState<Set<string>>(() =>
-    loadDismissedAnnouncementSlugs(typeof window !== 'undefined' ? window.localStorage : null),
-  );
-  const [collapsedAnnouncementTopSlug, setCollapsedAnnouncementTopSlug] = useState<string | null>(() =>
-    loadCollapsedTopSlug(typeof window !== 'undefined' ? window.localStorage : null),
+  const [seenAnnouncementSlugs, setSeenAnnouncementSlugs] = useState<Set<string>>(() =>
+    loadSeenAnnouncementSlugs(typeof window !== 'undefined' ? window.localStorage : null),
   );
   const [activeAnnouncementSlug, setActiveAnnouncementSlug] = useState<string | null>(null);
   const activeAnnouncement = useMemo(
@@ -2046,14 +2038,6 @@ export function App() {
         setShortcutOverrides(loadShortcutOverrides());
       } else if (event.key === 'nara_sidebar_width') {
         setSidebarWidth(loadSidebarWidth());
-      } else if (event.key === ANNOUNCEMENTS_DISMISSED_KEY) {
-        setDismissedAnnouncementSlugs(
-          loadDismissedAnnouncementSlugs(typeof window !== 'undefined' ? window.localStorage : null),
-        );
-      } else if (event.key === ANNOUNCEMENTS_COLLAPSED_TOP_KEY) {
-        setCollapsedAnnouncementTopSlug(
-          loadCollapsedTopSlug(typeof window !== 'undefined' ? window.localStorage : null),
-        );
       }
     };
     const onFocusOrVisible = () => {
@@ -6366,7 +6350,7 @@ export function App() {
     const hasViewStateToLose = () => {
       if (olderPagesLoadedRef.current) return true;
       if (typeof document === 'undefined') return false;
-      if (document.querySelector('.nara-fold-header[aria-expanded="true"], .nara-relay-fold-head[aria-expanded="true"]')) return true;
+      if (document.querySelector('.nara-fold-header[aria-expanded="true"], .nara-relay-fold-head[aria-expanded="true"], .nara-news-panel')) return true;
       const fields = document.querySelectorAll<HTMLInputElement>(
         'input[type="search"], .nara-search-input, .nara-mobile-search-input, .nara-diag-filter-input',
       );
@@ -6424,32 +6408,17 @@ export function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onStorage = (e: StorageEvent) => {
-      if (e.key === null || e.key === ANNOUNCEMENTS_DISMISSED_KEY) {
-        setDismissedAnnouncementSlugs(loadDismissedAnnouncementSlugs(window.localStorage));
-      }
-      if (e.key === null || e.key === ANNOUNCEMENTS_COLLAPSED_TOP_KEY) {
-        setCollapsedAnnouncementTopSlug(loadCollapsedTopSlug(window.localStorage));
+      if (e.key === null || e.key === ANNOUNCEMENTS_SEEN_KEY) {
+        setSeenAnnouncementSlugs(loadSeenAnnouncementSlugs(window.localStorage));
       }
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
-  const unreadAnnouncements = useMemo(
-    () => filterUnreadAnnouncements(allAnnouncements, dismissedAnnouncementSlugs),
-    [allAnnouncements, dismissedAnnouncementSlugs],
-  );
-  const announcementStackCollapsed = useMemo(
-    () => isAnnouncementStackCollapsed(unreadAnnouncements[0]?.slug, collapsedAnnouncementTopSlug),
-    [unreadAnnouncements, collapsedAnnouncementTopSlug],
-  );
-
-  const handleDismissAnnouncement = useCallback((slug: string) => {
-    const next = persistDismissedAnnouncementSlug(
-      typeof window !== 'undefined' ? window.localStorage : null,
-      slug,
-    );
-    setDismissedAnnouncementSlugs(next);
+  const handleSeenAnnouncement = useCallback((slug: string) => {
+    const next = persistSeenAnnouncementSlug(typeof window !== 'undefined' ? window.localStorage : null, slug);
+    setSeenAnnouncementSlugs(next);
   }, []);
 
   const handleOpenAnnouncement = useCallback(
@@ -6466,16 +6435,6 @@ export function App() {
 
   const handleNewThreadDraftBusyChange = useCallback((busy: boolean) => {
     newThreadDraftBusyRef.current = busy;
-  }, []);
-
-  const handleCollapseAnnouncements = useCallback((topSlug: string) => {
-    saveCollapsedTopSlug(typeof window !== 'undefined' ? window.localStorage : null, topSlug);
-    setCollapsedAnnouncementTopSlug(topSlug);
-  }, []);
-
-  const handleExpandAnnouncements = useCallback(() => {
-    saveCollapsedTopSlug(typeof window !== 'undefined' ? window.localStorage : null, null);
-    setCollapsedAnnouncementTopSlug(null);
   }, []);
 
   const reloadShortcutLabel = useMemo(() => {
@@ -8476,6 +8435,17 @@ export function App() {
       />
     ) : undefined;
 
+  const renderNewsButton = (placement: 'rail' | 'drawer') => (
+    <NewsButton
+      key={placement === 'drawer' && !mobileDrawerOpen ? 'drawer-closed' : placement}
+      announcements={allAnnouncements}
+      seenSlugs={seenAnnouncementSlugs}
+      placement={placement}
+      onSeen={handleSeenAnnouncement}
+      onOpen={handleOpenAnnouncement}
+    />
+  );
+
   const mobileChrome: MobileDrawerChromeProps = {
     title:
       workspaceNavSection === 'buddy' && activeBuddy
@@ -8501,6 +8471,7 @@ export function App() {
     canCreateThread: onlineRunnerCount > 0,
     searchOpen,
     searchQuery,
+    newsSlot: renderNewsButton('drawer'),
     onSelectBuddy: (buddy) => {
       setSearchQuery('');
       setSearchOpen(false);
@@ -8584,26 +8555,14 @@ export function App() {
   };
 
   const sidebarBottomSlot =
-    unreadAnnouncements.length > 0 || (isMobile && versionUpdate.noticeVisible) ? (
+    isMobile && versionUpdate.noticeVisible ? (
       <div className="nara-sidebar-notice-slot">
-        {unreadAnnouncements.length > 0 && (
-          <AnnouncementStack
-            cards={unreadAnnouncements}
-            collapsed={announcementStackCollapsed}
-            onCollapse={handleCollapseAnnouncements}
-            onExpand={handleExpandAnnouncements}
-            onOpen={handleOpenAnnouncement}
-            onDismiss={handleDismissAnnouncement}
-          />
-        )}
-        {isMobile && versionUpdate.noticeVisible && (
-          <UpdateNoticeButton
-            variant="bar"
-            updating={versionUpdate.updating}
-            shortcutLabel={reloadShortcutLabel}
-            onTrigger={handleTriggerReload}
-          />
-        )}
+        <UpdateNoticeButton
+          variant="bar"
+          updating={versionUpdate.updating}
+          shortcutLabel={reloadShortcutLabel}
+          onTrigger={handleTriggerReload}
+        />
       </div>
     ) : null;
 
@@ -9113,6 +9072,7 @@ export function App() {
                 onTrigger={handleTriggerReload}
               />
             )}
+            {renderNewsButton('rail')}
             <AccountAvatarButton
               buttonRef={accountTriggerRef}
               initials={initials}

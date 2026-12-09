@@ -1,12 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  MAX_DISMISSED_ANNOUNCEMENTS,
+  MAX_SEEN_ANNOUNCEMENTS,
   fetchAnnouncementsManifest,
-  filterUnreadAnnouncements,
-  isAnnouncementStackCollapsed,
-  loadDismissedAnnouncementSlugs,
+  filterRecentAnnouncements,
+  loadSeenAnnouncementSlugs,
   localizeAnnouncement,
-  persistDismissedAnnouncementSlug,
+  persistSeenAnnouncementSlug,
   sortAnnouncements,
   type NaraAnnouncement,
 } from './announcements';
@@ -53,23 +52,23 @@ describe('announcements', () => {
     ]);
   });
 
-  it('filters out dismissed, expired, and stale announcements while capping stack length', () => {
+  it('keeps seen announcements but drops expired and stale ones while capping the list', () => {
     const now = Date.UTC(2026, 10, 30, 12, 0, 0); // 2026-11-30
     const items: NaraAnnouncement[] = [
       makeAnnouncement({ slug: 'active-cover', publishedAt: '2026-11-28', imageUrl: '/announcements/active-cover/cover.svg' }),
-      makeAnnouncement({ slug: 'dismissed-item', publishedAt: '2026-11-29' }),
+      makeAnnouncement({ slug: 'seen-item', publishedAt: '2026-11-29' }),
       makeAnnouncement({ slug: 'expired-item', publishedAt: '2026-11-25', expiresAt: '2026-11-29' }),
       makeAnnouncement({ slug: 'too-old', publishedAt: '2026-08-01' }),
       makeAnnouncement({ slug: 'active-plain-1', publishedAt: '2026-11-27' }),
       makeAnnouncement({ slug: 'active-plain-2', publishedAt: '2026-11-26' }),
     ];
 
-    const unread = filterUnreadAnnouncements(items, new Set(['dismissed-item']), {
+    const recent = filterRecentAnnouncements(items, {
       now,
       maxAgeDays: 60,
-      maxVisible: 2,
+      maxVisible: 3,
     });
-    expect(unread.map((i) => i.slug)).toEqual(['active-cover', 'active-plain-1']);
+    expect(recent.map((i) => i.slug)).toEqual(['active-cover', 'seen-item', 'active-plain-1']);
   });
 
   it('localizes both flat per-locale strings and multi-locale maps without mixing languages', () => {
@@ -114,20 +113,14 @@ describe('announcements', () => {
     });
   });
 
-  it('auto-re-expands a collapsed stack when a newer or higher-priority announcement takes the front slot', () => {
-    expect(isAnnouncementStackCollapsed('post-a', 'post-a')).toBe(true);
-    expect(isAnnouncementStackCollapsed('post-b', 'post-a')).toBe(false);
-    expect(isAnnouncementStackCollapsed(null, 'post-a')).toBe(false);
-  });
-
-  it('persists dismissed slugs as a bounded deduplicated ring buffer', () => {
+  it('persists seen slugs as a bounded deduplicated ring buffer', () => {
     const storage = createMemoryStorage();
-    for (let i = 0; i < MAX_DISMISSED_ANNOUNCEMENTS + 15; i += 1) {
-      persistDismissedAnnouncementSlug(storage, `slug-${i}`);
+    for (let i = 0; i < MAX_SEEN_ANNOUNCEMENTS + 15; i += 1) {
+      persistSeenAnnouncementSlug(storage, `slug-${i}`);
     }
-    const loaded = loadDismissedAnnouncementSlugs(storage);
-    expect(loaded.size).toBe(MAX_DISMISSED_ANNOUNCEMENTS);
-    expect(loaded.has(`slug-${MAX_DISMISSED_ANNOUNCEMENTS + 14}`)).toBe(true);
+    const loaded = loadSeenAnnouncementSlugs(storage);
+    expect(loaded.size).toBe(MAX_SEEN_ANNOUNCEMENTS);
+    expect(loaded.has(`slug-${MAX_SEEN_ANNOUNCEMENTS + 14}`)).toBe(true);
     expect(loaded.has('slug-0')).toBe(false);
   });
 

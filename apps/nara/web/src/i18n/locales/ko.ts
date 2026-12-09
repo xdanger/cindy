@@ -992,13 +992,12 @@ const ko: MessageCatalog = {
   'announcements.ageToday': '오늘',
   'announcements.ageOneDay': '1일 전',
   'announcements.ageDaysAgo': '{count}일 전',
-  'announcements.collapse': '공지 접기',
-  'announcements.dismiss': '닫기',
-  'announcements.expandCount': '새로운 기능 펼치기 ({count})',
-  'announcements.openCard': '“{title}” 읽기',
+  'announcements.unseenLabel': '새로운 기능 (읽지 않음 {count}개)',
+  'announcements.showCard': '“{title}” 보기',
   'announcements.close': '닫기',
   'announcements.done': '확인',
   'announcements.learnMore': '자세히 보기',
+  'announcements.readMore': '더 읽기',
 
   // Common Actions
   'common.cancel': '취소',

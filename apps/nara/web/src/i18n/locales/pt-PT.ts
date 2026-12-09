@@ -992,13 +992,12 @@ const ptPT: MessageCatalog = {
   'announcements.ageToday': 'Hoje',
   'announcements.ageOneDay': 'Há 1 dia',
   'announcements.ageDaysAgo': 'Há {count} dias',
-  'announcements.collapse': 'Recolher novidades',
-  'announcements.dismiss': 'Fechar',
-  'announcements.expandCount': 'Expandir Novidades ({count})',
-  'announcements.openCard': 'Ler «{title}»',
+  'announcements.unseenLabel': 'Novidades ({count} por ler)',
+  'announcements.showCard': 'Mostrar «{title}»',
   'announcements.close': 'Fechar',
   'announcements.done': 'Entendido',
   'announcements.learnMore': 'Saber mais',
+  'announcements.readMore': 'Ler mais',
 
   // Common Actions
   'common.cancel': 'Cancelar',

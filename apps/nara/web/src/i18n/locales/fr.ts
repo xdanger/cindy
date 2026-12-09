@@ -992,13 +992,12 @@ const fr: MessageCatalog = {
   'announcements.ageToday': 'Aujourd’hui',
   'announcements.ageOneDay': 'Il y a 1 jour',
   'announcements.ageDaysAgo': 'Il y a {count} jours',
-  'announcements.collapse': 'Réduire les nouveautés',
-  'announcements.dismiss': 'Fermer',
-  'announcements.expandCount': 'Développer Nouveautés ({count})',
-  'announcements.openCard': 'Lire « {title} »',
+  'announcements.unseenLabel': 'Nouveautés ({count} à lire)',
+  'announcements.showCard': 'Afficher « {title} »',
   'announcements.close': 'Fermer',
   'announcements.done': 'Compris',
   'announcements.learnMore': 'En savoir plus',
+  'announcements.readMore': 'Lire la suite',
 
   // Common Actions
   'common.cancel': 'Annuler',

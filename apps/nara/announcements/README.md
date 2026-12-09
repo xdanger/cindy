@@ -45,9 +45,10 @@ Covers are **shared across all locales** (not localized):
 - Do **not** embed informational copy, UI labels, or feature explanations in cover images; communicate through visual composition, abstract UI shapes, and iconography.
 - Purely decorative or artistic lettering (e.g., a short typographic motif, symbol, or brand mark) is fine.
 - Prefer lightweight SVG at `640×240` (`viewBox="0 0 640 240"`), placed inside the announcement's own directory as `cover.svg`.
+- The card's close button sits over the cover's top-right corner, so keep key artwork out of that corner.
 
 ## Ordering & Visibility
 
 1. Announcements with a cover `image` (or `featured: true`) sort ahead of plain-text announcements.
 2. Within the same tier, newer `publishedAt` dates sort first; ties break by `slug` descending.
-3. Up to 6 unread announcements are shown at once; items older than 60 days (or past `expiresAt`) are hidden.
+3. The News button lists up to 6 announcements and opens them only when clicked; a dot on it marks announcements the user has not seen yet. Items older than 60 days (or past `expiresAt`) are hidden.
