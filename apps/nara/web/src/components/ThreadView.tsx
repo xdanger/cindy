@@ -256,6 +256,8 @@ import type { SlashCommandRange } from '../slashCommands';
 import { useSlashCommands } from '../useSlashCommands';
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 import { useExecutorPresence } from '../executorPresence';
+import type { LiveGeneration } from '../liveGeneration';
+import { LiveTokenRate } from './LiveTokenRate';
 
 const FEATURE_TAB_LABEL_KEYS: Record<ThreadFeatureTabKind, MessageKey> = {
   portal: 'thread.tab.portal',
@@ -980,6 +982,7 @@ export const TranscriptItemRow = memo(
         a.usage?.money?.kind === b.usage?.money?.kind &&
         a.usage?.isEstimate === b.usage?.isEstimate &&
         a.usage?.isUserTurnTotal === b.usage?.isUserTurnTotal &&
+        a.usage?.aggregated === b.usage?.aggregated &&
         a.usage?.totalTokens === b.usage?.totalTokens &&
         a.usage?.inputTokens === b.usage?.inputTokens &&
         a.usage?.outputTokens === b.usage?.outputTokens &&
@@ -1145,6 +1148,7 @@ export function ThreadView({
   pendingCreation = null,
   inTurn,
   modelRetry = null,
+  liveGeneration = null,
   awaitingTurnStart = false,
   loadingMessages,
   hasMoreOlder = false,
@@ -1226,6 +1230,7 @@ export function ThreadView({
   pendingCreation?: PendingThreadCreation | null;
   inTurn: boolean;
   modelRetry?: ModelRetryProgress | null;
+  liveGeneration?: LiveGeneration | null;
   awaitingTurnStart?: boolean;
   loadingMessages: boolean;
   hasMoreOlder?: boolean;
@@ -5679,6 +5684,14 @@ export function ThreadView({
           aria-hidden={hideComposerForInteraction && !hasComposerAuxStrip ? true : undefined}
           onPointerMove={handleComposerPointerMove}
         >
+          {inTurn && executorPresence === 'online' && !activeInteractionEntry && (
+            <LiveTokenRate
+              key={`live-rate:${activeThread.id}`}
+              threadId={activeThread.id}
+              generation={liveGeneration}
+              paused={Boolean(recoveryProgress)}
+            />
+          )}
           <PlanDock
             key={activeThread.id}
             plan={threadPlan}

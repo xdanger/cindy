@@ -544,6 +544,15 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         id: 'm-orca-lead-ack-unity',
         role: 'assistant',
         content: '收到，Unity 侧达标。水面反射先保持全分辨率，等美术看过截图再定。',
+        agentMeta: {
+          turnUsageDetails: {
+            inputTokens: 18_240,
+            outputTokens: 612,
+            totalTokens: 18_852,
+            durationMs: 14_300,
+            turnDurationMs: 21_800,
+          },
+        },
         createdAt: now - 8 * 60 * 1000,
       },
       {
@@ -3225,12 +3234,15 @@ export class DemoNaraRuntime {
 
   private async ensureDemoThreadSubscribed(threadId: string): Promise<void> {
     const rec = this.records.get(threadId);
-    if (!rec?.liveStream || !rec.inTurn) return;
+    if (!rec?.inTurn) return;
     if (this.activeTimers.has(threadId)) return;
 
     const { executorId, sessionId } = rec.thread;
     const persistId = `demo-live-${Date.now()}`;
     const timers: number[] = [];
+    this.activeTimers.set(threadId, timers);
+    this.scheduleDemoGenerationTicks(rec, timers);
+    if (!rec.liveStream) return;
 
     timers.push(
       window.setTimeout(() => {
@@ -3288,7 +3300,55 @@ export class DemoNaraRuntime {
       );
     });
 
-    this.activeTimers.set(threadId, timers);
+  }
+
+  private scheduleDemoGenerationTicks(rec: DemoThreadRecord, timers: number[]): void {
+    const { executorId, sessionId } = rec.thread;
+    const startedAt = Date.now();
+    let tick = 0;
+    let outputTokens = 0;
+    const emitTick = () => {
+      if (!rec.inTurn) return;
+      tick += 1;
+      const elapsedMs = Date.now() - startedAt;
+      const rate = 42 + 9 * Math.sin(tick / 3) + (tick % 5) * 0.7;
+      outputTokens += Math.round(rate);
+      this.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: executorId,
+          channel: 'maker:event',
+          payload: {
+            sessionId,
+            event: {
+              type: 'status',
+              data: {
+                status: 'Generating...',
+                isRunning: true,
+                tokenUsage: 18_400 + outputTokens,
+                outputTokens,
+                generationDurationMs: elapsedMs,
+                generationActive: true,
+                generationReliable: true,
+                tokenSpeed: {
+                  rate,
+                  average: (outputTokens * 1000) / Math.max(1, elapsedMs),
+                  tokens: outputTokens,
+                  elapsedMs,
+                  streaming: true,
+                  measurement: {
+                    latest: { kind: 'stream', rate, atMs: elapsedMs, measuredAt: Date.now() },
+                    average: (outputTokens * 1000) / Math.max(1, elapsedMs),
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+      timers[slot] = window.setTimeout(emitTick, 1000);
+    };
+    const slot = timers.push(window.setTimeout(emitTick, 600)) - 1;
   }
 
   async subscribeThread(threadId: string, previousThreadId?: string | null): Promise<void> {
@@ -3549,6 +3609,7 @@ export class DemoNaraRuntime {
         });
       }, totalMs + 200),
     );
+    this.scheduleDemoGenerationTicks(rec, timers);
     this.activeTimers.set(threadId, timers);
   }
 

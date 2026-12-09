@@ -345,6 +345,7 @@ export type NaraRuntimeEvent =
       };
     }
   | { type: 'thread-live-state'; data: ThreadLiveSnapshot }
+  | { type: 'thread-live-generation-cleared'; data: { threadIds: string[] } }
   | { type: 'threads-changed'; data: { reason: string; threadId?: string } }
   | { type: 'orca-workers-changed'; data: { executorId: string; leadSessionId: string; leadThreadId: string } }
   | { type: 'schedules-changed'; data: { reason: string; executorId?: string; scheduleId?: string } }
@@ -1395,6 +1396,7 @@ export class BrowserNaraRuntime {
           this.confirmedThreadSubscriptions.delete(threadId);
           this.validatedOlderAnchors.delete(threadId);
           this.pendingOfflineRevalidations.delete(threadId);
+          this.dropLiveGeneration(threadId);
           const parsed = parseThreadKey(threadId);
           if (!parsed) continue;
           void this.controller
@@ -1698,6 +1700,7 @@ export class BrowserNaraRuntime {
           if (!connectable || becameConnectable) this.invalidateUsageProviderList(snap.deviceId);
           if (!connectable) {
             this.clearValidatedAnchorsForDevice(snap.deviceId);
+            this.dropLiveGenerations(snap.deviceId);
           } else if (becameConnectable) {
             this.flushPendingOfflineRevalidationsForDevice(snap.deviceId);
           }
@@ -1723,6 +1726,7 @@ export class BrowserNaraRuntime {
           this.deviceConfigs.handleLinkClosed(closedDeviceId);
           this.invalidateUsageProviderList(closedDeviceId);
           this.clearValidatedAnchorsForDevice(closedDeviceId);
+          this.dropLiveGenerations(closedDeviceId);
           this.cachedRunners = this.cachedRunners.map((r) =>
             r.deviceId === closedDeviceId ? { ...r, linked: false, rttMs: null } : r,
           );
@@ -1731,6 +1735,7 @@ export class BrowserNaraRuntime {
         const nextStatus = (ev.data as { status?: string }).status;
         if (nextStatus !== 'online') {
           this.confirmedThreadSubscriptions.clear();
+          this.dropLiveGenerations();
           if (this.cachedRunners.some((r) => r.rttMs !== null)) {
             this.cachedRunners = this.cachedRunners.map((r) =>
               r.rttMs !== null ? { ...r, rttMs: null } : r,
@@ -3088,6 +3093,8 @@ export class BrowserNaraRuntime {
       }
     } else if (ev.type === 'thread-live-state') {
       this.liveThreads.applySnapshot(ev.data);
+    } else if (ev.type === 'thread-live-generation-cleared') {
+      for (const threadId of ev.data.threadIds) this.liveThreads.dropGeneration(threadId);
     } else if (ev.type === 'pending-creations') {
       if (ev.data.senderTabId === this.tabLeader.tabId) {
         // Ignore echoed broadcasts of our own pending-creation updates so local `File` handles stay intact.
@@ -3564,6 +3571,7 @@ export class BrowserNaraRuntime {
           this.confirmedThreadSubscriptions.delete(threadId);
           this.validatedOlderAnchors.delete(threadId);
           this.pendingOfflineRevalidations.delete(threadId);
+          this.dropLiveGeneration(threadId);
           const parsed = parseThreadKey(threadId);
           if (parsed) {
             await this.controller
@@ -4871,6 +4879,17 @@ export class BrowserNaraRuntime {
       event.type !== 'cache-hydrated'
     ) {
       this.tabHub.broadcastEvent(event);
+    }
+  }
+
+  private dropLiveGenerations(deviceId?: string): void {
+    const threadIds = this.liveThreads.dropGenerations(deviceId);
+    if (threadIds.length > 0) this.emit({ type: 'thread-live-generation-cleared', data: { threadIds } });
+  }
+
+  private dropLiveGeneration(threadId: string): void {
+    if (this.liveThreads.dropGeneration(threadId)) {
+      this.emit({ type: 'thread-live-generation-cleared', data: { threadIds: [threadId] } });
     }
   }
 
@@ -7891,6 +7910,7 @@ export class BrowserNaraRuntime {
     this.confirmedThreadSubscriptions.delete(threadId);
     this.validatedOlderAnchors.delete(threadId);
     this.pendingOfflineRevalidations.delete(threadId);
+    this.dropLiveGeneration(threadId);
     const parsed = parseThreadKey(threadId);
     if (!parsed) return;
     await this.controller
@@ -8063,6 +8083,7 @@ export class BrowserNaraRuntime {
       this.confirmedThreadSubscriptions.delete(removedId);
       this.validatedOlderAnchors.delete(removedId);
       this.pendingOfflineRevalidations.delete(removedId);
+      this.dropLiveGeneration(removedId);
       const prevParsed = parseThreadKey(removedId);
       if (prevParsed) {
         await this.controller

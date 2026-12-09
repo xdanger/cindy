@@ -193,6 +193,7 @@ export interface TranscriptTurnUsage {
   money?: UsageCostMoney;
   isEstimate?: boolean;
   isUserTurnTotal?: boolean;
+  aggregated?: boolean;
   totalTokens?: number;
   inputTokens?: number;
   outputTokens?: number;
@@ -1546,6 +1547,7 @@ function aggregateRoundTurnUsage(
 
   return {
     ...latest,
+    aggregated: true,
     ...(hasTotal ? { totalTokens } : {}),
     ...(hasInput ? { inputTokens } : {}),
     ...(hasOutput ? { outputTokens } : {}),
