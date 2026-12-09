@@ -120,10 +120,12 @@ describe('NewsButton', () => {
     expect(dots[2]!.getAttribute('aria-current')).toBe('true');
     expect(container.querySelector('.nara-news-unseen-dot')).toBeNull();
 
+    container.querySelector<HTMLElement>('.nara-news-card')!.scrollTop = 120;
     act(() => {
       panel()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     });
     expect(title()).toBe('First');
+    expect(container.querySelector<HTMLElement>('.nara-news-card')!.scrollTop).toBe(0);
 
     act(() => {
       panel()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));

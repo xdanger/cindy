@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -67,6 +68,7 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const readRef = useRef<HTMLButtonElement | null>(null);
+  const cardRef = useRef<HTMLElement | null>(null);
   const swipeStartRef = useRef<{ id: number; x: number; y: number } | null>(null);
   const suppressClickRef = useRef(false);
 
@@ -104,6 +106,10 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
   useEffect(() => {
     if (cards.length === 0) setOpen(false);
   }, [cards.length]);
+
+  useLayoutEffect(() => {
+    if (cardRef.current) cardRef.current.scrollTop = 0;
+  }, [activeCard?.slug]);
 
   useEffect(() => {
     if (visible && activeCard && !seenSlugs.has(activeCard.slug)) onSeen(activeCard.slug);
@@ -213,6 +219,7 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
           ))}
 
           <article
+            ref={cardRef}
             className="nara-news-card"
             data-owns-horizontal-swipe={cards.length > 1 ? 'true' : undefined}
             onPointerDown={handleSwipeStart}
