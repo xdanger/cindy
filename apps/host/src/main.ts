@@ -210,6 +210,7 @@ import { readAdoptedSessionState } from './credentials/session.mjs';
 import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError, refreshHostSession } from './auth/refresh.mjs';
 import { configureHostOwner, readClaudeSubscriptionState } from './agent/claude-auth.mjs';
 import { attachAgentsToMakerMemory, refreshHostMakerMemorySettings, type createHostMemoryManager } from './agent/memory.js';
+import { createHostMemoryReceipts } from './agent/memory-receipts.js';
 import { createHostAgentGraph } from './agent/runtime.js';
 import { createHostPiKernelManager, createHostPiKernelProvider } from './agent/pi-kernel.js';
 import { createHostReviewContextResolver } from './agent/review-context.js';
@@ -248,6 +249,7 @@ import { createHostProfile } from './ipc-bindings/profile.js';
 import { createHostAssemblyContext } from './assembly/context.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
+import { migrateAssembledBotResources } from './assembly/bot-resources.js';
 import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud.js';
 import { isCindyLearnSkillEnabled } from '../../desktop/src/main/skillhub/activationPreferences.js';
 import { getNewTaskDraftSelection } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
@@ -743,6 +745,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       modelAccess?.resumeAfterProfileHold();
       recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       notifyProfileWritable();
+      void migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
@@ -1183,6 +1186,7 @@ const botModelChainStore = createBotModelChainStore({
   log: hostLog,
 });
 let makerMemory: ReturnType<typeof createHostMemoryManager> | null = null;
+const memoryReceipts = createHostMemoryReceipts();
 let account: { authenticated: boolean; realm: string | null; error?: string } = { authenticated: false, realm: null };
 
 async function ensureRuntime(ownerId: string): Promise<void> {
@@ -1744,7 +1748,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       await claudeProxy.ready();
     }
     const gatewayOwner = pluginGateway;
-    const mcpProviders = await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]);
+    const mcpProviders = await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({
+      readsAccountHistory: hostTools.readsAccountHistory,
+      deviceId: () => currentDeviceId ?? '',
+      searchProviders: taskPlugins.searchGhostRuntimeMemories,
+      beginWrite: memoryReceipts.beginWrite,
+      beginRead: memoryReceipts.beginRead,
+    }), orcaMcp.bridge, pluginGateway.provider]);
     currentMcpProviders = mcpProviders;
     ownerMcpDuplicates = createHostMcpDuplicateChoices(pluginGateway.customMcp, {
       assertWritable: () => assertHostIpcWritable(),
@@ -2020,6 +2030,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       payload: { sessionId, route },
     });
   });
+  if (!inputQueue.isHeldForDesktop()) await migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
   runtime.state = 'ready';
   hostLearn.recover();
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
@@ -2209,6 +2220,7 @@ const touchUserSend = createHostTouchUserSend({
   broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
 });
 const inputQueue = createInputQueue({
+  memoryReceipts,
   beforeProfileReopen: () => {
     const ownerId = getActiveAppSession().dataOwnerId;
     if (makerMemory && ownerId) refreshHostMakerMemorySettings(makerMemory, profileDir, ownerId);
@@ -2999,6 +3011,7 @@ const hostAssemblyContext = createHostAssemblyContext({
     captureGitlabCredentialReader: () => plugins?.captureGitlabCredentialReader() ?? null,
     serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
   },
+  botResources: { ...taskWriteAdmission, refreshRuntime: inputQueue.refreshCompanionResources },
   providerCustom: {
     ...hostProviderSettings,
     providerCustom: {
@@ -3053,6 +3066,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   agentBinaries: { piKernel: () => agentGraph?.piKernel ?? null },
   getGhostsIpcService: () => ghostsIpcService,
+  gitReview: { getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir) },
   worktreeWrites: {
     ...taskWriteAdmission,
     getLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
@@ -3089,6 +3103,11 @@ const ipcRoute = createSkillhubHostIpcRoute({
       profileDir,
       manifestBaseUrl: () => process.env.XDT_CDN_BASE_URL?.trim() || readAuthEndpoints(resolveHostRegion()).cdnBaseUrl,
     }),
+    memoryEntries: {
+      ...taskWriteAdmission,
+      getManager: () => makerMemory,
+      profileHold: () => inputQueue.profileHoldReason(),
+    },
     memorySettings: {
       ...taskWriteAdmission,
       profileDir,
@@ -3512,9 +3531,10 @@ const serverDeps = {
     if (!agentGraph?.instances[kind]) return { authenticated: false, errorReason: 'runtime_unavailable' };
     return agentGraph.maker.getAgentAuthState(kind);
   },
-  agentStatus: async (kind: 'claude-code' | 'codex' | 'pi') => {
+  agentStatus: async (kind: 'claude-code' | 'codex' | 'pi', binaryOnly = false) => {
     if (!HOST_HARNESS_KINDS.includes(kind)) throw new Error('Invalid agent kind');
-    return agentGraph?.maker.getAgentStatus(kind) ?? { binaryReady: false, binaryPath: null, authReady: false };
+    return (binaryOnly ? agentGraph?.maker.getAgentStatus(kind, { binaryOnly: true }) : agentGraph?.maker.getAgentStatus(kind))
+      ?? { binaryReady: false, binaryPath: null, authReady: false };
   },
   agentAuthInvoke: (channel: string, args: unknown[], caller: string) => {
     if (!agentAuth) throw new Error('Agent runtime is unavailable');
