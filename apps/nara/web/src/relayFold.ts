@@ -29,11 +29,15 @@ export interface RelayFoldRow {
   rounds: TranscriptRow[][];
   /** How many of the latest turns stay in view while the rest is folded. */
   openTail: number;
-  /** Who sent the folded messages, each once, in the order they first wrote. */
+}
+
+/** What the line over a run's folded turns says. */
+export interface RelaySummary {
+  /** Who sent the messages, each once, in the order they first wrote. */
   senders: MessageSender[];
-  /** Folded reports, a batch counted by the reports it carries. */
+  /** Reports received, a batch counted by the reports it carries. */
   messages: number;
-  /** The opening line of the latest folded reply, else of the latest folded message. */
+  /** The opening line of the latest reply, else of the latest message. */
   latest?: string;
 }
 
@@ -128,13 +132,13 @@ function senderIdentity(sender: MessageSender): string {
   }
 }
 
-function relayRow(rounds: TranscriptRow[][], openTail: number): RelayFoldRow {
+export function summarizeRelayRounds(rounds: readonly (readonly TranscriptRow[])[]): RelaySummary {
   const senders: MessageSender[] = [];
   const seen = new Set<string>();
   let messages = 0;
   let latestReply: string | undefined;
   let latestMessage: string | undefined;
-  for (const row of rounds.slice(0, rounds.length - openTail).flat()) {
+  for (const row of rounds.flat()) {
     const items = row.kind === 'work' ? row.children.map((child) => child.item) : [row.item];
     for (const item of items) {
       if (isAgentMessage(item)) {
@@ -155,18 +159,13 @@ function relayRow(rounds: TranscriptRow[][], openTail: number): RelayFoldRow {
       }
     }
   }
-  const turnKeys = rounds.map((round) => relayTurnKey((round[0] as Extract<TranscriptRow, { kind: 'item' }>).item));
   const latest = latestReply ?? latestMessage;
-  return {
-    kind: 'relay',
-    key: turnKeys[0]!,
-    turnKeys,
-    rounds,
-    openTail,
-    senders,
-    messages,
-    ...(latest ? { latest } : {}),
-  };
+  return { senders, messages, ...(latest ? { latest } : {}) };
+}
+
+function relayRow(rounds: TranscriptRow[][], openTail: number): RelayFoldRow {
+  const turnKeys = rounds.map((round) => relayTurnKey((round[0] as Extract<TranscriptRow, { kind: 'item' }>).item));
+  return { kind: 'relay', key: turnKeys[0]!, turnKeys, rounds, openTail };
 }
 
 /**

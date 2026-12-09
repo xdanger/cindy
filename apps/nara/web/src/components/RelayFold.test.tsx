@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-// Basis: the latest worker exchanges stay in view and earlier ones fold, but an exchange whose steps
-//   the reader opened must not fold away while they read it.
+// Basis: the latest worker exchanges stay in view and earlier ones fold, but an exchange the reader
+//   has something open in (a group of steps, a long report) must not fold away while they read it,
+//   and the line counts only the exchanges it actually hides.
 // Coverage gap: relayFold.test.ts decides which exchanges fold; nothing drew them.
-// Minimal failing input: three exchanges with the oldest folded and its work fold opened. Before,
-//   the oldest exchange left the page; it must stay drawn.
+// Minimal failing input: two exchanges in view, a tool group opened in the older one, then a third
+//   report. Before, the older exchange left the page; it must stay drawn and the line must not
+//   count it.
 // Tier: unit (jsdom, the real component)
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -32,29 +34,33 @@ import { RelayFold } from './RelayFold';
 const message = (key: string): TranscriptRow => ({
   kind: 'item',
   index: 0,
-  item: { kind: 'user', key, text: key, sender: { kind: 'worker', role: 'a' } },
+  item: { kind: 'user', key, text: key, sender: { kind: 'worker', role: key } },
 });
-const work = (key: string): TranscriptRow => ({ kind: 'work', key, children: [], openTail: 0, running: false });
 
-const row: RelayFoldRow = {
+const runOf = (keys: string[], openTail: number): RelayFoldRow => ({
   kind: 'relay',
-  key: 'relay-w1',
-  turnKeys: ['relay-w1', 'relay-w2', 'relay-w3'],
-  rounds: [[message('w1'), work('work-w1-0')], [message('w2')], [message('w3')]],
-  openTail: 2,
-  senders: [{ kind: 'worker', role: 'a' }],
-  messages: 1,
-};
+  key: `relay-${keys[0]}`,
+  turnKeys: keys.map((key) => `relay-${key}`),
+  rounds: keys.map((key) => [message(key)]),
+  openTail,
+});
 
-const renderRow = (inner: TranscriptRow) => (
-  <div key={inner.kind === 'work' ? inner.key : inner.item.key} data-row={inner.kind === 'work' ? inner.key : inner.item.key} />
-);
+const opened = new Set<string>();
+const renderRow = (inner: TranscriptRow) => {
+  const key = inner.kind === 'work' ? inner.key : inner.item.key;
+  return (
+    <div key={key} data-row={key}>
+      <button type="button" aria-expanded={opened.has(key)} />
+    </div>
+  );
+};
 
 let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  opened.clear();
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -65,38 +71,59 @@ afterEach(() => {
   host.remove();
 });
 
-const draw = (openWorkKeys: ReadonlySet<string>, expanded = false) =>
+const draw = (row: RelayFoldRow, expanded = false) =>
   act(() =>
     root.render(
       <I18nProvider>
-        <RelayFold row={row} expanded={expanded} openWorkKeys={openWorkKeys} onToggle={() => {}} renderRow={renderRow} />
+        <RelayFold row={row} expanded={expanded} onToggle={() => {}} renderRow={renderRow} />
       </I18nProvider>,
     ),
   );
 
-const drawn = () => [...host.querySelectorAll<HTMLElement>('[data-row]')].map((el) => el.dataset.row);
+const drawn = () =>
+  [...host.querySelectorAll<HTMLElement>('[data-row]')]
+    .filter((el) => el.closest('.nara-fold-section')?.getAttribute('data-open') !== 'false')
+    .map((el) => el.dataset.row);
+const line = () => host.querySelector<HTMLElement>('.nara-relay-fold-head')?.textContent ?? null;
 
 describe('RelayFold', () => {
-  it('draws the latest exchanges under the line and leaves the folded one out', () => {
-    draw(new Set());
-    expect(host.querySelector('.nara-relay-fold-head')).not.toBeNull();
+  it('draws no line while nothing is folded', () => {
+    draw(runOf(['w1', 'w2'], 2));
+    expect(line()).toBeNull();
+    expect(drawn()).toEqual(['w1', 'w2']);
+  });
+
+  it('folds the oldest exchange away when a new one arrives', () => {
+    draw(runOf(['w1', 'w2'], 2));
+    draw(runOf(['w1', 'w2', 'w3'], 2));
+    expect(line()).toContain('w1');
+    expect(line()).toContain('1 update');
     expect(drawn()).toEqual(['w2', 'w3']);
   });
 
-  it('keeps a folded exchange drawn while the reader has its steps open', () => {
-    draw(new Set(['work-w1-0']));
-    expect(drawn()).toEqual(['w1', 'work-w1-0', 'w2', 'w3']);
+  it('keeps an exchange the reader has something open in, and leaves it out of the line', () => {
+    draw(runOf(['w1', 'w2'], 2));
+    opened.add('w1');
+    draw(runOf(['w1', 'w2'], 2));
+    draw(runOf(['w1', 'w2', 'w3'], 2));
+    expect(drawn()).toEqual(['w1', 'w2', 'w3']);
+    expect(line()).toBeNull();
+
+    draw(runOf(['w1', 'w2', 'w3', 'w4'], 2));
+    expect(drawn()).toEqual(['w1', 'w3', 'w4']);
+    expect(line()).toContain('w2');
+    expect(line()).not.toContain('w1');
   });
 
-  it('draws no line while nothing is folded', () => {
-    act(() =>
-      root.render(
-        <I18nProvider>
-          <RelayFold row={{ ...row, openTail: 3 }} expanded={false} openWorkKeys={new Set()} onToggle={() => {}} renderRow={renderRow} />
-        </I18nProvider>,
-      ),
-    );
-    expect(host.querySelector('.nara-relay-fold-head')).toBeNull();
-    expect(drawn()).toEqual(['w1', 'work-w1-0', 'w2', 'w3']);
+  it('looks again at the next arrival and folds what the reader closed', () => {
+    draw(runOf(['w1', 'w2'], 2));
+    opened.add('w1');
+    draw(runOf(['w1', 'w2'], 2));
+    draw(runOf(['w1', 'w2', 'w3'], 2));
+    opened.delete('w1');
+    draw(runOf(['w1', 'w2', 'w3'], 2));
+    draw(runOf(['w1', 'w2', 'w3', 'w4'], 2));
+    expect(line()).toContain('2 updates');
+    expect(drawn().slice(-2)).toEqual(['w3', 'w4']);
   });
 });

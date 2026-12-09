@@ -15,6 +15,7 @@ import {
   foldRelayRounds,
   isRelayFoldOpen,
   RELAY_OPEN_TAIL,
+  summarizeRelayRounds,
   type DisplayRow,
   type RelayFoldRow,
 } from './relayFold';
@@ -58,6 +59,8 @@ const shape = (rows: readonly DisplayRow[]) =>
     return row.openTail === 0 ? `relay(${head})` : `relay(${head}|${keysOf(row.rounds.slice(folded).flat())})`;
   });
 
+const summary = (row: RelayFoldRow) => summarizeRelayRounds(row.rounds.slice(0, row.rounds.length - row.openTail));
+
 const movedOn = [ask('next'), reply('answer', 'Here is where things stand.')];
 
 describe('foldRelayRounds', () => {
@@ -79,18 +82,18 @@ describe('foldRelayRounds', () => {
     const relay = rows[2] as RelayFoldRow;
     expect(relay.key).toBe('relay-w1');
     expect(relay.openTail).toBe(RELAY_OPEN_TAIL);
-    expect(relay.messages).toBe(2);
-    expect(relay.senders.map((sender) => (sender.kind === 'worker' ? sender.role : sender.kind))).toEqual([
+    expect(summary(relay).messages).toBe(2);
+    expect(summary(relay).senders.map((sender) => (sender.kind === 'worker' ? sender.role : sender.kind))).toEqual([
       'arch-identity',
       'code-relay-blobs',
     ]);
-    expect(relay.latest).toBe('Silenced: noted code-relay-blobs filed #394.');
+    expect(summary(relay).latest).toBe('Silenced: noted code-relay-blobs filed #394.');
   });
 
   it('folds nothing while the run at the end is two exchanges or fewer', () => {
     const rows = fold([report('w1', worker('a')), reply('a1'), report('w2', worker('a')), reply('a2')]);
     expect(shape(rows)).toEqual(['relay(|w1,a1,w2,a2)']);
-    expect((rows[0] as RelayFoldRow).messages).toBe(0);
+    expect(summary(rows[0] as RelayFoldRow).messages).toBe(0);
   });
 
   it('keeps the running turn in view as the latest exchange', () => {
@@ -105,8 +108,8 @@ describe('foldRelayRounds', () => {
     const rows = fold([report('w1', worker('a')), reply('a1'), report('w2', worker('b')), reply('a2'), ...movedOn]);
     expect(shape(rows)).toEqual(['relay(w1,a1,w2,a2)', 'next', 'answer']);
     const relay = rows[0] as RelayFoldRow;
-    expect(relay.messages).toBe(2);
-    expect(relay.latest).toBe('Silenced: noted a2.');
+    expect(summary(relay).messages).toBe(2);
+    expect(summary(relay).latest).toBe('Silenced: noted a2.');
   });
 
   it('folds a run whole once the lead answers a report with a delivery', () => {
@@ -137,8 +140,8 @@ describe('foldRelayRounds', () => {
 
   it('lists each sender once and counts every message', () => {
     const relay = fold([report('w1', worker('a')), reply('a1'), report('w2', worker('a')), reply('a2'), ...movedOn])[0] as RelayFoldRow;
-    expect(relay.senders).toHaveLength(1);
-    expect(relay.messages).toBe(2);
+    expect(summary(relay).senders).toHaveLength(1);
+    expect(summary(relay).messages).toBe(2);
   });
 
   it('leaves a report out when the turn holds an error or a card', () => {
@@ -241,14 +244,14 @@ describe('foldRelayRounds', () => {
       reply('a2'),
       ...movedOn,
     ])[0] as RelayFoldRow;
-    expect(relay.senders).toEqual([{ kind: 'workers', count: 5 }]);
-    expect(relay.messages).toBe(7);
+    expect(summary(relay).senders).toEqual([{ kind: 'workers', count: 5 }]);
+    expect(summary(relay).messages).toBe(7);
   });
 
   it('lists a worker once however many of its messages are linked', () => {
     const linked = (id: string): MessageSender => ({ ...worker('a'), messageClientId: id });
     const relay = fold([report('w1', linked('m1')), reply('a1'), report('w2', linked('m2')), reply('a2'), ...movedOn])[0] as RelayFoldRow;
-    expect(relay.senders).toHaveLength(1);
+    expect(summary(relay).senders).toHaveLength(1);
   });
 
   it('keeps the latest exchanges in view when an unsent input sits after them', () => {
