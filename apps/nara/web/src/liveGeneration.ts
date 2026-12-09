@@ -75,6 +75,10 @@ export function liveRateShowable(generation: LiveGeneration): boolean {
   return !speed || Boolean(speed.measurement) || (speed.streaming && speed.rate > 0);
 }
 
+export function liveStreaming(generation: LiveGeneration): boolean {
+  return generation.tokenSpeed?.streaming ?? true;
+}
+
 export function formatTokenRate(rate: number | null): string | null {
   if (rate === null || !Number.isFinite(rate) || rate < 0) return null;
   if (rate === 0) return '0';

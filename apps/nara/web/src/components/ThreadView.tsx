@@ -5959,14 +5959,6 @@ export function ThreadView({
           aria-hidden={hideComposerForInteraction && !hasComposerAuxStrip ? true : undefined}
           onPointerMove={handleComposerPointerMove}
         >
-          {inTurn && executorPresence === 'online' && !activeInteractionEntry && (
-            <LiveTokenRate
-              key={`live-rate:${activeThread.id}`}
-              threadId={activeThread.id}
-              generation={liveGeneration}
-              paused={Boolean(recoveryProgress)}
-            />
-          )}
           <PlanDock
             key={activeThread.id}
             plan={threadPlan}
@@ -6679,6 +6671,14 @@ export function ThreadView({
                   onSelect={handleSelectModel}
                 />
               </div>
+
+              <LiveTokenRate
+                key={`live-rate:${activeThread.id}`}
+                threadId={activeThread.id}
+                generation={liveGeneration}
+                paused={Boolean(recoveryProgress)}
+                active={inTurn && executorPresence === 'online' && !activeInteractionEntry}
+              />
 
               <div
                 className={`nara-dock-action ${
