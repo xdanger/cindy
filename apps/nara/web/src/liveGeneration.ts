@@ -83,7 +83,7 @@ export function liveRateShowable(generation: LiveGeneration): boolean {
 }
 
 export function liveStreaming(generation: LiveGeneration): boolean {
-  return generation.streaming ?? true;
+  return generation.streaming ?? generation.tokenSpeed?.streaming ?? true;
 }
 
 export function formatTokenRate(rate: number | null): string | null {

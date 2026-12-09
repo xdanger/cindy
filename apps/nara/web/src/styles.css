@@ -8148,10 +8148,6 @@ a.nara-pr-pop-check:focus-visible {
   color: var(--nara-fg-secondary);
 }
 
-.nara-live-meter[data-state='resting'] .nara-live-meter-rate {
-  opacity: 0.6;
-}
-
 .nara-live-meter-bars {
   display: inline-flex;
   align-items: flex-end;

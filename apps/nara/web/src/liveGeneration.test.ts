@@ -101,6 +101,11 @@ describe('liveStreaming', () => {
     expect(liveStreaming(generation)).toBe(false);
   });
 
+  it('reads the speed snapshot of a generation that never had its activity resolved', () => {
+    const { streaming: _unresolved, ...fromAnOlderTab } = applyLiveGenerationStatus(null, { tokenSpeed: speed(false) });
+    expect(liveStreaming(fromAnOlderTab)).toBe(false);
+  });
+
   it('lets a later status without a speed snapshot stop a stream the last snapshot left running', () => {
     const streaming = applyLiveGenerationStatus(null, { tokenSpeed: speed(true) });
     expect(liveStreaming(streaming)).toBe(true);
