@@ -12,26 +12,33 @@ type AgentMessageItem = Extract<TranscriptItem, { kind: 'user' }> & { sender: Me
 type ActivityItem = Extract<TranscriptItem, { kind: 'activity' }>;
 
 /**
- * Turns started by another agent's message that end on a short reply, folded into one line.
- * In a team, workers report to the lead all the time and most of those exchanges are bookkeeping.
+ * Turns started by another agent's message that end on a short reply. In a team, workers report to
+ * the lead all the time and most of those exchanges are bookkeeping. Like a turn's process, the
+ * latest exchanges stay in view at the end of the task and the earlier ones fold into one line; a
+ * run the task has moved on from folds whole.
  */
 export interface RelayFoldRow {
   kind: 'relay';
   key: string;
   /**
-   * One key per turn in the fold, and the keys of the work folds inside it. The fold is open while
-   * any of them is marked open, so it stays open when older history extends it from above, when
-   * newer turns join it from below, and when a turn whose steps were being read settles into it.
+   * One key per turn in the run. The fold is open while any of them is marked open, so it stays
+   * open when older history extends the run from above.
    */
   turnKeys: string[];
-  rows: TranscriptRow[];
-  /** Who sent the messages, each once, in the order they first wrote. */
+  /** The turns of the run, oldest first, each as its rows. */
+  rounds: TranscriptRow[][];
+  /** How many of the latest turns stay in view while the rest is folded. */
+  openTail: number;
+  /** Who sent the folded messages, each once, in the order they first wrote. */
   senders: MessageSender[];
-  /** Reports received, a batch counted by the reports it carries. */
+  /** Folded reports, a batch counted by the reports it carries. */
   messages: number;
-  /** The opening line of the latest reply, else of the latest message. */
+  /** The opening line of the latest folded reply, else of the latest folded message. */
   latest?: string;
 }
+
+/** How many of the latest exchanges stay in view at the end of a task. */
+export const RELAY_OPEN_TAIL = 2;
 
 export type DisplayRow = TimelineRow | RelayFoldRow;
 
@@ -121,16 +128,13 @@ function senderIdentity(sender: MessageSender): string {
   }
 }
 
-function relayRow(rows: TranscriptRow[]): RelayFoldRow {
+function relayRow(rounds: TranscriptRow[][], openTail: number): RelayFoldRow {
   const senders: MessageSender[] = [];
-  const turnKeys: string[] = [];
   const seen = new Set<string>();
   let messages = 0;
   let latestReply: string | undefined;
   let latestMessage: string | undefined;
-  for (const row of rows) {
-    if (row.kind === 'item' && isTurnBoundary(row.item)) turnKeys.push(relayTurnKey(row.item));
-    if (row.kind === 'work') turnKeys.push(row.key);
+  for (const row of rounds.slice(0, rounds.length - openTail).flat()) {
     const items = row.kind === 'work' ? row.children.map((child) => child.item) : [row.item];
     for (const item of items) {
       if (isAgentMessage(item)) {
@@ -151,12 +155,14 @@ function relayRow(rows: TranscriptRow[]): RelayFoldRow {
       }
     }
   }
+  const turnKeys = rounds.map((round) => relayTurnKey((round[0] as Extract<TranscriptRow, { kind: 'item' }>).item));
   const latest = latestReply ?? latestMessage;
   return {
     kind: 'relay',
     key: turnKeys[0]!,
     turnKeys,
-    rows,
+    rounds,
+    openTail,
     senders,
     messages,
     ...(latest ? { latest } : {}),
@@ -164,9 +170,14 @@ function relayRow(rows: TranscriptRow[]): RelayFoldRow {
 }
 
 /**
- * Folds runs of turns that another agent started and the reply settled quietly. A turn stays out
+ * Groups runs of turns that another agent started and the reply settled quietly. A turn stays out
  * when the person wrote in it; when it holds a failure, a reroute, a picture or file, a delivery,
- * a card or an error; when `keepsOut` names one of its rows; and while it is the turn still running.
+ * a card or an error; and when `keepsOut` names one of its rows. The turn still running joins the
+ * run when another agent started it, and stays in view.
+ *
+ * At the end of the task the latest `RELAY_OPEN_TAIL` turns of the run stay in view; a run the
+ * task has moved on from folds whole. The run at the end is always a relay row, even with nothing
+ * folded yet, so its turns stay where they are when the oldest of them folds away.
  */
 export function foldRelayRounds(
   rows: readonly TimelineRow[],
@@ -174,14 +185,18 @@ export function foldRelayRounds(
   keepsOut: (key: string) => boolean = () => false,
 ): DisplayRow[] {
   let lastTurnStart = -1;
+  let trailingUnsent = rows.length;
   rows.forEach((row, index) => {
     if (row.kind === 'item' && isTurnBoundary(row.item)) lastTurnStart = index;
   });
+  while (trailingUnsent > 0 && rows[trailingUnsent - 1]!.kind === 'unsent') trailingUnsent -= 1;
 
   const out: DisplayRow[] = [];
-  let pending: TranscriptRow[] = [];
-  const flushPending = () => {
-    if (pending.length > 0) out.push(relayRow(pending));
+  let pending: TranscriptRow[][] = [];
+  const flushPending = (at: number) => {
+    if (pending.length > 0) {
+      out.push(relayRow(pending, at >= trailingUnsent ? Math.min(RELAY_OPEN_TAIL, pending.length) : 0));
+    }
     pending = [];
   };
 
@@ -189,7 +204,7 @@ export function foldRelayRounds(
   while (i < rows.length) {
     const row = rows[i]!;
     if (!(row.kind === 'item' && isTurnBoundary(row.item))) {
-      flushPending();
+      flushPending(i);
       out.push(row);
       i += 1;
       continue;
@@ -201,26 +216,30 @@ export function foldRelayRounds(
       end += 1;
     }
     const round = rows.slice(i, end);
-    let replyAt = round.length - 1;
-    while (replyAt > 0 && isLateThinking(round[replyAt]!)) replyAt -= 1;
-    const reply = round[replyAt]!;
-    const foldable =
-      isQuietMessage(row.item) &&
-      !keepsOut(row.item.key) &&
-      replyAt > 0 &&
-      !(inTurn && i === lastTurnStart) &&
-      reply.kind === 'item' &&
-      isQuietReply(reply.item) &&
-      round.slice(1).every((candidate) => isQuietRow(candidate, keepsOut));
-    if (foldable) {
-      pending.push(...(round as TranscriptRow[]));
+    const opensQuietly = isQuietMessage(row.item) && !keepsOut(row.item.key);
+    let joins: boolean;
+    if (inTurn && i === lastTurnStart) {
+      joins = opensQuietly;
     } else {
-      flushPending();
+      let replyAt = round.length - 1;
+      while (replyAt > 0 && isLateThinking(round[replyAt]!)) replyAt -= 1;
+      const reply = round[replyAt]!;
+      joins =
+        opensQuietly &&
+        replyAt > 0 &&
+        reply.kind === 'item' &&
+        isQuietReply(reply.item) &&
+        round.slice(1).every((candidate) => isQuietRow(candidate, keepsOut));
+    }
+    if (joins) {
+      pending.push(round as TranscriptRow[]);
+    } else {
+      flushPending(i);
       out.push(...round);
     }
     i = end;
   }
-  flushPending();
+  flushPending(rows.length);
   return out;
 }
 
@@ -235,7 +254,7 @@ function rowHoldsClientId(row: TranscriptRow, clientId: string): boolean {
 
 /**
  * The fold holding a message, for opening it when a link points at that message: the key of the
- * message's own turn, unless the fold is already open.
+ * message's own turn, unless the turn is in view or the fold is already open.
  */
 export function findRelayFoldKeyForClientId(
   rows: readonly DisplayRow[],
@@ -244,10 +263,11 @@ export function findRelayFoldKeyForClientId(
 ): string | null {
   for (const row of rows) {
     if (row.kind !== 'relay') continue;
-    let turnKey: string | null = null;
-    for (const inner of row.rows) {
-      if (inner.kind === 'item' && isTurnBoundary(inner.item)) turnKey = relayTurnKey(inner.item);
-      if (rowHoldsClientId(inner, clientId)) return isRelayFoldOpen(row, openKeys) ? null : turnKey;
+    const folded = row.rounds.length - row.openTail;
+    for (let index = 0; index < folded; index += 1) {
+      if (row.rounds[index]!.some((inner) => rowHoldsClientId(inner, clientId))) {
+        return isRelayFoldOpen(row, openKeys) ? null : row.turnKeys[index]!;
+      }
     }
   }
   return null;

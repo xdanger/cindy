@@ -4640,18 +4640,6 @@ export function ThreadView({
       return next;
     });
   }, []);
-  useEffect(() => {
-    const inherited = displayRows.filter(
-      (row): row is RelayFoldRow =>
-        row.kind === 'relay' && isRelayFoldOpen(row, expandedWorkKeys) && !expandedWorkKeys.has(row.key),
-    );
-    if (inherited.length === 0) return;
-    setExpandedWorkKeys((prev) => {
-      const next = new Set(prev);
-      for (const row of inherited) next.add(row.key);
-      return next;
-    });
-  }, [displayRows, expandedWorkKeys]);
   const toggleRelayFold = useCallback((row: RelayFoldRow) => {
     setExpandedWorkKeys((prev) => {
       const next = new Set(prev);
