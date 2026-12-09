@@ -19113,6 +19113,13 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   max-width: 100%;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .nara-relay-fold-head *,
+  .nara-relay-fold > .nara-fold-section {
+    transition: none !important;
+  }
+}
+
 .nara-msg-agent {
   --agent-glyph: 20px;
   --agent-fold: 8.5rem;

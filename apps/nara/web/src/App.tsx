@@ -6366,7 +6366,7 @@ export function App() {
     const hasViewStateToLose = () => {
       if (olderPagesLoadedRef.current) return true;
       if (typeof document === 'undefined') return false;
-      if (document.querySelector('.nara-fold-header[aria-expanded="true"]')) return true;
+      if (document.querySelector('.nara-fold-header[aria-expanded="true"], .nara-relay-fold-head[aria-expanded="true"]')) return true;
       const fields = document.querySelectorAll<HTMLInputElement>(
         'input[type="search"], .nara-search-input, .nara-mobile-search-input, .nara-diag-filter-input',
       );

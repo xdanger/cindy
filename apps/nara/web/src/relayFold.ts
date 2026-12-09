@@ -1,5 +1,9 @@
 import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
-import { messageSenderDisplay, sameMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
+import {
+  messageSenderDisplay,
+  ORCA_AUTO_BRIDGE_FAILURE_MARKER,
+  type MessageSender,
+} from '@cindy/maker-shared/message-sender';
 import type { TranscriptItem } from './transcriptModel';
 import { headlineOf, isTurnBoundary, type TranscriptRow } from './turnFold';
 import type { TimelineRow } from './unsentInputs';
@@ -34,13 +38,17 @@ function isAgentMessage(item: TranscriptItem): item is AgentMessageItem {
   return item.kind === 'user' && item.sender !== undefined;
 }
 
-/** A report with nothing in it that needs a look: no failure, no picture, no file. */
+const INLINE_MEDIA = /!\[[^\]]*\]\(|<img\b/i;
+
+/** A report with nothing in it that needs a look: no failure, no reroute, no picture, no file. */
 function isQuietMessage(item: TranscriptItem): item is AgentMessageItem {
   return (
     isAgentMessage(item) &&
     !item.images?.length &&
     !item.files?.length &&
-    messageSenderDisplay(item.sender, item.text).autoReport !== 'failed'
+    !item.fallbackRoute &&
+    !item.text.includes(ORCA_AUTO_BRIDGE_FAILURE_MARKER) &&
+    !INLINE_MEDIA.test(item.text)
   );
 }
 
@@ -87,9 +95,23 @@ export function relayTurnKey(anchor: TranscriptItem): string {
   return `relay-${anchor.key}`;
 }
 
+function senderIdentity(sender: MessageSender): string {
+  switch (sender.kind) {
+    case 'lead':
+      return `lead:${sender.sessionId ?? ''}`;
+    case 'worker':
+      return `worker:${sender.sessionId ?? sender.role ?? ''}`;
+    case 'workers':
+      return 'workers';
+    default:
+      return `task:${sender.sessionId ?? sender.title ?? ''}`;
+  }
+}
+
 function relayRow(rows: TranscriptRow[]): RelayFoldRow {
   const senders: MessageSender[] = [];
   const turnKeys: string[] = [];
+  const seen = new Set<string>();
   let messages = 0;
   let latestReply: string | undefined;
   let latestMessage: string | undefined;
@@ -99,7 +121,11 @@ function relayRow(rows: TranscriptRow[]): RelayFoldRow {
     for (const item of items) {
       if (isAgentMessage(item)) {
         messages += item.sender.kind === 'workers' ? item.sender.count : 1;
-        if (!senders.some((known) => sameMessageSender(known, item.sender))) senders.push(item.sender);
+        const identity = senderIdentity(item.sender);
+        if (!seen.has(identity)) {
+          seen.add(identity);
+          senders.push(item.sender);
+        }
         latestMessage = headlineOf(messageSenderDisplay(item.sender, item.text).text) ?? latestMessage;
       } else if (item.kind === 'assistant' && !item.failedAttempt && row.kind === 'item') {
         latestReply = headlineOf(item.text) ?? latestReply;
@@ -120,8 +146,8 @@ function relayRow(rows: TranscriptRow[]): RelayFoldRow {
 
 /**
  * Folds runs of turns that another agent started and the reply settled quietly. A turn stays out
- * when the person wrote in it; when it holds a failure, a picture or file, a delivery, a card or
- * an error; when `keepsOut` names one of its rows; and while it is the turn still running.
+ * when the person wrote in it; when it holds a failure, a reroute, a picture or file, a delivery,
+ * a card or an error; when `keepsOut` names one of its rows; and while it is the turn still running.
  */
 export function foldRelayRounds(
   rows: readonly TimelineRow[],

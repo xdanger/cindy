@@ -154,6 +154,24 @@ describe('foldRelayRounds', () => {
     expect(shape(rows)).toEqual(['w1', 'a1', 'w2', 'a2', 'w3', 'a3', 'relay(w4,a4)']);
   });
 
+  it('leaves a report out when its text draws a picture, it was rerouted, or a batch holds a failure', () => {
+    const rows = fold([
+      report('w1', worker('a'), 'Done.\n\n![shot](/work/shots/bridge.png)'),
+      reply('a1'),
+      { ...report('w2', worker('a')), fallbackRoute: { reason: 'offline' } as never },
+      reply('a2'),
+      report('w3', { kind: 'workers', count: 2 }, `All green.\n\n${ORCA_AUTO_BRIDGE_FAILURE_MARKER}\n\nQuota.`),
+      reply('a3'),
+    ]);
+    expect(shape(rows)).toEqual(['w1', 'a1', 'w2', 'a2', 'w3', 'a3']);
+  });
+
+  it('lists a worker once however many of its messages are linked', () => {
+    const linked = (id: string): MessageSender => ({ ...worker('a'), messageClientId: id });
+    const relay = fold([report('w1', linked('m1')), reply('a1'), report('w2', linked('m2')), reply('a2')])[0] as RelayFoldRow;
+    expect(relay.senders).toHaveLength(1);
+  });
+
   it('leaves a report out when one of its steps failed', () => {
     const rows = fold([report('w1', worker('a')), tool('t1', { isError: true }), reply('a1')]);
     expect(shape(rows)).toEqual(['w1', 't1', 'a1']);
