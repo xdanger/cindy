@@ -263,6 +263,7 @@ import type {
   RunnerDevice,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
+  NaraProjectOrderSnapshot,
   RunnerDirectoryListing,
   RunnerProjectCatalog,
   RunnerProjectOption,
@@ -3865,6 +3866,8 @@ export class BrowserNaraRuntime {
         return this.createRunnerDirectory(args[0] as string, args[1] as string);
       case 'getRunnerProjectIconImage':
         return this.getRunnerProjectIconImage(args[0] as string, args[1] as string);
+      case 'getRunnerProjectOrder':
+        return this.getRunnerProjectOrder(args[0] as string);
       case 'getRunnerRemoteCatalogs':
         return this.getRunnerRemoteCatalogs(args[0] as string);
       case 'listSlashCommands':
@@ -4352,9 +4355,11 @@ export class BrowserNaraRuntime {
         }
         if (entry.meta && !entry.meta.agentsLoadError) {
           const { projectAliases: _legacyMetaAliases, ...baseMeta } = entry.meta;
-          const hydratedMeta: RunnerMetaResponse = persistedAliases
-            ? { ...baseMeta, projectAliases: persistedAliases }
-            : baseMeta;
+          const hydratedMeta: RunnerMetaResponse = {
+            ...baseMeta,
+            ...(persistedAliases ? { projectAliases: persistedAliases } : {}),
+            ...(entry.projectOrder ? { projectOrder: entry.projectOrder } : {}),
+          };
           this.lastPersistedRunnerMetaFp.set(
             `${scope}::${entry.deviceId}::modal`,
             JSON.stringify({
@@ -4387,6 +4392,13 @@ export class BrowserNaraRuntime {
             live: false,
           });
           hydratedAny = true;
+        }
+        if (entry.projectOrder) {
+          this.lastPersistedRunnerMetaFp.set(
+            `${scope}::${entry.deviceId}::projectOrder`,
+            JSON.stringify(entry.projectOrder),
+          );
+          this.deviceConfigs.seedProjectOrder(entry.deviceId, entry.projectOrder);
         }
       }
 
@@ -6100,6 +6112,15 @@ export class BrowserNaraRuntime {
     return this.aggregator.peekRunnerProjectAliases(deviceId);
   }
 
+  async getRunnerProjectOrder(deviceId: string): Promise<NaraProjectOrderSnapshot | null> {
+    return this.runOrProxy(
+      'getRunnerProjectOrder',
+      [deviceId],
+      () => this.deviceConfigs.readProjectOrder(deviceId),
+      { retryOnFailover: true },
+    );
+  }
+
   async getRunnerProjectAliases(deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> {
     return this.runOrProxy(
       'getRunnerProjectAliases',
@@ -6120,11 +6141,14 @@ export class BrowserNaraRuntime {
     if (persistedAliases) {
       this.deviceConfigs.seedProjectAliases(deviceId, persistedAliases, { live: false });
     }
+    if (entry?.projectOrder) this.deviceConfigs.seedProjectOrder(deviceId, entry.projectOrder);
     if (entry?.meta && !entry.meta.agentsLoadError) {
       const { projectAliases: _legacyMetaAliases, ...baseMeta } = entry.meta;
-      const hydratedMeta: RunnerMetaResponse = persistedAliases
-        ? { ...baseMeta, projectAliases: persistedAliases }
-        : baseMeta;
+      const hydratedMeta: RunnerMetaResponse = {
+        ...baseMeta,
+        ...(persistedAliases ? { projectAliases: persistedAliases } : {}),
+        ...(entry.projectOrder ? { projectOrder: entry.projectOrder } : {}),
+      };
       // Backfill only unconfirmed domains so an early live workdir read never blocks
       // hydrating previously cached providers, favorites, plugins, or remote catalogs.
       this.deviceConfigs.hydrateFromCache(deviceId, hydratedMeta);
@@ -9983,6 +10007,7 @@ export class BrowserNaraRuntime {
         workingDir: patched?.workingDir ?? nextWorkingDir,
         projectDir: patched?.projectDir ?? nextProjectDir,
         projectName: patched?.projectName ?? null,
+        projectIcon: patched?.projectIcon ?? null,
         workspaceKind: patched?.workspaceKind ?? nextWorkspaceKind,
       };
     });
@@ -10998,7 +11023,7 @@ export class BrowserNaraRuntime {
     this.purgeRunnerThreadCaches(id, startScope);
     this.aggregator.removeRunner(id);
     if (startScope) {
-      for (const suffix of ['projectAliases', 'agg', 'modal']) {
+      for (const suffix of ['projectAliases', 'projectOrder', 'agg', 'modal']) {
         this.lastPersistedRunnerMetaFp.delete(`${startScope}::${id}::${suffix}`);
       }
       void this.localCache.deleteRunnerMeta(startScope, id);
@@ -11052,6 +11077,10 @@ export class BrowserNaraRuntime {
     const writeAliases = !preserve.projectAliases && persistedAliases !== undefined;
     const aliasFpKey = `${startScope}::${deviceId}::projectAliases`;
     const nextAliasFp = writeAliases ? JSON.stringify(persistedAliases) : null;
+    const orderFpKey = `${startScope}::${deviceId}::projectOrder`;
+    const confirmedOrder = this.deviceConfigs.peekConfirmedProjectOrder(deviceId);
+    const nextOrderFp = confirmedOrder ? JSON.stringify(confirmedOrder) : null;
+    const writeOrder = nextOrderFp !== null && this.lastPersistedRunnerMetaFp.get(orderFpKey) !== nextOrderFp;
     const allOtherMetaUnconfirmed =
       preserve.workdirs &&
       preserve.agents &&
@@ -11060,12 +11089,19 @@ export class BrowserNaraRuntime {
       preserve.pluginEngines &&
       preserve.remoteCatalogs;
     if (allOtherMetaUnconfirmed && writeAliases && nextAliasFp !== null) {
-      if (this.lastPersistedRunnerMetaFp.get(aliasFpKey) !== nextAliasFp) {
+      const aliasChanged = this.lastPersistedRunnerMetaFp.get(aliasFpKey) !== nextAliasFp;
+      if (aliasChanged || writeOrder) {
+        if (writeOrder && nextOrderFp !== null) this.lastPersistedRunnerMetaFp.set(orderFpKey, nextOrderFp);
         void this.localCache
-          .putRunnerMeta(startScope, deviceId, { projectAliases: persistedAliases })
+          .putRunnerMeta(startScope, deviceId, {
+            projectAliases: persistedAliases,
+            ...(writeOrder && confirmedOrder ? { projectOrder: confirmedOrder } : {}),
+          })
           .then((ok) => {
             if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
               this.lastPersistedRunnerMetaFp.set(aliasFpKey, nextAliasFp);
+            } else if (!ok && this.lastPersistedRunnerMetaFp.get(orderFpKey) === nextOrderFp) {
+              this.lastPersistedRunnerMetaFp.delete(orderFpKey);
             }
           });
       }
@@ -11084,7 +11120,8 @@ export class BrowserNaraRuntime {
     const modalMetaChanged = this.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp;
     const aliasChanged =
       nextAliasFp !== null && this.lastPersistedRunnerMetaFp.get(aliasFpKey) !== nextAliasFp;
-    if (modalMetaChanged || aliasChanged) {
+    if (modalMetaChanged || aliasChanged || writeOrder) {
+      if (writeOrder && nextOrderFp !== null) this.lastPersistedRunnerMetaFp.set(orderFpKey, nextOrderFp);
       void this.localCache
         .putRunnerMeta(startScope, deviceId, {
           meta: metaWithoutAliases,
@@ -11095,6 +11132,7 @@ export class BrowserNaraRuntime {
           preserveMetaPluginEngines: preserve.pluginEngines,
           preserveMetaRemoteCatalogs: preserve.remoteCatalogs,
           ...(writeAliases ? { projectAliases: persistedAliases } : {}),
+          ...(writeOrder && confirmedOrder ? { projectOrder: confirmedOrder } : {}),
         })
         .then((ok) => {
           if (ok && this.scopeGeneration === startGen && this.activeScope === startScope) {
@@ -11102,6 +11140,8 @@ export class BrowserNaraRuntime {
             if (nextAliasFp !== null) {
               this.lastPersistedRunnerMetaFp.set(aliasFpKey, nextAliasFp);
             }
+          } else if (!ok && writeOrder && this.lastPersistedRunnerMetaFp.get(orderFpKey) === nextOrderFp) {
+            this.lastPersistedRunnerMetaFp.delete(orderFpKey);
           }
         });
     }

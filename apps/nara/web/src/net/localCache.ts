@@ -20,6 +20,7 @@ import type {
   AuthState,
   BuddyProfile,
   RawMessage,
+  NaraProjectOrderSnapshot,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
   ThreadMessagesResponse,
@@ -70,6 +71,7 @@ export interface CachedRunnerMetaEntry {
   deviceId: string;
   meta?: RunnerMetaResponse;
   projectAliases?: CachedRunnerAliases;
+  projectOrder?: NaraProjectOrderSnapshot;
   recentWorkdirs?: string[];
   buddies?: BuddyProfile[];
   savedAt: number;
@@ -90,6 +92,7 @@ export interface RunnerMetaCachePatch {
   /** When true, keep any previously persisted `meta.remoteCatalogs` instead of overwriting with `[]`. */
   preserveMetaRemoteCatalogs?: boolean;
   projectAliases?: CachedRunnerAliases;
+  projectOrder?: NaraProjectOrderSnapshot;
   recentWorkdirs?: string[];
   buddies?: BuddyProfile[];
 }
@@ -1267,6 +1270,7 @@ export class NaraLocalCache {
           deviceId,
           ...(nextMeta !== undefined ? { meta: nextMeta } : {}),
           ...(patch.projectAliases !== undefined ? { projectAliases: patch.projectAliases } : {}),
+          ...(patch.projectOrder !== undefined ? { projectOrder: patch.projectOrder } : {}),
           ...(patch.recentWorkdirs !== undefined ? { recentWorkdirs: patch.recentWorkdirs } : {}),
           ...(patch.buddies !== undefined ? { buddies: patch.buddies } : {}),
           savedAt: this.nowFn(),

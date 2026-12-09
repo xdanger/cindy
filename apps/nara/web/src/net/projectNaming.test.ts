@@ -228,4 +228,85 @@ describe('projectNaming (aligned with Cindy Desktop)', () => {
       ).toBe(explicitPath);
     }
   });
+
+  it('carries the device project icons, keyed like aliases, through the cached snapshot', () => {
+    const parsed = parseHostProjectAliases({
+      platform: 'darwin',
+      settingsSupported: true,
+      aliases: [],
+      icons: {
+        'local:/workspace/cindy/': 'symbol:Sparkles:purple',
+        'local:/workspace/notes': 'not an icon',
+        'local:/workspace/horse': '🐎',
+      },
+    });
+    expect([...parsed.icons]).toEqual([
+      ['local:/workspace/cindy', 'symbol:Sparkles:purple'],
+      ['local:/workspace/horse', '🐎'],
+    ]);
+    expect(
+      parseHostProjectAliases({
+        platform: 'darwin',
+        aliases: [],
+        icons: { 'local:/workspace/cindy': 'symbol:Sparkles:purple' },
+      }).icons.size,
+    ).toBe(0);
+    expect(
+      toProjectAliasMap({ platform: 'darwin', aliases: [], icons: [...parsed.icons] }).icons,
+    ).toEqual(parsed.icons);
+  });
+
+  it('gives each thread the icon of its project, worktrees included', async () => {
+    let icons: Record<string, string> = { 'local:/workspace/cindy': 'symbol:Sparkles:purple' };
+    const port: ThreadControllerPort = {
+      listDevices: async () => [
+        {
+          deviceId: 'dev-studio',
+          name: 'Studio',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          platform: 'darwin',
+          appVersion: '0.19.4',
+          lastSeenAt: 1000,
+          transport: 'agent-net',
+          path: 'direct',
+          rttMs: 10,
+          linked: true,
+          isSelf: false,
+        },
+      ],
+      ensureLink: async () => ({}),
+      subscribe: async () => undefined,
+      invoke: async <T = unknown>(_deviceId: string, channel: string): Promise<T> => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            {
+              id: 's-tree',
+              title: 'Polish',
+              workingDir: '/workspace/cindy/.worktrees/polish',
+              updatedAt: '2026-11-28T22:10:00.000Z',
+            },
+            { id: 's-docs', title: 'Docs', workingDir: '/workspace/docs', updatedAt: '2026-11-28T20:10:00.000Z' },
+          ] as T;
+        }
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          return { platform: 'darwin', settingsSupported: true, aliases: [], icons } as T;
+        }
+        return [] as T;
+      },
+    };
+    const agg = new BrowserThreadAggregator(port);
+    const first = await agg.syncAll();
+    expect(first.threads.find((t) => t.sessionId === 's-tree')?.projectIcon).toBe('symbol:Sparkles:purple');
+    expect(first.threads.find((t) => t.sessionId === 's-docs')?.projectIcon).toBeNull();
+    expect(agg.peekRunnerProjectAliases('dev-studio')?.icons).toEqual([
+      ['local:/workspace/cindy', 'symbol:Sparkles:purple'],
+    ]);
+
+    icons = {};
+    agg.applyRemotePush('dev-studio', 'sidebar-settings:project-aliases-changed', {});
+    const second = await agg.syncAll();
+    expect(second.threads.find((t) => t.sessionId === 's-tree')?.projectIcon).toBeNull();
+  });
 });

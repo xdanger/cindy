@@ -9,6 +9,7 @@ import {
   areThreadFiltersEqual,
   clearScopedThreadProjectFilters,
   countWaitingOnFacets,
+  customProjectOrders,
   DEFAULT_THREAD_FILTERS,
   diffThreadFilters,
   filterThreads,
@@ -490,5 +491,75 @@ describe('threadFilters persistence', () => {
     expect(() =>
       saveThreadFilters({ ...DEFAULT_THREAD_FILTERS, timeRange: '24h' }, ACCOUNT_A, throwingStorage),
     ).not.toThrow();
+  });
+});
+
+describe('groupThreadsByProject with a hand-set project order', () => {
+  const inProject = (id: string, dir: string, updatedAt: number, extra: Partial<UnifiedThread> = {}) =>
+    makeThread({
+      id,
+      title: id,
+      workingDir: dir,
+      projectDir: dir,
+      projectName: dir.split('/').filter(Boolean).pop()!.replace(/^\.worktrees$/, ''),
+      updatedAt,
+      ...extra,
+    });
+
+  it('puts ordered projects first in the device order, the rest by recency', () => {
+    const threads = [
+      inProject('dev-a::fresh', '/w/fresh', NOW),
+      inProject('dev-a::docs', '/w/docs', NOW - 3 * HOUR),
+      inProject('dev-a::app', '/w/app/.worktrees/fix', NOW - 2 * HOUR, { projectName: 'app' }),
+      makeThread({ id: 'dev-a::chat', title: 'chat', updatedAt: NOW - HOUR }),
+    ];
+    const orders = customProjectOrders(
+      new Map([['dev-a', { projectOrder: 'custom', manualProjectOrder: ['local:/w/docs/', 'local:/w/app'] }]]),
+    );
+    expect(groupThreadsByProject(threads, orders).map((g) => g.label)).toEqual([
+      'docs',
+      'app',
+      'fresh',
+      'No Project',
+    ]);
+    expect(groupThreadsByProject(threads).map((g) => g.label)).toEqual(['fresh', 'No Project', 'app', 'docs']);
+  });
+
+  it('ignores devices left on activity order, SSH projects and other devices keys', () => {
+    const threads = [
+      inProject('dev-a::fresh', '/w/fresh', NOW),
+      inProject('dev-a::docs', '/w/docs', NOW - 3 * HOUR, { remoteHostId: 'box' }),
+      inProject('dev-b::app', '/w/app', NOW - 2 * HOUR, { executorId: 'dev-b' }),
+    ];
+    const orders = customProjectOrders(
+      new Map([
+        ['dev-a', { projectOrder: 'custom', manualProjectOrder: ['local:/w/docs', 'local:/w/app'] }],
+        ['dev-b', { projectOrder: 'activity', manualProjectOrder: ['local:/w/app'] }],
+      ]),
+    );
+    expect(groupThreadsByProject(threads, orders).map((g) => g.label)).toEqual(['fresh', 'app', 'docs']);
+  });
+
+  it('places a project ordered on two devices at its earliest place, ties by recency', () => {
+    const threads = [
+      inProject('dev-a::x', '/w/x', NOW),
+      inProject('dev-a::z', '/w/z', NOW - 3 * HOUR),
+      inProject('dev-a::y', '/w/y', NOW - 2 * HOUR),
+      inProject('dev-b::y', '/w/y', NOW - HOUR, { executorId: 'dev-b' }),
+    ];
+    const devA = { projectOrder: 'custom', manualProjectOrder: ['local:/w/x', 'local:/w/z', 'local:/w/y'] };
+    const onlyA = customProjectOrders(new Map([['dev-a', devA]]));
+    expect(groupThreadsByProject(threads, onlyA).map((g) => g.label)).toEqual(['x', 'z', 'y']);
+    const both = customProjectOrders(
+      new Map([
+        ['dev-a', devA],
+        ['dev-b', { projectOrder: 'custom', manualProjectOrder: ['local:/w/y'] }],
+      ]),
+    );
+    expect(groupThreadsByProject(threads, both).map((g) => [g.label, g.threads.length])).toEqual([
+      ['x', 1],
+      ['y', 2],
+      ['z', 1],
+    ]);
   });
 });

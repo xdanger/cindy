@@ -33,6 +33,10 @@ import {
   normalizePluginEngines,
   parseProviderListPayload,
 } from '../modelPickerPure';
+import {
+  parseSyncedProjectOrderSnapshot,
+  SIDEBAR_GET_PROJECT_ORDER_CHANNEL,
+} from '@cindy/maker-shared/project-order-sync';
 import { parseHostProjectAliases } from './projectNaming';
 import type {
   NaraAgentCapabilitySnapshot,
@@ -181,11 +185,26 @@ interface InternalDeviceState {
   /** Live-only confirmation flags so delayed cache hydration never clobbers fresher live data. */
   workdirsLive: boolean;
   projectAliasesLive: boolean;
+  projectOrderConfirmed: NaraProjectOrderSnapshot | null;
+  projectOrderFetchedAt: number;
   agentsLive: boolean;
   providersLive: boolean;
   favoritesLive: boolean;
   pluginEnginesLive: boolean;
   remoteCatalogsLive: boolean;
+}
+
+function copyProjectAliasesSnapshot(
+  snapshot: RunnerProjectAliasesSnapshot,
+  platform: string,
+): RunnerProjectAliasesSnapshot {
+  return {
+    platform,
+    aliases: snapshot.aliases.map(([k, v]) => [k, v] as [string, string]),
+    ...(snapshot.icons?.length
+      ? { icons: snapshot.icons.map(([k, v]) => [k, v] as [string, string]) }
+      : {}),
+  };
 }
 
 function projectAliasesSnapshotsEqual(
@@ -194,13 +213,10 @@ function projectAliasesSnapshotsEqual(
 ): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  if (a.platform !== b.platform || a.aliases.length !== b.aliases.length) return false;
-  for (let i = 0; i < a.aliases.length; i += 1) {
-    if (a.aliases[i]![0] !== b.aliases[i]![0] || a.aliases[i]![1] !== b.aliases[i]![1]) {
-      return false;
-    }
-  }
-  return true;
+  if (a.platform !== b.platform) return false;
+  const pairsEqual = (x: ReadonlyArray<[string, string]>, y: ReadonlyArray<[string, string]>) =>
+    x.length === y.length && x.every(([key, value], i) => key === y[i]![0] && value === y[i]![1]);
+  return pairsEqual(a.aliases, b.aliases) && pairsEqual(a.icons ?? [], b.icons ?? []);
 }
 
 export function extractVisibleWorkdirs(raw: unknown): string[] {
@@ -305,6 +321,7 @@ const PLUGIN_ENGINE_REFRESH_COOLDOWN_MS = 60 * 1000;
 const REMOTE_PLUGIN_PUSH_COALESCE_MS = 100;
 /** Bounded revalidation TTL for custom project aliases so a missed pre-subscribe push self-heals. */
 const PROJECT_ALIASES_FRESH_TTL_MS = 2 * 60 * 1000;
+const PROJECT_ORDER_FRESH_TTL_MS = 30 * 1000;
 const REMOTE_CATALOG_CONCURRENCY = 4;
 
 function isDomainTimestampTrusted(
@@ -795,6 +812,8 @@ export class DeviceConfigSyncStore {
         projectAliasesFetchedAt: 0,
         workdirsLive: false,
         projectAliasesLive: false,
+        projectOrderConfirmed: null,
+        projectOrderFetchedAt: 0,
         agentsLive: false,
         providersLive: false,
         favoritesLive: false,
@@ -815,10 +834,10 @@ export class DeviceConfigSyncStore {
       state.workdirsConfirmed = true;
     }
     if (!state.projectAliasesLive && cached.projectAliases) {
-      nextMeta.projectAliases = {
-        platform: cached.projectAliases.platform || 'darwin',
-        aliases: cached.projectAliases.aliases.map(([k, v]) => [k, v] as [string, string]),
-      };
+      nextMeta.projectAliases = copyProjectAliasesSnapshot(
+        cached.projectAliases,
+        cached.projectAliases.platform || 'darwin',
+      );
       state.projectAliasesConfirmed = true;
     }
     if (!state.agentsLive && Array.isArray(cached.agents) && cached.agents.length > 0) {
@@ -987,10 +1006,10 @@ export class DeviceConfigSyncStore {
     if (!deviceId) return;
     const state = this.getOrCreate(deviceId);
     if (!opts.live && state.projectAliasesLive) return;
-    const normalized: RunnerProjectAliasesSnapshot = {
-      platform: snapshot.platform || this.runnerPlatformFor(deviceId),
-      aliases: snapshot.aliases.map(([k, v]) => [k, v] as [string, string]),
-    };
+    const normalized = copyProjectAliasesSnapshot(
+      snapshot,
+      snapshot.platform || this.runnerPlatformFor(deviceId),
+    );
     state.tracked = true;
     const changed = !projectAliasesSnapshotsEqual(state.meta.projectAliases, normalized);
     state.meta = { ...state.meta, projectAliases: normalized };
@@ -1218,6 +1237,7 @@ export class DeviceConfigSyncStore {
         return commitSnapshot({
           platform: parsed.platform,
           aliases: [...parsed.aliases.entries()],
+          ...(parsed.icons.size > 0 ? { icons: [...parsed.icons.entries()] } : {}),
         });
       } catch (err) {
         if (isExplicitUnsupportedError(err)) {
@@ -1248,6 +1268,71 @@ export class DeviceConfigSyncStore {
         return { ok: false, snapshot: null };
       }
     }, mode);
+  }
+
+  peekConfirmedProjectOrder(deviceId: string): NaraProjectOrderSnapshot | null {
+    return this.devices.get(deviceId)?.projectOrderConfirmed ?? null;
+  }
+
+  seedProjectOrder(deviceId: string, order: NaraProjectOrderSnapshot): void {
+    if (!deviceId) return;
+    const state = this.getOrCreate(deviceId);
+    state.tracked = true;
+    if (state.projectOrderConfirmed || state.meta.projectOrder) return;
+    state.meta = { ...state.meta, projectOrder: order };
+  }
+
+  readProjectOrder(deviceId: string): Promise<NaraProjectOrderSnapshot | null> {
+    const state = this.devices.get(deviceId);
+    if (
+      state?.projectOrderConfirmed &&
+      !state.staleDomains.has('projectOrder') &&
+      Date.now() - state.projectOrderFetchedAt < PROJECT_ORDER_FRESH_TTL_MS
+    ) {
+      return Promise.resolve(state.projectOrderConfirmed);
+    }
+    const startGen = this.deps.getScopeGeneration();
+    const target = this.getOrCreate(deviceId);
+    target.tracked = true;
+    return this.runCoalesced(deviceId, 'projectOrder', async () => {
+      const startLinkEpoch = target.linkEpoch;
+      for (let attempt = 0; ; attempt += 1) {
+        const startDomainVersion = this.getDomainVersion(target, 'projectOrder');
+        let order: NaraProjectOrderSnapshot;
+        let unsupported = false;
+        try {
+          const raw = await this.deps.invoke<unknown>(deviceId, SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
+          const synced = parseSyncedProjectOrderSnapshot(raw);
+          if (!synced.authoritative && !synced.ownerStamp) throw new Error('project order not yet readable');
+          order = parseProjectOrder(raw) ?? {};
+        } catch (err) {
+          if (!isExplicitUnsupportedError(err)) {
+            if (this.deps.getScopeGeneration() === startGen) target.staleDomains.add('projectOrder');
+            return target.projectOrderConfirmed;
+          }
+          order = {};
+          unsupported = true;
+        }
+        if (!this.isReadStillCurrent(target, startGen, startLinkEpoch, 'projectOrder', startDomainVersion)) {
+          const onlyOrderChanged =
+            this.deps.getScopeGeneration() === startGen &&
+            this.devices.get(deviceId) === target &&
+            target.linkEpoch === startLinkEpoch;
+          if (attempt === 0 && onlyOrderChanged) continue;
+          return target.projectOrderConfirmed;
+        }
+        const changed = JSON.stringify(target.meta.projectOrder ?? null) !== JSON.stringify(order);
+        const confirmedChanged =
+          JSON.stringify(target.projectOrderConfirmed) !== JSON.stringify(order);
+        target.projectOrderConfirmed = order;
+        target.projectOrderFetchedAt = unsupported ? Number.POSITIVE_INFINITY : Date.now();
+        target.staleDomains.delete('projectOrder');
+        target.meta = { ...target.meta, projectOrder: order };
+        if (changed || confirmedChanged) this.persistIfValid(target, startGen);
+        if (changed) this.emit(deviceId, ['projectOrder']);
+        return order;
+      }
+    });
   }
 
   refreshProjectAliases(
@@ -2633,6 +2718,7 @@ export class DeviceConfigSyncStore {
     this.markStale(state, 'plugins');
     this.markStale(state, 'workdirs');
     this.markStale(state, 'projectAliases');
+    this.markStale(state, 'projectOrder');
     this.markStale(state, 'remoteCatalogs');
   }
 
@@ -2957,6 +3043,7 @@ export class DeviceConfigSyncStore {
       const order = parseProjectOrder(payload);
       if (isTrackedSource && state && order) {
         const startGen = this.deps.getScopeGeneration();
+        this.markStale(state, 'projectOrder');
         state.meta = { ...state.meta, projectOrder: order };
         this.persistIfValid(state, startGen);
         this.emit(sourceDeviceId, ['projectOrder']);

@@ -1326,6 +1326,67 @@ describe('BrowserNaraRuntime & review regressions', () => {
       rt.dispose();
     });
 
+    it('keeps a read project order across reload when only project names were loaded', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const rt = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      vi.spyOn(rt.controller, 'listDevices').mockResolvedValue([runner]);
+      vi.spyOn(rt.controller, 'ensureLink').mockResolvedValue({} as never);
+      vi.spyOn(rt.controller, 'subscribe').mockResolvedValue(undefined);
+      vi.spyOn(rt.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [{ id: 's1', title: 'T', workingDir: '/work/cindy', updatedAt: 5000, createdAt: 4000 }];
+        }
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          return { platform: 'darwin', aliases: [{ projectKey: 'local:/work/cindy', alias: 'Cindy' }] };
+        }
+        if (channel === 'sidebar-settings:get-project-order') {
+          return { authoritative: true, projectOrder: 'custom', manualProjectOrder: ['local:/work/cindy'] };
+        }
+        return [];
+      });
+      await rt.bootstrap();
+      await rt.listThreads('active');
+      expect(await rt.getRunnerProjectOrder('dev-1')).toEqual({
+        projectOrder: 'custom',
+        manualProjectOrder: ['local:/work/cindy'],
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      rt.dispose();
+
+      const reloaded = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      vi.spyOn(reloaded.controller, 'listDevices').mockResolvedValue([{ ...runner, online: false }]);
+      await reloaded.bootstrap();
+      expect(reloaded.peekCachedRunnerMeta('dev-1')?.projectOrder).toEqual({
+        projectOrder: 'custom',
+        manualProjectOrder: ['local:/work/cindy'],
+      });
+      reloaded.dispose();
+    });
+
+    it('restores the confirmed project order over an older one kept inside cached model-picker data', async () => {
+      const sharedIdb = createSharedInMemoryIdb();
+      const seed = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      await seed.localCache.putRunnerMeta('cn:user-a', 'dev-1', {
+        meta: {
+          workdirs: ['/work/cindy'],
+          agents: [{ id: 'claude-code', name: 'Claude Code' }],
+          providers: [],
+          projectOrder: { projectOrder: 'custom', manualProjectOrder: ['local:/work/old'] },
+        },
+        projectOrder: { projectOrder: 'custom', manualProjectOrder: ['local:/work/new'] },
+      });
+      seed.dispose();
+
+      const reloaded = stubAuthedRuntime(sharedIdb, { userId: 'user-a', region: 'cn' });
+      vi.spyOn(reloaded.controller, 'listDevices').mockResolvedValue([{ ...runner, online: false }]);
+      await reloaded.bootstrap();
+      expect(reloaded.peekCachedRunnerMeta('dev-1')?.projectOrder).toEqual({
+        projectOrder: 'custom',
+        manualProjectOrder: ['local:/work/new'],
+      });
+      reloaded.dispose();
+    });
+
     it('immediately wipes persisted IndexedDB cache, propagates sign-out to sibling UI/auth without second server logout, and cancels pending writes', async () => {
       vi.useFakeTimers();
       try {

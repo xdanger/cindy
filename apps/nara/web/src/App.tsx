@@ -239,6 +239,7 @@ import { preloadRichAnswer } from './components/AssistantBody';
 import { lazyView, preloadLazyViews } from './lazyView';
 import { projectDeviceId } from './projects';
 import { useProjects } from './useProjects';
+import { useProjectOrders } from './useProjectOrders';
 import { UpdateNoticeButton } from './components/UpdateNoticeButton';
 import { AnnouncementStack } from './components/AnnouncementStack';
 import { AnnouncementModal } from './components/AnnouncementModal';
@@ -5495,6 +5496,7 @@ export function App() {
           : 'threads';
   const selectedProjectId =
     effectiveBackgroundRoute.kind === 'projects' ? (effectiveBackgroundRoute.projectId ?? null) : null;
+  const projectOrders = useProjectOrders(runners, authScopeKey);
   const projectsPage = useProjects({
     enabled: workspaceNavSection === 'projects',
     scope: authScopeKey,
@@ -7922,6 +7924,7 @@ export function App() {
         workingDir: moved.workingDir,
         projectDir: moved.workspaceKind === 'dialogue' ? null : moved.projectDir,
         projectName: nextName,
+        projectIcon: moved.workspaceKind === 'dialogue' ? null : (moved.projectIcon ?? null),
         workspaceKind: moved.workspaceKind,
       }));
       showToast(
@@ -8637,6 +8640,7 @@ export function App() {
     ) : (
       <ThreadSidebar
         threads={sidebarThreads}
+        projectOrders={projectOrders}
         scheduleIndex={scheduleIndex}
         selectedThreadId={
           workspaceNavSection === 'threads' ? (orcaWorkerViewThread?.id ?? activeThreadId) : null
