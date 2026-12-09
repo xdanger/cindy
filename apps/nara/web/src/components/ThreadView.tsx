@@ -151,8 +151,15 @@ import {
   placeUnsentRows,
   unsentTimelineRow,
   visibleUnsentInputs,
+  type TimelineRow,
   type UnsentTimelineRow,
 } from '../unsentInputs';
+import {
+  findRelayFoldKeyForClientId,
+  foldRelayRounds,
+  isRelayFoldOpen,
+  type RelayFoldRow,
+} from '../relayFold';
 import {
   ACKED_PENDING_SEND_TTL_MS,
   createPendingSend,
@@ -186,6 +193,7 @@ import { RemoteDesktopPanelBoundary } from './RemoteDesktopPanelBoundary';
 import { PlanDock } from './PlanDock';
 import { FilePreviewModal } from './FilePreviewModal';
 import { FileGlyph, FileTabPreview } from './FilePreviewPane';
+import { RelayFold } from './RelayFold';
 import { TurnFold, type WorkReveal } from './TurnFold';
 import { PrStatusPanel } from './PrStatusPanel';
 import {
@@ -4523,6 +4531,12 @@ export function ThreadView({
     () => placeUnsentRows(transcriptRows, unsentRows),
     [transcriptRows, unsentRows],
   );
+  const displayRows = useMemo(
+    () => foldRelayRounds(timelineRows, inTurn, (key) => startedTasksByKey.has(key)),
+    [timelineRows, inTurn, startedTasksByKey],
+  );
+  const displayRowsRef = useRef(displayRows);
+  displayRowsRef.current = displayRows;
   const pendingSendKey = `${accountScope ?? ''}\u0000${activeThread.id}`;
   const storedPendingSends = pendingSends[pendingSendKey];
   const visiblePendingSends = useMemo(
@@ -4623,6 +4637,26 @@ export function ThreadView({
     setExpandedWorkKeys((prev) => {
       const next = new Set(prev);
       if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    const inherited = displayRows.filter(
+      (row): row is RelayFoldRow =>
+        row.kind === 'relay' && isRelayFoldOpen(row, expandedWorkKeys) && !expandedWorkKeys.has(row.key),
+    );
+    if (inherited.length === 0) return;
+    setExpandedWorkKeys((prev) => {
+      const next = new Set(prev);
+      for (const row of inherited) next.add(row.key);
+      return next;
+    });
+  }, [displayRows, expandedWorkKeys]);
+  const toggleRelayFold = useCallback((row: RelayFoldRow) => {
+    setExpandedWorkKeys((prev) => {
+      const next = new Set(prev);
+      if (isRelayFoldOpen(row, prev)) for (const key of row.turnKeys) next.delete(key);
+      else next.add(row.key);
       return next;
     });
   }, []);
@@ -5034,8 +5068,11 @@ export function ThreadView({
       }
     }
     // The message is loaded but folded away with its turn's work: open that fold, then locate again.
-    const holdingFoldKey = findWorkFoldKeyForClientId(transcriptRowsRef.current, targetClientId);
-    if (holdingFoldKey && !expandedWorkKeys.has(holdingFoldKey)) {
+    const holdingFoldKey = [
+      findRelayFoldKeyForClientId(displayRowsRef.current, targetClientId, expandedWorkKeys),
+      findWorkFoldKeyForClientId(transcriptRowsRef.current, targetClientId),
+    ].find((key) => key !== null && !expandedWorkKeys.has(key));
+    if (holdingFoldKey) {
       hashOpenedFoldRef.current = anchorKey;
       setExpandedWorkKeys((prev) => new Set(prev).add(holdingFoldKey));
       return;
@@ -5240,6 +5277,30 @@ export function ThreadView({
       onPreviewImage={setLightboxImage}
     />
   );
+  const renderTimelineRow = (row: TimelineRow) =>
+    row.kind === 'unsent' ? (
+      renderUnsentRow(row)
+    ) : row.kind === 'work' ? (
+      <Fragment key={row.key}>
+        <TurnFold
+          row={row}
+          expanded={expandedWorkKeys.has(row.key)}
+          onToggle={toggleWorkFold}
+          visible={isChatTabActive}
+          scope={workScope}
+          renderChild={renderWorkChild}
+          renderMedia={renderWorkMedia}
+        />
+        {renderTrailingStartedTasks(row.key)}
+      </Fragment>
+    ) : row.item.kind === 'assistant' ? (
+      renderTranscriptItem(row.item, row.index, false)
+    ) : (
+      <Fragment key={row.item.key}>
+        {renderTranscriptItem(row.item, row.index, false)}
+        {renderTrailingStartedTasks(row.item.key)}
+      </Fragment>
+    );
 
   const activeFeatureLabel = activeFeatureTab ? featureTabLabel(activeFeatureTab, t) : null;
   const remoteDesktopAction = (compact: boolean) =>
@@ -5818,29 +5879,17 @@ export function ThreadView({
               ) : timelineRows.length === 0 && tailPendingSends.length === 0 && !inTurn ? (
                 <div className="nara-empty-muted">{t('thread.emptyMessages')}</div>
               ) : (
-                timelineRows.map((row) =>
-                  row.kind === 'unsent' ? (
-                    renderUnsentRow(row)
-                  ) : row.kind === 'work' ? (
-                    <Fragment key={row.key}>
-                      <TurnFold
-                        row={row}
-                        expanded={expandedWorkKeys.has(row.key)}
-                        onToggle={toggleWorkFold}
-                        visible={isChatTabActive}
-                        scope={workScope}
-                        renderChild={renderWorkChild}
-                        renderMedia={renderWorkMedia}
-                      />
-                      {renderTrailingStartedTasks(row.key)}
-                    </Fragment>
-                  ) : row.item.kind === 'assistant' ? (
-                    renderTranscriptItem(row.item, row.index, false)
+                displayRows.map((row) =>
+                  row.kind === 'relay' ? (
+                    <RelayFold
+                      key={row.key}
+                      row={row}
+                      expanded={isRelayFoldOpen(row, expandedWorkKeys)}
+                      onToggle={toggleRelayFold}
+                      renderRow={renderTimelineRow}
+                    />
                   ) : (
-                    <Fragment key={row.item.key}>
-                      {renderTranscriptItem(row.item, row.index, false)}
-                      {renderTrailingStartedTasks(row.item.key)}
-                    </Fragment>
+                    renderTimelineRow(row)
                   ),
                 )
               )}

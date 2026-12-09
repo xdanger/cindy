@@ -515,6 +515,44 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 41 * 60 * 1000,
       },
       {
+        id: 'm-orca-lead-from-design-progress',
+        clientId: 'm-orca-lead-from-design-progress',
+        role: 'user',
+        content: JSON.stringify({
+          orcaSource: 'worker',
+          content: '伏兵触发半径已读完配置表，开始逐关复核视野衰减。',
+        }),
+        agentMeta: {
+          origin: { kind: 'orca', senderLabel: '策划', senderSessionId: 'sess-orca-w-design' },
+        },
+        createdAt: now - 30 * 60 * 1000,
+      },
+      {
+        id: 'm-orca-lead-ack-design',
+        role: 'assistant',
+        content: '已记录：策划在逐关复核视野衰减，不打断。',
+        createdAt: now - 29 * 60 * 1000,
+      },
+      {
+        id: 'm-orca-lead-from-unity-progress',
+        clientId: 'm-orca-lead-from-unity-progress',
+        role: 'user',
+        content: JSON.stringify({
+          orcaSource: 'worker',
+          content: 'Clustered Lighting 查表纹理已烘焙，正在接入片元着色器。',
+        }),
+        agentMeta: {
+          origin: { kind: 'orca', senderLabel: 'Unity', senderSessionId: 'sess-orca-w-unity' },
+        },
+        createdAt: now - 20 * 60 * 1000,
+      },
+      {
+        id: 'm-orca-lead-ack-unity-progress',
+        role: 'assistant',
+        content: '已记录：Unity 在接入着色器，等合批完成后一起回报。',
+        createdAt: now - 19 * 60 * 1000,
+      },
+      {
         id: 'm-orca-lead-from-unity',
         clientId: 'm-orca-lead-from-unity',
         role: 'user',

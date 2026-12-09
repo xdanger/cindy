@@ -409,6 +409,8 @@ const ptPT: MessageCatalog = {
   'thread.work.phase': 'Fase {index} de {total}',
   'thread.work.stepsOne': '{count} passo',
   'thread.work.stepsMany': '{count} passos',
+  'thread.relay.messagesOne': '{count} atualização',
+  'thread.relay.messagesMany': '{count} atualizações',
   'thread.work.kind.thinking': 'Pensar',
   'thread.work.kind.looking': 'Consultar',
   'thread.work.kind.acting': 'Executar',

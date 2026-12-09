@@ -7,7 +7,7 @@ import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
 
 type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string;
 
-function senderName(sender: MessageSender, t: TranslateFn): string {
+export function senderName(sender: MessageSender, t: TranslateFn): string {
   if (sender.kind === 'lead') return t('message.sender.lead');
   if (sender.kind === 'worker') return sender.role ?? t('message.sender.worker');
   if (sender.kind === 'workers') return t('message.sender.workers', { count: sender.count });

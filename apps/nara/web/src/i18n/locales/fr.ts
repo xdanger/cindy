@@ -409,6 +409,8 @@ const fr: MessageCatalog = {
   'thread.work.phase': 'Phase {index} sur {total}',
   'thread.work.stepsOne': '{count} étape',
   'thread.work.stepsMany': '{count} étapes',
+  'thread.relay.messagesOne': '{count} mise à jour',
+  'thread.relay.messagesMany': '{count} mises à jour',
   'thread.work.kind.thinking': 'Réflexion',
   'thread.work.kind.looking': 'Consultation',
   'thread.work.kind.acting': 'Exécution',

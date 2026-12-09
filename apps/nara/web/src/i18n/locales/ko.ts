@@ -409,6 +409,8 @@ const ko: MessageCatalog = {
   'thread.work.phase': '{total}단계 중 {index}단계',
   'thread.work.stepsOne': '{count}단계',
   'thread.work.stepsMany': '{count}단계',
+  'thread.relay.messagesOne': '보고 {count}건',
+  'thread.relay.messagesMany': '보고 {count}건',
   'thread.work.kind.thinking': '생각',
   'thread.work.kind.looking': '확인',
   'thread.work.kind.acting': '실행',
