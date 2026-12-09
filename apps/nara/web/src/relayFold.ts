@@ -19,8 +19,9 @@ export interface RelayFoldRow {
   kind: 'relay';
   key: string;
   /**
-   * One key per turn in the fold. The fold is open while any of them is marked open, so it stays
-   * open when older history extends it from above or newer turns join it from below.
+   * One key per turn in the fold, and the keys of the work folds inside it. The fold is open while
+   * any of them is marked open, so it stays open when older history extends it from above, when
+   * newer turns join it from below, and when a turn whose steps were being read settles into it.
    */
   turnKeys: string[];
   rows: TranscriptRow[];
@@ -38,7 +39,7 @@ function isAgentMessage(item: TranscriptItem): item is AgentMessageItem {
   return item.kind === 'user' && item.sender !== undefined;
 }
 
-const INLINE_MEDIA = /!\[[^\]]*\]\(|<img\b/i;
+const INLINE_MEDIA = /!\[[^\]]*\][([]|<img\b/i;
 
 /** A report with nothing in it that needs a look: no failure, no reroute, no picture, no file. */
 function isQuietMessage(item: TranscriptItem): item is AgentMessageItem {
@@ -117,6 +118,7 @@ function relayRow(rows: TranscriptRow[]): RelayFoldRow {
   let latestMessage: string | undefined;
   for (const row of rows) {
     if (row.kind === 'item' && isTurnBoundary(row.item)) turnKeys.push(relayTurnKey(row.item));
+    if (row.kind === 'work') turnKeys.push(row.key);
     const items = row.kind === 'work' ? row.children.map((child) => child.item) : [row.item];
     for (const item of items) {
       if (isAgentMessage(item)) {
@@ -125,6 +127,11 @@ function relayRow(rows: TranscriptRow[]): RelayFoldRow {
         if (!seen.has(identity)) {
           seen.add(identity);
           senders.push(item.sender);
+        } else if (item.sender.kind === 'workers') {
+          const batch = item.sender;
+          const index = senders.findIndex((known) => known.kind === 'workers');
+          const known = senders[index]!;
+          if (known.kind === 'workers' && batch.count > known.count) senders[index] = batch;
         }
         latestMessage = headlineOf(messageSenderDisplay(item.sender, item.text).text) ?? latestMessage;
       } else if (item.kind === 'assistant' && !item.failedAttempt && row.kind === 'item') {

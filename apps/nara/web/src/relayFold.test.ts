@@ -166,6 +166,32 @@ describe('foldRelayRounds', () => {
     expect(shape(rows)).toEqual(['w1', 'a1', 'w2', 'a2', 'w3', 'a3']);
   });
 
+  it('leaves a report out when it draws a reference-style picture', () => {
+    const rows = fold([report('w1', worker('a'), 'Done.\n\n![shot][s]\n\n[s]: /work/shot.png'), reply('a1')]);
+    expect(shape(rows)).toEqual(['w1', 'a1']);
+  });
+
+  it('stays open when a turn whose steps were opened settles into it', () => {
+    const items = [report('w1', worker('a')), tool('t1'), tool('t2'), reply('a1')];
+    const running = buildTranscriptRows(items.slice(0, 3), true);
+    const work = running.find((row) => row.kind === 'work');
+    expect(work).toBeDefined();
+    const relay = fold(items)[0] as RelayFoldRow;
+    expect(relay.kind).toBe('relay');
+    expect(isRelayFoldOpen(relay, new Set([work!.key]))).toBe(true);
+  });
+
+  it('names merged batches by the largest one', () => {
+    const relay = fold([
+      report('w1', { kind: 'workers', count: 2 }),
+      reply('a1'),
+      report('w2', { kind: 'workers', count: 5 }),
+      reply('a2'),
+    ])[0] as RelayFoldRow;
+    expect(relay.senders).toEqual([{ kind: 'workers', count: 5 }]);
+    expect(relay.messages).toBe(7);
+  });
+
   it('lists a worker once however many of its messages are linked', () => {
     const linked = (id: string): MessageSender => ({ ...worker('a'), messageClientId: id });
     const relay = fold([report('w1', linked('m1')), reply('a1'), report('w2', linked('m2')), reply('a2')])[0] as RelayFoldRow;
