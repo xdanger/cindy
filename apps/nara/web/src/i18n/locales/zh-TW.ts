@@ -977,6 +977,7 @@ const zhTW: MessageCatalog = {
   'runtime.errWorkdirUnavailable': '無法存取遠端專案目錄，請恢復網路磁碟機連線後重試。',
   'runtime.errSendUnconfirmed': '無法確認訊息是否已傳送，請先查看對話再重新傳送。',
   'runtime.errProjectSettingsUnsupported': '請先更新那台裝置上的 Cindy，才能管理它的專案。',
+  'runtime.errInvalidDeviceList': '裝置目錄回傳格式異常。',
   'captcha.title': '安全驗證',
   'captcha.cancel': '取消',
   'captcha.invalidUrl': '認證伺服器網址無效，無法載入安全驗證。',

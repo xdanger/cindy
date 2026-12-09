@@ -11905,6 +11905,518 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       }
     });
 
+    it('fails closed on malformed or partial device-list 200 payloads and preserves 4410 issue detail transitions', async () => {
+      vi.useFakeTimers();
+      const origFetch = globalThis.fetch;
+      const origLocalStorage = globalThis.localStorage;
+      const store = new Map<string, string>();
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        writable: true,
+        value: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => {
+            store.set(k, v);
+          },
+          removeItem: (k: string) => {
+            store.delete(k);
+          },
+          clear: () => {
+            store.clear();
+          },
+        },
+      });
+      const env = installInMemoryRelayEnv('visible', {
+        requireLinkReadyForInvoke: true,
+        enableCoreWasm: true,
+      });
+      const envFetch = globalThis.fetch;
+      const controller = makeLiveController();
+      const openBindingsSpy = vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(async () => {
+        const fakeAnWs = env.createSocket('wss://agent-net.local/primary');
+        const wsListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+        const emitWs = (event: string, ...args: unknown[]) => {
+          for (const fn of [...(wsListeners.get(event) ?? [])]) fn(...args);
+        };
+        fakeAnWs.onopen = () => emitWs('open');
+        fakeAnWs.onmessage = (ev) => emitWs('message', ev.data);
+        fakeAnWs.onerror = (err) => emitWs('error', err);
+        fakeAnWs.onclose = (ev) => emitWs('close', ev.code, ev.reason);
+        const fakeAnSocket = Object.assign(fakeAnWs, {
+          on(event: string, fn: (...args: unknown[]) => void) {
+            let set = wsListeners.get(event);
+            if (!set) {
+              set = new Set();
+              wsListeners.set(event, set);
+            }
+            set.add(fn);
+            return fakeAnSocket;
+          },
+          off(event: string, fn: (...args: unknown[]) => void) {
+            wsListeners.get(event)?.delete(fn);
+            return fakeAnSocket;
+          },
+          removeAllListeners() {
+            wsListeners.clear();
+            return fakeAnSocket;
+          },
+          terminate() {
+            fakeAnWs.close(1006, 'terminated');
+          },
+          useSessions: vi.fn(),
+          relayConnected: vi.fn(() => true),
+          networkChanged: vi.fn(),
+          relayStalled: vi.fn(),
+          replaceRelayConnection: vi.fn(),
+          setDuplicateIdentityCooldown: vi.fn(),
+          connectSession: vi.fn(async () => true),
+          pathTo: vi.fn(() => 'direct' as const),
+          session: vi.fn(() => null),
+          knowsPeer: vi.fn(() => true),
+          supports: vi.fn(() => true),
+          canConnectSession: vi.fn(() => false),
+          peerSnapshot: vi.fn(() => null),
+          certificateFor: vi.fn(() => undefined),
+        });
+        return fakeAnSocket as unknown as AgentNetSocket;
+      });
+      const rootPriv = ed25519.utils.randomPrivateKey();
+      const rootPub = toBase64Url(ed25519.getPublicKey(rootPriv));
+      const issueCert = (body: { deviceId: string; signingKey: string; transportKey: string }) => {
+        const now = Date.now();
+        const unsigned = {
+          v: 2 as const,
+          networkId: 'official-cn',
+          subject: 'user-a',
+          deviceId: body.deviceId,
+          serial: 'serial-1',
+          signingKey: body.signingKey,
+          transportKey: body.transportKey,
+          role: 'owner' as const,
+          issuedAt: now,
+          expiresAt: now + 7 * 24 * 60 * 60_000,
+        };
+        const signature = signText(rootPriv, certificatePayload(unsigned));
+        return { rootPublicKey: rootPub, certificate: { ...unsigned, signature } };
+      };
+
+      const queuedDlResponses: Array<() => Response | Promise<Response>> = [];
+      let agentNetDirectoryOk = false;
+      let agentNetDirectoryRevoked = false;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/api/agent-net/enroll')) {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          return new Response(
+            JSON.stringify(
+              issueCert({
+                deviceId: String(parsed.deviceId),
+                signingKey: String(parsed.signingKey),
+                transportKey: String(parsed.transportKey),
+              }),
+            ),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/device-link/devices')) {
+          if (queuedDlResponses.length > 0) {
+            return queuedDlResponses.shift()!();
+          }
+          return new Response(
+            JSON.stringify({
+              devices: [
+                { deviceId: 'web-self', online: true, remoteControlEnabled: false },
+                { deviceId: 'other-mac', online: true, remoteControlEnabled: true },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (url.includes('/directory')) {
+          if (agentNetDirectoryRevoked) {
+            return new Response(
+              JSON.stringify({ error: { code: 'DEVICE_REVOKED', message: 'DEVICE_REVOKED' } }),
+              {
+                status: 403,
+                headers: { 'content-type': 'application/json' },
+              },
+            );
+          }
+          if (!agentNetDirectoryOk) {
+            return new Response(JSON.stringify({ error: { code: 'HTTP_503', message: 'busy' } }), {
+              status: 503,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify({ rootPublicKey: rootPub, devices: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return envFetch(input, init);
+      });
+      globalThis.fetch = fetchMock as typeof fetch;
+
+      const emittedIssues: Array<{ kind?: string; detail?: string } | null> = [];
+      const offEvents = controller.onEvent((ev) => {
+        if (ev.type === 'issue') {
+          emittedIssues.push((ev.data as { kind?: string; detail?: string } | null) ?? null);
+        }
+      });
+
+      try {
+        await controller.start();
+        await env.flushMicrotasks();
+        (controller as unknown as { compatLegacyReachedOnline: boolean }).compatLegacyReachedOnline = true;
+
+        const initial = await controller.listDevices();
+        expect(initial.map((d) => d.deviceId)).toEqual(['other-mac']);
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+
+        const malformedBodies = [
+          () => new Response('', { status: 200 }),
+          () => new Response('<html>gateway</html>', { status: 200, headers: { 'content-type': 'text/html' } }),
+          () => new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } }),
+          () =>
+            new Response(JSON.stringify({ devices: null }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          () =>
+            new Response(JSON.stringify({ devices: [{ deviceId: 17 }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          () =>
+            new Response(JSON.stringify({ devices: [{ deviceId: '   ', online: true }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          () =>
+            new Response(JSON.stringify({ devices: [{ deviceId: ' web-self ', online: true }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          () =>
+            new Response(JSON.stringify({ devices: [{ deviceId: 'peer' }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          () =>
+            new Response(
+              JSON.stringify({
+                devices: [{ deviceId: 'bad-online', online: 'false', remoteControlEnabled: true }],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+          () =>
+            new Response(JSON.stringify({ devices: [], partial: 'true' }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          () =>
+            new Response(JSON.stringify({ devices: [], partial: true }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+          () =>
+            new Response(
+              JSON.stringify({
+                devices: [{ deviceId: 'web-self', online: true, remoteControlEnabled: false }],
+                partial: true,
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        ];
+        for (const makeBad of malformedBodies) {
+          queuedDlResponses.push(makeBad);
+          const snap = await controller.listDevices();
+          expect(controller.getStatusSnapshot().issue).toBeNull();
+          expect(getDeviceListSnapshotMeta(snap)?.directoryConfirmed).toBe(false);
+          expect(getDeviceListSnapshotMeta(snap)?.allDirectoriesConfirmed).toBe(false);
+          expect(snap).toEqual([]);
+        }
+        expect(
+          controller
+            .getStatusSnapshot()
+            .recentLogs.some((entry) => entry.message === 'Invalid device list response.'),
+        ).toBe(true);
+
+        queuedDlResponses.push(
+          () =>
+            new Response(
+              JSON.stringify({
+                devices: [
+                  { deviceId: 'other-mac', online: true, remoteControlEnabled: true },
+                  { deviceId: 17 },
+                ],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+          () =>
+            new Response(
+              JSON.stringify({
+                devices: [
+                  { deviceId: 'bad-rc', online: true, remoteControlEnabled: 'true' },
+                  { deviceId: 'bad-busy', online: false, busy: 'bad' },
+                ],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        const mixedPartialSnap = await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+        expect(getDeviceListSnapshotMeta(mixedPartialSnap)?.directoryConfirmed).toBe(true);
+        expect(getDeviceListSnapshotMeta(mixedPartialSnap)?.allDirectoriesConfirmed).toBe(false);
+        expect(mixedPartialSnap.map((d) => d.deviceId)).toEqual(['other-mac']);
+
+        const degradedFieldSnap = await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+        expect(getDeviceListSnapshotMeta(degradedFieldSnap)?.directoryConfirmed).toBe(true);
+        expect(getDeviceListSnapshotMeta(degradedFieldSnap)?.allDirectoriesConfirmed).toBe(false);
+        expect(degradedFieldSnap).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              deviceId: 'bad-rc',
+              online: true,
+              remoteControlEnabled: false,
+              busy: false,
+            }),
+            expect.objectContaining({
+              deviceId: 'bad-busy',
+              online: false,
+              remoteControlEnabled: false,
+              busy: false,
+            }),
+          ]),
+        );
+
+        agentNetDirectoryOk = true;
+        const completeSnap = await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+        expect(getDeviceListSnapshotMeta(completeSnap)?.allDirectoriesConfirmed).toBe(true);
+
+        queuedDlResponses.push(
+          () =>
+            new Response(
+              JSON.stringify({
+                devices: [{ deviceId: 'other-mac', online: true, remoteControlEnabled: true }],
+                partial: true,
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+          () =>
+            new Response(
+              JSON.stringify({
+                devices: [
+                  { deviceId: 'web-self', online: true, remoteControlEnabled: false },
+                  {
+                    deviceId: 'weird-name-device',
+                    name: { bad: 1 },
+                    online: true,
+                    remoteControlEnabled: true,
+                    busy: null,
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+          () =>
+            new Response(
+              JSON.stringify({
+                devices: [{ deviceId: 'other-mac', online: true, remoteControlEnabled: true }],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+          () =>
+            new Response(
+              JSON.stringify({
+                devices: [{ deviceId: 'web-self', online: true, remoteControlEnabled: false }],
+                partial: true,
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+          () =>
+            new Response(
+              JSON.stringify({
+                devices: [{ deviceId: 'web-self', online: true, remoteControlEnabled: false }],
+                encryptedOnly: true,
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        agentNetDirectoryOk = false;
+        const partialWithRunnerSnap = await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+        expect(getDeviceListSnapshotMeta(partialWithRunnerSnap)?.directoryConfirmed).toBe(true);
+        expect(getDeviceListSnapshotMeta(partialWithRunnerSnap)?.allDirectoriesConfirmed).toBe(false);
+        expect(partialWithRunnerSnap.map((d) => d.deviceId)).toEqual(['other-mac']);
+        agentNetDirectoryOk = true;
+
+        const normalizedRowSnap = await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+        expect(getDeviceListSnapshotMeta(normalizedRowSnap)?.allDirectoriesConfirmed).toBe(true);
+        expect(normalizedRowSnap.map((d) => d.deviceId)).toEqual(['weird-name-device']);
+        expect(normalizedRowSnap[0]).toMatchObject({
+          deviceId: 'weird-name-device',
+          name: 'weird-na',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+        });
+
+        await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'missing-from-device-list',
+        });
+
+        const partialWithSelfSnap = await controller.listDevices();
+        expect(getDeviceListSnapshotMeta(partialWithSelfSnap)?.allDirectoriesConfirmed).toBe(false);
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'missing-from-device-list',
+        });
+
+        const encryptedOnlyWithSelfSnap = await controller.listDevices();
+        expect(getDeviceListSnapshotMeta(encryptedOnlyWithSelfSnap)?.allDirectoriesConfirmed).toBe(false);
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'missing-from-device-list',
+        });
+
+        let resolveCompleteSelfClear!: (res: Response) => void;
+        const completeSelfClearPromise = new Promise<Response>((resolve) => {
+          resolveCompleteSelfClear = resolve;
+        });
+        queuedDlResponses.push(
+          () => completeSelfClearPromise,
+          () =>
+            new Response(
+              JSON.stringify({
+                devices: [{ deviceId: 'web-self', online: true, remoteControlEnabled: false }],
+                partial: true,
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        const overlappingCompleteClear = controller.listDevices();
+        await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'missing-from-device-list',
+        });
+        resolveCompleteSelfClear(
+          new Response(
+            JSON.stringify({
+              devices: [{ deviceId: 'web-self', online: true, remoteControlEnabled: false }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        );
+        const clearedAfterPartialSnap = await overlappingCompleteClear;
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+        expect(getDeviceListSnapshotMeta(clearedAfterPartialSnap)?.allDirectoriesConfirmed).toBe(true);
+
+        let resolveStaleMissingSelf!: (res: Response) => void;
+        const staleMissingSelfPromise = new Promise<Response>((resolve) => {
+          resolveStaleMissingSelf = resolve;
+        });
+        queuedDlResponses.push(
+          () => staleMissingSelfPromise,
+          () =>
+            new Response(
+              JSON.stringify({
+                devices: [{ deviceId: 'web-self', online: true, remoteControlEnabled: false }],
+                partial: true,
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        const olderCompleteRead = controller.listDevices();
+        const newerPartialSelfRead = await controller.listDevices();
+        expect(getDeviceListSnapshotMeta(newerPartialSelfRead)?.allDirectoriesConfirmed).toBe(false);
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+        resolveStaleMissingSelf(
+          new Response(
+            JSON.stringify({
+              devices: [{ deviceId: 'other-mac', online: true, remoteControlEnabled: true }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        );
+        await olderCompleteRead;
+        expect(controller.getStatusSnapshot().issue).toBeNull();
+
+        (controller as unknown as { agentNetSocket: unknown; primaryEncrypted: boolean }).agentNetSocket = null;
+        (controller as unknown as { primaryEncrypted: boolean }).primaryEncrypted = false;
+        agentNetDirectoryRevoked = true;
+        queuedDlResponses.push(
+          () =>
+            new Response(
+              JSON.stringify({
+                devices: [
+                  { deviceId: 'web-self', online: true, remoteControlEnabled: false },
+                  { deviceId: 'other-mac', online: false, busy: 'bad' },
+                ],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        await controller.listDevices();
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'agent-net-rejoin-unavailable',
+        });
+        agentNetDirectoryRevoked = false;
+
+        (controller as unknown as { agentNetRevokedIssue: { kind: string; detail: string; at: number } | null }).agentNetRevokedIssue = {
+          kind: 'device-removed',
+          detail: 'agent-net-rejoin-unavailable',
+          at: Date.now(),
+        };
+        const legacyWs = env.sockets[env.sockets.length - 1]!;
+        legacyWs.close(4410, 'device removed');
+        await env.flushMicrotasks();
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'legacy-4410',
+        });
+        expect(emittedIssues.at(-1)).toMatchObject({
+          kind: 'device-removed',
+          detail: 'legacy-4410',
+        });
+
+        await controller.stop();
+        openBindingsSpy.mockRejectedValueOnce(new Error('AGENT_NET_OFFLINE'));
+        await controller.start();
+        await env.flushMicrotasks();
+        const primaryFallbackWs = env.sockets[env.sockets.length - 1]!;
+        primaryFallbackWs.close(4410, 'device removed');
+        await env.flushMicrotasks();
+        expect(controller.getStatusSnapshot().issue).toMatchObject({
+          kind: 'device-removed',
+          detail: 'primary-4410',
+        });
+        expect(emittedIssues.at(-1)).toMatchObject({
+          kind: 'device-removed',
+          detail: 'primary-4410',
+        });
+      } finally {
+        offEvents();
+        await controller.stop();
+        openBindingsSpy.mockRestore();
+        env.restore();
+        globalThis.fetch = origFetch;
+        Object.defineProperty(globalThis, 'localStorage', {
+          configurable: true,
+          writable: true,
+          value: origLocalStorage,
+        });
+        vi.useRealTimers();
+      }
+    });
+
     // Basis: Production `routed.invoke` wrapper must bind each queued media fetch to the concrete
     // transport selected at enqueue time (so a legacy-queued invoke cannot be authorized by a later
     // switch to encrypted primary), stateless plaintext socket guard must block unauthorized

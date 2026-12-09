@@ -454,6 +454,7 @@ export const api = {
   listRunners: (): Promise<{
     runners: RunnerDevice[];
     directoryConfirmed?: boolean;
+    directoryComplete?: boolean;
     interruptedBySuspend?: boolean;
   }> => runtime.listRunners(),
 

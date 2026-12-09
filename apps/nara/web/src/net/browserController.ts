@@ -501,6 +501,7 @@ export class BrowserNaraController {
   private agentNetRevokedIssue: DeviceLinkConnectionIssue | null = null;
   private compatLegacyReachedOnline = false;
   private lastDeviceLinkSelfCheckSeq = 0;
+  private lastDeviceLinkPartialSelfSeenSeq = 0;
   private rejoinInFlight: Promise<{ agentNet: 'rejoined' | 'unavailable' }> | null = null;
   private primaryEncrypted = false;
   private presenceById = new Map<string, PresenceCacheEntry>();
@@ -803,6 +804,29 @@ export class BrowserNaraController {
       };
     });
     return changed ? next : [...devices];
+  }
+
+  private normalizeConnectionIssue(
+    issue: DeviceLinkConnectionIssue | null,
+    source: 'primary' | 'legacy',
+  ): DeviceLinkConnectionIssue | null {
+    if (!issue || issue.kind !== 'device-removed' || issue.detail) return issue;
+    const detail =
+      source === 'legacy'
+        ? issue.closeCode === 4410
+          ? 'legacy-4410'
+          : 'legacy-device-removed'
+        : issue.closeCode === 4410
+          ? 'primary-4410'
+          : 'primary-device-removed';
+    return { ...issue, detail };
+  }
+
+  private sameConnectionIssue(
+    a: DeviceLinkConnectionIssue | null,
+    b: DeviceLinkConnectionIssue | null,
+  ): boolean {
+    return (a?.kind ?? null) === (b?.kind ?? null) && (a?.detail ?? null) === (b?.detail ?? null);
   }
 
   private effectiveIssue(): DeviceLinkConnectionIssue | null {
@@ -1476,11 +1500,11 @@ export class BrowserNaraController {
       compatLegacy.onStatusChange((legacyStatus) => {
         if (isCurrent() && legacyStatus === 'online') {
           this.compatLegacyReachedOnline = true;
-          const prevKind = this.effectiveIssue()?.kind ?? null;
+          const prevIssue = this.effectiveIssue();
           if (this.legacyDeviceRemovedIssue !== null) {
             this.legacyDeviceRemovedIssue = null;
             const nextIssue = this.effectiveIssue();
-            if ((nextIssue?.kind ?? null) !== prevKind) {
+            if (!this.sameConnectionIssue(prevIssue, nextIssue)) {
               this.emit({ type: 'issue', data: nextIssue });
             }
           }
@@ -2204,10 +2228,14 @@ export class BrowserNaraController {
 
     facade.onConnectionIssue((issue) => {
       if (!isCurrent()) return;
-      this.issue = issue;
-      if (issue) {
-        this.log('warn', `Connection issue: ${issue.kind}${issue.detail ? ` (${issue.detail})` : ''}`);
-        if (issue.kind === 'auth-failed') {
+      const normalized = this.normalizeConnectionIssue(issue, 'primary');
+      this.issue = normalized;
+      if (normalized) {
+        this.log(
+          'warn',
+          `Connection issue: ${normalized.kind}${normalized.detail ? ` (${normalized.detail})` : ''}`,
+        );
+        if (normalized.kind === 'auth-failed') {
           void this.auth.refreshAccessToken();
         }
       }
@@ -2216,20 +2244,24 @@ export class BrowserNaraController {
 
     routed.onLegacyConnectionIssue((issue) => {
       if (!isCurrent()) return;
-      const prevKind = this.effectiveIssue()?.kind ?? null;
-      if (issue?.kind === 'device-removed') {
-        this.legacyDeviceRemovedIssue = issue;
-      } else if (issue === null) {
+      const prevIssue = this.effectiveIssue();
+      const normalized = this.normalizeConnectionIssue(issue, 'legacy');
+      if (normalized?.kind === 'device-removed') {
+        this.legacyDeviceRemovedIssue = normalized;
+      } else if (normalized === null) {
         this.legacyDeviceRemovedIssue = null;
       }
-      if (issue) {
-        this.log('warn', `Relay fallback issue: ${issue.kind}${issue.detail ? ` (${issue.detail})` : ''}`);
-        if (issue.kind === 'auth-failed') {
+      if (normalized) {
+        this.log(
+          'warn',
+          `Relay fallback issue: ${normalized.kind}${normalized.detail ? ` (${normalized.detail})` : ''}`,
+        );
+        if (normalized.kind === 'auth-failed') {
           void this.auth.refreshAccessToken();
         }
       }
       const nextIssue = this.effectiveIssue();
-      if ((nextIssue?.kind ?? null) !== prevKind) {
+      if (!this.sameConnectionIssue(prevIssue, nextIssue)) {
         this.emit({ type: 'issue', data: nextIssue });
       }
     });
@@ -3094,6 +3126,7 @@ export class BrowserNaraController {
     this.agentNetRevokedIssue = opts?.preserveAgentNetRevokedIssue ?? null;
     this.compatLegacyReachedOnline = false;
     this.lastDeviceLinkSelfCheckSeq = 0;
+    this.lastDeviceLinkPartialSelfSeenSeq = 0;
     if (emitStatus) {
       this.emit({ type: 'status', data: this.getStatusSnapshot() });
     }
@@ -3152,25 +3185,101 @@ export class BrowserNaraController {
     const deviceLinkFallbackOnlineBeforeFetch =
       this.status === 'online' && !this.primaryEncrypted && this.agentNetRefused;
     const agentNetDirectoryExpected = Boolean(this.agentNetApi && !this.agentNetRefused);
+    type ValidDeviceLinkRow = {
+      deviceId: string;
+      name?: unknown;
+      deviceName?: unknown;
+      selfName?: unknown;
+      platform?: unknown;
+      appVersion?: unknown;
+      online: boolean;
+      remoteControlEnabled: boolean;
+      busy: boolean;
+      strictlyValid: boolean;
+      lastSeenAt?: unknown;
+    };
+
     const [dlResult, anResult] = await Promise.all([
       this.officialFetch<{
-        devices?: Array<{
-          deviceId: string;
-          name?: string | null;
-          deviceName?: string | null;
-          selfName?: string | null;
-          platform?: string;
-          appVersion?: string;
-          online?: boolean;
-          remoteControlEnabled?: boolean;
-          busy?: boolean;
-          lastSeenAt?: number | string | null;
-        }>;
+        devices?: unknown[];
+        partial?: unknown;
+        encryptedOnly?: unknown;
       }>('device-link', '/api/device-link/devices')
-        .then((listed) => ({ ok: true as const, devices: listed?.devices ?? [] }))
+        .then((listed) => {
+          if (
+            !listed ||
+            typeof listed !== 'object' ||
+            Array.isArray(listed) ||
+            !Array.isArray(listed.devices) ||
+            (listed.partial !== undefined && typeof listed.partial !== 'boolean') ||
+            (listed.encryptedOnly !== undefined && typeof listed.encryptedOnly !== 'boolean')
+          ) {
+            this.log('warn', translateRuntime('runtime.errInvalidDeviceList'));
+            return {
+              ok: false as const,
+              devices: [] as ValidDeviceLinkRow[],
+              partial: false as const,
+              relayMembershipConfirmed: false as const,
+            };
+          }
+          const serverPartial = listed.partial === true || listed.encryptedOnly === true;
+          const validDevices: ValidDeviceLinkRow[] = [];
+          let hasMalformedRow = false;
+          for (const item of listed.devices) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) {
+              hasMalformedRow = true;
+              continue;
+            }
+            const row = item as Record<string, unknown>;
+            if (
+              typeof row.deviceId !== 'string' ||
+              row.deviceId.length === 0 ||
+              row.deviceId.trim() !== row.deviceId ||
+              typeof row.online !== 'boolean'
+            ) {
+              hasMalformedRow = true;
+              continue;
+            }
+            const remoteControlValid =
+              row.remoteControlEnabled === undefined || typeof row.remoteControlEnabled === 'boolean';
+            const busyValid =
+              row.busy === undefined || row.busy === null || typeof row.busy === 'boolean';
+            const strictlyValid = remoteControlValid && busyValid;
+            if (!strictlyValid) {
+              hasMalformedRow = true;
+            }
+            validDevices.push({
+              deviceId: row.deviceId,
+              name: row.name,
+              deviceName: row.deviceName,
+              selfName: row.selfName,
+              platform: row.platform,
+              appVersion: row.appVersion,
+              online: row.online,
+              remoteControlEnabled: row.remoteControlEnabled === true,
+              busy: row.busy === true,
+              strictlyValid,
+              lastSeenAt: row.lastSeenAt,
+            });
+          }
+          if (hasMalformedRow) {
+            this.log('warn', translateRuntime('runtime.errInvalidDeviceList'));
+          }
+          return {
+            ok: true as const,
+            devices: validDevices,
+            partial: serverPartial || hasMalformedRow,
+            relayMembershipConfirmed: !serverPartial,
+          };
+        })
         .catch((error) => {
           this.log('warn', `拉取设备目录失败：${error instanceof Error ? error.message : String(error)}`);
-          return { ok: false as const, devices: [] };
+          return {
+            ok: false as const,
+            devices: [] as ValidDeviceLinkRow[],
+            partial: false as const,
+            relayMembershipConfirmed: false as const,
+          };
         }),
       agentNetDirectoryExpected
         ? this.agentNetApi!
@@ -3180,9 +3289,6 @@ export class BrowserNaraController {
               const code =
                 error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
               const msg = error instanceof Error ? error.message : String(error);
-              // Only explicit `DEVICE_REVOKED` confirms revocation on `/directory`; other 401s
-              // (such as `CERTIFICATE_INVALID` on an expired cert or `PROOF_INVALID`) and
-              // transport errors must not mark a still-registered browser as removed.
               const revoked = code === 'DEVICE_REVOKED' || /\bDEVICE_REVOKED\b/.test(msg);
               this.log('warn', `拉取 Agent-Net 名册失败：${msg}`);
               return { ok: false as const, directory: [], revoked };
@@ -3190,13 +3296,12 @@ export class BrowserNaraController {
         : Promise.resolve({ ok: false as const, directory: [], revoked: false as const }),
     ]);
 
-    // Check for OS/browser sleep immediately after the directory fetches settle, BEFORE mutating
-    // non-revocation issue state, peer caches, `lastDirectorySnapshot`, or emitting `devices`.
-    // Still honor explicit Agent-Net `DEVICE_REVOKED` so a revoked socket never keeps routing.
     if (this.checkSuspendWake() !== listSuspendEpoch) {
       if (anResult.revoked) {
         const selfListed =
-          dlResult.ok && dlResult.devices.some((d) => Boolean(d?.deviceId && d.deviceId === selfId));
+          dlResult.ok &&
+          dlResult.relayMembershipConfirmed &&
+          dlResult.devices.some((d) => d.deviceId === selfId && d.strictlyValid);
         this.applyAgentNetDirectoryRevoked(startGen, selfListed);
       }
       const preserved = this.lastDirectorySnapshot
@@ -3214,69 +3319,93 @@ export class BrowserNaraController {
       });
     }
 
-    // A directory read that began before a delete must not bring the deleted device back,
-    // neither into the roster nor into peer caches such as Agent-Net certificates.
     const deletedSinceListStart = (deviceId: string): boolean =>
       (this.recentDeviceDeletes.get(deviceId) ?? 0) > listDeleteEpoch;
 
-    const directoryConfirmed = dlResult.ok || anResult.ok;
-    const allDirectoriesConfirmed = dlResult.ok && (!agentNetDirectoryExpected || anResult.ok);
-
     const peerLinkRttById = this.readPeerLinkRttById();
 
-    // 1. Official Device-Link directory
     const legacyNameMetaById = new Map<string, { name: string; selfName?: string | null }>();
     let selfListedInDeviceLink = false;
+    let hasNonSelfDeviceLinkRunner = false;
     if (dlResult.ok) {
+      const readOptionalString = (value: unknown): string => (typeof value === 'string' ? value : '');
       for (const d of dlResult.devices) {
-        if (!d?.deviceId) continue;
-        if (deletedSinceListStart(d.deviceId)) continue;
-        if (d.deviceId === selfId) selfListedInDeviceLink = true;
-        freshDirectoryIds.add(d.deviceId);
-        const online = Boolean(d.online);
-        const name = d.name || d.deviceName || d.selfName || d.deviceId.slice(0, 8);
-        legacyNameMetaById.set(d.deviceId, {
+        const deviceId = d.deviceId;
+        if (deletedSinceListStart(deviceId)) continue;
+        if (deviceId === selfId) {
+          if (d.strictlyValid) {
+            selfListedInDeviceLink = true;
+          }
+        } else {
+          hasNonSelfDeviceLinkRunner = true;
+        }
+        freshDirectoryIds.add(deviceId);
+        const online = d.online;
+        const name =
+          readOptionalString(d.name) ||
+          readOptionalString(d.deviceName) ||
+          readOptionalString(d.selfName) ||
+          deviceId.slice(0, 8);
+        const selfName =
+          typeof d.selfName === 'string' ? d.selfName : d.selfName === null ? null : undefined;
+        legacyNameMetaById.set(deviceId, {
           name,
-          ...(Object.prototype.hasOwnProperty.call(d, 'selfName') ? { selfName: d.selfName ?? null } : {}),
+          ...(selfName !== undefined ? { selfName } : {}),
         });
-        byId.set(d.deviceId, {
-          deviceId: d.deviceId,
+        byId.set(deviceId, {
+          deviceId,
           name,
           online,
-          remoteControlEnabled: Boolean(d.remoteControlEnabled),
-          busy: Boolean(d.busy),
-          platform: d.platform ?? 'unknown',
-          appVersion: d.appVersion ?? '',
+          remoteControlEnabled: d.remoteControlEnabled === true,
+          busy: d.busy === true,
+          platform: readOptionalString(d.platform) || 'unknown',
+          appVersion: readOptionalString(d.appVersion),
           lastSeenAt: normalizeLastSeenAt(d.lastSeenAt),
           transport: 'device-link',
           path: null,
-          rttMs: online ? (peerLinkRttById.get(d.deviceId) ?? null) : null,
-          linked: this.linkedDevices.has(d.deviceId),
-          isSelf: d.deviceId === selfId,
+          rttMs: online ? (peerLinkRttById.get(deviceId) ?? null) : null,
+          linked: this.linkedDevices.has(deviceId),
+          isSelf: deviceId === selfId,
         });
       }
       if (
         this.startGeneration === startGen &&
         this.statusOnlineEpoch === listOnlineEpoch &&
-        directorySeq >= this.lastDeviceLinkSelfCheckSeq &&
         (listConnEpoch === null || this.routedClient?.getConnectionEpoch?.() === listConnEpoch)
       ) {
-        this.lastDeviceLinkSelfCheckSeq = directorySeq;
-        const prevKind = this.effectiveIssue()?.kind ?? null;
-        if (selfListedInDeviceLink) {
+        if (selfListedInDeviceLink && !dlResult.relayMembershipConfirmed) {
+          this.lastDeviceLinkPartialSelfSeenSeq = Math.max(
+            this.lastDeviceLinkPartialSelfSeenSeq,
+            directorySeq,
+          );
+        } else if (
+          selfListedInDeviceLink &&
+          dlResult.relayMembershipConfirmed &&
+          directorySeq >= this.lastDeviceLinkSelfCheckSeq
+        ) {
+          this.lastDeviceLinkSelfCheckSeq = directorySeq;
           if (this.missingSelfDeviceRemovedIssue !== null) {
+            const prevIssue = this.effectiveIssue();
             this.missingSelfDeviceRemovedIssue = null;
             const nextIssue = this.effectiveIssue();
-            if ((nextIssue?.kind ?? null) !== prevKind) {
+            if (!this.sameConnectionIssue(prevIssue, nextIssue)) {
               this.emit({ type: 'issue', data: nextIssue });
             }
           }
         } else if (
-          this.status === 'online' &&
-          ((compatLegacyOnlineBeforeFetch && this.primaryEncrypted && !this.agentNetRefused) ||
-            (deviceLinkFallbackOnlineBeforeFetch && !this.primaryEncrypted && this.agentNetRefused))
+          !dlResult.partial &&
+          !selfListedInDeviceLink &&
+          directorySeq >= this.lastDeviceLinkSelfCheckSeq &&
+          directorySeq >= this.lastDeviceLinkPartialSelfSeenSeq
         ) {
-          if (this.missingSelfDeviceRemovedIssue === null) {
+          this.lastDeviceLinkSelfCheckSeq = directorySeq;
+          if (
+            this.status === 'online' &&
+            ((compatLegacyOnlineBeforeFetch && this.primaryEncrypted && !this.agentNetRefused) ||
+              (deviceLinkFallbackOnlineBeforeFetch && !this.primaryEncrypted && this.agentNetRefused)) &&
+            this.missingSelfDeviceRemovedIssue === null
+          ) {
+            const prevIssue = this.effectiveIssue();
             this.missingSelfDeviceRemovedIssue = {
               kind: 'device-removed',
               detail: 'missing-from-device-list',
@@ -3287,7 +3416,7 @@ export class BrowserNaraController {
               'This browser device is absent from the official Device Link device list; peers will reject Agent-Net handshakes until rejoined',
             );
             const nextIssue = this.effectiveIssue();
-            if ((nextIssue?.kind ?? null) !== prevKind) {
+            if (!this.sameConnectionIssue(prevIssue, nextIssue)) {
               this.emit({ type: 'issue', data: nextIssue });
             }
           }
@@ -3295,9 +3424,17 @@ export class BrowserNaraController {
       }
     }
 
-    // 2. Agent-Net signed directory (authoritative for encrypted-only devices)
+    const dlDirectoryConfirmed =
+      dlResult.ok && (!dlResult.partial || hasNonSelfDeviceLinkRunner);
+    const directoryConfirmed = dlDirectoryConfirmed || anResult.ok;
+    const allDirectoriesConfirmed =
+      dlResult.ok && !dlResult.partial && (!agentNetDirectoryExpected || anResult.ok);
+
     if (anResult.revoked) {
-      this.applyAgentNetDirectoryRevoked(startGen, dlResult.ok && selfListedInDeviceLink);
+      this.applyAgentNetDirectoryRevoked(
+        startGen,
+        dlResult.ok && dlResult.relayMembershipConfirmed && selfListedInDeviceLink,
+      );
     }
     if (anResult.ok) {
       this.lastDirectorySuccessAt = Date.now();

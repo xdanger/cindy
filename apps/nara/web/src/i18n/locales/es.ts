@@ -977,6 +977,7 @@ const es: MessageCatalog = {
   'runtime.errWorkdirUnavailable': 'El directorio del proyecto remoto no está disponible. Vuelve a conectar la unidad de red e inténtalo de nuevo.',
   'runtime.errSendUnconfirmed': 'No se pudo confirmar si el mensaje se envió. Revisa la conversación antes de volver a enviarlo.',
   'runtime.errProjectSettingsUnsupported': 'Actualiza Cindy en ese dispositivo para gestionar sus proyectos.',
+  'runtime.errInvalidDeviceList': 'Respuesta no válida de la lista de dispositivos.',
   'captcha.title': 'Verificación de seguridad',
   'captcha.cancel': 'Cancelar',
   'captcha.invalidUrl': 'URL del servidor de autenticación no válida; no se puede cargar la verificación.',

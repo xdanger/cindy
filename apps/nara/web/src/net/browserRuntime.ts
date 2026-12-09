@@ -10789,6 +10789,7 @@ export class BrowserNaraRuntime {
   async listRunners(): Promise<{
     runners: RunnerDevice[];
     directoryConfirmed?: boolean;
+    directoryComplete?: boolean;
     interruptedBySuspend?: boolean;
   }> {
     return this.runOrProxy(
@@ -10800,6 +10801,7 @@ export class BrowserNaraRuntime {
         const rawRunners = await this.controller.listDevices();
         const listMeta = getDeviceListSnapshotMeta(rawRunners);
         const directoryConfirmed = listMeta?.directoryConfirmed ?? true;
+        const directoryComplete = listMeta?.allDirectoriesConfirmed ?? directoryConfirmed;
         const interruptedBySuspend = listMeta?.interruptedBySuspend === true;
         if (this.scopeGeneration !== startGen) {
           throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
@@ -10819,6 +10821,7 @@ export class BrowserNaraRuntime {
         return {
           runners,
           directoryConfirmed: interruptedBySuspend ? false : directoryConfirmed,
+          directoryComplete: interruptedBySuspend ? false : directoryComplete,
           ...(interruptedBySuspend ? { interruptedBySuspend: true } : {}),
         };
       },

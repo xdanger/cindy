@@ -406,6 +406,7 @@ import {
   diagnosticsReporter,
   type DiagnosticsReporterStatus,
 } from './diagnosticsReporter';
+import { buildControllerIssueDiagnostic } from './controllerIssueDiagnostic';
 import {
   createVersionUpdateController,
   getCurrentBuildVersion,
@@ -4438,22 +4439,22 @@ export function App() {
         const prevControllerStatus = controllerStatusRef.current;
         setController(next);
         controllerStatusRef.current = next.status;
-        const issueSig = next.issue ? next.issue.kind : null;
-        if (issueSig && issueSig !== lastControllerIssueSigRef.current) {
+        const issueDiag = buildControllerIssueDiagnostic(next.issue, {
+          status: next.status,
+          agentNetActive: next.agentNetActive,
+          primaryEncrypted: next.primaryEncrypted,
+        });
+        if (issueDiag && issueDiag.signature !== lastControllerIssueSigRef.current) {
           diagnosticsReporter.record({
             level: 'warn',
             category: 'transport-issue',
-            code: next.issue!.kind,
-            message: `Controller issue: ${next.issue!.kind}`,
-            meta: {
-              controllerStatus: next.status,
-              agentNetActive: next.agentNetActive,
-              primaryEncrypted: next.primaryEncrypted,
-            },
+            code: issueDiag.code,
+            message: issueDiag.message,
+            meta: issueDiag.meta,
           });
         }
-        lastControllerIssueSigRef.current = issueSig;
-        if (issueSig !== 'device-removed') {
+        lastControllerIssueSigRef.current = issueDiag?.signature ?? null;
+        if (next.issue?.kind !== 'device-removed') {
           setRejoinDeviceError(null);
         }
         if (next.status !== 'online') {
@@ -4501,20 +4502,20 @@ export function App() {
               }
             : null;
         setController((prev) => (prev ? { ...prev, issue: nextIssue } : prev));
-        const issueSig = nextIssue ? nextIssue.kind : null;
-        if (issueSig && issueSig !== lastControllerIssueSigRef.current) {
+        const issueDiag = buildControllerIssueDiagnostic(nextIssue, {
+          status: controllerStatusRef.current,
+        });
+        if (issueDiag && issueDiag.signature !== lastControllerIssueSigRef.current) {
           diagnosticsReporter.record({
             level: 'warn',
             category: 'transport-issue',
-            code: nextIssue!.kind,
-            message: `Controller issue: ${nextIssue!.kind}`,
-            meta: {
-              controllerStatus: controllerStatusRef.current ?? 'unknown',
-            },
+            code: issueDiag.code,
+            message: issueDiag.message,
+            meta: issueDiag.meta,
           });
         }
-        lastControllerIssueSigRef.current = issueSig;
-        if (issueSig !== 'device-removed') {
+        lastControllerIssueSigRef.current = issueDiag?.signature ?? null;
+        if (nextIssue?.kind !== 'device-removed') {
           setRejoinDeviceError(null);
         }
         return;
@@ -6703,7 +6704,36 @@ export function App() {
             const reconciledOnlineCount = reconciledRunners.filter(
               (r) => r.online && r.remoteControlEnabled,
             ).length;
-            setRunners(reconciledRunners);
+            const hasReconciledRunners = reconciledRunners.length > 0;
+            if (res.directoryConfirmed !== false || reconciledOnlineCount > 0) {
+              const canMergePartial = runnersFreshRef.current;
+              setRunners((prev) =>
+                res.directoryComplete === false && canMergePartial
+                  ? mergePartialRunners(prev, reconciledRunners)
+                  : reconciledRunners,
+              );
+            } else if (!runnersFreshRef.current) {
+              setRunners((prev) => {
+                const demoted = prev.some((r) => r.online || r.rttMs !== null)
+                  ? prev.map((r) =>
+                      r.online || r.rttMs !== null ? { ...r, online: false, rttMs: null } : r,
+                    )
+                  : prev;
+                const preserved =
+                  controllerStatusRef.current === 'online'
+                    ? reconcileRunnersWithNewerPresence(
+                        demoted,
+                        recentPresenceByDeviceRef.current,
+                        0,
+                      )
+                    : demoted;
+                return hasReconciledRunners
+                  ? mergePartialRunners(preserved, reconciledRunners)
+                  : preserved;
+              });
+            } else if (hasReconciledRunners) {
+              setRunners((prev) => mergePartialRunners(prev, reconciledRunners));
+            }
             if (
               controllerStatusRef.current === 'online' &&
               (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
