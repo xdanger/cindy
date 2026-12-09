@@ -23,7 +23,8 @@ import {
   type ReactNode,
 } from 'react';
 import { isModuleLoadError, swapToLiveUiBundle } from './moduleLoadRecovery';
-import { getNaraShellHost } from './shellHost';
+import { getNaraShellHost, getObservedVersionBus } from './shellHost';
+import { subscribeObservedServerVersion, type VersionManifest } from './versionUpdate';
 
 export const LAZY_VIEW_RETRY_DELAY_MS = 1_500;
 /** How long a failed import stays failed before a new mount may try it again. */
@@ -148,13 +149,15 @@ function createLazyComponent<M, P extends object>(
     return createElement(Impl, props);
   };
   return Object.assign(Component, {
-    preload: () =>
-      load().then(
+    preload: () => {
+      if (loaded !== null) return Promise.resolve();
+      return load().then(
         (mod) => {
           if (mod) remember(mod);
         },
         () => undefined,
-      ),
+      );
+    },
     isLoaded: () => loaded !== null,
   });
 }
@@ -213,11 +216,74 @@ export function lazyPart<M, P extends object>(
 }
 
 /** Fetches lazy chunks one at a time while the browser is idle. Returns a cancel function. */
-export function preloadLazyViews(views: readonly { preload: () => Promise<void> }[]): () => void {
+type PreloadableLazyView = {
+  preload: () => Promise<void>;
+  isLoaded?: () => boolean;
+};
+
+function isManifestSupersedingRunningBundle(
+  observedVersion: string | null | undefined,
+  observedManifest?: VersionManifest,
+): boolean {
+  const host = getNaraShellHost();
+  if (!host?.currentUiVersion || host.currentUiVersion === 'dev') return false;
+  if (!observedVersion || observedVersion === 'dev' || observedVersion === host.currentUiVersion) {
+    return false;
+  }
+  if (!observedManifest || observedManifest.version !== observedVersion) {
+    return false;
+  }
+  if (
+    observedManifest.uiVersion &&
+    host.currentUiHash &&
+    observedManifest.uiVersion === host.currentUiHash &&
+    (!observedManifest.runtimeVersion ||
+      !host.runtimeVersion ||
+      host.runtimeVersion === 'dev' ||
+      observedManifest.runtimeVersion === host.runtimeVersion)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isRunningBundleSuperseded(): boolean {
+  const bus = getObservedVersionBus();
+  return isManifestSupersedingRunningBundle(
+    bus.lastObserved,
+    bus.lastManifest as VersionManifest | undefined,
+  );
+}
+
+export function preloadLazyViews(views: readonly PreloadableLazyView[]): () => void {
   let cancelled = false;
   let cancelScheduled: (() => void) | null = null;
+  let unsubscribeObserved: (() => void) | null = null;
   const queue = [...views];
+  const skipLoaded = () => {
+    while (queue.length > 0 && queue[0]?.isLoaded?.()) {
+      queue.shift();
+    }
+  };
+  const stop = () => {
+    if (cancelled) return;
+    cancelled = true;
+    cancelScheduled?.();
+    cancelScheduled = null;
+    unsubscribeObserved?.();
+    unsubscribeObserved = null;
+  };
+  skipLoaded();
+  if (queue.length === 0 || isRunningBundleSuperseded()) {
+    return () => undefined;
+  }
   const schedule = () => {
+    if (cancelled) return;
+    skipLoaded();
+    if (queue.length === 0) {
+      stop();
+      return;
+    }
     if (typeof requestIdleCallback === 'function') {
       const id = requestIdleCallback(run, { timeout: 5_000 });
       cancelScheduled = () => cancelIdleCallback(id);
@@ -228,15 +294,42 @@ export function preloadLazyViews(views: readonly { preload: () => Promise<void> 
   };
   const run = () => {
     cancelScheduled = null;
+    if (cancelled || isRunningBundleSuperseded()) {
+      stop();
+      return;
+    }
+    skipLoaded();
     const next = queue.shift();
-    if (cancelled || !next) return;
-    void next.preload().then(() => {
-      if (!cancelled && queue.length > 0) schedule();
-    });
+    if (!next) {
+      stop();
+      return;
+    }
+    let pending: Promise<void>;
+    try {
+      pending = next.preload();
+    } catch {
+      stop();
+      return;
+    }
+    void pending.then(
+      () => {
+        if (cancelled) return;
+        if (isRunningBundleSuperseded() || (next.isLoaded && !next.isLoaded())) {
+          stop();
+          return;
+        }
+        schedule();
+      },
+      () => {
+        stop();
+      },
+    );
   };
+  unsubscribeObserved = subscribeObservedServerVersion((version, manifest) => {
+    if (isManifestSupersedingRunningBundle(version, manifest)) {
+      stop();
+    }
+  });
   schedule();
-  return () => {
-    cancelled = true;
-    cancelScheduled?.();
-  };
+  return stop;
 }

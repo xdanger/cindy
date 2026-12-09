@@ -1230,6 +1230,13 @@ export function createVersionUpdateController(
   /** The server is back on what this tab already runs: drop the build that was waiting to be applied. */
   const withdrawPendingUpdate = () => {
     if (!state.updateAvailable) return;
+    if (shellHost && !options.previewUpdate && !isDev) {
+      const bus = getObservedVersionBus();
+      if (bus.lastObserved && bus.lastObserved !== currentVersion) {
+        bus.lastObserved = null;
+        bus.lastManifest = undefined;
+      }
+    }
     abortInFlightPrewarm();
     clearNoticeGraceTimer();
     clearBackgroundSwapTimer();
