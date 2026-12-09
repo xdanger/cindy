@@ -40,7 +40,7 @@ export type TranscriptRow =
   | WorkFoldRow;
 
 /** A steer is typed during a turn and does not start a new one. */
-function isTurnBoundary(item: TranscriptItem): boolean {
+export function isTurnBoundary(item: TranscriptItem): boolean {
   return item.kind === 'user' && item.delivery !== 'steer';
 }
 

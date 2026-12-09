@@ -7,6 +7,7 @@ import {
 } from '@cindy/maker-shared/settings-navigation';
 import { makeThreadKey } from './net/threads';
 import { formatNaraUrl } from './router';
+import type { UnifiedThread } from './types';
 
 const SESSION_LINK_PREFIXES = allDeepLinkSchemes().map((scheme) => `${scheme}://session/`);
 const BARE_SESSION_LINK_RE = new RegExp(
@@ -92,6 +93,10 @@ function decodeComponent(value: string): string | null {
 }
 
 export const ArchivedThreadLookupContext = createContext<(threadId: string) => boolean>(() => false);
+
+export const KnownThreadLookupContext = createContext<(threadId: string) => UnifiedThread | undefined>(
+  () => undefined,
+);
 
 export function sessionDeepLinkHref(
   link: SessionDeepLink,

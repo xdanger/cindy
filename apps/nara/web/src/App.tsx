@@ -349,7 +349,7 @@ import {
   type ThreadTabsMap,
 } from './threadTabs';
 import { fileTabLine, withFileTabLine, withRememberedFileLine } from './filePreview';
-import { ArchivedThreadLookupContext } from './messageLinks';
+import { ArchivedThreadLookupContext, KnownThreadLookupContext } from './messageLinks';
 import { ProviderUsageScopeContext } from './providerUsageScope';
 import { connectModelPickerUsage, usageAccountScope, usageRunnersOf } from './useProviderUsage';
 import {
@@ -7671,6 +7671,11 @@ export function App() {
       return cachedArchived.has(threadId);
     };
   }, [threadById]);
+  const listedThreadById = useMemo(() => new Map(threads.map((thread) => [thread.id, thread])), [threads]);
+  const lookupKnownThread = useCallback(
+    (threadId: string) => listedThreadById.get(threadId),
+    [listedThreadById],
+  );
 
   const handleNavigateInternalLink = useCallback(
     (target: InternalNaraLink) => {
@@ -8953,6 +8958,7 @@ export function App() {
   return (
     <NaraLinkNavigationProvider onNavigate={handleNavigateInternalLink}>
     <ArchivedThreadLookupContext.Provider value={isKnownArchivedThread}>
+    <KnownThreadLookupContext.Provider value={lookupKnownThread}>
     <ExecutorPresenceContext.Provider value={resolvePresence}>
     <ProviderUsageScopeContext.Provider value={providerUsageScope}>
     <div
@@ -10132,6 +10138,7 @@ export function App() {
     </div>
     </ProviderUsageScopeContext.Provider>
     </ExecutorPresenceContext.Provider>
+    </KnownThreadLookupContext.Provider>
     </ArchivedThreadLookupContext.Provider>
     </NaraLinkNavigationProvider>
   );
