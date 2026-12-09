@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type HTMLAttributes,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
 import { MessageSquare } from 'lucide-react';
 import { prNumberLabel, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
 import { useI18n } from '../i18n';
@@ -38,6 +47,33 @@ function Swap({ className, animate, children }: { className: string; animate: bo
   );
 }
 
+const EDGE_LIGHT_RESUMES_ORBIT_AFTER_POINTER_REST_MS = 420;
+
+function usePointerFollowingEdgeLight(hoverProps: HTMLAttributes<HTMLElement>): HTMLAttributes<HTMLElement> {
+  const restTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(restTimer.current), []);
+  return {
+    ...hoverProps,
+    onPointerMove: (event: ReactPointerEvent<HTMLElement>) => {
+      if (event.pointerType !== 'mouse' || reducedMotion()) return;
+      const el = event.currentTarget;
+      const rect = el.getBoundingClientRect();
+      el.style.setProperty('--nara-pr-light-x', `${Math.round(event.clientX - rect.left)}px`);
+      el.style.setProperty('--nara-pr-light-y', `${Math.round(event.clientY - rect.top)}px`);
+      el.dataset.light = 'follow';
+      window.clearTimeout(restTimer.current);
+      restTimer.current = window.setTimeout(() => {
+        delete el.dataset.light;
+      }, EDGE_LIGHT_RESUMES_ORBIT_AFTER_POINTER_REST_MS);
+    },
+    onPointerLeave: (event: ReactPointerEvent<HTMLElement>) => {
+      window.clearTimeout(restTimer.current);
+      delete event.currentTarget.dataset.light;
+      hoverProps.onPointerLeave?.(event);
+    },
+  };
+}
+
 /**
  * One request as a card that leaves for its page. The border and glyph say what state it is in,
  * the bottom edge shows its checks, and one or two marks say what matters about it now; the words
@@ -73,6 +109,7 @@ function PrCard({
   const title = status?.title?.trim() || repo;
   const unresolved = status?.unresolvedCount ?? 0;
   const HeadlineIcon = HEADLINE_ICONS[headline.key];
+  const lightProps = usePointerFollowingEdgeLight(hoverProps);
 
   const checksLabel = prChecksLabel(checks, t);
   const facts = [
@@ -146,7 +183,7 @@ function PrCard({
     'data-pr-key': prStatusKey(ref),
     'data-state': status?.status ?? 'unknown',
     'aria-expanded': expanded,
-    ...hoverProps,
+    ...lightProps,
   };
   return url ? (
     <a
