@@ -12,6 +12,7 @@ const RichAnswer = lazyPart(
 
 /** Fetches the component renderer ahead of the first reply that needs it. Never throws. */
 export const preloadRichAnswer = RichAnswer.preload;
+export const isRichAnswerLoaded = RichAnswer.isLoaded;
 
 // A reply without the fence name cannot hold a component block, so it skips the line scan.
 const mayHoldComponents = (text: string): boolean => /cindy-ui/i.test(text);

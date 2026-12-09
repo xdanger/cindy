@@ -412,6 +412,7 @@ const RemoteDesktopPane = lazyView(
 );
 
 export const preloadRemoteDesktopPane = RemoteDesktopPane.preload;
+export const isRemoteDesktopPaneLoaded = RemoteDesktopPane.isLoaded;
 
 /**
  * Computers have a screen to show; phones, tablets and browsers do not offer theirs. A computer

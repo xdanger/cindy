@@ -143,7 +143,12 @@ import {
 } from './threadFilters';
 import { formatInteractionNotificationSummary } from './components/InteractionCard';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
-import { preloadRemoteDesktopPane, ThreadView, type StreamingState } from './components/ThreadView';
+import {
+  isRemoteDesktopPaneLoaded,
+  preloadRemoteDesktopPane,
+  ThreadView,
+  type StreamingState,
+} from './components/ThreadView';
 import { endsMakerTurn, settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import type { LiveGeneration } from './liveGeneration';
 import type { OrcaWorkerModalMode } from './components/OrcaWorkerModal';
@@ -235,7 +240,7 @@ import {
   type ColorPaletteId,
   type TextSize,
 } from './appearance';
-import { preloadRichAnswer } from './components/AssistantBody';
+import { isRichAnswerLoaded, preloadRichAnswer } from './components/AssistantBody';
 import { lazyView, preloadLazyViews } from './lazyView';
 import { projectDeviceId } from './projects';
 import { useProjects } from './useProjects';
@@ -556,8 +561,8 @@ const MAX_THREADS_PER_RUNNER = 200;
 
 /** Idle preload order: what a signed-in user is most likely to open first comes first. */
 const LAZY_VIEWS = [
-  { preload: preloadRichAnswer },
-  { preload: preloadRemoteDesktopPane },
+  { preload: preloadRichAnswer, isLoaded: isRichAnswerLoaded },
+  { preload: preloadRemoteDesktopPane, isLoaded: isRemoteDesktopPaneLoaded },
   NewThreadModal,
   ThreadShareModal,
   OrcaWorkerPane,
@@ -3954,9 +3959,9 @@ export function App() {
   // Fetch the split-out view chunks once the first screen is up, while this UI bundle's
   // hashed files are certain to exist, so opening one later neither waits nor hits a stale name.
   useEffect(() => {
-    if (!bootstrapped) return;
+    if (!bootstrapped || versionUpdate.updateAvailable) return;
     return preloadLazyViews(LAZY_VIEWS);
-  }, [bootstrapped]);
+  }, [bootstrapped, versionUpdate.updateAvailable]);
 
   // Reload threads when switching Active / Archived
   const prevStatusModeRef = useRef<'active' | 'archived'>(statusMode);

@@ -26,6 +26,11 @@ import {
 } from './lazyView';
 import { installModuleLoadRecovery } from './moduleLoadRecovery';
 import { getNaraShellHost, setNaraShellHost, type NaraShellHost } from './shellHost';
+import {
+  createVersionUpdateController,
+  notifyObservedServerVersion,
+  resetObservedServerVersion,
+} from './versionUpdate';
 
 const MISSING_CHUNK = () =>
   new TypeError('Failed to fetch dynamically imported module: https://runcindy.com/assets/View-old.js');
@@ -89,6 +94,7 @@ describe('lazy views', () => {
     act(() => root.unmount());
     container.remove();
     setNaraShellHost(null);
+    resetObservedServerVersion();
     vi.unstubAllGlobals();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -301,5 +307,211 @@ describe('lazy views', () => {
     cancel();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(order).toEqual(['a', 'b']);
+  });
+
+  it('stops idle preloading after the first failed chunk and skips views already loaded', async () => {
+    const loadFirst = vi.fn(async () => helloModule);
+    const loadFailing = vi.fn(async () => undefined as unknown as typeof helloModule);
+    const loadThird = vi.fn(async () => helloModule);
+    const loadRejected = vi.fn<() => Promise<typeof helloModule>>(() =>
+      Promise.reject(MISSING_CHUNK()),
+    );
+    const loadFourth = vi.fn(async () => helloModule);
+
+    const First = lazyView(loadFirst, (mod) => mod.Hello);
+    const Failing = lazyView(loadFailing, (mod) => mod.Hello);
+    const Third = lazyView(loadThird, (mod) => mod.Hello);
+    await First.preload();
+    expect(loadFirst).toHaveBeenCalledTimes(1);
+
+    const cancelUndefined = preloadLazyViews([First, Failing, Third]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    cancelUndefined();
+    expect(loadFirst).toHaveBeenCalledTimes(1);
+    expect(loadFailing).toHaveBeenCalledTimes(1);
+    expect(loadThird).not.toHaveBeenCalled();
+
+    const Rejected = lazyPart(loadRejected, (mod) => mod.Hello);
+    const Fourth = lazyView(loadFourth, (mod) => mod.Hello);
+    const cancelRejected = preloadLazyViews([Rejected, Fourth]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    cancelRejected();
+    expect(loadRejected).toHaveBeenCalledTimes(1);
+    expect(loadFourth).not.toHaveBeenCalled();
+  });
+
+  it('skips and aborts idle preloading when a verified newer UI manifest is observed and cleans up its listener', async () => {
+    const observedVersionBus = {
+      listeners: new Set<(version: string, manifest?: unknown) => void>(),
+      lastObserved: null as string | null,
+      lastManifest: undefined as unknown,
+    };
+    setNaraShellHost({
+      runtimeVersion: 'shell-1',
+      currentUiVersion: 'ui-old',
+      currentUiHash: 'hash-old',
+      uiMounted: true,
+      singletons: {},
+      observedVersionBus,
+      swapUi: vi.fn(async () => 'swapped' as const),
+    } as unknown as NaraShellHost);
+
+    notifyObservedServerVersion('ui-new', {
+      version: 'ui-new',
+      runtimeVersion: 'shell-1',
+      uiVersion: 'hash-new',
+    });
+    const skippedLoad = vi.fn(async () => helloModule);
+    const Skipped = lazyView(skippedLoad, (mod) => mod.Hello);
+    const cancelAlreadyStale = preloadLazyViews([Skipped]);
+    expect(observedVersionBus.listeners.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    cancelAlreadyStale();
+    expect(skippedLoad).not.toHaveBeenCalled();
+
+    resetObservedServerVersion();
+    const order: string[] = [];
+    const loadA = vi.fn(async () => {
+      order.push('a');
+      return helloModule;
+    });
+    const loadB = vi.fn(async () => {
+      order.push('b');
+      return helloModule;
+    });
+    const ViewA = lazyView(loadA, (mod) => mod.Hello);
+    const ViewB = lazyView(loadB, (mod) => mod.Hello);
+
+    const cancelMidQueue = preloadLazyViews([ViewA, ViewB]);
+    expect(observedVersionBus.listeners.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(order).toEqual(['a']);
+    notifyObservedServerVersion('ui-newer', {
+      version: 'ui-newer',
+      runtimeVersion: 'shell-1',
+      uiVersion: 'hash-newer',
+    });
+    expect(observedVersionBus.listeners.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    cancelMidQueue();
+    expect(order).toEqual(['a']);
+    expect(loadB).not.toHaveBeenCalled();
+  });
+
+  it('continues idle preloading across unverified headers and content-only manifests, then cleans up on completion', async () => {
+    const observedVersionBus = {
+      listeners: new Set<(version: string, manifest?: unknown) => void>(),
+      lastObserved: null as string | null,
+      lastManifest: undefined as unknown,
+    };
+    setNaraShellHost({
+      runtimeVersion: 'shell-1',
+      currentUiVersion: 'ui-old',
+      currentUiHash: 'hash-same',
+      uiMounted: true,
+      singletons: {},
+      observedVersionBus,
+      swapUi: vi.fn(async () => 'swapped' as const),
+    } as unknown as NaraShellHost);
+
+    const order: string[] = [];
+    const ViewA = lazyView(
+      async () => {
+        order.push('a');
+        return helloModule;
+      },
+      (mod) => mod.Hello,
+    );
+    const ViewB = lazyView(
+      async () => {
+        order.push('b');
+        return helloModule;
+      },
+      (mod) => mod.Hello,
+    );
+    const ViewC = lazyView(
+      async () => {
+        order.push('c');
+        return helloModule;
+      },
+      (mod) => mod.Hello,
+    );
+
+    const cancel = preloadLazyViews([ViewA, ViewB, ViewC]);
+    expect(observedVersionBus.listeners.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(order).toEqual(['a']);
+    notifyObservedServerVersion('content-only-v2');
+    expect(observedVersionBus.listeners.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(order).toEqual(['a', 'b']);
+    notifyObservedServerVersion('content-only-v2', {
+      version: 'content-only-v2',
+      runtimeVersion: 'shell-1',
+      uiVersion: 'hash-same',
+    });
+    notifyObservedServerVersion('content-only-v2');
+    expect(observedVersionBus.listeners.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(order).toEqual(['a', 'b', 'c']);
+    expect(observedVersionBus.listeners.size).toBe(0);
+    cancel();
+  });
+
+  it('restarts idle preloading cleanly after a pending update is withdrawn by a rollback', async () => {
+    const observedVersionBus = {
+      listeners: new Set<(version: string, manifest?: unknown) => void>(),
+      lastObserved: null as string | null,
+      lastManifest: undefined as unknown,
+    };
+    setNaraShellHost({
+      runtimeVersion: 'shell-1',
+      currentUiVersion: 'ui-old',
+      currentUiHash: 'hash-same',
+      uiMounted: true,
+      singletons: {},
+      observedVersionBus,
+      swapUi: vi.fn(async () => 'swapped' as const),
+    } as unknown as NaraShellHost);
+
+    let liveManifest = {
+      version: 'ui-new',
+      runtimeVersion: 'shell-1',
+      uiVersion: 'hash-new',
+      ui: { entry: '/assets/ui-new.js', css: [] },
+    };
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify(liveManifest), { status: 200 }),
+    );
+    const controller = createVersionUpdateController({
+      currentVersion: 'ui-old',
+      runtimeVersion: 'shell-1',
+      isBusy: () => true,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      storage: null,
+      onStateChange: () => undefined,
+    });
+
+    notifyObservedServerVersion('ui-new', liveManifest);
+    expect(controller.getState().updateAvailable).toBe(true);
+
+    liveManifest = {
+      version: 'ui-old-redeploy',
+      runtimeVersion: 'shell-1',
+      uiVersion: 'hash-same',
+      ui: { entry: '/assets/ui-old.js', css: [] },
+    };
+    notifyObservedServerVersion('ui-old-redeploy');
+    await settle();
+    expect(controller.getState().updateAvailable).toBe(false);
+    expect(observedVersionBus.lastObserved).toBeNull();
+
+    const loadA = vi.fn(async () => helloModule);
+    const ViewA = lazyView(loadA, (mod) => mod.Hello);
+    const cancel = preloadLazyViews([ViewA]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(loadA).toHaveBeenCalledTimes(1);
+    cancel();
+    controller.dispose();
   });
 });
