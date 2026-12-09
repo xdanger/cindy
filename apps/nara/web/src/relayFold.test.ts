@@ -105,6 +105,14 @@ describe('foldRelayRounds', () => {
     expect(shape(rows)).toEqual(['relay(w1,a1|w2,a2,w3,t3)']);
   });
 
+  it('keeps the running turn apart once it shows a card or an error', () => {
+    const rows = fold(
+      [report('w1', worker('a')), reply('a1'), report('w2', worker('a')), { kind: 'error', key: 'e2', text: 'quota' }],
+      true,
+    );
+    expect(shape(rows)).toEqual(['relay(w1,a1)', 'w2', 'e2']);
+  });
+
   it('folds a run whole once the person writes after it', () => {
     const rows = fold([report('w1', worker('a')), reply('a1'), report('w2', worker('b')), reply('a2'), ...movedOn]);
     expect(shape(rows)).toEqual(['relay(w1,a1,w2,a2)', 'next', 'answer']);

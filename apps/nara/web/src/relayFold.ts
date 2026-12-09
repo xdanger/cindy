@@ -115,6 +115,19 @@ function isQuietRow(row: TimelineRow, keepsOut: (key: string) => boolean): boole
   return (item.kind === 'activity' && isQuietActivity(item)) || isQuietReply(item) || isQuietMessage(item);
 }
 
+/** Whether a row of the turn still running can be drawn in the run: no card, no error, nothing failed. */
+function isLiveRow(row: TimelineRow): boolean {
+  if (row.kind === 'unsent') return false;
+  if (row.kind === 'work') {
+    return row.children.every((child) =>
+      child.item.kind === 'activity' ? !child.item.media?.length && !child.item.steps.some((step) => step.isError) : !child.item.failedAttempt,
+    );
+  }
+  const item = row.item;
+  if (item.kind === 'activity') return !item.media?.length && !item.steps.some((step) => step.isError);
+  return item.kind === 'assistant' || isQuietMessage(item);
+}
+
 export function relayTurnKey(anchor: TranscriptItem): string {
   return `relay-${anchor.key}`;
 }
@@ -218,7 +231,7 @@ export function foldRelayRounds(
     const opensQuietly = isQuietMessage(row.item) && !keepsOut(row.item.key);
     let joins: boolean;
     if (inTurn && i === lastTurnStart) {
-      joins = opensQuietly;
+      joins = opensQuietly && round.slice(1).every(isLiveRow);
     } else {
       let replyAt = round.length - 1;
       while (replyAt > 0 && isLateThinking(round[replyAt]!)) replyAt -= 1;
