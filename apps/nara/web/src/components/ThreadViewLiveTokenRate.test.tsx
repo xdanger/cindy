@@ -22,6 +22,7 @@ import { api } from '../api';
 import { I18nProvider } from '../i18n';
 import type { PendingInteractionEntry, StreamingState, UnifiedThread } from '../types';
 import { applyLiveGenerationStatus, type LiveGeneration } from '../liveGeneration';
+import { LIVE_METER_EXIT_MS } from './LiveTokenRate';
 import { ThreadView } from './ThreadView';
 
 function installJsdomPolyfills(): void {
@@ -166,11 +167,22 @@ describe('ThreadView live token rate', () => {
   const pill = () => container.querySelector('[data-live-rate]');
   const usage = (tokenUsage: number, at = Date.now()) => applyLiveGenerationStatus(null, { tokenUsage }, at);
 
-  it('shows the running count and removes it when the turn ends', () => {
-    renderView({ inTurn: true, generation: usage(2_400) });
-    expect(pill()?.textContent).toBe('2.4k');
-    renderView({ inTurn: false, generation: null });
-    expect(pill()).toBeNull();
+  it('shows the running count beside the composer action and fades it out when the turn ends', () => {
+    vi.useFakeTimers();
+    try {
+      renderView({ inTurn: true, generation: usage(2_400) });
+      expect(pill()?.textContent).toBe('2.4k');
+      expect(pill()?.parentElement?.classList.contains('nara-dock-tools')).toBe(true);
+      expect(pill()?.nextElementSibling?.classList.contains('nara-dock-action')).toBe(true);
+      renderView({ inTurn: false, generation: null });
+      expect(pill()?.getAttribute('data-state')).toBe('leaving');
+      act(() => {
+        vi.advanceTimersByTime(LIVE_METER_EXIT_MS);
+      });
+      expect(pill()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows nothing while the turn has no usage yet', () => {

@@ -5,6 +5,7 @@ import {
   formatLiveTokenCount,
   formatTokenRate,
   liveRateShowable,
+  liveStreaming,
   liveTokenCount,
   turnOutputRate,
 } from './liveGeneration';
@@ -77,6 +78,40 @@ describe('applyLiveGenerationStatus', () => {
     const generation = applyLiveGenerationStatus(null, { tokenSpeed: measuredSpeed(30, 2_000, 900) }, 1_000);
     expect(liveTokenCount(generation)).toBe(60);
     expect(liveRateShowable(generation)).toBe(true);
+  });
+});
+
+describe('liveStreaming', () => {
+  const speed = (streaming: boolean) => ({ rate: 40, average: 40, tokens: 120, elapsedMs: 3_000, streaming });
+
+  it('assumes tokens are streaming when the host says nothing about it', () => {
+    expect(liveStreaming(applyLiveGenerationStatus(null, { tokenUsage: 100 }))).toBe(true);
+  });
+
+  it('follows the generation flag of a host that reports counters only', () => {
+    const generating = applyLiveGenerationStatus(null, { tokenUsage: 100, generationActive: true });
+    expect(liveStreaming(generating)).toBe(true);
+    const runningATool = applyLiveGenerationStatus(generating, { generationActive: false });
+    expect(liveStreaming(runningATool)).toBe(false);
+    expect(liveStreaming(applyLiveGenerationStatus(runningATool, { tokenUsage: 140 }))).toBe(false);
+  });
+
+  it('trusts a speed snapshot over the generation flag sent with it', () => {
+    const generation = applyLiveGenerationStatus(null, { generationActive: true, tokenSpeed: speed(false) });
+    expect(liveStreaming(generation)).toBe(false);
+  });
+
+  it('reads the speed snapshot of a generation that never had its activity resolved', () => {
+    const { streaming: _unresolved, ...fromAnOlderTab } = applyLiveGenerationStatus(null, { tokenSpeed: speed(false) });
+    expect(liveStreaming(fromAnOlderTab)).toBe(false);
+  });
+
+  it('lets a later status without a speed snapshot stop a stream the last snapshot left running', () => {
+    const streaming = applyLiveGenerationStatus(null, { tokenSpeed: speed(true) });
+    expect(liveStreaming(streaming)).toBe(true);
+    const runningATool = applyLiveGenerationStatus(streaming, { generationActive: false });
+    expect(runningATool.tokenSpeed?.rate).toBe(40);
+    expect(liveStreaming(runningATool)).toBe(false);
   });
 });
 

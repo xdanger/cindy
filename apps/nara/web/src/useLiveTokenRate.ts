@@ -8,11 +8,19 @@ import {
   RATE_SAMPLE_FRESH_MS,
   type RateHistory,
 } from '@cindy/maker-shared/usage-format';
-import { liveRateInputs, liveRateShowable, liveTokenCount, type LiveGeneration } from './liveGeneration';
+import {
+  liveRateInputs,
+  liveRateShowable,
+  liveStreaming,
+  liveTokenCount,
+  type LiveGeneration,
+} from './liveGeneration';
 
 export interface LiveTokenRate {
   tokens: number;
   rate: number | null;
+  recentRates: number[];
+  streaming: boolean;
 }
 
 function seedHistory(sessionKey: string | null, startedAt: number | null): RateHistory {
@@ -66,15 +74,18 @@ export function useLiveTokenRate(
     );
     return () => window.clearTimeout(timer);
   }, [history.latestSampleAt, history.latestRate]);
-  if (!generation) return { tokens: 0, rate: null };
+  if (!generation) return { tokens: 0, rate: null, recentRates: [], streaming: false };
   const sameTurn = history.startedAt === startedAt;
   const fresh =
     sameTurn &&
     history.latestRate !== null &&
     history.latestSampleAt !== undefined &&
     Math.max(now, Date.now()) - history.latestSampleAt < RATE_SAMPLE_FRESH_MS;
+  const rate = fresh && !paused && liveRateShowable(generation) ? history.latestRate : null;
   return {
     tokens: liveTokenCount(generation),
-    rate: fresh && !paused && liveRateShowable(generation) ? history.latestRate : null,
+    rate,
+    recentRates: rate !== null ? history.samples.map((sample) => sample.rate) : [],
+    streaming: rate !== null && liveStreaming(generation),
   };
 }

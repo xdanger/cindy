@@ -12,6 +12,7 @@ export interface LiveGeneration {
   outputTokens: number;
   generationDurationMs: number;
   generationReliable: boolean;
+  streaming?: boolean;
   tokenSpeed?: TokenSpeedSnapshot;
 }
 
@@ -39,6 +40,11 @@ export function applyLiveGenerationStatus(
   const receivedSpeed = receiveTokenSpeedSnapshot(data.tokenSpeed, current?.tokenSpeed, now);
   const tokenSpeed = receivedSpeed ?? (data.generationReliable === false ? undefined : base.tokenSpeed);
   const speedReceivedAt = receivedSpeed ? now : base.speedReceivedAt;
+  const streaming = receivedSpeed
+    ? receivedSpeed.streaming
+    : typeof data.generationActive === 'boolean'
+      ? data.generationActive
+      : base.streaming;
   return {
     startedAt: base.startedAt,
     receivedAt: now,
@@ -47,6 +53,7 @@ export function applyLiveGenerationStatus(
     generationDurationMs: generationDurationMs ?? base.generationDurationMs,
     generationReliable:
       typeof data.generationReliable === 'boolean' ? data.generationReliable : base.generationReliable,
+    ...(streaming !== undefined ? { streaming } : {}),
     ...(tokenSpeed ? { tokenSpeed } : {}),
     ...(tokenSpeed && speedReceivedAt !== undefined ? { speedReceivedAt } : {}),
   };
@@ -73,6 +80,10 @@ export function liveTokenCount(generation: LiveGeneration): number {
 export function liveRateShowable(generation: LiveGeneration): boolean {
   const speed = generation.tokenSpeed;
   return !speed || Boolean(speed.measurement) || (speed.streaming && speed.rate > 0);
+}
+
+export function liveStreaming(generation: LiveGeneration): boolean {
+  return generation.streaming ?? generation.tokenSpeed?.streaming ?? true;
 }
 
 export function formatTokenRate(rate: number | null): string | null {
