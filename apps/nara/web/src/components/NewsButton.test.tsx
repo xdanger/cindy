@@ -120,12 +120,17 @@ describe('NewsButton', () => {
       panel()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
     });
     expect(title()).toBe('Third');
+
+    act(() => {
+      panel()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true }));
+    });
+    expect(title()).toBe('Third');
   });
 
   it('closes on Escape and on an outside press', () => {
     render(CARDS);
     click(button());
-    expect(document.activeElement).toBe(panel());
+    expect(document.activeElement).toBe(container.querySelector('[data-testid="nara-news-read"]'));
 
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

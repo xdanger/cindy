@@ -66,6 +66,7 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const readRef = useRef<HTMLButtonElement | null>(null);
   const swipeStartRef = useRef<{ id: number; x: number; y: number } | null>(null);
   const suppressClickRef = useRef(false);
 
@@ -106,7 +107,7 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
 
   useEffect(() => {
     if (!visible) return;
-    panelRef.current?.focus({ preventScroll: true });
+    (readRef.current ?? panelRef.current)?.focus({ preventScroll: true });
     const onPointerDown = (e: PointerEvent) => {
       if (e.target instanceof Node && wrapRef.current?.contains(e.target)) return;
       close(false);
@@ -129,6 +130,7 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
   if (cards.length === 0) return null;
 
   const handlePanelKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (cards.length < 2 || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
     if (e.key === 'ArrowRight') {
       e.preventDefault();
       showIndex(activeIndex + 1, 'next');
@@ -238,6 +240,7 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
             </button>
             <div className="nara-news-card-foot">
               <button
+                ref={readRef}
                 type="button"
                 className="nara-news-read"
                 data-testid="nara-news-read"
@@ -251,16 +254,20 @@ export function NewsButton({ cards, seenSlugs, placement, onSeen, onOpen }: News
               </button>
               {cards.length > 1 && (
                 <div className="nara-news-dots">
-                  {cards.map((card, i) => (
-                    <button
-                      key={card.slug}
-                      type="button"
-                      className="nara-news-dot"
-                      aria-label={t('announcements.showCard', { title: localizeAnnouncement(card, locale).title })}
-                      aria-current={i === activeIndex ? 'true' : undefined}
-                      onClick={() => showIndex(i, i > activeIndex ? 'next' : 'prev')}
-                    />
-                  ))}
+                  {cards.map((card, i) => {
+                    const dotLabel = t('announcements.showCard', { title: localizeAnnouncement(card, locale).title });
+                    return (
+                      <button
+                        key={card.slug}
+                        type="button"
+                        className="nara-news-dot"
+                        aria-label={dotLabel}
+                        title={dotLabel}
+                        aria-current={i === activeIndex ? 'true' : undefined}
+                        onClick={() => showIndex(i, i > activeIndex ? 'next' : 'prev')}
+                      />
+                    );
+                  })}
                 </div>
               )}
             </div>
