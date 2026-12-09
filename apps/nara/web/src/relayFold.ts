@@ -242,6 +242,15 @@ export function foldRelayRounds(
   return out;
 }
 
+/**
+ * What the run is drawn as. The run at the end of a task keeps one identity while older history
+ * extends it from above, so what the reader opened in it is not drawn afresh; only one run can
+ * end the task.
+ */
+export function relayElementKey(row: RelayFoldRow): string {
+  return row.openTail > 0 ? 'relay-end' : row.key;
+}
+
 export function isRelayFoldOpen(row: RelayFoldRow, openKeys: ReadonlySet<string>): boolean {
   return row.turnKeys.some((key) => openKeys.has(key));
 }

@@ -14,6 +14,7 @@ import {
   findRelayFoldKeyForClientId,
   foldRelayRounds,
   isRelayFoldOpen,
+  relayElementKey,
   RELAY_OPEN_TAIL,
   summarizeRelayRounds,
   type DisplayRow,
@@ -269,6 +270,16 @@ describe('foldRelayRounds', () => {
   it('folds a turn whose thinking was saved after its reply', () => {
     const rows = fold([report('w1', worker('a')), reply('a1'), thinking('k1'), report('w2', worker('a')), reply('a2'), ...movedOn]);
     expect(shape(rows)).toEqual(['relay(w1,a1,k1,w2,a2)', 'next', 'answer']);
+  });
+
+  it('keeps the run at the end drawn as the same element while older turns join it from above', () => {
+    const newer = [report('w2', worker('a')), reply('a2'), report('w3', worker('a')), reply('a3'), report('w4', worker('a')), reply('a4')];
+    const before = fold(newer)[0] as RelayFoldRow;
+    const after = fold([report('w1', worker('a')), reply('a1'), ...newer])[0] as RelayFoldRow;
+    expect(after.key).not.toBe(before.key);
+    expect(relayElementKey(after)).toBe(relayElementKey(before));
+    const moved = fold([...newer, ...movedOn])[0] as RelayFoldRow;
+    expect(relayElementKey(moved)).toBe(moved.key);
   });
 
   it('stays open when older turns join it from above', () => {

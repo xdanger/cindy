@@ -158,6 +158,7 @@ import {
   findRelayFoldKeyForClientId,
   foldRelayRounds,
   isRelayFoldOpen,
+  relayElementKey,
   type RelayFoldRow,
 } from '../relayFold';
 import {
@@ -5870,7 +5871,7 @@ export function ThreadView({
                 displayRows.map((row) =>
                   row.kind === 'relay' ? (
                     <RelayFold
-                      key={row.key}
+                      key={relayElementKey(row)}
                       row={row}
                       expanded={isRelayFoldOpen(row, expandedWorkKeys)}
                       onToggle={toggleRelayFold}
