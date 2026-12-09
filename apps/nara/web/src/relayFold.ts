@@ -40,6 +40,17 @@ function isAgentMessage(item: TranscriptItem): item is AgentMessageItem {
 }
 
 const DRAWS_PICTURE = /!\[[^\]\n]*\]|<img\b/i;
+const LINK_DESTINATIONS = /\]\(\s*<?([^)\s>]+)|^\s*\[[^\]\n]+\]:\s*<?(\S+?)>?\s*$/gm;
+const FILE_DESTINATION = /^(?:file:|cindy-media:|xdt-[a-z]+:|[a-z]:[\\/]|~|\.{0,2}\/(?!\/)|[^:#?\s]+\.[a-z0-9]{1,8}$)/i;
+
+/** Whether the text carries something to look at: a picture, or a link the reader opens as a file. */
+function carriesFiles(text: string): boolean {
+  if (DRAWS_PICTURE.test(text)) return true;
+  for (const match of text.matchAll(LINK_DESTINATIONS)) {
+    if (FILE_DESTINATION.test(match[1] ?? match[2] ?? '')) return true;
+  }
+  return false;
+}
 
 /** A report with nothing in it that needs a look: no failure, no reroute, no picture, no file. */
 function isQuietMessage(item: TranscriptItem): item is AgentMessageItem {
@@ -49,7 +60,7 @@ function isQuietMessage(item: TranscriptItem): item is AgentMessageItem {
     !item.files?.length &&
     !item.fallbackRoute &&
     !item.text.includes(ORCA_AUTO_BRIDGE_FAILURE_MARKER) &&
-    !DRAWS_PICTURE.test(item.text)
+    !carriesFiles(item.text)
   );
 }
 
@@ -59,7 +70,7 @@ function isQuietReply(item: TranscriptItem): boolean {
     !item.isLive &&
     !item.carriesToolMedia &&
     !isDeliveryProseText(item.text) &&
-    !DRAWS_PICTURE.test(item.text)
+    !carriesFiles(item.text)
   );
 }
 

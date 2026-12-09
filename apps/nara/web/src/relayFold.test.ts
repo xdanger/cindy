@@ -199,6 +199,20 @@ describe('foldRelayRounds', () => {
     expect(relay.messages).toBe(7);
   });
 
+  it('leaves a turn out when the report or the reply links a file, but folds web links', () => {
+    const rows = fold([
+      report('w1', worker('a'), 'See [report](/work/report.pdf).'),
+      reply('a1'),
+      report('w2', worker('a')),
+      reply('a2', 'Saved as [notes][n].\n\n[n]: ./notes.md'),
+      report('w3', worker('a'), 'Merged: [#393](https://github.com/rukhub/ruk.ai/pull/393), see [above](#top).'),
+      reply('a3'),
+      report('w4', worker('a'), 'Wrote [the spec](spec.md).'),
+      reply('a4'),
+    ]);
+    expect(shape(rows)).toEqual(['w1', 'a1', 'w2', 'a2', 'relay(w3,a3)', 'w4', 'a4']);
+  });
+
   it('lists a worker once however many of its messages are linked', () => {
     const linked = (id: string): MessageSender => ({ ...worker('a'), messageClientId: id });
     const relay = fold([report('w1', linked('m1')), reply('a1'), report('w2', linked('m2')), reply('a2')])[0] as RelayFoldRow;
