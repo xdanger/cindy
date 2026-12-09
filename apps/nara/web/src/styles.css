@@ -8072,12 +8072,16 @@ a.nara-pr-pop-check:focus-visible {
 }
 
 .nara-live-meter {
-  flex: none;
+  flex: 0 9999 auto;
+  min-width: min-content;
   margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  display: flex;
+  flex-direction: row-reverse;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  column-gap: 5px;
   height: var(--nara-dock-control);
+  overflow: hidden;
   padding: 0 6px 0 10px;
   color: var(--nara-fg-muted);
   font-size: 0.71875rem;
@@ -8109,6 +8113,19 @@ a.nara-pr-pop-check:focus-visible {
     opacity: 0;
     transform: translateX(6px);
   }
+}
+
+.nara-live-meter-main,
+.nara-live-meter-aside {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--nara-dock-control);
+}
+
+.nara-live-meter-main {
+  order: -1;
 }
 
 .nara-live-meter-count,
@@ -8168,13 +8185,6 @@ a.nara-pr-pop-check:focus-visible {
 .nara-live-meter[data-state='leaving'] .nara-live-meter-bars > i {
   transition-duration: 0.24s;
   transition-delay: calc((4 - var(--i)) * 28ms);
-}
-
-@media (max-width: 640px) {
-  .nara-live-meter:has(.nara-live-meter-rate) > .nara-live-meter-count,
-  .nara-live-meter-sep {
-    display: none;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

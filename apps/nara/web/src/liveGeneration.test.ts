@@ -96,9 +96,17 @@ describe('liveStreaming', () => {
     expect(liveStreaming(applyLiveGenerationStatus(runningATool, { tokenUsage: 140 }))).toBe(false);
   });
 
-  it('trusts the speed snapshot over the generation flag', () => {
+  it('trusts a speed snapshot over the generation flag sent with it', () => {
     const generation = applyLiveGenerationStatus(null, { generationActive: true, tokenSpeed: speed(false) });
     expect(liveStreaming(generation)).toBe(false);
+  });
+
+  it('lets a later status without a speed snapshot stop a stream the last snapshot left running', () => {
+    const streaming = applyLiveGenerationStatus(null, { tokenSpeed: speed(true) });
+    expect(liveStreaming(streaming)).toBe(true);
+    const runningATool = applyLiveGenerationStatus(streaming, { generationActive: false });
+    expect(runningATool.tokenSpeed?.rate).toBe(40);
+    expect(liveStreaming(runningATool)).toBe(false);
   });
 });
 

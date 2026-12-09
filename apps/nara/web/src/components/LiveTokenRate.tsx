@@ -27,25 +27,31 @@ function Meter({ view, leaving }: { view: MeterView; leaving: boolean }) {
       data-live-rate
       data-state={leaving ? 'leaving' : view.live ? 'live' : 'resting'}
     >
-      {view.tokenText !== null && <span className="nara-live-meter-count">{view.tokenText}</span>}
       {view.tokenText !== null && view.rateText !== null && (
-        <span className="nara-live-meter-sep" aria-hidden="true">
-          ·
-        </span>
-      )}
-      {view.rateText !== null && (
-        <span className="nara-live-meter-rate">
-          <span className="nara-live-meter-num">
-            {view.rateLead}
-            {view.rateText}
+        <span className="nara-live-meter-aside">
+          <span className="nara-live-meter-count">{view.tokenText}</span>
+          <span className="nara-live-meter-sep" aria-hidden="true">
+            ·
           </span>
-          <span className="nara-live-meter-unit">{view.rateUnit}</span>
         </span>
       )}
-      <span className="nara-live-meter-bars" aria-hidden="true">
-        {view.levels.map((level, index) => (
-          <i key={index} style={{ '--level': level, '--i': index } as CSSProperties} />
-        ))}
+      <span className="nara-live-meter-main">
+        {view.rateText !== null ? (
+          <span className="nara-live-meter-rate">
+            <span className="nara-live-meter-num">
+              {view.rateLead}
+              {view.rateText}
+            </span>
+            <span className="nara-live-meter-unit">{view.rateUnit}</span>
+          </span>
+        ) : (
+          <span className="nara-live-meter-count">{view.tokenText}</span>
+        )}
+        <span className="nara-live-meter-bars" aria-hidden="true">
+          {view.levels.map((level, index) => (
+            <i key={index} style={{ '--level': level, '--i': index } as CSSProperties} />
+          ))}
+        </span>
       </span>
     </div>
   );
