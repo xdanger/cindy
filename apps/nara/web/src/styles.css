@@ -19021,6 +19021,10 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   min-width: 0;
 }
 
+.nara-relay-fold > .nara-fold-section:first-child > .nara-fold-section-clip > .nara-fold-section-pad {
+  padding-top: 0;
+}
+
 .nara-relay-fold-head {
   display: flex;
   flex-direction: column;

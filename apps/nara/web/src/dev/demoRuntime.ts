@@ -620,6 +620,54 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
           '已分派给 3 位协同 Worker 并行处理：\n\n- **Unity**：完成 Clustered Lighting 与 InstancedMesh 批处理，夜战单帧耗时从 `5.37 ms` 降到 `3.99 ms`（Draw Calls `281 → 172`）。\n- **美术**：已输出三张实机截图对照，桥头与水面色调无损。\n- **策划**：正在复核夜战视野衰减与伏兵触发半径。',
         createdAt: now - 4 * 60 * 1000,
       },
+      {
+        id: 'm-orca-lead-from-design-radius',
+        clientId: 'm-orca-lead-from-design-radius',
+        role: 'user',
+        content: JSON.stringify({ orcaSource: 'worker', content: '伏兵触发半径复核完第 1–4 关，数值与设计稿一致。' }),
+        agentMeta: {
+          origin: { kind: 'orca', senderLabel: '策划', senderSessionId: 'sess-orca-w-design' },
+        },
+        createdAt: now - 3 * 60 * 1000 - 30_000,
+      },
+      {
+        id: 'm-orca-lead-ack-design-radius',
+        role: 'assistant',
+        content: '已记录：策划复核过半，不打断。',
+        createdAt: now - 3 * 60 * 1000,
+      },
+      {
+        id: 'm-orca-lead-from-art-lantern',
+        clientId: 'm-orca-lead-from-art-lantern',
+        role: 'user',
+        content: JSON.stringify({ orcaSource: 'worker', content: '灯笼辉光贴图已按夜战色调重导，等 Unity 侧换上。' }),
+        agentMeta: {
+          origin: { kind: 'orca', senderLabel: '美术', senderSessionId: 'sess-orca-w-art' },
+        },
+        createdAt: now - 2 * 60 * 1000 - 30_000,
+      },
+      {
+        id: 'm-orca-lead-ack-art-lantern',
+        role: 'assistant',
+        content: '已转给 Unity 换贴图。',
+        createdAt: now - 2 * 60 * 1000,
+      },
+      {
+        id: 'm-orca-lead-from-unity-lantern',
+        clientId: 'm-orca-lead-from-unity-lantern',
+        role: 'user',
+        content: JSON.stringify({ orcaSource: 'worker', content: '新灯笼贴图已替换，帧时间无变化。' }),
+        agentMeta: {
+          origin: { kind: 'orca', senderLabel: 'Unity', senderSessionId: 'sess-orca-w-unity' },
+        },
+        createdAt: now - 1 * 60 * 1000 - 30_000,
+      },
+      {
+        id: 'm-orca-lead-ack-unity-lantern',
+        role: 'assistant',
+        content: '已记录：贴图替换完成，帧时间不变。',
+        createdAt: now - 1 * 60 * 1000,
+      },
     ],
   });
 
