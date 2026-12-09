@@ -992,13 +992,12 @@ const zhTW: MessageCatalog = {
   'announcements.ageToday': '今天',
   'announcements.ageOneDay': '1 天前',
   'announcements.ageDaysAgo': '{count} 天前',
-  'announcements.collapse': '收起更新公告',
-  'announcements.dismiss': '關閉',
-  'announcements.expandCount': '展開更新公告（{count} 則）',
-  'announcements.openCard': '閱讀「{title}」',
+  'announcements.unseenLabel': '更新公告（{count} 則未讀）',
+  'announcements.showCard': '查看「{title}」',
   'announcements.close': '關閉',
   'announcements.done': '知道了',
   'announcements.learnMore': '瞭解更多',
+  'announcements.readMore': '閱讀全文',
 
   // Common Actions
   'common.cancel': '取消',

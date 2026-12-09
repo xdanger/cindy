@@ -1,0 +1,157 @@
+// @vitest-environment jsdom
+// Basis: release announcements used to sit expanded at the bottom of the sidebar and take room from the task list. They now stay behind a News button and open as a card deck on demand.
+// Coverage gap: announcements.test.ts covers ordering and storage helpers only; nothing mounted the button, the deck, or the unseen marker.
+// Minimal failing input: three recent announcements with the first one already seen. The button must start collapsed with an unseen dot, open on the second card, and mark each card it shows as seen.
+// Tier: unit
+import { act, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import type { NaraAnnouncement } from '../announcements';
+import { I18nProvider } from '../i18n';
+import { NewsButton } from './NewsButton';
+
+function makeCard(slug: string, title: string): NaraAnnouncement {
+  return { slug, publishedAt: '2026-12-08', featured: false, title, summary: `${title} summary` };
+}
+
+const CARDS = [makeCard('a', 'First'), makeCard('b', 'Second'), makeCard('c', 'Third')];
+
+function Harness({
+  cards,
+  initialSeen,
+  onOpen,
+}: {
+  cards: NaraAnnouncement[];
+  initialSeen: string[];
+  onOpen: (card: NaraAnnouncement) => void;
+}) {
+  const [seen, setSeen] = useState(() => new Set(initialSeen));
+  return (
+    <I18nProvider>
+      <NewsButton
+        cards={cards}
+        seenSlugs={seen}
+        placement="rail"
+        onSeen={(slug) => setSeen((prev) => new Set([...prev, slug]))}
+        onOpen={onOpen}
+      />
+    </I18nProvider>
+  );
+}
+
+describe('NewsButton', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  const render = (cards: NaraAnnouncement[], initialSeen: string[] = [], onOpen = vi.fn()) => {
+    act(() => {
+      root.render(<Harness cards={cards} initialSeen={initialSeen} onOpen={onOpen} />);
+    });
+    return onOpen;
+  };
+
+  const button = () => container.querySelector<HTMLButtonElement>('[data-testid="nara-news-button"]')!;
+  const panel = () => container.querySelector('[data-testid="nara-news-panel"]');
+  const title = () => container.querySelector('.nara-news-card-title')?.textContent;
+  const click = (el: Element) => act(() => (el as HTMLElement).click());
+
+  it('renders nothing without announcements', () => {
+    render([]);
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('starts collapsed with an unseen marker and opens on the first unseen card', () => {
+    render(CARDS, ['a']);
+
+    expect(panel()).toBeNull();
+    expect(button().getAttribute('aria-expanded')).toBe('false');
+    expect(button().getAttribute('aria-label')).toBe('What’s new (2 unread)');
+    expect(container.querySelector('.nara-news-unseen-dot')).not.toBeNull();
+
+    click(button());
+
+    expect(panel()).not.toBeNull();
+    expect(button().getAttribute('aria-expanded')).toBe('true');
+    expect(title()).toBe('Second');
+    expect(button().getAttribute('aria-label')).toBe('What’s new (1 unread)');
+  });
+
+  it('pages through cards with the dots and arrow keys and clears the marker once all are seen', () => {
+    render(CARDS, ['a']);
+    click(button());
+
+    const dots = container.querySelectorAll('.nara-news-dot');
+    expect(dots).toHaveLength(3);
+    click(dots[2]!);
+    expect(title()).toBe('Third');
+    expect(dots[2]!.getAttribute('aria-current')).toBe('true');
+    expect(container.querySelector('.nara-news-unseen-dot')).toBeNull();
+
+    act(() => {
+      panel()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    expect(title()).toBe('First');
+
+    act(() => {
+      panel()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    });
+    expect(title()).toBe('Third');
+  });
+
+  it('closes on Escape and on an outside press', () => {
+    render(CARDS);
+    click(button());
+    expect(document.activeElement).toBe(panel());
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(button());
+
+    click(button());
+    act(() => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    expect(panel()).toBeNull();
+  });
+
+  it('hands the active card to the reader and folds the deck away', () => {
+    const onOpen = render(CARDS);
+    click(button());
+    click(container.querySelectorAll('.nara-news-dot')[1]!);
+
+    click(container.querySelector('[data-testid="nara-news-read"]')!);
+
+    expect(onOpen).toHaveBeenCalledWith(CARDS[1]);
+    expect(panel()).toBeNull();
+  });
+});

@@ -992,13 +992,12 @@ const zhHantLzh: MessageCatalog = {
   'announcements.ageToday': '今日',
   'announcements.ageOneDay': '1 日前',
   'announcements.ageDaysAgo': '{count} 日前',
-  'announcements.collapse': '收新訊',
-  'announcements.dismiss': '闔',
-  'announcements.expandCount': '展新訊（{count} 則）',
-  'announcements.openCard': '閱「{title}」',
+  'announcements.unseenLabel': '新訊（{count} 則未閱）',
+  'announcements.showCard': '觀「{title}」',
   'announcements.close': '闔',
   'announcements.done': '知之',
   'announcements.learnMore': '詳覽',
+  'announcements.readMore': '閱全文',
 
   // Common Actions
   'common.cancel': '罷',

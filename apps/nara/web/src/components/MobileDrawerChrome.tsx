@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Clock, Folders, MessageSquare, PanelLeftOpen, Search, SquarePen, Users, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { resolveBuddyPresence, useExecutorPresence } from '../executorPresence';
@@ -55,6 +55,7 @@ export interface MobileDrawerChromeProps {
   canCreateThread: boolean;
   searchOpen: boolean;
   searchQuery: string;
+  newsSlot?: ReactNode;
   onSelectBuddy: (buddy: BuddyProfile) => void;
   onSelectBuddies: () => void;
   onSelectThreads: () => void;
@@ -80,6 +81,7 @@ export function MobileDrawerHeader({
   connectionAlert,
   serverConnectionState,
   onlineRunnerCount,
+  newsSlot,
   onSelectBuddy,
   onToggleAccount,
   onCloseDrawer,
@@ -96,6 +98,7 @@ export function MobileDrawerHeader({
   | 'connectionAlert'
   | 'serverConnectionState'
   | 'onlineRunnerCount'
+  | 'newsSlot'
   | 'onSelectBuddy'
   | 'onToggleAccount'
   | 'onCloseDrawer'
@@ -136,6 +139,8 @@ export function MobileDrawerHeader({
             })}
           </div>
         )}
+
+        {newsSlot}
 
         <AccountAvatarButton
           buttonRef={accountTriggerRef}

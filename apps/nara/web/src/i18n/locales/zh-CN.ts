@@ -931,13 +931,12 @@ const zhCN: MessageCatalog = {
   'announcements.ageToday': '今天',
   'announcements.ageOneDay': '1 天前',
   'announcements.ageDaysAgo': '{count} 天前',
-  'announcements.collapse': '收起更新公告',
-  'announcements.dismiss': '关闭',
-  'announcements.expandCount': '展开更新公告（{count} 条）',
-  'announcements.openCard': '阅读「{title}」',
+  'announcements.unseenLabel': '更新公告（{count} 条未读）',
+  'announcements.showCard': '查看「{title}」',
   'announcements.close': '关闭',
   'announcements.done': '知道了',
   'announcements.learnMore': '查看详情',
+  'announcements.readMore': '阅读全文',
 
   // Common Actions
   'common.cancel': '取消',

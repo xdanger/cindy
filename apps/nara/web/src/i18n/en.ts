@@ -929,13 +929,12 @@ export const en = {
   'announcements.ageToday': 'Today',
   'announcements.ageOneDay': '1 day ago',
   'announcements.ageDaysAgo': '{count} days ago',
-  'announcements.collapse': 'Collapse announcements',
-  'announcements.dismiss': 'Dismiss',
-  'announcements.expandCount': 'Expand What’s new ({count})',
-  'announcements.openCard': 'Read “{title}”',
+  'announcements.unseenLabel': 'What’s new ({count} unread)',
+  'announcements.showCard': 'Show “{title}”',
   'announcements.close': 'Close',
   'announcements.done': 'Got it',
   'announcements.learnMore': 'Learn more',
+  'announcements.readMore': 'Read more',
 
   // Common Actions
   'common.cancel': 'Cancel',
