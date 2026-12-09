@@ -46,6 +46,7 @@ import type {
   CachedScopePrefs,
   ExecutorComposerPrefsPatch,
   NaraRuntimeEvent,
+  QueuedInputMoveDirection,
   ScopePrefsPatch,
   ThreadLiveSnapshot,
 } from '../net/browserRuntime';
@@ -90,6 +91,7 @@ import type {
   RunnerMetaResponse,
   RunnerDirectoryListing,
   RunnerProjectAliasesSnapshot,
+  NaraProjectOrderSnapshot,
   RunnerProjectCatalog,
   RunnerProjectOption,
   SaveRunnerProjectInput,
@@ -113,6 +115,7 @@ import { sortUnifiedSchedules } from '../schedules';
 import { DEMO_ATTACHMENTS_SESSION_ID, buildDemoAttachmentMessages } from './demoAttachments';
 import {
   DEMO_QUEUE_SESSION_ID,
+  applyDemoQueueMove,
   applyDemoUnsentMutation,
   buildDemoQueueMessages,
   buildDemoQueueProjection,
@@ -542,6 +545,15 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
         id: 'm-orca-lead-ack-unity',
         role: 'assistant',
         content: '收到，Unity 侧达标。水面反射先保持全分辨率，等美术看过截图再定。',
+        agentMeta: {
+          turnUsageDetails: {
+            inputTokens: 18_240,
+            outputTokens: 612,
+            totalTokens: 18_852,
+            durationMs: 14_300,
+            turnDurationMs: 21_800,
+          },
+        },
         createdAt: now - 8 * 60 * 1000,
       },
       {
@@ -2561,6 +2573,13 @@ export class DemoNaraRuntime {
         return this.getThreadInputProjection(args[0] as string);
       case 'mutateUnsentInput':
         return this.mutateUnsentInput(args[0] as string, args[1] as UnsentInputMutation);
+      case 'moveQueuedInput':
+        return this.moveQueuedInput(
+          args[0] as string,
+          args[1] as string,
+          args[2] as string,
+          args[3] as QueuedInputMoveDirection,
+        );
       case 'listThreads':
         return this.listThreads(
           args[0] as 'active' | 'archived' | undefined,
@@ -2670,6 +2689,8 @@ export class DemoNaraRuntime {
         return this.createRunnerDirectory(args[0] as string, args[1] as string);
       case 'getRunnerProjectIconImage':
         return this.getRunnerProjectIconImage(args[0] as string, args[1] as string);
+      case 'getRunnerProjectOrder':
+        return this.getRunnerProjectOrder(args[0] as string);
       case 'resolveInteraction':
         return this.resolveInteraction(args[0] as string, args[1] as string, args[2]);
       case 'getThreadModelSwitchIntent':
@@ -2920,7 +2941,10 @@ export class DemoNaraRuntime {
     executorId?: string | null,
   ): ThreadsResponse {
     const all = Array.from(this.records.values())
-      .map((r) => ({ ...r.thread }))
+      .map((r) => ({
+        ...r.thread,
+        projectIcon: this.demoProjectsOf(r.thread.executorId).icons.get(r.thread.projectDir ?? '') ?? null,
+      }))
       .filter((t) => t.status === status)
       .filter((t) => !executorId || t.executorId === executorId)
       .sort(compareThreadsByRecency)
@@ -3216,12 +3240,15 @@ export class DemoNaraRuntime {
 
   private async ensureDemoThreadSubscribed(threadId: string): Promise<void> {
     const rec = this.records.get(threadId);
-    if (!rec?.liveStream || !rec.inTurn) return;
+    if (!rec?.inTurn) return;
     if (this.activeTimers.has(threadId)) return;
 
     const { executorId, sessionId } = rec.thread;
     const persistId = `demo-live-${Date.now()}`;
     const timers: number[] = [];
+    this.activeTimers.set(threadId, timers);
+    this.scheduleDemoGenerationTicks(rec, timers);
+    if (!rec.liveStream) return;
 
     timers.push(
       window.setTimeout(() => {
@@ -3279,7 +3306,55 @@ export class DemoNaraRuntime {
       );
     });
 
-    this.activeTimers.set(threadId, timers);
+  }
+
+  private scheduleDemoGenerationTicks(rec: DemoThreadRecord, timers: number[]): void {
+    const { executorId, sessionId } = rec.thread;
+    const startedAt = Date.now();
+    let tick = 0;
+    let outputTokens = 0;
+    const emitTick = () => {
+      if (!rec.inTurn) return;
+      tick += 1;
+      const elapsedMs = Date.now() - startedAt;
+      const rate = 42 + 9 * Math.sin(tick / 3) + (tick % 5) * 0.7;
+      outputTokens += Math.round(rate);
+      this.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: executorId,
+          channel: 'maker:event',
+          payload: {
+            sessionId,
+            event: {
+              type: 'status',
+              data: {
+                status: 'Generating...',
+                isRunning: true,
+                tokenUsage: 18_400 + outputTokens,
+                outputTokens,
+                generationDurationMs: elapsedMs,
+                generationActive: true,
+                generationReliable: true,
+                tokenSpeed: {
+                  rate,
+                  average: (outputTokens * 1000) / Math.max(1, elapsedMs),
+                  tokens: outputTokens,
+                  elapsedMs,
+                  streaming: true,
+                  measurement: {
+                    latest: { kind: 'stream', rate, atMs: elapsedMs, measuredAt: Date.now() },
+                    average: (outputTokens * 1000) / Math.max(1, elapsedMs),
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+      timers[slot] = window.setTimeout(emitTick, 1000);
+    };
+    const slot = timers.push(window.setTimeout(emitTick, 600)) - 1;
   }
 
   async subscribeThread(threadId: string, previousThreadId?: string | null): Promise<void> {
@@ -3540,6 +3615,7 @@ export class DemoNaraRuntime {
         });
       }, totalMs + 200),
     );
+    this.scheduleDemoGenerationTicks(rec, timers);
     this.activeTimers.set(threadId, timers);
   }
 
@@ -3651,6 +3727,35 @@ export class DemoNaraRuntime {
 
   async cancelThreadAutoContinue(_threadId: string): Promise<null> {
     return null;
+  }
+
+  async moveQueuedInput(
+    threadId: string,
+    clientId: string,
+    anchorId: string,
+    direction: QueuedInputMoveDirection,
+  ): Promise<ThreadInputProjection | null> {
+    if (this.isFollowerProxy()) {
+      return this.tabHub.callRpc<ThreadInputProjection | null>('moveQueuedInput', [
+        threadId,
+        clientId,
+        anchorId,
+        direction,
+      ]);
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 700));
+    const rec = this.records.get(threadId);
+    if (!rec?.inputProjection) return null;
+    const { resolveQueuedInputMoveTarget } = await import('../net/browserRuntime');
+    const targetIndex = resolveQueuedInputMoveTarget(rec.inputProjection, clientId, anchorId, direction);
+    if (targetIndex !== null) {
+      rec.inputProjection = applyDemoQueueMove(rec.inputProjection, clientId, targetIndex);
+    }
+    const projection = await this.getThreadInputProjection(threadId);
+    const snap = this.liveThreads.applyInputProjection(threadId, projection);
+    if (snap) this.emit({ type: 'thread-live-state', data: snap });
+    if (targetIndex !== null) this.emit({ type: 'threads-changed', data: { reason: 'queue-move' } });
+    return projection;
   }
 
   async removeQueuedInput(_threadId: string, _clientId: string): Promise<null> {
@@ -4037,6 +4142,7 @@ export class DemoNaraRuntime {
       workingDir: rec.thread.workingDir,
       projectDir: rec.thread.projectDir,
       projectName: rec.thread.projectName,
+      projectIcon: this.demoProjectsOf(rec.thread.executorId).icons.get(workingDir ?? '') ?? null,
       workspaceKind: rec.thread.workspaceKind,
     };
   }
@@ -4091,7 +4197,9 @@ export class DemoNaraRuntime {
                 ['/workspace/design-system', 'symbol:Palette:pink'],
                 ['/workspace/caocao-3d', '🐎'],
               ]
-            : [],
+            : deviceId === 'runner-mini'
+              ? [['/workspace/design-system', 'text:WW:teal']]
+              : [],
         ),
         muted: new Set(),
       };
@@ -4561,6 +4669,13 @@ export class DemoNaraRuntime {
                   efforts: ['low', 'medium', 'high'],
                   defaultEffort: 'high',
                 },
+                {
+                  id: 'claude-sonnet-5-thinking',
+                  displayName: 'Claude Sonnet 5 (Thinking)',
+                  description: 'Claude through Antigravity',
+                  efforts: ['low', 'medium', 'high'],
+                  defaultEffort: 'medium',
+                },
               ],
               permissionModes: [
                 { id: 'ask', displayName: 'Default permissions' },
@@ -4671,6 +4786,15 @@ export class DemoNaraRuntime {
 
   peekCachedRunnerProjectAliases(_deviceId: string): RunnerProjectAliasesSnapshot | null {
     return null;
+  }
+
+  async getRunnerProjectOrder(deviceId: string): Promise<NaraProjectOrderSnapshot | null> {
+    return deviceId === 'runner-studio'
+      ? {
+          projectOrder: 'custom',
+          manualProjectOrder: ['local:/workspace/runcindy-docs', 'local:/workspace/cindy', 'local:/workspace/caocao-3d'],
+        }
+      : { projectOrder: 'activity', manualProjectOrder: [] };
   }
 
   async getRunnerProjectAliases(deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> {

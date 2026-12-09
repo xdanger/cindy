@@ -54,6 +54,11 @@ export function buildDemoQueueProjection(now: number): Record<string, unknown> {
         '[UI_ACTION_TRIGGER]Background command bg_1 completed (exit code 0).',
       ),
       queued('demo-queued-readme', '测试通过后顺便更新 README 的安装步骤。'),
+      queued(
+        'demo-queued-changelog',
+        '再把这次改动整理进 CHANGELOG：按新增、修复、性能三类分组，每条附上对应的 PR 编号和一句话说明，涉及配置变更的条目单独标注需要用户手动迁移的步骤。',
+      ),
+      queued('demo-queued-tag', '最后打一个 v0.9.0-rc.1 的预发布 tag。'),
     ],
     unsentInputs: [
       {
@@ -91,6 +96,29 @@ export function applyDemoUnsentMutation(
     ...projection,
     unsentInputs: unsent.filter((candidate) => candidate !== entry),
     pendingQueue: mutation.action === 'retry' ? [...pendingQueue, entry.item] : pendingQueue,
+    ...(snapshot ? { queueSnapshot: { host: snapshot.host, sequence: snapshot.sequence + 1 } } : {}),
+  };
+}
+
+export function applyDemoQueueMove(
+  projection: Record<string, unknown>,
+  clientId: string,
+  targetIndex: number,
+): Record<string, unknown> {
+  const queue = Array.isArray(projection.pendingQueue)
+    ? (projection.pendingQueue as Array<{ clientId: string }>)
+    : [];
+  const from = queue.findIndex((item) => item.clientId === clientId);
+  if (from < 0) return projection;
+  const next = [...queue];
+  const [entry] = next.splice(from, 1);
+  const insertAt = Math.max(0, Math.min(targetIndex, queue.length)) - (from < targetIndex ? 1 : 0);
+  if (!entry || insertAt === from) return projection;
+  next.splice(insertAt, 0, entry);
+  const snapshot = projection.queueSnapshot as { host: string; sequence: number } | undefined;
+  return {
+    ...projection,
+    pendingQueue: next,
     ...(snapshot ? { queueSnapshot: { host: snapshot.host, sequence: snapshot.sequence + 1 } } : {}),
   };
 }

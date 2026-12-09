@@ -1242,4 +1242,173 @@ describe('DeviceConfigSyncStore', () => {
     expect(await inFlight).toBeNull();
     expect(blockedStore.peekProjectAliases('dev-1')).toBeNull();
   });
+
+  it('keeps project icons with the aliases and reports a change of icon alone', async () => {
+    let icon = 'symbol:Sparkles:purple';
+    const changes: string[][] = [];
+    const store = new DeviceConfigSyncStore({
+      invoke: async <T,>(_deviceId: string, channel: string) => {
+        if (channel === 'sidebar-settings:get-project-aliases') {
+          return {
+            platform: 'darwin',
+            settingsSupported: true,
+            aliases: [],
+            icons: { 'local:/work/cindy': icon },
+          } as T;
+        }
+        return null as T;
+      },
+      listRunners: async () => [makeRunner('dev-1', 'siena')],
+      getCachedRunners: () => [makeRunner('dev-1', 'siena')],
+      getScopeGeneration: () => 1,
+      recordLog: () => undefined,
+      onMetaUpdated: () => undefined,
+      onChanged: (_deviceId, domains) => changes.push([...domains]),
+    });
+
+    const first = await store.fetchProjectAliasesForSync('dev-1', { force: true });
+    expect(first.snapshot?.icons).toEqual([['local:/work/cindy', 'symbol:Sparkles:purple']]);
+    icon = '🐎';
+    const second = await store.fetchProjectAliasesForSync('dev-1', { force: true });
+    expect(second.snapshot?.icons).toEqual([['local:/work/cindy', '🐎']]);
+    expect(changes.filter((domains) => domains.includes('projectAliases'))).toHaveLength(2);
+  });
+
+  it('restores project icons from cached runner metadata', () => {
+    const store = new DeviceConfigSyncStore({
+      invoke: async <T,>() => null as T,
+      listRunners: async () => [makeRunner('dev-1', 'siena')],
+      getCachedRunners: () => [makeRunner('dev-1', 'siena')],
+      getScopeGeneration: () => 1,
+      recordLog: () => undefined,
+      onMetaUpdated: () => undefined,
+      onChanged: () => undefined,
+    });
+    store.hydrateFromCache('dev-1', {
+      workdirs: [],
+      agents: [],
+      providers: [],
+      projectAliases: { platform: 'darwin', aliases: [], icons: [['local:/work/cindy', '🐎']] },
+    });
+    expect(store.peekProjectAliases('dev-1')?.icons).toEqual([['local:/work/cindy', '🐎']]);
+  });
+
+  it('reads the project order once, treats a push as a cue to read again, and reads again after reconnect', async () => {
+    let answer: unknown = { authoritative: true, projectOrder: 'custom', manualProjectOrder: ['local:/w/a'] };
+    let mode: 'answer' | 'hold' | 'timeout' | 'unsupported' = 'answer';
+    let release!: () => void;
+    let reads = 0;
+    const store = new DeviceConfigSyncStore({
+      invoke: async <T,>(_deviceId: string, channel: string) => {
+        if (channel !== 'sidebar-settings:get-project-order') return null as T;
+        reads += 1;
+        if (mode === 'timeout') throw new Error('timeout');
+        if (mode === 'unsupported') throw new Error('[CHANNEL_NOT_ALLOWED] nope');
+        if (mode === 'hold') await new Promise<void>((resolve) => (release = resolve));
+        return answer as T;
+      },
+      listRunners: async () => [makeRunner('dev-1', 'siena')],
+      getCachedRunners: () => [makeRunner('dev-1', 'siena')],
+      getScopeGeneration: () => 1,
+      recordLog: () => undefined,
+      onMetaUpdated: () => undefined,
+      onChanged: () => undefined,
+    });
+
+    expect(await store.readProjectOrder('dev-1')).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/a'] });
+    expect(await store.readProjectOrder('dev-1')).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/a'] });
+    expect(reads).toBe(1);
+
+    store.handleDevicePresence('dev-1', false, false);
+    mode = 'timeout';
+    expect(await store.readProjectOrder('dev-1')).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/a'] });
+    expect(reads).toBe(2);
+
+    mode = 'hold';
+    answer = { authoritative: true, projectOrder: 'custom', manualProjectOrder: ['local:/w/old'] };
+    const inFlight = store.readProjectOrder('dev-1');
+    await Promise.resolve();
+    store.handleRemotePush('dev-1', 'sidebar-settings:project-order-changed', {
+      projectOrder: 'custom',
+      manualProjectOrder: ['local:/w/new'],
+    });
+    const joined = store.readProjectOrder('dev-1');
+    mode = 'answer';
+    answer = { authoritative: true, projectOrder: 'custom', manualProjectOrder: ['local:/w/new'] };
+    release();
+    expect(await inFlight).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/new'] });
+    expect(await joined).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/new'] });
+
+    store.handleRemotePush('dev-1', 'sidebar-settings:project-order-changed', {
+      projectOrder: 'custom',
+      manualProjectOrder: ['local:/w/unverified'],
+    });
+    mode = 'timeout';
+    expect(await store.readProjectOrder('dev-1')).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/new'] });
+    mode = 'answer';
+    answer = { authoritative: false, available: true, projectOrder: 'activity', manualProjectOrder: [] };
+    expect(await store.readProjectOrder('dev-1')).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/new'] });
+    answer = { authoritative: true, projectOrder: 'custom', manualProjectOrder: ['local:/w/device'] };
+    const readsBefore = reads;
+    expect(await store.readProjectOrder('dev-1')).toEqual({ projectOrder: 'custom', manualProjectOrder: ['local:/w/device'] });
+    expect(reads).toBe(readsBefore + 1);
+
+    store.handleDevicePresence('dev-1', true, true);
+    mode = 'unsupported';
+    expect(await store.readProjectOrder('dev-1')).toEqual({});
+  });
+
+  it('asks the device again once a confirmed project order is half a minute old', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let keys = ['local:/w/a'];
+      let reads = 0;
+      const store = new DeviceConfigSyncStore({
+        invoke: async <T,>(_deviceId: string, channel: string) => {
+          if (channel !== 'sidebar-settings:get-project-order') return null as T;
+          reads += 1;
+          return { authoritative: true, projectOrder: 'custom', manualProjectOrder: keys } as T;
+        },
+        listRunners: async () => [makeRunner('dev-1', 'siena')],
+        getCachedRunners: () => [makeRunner('dev-1', 'siena')],
+        getScopeGeneration: () => 1,
+        recordLog: () => undefined,
+        onMetaUpdated: () => undefined,
+        onChanged: () => undefined,
+      });
+      await store.readProjectOrder('dev-1');
+      keys = ['local:/w/b'];
+      vi.setSystemTime(Date.now() + 10_000);
+      expect((await store.readProjectOrder('dev-1'))?.manualProjectOrder).toEqual(['local:/w/a']);
+      vi.setSystemTime(Date.now() + 25_000);
+      expect((await store.readProjectOrder('dev-1'))?.manualProjectOrder).toEqual(['local:/w/b']);
+      expect(reads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('saves a read that confirms a pushed project order', async () => {
+    const saved: unknown[] = [];
+    const store = new DeviceConfigSyncStore({
+      invoke: async <T,>(_deviceId: string, channel: string) =>
+        (channel === 'sidebar-settings:get-project-order'
+          ? { authoritative: true, projectOrder: 'custom', manualProjectOrder: ['local:/w/b'] }
+          : null) as T,
+      listRunners: async () => [makeRunner('dev-1', 'siena')],
+      getCachedRunners: () => [makeRunner('dev-1', 'siena')],
+      getScopeGeneration: () => 1,
+      recordLog: () => undefined,
+      onMetaUpdated: () => saved.push(store.peekConfirmedProjectOrder('dev-1')),
+      onChanged: () => undefined,
+    });
+    store.seedProjectOrder('dev-1', { projectOrder: 'custom', manualProjectOrder: ['local:/w/a'] });
+    store.handleRemotePush('dev-1', 'sidebar-settings:project-order-changed', {
+      projectOrder: 'custom',
+      manualProjectOrder: ['local:/w/b'],
+    });
+    saved.length = 0;
+    await store.readProjectOrder('dev-1');
+    expect(saved).toEqual([{ projectOrder: 'custom', manualProjectOrder: ['local:/w/b'] }]);
+  });
 });

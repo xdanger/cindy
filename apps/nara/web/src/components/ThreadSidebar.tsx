@@ -29,6 +29,7 @@ import {
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from './ComposerPickers';
 import { InlineThreadRename, ThreadTagDots, threadTitleTagColor } from './ThreadContextMenu';
+import { ProjectIcon } from './ProjectIcon';
 import { ThreadCrystal } from './ThreadCrystal';
 import { resolveContextMenuAnchor, resolveThreadMenuCapabilities } from '../threadContextMenuModel';
 import { ThreadHoverCard, threadHoverCardId, useThreadHoverCard } from './ThreadHoverCard';
@@ -39,6 +40,7 @@ import {
 } from './MobileDrawerChrome';
 import {
   countWaitingOnFacets,
+  type CustomProjectOrders,
   DEFAULT_THREAD_FILTERS,
   filterThreads,
   getThreadRecencyTimestamp,
@@ -141,6 +143,7 @@ function useThreadPrefetchIntent(
 
 export function ThreadSidebar({
   threads,
+  projectOrders,
   scheduleIndex,
   selectedThreadId,
   statusMode,
@@ -182,6 +185,7 @@ export function ThreadSidebar({
   rememberedTabId,
 }: {
   threads: UnifiedThread[];
+  projectOrders?: CustomProjectOrders;
   scheduleIndex?: ThreadScheduleIndex;
   selectedThreadId: string | null;
   statusMode: 'active' | 'archived';
@@ -490,8 +494,8 @@ export function ThreadSidebar({
   );
 
   const groupedThreads = useMemo(
-    () => (filters.groupByProject ? groupThreadsByProject(unpinnedThreads) : []),
-    [unpinnedThreads, filters.groupByProject],
+    () => (filters.groupByProject ? groupThreadsByProject(unpinnedThreads, projectOrders) : []),
+    [unpinnedThreads, filters.groupByProject, projectOrders],
   );
 
   const scrollLayoutKey = useMemo(() => {
@@ -1427,6 +1431,14 @@ export function ThreadSidebar({
                 const groupNeedsYou = group.threads.filter((th) => th.needsYou).length;
                 const groupRunning = group.threads.filter((th) => th.running).length;
                 const groupLabel = group.hasProject ? group.label : t('threads.filter.noProject');
+                const iconThread = group.threads.find(
+                  (th) =>
+                    th.projectIcon &&
+                    !(
+                      th.projectIcon.startsWith('cindy-media://') &&
+                      (th.remoteHostId || !th.executorOnline)
+                    ),
+                );
                 const projectTarget =
                   onNewThreadForProject && group.hasProject
                     ? resolveProjectGroupNewThreadTarget(group, {
@@ -1457,7 +1469,19 @@ export function ThreadSidebar({
                 const groupTitleAndRule = (
                   <>
                     <span className="nara-group-title-wrap">
-                      {group.hasProject && <FolderClosed size={13} className="nara-group-folder-icon" />}
+                      {group.hasProject &&
+                        (iconThread?.projectIcon ? (
+                          <ProjectIcon
+                            icon={iconThread.projectIcon}
+                            name={groupLabel}
+                            deviceId={iconThread.executorId}
+                            dir={iconThread.projectDir ?? ''}
+                            size={14}
+                            inline
+                          />
+                        ) : (
+                          <FolderClosed size={13} className="nara-group-folder-icon" />
+                        ))}
                       <span className="nara-group-label">{groupLabel}</span>
                     </span>
 
