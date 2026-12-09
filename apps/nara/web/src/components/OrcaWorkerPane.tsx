@@ -296,6 +296,7 @@ export function OrcaWorkerPane({
           liveGeneration={workerSession.liveGeneration}
           awaitingTurnStart={workerSession.awaitingTurnStart}
           loadingMessages={workerSession.loadingMessages}
+          historyFresh={workerSession.historyFresh}
           hasMoreOlder={workerSession.hasMoreOlder}
           loadingOlder={workerSession.loadingOlder}
           canLoadOlderRemote={controllerOnline && workerThread.executorOnline}

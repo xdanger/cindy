@@ -9271,6 +9271,10 @@ export function App() {
                   liveGeneration={liveGeneration?.threadId === activeThread.id ? liveGeneration.generation : null}
                   awaitingTurnStart={awaitingTurnStart}
                   loadingMessages={loadingMessages}
+                  historyFresh={
+                    freshHistoryThreadId === activeThread.id ||
+                    Boolean(pendingCreationsById[activeThread.id])
+                  }
                   hasMoreOlder={hasMoreOlderMessages && !visibleHistory.reachedBoundary}
                   loadingOlder={loadingOlderMessages}
                   canLoadOlderRemote={
