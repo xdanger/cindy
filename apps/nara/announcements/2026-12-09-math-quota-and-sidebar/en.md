@@ -8,7 +8,7 @@ RunCindy Web picks up several features from the desktop app:
 - **Math in replies**: Formulas written as `$…$`, `$$…$$`, `\(…\)` or `\[…\]` now show as typeset math. Prices such as "$5 to $10" and `$HOME` in code stay as they are.
 - **Quota in the model picker**: A model with a current reading shows a bar and the share left, such as "80% left". Hover it for the details, and the details card lists each account behind the model with its reset time when known. Nothing shows when the reading is out of date, can't be read, or the computer is offline.
 - **A handier sidebar**: Cmd- or Ctrl-click a task, or middle-click it, to open it in a new tab. Right-click a task with unread results and choose **Mark as read** (the computer may need a Cindy update first). On a wide screen, after you archive or delete the task you're viewing, the next task in the list opens. When tasks are grouped by project, each group shows the icon set for that project in the desktop app and follows the order you set there.
-- **Speed while a turn runs**: A small pill by the message box shows the turn's tokens and its live speed in tok/s, and a finished message's usage details now include its **Speed**.
+- **Speed while a turn runs**: A meter in the message box, next to the stop button, shows the turn's live speed in tok/s with small bars of its recent speed, plus its token count when there is room, and a finished message's usage details now include its **Speed**.
 
 Also in this update:
 
