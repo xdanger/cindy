@@ -799,6 +799,7 @@ export class DiagnosticsReporter {
       last.meta?.region === meta?.region &&
       last.meta?.action === meta?.action &&
       last.meta?.wasOpen === meta?.wasOpen &&
+      last.meta?.issueDetail === meta?.issueDetail &&
       ts - last.ts >= 0 &&
       ts - last.ts <= DEDUPE_WINDOW_MS
     ) {

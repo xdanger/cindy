@@ -977,6 +977,7 @@ const zhHansLzh: MessageCatalog = {
   'runtime.errWorkdirUnavailable': '远程案目录不可访问，请复网络盘连接而后再试。',
   'runtime.errSendUnconfirmed': '未能察讯已遣否，请先阅对话而后再遣。',
   'runtime.errProjectSettingsUnsupported': '须先更新彼机之 Cindy，方可理其诸案。',
+  'runtime.errInvalidDeviceList': '设备名籍回文有讹。',
   'captcha.title': '安全验证',
   'captcha.cancel': '罢',
   'captcha.invalidUrl': '认证服务器地址无效，未能加载安全验证。',

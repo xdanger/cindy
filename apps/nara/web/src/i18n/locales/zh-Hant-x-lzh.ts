@@ -977,6 +977,7 @@ const zhHantLzh: MessageCatalog = {
   'runtime.errWorkdirUnavailable': '遠端案目錄不可存取，請復網路盤連線而後再試。',
   'runtime.errSendUnconfirmed': '未能察訊已遣否，請先閱對話而後再遣。',
   'runtime.errProjectSettingsUnsupported': '須先更新彼機之 Cindy，方可理其諸案。',
+  'runtime.errInvalidDeviceList': '裝置名籍回文有訛。',
   'captcha.title': '安全驗證',
   'captcha.cancel': '罷',
   'captcha.invalidUrl': '認證伺服器網址無效，未能載入安全驗證。',

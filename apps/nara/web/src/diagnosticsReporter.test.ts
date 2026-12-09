@@ -884,7 +884,23 @@ describe('DiagnosticsReporter lifecycle, batching & concurrency', () => {
       message: 'Draft sync WebSocket closed unexpectedly',
       meta: { code: 1006, wasOpen: false },
     });
-    expect(reporter.getStatus().pendingCount).toBe(4);
+    reporter.record({
+      ts: 6_000,
+      level: 'warn',
+      category: 'transport-issue',
+      code: 'device-removed',
+      message: 'Controller issue: device-removed',
+      meta: { controllerStatus: 'online', issueDetail: 'missing-from-device-list' },
+    });
+    reporter.record({
+      ts: 7_000,
+      level: 'warn',
+      category: 'transport-issue',
+      code: 'device-removed',
+      message: 'Controller issue: device-removed',
+      meta: { controllerStatus: 'online', issueDetail: 'legacy-4410' },
+    });
+    expect(reporter.getStatus().pendingCount).toBe(6);
     reporter.dispose();
   });
 });

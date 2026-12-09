@@ -916,6 +916,7 @@ const zhCN: MessageCatalog = {
   'runtime.errWorkdirUnavailable': '远程项目目录不可访问，请恢复网络盘连接后重试。',
   'runtime.errSendUnconfirmed': '无法确认消息是否已发送，请先查看对话再重发。',
   'runtime.errProjectSettingsUnsupported': '请先更新那台设备上的 Cindy，才能管理它的项目。',
+  'runtime.errInvalidDeviceList': '设备目录返回格式异常。',
   'captcha.title': '安全验证',
   'captcha.cancel': '取消',
   'captcha.invalidUrl': '认证服务地址无效，无法加载人机验证。',

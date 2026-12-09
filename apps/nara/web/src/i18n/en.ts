@@ -914,6 +914,7 @@ export const en = {
   'runtime.errWorkdirUnavailable': 'The remote project directory is unavailable. Reconnect the network drive and try again.',
   'runtime.errSendUnconfirmed': "Couldn't confirm the message was sent. Check the conversation before sending again.",
   'runtime.errProjectSettingsUnsupported': 'Update Cindy on that device to manage its projects.',
+  'runtime.errInvalidDeviceList': 'Invalid device list response.',
   'captcha.title': 'Security verification',
   'captcha.cancel': 'Cancel',
   'captcha.invalidUrl': 'Invalid auth server URL; unable to load verification.',

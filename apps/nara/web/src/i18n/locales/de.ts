@@ -977,6 +977,7 @@ const de: MessageCatalog = {
   'runtime.errWorkdirUnavailable': 'Das entfernte Projektverzeichnis ist nicht verfügbar. Verbinde das Netzlaufwerk erneut und versuch es noch einmal.',
   'runtime.errSendUnconfirmed': 'Nicht bestätigt, ob die Nachricht gesendet wurde. Prüfe die Unterhaltung, bevor du sie erneut sendest.',
   'runtime.errProjectSettingsUnsupported': 'Aktualisiere Cindy auf dem Gerät, um seine Projekte zu verwalten.',
+  'runtime.errInvalidDeviceList': 'Ungültige Antwort für die Geräteliste.',
   'captcha.title': 'Sicherheitsprüfung',
   'captcha.cancel': 'Abbrechen',
   'captcha.invalidUrl': 'Ungültige Auth-Server-URL; Prüfung konnte nicht geladen werden.',

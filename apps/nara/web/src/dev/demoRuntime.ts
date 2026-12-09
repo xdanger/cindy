@@ -4540,11 +4540,19 @@ export class DemoNaraRuntime {
     return { ok: true } as T;
   }
 
-  async listRunners(): Promise<{ runners: RunnerDevice[] }> {
+  async listRunners(): Promise<{
+    runners: RunnerDevice[];
+    directoryConfirmed?: boolean;
+    directoryComplete?: boolean;
+  }> {
     if (this.isFollowerProxy()) {
       return this.tabHub.callRpc('listRunners', []);
     }
-    return { runners: this.runners.map((r) => ({ ...r })) };
+    return {
+      runners: this.runners.map((r) => ({ ...r })),
+      directoryConfirmed: true,
+      directoryComplete: true,
+    };
   }
 
   async rejoinDevice(expectedScope?: {

@@ -977,6 +977,7 @@ const ja: MessageCatalog = {
   'runtime.errWorkdirUnavailable': 'リモートプロジェクトのディレクトリにアクセスできません。ネットワークドライブを再接続してから、もう一度お試しください。',
   'runtime.errSendUnconfirmed': 'メッセージが送信されたか確認できませんでした。再送する前に会話を確認してください。',
   'runtime.errProjectSettingsUnsupported': 'そのデバイスの Cindy を更新すると、プロジェクトを管理できます。',
+  'runtime.errInvalidDeviceList': 'デバイス一覧の応答形式が不正です。',
   'captcha.title': 'セキュリティ認証',
   'captcha.cancel': 'キャンセル',
   'captcha.invalidUrl': '認証サーバーの URL が無効なため、認証を読み込めません。',

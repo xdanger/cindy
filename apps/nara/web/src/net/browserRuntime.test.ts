@@ -11,6 +11,7 @@ import '../modelNameCatalog';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthApiError, type ProviderConfig } from '@cindy/auth-client';
 import { buildRemoteThumbCacheKey, remoteMediaCache } from './browserMedia';
+import { attachDeviceListSnapshotMeta } from './browserController';
 import { readRuntimeLocale, registerRuntimeI18nBridge } from '../i18n/runtimeBridge';
 
 function createMemoryStorage(): Storage {
@@ -7147,6 +7148,58 @@ describe('BrowserNaraRuntime & review regressions', () => {
       // Without BroadcastChannel, standby rejects rejoinDevice with STANDBY_TAB
       hasChannelSpy.mockReturnValue(false);
       await expect(rt.rejoinDevice()).rejects.toMatchObject({ code: 'STANDBY_TAB' });
+
+      rt.dispose();
+    });
+
+    it('forwards directoryComplete from controller.listDevices in listRunners', async () => {
+      const { BrowserNaraRuntime } = await import('./browserRuntime');
+      const rt = new BrowserNaraRuntime();
+      const listDevicesSpy = vi.spyOn(rt.controller, 'listDevices');
+      const partialRunner = {
+        deviceId: 'mac-1',
+        name: 'Mac 1',
+        online: true,
+        remoteControlEnabled: true,
+        busy: false,
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        lastSeenAt: Date.now(),
+        transport: 'device-link' as const,
+        path: null,
+        rttMs: null,
+        linked: false,
+        isSelf: false,
+      };
+      listDevicesSpy.mockResolvedValueOnce(
+        attachDeviceListSnapshotMeta([partialRunner], {
+          seq: 1,
+          directoryConfirmed: true,
+          allDirectoriesConfirmed: false,
+          presenceEpoch: 0,
+        }),
+      );
+      const partialResult = await rt.listRunners();
+      expect(partialResult).toMatchObject({
+        runners: [partialRunner],
+        directoryConfirmed: true,
+        directoryComplete: false,
+      });
+
+      listDevicesSpy.mockResolvedValueOnce(
+        attachDeviceListSnapshotMeta([partialRunner], {
+          seq: 2,
+          directoryConfirmed: true,
+          allDirectoriesConfirmed: true,
+          presenceEpoch: 0,
+        }),
+      );
+      const completeResult = await rt.listRunners();
+      expect(completeResult).toMatchObject({
+        runners: [partialRunner],
+        directoryConfirmed: true,
+        directoryComplete: true,
+      });
 
       rt.dispose();
     });

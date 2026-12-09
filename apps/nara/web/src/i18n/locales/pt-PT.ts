@@ -977,6 +977,7 @@ const ptPT: MessageCatalog = {
   'runtime.errWorkdirUnavailable': 'O diretório do projeto remoto está indisponível. Volte a ligar a unidade de rede e tente novamente.',
   'runtime.errSendUnconfirmed': 'Não foi possível confirmar se a mensagem foi enviada. Verifique a conversa antes de a voltar a enviar.',
   'runtime.errProjectSettingsUnsupported': 'Atualize o Cindy nesse dispositivo para gerir os projetos dele.',
+  'runtime.errInvalidDeviceList': 'Resposta inválida da lista de dispositivos.',
   'captcha.title': 'Verificação de segurança',
   'captcha.cancel': 'Cancelar',
   'captcha.invalidUrl': 'URL do servidor de autenticação inválido; não é possível carregar a verificação.',

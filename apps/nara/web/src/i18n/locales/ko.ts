@@ -977,6 +977,7 @@ const ko: MessageCatalog = {
   'runtime.errWorkdirUnavailable': '원격 프로젝트 폴더에 접근할 수 없습니다. 네트워크 드라이브를 다시 연결한 후 재시도하세요.',
   'runtime.errSendUnconfirmed': '메시지가 전송되었는지 확인할 수 없습니다. 다시 보내기 전에 대화를 확인하세요.',
   'runtime.errProjectSettingsUnsupported': '프로젝트를 관리하려면 해당 기기의 Cindy를 업데이트하세요.',
+  'runtime.errInvalidDeviceList': '기기 목록 응답 형식이 올바르지 않습니다.',
   'captcha.title': '보안 확인',
   'captcha.cancel': '취소',
   'captcha.invalidUrl': '인증 서버 URL이 유효하지 않아 보안 확인을 불러올 수 없습니다.',
