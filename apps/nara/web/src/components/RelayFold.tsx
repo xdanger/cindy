@@ -34,17 +34,18 @@ export function RelayFold({
   const folded = row.rounds.length - row.openTail;
   const [reading, setReading] = useState<ReadonlySet<string>>(() => new Set());
 
+  const turnSignature = row.turnKeys.join('\0');
   useLayoutEffect(() => {
     const container = ref.current;
     if (!container) return;
-    const foldedKeys = new Set(row.turnKeys.slice(0, folded));
+    const foldedKeys = new Set(turnSignature.split('\0').slice(0, folded));
     const next = new Set<string>();
     for (const section of container.querySelectorAll<HTMLElement>('[data-relay-round]')) {
       const key = section.dataset.relayRound!;
       if (foldedKeys.has(key) && section.querySelector('[aria-expanded="true"]')) next.add(key);
     }
     setReading((prev) => (sameKeys(prev, next) ? prev : next));
-  }, [folded, row.turnKeys]);
+  }, [folded, turnSignature]);
 
   useLayoutEffect(() => {
     if (!expanded) setReading((prev) => (prev.size === 0 ? prev : new Set()));
@@ -54,14 +55,18 @@ export function RelayFold({
     () => row.rounds.filter((_round, index) => index < folded && !reading.has(row.turnKeys[index]!)),
     [row.rounds, row.turnKeys, folded, reading],
   );
-  const summary = useMemo(() => summarizeRelayRounds(hidden), [hidden]);
+  const showsLine = hidden.length > 0 || (expanded && folded > 0);
+  const summary = useMemo(
+    () => summarizeRelayRounds(hidden.length > 0 ? hidden : row.rounds.slice(0, folded)),
+    [hidden, row.rounds, folded],
+  );
   const names = [...new Set(summary.senders.map((sender) => senderName(sender, t)))];
   const shown = names.slice(0, SHOWN_SENDERS).join(', ');
   const Glyph = summary.senders.every((sender) => sender.kind === 'lead') ? Crown : Bot;
 
   return (
     <div ref={ref} className="nara-relay-fold" data-fold-expanded={expanded ? 'true' : undefined}>
-      {hidden.length > 0 && (
+      {showsLine && (
         <button
           type="button"
           className="nara-relay-fold-head"

@@ -115,6 +115,24 @@ describe('RelayFold', () => {
     expect(line()).not.toContain('w1');
   });
 
+  it('waits for the next arrival, not the next update, before folding what the reader closed', () => {
+    draw(runOf(['w1', 'w2'], 2));
+    opened.add('w1');
+    draw(runOf(['w1', 'w2'], 2));
+    draw(runOf(['w1', 'w2', 'w3'], 2));
+    opened.delete('w1');
+    draw(runOf(['w1', 'w2', 'w3'], 2));
+    draw(runOf(['w1', 'w2', 'w3'], 2));
+    expect(drawn()).toEqual(['w1', 'w2', 'w3']);
+  });
+
+  it('keeps the line to close the fold while it is open, even with nothing hidden', () => {
+    opened.add('w1');
+    draw(runOf(['w1', 'w2', 'w3'], 2), true);
+    draw({ ...runOf(['w1', 'w2', 'w3'], 2) }, true);
+    expect(line()).toContain('w1');
+  });
+
   it('looks again at the next arrival and folds what the reader closed', () => {
     draw(runOf(['w1', 'w2'], 2));
     opened.add('w1');
