@@ -16311,6 +16311,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 Uma tarefa numa conversa de grupo precisa da sua autorização. O cartão de autorização não é publicado no grupo: confirme aqui.",
+          "dispatchFailed": "Não foi possível iniciar o agente ({{reason}}). Reenvie a mensagem. Se voltar a falhar, abra a tarefa no Cindy para consultar o erro.",
           "agentStartFailed": "❌ Não foi possível iniciar o Agent: {{reason}}",
           "personalBotLabel": "bot pessoal do {{channel}}",
           "error": "❌ Erro: {{message}}"
@@ -18846,6 +18847,7 @@
       "failures": {
         "gone": "A branch de restauro já não existe, pelo que não pode ser restaurada na aplicação",
         "noWorktree": "Esta sessão não tem um worktree restaurável",
+        "referencesUnverified": "Não foi possível verificar se outra tarefa ainda utiliza este worktree",
         "gitError": "O Git não conseguiu recriar este worktree",
         "unknown": "Erro desconhecido"
       },

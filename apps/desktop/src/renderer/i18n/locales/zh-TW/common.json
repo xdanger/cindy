@@ -16075,6 +16075,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 群聊裡的任務需要你授權。授權卡不會發到群裡，在這裡確認即可。",
+          "dispatchFailed": "啟動 Agent 失敗（{{reason}}）。請重新傳送。若仍然失敗，請在 Cindy 開啟原任務查看錯誤。",
           "agentStartFailed": "❌ 啟動 Agent 失敗：{{reason}}",
           "personalBotLabel": "{{channel}} 個人 bot",
           "error": "❌ 錯誤：{{message}}"
@@ -18588,6 +18589,7 @@
       "failures": {
         "gone": "恢復分支已不存在，無法在產品內恢復",
         "noWorktree": "該任務沒有可恢復的 worktree",
+        "referencesUnverified": "無法確認其他任務是否仍在使用此 worktree",
         "gitError": "Git 無法重建該 worktree",
         "unknown": "未知錯誤"
       },
