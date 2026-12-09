@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { formatLocalizedNumber, useI18n } from '../i18n';
 import { formatLiveTokenCount, formatTokenRate, type LiveGeneration } from '../liveGeneration';
-import { meterLevels, pushMeterSample, type MeterSample } from '../liveMeter';
+import { meterLevels } from '../liveMeter';
 import { useLiveTokenRate } from '../useLiveTokenRate';
 
 export const LIVE_METER_EXIT_MS = 340;
@@ -51,7 +51,7 @@ function Meter({ view, leaving }: { view: MeterView; leaving: boolean }) {
   );
 }
 
-function LiveMeterBody({
+function LiveMeterSource({
   threadId,
   generation,
   paused,
@@ -63,21 +63,9 @@ function LiveMeterBody({
   onView: (view: MeterView | null) => void;
 }) {
   const { t, locale } = useI18n();
-  const { tokens, rate, sampledAt, streaming } = useLiveTokenRate(threadId, generation, paused);
-  const turn = generation?.startedAt ?? null;
-  const [meter, setMeter] = useState<{ turn: number | null; samples: MeterSample[] }>({ turn, samples: [] });
-  useEffect(() => {
-    if (rate === null || sampledAt === null) return;
-    setMeter((previous) => {
-      const base = previous.turn === turn ? previous.samples : [];
-      const samples = pushMeterSample(base, { at: sampledAt, rate });
-      return samples === previous.samples ? previous : { turn, samples };
-    });
-  }, [rate, sampledAt, turn]);
-
+  const { tokens, rate, recentRates, streaming } = useLiveTokenRate(threadId, generation, paused);
   const rateText = formatTokenRate(rate);
   const tokenText = tokens > 0 ? formatLiveTokenCount(tokens) : null;
-  const hasData = tokenText !== null || rateText !== null;
   const [rateLead = '', rateUnit = ''] = t('thread.liveRate.rate', { rate: RATE_SLOT }).split(RATE_SLOT);
   const label = [
     tokenText !== null ? t('thread.liveRate.tokens', { tokens: formatLocalizedNumber(Math.round(tokens), locale) }) : null,
@@ -85,26 +73,26 @@ function LiveMeterBody({
   ]
     .filter(Boolean)
     .join(' · ');
-  const view: MeterView | null = hasData
-    ? {
-        tokenText,
-        rateText,
-        rateLead,
-        rateUnit,
-        label,
-        levels: meterLevels(meter.turn === turn && rateText !== null ? meter.samples : []),
-        live: streaming,
-      }
-    : null;
+  const view: MeterView | null =
+    tokenText !== null || rateText !== null
+      ? {
+          tokenText,
+          rateText,
+          rateLead,
+          rateUnit,
+          label,
+          levels: meterLevels(rateText !== null ? recentRates : []),
+          live: streaming,
+        }
+      : null;
   const viewRef = useRef(view);
   viewRef.current = view;
   const viewKey = view ? `${view.label}|${view.levels.join(',')}|${view.live}` : null;
-  useEffect(() => {
+  useLayoutEffect(() => {
     onView(viewRef.current);
   }, [onView, viewKey]);
-  useEffect(() => () => onView(null), [onView]);
-
-  return view ? <Meter view={view} leaving={false} /> : null;
+  useLayoutEffect(() => () => onView(null), [onView]);
+  return null;
 }
 
 export function LiveTokenRate({
@@ -118,28 +106,23 @@ export function LiveTokenRate({
   paused: boolean;
   active?: boolean;
 }) {
-  const lastView = useRef<MeterView | null>(null);
-  const [ghost, setGhost] = useState<MeterView | null>(null);
+  const [meter, setMeter] = useState<{ view: MeterView | null; leaving: boolean }>({ view: null, leaving: false });
   const onView = useCallback((view: MeterView | null) => {
-    if (view) {
-      lastView.current = view;
-      setGhost(null);
-      return;
-    }
-    const last = lastView.current;
-    lastView.current = null;
-    if (last) setGhost(last);
+    setMeter((current) => {
+      if (view) return { view, leaving: false };
+      return current.view && !current.leaving ? { view: current.view, leaving: true } : current;
+    });
   }, []);
   useEffect(() => {
-    if (!ghost) return;
-    const timer = window.setTimeout(() => setGhost(null), LIVE_METER_EXIT_MS);
+    if (!meter.leaving) return;
+    const timer = window.setTimeout(() => setMeter({ view: null, leaving: false }), LIVE_METER_EXIT_MS);
     return () => window.clearTimeout(timer);
-  }, [ghost]);
+  }, [meter.leaving]);
 
   return (
     <>
-      {active && <LiveMeterBody threadId={threadId} generation={generation} paused={paused} onView={onView} />}
-      {ghost && <Meter view={ghost} leaving />}
+      {active && <LiveMeterSource threadId={threadId} generation={generation} paused={paused} onView={onView} />}
+      {meter.view && <Meter view={meter.view} leaving={meter.leaving} />}
     </>
   );
 }

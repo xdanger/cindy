@@ -8171,7 +8171,7 @@ a.nara-pr-pop-check:focus-visible {
 }
 
 @media (max-width: 640px) {
-  .nara-live-meter-count,
+  .nara-live-meter:has(.nara-live-meter-rate) > .nara-live-meter-count,
   .nara-live-meter-sep {
     display: none;
   }

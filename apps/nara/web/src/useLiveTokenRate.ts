@@ -19,7 +19,7 @@ import {
 export interface LiveTokenRate {
   tokens: number;
   rate: number | null;
-  sampledAt: number | null;
+  recentRates: number[];
   streaming: boolean;
 }
 
@@ -74,7 +74,7 @@ export function useLiveTokenRate(
     );
     return () => window.clearTimeout(timer);
   }, [history.latestSampleAt, history.latestRate]);
-  if (!generation) return { tokens: 0, rate: null, sampledAt: null, streaming: false };
+  if (!generation) return { tokens: 0, rate: null, recentRates: [], streaming: false };
   const sameTurn = history.startedAt === startedAt;
   const fresh =
     sameTurn &&
@@ -85,7 +85,7 @@ export function useLiveTokenRate(
   return {
     tokens: liveTokenCount(generation),
     rate,
-    sampledAt: rate !== null ? (history.latestSampleAt ?? null) : null,
+    recentRates: rate !== null ? history.samples.map((sample) => sample.rate) : [],
     streaming: rate !== null && liveStreaming(generation),
   };
 }
