@@ -29,10 +29,11 @@ export function RelayFold({
   const Glyph = row.senders.every((sender) => sender.kind === 'lead') ? Crown : Bot;
 
   return (
-    <div className="nara-relay-fold" data-transcript-key={row.key} data-fold-expanded={expanded ? 'true' : undefined}>
+    <div className="nara-relay-fold" data-fold-expanded={expanded ? 'true' : undefined}>
       <button
         type="button"
         className="nara-relay-fold-head"
+        data-transcript-key={row.key}
         aria-expanded={expanded}
         onClick={() => onToggle(row)}
       >

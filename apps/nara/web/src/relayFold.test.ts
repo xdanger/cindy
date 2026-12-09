@@ -166,9 +166,16 @@ describe('foldRelayRounds', () => {
     expect(shape(rows)).toEqual(['w1', 'a1', 'w2', 'a2', 'w3', 'a3']);
   });
 
-  it('leaves a report out when it draws a reference-style picture', () => {
-    const rows = fold([report('w1', worker('a'), 'Done.\n\n![shot][s]\n\n[s]: /work/shot.png'), reply('a1')]);
-    expect(shape(rows)).toEqual(['w1', 'a1']);
+  it('leaves a turn out when the report or the reply draws a reference-style picture', () => {
+    const rows = fold([
+      report('w1', worker('a'), 'Done.\n\n![shot][s]\n\n[s]: /work/shot.png'),
+      reply('a1'),
+      report('w2', worker('a'), 'Done.\n\n![shot]\n\n[shot]: /work/shot.png'),
+      reply('a2'),
+      report('w3', worker('a')),
+      reply('a3', 'Done.\n\n![shot][s]\n\n[s]: /work/shot.png'),
+    ]);
+    expect(shape(rows)).toEqual(['w1', 'a1', 'w2', 'a2', 'w3', 'a3']);
   });
 
   it('stays open when a turn whose steps were opened settles into it', () => {

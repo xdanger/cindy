@@ -39,7 +39,7 @@ function isAgentMessage(item: TranscriptItem): item is AgentMessageItem {
   return item.kind === 'user' && item.sender !== undefined;
 }
 
-const INLINE_MEDIA = /!\[[^\]]*\][([]|<img\b/i;
+const DRAWS_PICTURE = /!\[[^\]\n]*\]|<img\b/i;
 
 /** A report with nothing in it that needs a look: no failure, no reroute, no picture, no file. */
 function isQuietMessage(item: TranscriptItem): item is AgentMessageItem {
@@ -49,7 +49,7 @@ function isQuietMessage(item: TranscriptItem): item is AgentMessageItem {
     !item.files?.length &&
     !item.fallbackRoute &&
     !item.text.includes(ORCA_AUTO_BRIDGE_FAILURE_MARKER) &&
-    !INLINE_MEDIA.test(item.text)
+    !DRAWS_PICTURE.test(item.text)
   );
 }
 
@@ -58,7 +58,8 @@ function isQuietReply(item: TranscriptItem): boolean {
     item.kind === 'assistant' &&
     !item.isLive &&
     !item.carriesToolMedia &&
-    !isDeliveryProseText(item.text)
+    !isDeliveryProseText(item.text) &&
+    !DRAWS_PICTURE.test(item.text)
   );
 }
 
