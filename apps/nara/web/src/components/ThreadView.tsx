@@ -2275,32 +2275,39 @@ export function ThreadView({
 
   useLayoutEffect(() => {
     return () => {
-      if (isChatTabActiveRef.current) {
+      if (isChatTabActiveRef.current && !coveredRef.current) {
         captureAndSaveScrollPosition(accountScopeRef.current, activeThreadIdRef.current, {
           withAnchors: true,
-          immediate: true,
         });
-      } else {
-        flushThreadScrollStore();
       }
+      flushThreadScrollStore();
     };
   }, [captureAndSaveScrollPosition]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const onPageHide = () => {
-      if (isChatTabActiveRef.current) {
+    const persistActivePosition = () => {
+      if (isChatTabActiveRef.current && !coveredRef.current) {
         captureAndSaveScrollPosition(accountScopeRef.current, activeThreadIdRef.current, {
           withAnchors: true,
-          immediate: true,
         });
-      } else {
-        flushThreadScrollStore();
+      }
+      flushThreadScrollStore();
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        persistActivePosition();
       }
     };
-    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pagehide', persistActivePosition);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     return () => {
-      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pagehide', persistActivePosition);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }, [captureAndSaveScrollPosition]);
 

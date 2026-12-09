@@ -733,4 +733,35 @@ describe('ThreadView per-thread scroll position preservation', () => {
     renderView({ thread: threadB, messages: messagesB, activeTabId: 'chat' });
     expect(geo.getScrollTop()).toBe(1500);
   });
+
+  it('flushes reading position with anchors to sessionStorage when the document becomes hidden', () => {
+    const { el, geo } = mountWithGeometry();
+
+    renderView({ thread: threadB, messages: messagesB });
+    geo.setScrollTop(340);
+    act(() => {
+      el.dispatchEvent(new Event('scroll'));
+    });
+
+    const prevDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'hidden',
+    });
+    try {
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    } finally {
+      if (prevDesc) Object.defineProperty(document, 'visibilityState', prevDesc);
+      else delete (document as { visibilityState?: string }).visibilityState;
+    }
+
+    const raw = sessionStorage.getItem('nara_thread_scroll_v1');
+    expect(raw).not.toBeNull();
+    const parsed = JSON.parse(raw!) as Record<string, { scrollTop: number; visibleAnchors: Array<{ key: string }> }>;
+    const entry = parsed[`user-1\u0000${threadB.id}`];
+    expect(entry?.scrollTop).toBe(340);
+    expect(entry?.visibleAnchors.length).toBeGreaterThan(0);
+  });
 });
