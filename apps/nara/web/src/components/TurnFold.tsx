@@ -73,7 +73,7 @@ function reducedMotion(): boolean {
  * One child of the fold. It unfolds and folds on a reversible CSS transition, mounts folded so
  * the opening has a start to animate from, and leaves the page once it has closed.
  */
-function FoldSection({ open, tail, children }: { open: boolean; tail: boolean; children: ReactNode }) {
+export function FoldSection({ open, tail, children }: { open: boolean; tail: boolean; children: ReactNode }) {
   const [mounted, setMounted] = useState(open);
   // A section that is open when the fold first appears is simply there; it does not unfold.
   const [entered, setEntered] = useState(open);

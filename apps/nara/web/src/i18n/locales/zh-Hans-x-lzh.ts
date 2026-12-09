@@ -409,6 +409,8 @@ const zhHansLzh: MessageCatalog = {
   'thread.work.phase': '第 {index} 段，凡 {total} 段',
   'thread.work.stepsOne': '{count} 步',
   'thread.work.stepsMany': '{count} 步',
+  'thread.relay.messagesOne': '回报 {count} 则',
+  'thread.relay.messagesMany': '回报 {count} 则',
   'thread.work.kind.thinking': '思',
   'thread.work.kind.looking': '阅',
   'thread.work.kind.acting': '行',

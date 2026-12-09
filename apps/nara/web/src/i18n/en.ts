@@ -346,6 +346,8 @@ export const en = {
   'thread.work.phase': 'Phase {index} of {total}',
   'thread.work.stepsOne': '{count} step',
   'thread.work.stepsMany': '{count} steps',
+  'thread.relay.messagesOne': '{count} update',
+  'thread.relay.messagesMany': '{count} updates',
   'thread.work.kind.thinking': 'Thinking',
   'thread.work.kind.looking': 'Looking',
   'thread.work.kind.acting': 'Acting',

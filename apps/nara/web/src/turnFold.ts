@@ -509,7 +509,7 @@ const INLINE_MARKS =
   /`([^`]+)`|\*\*([^*]+)\*\*|~~([^~]+)~~|(^|[^\w*])\*([^*\s][^*]*)\*(?![\w*])|(^|[^\w_])__?([^_\s][^_]*)__?(?!\w)/g;
 
 /** The opening of a narration as one plain line. */
-function headlineOf(text: string): string | undefined {
+export function headlineOf(text: string): string | undefined {
   const line = text
     .split('\n')
     .map((part) =>

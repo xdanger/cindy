@@ -409,6 +409,8 @@ const zhTW: MessageCatalog = {
   'thread.work.phase': '第 {index} 段，共 {total} 段',
   'thread.work.stepsOne': '{count} 步',
   'thread.work.stepsMany': '{count} 步',
+  'thread.relay.messagesOne': '{count} 則回報',
+  'thread.relay.messagesMany': '{count} 則回報',
   'thread.work.kind.thinking': '思考',
   'thread.work.kind.looking': '檢視',
   'thread.work.kind.acting': '執行',

@@ -409,6 +409,8 @@ const ja: MessageCatalog = {
   'thread.work.phase': 'フェーズ {index}/{total}',
   'thread.work.stepsOne': '{count} ステップ',
   'thread.work.stepsMany': '{count} ステップ',
+  'thread.relay.messagesOne': '{count} 件の報告',
+  'thread.relay.messagesMany': '{count} 件の報告',
   'thread.work.kind.thinking': '思考',
   'thread.work.kind.looking': '確認',
   'thread.work.kind.acting': '実行',
