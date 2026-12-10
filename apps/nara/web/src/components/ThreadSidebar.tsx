@@ -687,14 +687,12 @@ export function ThreadSidebar({
     const workers = onSelectWorker ? (thread.orcaWorkers ?? []) : [];
     const hasTree = workers.length > 0;
     const treeCollapsed = hasTree && collapsedLeads.has(thread.id);
-    // A collapsed Lead stands in for its Workers: it carries their state and their selection.
     const active =
       thread.id === selectedThreadId ||
       (treeCollapsed && workers.some((worker) => worker.id === selectedThreadId));
     const rowRunning = hasTree && !treeCollapsed && thread.orcaLeadOwn ? thread.orcaLeadOwn.running : thread.running;
     const rowOffline = resolvePresence(thread.executorId, thread.executorOnline) === 'offline';
-    const rowNeedsYou =
-      hasTree && !treeCollapsed && thread.orcaLeadOwn ? thread.orcaLeadOwn.needsYou : thread.needsYou;
+    const rowNeedsYou = thread.needsYou;
     const workersLabel = t('orca.sidebar.collabBadge', { count: workers.length });
     const withWorkers = (row: ReactNode) =>
       hasTree ? (

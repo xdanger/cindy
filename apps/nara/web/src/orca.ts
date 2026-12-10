@@ -59,19 +59,6 @@ function matchesRemoteWorkerProxy(
   return false;
 }
 
-/**
- * Projects sidebar threads for Nara:
- * 1. In `active` mode, hides same-device Orca worker rows (`orcaRole === 'worker'`) and active
- *    cross-device remote workers (`orcaRemoteLead` without `releasedAt`) whose Lead is present
- *    in the unified sidebar list.
- * 2. In `archived` mode, keeps archived Worker threads visible so archived Worker transcripts
- *    remain discoverable in the archive list (active rosters exclude archived Workers).
- * 3. Aggregates active worker `running`, `needsYou`, `pendingInteractionCount`, deduplicated
- *    worker count (avoiding double-counting cross-device proxy + remote rows), and first
- *    attention-needing worker session onto the owning Lead row.
- * 4. Hands the Lead those same Workers as `orcaWorkers` (newest first, as the host lists them)
- *    and its own state as `orcaLeadOwn`, for the list to draw them as the Lead's child rows.
- */
 export function projectSidebarThreadsWithOrca(
   threads: readonly UnifiedThread[],
   statusMode: 'active' | 'archived' = 'active',
@@ -156,10 +143,6 @@ export function projectSidebarThreadsWithOrca(
   return result;
 }
 
-/**
- * A Lead row carrying `workers` as its child rows, with their state summed onto it. Whatever
- * list the Lead's rows are drawn from is the list its own running / needs-you state reflects.
- */
 export function attachOrcaWorkers(
   lead: UnifiedThread,
   workers: UnifiedThread[],
@@ -167,19 +150,10 @@ export function attachOrcaWorkers(
 ): UnifiedThread {
   const own = lead.orcaLeadOwn ?? {
     running: lead.running,
-    needsYou: lead.needsYou,
-    waitingOn: lead.waitingOn,
-    pendingInteractionCount: lead.pendingInteractionCount,
   };
-  const workerNeedsYou = workers.some((w) => w.needsYou);
   return {
     ...lead,
     running: own.running || workers.some((w) => w.running),
-    needsYou: own.needsYou || workerNeedsYou,
-    waitingOn: own.needsYou || workerNeedsYou ? 'user' : own.waitingOn,
-    pendingInteractionCount:
-      own.pendingInteractionCount +
-      workers.reduce((sum, w) => sum + (w.pendingInteractionCount || 0), 0),
     orcaWorkerCount: workerCount,
     orcaWorkers: workers,
     orcaLeadOwn: own,

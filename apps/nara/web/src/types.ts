@@ -266,12 +266,8 @@ export interface UnifiedThread {
   orcaWorkerCount?: number;
   /** Derived sidebar projection: this Lead's active Workers in creation order, shown as its child rows. */
   orcaWorkers?: UnifiedThread[];
-  /** Derived sidebar projection: the Lead's own state, before its Workers' state is folded in. */
   orcaLeadOwn?: {
     running: boolean;
-    needsYou: boolean;
-    waitingOn: ThreadWaitingOn;
-    pendingInteractionCount: number;
   };
   /** Derived sidebar projection on a Worker row: what the open Lead's roster reports about it. */
   orcaWorkerState?: 'done' | 'error' | 'unreachable' | null;

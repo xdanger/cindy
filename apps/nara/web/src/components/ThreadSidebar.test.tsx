@@ -215,14 +215,8 @@ describe('Thread list keyboard navigation', () => {
     expect(onSelectThread).toHaveBeenCalledWith(threads[0]);
   });
 
-  // Test value:
-  // - Production entry & observable result: `ThreadSidebar` draws a Lead's Workers as rows under it. A Worker row opens that Worker; the Lead row opens the Lead; folding the Lead hides the rows, keeps the fold across reloads, and leaves the Lead standing in for them: it is the selected row while one of its Workers is open, shows their state, and a click still opens the Lead.
-  // - Rule basis: Workers are reached from the thread list (they used to be pills in a panel beside the Lead); the Lead row always opens the Lead, and a waiting Worker is one unfold away.
-  // - Coverage gap: a folded Lead with a waiting Worker used to open that Worker instead of the Lead.
-  // - Minimal failing input: a Lead whose second Worker has `needsYou`, folded, then clicked.
-  // - Tier: unit
-  it('lists a Lead\'s Workers under it, and a folded Lead stands in for them', () => {
-    const idle = makeThread({ id: 'w-1', title: 'Worker · reviewer', orcaRole: 'worker' });
+  it('lists a Lead\'s Workers under it, folding selection and running state without inheriting Worker unread state', () => {
+    const runningWorker = makeThread({ id: 'w-1', title: 'Worker · reviewer', orcaRole: 'worker', running: true });
     const waiting = makeThread({
       id: 'w-2',
       title: 'Worker · developer',
@@ -233,9 +227,10 @@ describe('Thread list keyboard navigation', () => {
       id: 'lead',
       title: 'Ship the tree',
       orcaRole: 'lead',
-      needsYou: true,
-      orcaLeadOwn: { running: false, needsYou: false, waitingOn: 'none', pendingInteractionCount: 0 },
-      orcaWorkers: [idle, waiting],
+      running: true,
+      needsYou: false,
+      orcaLeadOwn: { running: false },
+      orcaWorkers: [runningWorker, waiting],
     });
     const onSelectWorker = vi.fn();
     const { onSelectThread } = renderThreadSidebar({
@@ -244,22 +239,22 @@ describe('Thread list keyboard navigation', () => {
       onSelectWorker,
     });
 
-    const [leadRow, idleRow, waitingRow] = threadRows();
+    const [leadRow, runningRow, waitingRow] = threadRows();
     expect(threadRows().map((row) => row.querySelector('.nara-thread-title')?.textContent)).toEqual([
       'Ship the tree',
       'reviewer',
       'developer',
     ]);
-    // Unfolded, each row speaks for itself: the Lead is neither selected nor waiting.
     expect(leadRow!.classList.contains('active')).toBe(false);
+    expect(leadRow!.querySelector('.nara-thread-icon-wrap')?.classList.contains('running')).toBe(false);
     expect(leadRow!.classList.contains('needs-you')).toBe(false);
-    expect(idleRow!.classList.contains('active')).toBe(true);
+    expect(container.querySelector('.nara-status-btn .nara-status-count')?.textContent).toBe('0');
+    expect(runningRow!.classList.contains('active')).toBe(true);
     expect(waitingRow!.classList.contains('needs-you')).toBe(true);
 
-    // The list's keyboard movement reaches Worker rows like any other row.
     leadRow!.focus();
     dispatchKey(leadRow!, 'ArrowDown');
-    expect(document.activeElement).toBe(idleRow);
+    expect(document.activeElement).toBe(runningRow);
 
     act(() => waitingRow!.click());
     expect(onSelectWorker).toHaveBeenLastCalledWith(lead, waiting);
@@ -275,13 +270,34 @@ describe('Thread list keyboard navigation', () => {
     const foldedLead = threadRows()[0]!;
     expect(foldedLead.classList.contains('active')).toBe(true);
     expect(foldedLead.getAttribute('aria-current')).toBe('true');
-    expect(foldedLead.classList.contains('needs-you')).toBe(true);
+    expect(foldedLead.querySelector('.nara-thread-icon-wrap')?.classList.contains('running')).toBe(true);
+    expect(foldedLead.classList.contains('needs-you')).toBe(false);
     expect(localStorage.getItem('nara_orca_collapsed_leads')).toBe('["lead"]');
 
     act(() => foldedLead.click());
     expect(onSelectThread).toHaveBeenLastCalledWith(lead);
     expect(onSelectThread).toHaveBeenCalledTimes(2);
     expect(onSelectWorker).toHaveBeenCalledTimes(1);
+
+    const readWorker = makeThread({ id: 'w-3', title: 'Worker · qa', orcaRole: 'worker', needsYou: false });
+    const unreadLead = makeThread({
+      id: 'lead-unread',
+      title: 'Lead own unread',
+      orcaRole: 'lead',
+      needsYou: true,
+      orcaLeadOwn: { running: false },
+      orcaWorkers: [readWorker],
+    });
+    renderThreadSidebar({
+      threads: [unreadLead],
+      selectedThreadId: null,
+      onSelectWorker,
+    });
+    expect(threadRows()[0]!.classList.contains('needs-you')).toBe(true);
+    expect(container.querySelector('.nara-status-btn .nara-status-count')?.textContent).toBe('1');
+    expect(threadRows()[1]!.classList.contains('needs-you')).toBe(false);
+    act(() => container.querySelector<HTMLButtonElement>('.nara-thread-tree-toggle')!.click());
+    expect(threadRows()[0]!.classList.contains('needs-you')).toBe(true);
   });
 
   it('publishes the task order it shows, skipping collapsed groups, and withdraws it when unmounted', () => {
