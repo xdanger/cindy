@@ -1,0 +1,199 @@
+import type { RunnerDevice } from '../../types';
+import { parseRemoteBots } from '../buddies';
+import { isUnsupportedChannelError } from '../channelErrors';
+import {
+  extractRecentWorkdirPaths,
+  parseHostProjectAliases,
+  toProjectAliasMap,
+} from '../projectNaming';
+import {
+  BUDDY_SESSION_BATCH_SIZE,
+  META_CACHE_TTL_MS,
+  computeBackoffDelayMs,
+  unwrapArray,
+} from './normalize';
+import type { ParsedProjectAliases, ThreadAggregatorContext } from './types';
+
+export async function fetchRunnerAliases(
+  ctx: ThreadAggregatorContext,
+  runner: RunnerDevice,
+  skipMeta: boolean,
+  effectiveForce: boolean,
+  startGen: number,
+): Promise<{ aliases: ParsedProjectAliases; fetchOk: boolean; transientError: boolean }> {
+  const platform = runner.platform || 'darwin';
+  const fallbackCached =
+    ctx.runnerAliasesCache.get(runner.deviceId) ?? parseHostProjectAliases(null, platform);
+  if (skipMeta) {
+    const sharedPeek = ctx.options?.peekProjectAliases?.(runner.deviceId);
+    if (sharedPeek) {
+      const parsed = toProjectAliasMap(sharedPeek, platform);
+      ctx.runnerAliasesCache.set(runner.deviceId, parsed);
+      return { aliases: parsed, fetchOk: false, transientError: false };
+    }
+    return { aliases: fallbackCached, fetchOk: false, transientError: false };
+  }
+  if (ctx.options?.readProjectAliases) {
+    const shared = await ctx.options.readProjectAliases(runner.deviceId, {
+      force: effectiveForce,
+      platform,
+    });
+    if (ctx.generation !== startGen) {
+      return { aliases: fallbackCached, fetchOk: false, transientError: false };
+    }
+    if (shared.ok && shared.snapshot) {
+      const parsed = toProjectAliasMap(shared.snapshot, platform);
+      ctx.runnerAliasesCache.set(runner.deviceId, parsed);
+      return { aliases: parsed, fetchOk: true, transientError: false };
+    }
+    const fallbackShared =
+      shared.snapshot ?? ctx.options.peekProjectAliases?.(runner.deviceId) ?? null;
+    if (fallbackShared) {
+      const parsed = toProjectAliasMap(fallbackShared, platform);
+      ctx.runnerAliasesCache.set(runner.deviceId, parsed);
+      return { aliases: parsed, fetchOk: false, transientError: true };
+    }
+    return { aliases: fallbackCached, fetchOk: false, transientError: true };
+  }
+  try {
+    const res = await ctx.controller.invoke(
+      runner.deviceId,
+      'sidebar-settings:get-project-aliases',
+      [],
+    );
+    if (ctx.generation !== startGen) {
+      return { aliases: fallbackCached, fetchOk: false, transientError: false };
+    }
+    const parsed = parseHostProjectAliases(res, platform);
+    ctx.runnerAliasesCache.set(runner.deviceId, parsed);
+    return { aliases: parsed, fetchOk: true, transientError: false };
+  } catch (err) {
+    if (ctx.generation !== startGen) {
+      return { aliases: fallbackCached, fetchOk: false, transientError: false };
+    }
+    if (isUnsupportedChannelError(err)) {
+      try {
+        const legacy = await ctx.controller.invoke(
+          runner.deviceId,
+          'local-db:project-aliases:list',
+          [],
+        );
+        if (ctx.generation !== startGen) {
+          return { aliases: fallbackCached, fetchOk: false, transientError: false };
+        }
+        const parsed = parseHostProjectAliases(legacy, platform);
+        ctx.runnerAliasesCache.set(runner.deviceId, parsed);
+        return { aliases: parsed, fetchOk: true, transientError: false };
+      } catch (legacyErr) {
+        return {
+          aliases: fallbackCached,
+          fetchOk: false,
+          transientError: !isUnsupportedChannelError(legacyErr),
+        };
+      }
+    }
+    return { aliases: fallbackCached, fetchOk: false, transientError: true };
+  }
+}
+
+export async function fetchRunnerRecentWorkdirs(
+  ctx: ThreadAggregatorContext,
+  deviceId: string,
+  skipMeta: boolean,
+  startGen: number,
+): Promise<{ dirs: string[]; fetchOk: boolean; transientError: boolean }> {
+  const fallbackCached = ctx.runnerRecentWorkdirsCache.get(deviceId) ?? [];
+  if (skipMeta) {
+    return { dirs: fallbackCached, fetchOk: false, transientError: false };
+  }
+  try {
+    const res = await ctx.controller.invoke(deviceId, 'local-db:recent-workdirs:list', []);
+    if (ctx.generation !== startGen) {
+      return { dirs: fallbackCached, fetchOk: false, transientError: false };
+    }
+    const dirs = extractRecentWorkdirPaths(res);
+    ctx.runnerRecentWorkdirsCache.set(deviceId, dirs);
+    return { dirs, fetchOk: true, transientError: false };
+  } catch (err) {
+    return {
+      dirs: fallbackCached,
+      fetchOk: false,
+      transientError: !isUnsupportedChannelError(err),
+    };
+  }
+}
+
+export async function fetchRunnerBots(
+  ctx: ThreadAggregatorContext,
+  deviceId: string,
+  skipMeta: boolean,
+): Promise<{ ok: boolean; bots: ReturnType<typeof parseRemoteBots>; transientError: boolean }> {
+  if (skipMeta) {
+    return { ok: false, bots: [], transientError: false };
+  }
+  try {
+    const res = await ctx.controller.invoke(deviceId, 'local-db:bots:list', []);
+    return { ok: true, bots: parseRemoteBots(res), transientError: false };
+  } catch (err) {
+    return { ok: false, bots: [], transientError: !isUnsupportedChannelError(err) };
+  }
+}
+
+export async function fetchBuddySessionBatches(
+  ctx: ThreadAggregatorContext,
+  deviceId: string,
+  sessionIds: readonly string[],
+): Promise<{ ok: boolean; rows: Record<string, unknown>[] }> {
+  if (sessionIds.length === 0) return { ok: true, rows: [] };
+  const chunks: string[][] = [];
+  for (let i = 0; i < sessionIds.length; i += BUDDY_SESSION_BATCH_SIZE) {
+    chunks.push(sessionIds.slice(i, i + BUDDY_SESSION_BATCH_SIZE));
+  }
+  const batchResults = await Promise.all(
+    chunks.map((chunk) =>
+      ctx.controller
+        .invoke(deviceId, 'local-db:sessions:get-many', [chunk])
+        .then((res) => ({ ok: true as const, rows: unwrapArray(res) }))
+        .catch(() => ({ ok: false as const, rows: [] as Record<string, unknown>[] })),
+    ),
+  );
+  const rows: Record<string, unknown>[] = [];
+  for (const batch of batchResults) rows.push(...batch.rows);
+  return { ok: batchResults.every((r) => r.ok), rows };
+}
+
+export function updateRunnerMetaFreshness(
+  ctx: ThreadAggregatorContext,
+  deviceId: string,
+  params: {
+    skipMeta: boolean;
+    metaVersionBeforeFetch: number;
+    metaTransientError: boolean;
+    buddySessionHydrationFailed: boolean;
+  },
+): void {
+  if (!params.skipMeta) {
+    const invalidatedDuringFetch =
+      (ctx.runnerMetaVersion.get(deviceId) ?? 0) !== params.metaVersionBeforeFetch;
+    if (invalidatedDuringFetch) {
+      ctx.runnerMetaFreshUntil.delete(deviceId);
+    } else if (params.metaTransientError) {
+      ctx.runnerMetaFreshUntil.delete(deviceId);
+      const prevMetaFailures = ctx.runnerMetaBackoff.get(deviceId)?.failures ?? 0;
+      const failures = prevMetaFailures + 1;
+      ctx.runnerMetaBackoff.set(deviceId, {
+        failures,
+        nextRetryAt: ctx.nowFn() + computeBackoffDelayMs(failures),
+      });
+    } else {
+      ctx.runnerMetaBackoff.delete(deviceId);
+      if (params.buddySessionHydrationFailed) {
+        ctx.runnerMetaFreshUntil.delete(deviceId);
+      } else {
+        ctx.runnerMetaFreshUntil.set(deviceId, ctx.nowFn() + META_CACHE_TTL_MS);
+      }
+    }
+  } else if (params.buddySessionHydrationFailed) {
+    ctx.runnerMetaFreshUntil.delete(deviceId);
+  }
+}
