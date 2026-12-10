@@ -23,6 +23,7 @@ import {
 } from '../inputProjection';
 import { REGION_PUBLIC_ENDPOINTS } from '../regionEndpoints';
 import { makeThreadKey } from '../threadKey';
+import { readRemotePush } from '../net/remoteEvents';
 import {
   DEFAULT_ORCA_COLLABORATION_SETTINGS,
   type OrcaCollaborationSettings,
@@ -358,35 +359,30 @@ export class DemoNaraRuntime implements NaraRuntime {
     }
   }
 
-  private applyInputProjectionPush(deviceId: string, payload: unknown): void {
-    const sessionId =
-      payload && typeof payload === 'object' ? (payload as { sessionId?: unknown }).sessionId : null;
-    if (typeof sessionId !== 'string' || !sessionId) return;
-    const threadId = makeThreadKey(deviceId, sessionId);
-    const snap = this.liveThreads.applyInputProjection(threadId, normalizeInputProjection(payload));
-    if (!snap) return;
-    const rec = this.records.get(threadId);
-    if (rec) rec.inputProjection = payload as Record<string, unknown>;
-    this.emitLiveSnapshot(snap);
-  }
-
   private emit(event: NaraRuntimeEvent): void {
+    let outgoing = event;
     if (event.type === 'remote-push' && event.data && typeof event.data === 'object') {
-      const push = event.data as { deviceId: string; channel: string; payload: unknown };
-      if (push.channel === 'maker:input:projection') {
-        this.applyInputProjectionPush(push.deviceId, push.payload);
-      } else {
-        const snap = this.liveThreads.applyRemotePush(push.deviceId, push.channel, push.payload);
-        if (snap) this.emitLiveSnapshot(snap);
+      const data = { ...(event.data as Record<string, unknown>) };
+      outgoing = { ...event, data } as NaraRuntimeEvent;
+      const push = readRemotePush(data);
+      if (push) {
+        const snap = this.liveThreads.applyRemotePush(push);
+        if (snap) {
+          if (push.kind === 'input-projection') {
+            const rec = this.records.get(push.threadId);
+            if (rec) rec.inputProjection = push.rawPayload;
+          }
+          this.emitLiveSnapshot(snap);
+        }
       }
     }
-    this.emitLocal(event);
+    this.emitLocal(outgoing);
     if (
       this.tabLeader.getState() === 'leader' &&
-      event.type !== 'tab-leadership' &&
-      event.type !== 'cache-hydrated'
+      outgoing.type !== 'tab-leadership' &&
+      outgoing.type !== 'cache-hydrated'
     ) {
-      this.tabHub.broadcastEvent(event);
+      this.tabHub.broadcastEvent(outgoing);
     }
   }
 
@@ -418,24 +414,16 @@ export class DemoNaraRuntime implements NaraRuntime {
           rec.thread.executorName = ev.data.name;
         }
       }
-    } else if (ev.type === 'remote-push' && ev.data && typeof ev.data === 'object') {
-      const push = ev.data as { deviceId: string; channel: string; payload: unknown };
-      if (
-        push.channel === 'local-db:messages:created' &&
-        push.payload &&
-        typeof push.payload === 'object'
-      ) {
-        const p = push.payload as { sessionId?: string; message?: RawMessage };
-        if (p.sessionId && p.message) {
-          const rec = this.records.get(`${push.deviceId}::${p.sessionId}`);
-          if (rec) {
-            const dup = rec.messages.some(
-              (m) =>
-                (m.id && m.id === p.message!.id) ||
-                (m.clientId && m.clientId === p.message!.clientId),
-            );
-            if (!dup) rec.messages.push(p.message);
-          }
+    } else if (ev.type === 'remote-push') {
+      const push = readRemotePush(ev.data);
+      if (push?.kind === 'message-created') {
+        const rec = this.records.get(push.threadId);
+        if (rec) {
+          const msg = push.message;
+          const dup = rec.messages.some(
+            (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
+          );
+          if (!dup) rec.messages.push(msg);
         }
       }
     } else if (ev.type === 'threads-changed') {

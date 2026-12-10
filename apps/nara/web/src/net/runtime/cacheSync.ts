@@ -33,26 +33,21 @@ import {
   type ScopePrefsPatch,
   type ThreadsSnapshotStatus,
 } from '../localCache';
-import { makeThreadKey } from '../../threadKey';
-import { applyTurnCostPatchToMessages, buildTurnCostAgentMetaPatch } from '../../transcriptModel';
+import { applyTurnCostPatchToMessages } from '../../transcriptModel';
 import {
   applyHistoryWorkPatchToMessages,
-  HISTORY_VIEW_CHANGED_CHANNEL,
-  HISTORY_WORK_PATCH_CHANNEL,
   HISTORY_WORK_ROLE,
-  isHistoryWorkPatch,
   isMessageCoveredByHistoryWork,
 } from '../../historyView';
 import {
-  extractDeletedMessageIds,
   extractSessionClearedAt,
   parseMessageTimestamp,
   removeDeletedMessages,
   unwrapMessages,
 } from '../../messageOrder';
+import { bumpsThreadLiveVersion, type DecodedRemotePush } from '../remoteEvents';
 import { replaceWithSettledRow } from '../../pendingThreadCreation';
 import type {
-  RawMessage,
   RunnerMetaResponse,
   ThreadMessagesResponse,
   ThreadsResponse,
@@ -218,18 +213,14 @@ export function discardUnopenedTranscripts(runtime: BrowserRuntimeContext): void
   }
 }
 
-export function discardUnopenedTranscriptOnHistoryRemoval(runtime: BrowserRuntimeContext, deviceId: string, channel: string, payload: unknown): void {
-  if (!payload || typeof payload !== 'object') return;
-  const p = payload as { sessionId?: unknown; patch?: unknown };
-  if (typeof p.sessionId !== 'string') return;
+export function discardUnopenedTranscriptOnHistoryRemoval(
+  runtime: BrowserRuntimeContext,
+  push: DecodedRemotePush,
+): void {
   const removesHistory =
-    channel === 'local-db:messages:deleted' ||
-    (channel === 'local-db:sessions:patched' &&
-      Boolean(p.patch) &&
-      typeof p.patch === 'object' &&
-      'clearedAt' in (p.patch as object));
-  if (!removesHistory) return;
-  const threadKey = makeThreadKey(deviceId, p.sessionId);
+    push.kind === 'messages-deleted' || (push.kind === 'session-patched' && push.hasClearedAt);
+  if (!removesHistory || !push.threadId) return;
+  const threadKey = push.threadId;
   if (runtime.speculativeThreadKeys.has(threadKey)) evictMemThreadMessages(runtime, threadKey);
   if (runtime.inFlightLocalTranscriptReads.has(threadKey)) {
     runtime.threadMessagesLiveVersion.set(
@@ -590,18 +581,11 @@ export async function hydrateFromLocalCache(
 
 export function applyRemotePushToLocalCache(
   runtime: BrowserRuntimeContext,
-  deviceId: string,
-  channel: string,
-  payload: unknown,
+  push: DecodedRemotePush,
   aggregatorChanged: boolean,
 ): void {
-  if (!payload || typeof payload !== 'object') return;
-  const p = payload as Record<string, unknown>;
-  const sessionId = typeof p.sessionId === 'string' ? p.sessionId : null;
-  const threadKey = sessionId ? makeThreadKey(deviceId, sessionId) : null;
-
-  if (channel === 'local-db:sessions:patched' && threadKey && p.patch && typeof p.patch === 'object') {
-    const patch = p.patch as Record<string, unknown>;
+  if (push.kind === 'session-patched' && push.threadId && push.patch) {
+    const { threadId: threadKey, patch } = push;
     runtime.recordSessionModelFields(threadKey, patch, { fromHost: true });
     const existing = runtime.threadMessagesMemCache.get(threadKey);
     if (existing?.session && typeof existing.session === 'object') {
@@ -622,32 +606,21 @@ export function applyRemotePushToLocalCache(
         }
       }
     }
-  }
-
-  if (channel === 'maker:orca:worker-changed') {
-    const leadSessionId =
-      typeof p.leadSessionId === 'string' && p.leadSessionId.trim()
-        ? p.leadSessionId.trim()
-        : sessionId;
-    if (leadSessionId) {
-      runtime.emit({
-        type: 'orca-workers-changed',
-        data: {
-          executorId: deviceId,
-          leadSessionId,
-          leadThreadId: makeThreadKey(deviceId, leadSessionId),
-        },
-      });
-    }
+  } else if (push.kind === 'orca-worker-changed') {
+    runtime.emit({
+      type: 'orca-workers-changed',
+      data: {
+        executorId: push.deviceId,
+        leadSessionId: push.leadSessionId,
+        leadThreadId: push.leadThreadId,
+      },
+    });
     return;
-  }
-
-  if (channel === 'maker:schedule:event') {
-    if (!shouldRefreshSchedulesForEvent(p)) return;
-    const scheduleId = typeof p.scheduleId === 'string' ? p.scheduleId : undefined;
+  } else if (push.kind === 'schedule-event') {
+    if (!shouldRefreshSchedulesForEvent(push.payload)) return;
     runtime.emit({
       type: 'schedules-changed',
-      data: { reason: `push:${typeof p.type === 'string' ? p.type : 'event'}`, executorId: deviceId, scheduleId },
+      data: { reason: `push:${push.eventType}`, executorId: push.deviceId, scheduleId: push.scheduleId },
     });
     return;
   }
@@ -655,250 +628,217 @@ export function applyRemotePushToLocalCache(
   const scope = runtime.activeScope;
   if (!scope) return;
 
-  if (
-    threadKey &&
-    runtime.activeThreadOps.has(threadKey) &&
-    (channel === 'local-db:messages:created' ||
-      channel === 'local-db:messages:deleted' ||
-      channel === 'local-db:sessions:activity' ||
-      channel === HISTORY_WORK_PATCH_CHANNEL ||
-      channel === HISTORY_VIEW_CHANGED_CHANNEL ||
-      channel === 'maker:interaction-request' ||
-      channel === 'maker:interaction-dismissed')
-  ) {
+  if (bumpsThreadLiveVersion(push) && runtime.activeThreadOps.has(push.threadId)) {
     runtime.threadMessagesLiveVersion.set(
-      threadKey,
-      (runtime.threadMessagesLiveVersion.get(threadKey) ?? 0) + 1,
+      push.threadId,
+      (runtime.threadMessagesLiveVersion.get(push.threadId) ?? 0) + 1,
     );
   }
 
-  if (channel === HISTORY_WORK_PATCH_CHANNEL && threadKey && isHistoryWorkPatch(payload)) {
-    const inFlightPatches = runtime.inFlightHistoryWorkPatches.get(threadKey);
-    if (inFlightPatches) {
-      inFlightPatches.push(payload);
-      if (inFlightPatches.length > 32) {
-        inFlightPatches.splice(0, inFlightPatches.length - 32);
-      }
-      return;
-    }
-    const existing = runtime.threadMessagesMemCache.get(threadKey);
-    if (existing) {
-      const prevList = unwrapMessages(existing.messages);
-      const applied = applyHistoryWorkPatchToMessages(prevList, payload);
-      if (applied.matched) {
-        const updated = boundThreadMessagesResponse(
-          {
-            ...existing,
-            messages: applied.messages,
-          },
-          DEFAULT_MAX_MESSAGES_PER_THREAD,
-        );
-        runtime.setMemThreadMessages(threadKey, updated);
-        runtime.persistThreadMessagesIfChanged(scope, runtime.scopeGeneration, threadKey, updated);
-      }
-    }
-    return;
-  }
-
-  if (channel === 'local-db:messages:deleted' && threadKey) {
-    runtime.clearWorkDetailsCacheForThread(threadKey);
-    if (runtime.activeThreadOps.has(threadKey) || runtime.threadMessagesMemCache.has(threadKey)) {
-      runtime.threadHistoryGeneration.set(
-        threadKey,
-        (runtime.threadHistoryGeneration.get(threadKey) ?? 0) + 1,
-      );
-    }
-    void runtime.localCache.clearThreadHistoryPages(scope, threadKey);
-    const deletedIds = extractDeletedMessageIds(p);
-    if (deletedIds.size > 0) {
-      const pruneTracked = (map: Map<string, OlderAnchorRevalidationEntry> | undefined) => {
-        if (!map) return;
-        for (const [anchorId, entry] of map.entries()) {
-          if (entry.cachedMessages.some((m) => m.role === HISTORY_WORK_ROLE)) {
-            map.delete(anchorId);
-            continue;
-          }
-          const nextMsgs = removeDeletedMessages(entry.cachedMessages, deletedIds);
-          if (nextMsgs !== entry.cachedMessages) {
-            map.set(anchorId, { ...entry, cachedMessages: nextMsgs });
-          }
+  switch (push.kind) {
+    case 'history-work-patch': {
+      const threadKey = push.threadId;
+      const inFlightPatches = runtime.inFlightHistoryWorkPatches.get(threadKey);
+      if (inFlightPatches) {
+        inFlightPatches.push(push.patch);
+        if (inFlightPatches.length > 32) {
+          inFlightPatches.splice(0, inFlightPatches.length - 32);
         }
-      };
-      pruneTracked(runtime.validatedOlderAnchors.get(threadKey));
-      pruneTracked(runtime.pendingOfflineRevalidations.get(threadKey));
-    } else {
-      runtime.validatedOlderAnchors.delete(threadKey);
-      runtime.pendingOfflineRevalidations.delete(threadKey);
-    }
-    const inFlightBuf = runtime.inFlightPushedMessages.get(threadKey);
-    if (inFlightBuf && deletedIds.size > 0) {
-      const filteredBuf = removeDeletedMessages(inFlightBuf, deletedIds);
-      if (filteredBuf !== inFlightBuf) {
-        inFlightBuf.splice(0, inFlightBuf.length, ...filteredBuf);
+        return;
       }
-    }
-    const existing = runtime.threadMessagesMemCache.get(threadKey);
-    if (existing) {
-      if (deletedIds.size > 0) {
-        const prevList = unwrapMessages(existing.messages);
-        const nextList = removeDeletedMessages(prevList, deletedIds);
-        if (nextList !== prevList) {
+      const existing = runtime.threadMessagesMemCache.get(threadKey);
+      if (existing) {
+        const applied = applyHistoryWorkPatchToMessages(unwrapMessages(existing.messages), push.patch);
+        if (applied.matched) {
           const updated = boundThreadMessagesResponse(
-            { ...existing, messages: nextList },
+            { ...existing, messages: applied.messages },
             DEFAULT_MAX_MESSAGES_PER_THREAD,
           );
           runtime.setMemThreadMessages(threadKey, updated);
           runtime.persistThreadMessagesIfChanged(scope, runtime.scopeGeneration, threadKey, updated);
         }
-      } else {
-        runtime.threadMessagesMemCache.delete(threadKey);
-        runtime.lastPersistedThreadMessagesFp.delete(threadKey);
       }
-    }
-  }
-
-  if (channel === 'local-db:sessions:patched' && threadKey && p.patch && typeof p.patch === 'object') {
-    const patch = p.patch as Record<string, unknown>;
-    if (patch.status === 'deleted') {
-      runtime.purgeDeletedThreadCache(threadKey, scope);
       return;
     }
-    if ('clearedAt' in patch) {
-      const nextClearedAt = parseMessageTimestamp(patch.clearedAt);
-      const existing = runtime.threadMessagesMemCache.get(threadKey);
-      const prevClearedAt = extractSessionClearedAt(existing?.session);
-      if (!existing || nextClearedAt !== prevClearedAt) {
-        if (runtime.activeThreadOps.has(threadKey) || existing) {
-          runtime.threadHistoryGeneration.set(
-            threadKey,
-            (runtime.threadHistoryGeneration.get(threadKey) ?? 0) + 1,
-          );
-        }
+    case 'messages-deleted': {
+      const { threadId: threadKey, deletedIds } = push;
+      runtime.clearWorkDetailsCacheForThread(threadKey);
+      if (runtime.activeThreadOps.has(threadKey) || runtime.threadMessagesMemCache.has(threadKey)) {
+        runtime.threadHistoryGeneration.set(
+          threadKey,
+          (runtime.threadHistoryGeneration.get(threadKey) ?? 0) + 1,
+        );
+      }
+      void runtime.localCache.clearThreadHistoryPages(scope, threadKey);
+      if (deletedIds.size > 0) {
+        const pruneTracked = (map: Map<string, OlderAnchorRevalidationEntry> | undefined) => {
+          if (!map) return;
+          for (const [anchorId, entry] of map.entries()) {
+            if (entry.cachedMessages.some((m) => m.role === HISTORY_WORK_ROLE)) {
+              map.delete(anchorId);
+              continue;
+            }
+            const nextMsgs = removeDeletedMessages(entry.cachedMessages, deletedIds);
+            if (nextMsgs !== entry.cachedMessages) {
+              map.set(anchorId, { ...entry, cachedMessages: nextMsgs });
+            }
+          }
+        };
+        pruneTracked(runtime.validatedOlderAnchors.get(threadKey));
+        pruneTracked(runtime.pendingOfflineRevalidations.get(threadKey));
+      } else {
         runtime.validatedOlderAnchors.delete(threadKey);
         runtime.pendingOfflineRevalidations.delete(threadKey);
-        void runtime.localCache.clearThreadHistoryPages(scope, threadKey);
-        if (existing) {
+      }
+      const inFlightBuf = runtime.inFlightPushedMessages.get(threadKey);
+      if (inFlightBuf && deletedIds.size > 0) {
+        const filteredBuf = removeDeletedMessages(inFlightBuf, deletedIds);
+        if (filteredBuf !== inFlightBuf) {
+          inFlightBuf.splice(0, inFlightBuf.length, ...filteredBuf);
+        }
+      }
+      const existing = runtime.threadMessagesMemCache.get(threadKey);
+      if (existing) {
+        if (deletedIds.size > 0) {
           const prevList = unwrapMessages(existing.messages);
-          const surviving =
-            nextClearedAt !== null
-              ? prevList.filter((m) => {
-                  const ts = parseMessageTimestamp(m.createdAt);
-                  return ts !== null && ts > nextClearedAt;
-                })
-              : prevList;
-          const nextSession = {
-            ...(existing.session ?? {}),
-            clearedAt: patch.clearedAt ?? null,
-          };
+          const nextList = removeDeletedMessages(prevList, deletedIds);
+          if (nextList !== prevList) {
+            const updated = boundThreadMessagesResponse(
+              { ...existing, messages: nextList },
+              DEFAULT_MAX_MESSAGES_PER_THREAD,
+            );
+            runtime.setMemThreadMessages(threadKey, updated);
+            runtime.persistThreadMessagesIfChanged(scope, runtime.scopeGeneration, threadKey, updated);
+          }
+        } else {
+          runtime.threadMessagesMemCache.delete(threadKey);
+          runtime.lastPersistedThreadMessagesFp.delete(threadKey);
+        }
+      }
+      break;
+    }
+    case 'session-patched': {
+      if (!push.threadId || !push.patch) break;
+      const { threadId: threadKey, patch } = push;
+      if (push.status === 'deleted') {
+        runtime.purgeDeletedThreadCache(threadKey, scope);
+        return;
+      }
+      if (push.hasClearedAt) {
+        const nextClearedAt = push.clearedAt;
+        const existing = runtime.threadMessagesMemCache.get(threadKey);
+        const prevClearedAt = extractSessionClearedAt(existing?.session);
+        if (!existing || nextClearedAt !== prevClearedAt) {
+          if (runtime.activeThreadOps.has(threadKey) || existing) {
+            runtime.threadHistoryGeneration.set(
+              threadKey,
+              (runtime.threadHistoryGeneration.get(threadKey) ?? 0) + 1,
+            );
+          }
+          runtime.validatedOlderAnchors.delete(threadKey);
+          runtime.pendingOfflineRevalidations.delete(threadKey);
+          void runtime.localCache.clearThreadHistoryPages(scope, threadKey);
+          if (existing) {
+            const prevList = unwrapMessages(existing.messages);
+            const surviving =
+              nextClearedAt !== null
+                ? prevList.filter((m) => {
+                    const ts = parseMessageTimestamp(m.createdAt);
+                    return ts !== null && ts > nextClearedAt;
+                  })
+                : prevList;
+            const updated = boundThreadMessagesResponse(
+              {
+                ...existing,
+                session: { ...(existing.session ?? {}), clearedAt: patch.clearedAt ?? null },
+                messages: surviving,
+                hasMoreOlder: false,
+              },
+              DEFAULT_MAX_MESSAGES_PER_THREAD,
+            );
+            runtime.setMemThreadMessages(threadKey, updated);
+            runtime.persistThreadMessagesIfChanged(scope, runtime.scopeGeneration, threadKey, updated);
+          }
+        }
+      }
+      break;
+    }
+    case 'message-created': {
+      const { threadId: threadKey, message: msg } = push;
+      const inFlightBuf = runtime.inFlightPushedMessages.get(threadKey);
+      if (inFlightBuf) {
+        const dupInBuf = inFlightBuf.some(
+          (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
+        );
+        const closedBuf = replaceWithSettledRow(inFlightBuf, msg);
+        if (closedBuf) {
+          inFlightBuf.splice(0, inFlightBuf.length, ...closedBuf);
+        } else if (!dupInBuf) {
+          inFlightBuf.push(msg);
+          if (inFlightBuf.length > DEFAULT_MAX_MESSAGES_PER_THREAD) {
+            inFlightBuf.splice(0, inFlightBuf.length - DEFAULT_MAX_MESSAGES_PER_THREAD);
+          }
+        }
+      }
+      const existing = runtime.threadMessagesMemCache.get(threadKey);
+      if (existing) {
+        const prevList = unwrapMessages(existing.messages);
+        const dup =
+          prevList.some(
+            (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
+          ) || isMessageCoveredByHistoryWork(msg, prevList);
+        const closed = replaceWithSettledRow(prevList, msg);
+        if (closed) {
+          const updated = { ...existing, messages: closed };
+          runtime.setMemThreadMessages(threadKey, updated);
+          runtime.persistThreadMessagesIfChanged(scope, runtime.scopeGeneration, threadKey, updated);
+        } else if (!dup) {
+          const prevOldestId = prevList[0]?.id?.trim() || null;
+          const sorted = unwrapMessages([...prevList, msg]);
           const updated = boundThreadMessagesResponse(
-            {
-              ...existing,
-              session: nextSession,
-              messages: surviving,
-              hasMoreOlder: false,
-            },
+            { ...existing, messages: sorted },
             DEFAULT_MAX_MESSAGES_PER_THREAD,
           );
+          const boundedList = unwrapMessages(updated.messages);
+          if (sorted.length > boundedList.length) {
+            const anchorId = boundedList[0]?.id?.trim();
+            const overflow = sorted.slice(0, sorted.length - boundedList.length);
+            const incomingWasDropped = overflow.some(
+              (m) => (msg.id && m.id === msg.id) || (msg.clientId && m.clientId === msg.clientId),
+            );
+            if (incomingWasDropped || !anchorId || anchorId === prevOldestId) {
+              runtime.validatedOlderAnchors.delete(threadKey);
+              runtime.pendingOfflineRevalidations.delete(threadKey);
+              void runtime.localCache.clearThreadHistoryPages(scope, threadKey);
+            } else if (overflow.length > 0) {
+              void runtime.localCache.putOlderThreadHistoryPage(scope, threadKey, {
+                anchorId,
+                messages: overflow,
+                reachedStart: existing.hasMoreOlder === false,
+                clearedAt: extractSessionClearedAt(existing.session),
+              });
+            }
+          }
           runtime.setMemThreadMessages(threadKey, updated);
           runtime.persistThreadMessagesIfChanged(scope, runtime.scopeGeneration, threadKey, updated);
         }
       }
+      break;
     }
-  }
-
-  if (channel === 'local-db:messages:created' && threadKey && p.message && typeof p.message === 'object') {
-    const msg = p.message as RawMessage;
-    const inFlightBuf = runtime.inFlightPushedMessages.get(threadKey);
-    if (inFlightBuf) {
-      const dupInBuf = inFlightBuf.some(
-        (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
-      );
-      const closedBuf = replaceWithSettledRow(inFlightBuf, msg);
-      if (closedBuf) {
-        inFlightBuf.splice(0, inFlightBuf.length, ...closedBuf);
-      } else if (!dupInBuf) {
-        inFlightBuf.push(msg);
-        if (inFlightBuf.length > DEFAULT_MAX_MESSAGES_PER_THREAD) {
-          inFlightBuf.splice(0, inFlightBuf.length - DEFAULT_MAX_MESSAGES_PER_THREAD);
-        }
-      }
-    }
-
-    const existing = runtime.threadMessagesMemCache.get(threadKey);
-    if (existing) {
-      const prevList = unwrapMessages(existing.messages);
-      const dup =
-        prevList.some(
-          (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
-        ) || isMessageCoveredByHistoryWork(msg, prevList);
-      const closed = replaceWithSettledRow(prevList, msg);
-      if (closed) {
-        const updated = { ...existing, messages: closed };
-        runtime.setMemThreadMessages(threadKey, updated);
-        runtime.persistThreadMessagesIfChanged(scope, runtime.scopeGeneration, threadKey, updated);
-      } else if (!dup) {
-        const prevOldestId = prevList[0]?.id?.trim() || null;
-        const sorted = unwrapMessages([...prevList, msg]);
-        const updated = boundThreadMessagesResponse(
-          {
-            ...existing,
-            messages: sorted,
-          },
-          DEFAULT_MAX_MESSAGES_PER_THREAD,
-        );
-        const boundedList = unwrapMessages(updated.messages);
-        if (sorted.length > boundedList.length) {
-          const anchorId = boundedList[0]?.id?.trim();
-          const overflow = sorted.slice(0, sorted.length - boundedList.length);
-          const incomingWasDropped = overflow.some(
-            (m) => (msg.id && m.id === msg.id) || (msg.clientId && m.clientId === msg.clientId),
-          );
-          if (incomingWasDropped || !anchorId || anchorId === prevOldestId) {
-            runtime.validatedOlderAnchors.delete(threadKey);
-            runtime.pendingOfflineRevalidations.delete(threadKey);
-            void runtime.localCache.clearThreadHistoryPages(scope, threadKey);
-          } else if (overflow.length > 0) {
-            void runtime.localCache.putOlderThreadHistoryPage(scope, threadKey, {
-              anchorId,
-              messages: overflow,
-              reachedStart: existing.hasMoreOlder === false,
-              clearedAt: extractSessionClearedAt(existing.session),
-            });
-          }
-        }
-        runtime.setMemThreadMessages(threadKey, updated);
-        runtime.persistThreadMessagesIfChanged(scope, runtime.scopeGeneration, threadKey, updated);
-      }
-    }
-  }
-
-  if (channel === 'usage:message-turn-cost') {
-    const parsed = buildTurnCostAgentMetaPatch(payload);
-    if (parsed) {
-      const costThreadKey = makeThreadKey(deviceId, parsed.sessionId);
+    case 'message-turn-cost': {
+      const { threadId: costThreadKey, clientId, patch } = push;
       const inFlightPatches = runtime.inFlightTurnCostPatches.get(costThreadKey);
       if (inFlightPatches) {
-        const prev = inFlightPatches.get(parsed.clientId);
-        inFlightPatches.set(parsed.clientId, { ...(prev ?? {}), ...parsed.patch });
+        inFlightPatches.set(clientId, { ...(inFlightPatches.get(clientId) ?? {}), ...patch });
       }
       const inFlightBuf = runtime.inFlightPushedMessages.get(costThreadKey);
       if (inFlightBuf) {
-        const patchedBuf = applyTurnCostPatchToMessages(
-          inFlightBuf,
-          parsed.clientId,
-          parsed.patch,
-        );
-        if (patchedBuf) {
-          inFlightBuf.splice(0, inFlightBuf.length, ...patchedBuf);
-        }
+        const patchedBuf = applyTurnCostPatchToMessages(inFlightBuf, clientId, patch);
+        if (patchedBuf) inFlightBuf.splice(0, inFlightBuf.length, ...patchedBuf);
       }
       const existing = runtime.threadMessagesMemCache.get(costThreadKey);
       if (existing) {
-        const patchedList = applyTurnCostPatchToMessages(
-          unwrapMessages(existing.messages),
-          parsed.clientId,
-          parsed.patch,
-        );
+        const patchedList = applyTurnCostPatchToMessages(unwrapMessages(existing.messages), clientId, patch);
         if (patchedList) {
           const updated = boundThreadMessagesResponse(
             { ...existing, messages: patchedList },
@@ -908,7 +848,10 @@ export function applyRemotePushToLocalCache(
           runtime.persistThreadMessagesIfChanged(scope, runtime.scopeGeneration, costThreadKey, updated);
         }
       }
+      break;
     }
+    default:
+      break;
   }
 
   if (aggregatorChanged && runtime.cachedRunners.length > 0 && runtime.hydratedStatuses.has('active')) {

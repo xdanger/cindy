@@ -1,4 +1,5 @@
 import { api } from './api';
+import { readRemotePush } from './net/remoteEvents';
 import type { AuthState, RunnerDevice } from './types';
 import {
   ProviderUsageStore,
@@ -22,8 +23,8 @@ function usageConnector(withOverview: boolean): ProviderUsageConnector {
     });
     const offEvents = api.subscribeEvents((event) => {
       if (event.type === 'remote-push') {
-        const push = event.data as { deviceId?: unknown; channel?: unknown };
-        if (typeof push.deviceId === 'string' && typeof push.channel === 'string' && isUsagePushChannel(push.channel)) {
+        const push = readRemotePush(event.data);
+        if (push && isUsagePushChannel(push.channel)) {
           created.notifyChanged(push.deviceId);
         }
       } else if (event.type === 'auth') {

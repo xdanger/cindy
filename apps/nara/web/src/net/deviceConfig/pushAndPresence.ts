@@ -1,5 +1,5 @@
-import { MODEL_FAVORITES_CHANGED, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { isPluginEngineProviderId } from '../../modelPickerPure';
+import type { DecodedRemotePush } from '../remoteEvents';
 import {
   loadPrimaryMeta,
   refreshAgents,
@@ -29,10 +29,8 @@ import {
   scheduleRemotePluginFollowUpRefresh,
 } from './timers';
 import {
-  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
-  PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS,
-  PROVIDER_GROUP_CHANGED_CHANNEL,
+  type ConfigDomain,
   type DeviceConfigContext,
   type InternalDeviceState,
 } from './types';
@@ -186,16 +184,9 @@ function handleControlledPluginEnginesPush(
   state: InternalDeviceState | undefined,
   isTrackedSource: boolean,
   isActiveSource: boolean,
-  payload: unknown,
+  relayedSourceId: string | undefined,
 ): void {
   if (!isTrackedSource || !state || state.remoteCatalogsUnsupported) return;
-  const relayedSourceId =
-    payload &&
-    typeof payload === 'object' &&
-    typeof (payload as { sourceDeviceId?: unknown }).sourceDeviceId === 'string' &&
-    (payload as { sourceDeviceId: string }).sourceDeviceId.trim().length > 0
-      ? (payload as { sourceDeviceId: string }).sourceDeviceId.trim()
-      : undefined;
   if (state.remoteLoading) {
     if (relayedSourceId) {
       const nextGen = bumpRemoteSourcePluginInvalidationGen(state, relayedSourceId);
@@ -263,15 +254,10 @@ function handleSubscriptionAccountsPush(
   state: InternalDeviceState | undefined,
   isTrackedSource: boolean,
   isActiveSource: boolean,
-  payload: unknown,
+  change: string | undefined,
+  providerId: string,
 ): void {
-  const obj =
-    payload && typeof payload === 'object' && !Array.isArray(payload)
-      ? (payload as Record<string, unknown>)
-      : null;
-  const change = typeof obj?.change === 'string' ? obj.change : undefined;
   if (change === 'usage' || change === 'load') return;
-  const providerId = typeof obj?.providerId === 'string' ? obj.providerId : '';
   const affectsPlugins = !providerId || isPluginEngineProviderId(providerId);
   const affectsProviders = !providerId || !isPluginEngineProviderId(providerId);
   if (affectsPlugins) {
@@ -296,135 +282,98 @@ function handleSubscriptionAccountsPush(
   }
 }
 
-export function handleRemotePush(
-  ctx: DeviceConfigContext,
-  sourceDeviceId: string,
-  channel: string,
-  payload: unknown,
-): void {
+function resolvePushSource(ctx: DeviceConfigContext, sourceDeviceId: string) {
   const state = ctx.devices.get(sourceDeviceId);
   const isTrackedSource = Boolean(state?.tracked);
-  const isActiveSource = isTrackedSource && isDeviceActive(ctx, sourceDeviceId);
+  return { state, isTrackedSource, isActiveSource: isTrackedSource && isDeviceActive(ctx, sourceDeviceId) };
+}
 
-  if (channel === 'maker:agents:changed') {
-    if (isActiveSource) void refreshAgents(ctx, sourceDeviceId, 'trailing');
-    else if (isTrackedSource && state) markStale(ctx, state, 'agents');
-    return;
-  }
+function syncPushDomain(
+  ctx: DeviceConfigContext,
+  sourceDeviceId: string,
+  domain: ConfigDomain,
+  refresh: () => Promise<unknown>,
+): void {
+  const { state, isTrackedSource, isActiveSource } = resolvePushSource(ctx, sourceDeviceId);
+  if (isActiveSource) void refresh();
+  else if (isTrackedSource && state) markStale(ctx, state, domain);
+}
 
-  if (channel === 'maker:provider:changed' || channel === PROVIDER_GROUP_CHANGED_CHANNEL) {
-    if (isActiveSource) void refreshProviders(ctx, sourceDeviceId, 'trailing');
-    else if (isTrackedSource && state) markStale(ctx, state, 'providers');
-    invalidateRemoteProviderConsumers(ctx, sourceDeviceId);
-    return;
-  }
-
-  if (channel === PLUGIN_ENGINES_CHANGED_CHANNEL) {
-    if (isActiveSource) {
-      void refreshPlugins(ctx, sourceDeviceId, 'trailing');
-    } else if (isTrackedSource && state) {
-      markStale(ctx, state, 'plugins');
+export function handleRemotePush(ctx: DeviceConfigContext, push: DecodedRemotePush): void {
+  const sourceDeviceId = push.deviceId;
+  switch (push.kind) {
+    case 'agents-changed':
+      syncPushDomain(ctx, sourceDeviceId, 'agents', () => refreshAgents(ctx, sourceDeviceId, 'trailing'));
+      return;
+    case 'providers-changed':
+      syncPushDomain(ctx, sourceDeviceId, 'providers', () => refreshProviders(ctx, sourceDeviceId, 'trailing'));
+      invalidateRemoteProviderConsumers(ctx, sourceDeviceId);
+      return;
+    case 'plugin-engines-changed':
+      syncPushDomain(ctx, sourceDeviceId, 'plugins', () => refreshPlugins(ctx, sourceDeviceId, 'trailing'));
+      invalidateRemotePluginConsumers(ctx, sourceDeviceId, { followUp: 'none' });
+      return;
+    case 'controlled-plugin-engines-changed': {
+      const { state, isTrackedSource, isActiveSource } = resolvePushSource(ctx, sourceDeviceId);
+      handleControlledPluginEnginesPush(ctx, sourceDeviceId, state, isTrackedSource, isActiveSource, push.sourceDeviceId);
+      return;
     }
-    invalidateRemotePluginConsumers(ctx, sourceDeviceId, { followUp: 'none' });
-    return;
-  }
-
-  if (channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL) {
-    handleControlledPluginEnginesPush(
-      ctx,
-      sourceDeviceId,
-      state,
-      isTrackedSource,
-      isActiveSource,
-      payload,
-    );
-    return;
-  }
-
-  if (channel === MODEL_FAVORITES_CHANGED) {
-    if (isActiveSource) void refreshFavorites(ctx, sourceDeviceId, 'trailing');
-    else if (isTrackedSource && state) markStale(ctx, state, 'favorites');
-    return;
-  }
-
-  if (channel === 'maker:model-catalog:changed') {
-    if (isActiveSource) void refreshRemoteCatalogs(ctx, sourceDeviceId, { mode: 'trailing' });
-    else if (isTrackedSource && state) markStale(ctx, state, 'remoteCatalogs');
-    return;
-  }
-
-  if (channel === REMOTE_RESOURCE_CHANGED_CHANNEL) {
-    const collectionId =
-      payload && typeof payload === 'object'
-        ? (payload as { collectionId?: unknown }).collectionId
-        : undefined;
-    if (collectionId === 'plugins') {
-      if (isActiveSource) {
-        void refreshPlugins(ctx, sourceDeviceId, 'trailing', { followUpIfChanged: true });
-      } else if (isTrackedSource && state) {
-        markStale(ctx, state, 'plugins');
-      }
+    case 'model-favorites-changed':
+      syncPushDomain(ctx, sourceDeviceId, 'favorites', () => refreshFavorites(ctx, sourceDeviceId, 'trailing'));
+      return;
+    case 'model-catalog-changed':
+      syncPushDomain(ctx, sourceDeviceId, 'remoteCatalogs', () =>
+        refreshRemoteCatalogs(ctx, sourceDeviceId, { mode: 'trailing' }),
+      );
+      return;
+    case 'remote-resources-changed':
+      if (push.collectionId !== 'plugins') return;
+      syncPushDomain(ctx, sourceDeviceId, 'plugins', () =>
+        refreshPlugins(ctx, sourceDeviceId, 'trailing', { followUpIfChanged: true }),
+      );
       invalidateRemotePluginConsumers(ctx, sourceDeviceId, { followUp: 'if-changed' });
+      return;
+    case 'subscription-accounts-changed': {
+      const { state, isTrackedSource, isActiveSource } = resolvePushSource(ctx, sourceDeviceId);
+      handleSubscriptionAccountsPush(ctx, sourceDeviceId, state, isTrackedSource, isActiveSource, push.change, push.providerId);
+      return;
     }
-    return;
-  }
-
-  if (channel === 'subscription-accounts:changed') {
-    handleSubscriptionAccountsPush(
-      ctx,
-      sourceDeviceId,
-      state,
-      isTrackedSource,
-      isActiveSource,
-      payload,
-    );
-    return;
-  }
-
-  if (channel === 'maker:new-maker-draft:changed') {
-    const draft = parseNewMakerDraft(payload);
-    if (isTrackedSource && state && draft) {
-      const startGen = ctx.deps.getScopeGeneration();
-      state.meta = { ...state.meta, newMakerDraft: draft };
-      persistIfValid(ctx, state, startGen);
-      emitDeviceChange(ctx, sourceDeviceId, ['newMakerDraft']);
+    case 'new-maker-draft-changed': {
+      const { state, isTrackedSource } = resolvePushSource(ctx, sourceDeviceId);
+      const draft = isTrackedSource && state ? parseNewMakerDraft(push.payload) : null;
+      if (state && draft) {
+        const startGen = ctx.deps.getScopeGeneration();
+        state.meta = { ...state.meta, newMakerDraft: draft };
+        persistIfValid(ctx, state, startGen);
+        emitDeviceChange(ctx, sourceDeviceId, ['newMakerDraft']);
+      }
+      return;
     }
-    return;
-  }
-
-  if (channel === 'sidebar-settings:project-order-changed') {
-    const order = parseProjectOrder(payload);
-    if (isTrackedSource && state && order) {
-      const startGen = ctx.deps.getScopeGeneration();
-      markStale(ctx, state, 'projectOrder');
-      state.meta = { ...state.meta, projectOrder: order };
-      persistIfValid(ctx, state, startGen);
-      emitDeviceChange(ctx, sourceDeviceId, ['projectOrder']);
+    case 'project-order-changed': {
+      const { state, isTrackedSource } = resolvePushSource(ctx, sourceDeviceId);
+      const order = isTrackedSource && state ? parseProjectOrder(push.payload) : null;
+      if (state && order) {
+        const startGen = ctx.deps.getScopeGeneration();
+        markStale(ctx, state, 'projectOrder');
+        state.meta = { ...state.meta, projectOrder: order };
+        persistIfValid(ctx, state, startGen);
+        emitDeviceChange(ctx, sourceDeviceId, ['projectOrder']);
+      }
+      return;
     }
-    return;
-  }
-
-  if (
-    channel === 'local-db:project-aliases:changed' ||
-    channel === 'sidebar-settings:project-aliases-changed'
-  ) {
-    if (isTrackedSource && state) {
-      markStale(ctx, state, 'projectAliases');
+    case 'project-aliases-changed': {
+      const { state, isTrackedSource, isActiveSource } = resolvePushSource(ctx, sourceDeviceId);
+      if (isTrackedSource && state) markStale(ctx, state, 'projectAliases');
+      if (isActiveSource) void refreshProjectAliases(ctx, sourceDeviceId, 'trailing').catch(() => undefined);
+      return;
     }
-    if (isActiveSource) {
-      void refreshProjectAliases(ctx, sourceDeviceId, 'trailing').catch(() => undefined);
-    }
-    return;
-  }
-
-  if (
-    channel === 'local-db:sessions:created' ||
-    channel === 'local-db:recent-workdirs:changed'
-  ) {
-    if (isActiveSource) {
-      void refreshWorkdirs(ctx, sourceDeviceId, 'trailing').catch(() => undefined);
-    } else if (isTrackedSource && state) {
-      markStale(ctx, state, 'workdirs');
-    }
+    case 'session-created':
+    case 'recent-workdirs-changed':
+      syncPushDomain(ctx, sourceDeviceId, 'workdirs', () =>
+        refreshWorkdirs(ctx, sourceDeviceId, 'trailing').catch(() => undefined),
+      );
+      return;
+    default:
+      return;
   }
 }

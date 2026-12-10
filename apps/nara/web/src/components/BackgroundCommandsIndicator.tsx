@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { ChevronDown, Server, Square, SquareTerminal } from 'lucide-react';
 import { api } from '../api';
+import { readRemotePush } from '../net/remoteEvents';
 import {
   BACKGROUND_COMMAND_OUTPUT_POLL_MS,
   BackgroundCommandsSync,
@@ -179,12 +180,11 @@ export function useBackgroundCommands(
     });
     syncRef.current = sync;
     const unsubscribe = api.subscribeEvents((event) => {
-      if (event.type !== 'remote-push' || !event.data || typeof event.data !== 'object') return;
-      const push = event.data as { deviceId?: unknown; channel?: unknown; payload?: unknown };
-      if (push.channel !== 'maker:event' || push.deviceId !== executorId) return;
-      const payload = push.payload as { sessionId?: unknown; event?: { type?: unknown } } | null;
-      if (!payload || `${executorId}::${String(payload.sessionId)}` !== threadId) return;
-      if (payload.event?.type === 'agent_task_update') sync.notifyChanged();
+      if (event.type !== 'remote-push') return;
+      const push = readRemotePush(event.data);
+      if (push?.kind === 'maker-event' && push.threadId === threadId && push.event.type === 'agent_task_update') {
+        sync.notifyChanged();
+      }
     });
     return () => {
       unsubscribe();

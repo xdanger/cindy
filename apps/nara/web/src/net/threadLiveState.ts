@@ -6,7 +6,6 @@
  * so any window opening a thread mid-turn immediately sees identical streaming text,
  * thinking blocks, tool calls, pending approvals, and queued input projection.
  */
-import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
 import {
   EMPTY_STREAMING,
   applyStreamingText,
@@ -16,8 +15,8 @@ import {
   type StreamingState,
 } from '../streamingReconcile';
 import { unwrapMessages } from '../messageOrder';
-import { normalizeInputProjection } from '../inputProjection';
-import { makeThreadKey } from '../threadKey';
+import { asRecord } from '../record';
+import { resolveRemotePush, type DecodedRemotePush } from './remoteEvents';
 import {
   endsMakerTurn,
   isBackgroundMakerEvent,
@@ -28,9 +27,7 @@ import {
 } from '../modelRetry';
 import { applyLiveGenerationStatus, type LiveGeneration } from '../liveGeneration';
 import type {
-  InteractionRequest,
   PendingInteractionEntry,
-  RawMessage,
   ThreadInputProjection,
   ThreadMessagesResponse,
 } from '../types';
@@ -95,30 +92,11 @@ function streamingChanged(before: StreamingState, after: StreamingState): boolea
   return newBlock || before.text !== after.text || before.thinking !== after.thinking;
 }
 
-function extractSessionId(payload: Record<string, unknown>): string | null {
-  const candidates = [
-    payload.sessionId,
-    payload.id,
-    (payload.session as { id?: unknown } | undefined)?.id,
-    (payload.message as { sessionId?: unknown } | undefined)?.sessionId,
-    (payload.request as { sessionId?: unknown } | undefined)?.sessionId,
-  ];
-  for (const c of candidates) {
-    if (typeof c === 'string' && c.trim()) return c.trim();
-  }
-  return null;
-}
-
 const MAX_TRACKED_THREADS = 80;
 
 export class ThreadLiveStateStore {
   private readonly entries = new Map<string, ThreadLiveSnapshot>();
   private readonly eventSeqs = new Map<string, number>();
-  private readonly normalizeProjectionFn: (raw: unknown) => ThreadInputProjection | null;
-
-  constructor(opts?: { normalizeProjection?: (raw: unknown) => ThreadInputProjection | null }) {
-    this.normalizeProjectionFn = opts?.normalizeProjection ?? normalizeInputProjection;
-  }
 
   getEventSeq(threadId: string): number {
     return this.eventSeqs.get(threadId) ?? 0;
@@ -334,25 +312,22 @@ export class ThreadLiveStateStore {
     return true;
   }
 
+  applyRemotePush(push: DecodedRemotePush): ThreadLiveSnapshot | null;
+  applyRemotePush(deviceId: string, channel: string, rawPayload: unknown): ThreadLiveSnapshot | null;
   applyRemotePush(
-    deviceId: string,
-    channel: string,
-    rawPayload: unknown,
+    pushOrDeviceId: DecodedRemotePush | string,
+    channel?: string,
+    rawPayload?: unknown,
   ): ThreadLiveSnapshot | null {
-    if (!rawPayload || typeof rawPayload !== 'object') return null;
-    const payload = rawPayload as Record<string, unknown>;
-    const sessionId = extractSessionId(payload);
-    const threadId = sessionId ? makeThreadKey(deviceId, sessionId) : null;
+    const push = resolveRemotePush(pushOrDeviceId, channel, rawPayload);
 
-    if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
-      const reqId = payload.requestId;
-      if (threadId) {
-        return this.markInteractionResolved(threadId, reqId);
+    if (push.kind === 'interaction-dismissed') {
+      if (push.threadId) {
+        return this.markInteractionResolved(push.threadId, push.requestId);
       }
-      // Fallback: find thread containing this requestId
       for (const entry of this.entries.values()) {
         const filtered = entry.pendingInteractions.filter(
-          (x) => (x.request?.requestId ?? x.requestId) !== reqId,
+          (x) => (x.request?.requestId ?? x.requestId) !== push.requestId,
         );
         if (filtered.length !== entry.pendingInteractions.length) {
           entry.pendingInteractions = filtered;
@@ -363,232 +338,203 @@ export class ThreadLiveStateStore {
       return null;
     }
 
-    if (!threadId) return null;
-
-    if (channel === 'maker:event' && payload.event && typeof payload.event === 'object') {
-      const ev = payload.event as { type?: string; turnScope?: unknown; data?: Record<string, unknown> };
-      if (ev.type === 'error' && !endsMakerTurn(ev)) {
-        if (isBackgroundMakerEvent(ev)) return null;
-        const progress = readErrorRetryProgress(ev.data);
-        const existing = this.entries.get(threadId);
-        if (!progress) {
-          if (ev.data?.willRetry !== true || !existing?.inTurn || !existing.modelRetry) return null;
-          existing.modelRetry = null;
-          existing.updatedAt = Date.now();
-          this.bumpEventSeq(threadId);
-          return cloneSnapshot(existing);
-        }
-        const running = this.getOrCreate(threadId);
-        if (!running.inTurn && running.inputProjection?.turnInProgress !== true && running.turnSettled) {
-          return null;
-        }
-        running.inTurn = true;
-        running.turnSettled = false;
-        running.modelRetry = progress;
-        running.updatedAt = Date.now();
-        this.bumpEventSeq(threadId);
-        return cloneSnapshot(running);
-      }
-      const entry = this.getOrCreate(threadId);
-      const streamingBefore = entry.streaming;
-      const retryRecovered =
-        Boolean(entry.modelRetry) &&
-        isModelRetryRecoveryOutput(ev) &&
-        ev.type !== 'text' &&
-        ev.type !== 'thinking';
-      if (retryRecovered) entry.modelRetry = null;
-      const persistId =
-        typeof payload.persistId === 'string' && payload.persistId.trim()
-          ? payload.persistId.trim()
-          : null;
-
-      if (ev.type === 'text' && typeof ev.data?.text === 'string') {
-        const chunk = ev.data.text;
-        const full = Boolean(ev.data.isFullText);
-        const final = ev.data.isFinal === true;
-        entry.streaming = applyStreamingText(entry.streaming, { chunk, full, final, persistId });
-        if (!isBackgroundMakerEvent(ev)) entry.inTurn = true;
-      } else if (
-        ev.type === 'thinking' &&
-        (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')
-      ) {
-        const chunk = String(ev.data.text ?? ev.data.thinking ?? '');
-        const full = Boolean(ev.data.isFullText) || ev.data.stage === 'final';
-        const rawBlockId = ev.data.blockId;
-        const blockId =
-          typeof rawBlockId === 'string' && rawBlockId.trim() ? rawBlockId.trim() : null;
-        entry.streaming = applyStreamingThinking(entry.streaming, { chunk, full, blockId });
-        if (!isBackgroundMakerEvent(ev)) entry.inTurn = true;
-      } else if (ev.type === 'tool_use') {
-        const name = String(ev.data?.name ?? ev.data?.toolName ?? 'tool');
-        const input = ev.data?.input ?? ev.data?.arguments ?? ev.data;
-        const acpKind = typeof ev.data?.acpKind === 'string' ? ev.data.acpKind : undefined;
-        const mcpToolName =
-          typeof ev.data?.mcpToolName === 'string' && ev.data.mcpToolName.trim() ? ev.data.mcpToolName.trim() : undefined;
-        const rawToolUseId = ev.data?.toolUseId ?? ev.data?.id ?? ev.data?.callId;
-        const toolUseId =
-          typeof rawToolUseId === 'string' && rawToolUseId.trim()
-            ? rawToolUseId.trim()
-            : undefined;
-        const detail = JSON.stringify(input ?? {}, null, 2);
-        const rawAgentMeta = (payload.event as { agentMeta?: unknown }).agentMeta;
-        const agentMeta =
-          rawAgentMeta && typeof rawAgentMeta === 'object' && !Array.isArray(rawAgentMeta)
-            ? (rawAgentMeta as Record<string, unknown>)
-            : null;
-        entry.streaming = applyStreamingToolUse(entry.streaming, {
-          tool: {
-            name,
-            input,
-            acpKind,
-            ...(mcpToolName ? { mcpToolName } : {}),
-            detail,
-            ...(toolUseId ? { toolUseId } : {}),
-            ...(agentMeta ? { agentMeta } : {}),
-          },
-        });
-        if (!isBackgroundMakerEvent(ev)) entry.inTurn = true;
-      } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
-        if (ev.data.isRunning) {
+    switch (push.kind) {
+      case 'maker-event': {
+        const { threadId, persistId, event: ev } = push;
+        if (ev.type === 'error' && !endsMakerTurn(ev)) {
           if (isBackgroundMakerEvent(ev)) return null;
-          entry.generation = applyLiveGenerationStatus(entry.inTurn ? (entry.generation ?? null) : null, ev.data);
-          entry.inTurn = true;
-        } else if (settlesMakerTurn(ev)) {
-          this.markSettled(entry);
-        } else if (!this.clearIdleBackgroundStream(entry, ev)) {
-          return null;
+          const progress = readErrorRetryProgress(ev.data);
+          const existing = this.entries.get(threadId);
+          if (!progress) {
+            if (ev.data?.willRetry !== true || !existing?.inTurn || !existing.modelRetry) return null;
+            existing.modelRetry = null;
+            existing.updatedAt = Date.now();
+            this.bumpEventSeq(threadId);
+            return cloneSnapshot(existing);
+          }
+          const running = this.getOrCreate(threadId);
+          if (!running.inTurn && running.inputProjection?.turnInProgress !== true && running.turnSettled) {
+            return null;
+          }
+          running.inTurn = true;
+          running.turnSettled = false;
+          running.modelRetry = progress;
+          running.updatedAt = Date.now();
+          this.bumpEventSeq(threadId);
+          return cloneSnapshot(running);
         }
-      } else if (endsMakerTurn(ev)) {
-        this.markSettled(entry);
-      } else if (ev.type === 'done' && this.clearIdleBackgroundStream(entry, ev)) {
-        entry.updatedAt = Date.now();
-      } else if (!retryRecovered) {
-        return null;
-      }
-      if (
-        entry.modelRetry &&
-        (ev.type === 'text' || ev.type === 'thinking') &&
-        isModelRetryRecoveryOutput(ev) &&
-        streamingChanged(streamingBefore, entry.streaming)
-      ) {
-        entry.modelRetry = null;
-      }
-      entry.updatedAt = Date.now();
-      this.bumpEventSeq(threadId);
-      return cloneSnapshot(entry);
-    }
-
-    if (channel === SESSION_SYNC_CHANNEL) {
-      const entry = this.getOrCreate(threadId);
-      if (payload.resyncRequired === true) entry.generation = null;
-      const ev =
-        payload.event && typeof payload.event === 'object'
-          ? (payload.event as { type?: string; data?: Record<string, unknown> })
-          : null;
-      const persistId =
-        typeof payload.persistId === 'string' && payload.persistId.trim()
-          ? payload.persistId.trim()
-          : null;
-      if (ev?.type === 'text' && typeof ev.data?.text === 'string') {
-        const before = entry.streaming;
-        entry.streaming = applyStreamingText(entry.streaming, {
-          chunk: ev.data.text,
-          full: true,
-          persistId,
-        });
-        const stillRunning = ev.data.isFinal !== true;
-        entry.inTurn = stillRunning;
-        const hadBaseline = Boolean(before.persistId) || before.text.length > 0;
-        const showsNewOutput =
-          hadBaseline &&
+        const entry = this.getOrCreate(threadId);
+        const streamingBefore = entry.streaming;
+        const retryRecovered =
+          Boolean(entry.modelRetry) &&
           isModelRetryRecoveryOutput(ev) &&
-          ((Boolean(before.persistId) && persistId !== null && persistId !== before.persistId) ||
-            entry.streaming.text !== before.text);
-        if (!stillRunning) {
-          entry.turnSettled = true;
-          entry.generation = null;
-        }
-        if (!stillRunning || showsNewOutput) entry.modelRetry = null;
-        if (!stillRunning && entry.inputProjection?.turnInProgress) {
-          entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
-        }
-      } else if (payload.resyncRequired === true) {
-        entry.streaming = cloneStreaming(EMPTY_STREAMING);
-      } else {
-        return null;
-      }
-      entry.updatedAt = Date.now();
-      this.bumpEventSeq(threadId);
-      return cloneSnapshot(entry);
-    }
+          ev.type !== 'text' &&
+          ev.type !== 'thinking';
+        if (retryRecovered) entry.modelRetry = null;
 
-    if (channel === 'maker:interaction-request' && payload.request) {
-      const entry = this.getOrCreate(threadId);
-      const req = payload.request as InteractionRequest;
-      const existing = entry.pendingInteractions.find(
-        (x) => (x.request?.requestId ?? x.requestId) === req.requestId,
-      );
-      if (existing) {
-        const prevRev = existing.request?.revision;
-        const nextRev = req.revision;
-        if (typeof prevRev === 'number' && typeof nextRev === 'number' && nextRev < prevRev) {
+        if (ev.type === 'text' && typeof ev.data?.text === 'string') {
+          entry.streaming = applyStreamingText(entry.streaming, {
+            chunk: ev.data.text,
+            full: Boolean(ev.data.isFullText),
+            final: ev.data.isFinal === true,
+            persistId,
+          });
+          if (!isBackgroundMakerEvent(ev)) entry.inTurn = true;
+        } else if (
+          ev.type === 'thinking' &&
+          (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')
+        ) {
+          const rawBlockId = ev.data.blockId;
+          entry.streaming = applyStreamingThinking(entry.streaming, {
+            chunk: String(ev.data.text ?? ev.data.thinking ?? ''),
+            full: Boolean(ev.data.isFullText) || ev.data.stage === 'final',
+            blockId: typeof rawBlockId === 'string' && rawBlockId.trim() ? rawBlockId.trim() : null,
+          });
+          if (!isBackgroundMakerEvent(ev)) entry.inTurn = true;
+        } else if (ev.type === 'tool_use') {
+          const input = ev.data?.input ?? ev.data?.arguments ?? ev.data;
+          const mcpToolName =
+            typeof ev.data?.mcpToolName === 'string' && ev.data.mcpToolName.trim()
+              ? ev.data.mcpToolName.trim()
+              : undefined;
+          const rawToolUseId = ev.data?.toolUseId ?? ev.data?.id ?? ev.data?.callId;
+          const toolUseId =
+            typeof rawToolUseId === 'string' && rawToolUseId.trim() ? rawToolUseId.trim() : undefined;
+          const agentMeta = asRecord(ev.agentMeta);
+          entry.streaming = applyStreamingToolUse(entry.streaming, {
+            tool: {
+              name: String(ev.data?.name ?? ev.data?.toolName ?? 'tool'),
+              input,
+              acpKind: typeof ev.data?.acpKind === 'string' ? ev.data.acpKind : undefined,
+              ...(mcpToolName ? { mcpToolName } : {}),
+              detail: JSON.stringify(input ?? {}, null, 2),
+              ...(toolUseId ? { toolUseId } : {}),
+              ...(agentMeta ? { agentMeta } : {}),
+            },
+          });
+          if (!isBackgroundMakerEvent(ev)) entry.inTurn = true;
+        } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
+          if (ev.data.isRunning) {
+            if (isBackgroundMakerEvent(ev)) return null;
+            entry.generation = applyLiveGenerationStatus(entry.inTurn ? (entry.generation ?? null) : null, ev.data);
+            entry.inTurn = true;
+          } else if (settlesMakerTurn(ev)) {
+            this.markSettled(entry);
+          } else if (!this.clearIdleBackgroundStream(entry, ev)) {
+            return null;
+          }
+        } else if (endsMakerTurn(ev)) {
+          this.markSettled(entry);
+        } else if (ev.type === 'done' && this.clearIdleBackgroundStream(entry, ev)) {
+          entry.updatedAt = Date.now();
+        } else if (!retryRecovered) {
           return null;
         }
-        entry.pendingInteractions = entry.pendingInteractions.map((x) =>
-          (x.request?.requestId ?? x.requestId) === req.requestId ? { request: req } : x,
-        );
-      } else {
-        entry.pendingInteractions = [...entry.pendingInteractions, { request: req }];
-      }
-      entry.updatedAt = Date.now();
-      this.bumpEventSeq(threadId);
-      return cloneSnapshot(entry);
-    }
-
-    if (channel === 'maker:input:projection') {
-      const normalized = this.normalizeProjectionFn(payload);
-      return this.applyInputProjection(threadId, normalized);
-    }
-
-    if (channel === 'local-db:messages:created' && payload.message) {
-      const msg = payload.message as RawMessage;
-      const entry = this.entries.get(threadId);
-      if (entry && msg.role === 'assistant') {
-        const matchesPersist =
-          !entry.streaming.persistId ||
-          !(msg.clientId || msg.id) ||
-          msg.clientId === entry.streaming.persistId ||
-          msg.id === entry.streaming.persistId;
-        if (matchesPersist && (entry.streaming.text || entry.streaming.thinking || entry.streaming.tools.length > 0)) {
-          entry.streaming = cloneStreaming(EMPTY_STREAMING);
-          entry.updatedAt = Date.now();
-          return cloneSnapshot(entry);
+        if (
+          entry.modelRetry &&
+          (ev.type === 'text' || ev.type === 'thinking') &&
+          isModelRetryRecoveryOutput(ev) &&
+          streamingChanged(streamingBefore, entry.streaming)
+        ) {
+          entry.modelRetry = null;
         }
+        entry.updatedAt = Date.now();
+        this.bumpEventSeq(threadId);
+        return cloneSnapshot(entry);
       }
-      return null;
+      case 'session-sync': {
+        const entry = this.getOrCreate(push.threadId);
+        if (push.resyncRequired) entry.generation = null;
+        if (push.textEvent) {
+          const before = entry.streaming;
+          entry.streaming = applyStreamingText(entry.streaming, {
+            chunk: push.textEvent.text,
+            full: true,
+            persistId: push.persistId,
+          });
+          const stillRunning = !push.textEvent.isFinal;
+          entry.inTurn = stillRunning;
+          const hadBaseline = Boolean(before.persistId) || before.text.length > 0;
+          const showsNewOutput =
+            hadBaseline &&
+            isModelRetryRecoveryOutput(push.textEvent.raw) &&
+            ((Boolean(before.persistId) && push.persistId !== null && push.persistId !== before.persistId) ||
+              entry.streaming.text !== before.text);
+          if (!stillRunning) {
+            entry.turnSettled = true;
+            entry.generation = null;
+            if (entry.inputProjection?.turnInProgress) {
+              entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
+            }
+          }
+          if (!stillRunning || showsNewOutput) entry.modelRetry = null;
+        } else if (push.resyncRequired) {
+          entry.streaming = cloneStreaming(EMPTY_STREAMING);
+        } else {
+          return null;
+        }
+        entry.updatedAt = Date.now();
+        this.bumpEventSeq(push.threadId);
+        return cloneSnapshot(entry);
+      }
+      case 'interaction-request': {
+        const entry = this.getOrCreate(push.threadId);
+        const req = push.request;
+        const existing = entry.pendingInteractions.find(
+          (x) => (x.request?.requestId ?? x.requestId) === req.requestId,
+        );
+        if (existing) {
+          const prevRev = existing.request?.revision;
+          const nextRev = req.revision;
+          if (typeof prevRev === 'number' && typeof nextRev === 'number' && nextRev < prevRev) {
+            return null;
+          }
+          entry.pendingInteractions = entry.pendingInteractions.map((x) =>
+            (x.request?.requestId ?? x.requestId) === req.requestId ? { request: req } : x,
+          );
+        } else {
+          entry.pendingInteractions = [...entry.pendingInteractions, { request: req }];
+        }
+        entry.updatedAt = Date.now();
+        this.bumpEventSeq(push.threadId);
+        return cloneSnapshot(entry);
+      }
+      case 'input-projection':
+        return this.applyInputProjection(push.threadId, push.projection);
+      case 'message-created': {
+        const msg = push.message;
+        const entry = this.entries.get(push.threadId);
+        if (entry && msg.role === 'assistant') {
+          const matchesPersist =
+            !entry.streaming.persistId ||
+            !(msg.clientId || msg.id) ||
+            msg.clientId === entry.streaming.persistId ||
+            msg.id === entry.streaming.persistId;
+          if (matchesPersist && (entry.streaming.text || entry.streaming.thinking || entry.streaming.tools.length > 0)) {
+            entry.streaming = cloneStreaming(EMPTY_STREAMING);
+            entry.updatedAt = Date.now();
+            return cloneSnapshot(entry);
+          }
+        }
+        return null;
+      }
+      case 'running-status-changed': {
+        const entry = this.getOrCreate(push.threadId);
+        entry.inTurn = push.running;
+        if (!push.running) {
+          entry.modelRetry = null;
+          entry.generation = null;
+          entry.turnSettled = true;
+          if (entry.inputProjection?.turnInProgress) {
+            entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
+          }
+        }
+        entry.updatedAt = Date.now();
+        this.bumpEventSeq(push.threadId);
+        return cloneSnapshot(entry);
+      }
+      default:
+        return null;
     }
-
-    if (channel === 'maker:running-status-changed') {
-      const status = typeof payload.status === 'string' ? payload.status : '';
-      const running =
-        typeof payload.isRunning === 'boolean'
-          ? payload.isRunning
-          : status === 'running' || status === 'busy';
-      const entry = this.getOrCreate(threadId);
-      entry.inTurn = running;
-      if (!running) {
-        entry.modelRetry = null;
-        entry.generation = null;
-        entry.turnSettled = true;
-      }
-      if (!running && entry.inputProjection?.turnInProgress) {
-        entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
-      }
-      entry.updatedAt = Date.now();
-      this.bumpEventSeq(threadId);
-      return cloneSnapshot(entry);
-    }
-
-    return null;
   }
 }

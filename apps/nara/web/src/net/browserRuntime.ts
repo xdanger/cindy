@@ -136,6 +136,7 @@ import {
   bindWindowFlushAndAuthRetry,
   createRuntimeTabHub,
 } from './runtime/wiring';
+import type { DecodedRemotePush } from './remoteEvents';
 import * as leaderProxy from './runtime/leaderProxy';
 import * as followerSync from './runtime/followerSync';
 import * as rpcDispatch from './runtime/rpcDispatch';
@@ -569,11 +570,11 @@ export class BrowserNaraRuntime implements NaraRuntime {
       endThreadOp: (threadId: string) => self.endThreadOp(threadId),
       setMemThreadMessages: (threadId: string, data: ThreadMessagesResponse) => self.setMemThreadMessages(threadId, data),
       discardUnopenedTranscripts: () => self.discardUnopenedTranscripts(),
-      discardUnopenedTranscriptOnHistoryRemoval: (deviceId: string, channel: string, payload: unknown) => self.discardUnopenedTranscriptOnHistoryRemoval(deviceId, channel, payload),
+      discardUnopenedTranscriptOnHistoryRemoval: (push: DecodedRemotePush) => self.discardUnopenedTranscriptOnHistoryRemoval(push),
       resetThreadPrefetchState: () => self.resetThreadPrefetchState(),
       persistThreadMessagesIfChanged: (scope: string, startGen: number, threadId: string, bounded: ThreadMessagesResponse, opts?: { immediate?: boolean }) => self.persistThreadMessagesIfChanged(scope, startGen, threadId, bounded, opts),
       activateScope: (scope: string | null) => self.activateScope(scope),
-      applyRemotePushToLocalCache: (deviceId: string, channel: string, payload: unknown, aggregatorChanged: boolean) => self.applyRemotePushToLocalCache(deviceId, channel, payload, aggregatorChanged),
+      applyRemotePushToLocalCache: (push: DecodedRemotePush, aggregatorChanged: boolean) => self.applyRemotePushToLocalCache(push, aggregatorChanged),
       buildCachedThreadsSnapshot: (status: ThreadsSnapshotStatus) => self.buildCachedThreadsSnapshot(status),
       emitLocal: (event: NaraRuntimeEvent) => self.emitLocal(event),
       emit: (event: NaraRuntimeEvent) => self.emit(event),
@@ -763,8 +764,8 @@ export class BrowserNaraRuntime implements NaraRuntime {
     cacheSync.discardUnopenedTranscripts(this.runtimeContext);
   }
 
-  private discardUnopenedTranscriptOnHistoryRemoval(deviceId: string, channel: string, payload: unknown): void {
-    cacheSync.discardUnopenedTranscriptOnHistoryRemoval(this.runtimeContext, deviceId, channel, payload);
+  private discardUnopenedTranscriptOnHistoryRemoval(push: DecodedRemotePush): void {
+    cacheSync.discardUnopenedTranscriptOnHistoryRemoval(this.runtimeContext, push);
   }
 
   private resetThreadPrefetchState(): void {
@@ -794,8 +795,8 @@ export class BrowserNaraRuntime implements NaraRuntime {
     );
   }
 
-  private applyRemotePushToLocalCache(deviceId: string, channel: string, payload: unknown, aggregatorChanged: boolean): void {
-    cacheSync.applyRemotePushToLocalCache(this.runtimeContext, deviceId, channel, payload, aggregatorChanged);
+  private applyRemotePushToLocalCache(push: DecodedRemotePush, aggregatorChanged: boolean): void {
+    cacheSync.applyRemotePushToLocalCache(this.runtimeContext, push, aggregatorChanged);
   }
 
   private buildCachedThreadsSnapshot(status: ThreadsSnapshotStatus): ThreadsResponse | null {

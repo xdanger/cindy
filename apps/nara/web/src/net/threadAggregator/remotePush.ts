@@ -1,9 +1,14 @@
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import { parseThreadTaskMove } from '../../taskMoveRecord';
-import { makeThreadKey, parseOrcaRemoteLead } from '../../threadKey';
+import { parseOrcaRemoteLead } from '../../threadKey';
 import { nextUnreadAttention } from '../../threadMarkRead';
 import type { UnifiedThread } from '../../types';
 import { collapseWorktreeDir } from '../projectNaming';
+import {
+  isRunnerMetaInvalidation,
+  type DecodedRemotePush,
+  type SessionPatchStatus,
+} from '../remoteEvents';
 import { applyRunnerTagCatalog } from './hydration';
 import { recordLivePatch } from './livePatches';
 import {
@@ -13,56 +18,33 @@ import {
   asNonBlankStringOrNull,
   asTimestamp,
   asTrimmedStringOrNull,
-  isRecord,
   resolveWaitingOn,
 } from './normalize';
 import { invalidateRunnerMeta } from './state';
 import type { LiveSessionFieldPatch, ThreadAggregatorContext } from './types';
 
-function isMetaInvalidationPush(channel: string, payload: unknown): boolean {
-  const isTeammateResourceChanged =
-    channel === 'maker:remote-resources:changed' &&
-    isRecord(payload) &&
-    payload.collectionId === 'teammates';
-  return (
-    isTeammateResourceChanged ||
-    channel === 'local-db:project-aliases:changed' ||
-    channel === 'local-db:recent-workdirs:changed' ||
-    channel === 'sidebar-settings:project-aliases-changed' ||
-    channel.startsWith('local-db:bots:')
-  );
-}
-
 function applySessionActivityPush(
   ctx: ThreadAggregatorContext,
-  deviceId: string,
-  sessionId: string,
-  payload: Record<string, unknown>,
+  push: Extract<DecodedRemotePush, { kind: 'session-activity' }>,
 ): boolean {
-  const key = makeThreadKey(deviceId, sessionId);
+  const key = push.threadId;
   const thread = ctx.cache.get(key);
   if (!thread) return false;
-  const phase = typeof payload.phase === 'string' ? payload.phase : '';
-  const needsInteraction =
-    phase === 'needs-interaction' ||
-    Boolean(payload.attention) ||
-    phase === 'waiting_approval' ||
-    phase === 'waiting_input' ||
-    phase === 'needs_input';
-  thread.running = phase === 'running';
+  const needsInteraction = push.classified === 'interaction' || push.attention === true;
+  thread.running = push.classified === 'running';
   thread.unreadAttention =
     (ctx.liveInteractions.get(key)?.size ?? 0) > 0
       ? false
-      : nextUnreadAttention(
-          thread.unreadAttention,
-          phase,
-          typeof payload.attention === 'boolean' ? payload.attention : undefined,
-        );
+      : nextUnreadAttention(thread.unreadAttention, push.phase, push.attention);
   if (needsInteraction) {
     thread.needsYou = true;
     thread.waitingOn = 'user';
     thread.pendingInteractionCount = Math.max(1, thread.pendingInteractionCount);
-  } else if (phase === 'running' || phase === 'completed' || phase === 'error') {
+  } else if (
+    push.classified === 'running' ||
+    push.classified === 'completed' ||
+    push.classified === 'error'
+  ) {
     const liveCount = ctx.liveInteractions.get(key)?.size ?? 0;
     thread.pendingInteractionCount = liveCount;
     thread.needsYou = liveCount > 0;
@@ -76,13 +58,9 @@ function applySessionActivityPush(
 
 function applyInteractionRequestPush(
   ctx: ThreadAggregatorContext,
-  deviceId: string,
-  sessionId: string,
-  payload: Record<string, unknown>,
+  key: string,
+  reqId: string | null,
 ): boolean {
-  const req = isRecord(payload.request) ? payload.request : null;
-  const reqId = typeof req?.requestId === 'string' ? req.requestId : null;
-  const key = makeThreadKey(deviceId, sessionId);
   if (reqId) {
     let set = ctx.liveInteractions.get(key);
     if (!set) {
@@ -103,12 +81,7 @@ function applyInteractionRequestPush(
   return false;
 }
 
-function applyInteractionDismissedPush(
-  ctx: ThreadAggregatorContext,
-  payload: Record<string, unknown>,
-): boolean {
-  const reqId = typeof payload.requestId === 'string' ? payload.requestId : null;
-  if (!reqId) return false;
+function applyInteractionDismissedPush(ctx: ThreadAggregatorContext, reqId: string): boolean {
   let changed = false;
   for (const [key, set] of ctx.liveInteractions.entries()) {
     if (set.delete(reqId)) {
@@ -344,17 +317,12 @@ function applySessionFieldPatchToThread(
 function applySessionPatchedPush(
   ctx: ThreadAggregatorContext,
   deviceId: string,
-  sessionId: string,
-  payload: Record<string, unknown>,
+  key: string,
+  patch: Record<string, unknown> | null,
+  patchStatus: SessionPatchStatus | null,
 ): boolean {
-  const key = makeThreadKey(deviceId, sessionId);
   const thread = ctx.cache.get(key);
-  const patch = isRecord(payload.patch) ? payload.patch : null;
   let changed = false;
-  const patchStatus =
-    patch?.status === 'deleted' || patch?.status === 'archived' || patch?.status === 'active'
-      ? patch.status
-      : null;
   const activityTs = patch ? asTimestamp(patch.lastActivityAt ?? patch.userSendAt, 0) : 0;
   const pushedFields = patch ? extractPushedLiveFields(ctx, patch, thread) : {};
   const hasPushedFields = Object.keys(pushedFields).length > 0;
@@ -392,64 +360,32 @@ function applySessionPatchedPush(
   return changed;
 }
 
-function applyMessageCreatedPush(
-  ctx: ThreadAggregatorContext,
-  deviceId: string,
-  sessionId: string,
-  payload: Record<string, unknown>,
-): boolean {
-  const key = makeThreadKey(deviceId, sessionId);
-  const thread = ctx.cache.get(key);
-  const msg = isRecord(payload.message) ? payload.message : null;
-  if (
-    thread &&
-    msg &&
-    (msg.role === 'user' || msg.role === 'assistant') &&
-    typeof msg.content === 'string'
-  ) {
-    const cleaned = msg.content.replace(/\s+/g, ' ').trim();
-    if (cleaned && !cleaned.startsWith('{') && !cleaned.startsWith('[')) {
-      thread.preview = cleaned.slice(0, 140);
-      ctx.liveTouchedThreads.add(key);
-      return true;
-    }
-  }
-  return false;
-}
-
-export function applyRemotePush(
-  ctx: ThreadAggregatorContext,
-  deviceId: string,
-  channel: string,
-  payload: unknown,
-): boolean {
-  if (isMetaInvalidationPush(channel, payload)) {
-    invalidateRunnerMeta(ctx, deviceId);
+export function applyRemotePush(ctx: ThreadAggregatorContext, push: DecodedRemotePush): boolean {
+  if (isRunnerMetaInvalidation(push)) {
+    invalidateRunnerMeta(ctx, push.deviceId);
     return true;
   }
-  if (channel === 'local-db:task-tags:changed') {
-    if (isRecord(payload)) {
-      const catalog = normalizeTaskTags(payload.tags, 256);
-      return applyRunnerTagCatalog(ctx, deviceId, catalog);
+  switch (push.kind) {
+    case 'task-tags-changed':
+      return applyRunnerTagCatalog(ctx, push.deviceId, push.tags);
+    case 'session-activity':
+      return applySessionActivityPush(ctx, push);
+    case 'interaction-request':
+      return applyInteractionRequestPush(ctx, push.threadId, push.requestId);
+    case 'interaction-dismissed':
+      return applyInteractionDismissedPush(ctx, push.requestId);
+    case 'session-patched':
+      return push.threadId
+        ? applySessionPatchedPush(ctx, push.deviceId, push.threadId, push.patch, push.status)
+        : false;
+    case 'message-created': {
+      const thread = push.preview ? ctx.cache.get(push.threadId) : undefined;
+      if (!thread || !push.preview) return false;
+      thread.preview = push.preview;
+      ctx.liveTouchedThreads.add(push.threadId);
+      return true;
     }
-    return false;
+    default:
+      return false;
   }
-  if (!isRecord(payload)) return false;
-  const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : null;
-  if (channel === 'local-db:sessions:activity' && sessionId) {
-    return applySessionActivityPush(ctx, deviceId, sessionId, payload);
-  }
-  if (channel === 'maker:interaction-request' && sessionId) {
-    return applyInteractionRequestPush(ctx, deviceId, sessionId, payload);
-  }
-  if (channel === 'maker:interaction-dismissed') {
-    return applyInteractionDismissedPush(ctx, payload);
-  }
-  if (channel === 'local-db:sessions:patched' && sessionId) {
-    return applySessionPatchedPush(ctx, deviceId, sessionId, payload);
-  }
-  if (channel === 'local-db:messages:created' && sessionId) {
-    return applyMessageCreatedPush(ctx, deviceId, sessionId, payload);
-  }
-  return false;
 }

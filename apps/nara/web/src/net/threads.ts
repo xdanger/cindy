@@ -20,6 +20,7 @@ import {
   removeRunner,
   renameRunner,
 } from './threadAggregator/hydration';
+import { resolveRemotePush, type DecodedRemotePush } from './remoteEvents';
 import { sortUnifiedThreads } from './threadAggregator/normalize';
 import { applyRemotePush } from './threadAggregator/remotePush';
 import {
@@ -94,8 +95,14 @@ export class BrowserThreadAggregator {
     return exportRunnerMeta(this.ctx, deviceId);
   }
 
-  applyRemotePush(deviceId: string, channel: string, payload: unknown): boolean {
-    return applyRemotePush(this.ctx, deviceId, channel, payload);
+  applyRemotePush(push: DecodedRemotePush): boolean;
+  applyRemotePush(deviceId: string, channel: string, payload: unknown): boolean;
+  applyRemotePush(
+    pushOrDeviceId: DecodedRemotePush | string,
+    channel?: string,
+    payload?: unknown,
+  ): boolean {
+    return applyRemotePush(this.ctx, resolveRemotePush(pushOrDeviceId, channel, payload));
   }
 
   expireBackoffCooldownForErrorCode(
