@@ -202,34 +202,6 @@ export function requireThreadKey(runtime: BrowserRuntimeContext, threadId: strin
   return parsed;
 }
 
-export function invokeOnThread<K extends NaraRpcMethod>(
-  runtime: BrowserRuntimeContext,
-  method: K,
-  args: NaraRpcSchema[K]['args'],
-  threadId: string,
-  channel: string,
-  buildPayload: (sessionId: string) => unknown[],
-  opts?: {
-        timeoutMs?: number;
-        invokeTimeoutMs?: number;
-        retryOnFailover?: boolean;
-      },
-): Promise<NaraRpcSchema[K]['result']> {
-  const parsed = runtime.requireThreadKey(threadId);
-  return runtime.runOrProxy(
-    method,
-    args,
-    () =>
-      runtime.controller.invoke<NaraRpcSchema[K]['result']>(
-        parsed.executorId,
-        channel,
-        buildPayload(parsed.sessionId),
-        opts?.invokeTimeoutMs !== undefined ? { timeoutMs: opts.invokeTimeoutMs } : undefined,
-      ),
-    opts,
-  );
-}
-
 export async function runOrProxy<K extends NaraRpcMethod>(
   runtime: BrowserRuntimeContext,
   method: K,

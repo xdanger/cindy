@@ -1,5 +1,5 @@
 import type { BrowserRuntimeContext } from './context';
-import { createRuntimeError, normalizeThreadModelSwitchIntent } from './helpers';
+import { createRuntimeError } from './helpers';
 import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE } from '../../runtimeErrorCodes';
 import { parseThreadKey } from '../../threadKey';
 import {
@@ -13,31 +13,6 @@ import type {
   UnifiedThread,
   ThreadModelSwitchIntent,
 } from '../../types';
-
-export async function getThreadModelSwitchIntent(runtime: BrowserRuntimeContext, threadId: string): Promise<ThreadModelSwitchIntent | null> {
-  return runtime.runOrProxy(
-    'getThreadModelSwitchIntent',
-    [threadId],
-    async () => {
-      const parsed = runtime.requireThreadKey(threadId);
-      try {
-        const raw = await runtime.controller.invoke<unknown>(
-          parsed.executorId,
-          'maker:get-session-agent-switch-intent',
-          [parsed.sessionId],
-        );
-        return normalizeThreadModelSwitchIntent(raw);
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error ?? '');
-        if (/CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i.test(msg)) {
-          return null;
-        }
-        throw error;
-      }
-    },
-    { retryOnFailover: true },
-  );
-}
 
 export function recordSessionModelFields(
   runtime: BrowserRuntimeContext,

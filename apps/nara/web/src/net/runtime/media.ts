@@ -23,12 +23,6 @@ export function uploadAttachment(
   );
 }
 
-export function discardUploadedAttachment(runtime: BrowserRuntimeContext, attachment: { path: string }): Promise<void> {
-  return runtime.runOrProxy('discardUploadedAttachment', [attachment], () =>
-    runtime.controller.discardUploadedAttachment(attachment),
-  );
-}
-
 export async function fetchRemoteMedia(
   runtime: BrowserRuntimeContext,
   deviceId: string,

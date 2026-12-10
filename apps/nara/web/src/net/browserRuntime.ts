@@ -12,11 +12,11 @@ import type {
   PendingScopeActivation,
   FollowerThumbFlight,
 } from './runtime/helpers';
-import type {
-  SharedTaskHostCommand,
-  DesktopVideoIceConfig,
-  RemoteDesktopRequest,
-  UnsentInputMutation,
+import {
+  REMOTE_DESKTOP_INVOKE_MS,
+  type RemoteDesktopRequest,
+  type SharedTaskHostCommand,
+  type UnsentInputMutation,
 } from '@cindy/device-link';
 import type {
   PrDetailKind,
@@ -26,8 +26,7 @@ import type {
   TaskTagRequest,
   TaskTagResult,
 } from '@cindy/maker-shared';
-import type { OrcaCollaborationSettings, OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
-import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
+import type { AuthRegion } from '@cindy/auth-client';
 import type { NaraSerializedAttachment } from '../attachments';
 import {
   QUEUE_MOVE_UNSUPPORTED_ERROR_CODE,
@@ -64,6 +63,21 @@ import type { UsageOverview } from '../providerUsage';
 import type { DeviceManageCommand, DeviceManageResult } from '../mcpSettings';
 import type { TabSyncHub, RpcCallOptions, RpcHandlerContext } from './tabSyncHub';
 import type { NaraRpcMethod, NaraRpcSchema } from './rpcContract';
+import {
+  installHostEndpoints,
+  type EndpointClient,
+  type EndpointHost,
+  type EndpointTimeoutTable,
+  type HostEndpointMap,
+} from './endpoints';
+import {
+  DISCOVER_SSO_RPC_TIMEOUT_MS,
+  LIST_SCHEDULES_RPC_TIMEOUT_MS,
+  ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS,
+  ORCA_WORKER_ARCHIVE_RPC_TIMEOUT_MS,
+  REMOTE_DESKTOP_PROXY_MARGIN_MS,
+  RUNNER_INVOKE_RPC_TIMEOUT_MS,
+} from './runtime/constants';
 import type {
   AnswerPluginCallOutcome,
   CloudAuthContext,
@@ -76,7 +90,6 @@ import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState
 import { BrowserThreadAggregator } from './threads';
 import type { ThreadPrEntry } from '../prStatus';
 import type { RichCallRequest } from '@cindy/maker-shared/rich-answer';
-import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HistoryWorkPatch, HistoryWorkReference } from '../historyView';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { ThreadModelRoute } from '../modelPickerPure';
@@ -92,30 +105,20 @@ import type {
   ForkThreadResult,
   MovedThreadProjectResult,
   OlderThreadMessagesResponse,
-  OrcaCollabPolicyResult,
   OrcaCreateWorkerOptions,
   OrcaEnableTeamOptions,
-  OrcaExecutionDeviceOption,
   OrcaTeamMutationResult,
-  OrcaWorkerProjectContext,
-  OrcaWorkerProjectInfo,
   OrcaWorkerProjectSupport,
-  OrcaUpdateWorkerOptions,
-  PendingSsoLogin,
   RawMessage,
   RunnerDevice,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
-  NaraProjectOrderSnapshot,
-  RunnerDirectoryListing,
   RunnerProjectCatalog,
   RunnerProjectOption,
   SaveRunnerProjectInput,
-  RunnerRemoteCatalogsResult,
   RunScheduleNowResult,
   ScheduleRunEntry,
   SchedulesResponse,
-  SsoDiscovery,
   SwitchThreadModelPayload,
   SwitchThreadModelResult,
   ThreadInputProjection,
@@ -126,7 +129,6 @@ import type {
   ThreadModelSwitchIntent,
   SyncProvenance,
   ThreadsResponse,
-  WorktreeRemovalPreflight,
 } from '../types';
 import {
   bindAuthEvents,
@@ -184,7 +186,33 @@ export {
   type SupportedQueuedAgentKind,
 } from './runtime/helpers';
 
+const HOST_ENDPOINT_TIMEOUTS: EndpointTimeoutTable = {
+  runnerInvoke: RUNNER_INVOKE_RPC_TIMEOUT_MS,
+  listSchedules: LIST_SCHEDULES_RPC_TIMEOUT_MS,
+  discoverSso: DISCOVER_SSO_RPC_TIMEOUT_MS,
+  orcaWorkerArchiveRpc: ORCA_WORKER_ARCHIVE_RPC_TIMEOUT_MS,
+  orcaWorkerArchiveInvoke: ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS,
+  remoteDesktopRpc: REMOTE_DESKTOP_INVOKE_MS + REMOTE_DESKTOP_PROXY_MARGIN_MS,
+};
+
+function asEndpointHost(ctx: BrowserRuntimeContext): EndpointHost {
+  const checked: Omit<EndpointHost, 'runOrProxy'> = ctx;
+  return checked as EndpointHost;
+}
+
+export interface BrowserNaraRuntime
+  extends Omit<EndpointClient<HostEndpointMap>, 'remoteDesktopRequest'> {
+  remoteDesktopRequest<T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T>;
+}
+
 export class BrowserNaraRuntime implements NaraRuntime {
+  static {
+    installHostEndpoints(
+      BrowserNaraRuntime.prototype,
+      (instance) => asEndpointHost(instance.runtimeContext),
+      HOST_ENDPOINT_TIMEOUTS,
+    );
+  }
   readonly auth: BrowserAuth = new BrowserAuth();
   readonly controller: BrowserNaraController = new BrowserNaraController(this.auth);
   readonly aggregator: BrowserThreadAggregator;
@@ -535,11 +563,6 @@ export class BrowserNaraRuntime implements NaraRuntime {
       runTrackedLeaderOp: <T>(fn: () => Promise<T>) => self.runTrackedLeaderOp<T>(fn),
       waitForActiveLeaderWorkToDrain: (timeoutMs?: number) => self.waitForActiveLeaderWorkToDrain(timeoutMs),
       requireThreadKey: (threadId: string) => self.requireThreadKey(threadId),
-      invokeOnThread: <K extends NaraRpcMethod>(method: K, args: NaraRpcSchema[K]['args'], threadId: string, channel: string, buildPayload: (sessionId: string) => unknown[], opts?: {
-      timeoutMs?: number;
-      invokeTimeoutMs?: number;
-      retryOnFailover?: boolean;
-    }) => self.invokeOnThread<K>(method, args, threadId, channel, buildPayload, opts),
       runOrProxy: <K extends NaraRpcMethod>(method: K, args: NaraRpcSchema[K]['args'], localFn: () => Promise<NaraRpcSchema[K]['result']>, opts?: Omit<RpcCallOptions, 'onLeaderResolved'> & {
       retryOnFailover?: boolean;
       shouldRetry?: () => boolean;
@@ -587,7 +610,6 @@ export class BrowserNaraRuntime implements NaraRuntime {
       getTabLeadership: () => self.getTabLeadership(),
       getStateSnapshot: () => self.getStateSnapshot(),
       logout: () => self.logout(),
-      getRunnerWorkdirs: (deviceId: string) => self.getRunnerWorkdirs(deviceId),
       collectRenameOverrides: (sinceEpoch: number) => self.collectRenameOverrides(sinceEpoch),
       listThreadsForCaller: (status: 'active' | 'archived' | undefined, limit: number | undefined, executorId: string | null | undefined, force: boolean | undefined, callerTabId: string, onlyRunnerIds?: readonly string[] | null) => self.listThreadsForCaller(status, limit, executorId, force, callerTabId, onlyRunnerIds),
       getThreadMessagesForCaller: (threadId: string, limit: number | undefined, callerTabId: string) => self.getThreadMessagesForCaller(threadId, limit, callerTabId),
@@ -595,7 +617,6 @@ export class BrowserNaraRuntime implements NaraRuntime {
       wasMessageAccepted: (executorId: string, sessionId: string, clientId: string, opts?: { steer?: boolean }) => self.wasMessageAccepted(executorId, sessionId, clientId, opts),
       purgeRunnerThreadCaches: (deviceId: string, scopeOverride?: string | null) => self.purgeRunnerThreadCaches(deviceId, scopeOverride),
       purgeDeletedThreadCache: (threadId: string, scopeOverride?: string | null) => self.purgeDeletedThreadCache(threadId, scopeOverride),
-      navigateDeviceSettings: (target: SettingsNavigationTarget) => self.navigateDeviceSettings(target),
       rejoinDevice: (expectedScope?: {
       region: AuthRegion;
       userId: string;
@@ -665,14 +686,6 @@ export class BrowserNaraRuntime implements NaraRuntime {
 
   private requireThreadKey(threadId: string): { executorId: string; sessionId: string } {
     return leaderProxy.requireThreadKey(this.runtimeContext, threadId);
-  }
-
-  private invokeOnThread<K extends NaraRpcMethod>(method: K, args: NaraRpcSchema[K]['args'], threadId: string, channel: string, buildPayload: (sessionId: string) => unknown[], opts?: {
-      timeoutMs?: number;
-      invokeTimeoutMs?: number;
-      retryOnFailover?: boolean;
-    }): Promise<NaraRpcSchema[K]['result']> {
-    return leaderProxy.invokeOnThread<K>(this.runtimeContext, method, args, threadId, channel, buildPayload, opts);
   }
 
   private runOrProxy<K extends NaraRpcMethod>(method: K, args: NaraRpcSchema[K]['args'], localFn: () => Promise<NaraRpcSchema[K]['result']>, opts?: Omit<RpcCallOptions, 'onLeaderResolved'> & {
@@ -922,46 +935,6 @@ export class BrowserNaraRuntime implements NaraRuntime {
     return authOps.setRegion(this.runtimeContext, region, opts);
   }
 
-  getProviders(): Promise<ProviderConfig> {
-    return authOps.getProviders(this.runtimeContext);
-  }
-
-  startSocial(provider: SocialProvider): Promise<PendingSsoLogin> {
-    return authOps.startSocial(this.runtimeContext, provider);
-  }
-
-  discoverSso(org: string): Promise<SsoDiscovery> {
-    return authOps.discoverSso(this.runtimeContext, org);
-  }
-
-  startSso(org: string, connectionId?: string, discovery?: SsoDiscovery): Promise<PendingSsoLogin> {
-    return authOps.startSso(this.runtimeContext, org, connectionId, discovery);
-  }
-
-  getSsoStatus(loginId: string): Promise<PendingSsoLogin> {
-    return authOps.getSsoStatus(this.runtimeContext, loginId);
-  }
-
-  requestCode(kind: 'email' | 'phone', identifier: string, captchaToken?: string): Promise<void> {
-    return authOps.requestCode(this.runtimeContext, kind, identifier, captchaToken);
-  }
-
-  verifyCode(kind: 'email' | 'phone', identifier: string, code: string): Promise<PendingSsoLogin> {
-    return authOps.verifyCode(this.runtimeContext, kind, identifier, code);
-  }
-
-  selectAccount(loginId: string, accountId: string): Promise<PendingSsoLogin> {
-    return authOps.selectAccount(this.runtimeContext, loginId, accountId);
-  }
-
-  requestSsoCode(loginId: string): Promise<void> {
-    return authOps.requestSsoCode(this.runtimeContext, loginId);
-  }
-
-  verifySsoCode(loginId: string, code: string): Promise<PendingSsoLogin> {
-    return authOps.verifySsoCode(this.runtimeContext, loginId, code);
-  }
-
   logout(): Promise<void> {
     return authOps.logout(this.runtimeContext);
   }
@@ -1014,32 +987,12 @@ export class BrowserNaraRuntime implements NaraRuntime {
     return runnerOps.retainDeviceConfig(this.runtimeContext, deviceId);
   }
 
-  refreshRunnerPluginsForPicker(deviceId: string): Promise<void> {
-    return runnerOps.refreshRunnerPluginsForPicker(this.runtimeContext, deviceId);
-  }
-
-  refreshRunnerPluginsIfStale(deviceId: string, maxAgeMs?: number): Promise<void> {
-    return runnerOps.refreshRunnerPluginsIfStale(this.runtimeContext, deviceId, maxAgeMs);
-  }
-
   peekCachedRunnerWorkdirs(deviceId: string): string[] | null {
     return runnerOps.peekCachedRunnerWorkdirs(this.runtimeContext, deviceId);
   }
 
-  getRunnerWorkdirs(deviceId: string): Promise<string[]> {
-    return runnerOps.getRunnerWorkdirs(this.runtimeContext, deviceId);
-  }
-
   peekCachedRunnerProjectAliases(deviceId: string): RunnerProjectAliasesSnapshot | null {
     return runnerOps.peekCachedRunnerProjectAliases(this.runtimeContext, deviceId);
-  }
-
-  getRunnerProjectOrder(deviceId: string): Promise<NaraProjectOrderSnapshot | null> {
-    return runnerOps.getRunnerProjectOrder(this.runtimeContext, deviceId);
-  }
-
-  getRunnerProjectAliases(deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> {
-    return runnerOps.getRunnerProjectAliases(this.runtimeContext, deviceId);
   }
 
   getCachedRunnerMeta(deviceId: string): Promise<RunnerMetaResponse | null> {
@@ -1121,10 +1074,6 @@ export class BrowserNaraRuntime implements NaraRuntime {
     return mediaOps.uploadAttachment(this.runtimeContext, deviceId, file, opts);
   }
 
-  discardUploadedAttachment(attachment: { path: string }): Promise<void> {
-    return mediaOps.discardUploadedAttachment(this.runtimeContext, attachment);
-  }
-
   fetchRemoteMedia(deviceId: string, url: string, opts?: {
       thumbnail?: boolean;
       sha256?: string;
@@ -1140,36 +1089,12 @@ export class BrowserNaraRuntime implements NaraRuntime {
     return threadInput.abortThread(this.runtimeContext, threadId);
   }
 
-  resumeThreadQueue(threadId: string): Promise<ThreadInputProjection | null> {
-    return threadInput.resumeThreadQueue(this.runtimeContext, threadId);
-  }
-
-  retryThreadInputError(threadId: string, confirmedRecoveryClientId?: string | null): Promise<ThreadInputProjection | null> {
-    return threadInput.retryThreadInputError(this.runtimeContext, threadId, confirmedRecoveryClientId);
-  }
-
-  clearThreadInputError(threadId: string): Promise<ThreadInputProjection | null> {
-    return threadInput.clearThreadInputError(this.runtimeContext, threadId);
-  }
-
-  cancelThreadAutoContinue(threadId: string): Promise<ThreadInputProjection | null> {
-    return threadInput.cancelThreadAutoContinue(this.runtimeContext, threadId);
-  }
-
-  removeQueuedInput(threadId: string, clientId: string): Promise<ThreadInputProjection | null> {
-    return threadInput.removeQueuedInput(this.runtimeContext, threadId, clientId);
-  }
-
   moveQueuedInput(threadId: string, clientId: string, anchorId: string, direction: QueuedInputMoveDirection): Promise<ThreadInputProjection | null> {
     return threadInput.moveQueuedInput(this.runtimeContext, threadId, clientId, anchorId, direction);
   }
 
   mutateUnsentInput(threadId: string, mutation: UnsentInputMutation): Promise<ThreadInputProjection | null> {
     return threadInput.mutateUnsentInput(this.runtimeContext, threadId, mutation);
-  }
-
-  setQueuedInputEditLock(threadId: string, clientId: string, locked: boolean): Promise<ThreadInputProjection | null> {
-    return threadInput.setQueuedInputEditLock(this.runtimeContext, threadId, clientId, locked);
   }
 
   getQueuedInputReceipt(threadId: string, clientId: string, opts?: { hadEditLock?: boolean; sinceTimestamp?: number }): Promise<{
@@ -1217,20 +1142,8 @@ export class BrowserNaraRuntime implements NaraRuntime {
     return threadFork.forkThread(this.runtimeContext, threadId, opts);
   }
 
-  getMessagesAroundClientId(threadId: string, messageClientId: string, radius = 20): Promise<RawMessage[]> {
-    return threadOps.getMessagesAroundClientId(this.runtimeContext, threadId, messageClientId, radius);
-  }
-
   deleteMessage(threadId: string, messageClientId: string): Promise<DeleteMessageResult> {
     return threadOps.deleteMessage(this.runtimeContext, threadId, messageClientId);
-  }
-
-  regenerateThreadTitle(threadId: string): Promise<{ title: string | null }> {
-    return threadOps.regenerateThreadTitle(this.runtimeContext, threadId);
-  }
-
-  getWorktreeRemovalPreview(threadId: string): Promise<WorktreeRemovalPreflight> {
-    return threadOps.getWorktreeRemovalPreview(this.runtimeContext, threadId);
   }
 
   getThreadPrStatus(threadId: string, skipStatusFor: readonly string[] = [], signal?: AbortSignal): Promise<ThreadPrEntry[]> {
@@ -1261,36 +1174,12 @@ export class BrowserNaraRuntime implements NaraRuntime {
     return projectOps.saveRunnerProject(this.runtimeContext, deviceId, input);
   }
 
-  removeRunnerProject(deviceId: string, dir: string): Promise<void> {
-    return projectOps.removeRunnerProject(this.runtimeContext, deviceId, dir);
-  }
-
-  listRunnerDirectory(deviceId: string, path: string): Promise<RunnerDirectoryListing> {
-    return projectOps.listRunnerDirectory(this.runtimeContext, deviceId, path);
-  }
-
   createRunnerDirectory(deviceId: string, path: string): Promise<string> {
     return projectOps.createRunnerDirectory(this.runtimeContext, deviceId, path);
   }
 
-  getRunnerProjectIconImage(deviceId: string, dir: string): Promise<string | null> {
-    return projectOps.getRunnerProjectIconImage(this.runtimeContext, deviceId, dir);
-  }
-
   invokeSharedTaskHost<T = unknown>(executorId: string, command: SharedTaskHostCommand): Promise<T> {
     return projectOps.invokeSharedTaskHost<T>(this.runtimeContext, executorId, command);
-  }
-
-  remoteDesktopRequest<T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T> {
-    return projectOps.remoteDesktopRequest<T>(this.runtimeContext, deviceId, request);
-  }
-
-  remoteDesktopIce(deviceId: string): Promise<DesktopVideoIceConfig> {
-    return projectOps.remoteDesktopIce(this.runtimeContext, deviceId);
-  }
-
-  navigateDeviceSettings(target: SettingsNavigationTarget): Promise<unknown> {
-    return projectOps.navigateDeviceSettings(this.runtimeContext, target);
   }
 
   listSchedules(force = false, targetDeviceIds?: readonly string[] | null): Promise<SchedulesResponse> {
@@ -1299,10 +1188,6 @@ export class BrowserNaraRuntime implements NaraRuntime {
 
   getSchedule(scheduleKey: string): Promise<UnifiedSchedule | null> {
     return scheduleOps.getSchedule(this.runtimeContext, scheduleKey);
-  }
-
-  getScheduleInflightCount(scheduleKey: string): Promise<number> {
-    return scheduleOps.getScheduleInflightCount(this.runtimeContext, scheduleKey);
   }
 
   listScheduleRuns(scheduleKey: string, limit = 30): Promise<ScheduleRunEntry[]> {
@@ -1377,24 +1262,12 @@ export class BrowserNaraRuntime implements NaraRuntime {
     runnerOps.persistRunnerMetaCache(this.runtimeContext, startGen, startScope, deviceId, result, preserve);
   }
 
-  getRunnerMeta(deviceId: string, opts?: { onlyStale?: boolean }): Promise<RunnerMetaResponse> {
-    return runnerOps.getRunnerMeta(this.runtimeContext, deviceId, opts);
-  }
-
-  getRunnerRemoteCatalogs(deviceId: string): Promise<RunnerRemoteCatalogsResult> {
-    return runnerOps.getRunnerRemoteCatalogs(this.runtimeContext, deviceId);
-  }
-
   listSlashCommands(params: ListSlashCommandsParams): Promise<ListSlashCommandsResult> {
     return runnerOps.listSlashCommands(this.runtimeContext, params);
   }
 
   resolveInteraction(executorId: string, requestId: string, decision: unknown): Promise<void> {
     return runnerOps.resolveInteraction(this.runtimeContext, executorId, requestId, decision);
-  }
-
-  getThreadModelSwitchIntent(threadId: string): Promise<ThreadModelSwitchIntent | null> {
-    return modelSwitch.getThreadModelSwitchIntent(this.runtimeContext, threadId);
   }
 
   private recordSessionModelFields(threadId: string, patch: Record<string, unknown>, opts?: { fromHost?: boolean }): void {
@@ -1424,14 +1297,6 @@ export class BrowserNaraRuntime implements NaraRuntime {
     return modelSwitch.switchThreadModel(this.runtimeContext, threadId, payload, opts);
   }
 
-  listOrcaWorkers(leadThreadId: string): Promise<OrcaTeamWorker[]> {
-    return orcaOps.listOrcaWorkers(this.runtimeContext, leadThreadId);
-  }
-
-  getOrcaLeadByWorkerThread(workerThreadId: string): Promise<string | null> {
-    return orcaOps.getOrcaLeadByWorkerThread(this.runtimeContext, workerThreadId);
-  }
-
   readProviderUsage(deviceId: string, signal?: AbortSignal): Promise<ProviderUsageDeviceRead> {
     return runnerOps.readProviderUsage(this.runtimeContext, deviceId, signal);
   }
@@ -1452,68 +1317,16 @@ export class BrowserNaraRuntime implements NaraRuntime {
     return orcaOps.manageDevice(this.runtimeContext, deviceId, command);
   }
 
-  getOrcaCollaborationSettings(executorId: string): Promise<OrcaCollaborationSettings> {
-    return orcaOps.getOrcaCollaborationSettings(this.runtimeContext, executorId);
-  }
-
-  getOrcaCollabPolicy(executorId: string, workspaceKind: 'project' | 'dialogue', workingDir?: string | null): Promise<OrcaCollabPolicyResult> {
-    return orcaOps.getOrcaCollabPolicy(this.runtimeContext, executorId, workspaceKind, workingDir);
-  }
-
-  listOrcaExecutionDevices(executorId: string): Promise<OrcaExecutionDeviceOption[]> {
-    return orcaOps.listOrcaExecutionDevices(this.runtimeContext, executorId);
-  }
-
   readOrcaWorkerProjectSupport(executorId: string): Promise<OrcaWorkerProjectSupport> {
     return orcaOps.readOrcaWorkerProjectSupport(this.runtimeContext, executorId);
-  }
-
-  getOrcaWorkerProjectContext(leadThreadId: string): Promise<OrcaWorkerProjectContext> {
-    return orcaOps.getOrcaWorkerProjectContext(this.runtimeContext, leadThreadId);
-  }
-
-  probeOrcaWorkerProject(leadThreadId: string, directory: string): Promise<OrcaWorkerProjectInfo> {
-    return orcaOps.probeOrcaWorkerProject(this.runtimeContext, leadThreadId, directory);
   }
 
   enableOrcaTeam(leadThreadId: string, options: OrcaEnableTeamOptions): Promise<OrcaTeamMutationResult> {
     return orcaOps.enableOrcaTeam(this.runtimeContext, leadThreadId, options);
   }
 
-  disableOrcaTeam(leadThreadId: string): Promise<void> {
-    return orcaOps.disableOrcaTeam(this.runtimeContext, leadThreadId);
-  }
-
   createOrcaWorker(leadThreadId: string, options: OrcaCreateWorkerOptions): Promise<OrcaTeamMutationResult> {
     return orcaOps.createOrcaWorker(this.runtimeContext, leadThreadId, options);
-  }
-
-  switchOrcaWorkerFocus(leadThreadId: string, workerIdOrLabel: string): Promise<void> {
-    return orcaOps.switchOrcaWorkerFocus(this.runtimeContext, leadThreadId, workerIdOrLabel);
-  }
-
-  acknowledgeOrcaWorkerDone(leadThreadId: string, workerId: string): Promise<void> {
-    return orcaOps.acknowledgeOrcaWorkerDone(this.runtimeContext, leadThreadId, workerId);
-  }
-
-  updateOrcaWorker(leadThreadId: string, workerId: string, patch: OrcaUpdateWorkerOptions): Promise<void> {
-    return orcaOps.updateOrcaWorker(this.runtimeContext, leadThreadId, workerId, patch);
-  }
-
-  archiveOrcaWorker(leadThreadId: string, workerId: string): Promise<void> {
-    return orcaOps.archiveOrcaWorker(this.runtimeContext, leadThreadId, workerId);
-  }
-
-  listBackgroundCommands(threadId: string): Promise<unknown> {
-    return orcaOps.listBackgroundCommands(this.runtimeContext, threadId);
-  }
-
-  readBackgroundCommandOutput(threadId: string, taskId: string): Promise<unknown> {
-    return orcaOps.readBackgroundCommandOutput(this.runtimeContext, threadId, taskId);
-  }
-
-  stopBackgroundCommand(threadId: string, taskId: string): Promise<void> {
-    return orcaOps.stopBackgroundCommand(this.runtimeContext, threadId, taskId);
   }
 }
 

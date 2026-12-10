@@ -1,16 +1,10 @@
 import type { BrowserRuntimeContext } from './context';
-import { REMOTE_DESKTOP_PROXY_MARGIN_MS } from './constants';
 import {
   buildSharedTaskInvitationLink,
   SHARED_TASK_HOST_CHANNEL,
   TASK_MIGRATION_CHANNEL,
   type SharedTaskHostCommand,
   type TaskMigrationView,
-  REMOTE_DESKTOP_CHANNEL,
-  type DesktopVideoIceConfig,
-  type RemoteDesktopRequest,
-  REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS,
-  REMOTE_DESKTOP_INVOKE_MS,
 } from '@cindy/device-link';
 import {
   normalizeTaskTags,
@@ -41,13 +35,8 @@ import {
   type HostProjectAliasesSnapshot,
 } from '@cindy/maker-shared/project-alias-sync';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
-import {
-  SETTINGS_NAVIGATE_CHANNEL,
-  type SettingsNavigationTarget,
-} from '@cindy/maker-shared/settings-navigation';
 import type {
   MovedThreadProjectResult,
-  RunnerDirectoryListing,
   RunnerProjectCatalog,
   RunnerProjectOption,
   SaveRunnerProjectInput,
@@ -218,7 +207,7 @@ export async function moveThreadToProject(runtime: BrowserRuntimeContext, thread
 
 export async function getRunnerProjects(runtime: BrowserRuntimeContext, deviceId: string): Promise<RunnerProjectOption[]> {
   return runtime.runOrProxy('getRunnerProjects', [deviceId], async () => {
-    const workdirs = await runtime.getRunnerWorkdirs(deviceId).catch(() => []);
+    const workdirs = await runtime.facade.getRunnerWorkdirs(deviceId).catch(() => []);
     return runtime.aggregator.getRunnerProjectOptions(deviceId, workdirs);
   });
 }
@@ -286,48 +275,6 @@ export async function saveRunnerProject(runtime: BrowserRuntimeContext, deviceId
   });
 }
 
-export async function removeRunnerProject(runtime: BrowserRuntimeContext, deviceId: string, dir: string): Promise<void> {
-  return runtime.runOrProxy('removeRunnerProject', [deviceId, dir], async () => {
-    await runtime.controller.invoke(deviceId, 'local-db:recent-workdirs:remove', [{ path: dir }]);
-    void runtime.deviceConfigs.refreshWorkdirs(deviceId).catch(() => undefined);
-  });
-}
-
-export async function listRunnerDirectory(runtime: BrowserRuntimeContext, deviceId: string, path: string): Promise<RunnerDirectoryListing> {
-  return runtime.runOrProxy(
-    'listRunnerDirectory',
-    [deviceId, path],
-    async () => {
-      const res = await runtime.controller.invoke<Record<string, unknown>>(deviceId, 'fs:list-dir', [
-        { path, canonicalDirectory: true },
-      ]);
-      const resolved = typeof res?.resolvedPath === 'string' ? res.resolvedPath : '';
-      if (!resolved) throw new Error('Unexpected fs:list-dir response');
-      const named = (rows: unknown): Array<Record<string, unknown>> =>
-        (Array.isArray(rows) ? rows : []).filter(
-          (row): row is Record<string, unknown> =>
-            Boolean(row) && typeof row.name === 'string' && typeof row.path === 'string',
-        );
-      const drives = named(res.drives).map((drive) => ({
-        name: drive.name as string,
-        path: drive.path as string,
-        current: drive.current === true,
-      }));
-      return {
-        path: resolved,
-        parent: typeof res.parent === 'string' ? res.parent : null,
-        entries: named(res.entries).map((entry) => ({
-          name: entry.name as string,
-          path: entry.path as string,
-        })),
-        ...(drives.length > 0 ? { drives } : {}),
-        ...(res.drivesPending === true ? { drivesPending: true } : {}),
-      };
-    },
-    { retryOnFailover: true },
-  );
-}
-
 export async function createRunnerDirectory(runtime: BrowserRuntimeContext, deviceId: string, path: string): Promise<string> {
   return runtime.runOrProxy('createRunnerDirectory', [deviceId, path], async () => {
     await runtime.controller.invoke(deviceId, 'fs:mkdir-p', [{ path }]);
@@ -336,22 +283,6 @@ export async function createRunnerDirectory(runtime: BrowserRuntimeContext, devi
     ]);
     return (typeof stat?.resolvedPath === 'string' && stat.resolvedPath) || path;
   });
-}
-
-export async function getRunnerProjectIconImage(runtime: BrowserRuntimeContext, deviceId: string, dir: string): Promise<string | null> {
-  return runtime.runOrProxy(
-    'getRunnerProjectIconImage',
-    [deviceId, dir],
-    async () => {
-      const image = await runtime.controller.invoke<unknown>(
-        deviceId,
-        'sidebar-settings:get-project-icon-image',
-        [{ projectKey: `local:${dir}` }],
-      );
-      return typeof image === 'string' && image.startsWith('data:image/') ? image : null;
-    },
-    { retryOnFailover: true },
-  );
 }
 
 export async function invokeSharedTaskHost<T = unknown>(runtime: BrowserRuntimeContext, executorId: string, command: SharedTaskHostCommand): Promise<T> {
@@ -375,32 +306,4 @@ export async function invokeSharedTaskHost<T = unknown>(runtime: BrowserRuntimeC
     }
     return res;
   })) as T;
-}
-
-export async function remoteDesktopRequest<T = unknown>(runtime: BrowserRuntimeContext, deviceId: string, request: RemoteDesktopRequest): Promise<T> {
-  const heartbeat = request.op === 'heartbeat';
-  return (await runtime.runOrProxy(
-    'remoteDesktopRequest',
-    [deviceId, request],
-    () =>
-      runtime.controller.invoke<T>(
-        deviceId,
-        REMOTE_DESKTOP_CHANNEL,
-        [request],
-        heartbeat ? { maxTimeoutMs: REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } : undefined,
-      ),
-    { timeoutMs: heartbeat ? undefined : REMOTE_DESKTOP_INVOKE_MS + REMOTE_DESKTOP_PROXY_MARGIN_MS },
-  )) as T;
-}
-
-export async function remoteDesktopIce(runtime: BrowserRuntimeContext, deviceId: string): Promise<DesktopVideoIceConfig> {
-  return runtime.runOrProxy('remoteDesktopIce', [deviceId], () =>
-    runtime.controller.loadRemoteDesktopIce(deviceId),
-  );
-}
-
-export async function navigateDeviceSettings(runtime: BrowserRuntimeContext, target: SettingsNavigationTarget): Promise<unknown> {
-  return runtime.runOrProxy('navigateDeviceSettings', [target], () =>
-    runtime.controller.invoke(target.deviceId, SETTINGS_NAVIGATE_CHANNEL, [target]),
-  );
 }

@@ -233,7 +233,7 @@ export function createHubRpcDispatcher(runtime: BrowserRuntimeContext): (
     navigateDeviceSettings: ([rawTarget]) => {
       const target = parseSettingsNavigationTarget(rawTarget);
       if (!target) throw new Error('Invalid settings target');
-      return runtime.navigateDeviceSettings(target);
+      return runtime.facade.navigateDeviceSettings(target);
     },
     deleteRunner: ([deviceId, scopeArg]) => {
       if (!isAccountScopeTarget(scopeArg)) {

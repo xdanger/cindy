@@ -1,0 +1,973 @@
+import type { ProviderConfig, SocialProvider } from '@cindy/auth-client';
+import {
+  ORCA_EXECUTION_DEVICES_CHANNEL,
+  REMOTE_DESKTOP_CHANNEL,
+  REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS,
+  type DesktopVideoIceConfig,
+  type RemoteDesktopRequest,
+  type Topic,
+} from '@cindy/device-link';
+import {
+  DEFAULT_ORCA_COLLABORATION_SETTINGS,
+  parseOrcaCollaborationSettings,
+  parseOrcaTeamWorkers,
+  readOrcaCollabPolicy,
+  readOrcaTeamLeadSessionId,
+  type OrcaCollaborationSettings,
+  type OrcaTeamWorker,
+} from '@cindy/maker-shared/orca-team';
+import {
+  SETTINGS_NAVIGATE_CHANNEL,
+  type SettingsNavigationTarget,
+} from '@cindy/maker-shared/settings-navigation';
+import { translateRuntime } from '../i18n/runtimeBridge';
+import { normalizeInputProjection } from '../inputProjection';
+import { unwrapMessages } from '../messageOrder';
+import { normalizeAgentKindToHarness, normalizeModelSpeed } from '../modelPickerPure';
+import {
+  ORCA_WORKER_PROJECT_CONTEXT_CHANNEL,
+  parseOrcaWorkerProjectContext,
+  parseOrcaWorkerProjectInfo,
+} from '../orcaWorkerProject';
+import { makeThreadKey, parseThreadKey } from '../threadKey';
+import type {
+  NaraProjectOrderSnapshot,
+  OrcaCollabPolicyResult,
+  OrcaExecutionDeviceOption,
+  OrcaUpdateWorkerOptions,
+  OrcaWorkerProjectContext,
+  OrcaWorkerProjectInfo,
+  PendingSsoLogin,
+  RawMessage,
+  RunnerDirectoryListing,
+  RunnerMetaResponse,
+  RunnerProjectAliasesSnapshot,
+  RunnerRemoteCatalogsResult,
+  SsoDiscovery,
+  ThreadInputProjection,
+  ThreadModelSwitchIntent,
+  WorktreeRemovalPreflight,
+} from '../types';
+import type { RpcEndpoint } from './tabSyncHub';
+import type { ThreadLiveSnapshot } from './threadLiveState';
+
+declare const ENDPOINT_SIGNATURE: unique symbol;
+
+type Tail<T extends readonly unknown[]> = T extends readonly [unknown, ...infer Rest] ? Rest : [];
+
+export type EndpointTimeoutKey =
+  | 'runnerInvoke'
+  | 'listSchedules'
+  | 'discoverSso'
+  | 'orcaWorkerArchiveRpc'
+  | 'orcaWorkerArchiveInvoke'
+  | 'remoteDesktopRpc';
+
+export type EndpointTimeoutTable = Readonly<Record<EndpointTimeoutKey, number>>;
+
+export interface EndpointInvokeOptions {
+  timeoutMs?: number;
+  maxTimeoutMs?: number;
+  noResultCache?: boolean;
+}
+
+export interface EndpointProxyOptions {
+  timeoutMs?: number;
+  retryOnFailover?: boolean;
+}
+
+type EndpointEmittedEvent =
+  | { type: 'thread-live-state'; data: ThreadLiveSnapshot }
+  | {
+      type: 'orca-workers-changed';
+      data: { executorId: string; leadSessionId: string; leadThreadId: string };
+    }
+  | { type: 'threads-changed'; data: { reason: string; threadId?: string } };
+
+export interface EndpointHost {
+  readonly auth: {
+    getProviders(): Promise<ProviderConfig>;
+    startSocialLogin(provider: SocialProvider): Promise<PendingSsoLogin>;
+    discoverSso(org: string): Promise<SsoDiscovery>;
+    startSsoLogin(opts: {
+      org: string;
+      connectionId?: string;
+      discovery?: SsoDiscovery;
+    }): Promise<PendingSsoLogin>;
+    getPendingLogin(loginId: string): PendingSsoLogin | null | undefined;
+    requestVerificationCode(
+      kind: 'email' | 'phone',
+      identifier: string,
+      captchaToken?: string,
+    ): Promise<void>;
+    verifyLoginCode(
+      kind: 'email' | 'phone',
+      identifier: string,
+      code: string,
+    ): Promise<PendingSsoLogin>;
+    selectAccount(loginId: string, accountId: string): Promise<PendingSsoLogin>;
+    requestSsoVerificationCode(loginId: string): Promise<void>;
+    verifySsoCode(loginId: string, code: string): Promise<PendingSsoLogin>;
+  };
+  readonly controller: {
+    ensureLink(deviceId: string): Promise<unknown>;
+    invoke<T = unknown>(
+      deviceId: string,
+      channel: string,
+      args: unknown[],
+      opts?: EndpointInvokeOptions,
+    ): Promise<T>;
+    subscribe?(deviceId: string, topics: Topic[]): Promise<unknown> | undefined;
+    discardUploadedAttachment(attachment: { path: string }): Promise<void>;
+    loadRemoteDesktopIce(deviceId: string): Promise<DesktopVideoIceConfig>;
+  };
+  readonly aggregator: {
+    applyRemotePush(deviceId: string, channel: string, payload: unknown): boolean;
+  };
+  readonly deviceConfigs: {
+    loadPrimaryMeta(deviceId: string, opts?: { onlyStale?: boolean }): Promise<RunnerMetaResponse>;
+    refreshPluginsForPicker(deviceId: string): Promise<void>;
+    refreshPluginsIfStale(deviceId: string, maxAgeMs?: number): Promise<void>;
+    refreshWorkdirs(deviceId: string): Promise<string[]>;
+    readProjectOrder(deviceId: string): Promise<NaraProjectOrderSnapshot | null>;
+    refreshProjectAliases(deviceId: string): Promise<RunnerProjectAliasesSnapshot | null>;
+    refreshRemoteCatalogs(deviceId: string): Promise<RunnerRemoteCatalogsResult>;
+  };
+  readonly liveThreads: {
+    applyInputProjection(threadId: string, projection: ThreadInputProjection): ThreadLiveSnapshot | null;
+  };
+  emit(event: EndpointEmittedEvent): void;
+  runOrProxy<T>(
+    method: string,
+    args: readonly unknown[],
+    localFn: () => Promise<T>,
+    opts?: EndpointProxyOptions,
+  ): Promise<T>;
+}
+
+interface TaggedEndpoint<TArgs extends readonly unknown[], TResult> {
+  readonly [ENDPOINT_SIGNATURE]?: { readonly args: TArgs; readonly result: TResult };
+  readonly unscoped?: true;
+}
+
+type TimeoutSpec<TArgs extends readonly unknown[]> =
+  | EndpointTimeoutKey
+  | ((...args: TArgs) => EndpointTimeoutKey | undefined);
+
+export interface ThreadCallContext<TArgs extends readonly [string, ...unknown[]]> {
+  host: EndpointHost;
+  threadId: string;
+  executorId: string;
+  sessionId: string;
+  args: TArgs;
+}
+
+export interface DeviceCallContext<TArgs extends readonly [string, ...unknown[]]> {
+  host: EndpointHost;
+  deviceId: string;
+  args: TArgs;
+}
+
+interface BaseEndpointSpec<TArgs extends readonly unknown[]> {
+  readonly normalizeArgs?: (...args: TArgs) => TArgs;
+  readonly timeout?: TimeoutSpec<TArgs>;
+  readonly retryOnFailover?: true;
+  readonly unscoped?: true;
+}
+
+export interface ThreadEndpointSpec<
+  TArgs extends readonly [string, ...unknown[]],
+  TResult,
+  TRaw = TResult,
+> extends BaseEndpointSpec<TArgs>, TaggedEndpoint<TArgs, TResult> {
+  readonly kind: 'thread';
+  readonly channel: string;
+  readonly invalidKey?: () => TResult;
+  readonly skip?: (...args: TArgs) => { readonly value: TResult } | null;
+  readonly ensureLink?: true;
+  readonly payload?: (sessionId: string, ...rest: Tail<TArgs>) => unknown[];
+  readonly invokeTimeout?: EndpointTimeoutKey;
+  readonly invokeOptions?: (...args: TArgs) => EndpointInvokeOptions | undefined;
+  readonly parse?: (raw: TRaw, ctx: ThreadCallContext<TArgs>) => TResult;
+  readonly onError?: (err: unknown, ctx: ThreadCallContext<TArgs>) => TResult;
+  readonly after?: (result: TResult, ctx: ThreadCallContext<TArgs>) => void;
+  readonly onFinally?: (ctx: ThreadCallContext<TArgs>) => void;
+}
+
+export interface DeviceEndpointSpec<
+  TArgs extends readonly [string, ...unknown[]],
+  TResult,
+  TRaw = TResult,
+> extends BaseEndpointSpec<TArgs>, TaggedEndpoint<TArgs, TResult> {
+  readonly kind: 'device';
+  readonly channel: string;
+  readonly emptyDevice?: () => TResult;
+  readonly payload?: (...rest: Tail<TArgs>) => unknown[];
+  readonly invokeTimeout?: EndpointTimeoutKey;
+  readonly invokeOptions?: (...args: TArgs) => EndpointInvokeOptions | undefined;
+  readonly parse?: (raw: TRaw, ctx: DeviceCallContext<TArgs>) => TResult;
+  readonly onError?: (err: unknown, ctx: DeviceCallContext<TArgs>) => TResult;
+  readonly after?: (result: TResult, ctx: DeviceCallContext<TArgs>) => void;
+  readonly onFinally?: (ctx: DeviceCallContext<TArgs>) => void;
+}
+
+export interface ProxyEndpointSpec<TArgs extends readonly unknown[], TResult>
+  extends BaseEndpointSpec<TArgs>, TaggedEndpoint<TArgs, TResult> {
+  readonly kind: 'proxy';
+  readonly local: (host: EndpointHost, ...args: TArgs) => Promise<TResult>;
+}
+
+export type EndpointSpec =
+  | ThreadEndpointSpec<[string, ...unknown[]], unknown, unknown>
+  | DeviceEndpointSpec<[string, ...unknown[]], unknown, unknown>
+  | ProxyEndpointSpec<unknown[], unknown>;
+
+export function threadEndpoint<
+  TArgs extends readonly [string, ...unknown[]],
+  TResult,
+  TRaw = TResult,
+>(spec: Omit<ThreadEndpointSpec<TArgs, TResult, TRaw>, 'kind'>): ThreadEndpointSpec<TArgs, TResult, TRaw> {
+  return { kind: 'thread', ...spec };
+}
+
+export function deviceEndpoint<
+  TArgs extends readonly [string, ...unknown[]],
+  TResult,
+  TRaw = TResult,
+>(spec: Omit<DeviceEndpointSpec<TArgs, TResult, TRaw>, 'kind'>): DeviceEndpointSpec<TArgs, TResult, TRaw> {
+  return { kind: 'device', ...spec };
+}
+
+export function proxyEndpoint<TArgs extends readonly unknown[], TResult>(
+  spec: Omit<ProxyEndpointSpec<TArgs, TResult>, 'kind'>,
+): ProxyEndpointSpec<TArgs, TResult> {
+  return { kind: 'proxy', ...spec };
+}
+
+export type EndpointArgs<TSpec> =
+  TSpec extends { readonly [ENDPOINT_SIGNATURE]?: { readonly args: infer TArgs extends readonly unknown[]; readonly result: unknown } }
+    ? TArgs
+    : never;
+
+export type EndpointResult<TSpec> =
+  TSpec extends { readonly [ENDPOINT_SIGNATURE]?: { readonly args: readonly unknown[]; readonly result: infer TResult } }
+    ? TResult
+    : never;
+
+export type EndpointClient<TMap extends Record<string, object>> = {
+  [K in keyof TMap]: (...args: EndpointArgs<TMap[K]>) => Promise<EndpointResult<TMap[K]>>;
+};
+
+export type EndpointRpcSchema<TMap extends Record<string, object>> = {
+  [K in keyof TMap]: RpcEndpoint<EndpointArgs<TMap[K]>, EndpointResult<TMap[K]>>;
+};
+
+const toVoid = (): void => undefined;
+
+export function commitInputProjection(
+  host: Pick<EndpointHost, 'liveThreads' | 'emit'>,
+  threadId: string,
+  raw: unknown,
+): ThreadInputProjection | null {
+  const projection = normalizeInputProjection(raw);
+  if (projection) {
+    const snap = host.liveThreads.applyInputProjection(threadId, projection);
+    if (snap) host.emit({ type: 'thread-live-state', data: snap });
+  }
+  return projection;
+}
+
+const applyProjection = (
+  raw: unknown,
+  ctx: { host: EndpointHost; threadId: string },
+): ThreadInputProjection | null => commitInputProjection(ctx.host, ctx.threadId, raw);
+
+function emitOrcaWorkersChanged(ctx: {
+  host: EndpointHost;
+  executorId: string;
+  sessionId: string;
+  threadId: string;
+}): void {
+  ctx.host.emit({
+    type: 'orca-workers-changed',
+    data: {
+      executorId: ctx.executorId,
+      leadSessionId: ctx.sessionId,
+      leadThreadId: ctx.threadId,
+    },
+  });
+}
+
+function subscribeSessions(host: EndpointHost, deviceId: string): void {
+  if (deviceId) {
+    void host.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
+  }
+}
+
+function parseOrcaExecutionDevices(raw: unknown): OrcaExecutionDeviceOption[] {
+  const devices = (raw as { devices?: unknown } | null)?.devices;
+  if (!Array.isArray(devices)) return [];
+  const out: OrcaExecutionDeviceOption[] = [];
+  for (const item of devices) {
+    const row = item as Record<string, unknown> | null;
+    if (!row || typeof row.deviceId !== 'string' || !row.deviceId) continue;
+    out.push({
+      deviceId: row.deviceId,
+      name: typeof row.name === 'string' && row.name ? row.name : row.deviceId,
+      platform: typeof row.platform === 'string' ? row.platform : null,
+      supported: row.supported === true,
+      ...(row.supportsAgentDevice === true ? { supportsAgentDevice: true } : {}),
+      ...(row.supportsModelGroup === true ? { supportsModelGroup: true } : {}),
+    });
+  }
+  return out;
+}
+
+function parseRunnerDirectoryListing(res: Record<string, unknown> | null): RunnerDirectoryListing {
+  const resolved = typeof res?.resolvedPath === 'string' ? res.resolvedPath : '';
+  if (!resolved) throw new Error('Unexpected fs:list-dir response');
+  const named = (rows: unknown): Array<Record<string, unknown>> =>
+    (Array.isArray(rows) ? rows : []).filter(
+      (row): row is Record<string, unknown> =>
+        Boolean(row) && typeof row.name === 'string' && typeof row.path === 'string',
+    );
+  const drives = named(res!.drives).map((drive) => ({
+    name: drive.name as string,
+    path: drive.path as string,
+    current: drive.current === true,
+  }));
+  return {
+    path: resolved,
+    parent: typeof res!.parent === 'string' ? res!.parent : null,
+    entries: named(res!.entries).map((entry) => ({
+      name: entry.name as string,
+      path: entry.path as string,
+    })),
+    ...(drives.length > 0 ? { drives } : {}),
+    ...(res!.drivesPending === true ? { drivesPending: true } : {}),
+  };
+}
+
+function parseWorktreeRemovalPreview(
+  preview: {
+    hasWorktree?: boolean;
+    dirty?: boolean;
+    unmerged?: boolean;
+    canDiscardChanges?: boolean;
+  } | null,
+): WorktreeRemovalPreflight {
+  if (!preview || !preview.hasWorktree || !preview.dirty) return 'clean';
+  if (preview.unmerged === true) {
+    return preview.canDiscardChanges === true ? 'unmerged-discardable' : 'unmerged';
+  }
+  return preview.canDiscardChanges === true ? 'dirty-discardable' : 'dirty';
+}
+
+export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitchIntent | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const targetAgentKind = normalizeAgentKindToHarness(
+    typeof rec.targetAgentKind === 'string' ? rec.targetAgentKind : null,
+  );
+  const model = typeof rec.model === 'string' ? rec.model.trim() : '';
+  if (!targetAgentKind || !model) return null;
+  const providerId =
+    typeof rec.providerId === 'string' && rec.providerId.trim() ? rec.providerId.trim() : null;
+  const effort = typeof rec.effort === 'string' && rec.effort.trim() ? rec.effort.trim() : undefined;
+  const hasFastMode = rec.fastMode === true || rec.fastMode === false || rec.fastMode === 'ultrafast';
+  const hasAgentDeviceId = 'agentDeviceId' in rec;
+  const agentDeviceId =
+    typeof rec.agentDeviceId === 'string' && rec.agentDeviceId.trim()
+      ? rec.agentDeviceId.trim()
+      : null;
+  const preparation =
+    rec.preparation === 'preparing' || rec.preparation === 'failed'
+      ? rec.preparation
+      : undefined;
+  const preparationError =
+    typeof rec.preparationError === 'string' && rec.preparationError.trim()
+      ? rec.preparationError.trim().slice(0, 4000)
+      : undefined;
+  return {
+    targetAgentKind,
+    model,
+    providerId,
+    ...(effort ? { effort } : {}),
+    ...(hasFastMode ? { fastMode: normalizeModelSpeed(rec.fastMode) } : {}),
+    ...(hasAgentDeviceId ? { agentDeviceId } : {}),
+    ...(preparation ? { preparation } : {}),
+    ...(preparationError ? { preparationError } : {}),
+  };
+}
+
+export const HOST_ENDPOINTS = {
+  getProviders: proxyEndpoint<[], ProviderConfig>({
+    unscoped: true,
+    retryOnFailover: true,
+    local: (host) => host.auth.getProviders(),
+  }),
+  startSocial: proxyEndpoint<[provider: SocialProvider], PendingSsoLogin>({
+    unscoped: true,
+    local: (host, provider) => host.auth.startSocialLogin(provider),
+  }),
+  discoverSso: proxyEndpoint<[org: string], SsoDiscovery>({
+    unscoped: true,
+    retryOnFailover: true,
+    timeout: 'discoverSso',
+    local: (host, org) => host.auth.discoverSso(org),
+  }),
+  startSso: proxyEndpoint<
+    [org: string, connectionId?: string, discovery?: SsoDiscovery],
+    PendingSsoLogin
+  >({
+    unscoped: true,
+    local: (host, org, connectionId, discovery) =>
+      host.auth.startSsoLogin({ org, connectionId, discovery }),
+  }),
+  getSsoStatus: proxyEndpoint<[loginId: string], PendingSsoLogin>({
+    unscoped: true,
+    local: async (host, loginId) => {
+      const pending = host.auth.getPendingLogin(loginId);
+      if (!pending) throw new Error(translateRuntime('runtime.errSessionExpired'));
+      return pending;
+    },
+  }),
+  requestCode: proxyEndpoint<
+    [kind: 'email' | 'phone', identifier: string, captchaToken?: string],
+    void
+  >({
+    unscoped: true,
+    local: (host, kind, identifier, captchaToken) =>
+      host.auth.requestVerificationCode(kind, identifier, captchaToken),
+  }),
+  verifyCode: proxyEndpoint<
+    [kind: 'email' | 'phone', identifier: string, code: string],
+    PendingSsoLogin
+  >({
+    unscoped: true,
+    local: (host, kind, identifier, code) => host.auth.verifyLoginCode(kind, identifier, code),
+  }),
+  selectAccount: proxyEndpoint<[loginId: string, accountId: string], PendingSsoLogin>({
+    unscoped: true,
+    local: (host, loginId, accountId) => host.auth.selectAccount(loginId, accountId),
+  }),
+  requestSsoCode: proxyEndpoint<[loginId: string], void>({
+    unscoped: true,
+    local: (host, loginId) => host.auth.requestSsoVerificationCode(loginId),
+  }),
+  verifySsoCode: proxyEndpoint<[loginId: string, code: string], PendingSsoLogin>({
+    unscoped: true,
+    local: (host, loginId, code) => host.auth.verifySsoCode(loginId, code),
+  }),
+
+  getThreadModelSwitchIntent: threadEndpoint<[threadId: string], ThreadModelSwitchIntent | null, unknown>({
+    channel: 'maker:get-session-agent-switch-intent',
+    retryOnFailover: true,
+    parse: (raw) => normalizeThreadModelSwitchIntent(raw),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (/CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i.test(msg)) {
+        return null;
+      }
+      throw err;
+    },
+  }),
+  resumeThreadQueue: threadEndpoint<[threadId: string], ThreadInputProjection | null, unknown>({
+    channel: 'maker:input:resume',
+    payload: (sessionId) => [sessionId, { resumeExecution: true }],
+    parse: applyProjection,
+  }),
+  retryThreadInputError: threadEndpoint<
+    [threadId: string, confirmedRecoveryClientId?: string | null],
+    ThreadInputProjection | null,
+    unknown
+  >({
+    channel: 'maker:input:retry-last-error',
+    normalizeArgs: (threadId, confirmed) => [threadId, confirmed?.trim() || null],
+    payload: (sessionId, confirmed) =>
+      confirmed
+        ? [sessionId, { ownerConfirmed: true, confirmedRecoveryClientId: confirmed }]
+        : [sessionId],
+    parse: applyProjection,
+  }),
+  clearThreadInputError: threadEndpoint<[threadId: string], ThreadInputProjection | null, unknown>({
+    channel: 'maker:input:clear-error',
+    parse: applyProjection,
+  }),
+  cancelThreadAutoContinue: threadEndpoint<[threadId: string], ThreadInputProjection | null, unknown>({
+    channel: 'maker:input:cancel-usage-limit-wait',
+    parse: applyProjection,
+  }),
+  removeQueuedInput: threadEndpoint<
+    [threadId: string, clientId: string],
+    ThreadInputProjection | null,
+    unknown
+  >({
+    channel: 'maker:input:remove',
+    parse: applyProjection,
+  }),
+  setQueuedInputEditLock: threadEndpoint<
+    [threadId: string, clientId: string, locked: boolean],
+    ThreadInputProjection | null,
+    unknown
+  >({
+    channel: 'maker:input:set-edit-lock',
+    parse: applyProjection,
+  }),
+  getMessagesAroundClientId: threadEndpoint<
+    [threadId: string, messageClientId: string, radius?: number],
+    RawMessage[],
+    unknown
+  >({
+    channel: 'local-db:messages:around-client-id',
+    invalidKey: () => [],
+    normalizeArgs: (threadId, messageClientId, radius = 20) => [threadId, messageClientId, radius],
+    skip: (_threadId, messageClientId) => (messageClientId.trim() ? null : { value: [] }),
+    payload: (sessionId, messageClientId, radius = 20) => [
+      sessionId,
+      messageClientId.trim(),
+      { radius },
+    ],
+    parse: (raw) => unwrapMessages(raw),
+  }),
+  regenerateThreadTitle: threadEndpoint<
+    [threadId: string],
+    { title: string | null },
+    { title?: unknown } | null
+  >({
+    channel: 'maker:regenerate-title',
+    payload: (sessionId) => [{ sessionId }],
+    parse: (res) => ({
+      title: typeof res?.title === 'string' && res.title.trim() ? res.title.trim() : null,
+    }),
+  }),
+  getWorktreeRemovalPreview: threadEndpoint<
+    [threadId: string],
+    WorktreeRemovalPreflight,
+    Parameters<typeof parseWorktreeRemovalPreview>[0]
+  >({
+    channel: 'worktree:removal-preview',
+    invalidKey: () => 'unknown',
+    parse: (raw) => parseWorktreeRemovalPreview(raw ?? null),
+    onError: () => 'unknown',
+  }),
+  getScheduleInflightCount: threadEndpoint<[scheduleKey: string], number, unknown>({
+    channel: 'maker:schedule:get-inflight-count',
+    invalidKey: () => 0,
+    ensureLink: true,
+    retryOnFailover: true,
+    parse: (raw) => (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 0),
+  }),
+
+  listOrcaWorkers: threadEndpoint<[leadThreadId: string], OrcaTeamWorker[], unknown>({
+    channel: 'local-db:orca-workflows:list-workers-by-lead',
+    invalidKey: () => [],
+    retryOnFailover: true,
+    timeout: 'listSchedules',
+    parse: (raw) => parseOrcaTeamWorkers(raw),
+  }),
+  getOrcaLeadByWorkerThread: threadEndpoint<[workerThreadId: string], string | null, unknown>({
+    channel: 'local-db:orca-workflows:get-by-worker-session',
+    invalidKey: () => null,
+    retryOnFailover: true,
+    timeout: 'listSchedules',
+    parse: (raw, { executorId }) => {
+      const leadSessionId = readOrcaTeamLeadSessionId(raw);
+      return leadSessionId ? makeThreadKey(executorId, leadSessionId) : null;
+    },
+  }),
+  getOrcaWorkerProjectContext: threadEndpoint<
+    [leadThreadId: string],
+    OrcaWorkerProjectContext,
+    unknown
+  >({
+    channel: ORCA_WORKER_PROJECT_CONTEXT_CHANNEL,
+    retryOnFailover: true,
+    parse: (raw) => parseOrcaWorkerProjectContext(raw),
+  }),
+  probeOrcaWorkerProject: threadEndpoint<
+    [leadThreadId: string, directory: string],
+    OrcaWorkerProjectInfo,
+    unknown
+  >({
+    channel: ORCA_WORKER_PROJECT_CONTEXT_CHANNEL,
+    retryOnFailover: true,
+    parse: (raw) => parseOrcaWorkerProjectInfo(raw),
+  }),
+  disableOrcaTeam: threadEndpoint<[leadThreadId: string], void, unknown>({
+    channel: 'maker:session:disable-orca',
+    parse: toVoid,
+    after: (_res, ctx) => {
+      ctx.host.aggregator.applyRemotePush(ctx.executorId, 'local-db:sessions:patched', {
+        sessionId: ctx.sessionId,
+        patch: { orcaRole: null },
+      });
+      emitOrcaWorkersChanged(ctx);
+      ctx.host.emit({
+        type: 'threads-changed',
+        data: { reason: 'orca-disable', threadId: ctx.threadId },
+      });
+    },
+  }),
+  switchOrcaWorkerFocus: threadEndpoint<
+    [leadThreadId: string, workerIdOrLabel: string],
+    void,
+    unknown
+  >({
+    channel: 'maker:worker:switch-focus',
+    invalidKey: toVoid,
+    payload: (leadSessionId, workerIdOrLabel) => [{ leadSessionId, workerIdOrLabel }],
+    retryOnFailover: true,
+    parse: toVoid,
+  }),
+  acknowledgeOrcaWorkerDone: threadEndpoint<[leadThreadId: string, workerId: string], void, unknown>({
+    channel: 'maker:worker:acknowledge-done',
+    invalidKey: toVoid,
+    payload: (leadSessionId, workerId) => [{ leadSessionId, workerId }],
+    retryOnFailover: true,
+    parse: toVoid,
+    onError: (err) => {
+      const code = (err as { code?: unknown } | null)?.code;
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (code === 'CHANNEL_NOT_ALLOWED' || /CHANNEL_NOT_ALLOWED/i.test(msg)) return;
+      throw err;
+    },
+  }),
+  updateOrcaWorker: threadEndpoint<
+    [leadThreadId: string, workerId: string, patch: OrcaUpdateWorkerOptions],
+    void,
+    unknown
+  >({
+    channel: 'maker:worker:update',
+    payload: (leadSessionId, workerId, patch) => [
+      {
+        leadSessionId,
+        workerId,
+        ...(patch.role !== undefined ? { role: patch.role } : {}),
+        ...(patch.label !== undefined ? { label: patch.label } : {}),
+      },
+    ],
+    parse: toVoid,
+    after: (_res, ctx) => emitOrcaWorkersChanged(ctx),
+  }),
+  archiveOrcaWorker: threadEndpoint<[leadThreadId: string, workerId: string], void, unknown>({
+    channel: 'maker:worker:archive',
+    payload: (leadSessionId, workerId) => [{ leadSessionId, workerId }],
+    timeout: 'orcaWorkerArchiveRpc',
+    invokeTimeout: 'orcaWorkerArchiveInvoke',
+    parse: toVoid,
+    onFinally: (ctx) => {
+      emitOrcaWorkersChanged(ctx);
+      ctx.host.emit({
+        type: 'threads-changed',
+        data: { reason: 'orca-worker-archive', threadId: ctx.threadId },
+      });
+    },
+  }),
+  listBackgroundCommands: threadEndpoint<[threadId: string], unknown>({
+    channel: 'maker:session-background-tasks:list',
+    timeout: 'runnerInvoke',
+  }),
+  readBackgroundCommandOutput: threadEndpoint<[threadId: string, taskId: string], unknown>({
+    channel: 'maker:background-task:output-tail',
+    timeout: 'runnerInvoke',
+  }),
+  stopBackgroundCommand: threadEndpoint<[threadId: string, taskId: string], void, unknown>({
+    channel: 'maker:agent-task:stop',
+    timeout: 'runnerInvoke',
+    parse: toVoid,
+  }),
+
+  getOrcaCollaborationSettings: deviceEndpoint<
+    [executorId: string],
+    OrcaCollaborationSettings,
+    unknown
+  >({
+    channel: 'maker:collaboration-settings:get',
+    emptyDevice: () => DEFAULT_ORCA_COLLABORATION_SETTINGS,
+    retryOnFailover: true,
+    parse: (raw) => parseOrcaCollaborationSettings(raw),
+    onError: () => parseOrcaCollaborationSettings(null),
+  }),
+  getOrcaCollabPolicy: deviceEndpoint<
+    [executorId: string, workspaceKind: 'project' | 'dialogue', workingDir?: string | null],
+    OrcaCollabPolicyResult,
+    unknown
+  >({
+    channel: 'maker:plugins:get-state',
+    emptyDevice: () => ({ enabled: false, unsupported: true }),
+    normalizeArgs: (executorId, workspaceKind, workingDir) => [
+      executorId,
+      workspaceKind,
+      workingDir ?? null,
+    ],
+    payload: (workspaceKind, workingDir) => ['collab', workingDir ?? null, workspaceKind],
+    retryOnFailover: true,
+    parse: (raw, { args }) => readOrcaCollabPolicy(raw, args[1]),
+    onError: () => ({ enabled: false, unsupported: true }),
+  }),
+  listOrcaExecutionDevices: deviceEndpoint<
+    [executorId: string],
+    OrcaExecutionDeviceOption[],
+    unknown
+  >({
+    channel: ORCA_EXECUTION_DEVICES_CHANNEL,
+    emptyDevice: () => [],
+    retryOnFailover: true,
+    parse: (raw) => parseOrcaExecutionDevices(raw),
+    onError: () => [],
+  }),
+  removeRunnerProject: deviceEndpoint<[deviceId: string, dir: string], void, unknown>({
+    channel: 'local-db:recent-workdirs:remove',
+    payload: (dir) => [{ path: dir }],
+    parse: toVoid,
+    after: (_res, { host, deviceId }) => {
+      void host.deviceConfigs.refreshWorkdirs(deviceId).catch(() => undefined);
+    },
+  }),
+  listRunnerDirectory: deviceEndpoint<
+    [deviceId: string, path: string],
+    RunnerDirectoryListing,
+    Record<string, unknown> | null
+  >({
+    channel: 'fs:list-dir',
+    payload: (path) => [{ path, canonicalDirectory: true }],
+    retryOnFailover: true,
+    parse: (raw) => parseRunnerDirectoryListing(raw),
+  }),
+  getRunnerProjectIconImage: deviceEndpoint<[deviceId: string, dir: string], string | null, unknown>({
+    channel: 'sidebar-settings:get-project-icon-image',
+    payload: (dir) => [{ projectKey: `local:${dir}` }],
+    retryOnFailover: true,
+    parse: (image) => (typeof image === 'string' && image.startsWith('data:image/') ? image : null),
+  }),
+  remoteDesktopRequest: deviceEndpoint<[deviceId: string, request: RemoteDesktopRequest], unknown>({
+    channel: REMOTE_DESKTOP_CHANNEL,
+    timeout: (_deviceId, request) => (request.op === 'heartbeat' ? undefined : 'remoteDesktopRpc'),
+    invokeOptions: (_deviceId, request) =>
+      request.op === 'heartbeat' ? { maxTimeoutMs: REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } : undefined,
+  }),
+
+  remoteDesktopIce: proxyEndpoint<[deviceId: string], DesktopVideoIceConfig>({
+    local: (host, deviceId) => host.controller.loadRemoteDesktopIce(deviceId),
+  }),
+  navigateDeviceSettings: proxyEndpoint<[target: SettingsNavigationTarget], unknown>({
+    local: (host, target) => host.controller.invoke(target.deviceId, SETTINGS_NAVIGATE_CHANNEL, [target]),
+  }),
+  discardUploadedAttachment: proxyEndpoint<[attachment: { path: string }], void>({
+    local: (host, attachment) => host.controller.discardUploadedAttachment(attachment),
+  }),
+  getRunnerMeta: proxyEndpoint<
+    [deviceId: string, opts?: { onlyStale?: boolean }],
+    RunnerMetaResponse
+  >({
+    retryOnFailover: true,
+    local: (host, deviceId, opts) => {
+      subscribeSessions(host, deviceId);
+      return host.deviceConfigs.loadPrimaryMeta(deviceId, opts);
+    },
+  }),
+  refreshRunnerPluginsForPicker: proxyEndpoint<[deviceId: string], void>({
+    retryOnFailover: true,
+    local: (host, deviceId) => {
+      subscribeSessions(host, deviceId);
+      return host.deviceConfigs.refreshPluginsForPicker(deviceId);
+    },
+  }),
+  refreshRunnerPluginsIfStale: proxyEndpoint<[deviceId: string, maxAgeMs?: number], void>({
+    retryOnFailover: true,
+    local: (host, deviceId, maxAgeMs) => {
+      subscribeSessions(host, deviceId);
+      return host.deviceConfigs.refreshPluginsIfStale(deviceId, maxAgeMs);
+    },
+  }),
+  getRunnerWorkdirs: proxyEndpoint<[deviceId: string], string[]>({
+    retryOnFailover: true,
+    local: (host, deviceId) => host.deviceConfigs.refreshWorkdirs(deviceId),
+  }),
+  getRunnerProjectOrder: proxyEndpoint<[deviceId: string], NaraProjectOrderSnapshot | null>({
+    retryOnFailover: true,
+    local: (host, deviceId) => host.deviceConfigs.readProjectOrder(deviceId),
+  }),
+  getRunnerProjectAliases: proxyEndpoint<[deviceId: string], RunnerProjectAliasesSnapshot | null>({
+    retryOnFailover: true,
+    local: (host, deviceId) => host.deviceConfigs.refreshProjectAliases(deviceId),
+  }),
+  getRunnerRemoteCatalogs: proxyEndpoint<[deviceId: string], RunnerRemoteCatalogsResult>({
+    retryOnFailover: true,
+    local: (host, deviceId) => host.deviceConfigs.refreshRemoteCatalogs(deviceId),
+  }),
+} as const;
+
+export type HostEndpointMap = typeof HOST_ENDPOINTS;
+export type HostEndpointName = keyof HostEndpointMap;
+
+export const HOST_ENDPOINT_NAMES = Object.keys(HOST_ENDPOINTS) as readonly HostEndpointName[];
+
+export const UNSCOPED_HOST_ENDPOINT_NAMES = HOST_ENDPOINT_NAMES.filter(
+  (name) => (HOST_ENDPOINTS[name] as TaggedEndpoint<readonly unknown[], unknown>).unscoped === true,
+);
+
+function resolveProxyOptions(
+  spec: BaseEndpointSpec<unknown[]>,
+  args: unknown[],
+  timeouts: EndpointTimeoutTable,
+): EndpointProxyOptions | undefined {
+  const timeoutKey = typeof spec.timeout === 'function' ? spec.timeout(...args) : spec.timeout;
+  const timeoutMs = timeoutKey !== undefined ? timeouts[timeoutKey] : undefined;
+  if (timeoutMs === undefined && !spec.retryOnFailover) return undefined;
+  return {
+    ...(spec.retryOnFailover ? { retryOnFailover: true } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  };
+}
+
+function resolveInvokeOptions(
+  spec: {
+    readonly invokeTimeout?: EndpointTimeoutKey;
+    readonly invokeOptions?: (...args: [string, ...unknown[]]) => EndpointInvokeOptions | undefined;
+  },
+  args: [string, ...unknown[]],
+  timeouts: EndpointTimeoutTable,
+): EndpointInvokeOptions | undefined {
+  const custom = spec.invokeOptions?.(...args);
+  if (spec.invokeTimeout === undefined) return custom;
+  return { timeoutMs: timeouts[spec.invokeTimeout], ...custom };
+}
+
+function invokeHostChannel<TContext extends { host: EndpointHost }>(
+  spec: {
+    readonly channel: string;
+    readonly ensureLink?: true;
+    readonly invokeTimeout?: EndpointTimeoutKey;
+    readonly invokeOptions?: (...args: never[]) => EndpointInvokeOptions | undefined;
+    readonly parse?: (raw: unknown, ctx: TContext) => unknown;
+    readonly onError?: (err: unknown, ctx: TContext) => unknown;
+    readonly after?: (result: unknown, ctx: TContext) => void;
+    readonly onFinally?: (ctx: TContext) => void;
+  },
+  targetId: string,
+  payload: unknown[],
+  invokeOpts: EndpointInvokeOptions | undefined,
+  ctx: TContext,
+): Promise<unknown> {
+  return (async () => {
+    try {
+      if (spec.ensureLink) await ctx.host.controller.ensureLink(targetId);
+      let result: unknown;
+      try {
+        const passOpts = spec.invokeOptions !== undefined || invokeOpts !== undefined;
+        const raw = passOpts
+          ? await ctx.host.controller.invoke(targetId, spec.channel, payload, invokeOpts)
+          : await ctx.host.controller.invoke(targetId, spec.channel, payload);
+        result = spec.parse ? spec.parse(raw, ctx) : raw;
+      } catch (err) {
+        if (!spec.onError) throw err;
+        result = spec.onError(err, ctx);
+      }
+      spec.after?.(result, ctx);
+      return result;
+    } finally {
+      spec.onFinally?.(ctx);
+    }
+  })();
+}
+
+function dispatchWithProxy(
+  host: EndpointHost,
+  name: string,
+  args: readonly unknown[],
+  localFn: () => Promise<unknown>,
+  proxyOpts: EndpointProxyOptions | undefined,
+): Promise<unknown> {
+  return proxyOpts
+    ? host.runOrProxy(name, args, localFn, proxyOpts)
+    : host.runOrProxy(name, args, localFn);
+}
+
+export function createEndpointInvoker(
+  name: string,
+  spec: EndpointSpec,
+  timeouts: EndpointTimeoutTable,
+): (host: EndpointHost, ...rawArgs: unknown[]) => Promise<unknown> {
+  if (spec.kind === 'proxy') {
+    return (host, ...rawArgs) => {
+      const args = spec.normalizeArgs ? spec.normalizeArgs(...rawArgs) : rawArgs;
+      return dispatchWithProxy(
+        host,
+        name,
+        args,
+        () => spec.local(host, ...args),
+        resolveProxyOptions(spec, args, timeouts),
+      );
+    };
+  }
+  if (spec.kind === 'device') {
+    return async (host, ...rawArgs) => {
+      const input = rawArgs as [string, ...unknown[]];
+      const args = spec.normalizeArgs ? spec.normalizeArgs(...input) : input;
+      const [deviceId, ...rest] = args;
+      if (!deviceId && spec.emptyDevice) return spec.emptyDevice();
+      const payload = spec.payload ? spec.payload(...rest) : rest;
+      const invokeOpts = resolveInvokeOptions(spec, args, timeouts);
+      const ctx: DeviceCallContext<[string, ...unknown[]]> = { host, deviceId, args };
+      return dispatchWithProxy(
+        host,
+        name,
+        args,
+        () => invokeHostChannel(spec, deviceId, payload, invokeOpts, ctx),
+        resolveProxyOptions(spec as BaseEndpointSpec<unknown[]>, args, timeouts),
+      );
+    };
+  }
+  return async (host, ...rawArgs) => {
+    const input = rawArgs as [string, ...unknown[]];
+    const args = spec.normalizeArgs ? spec.normalizeArgs(...input) : input;
+    const [threadId, ...rest] = args;
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) {
+      if (spec.invalidKey) return spec.invalidKey();
+      throw new Error('Invalid thread id');
+    }
+    if (spec.skip) {
+      const skipped = spec.skip(...args);
+      if (skipped) return skipped.value;
+    }
+    const payload = spec.payload ? spec.payload(parsed.sessionId, ...rest) : [parsed.sessionId, ...rest];
+    const invokeOpts = resolveInvokeOptions(spec, args, timeouts);
+    const ctx: ThreadCallContext<[string, ...unknown[]]> = {
+      host,
+      threadId,
+      executorId: parsed.executorId,
+      sessionId: parsed.sessionId,
+      args,
+    };
+    return dispatchWithProxy(
+      host,
+      name,
+      args,
+      () => invokeHostChannel(spec, parsed.executorId, payload, invokeOpts, ctx),
+      resolveProxyOptions(spec as BaseEndpointSpec<unknown[]>, args, timeouts),
+    );
+  };
+}
+
+export function installHostEndpoints<TTarget extends object>(
+  prototype: TTarget,
+  getHost: (instance: TTarget) => EndpointHost,
+  timeouts: EndpointTimeoutTable,
+): void {
+  const descriptors: PropertyDescriptorMap = {};
+  for (const name of HOST_ENDPOINT_NAMES) {
+    const invoke = createEndpointInvoker(name, HOST_ENDPOINTS[name] as EndpointSpec, timeouts);
+    descriptors[name] = {
+      value(this: TTarget, ...args: unknown[]) {
+        return invoke(getHost(this), ...args);
+      },
+      writable: true,
+      configurable: true,
+      enumerable: false,
+    };
+  }
+  Object.defineProperties(prototype, descriptors);
+}

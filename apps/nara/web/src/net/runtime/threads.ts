@@ -35,7 +35,6 @@ import type {
   ThreadMetaPatch,
   SyncProvenance,
   ThreadsResponse,
-  WorktreeRemovalPreflight,
 } from '../../types';
 
 export function collectRenameOverrides(runtime: BrowserRuntimeContext, sinceEpoch: number): Map<string, string> {
@@ -1074,23 +1073,6 @@ export async function deleteThread(
   }
 }
 
-export async function getMessagesAroundClientId(runtime: BrowserRuntimeContext, threadId: string, messageClientId: string, radius = 20): Promise<RawMessage[]> {
-  return runtime.runOrProxy(
-    'getMessagesAroundClientId',
-    [threadId, messageClientId, radius],
-    async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed || !messageClientId.trim()) return [];
-      const raw = await runtime.controller.invoke(
-        parsed.executorId,
-        'local-db:messages:around-client-id',
-        [parsed.sessionId, messageClientId.trim(), { radius }],
-      );
-      return unwrapMessages(raw);
-    },
-  );
-}
-
 export async function deleteMessage(runtime: BrowserRuntimeContext, threadId: string, messageClientId: string): Promise<DeleteMessageResult> {
   return runtime.runOrProxy('deleteMessage', [threadId, messageClientId], async () => {
     const parsed = runtime.requireThreadKey(threadId);
@@ -1126,40 +1108,5 @@ export async function deleteMessage(runtime: BrowserRuntimeContext, threadId: st
       clientId: typeof res?.clientId === 'string' && res.clientId ? res.clientId : messageClientId,
       deletedClientIds,
     };
-  });
-}
-
-export async function regenerateThreadTitle(runtime: BrowserRuntimeContext, threadId: string): Promise<{ title: string | null }> {
-  return runtime.runOrProxy('regenerateThreadTitle', [threadId], async () => {
-    const parsed = runtime.requireThreadKey(threadId);
-    const res = (await runtime.controller.invoke<{ title?: unknown } | null>(
-      parsed.executorId,
-      'maker:regenerate-title',
-      [{ sessionId: parsed.sessionId }],
-    )) ?? null;
-    const title = typeof res?.title === 'string' && res.title.trim() ? res.title.trim() : null;
-    return { title };
-  });
-}
-
-export async function getWorktreeRemovalPreview(runtime: BrowserRuntimeContext, threadId: string): Promise<WorktreeRemovalPreflight> {
-  return runtime.runOrProxy('getWorktreeRemovalPreview', [threadId], async () => {
-    const parsed = parseThreadKey(threadId);
-    if (!parsed) return 'unknown';
-    try {
-      const preview = (await runtime.controller.invoke<{
-        hasWorktree?: boolean;
-        dirty?: boolean;
-        unmerged?: boolean;
-        canDiscardChanges?: boolean;
-      }>(parsed.executorId, 'worktree:removal-preview', [parsed.sessionId])) ?? null;
-      if (!preview || !preview.hasWorktree || !preview.dirty) return 'clean';
-      if (preview.unmerged === true) {
-        return preview.canDiscardChanges === true ? 'unmerged-discardable' : 'unmerged';
-      }
-      return preview.canDiscardChanges === true ? 'dirty-discardable' : 'dirty';
-    } catch {
-      return 'unknown';
-    }
   });
 }

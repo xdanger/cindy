@@ -19,6 +19,7 @@ import {
 import { INPUT_RETAINED_UNSENT_ERROR_CODE } from '../../runtimeErrorCodes';
 import { randomUuid } from '../browserCrypto';
 import { isDeviceMissingChannelError as deviceLacksChannel } from '../channelErrors';
+import { commitInputProjection } from '../endpoints';
 import type { QueuedInputReceiptResult } from '../runtimeContract';
 import { makeThreadKey } from '../../threadKey';
 import { unwrapMessages } from '../../messageOrder';
@@ -220,14 +221,7 @@ export async function getThreadInputProjection(runtime: BrowserRuntimeContext, t
       if (existing) return existing;
       const promise = runtime.controller
         .invoke<unknown>(parsed.executorId, 'maker:input:get-projection', [parsed.sessionId])
-        .then((raw) => {
-          const normalized = normalizeInputProjection(raw);
-          if (normalized) {
-            const snap = runtime.liveThreads.applyInputProjection(threadId, normalized);
-            if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
-          }
-          return normalized;
-        })
+        .then((raw) => commitInputProjection(runtime, threadId, raw))
         .catch(() => null)
         .finally(() => {
           if (runtime.inFlightProjectionFetches.get(threadId) === promise) {
@@ -482,94 +476,6 @@ export async function abortThread(runtime: BrowserRuntimeContext, threadId: stri
   });
 }
 
-export async function resumeThreadQueue(runtime: BrowserRuntimeContext, threadId: string): Promise<ThreadInputProjection | null> {
-  return runtime.runOrProxy('resumeThreadQueue', [threadId], async () => {
-    const parsed = runtime.requireThreadKey(threadId);
-    const raw = await runtime.controller.invoke<unknown>(parsed.executorId, 'maker:input:resume', [
-      parsed.sessionId,
-      { resumeExecution: true },
-    ]);
-    const projection = normalizeInputProjection(raw);
-    if (projection) {
-      const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
-      if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
-    }
-    return projection;
-  });
-}
-
-export async function retryThreadInputError(
-  runtime: BrowserRuntimeContext,
-  threadId: string,
-  confirmedRecoveryClientId?: string | null,
-): Promise<ThreadInputProjection | null> {
-  const confirmed = confirmedRecoveryClientId?.trim() || null;
-  return runtime.runOrProxy('retryThreadInputError', [threadId, confirmed], async () => {
-    const parsed = runtime.requireThreadKey(threadId);
-    const raw = await runtime.controller.invoke<unknown>(
-      parsed.executorId,
-      'maker:input:retry-last-error',
-      confirmed
-        ? [parsed.sessionId, { ownerConfirmed: true, confirmedRecoveryClientId: confirmed }]
-        : [parsed.sessionId],
-    );
-    const projection = normalizeInputProjection(raw);
-    if (projection) {
-      const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
-      if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
-    }
-    return projection;
-  });
-}
-
-export async function clearThreadInputError(runtime: BrowserRuntimeContext, threadId: string): Promise<ThreadInputProjection | null> {
-  return runtime.runOrProxy('clearThreadInputError', [threadId], async () => {
-    const parsed = runtime.requireThreadKey(threadId);
-    const raw = await runtime.controller.invoke<unknown>(parsed.executorId, 'maker:input:clear-error', [
-      parsed.sessionId,
-    ]);
-    const projection = normalizeInputProjection(raw);
-    if (projection) {
-      const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
-      if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
-    }
-    return projection;
-  });
-}
-
-export async function cancelThreadAutoContinue(runtime: BrowserRuntimeContext, threadId: string): Promise<ThreadInputProjection | null> {
-  return runtime.runOrProxy('cancelThreadAutoContinue', [threadId], async () => {
-    const parsed = runtime.requireThreadKey(threadId);
-    const raw = await runtime.controller.invoke<unknown>(
-      parsed.executorId,
-      'maker:input:cancel-usage-limit-wait',
-      [parsed.sessionId],
-    );
-    const projection = normalizeInputProjection(raw);
-    if (projection) {
-      const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
-      if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
-    }
-    return projection;
-  });
-}
-
-export async function removeQueuedInput(runtime: BrowserRuntimeContext, threadId: string, clientId: string): Promise<ThreadInputProjection | null> {
-  return runtime.runOrProxy('removeQueuedInput', [threadId, clientId], async () => {
-    const parsed = runtime.requireThreadKey(threadId);
-    const raw = await runtime.controller.invoke<unknown>(parsed.executorId, 'maker:input:remove', [
-      parsed.sessionId,
-      clientId,
-    ]);
-    const projection = normalizeInputProjection(raw);
-    if (projection) {
-      const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
-      if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
-    }
-    return projection;
-  });
-}
-
 export async function moveQueuedInput(
   runtime: BrowserRuntimeContext,
   threadId: string,
@@ -606,12 +512,7 @@ export async function moveQueuedInput(
       if (runtime.scopeGeneration !== startScopeGen) return null;
       if (order(raw) === before) break;
     }
-    const projection = normalizeInputProjection(raw);
-    if (projection) {
-      const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
-      if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
-    }
-    return projection;
+    return commitInputProjection(runtime, threadId, raw);
   }, { timeoutMs: QUEUE_MOVE_RPC_TIMEOUT_MS });
 }
 
@@ -653,29 +554,7 @@ export async function mutateUnsentInput(runtime: BrowserRuntimeContext, threadId
         throw err;
       });
     if (runtime.scopeGeneration !== startScopeGen) return null;
-    const projection = normalizeInputProjection(raw);
-    if (projection) {
-      const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
-      if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
-    }
-    return projection;
-  });
-}
-
-export async function setQueuedInputEditLock(runtime: BrowserRuntimeContext, threadId: string, clientId: string, locked: boolean): Promise<ThreadInputProjection | null> {
-  return runtime.runOrProxy('setQueuedInputEditLock', [threadId, clientId, locked], async () => {
-    const parsed = runtime.requireThreadKey(threadId);
-    const raw = await runtime.controller.invoke<unknown>(
-      parsed.executorId,
-      'maker:input:set-edit-lock',
-      [parsed.sessionId, clientId, locked],
-    );
-    const projection = normalizeInputProjection(raw);
-    if (projection) {
-      const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
-      if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
-    }
-    return projection;
+    return commitInputProjection(runtime, threadId, raw);
   });
 }
 
@@ -698,11 +577,7 @@ export async function getQueuedInputReceipt(
       'maker:input:get-projection',
       [parsed.sessionId, { deliveryClientIds: [clientId] }],
     );
-    const projection = normalizeInputProjection(raw);
-    if (projection) {
-      const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
-      if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
-    }
+    const projection = commitInputProjection(runtime, threadId, raw);
     const receipts =
       raw && typeof raw === 'object' && Array.isArray((raw as { deliveryReceipts?: unknown }).deliveryReceipts)
         ? ((raw as { deliveryReceipts: Array<{ clientId?: unknown; state?: unknown }> }).deliveryReceipts)
@@ -773,11 +648,7 @@ export async function withdrawQueuedInput(
       clientId,
       { durableDelivery: true },
     ]);
-    const projection = normalizeInputProjection(raw);
-    if (projection) {
-      const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
-      if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
-    }
+    const projection = commitInputProjection(runtime, threadId, raw);
     const cancelledFlag =
       raw &&
       typeof raw === 'object' &&

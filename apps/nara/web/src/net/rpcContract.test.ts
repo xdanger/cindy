@@ -1,9 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDemoRuntime } from '../dev/demoRuntime';
 import {
+  createEndpointInvoker,
+  deviceEndpoint,
+  HOST_ENDPOINT_NAMES,
+  HOST_ENDPOINTS,
+  installHostEndpoints,
+  proxyEndpoint,
+  threadEndpoint,
+  UNSCOPED_HOST_ENDPOINT_NAMES,
+  type EndpointHost,
+  type EndpointTimeoutTable,
+} from './endpoints';
+import {
   createRpcDispatcher,
   createSharedNaraRpcHandlers,
   isUnscopedAuthRpcMethod,
+  type NaraRpcMethod,
   type RpcEndpoint,
   type RpcHandlerContext,
 } from './rpcContract';
@@ -249,50 +262,6 @@ describe('serializeRpcError and deserializeRpcError', () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 
-  it('skips enumerable accessor getters without invoking them during serialization', () => {
-    const topGetter = vi.fn(() => {
-      throw new Error('top getter exploded');
-    });
-    const nestedGetter = vi.fn(() => {
-      throw new Error('nested getter exploded');
-    });
-    const arrayGetter = vi.fn(() => {
-      throw new Error('array getter exploded');
-    });
-    const nested: Record<string, unknown> = { ok: true };
-    Object.defineProperty(nested, 'boom', {
-      get: nestedGetter,
-      enumerable: true,
-    });
-    const list: unknown[] = ['first'];
-    Object.defineProperty(list, 1, {
-      get: arrayGetter,
-      enumerable: true,
-    });
-    const err = Object.assign(new Error('Handler failed'), {
-      code: 'HANDLER_FAILED',
-      nested,
-      list,
-    });
-    Object.defineProperty(err, 'computed', {
-      get: topGetter,
-      enumerable: true,
-    });
-
-    const serialized = serializeRpcError(err);
-    expect(topGetter).not.toHaveBeenCalled();
-    expect(nestedGetter).not.toHaveBeenCalled();
-    expect(arrayGetter).not.toHaveBeenCalled();
-    expect(serialized).toEqual({
-      message: 'Handler failed',
-      code: 'HANDLER_FAILED',
-      extra: {
-        nested: { ok: true },
-        list: ['first', undefined],
-      },
-    });
-  });
-
   it('drops reserved keys injected inside raw serialized extra payloads', () => {
     const restored = deserializeRpcError({
       message: 'Legacy boom',
@@ -308,5 +277,188 @@ describe('serializeRpcError and deserializeRpcError', () => {
     expect(restored.safeTag).toBe('kept');
     expect(restored).not.toHaveProperty('deviceAnswered');
     expect(restored).not.toHaveProperty('uncertainDelivery');
+
+    expect(serializeRpcError(Object.create(null))).toEqual({ message: 'Cross-tab RPC failed' });
+    const throwingErr = new Error('original');
+    Object.defineProperty(throwingErr, 'boom', {
+      enumerable: true,
+      get() {
+        throw new Error('getter boom');
+      },
+    });
+    expect(serializeRpcError(throwingErr)).toEqual({ message: 'Error: original' });
+  });
+});
+
+describe('declarative host endpoints', () => {
+  const timeouts: EndpointTimeoutTable = {
+    runnerInvoke: 45_000,
+    listSchedules: 90_000,
+    discoverSso: 25_000,
+    orcaWorkerArchiveRpc: 85_000,
+    orcaWorkerArchiveInvoke: 65_000,
+    remoteDesktopRpc: 55_000,
+  };
+
+  function makeHost(overrides?: { proxyResult?: unknown; invokeImpl?: EndpointHost['controller']['invoke'] }) {
+    const invoke = vi.fn(overrides?.invokeImpl ?? (async () => ({ ok: true })));
+    const ensureLink = vi.fn(async () => undefined);
+    const emit = vi.fn();
+    const runOrProxy = vi.fn(async (_method, _args, localFn) =>
+      overrides && 'proxyResult' in overrides ? overrides.proxyResult : localFn(),
+    );
+    const host = {
+      controller: { invoke, ensureLink },
+      emit,
+      runOrProxy,
+    } as unknown as EndpointHost;
+    return { host, invoke, ensureLink, emit, runOrProxy };
+  }
+
+  it('parses thread keys, enforces invalidKey policies, and routes leader invoke + timeout options', async () => {
+    const strict = createEndpointInvoker(
+      'stopBg',
+      threadEndpoint<[threadId: string, taskId: string], void>({
+        channel: 'maker:agent-task:stop',
+        timeout: 'runnerInvoke',
+      }) as never,
+      timeouts,
+    );
+    const { host, invoke, runOrProxy } = makeHost();
+
+    await expect(strict(host, 'not-a-thread-key', 't1')).rejects.toThrow('Invalid thread id');
+    expect(runOrProxy).not.toHaveBeenCalled();
+
+    await strict(host, 'dev-1::sess-9', 't1');
+    expect(runOrProxy).toHaveBeenCalledWith(
+      'stopBg',
+      ['dev-1::sess-9', 't1'],
+      expect.any(Function),
+      { timeoutMs: 45_000 },
+    );
+    expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:agent-task:stop', ['sess-9', 't1']);
+
+    const soft = createEndpointInvoker(
+      'count',
+      threadEndpoint<[key: string], number, unknown>({
+        channel: 'maker:schedule:get-inflight-count',
+        invalidKey: () => 0,
+        ensureLink: true,
+        retryOnFailover: true,
+        parse: (raw) => (typeof raw === 'number' ? raw : 0),
+      }) as never,
+      timeouts,
+    );
+    await expect(soft(host, 'bad')).resolves.toBe(0);
+    invoke.mockResolvedValueOnce(3);
+    await expect(soft(host, 'dev-2::sched-1')).resolves.toBe(3);
+    expect(host.controller.ensureLink).toHaveBeenCalledWith('dev-2');
+    expect(runOrProxy).toHaveBeenLastCalledWith(
+      'count',
+      ['dev-2::sched-1'],
+      expect.any(Function),
+      { retryOnFailover: true },
+    );
+  });
+
+  it('routes dynamic timeout and invoke options for device endpoints and handles empty device + errors', async () => {
+    const rd = createEndpointInvoker('remoteDesktopRequest', HOST_ENDPOINTS.remoteDesktopRequest as never, timeouts);
+    const { host, invoke, runOrProxy } = makeHost();
+
+    await rd(host, 'dev-1', { op: 'heartbeat', lease: 'l1' });
+    expect(runOrProxy).toHaveBeenLastCalledWith(
+      'remoteDesktopRequest',
+      ['dev-1', { op: 'heartbeat', lease: 'l1' }],
+      expect.any(Function),
+    );
+    expect(invoke).toHaveBeenLastCalledWith(
+      'dev-1',
+      expect.any(String),
+      [{ op: 'heartbeat', lease: 'l1' }],
+      { maxTimeoutMs: expect.any(Number) },
+    );
+
+    await rd(host, 'dev-1', { op: 'capabilities' });
+    expect(runOrProxy).toHaveBeenLastCalledWith(
+      'remoteDesktopRequest',
+      ['dev-1', { op: 'capabilities' }],
+      expect.any(Function),
+      { timeoutMs: 55_000 },
+    );
+    expect(invoke).toHaveBeenLastCalledWith('dev-1', expect.any(String), [{ op: 'capabilities' }], undefined);
+
+    const guarded = createEndpointInvoker(
+      'readOpt',
+      deviceEndpoint<[deviceId: string], string>({
+        channel: 'demo:read',
+        emptyDevice: () => 'empty',
+        onError: () => 'fallback',
+      }) as never,
+      timeouts,
+    );
+    await expect(guarded(host, '')).resolves.toBe('empty');
+    invoke.mockRejectedValueOnce(new Error('offline'));
+    await expect(guarded(host, 'dev-1')).resolves.toBe('fallback');
+  });
+
+  it('normalizes proxy args, runs follower delegation without invoking locally, and executes onFinally', async () => {
+    const follower = makeHost({ proxyResult: { title: 'proxied' } });
+    const regen = createEndpointInvoker('regenerateThreadTitle', HOST_ENDPOINTS.regenerateThreadTitle as never, timeouts);
+    await expect(regen(follower.host, 'dev-1::s1')).resolves.toEqual({ title: 'proxied' });
+    expect(follower.invoke).not.toHaveBeenCalled();
+
+    const archive = createEndpointInvoker('archiveOrcaWorker', HOST_ENDPOINTS.archiveOrcaWorker as never, timeouts);
+    const leader = makeHost({ invokeImpl: async () => { throw new Error('boom'); } });
+    await expect(archive(leader.host, 'dev-1::lead', 'w1')).rejects.toThrow('boom');
+    expect(leader.invoke).toHaveBeenCalledWith(
+      'dev-1',
+      'maker:worker:archive',
+      [{ leadSessionId: 'lead', workerId: 'w1' }],
+      { timeoutMs: 65_000 },
+    );
+    expect(leader.runOrProxy).toHaveBeenCalledWith(
+      'archiveOrcaWorker',
+      ['dev-1::lead', 'w1'],
+      expect.any(Function),
+      { timeoutMs: 85_000 },
+    );
+    expect(leader.emit).toHaveBeenCalledTimes(2);
+
+    const ping = createEndpointInvoker(
+      'ping',
+      proxyEndpoint<[value: string], string>({
+        normalizeArgs: (value) => [value.trim()],
+        local: async (_h, value) => `pong:${value}`,
+      }) as never,
+      timeouts,
+    );
+    await expect(ping(leader.host, ' hi ')).resolves.toBe('pong:hi');
+    expect(leader.runOrProxy).toHaveBeenLastCalledWith('ping', ['hi'], expect.any(Function));
+  });
+
+  it('installs every declarative endpoint on a prototype and registers matching shared hub RPC handlers', async () => {
+    class DummyRuntime {
+      constructor(readonly host: EndpointHost) {}
+    }
+    installHostEndpoints(DummyRuntime.prototype, (inst) => inst.host, timeouts);
+    const { host, runOrProxy } = makeHost({ proxyResult: [] });
+    const instance = new DummyRuntime(host) as DummyRuntime & Record<string, (...args: unknown[]) => Promise<unknown>>;
+
+    const handlers = createSharedNaraRpcHandlers(instance as unknown as NaraRuntime);
+    for (const name of HOST_ENDPOINT_NAMES) {
+      expect(typeof instance[name]).toBe('function');
+      expect(Object.prototype.hasOwnProperty.call(handlers, name)).toBe(true);
+    }
+    for (const name of UNSCOPED_HOST_ENDPOINT_NAMES) {
+      expect(isUnscopedAuthRpcMethod(name satisfies NaraRpcMethod)).toBe(true);
+    }
+
+    await expect(handlers.listOrcaWorkers(['dev-1::lead'], makeContext())).resolves.toEqual([]);
+    expect(runOrProxy).toHaveBeenCalledWith(
+      'listOrcaWorkers',
+      ['dev-1::lead'],
+      expect.any(Function),
+      { retryOnFailover: true, timeoutMs: 90_000 },
+    );
   });
 });

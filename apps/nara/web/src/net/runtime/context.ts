@@ -28,7 +28,6 @@ import type { NaraRpcMethod, NaraRpcSchema } from '../rpcContract';
 import type { AnswerPluginCallOutcome, NaraRuntime, NaraRuntimeEvent } from '../runtimeContract';
 import type { ThreadLiveStateStore } from '../threadLiveState';
 import type { BrowserThreadAggregator } from '../threads';
-import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HistoryWorkPatch } from '../../historyView';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
 import type {
@@ -193,11 +192,6 @@ export interface RuntimeCoordinators {
   runTrackedLeaderOp<T>(fn: () => Promise<T>): Promise<T>;
   waitForActiveLeaderWorkToDrain(timeoutMs?: number): Promise<boolean>;
   requireThreadKey(threadId: string): { executorId: string; sessionId: string };
-  invokeOnThread<K extends NaraRpcMethod>(method: K, args: NaraRpcSchema[K]['args'], threadId: string, channel: string, buildPayload: (sessionId: string) => unknown[], opts?: {
-      timeoutMs?: number;
-      invokeTimeoutMs?: number;
-      retryOnFailover?: boolean;
-    }): Promise<NaraRpcSchema[K]['result']>;
   runOrProxy<K extends NaraRpcMethod>(method: K, args: NaraRpcSchema[K]['args'], localFn: () => Promise<NaraRpcSchema[K]['result']>, opts?: Omit<RpcCallOptions, 'onLeaderResolved'> & {
       retryOnFailover?: boolean;
       shouldRetry?: () => boolean;
@@ -249,7 +243,6 @@ export interface RuntimeCoordinators {
   getTabLeadership(): TabLeadershipState;
   getStateSnapshot(): AppStateResponse;
   logout(): Promise<void>;
-  getRunnerWorkdirs(deviceId: string): Promise<string[]>;
   collectRenameOverrides(sinceEpoch: number): Map<string, string>;
   listThreadsForCaller(status: 'active' | 'archived' | undefined, limit: number | undefined, executorId: string | null | undefined, force: boolean | undefined, callerTabId: string, onlyRunnerIds?: readonly string[] | null): Promise<ThreadsResponse>;
   getThreadMessagesForCaller(threadId: string, limit: number | undefined, callerTabId: string): Promise<ThreadMessagesResponse>;
@@ -257,7 +250,6 @@ export interface RuntimeCoordinators {
   wasMessageAccepted(executorId: string, sessionId: string, clientId: string, opts?: { steer?: boolean }): Promise<boolean | 'retained'>;
   purgeRunnerThreadCaches(deviceId: string, scopeOverride?: string | null): void;
   purgeDeletedThreadCache(threadId: string, scopeOverride?: string | null): void;
-  navigateDeviceSettings(target: SettingsNavigationTarget): Promise<unknown>;
   rejoinDevice(expectedScope?: {
       region: AuthRegion;
       userId: string;
