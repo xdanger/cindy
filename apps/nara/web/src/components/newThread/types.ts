@@ -1,4 +1,4 @@
-import type { Dispatch, RefObject, SetStateAction } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
 import type { NaraSerializedAttachment } from '../../attachments';
 import type { useI18n } from '../../i18n';
 import type { AgentOption, ModelSelectionState, resolveSelectedModel } from '../../modelPicker';
@@ -17,7 +17,6 @@ import type {
   UnifiedThread,
 } from '../../types';
 import type { useComposerAttachments, LightboxImageTarget } from '../ComposerAttachments';
-import type { MarkdownComposerHandle } from '../MarkdownComposer';
 
 export type ResolvedModelSelection = NonNullable<ReturnType<typeof resolveSelectedModel>>;
 
@@ -127,68 +126,25 @@ export interface NewThreadModalProps {
   onSubmitDraft?: (draft: NewThreadDraftSubmission) => void;
 }
 
-export interface NewThreadSharedRefs {
-  backdropRef: RefObject<HTMLDivElement | null>;
-  composerRef: RefObject<MarkdownComposerHandle | null>;
-  composerCardRef: RefObject<HTMLDivElement | null>;
-  fileInputRef: RefObject<HTMLInputElement | null>;
-  dirPickShownModelRef: { current: ArmedDirPickShownModel | null };
-  pendingCreatedThreadRef: { current: PendingCreatedThread | null };
-  prevExecutorIdRef: { current: string };
-  activeExecutorIdRef: { current: string };
-  onlineRunnersRef: { current: RunnerDevice[] };
-  workingDirRef: { current: string };
-  modelSelectionRef: { current: ModelSelectionState | null };
-  promptRef: { current: string };
-  appliedSavedWorkdirKeyRef: { current: string };
-  appliedPreferredWorkdirRef: { current: boolean };
-  activePreferredTargetRef: { current: { executorId: string; workingDir: string } | null };
-  launchedAsProjectRef: { current: boolean };
-  activeProjectDraftKeyRef: { current: string | null };
-  manualProjectRunnerIdRef: { current: string | null };
-  projectExplicitModelRef: { current: ModelSelectionState | null };
-  projectExplicitPermRef: { current: SharedPermissionMode | null };
-  rehydrateGlobalOnNextOpenRef: { current: boolean };
-  preserveGlobalDraftDuringRestoreRef: { current: boolean };
-  projectAttachmentUploadMetaRef: { current: Map<string, ProjectAttachmentUploadMeta> };
-  pendingProjectAttachmentRestoreRef: { current: PendingProjectAttachmentRestore | null };
-  previousAttachmentScopeKeyRef: { current: string | null };
-  projectLaunchDraftsRef: { current: Map<string, ParkedProjectLaunchDraft> };
-  restoreDraftRef: { current: NewThreadDraftRestore | null };
-  preferredTargetPropRef: { current: { executorId: string | null; workingDir: string | null } };
-  appliedRestoreNonceRef: { current: number | null };
-  isProjectLaunchRef: { current: boolean };
-  lastAttachmentScopeKeyRef: { current: string };
-  prevAccountScopeForAttachRef: { current: string };
-  openPickerRef: { current: OpenComposerPicker };
-  loadingRosterRef: { current: boolean };
-  onRefreshRunnersRef: { current: (() => void) | undefined };
-  onDraftBusyChangeRef: { current: ((busy: boolean) => void) | undefined };
-  onConsumeRestoreDraftRef: { current: (() => void) | undefined };
-  desiredSelectionRef: { current: ModelSelectionState | null };
-  selectionSourceRef: { current: ModelSelectionSource };
-  permissionModeRef: { current: SharedPermissionMode | null };
-  permissionSourceRef: { current: PermissionSelectionSource };
-  draftPermissionModeRef: { current: SharedPermissionMode | null };
-  threadsRef: { current: readonly UnifiedThread[] };
-  draftExecutorIdRef: { current: string };
-  draftWorkingDirRef: { current: string | null };
-  draftModelSelectionRef: { current: ModelSelectionState | null };
-  openRef: { current: boolean };
-  accountScopeRef: { current: string };
-  suppressDraftSyncRef: { current: boolean };
-  hydrationGenRef: { current: number };
-  savedLocalBlobsRef: { current: Set<string> };
-  draftAttachmentMetaRef: { current: Map<string, DraftAttachmentMeta> };
-  lastPersistedAttachmentsSigRef: { current: string };
-  wasOpenRef: { current: boolean };
-  stashedDraftRef: { current: StashedModalDraft | null };
-  restoreStashedOnNextOpenRef: { current: boolean };
-  hydrateDraftAttachmentsRef: { current: ComposerAttachmentsController['hydrateDraftAttachments'] };
-  attachResolvedFileRef: { current: ComposerAttachmentsController['attachResolvedFile'] };
-  revalidateExpiredAttachmentsRef: {
-    current: ComposerAttachmentsController['revalidateExpiredAttachments'];
-  };
+export interface NewThreadSetters {
+  setExecutorId: StateSetter<string>;
+  setPrompt: StateSetter<string>;
+  setWorkingDir: StateSetter<string>;
+  setRecentDirs: StateSetter<string[]>;
+  setProjectAliases: StateSetter<RunnerProjectAliasesSnapshot | null>;
+  setLoadingWorkdirs: StateSetter<boolean>;
+  setRunnerMeta: StateSetter<RunnerMetaResponse | null>;
+  setModelSelection: StateSetter<ModelSelectionState | null>;
+  setPermissionMode: StateSetter<SharedPermissionMode | null>;
+  setHasExplicitDraftPermission: StateSetter<boolean>;
+  setLoadingRoster: StateSetter<boolean>;
+  setLoadingRemoteCatalogs: StateSetter<boolean>;
+  setRosterLoadError: StateSetter<string | null>;
+  setOpenPicker: StateSetter<OpenComposerPicker>;
+  setSubmitting: StateSetter<boolean>;
+  setError: StateSetter<string | null>;
+  setLightboxImage: StateSetter<LightboxImageTarget | null>;
+  setParkedProjectDraftCount: StateSetter<number>;
 }
 
 export type ApplyMetaStateFn = (
@@ -203,9 +159,5 @@ export type RetainedAttachmentExpiryCheck = (
 ) => boolean;
 
 export type StateSetter<T> = Dispatch<SetStateAction<T>>;
-
-export type RunnerAliasesSetter = StateSetter<RunnerProjectAliasesSnapshot | null>;
-
-export type LightboxSetter = StateSetter<LightboxImageTarget | null>;
 
 export type { AgentOption };

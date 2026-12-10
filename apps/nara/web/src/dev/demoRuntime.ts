@@ -2409,7 +2409,7 @@ export function createDemoRuntime(scenario: DemoScenario): DemoNaraRuntime {
     hubChannelName: `nara_demo_hub_${scenario}_v1`,
   });
 
-  const baseEmit = (BrowserNaraRuntime.prototype as unknown as { emit(event: NaraRuntimeEvent): void }).emit;
+  const baseEmit = runtime.state.emit;
   const baseDispose = runtime.dispose.bind(runtime);
   const baseBootstrap = runtime.bootstrap.bind(runtime);
   const demo = runtime as unknown as DemoNaraRuntime;
@@ -2420,15 +2420,14 @@ export function createDemoRuntime(scenario: DemoScenario): DemoNaraRuntime {
       controller.emit(event as BrowserControllerEvent);
       return;
     }
-    baseEmit.call(runtime, event);
+    baseEmit(event);
   };
   demo.dispose = () => {
     controller.dispose();
     baseDispose();
   };
   if (scenario === 'offline') {
-    const schedulesCache = (runtime as unknown as { schedulesCacheByDevice: Map<string, UnifiedSchedule[]> })
-      .schedulesCacheByDevice;
+    const schedulesCache = runtime.state.schedulesCacheByDevice;
     demo.bootstrap = async () => {
       const state = await baseBootstrap();
       schedulesCache.clear();

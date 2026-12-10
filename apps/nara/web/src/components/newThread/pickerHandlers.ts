@@ -18,12 +18,11 @@ import {
   writeSavedPermissionMode,
   writeSavedWorkingDir,
 } from './prefs';
-import { readGlobalDraftTargetFields } from './sharedRefs';
+import {readGlobalDraftTargetFields, type NewThreadSharedRefs } from './sharedRefs';
 import type {
   ComposerAttachmentsController,
-  NewThreadSharedRefs,
   ShownModelSnapshot,
-  StateSetter,
+  NewThreadSetters,
 } from './types';
 
 export interface NewThreadPickerHandlers {
@@ -46,12 +45,7 @@ export function createNewThreadPickerHandlers({
   invalidatePendingSend,
   clearPendingSend,
   refs,
-  setPrompt,
-  setExecutorId,
-  setWorkingDir,
-  setModelSelection,
-  setPermissionMode,
-  setHasExplicitDraftPermission,
+  setters,
 }: {
   accountScope: string;
   executorId: string;
@@ -63,45 +57,41 @@ export function createNewThreadPickerHandlers({
   invalidatePendingSend: () => void;
   clearPendingSend: () => void;
   refs: NewThreadSharedRefs;
-  setPrompt: StateSetter<string>;
-  setExecutorId: StateSetter<string>;
-  setWorkingDir: StateSetter<string>;
-  setModelSelection: StateSetter<ModelSelectionState | null>;
-  setPermissionMode: StateSetter<SharedPermissionMode | null>;
-  setHasExplicitDraftPermission: StateSetter<boolean>;
+  setters: NewThreadSetters;
 }): NewThreadPickerHandlers {
+  const { setPrompt, setExecutorId, setWorkingDir, setModelSelection, setPermissionMode, setHasExplicitDraftPermission } = setters;
   const canPersistGlobalDraft = () =>
     Boolean(
       accountScope &&
-        !refs.suppressDraftSyncRef.current &&
-        !refs.isProjectLaunchRef.current &&
-        !refs.preserveGlobalDraftDuringRestoreRef.current,
+        !refs.suppressDraftSync &&
+        !refs.isProjectLaunch &&
+        !refs.preserveGlobalDraftDuringRestore,
     );
 
   const hasNonEmptyDraftContent = () =>
-    refs.promptRef.current.trim().length > 0 ||
-    refs.workingDirRef.current.trim().length > 0 ||
+    refs.prompt.trim().length > 0 ||
+    refs.workingDir.trim().length > 0 ||
     attachments.items.length > 0;
 
   const handleSelectModel = (next: ModelSelectionState) => {
-    refs.dirPickShownModelRef.current = null;
-    refs.desiredSelectionRef.current = next;
-    refs.selectionSourceRef.current = 'explicit';
-    if (refs.isProjectLaunchRef.current) {
-      refs.projectExplicitModelRef.current = next;
-    } else if (!refs.preserveGlobalDraftDuringRestoreRef.current) {
-      refs.draftModelSelectionRef.current = next;
+    refs.dirPickShownModel = null;
+    refs.desiredSelection = next;
+    refs.selectionSource = 'explicit';
+    if (refs.isProjectLaunch) {
+      refs.projectExplicitModel = next;
+    } else if (!refs.preserveGlobalDraftDuringRestore) {
+      refs.draftModelSelection = next;
     }
-    refs.pendingCreatedThreadRef.current = null;
-    refs.modelSelectionRef.current = next;
+    refs.pendingCreatedThread = null;
+    refs.modelSelection = next;
     setModelSelection(next);
-    if (executorId) writeSavedModelSelection(accountScope, executorId, refs.workingDirRef.current, next);
+    if (executorId) writeSavedModelSelection(accountScope, executorId, refs.workingDir, next);
     if (canPersistGlobalDraft() && hasNonEmptyDraftContent()) {
       newThreadDraftStore.updateDraft(
         accountScope,
         {
           executorId,
-          workingDir: refs.workingDirRef.current,
+          workingDir: refs.workingDir,
           modelSelection: next,
         },
         { immediatePersist: true },
@@ -110,23 +100,23 @@ export function createNewThreadPickerHandlers({
   };
 
   const handleSelectPermissionMode = (next: SharedPermissionMode) => {
-    refs.permissionSourceRef.current = 'explicit';
+    refs.permissionSource = 'explicit';
     setHasExplicitDraftPermission(true);
-    if (refs.isProjectLaunchRef.current) {
-      refs.projectExplicitPermRef.current = next;
-    } else if (!refs.preserveGlobalDraftDuringRestoreRef.current) {
-      refs.draftPermissionModeRef.current = next;
+    if (refs.isProjectLaunch) {
+      refs.projectExplicitPerm = next;
+    } else if (!refs.preserveGlobalDraftDuringRestore) {
+      refs.draftPermissionMode = next;
     }
-    refs.pendingCreatedThreadRef.current = null;
-    refs.permissionModeRef.current = next;
+    refs.pendingCreatedThread = null;
+    refs.permissionMode = next;
     setPermissionMode(next);
-    if (executorId) writeSavedPermissionMode(executorId, refs.workingDirRef.current, next);
+    if (executorId) writeSavedPermissionMode(executorId, refs.workingDir, next);
     if (canPersistGlobalDraft() && hasNonEmptyDraftContent()) {
       newThreadDraftStore.updateDraft(
         accountScope,
         {
           executorId,
-          workingDir: refs.workingDirRef.current,
+          workingDir: refs.workingDir,
           permissionMode: next,
         },
         { immediatePersist: true },
@@ -153,13 +143,13 @@ export function createNewThreadPickerHandlers({
       const draftAtt = currentDraft.attachments.find((a) => a.blobId === id);
       if (draftAtt && draftAtt.cloudStored) {
         attachments.markDownloading(id);
-        const gen = refs.hydrationGenRef.current;
+        const gen = refs.hydrationGen;
         void newThreadDraftStore
           .ensureAttachmentFile(accountScope, draftAtt, { allowCloudDownload: true })
           .then((file) => {
-            if (refs.hydrationGenRef.current !== gen) return;
-            if (file) refs.savedLocalBlobsRef.current.add(id);
-            refs.attachResolvedFileRef.current(id, file, refs.activeExecutorIdRef.current);
+            if (refs.hydrationGen !== gen) return;
+            if (file) refs.savedLocalBlobs.add(id);
+            refs.attachResolvedFile(id, file, refs.activeExecutorId);
           });
         return;
       }
@@ -170,24 +160,24 @@ export function createNewThreadPickerHandlers({
   const handleSelectDevice = (nextId: string) => {
     const changed = nextId !== executorId;
     if (changed) {
-      refs.activePreferredTargetRef.current = null;
-      if (refs.isProjectLaunchRef.current) {
-        refs.manualProjectRunnerIdRef.current = nextId;
-        refs.projectExplicitModelRef.current = null;
-        refs.projectExplicitPermRef.current = null;
+      refs.activePreferredTarget = null;
+      if (refs.isProjectLaunch) {
+        refs.manualProjectRunnerId = nextId;
+        refs.projectExplicitModel = null;
+        refs.projectExplicitPerm = null;
       }
       clearPendingSend();
-      refs.pendingCreatedThreadRef.current = null;
-      if (!refs.isProjectLaunchRef.current && !refs.preserveGlobalDraftDuringRestoreRef.current) {
-        refs.draftExecutorIdRef.current = nextId;
-        refs.draftWorkingDirRef.current = null;
-        refs.draftModelSelectionRef.current = null;
-        refs.draftPermissionModeRef.current = null;
+      refs.pendingCreatedThread = null;
+      if (!refs.isProjectLaunch && !refs.preserveGlobalDraftDuringRestore) {
+        refs.draftExecutorId = nextId;
+        refs.draftWorkingDir = null;
+        refs.draftModelSelection = null;
+        refs.draftPermissionMode = null;
       }
       setWorkingDir('');
     }
     setExecutorId(nextId);
-    if (!refs.isProjectLaunchRef.current && !refs.preserveGlobalDraftDuringRestoreRef.current) {
+    if (!refs.isProjectLaunch && !refs.preserveGlobalDraftDuringRestore) {
       writeSavedExecutorId(nextId);
     }
     if (changed && canPersistGlobalDraft() && hasNonEmptyDraftContent()) {
@@ -206,29 +196,29 @@ export function createNewThreadPickerHandlers({
   };
 
   const handleSelectWorkdir = (nextDir: string) => {
-    refs.activePreferredTargetRef.current = null;
-    const prevDir = refs.workingDirRef.current;
+    refs.activePreferredTarget = null;
+    const prevDir = refs.workingDir;
     const dirChanged =
       normalizeWorkingDirPrefKey(nextDir) !== normalizeWorkingDirPrefKey(prevDir);
     if (nextDir !== prevDir) {
-      refs.pendingCreatedThreadRef.current = null;
+      refs.pendingCreatedThread = null;
     }
-    refs.workingDirRef.current = nextDir;
+    refs.workingDir = nextDir;
     setWorkingDir(nextDir);
     writeSavedWorkingDir(executorId, nextDir);
 
     if (dirChanged) {
-      if (refs.isProjectLaunchRef.current) {
-        refs.projectExplicitModelRef.current = null;
-        refs.projectExplicitPermRef.current = null;
+      if (refs.isProjectLaunch) {
+        refs.projectExplicitModel = null;
+        refs.projectExplicitPerm = null;
       }
-      refs.dirPickShownModelRef.current = {
+      refs.dirPickShownModel = {
         executorId,
-        shown: currentShownModel ?? refs.dirPickShownModelRef.current?.shown ?? null,
+        shown: currentShownModel ?? refs.dirPickShownModel?.shown ?? null,
       };
     }
 
-    let nextModel = refs.modelSelectionRef.current;
+    let nextModel = refs.modelSelection;
     if (dirChanged && executorId) {
       const dirSaved = readSavedDirModelSelection(executorId, nextDir);
       if (dirSaved) {
@@ -236,11 +226,11 @@ export function createNewThreadPickerHandlers({
           catalog.allItems.length > 0
             ? reconcileModelSelection(dirSaved, catalog, { allowFallback: false })
             : dirSaved;
-        refs.desiredSelectionRef.current = dirSaved;
-        refs.selectionSourceRef.current = 'dir-saved';
-        refs.draftModelSelectionRef.current = null;
+        refs.desiredSelection = dirSaved;
+        refs.selectionSource = 'dir-saved';
+        refs.draftModelSelection = null;
         nextModel = reconciled;
-        refs.modelSelectionRef.current = reconciled;
+        refs.modelSelection = reconciled;
         setModelSelection(reconciled);
       } else if (catalog.allItems.length > 0) {
         const threadMatch = findLastThreadModelSelectionForDir({
@@ -250,47 +240,47 @@ export function createNewThreadPickerHandlers({
           catalog,
         });
         if (threadMatch) {
-          refs.desiredSelectionRef.current = threadMatch;
-          refs.selectionSourceRef.current = 'dir-thread';
-          refs.draftModelSelectionRef.current = null;
+          refs.desiredSelection = threadMatch;
+          refs.selectionSource = 'dir-thread';
+          refs.draftModelSelection = null;
           nextModel = threadMatch;
-          refs.modelSelectionRef.current = threadMatch;
+          refs.modelSelection = threadMatch;
           setModelSelection(threadMatch);
         } else {
-          const carried = refs.modelSelectionRef.current;
-          refs.draftModelSelectionRef.current = null;
+          const carried = refs.modelSelection;
+          refs.draftModelSelection = null;
           if (carried && usesUnavailableSourceCopy(carried, catalog)) {
             const replacement = reconcileModelSelection(null, catalog);
             nextModel = replacement;
-            refs.modelSelectionRef.current = replacement;
+            refs.modelSelection = replacement;
             setModelSelection(replacement);
           }
-          refs.desiredSelectionRef.current = refs.modelSelectionRef.current;
-          refs.selectionSourceRef.current = 'fallback';
+          refs.desiredSelection = refs.modelSelection;
+          refs.selectionSource = 'fallback';
         }
       } else {
-        refs.draftModelSelectionRef.current = null;
-        refs.desiredSelectionRef.current = refs.modelSelectionRef.current;
-        refs.selectionSourceRef.current = 'fallback';
+        refs.draftModelSelection = null;
+        refs.desiredSelection = refs.modelSelection;
+        refs.selectionSource = 'fallback';
       }
 
-      refs.draftPermissionModeRef.current = null;
+      refs.draftPermissionMode = null;
       setHasExplicitDraftPermission(false);
       const resolvedPerm = resolveDirPermissionPreference(threads, executorId, nextDir);
-      refs.permissionSourceRef.current = resolvedPerm.source;
-      refs.permissionModeRef.current = resolvedPerm.mode;
+      refs.permissionSource = resolvedPerm.source;
+      refs.permissionMode = resolvedPerm.mode;
       setPermissionMode(resolvedPerm.mode);
     }
 
     if (canPersistGlobalDraft()) {
-      refs.draftExecutorIdRef.current = refs.activeExecutorIdRef.current;
-      refs.draftWorkingDirRef.current = nextDir;
+      refs.draftExecutorId = refs.activeExecutorId;
+      refs.draftWorkingDir = nextDir;
       newThreadDraftStore.updateDraft(
         accountScope,
         {
           workingDir: nextDir,
-          executorId: refs.activeExecutorIdRef.current,
-          modelSelection: refs.selectionSourceRef.current === 'explicit' ? nextModel : null,
+          executorId: refs.activeExecutorId,
+          modelSelection: refs.selectionSource === 'explicit' ? nextModel : null,
           ...(dirChanged ? { permissionMode: null } : {}),
         },
         { immediatePersist: true },

@@ -40,7 +40,11 @@ import {
   restoreUiHandover,
 } from '../shellHost';
 import { THREAD_CHAT_TAB_ID, type ThreadTabsMap } from '../threadTabs';
+import type { ThreadSessionStore } from '../threadSessionStore';
 import type { BuddyProfile, InteractionRequest, UnifiedThread } from '../types';
+import type { AppSharedState } from './types';
+import type { useActiveThreadSession } from './useActiveThreadSession';
+import type { useAppRouting } from './useAppRouting';
 
 export interface UseAppNotificationsParams {
   authScopeKeyRef: MutableRefObject<string>;
@@ -345,58 +349,51 @@ export function useAppNotifications({
 }
 
 export interface UsePrimaryReadReceiptsAndBadgeParams {
+  shared: AppSharedState;
+  store: ThreadSessionStore;
+  routing: ReturnType<typeof useAppRouting>;
+  session: ReturnType<typeof useActiveThreadSession>;
+  notifications: ReturnType<typeof useAppNotifications>;
   bootstrapped: boolean;
   tabLeadership: 'leader' | 'standby';
   authenticated: boolean;
-  notificationsEnabled: boolean;
-  notificationCapability: NotificationCapability;
-  activeAttentionCount: number;
-  route: NaraRoute;
-  activeThreadId: string | null;
-  threadTabsByThread: ThreadTabsMap;
-  hasRenderedMessages: boolean;
-  loadingMessages: boolean;
-  historyLoadsRev: number;
-  historyLoadsInFlight: Map<string, number>;
-  freshHistoryThreadId: string | null;
-  freshHistoryRev: number;
   chatCovered: boolean;
   chatCoveredRef: MutableRefObject<boolean>;
-  leadPaneHiddenByCollabRef: MutableRefObject<boolean>;
-  threadsRef: MutableRefObject<UnifiedThread[]>;
-  readReceiptGateRef: MutableRefObject<ReadReceiptGate>;
-  readReceiptTick: number;
-  setReadReceiptTick: Dispatch<SetStateAction<number>>;
-  getRouteChatThreadId: () => string | null;
-  getViewedThreadId: () => string | null;
 }
 
 export function usePrimaryReadReceiptsAndBadge({
+  shared,
+  store,
+  routing,
+  session,
+  notifications,
   bootstrapped,
   tabLeadership,
   authenticated,
-  notificationsEnabled,
-  notificationCapability,
-  activeAttentionCount,
-  route,
-  activeThreadId,
-  threadTabsByThread,
-  hasRenderedMessages,
-  loadingMessages,
-  historyLoadsRev,
-  historyLoadsInFlight,
-  freshHistoryThreadId,
-  freshHistoryRev,
   chatCovered,
   chatCoveredRef,
-  leadPaneHiddenByCollabRef,
-  threadsRef,
-  readReceiptGateRef,
-  readReceiptTick,
-  setReadReceiptTick,
-  getRouteChatThreadId,
-  getViewedThreadId,
 }: UsePrimaryReadReceiptsAndBadgeParams) {
+  const { leadPaneHiddenByCollabRef, threadsRef } = shared;
+  const { historyLoadsInFlight } = store;
+  const { route, threadTabsByThread } = routing;
+  const { hasRenderedMessages, snapshot } = session;
+  const {
+    threadId: activeThreadId,
+    loadingMessages,
+    historyLoadsRev,
+    freshHistoryThreadId,
+    freshHistoryRev,
+  } = snapshot;
+  const {
+    notificationsEnabled,
+    notificationCapability,
+    activeAttentionCount,
+    readReceiptGateRef,
+    readReceiptTick,
+    setReadReceiptTick,
+    getRouteChatThreadId,
+    getViewedThreadId,
+  } = notifications;
   useEffect(() => {
     const viewedId = getViewedThreadId();
     if (viewedId && typeof document !== 'undefined' && document.visibilityState === 'visible') {

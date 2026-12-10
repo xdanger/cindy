@@ -576,26 +576,19 @@ export function usePendingSendsReconcile({
   pendingSendKey,
   storedPendingSends,
   visiblePendingSends,
-  updatePendingSends,
-  inFlightSubmissionRef,
-  sendingRef,
   historyClientIds,
-  historyConfirmedSendsRef,
+  draftBridge,
 }: {
   accountScope: string;
   activeThreadId: string;
   pendingSendKey: string;
   storedPendingSends: readonly PendingSend[] | undefined;
   visiblePendingSends: readonly PendingSend[];
-  updatePendingSends: (
-    key: string,
-    update: (list: readonly PendingSend[]) => readonly PendingSend[],
-  ) => void;
-  inFlightSubmissionRef: MutableRefObject<InFlightSubmission | null>;
-  sendingRef: MutableRefObject<boolean>;
   historyClientIds: ReadonlySet<string>;
-  historyConfirmedSendsRef: MutableRefObject<Set<string>>;
+  draftBridge: ReturnType<typeof useThreadDraftBridge>;
 }) {
+  const { updatePendingSends, inFlightSubmissionRef, sendingRef, historyConfirmedSendsRef } =
+    draftBridge;
   useEffect(() => {
     if (!storedPendingSends || visiblePendingSends.length === storedPendingSends.length) return;
     const settled = new Set(

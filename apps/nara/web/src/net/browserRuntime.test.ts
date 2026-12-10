@@ -365,7 +365,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
   it('drops live token readings when a computer disconnects or the controller goes offline', () => {
     const runtime = new BrowserNaraRuntime();
-    const emitCtrlEvent = (runtime.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(
+    const emitCtrlEvent = (runtime.controller.state as unknown as { emit: (ev: unknown) => void }).emit.bind(
       runtime.controller,
     );
     const pushUsage = (deviceId: string, sessionId: string) =>
@@ -403,7 +403,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
   it('drops a live token reading once nothing watches the thread any more', async () => {
     const runtime = new BrowserNaraRuntime();
     vi.spyOn(runtime.controller, 'unsubscribe').mockResolvedValue(undefined);
-    const emitCtrlEvent = (runtime.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(
+    const emitCtrlEvent = (runtime.controller.state as unknown as { emit: (ev: unknown) => void }).emit.bind(
       runtime.controller,
     );
     emitCtrlEvent({
@@ -1045,7 +1045,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       });
 
       const coldFetchPromise = rt.getThreadMessages('dev-1::busy-first-open');
-      const emitCtrlEvent = (rt.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
+      const emitCtrlEvent = (rt.controller.state as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
       emitCtrlEvent({
         type: 'remote-push',
         data: { deviceId: 'dev-1', channel: 'local-db:sessions:activity', payload: { sessionId: 'busy-first-open', phase: 'running' } },
@@ -1121,8 +1121,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
           data: { deviceId: 'dev-1', channel: 'local-db:sessions:activity', payload: { sessionId: `unopened-${i}`, phase: 'running' } },
         });
       }
-      const liveVerMap = (rt as unknown as { threadMessagesLiveVersion: Map<string, number> }).threadMessagesLiveVersion;
-      const fetchSeqMap = (rt as unknown as { threadMessagesFetchSeq: Map<string, number> }).threadMessagesFetchSeq;
+      const liveVerMap = (rt.state as unknown as { threadMessagesLiveVersion: Map<string, number> }).threadMessagesLiveVersion;
+      const fetchSeqMap = (rt.state as unknown as { threadMessagesFetchSeq: Map<string, number> }).threadMessagesFetchSeq;
       expect(liveVerMap.size).toBeLessThanOrEqual(40);
       expect(fetchSeqMap.size).toBeLessThanOrEqual(40);
       rt.dispose();
@@ -1142,7 +1142,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         content: { toolName: 'update_plan', input: { plan: [{ step: 'a', status: 'in_progress' }] }, ...extra },
         createdAt: 1000,
       });
-      const emitCtrlEvent = (rt.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
+      const emitCtrlEvent = (rt.controller.state as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
       const pushClosing = (sessionId: string) =>
         emitCtrlEvent({
           type: 'remote-push',
@@ -1568,8 +1568,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
       await rt.logout();
       const pGen2 = rt.getThreadMessages('dev-1::s1');
 
-      const activeOps = (rt as unknown as { activeThreadOps: Map<string, number> }).activeThreadOps;
-      const inFlightPushes = (rt as unknown as { inFlightPushedMessages: Map<string, unknown[]> }).inFlightPushedMessages;
+      const activeOps = (rt.state as unknown as { activeThreadOps: Map<string, number> }).activeThreadOps;
+      const inFlightPushes = (rt.state as unknown as { inFlightPushedMessages: Map<string, unknown[]> }).inFlightPushedMessages;
       expect(activeOps.get('dev-1::s1')).toBe(1);
       expect(inFlightPushes.has('dev-1::s1')).toBe(true);
 
@@ -1721,7 +1721,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       holdSessions = true;
       const inFlightSync = rt1.listThreads('active', 80, undefined, true);
       await new Promise((r) => setTimeout(r, 10));
-      const memCache = (rt1 as unknown as { threadMessagesMemCache: Map<string, unknown> }).threadMessagesMemCache;
+      const memCache = (rt1.state as unknown as { threadMessagesMemCache: Map<string, unknown> }).threadMessagesMemCache;
       memCache.set('dev-2::s-old-transcript', { messages: [] });
       await expect(rt1.deleteRunner('dev-2')).resolves.toEqual({ deviceId: 'dev-2', deleted: true });
       expect([...memCache.keys()].some((key) => key.startsWith('dev-2::'))).toBe(false);
@@ -3197,7 +3197,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       // 5. Push overflow past 120 messages spills the dropped linking row into `threadHistoryPages`
       //    so reopening offline from the new oldest hot row stays seamlessly linked to older cached pages.
-      const emitCtrlEvent = (rt2.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt2.controller);
+      const emitCtrlEvent = (rt2.controller.state as unknown as { emit: (ev: unknown) => void }).emit.bind(rt2.controller);
       for (let extra = 141; extra <= 212; extra += 1) {
         emitCtrlEvent({
           type: 'remote-push',
@@ -3384,7 +3384,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       // 3c. Already-loaded older page kept open across a scoped deletion push AND a subsequent
       //     disconnect (`link-closed` -> reconnect) must STILL be revalidated automatically
       //     without any new pagination request.
-      const emitCtrlEvent = (rt.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
+      const emitCtrlEvent = (rt.controller.state as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
       emitCtrlEvent({
         type: 'remote-push',
         data: {
@@ -4084,7 +4084,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       const pendingFetch = rt.getThreadMessages('dev-1::s-race');
       await Promise.resolve();
       const emitCtrlEvent = (
-        rt.controller as unknown as { emit: (ev: unknown) => void }
+        rt.controller.state as unknown as { emit: (ev: unknown) => void }
       ).emit.bind(rt.controller);
       emitCtrlEvent({
         type: 'remote-push',
@@ -4864,7 +4864,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(forkCalls[forkCalls.length - 1]).toEqual(['s1', 'c1']);
 
       // 3. `deleteMessage` removes deleted clientIds from memory cache immediately.
-      (rt as unknown as { setMemThreadMessages: (id: string, data: unknown) => void }).setMemThreadMessages(
+      (rt.state as unknown as { setMemThreadMessages: (id: string, data: unknown) => void }).setMemThreadMessages(
         'dev-1::s1',
         {
           threadId: 'dev-1::s1',
@@ -5004,7 +5004,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(linkRes.invitationLink).toBe('https://agent-net.example/shared-task/join#' + validToken);
 
       // Seed in-memory transcript cache on a runtime simulating a follower tab, then deliver a delete hub event.
-      (rt as unknown as {
+      (rt.state as unknown as {
         setMemThreadMessages: (k: string, v: unknown) => void;
         handleRemoteHubEvent: (ev: unknown) => void;
       }).setMemThreadMessages('dev-1::s-follower', {
@@ -5018,7 +5018,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       });
       expect(await rt.getCachedThreadMessages('dev-1::s-follower')).not.toBeNull();
 
-      (rt as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
+      (rt.state as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
         type: 'threads-changed',
         data: { reason: 'delete', threadId: 'dev-1::s-follower' },
       });
@@ -5250,7 +5250,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       expect(rt2.getLastExecutorComposerPrefs('dev-1')?.lastWorkingDir).toBe('/Users/dev/cindy');
 
       // 5. Cross-tab user-prefs events from a different account scope are ignored by receiving tabs
-      (rt2 as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
+      (rt2.state as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
         type: 'user-prefs',
         data: {
           scope: `${region}:other-user`,
@@ -5270,7 +5270,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       const rtFollower = new BrowserNaraRuntime({
         localCache: new NaraLocalCache({ indexedDBFactory: sharedIdb, writeDebounceMs: 0 }),
       });
-      const followerIntern = rtFollower as unknown as {
+      const followerIntern = rtFollower.state as unknown as {
         activeScope: string | null;
         tabLeader: { getState: () => 'leader' | 'standby' };
         tabHub: {
@@ -5411,7 +5411,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       // Simulate a v6 follower runtime whose logout RPC is proxied to an old v5 leader
       // that clears localStorage auth but cannot delete from v6 IndexedDB (VersionError).
       const rt = new BrowserNaraRuntime({ localCache: cache });
-      const intern = rt as unknown as {
+      const intern = rt.state as unknown as {
         activeScope: string | null;
         tabLeader: {
           getState: () => 'leader' | 'standby';
@@ -5531,7 +5531,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
         const startSpy = vi
           .spyOn(
-            (rt as unknown as { controller: { start: () => Promise<void> } }).controller,
+            (rt.state as unknown as { controller: { start: () => Promise<void> } }).controller,
             'start',
           )
           .mockResolvedValue(undefined);
@@ -5594,7 +5594,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
       vi.stubGlobal('fetch', fetchSpy);
 
-      const intern = rt as unknown as {
+      const intern = rt.state as unknown as {
         mirroredAppState: ReturnType<BrowserNaraRuntime['getStateSnapshot']> | null;
         tabLeader: { getState: () => 'leader' | 'standby' };
         handleRemoteHubEvent: (ev: { type: 'auth'; data: ReturnType<BrowserNaraRuntime['auth']['getState']> }) => void;
@@ -5752,11 +5752,11 @@ describe('BrowserNaraRuntime & review regressions', () => {
       const rt = new BrowserNaraRuntime({
         localCache: new NaraLocalCache({ indexedDBFactory: idb, writeDebounceMs: 0 }),
       });
-      const intern = rt as unknown as {
+      const intern = rt.state as unknown as {
         activeScope: string | null;
         controller: {
           invoke: (...args: unknown[]) => Promise<unknown>;
-          emit: (ev: unknown) => void;
+          state: { emit: (ev: unknown) => void };
         };
       };
       intern.activeScope = 'cn:u-hv';
@@ -5878,7 +5878,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         expect(older.messages.map((m) => m.id)).toEqual(['m-1']);
 
         // Applying a matching `maker:history-work-patch` updates the cached work item in place.
-        intern.controller.emit({
+        intern.controller.state.emit({
           type: 'remote-push',
           data: {
             deviceId: 'dev-modern',
@@ -5958,12 +5958,12 @@ describe('BrowserNaraRuntime & review regressions', () => {
       const rt = new BrowserNaraRuntime({
         localCache: new NaraLocalCache({ indexedDBFactory: idb, writeDebounceMs: 0 }),
       });
-      const intern = rt as unknown as {
+      const intern = rt.state as unknown as {
         activeScope: string | null;
         scopeGeneration: number;
         controller: {
           invoke: (...args: unknown[]) => Promise<unknown>;
-          emit: (ev: unknown) => void;
+          state: { emit: (ev: unknown) => void };
         };
       };
       intern.activeScope = 'cn:u-hv-guard';
@@ -6039,7 +6039,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         await vi.waitFor(() => {
           expect(typeof resolveView).toBe('function');
         });
-        intern.controller.emit({
+        intern.controller.state.emit({
           type: 'remote-push',
           data: {
             deviceId: 'dev-g',
@@ -6316,7 +6316,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
         // A push for the thread lands while the prefetch read is in flight: that read is discarded,
         // but the open that joined it still gets its own read instead of an empty conversation.
-        const emitCtrlEvent = (rt.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(
+        const emitCtrlEvent = (rt.controller.state as unknown as { emit: (ev: unknown) => void }).emit.bind(
           rt.controller,
         );
         const prefetchBusy = rt.prefetchThreadMessages('dev-1::s2');
@@ -6558,7 +6558,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
         // As a follower this tab could not see what the previous leader persisted after these
         // reads, and a leader writes what it holds back to IndexedDB.
-        await (rt as unknown as { handlePromotedToLeader: () => Promise<void> }).handlePromotedToLeader();
+        await (rt.state as unknown as { handlePromotedToLeader: () => Promise<void> }).handlePromotedToLeader();
 
         expect(rt.peekCachedThreadMessages('dev-1::guessed')).toBeNull();
         expect(rt.peekCachedThreadMessages('dev-1::opened')).not.toBeNull();
@@ -6576,7 +6576,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         async (channel, payload) => {
           const { rt } = await bootRuntime(['dev-1::s1']);
           const hearFromLeader = () =>
-            (rt as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
+            (rt.state as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
               type: 'remote-push',
               data: { deviceId: 'dev-1', channel, payload },
             });
@@ -6584,7 +6584,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           // Only the leader applies the removal (to IndexedDB); the follower's copy predates it.
           // A new message arriving first patches that copy in the background, which is not an open.
           expect(await rt.prefetchThreadMessages('dev-1::s1')).toBe(true);
-          (rt as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
+          (rt.state as unknown as { handleRemoteHubEvent: (ev: unknown) => void }).handleRemoteHubEvent({
             type: 'remote-push',
             data: {
               deviceId: 'dev-1',
@@ -6723,7 +6723,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
     // Tier: unit.
     it('emits local controller status before tab-leadership on standby-to-leader promotion', () => {
       const rt = new BrowserNaraRuntime();
-      const intern = rt as unknown as {
+      const intern = rt.state as unknown as {
         hasCompletedInitialBootstrap: boolean;
         tabLeader: {
           listeners: Set<(state: 'leader' | 'standby') => void>;
@@ -6765,7 +6765,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
     // - Tier: unit
     it('invokes maker:set-permission-mode and updates cached thread permissionMode', async () => {
       const rt = new BrowserNaraRuntime();
-      const intern = rt as unknown as {
+      const intern = rt.state as unknown as {
         controller: { invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown> };
         threadMessagesMemCache: Map<string, { session: Record<string, unknown>; messages: unknown[] }>;
         recordSessionModelFields: (
@@ -6818,7 +6818,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       const scopeA = 'cn:u1:org-1';
       const scopeB = 'cn:u2:org-2';
       const rt = new BrowserNaraRuntime();
-      const intern = rt as unknown as {
+      const intern = rt.state as unknown as {
         activeScope: string | null;
         auth: {
           logout: () => Promise<void>;
@@ -6898,7 +6898,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
       //    and preserves filters saved at the post-logout generation even if a late invalidation arrives on a suspended tab.
       saveThreadFilters({ ...DEFAULT_THREAD_FILTERS, project: 'stale-follower-repo' }, scopeA);
       const localCache = (
-        rt as unknown as {
+        rt.state as unknown as {
           localCache: {
             clearScope: (scope: string) => Promise<void>;
             invalidationListeners?: Set<(scope: string | null) => void>;
@@ -7004,7 +7004,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
     // Tier: unit
     it('mirrors controller issue events on standby tabs and routes rejoinDevice through leader RPC with scope checks', async () => {
       const rt = new BrowserNaraRuntime();
-      const intern = rt as unknown as {
+      const intern = rt.state as unknown as {
         mirroredAppState: ReturnType<BrowserNaraRuntime['getStateSnapshot']> | null;
         activeLeaderOps: number;
         tabLeader: {
@@ -7224,7 +7224,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
       const rt = new BrowserNaraRuntime();
       try {
-        const intern = rt as unknown as {
+        const intern = rt.state as unknown as {
           tabHub: { hasChannel: () => boolean; callRpc: (...args: unknown[]) => Promise<unknown> };
           tabLeader: { getState: () => string };
           activateScope: (scope: string | null) => Promise<void>;
@@ -7281,7 +7281,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
         // Scope switch via `handleRemoteHubEvent` must synchronously invalidate remoteMediaCache
         // BEFORE `flushPendingWrites` resolves so Account B can never read Account A's blob.
-        const internSync = rt as unknown as {
+        const internSync = rt.state as unknown as {
           activeScope: string | null;
           localCache: { flushPendingWrites: (scope: string) => Promise<void> };
           handleRemoteHubEvent: (ev: unknown) => void;
@@ -7341,7 +7341,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
 
         // Local `auth.onChange` returning to Account A while Account B is awaiting `flushPendingWrites(A)`
         // must reconcile `activeMediaScope`, clear Account B's thumbnail, and cancel Account B's activation.
-        const internAuth = rt as unknown as {
+        const internAuth = rt.state as unknown as {
           activeScope: string | null;
           activeMediaScope: string | null;
           mirroredAppState: { auth?: { user?: { id?: string } | null } } | null;
@@ -7635,7 +7635,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         const logoutKey = buildRemoteThumbCacheKey('dev-1', 'cindy-media://blobs/logout-sync.webp');
         expect(remoteMediaCache.get(logoutKey)).not.toBeNull();
         const hasPersistedSpy = vi
-          .spyOn((rt as unknown as { auth: { hasPersistedSession: () => boolean } }).auth, 'hasPersistedSession')
+          .spyOn((rt.state as unknown as { auth: { hasPersistedSession: () => boolean } }).auth, 'hasPersistedSession')
           .mockReturnValueOnce(true)
           .mockReturnValue(false);
         // Transient unauthenticated sync (persisted session exists) preserves cached media
@@ -7688,7 +7688,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         beforeSameRegionLogout.revoke?.();
         const sameRegionKey = buildRemoteThumbCacheKey('dev-1', 'cindy-media://blobs/logout-sync-same.webp');
         expect(remoteMediaCache.get(sameRegionKey)?.expiresAt).toBeUndefined();
-        const authRef = (rt as unknown as {
+        const authRef = (rt.state as unknown as {
           auth: { getState: () => { authenticated: boolean }; clearLocalSession: () => boolean };
         }).auth;
         const staleAuthSpy = vi.spyOn(authRef, 'getState').mockReturnValue({ authenticated: true });
@@ -8149,7 +8149,7 @@ describe('moveQueuedInput', () => {
 
   it('drops the move and its reply when the account changes mid-flight', async () => {
     const runtime = new BrowserNaraRuntime();
-    const intern = runtime as unknown as { scopeGeneration: number };
+    const intern = runtime.state as unknown as { scopeGeneration: number };
     const channels: string[] = [];
     vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel) => {
       channels.push(channel);
@@ -8167,7 +8167,7 @@ describe('moveQueuedInput', () => {
 
   it('routes follower tabs through the leader and dispatches the move on the leader', async () => {
     const runtime = new BrowserNaraRuntime();
-    const intern = runtime as unknown as {
+    const intern = runtime.state as unknown as {
       tabLeader: { getState: () => 'leader' | 'standby' };
       tabHub: { hasChannel: () => boolean; callRpc: (method: string, args: unknown[]) => Promise<unknown> };
       handleHubRpc: (method: string, args: unknown[], ctx?: unknown) => Promise<unknown>;
@@ -8204,7 +8204,7 @@ describe('send reconciliation with unsent inputs', () => {
     });
     try {
       const accepted = await (
-        runtime as unknown as {
+        runtime.state as unknown as {
           wasMessageAccepted: (executorId: string, sessionId: string, clientId: string) => Promise<boolean | 'retained'>;
         }
       ).wasMessageAccepted('dev-1', 's-1', 'u-1');
@@ -8394,7 +8394,7 @@ describe('resend reply when history cannot be read', () => {
 describe('mutateUnsentInput after Stop', () => {
   it('drops a retry that has not reached the computer when the task is stopped', async () => {
     const runtime = new BrowserNaraRuntime();
-    const stops = (runtime as unknown as { threadStopGeneration: Map<string, number> }).threadStopGeneration;
+    const stops = (runtime.state as unknown as { threadStopGeneration: Map<string, number> }).threadStopGeneration;
     const dispatched: string[] = [];
     vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel, args, opts) => {
       stops.set('dev-1::s-1', (stops.get('dev-1::s-1') ?? 0) + 1);

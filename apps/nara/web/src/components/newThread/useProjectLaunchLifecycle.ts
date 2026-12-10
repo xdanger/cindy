@@ -13,12 +13,10 @@ import {
 } from './prefs';
 import type {
   ComposerAttachmentsController,
-  LightboxSetter,
-  NewThreadSharedRefs,
-  OpenComposerPicker,
   RetainedAttachmentExpiryCheck,
-  StateSetter,
+  NewThreadSetters,
 } from './types';
+import type { NewThreadSharedRefs } from './sharedRefs';
 
 export function useProjectLaunchLifecycle({
   open,
@@ -38,13 +36,7 @@ export function useProjectLaunchLifecycle({
   applySyncedDraft,
   isRetainedAttachmentExpired,
   refs,
-  setOpenPicker,
-  setParkedProjectDraftCount,
-  setError,
-  setPrompt,
-  setWorkingDir,
-  setExecutorId,
-  setLightboxImage,
+  setters,
 }: {
   open: boolean;
   accountScope: string;
@@ -63,66 +55,61 @@ export function useProjectLaunchLifecycle({
   applySyncedDraft: (synced: NewThreadDraft, targetScope: string) => void;
   isRetainedAttachmentExpired: RetainedAttachmentExpiryCheck;
   refs: NewThreadSharedRefs;
-  setOpenPicker: StateSetter<OpenComposerPicker>;
-  setParkedProjectDraftCount: StateSetter<number>;
-  setError: StateSetter<string | null>;
-  setPrompt: StateSetter<string>;
-  setWorkingDir: StateSetter<string>;
-  setExecutorId: StateSetter<string>;
-  setLightboxImage: LightboxSetter;
+  setters: NewThreadSetters;
 }): void {
+  const { setOpenPicker, setParkedProjectDraftCount, setError, setPrompt, setWorkingDir, setExecutorId, setLightboxImage } = setters;
   useEffect(() => {
     if (!open) {
       setOpenPicker(null);
       resetDropZone();
       clearPendingSend();
-      refs.pendingCreatedThreadRef.current = null;
-      refs.appliedSavedWorkdirKeyRef.current = '';
-      refs.appliedPreferredWorkdirRef.current = false;
-      refs.activePreferredTargetRef.current = null;
-      refs.pendingProjectAttachmentRestoreRef.current = null;
-      refs.previousAttachmentScopeKeyRef.current = attachmentScopeKey;
-      const prevManualRunnerId = refs.manualProjectRunnerIdRef.current;
-      refs.manualProjectRunnerIdRef.current = null;
-      refs.projectExplicitModelRef.current = null;
-      refs.projectExplicitPermRef.current = null;
-      if (refs.launchedAsProjectRef.current) {
-        const key = refs.activeProjectDraftKeyRef.current;
+      refs.pendingCreatedThread = null;
+      refs.appliedSavedWorkdirKey = '';
+      refs.appliedPreferredWorkdir = false;
+      refs.activePreferredTarget = null;
+      refs.pendingProjectAttachmentRestore = null;
+      refs.previousAttachmentScopeKey = attachmentScopeKey;
+      const prevManualRunnerId = refs.manualProjectRunnerId;
+      refs.manualProjectRunnerId = null;
+      refs.projectExplicitModel = null;
+      refs.projectExplicitPerm = null;
+      if (refs.launchedAsProject) {
+        const key = refs.activeProjectDraftKey;
         if (key) {
           const { readyAttachments, pendingFiles } = collectAttachmentsForParking(
             attachments.items,
-            refs.projectAttachmentUploadMetaRef.current,
-            refs.activeExecutorIdRef.current,
+            refs.projectAttachmentUploadMeta,
+            refs.activeExecutorId,
           );
           if (
-            refs.promptRef.current.trim().length > 0 ||
+            refs.prompt.trim().length > 0 ||
             readyAttachments.length > 0 ||
             pendingFiles.length > 0
           ) {
-            refs.projectLaunchDraftsRef.current.set(key, {
-              prompt: refs.promptRef.current,
-              executorId: refs.activeExecutorIdRef.current,
+            refs.projectLaunchDrafts.set(key, {
+              prompt: refs.prompt,
+              executorId: refs.activeExecutorId,
               manualRunnerId: prevManualRunnerId,
-              workingDir: refs.workingDirRef.current,
-              modelSelection: refs.modelSelectionRef.current,
-              explicitModel: refs.selectionSourceRef.current === 'explicit',
-              permissionMode: refs.permissionModeRef.current,
-              explicitPermission: refs.permissionSourceRef.current === 'explicit',
+              workingDir: refs.workingDir,
+              modelSelection: refs.modelSelection,
+              explicitModel: refs.selectionSource === 'explicit',
+              permissionMode: refs.permissionMode,
+              explicitPermission: refs.permissionSource === 'explicit',
               readyAttachments,
               pendingFiles,
             });
           } else {
-            refs.projectLaunchDraftsRef.current.delete(key);
+            refs.projectLaunchDrafts.delete(key);
           }
-          setParkedProjectDraftCount(refs.projectLaunchDraftsRef.current.size);
+          setParkedProjectDraftCount(refs.projectLaunchDrafts.size);
         }
-        refs.activeProjectDraftKeyRef.current = null;
-        refs.launchedAsProjectRef.current = false;
-        refs.rehydrateGlobalOnNextOpenRef.current = true;
+        refs.activeProjectDraftKey = null;
+        refs.launchedAsProject = false;
+        refs.rehydrateGlobalOnNextOpen = true;
       }
-      if (refs.preserveGlobalDraftDuringRestoreRef.current) {
-        const retryExec = refs.activeExecutorIdRef.current;
-        const retryDir = refs.workingDirRef.current.trim();
+      if (refs.preserveGlobalDraftDuringRestore) {
+        const retryExec = refs.activeExecutorId;
+        const retryDir = refs.workingDir.trim();
         if (retryExec && retryDir) {
           const retryKey = buildProjectLaunchKey(accountScope, retryExec, retryDir);
           const {
@@ -130,42 +117,42 @@ export function useProjectLaunchLifecycle({
             pendingFiles: retryPendingFiles,
           } = collectAttachmentsForParking(
             attachments.items,
-            refs.projectAttachmentUploadMetaRef.current,
+            refs.projectAttachmentUploadMeta,
             retryExec,
           );
           if (
-            refs.promptRef.current.trim().length > 0 ||
+            refs.prompt.trim().length > 0 ||
             retryReadyAttachments.length > 0 ||
             retryPendingFiles.length > 0
           ) {
-            refs.projectLaunchDraftsRef.current.set(retryKey, {
-              prompt: refs.promptRef.current,
+            refs.projectLaunchDrafts.set(retryKey, {
+              prompt: refs.prompt,
               executorId: retryExec,
               manualRunnerId: null,
               workingDir: retryDir,
-              modelSelection: refs.modelSelectionRef.current,
-              explicitModel: refs.selectionSourceRef.current === 'explicit',
-              permissionMode: refs.permissionModeRef.current,
-              explicitPermission: refs.permissionSourceRef.current === 'explicit',
+              modelSelection: refs.modelSelection,
+              explicitModel: refs.selectionSource === 'explicit',
+              permissionMode: refs.permissionMode,
+              explicitPermission: refs.permissionSource === 'explicit',
               readyAttachments: retryReadyAttachments,
               pendingFiles: retryPendingFiles,
             });
-            setParkedProjectDraftCount(refs.projectLaunchDraftsRef.current.size);
+            setParkedProjectDraftCount(refs.projectLaunchDrafts.size);
           }
         }
-        refs.preserveGlobalDraftDuringRestoreRef.current = false;
-        refs.rehydrateGlobalOnNextOpenRef.current = true;
+        refs.preserveGlobalDraftDuringRestore = false;
+        refs.rehydrateGlobalOnNextOpen = true;
       }
-      refs.dirPickShownModelRef.current = null;
+      refs.dirPickShownModel = null;
       setLightboxImage(null);
       return;
     }
-    if (!restoreDraft || refs.appliedRestoreNonceRef.current === restoreDraft.nonce) {
+    if (!restoreDraft || refs.appliedRestoreNonce === restoreDraft.nonce) {
       setError(null);
     }
     const saved = readSavedExecutorId();
     const restoreTarget =
-      restoreDraft && refs.appliedRestoreNonceRef.current !== restoreDraft.nonce
+      restoreDraft && refs.appliedRestoreNonce !== restoreDraft.nonce
         ? onlineRunners.find((r) => r.deviceId === restoreDraft.executorId)
         : undefined;
     const preferred = preferredExecutorId
@@ -173,19 +160,19 @@ export function useProjectLaunchLifecycle({
       : undefined;
 
     if (isProjectLaunch) {
-      if (!refs.launchedAsProjectRef.current) {
-        refs.launchedAsProjectRef.current = true;
-        refs.activeProjectDraftKeyRef.current = projectLaunchKey;
+      if (!refs.launchedAsProject) {
+        refs.launchedAsProject = true;
+        refs.activeProjectDraftKey = projectLaunchKey;
         const savedProjectDraft = projectLaunchKey
-          ? refs.projectLaunchDraftsRef.current.get(projectLaunchKey) ?? null
+          ? refs.projectLaunchDrafts.get(projectLaunchKey) ?? null
           : null;
         if (savedProjectDraft) {
           setPrompt(savedProjectDraft.prompt);
-          refs.manualProjectRunnerIdRef.current = savedProjectDraft.manualRunnerId;
-          refs.projectExplicitModelRef.current = savedProjectDraft.explicitModel
+          refs.manualProjectRunnerId = savedProjectDraft.manualRunnerId;
+          refs.projectExplicitModel = savedProjectDraft.explicitModel
             ? savedProjectDraft.modelSelection
             : null;
-          refs.projectExplicitPermRef.current = savedProjectDraft.explicitPermission
+          refs.projectExplicitPerm = savedProjectDraft.explicitPermission
             ? savedProjectDraft.permissionMode
             : null;
           const desiredRunnerId =
@@ -195,24 +182,24 @@ export function useProjectLaunchLifecycle({
             : undefined;
           const targetExecForRestore = targetOnlineRunner?.deviceId ?? '';
           if (targetExecForRestore) {
-            refs.activePreferredTargetRef.current = {
+            refs.activePreferredTarget = {
               executorId: targetExecForRestore,
               workingDir: savedProjectDraft.workingDir,
             };
-            refs.appliedPreferredWorkdirRef.current = true;
-            refs.workingDirRef.current = savedProjectDraft.workingDir;
+            refs.appliedPreferredWorkdir = true;
+            refs.workingDir = savedProjectDraft.workingDir;
             setWorkingDir(savedProjectDraft.workingDir);
             const hasSavedAttachments =
               savedProjectDraft.readyAttachments.length > 0 ||
               savedProjectDraft.pendingFiles.length > 0;
             const sameLiveAttachmentScope =
-              refs.previousAttachmentScopeKeyRef.current === attachmentScopeKey &&
+              refs.previousAttachmentScopeKey === attachmentScopeKey &&
               executorId === targetExecForRestore &&
               attachments.items.length > 0;
             if (sameLiveAttachmentScope) {
-              refs.revalidateExpiredAttachmentsRef.current(isRetainedAttachmentExpired);
+              refs.revalidateExpiredAttachments(isRetainedAttachmentExpired);
             } else if (hasSavedAttachments) {
-              refs.pendingProjectAttachmentRestoreRef.current = {
+              refs.pendingProjectAttachmentRestore = {
                 targetExecutorId: targetExecForRestore,
                 readyAttachments: savedProjectDraft.readyAttachments,
                 pendingFiles: savedProjectDraft.pendingFiles,
@@ -220,15 +207,15 @@ export function useProjectLaunchLifecycle({
             }
           }
         } else {
-          refs.projectExplicitModelRef.current = null;
-          refs.projectExplicitPermRef.current = null;
+          refs.projectExplicitModel = null;
+          refs.projectExplicitPerm = null;
           setPrompt('');
           refs.composerRef.current?.clear();
         }
       }
-      if (refs.manualProjectRunnerIdRef.current !== null) {
+      if (refs.manualProjectRunnerId !== null) {
         const chosenRunner = onlineRunners.find(
-          (r) => r.deviceId === refs.manualProjectRunnerIdRef.current,
+          (r) => r.deviceId === refs.manualProjectRunnerId,
         );
         const nextExec = chosenRunner ? chosenRunner.deviceId : '';
         if (nextExec !== executorId) {
@@ -252,16 +239,16 @@ export function useProjectLaunchLifecycle({
       return;
     }
 
-    const returningFromProjectLaunch = refs.rehydrateGlobalOnNextOpenRef.current;
+    const returningFromProjectLaunch = refs.rehydrateGlobalOnNextOpen;
     if (returningFromProjectLaunch && !restoreTarget) {
-      refs.rehydrateGlobalOnNextOpenRef.current = false;
+      refs.rehydrateGlobalOnNextOpen = false;
       if (accountScope) {
         applySyncedDraft(newThreadDraftStore.getDraft(accountScope), accountScope);
       }
     }
 
-    const draftTarget = refs.draftExecutorIdRef.current
-      ? onlineRunners.find((r) => r.deviceId === refs.draftExecutorIdRef.current)
+    const draftTarget = refs.draftExecutorId
+      ? onlineRunners.find((r) => r.deviceId === refs.draftExecutorId)
       : undefined;
     const savedRunner = saved ? onlineRunners.find((r) => r.deviceId === saved) : undefined;
     const currentRunner = onlineRunners.find((r) => r.deviceId === executorId);
@@ -270,7 +257,7 @@ export function useProjectLaunchLifecycle({
       : (restoreTarget ?? preferred ?? draftTarget ?? currentRunner ?? savedRunner ?? onlineRunners[0]);
     if (valid && valid.deviceId !== executorId) {
       if (draftTarget && valid.deviceId === draftTarget.deviceId) {
-        refs.prevExecutorIdRef.current = valid.deviceId;
+        refs.prevExecutorId = valid.deviceId;
       }
       setExecutorId(valid.deviceId);
     }
@@ -291,9 +278,9 @@ export function useProjectLaunchLifecycle({
   const { clearAll, restoreReadyAttachments, addFiles } = attachments;
   useEffect(() => {
     if (!open || !isProjectLaunch || !executorId || awaitingTargetExecutor) return;
-    const pending = refs.pendingProjectAttachmentRestoreRef.current;
+    const pending = refs.pendingProjectAttachmentRestore;
     if (!pending || pending.targetExecutorId !== executorId) return;
-    refs.pendingProjectAttachmentRestoreRef.current = null;
+    refs.pendingProjectAttachmentRestore = null;
 
     if (pending.readyAttachments.length > 0) {
       const nowMs = Date.now();

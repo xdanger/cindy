@@ -21,25 +21,18 @@ import {
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { ThreadPlan } from '../../agentPlan';
 import { isCompanionModelRequiredError } from '../../companionModelRequired';
-import type { ComposerActionButtonState, StashedComposerDraft } from '../../composerState';
+import type { ComposerActionButtonState } from '../../composerState';
 import { useI18n } from '../../i18n';
 import type { LiveGeneration } from '../../liveGeneration';
-import type {
-  FallbackModelDisplay,
-  ModelPickerCatalog,
-  ModelSelectionState,
-} from '../../modelPicker';
 import type { ModelRetryProgress } from '../../modelRetry';
 import type { PendingSend } from '../../pendingSends';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
-import type { SharedPermissionMode } from '../../permissionMode';
 import type { resolveQueuePauseState } from '../../queuePauseState';
 import { formatNaraUrl } from '../../router';
 import type { ComposerSendMode } from '../../shortcuts';
 import type { resolveTaskMoveFence } from '../../taskMove';
 import type {
   PendingInteractionEntry,
-  QueuedInputItem,
   ThreadInputProjection,
   ThreadModelSwitchIntent,
   UnifiedThread,
@@ -62,13 +55,10 @@ import { PlanDock } from '../PlanDock';
 import { SlashCommandPalette } from '../SlashCommandPalette';
 import { Spinner } from '../Spinner';
 import { ThreadQueuedInputsStrip, type QueueMoveController } from './ThreadQueueStrip';
-import { formatErrorMessage, type OpenQueueMenuState } from './types';
-
-type ComposerAttachmentsHandle = ReturnType<typeof useComposerAttachments>;
-type SlashCommandsHandle = ReturnType<typeof useSlashCommands>;
-type QueuePauseState = ReturnType<typeof resolveQueuePauseState>;
-type TaskMoveFence = ReturnType<typeof resolveTaskMoveFence>;
-type AutoContinueWait = ReturnType<typeof useAutoContinueWait>;
+import { formatErrorMessage } from './types';
+import type { useQueuedItemEditor } from './useQueuedItemEditor';
+import type { useThreadDraftBridge } from './useThreadDraftBridge';
+import type { useThreadModelSwitchQueue } from './useThreadModelSwitchQueue';
 
 export interface ThreadComposerDockProps {
   activeThread: UnifiedThread;
@@ -77,7 +67,6 @@ export interface ThreadComposerDockProps {
   inTurn: boolean;
   isStreaming: boolean;
   awaitingTurnStart: boolean;
-  sending: boolean;
   composerLocked: boolean;
   composerHasInput: boolean;
   isDragOver: boolean;
@@ -102,70 +91,36 @@ export interface ThreadComposerDockProps {
   onRetryPendingCreation?: () => void;
   onDismissPendingCreation?: () => void;
   inputProjection: ThreadInputProjection | null;
-  autoContinueWait: AutoContinueWait;
+  autoContinueWait: ReturnType<typeof useAutoContinueWait>;
   inputErrorText: string;
   onCancelAutoContinue?: () => Promise<void>;
   onRetryInputError?: (confirmedRecoveryClientId: string | null) => Promise<void>;
   onClearInputError?: () => Promise<void>;
-  stashedDrafts: readonly StashedComposerDraft[];
-  hasAnyStashedDrafts: boolean;
-  onRestoreStashedDraft: (target: StashedComposerDraft) => void;
-  onDiscardStashedDraft: (id: string) => void;
   sendError: string | null;
   setSendError: Dispatch<SetStateAction<string | null>>;
-  taskMoveFence: TaskMoveFence;
+  taskMoveFence: ReturnType<typeof resolveTaskMoveFence>;
   taskMoveDeviceName: string;
   queuedPendingSends: readonly PendingSend[];
-  queuePause: QueuePauseState;
+  queuePause: ReturnType<typeof resolveQueuePauseState>;
   withdrawingEditClientId: string | null;
-  removingClientId: string | null;
-  steeringClientId: string | null;
   canWithdrawQueuedInput: boolean;
   canSteerQueuedInput: boolean;
   canRemoveQueuedInput: boolean;
   useQueueDropdownMenu: boolean;
-  openQueueMenu: OpenQueueMenuState | null;
-  setOpenQueueMenu: Dispatch<SetStateAction<OpenQueueMenuState | null>>;
   queueMove: QueueMoveController;
   onResumeQueue?: () => Promise<void>;
-  onEditQueuedItem: (item: QueuedInputItem) => Promise<void>;
-  onSteerQueuedItem: (item: QueuedInputItem) => Promise<void>;
-  onRemoveQueuedItem: (item: QueuedInputItem) => Promise<void>;
   composerBoxRef: MutableRefObject<HTMLDivElement | null>;
   composerRef: MutableRefObject<MarkdownComposerHandle | null>;
   fileInputRef: MutableRefObject<HTMLInputElement | null>;
   onComposerPointerMove: (e: ReactPointerEvent<HTMLDivElement>) => void;
-  slash: SlashCommandsHandle;
-  attachments: ComposerAttachmentsHandle;
+  slash: ReturnType<typeof useSlashCommands>;
+  attachments: ReturnType<typeof useComposerAttachments>;
   invalidatePendingSend: () => void;
   onPreviewImage: (target: LightboxImageTarget) => void;
-  draft: string;
   onDraftChange: (nextValue: string) => void;
   sendMode: ComposerSendMode;
   onPlainEnterSendChange: (plainEnter: boolean) => void;
-  showPermissionMenu: boolean;
-  supportedPermissionModes: readonly SharedPermissionMode[];
-  displayedPermissionMode: SharedPermissionMode;
-  switchingPermission: boolean;
-  canSwitchPermission: boolean;
-  permissionPickerOpen: boolean;
-  setPermissionPickerOpen: Dispatch<SetStateAction<boolean>>;
-  onSelectPermissionMode: (next: SharedPermissionMode) => void;
-  modelCatalog: ModelPickerCatalog;
-  displayedModelSelection: ModelSelectionState | null;
-  optimisticModelSelection: ModelSelectionState | null;
-  fallbackModelDisplay: FallbackModelDisplay | null;
-  committedModelDisplay: FallbackModelDisplay | null;
   modelSwitchIntent: ThreadModelSwitchIntent | null;
-  loadingModelCatalog: boolean;
-  switchingModel: boolean;
-  canSwitchModel: boolean;
-  isReviewThread: boolean;
-  isSshCodexThread: boolean;
-  currentModelSource: { agentDeviceId: string | null; providerId: string } | null;
-  modelPickerOpen: boolean;
-  setModelPickerOpen: Dispatch<SetStateAction<boolean>>;
-  onSelectModel: (next: ModelSelectionState) => void;
   liveGeneration: LiveGeneration | null;
   recoveryProgress: ModelRetryProgress | null;
   actionButton: ComposerActionButtonState;
@@ -173,6 +128,9 @@ export interface ThreadComposerDockProps {
   sendTooltip: { label: string; shortcut: string | null; ariaShortcut: string | null };
   onSubmit: () => Promise<void>;
   onAbort: () => Promise<void>;
+  draftBridge: ReturnType<typeof useThreadDraftBridge>;
+  queueEditor: ReturnType<typeof useQueuedItemEditor>;
+  modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
 }
 
 export function ThreadComposerDock({
@@ -182,7 +140,6 @@ export function ThreadComposerDock({
   inTurn,
   isStreaming,
   awaitingTurnStart,
-  sending,
   composerLocked,
   composerHasInput,
   isDragOver,
@@ -212,10 +169,6 @@ export function ThreadComposerDock({
   onCancelAutoContinue,
   onRetryInputError,
   onClearInputError,
-  stashedDrafts,
-  hasAnyStashedDrafts,
-  onRestoreStashedDraft,
-  onDiscardStashedDraft,
   sendError,
   setSendError,
   taskMoveFence,
@@ -223,19 +176,12 @@ export function ThreadComposerDock({
   queuedPendingSends,
   queuePause,
   withdrawingEditClientId,
-  removingClientId,
-  steeringClientId,
   canWithdrawQueuedInput,
   canSteerQueuedInput,
   canRemoveQueuedInput,
   useQueueDropdownMenu,
-  openQueueMenu,
-  setOpenQueueMenu,
   queueMove,
   onResumeQueue,
-  onEditQueuedItem,
-  onSteerQueuedItem,
-  onRemoveQueuedItem,
   composerBoxRef,
   composerRef,
   fileInputRef,
@@ -244,33 +190,10 @@ export function ThreadComposerDock({
   attachments,
   invalidatePendingSend,
   onPreviewImage,
-  draft,
   onDraftChange,
   sendMode,
   onPlainEnterSendChange,
-  showPermissionMenu,
-  supportedPermissionModes,
-  displayedPermissionMode,
-  switchingPermission,
-  canSwitchPermission,
-  permissionPickerOpen,
-  setPermissionPickerOpen,
-  onSelectPermissionMode,
-  modelCatalog,
-  displayedModelSelection,
-  optimisticModelSelection,
-  fallbackModelDisplay,
-  committedModelDisplay,
   modelSwitchIntent,
-  loadingModelCatalog,
-  switchingModel,
-  canSwitchModel,
-  isReviewThread,
-  isSshCodexThread,
-  currentModelSource,
-  modelPickerOpen,
-  setModelPickerOpen,
-  onSelectModel,
   liveGeneration,
   recoveryProgress,
   actionButton,
@@ -278,7 +201,51 @@ export function ThreadComposerDock({
   sendTooltip,
   onSubmit,
   onAbort,
+  draftBridge,
+  queueEditor,
+  modelQueue,
 }: ThreadComposerDockProps) {
+  const {
+    sending,
+    draft,
+    stashedDrafts,
+    hasAnyStashedDrafts,
+    handleRestoreStashedDraft: onRestoreStashedDraft,
+    handleDiscardStashedDraft: onDiscardStashedDraft,
+  } = draftBridge;
+  const {
+    removingClientId,
+    steeringClientId,
+    openQueueMenu,
+    setOpenQueueMenu,
+    handleEditQueuedItem: onEditQueuedItem,
+    handleSteerQueuedItem: onSteerQueuedItem,
+    handleRemoveQueuedItem: onRemoveQueuedItem,
+  } = queueEditor;
+  const {
+    showPermissionMenu,
+    supportedPermissionModes,
+    displayedPermissionMode,
+    switchingPermission,
+    canSwitchPermission,
+    permissionPickerOpen,
+    setPermissionPickerOpen,
+    handleSelectPermissionMode: onSelectPermissionMode,
+    modelCatalog,
+    displayedModelSelection,
+    optimisticModelSelection,
+    fallbackModelDisplay,
+    committedModelDisplay,
+    loadingModelCatalog,
+    switchingModel,
+    canSwitchModel,
+    isReviewThread,
+    isSshCodexThread,
+    currentModelSource,
+    modelPickerOpen,
+    setModelPickerOpen,
+    handleSelectModel: onSelectModel,
+  } = modelQueue;
   const { t, tp } = useI18n();
 
   const renderCompanionModelChooser = () =>

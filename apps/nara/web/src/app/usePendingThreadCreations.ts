@@ -16,14 +16,15 @@ import {
   type PendingThreadCreation,
 } from '../pendingThreadCreation';
 import type { ThreadNotificationTracker } from '../pwa';
-import type { NaraRoute } from '../router';
 import { EMPTY_STREAMING } from '../streamingReconcile';
 import { makeThreadKey, parseThreadKey } from '../threadKey';
 import type { ThreadSessionStore } from '../threadSessionStore';
 import type { UnifiedThread } from '../types';
 import { NewThreadModal, synthesizeDeepLinkThread } from './lazyViews';
 import type { AppSharedState } from './types';
-import type { ReconciledDirectorySnapshot } from './useThreadsAndSchedulesSync';
+import type { useActiveThreadSession } from './useActiveThreadSession';
+import type { useAppRouting, useRouteThreadReconciliation } from './useAppRouting';
+import type { useThreadsAndSchedulesSync } from './useThreadsAndSchedulesSync';
 
 export function usePendingCreationsState(shared: AppSharedState) {
   const [newThreadOpen, setNewThreadOpen] = useState(false);
@@ -114,55 +115,39 @@ export interface UsePendingThreadCreationsParams {
   shared: AppSharedState;
   store: ThreadSessionStore;
   state: ReturnType<typeof usePendingCreationsState>;
+  session: ReturnType<typeof useActiveThreadSession>;
+  sync: ReturnType<typeof useThreadsAndSchedulesSync>;
+  routing: ReturnType<typeof useAppRouting>;
+  routeActions: ReturnType<typeof useRouteThreadReconciliation>;
   t: (key: MessageKey, params?: Record<string, string | number>) => string;
-  messageLoadSeqRef: MutableRefObject<number>;
-  threadOpenEpochRef: MutableRefObject<number>;
-  pendingSubscribeThreadIdRef: MutableRefObject<string | null>;
-  subscribedThreadIdRef: MutableRefObject<string | null>;
   notificationTrackerRef: MutableRefObject<ThreadNotificationTracker>;
-  resetOlderMessagesState: (nextHasMore?: boolean, nextClearedAt?: number | null) => void;
-  resetInputProjection: () => void;
-  subscribeActiveThread: (threadId: string, prevSubId?: string | null) => Promise<void>;
-  loadMessagesForThread: (
-    threadId: string,
-    reason?: string,
-    opts?: { silent?: boolean; forceReplace?: boolean },
-  ) => Promise<void>;
-  openThread: (thread: UnifiedThread, targetNav?: 'buddy' | 'threads') => Promise<void>;
-  leaveActiveThread: (targetThreadId: string, buddyFallback?: UnifiedThread | null) => void;
-  scheduleThreadsSync: (
-    reason: string,
-    immediate?: boolean,
-    onlyRunnerIds?: readonly string[] | null,
-  ) => void;
-  applyFullRunnerDirectorySnapshot: (
-    res: ReconciledDirectorySnapshot,
-    syncOnlineEpoch: number,
-    syncPresenceEpoch: number,
-  ) => void;
-  navigate: (route: NaraRoute, replace?: boolean) => void;
 }
 
 export function usePendingThreadCreations({
   shared,
   store,
   state,
+  session,
+  sync,
+  routing,
+  routeActions,
   t,
-  messageLoadSeqRef,
-  threadOpenEpochRef,
-  pendingSubscribeThreadIdRef,
-  subscribedThreadIdRef,
   notificationTrackerRef,
-  resetOlderMessagesState,
-  resetInputProjection,
-  subscribeActiveThread,
-  loadMessagesForThread,
-  openThread,
-  leaveActiveThread,
-  scheduleThreadsSync,
-  applyFullRunnerDirectorySnapshot,
-  navigate,
 }: UsePendingThreadCreationsParams) {
+  const {
+    messageLoadSeqRef,
+    threadOpenEpochRef,
+    pendingSubscribeThreadIdRef,
+    subscribedThreadIdRef,
+    resetOlderMessagesState,
+    resetInputProjection,
+    subscribeActiveThread,
+    loadMessagesForThread,
+    openThread,
+  } = session;
+  const { scheduleThreadsSync, applyFullRunnerDirectorySnapshot } = sync;
+  const { navigate } = routing;
+  const { leaveActiveThread } = routeActions;
   const {
     pendingCreationsRef,
     updatePendingCreations,

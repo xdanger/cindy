@@ -1,8 +1,5 @@
 import { useEffect } from 'react';
 import { api } from '../../api';
-import type { ModelSelectionState } from '../../modelPicker';
-import type { SharedPermissionMode } from '../../permissionMode';
-import type { RunnerMetaResponse } from '../../types';
 import {
   readSavedDirModelSelection,
   readSavedExecutorFallbackModelSelection,
@@ -11,11 +8,10 @@ import {
 } from './prefs';
 import type {
   ApplyMetaStateFn,
-  NewThreadSharedRefs,
-  RunnerAliasesSetter,
-  StateSetter,
   TranslateFn,
+  NewThreadSetters,
 } from './types';
+import type { NewThreadSharedRefs } from './sharedRefs';
 
 export function useRunnerMetaHydration({
   open,
@@ -26,17 +22,7 @@ export function useRunnerMetaHydration({
   applyMetaState,
   t,
   refs,
-  setWorkingDir,
-  setRosterLoadError,
-  setError,
-  setRunnerMeta,
-  setLoadingRemoteCatalogs,
-  setRecentDirs,
-  setProjectAliases,
-  setModelSelection,
-  setHasExplicitDraftPermission,
-  setPermissionMode,
-  setLoadingRoster,
+  setters,
 }: {
   open: boolean;
   accountScope: string;
@@ -46,95 +32,86 @@ export function useRunnerMetaHydration({
   applyMetaState: ApplyMetaStateFn;
   t: TranslateFn;
   refs: NewThreadSharedRefs;
-  setWorkingDir: StateSetter<string>;
-  setRosterLoadError: StateSetter<string | null>;
-  setError: StateSetter<string | null>;
-  setRunnerMeta: StateSetter<RunnerMetaResponse | null>;
-  setLoadingRemoteCatalogs: StateSetter<boolean>;
-  setRecentDirs: StateSetter<string[]>;
-  setProjectAliases: RunnerAliasesSetter;
-  setModelSelection: StateSetter<ModelSelectionState | null>;
-  setHasExplicitDraftPermission: StateSetter<boolean>;
-  setPermissionMode: StateSetter<SharedPermissionMode | null>;
-  setLoadingRoster: StateSetter<boolean>;
+  setters: NewThreadSetters;
 }): void {
+  const { setWorkingDir, setRosterLoadError, setError, setRunnerMeta, setLoadingRemoteCatalogs, setRecentDirs, setProjectAliases, setModelSelection, setHasExplicitDraftPermission, setPermissionMode, setLoadingRoster } = setters;
   useEffect(() => {
     if (!open || !executorId || awaitingTargetExecutor) return;
     let active = true;
     let liveSettled = false;
     const releaseDevice = api.retainDeviceConfig(executorId);
 
-    refs.prevExecutorIdRef.current = executorId;
+    refs.prevExecutorId = executorId;
     const workdirKey = `${accountScope}::${executorId}`;
-    const currentRestoreDraft = refs.restoreDraftRef.current;
+    const currentRestoreDraft = refs.restoreDraft;
     const hasPendingRestoreDraft = Boolean(
-      currentRestoreDraft && refs.appliedRestoreNonceRef.current !== currentRestoreDraft.nonce,
+      currentRestoreDraft && refs.appliedRestoreNonce !== currentRestoreDraft.nonce,
     );
     const {
       executorId: propPreferredExec,
       workingDir: propPreferredDir,
-    } = refs.preferredTargetPropRef.current;
+    } = refs.preferredTargetProp;
     const preferredDirForExecutor =
       !hasPendingRestoreDraft &&
-      !refs.appliedPreferredWorkdirRef.current &&
+      !refs.appliedPreferredWorkdir &&
       propPreferredDir != null &&
       (!propPreferredExec || executorId === propPreferredExec)
         ? propPreferredDir
         : null;
     const activeProjectDir =
-      refs.activePreferredTargetRef.current &&
-      refs.activePreferredTargetRef.current.executorId === executorId
-        ? refs.activePreferredTargetRef.current.workingDir
+      refs.activePreferredTarget &&
+      refs.activePreferredTarget.executorId === executorId
+        ? refs.activePreferredTarget.workingDir
         : null;
-    let resolvedWorkingDir = refs.workingDirRef.current;
+    let resolvedWorkingDir = refs.workingDir;
     if (preferredDirForExecutor !== null) {
-      refs.appliedPreferredWorkdirRef.current = true;
-      refs.activePreferredTargetRef.current = {
+      refs.appliedPreferredWorkdir = true;
+      refs.activePreferredTarget = {
         executorId,
         workingDir: preferredDirForExecutor,
       };
-      refs.appliedSavedWorkdirKeyRef.current = workdirKey;
+      refs.appliedSavedWorkdirKey = workdirKey;
       resolvedWorkingDir = preferredDirForExecutor;
-      if (refs.workingDirRef.current !== resolvedWorkingDir) {
-        refs.workingDirRef.current = resolvedWorkingDir;
+      if (refs.workingDir !== resolvedWorkingDir) {
+        refs.workingDir = resolvedWorkingDir;
         setWorkingDir(resolvedWorkingDir);
       }
     } else if (activeProjectDir !== null) {
-      refs.appliedSavedWorkdirKeyRef.current = workdirKey;
+      refs.appliedSavedWorkdirKey = workdirKey;
       resolvedWorkingDir = activeProjectDir;
-      if (refs.workingDirRef.current !== resolvedWorkingDir) {
-        refs.workingDirRef.current = resolvedWorkingDir;
+      if (refs.workingDir !== resolvedWorkingDir) {
+        refs.workingDir = resolvedWorkingDir;
         setWorkingDir(resolvedWorkingDir);
       }
     } else if (
-      !refs.isProjectLaunchRef.current &&
-      refs.draftExecutorIdRef.current &&
-      executorId === refs.draftExecutorIdRef.current &&
-      refs.draftWorkingDirRef.current !== null
+      !refs.isProjectLaunch &&
+      refs.draftExecutorId &&
+      executorId === refs.draftExecutorId &&
+      refs.draftWorkingDir !== null
     ) {
-      refs.appliedSavedWorkdirKeyRef.current = workdirKey;
-      resolvedWorkingDir = refs.draftWorkingDirRef.current;
-      if (refs.workingDirRef.current !== resolvedWorkingDir) {
-        refs.workingDirRef.current = resolvedWorkingDir;
+      refs.appliedSavedWorkdirKey = workdirKey;
+      resolvedWorkingDir = refs.draftWorkingDir;
+      if (refs.workingDir !== resolvedWorkingDir) {
+        refs.workingDir = resolvedWorkingDir;
         setWorkingDir(resolvedWorkingDir);
       }
-    } else if (refs.appliedSavedWorkdirKeyRef.current !== workdirKey) {
-      refs.appliedSavedWorkdirKeyRef.current = workdirKey;
+    } else if (refs.appliedSavedWorkdirKey !== workdirKey) {
+      refs.appliedSavedWorkdirKey = workdirKey;
       resolvedWorkingDir = readSavedWorkingDir(executorId);
-      refs.workingDirRef.current = resolvedWorkingDir;
+      refs.workingDir = resolvedWorkingDir;
       setWorkingDir(resolvedWorkingDir);
     }
 
     const draftMatchesTarget =
-      !refs.isProjectLaunchRef.current &&
-      (!refs.draftExecutorIdRef.current || refs.draftExecutorIdRef.current === executorId);
-    const projectExplicitModel = refs.isProjectLaunchRef.current
-      ? refs.projectExplicitModelRef.current
+      !refs.isProjectLaunch &&
+      (!refs.draftExecutorId || refs.draftExecutorId === executorId);
+    const projectExplicitModel = refs.isProjectLaunch
+      ? refs.projectExplicitModel
       : null;
     const draftModel =
       projectExplicitModel ??
-      (refs.draftModelSelectionRef.current && draftMatchesTarget
-        ? refs.draftModelSelectionRef.current
+      (refs.draftModelSelection && draftMatchesTarget
+        ? refs.draftModelSelection
         : null);
     const dirSaved = draftModel
       ? null
@@ -142,14 +119,14 @@ export function useRunnerMetaHydration({
     const initialSelection =
       draftModel ?? dirSaved ?? readSavedExecutorFallbackModelSelection(accountScope, executorId);
     if (draftModel) {
-      refs.desiredSelectionRef.current = draftModel;
-      refs.selectionSourceRef.current = 'explicit';
+      refs.desiredSelection = draftModel;
+      refs.selectionSource = 'explicit';
     } else if (dirSaved) {
-      refs.desiredSelectionRef.current = dirSaved;
-      refs.selectionSourceRef.current = 'dir-saved';
+      refs.desiredSelection = dirSaved;
+      refs.selectionSource = 'dir-saved';
     } else {
-      refs.desiredSelectionRef.current = null;
-      refs.selectionSourceRef.current = null;
+      refs.desiredSelection = null;
+      refs.selectionSource = null;
     }
     setRosterLoadError(null);
     setError(null);
@@ -157,31 +134,31 @@ export function useRunnerMetaHydration({
     setLoadingRemoteCatalogs(false);
     setRecentDirs(api.peekCachedRunnerWorkdirs(executorId) ?? []);
     setProjectAliases(api.peekCachedRunnerProjectAliases(executorId));
-    refs.modelSelectionRef.current = initialSelection;
+    refs.modelSelection = initialSelection;
     setModelSelection(initialSelection);
 
-    const projectExplicitPerm = refs.isProjectLaunchRef.current
-      ? refs.projectExplicitPermRef.current
+    const projectExplicitPerm = refs.isProjectLaunch
+      ? refs.projectExplicitPerm
       : null;
     const draftPerm =
       projectExplicitPerm ??
-      (refs.draftPermissionModeRef.current && draftMatchesTarget
-        ? refs.draftPermissionModeRef.current
+      (refs.draftPermissionMode && draftMatchesTarget
+        ? refs.draftPermissionMode
         : null);
     if (draftPerm) {
-      refs.permissionSourceRef.current = 'explicit';
+      refs.permissionSource = 'explicit';
       setHasExplicitDraftPermission(true);
-      refs.permissionModeRef.current = draftPerm;
+      refs.permissionMode = draftPerm;
       setPermissionMode(draftPerm);
     } else {
       setHasExplicitDraftPermission(false);
       const resolvedPerm = resolveDirPermissionPreference(
-        refs.threadsRef.current,
+        refs.threads,
         executorId,
         resolvedWorkingDir,
       );
-      refs.permissionSourceRef.current = resolvedPerm.source;
-      refs.permissionModeRef.current = resolvedPerm.mode;
+      refs.permissionSource = resolvedPerm.source;
+      refs.permissionMode = resolvedPerm.mode;
       setPermissionMode(resolvedPerm.mode);
     }
 
