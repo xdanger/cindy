@@ -2,6 +2,12 @@ import {
   parseSettingsNavigationTarget,
   type SettingsNavigationTarget,
 } from '@cindy/maker-shared/settings-navigation';
+import {
+  createScopedStore,
+  getDefaultLocalStorage,
+  matchesEncodedScopeKey,
+  type StorageReader,
+} from './scopedStorage';
 import type { ControllerStatus, RunnerDevice } from './types';
 
 export const AGENT_NET_SETTINGS_TAB = 'remote-control' as const;
@@ -17,16 +23,7 @@ const MIN_AGENT_NET_SWITCH_VERSION = [0, 1, 133] as const;
 const MIN_SETTINGS_NAVIGATE_VERSION = [0, 1, 137] as const;
 const SEMVER_PREFIX_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/;
 
-type StorageReader = Pick<Storage, 'getItem'>;
 type StorageReadWriter = Pick<Storage, 'getItem' | 'setItem'>;
-
-function defaultStorage(): Storage | null {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : null;
-  } catch {
-    return null;
-  }
-}
 
 export function agentNetPromptStorageKey(scope: string): string | null {
   const normalized = scope.trim();
@@ -131,42 +128,41 @@ export function canOpenAgentNetSettings(
   return buildAgentNetSettingsTarget(runner.deviceId) !== null;
 }
 
-function parseDismissedIds(raw: string | null): string[] {
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const seen = new Set<string>();
-    const ids: string[] = [];
-    for (const item of parsed) {
-      if (typeof item !== 'string' || !item || seen.has(item)) continue;
-      seen.add(item);
-      ids.push(item);
-    }
-    return ids.slice(-MAX_DISMISSED_DEVICES);
-  } catch {
-    return [];
+function parseDismissedIds(raw: string): string[] {
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) return [];
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const item of parsed) {
+    if (typeof item !== 'string' || !item || seen.has(item)) continue;
+    seen.add(item);
+    ids.push(item);
   }
+  return ids.slice(-MAX_DISMISSED_DEVICES);
 }
+
+const dismissedDevicesStore = createScopedStore<string[], string>({
+  key: agentNetPromptStorageKey,
+  prefix: DISMISSED_STORAGE_PREFIX,
+  keyMatchesScope: (storageKey, scope) => matchesEncodedScopeKey(DISMISSED_STORAGE_PREFIX, storageKey, scope),
+  accountScoped: true,
+  defaultValue: () => [],
+  decode: parseDismissedIds,
+  encode: (ids) => JSON.stringify(ids),
+});
 
 export function readDismissedAgentNetPromptDevices(
   scope: string,
-  storage: StorageReader | null = defaultStorage(),
+  storage: StorageReader | null = getDefaultLocalStorage(),
 ): Set<string> {
-  const key = agentNetPromptStorageKey(scope);
-  if (!key || !storage) return new Set();
-  try {
-    return new Set(parseDismissedIds(storage.getItem(key)));
-  } catch {
-    return new Set();
-  }
+  return new Set(dismissedDevicesStore.get(scope, { storage }));
 }
 
 export function dismissAgentNetPromptDevice(
   scope: string,
   deviceId: string,
   previous?: ReadonlySet<string>,
-  storage: StorageReadWriter | null = defaultStorage(),
+  storage: StorageReadWriter | null = getDefaultLocalStorage(),
 ): Set<string> {
   const normalizedId = deviceId.trim();
   const ordered: string[] = [];
@@ -175,26 +171,13 @@ export function dismissAgentNetPromptDevice(
     if (existingIndex >= 0) ordered.splice(existingIndex, 1);
     if (id) ordered.push(id);
   };
-  const key = agentNetPromptStorageKey(scope);
-  if (key && storage) {
-    try {
-      for (const id of parseDismissedIds(storage.getItem(key))) pushUnique(id);
-    } catch {
-      ordered.length = 0;
-    }
-  }
+  for (const id of dismissedDevicesStore.get(scope, { storage, fresh: true })) pushUnique(id);
   if (previous) {
     for (const id of previous) pushUnique(id);
   }
   if (normalizedId) pushUnique(normalizedId);
   const bounded = ordered.slice(-MAX_DISMISSED_DEVICES);
-  if (key && storage && normalizedId) {
-    try {
-      storage.setItem(key, JSON.stringify(bounded));
-    } catch {
-      return new Set(bounded);
-    }
-  }
+  if (normalizedId) dismissedDevicesStore.set(scope, bounded, { storage });
   return new Set(bounded);
 }
 
@@ -202,7 +185,5 @@ export function isAgentNetPromptStorageEvent(
   event: Pick<StorageEvent, 'key'>,
   scope: string,
 ): boolean {
-  const expectedKey = agentNetPromptStorageKey(scope);
-  if (!expectedKey) return false;
-  return event.key === null || event.key === expectedKey;
+  return dismissedDevicesStore.matchesStorageEvent(scope, event.key);
 }

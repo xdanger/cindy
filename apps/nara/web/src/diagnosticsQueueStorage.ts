@@ -4,7 +4,16 @@ import {
   type DiagnosticEvent,
 } from './diagnosticsRedaction';
 import { isRecord } from './record';
-import { getDefaultLocalStorage, readStorageItem } from './scopedStorage';
+import {
+  createScopedStore,
+  getDefaultLocalStorage,
+  listStorageKeys,
+  readStorageItem,
+  removeStorageItem,
+  writeStorageItem,
+  type StorageReader,
+  type StorageWriter,
+} from './scopedStorage';
 
 export const DIAGNOSTICS_ENABLED_KEY = 'nara_diagnostics_reporting_v1';
 export const DIAGNOSTICS_QUEUE_PREFIX = 'nara_diagnostics_queue_v1:';
@@ -38,14 +47,7 @@ function isDiagnosticQueueKey(key: string): boolean {
 }
 
 function listDiagnosticQueueKeys(storage: Storage, excludeKey?: string): string[] {
-  const keys: string[] = [];
-  for (let i = 0; i < storage.length; i += 1) {
-    const key = storage.key(i);
-    if (key && isDiagnosticQueueKey(key) && key !== excludeKey) {
-      keys.push(key);
-    }
-  }
-  return keys;
+  return listStorageKeys(storage, (key) => isDiagnosticQueueKey(key) && key !== excludeKey);
 }
 
 function parseStoredTabEntries(
@@ -72,23 +74,24 @@ function parseStoredTabEntries(
   return entries;
 }
 
+const diagnosticsEnabledStore = createScopedStore<boolean>({
+  key: DIAGNOSTICS_ENABLED_KEY,
+  defaultValue: false,
+  decode: (raw) => raw === '1',
+  encode: (enabled) => (enabled ? '1' : null),
+});
+
 export function readDiagnosticsReportingEnabled(
-  storage: Pick<Storage, 'getItem'> | null | undefined = getDefaultLocalStorage(),
+  storage: StorageReader | null | undefined = getDefaultLocalStorage(),
 ): boolean {
-  return readStorageItem(storage ?? null, DIAGNOSTICS_ENABLED_KEY) === '1';
+  return diagnosticsEnabledStore.get({ storage: storage ?? null });
 }
 
 export function writeDiagnosticsReportingEnabled(
   enabled: boolean,
-  storage: Pick<Storage, 'setItem' | 'removeItem'> | null | undefined = getDefaultLocalStorage(),
+  storage: StorageWriter | null | undefined = getDefaultLocalStorage(),
 ): void {
-  if (!storage) return;
-  try {
-    if (enabled) storage.setItem(DIAGNOSTICS_ENABLED_KEY, '1');
-    else storage.removeItem(DIAGNOSTICS_ENABLED_KEY);
-  } catch {
-    return;
-  }
+  diagnosticsEnabledStore.set(enabled, { storage: storage ?? null });
 }
 
 export function hasPersistedTabQueue(storage: Storage, tabQueueKey: string): boolean | null {
@@ -200,7 +203,7 @@ export function writePersistedTabQueue(
       candidateEntries.shift();
       serialized = serialize(candidateEntries);
     }
-    storage.setItem(tabQueueKey, serialized);
+    if (!writeStorageItem(storage, tabQueueKey, serialized)) return null;
     return new Set(candidateEntries.map((entry) => entry.id));
   } catch {
     return null;
@@ -208,12 +211,7 @@ export function writePersistedTabQueue(
 }
 
 export function clearAllPersistedDiagnosticQueues(storage: Storage | null): void {
-  if (!storage) return;
-  try {
-    for (const key of listDiagnosticQueueKeys(storage)) {
-      storage.removeItem(key);
-    }
-  } catch {
-    return;
+  for (const key of listStorageKeys(storage, isDiagnosticQueueKey)) {
+    removeStorageItem(storage, key);
   }
 }

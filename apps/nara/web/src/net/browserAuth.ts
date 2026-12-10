@@ -18,9 +18,23 @@ import {
 import { toBase64Url } from '@cindy/agent-net/portable';
 import { randomBytes, randomUuid, sha256Base64Url } from './browserCrypto';
 import { translateRuntime } from '../i18n/runtimeBridge';
-import { clearScopedModelNameCache } from '../modelNameCache';
+import '../modelNameCache';
 import { REGION_PUBLIC_ENDPOINTS } from '../regionEndpoints';
-import { clearScopedThreadProjectFilters } from '../threadFilters';
+import {
+  invalidateAccountStores,
+  matchesEncodedScopeKey,
+  registerAccountStorePrefix,
+} from '../scopedStorage';
+import '../threadFilters';
+
+registerAccountStorePrefix('nara_default_permission_mode_v1:');
+registerAccountStorePrefix('nara_last_model_selection_v2:');
+registerAccountStorePrefix('nara_thread_tabs_v2:', (key, scope) =>
+  matchesEncodedScopeKey('nara_thread_tabs_v2:', key, scope, true),
+);
+registerAccountStorePrefix('nara:agent-net-prompt-dismissed:v1:', (key, scope) =>
+  matchesEncodedScopeKey('nara:agent-net-prompt-dismissed:v1:', key, scope),
+);
 import type { AuthState, PendingSsoLogin, SsoDiscovery } from '../types';
 
 const STORAGE_DEVICE_ID = 'nara_browser_device_id_v1';
@@ -523,8 +537,7 @@ export class BrowserAuth {
             const rejectedUserId = rejectedSession?.membership?.id?.trim();
             if (rejectedUserId) {
               const rejectedScope = `${targetRegion}:${rejectedUserId}`;
-              clearScopedThreadProjectFilters(rejectedScope);
-              clearScopedModelNameCache(rejectedScope);
+              invalidateAccountStores(rejectedScope);
             }
             this.clearPersistedSession();
           }

@@ -1,7 +1,6 @@
 import type { BrowserRuntimeContext } from './context';
 import { sanitizePendingCreationsForBroadcast } from './helpers';
-import { clearScopedModelNameCache } from '../../modelNameCache';
-import { clearScopedThreadProjectFilters } from '../../threadFilters';
+import { invalidateAccountStores } from '../../scopedStorage';
 import {
   cloneExecutorComposerPrefs,
   resolveAuthCacheScope,
@@ -696,8 +695,7 @@ export function handleRemoteHubEvent(
         if (definitiveLogout && sameRegion && sameAccount && prevScope) {
           threadDraftSync.clearScope(prevScope);
           newThreadDraftStore.clearScope(prevScope);
-          clearScopedThreadProjectFilters(prevScope);
-          clearScopedModelNameCache(prevScope);
+          invalidateAccountStores(prevScope);
           clearRichAnswerViewState();
           clearThreadPrStatusCache();
           void runtime.localCache.purgeScopeFromStorage(

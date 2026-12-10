@@ -2,11 +2,7 @@ import type { BrowserRuntimeContext } from './context';
 import { USAGE_PROVIDER_LIST_PUSH_CHANNELS } from './constants';
 import type { BrowserNaraRuntimeOptions } from './helpers';
 import type { Topic } from '@cindy/device-link';
-import { clearAllScopedModelNameCache, clearScopedModelNameCache } from '../../modelNameCache';
-import {
-  clearAllScopedThreadProjectFilters,
-  clearScopedThreadProjectFilters,
-} from '../../threadFilters';
+import { invalidateAccountStores, invalidateAllAccountStores } from '../../scopedStorage';
 import { resolveAuthCacheScope } from '../localCache';
 import { TabSyncHub } from '../tabSyncHub';
 import { isUnscopedAuthRpcMethod, type NaraRpcSchema } from '../rpcContract';
@@ -125,8 +121,7 @@ export function bindCacheInvalidation(runtime: BrowserRuntimeContext): () => voi
       if (currentScope) {
         threadDraftSync.clearScope(currentScope);
         newThreadDraftStore.clearScope(currentScope);
-        clearScopedThreadProjectFilters(currentScope, undefined, { onlyIfStale: true });
-        clearScopedModelNameCache(currentScope, undefined, { onlyIfStale: true });
+        invalidateAccountStores(currentScope, { onlyIfStale: true });
         clearRichAnswerViewState();
         clearThreadPrStatusCache();
       }
@@ -153,14 +148,12 @@ export function bindCacheInvalidation(runtime: BrowserRuntimeContext): () => voi
     }
     if (invalidatedScope === null) {
       if (runtime.activeScope === null) {
-        clearAllScopedThreadProjectFilters(undefined, { onlyIfStale: true });
-        clearAllScopedModelNameCache(undefined, { onlyIfStale: true });
+        invalidateAllAccountStores({ onlyIfStale: true });
       }
       void runtime.localCache.purgeAllFromStorage(() => runtime.activeScope === null);
     } else {
       if (runtime.activeScope !== invalidatedScope) {
-        clearScopedThreadProjectFilters(invalidatedScope, undefined, { onlyIfStale: true });
-        clearScopedModelNameCache(invalidatedScope, undefined, { onlyIfStale: true });
+        invalidateAccountStores(invalidatedScope, { onlyIfStale: true });
       }
       void runtime.localCache.purgeScopeFromStorage(
         invalidatedScope,
@@ -314,8 +307,7 @@ export function bindAuthEvents(runtime: BrowserRuntimeContext): void {
         if (prevScope) {
           threadDraftSync.clearScope(prevScope);
           newThreadDraftStore.clearScope(prevScope);
-          clearScopedThreadProjectFilters(prevScope);
-          clearScopedModelNameCache(prevScope);
+          invalidateAccountStores(prevScope);
           clearRichAnswerViewState();
           clearThreadPrStatusCache();
           void runtime.localCache.clearScope(prevScope);

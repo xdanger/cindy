@@ -64,10 +64,8 @@ export const SHELL_RUNTIME_MODULE_EXPORTS = {
   modelNameCache: [
     'clearScopedModelNameCache',
     'installModelNameCatalog',
-    'isModelNameCacheStorageEvent',
     'modelNameCacheStorageKey',
     'readModelNameInvalidationGenerations',
-    'recordCatalogModelNames',
     'recordResolvedModelDisplay',
     'recordRunnerMetaModelNames',
     'resolveCachedModelDisplay',
