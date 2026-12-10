@@ -36,6 +36,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Square,
   Sparkles,
   SquarePen,
@@ -179,6 +180,11 @@ import { derivePrSignal } from '../prStatus';
 import { useThreadPrStatus } from '../useThreadPrStatus';
 import { fileTabForTarget, resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
 import { createSettingsLinkOpener } from '../messageLinks';
+import {
+  buildAgentNetSettingsTarget,
+  canOpenAgentNetSettings,
+  resolveAgentNetPromptMode,
+} from '../agentNetPrompt';
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import { deriveThreadPlan } from '../agentPlan';
 import type { HistoryWorkReference } from '../historyView';
@@ -1198,6 +1204,9 @@ export function ThreadView({
   executorDevice = null,
   knownDevices = NO_KNOWN_DEVICES,
   executorHasSyncError = false,
+  legacyTransportConfirmed = false,
+  agentNetPromptDismissed = false,
+  onDismissAgentNetPrompt,
   onOpenDeviceStatus,
   onSelectTab,
   onCloseTab,
@@ -1293,6 +1302,9 @@ export function ThreadView({
   executorDevice?: RunnerDevice | null;
   knownDevices?: readonly RunnerDevice[];
   executorHasSyncError?: boolean;
+  legacyTransportConfirmed?: boolean;
+  agentNetPromptDismissed?: boolean;
+  onDismissAgentNetPrompt?: (deviceId: string) => void;
   onOpenDeviceStatus?: (tab: StatusTab) => void;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
@@ -4667,6 +4679,33 @@ export function ThreadView({
       }),
     [],
   );
+  const [openingAgentNetSettings, setOpeningAgentNetSettings] = useState(false);
+  const agentNetSettingsSeqRef = useRef(0);
+  useEffect(() => {
+    agentNetSettingsSeqRef.current += 1;
+    setOpeningAgentNetSettings(false);
+  }, [activeThread.id, activeThread.executorId]);
+  const legacyAgentNetPromptMode =
+    activeThread.executorOnline && executorPresence !== 'checking'
+      ? resolveAgentNetPromptMode(executorDevice, legacyTransportConfirmed)
+      : 'hidden';
+  const agentNetSettingsTarget =
+    legacyAgentNetPromptMode === 'enable' &&
+    executorDevice &&
+    canOpenAgentNetSettings(executorDevice, legacyTransportConfirmed)
+      ? buildAgentNetSettingsTarget(executorDevice.deviceId)
+      : null;
+  const handleOpenAgentNetSettings = useCallback((): Promise<void> => {
+    if (!agentNetSettingsTarget || openingAgentNetSettings) return Promise.resolve();
+    const seq = ++agentNetSettingsSeqRef.current;
+    setOpeningAgentNetSettings(true);
+    return handleOpenSettingsLink(agentNetSettingsTarget).finally(() => {
+      if (mountedRef.current && agentNetSettingsSeqRef.current === seq) {
+        setOpeningAgentNetSettings(false);
+      }
+    });
+  }, [agentNetSettingsTarget, handleOpenSettingsLink, openingAgentNetSettings]);
+  const showLegacyAgentNetBanner = legacyAgentNetPromptMode !== 'hidden' && !agentNetPromptDismissed;
 
   // Compute per-row action bar visibility matching Desktop rules:
   // - User rows show the bar (with Fork disabled on the session's very first user message).
@@ -5594,6 +5633,9 @@ export function ThreadView({
                 device={executorDevice ?? null}
                 hasSyncError={executorHasSyncError}
                 covered={covered}
+                agentNetPromptMode={legacyAgentNetPromptMode}
+                openingAgentNetSettings={openingAgentNetSettings}
+                onOpenAgentNetSettings={agentNetSettingsTarget ? handleOpenAgentNetSettings : undefined}
                 onOpenStatus={onOpenDeviceStatus}
               />
               <button
@@ -5685,6 +5727,9 @@ export function ThreadView({
               device={executorDevice ?? null}
               hasSyncError={executorHasSyncError}
               covered={covered}
+              agentNetPromptMode={legacyAgentNetPromptMode}
+              openingAgentNetSettings={openingAgentNetSettings}
+              onOpenAgentNetSettings={agentNetSettingsTarget ? handleOpenAgentNetSettings : undefined}
               onOpenStatus={onOpenDeviceStatus}
             />
             {remoteDesktopAction(false)}
@@ -5743,6 +5788,51 @@ export function ThreadView({
         hidden={!isChatTabActive}
         {...dropZone.handlers}
       >
+        {showLegacyAgentNetBanner && executorDevice && (
+          <div className="nara-agent-net-banner" role="status">
+            <div className="nara-agent-net-banner-body">
+              <ShieldCheck size={14} className="nara-agent-net-shield" aria-hidden="true" />
+              <span>
+                {t(
+                  legacyAgentNetPromptMode === 'update'
+                    ? 'agentNetPrompt.updateBanner'
+                    : 'agentNetPrompt.banner',
+                )}
+              </span>
+            </div>
+            {agentNetSettingsTarget && (
+              <button
+                type="button"
+                className="nara-agent-net-banner-btn"
+                disabled={openingAgentNetSettings}
+                aria-busy={openingAgentNetSettings}
+                onClick={handleOpenAgentNetSettings}
+              >
+                <span>
+                  {openingAgentNetSettings
+                    ? t('agentNetPrompt.openingSettings')
+                    : t('agentNetPrompt.openSettings')}
+                </span>
+                {openingAgentNetSettings ? (
+                  <Loader2 size={12} className="nara-spin" aria-hidden="true" />
+                ) : (
+                  <ArrowUpRight size={12} aria-hidden="true" />
+                )}
+              </button>
+            )}
+            {onDismissAgentNetPrompt && (
+              <button
+                type="button"
+                className="nara-icon-btn nara-agent-net-banner-dismiss"
+                onClick={() => onDismissAgentNetPrompt(executorDevice.deviceId)}
+                title={t('thread.inputDismiss')}
+                aria-label={t('thread.inputDismiss')}
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        )}
         {/* Centered Reading Column */}
         <div className="nara-thread-body-wrap">
           {loadingOlder && transcriptItems.length > 0 && (

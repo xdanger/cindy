@@ -22,22 +22,26 @@ import {
   type NaraAttachmentCategory,
 } from '../attachments';
 import {
+  acquireCachedRemoteMedia,
+  acquireCachedRemoteVideo,
+  acquireOrLoadRemoteVideo,
   applyBrowserDownloadSizeCap,
+  buildRemoteThumbCacheKey,
+  buildRemoteVideoCacheKey,
   downloadDesktopMedia,
   downloadResolvedUrl,
+  evictCachedRemoteMedia,
+  evictCachedRemoteVideo,
+  isMediaPreflightUnsupportedError,
+  joinInFlightRemoteVideo,
+  lookupSentMediaPreview,
+  parseMediaExceedsMaxBytesError,
+  peekCachedRemoteMedia,
+  peekCachedRemoteVideo,
   resolveDesktopMediaTarget,
   type DesktopMediaContext,
 } from '../desktopMedia';
 import { useI18n } from '../i18n';
-import {
-  buildRemoteThumbCacheKey,
-  buildRemoteVideoCacheKey,
-  isMediaPreflightUnsupportedError,
-  parseMediaExceedsMaxBytesError,
-  remoteMediaCache,
-  remoteVideoCache,
-  sentMediaPreviewCache,
-} from '../net/browserMedia';
 import type { TranscriptToolMedia } from '../transcriptModel';
 
 /** Auto-preview cap for managed Desktop videos (`cindy-media://`, `xdt-video://`). Larger videos stay click-to-play. */
@@ -118,9 +122,9 @@ export function useRemoteDesktopImage(opts: {
     source: 'sent-cache' | 'remote' | 'direct' | null;
   }>(() => {
     if (!enabled || !fetchUrl) return { url: null, source: null };
-    const cached = sentMediaPreviewCache.lookup(fetchUrl, sha256);
+    const cached = lookupSentMediaPreview(fetchUrl, sha256);
     if (cached) return { url: cached.url, source: 'sent-cache' };
-    const cachedRemote = cacheKey ? remoteMediaCache.get(cacheKey) : null;
+    const cachedRemote = cacheKey ? peekCachedRemoteMedia(cacheKey) : null;
     // Only pre-populate non-revocable entries during render; revocable blob: URLs must be
     // acquired with a lease in the effect so an eviction between render and commit still reloads.
     if (cachedRemote && !cachedRemote.revoke) return { url: cachedRemote.url, source: 'remote' };
@@ -220,7 +224,7 @@ export function useRemoteDesktopImage(opts: {
     if (decodeFailedKeyRef.current === cacheKey) {
       return;
     }
-    const cached = sentMediaPreviewCache.lookup(fetchUrl, sha256);
+    const cached = lookupSentMediaPreview(fetchUrl, sha256);
     if (cached) {
       releaseActiveLease();
       resolvedForKeyRef.current = cacheKey;
@@ -233,7 +237,7 @@ export function useRemoteDesktopImage(opts: {
       if (leaseRef.current?.key === cacheKey) {
         return;
       }
-      const cachedRemote = remoteMediaCache.acquire(cacheKey);
+      const cachedRemote = acquireCachedRemoteMedia(cacheKey);
       if (cachedRemote) {
         resolvedForKeyRef.current = cacheKey;
         setResolved({ url: cachedRemote.entry.url, source: 'remote' });
@@ -249,7 +253,7 @@ export function useRemoteDesktopImage(opts: {
       }
     } else {
       releaseActiveLease();
-      const cachedNonRevocable = remoteMediaCache.get(cacheKey);
+      const cachedNonRevocable = peekCachedRemoteMedia(cacheKey);
       if (cachedNonRevocable && !cachedNonRevocable.revoke) {
         resolvedForKeyRef.current = cacheKey;
         setResolved({ url: cachedNonRevocable.url, source: 'remote' });
@@ -328,7 +332,7 @@ export function useRemoteDesktopImage(opts: {
   const retry = useCallback(() => {
     releaseActiveLease();
     if (cacheKey) {
-      remoteMediaCache.delete(cacheKey);
+      evictCachedRemoteMedia(cacheKey);
     }
     resolvedForKeyRef.current = null;
     decodeFailedKeyRef.current = null;
@@ -358,13 +362,13 @@ export function useRemoteDesktopImage(opts: {
       /^https?:\/\//i.test(resolved.url!);
     const isEvictedSentPreview =
       resolved.source === 'sent-cache' &&
-      sentMediaPreviewCache.lookup(fetchUrl!, sha256)?.url !== resolved.url;
+      lookupSentMediaPreview(fetchUrl!, sha256)?.url !== resolved.url;
 
     if ((isExpiredPresignedUrl || isEvictedSentPreview) && autoRetriedKeyRef.current !== cacheKey) {
       autoRetriedKeyRef.current = cacheKey;
       releaseActiveLease();
-      if (isExpiredPresignedUrl && remoteMediaCache.get(cacheKey)?.url === resolved.url) {
-        remoteMediaCache.delete(cacheKey);
+      if (isExpiredPresignedUrl && peekCachedRemoteMedia(cacheKey)?.url === resolved.url) {
+        evictCachedRemoteMedia(cacheKey);
       }
       if (resolvedForKeyRef.current === cacheKey) {
         resolvedForKeyRef.current = null;
@@ -710,7 +714,7 @@ export function DesktopFileDownloadButton({
 
   const handleDownload = useCallback(() => {
     if (status === 'downloading') return;
-    if (!executorOnline && !sentMediaPreviewCache.lookup(fetchUrl, sha256)) return;
+    if (!executorOnline && !lookupSentMediaPreview(fetchUrl, sha256)) return;
 
     abortRef.current?.abort();
     if (doneTimerRef.current !== null) {
@@ -743,7 +747,7 @@ export function DesktopFileDownloadButton({
       });
   }, [executorId, executorOnline, fetchUrl, fileName, sha256, status]);
 
-  const hasLocalCached = Boolean(sentMediaPreviewCache.lookup(fetchUrl, sha256));
+  const hasLocalCached = Boolean(lookupSentMediaPreview(fetchUrl, sha256));
   const disabled = status === 'downloading' || (!executorOnline && !hasLocalCached);
   const category = categorizeAttachment(fileName);
 
@@ -860,14 +864,14 @@ export function DesktopVideoPreview({
     entry: { url: string; mimeType: string; size: number; expiresAt?: number };
     release: (() => void) | null;
   } | null => {
-    const sent = sentMediaPreviewCache.lookup(fetchUrl);
+    const sent = lookupSentMediaPreview(fetchUrl);
     if (sent) {
       return {
         entry: { url: sent.url, mimeType: sent.mimeType, size: sent.size },
         release: null,
       };
     }
-    const acquired = remoteVideoCache.acquire(cacheKey);
+    const acquired = acquireCachedRemoteVideo(cacheKey);
     if (acquired) {
       return {
         entry: {
@@ -1044,8 +1048,7 @@ export function DesktopVideoPreview({
     setPhase('loading');
     const boundedUrl = applyBrowserDownloadSizeCap(fetchUrl, VIDEO_AUTO_PREVIEW_MAX_BYTES);
 
-    void remoteVideoCache
-      .acquireOrLoad(
+    void acquireOrLoadRemoteVideo(
         cacheKey,
         (sharedSignal) =>
           api.fetchRemoteMedia(executorId, boundedUrl, {
@@ -1130,8 +1133,7 @@ export function DesktopVideoPreview({
     setPhase('loading');
     setAutoPlay(true);
     const boundedUrl = applyBrowserDownloadSizeCap(fetchUrl);
-    void remoteVideoCache
-      .acquireOrLoad(
+    void acquireOrLoadRemoteVideo(
         targetKey,
         (sharedSignal) =>
           api.fetchRemoteMedia(executorId, boundedUrl, {
@@ -1182,7 +1184,7 @@ export function DesktopVideoPreview({
 
   const handleRetry = useCallback(() => {
     releaseLease();
-    remoteVideoCache.delete(cacheKey);
+    evictCachedRemoteVideo(cacheKey);
     resolvedForKeyRef.current = null;
     manualForKeyRef.current = null;
     savedPlaybackTimeRef.current = null;
@@ -1198,7 +1200,7 @@ export function DesktopVideoPreview({
 
   const handleDownload = useCallback(() => {
     if (downloadStatus === 'downloading') return;
-    if (!resolved && !executorOnline && !sentMediaPreviewCache.lookup(fetchUrl)) return;
+    if (!resolved && !executorOnline && !lookupSentMediaPreview(fetchUrl)) return;
 
     downloadAbortRef.current?.abort();
     if (downloadDoneTimerRef.current !== null) {
@@ -1238,14 +1240,14 @@ export function DesktopVideoPreview({
             throw err;
           }
           // Remote presigned OSS URL may have expired or been rejected; refresh once.
-          remoteVideoCache.delete(cacheKey);
+          evictCachedRemoteVideo(cacheKey);
           await freshDownload();
           return;
         }
       }
 
       if (resolved && !isUnexpired(resolved)) {
-        remoteVideoCache.delete(cacheKey);
+        evictCachedRemoteVideo(cacheKey);
         await freshDownload();
         return;
       }
@@ -1261,7 +1263,7 @@ export function DesktopVideoPreview({
             });
             return;
           }
-          remoteVideoCache.delete(cacheKey);
+          evictCachedRemoteVideo(cacheKey);
         } catch (err) {
           if (
             controller.signal.aborted ||
@@ -1270,7 +1272,7 @@ export function DesktopVideoPreview({
           ) {
             throw err;
           }
-          remoteVideoCache.delete(cacheKey);
+          evictCachedRemoteVideo(cacheKey);
         } finally {
           cached.release?.();
         }
@@ -1279,7 +1281,7 @@ export function DesktopVideoPreview({
       // Join an already-running preview load before starting a duplicate full transfer.
       if (phase === 'loading') {
         try {
-          const joined = await remoteVideoCache.joinInFlight(cacheKey, controller.signal);
+          const joined = await joinInFlightRemoteVideo(cacheKey, controller.signal);
           if (joined) {
             try {
               if (isUnexpired(joined.entry)) {
@@ -1329,7 +1331,7 @@ export function DesktopVideoPreview({
 
   const downloadDisabled =
     downloadStatus === 'downloading' ||
-    (!resolved && !executorOnline && !sentMediaPreviewCache.lookup(fetchUrl));
+    (!resolved && !executorOnline && !lookupSentMediaPreview(fetchUrl));
   const downloadTooltip =
     downloadStatus === 'downloading'
       ? t('composer.attachDownloading')
@@ -1375,7 +1377,7 @@ export function DesktopVideoPreview({
           }}
           onError={() => {
             releaseLease();
-            remoteVideoCache.delete(cacheKey);
+            evictCachedRemoteVideo(cacheKey);
             resolvedForKeyRef.current = null;
             setResolved(null);
             setPhase('error');
@@ -1398,7 +1400,7 @@ export function DesktopVideoPreview({
   const isLoading = phase === 'loading';
   const isError = phase === 'error';
   const canPlay =
-    executorOnline || Boolean(sentMediaPreviewCache.lookup(fetchUrl) || remoteVideoCache.get(cacheKey));
+    executorOnline || Boolean(lookupSentMediaPreview(fetchUrl) || peekCachedRemoteVideo(cacheKey));
 
   return (
     <div

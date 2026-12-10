@@ -37,7 +37,6 @@ import {
   type NewThreadDraft,
   type NewThreadDraftAttachment,
 } from '../newThreadDraftStore';
-import { draftCloudSocket } from '../draftCloudSocket';
 import {
   buildHostProjectKey,
   collapseWorktreeDir,
@@ -1373,7 +1372,7 @@ export function NewThreadModal({
             }
           }
         }
-        if (!draftCloudSocket.isConnected(accountScope)) {
+        if (!api.isDraftCloudSocketConnected(accountScope)) {
           void newThreadDraftStore.pullFromCloud(accountScope);
         }
       }
@@ -2122,7 +2121,7 @@ export function NewThreadModal({
         return;
       }
       if (accountScope) {
-        if (!draftCloudSocket.isConnected(accountScope)) {
+        if (!api.isDraftCloudSocketConnected(accountScope)) {
           void newThreadDraftStore.pullFromCloud(accountScope);
         }
       }

@@ -7,11 +7,11 @@
   "scripts": {
     "build": "node scripts/build-web.mjs",
     "dev:web": "vite --config web/vite.config.ts",
-    "dev:worker": "npx --yes wrangler@4 dev --port 8787 --ip 0.0.0.0",
-    "start": "node scripts/build-web.mjs && npx --yes wrangler@4 dev --port 3477 --ip 127.0.0.1",
-    "serve": "npx --yes wrangler@4 dev --port 3477 --ip 127.0.0.1",
-    "cf:dry-run": "npx --yes wrangler@4 deploy --dry-run",
-    "cf:deploy": "npx --yes wrangler@4 deploy",
+    "dev:worker": "npx --yes wrangler@4.172.0 dev --port 8787 --ip 0.0.0.0",
+    "start": "node scripts/build-web.mjs && npx --yes wrangler@4.172.0 dev --port 3477 --ip 127.0.0.1",
+    "serve": "npx --yes wrangler@4.172.0 dev --port 3477 --ip 127.0.0.1",
+    "cf:dry-run": "npx --yes wrangler@4.172.0 deploy --dry-run",
+    "cf:deploy": "npx --yes wrangler@4.172.0 deploy",
     "diagnostics:pull": "node scripts/pull-diagnostics.mjs",
     "typecheck": "tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p worker/tsconfig.json",
     "test": "vitest run"
