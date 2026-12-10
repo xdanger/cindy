@@ -1,0 +1,542 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from 'react';
+import {
+  ANNOUNCEMENTS_SEEN_KEY,
+  fetchAnnouncementsManifest,
+  loadSeenAnnouncementSlugs,
+  persistSeenAnnouncementSlug,
+  type NaraAnnouncement,
+} from '../announcements';
+import type { SupportedLocale } from '../i18n';
+import { pickDefaultBuddy } from '../net/buddies';
+import type { PendingThreadCreation } from '../pendingThreadCreation';
+import { supportsStandaloneWindowShortcuts, type PwaEnvironment, type ThemeMode } from '../pwa';
+import { isOverlayRoute, type NaraRoute } from '../router';
+import {
+  formatShortcutForDisplay,
+  isEditableEventTarget,
+  matchGlobalShortcutAction,
+  matchesShortcut,
+  type ShortcutBindings,
+} from '../shortcuts';
+import type { ThreadSessionStore } from '../threadSessionStore';
+import {
+  THREAD_CHAT_TAB_ID,
+  getThreadTabsState,
+  resolveActiveThreadTabId,
+  type ThreadTabsMap,
+} from '../threadTabs';
+import type { AuthState, BuddyProfile, UnifiedThread } from '../types';
+import {
+  createVersionUpdateController,
+  getCurrentBuildVersion,
+  readAutoReloadOnUpdate,
+  writeAutoReloadOnUpdate,
+  type VersionUpdateController,
+  type VersionUpdateState,
+} from '../versionUpdate';
+
+function hasUnsentFormOrModal(): boolean {
+  if (typeof document === 'undefined') return false;
+  if (document.querySelector('[data-composer-busy="true"]')) return true;
+  if (document.querySelector('[role="dialog"][aria-modal="true"]')) return true;
+  for (const el of document.querySelectorAll<HTMLTextAreaElement>('textarea')) {
+    if (el.value.trim().length > 0) return true;
+  }
+  for (const el of document.querySelectorAll<HTMLElement>('[contenteditable="true"]')) {
+    if ((el.textContent ?? '').trim().length > 0) return true;
+  }
+  for (const el of document.querySelectorAll<HTMLInputElement>('input')) {
+    if (
+      el.disabled ||
+      el.type === 'hidden' ||
+      el.type === 'checkbox' ||
+      el.type === 'radio' ||
+      el.type === 'search' ||
+      el.type === 'file' ||
+      el.classList.contains('nara-search-input') ||
+      el.classList.contains('nara-mobile-search-input') ||
+      el.classList.contains('nara-diag-filter-input')
+    ) {
+      continue;
+    }
+    if (el.value.trim().length > 0) return true;
+  }
+  return false;
+}
+
+export interface UseAppLifecycleParams {
+  authenticated: boolean;
+  authRef: MutableRefObject<AuthState | null>;
+  locale: SupportedLocale;
+  isMac: boolean;
+  isMobile: boolean;
+  pwaEnv: PwaEnvironment;
+  store: ThreadSessionStore;
+  olderPagesLoadedRef: MutableRefObject<boolean>;
+  syncStatusKnownRef: MutableRefObject<boolean>;
+  isRecordingShortcutRef: MutableRefObject<boolean>;
+  newThreadOpenRef: MutableRefObject<boolean>;
+  pendingCreationsRef: MutableRefObject<Record<string, PendingThreadCreation>>;
+  buddiesRef: MutableRefObject<BuddyProfile[]>;
+  threadsRef: MutableRefObject<UnifiedThread[]>;
+  routeRef: MutableRefObject<NaraRoute>;
+  statusModeRef: MutableRefObject<'active' | 'archived'>;
+  threadTabsRef: MutableRefObject<ThreadTabsMap>;
+  themeRef: MutableRefObject<ThemeMode>;
+  shortcutBindings: ShortcutBindings;
+  setSidebarOpen: (next: boolean | ((prev: boolean) => boolean)) => void;
+  setMobileDrawerOpen: Dispatch<SetStateAction<boolean>>;
+  setAccountOpen: Dispatch<SetStateAction<boolean>>;
+  setSearchOpen: Dispatch<SetStateAction<boolean>>;
+  setNewThreadOpen: Dispatch<SetStateAction<boolean>>;
+  setNewThreadExecutorId: Dispatch<SetStateAction<string | null>>;
+  setNewThreadWorkingDir: Dispatch<SetStateAction<string | null>>;
+  activeBuddy: BuddyProfile | null;
+  activeBuddyId: string | null;
+  buddies: BuddyProfile[];
+  threadById: Map<string, UnifiedThread>;
+  selectBuddy: (buddy: BuddyProfile) => void;
+  navigate: (route: NaraRoute) => void;
+  closeOverlayPanel: () => void;
+  handleCloseFeatureTab: (tabId: string) => void;
+  handleThemeChange: (next: ThemeMode) => void;
+}
+
+export function useAppLifecycle({
+  authenticated,
+  authRef,
+  locale,
+  isMac,
+  isMobile,
+  pwaEnv,
+  store,
+  olderPagesLoadedRef,
+  syncStatusKnownRef,
+  isRecordingShortcutRef,
+  newThreadOpenRef,
+  pendingCreationsRef,
+  buddiesRef,
+  threadsRef,
+  routeRef,
+  statusModeRef,
+  threadTabsRef,
+  themeRef,
+  shortcutBindings,
+  setSidebarOpen,
+  setMobileDrawerOpen,
+  setAccountOpen,
+  setSearchOpen,
+  setNewThreadOpen,
+  setNewThreadExecutorId,
+  setNewThreadWorkingDir,
+  activeBuddy,
+  activeBuddyId,
+  buddies,
+  threadById,
+  selectBuddy,
+  navigate,
+  closeOverlayPanel,
+  handleCloseFeatureTab,
+  handleThemeChange,
+}: UseAppLifecycleParams) {
+  const [versionUpdate, setVersionUpdate] = useState<VersionUpdateState>(() => ({
+    currentVersion: getCurrentBuildVersion(),
+    latestVersion: null,
+    updateAvailable: false,
+    noticeVisible: false,
+    updating: false,
+    prewarmed: false,
+    lastCheckedAt: null,
+    autoReloadEnabled: readAutoReloadOnUpdate(
+      typeof window !== 'undefined' ? window.localStorage : null,
+    ),
+  }));
+  const versionControllerRef = useRef<VersionUpdateController | null>(null);
+  const [announcementsReloadTick, setAnnouncementsReloadTick] = useState(0);
+  const [announcementsByLocale, setAnnouncementsByLocale] = useState<
+    Partial<Record<SupportedLocale, NaraAnnouncement[]>>
+  >({});
+  const allAnnouncements = useMemo(
+    () => announcementsByLocale[locale] ?? [],
+    [announcementsByLocale, locale],
+  );
+  const [seenAnnouncementSlugs, setSeenAnnouncementSlugs] = useState<Set<string>>(() =>
+    loadSeenAnnouncementSlugs(typeof window !== 'undefined' ? window.localStorage : null),
+  );
+  const [activeAnnouncementSlug, setActiveAnnouncementSlug] = useState<string | null>(null);
+  const activeAnnouncement = useMemo(
+    () =>
+      activeAnnouncementSlug
+        ? (allAnnouncements.find((item) => item.slug === activeAnnouncementSlug) ?? null)
+        : null,
+    [activeAnnouncementSlug, allAnnouncements],
+  );
+  const activeAnnouncementRef = useRef(activeAnnouncement);
+  activeAnnouncementRef.current = activeAnnouncement;
+  const newThreadDraftBusyRef = useRef(false);
+
+  useEffect(() => {
+    const params =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const previewUpdate = params?.get('preview-update') === '1';
+
+    const hasLiveStream = () => {
+      const s = store.getSnapshot().streaming;
+      return Boolean(s.text || s.thinking || s.tools.length > 0);
+    };
+
+    const hasViewStateToLose = () => {
+      if (olderPagesLoadedRef.current) return true;
+      if (typeof document === 'undefined') return false;
+      if (
+        document.querySelector(
+          '.nara-fold-header[aria-expanded="true"], .nara-relay-fold-head[aria-expanded="true"], .nara-news-panel',
+        )
+      ) {
+        return true;
+      }
+      const fields = document.querySelectorAll<HTMLInputElement>(
+        'input[type="search"], .nara-search-input, .nara-mobile-search-input, .nara-diag-filter-input',
+      );
+      for (const el of fields) {
+        if (el.value.trim().length > 0) return true;
+      }
+      return false;
+    };
+
+    const controller = createVersionUpdateController({
+      previewUpdate,
+      wouldLoseUiState: hasViewStateToLose,
+      onContentOnlyDeploy: () => setAnnouncementsReloadTick((n) => n + 1),
+      isBusy: () => {
+        const snap = store.getSnapshot();
+        return (
+          !authRef.current?.authenticated ||
+          !syncStatusKnownRef.current ||
+          isRecordingShortcutRef.current ||
+          newThreadOpenRef.current ||
+          newThreadDraftBusyRef.current ||
+          Object.keys(pendingCreationsRef.current).length > 0 ||
+          activeAnnouncementRef.current !== null ||
+          snap.inTurn ||
+          snap.awaitingTurnStart ||
+          hasLiveStream() ||
+          snap.pendingInteractions.length > 0 ||
+          buddiesRef.current.some((buddy) => buddy.running) ||
+          threadsRef.current.some((thread) => thread.running) ||
+          hasUnsentFormOrModal()
+        );
+      },
+      onStateChange: (next) => setVersionUpdate(next),
+    });
+    versionControllerRef.current = controller;
+    setVersionUpdate(controller.getState());
+    return () => {
+      controller.dispose();
+      if (versionControllerRef.current === controller) {
+        versionControllerRef.current = null;
+      }
+    };
+  }, [
+    authRef,
+    buddiesRef,
+    isRecordingShortcutRef,
+    newThreadOpenRef,
+    olderPagesLoadedRef,
+    pendingCreationsRef,
+    store,
+    syncStatusKnownRef,
+    threadsRef,
+  ]);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    let cancelled = false;
+    void fetchAnnouncementsManifest(fetch, { locale }).then((items) => {
+      if (!cancelled) {
+        setAnnouncementsByLocale((prev) => ({ ...prev, [locale]: items }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authenticated, locale, announcementsReloadTick]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === ANNOUNCEMENTS_SEEN_KEY) {
+        setSeenAnnouncementSlugs(loadSeenAnnouncementSlugs(window.localStorage));
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  const handleSeenAnnouncement = useCallback((slug: string) => {
+    const next = persistSeenAnnouncementSlug(
+      typeof window !== 'undefined' ? window.localStorage : null,
+      slug,
+    );
+    setSeenAnnouncementSlugs(next);
+  }, []);
+
+  const handleOpenAnnouncement = useCallback(
+    (card: NaraAnnouncement) => {
+      if (isMobile) setMobileDrawerOpen(false);
+      setActiveAnnouncementSlug(card.slug);
+    },
+    [isMobile, setMobileDrawerOpen],
+  );
+
+  const handleCloseAnnouncement = useCallback(() => {
+    setActiveAnnouncementSlug(null);
+  }, []);
+
+  const handleNewThreadDraftBusyChange = useCallback((busy: boolean) => {
+    newThreadDraftBusyRef.current = busy;
+  }, []);
+
+  const reloadShortcutLabel = useMemo(() => {
+    const modRClaimed = Object.values(shortcutBindings).some((combo) => combo === 'Mod+R');
+    return modRClaimed ? '' : formatShortcutForDisplay('Mod+R', isMac);
+  }, [shortcutBindings, isMac]);
+
+  const handleTriggerReload = useCallback(() => {
+    void versionControllerRef.current?.triggerReload();
+  }, []);
+
+  const handleToggleAutoReload = useCallback((next: boolean) => {
+    if (versionControllerRef.current) {
+      versionControllerRef.current.setAutoReloadEnabled(next);
+      return;
+    }
+    writeAutoReloadOnUpdate(next, typeof window !== 'undefined' ? window.localStorage : null);
+    setVersionUpdate((prev) => ({ ...prev, autoReloadEnabled: next }));
+  }, []);
+
+  const allowPwaShortcutAliases = supportsStandaloneWindowShortcuts(pwaEnv);
+
+  const shortcutsCtxRef = useRef({
+    activeBuddy,
+    activeBuddyId,
+    buddies,
+    threadById,
+    selectBuddy,
+    navigate,
+    closeOverlayPanel,
+    handleCloseFeatureTab,
+    handleThemeChange,
+    setSidebarOpen,
+    setMobileDrawerOpen,
+    setAccountOpen,
+    setSearchOpen,
+    setNewThreadOpen,
+    setNewThreadExecutorId,
+    setNewThreadWorkingDir,
+  });
+  shortcutsCtxRef.current = {
+    activeBuddy,
+    activeBuddyId,
+    buddies,
+    threadById,
+    selectBuddy,
+    navigate,
+    closeOverlayPanel,
+    handleCloseFeatureTab,
+    handleThemeChange,
+    setSidebarOpen,
+    setMobileDrawerOpen,
+    setAccountOpen,
+    setSearchOpen,
+    setNewThreadOpen,
+    setNewThreadExecutorId,
+    setNewThreadWorkingDir,
+  };
+
+  useEffect(() => {
+    if (!authenticated) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isRecordingShortcutRef.current || activeAnnouncementRef.current !== null) return;
+      if (e.target instanceof Element && e.target.closest('.nara-rd-content')) return;
+      const actionId = matchGlobalShortcutAction(e, shortcutBindings, isMac, {
+        inInput: isEditableEventTarget(e.target),
+        allowPwaAliases: allowPwaShortcutAliases,
+      });
+      const ctx = shortcutsCtxRef.current;
+      if (actionId) {
+        e.preventDefault();
+        switch (actionId) {
+          case 'toggleSidebar':
+            ctx.setSidebarOpen((v) => !v);
+            break;
+          case 'newThread':
+            ctx.setAccountOpen(false);
+            if (isMobile) ctx.setMobileDrawerOpen(false);
+            if (isOverlayRoute(routeRef.current)) {
+              ctx.closeOverlayPanel();
+            }
+            ctx.setNewThreadExecutorId(null);
+            ctx.setNewThreadWorkingDir(null);
+            ctx.setNewThreadOpen((v) => !v);
+            break;
+          case 'searchThreads':
+            if (routeRef.current.kind !== 'threads') {
+              ctx.navigate({ kind: 'threads', statusMode: statusModeRef.current });
+            }
+            ctx.setSidebarOpen(true);
+            ctx.setSearchOpen(true);
+            window.requestAnimationFrame(() => {
+              document
+                .querySelector<HTMLInputElement>('.nara-mobile-search-input, .nara-search-input')
+                ?.focus();
+            });
+            break;
+          case 'goBuddy': {
+            const target = ctx.activeBuddy ?? pickDefaultBuddy(ctx.buddies, ctx.activeBuddyId);
+            if (target) {
+              ctx.selectBuddy(target);
+              if (isMobile) ctx.setMobileDrawerOpen(false);
+            }
+            break;
+          }
+          case 'goThreads': {
+            const activeId = store.getTargetThreadId();
+            const currentNonBuddyId =
+              activeId && !ctx.threadById.get(activeId)?.isBuddyThread ? activeId : undefined;
+            const rememberedTabId = currentNonBuddyId
+              ? resolveActiveThreadTabId(
+                  getThreadTabsState(threadTabsRef.current, currentNonBuddyId),
+                )
+              : THREAD_CHAT_TAB_ID;
+            ctx.navigate({
+              kind: 'threads',
+              statusMode: statusModeRef.current,
+              threadId: currentNonBuddyId,
+              ...(currentNonBuddyId && rememberedTabId !== THREAD_CHAT_TAB_ID
+                ? { tabId: rememberedTabId }
+                : {}),
+            });
+            break;
+          }
+          case 'goStatus':
+            ctx.setAccountOpen(false);
+            if (isMobile) ctx.setMobileDrawerOpen(false);
+            if (routeRef.current.kind === 'status') {
+              ctx.closeOverlayPanel();
+            } else {
+              ctx.setNewThreadOpen(false);
+              ctx.setNewThreadExecutorId(null);
+              ctx.setNewThreadWorkingDir(null);
+              ctx.navigate({ kind: 'status', tab: 'devices' });
+            }
+            break;
+          case 'goAutomations':
+            ctx.setAccountOpen(false);
+            if (isMobile) ctx.setMobileDrawerOpen(false);
+            ctx.navigate({ kind: 'automations' });
+            break;
+          case 'goProjects':
+            ctx.setAccountOpen(false);
+            if (isMobile) ctx.setMobileDrawerOpen(false);
+            ctx.navigate({ kind: 'projects' });
+            break;
+          case 'openPreferences':
+            ctx.setAccountOpen(false);
+            if (isMobile) ctx.setMobileDrawerOpen(false);
+            if (routeRef.current.kind === 'settings') {
+              ctx.closeOverlayPanel();
+            } else {
+              ctx.setNewThreadOpen(false);
+              ctx.setNewThreadExecutorId(null);
+              ctx.setNewThreadWorkingDir(null);
+              ctx.navigate({ kind: 'settings', section: 'general' });
+            }
+            break;
+          case 'openShortcuts':
+            ctx.setAccountOpen(false);
+            if (isMobile) ctx.setMobileDrawerOpen(false);
+            if (routeRef.current.kind === 'settings' && routeRef.current.section === 'shortcuts') {
+              ctx.closeOverlayPanel();
+            } else {
+              ctx.setNewThreadOpen(false);
+              ctx.setNewThreadExecutorId(null);
+              ctx.setNewThreadWorkingDir(null);
+              ctx.navigate({ kind: 'settings', section: 'shortcuts' });
+            }
+            break;
+          case 'closeTab': {
+            const curThreadId = store.getTargetThreadId();
+            if (!curThreadId) break;
+            const curRoute = routeRef.current;
+            const requestedTabId =
+              (curRoute.kind === 'threads' || curRoute.kind === 'buddy') &&
+              curRoute.threadId === curThreadId
+                ? curRoute.tabId ?? THREAD_CHAT_TAB_ID
+                : undefined;
+            const curTabId = resolveActiveThreadTabId(
+              getThreadTabsState(threadTabsRef.current, curThreadId),
+              requestedTabId,
+            );
+            if (curTabId !== THREAD_CHAT_TAB_ID) {
+              ctx.handleCloseFeatureTab(curTabId);
+            }
+            break;
+          }
+          case 'cycleTheme': {
+            const cur = themeRef.current;
+            ctx.handleThemeChange(cur === 'system' ? 'light' : cur === 'light' ? 'dark' : 'system');
+            break;
+          }
+        }
+        return;
+      }
+      if (
+        versionControllerRef.current?.getState().noticeVisible &&
+        matchesShortcut(e, 'Mod+R', isMac)
+      ) {
+        versionControllerRef.current.notifyNativeReloadShortcut();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    authenticated,
+    shortcutBindings,
+    allowPwaShortcutAliases,
+    isMac,
+    isMobile,
+    isRecordingShortcutRef,
+    routeRef,
+    statusModeRef,
+    store,
+    themeRef,
+    threadTabsRef,
+  ]);
+
+  return {
+    versionUpdate,
+    allAnnouncements,
+    seenAnnouncementSlugs,
+    activeAnnouncement,
+    activeAnnouncementRef,
+    setActiveAnnouncementSlug,
+    handleSeenAnnouncement,
+    handleOpenAnnouncement,
+    handleCloseAnnouncement,
+    handleNewThreadDraftBusyChange,
+    reloadShortcutLabel,
+    handleTriggerReload,
+    handleToggleAutoReload,
+    allowPwaShortcutAliases,
+  };
+}

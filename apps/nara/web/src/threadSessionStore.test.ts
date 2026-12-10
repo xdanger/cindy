@@ -1,0 +1,637 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import {
+  HISTORY_VIEW_CHANGED_CHANNEL,
+  HISTORY_VIEW_VERSION,
+  HISTORY_WORK_PATCH_CHANNEL,
+  HISTORY_WORK_ROLE,
+} from './historyView';
+import { ReadReceiptGate } from './readReceipt';
+import { EMPTY_STREAMING } from './streamingReconcile';
+import {
+  SessionModelFieldRevisions,
+  ThreadSessionStore,
+  classifyThreadActivityPhase,
+  dismissPendingInteraction,
+  observeActivityReadReceipt,
+  shouldOptimisticallyDropInteraction,
+  upsertPendingInteraction,
+  type ThreadSessionRemotePushCallbacks,
+} from './threadSessionStore';
+import type { InteractionRequest, RawMessage, UnifiedThread } from './types';
+
+function makeCallbacks(
+  overrides: Partial<ThreadSessionRemotePushCallbacks> = {},
+): ThreadSessionRemotePushCallbacks & {
+  onReloadMessages: ReturnType<typeof vi.fn>;
+  onScheduleCoalescedRefresh: ReturnType<typeof vi.fn>;
+  onClearAwaitingTurnStart: ReturnType<typeof vi.fn>;
+} {
+  return {
+    onReloadMessages: vi.fn(),
+    onScheduleCoalescedRefresh: vi.fn(),
+    onClearAwaitingTurnStart: vi.fn(),
+    ...overrides,
+  };
+}
+
+function makeThread(overrides: Partial<UnifiedThread> = {}): UnifiedThread {
+  return {
+    id: 'dev-1::s-1',
+    sessionId: 's-1',
+    executorId: 'dev-1',
+    executorName: 'Mac',
+    executorOnline: true,
+    title: 'Task',
+    preview: null,
+    workingDir: '/work/cindy',
+    projectDir: '/work/cindy',
+    projectName: 'cindy',
+    agentKind: 'codex',
+    model: 'gpt-5',
+    providerId: null,
+    effort: 'medium',
+    fastMode: false,
+    permissionMode: 'default',
+    status: 'active',
+    pinned: false,
+    running: false,
+    needsYou: false,
+    waitingOn: 'none',
+    pendingInteractionCount: 0,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    ...overrides,
+  };
+}
+
+describe('ThreadSessionStore', () => {
+  it('batches multi-field mutations into a single subscriber emission', () => {
+    const store = new ThreadSessionStore(false);
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    store.batch(() => {
+      store.setThreadId('dev-1::s-1');
+      store.patch({ inTurn: true, awaitingTurnStart: true });
+      store.patch({ inTurn: true });
+    });
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().threadId).toBe('dev-1::s-1');
+    expect(store.getSnapshot().inTurn).toBe(true);
+    expect(store.getSnapshot().awaitingTurnStart).toBe(true);
+  });
+
+  it('ignores pushes for non-matching threads', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const cb = makeCallbacks();
+
+    const handled = store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:sessions:activity',
+        payload: { sessionId: 's-other', phase: 'running' },
+      },
+      cb,
+    );
+
+    expect(handled).toBe(false);
+    expect(store.getSnapshot().inTurn).toBe(false);
+    expect(cb.onClearAwaitingTurnStart).not.toHaveBeenCalled();
+  });
+
+  it('handles activity pushes, canonical phases, idle projection flip, and activity callback', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    store.applyInputProjection('dev-1::s-1', {
+      pendingQueue: [],
+      queuePaused: false,
+      turnInProgress: true,
+      error: null,
+      errorRetryText: null,
+      queueSnapshot: { host: 'h1', sequence: 1 },
+    });
+    const onActivity = vi.fn();
+    const cb = makeCallbacks({ markIdleOnTurnStop: true, onActivity });
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:sessions:activity',
+        payload: {
+          sessionId: 's-1',
+          phase: 'waiting_approval',
+          attention: true,
+          completionToken: 'tok-1',
+        },
+      },
+      cb,
+    );
+
+    expect(store.getSnapshot().inTurn).toBe(false);
+    expect(store.getSnapshot().inputProjection?.turnInProgress).toBe(false);
+    expect(cb.onClearAwaitingTurnStart).toHaveBeenCalledTimes(1);
+    expect(onActivity).toHaveBeenCalledWith('dev-1::s-1', {
+      classified: 'interaction',
+      running: false,
+      attention: true,
+      completionToken: 'tok-1',
+    });
+  });
+
+  it('preserves worker activity phase aliases when enabled while keeping canonical mode strict', () => {
+    expect(classifyThreadActivityPhase('thinking')).toBe('other');
+    expect(classifyThreadActivityPhase('thinking', true)).toBe('running');
+    expect(classifyThreadActivityPhase('tool', true)).toBe('running');
+    expect(classifyThreadActivityPhase('Streaming', true)).toBe('running');
+    expect(classifyThreadActivityPhase('awaiting_interaction', true)).toBe('interaction');
+    expect(classifyThreadActivityPhase('done', true)).toBe('completed');
+    expect(classifyThreadActivityPhase('idle', true)).toBe('completed');
+    expect(classifyThreadActivityPhase('failed', true)).toBe('error');
+
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const cb = makeCallbacks({ acceptActivityPhaseAliases: true });
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:sessions:activity',
+        payload: { sessionId: 's-1', phase: 'thinking' },
+      },
+      cb,
+    );
+    expect(store.getSnapshot().inTurn).toBe(true);
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:sessions:activity',
+        payload: { sessionId: 's-1', phase: 'tool' },
+      },
+      cb,
+    );
+    expect(store.getSnapshot().inTurn).toBe(true);
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:sessions:activity',
+        payload: { sessionId: 's-1', phase: 'done' },
+      },
+      cb,
+    );
+    expect(store.getSnapshot().inTurn).toBe(false);
+  });
+
+  it('handles SESSION_SYNC_CHANNEL text snapshots and history-only resync', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const cb = makeCallbacks({ markIdleOnTurnStop: true });
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: SESSION_SYNC_CHANNEL,
+        payload: {
+          sessionId: 's-1',
+          persistId: 'p-1',
+          event: { type: 'text', data: { text: 'hello world', isFinal: false } },
+        },
+      },
+      cb,
+    );
+    expect(store.getSnapshot().streaming.text).toBe('hello world');
+    expect(store.getSnapshot().inTurn).toBe(true);
+    expect(cb.onReloadMessages).not.toHaveBeenCalled();
+
+    const revAfterText = store.liveRevision;
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: SESSION_SYNC_CHANNEL,
+        payload: { sessionId: 's-1', event: { type: 'noop' } },
+      },
+      cb,
+    );
+    expect(store.liveRevision).toBe(revAfterText);
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: SESSION_SYNC_CHANNEL,
+        payload: { sessionId: 's-1', resyncRequired: true },
+      },
+      cb,
+    );
+    expect(store.getSnapshot().streaming).toEqual(EMPTY_STREAMING);
+    expect(cb.onReloadMessages).toHaveBeenCalledWith('dev-1::s-1', 'session-sync:resync', {
+      silent: true,
+    });
+  });
+
+  it('handles sessions:patched for agentSwitchIntent and clearedAt', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    store.setMessages([
+      { id: 'm1', role: 'user', content: 'old', createdAt: 1_700_000_001_000 },
+      { id: 'm2', role: 'assistant', content: 'new', createdAt: 1_700_000_003_000 },
+    ]);
+    store.patch({ hasMoreOlder: true });
+    const onSessionCleared = vi.fn();
+    const cb = makeCallbacks({ onSessionCleared });
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:sessions:patched',
+        payload: {
+          sessionId: 's-1',
+          patch: {
+            agentSwitchIntent: { targetAgentKind: 'codex', model: 'gpt-5.4' },
+            clearedAt: 1_700_000_002_000,
+          },
+        },
+      },
+      cb,
+    );
+
+    expect(store.getSnapshot().modelSwitchIntent?.model).toBe('gpt-5.4');
+    expect(store.clearedAt).toBe(1_700_000_002_000);
+    expect(store.getSnapshot().hasMoreOlder).toBe(false);
+    expect(store.getSnapshot().messages.map((m) => m.id)).toEqual(['m2']);
+    expect(onSessionCleared).toHaveBeenCalledWith('dev-1::s-1', 1_700_000_002_000);
+    expect(cb.onReloadMessages).toHaveBeenCalledWith('dev-1::s-1', 'sessions:cleared', {
+      silent: true,
+      forceReplace: true,
+    });
+  });
+
+  it('guards interaction upsert revisions and honors matchMissingThreadKeyOnDismiss', () => {
+    const reqV2 = { requestId: 'r-1', revision: 2, kind: 'plugin_setup' } as unknown as InteractionRequest;
+    const reqV1 = { requestId: 'r-1', revision: 1, kind: 'plugin_setup' } as unknown as InteractionRequest;
+    const reqV3 = { requestId: 'r-1', revision: 3, kind: 'plugin_setup' } as unknown as InteractionRequest;
+
+    const initial = upsertPendingInteraction([], reqV2);
+    expect(upsertPendingInteraction(initial, reqV1)).toBe(initial);
+    expect(upsertPendingInteraction(initial, reqV3)[0]?.request).toBe(reqV3);
+    expect(dismissPendingInteraction(initial, 'missing')).toBe(initial);
+    expect(shouldOptimisticallyDropInteraction({ kind: 'plugin_setup' })).toBe(false);
+    expect(shouldOptimisticallyDropInteraction({ kind: 'approve' })).toBe(true);
+
+    const store = new ThreadSessionStore(false);
+    store.setThreadId('dev-1::s-1');
+    const strictCb = makeCallbacks({ bumpInteractionLiveRev: true });
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'maker:interaction-request',
+        payload: { sessionId: 's-1', request: reqV2 },
+      },
+      strictCb,
+    );
+    expect(store.getSnapshot().pendingInteractions).toHaveLength(1);
+    expect(store.getSnapshot().pendingInteractionsKnown).toBe(true);
+    expect(store.liveRevision).toBe(1);
+
+    expect(
+      store.applyRemotePush(
+        {
+          deviceId: 'dev-1',
+          channel: 'maker:interaction-dismissed',
+          payload: { requestId: 'r-1' },
+        },
+        strictCb,
+      ),
+    ).toBe(false);
+    expect(store.getSnapshot().pendingInteractions).toHaveLength(1);
+
+    expect(
+      store.applyRemotePush(
+        {
+          deviceId: 'dev-1',
+          channel: 'maker:interaction-dismissed',
+          payload: { requestId: 'r-1' },
+        },
+        makeCallbacks({ matchMissingThreadKeyOnDismiss: true }),
+      ),
+    ).toBe(true);
+    expect(store.getSnapshot().pendingInteractions).toHaveLength(0);
+  });
+
+  it('handles messages:deleted with and without folded history work rows', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const cb = makeCallbacks();
+    store.setMessages([
+      { id: 'm1', clientId: 'c1', role: 'user', content: 'one', createdAt: 1_000 },
+      { id: 'm2', clientId: 'c2', role: 'assistant', content: 'two', createdAt: 2_000 },
+    ]);
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:messages:deleted',
+        payload: { sessionId: 's-1', clientIds: ['c1'] },
+      },
+      cb,
+    );
+    expect(store.getSnapshot().messages.map((m) => m.clientId)).toEqual(['c2']);
+    expect(store.getSnapshot().workDetailsInvalidationRev).toBe(0);
+    expect(cb.onReloadMessages).toHaveBeenLastCalledWith('dev-1::s-1', 'messages:deleted', {
+      silent: true,
+      forceReplace: false,
+    });
+
+    store.setMessages([
+      { id: 'w1', role: HISTORY_WORK_ROLE, content: '', createdAt: 1_500 } as RawMessage,
+      { id: 'm2', clientId: 'c2', role: 'assistant', content: 'two', createdAt: 2_000 },
+    ]);
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:messages:deleted',
+        payload: { sessionId: 's-1', clientIds: ['c2'] },
+      },
+      cb,
+    );
+    expect(store.getSnapshot().workDetailsInvalidationRev).toBe(1);
+    expect(cb.onReloadMessages).toHaveBeenLastCalledWith('dev-1::s-1', 'messages:deleted', {
+      silent: true,
+      forceReplace: true,
+    });
+  });
+
+  it('handles messages:created, turn-cost patch, history view refresh, and maker:event turn settle', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const onTurnSettled = vi.fn();
+    const cb = makeCallbacks({ markIdleOnTurnStop: true, onTurnSettled });
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'local-db:messages:created',
+        payload: {
+          sessionId: 's-1',
+          message: { id: 'm1', clientId: 'a-1', role: 'assistant', content: 'done', createdAt: 10 },
+        },
+      },
+      cb,
+    );
+    expect(store.getSnapshot().messages).toHaveLength(1);
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'usage:message-turn-cost',
+        payload: {
+          sessionId: 's-1',
+          clientId: 'a-1',
+          userTurnCostUsd: 0.12,
+        },
+      },
+      cb,
+    );
+    expect(
+      (store.getSnapshot().messages[0]?.agentMeta as { userTurnCostUsd?: number } | undefined)
+        ?.userTurnCostUsd,
+    ).toBe(0.12);
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: HISTORY_WORK_PATCH_CHANNEL,
+        payload: {
+          version: HISTORY_VIEW_VERSION,
+          sessionId: 's-1',
+          baseRevision: 'rev-0',
+          item: {
+            type: 'work',
+            key: 'work-missing',
+            summary: {
+              firstMessageId: 'm-a',
+              lastMessageId: 'm-b',
+              revision: 'rev-1',
+            },
+          },
+        },
+      },
+      cb,
+    );
+    expect(cb.onScheduleCoalescedRefresh).toHaveBeenCalledWith(
+      'dev-1::s-1',
+      'history-work-patch-resync',
+    );
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: HISTORY_VIEW_CHANGED_CHANNEL,
+        payload: { sessionId: 's-1' },
+      },
+      cb,
+    );
+    expect(cb.onScheduleCoalescedRefresh).toHaveBeenCalledWith('dev-1::s-1', 'history-view-changed');
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'maker:event',
+        payload: {
+          sessionId: 's-1',
+          event: {
+            type: 'tool_use',
+            data: { name: 'update_plan', toolUseId: 'plan-1', input: { plan: [] } },
+          },
+        },
+      },
+      cb,
+    );
+    expect(store.livePlanRewrites).toHaveLength(1);
+
+    store.applyInputProjection('dev-1::s-1', {
+      pendingQueue: [],
+      queuePaused: false,
+      turnInProgress: true,
+      error: null,
+      errorRetryText: null,
+      queueSnapshot: { host: 'h1', sequence: 2 },
+    });
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'maker:event',
+        payload: {
+          sessionId: 's-1',
+          event: { type: 'status', data: { isRunning: false } },
+        },
+      },
+      cb,
+    );
+    expect(store.livePlanRewrites).toHaveLength(0);
+    expect(store.getSnapshot().inputProjection?.turnInProgress).toBe(false);
+    expect(onTurnSettled).toHaveBeenCalledWith('dev-1::s-1', 'maker:status-idle');
+  });
+
+  it('rejects stale non-sequence input projections and clears inTurn when accepted idle projection arrives', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    store.patch({ inTurn: true });
+    const cb = makeCallbacks({ bumpInputProjectionLiveRev: true });
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'maker:input:projection',
+        payload: {
+          sessionId: 's-1',
+          pendingQueue: [],
+          queuePaused: false,
+          turnInProgress: true,
+          queueSnapshot: { host: 'h1', sequence: 5 },
+        },
+      },
+      cb,
+    );
+    expect(store.getSnapshot().inTurn).toBe(true);
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'maker:input:projection',
+        payload: {
+          sessionId: 's-1',
+          pendingQueue: [],
+          queuePaused: false,
+          turnInProgress: false,
+          queueSnapshot: { host: 'h1', sequence: 4 },
+        },
+      },
+      cb,
+    );
+    expect(store.getSnapshot().inTurn).toBe(true);
+
+    store.applyRemotePush(
+      {
+        deviceId: 'dev-1',
+        channel: 'maker:input:projection',
+        payload: {
+          sessionId: 's-1',
+          pendingQueue: [],
+          queuePaused: false,
+          turnInProgress: false,
+          queueSnapshot: { host: 'h1', sequence: 6 },
+        },
+      },
+      cb,
+    );
+    expect(store.getSnapshot().inTurn).toBe(false);
+    expect(cb.onClearAwaitingTurnStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('tracks authoritative session model field revisions against stale reads', () => {
+    const revisions = new SessionModelFieldRevisions();
+    const base = makeThread({
+      taskMove: { phase: 'moving', targetWorkingDir: '/work/next', targetName: 'next' } as UnifiedThread['taskMove'],
+    });
+    const readRev = revisions.getPatchRev(base.id);
+
+    const authPatch = revisions.preparePatch(
+      base.id,
+      { model: 'gpt-5.4', effort: 'high' },
+      { authoritative: true },
+    );
+    const updated = authPatch!(base);
+    expect(updated.model).toBe('gpt-5.4');
+    expect(updated.effort).toBe('high');
+
+    const staleReadPatch = revisions.preparePatch(
+      base.id,
+      { model: 'gpt-4.1', permissionMode: 'plan' },
+      { readStartedAtRev: readRev, freshRead: true },
+    );
+    const merged = staleReadPatch!(updated);
+    expect(merged.model).toBe('gpt-5.4');
+    expect(merged.permissionMode).toBe('plan');
+    expect(merged.taskMove).toBeNull();
+  });
+
+  it('observes read-receipt attention and completion tokens consistently', () => {
+    const gate = new ReadReceiptGate();
+    gate.next({
+      threadId: 'dev-1::s-1',
+      visible: true,
+      focused: true,
+      contentReady: true,
+      needsAttention: false,
+    });
+    gate.begin('dev-1::s-1');
+    gate.settle('dev-1::s-1', true);
+    expect(observeActivityReadReceipt(gate, 'dev-1::s-1', 'interaction', true, undefined)).toBe(true);
+    gate.begin('dev-1::s-1');
+    gate.settle('dev-1::s-1', true);
+    expect(observeActivityReadReceipt(gate, 'dev-1::s-1', 'completed', false, 'tok-2')).toBe(true);
+  });
+
+  it('applies live snapshots, clears targeted live generation, and trims message window', () => {
+    const store = new ThreadSessionStore(false);
+    store.setThreadId('dev-1::s-1');
+    const clearAwaiting = vi.fn();
+    store.applyLiveStateSnapshot(
+      {
+        threadId: 'dev-1::s-1',
+        streaming: { active: true, text: 'hi', thinking: '', tools: [], persistId: null },
+        inTurn: true,
+        pendingInteractions: [],
+        inputProjection: null,
+        generation: {
+          startedAt: 1,
+          receivedAt: 2,
+          tokenUsage: 10,
+          outputTokens: 5,
+          generationDurationMs: 100,
+          generationReliable: true,
+        },
+        updatedAt: 2,
+      },
+      { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+    );
+    expect(clearAwaiting).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().liveGeneration?.threadId).toBe('dev-1::s-1');
+
+    store.clearLiveGenerationFor(['dev-1::other']);
+    expect(store.getSnapshot().liveGeneration).not.toBeNull();
+    store.clearLiveGenerationFor(['dev-1::s-1']);
+    expect(store.getSnapshot().liveGeneration).toBeNull();
+
+    const rows: RawMessage[] = Array.from({ length: 130 }, (_, idx) => ({
+      id: `m-${idx}`,
+      role: 'user',
+      content: String(idx),
+      createdAt: idx,
+    }));
+    store.setMessages(rows);
+    expect(store.trimMessages(120, 80)).toBe(true);
+    expect(store.getSnapshot().messages).toHaveLength(80);
+    expect(store.getSnapshot().hasMoreOlder).toBe(true);
+  });
+});

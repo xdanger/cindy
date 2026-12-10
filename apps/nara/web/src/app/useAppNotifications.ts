@@ -1,0 +1,533 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from 'react';
+import { api } from '../api';
+import { formatInteractionNotificationSummary } from '../components/InteractionCard';
+import type { MessageKey } from '../i18n';
+import {
+  NOTIFICATIONS_ENABLED_KEY,
+  ThreadNotificationTracker,
+  closeAllNotifications,
+  closeThreadNotifications,
+  detectPwaEnvironment,
+  getDeferredInstallPrompt,
+  getNotificationCapability,
+  readNotificationsEnabled,
+  registerNaraServiceWorker,
+  requestAndEnableNotifications,
+  showNaraNotification,
+  subscribeInstallPrompt,
+  triggerPwaInstall,
+  updateAppBadge,
+  writeNotificationsEnabled,
+  type NotificationCapability,
+  type NotificationDispatchContext,
+  type NotificationOpenPayload,
+  type PwaEnvironment,
+} from '../pwa';
+import { READ_RECEIPT_DWELL_MS, READ_RECEIPT_TAIL_SLACK_PX, ReadReceiptGate } from '../readReceipt';
+import { formatNaraUrl, parseNaraUrl, type NaraRoute } from '../router';
+import {
+  getNaraShellHost,
+  isUnattendedSwapPending,
+  onUserInteractionAfterUnattendedSwap,
+  restoreUiHandover,
+} from '../shellHost';
+import { THREAD_CHAT_TAB_ID, type ThreadTabsMap } from '../threadTabs';
+import type { BuddyProfile, InteractionRequest, UnifiedThread } from '../types';
+
+export interface UseAppNotificationsParams {
+  authScopeKeyRef: MutableRefObject<string>;
+  tabLeadershipRef: MutableRefObject<'leader' | 'standby'>;
+  routeRef: MutableRefObject<NaraRoute>;
+  threadTabsRef: MutableRefObject<ThreadTabsMap>;
+  getActiveThreadId: () => string | null;
+  threadsRef: MutableRefObject<UnifiedThread[]>;
+  buddiesRef: MutableRefObject<BuddyProfile[]>;
+  orcaWorkerViewRef: MutableRefObject<{ leadThreadId: string; workerThreadId: string | null } | null>;
+  tRef: MutableRefObject<(key: MessageKey, params?: Record<string, string | number>) => string>;
+  setAccountOpen: Dispatch<SetStateAction<boolean>>;
+  setMobileDrawerOpen: Dispatch<SetStateAction<boolean>>;
+  navigate: (route: NaraRoute, replace?: boolean) => void;
+}
+
+export function useAppNotifications({
+  authScopeKeyRef,
+  tabLeadershipRef,
+  routeRef,
+  threadTabsRef,
+  getActiveThreadId,
+  threadsRef,
+  buddiesRef,
+  orcaWorkerViewRef,
+  tRef,
+  setAccountOpen,
+  setMobileDrawerOpen,
+  navigate,
+}: UseAppNotificationsParams) {
+  const [pwaEnv, setPwaEnv] = useState<PwaEnvironment>(() => detectPwaEnvironment());
+  const [hasInstallPrompt, setHasInstallPrompt] = useState<boolean>(() =>
+    Boolean(getDeferredInstallPrompt()),
+  );
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() =>
+    readNotificationsEnabled(),
+  );
+  const [notificationCapability, setNotificationCapability] = useState<NotificationCapability>(() =>
+    getNotificationCapability(detectPwaEnvironment()),
+  );
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+  notificationsEnabledRef.current = notificationsEnabled;
+  const notificationCapabilityRef = useRef(notificationCapability);
+  notificationCapabilityRef.current = notificationCapability;
+  const notificationTrackerRef = useRef<ThreadNotificationTracker>(new ThreadNotificationTracker());
+  const activeAttentionThreadIdsRef = useRef<Set<string>>(new Set());
+  const [activeAttentionCount, setActiveAttentionCount] = useState(0);
+  const readReceiptGateRef = useRef(new ReadReceiptGate());
+  const [readReceiptTick, setReadReceiptTick] = useState(0);
+
+  const getRouteChatThreadId = useCallback((): string | null => {
+    const cur = routeRef.current;
+    let candidateId: string | null = null;
+    if (cur.kind === 'threads') {
+      if (cur.tabId && cur.tabId !== THREAD_CHAT_TAB_ID) return null;
+      candidateId = cur.threadId ?? null;
+    } else if (cur.kind === 'buddy') {
+      if (cur.tabId && cur.tabId !== THREAD_CHAT_TAB_ID) return null;
+      candidateId = cur.threadId ?? getActiveThreadId() ?? null;
+    }
+    if (!candidateId) return null;
+    const tabsEntry = threadTabsRef.current[candidateId];
+    if (tabsEntry && tabsEntry.activeTabId !== THREAD_CHAT_TAB_ID) return null;
+    return candidateId;
+  }, [getActiveThreadId, routeRef, threadTabsRef]);
+
+  const getViewedThreadId = useCallback((): string | null => {
+    const workerView = orcaWorkerViewRef.current;
+    const cur = routeRef.current;
+    if (workerView && (cur.kind === 'threads' || cur.kind === 'buddy')) {
+      const routeThreadId = cur.threadId ?? (cur.kind === 'buddy' ? getActiveThreadId() : null);
+      if (routeThreadId === workerView.leadThreadId) return workerView.workerThreadId;
+    }
+    return getRouteChatThreadId();
+  }, [getActiveThreadId, getRouteChatThreadId, orcaWorkerViewRef, routeRef]);
+
+  const syncActiveAttentionSnapshot = useCallback(
+    (items: readonly UnifiedThread[], buddyList?: readonly BuddyProfile[]) => {
+      const next = new Set<string>();
+      for (const item of items) {
+        if (!item.isBuddyThread && item.needsYou) {
+          next.add(item.id);
+        }
+      }
+      for (const buddy of buddyList ?? buddiesRef.current) {
+        if (buddy.needsYou) {
+          next.add(buddy.canonicalThreadId ?? `buddy:${buddy.id}`);
+        }
+      }
+      activeAttentionThreadIdsRef.current = next;
+      setActiveAttentionCount(next.size);
+    },
+    [buddiesRef],
+  );
+
+  const setThreadActiveAttention = useCallback((threadKey: string, needsAttention: boolean) => {
+    const set = activeAttentionThreadIdsRef.current;
+    const had = set.has(threadKey);
+    if (needsAttention && !had) {
+      set.add(threadKey);
+      setActiveAttentionCount(set.size);
+    } else if (!needsAttention && had) {
+      set.delete(threadKey);
+      setActiveAttentionCount(set.size);
+    }
+  }, []);
+
+  const handleOpenNotification = useCallback(
+    (payload: NotificationOpenPayload) => {
+      if (payload.accountScope && payload.accountScope !== authScopeKeyRef.current) {
+        return;
+      }
+      try {
+        const parsedUrl = new URL(payload.url, window.location.origin);
+        const nextRoute = parseNaraUrl(parsedUrl.pathname, parsedUrl.search);
+        setAccountOpen(false);
+        setMobileDrawerOpen(false);
+        navigate(nextRoute);
+      } catch {
+        undefined;
+      }
+      if (payload.threadId) {
+        void closeThreadNotifications(payload.threadId);
+      }
+    },
+    [authScopeKeyRef, navigate, setAccountOpen, setMobileDrawerOpen],
+  );
+
+  const handleOpenNotificationRef = useRef(handleOpenNotification);
+  handleOpenNotificationRef.current = handleOpenNotification;
+
+  useEffect(() => {
+    const refreshPwaState = () => {
+      const nextEnv = detectPwaEnvironment();
+      setPwaEnv(nextEnv);
+      setHasInstallPrompt(Boolean(getDeferredInstallPrompt()));
+      const nextCap = getNotificationCapability(nextEnv);
+      setNotificationCapability(nextCap);
+      if (nextCap === 'denied') {
+        writeNotificationsEnabled(false);
+        setNotificationsEnabled(false);
+      }
+    };
+
+    const unregisterSw = registerNaraServiceWorker((payload) => {
+      handleOpenNotificationRef.current(payload);
+    });
+    const unsubscribeInstall = subscribeInstallPrompt(refreshPwaState);
+
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === NOTIFICATIONS_ENABLED_KEY) {
+        setNotificationsEnabled(readNotificationsEnabled());
+      }
+    };
+    const onFocusOrVisible = () => {
+      refreshPwaState();
+      const viewedId = getViewedThreadId();
+      if (document.visibilityState === 'visible' && viewedId) {
+        void closeThreadNotifications(viewedId);
+      }
+    };
+
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      unregisterSw();
+      unsubscribeInstall();
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [getViewedThreadId]);
+
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      readReceiptGateRef.current.resetRetries();
+      setReadReceiptTick((n) => n + 1);
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('blur', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('blur', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, []);
+
+  const handleToggleNotifications = useCallback(async (next: boolean) => {
+    const env = detectPwaEnvironment();
+    setPwaEnv(env);
+    if (!next) {
+      writeNotificationsEnabled(false);
+      setNotificationsEnabled(false);
+      setNotificationCapability(getNotificationCapability(env));
+      void closeAllNotifications();
+      updateAppBadge(0);
+      return;
+    }
+    const result = await requestAndEnableNotifications(env);
+    setNotificationsEnabled(result.enabled);
+    setNotificationCapability(result.capability);
+  }, []);
+
+  const handleTestNotification = useCallback(async () => {
+    const scope = authScopeKeyRef.current;
+    await showNaraNotification(
+      {
+        kind: 'test',
+        threadId: 'test',
+        url: '/settings/general',
+        title: tRef.current('settings.general.notificationsTestTitle'),
+        body: tRef.current('settings.general.notificationsTestBody'),
+        tag: 'nara-test-notification',
+        requireInteraction: false,
+        accountScope: scope || null,
+      },
+      (payload) => handleOpenNotificationRef.current(payload),
+      () => authScopeKeyRef.current === scope && notificationsEnabledRef.current,
+    );
+  }, [authScopeKeyRef, tRef]);
+
+  const handleInstallApp = useCallback(async () => {
+    await triggerPwaInstall();
+    const nextEnv = detectPwaEnvironment();
+    setPwaEnv(nextEnv);
+    setHasInstallPrompt(Boolean(getDeferredInstallPrompt()));
+    setNotificationCapability(getNotificationCapability(nextEnv));
+  }, []);
+
+  const getNotificationContext = useCallback((): NotificationDispatchContext => {
+    const env = detectPwaEnvironment();
+    const permission = getNotificationCapability(env);
+    return {
+      enabled: notificationsEnabledRef.current,
+      permission,
+      tabLeadership: tabLeadershipRef.current,
+      isVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+      hasFocus: typeof document === 'undefined' ? true : document.hasFocus(),
+      viewedThreadId: getViewedThreadId(),
+    };
+  }, [getViewedThreadId, tabLeadershipRef]);
+
+  const resolveThreadNotificationMeta = useCallback(
+    (threadKey: string) => {
+      const thread = threadsRef.current.find((item) => item.id === threadKey);
+      const buddy =
+        buddiesRef.current.find((b) => b.canonicalThreadId === threadKey) ??
+        (thread?.isBuddyThread && thread.companionId
+          ? buddiesRef.current.find(
+              (b) =>
+                b.botId === thread.companionId ||
+                b.id === `${thread.executorId}::${thread.companionId}`,
+            )
+          : undefined);
+      const title =
+        thread?.title?.trim() ||
+        buddy?.name?.trim() ||
+        tRef.current('notifications.fallbackThreadTitle');
+      const url = buddy
+        ? formatNaraUrl({ kind: 'buddy', buddyId: buddy.id, threadId: threadKey })
+        : formatNaraUrl({ kind: 'threads', statusMode: 'active', threadId: threadKey });
+      return { title, url };
+    },
+    [buddiesRef, tRef, threadsRef],
+  );
+
+  const formatInteractionNotificationBody = useCallback(
+    (request: InteractionRequest): string =>
+      formatInteractionNotificationSummary(request, tRef.current),
+    [tRef],
+  );
+
+  return {
+    pwaEnv,
+    hasInstallPrompt,
+    notificationsEnabled,
+    notificationsEnabledRef,
+    notificationCapability,
+    notificationCapabilityRef,
+    notificationTrackerRef,
+    activeAttentionThreadIdsRef,
+    activeAttentionCount,
+    setActiveAttentionCount,
+    readReceiptGateRef,
+    readReceiptTick,
+    setReadReceiptTick,
+    getRouteChatThreadId,
+    getViewedThreadId,
+    syncActiveAttentionSnapshot,
+    setThreadActiveAttention,
+    handleOpenNotificationRef,
+    handleToggleNotifications,
+    handleTestNotification,
+    handleInstallApp,
+    getNotificationContext,
+    resolveThreadNotificationMeta,
+    formatInteractionNotificationBody,
+  };
+}
+
+export interface UsePrimaryReadReceiptsAndBadgeParams {
+  bootstrapped: boolean;
+  tabLeadership: 'leader' | 'standby';
+  authenticated: boolean;
+  notificationsEnabled: boolean;
+  notificationCapability: NotificationCapability;
+  activeAttentionCount: number;
+  route: NaraRoute;
+  activeThreadId: string | null;
+  threadTabsByThread: ThreadTabsMap;
+  hasRenderedMessages: boolean;
+  loadingMessages: boolean;
+  historyLoadsRev: number;
+  historyLoadsInFlight: Map<string, number>;
+  freshHistoryThreadId: string | null;
+  freshHistoryRev: number;
+  chatCovered: boolean;
+  chatCoveredRef: MutableRefObject<boolean>;
+  leadPaneHiddenByCollabRef: MutableRefObject<boolean>;
+  threadsRef: MutableRefObject<UnifiedThread[]>;
+  readReceiptGateRef: MutableRefObject<ReadReceiptGate>;
+  readReceiptTick: number;
+  setReadReceiptTick: Dispatch<SetStateAction<number>>;
+  getRouteChatThreadId: () => string | null;
+  getViewedThreadId: () => string | null;
+}
+
+export function usePrimaryReadReceiptsAndBadge({
+  bootstrapped,
+  tabLeadership,
+  authenticated,
+  notificationsEnabled,
+  notificationCapability,
+  activeAttentionCount,
+  route,
+  activeThreadId,
+  threadTabsByThread,
+  hasRenderedMessages,
+  loadingMessages,
+  historyLoadsRev,
+  historyLoadsInFlight,
+  freshHistoryThreadId,
+  freshHistoryRev,
+  chatCovered,
+  chatCoveredRef,
+  leadPaneHiddenByCollabRef,
+  threadsRef,
+  readReceiptGateRef,
+  readReceiptTick,
+  setReadReceiptTick,
+  getRouteChatThreadId,
+  getViewedThreadId,
+}: UsePrimaryReadReceiptsAndBadgeParams) {
+  useEffect(() => {
+    const viewedId = getViewedThreadId();
+    if (viewedId && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      void closeThreadNotifications(viewedId);
+    }
+  }, [route, activeThreadId, threadTabsByThread, getViewedThreadId]);
+
+  useEffect(() => {
+    const host = getNaraShellHost();
+    const handover = host?.pendingHandover;
+    if (!host || !handover) return;
+    if (!hasRenderedMessages || loadingMessages) return;
+    const raf = requestAnimationFrame(() => {
+      if (host.pendingHandover !== handover) return;
+      if (restoreUiHandover(document, handover)) {
+        host.pendingHandover = null;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activeThreadId, hasRenderedMessages, loadingMessages]);
+
+  useEffect(() => {
+    const gate = readReceiptGateRef.current;
+    const viewedId = getRouteChatThreadId();
+    const scroller =
+      document.querySelector<HTMLElement>('.nara-thread-primary-pane .nara-thread-scroll') ??
+      document.querySelector<HTMLElement>('.nara-thread-scroll');
+    const isTailVisible = () =>
+      !chatCoveredRef.current &&
+      !leadPaneHiddenByCollabRef.current &&
+      scroller !== null &&
+      scroller.clientHeight > 0 &&
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
+        READ_RECEIPT_TAIL_SLACK_PX;
+    const tailVisible = isTailVisible();
+    const unattendedSwap = isUnattendedSwapPending();
+    const threadId = gate.next({
+      threadId: viewedId,
+      visible: document.visibilityState === 'visible' && !unattendedSwap,
+      focused: document.hasFocus(),
+      contentReady:
+        viewedId !== null &&
+        viewedId === activeThreadId &&
+        viewedId === freshHistoryThreadId &&
+        hasRenderedMessages &&
+        !loadingMessages &&
+        !historyLoadsInFlight.has(viewedId) &&
+        tailVisible,
+      needsAttention: threadsRef.current.some((t) => t.id === viewedId && t.needsYou),
+    });
+    if (!threadId) {
+      const retryDelay = gate.pendingRetryDelay();
+      const wakeTimer =
+        retryDelay === null
+          ? undefined
+          : setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
+      const watchScroll = Boolean(viewedId && scroller && !tailVisible);
+      const onScroll = () => {
+        if (isTailVisible()) setReadReceiptTick((n) => n + 1);
+      };
+      if (watchScroll) scroller?.addEventListener('scroll', onScroll, { passive: true });
+      const unsubUnattended = unattendedSwap
+        ? onUserInteractionAfterUnattendedSwap(() => setReadReceiptTick((n) => n + 1))
+        : undefined;
+      return () => {
+        clearTimeout(wakeTimer);
+        if (watchScroll) scroller?.removeEventListener('scroll', onScroll);
+        unsubUnattended?.();
+      };
+    }
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const dwellTimer = setTimeout(() => {
+      if (!isTailVisible()) {
+        setReadReceiptTick((n) => n + 1);
+        return;
+      }
+      gate.begin(threadId);
+      const settle = (delivered: boolean) => {
+        const retryDelay = gate.settle(threadId, delivered);
+        if (retryDelay !== null) {
+          retryTimer = setTimeout(() => setReadReceiptTick((n) => n + 1), retryDelay);
+        }
+      };
+      const stillReading = () =>
+        gate.isCurrent(threadId) &&
+        document.visibilityState === 'visible' &&
+        !isUnattendedSwapPending() &&
+        document.hasFocus() &&
+        isTailVisible();
+      api.clearThreadAttention(threadId, stillReading).then(
+        () => settle(true),
+        () => settle(false),
+      );
+    }, READ_RECEIPT_DWELL_MS);
+    return () => {
+      clearTimeout(dwellTimer);
+      clearTimeout(retryTimer);
+    };
+  }, [
+    route,
+    activeThreadId,
+    threadTabsByThread,
+    getRouteChatThreadId,
+    hasRenderedMessages,
+    loadingMessages,
+    historyLoadsRev,
+    historyLoadsInFlight,
+    freshHistoryThreadId,
+    freshHistoryRev,
+    chatCovered,
+    chatCoveredRef,
+    leadPaneHiddenByCollabRef,
+    threadsRef,
+    readReceiptGateRef,
+    readReceiptTick,
+    setReadReceiptTick,
+  ]);
+
+  useEffect(() => {
+    if (!bootstrapped || tabLeadership !== 'leader') return;
+    if (authenticated && notificationsEnabled && notificationCapability === 'granted') {
+      updateAppBadge(activeAttentionCount);
+    } else {
+      updateAppBadge(0);
+    }
+  }, [
+    bootstrapped,
+    tabLeadership,
+    authenticated,
+    notificationsEnabled,
+    notificationCapability,
+    activeAttentionCount,
+  ]);
+}
