@@ -43,40 +43,36 @@ function stopReading(threadId: string): void {
  * state; a read for a cue asks about all of them, so a retitled or vanished one is noticed.
  */
 function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean> {
-  const pending = inflight.get(threadId);
-  if (pending) return pending;
-  const startedIn = threadPrCache.generation;
-  const linkEpoch = prReadLinkEpoch(threadId);
-  const aborter = new AbortController();
-  aborters.set(threadId, aborter);
-  const read = api
-    .getThreadPrStatus(
-      threadId,
-      routine ? mergedPrKeys(cache.get(threadId)?.entries ?? EMPTY) : [],
-      aborter.signal,
-    )
-    .then((next) => {
-      if (startedIn !== threadPrCache.generation) return false;
-      const entries = sortPrEntries(mergePrEntries(cache.get(threadId)?.entries ?? EMPTY, next));
-      cache.delete(threadId);
-      cache.set(threadId, { entries, fetchedAt: Date.now() });
-      if (cache.size > MAX_CACHED_THREADS) {
-        const oldest = cache.keys().next().value;
-        if (oldest !== undefined) cache.delete(oldest);
-      }
-      return true;
-    })
-    // The computer is away or too old to answer: keep what is shown and ask again at the next cue.
-    .catch((error: unknown) => {
-      if (startedIn === threadPrCache.generation) notePrReadFailure(threadId, 'status', error, linkEpoch);
-      return false;
-    })
-    .finally(() => {
-      if (inflight.get(threadId) === read) inflight.delete(threadId);
-      if (aborters.get(threadId) === aborter) aborters.delete(threadId);
-    });
-  inflight.set(threadId, read);
-  return read;
+  return inflight.run(threadId, () => {
+    const token = threadPrCache.scope.token();
+    const linkEpoch = prReadLinkEpoch(threadId);
+    const aborter = new AbortController();
+    aborters.set(threadId, aborter);
+    return api
+      .getThreadPrStatus(
+        threadId,
+        routine ? mergedPrKeys(cache.get(threadId)?.entries ?? EMPTY) : [],
+        aborter.signal,
+      )
+      .then((next) => {
+        if (!token.isCurrent()) return false;
+        const entries = sortPrEntries(mergePrEntries(cache.get(threadId)?.entries ?? EMPTY, next));
+        cache.delete(threadId);
+        cache.set(threadId, { entries, fetchedAt: Date.now() });
+        if (cache.size > MAX_CACHED_THREADS) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        return true;
+      })
+      .catch((error: unknown) => {
+        if (token.isCurrent()) notePrReadFailure(threadId, 'status', error, linkEpoch);
+        return false;
+      })
+      .finally(() => {
+        if (aborters.get(threadId) === aborter) aborters.delete(threadId);
+      });
+  });
 }
 
 /**
@@ -107,7 +103,7 @@ export function useThreadPrStatus({
     if (!enabled || !threadId) return;
     let disposed = false;
     let timer: number | null = null;
-    const startedIn = threadPrCache.generation;
+    const scopeToken = threadPrCache.scope.token();
 
     // `owed`: the pending read answers a cue, so it must still happen if the page is hidden first.
     let timerOwed = false;
@@ -134,14 +130,14 @@ export function useThreadPrStatus({
       timer = null;
       // An answer already on its way may have been asked before the cue: let it land, then ask again.
       if (afterCue) await inflight.get(threadId);
-      if (disposed || startedIn !== threadPrCache.generation) return;
+      if (disposed || !scopeToken.isCurrent()) return;
       if (arePrReadsUnsupported(threadId, 'status')) return;
       if (document.hidden) {
         cueWaiting = true;
         return;
       }
       const learned = await readThreadPrStatus(threadId, !afterCue);
-      if (disposed || startedIn !== threadPrCache.generation) return;
+      if (disposed || !scopeToken.isCurrent()) return;
       if (arePrReadsUnsupported(threadId, 'status')) return;
       if (document.hidden) {
         // Cut short by the page being hidden, or answered into a hidden page: look again on return.

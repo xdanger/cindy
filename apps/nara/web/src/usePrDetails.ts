@@ -55,47 +55,39 @@ function readPrDetails(
   headSha: string | null,
   refresh: boolean,
 ): Promise<void> {
-  const pending = inflight.get(key);
-  if (pending) return pending;
-  const startedIn = threadPrCache.generation;
-  const linkEpoch = prReadLinkEpoch(threadId);
-  const read = api
-    .getPrDetails(threadId, entry.ref, kinds, refresh, headSha)
-    // The computer is away or too old to answer: the card keeps showing its counts.
-    .catch((error: unknown) => {
-      if (startedIn === threadPrCache.generation) notePrReadFailure(threadId, 'details', error, linkEpoch);
-      return EMPTY_PR_DETAILS;
-    })
-    .then((next) => {
-      if (startedIn !== threadPrCache.generation) return;
-      const held = cache.get(key);
-      // A kind that was asked for and could not be read keeps what was last known of it, unless
-      // that was another commit's. A kind not asked for has nothing to show.
-      const before = held && sameCommit(held, signature, headSha) ? held.details : EMPTY_PR_DETAILS;
-      const keep = <K extends keyof PrDetails>(kind: PrDetailKind, field: K): PrDetails[K] =>
-        kinds.includes(kind) ? (next[field] ?? before[field]) : null;
-      const overCount = exceedsCheckCount(next.checks, entry);
-      cache.delete(key);
-      cache.set(key, {
-        details: {
-          checks: overCount ? null : keep('checks', 'checks'),
-          reviewers: keep('reviews', 'reviewers'),
-        },
-        signature,
-        headSha,
-        fetchedAt: Date.now(),
-        failed: !hasPrDetails({ checks: overCount ? null : next.checks, reviewers: next.reviewers }),
+  return inflight.run(key, () => {
+    const token = threadPrCache.scope.token();
+    const linkEpoch = prReadLinkEpoch(threadId);
+    return api
+      .getPrDetails(threadId, entry.ref, kinds, refresh, headSha)
+      .catch((error: unknown) => {
+        if (token.isCurrent()) notePrReadFailure(threadId, 'details', error, linkEpoch);
+        return EMPTY_PR_DETAILS;
+      })
+      .then((next) => {
+        if (!token.isCurrent()) return;
+        const held = cache.get(key);
+        const before = held && sameCommit(held, signature, headSha) ? held.details : EMPTY_PR_DETAILS;
+        const keep = <K extends keyof PrDetails>(kind: PrDetailKind, field: K): PrDetails[K] =>
+          kinds.includes(kind) ? (next[field] ?? before[field]) : null;
+        const overCount = exceedsCheckCount(next.checks, entry);
+        cache.delete(key);
+        cache.set(key, {
+          details: {
+            checks: overCount ? null : keep('checks', 'checks'),
+            reviewers: keep('reviews', 'reviewers'),
+          },
+          signature,
+          headSha,
+          fetchedAt: Date.now(),
+          failed: !hasPrDetails({ checks: overCount ? null : next.checks, reviewers: next.reviewers }),
+        });
+        if (cache.size > MAX_CACHED_REQUESTS) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
       });
-      if (cache.size > MAX_CACHED_REQUESTS) {
-        const oldest = cache.keys().next().value;
-        if (oldest !== undefined) cache.delete(oldest);
-      }
-    })
-    .finally(() => {
-      if (inflight.get(key) === read) inflight.delete(key);
-    });
-  inflight.set(key, read);
-  return read;
+  });
 }
 
 /**

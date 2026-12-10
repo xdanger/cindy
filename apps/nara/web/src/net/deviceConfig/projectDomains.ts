@@ -10,7 +10,7 @@ import {
   parseProjectOrder,
   projectAliasesSnapshotsEqual,
 } from './parsers';
-import { getDomainVersion, isReadStillCurrent, persistIfValid, runCoalesced } from './rpc';
+import { getDomainVersion, isReadStillCurrent, persistIfValid, runCoalesced, runDomainRefresh } from './rpc';
 import { emitDeviceChange, getOrCreateDeviceState, runnerPlatformFor } from './state';
 import {
   PROJECT_ALIASES_FRESH_TTL_MS,
@@ -23,47 +23,28 @@ export function refreshWorkdirs(
   deviceId: string,
   mode: 'join' | 'trailing' = 'join',
 ): Promise<string[]> {
-  const state = getOrCreateDeviceState(ctx, deviceId);
-  state.tracked = true;
-  const startGen = ctx.deps.getScopeGeneration();
-  return runCoalesced(
-    ctx,
-    deviceId,
-    'workdirs',
-    async () => {
-      const startLinkEpoch = state.linkEpoch;
-      const startDomainVersion = getDomainVersion(state, 'workdirs');
-      state.workdirsLoading = true;
-      try {
-        const raw = await ctx.deps.invoke<unknown[]>(
-          deviceId,
-          'local-db:recent-workdirs:list',
-          [],
-        );
-        const safeRaw = Array.isArray(raw) ? raw : [];
-        const dirs = extractVisibleWorkdirs(safeRaw);
-        if (isReadStillCurrent(ctx, state, startGen, startLinkEpoch, 'workdirs', startDomainVersion)) {
-          state.workdirsConfirmed = true;
-          state.workdirsLive = true;
-          state.staleDomains.delete('workdirs');
-          state.meta = { ...state.meta, workdirs: safeRaw };
-          persistIfValid(ctx, state, startGen);
-          emitDeviceChange(ctx, deviceId, ['workdirs']);
-        }
-        return dirs;
-      } catch (err) {
-        if (ctx.deps.getScopeGeneration() === startGen) {
-          state.staleDomains.add('workdirs');
-        }
-        throw err;
-      } finally {
-        if (ctx.deps.getScopeGeneration() === startGen) {
-          state.workdirsLoading = false;
-        }
+  return runDomainRefresh(ctx, deviceId, 'workdirs', mode, async ({ state, startGen, isCurrent, isScopeCurrent }) => {
+    state.workdirsLoading = true;
+    try {
+      const raw = await ctx.deps.invoke<unknown[]>(deviceId, 'local-db:recent-workdirs:list', []);
+      const safeRaw = Array.isArray(raw) ? raw : [];
+      const dirs = extractVisibleWorkdirs(safeRaw);
+      if (isCurrent()) {
+        state.workdirsConfirmed = true;
+        state.workdirsLive = true;
+        state.staleDomains.delete('workdirs');
+        state.meta = { ...state.meta, workdirs: safeRaw };
+        persistIfValid(ctx, state, startGen);
+        emitDeviceChange(ctx, deviceId, ['workdirs']);
       }
-    },
-    mode,
-  );
+      return dirs;
+    } catch (err) {
+      if (isScopeCurrent()) state.staleDomains.add('workdirs');
+      throw err;
+    } finally {
+      if (isScopeCurrent()) state.workdirsLoading = false;
+    }
+  });
 }
 
 export function refreshProjectAliasesDetailed(
@@ -72,90 +53,50 @@ export function refreshProjectAliasesDetailed(
   mode: 'join' | 'trailing' = 'join',
   opts: { persist?: boolean; platform?: string } = {},
 ): Promise<{ ok: boolean; snapshot: RunnerProjectAliasesSnapshot | null }> {
-  const state = getOrCreateDeviceState(ctx, deviceId);
-  state.tracked = true;
-  const startGen = ctx.deps.getScopeGeneration();
   const shouldPersist = opts.persist !== false;
-  return runCoalesced(
-    ctx,
-    deviceId,
-    'projectAliases',
-    async () => {
-      const startLinkEpoch = state.linkEpoch;
-      const startDomainVersion = getDomainVersion(state, 'projectAliases');
-      const fallbackPlatform = opts.platform?.trim() || runnerPlatformFor(ctx, deviceId);
-      const commitSnapshot = (
-        snapshot: RunnerProjectAliasesSnapshot,
-      ): { ok: boolean; snapshot: RunnerProjectAliasesSnapshot | null } => {
-        if (
-          isReadStillCurrent(
-            ctx,
-            state,
-            startGen,
-            startLinkEpoch,
-            'projectAliases',
-            startDomainVersion,
-          )
-        ) {
-          const changed = !projectAliasesSnapshotsEqual(state.meta.projectAliases, snapshot);
-          state.projectAliasesConfirmed = true;
-          state.projectAliasesLive = true;
-          state.projectAliasesFetchedAt = Date.now();
-          state.staleDomains.delete('projectAliases');
-          state.meta = { ...state.meta, projectAliases: snapshot };
-          if (shouldPersist) {
-            persistIfValid(ctx, state, startGen);
-          }
-          if (changed) {
-            emitDeviceChange(ctx, deviceId, ['projectAliases']);
-          }
-          return { ok: true, snapshot };
-        }
-        return { ok: false, snapshot: null };
+  return runDomainRefresh(ctx, deviceId, 'projectAliases', mode, async ({ state, startGen, isCurrent, isScopeCurrent }) => {
+    const fallbackPlatform = opts.platform?.trim() || runnerPlatformFor(ctx, deviceId);
+    const commitSnapshot = (
+      snapshot: RunnerProjectAliasesSnapshot,
+    ): { ok: boolean; snapshot: RunnerProjectAliasesSnapshot | null } => {
+      if (!isCurrent()) return { ok: false, snapshot: null };
+      const changed = !projectAliasesSnapshotsEqual(state.meta.projectAliases, snapshot);
+      state.projectAliasesConfirmed = true;
+      state.projectAliasesLive = true;
+      state.projectAliasesFetchedAt = Date.now();
+      state.staleDomains.delete('projectAliases');
+      state.meta = { ...state.meta, projectAliases: snapshot };
+      if (shouldPersist) persistIfValid(ctx, state, startGen);
+      if (changed) emitDeviceChange(ctx, deviceId, ['projectAliases']);
+      return { ok: true, snapshot };
+    };
+    const toSnapshot = (raw: unknown) => {
+      const parsed = parseHostProjectAliases(raw, fallbackPlatform);
+      return {
+        platform: parsed.platform,
+        aliases: [...parsed.aliases.entries()],
+        ...(parsed.icons.size > 0 ? { icons: [...parsed.icons.entries()] } : {}),
       };
-      try {
-        const raw = await ctx.deps.invoke<unknown>(
-          deviceId,
-          'sidebar-settings:get-project-aliases',
-          [],
-        );
-        const parsed = parseHostProjectAliases(raw, fallbackPlatform);
-        return commitSnapshot({
-          platform: parsed.platform,
-          aliases: [...parsed.aliases.entries()],
-          ...(parsed.icons.size > 0 ? { icons: [...parsed.icons.entries()] } : {}),
-        });
-      } catch (err) {
-        if (isExplicitUnsupportedError(err)) {
-          try {
-            const legacy = await ctx.deps.invoke<unknown>(
-              deviceId,
-              'local-db:project-aliases:list',
-              [],
-            );
-            const parsed = parseHostProjectAliases(legacy, fallbackPlatform);
-            return commitSnapshot({
-              platform: parsed.platform,
-              aliases: [...parsed.aliases.entries()],
-            });
-          } catch (legacyErr) {
-            if (isExplicitUnsupportedError(legacyErr)) {
-              return commitSnapshot({ platform: fallbackPlatform, aliases: [] });
-            }
-            if (ctx.deps.getScopeGeneration() === startGen) {
-              state.staleDomains.add('projectAliases');
-            }
-            return { ok: false, snapshot: null };
+    };
+    try {
+      const raw = await ctx.deps.invoke<unknown>(deviceId, 'sidebar-settings:get-project-aliases', []);
+      return commitSnapshot(toSnapshot(raw));
+    } catch (err) {
+      if (isExplicitUnsupportedError(err)) {
+        try {
+          const legacy = await ctx.deps.invoke<unknown>(deviceId, 'local-db:project-aliases:list', []);
+          const parsed = parseHostProjectAliases(legacy, fallbackPlatform);
+          return commitSnapshot({ platform: parsed.platform, aliases: [...parsed.aliases.entries()] });
+        } catch (legacyErr) {
+          if (isExplicitUnsupportedError(legacyErr)) {
+            return commitSnapshot({ platform: fallbackPlatform, aliases: [] });
           }
         }
-        if (ctx.deps.getScopeGeneration() === startGen) {
-          state.staleDomains.add('projectAliases');
-        }
-        return { ok: false, snapshot: null };
       }
-    },
-    mode,
-  );
+      if (isScopeCurrent()) state.staleDomains.add('projectAliases');
+      return { ok: false, snapshot: null };
+    }
+  });
 }
 
 export function readProjectOrder(

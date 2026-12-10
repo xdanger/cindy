@@ -15,6 +15,7 @@ import type {
   PortableAgentNetClient,
 } from '@cindy/agent-net/portable';
 import type { DeviceCertificate, DeviceView } from '@cindy/agent-net-protocol';
+import type { KeyedSerialQueue } from '../../asyncPrimitives';
 import type { BrowserAuth } from '../browserAuth';
 import type { BrowserAgentNetIdentity } from '../browserCrypto';
 import type { BrowserControllerEvent } from '../runtimeContract';
@@ -183,7 +184,7 @@ export interface ControllerContext {
   readonly latestSeenAtByDevice: Map<string, number>;
   readonly filePeerCaps: Map<string, FilePeerCapsEntry>;
   readonly filePeerCapsInFlight: Map<string, FilePeerCapsFlight>;
-  readonly filePeerQueues: Map<string, Promise<void>>;
+  readonly filePeerQueues: KeyedSerialQueue<string>;
   readonly mediaFetchRpcInFlight: Map<string, MediaFetchRpcFlight>;
   readonly carrierPreSendByPayload: WeakMap<object, (carrier: OutboundCarrierKind) => void>;
   readonly carrierWrappedClients: WeakSet<object>;

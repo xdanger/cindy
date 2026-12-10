@@ -1,3 +1,4 @@
+import { AsyncScope, SingleFlight, type AsyncToken } from './asyncPrimitives';
 import { parseRetryAfterMs } from './browserUtils';
 import { diagnosticsReporter } from './diagnosticsReporter';
 import {
@@ -61,12 +62,6 @@ interface PendingThreadAck {
   timer: ReturnType<typeof setTimeout>;
 }
 
-interface PendingAuthLookup {
-  gen: number;
-  forceRefresh: boolean;
-  promise: Promise<Awaited<ReturnType<DraftCloudAuthProvider>> | null>;
-}
-
 function computeBackoffDelayMs(attempts: number): number {
   const base = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * Math.pow(2, Math.min(attempts, 5)));
   return base + Math.floor(base * (0.15 * Math.random()));
@@ -105,7 +100,14 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
 
   private authProvider: DraftCloudAuthProvider | null;
   private session: NormalizedDraftCloudSession | null = null;
-  private sessionGen = 0;
+  private readonly sessionScope = new AsyncScope();
+  private readonly authLookupScope = this.sessionScope.child();
+  private readonly truncatedHydrateScope = this.sessionScope.child();
+  private readonly authLookupFlight = new SingleFlight<
+    string,
+    Awaited<ReturnType<DraftCloudAuthProvider>> | null
+  >();
+  private authLookupForceRefresh = false;
   private ws: DraftCloudWebSocketLike | null = null;
   private wsOpen = false;
   private connecting = false;
@@ -115,7 +117,6 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private ticketAbort: AbortController | null = null;
-  private pendingAuthLookup: PendingAuthLookup | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pongTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -127,7 +128,6 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   private readonly pendingTruncatedThreadIds = new Set<string>();
   private truncatedHydrateTimer: ReturnType<typeof setTimeout> | null = null;
   private truncatedHydrateAttempts = 0;
-  private truncatedHydrateGen = 0;
 
   private unsubThreadOutbound: (() => void) | null = null;
   private boundOnlineHandler: (() => void) | null = null;
@@ -611,7 +611,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   }
 
   private clearTruncatedHydration(): void {
-    this.truncatedHydrateGen += 1;
+    this.truncatedHydrateScope.reset();
     this.pendingTruncatedThreadIds.clear();
     this.truncatedHydrateAttempts = 0;
     if (this.truncatedHydrateTimer) {
@@ -621,7 +621,9 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   }
 
   private teardownConnection(opts: { clearPendingThreadQueue: boolean }): void {
-    this.sessionGen += 1;
+    this.sessionScope.reset();
+    this.authLookupFlight.clear();
+    this.authLookupForceRefresh = false;
     this.connecting = false;
     this.wsOpen = false;
     this.forceRefreshNextConnect = false;
@@ -630,7 +632,6 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
       this.ticketAbort.abort();
       this.ticketAbort = null;
     }
-    this.pendingAuthLookup = null;
     this.clearConnectTimer();
     this.clearReconnectTimer();
     this.clearHeartbeatTimers();
@@ -677,42 +678,41 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   private async mintWsTicket(
     session: NormalizedDraftCloudSession,
     forceRefresh: boolean,
-    gen: number,
+    sessionToken: AsyncToken,
   ): Promise<DraftWsTicketResult> {
     if (!this.authProvider) return { status: 'failed' };
-    const existingLookup = this.pendingAuthLookup;
-    if (
-      existingLookup &&
-      existingLookup.gen === gen &&
-      (!forceRefresh || existingLookup.forceRefresh)
-    ) {
+    if ((!forceRefresh || this.authLookupForceRefresh) && this.authLookupFlight.has('auth')) {
       return { status: 'pending-auth' };
     }
 
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     this.ticketAbort = controller;
-    const entry: PendingAuthLookup = {
-      gen,
-      forceRefresh,
-      promise: Promise.resolve(this.authProvider({ forceRefresh })).catch(() => null),
-    };
-    this.pendingAuthLookup = entry;
-    void entry.promise.finally(() => {
-      if (this.pendingAuthLookup === entry) {
-        this.pendingAuthLookup = null;
-        if (this.sessionGen === gen && !this.ws && !this.connecting && !this.evictedByLimit) {
-          this.scheduleConnect(0);
+    this.authLookupForceRefresh = forceRefresh;
+    const lookupToken = this.authLookupScope.enter();
+    const authPromise = this.authLookupFlight.run(
+      'auth',
+      async () => {
+        try {
+          return await this.authProvider!({ forceRefresh });
+        } catch {
+          return null;
         }
+      },
+      { mode: 'replace' },
+    );
+    void authPromise.finally(() => {
+      if (lookupToken.isCurrent() && !this.ws && !this.connecting && !this.evictedByLimit) {
+        this.scheduleConnect(0);
       }
     });
 
     try {
       const authOutcome = await waitForAuthLookup(
-        entry.promise,
+        authPromise,
         this.wsAuthTimeoutMs,
         controller?.signal,
       );
-      if (this.sessionGen !== gen || authOutcome.kind === 'aborted') {
+      if (!sessionToken.isCurrent() || authOutcome.kind === 'aborted') {
         return { status: 'failed' };
       }
       if (authOutcome.kind === 'timeout') {
@@ -732,7 +732,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         forceRefresh,
         timeoutMs: this.wsTicketTimeoutMs,
         controller,
-        shouldReportNetworkError: () => this.sessionGen === gen && Boolean(this.session),
+        shouldReportNetworkError: () => sessionToken.isCurrent() && Boolean(this.session),
       });
     } finally {
       this.releaseTicketAbort(controller);
@@ -742,23 +742,23 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   private async acquireWsTicket(
     session: NormalizedDraftCloudSession,
     preferForceRefresh: boolean,
-    gen: number,
+    sessionToken: AsyncToken,
   ): Promise<DraftWsTicketResult | null> {
-    let ticket = await this.mintWsTicket(session, preferForceRefresh, gen);
-    if (this.sessionGen !== gen) return null;
+    let ticket = await this.mintWsTicket(session, preferForceRefresh, sessionToken);
+    if (!sessionToken.isCurrent()) return null;
     if (ticket.status === 'unauthorized' && !preferForceRefresh) {
-      ticket = await this.mintWsTicket(session, true, gen);
-      if (this.sessionGen !== gen) return null;
+      ticket = await this.mintWsTicket(session, true, sessionToken);
+      if (!sessionToken.isCurrent()) return null;
     }
     return ticket;
   }
 
-  private armConnectTimeout(socket: DraftCloudWebSocketLike, gen: number): void {
+  private armConnectTimeout(socket: DraftCloudWebSocketLike, sessionToken: AsyncToken): void {
     this.clearConnectTimer();
     if (this.wsConnectTimeoutMs <= 0) return;
     this.connectTimer = setTimeout(() => {
       this.connectTimer = null;
-      if (this.sessionGen !== gen || this.ws !== socket || this.wsOpen) return;
+      if (!sessionToken.isCurrent() || this.ws !== socket || this.wsOpen) return;
       this.ws = null;
       this.connecting = false;
       detachAndCloseSocket(socket, 4008, 'Connect timeout');
@@ -775,7 +775,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
 
   private handleSocketClose(
     socket: DraftCloudWebSocketLike,
-    gen: number,
+    sessionToken: AsyncToken,
     ev: { code?: number; reason?: string } | undefined,
   ): void {
     if (this.ws !== socket) return;
@@ -806,7 +806,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         meta: { code: ev?.code ?? 0, wasOpen },
       });
     }
-    if (this.sessionGen === gen && this.session?.isLeader) {
+    if (sessionToken.isCurrent() && this.session?.isLeader) {
       this.scheduleReconnect();
     }
   }
@@ -814,10 +814,10 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   private attachSocketHandlers(
     socket: DraftCloudWebSocketLike,
     session: NormalizedDraftCloudSession,
-    gen: number,
+    sessionToken: AsyncToken,
   ): void {
     socket.onopen = () => {
-      if (this.sessionGen !== gen || this.ws !== socket) {
+      if (!sessionToken.isCurrent() || this.ws !== socket) {
         closeSocketQuietly(socket, 1000, 'Stale socket');
         return;
       }
@@ -832,12 +832,12 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
       }, this.heartbeatIntervalMs);
     };
     socket.onmessage = (ev) => {
-      if (this.sessionGen !== gen || this.ws !== socket) return;
+      if (!sessionToken.isCurrent() || this.ws !== socket) return;
       this.clearPongTimer();
-      this.handleWsMessage(session, gen, ev.data);
+      this.handleWsMessage(session, ev.data);
     };
     socket.onclose = (ev) => {
-      this.handleSocketClose(socket, gen, ev);
+      this.handleSocketClose(socket, sessionToken, ev);
     };
     socket.onerror = () => undefined;
   }
@@ -847,13 +847,13 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     if (!session || !session.isLeader || !this.authProvider) return;
     if (this.connecting || (this.ws && this.wsOpen)) return;
 
-    const gen = this.sessionGen;
+    const sessionToken = this.sessionScope.token();
     const preferForceRefresh = this.forceRefreshNextConnect;
     this.forceRefreshNextConnect = false;
     this.connecting = true;
     try {
-      const ticket = await this.acquireWsTicket(session, preferForceRefresh, gen);
-      if (!ticket || this.sessionGen !== gen) return;
+      const ticket = await this.acquireWsTicket(session, preferForceRefresh, sessionToken);
+      if (!ticket || !sessionToken.isCurrent()) return;
       if (ticket.status === 'pending-auth') {
         this.connecting = false;
         return;
@@ -867,21 +867,17 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         this.buildWsUrl(ticket.region, ticket.ticketId, this.clientId),
       );
       this.ws = socket;
-      this.armConnectTimeout(socket, gen);
-      this.attachSocketHandlers(socket, session, gen);
+      this.armConnectTimeout(socket, sessionToken);
+      this.attachSocketHandlers(socket, session, sessionToken);
     } catch {
       this.connecting = false;
-      if (this.sessionGen === gen && this.session?.isLeader) {
+      if (sessionToken.isCurrent() && this.session?.isLeader) {
         this.scheduleReconnect();
       }
     }
   }
 
-  private handleWsMessage(
-    session: NormalizedDraftCloudSession,
-    gen: number,
-    rawData: unknown,
-  ): void {
+  private handleWsMessage(session: NormalizedDraftCloudSession, rawData: unknown): void {
     if (typeof rawData !== 'string' || rawData === 'pong') return;
     let frame: Record<string, unknown> | null = null;
     try {
@@ -892,7 +888,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     if (!frame) return;
 
     if (frame.type === 'snapshot') {
-      this.handleSnapshotFrame(session, gen, frame);
+      this.handleSnapshotFrame(session, frame);
       return;
     }
     if (frame.type === 'new-thread-updated') {
@@ -962,16 +958,10 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
 
   private scheduleTruncatedSnapshotHydration(
     session: NormalizedDraftCloudSession,
-    gen: number,
-    hydrateGen: number,
+    hydrateToken: AsyncToken,
     retryAfterHeader?: string | null,
   ): void {
-    if (
-      this.sessionGen !== gen ||
-      this.truncatedHydrateGen !== hydrateGen ||
-      !this.wsOpen ||
-      this.pendingTruncatedThreadIds.size === 0
-    ) {
+    if (!hydrateToken.isCurrent() || !this.wsOpen || this.pendingTruncatedThreadIds.size === 0) {
       return;
     }
     if (this.truncatedHydrateTimer) return;
@@ -984,19 +974,17 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     this.truncatedHydrateAttempts += 1;
     this.truncatedHydrateTimer = setTimeout(() => {
       this.truncatedHydrateTimer = null;
-      void this.hydrateTruncatedSnapshotViaHttp(session, gen, hydrateGen);
+      void this.hydrateTruncatedSnapshotViaHttp(session, hydrateToken);
     }, delayMs);
   }
 
   private async hydrateTruncatedSnapshotViaHttp(
     session: NormalizedDraftCloudSession,
-    gen: number,
-    hydrateGen: number,
+    hydrateToken: AsyncToken,
   ): Promise<void> {
     if (
       !this.authProvider ||
-      this.sessionGen !== gen ||
-      this.truncatedHydrateGen !== hydrateGen ||
+      !hydrateToken.isCurrent() ||
       !this.wsOpen ||
       this.pendingTruncatedThreadIds.size === 0
     ) {
@@ -1007,9 +995,9 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
       this.truncatedHydrateTimer = null;
     }
     const auth = await this.authProvider({ forceRefresh: false }).catch(() => null);
-    if (this.sessionGen !== gen || this.truncatedHydrateGen !== hydrateGen || !this.wsOpen) return;
+    if (!hydrateToken.isCurrent() || !this.wsOpen) return;
     if (!auth || !auth.token || !matchesDraftAuthScope(auth.accountScope, session.scope)) {
-      this.scheduleTruncatedSnapshotHydration(session, gen, hydrateGen);
+      this.scheduleTruncatedSnapshotHydration(session, hydrateToken);
       return;
     }
     try {
@@ -1021,21 +1009,20 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
           credentials: 'same-origin',
         },
       );
-      if (this.sessionGen !== gen || this.truncatedHydrateGen !== hydrateGen || !this.wsOpen) return;
+      if (!hydrateToken.isCurrent() || !this.wsOpen) return;
       if (!res.ok) {
         this.scheduleTruncatedSnapshotHydration(
           session,
-          gen,
-          hydrateGen,
+          hydrateToken,
           res.headers?.get?.('retry-after') ?? null,
         );
         return;
       }
       const body = (await res.json().catch(() => null)) as { threads?: unknown } | null;
-      if (this.sessionGen !== gen || this.truncatedHydrateGen !== hydrateGen || !this.wsOpen) return;
+      if (!hydrateToken.isCurrent() || !this.wsOpen) return;
       const remoteThreads = body ? asRecord(body.threads) : null;
       if (!remoteThreads) {
-        this.scheduleTruncatedSnapshotHydration(session, gen, hydrateGen);
+        this.scheduleTruncatedSnapshotHydration(session, hydrateToken);
         return;
       }
       this.truncatedHydrateAttempts = 0;
@@ -1063,13 +1050,12 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         }
       }
     } catch {
-      this.scheduleTruncatedSnapshotHydration(session, gen, hydrateGen);
+      this.scheduleTruncatedSnapshotHydration(session, hydrateToken);
     }
   }
 
   private handleSnapshotFrame(
     session: NormalizedDraftCloudSession,
-    gen: number,
     frame: Record<string, unknown>,
   ): void {
     const newThreadRaw = 'newThread' in frame ? frame.newThread : null;
@@ -1084,10 +1070,8 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
       }
     }
     if (this.pendingTruncatedThreadIds.size > 0) {
-      this.truncatedHydrateGen += 1;
-      const hydrateGen = this.truncatedHydrateGen;
       this.truncatedHydrateAttempts = 0;
-      void this.hydrateTruncatedSnapshotViaHttp(session, gen, hydrateGen);
+      void this.hydrateTruncatedSnapshotViaHttp(session, this.truncatedHydrateScope.enter());
     }
   }
 

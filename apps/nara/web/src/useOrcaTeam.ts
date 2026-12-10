@@ -19,6 +19,7 @@ import {
   type OrcaTeamWorker,
 } from '@cindy/maker-shared/orca-team';
 import { api } from './api';
+import { KeyedSerialQueue } from './asyncPrimitives';
 import { isOrcaLeadThread, resolveSelectedWorker } from './orca';
 import type {
   OrcaCreateWorkerOptions,
@@ -88,8 +89,8 @@ export function useOrcaTeam({
 
   const leadIdRef = useRef<string | null>(leadThreadId);
   leadIdRef.current = leadThreadId;
-  const inFlightRefreshRef = useRef<Map<string, Promise<boolean>>>(new Map());
-  const trailingRefreshRef = useRef<Set<string>>(new Set());
+  const [refreshQueue] = useState(() => new KeyedSerialQueue<string, boolean>());
+  const lastRefreshOkRef = useRef<Map<string, boolean>>(new Map());
   const ackedDoneRef = useRef<Set<string>>(new Set());
   const focusedKeyRef = useRef<string | null>(null);
 
@@ -101,48 +102,41 @@ export function useOrcaTeam({
   }, []);
 
   const fetchWorkersCoalesced = useCallback(
-    async (targetLeadId: string, opts?: { silent?: boolean }): Promise<boolean> => {
-      const existing = inFlightRefreshRef.current.get(targetLeadId);
-      if (existing) {
-        trailingRefreshRef.current.add(targetLeadId);
-        return existing;
-      }
-
-      if (!opts?.silent && leadIdRef.current === targetLeadId) {
+    (targetLeadId: string, opts?: { silent?: boolean }): Promise<boolean> => {
+      const wasBusy = refreshQueue.isBusy(targetLeadId);
+      if (!wasBusy && !opts?.silent && leadIdRef.current === targetLeadId) {
         setLoadingLeadId(targetLeadId);
       }
-
-      const run = (async (): Promise<boolean> => {
-        let ok = false;
-        try {
-          do {
-            trailingRefreshRef.current.delete(targetLeadId);
+      return refreshQueue
+        .enqueueLatest(targetLeadId, async () => {
+          if (wasBusy && leadIdRef.current !== targetLeadId) {
+            setLoadingLeadId((prev) => (prev === targetLeadId ? null : prev));
+            return lastRefreshOkRef.current.get(targetLeadId) ?? false;
+          }
+          let ok = false;
+          try {
             const list = await api.listOrcaWorkers(targetLeadId);
-            if (leadIdRef.current === targetLeadId) {
-              setRoster({ leadThreadId: targetLeadId, list });
+            if (leadIdRef.current === targetLeadId) setRoster({ leadThreadId: targetLeadId, list });
+            ok = true;
+          } catch {
+            ok = false;
+          } finally {
+            lastRefreshOkRef.current.set(targetLeadId, ok);
+            if (!refreshQueue.hasPending(targetLeadId)) {
+              setLoadingLeadId((prev) => (prev === targetLeadId ? null : prev));
+              if (ok) setFailedLeadId((prev) => (prev === targetLeadId ? null : prev));
+              else if (leadIdRef.current === targetLeadId) setFailedLeadId(targetLeadId);
             }
-          } while (
-            trailingRefreshRef.current.has(targetLeadId) &&
-            leadIdRef.current === targetLeadId
-          );
-          ok = true;
-        } catch {
-          // Keep existing scoped state on transient network failure
-        } finally {
-          inFlightRefreshRef.current.delete(targetLeadId);
-          trailingRefreshRef.current.delete(targetLeadId);
-          setLoadingLeadId((prev) => (prev === targetLeadId ? null : prev));
-          // A Lead the user has left asks again when it is reopened, so only the open one is marked.
-          if (ok) setFailedLeadId((prev) => (prev === targetLeadId ? null : prev));
-          else if (leadIdRef.current === targetLeadId) setFailedLeadId(targetLeadId);
-        }
-        return ok;
-      })();
-
-      inFlightRefreshRef.current.set(targetLeadId, run);
-      return run;
+          }
+          return ok;
+        })
+        .then(async (ok) => {
+          if (!refreshQueue.isBusy(targetLeadId)) return ok;
+          await refreshQueue.waitForIdle(targetLeadId);
+          return lastRefreshOkRef.current.get(targetLeadId) ?? ok;
+        });
     },
-    [],
+    [refreshQueue],
   );
 
   // Scoped values: never expose a previous Lead's roster or another runner's settings
@@ -186,9 +180,9 @@ export function useOrcaTeam({
   // nothing else would, and the Worker cannot be shown without it.
   useEffect(() => {
     if (!routeWorkerId || !leadThreadId || !isLead || !leadOnline || rosterLoaded) return;
-    if (inFlightRefreshRef.current.has(leadThreadId)) return;
+    if (refreshQueue.isBusy(leadThreadId)) return;
     void fetchWorkersCoalesced(leadThreadId);
-  }, [routeWorkerId, leadThreadId, isLead, leadOnline, rosterLoaded, fetchWorkersCoalesced]);
+  }, [routeWorkerId, leadThreadId, isLead, leadOnline, rosterLoaded, fetchWorkersCoalesced, refreshQueue]);
 
   // Silent coalesced refresh on `orca-workers-changed` or leader promotion
   useEffect(() => {

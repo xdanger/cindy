@@ -6,6 +6,7 @@ import {
   type AgentNetRtcRuntime,
 } from '@cindy/agent-net/portable';
 import type { AuthRegion } from '@cindy/auth-client';
+import { SingleFlight } from '../asyncPrimitives';
 import { parseRetryAfterMs as parseRetryAfterHeader } from '../browserUtils';
 import { diagnosticsReporter } from '../diagnosticsReporter';
 
@@ -57,7 +58,7 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
   const now = options.now ?? (() => Date.now());
   const iceFetchTimeoutMs = options.iceFetchTimeoutMs ?? DEFAULT_ICE_FETCH_TIMEOUT_MS;
   let cached: CachedIceServers | null = null;
-  let inFlight: { scope: string; promise: Promise<readonly AgentNetIceServer[]> } | null = null;
+  const inFlight = new SingleFlight<string, readonly AgentNetIceServer[]>();
 
   const loadIceServers = async (): Promise<readonly AgentNetIceServer[]> => {
     const region = options.getRegion();
@@ -66,9 +67,8 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
     if (cached && cached.scope === scope && now() < cached.expiresAt) {
       return cached.servers;
     }
-    if (inFlight && inFlight.scope === scope) {
-      return inFlight.promise;
-    }
+    const existing = inFlight.get(scope);
+    if (existing) return existing;
     const fetchOnce = async (
       bearer: string | null,
     ): Promise<
@@ -139,7 +139,7 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
       }
     };
 
-    const work = (async (): Promise<readonly AgentNetIceServer[]> => {
+    return inFlight.run(scope, async (): Promise<readonly AgentNetIceServer[]> => {
       try {
         let activeScope = scope;
         let res = await fetchOnce(token);
@@ -214,14 +214,7 @@ export function createBrowserAgentNetRtcRuntime(options: BrowserRtcRuntimeOption
       } catch {
         return DEFAULT_CLOUDFLARE_STUN_SERVERS;
       }
-    })();
-    const tracked = { scope, promise: work };
-    inFlight = tracked;
-    try {
-      return await work;
-    } finally {
-      if (inFlight === tracked) inFlight = null;
-    }
+    });
   };
 
   return createDomAgentNetRtcRuntime({ loadIceServers });

@@ -1,3 +1,4 @@
+import { SingleFlight } from './asyncPrimitives';
 import { parseRetryAfterMs as parseRetryAfterHeader } from './browserUtils';
 import {
   CrossTabDraftTransport,
@@ -148,12 +149,12 @@ export class NewThreadDraftStore {
   private readonly listeners = new Map<string, Set<(draft: NewThreadDraft) => void>>();
   private readonly localPersistScheduler = new DebouncedKeyedScheduler();
   private readonly cloudPushScheduler = new DebouncedKeyedScheduler();
-  private readonly cloudPushInFlight = new Map<string, Promise<void>>();
+  private readonly cloudPushInFlight = new SingleFlight<string, void>();
   private readonly cloudPushReschedule = new Set<string>();
-  private readonly cloudPullInFlight = new Map<string, Promise<NewThreadDraft | null>>();
+  private readonly cloudPullInFlight = new SingleFlight<string, NewThreadDraft | null>();
   private readonly lastCloudPullAt = new Map<string, number>();
-  private readonly blobDownloadInFlight = new Map<string, Promise<File | null>>();
-  private readonly blobUploadInFlight = new Map<string, Promise<boolean>>();
+  private readonly blobDownloadInFlight = new SingleFlight<string, File | null>();
+  private readonly blobUploadInFlight = new SingleFlight<string, boolean>();
   private readonly blobUploadBackoff = new Map<string, { attempts: number; nextRetryAt: number }>();
   private readonly pendingOrphanBlobIds = new Map<string, Set<string>>();
   private readonly uncommittedReboundBlobIds = new Map<string, Set<string>>();
@@ -258,37 +259,29 @@ export class NewThreadDraftStore {
     if (local) return local;
     if (!att.cloudStored || opts?.allowCloudDownload === false) return null;
 
-    const inflightKey = makeCompositeKey(scope, att.blobId);
-    const existing = this.blobDownloadInFlight.get(inflightKey);
-    if (existing) return existing;
-
-    const gen = this.getScopeGen(scope);
-    const task = (async (): Promise<File | null> => {
-      const res = await this.authedFetch(
-        scope,
-        (region) =>
-          `${this.endpointBase}/blobs/${encodeURIComponent(att.blobId)}?region=${encodeURIComponent(region)}`,
-        { method: 'GET' },
-      );
-      if (!res || !res.ok) return null;
-      const blob = await res.blob();
-      if (this.getScopeGen(scope) !== gen || blob.size <= 0) return null;
-      const file = toDraftFile(
-        blob,
-        att.name,
-        att.mimeType || blob.type || 'application/octet-stream',
-      );
-      await this.blobStore.put(scope, att.blobId, file);
-      return file;
-    })()
-      .catch(() => null)
-      .finally(() => {
-        if (this.blobDownloadInFlight.get(inflightKey) === task) {
-          this.blobDownloadInFlight.delete(inflightKey);
-        }
-      });
-    this.blobDownloadInFlight.set(inflightKey, task);
-    return task;
+    return this.blobDownloadInFlight.run(makeCompositeKey(scope, att.blobId), async () => {
+      const gen = this.getScopeGen(scope);
+      try {
+        const res = await this.authedFetch(
+          scope,
+          (region) =>
+            `${this.endpointBase}/blobs/${encodeURIComponent(att.blobId)}?region=${encodeURIComponent(region)}`,
+          { method: 'GET' },
+        );
+        if (!res || !res.ok) return null;
+        const blob = await res.blob();
+        if (this.getScopeGen(scope) !== gen || blob.size <= 0) return null;
+        const file = toDraftFile(
+          blob,
+          att.name,
+          att.mimeType || blob.type || 'application/octet-stream',
+        );
+        await this.blobStore.put(scope, att.blobId, file);
+        return file;
+      } catch {
+        return null;
+      }
+    });
   }
 
   updateDraft(
@@ -442,63 +435,54 @@ export class NewThreadDraftStore {
 
     const existing = this.cloudPullInFlight.get(scope);
     if (existing) return existing;
-
     const lastPull = this.lastCloudPullAt.get(scope) ?? 0;
     if (!opts?.force && now - lastPull < this.cloudPullCooldownMs) {
       return Promise.resolve(this.getDraft(scope));
     }
-
-    const gen = this.getScopeGen(scope);
-    const initialLocal = this.readCurrentDraft(scope);
-    const pullStartedRev = initialLocal.rev;
-    const pullStartedMutationId = initialLocal.mutationId;
-    const task = (async (): Promise<NewThreadDraft | null> => {
+    return this.cloudPullInFlight.run(scope, async () => {
+      const gen = this.getScopeGen(scope);
+      const initialLocal = this.readCurrentDraft(scope);
       this.lastCloudPullAt.set(scope, this.nowFn());
-      const res = await this.authedFetch(
-        scope,
-        (region) => `${this.endpointBase}?region=${encodeURIComponent(region)}`,
-        { method: 'GET' },
-      );
-      if (!res || !res.ok || this.getScopeGen(scope) !== gen) return null;
-      const body = (await res.json().catch(() => null)) as { draft?: unknown } | null;
-      if (this.getScopeGen(scope) !== gen) return null;
+      try {
+        const res = await this.authedFetch(
+          scope,
+          (region) => `${this.endpointBase}?region=${encodeURIComponent(region)}`,
+          { method: 'GET' },
+        );
+        if (!res || !res.ok || this.getScopeGen(scope) !== gen) return null;
+        const body = (await res.json().catch(() => null)) as { draft?: unknown } | null;
+        if (this.getScopeGen(scope) !== gen) return null;
 
-      const cloud = body?.draft ? sanitizeCloudDraftPayload(body.draft) : null;
-      const local = this.readCurrentDraft(scope);
-      if (!cloud) {
-        const noInterveningMutation =
-          local.rev === pullStartedRev && local.mutationId === pullStartedMutationId;
-        if (
-          local.dirty &&
-          local.cleared &&
-          noInterveningMutation &&
-          !this.cloudPushInFlight.has(scope)
-        ) {
-          const settled: NewThreadDraft = {
-            ...cloneNewThreadDraft(local),
-            dirty: false,
-            pendingClearBlobIds: undefined,
-          };
-          this.cacheAndPersist(scope, settled);
-          return cloneNewThreadDraft(settled);
+        const cloud = body?.draft ? sanitizeCloudDraftPayload(body.draft) : null;
+        const local = this.readCurrentDraft(scope);
+        if (!cloud) {
+          const noInterveningMutation =
+            local.rev === initialLocal.rev && local.mutationId === initialLocal.mutationId;
+          if (
+            local.dirty &&
+            local.cleared &&
+            noInterveningMutation &&
+            !this.cloudPushInFlight.has(scope)
+          ) {
+            const settled: NewThreadDraft = {
+              ...cloneNewThreadDraft(local),
+              dirty: false,
+              pendingClearBlobIds: undefined,
+            };
+            this.cacheAndPersist(scope, settled);
+            return cloneNewThreadDraft(settled);
+          }
+          if (local.dirty && hasMeaningfulNewThreadDraft(local)) {
+            this.scheduleCloudPush(scope);
+          }
+          return cloneNewThreadDraft(local);
         }
-        if (local.dirty && hasMeaningfulNewThreadDraft(local)) {
-          this.scheduleCloudPush(scope);
-        }
-        return cloneNewThreadDraft(local);
+
+        return this.reconcileWithCloud(scope, local, cloud);
+      } catch {
+        return null;
       }
-
-      return this.reconcileWithCloud(scope, local, cloud);
-    })()
-      .catch(() => null)
-      .finally(() => {
-        if (this.cloudPullInFlight.get(scope) === task) {
-          this.cloudPullInFlight.delete(scope);
-        }
-      });
-
-    this.cloudPullInFlight.set(scope, task);
-    return task;
+    });
   }
 
   clearScope(scope: string): void {
@@ -702,21 +686,14 @@ export class NewThreadDraftStore {
       this.cloudPushReschedule.add(scope);
       return existing;
     }
-
     const gen = this.getScopeGen(scope);
-    const task = this.runCloudPush(scope, gen, opts?.keepalive === true)
-      .catch(() => undefined)
+    return this.cloudPushInFlight
+      .run(scope, () => this.runCloudPush(scope, gen, opts?.keepalive === true).catch(() => undefined))
       .finally(() => {
-        if (this.cloudPushInFlight.get(scope) === task) {
-          this.cloudPushInFlight.delete(scope);
-        }
         if (this.cloudPushReschedule.delete(scope) && this.getScopeGen(scope) === gen) {
           this.scheduleFollowUpCloudPush(scope);
         }
       });
-
-    this.cloudPushInFlight.set(scope, task);
-    return task;
   }
 
   private scheduleFollowUpCloudPush(scope: string): void {
@@ -1334,37 +1311,25 @@ export class NewThreadDraftStore {
     file: File,
     sha256?: string,
   ): Promise<boolean> {
-    const key = makeCompositeKey(scope, blobId);
-    const existing = this.blobUploadInFlight.get(key);
-    if (existing) return existing;
-
-    const task = (async (): Promise<boolean> => {
-      const headers: Record<string, string> = {
-        'content-type': file.type || 'application/octet-stream',
-      };
-      if (sha256 && /^[a-fA-F0-9]{64}$/.test(sha256)) {
-        headers['x-nara-sha256'] = sha256.toLowerCase();
-      }
-      const res = await this.authedFetch(
-        scope,
-        (region) =>
-          `${this.endpointBase}/blobs/${encodeURIComponent(blobId)}?region=${encodeURIComponent(region)}`,
-        {
-          method: 'PUT',
-          headers,
-          body: file,
-        },
-      );
-      return Boolean(res && res.ok);
-    })()
-      .catch(() => false)
-      .finally(() => {
-        if (this.blobUploadInFlight.get(key) === task) {
-          this.blobUploadInFlight.delete(key);
+    return this.blobUploadInFlight.run(makeCompositeKey(scope, blobId), async () => {
+      try {
+        const headers: Record<string, string> = {
+          'content-type': file.type || 'application/octet-stream',
+        };
+        if (sha256 && /^[a-fA-F0-9]{64}$/.test(sha256)) {
+          headers['x-nara-sha256'] = sha256.toLowerCase();
         }
-      });
-    this.blobUploadInFlight.set(key, task);
-    return task;
+        const res = await this.authedFetch(
+          scope,
+          (region) =>
+            `${this.endpointBase}/blobs/${encodeURIComponent(blobId)}?region=${encodeURIComponent(region)}`,
+          { method: 'PUT', headers, body: file },
+        );
+        return Boolean(res && res.ok);
+      } catch {
+        return false;
+      }
+    });
   }
 
   private async authedFetch(

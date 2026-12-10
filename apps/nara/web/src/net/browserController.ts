@@ -1,3 +1,4 @@
+import { KeyedSerialQueue } from '../asyncPrimitives';
 import {
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
   remoteDesktopVideoIcePath,
@@ -170,7 +171,7 @@ export class BrowserNaraController {
   private readonly latestSeenAtByDevice = new Map<string, number>();
   private readonly filePeerCaps = new Map<string, FilePeerCapsEntry>();
   private readonly filePeerCapsInFlight = new Map<string, FilePeerCapsFlight>();
-  private readonly filePeerQueues = new Map<string, Promise<void>>();
+  private readonly filePeerQueues = new KeyedSerialQueue<string>();
   private readonly mediaFetchRpcInFlight = new Map<string, MediaFetchRpcFlight>();
   private readonly carrierPreSendByPayload = new WeakMap<
     object,

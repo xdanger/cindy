@@ -1,3 +1,4 @@
+import { SingleFlight } from '../asyncPrimitives';
 import { en, type MessageCatalog, type MessageKey } from './en';
 import { selectPluralCategory } from './format';
 import { registerRuntimeI18nBridge } from './runtimeBridge';
@@ -62,7 +63,7 @@ const LOCALE_LOADERS: Readonly<Record<LazyLocale, () => Promise<LocaleModule>>> 
 };
 
 const LOADED_CATALOGS = new Map<SupportedLocale, MessageCatalog>([['en', en]]);
-const IN_FLIGHT_LOADS = new Map<SupportedLocale, Promise<boolean>>();
+const IN_FLIGHT_LOADS = new SingleFlight<SupportedLocale, boolean>();
 const TEST_LOADER_OVERRIDES = new Map<LazyLocale, () => Promise<LocaleModule>>();
 
 export const LOCALE_STORAGE_KEY = 'nara_locale';
@@ -163,34 +164,23 @@ export function resolveLoadedLocale(requested: SupportedLocale): SupportedLocale
   return DEFAULT_LOCALE;
 }
 
-async function loadSingleCatalog(locale: SupportedLocale): Promise<boolean> {
-  if (LOADED_CATALOGS.has(locale)) return true;
-  const existing = IN_FLIGHT_LOADS.get(locale);
-  if (existing) return existing;
-
+function loadSingleCatalog(locale: SupportedLocale): Promise<boolean> {
+  if (LOADED_CATALOGS.has(locale)) return Promise.resolve(true);
   const lazy = locale as LazyLocale;
   const loader = TEST_LOADER_OVERRIDES.get(lazy) ?? LOCALE_LOADERS[lazy];
-  if (!loader) return false;
-
-  const pending = loader()
-    .then((mod) => {
-      if (mod?.default) {
+  if (!loader) return Promise.resolve(false);
+  return IN_FLIGHT_LOADS.run(locale, () =>
+    loader()
+      .then((mod) => {
+        if (!mod?.default) return false;
         LOADED_CATALOGS.set(locale, mod.default);
         return true;
-      }
-      return false;
-    })
-    .catch((err) => {
-      // Never block UI rendering on a chunk failure; callers can keep the active locale and offer retry.
-      console.warn(`[i18n] failed to load locale "${locale}"`, err);
-      return false;
-    })
-    .finally(() => {
-      IN_FLIGHT_LOADS.delete(locale);
-    });
-
-  IN_FLIGHT_LOADS.set(locale, pending);
-  return pending;
+      })
+      .catch((err) => {
+        console.warn(`[i18n] failed to load locale "${locale}"`, err);
+        return false;
+      }),
+  );
 }
 
 /**

@@ -1,3 +1,4 @@
+import type { SingleFlight } from '../../asyncPrimitives';
 import type {
   NaraModelFavorite,
   NaraProjectOrderSnapshot,
@@ -16,12 +17,6 @@ export type ConfigDomain =
   | 'newMakerDraft'
   | 'projectOrder'
   | 'remoteCatalogs';
-
-export interface CoalescedSlot<T> {
-  inFlight: Promise<T> | null;
-  dirty: boolean;
-  invalidatedInFlight: boolean;
-}
 
 export interface ControlledLocationEntry {
   agentDeviceId: string;
@@ -137,13 +132,13 @@ export interface InternalDeviceState {
 export interface DeviceConfigContext {
   readonly deps: DeviceConfigStoreDeps;
   readonly devices: Map<string, InternalDeviceState>;
-  readonly slots: Map<string, CoalescedSlot<unknown>>;
+  readonly slots: SingleFlight<string>;
   readonly listeners: Set<(deviceId: string, domains: readonly ConfigDomain[]) => void>;
   readonly activeConsumers: Map<string, number>;
   readonly pluginFollowUpTimers: Map<string, ReturnType<typeof setTimeout>>;
   readonly remotePluginFollowUpTimers: Map<string, ReturnType<typeof setTimeout>>;
   readonly remotePluginPushCoalesceTimers: Map<string, ReturnType<typeof setTimeout>>;
-  readonly discoverySiblingPluginReads: Map<string, Promise<unknown>>;
+  readonly discoverySiblingPluginReads: SingleFlight<string>;
   readonly remotePluginConcurrencyActive: Map<string, number>;
   readonly remotePluginConcurrencyQueue: Map<string, Array<() => void>>;
   readonly lastPluginHarnessRefreshAt: Map<string, number>;

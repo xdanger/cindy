@@ -3,6 +3,7 @@
  * (inspired by Amp's `module-load.retry` backoff, enhanced to prefer zero-disconnect
  * Thin Shell UI hot-swap before falling back to a full page reload).
  */
+import { SingleFlight } from './asyncPrimitives';
 import { getNaraBootConfig, isSafeUiBundleManifest, type NaraShellHost } from './shellHost';
 import { diagnosticsReporter } from './diagnosticsReporter';
 import {
@@ -254,7 +255,7 @@ export function installModuleLoadRecovery(
         : null;
 
   let disposed = false;
-  let recoveryInFlight: Promise<void> | null = null;
+  const recoveryFlight = new SingleFlight<string, void>();
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
   let waitingForOnline = false;
 
@@ -376,11 +377,7 @@ export function installModuleLoadRecovery(
 
   const handleFailure = (error: unknown): Promise<void> => {
     if (disposed || !isModuleLoadError(error)) return Promise.resolve();
-    if (recoveryInFlight) return recoveryInFlight;
-    recoveryInFlight = attemptRecovery().finally(() => {
-      recoveryInFlight = null;
-    });
-    return recoveryInFlight;
+    return recoveryFlight.run('recover', attemptRecovery);
   };
 
   const onVitePreloadError = (event: Event) => {

@@ -1,4 +1,5 @@
 import type { PrDetails } from '@cindy/maker-shared';
+import { AsyncScope, SingleFlight } from './asyncPrimitives';
 import type { ThreadPrEntry } from './prStatus';
 
 export interface CachedThreadPrs {
@@ -25,11 +26,11 @@ export interface CachedPrDetails {
  */
 export const threadPrCache = {
   entries: new Map<string, CachedThreadPrs>(),
-  inflight: new Map<string, Promise<boolean>>(),
+  inflight: new SingleFlight<string, boolean>(),
   details: new Map<string, CachedPrDetails>(),
-  detailsInflight: new Map<string, Promise<void>>(),
+  detailsInflight: new SingleFlight<string, void>(),
   unsupportedReads: new Map<string, Set<'status' | 'details'>>(),
-  generation: 0,
+  scope: new AsyncScope(),
 };
 
 export function clearThreadPrStatusCache(): void {
@@ -38,5 +39,5 @@ export function clearThreadPrStatusCache(): void {
   threadPrCache.details.clear();
   threadPrCache.detailsInflight.clear();
   threadPrCache.unsupportedReads.clear();
-  threadPrCache.generation += 1;
+  threadPrCache.scope.reset();
 }

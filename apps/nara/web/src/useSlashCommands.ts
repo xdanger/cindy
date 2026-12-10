@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { api } from './api';
+import { AsyncScope, SingleFlight } from './asyncPrimitives';
 import type { MarkdownComposerHandle } from './components/MarkdownComposer';
 import {
   EMPTY_SLASH_COMMANDS,
@@ -163,12 +164,11 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
   cacheKeyRef.current = cacheKey;
   const accountScopeRef = useRef(accountScope ?? null);
   accountScopeRef.current = accountScope ?? null;
-  const loadSeqRef = useRef(0);
+  const [loads] = useState(() => ({
+    scope: new AsyncScope(),
+    flight: new SingleFlight<string, NaraSlashCommand[]>(),
+  }));
   const piRetryAttemptRef = useRef(0);
-  const inFlightRef = useRef<{
-    key: string;
-    promise: Promise<NaraSlashCommand[]>;
-  } | null>(null);
   const rosterStateRef = useRef(rosterState);
   rosterStateRef.current = rosterState;
 
@@ -176,16 +176,16 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      loadSeqRef.current += 1;
-      inFlightRef.current = null;
+      loads.scope.reset();
+      loads.flight.clear();
     };
-  }, []);
+  }, [loads]);
 
   const reloadCommands = useCallback(
     (opts?: { forceReload?: boolean; coalesceInFlight?: boolean }): Promise<NaraSlashCommand[]> => {
       if (!contextReady || !cacheKey) {
-        loadSeqRef.current += 1;
-        inFlightRef.current = null;
+        loads.scope.reset();
+        loads.flight.clear();
         setRosterState({
           key: '',
           commands: EMPTY_SLASH_COMMANDS,
@@ -197,99 +197,92 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
         return Promise.resolve(EMPTY_SLASH_COMMANDS);
       }
 
-      if (opts?.coalesceInFlight !== false && inFlightRef.current?.key === cacheKey) {
-        return inFlightRef.current.promise;
+      const mode = opts?.coalesceInFlight !== false ? 'join' : 'replace';
+      if (mode === 'join') {
+        const existing = loads.flight.get(cacheKey);
+        if (existing) return existing;
       }
-
-      const seq = ++loadSeqRef.current;
-      const cacheGen = getSlashCommandCacheGeneration();
-      const cached = readSlashCommandCache(cacheKey);
-
-      setRosterState((prev) => {
-        if (prev.key === cacheKey && (prev.commands.length > 0 || !prev.loading)) {
-          return prev;
-        }
-        if (cached) {
-          return {
-            key: cacheKey,
-            commands: cached.commands,
-            piRuntimeStatus: cached.piRuntimeStatus ?? null,
-            loading: false,
-            settled: true,
-            refreshTick: prev.key === cacheKey ? prev.refreshTick : 0,
-          };
-        }
-        return {
-          key: cacheKey,
-          commands: EMPTY_SLASH_COMMANDS,
-          piRuntimeStatus: null,
-          loading: true,
-          settled: false,
-          refreshTick: prev.key === cacheKey ? prev.refreshTick : 0,
-        };
-      });
-
-      const request = api
-        .listSlashCommands({
-          executorId: trimmedExecutorId,
-          agentKind: effectiveAgentKind,
-          workingDir: workingDir ?? null,
-          sessionId: sessionId ?? null,
-          remoteHostId: remoteHostId ?? null,
-          pluginEngineActive,
-          agentDeviceId: agentDeviceId ?? null,
-          forceReload: opts?.forceReload,
-        })
-        .then((res) => {
-          if (inFlightRef.current?.promise === request) {
-            inFlightRef.current = null;
-          }
-          // Discard results from an invalidated account generation or superseded request.
-          if (cacheGen !== getSlashCommandCacheGeneration() || loadSeqRef.current !== seq) {
-            return EMPTY_SLASH_COMMANDS;
-          }
-          const reconciled = reconcileSlashCommandsRefresh(readSlashCommandCache(cacheKey), res);
-          // Only cache when at least one source succeeded (or a previous snapshot was preserved).
-          const anySucceeded =
-            reconciled.builtinOk !== false || reconciled.skillOk !== false;
-          if (anySucceeded) {
-            writeSlashCommandCache(cacheKey, reconciled, cacheGen);
-          }
-          setRosterState((prev) => ({
-            key: cacheKey,
-            commands: reconciled.commands,
-            piRuntimeStatus: reconciled.piRuntimeStatus ?? null,
-            loading: false,
-            settled: true,
-            refreshTick: (prev.key === cacheKey ? prev.refreshTick : 0) + 1,
-          }));
-          return reconciled.commands;
-        })
-        .catch(() => {
-          if (inFlightRef.current?.promise === request) {
-            inFlightRef.current = null;
-          }
-          if (cacheGen !== getSlashCommandCacheGeneration() || loadSeqRef.current !== seq) {
-            return EMPTY_SLASH_COMMANDS;
-          }
-          const fallback = readSlashCommandCache(cacheKey)?.commands ?? EMPTY_SLASH_COMMANDS;
-          setRosterState((prev) =>
-            prev.key === cacheKey
-              ? { ...prev, loading: false, settled: true, refreshTick: prev.refreshTick + 1 }
-              : {
-                  key: cacheKey,
-                  commands: fallback,
-                  piRuntimeStatus: null,
-                  loading: false,
-                  settled: true,
-                  refreshTick: 1,
-                },
-          );
-          return fallback;
-        });
-
-      inFlightRef.current = { key: cacheKey, promise: request };
-      return request;
+      loads.flight.clear();
+      return loads.flight.run(
+        cacheKey,
+        () => {
+          const token = loads.scope.enter();
+          const cacheGen = getSlashCommandCacheGeneration();
+          const cached = readSlashCommandCache(cacheKey);
+          setRosterState((prev) => {
+            if (prev.key === cacheKey && (prev.commands.length > 0 || !prev.loading)) {
+              return prev;
+            }
+            if (cached) {
+              return {
+                key: cacheKey,
+                commands: cached.commands,
+                piRuntimeStatus: cached.piRuntimeStatus ?? null,
+                loading: false,
+                settled: true,
+                refreshTick: prev.key === cacheKey ? prev.refreshTick : 0,
+              };
+            }
+            return {
+              key: cacheKey,
+              commands: EMPTY_SLASH_COMMANDS,
+              piRuntimeStatus: null,
+              loading: true,
+              settled: false,
+              refreshTick: prev.key === cacheKey ? prev.refreshTick : 0,
+            };
+          });
+          return api
+            .listSlashCommands({
+              executorId: trimmedExecutorId,
+              agentKind: effectiveAgentKind,
+              workingDir: workingDir ?? null,
+              sessionId: sessionId ?? null,
+              remoteHostId: remoteHostId ?? null,
+              pluginEngineActive,
+              agentDeviceId: agentDeviceId ?? null,
+              forceReload: opts?.forceReload,
+            })
+            .then((res) => {
+              if (cacheGen !== getSlashCommandCacheGeneration() || !token.isCurrent()) {
+                return EMPTY_SLASH_COMMANDS;
+              }
+              const reconciled = reconcileSlashCommandsRefresh(readSlashCommandCache(cacheKey), res);
+              if (reconciled.builtinOk !== false || reconciled.skillOk !== false) {
+                writeSlashCommandCache(cacheKey, reconciled, cacheGen);
+              }
+              setRosterState((prev) => ({
+                key: cacheKey,
+                commands: reconciled.commands,
+                piRuntimeStatus: reconciled.piRuntimeStatus ?? null,
+                loading: false,
+                settled: true,
+                refreshTick: (prev.key === cacheKey ? prev.refreshTick : 0) + 1,
+              }));
+              return reconciled.commands;
+            })
+            .catch(() => {
+              if (cacheGen !== getSlashCommandCacheGeneration() || !token.isCurrent()) {
+                return EMPTY_SLASH_COMMANDS;
+              }
+              const fallback = readSlashCommandCache(cacheKey)?.commands ?? EMPTY_SLASH_COMMANDS;
+              setRosterState((prev) =>
+                prev.key === cacheKey
+                  ? { ...prev, loading: false, settled: true, refreshTick: prev.refreshTick + 1 }
+                  : {
+                      key: cacheKey,
+                      commands: fallback,
+                      piRuntimeStatus: null,
+                      loading: false,
+                      settled: true,
+                      refreshTick: 1,
+                    },
+              );
+              return fallback;
+            });
+        },
+        { mode },
+      );
     },
     [
       contextReady,
@@ -301,6 +294,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
       remoteHostId,
       pluginEngineActive,
       agentDeviceId,
+      loads,
     ],
   );
 
@@ -373,7 +367,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
       return;
     }
     if (effectiveAgentKind !== 'pi' || !sessionId) return;
-    if (inFlightRef.current?.key === cacheKey) return;
+    if (loads.flight.has(cacheKey)) return;
     const waitingForRuntime = piRuntimeStatus === 'pending';
     const waitingForProjectSkills = hasUnavailableProjectSkillPreview(commands);
     if (!waitingForRuntime && !waitingForProjectSkills) return;
@@ -495,8 +489,9 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
         matchedInCache !== undefined &&
         !isSlashCommandUnavailable(matchedInCache);
       if (!canUseCachedImmediately && contextReady && startKey) {
-        if (inFlightRef.current?.key === startKey) {
-          effectiveCommands = await inFlightRef.current.promise;
+        const inFlight = loads.flight.get(startKey);
+        if (inFlight) {
+          effectiveCommands = await inFlight;
         } else if (!sameContext || !rosterStateRef.current.settled) {
           effectiveCommands = await reloadCommands({ coalesceInFlight: true });
         }
