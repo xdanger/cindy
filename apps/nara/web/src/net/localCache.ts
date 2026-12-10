@@ -1,33 +1,21 @@
-/**
- * Browser-side IndexedDB Stale-While-Revalidate (SWR) persistent cache for Nara.
- *
- * All keys are strictly account-scoped (`${region}:${userId}`) so switching
- * accounts or regions never leaks cached data. Every operation degrades
- * silently to a no-op when IndexedDB is unavailable, blocked (e.g. private
- * browsing), or hits quota/security errors.
- *
- * Cross-tab sign-out invalidation uses `BroadcastChannel` (with unique event IDs
- * so broadcasts still apply even when `localStorage` is full) + `localStorage`
- * persisted generation counters (mirroring `tabLeader.ts`).
- *
- * Transcript reads (`getThreadMessages`) run in a `readonly` transaction and never
- * rewrite full transcript payloads; LRU access timestamps live in a dedicated
- * lightweight `threadAccess` store updated asynchronously.
- */
+import { SingleFlight } from '../asyncPrimitives';
 import { openBroadcastChannel } from '../browserUtils';
 import { parseMessageTimestamp, unwrapMessages } from '../messageOrder';
+import { hasOwn, isRecord, ownGet } from '../record';
 import {
   CACHE_INVALIDATION_STORAGE_KEY as DEFAULT_INVALIDATION_STORAGE_KEY,
   GLOBAL_INVALIDATION_KEY,
   bumpInvalidationGeneration,
+  readInvalidationGenerations,
   readInvalidationMap,
+  type CacheInvalidationGenerations,
 } from '../scopedStorage';
 import { randomUuid } from './browserCrypto';
 import type {
   AuthState,
   BuddyProfile,
-  RawMessage,
   NaraProjectOrderSnapshot,
+  RawMessage,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
   ThreadMessagesResponse,
@@ -46,20 +34,44 @@ const DEFAULT_SYNC_CHANNEL_NAME = 'nara_local_cache_sync_v1';
 const MAX_SEEN_EVENT_IDS = 64;
 const MAX_HISTORY_CHAIN_HOPS = 100;
 
-const STORE_THREADS_SNAPSHOT = 'threadsSnapshot';
-const STORE_RUNNER_META = 'runnerMeta';
-const STORE_THREAD_MESSAGES = 'threadMessages';
-const STORE_THREAD_ACCESS = 'threadAccess';
-const STORE_THREAD_HISTORY = 'threadHistoryPages';
-const STORE_USER_PREFS = 'userPrefs';
-const INDEX_BY_SCOPE = 'by_scope';
-const INDEX_BY_SCOPE_ACCESS = 'by_scope_access';
-const INDEX_BY_SCOPE_THREAD = 'by_scope_thread';
-const INDEX_BY_SCOPED_MSG = 'by_scoped_msg';
-const INDEX_BY_THREAD_NEWEST = 'by_thread_newest';
+const STORE = {
+  threadsSnapshot: 'threadsSnapshot',
+  runnerMeta: 'runnerMeta',
+  threadMessages: 'threadMessages',
+  threadAccess: 'threadAccess',
+  threadHistory: 'threadHistoryPages',
+  userPrefs: 'userPrefs',
+} as const;
+
+const INDEX = {
+  byScope: 'by_scope',
+  byScopeAccess: 'by_scope_access',
+  byScopeThread: 'by_scope_thread',
+  byScopedMsg: 'by_scoped_msg',
+  byThreadNewest: 'by_thread_newest',
+} as const;
+
+type IndexSpec = readonly [name: string, keyPath: string | string[], multiEntry?: boolean];
+const STORE_SCHEMAS: ReadonlyArray<readonly [name: string, indexes?: readonly IndexSpec[]]> = [
+  [STORE.threadsSnapshot],
+  [STORE.runnerMeta],
+  [STORE.threadMessages, [[INDEX.byScopeAccess, ['scope', 'lastAccessedAt']]]],
+  [STORE.threadAccess, [[INDEX.byScopeAccess, ['scope', 'lastAccessedAt']]]],
+  [
+    STORE.threadHistory,
+    [
+      [INDEX.byScopeThread, 'scopeThread'],
+      [INDEX.byScopedMsg, 'scopedMsgIds', true],
+      [INDEX.byThreadNewest, ['scopeThread', 'newestTs']],
+    ],
+  ],
+  [STORE.userPrefs],
+];
+const ALL_STORES = STORE_SCHEMAS.map(([name]) => name);
+const THREAD_STORES = [STORE.threadMessages, STORE.threadAccess, STORE.threadHistory] as const;
+const ACCESS_STORES = [STORE.threadMessages, STORE.threadAccess] as const;
 
 export type ThreadsSnapshotStatus = 'active' | 'archived';
-
 export type CachedRunnerAliases = RunnerProjectAliasesSnapshot;
 
 export interface CachedThreadsSnapshotEntry {
@@ -69,7 +81,6 @@ export interface CachedThreadsSnapshotEntry {
   data: ThreadsResponse;
   savedAt: number;
 }
-
 export interface CachedRunnerMetaEntry {
   key: string;
   scope: string;
@@ -81,27 +92,19 @@ export interface CachedRunnerMetaEntry {
   buddies?: BuddyProfile[];
   savedAt: number;
 }
-
 export interface RunnerMetaCachePatch {
   meta?: RunnerMetaResponse;
-  /** When true, keep any previously persisted `meta.workdirs` instead of overwriting with `[]`. */
   preserveMetaWorkdirs?: boolean;
-  /** When true, keep any previously persisted `meta.agents` instead of overwriting with `[]`. */
   preserveMetaAgents?: boolean;
-  /** When true, keep any previously persisted `meta.providers` instead of overwriting with `[]`. */
   preserveMetaProviders?: boolean;
-  /** When true, keep any previously persisted `meta.favorites` instead of overwriting with `[]`. */
   preserveMetaFavorites?: boolean;
-  /** When true, keep any previously persisted `meta.pluginEngines` instead of overwriting with `[]`. */
   preserveMetaPluginEngines?: boolean;
-  /** When true, keep any previously persisted `meta.remoteCatalogs` instead of overwriting with `[]`. */
   preserveMetaRemoteCatalogs?: boolean;
   projectAliases?: CachedRunnerAliases;
   projectOrder?: NaraProjectOrderSnapshot;
   recentWorkdirs?: string[];
   buddies?: BuddyProfile[];
 }
-
 export interface CachedThreadMessagesEntry {
   key: string;
   scope: string;
@@ -110,14 +113,6 @@ export interface CachedThreadMessagesEntry {
   savedAt: number;
   lastAccessedAt: number;
 }
-
-interface ThreadAccessEntry {
-  key: string;
-  scope: string;
-  threadKey: string;
-  lastAccessedAt: number;
-}
-
 export interface CachedThreadHistoryPageEntry {
   key: string;
   scope: string;
@@ -125,22 +120,18 @@ export interface CachedThreadHistoryPageEntry {
   scopeThread: string;
   anchorId: string;
   messages: RawMessage[];
-  /** MultiEntry index keys (`${scopeThread}::${msgId}`) for O(1) mid-chunk lookup without scanning bodies. */
   scopedMsgIds: string[];
-  /** Timestamp of the newest message in this chunk (used to evict from the far end of the history chain). */
   newestTs: number;
   reachedStart: boolean;
   clearedAt: number | null;
   savedAt: number;
 }
-
 export interface CachedComposerModelPref {
   itemId: string;
   harness: 'claude-code' | 'codex' | 'pi' | 'acp';
   effort: string;
   speed: false | true | 'ultrafast';
 }
-
 export interface CachedLastViewedRoute {
   kind: 'threads' | 'buddy';
   statusMode?: 'active' | 'archived';
@@ -149,31 +140,19 @@ export interface CachedLastViewedRoute {
   tabId?: string;
   workerId?: string;
 }
-
 export interface CachedExecutorComposerPrefs {
   lastModel?: CachedComposerModelPref;
-  /**
-   * Per-working-directory last model selection (model, harness, effort, speed),
-   * keyed by `normalizeWorkingDirPrefKey` (`""` = Dialogue / no directory).
-   */
   lastModelByDir?: Record<string, CachedComposerModelPref>;
   lastPermissionMode?: string;
-  /**
-   * Per-working-directory last permission mode selection,
-   * keyed by `normalizeWorkingDirPrefKey` (`""` = Dialogue / no directory).
-   */
   lastPermissionModeByDir?: Record<string, string>;
-  /** Explicit empty string `""` means Dialogue (no directory); `undefined` means never chosen yet. */
   lastWorkingDir?: string;
   updatedAt: number;
 }
-
 export interface CachedScopePrefs {
   lastExecutorId?: string;
   lastViewedRoute?: CachedLastViewedRoute;
   updatedAt: number;
 }
-
 export interface CachedUserPrefEntry {
   key: string;
   scope: string;
@@ -183,224 +162,17 @@ export interface CachedUserPrefEntry {
   executorPrefs?: CachedExecutorComposerPrefs;
   savedAt: number;
 }
-
 export interface ScopePrefsPatch {
   lastExecutorId?: string;
   lastViewedRoute?: CachedLastViewedRoute | null;
 }
-
 export interface ExecutorComposerPrefsPatch {
   lastModel?: CachedComposerModelPref;
-  /** Persist `model` as the last selection for `workingDir` (normalized; `""` = Dialogue). */
-  lastModelForDir?: {
-    workingDir: string;
-    model: CachedComposerModelPref;
-  };
+  lastModelForDir?: { workingDir: string; model: CachedComposerModelPref };
   lastPermissionMode?: string;
-  /** Persist `permissionMode` as the last selection for `workingDir` (normalized; `""` = Dialogue). */
-  lastPermissionModeForDir?: {
-    workingDir: string;
-    permissionMode: string;
-  };
+  lastPermissionModeForDir?: { workingDir: string; permissionMode: string };
   lastWorkingDir?: string;
 }
-
-/**
- * Normalizes a working directory path into a stable preference map key.
- * Empty / whitespace-only inputs normalize to `""` (Dialogue / no directory).
- */
-export function normalizeWorkingDirPrefKey(rawDir: string | null | undefined): string {
-  if (typeof rawDir !== 'string') return '';
-  let value = rawDir.trim();
-  if (!value) return '';
-  if (value.startsWith('\\\\?\\UNC\\')) value = `\\\\${value.slice(8)}`;
-  else if (value.startsWith('\\\\?\\')) value = value.slice(4);
-
-  const isWinDrive = /^[A-Za-z]:[\\/]/.test(value);
-  const isUnc = value.startsWith('\\\\') || /^\/\/[^/]/.test(value);
-  if (isWinDrive || isUnc) {
-    const slashes = value.replace(/\\+/g, '/');
-    const collapsed = isUnc
-      ? `//${slashes.replace(/^\/+/, '').replace(/\/+/g, '/')}`
-      : slashes.replace(/\/+/g, '/');
-    const stripped =
-      collapsed.length > 2 && !/^[A-Za-z]:\/$/.test(collapsed)
-        ? collapsed.replace(/\/+$/, '')
-        : collapsed;
-    return stripped.toLowerCase();
-  }
-
-  const collapsed = value.replace(/\/+/g, '/');
-  return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : collapsed;
-}
-
-function cloneComposerModelPref(pref: CachedComposerModelPref): CachedComposerModelPref {
-  return {
-    itemId: pref.itemId,
-    harness: pref.harness,
-    effort: pref.effort,
-    speed: pref.speed,
-  };
-}
-
-function setRecordEntry<T>(target: Record<string, T>, key: string, value: T): void {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-export function cloneExecutorComposerPrefs(
-  prefs: CachedExecutorComposerPrefs,
-): CachedExecutorComposerPrefs {
-  const cloned: CachedExecutorComposerPrefs = {
-    updatedAt: prefs.updatedAt,
-  };
-  if (prefs.lastModel) {
-    cloned.lastModel = cloneComposerModelPref(prefs.lastModel);
-  }
-  if (prefs.lastModelByDir && typeof prefs.lastModelByDir === 'object') {
-    const byDir: Record<string, CachedComposerModelPref> = {};
-    for (const [k, v] of Object.entries(prefs.lastModelByDir)) {
-      if (v && typeof v === 'object') {
-        setRecordEntry(byDir, k, cloneComposerModelPref(v));
-      }
-    }
-    if (Object.keys(byDir).length > 0) {
-      cloned.lastModelByDir = byDir;
-    }
-  }
-  if (typeof prefs.lastPermissionMode === 'string' && prefs.lastPermissionMode.trim()) {
-    cloned.lastPermissionMode = prefs.lastPermissionMode.trim();
-  }
-  if (prefs.lastPermissionModeByDir && typeof prefs.lastPermissionModeByDir === 'object') {
-    const permByDir: Record<string, string> = {};
-    for (const [k, v] of Object.entries(prefs.lastPermissionModeByDir)) {
-      if (typeof v === 'string' && v.trim()) {
-        setRecordEntry(permByDir, k, v.trim());
-      }
-    }
-    if (Object.keys(permByDir).length > 0) {
-      cloned.lastPermissionModeByDir = permByDir;
-    }
-  }
-  if (prefs.lastWorkingDir !== undefined) {
-    cloned.lastWorkingDir = prefs.lastWorkingDir;
-  }
-  return cloned;
-}
-
-export function mergeExecutorComposerPrefs(
-  prev: CachedExecutorComposerPrefs | undefined,
-  patch: ExecutorComposerPrefsPatch,
-  now: number,
-): CachedExecutorComposerPrefs {
-  const next: CachedExecutorComposerPrefs = prev
-    ? cloneExecutorComposerPrefs(prev)
-    : { updatedAt: now };
-  next.updatedAt = now;
-  if (patch.lastModel !== undefined) {
-    next.lastModel = cloneComposerModelPref(patch.lastModel);
-  }
-  if (patch.lastModelForDir !== undefined) {
-    const dirKey = normalizeWorkingDirPrefKey(patch.lastModelForDir.workingDir);
-    const nextByDir: Record<string, CachedComposerModelPref> = {};
-    if (next.lastModelByDir) {
-      for (const [k, v] of Object.entries(next.lastModelByDir)) {
-        if (k === dirKey) continue;
-        setRecordEntry(nextByDir, k, v);
-      }
-    }
-    setRecordEntry(nextByDir, dirKey, cloneComposerModelPref(patch.lastModelForDir.model));
-    const keys = Object.keys(nextByDir);
-    if (keys.length > MAX_SAVED_DIR_MODELS) {
-      const overflow = keys.length - MAX_SAVED_DIR_MODELS;
-      for (let i = 0; i < overflow; i += 1) {
-        delete nextByDir[keys[i]!];
-      }
-    }
-    next.lastModelByDir = nextByDir;
-  }
-  if (typeof patch.lastPermissionMode === 'string' && patch.lastPermissionMode.trim()) {
-    next.lastPermissionMode = patch.lastPermissionMode.trim();
-  }
-  if (
-    patch.lastPermissionModeForDir !== undefined &&
-    typeof patch.lastPermissionModeForDir.permissionMode === 'string' &&
-    patch.lastPermissionModeForDir.permissionMode.trim()
-  ) {
-    const dirKey = normalizeWorkingDirPrefKey(patch.lastPermissionModeForDir.workingDir);
-    const nextPermByDir: Record<string, string> = {};
-    if (next.lastPermissionModeByDir) {
-      for (const [k, v] of Object.entries(next.lastPermissionModeByDir)) {
-        if (k === dirKey) continue;
-        setRecordEntry(nextPermByDir, k, v);
-      }
-    }
-    setRecordEntry(nextPermByDir, dirKey, patch.lastPermissionModeForDir.permissionMode.trim());
-    const keys = Object.keys(nextPermByDir);
-    if (keys.length > MAX_SAVED_DIR_MODELS) {
-      const overflow = keys.length - MAX_SAVED_DIR_MODELS;
-      for (let i = 0; i < overflow; i += 1) {
-        delete nextPermByDir[keys[i]!];
-      }
-    }
-    next.lastPermissionModeByDir = nextPermByDir;
-  }
-  if (patch.lastWorkingDir !== undefined) {
-    next.lastWorkingDir = patch.lastWorkingDir.trim();
-  }
-  return next;
-}
-
-export function getSavedPermissionModeForDir(
-  prefs: CachedExecutorComposerPrefs | null | undefined,
-  workingDir: string | null | undefined,
-): string | null {
-  const map = prefs?.lastPermissionModeByDir;
-  if (!map || typeof map !== 'object') return null;
-  const dirKey = normalizeWorkingDirPrefKey(workingDir);
-  if (Object.prototype.hasOwnProperty.call(map, dirKey)) {
-    const entry = map[dirKey];
-    return typeof entry === 'string' && entry.trim() ? entry.trim() : null;
-  }
-  const rawTrimmed = typeof workingDir === 'string' ? workingDir.trim() : '';
-  if (
-    rawTrimmed &&
-    rawTrimmed !== dirKey &&
-    Object.prototype.hasOwnProperty.call(map, rawTrimmed)
-  ) {
-    const entry = map[rawTrimmed];
-    return typeof entry === 'string' && entry.trim() ? entry.trim() : null;
-  }
-  return null;
-}
-
-export function getSavedModelForDir(
-  prefs: CachedExecutorComposerPrefs | null | undefined,
-  workingDir: string | null | undefined,
-): CachedComposerModelPref | null {
-  const map = prefs?.lastModelByDir;
-  if (!map || typeof map !== 'object') return null;
-  const dirKey = normalizeWorkingDirPrefKey(workingDir);
-  if (Object.prototype.hasOwnProperty.call(map, dirKey)) {
-    const entry = map[dirKey];
-    return entry ? cloneComposerModelPref(entry) : null;
-  }
-  const rawTrimmed = typeof workingDir === 'string' ? workingDir.trim() : '';
-  if (
-    rawTrimmed &&
-    rawTrimmed !== dirKey &&
-    Object.prototype.hasOwnProperty.call(map, rawTrimmed)
-  ) {
-    const entry = map[rawTrimmed];
-    return entry ? cloneComposerModelPref(entry) : null;
-  }
-  return null;
-}
-
 export interface NaraLocalCacheOptions {
   dbName?: string;
   maxThreadMessages?: number;
@@ -408,83 +180,198 @@ export interface NaraLocalCacheOptions {
   maxHistoryPagesPerThread?: number;
   writeDebounceMs?: number;
   nowFn?: () => number;
-  /** Override IndexedDB factory (primarily for unit tests). */
   indexedDBFactory?: IDBFactory | null;
-  /** Override BroadcastChannel name for cross-tab invalidation (primarily for unit tests). */
   syncChannelName?: string;
-  /** Override localStorage key for cross-tab invalidation generations (primarily for unit tests). */
   invalidationStorageKey?: string;
 }
-
-type CacheSyncMessage =
-  | { type: 'clear-scope'; scope: string; generation: number; eventId: string }
-  | { type: 'clear-all'; generation: number; eventId: string };
-
-interface EpochToken {
-  globalEpoch: number;
-  scopeEpoch: number;
-  persistedGlobalGen: number;
-  persistedScopeGen: number;
-}
-
-interface PendingThreadWrite {
-  scope: string;
-  threadKey: string;
-  data: ThreadMessagesResponse;
-  savedAt: number;
-  lastAccessedAt: number;
-  token: EpochToken;
-  onCommitted?: (committed: boolean) => void;
-  timer: ReturnType<typeof setTimeout> | null;
-}
-
 export interface CacheInvalidationSnapshot {
   globalEpoch: number;
   scopeEpochs: Map<string, number>;
   persistedMap: Record<string, number>;
 }
 
-interface PendingSnapshotWrite {
-  scope: string;
+interface ThreadAccessEntry { key: string; scope: string; threadKey: string; lastAccessedAt: number }
+interface EpochToken extends CacheInvalidationGenerations { globalEpoch: number; scopeEpoch: number }
+interface PendingWriteBase { scope: string; token: EpochToken; onCommitted?: (committed: boolean) => void }
+interface PendingThreadWrite extends PendingWriteBase {
+  threadKey: string;
+  data: ThreadMessagesResponse;
+  savedAt: number;
+  lastAccessedAt: number;
+}
+interface PendingSnapshotWrite extends PendingWriteBase {
   status: ThreadsSnapshotStatus;
   data: ThreadsResponse;
   savedAt: number;
-  token: EpochToken;
-  onCommitted?: (committed: boolean) => void;
-  timer: ReturnType<typeof setTimeout> | null;
+}
+interface PendingAccessTouch extends ThreadAccessEntry { token: EpochToken }
+type HistoryPageResult = { messages: RawMessage[]; hasMoreOlder: boolean };
+type CacheSyncMessage =
+  | { type: 'clear-scope'; scope: string; generation: number; eventId: string }
+  | { type: 'clear-all'; generation: number; eventId: string };
+type PreserveMetaFlag = Extract<keyof RunnerMetaCachePatch, `preserveMeta${string}`>;
+
+const RUNNER_META_PRESERVE_GROUPS: ReadonlyArray<
+  readonly [PreserveMetaFlag, ReadonlyArray<keyof RunnerMetaResponse>, (keyof RunnerMetaResponse)?]
+> = [
+  ['preserveMetaWorkdirs', ['workdirs']],
+  ['preserveMetaAgents', ['agents']],
+  [
+    'preserveMetaProviders',
+    ['providers', 'providerOrder', 'modelVisibilityOverrides', 'agentFastModeCaps', 'agentCapabilities'],
+  ],
+  ['preserveMetaFavorites', ['favorites', 'favoritesLoaded', 'favoritesSourceDeviceId'], 'favorites'],
+  ['preserveMetaPluginEngines', ['pluginEngines']],
+  ['preserveMetaRemoteCatalogs', ['remoteCatalogs']],
+];
+
+const safely = (fn: () => void): void => {
+  try { fn(); } catch {}
+};
+const trimNonEmpty = (value: string | null | undefined): string | null =>
+  typeof value === 'string' && value.trim() ? value.trim() : null;
+const scopedKey = (...parts: string[]): string => parts.join('::');
+const sanitizeThreadsResponse = (data: ThreadsResponse): ThreadsResponse => ({
+  ...data,
+  errors: [],
+  unhealthyRunners: [],
+});
+
+export function normalizeWorkingDirPrefKey(rawDir: string | null | undefined): string {
+  if (typeof rawDir !== 'string') return '';
+  let value = rawDir.trim();
+  if (!value) return '';
+  if (value.startsWith('\\\\?\\UNC\\')) value = `\\\\${value.slice(8)}`;
+  else if (value.startsWith('\\\\?\\')) value = value.slice(4);
+  const isWinDrive = /^[A-Za-z]:[\\/]/.test(value);
+  const isUnc = value.startsWith('\\\\') || /^\/\/[^/]/.test(value);
+  if (isWinDrive || isUnc) {
+    const slashes = value.replace(/\\+/g, '/');
+    const collapsed = isUnc ? `//${slashes.replace(/^\/+/, '').replace(/\/+/g, '/')}` : slashes.replace(/\/+/g, '/');
+    const stripped = collapsed.length > 2 && !/^[A-Za-z]:\/$/.test(collapsed) ? collapsed.replace(/\/+$/, '') : collapsed;
+    return stripped.toLowerCase();
+  }
+  const collapsed = value.replace(/\/+/g, '/');
+  return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : collapsed;
 }
 
-interface PendingAccessTouch {
-  key: string;
-  scope: string;
-  threadKey: string;
-  lastAccessedAt: number;
-  token: EpochToken;
+const cloneModelPref = (pref: CachedComposerModelPref): CachedComposerModelPref => ({
+  itemId: pref.itemId,
+  harness: pref.harness,
+  effort: pref.effort,
+  speed: pref.speed,
+});
+const normalizeModelPref = (value: CachedComposerModelPref): CachedComposerModelPref | null =>
+  isRecord(value) ? cloneModelPref(value) : null;
+
+function setOwnDataProperty<T>(target: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
-export function makeCacheScope(
-  region: string | null | undefined,
-  userId: string | null | undefined,
-): string | null {
-  const r = typeof region === 'string' ? region.trim() : '';
-  const u = typeof userId === 'string' ? userId.trim() : '';
-  if (!r || !u) return null;
-  return `${r}:${u}`;
+function cloneDirMap<T>(
+  map: Record<string, T> | undefined,
+  normalize: (value: T) => T | null,
+): Record<string, T> | undefined {
+  if (!isRecord(map)) return undefined;
+  const out: Record<string, T> = {};
+  let hasEntry = false;
+  for (const [key, raw] of Object.entries(map)) {
+    const normalized = normalize(raw);
+    if (normalized !== null) {
+      setOwnDataProperty(out, key, normalized);
+      hasEntry = true;
+    }
+  }
+  return hasEntry ? out : undefined;
 }
 
-export function resolveAuthCacheScope(
+function upsertDirMap<T>(prev: Record<string, T> | undefined, workingDir: string, value: T): Record<string, T> {
+  const dirKey = normalizeWorkingDirPrefKey(workingDir);
+  const next: Record<string, T> = {};
+  for (const [key, entry] of Object.entries(prev ?? {})) {
+    if (key !== dirKey) setOwnDataProperty(next, key, entry);
+  }
+  setOwnDataProperty(next, dirKey, value);
+  const keys = Object.keys(next);
+  for (let i = 0; i < keys.length - MAX_SAVED_DIR_MODELS; i += 1) delete next[keys[i]!];
+  return next;
+}
+
+function lookupDirMap<T>(
+  map: Record<string, T> | undefined,
+  workingDir: string | null | undefined,
+  normalize: (value: T) => T | null,
+): T | null {
+  if (!isRecord(map)) return null;
+  const dirKey = normalizeWorkingDirPrefKey(workingDir);
+  if (hasOwn.call(map, dirKey)) return normalize(map[dirKey]!);
+  const rawTrimmed = trimNonEmpty(workingDir);
+  return rawTrimmed && rawTrimmed !== dirKey && hasOwn.call(map, rawTrimmed) ? normalize(map[rawTrimmed]!) : null;
+}
+
+export function cloneExecutorComposerPrefs(prefs: CachedExecutorComposerPrefs): CachedExecutorComposerPrefs {
+  const lastModelByDir = cloneDirMap(prefs.lastModelByDir, normalizeModelPref);
+  const lastPermissionMode = trimNonEmpty(prefs.lastPermissionMode);
+  const lastPermissionModeByDir = cloneDirMap(prefs.lastPermissionModeByDir, trimNonEmpty);
+  return {
+    updatedAt: prefs.updatedAt,
+    ...(prefs.lastModel ? { lastModel: cloneModelPref(prefs.lastModel) } : {}),
+    ...(lastModelByDir ? { lastModelByDir } : {}),
+    ...(lastPermissionMode ? { lastPermissionMode } : {}),
+    ...(lastPermissionModeByDir ? { lastPermissionModeByDir } : {}),
+    ...(prefs.lastWorkingDir !== undefined ? { lastWorkingDir: prefs.lastWorkingDir } : {}),
+  };
+}
+
+export function mergeExecutorComposerPrefs(
+  prev: CachedExecutorComposerPrefs | undefined,
+  patch: ExecutorComposerPrefsPatch,
+  now: number,
+): CachedExecutorComposerPrefs {
+  const next: CachedExecutorComposerPrefs = prev ? cloneExecutorComposerPrefs(prev) : { updatedAt: now };
+  next.updatedAt = now;
+  if (patch.lastModel !== undefined) next.lastModel = cloneModelPref(patch.lastModel);
+  if (patch.lastModelForDir !== undefined) {
+    next.lastModelByDir = upsertDirMap(
+      next.lastModelByDir,
+      patch.lastModelForDir.workingDir,
+      cloneModelPref(patch.lastModelForDir.model),
+    );
+  }
+  const permissionMode = trimNonEmpty(patch.lastPermissionMode);
+  if (permissionMode) next.lastPermissionMode = permissionMode;
+  const dirPermissionMode = trimNonEmpty(patch.lastPermissionModeForDir?.permissionMode);
+  if (patch.lastPermissionModeForDir !== undefined && dirPermissionMode) {
+    next.lastPermissionModeByDir = upsertDirMap(
+      next.lastPermissionModeByDir,
+      patch.lastPermissionModeForDir.workingDir,
+      dirPermissionMode,
+    );
+  }
+  if (patch.lastWorkingDir !== undefined) next.lastWorkingDir = patch.lastWorkingDir.trim();
+  return next;
+}
+
+export const getSavedPermissionModeForDir = (
+  prefs: CachedExecutorComposerPrefs | null | undefined,
+  workingDir: string | null | undefined,
+): string | null => lookupDirMap(prefs?.lastPermissionModeByDir, workingDir, trimNonEmpty);
+
+export const getSavedModelForDir = (
+  prefs: CachedExecutorComposerPrefs | null | undefined,
+  workingDir: string | null | undefined,
+): CachedComposerModelPref | null => lookupDirMap(prefs?.lastModelByDir, workingDir, normalizeModelPref);
+
+export function makeCacheScope(region: string | null | undefined, userId: string | null | undefined): string | null {
+  const r = trimNonEmpty(region);
+  const u = trimNonEmpty(userId);
+  return r && u ? `${r}:${u}` : null;
+}
+
+export const resolveAuthCacheScope = (
   auth: Pick<AuthState, 'authenticated' | 'region' | 'user'> | null | undefined,
-): string | null {
-  if (!auth?.authenticated) return null;
-  return makeCacheScope(auth.region, auth.user?.id);
-}
+): string | null => (auth?.authenticated ? makeCacheScope(auth.region, auth.user?.id) : null);
 
-/**
- * Normalizes and bounds a thread's cached message list to the most recent `maxMessages`
- * entries in oldest-first chronological order, and clears ephemeral live control state
- * (`inTurn`, `pendingInteractions`) so stale approvals or running pulses are never
- * resurrected from cached transcripts.
- */
 export function boundThreadMessagesResponse(
   data: ThreadMessagesResponse,
   maxMessages = DEFAULT_MAX_MESSAGES_PER_THREAD,
@@ -492,41 +379,81 @@ export function boundThreadMessagesResponse(
   const limit = Math.max(1, maxMessages);
   const unwrapped = unwrapMessages(data.messages);
   const truncated = unwrapped.length > limit;
-  const bounded = truncated ? unwrapped.slice(unwrapped.length - limit) : unwrapped;
-  const hasMoreOlder =
-    data.hasMoreOlder === true || truncated
-      ? true
-      : data.hasMoreOlder === false
-        ? false
-        : undefined;
+  const messages = truncated ? unwrapped.slice(unwrapped.length - limit) : unwrapped;
+  const hasMoreOlder = data.hasMoreOlder === true || truncated ? true : data.hasMoreOlder;
   return {
     ...data,
-    messages: bounded,
+    messages,
     ...(hasMoreOlder !== undefined ? { hasMoreOlder } : {}),
     pendingInteractions: [],
     inTurn: false,
   };
 }
 
-function makeScopedKey(scope: string, suffix: string): string {
-  return `${scope}::${suffix}`;
+function mergeRunnerMeta(prev: RunnerMetaResponse | undefined, patch: RunnerMetaCachePatch): RunnerMetaResponse | undefined {
+  if (patch.meta === undefined) return prev;
+  const { projectAliases: _, ...next } = patch.meta;
+  if (!prev) return next;
+  const target = next as unknown as Record<string, unknown>;
+  for (const [flag, fields, requiredKey] of RUNNER_META_PRESERVE_GROUPS) {
+    if (!patch[flag] || (requiredKey && prev[requiredKey] === undefined)) continue;
+    for (const field of fields) {
+      if (prev[field] !== undefined || field === 'favoritesLoaded') target[field] = prev[field];
+    }
+  }
+  return next;
 }
 
-function makeHistoryPageKey(scope: string, threadKey: string, anchorId: string): string {
-  return `${scope}::${threadKey}::${anchorId}`;
+function prependUniqueMessages(
+  older: readonly RawMessage[],
+  acc: RawMessage[],
+  seenIds: Set<string>,
+  seenClientIds: Set<string>,
+): RawMessage[] {
+  const prefix: RawMessage[] = [];
+  for (const msg of older) {
+    if ((msg.id && seenIds.has(msg.id)) || (msg.clientId && seenClientIds.has(msg.clientId))) continue;
+    if (msg.id) seenIds.add(msg.id);
+    if (msg.clientId) seenClientIds.add(msg.clientId);
+    prefix.push(msg);
+  }
+  return prefix.length > 0 ? [...prefix, ...acc] : acc;
 }
 
-function sanitizeThreadsResponse(data: ThreadsResponse): ThreadsResponse {
+function buildHistoryPageEntry(
+  scope: string,
+  threadKey: string,
+  anchorId: string,
+  page: { messages: readonly RawMessage[]; reachedStart: boolean; clearedAt: number | null },
+  savedAt: number,
+): CachedThreadHistoryPageEntry {
+  const scopeThread = scopedKey(scope, threadKey);
+  const messages = unwrapMessages(page.messages);
+  let newestTs = -Number.MAX_SAFE_INTEGER;
+  const scopedMsgIds = new Set<string>();
+  for (const msg of messages) {
+    const ts = parseMessageTimestamp(msg.createdAt);
+    if (ts !== null && ts > newestTs) newestTs = ts;
+    const id = trimNonEmpty(msg.id);
+    if (id) scopedMsgIds.add(scopedKey(scopeThread, id));
+  }
   return {
-    ...data,
-    errors: [],
-    unhealthyRunners: [],
+    key: scopedKey(scope, threadKey, anchorId),
+    scope,
+    threadKey,
+    scopeThread,
+    anchorId,
+    messages,
+    scopedMsgIds: [...scopedMsgIds],
+    newestTs,
+    reachedStart: page.reachedStart,
+    clearedAt: page.clearedAt,
+    savedAt,
   };
 }
 
 function resolveDefaultIdbFactory(): IDBFactory | null {
   try {
-    if (typeof globalThis === 'undefined') return null;
     const factory = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
     return factory && typeof factory.open === 'function' ? factory : null;
   } catch {
@@ -534,11 +461,9 @@ function resolveDefaultIdbFactory(): IDBFactory | null {
   }
 }
 
-function requestToPromise<T>(req: IDBRequest<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('IndexedDB request failed'));
-  });
+function onRequest<T>(req: IDBRequest<T>, onOk: (result: T) => void, onErr?: () => void): void {
+  req.onsuccess = () => onOk(req.result);
+  if (onErr) req.onerror = onErr;
 }
 
 function waitForTransaction(tx: IDBTransaction): Promise<void> {
@@ -549,25 +474,133 @@ function waitForTransaction(tx: IDBTransaction): Promise<void> {
   });
 }
 
-function ensureStoreWithScopeIndex(
-  db: IDBDatabase,
-  tx: IDBTransaction | null,
-  storeName: string,
-): IDBObjectStore | null {
-  let store: IDBObjectStore | null = null;
-  if (!db.objectStoreNames.contains(storeName)) {
-    store = db.createObjectStore(storeName, { keyPath: 'key' });
-  } else if (tx) {
-    store = tx.objectStore(storeName);
-  }
-  if (store && !store.indexNames.contains(INDEX_BY_SCOPE)) {
-    store.createIndex(INDEX_BY_SCOPE, 'scope', { unique: false });
-  }
-  return store;
+function prefixRange(prefix: string): IDBKeyRange | undefined {
+  return typeof IDBKeyRange !== 'undefined' && typeof IDBKeyRange.bound === 'function'
+    ? IDBKeyRange.bound([prefix, -Infinity], [prefix, Infinity])
+    : undefined;
 }
 
-function bumpPersistedGeneration(storageKey: string, key: string): number {
-  return bumpInvalidationGeneration(key, storageKey);
+function deleteByIndex(store: IDBObjectStore, indexName: string, key: IDBValidKey, guard?: () => boolean): void {
+  onRequest(store.index(indexName).getAllKeys(key), (keys) => {
+    if (guard && !guard()) return;
+    for (const primaryKey of keys) store.delete(primaryKey);
+  });
+}
+
+function walkPrefixKeyCursor(
+  index: IDBIndex,
+  prefix: string,
+  visit: (primaryKey: IDBValidKey, next: () => void) => void,
+  onDone?: () => void,
+): void {
+  const range = prefixRange(prefix);
+  onRequest(index.openKeyCursor(range, 'next'), (cursor) => {
+    if (!cursor) return onDone?.();
+    const tuple = cursor.key;
+    if (!Array.isArray(tuple) || tuple[0] !== prefix) {
+      if (!range) cursor.continue();
+      else onDone?.();
+      return;
+    }
+    visit(cursor.primaryKey, () => cursor.continue());
+  });
+}
+
+function syncAccessRow(
+  msgStore: IDBObjectStore,
+  accessStore: IDBObjectStore,
+  row: ThreadAccessEntry,
+  guard?: () => boolean,
+  onResult?: (exists: boolean) => void,
+): void {
+  onRequest(msgStore.getKey(row.key), (found) => {
+    if (guard && !guard()) return;
+    const exists = found !== undefined;
+    if (exists) {
+      const { key, scope, threadKey, lastAccessedAt } = row;
+      accessStore.put({ key, scope, threadKey, lastAccessedAt } satisfies ThreadAccessEntry);
+    } else {
+      accessStore.delete(row.key);
+    }
+    onResult?.(exists);
+  });
+}
+
+function upgradeSchema(db: IDBDatabase, tx: IDBTransaction | null): void {
+  for (const [storeName, extraIndexes = []] of STORE_SCHEMAS) {
+    const store = db.objectStoreNames.contains(storeName)
+      ? (tx?.objectStore(storeName) ?? null)
+      : db.createObjectStore(storeName, { keyPath: 'key' });
+    if (!store) continue;
+    for (const [name, keyPath, multiEntry] of [[INDEX.byScope, 'scope'] as const, ...extraIndexes]) {
+      if (!store.indexNames.contains(name)) {
+        store.createIndex(name, keyPath, { unique: false, ...(multiEntry ? { multiEntry: true } : {}) });
+      }
+    }
+  }
+}
+
+class KeyedDebouncedWriter<T extends PendingWriteBase> {
+  private readonly entries = new Map<string, { item: T; timer: ReturnType<typeof setTimeout> }>();
+
+  constructor(
+    private readonly isCurrent: (scope: string, token: EpochToken) => boolean,
+    private readonly commit: (item: T) => Promise<boolean>,
+  ) {}
+
+  peek(key: string): T | null {
+    const slot = this.entries.get(key);
+    if (!slot) return null;
+    if (this.isCurrent(slot.item.scope, slot.item.token)) return slot.item;
+    this.cancel(key);
+    return null;
+  }
+
+  schedule(key: string, item: T, delayMs: number): void {
+    this.cancel(key);
+    const slot = {
+      item,
+      timer: setTimeout(() => {
+        if (this.entries.get(key) !== slot) return;
+        this.entries.delete(key);
+        void this.dispatch(item);
+      }, Math.max(0, delayMs)),
+    };
+    this.entries.set(key, slot);
+  }
+
+  cancel(key: string): void {
+    const slot = this.entries.get(key);
+    if (!slot) return;
+    clearTimeout(slot.timer);
+    this.entries.delete(key);
+    slot.item.onCommitted?.(false);
+  }
+
+  cancelScope(scope?: string): void {
+    for (const [key, slot] of [...this.entries]) {
+      if (!scope || slot.item.scope === scope) this.cancel(key);
+    }
+  }
+
+  flush(scope?: string): Promise<void>[] {
+    const tasks: Promise<void>[] = [];
+    for (const [key, slot] of [...this.entries]) {
+      if (scope && slot.item.scope !== scope) continue;
+      clearTimeout(slot.timer);
+      this.entries.delete(key);
+      tasks.push(this.dispatch(slot.item));
+    }
+    return tasks;
+  }
+
+  private dispatch(item: T): Promise<void> {
+    if (!this.isCurrent(item.scope, item.token)) {
+      item.onCommitted?.(false);
+      return Promise.resolve();
+    }
+    return this.commit(item).then((ok) => item.onCommitted?.(ok));
+  }
 }
 
 export class NaraLocalCache {
@@ -581,7 +614,8 @@ export class NaraLocalCache {
   private readonly syncChannelName: string;
   private readonly invalidationStorageKey: string;
 
-  private dbPromise: Promise<IDBDatabase | null> | null = null;
+  private readonly openFlight = new SingleFlight<'db', IDBDatabase | null>();
+  private openGeneration = 0;
   private dbInstance: IDBDatabase | null = null;
   private disabled = false;
 
@@ -589,47 +623,42 @@ export class NaraLocalCache {
   private readonly scopeEpochs = new Map<string, number>();
   private readonly observedPersistedGens = new Map<string, number>();
   private readonly seenInvalidationEventIds = new Set<string>();
-
-  private readonly pendingThreadWrites = new Map<string, PendingThreadWrite>();
-  private readonly pendingSnapshotWrites = new Map<string, PendingSnapshotWrite>();
+  private readonly invalidationListeners = new Set<(scope: string | null) => void>();
+  private readonly threadWriter: KeyedDebouncedWriter<PendingThreadWrite>;
+  private readonly snapshotWriter: KeyedDebouncedWriter<PendingSnapshotWrite>;
   private readonly pendingAccessTouches = new Map<string, PendingAccessTouch>();
   private accessTouchTimer: ReturnType<typeof setTimeout> | null = null;
-  private readonly invalidationListeners = new Set<(scope: string | null) => void>();
-
   private syncChannel: BroadcastChannel | null = null;
   private boundStorageHandler: ((ev: StorageEvent) => void) | null = null;
 
   constructor(opts: NaraLocalCacheOptions = {}) {
     this.dbName = opts.dbName ?? NARA_CACHE_DB_NAME;
     this.maxThreadMessages = Math.max(1, opts.maxThreadMessages ?? DEFAULT_MAX_THREAD_MESSAGES);
-    this.maxMessagesPerThread = Math.max(
-      1,
-      opts.maxMessagesPerThread ?? DEFAULT_MAX_MESSAGES_PER_THREAD,
-    );
-    this.maxHistoryPagesPerThread = Math.max(
-      1,
-      opts.maxHistoryPagesPerThread ?? DEFAULT_MAX_HISTORY_PAGES_PER_THREAD,
-    );
+    this.maxMessagesPerThread = Math.max(1, opts.maxMessagesPerThread ?? DEFAULT_MAX_MESSAGES_PER_THREAD);
+    this.maxHistoryPagesPerThread = Math.max(1, opts.maxHistoryPagesPerThread ?? DEFAULT_MAX_HISTORY_PAGES_PER_THREAD);
     this.writeDebounceMs = Math.max(0, opts.writeDebounceMs ?? DEFAULT_WRITE_DEBOUNCE_MS);
     this.nowFn = opts.nowFn ?? (() => Date.now());
     this.explicitFactory = opts.indexedDBFactory;
     this.syncChannelName = opts.syncChannelName ?? DEFAULT_SYNC_CHANNEL_NAME;
-    this.invalidationStorageKey =
-      opts.invalidationStorageKey ?? DEFAULT_INVALIDATION_STORAGE_KEY;
+    this.invalidationStorageKey = opts.invalidationStorageKey ?? DEFAULT_INVALIDATION_STORAGE_KEY;
 
-    const initialMap = readInvalidationMap(this.invalidationStorageKey);
-    for (const [k, v] of Object.entries(initialMap)) {
+    const isCurrent = (scope: string, token: EpochToken) => this.isEpochCurrent(scope, token);
+    this.threadWriter = new KeyedDebouncedWriter(isCurrent, (item) =>
+      this.writeThreadMessages(item.scope, item.threadKey, item.data, item.token, true),
+    );
+    this.snapshotWriter = new KeyedDebouncedWriter(isCurrent, (item) =>
+      this.putThreadsSnapshot(item.scope, item.status, item.data, item.token),
+    );
+
+    for (const [k, v] of Object.entries(readInvalidationMap(this.invalidationStorageKey))) {
       this.observedPersistedGens.set(k, v);
     }
-
     this.attachCrossTabListeners();
   }
 
   onScopeInvalidated(listener: (scope: string | null) => void): () => void {
     this.invalidationListeners.add(listener);
-    return () => {
-      this.invalidationListeners.delete(listener);
-    };
+    return () => void this.invalidationListeners.delete(listener);
   }
 
   snapshotInvalidationState(): CacheInvalidationSnapshot {
@@ -641,442 +670,70 @@ export class NaraLocalCache {
   }
 
   wasScopeInvalidatedSince(scope: string, snapshot: CacheInvalidationSnapshot): boolean {
-    if (this.globalEpoch !== snapshot.globalEpoch) return true;
-    if ((this.scopeEpochs.get(scope) ?? 0) !== (snapshot.scopeEpochs.get(scope) ?? 0)) return true;
-    const latest = readInvalidationMap(this.invalidationStorageKey);
-    if ((latest[GLOBAL_INVALIDATION_KEY] ?? 0) !== (snapshot.persistedMap[GLOBAL_INVALIDATION_KEY] ?? 0)) {
-      return true;
-    }
-    return (latest[scope] ?? 0) !== (snapshot.persistedMap[scope] ?? 0);
+    return !this.isEpochCurrent(scope, {
+      globalEpoch: snapshot.globalEpoch,
+      scopeEpoch: snapshot.scopeEpochs.get(scope) ?? 0,
+      globalGen: ownGet(snapshot.persistedMap, GLOBAL_INVALIDATION_KEY) ?? 0,
+      scopeGen: ownGet(snapshot.persistedMap, scope) ?? 0,
+    });
   }
 
-  /**
-   * Updates `threadAccess` for an existing transcript and returns `true` if the
-   * transcript is still present in IndexedDB (or pending write), or `false` if it
-   * was evicted (e.g. by another tab), cleaning up any orphan `threadAccess` row.
-   */
-  async touchThreadAccess(scope: string, threadKey: string): Promise<boolean> {
-    if (!scope || !threadKey) return false;
-    const key = makeScopedKey(scope, threadKey);
-    const pending = this.pendingThreadWrites.get(key);
+  getPersistedInvalidationSignature(scope: string | null): string {
+    const gens = readInvalidationGenerations(scope, undefined, this.invalidationStorageKey);
+    const globalGen = Math.max(gens.globalGen, this.observedPersistedGens.get(GLOBAL_INVALIDATION_KEY) ?? 0);
+    const scopeGen = scope ? Math.max(gens.scopeGen, this.observedPersistedGens.get(scope) ?? 0) : 0;
+    return `${globalGen}:${scopeGen}`;
+  }
+
+  touchThreadAccess(scope: string, threadKey: string): Promise<boolean> {
+    if (!scope || !threadKey) return Promise.resolve(false);
+    const key = scopedKey(scope, threadKey);
+    const pending = this.threadWriter.peek(key);
     if (pending) {
-      if (!this.isEpochCurrent(scope, pending.token)) {
-        if (pending.timer !== null) clearTimeout(pending.timer);
-        this.pendingThreadWrites.delete(key);
-        pending.onCommitted?.(false);
-      } else {
-        pending.lastAccessedAt = this.nowFn();
-        return true;
-      }
+      pending.lastAccessedAt = this.nowFn();
+      return Promise.resolve(true);
     }
-
-    const token = this.captureEpoch(scope);
-    if (!this.isEpochCurrent(scope, token)) return false;
-
-    // Clear any older deferred access touch for this key so a later flush cannot
-    // overwrite this fresher timestamp backwards.
+    const guard = this.epochGuard(scope);
     this.pendingAccessTouches.delete(key);
-
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return false;
-
-    let exists = false;
-    try {
-      const tx = db.transaction([STORE_THREAD_MESSAGES, STORE_THREAD_ACCESS], 'readwrite');
-      if (!this.isEpochCurrent(scope, token)) return false;
-      const msgStore = tx.objectStore(STORE_THREAD_MESSAGES);
-      const accessStore = tx.objectStore(STORE_THREAD_ACCESS);
-      const keyReq = msgStore.getKey(key);
-      keyReq.onsuccess = () => {
-        if (!this.isEpochCurrent(scope, token)) return;
-        if (keyReq.result !== undefined) {
-          exists = true;
-          accessStore.put({
-            key,
-            scope,
-            threadKey,
-            lastAccessedAt: this.nowFn(),
-          } satisfies ThreadAccessEntry);
-        } else {
-          exists = false;
-          accessStore.delete(key);
-        }
-      };
-      await waitForTransaction(tx);
-      return exists;
-    } catch {
-      return false;
-    }
-  }
-
-  private emitInvalidation(scope: string | null): void {
-    for (const listener of [...this.invalidationListeners]) {
-      try {
-        listener(scope);
-      } catch {
-        // isolate listener errors
-      }
-    }
-  }
-
-  private recordSeenEventId(eventId: string): boolean {
-    if (this.seenInvalidationEventIds.has(eventId)) return false;
-    this.seenInvalidationEventIds.add(eventId);
-    while (this.seenInvalidationEventIds.size > MAX_SEEN_EVENT_IDS) {
-      const oldest = this.seenInvalidationEventIds.values().next().value;
-      if (!oldest) break;
-      this.seenInvalidationEventIds.delete(oldest);
-    }
-    return true;
-  }
-
-  private handleExternalInvalidation(
-    scope: string | null,
-    generation: number,
-    eventId?: string,
-  ): void {
-    const genKey = scope ?? GLOBAL_INVALIDATION_KEY;
-    const prev = this.observedPersistedGens.get(genKey) ?? 0;
-
-    if (eventId) {
-      // Unique broadcast eventId works even when `localStorage.setItem` failed (`generation === 0`).
-      if (!this.recordSeenEventId(eventId)) return;
-      if (generation > prev) {
-        this.observedPersistedGens.set(genKey, generation);
-      }
-    } else {
-      if (generation <= prev) return;
-      this.observedPersistedGens.set(genKey, generation);
-    }
-
-    if (scope === null) {
-      this.globalEpoch += 1;
-      this.cancelPendingForScope();
-    } else {
-      this.scopeEpochs.set(scope, (this.scopeEpochs.get(scope) ?? 0) + 1);
-      this.cancelPendingForScope(scope);
-    }
-    this.emitInvalidation(scope);
-  }
-
-  private attachCrossTabListeners(): void {
-    this.syncChannel = openBroadcastChannel<CacheSyncMessage>(this.syncChannelName, (msg) => {
-      if (!msg || typeof msg !== 'object') return;
-      const eventId = typeof msg.eventId === 'string' && msg.eventId ? msg.eventId : undefined;
-      if (msg.type === 'clear-scope' && typeof msg.scope === 'string') {
-        this.handleExternalInvalidation(msg.scope, Number(msg.generation) || 0, eventId);
-      } else if (msg.type === 'clear-all') {
-        this.handleExternalInvalidation(null, Number(msg.generation) || 0, eventId);
-      }
+    return this.runWrite(ACCESS_STORES, guard, (tx) => {
+      let exists = false;
+      syncAccessRow(
+        tx.objectStore(STORE.threadMessages),
+        tx.objectStore(STORE.threadAccess),
+        { key, scope, threadKey, lastAccessedAt: this.nowFn() },
+        guard,
+        (found) => { exists = found; },
+      );
+      return () => exists;
     });
-
-    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      this.boundStorageHandler = (ev: StorageEvent) => {
-        if (ev.key !== this.invalidationStorageKey) return;
-        const latest = readInvalidationMap(this.invalidationStorageKey);
-        const globalGen = latest[GLOBAL_INVALIDATION_KEY] ?? 0;
-        if (globalGen > (this.observedPersistedGens.get(GLOBAL_INVALIDATION_KEY) ?? 0)) {
-          this.handleExternalInvalidation(null, globalGen);
-        }
-        for (const [k, gen] of Object.entries(latest)) {
-          if (k === GLOBAL_INVALIDATION_KEY) continue;
-          if (gen > (this.observedPersistedGens.get(k) ?? 0)) {
-            this.handleExternalInvalidation(k, gen);
-          }
-        }
-      };
-      window.addEventListener('storage', this.boundStorageHandler);
-    }
   }
 
-  private broadcastInvalidation(msg: CacheSyncMessage): void {
-    try {
-      this.syncChannel?.postMessage(msg);
-    } catch {
-      // ignore broadcast failures
-    }
+  getThreadsSnapshot(scope: string, status: ThreadsSnapshotStatus = 'active'): Promise<CachedThreadsSnapshotEntry | null> {
+    if (!scope) return Promise.resolve(null);
+    const key = scopedKey(scope, status);
+    const pending = this.snapshotWriter.peek(key);
+    if (pending) return Promise.resolve({ key, scope, status, data: pending.data, savedAt: pending.savedAt });
+    return this.readOne(STORE.threadsSnapshot, scope, key);
   }
 
-  private captureEpoch(scope: string): EpochToken {
-    const map = readInvalidationMap(this.invalidationStorageKey);
-    return {
-      globalEpoch: this.globalEpoch,
-      scopeEpoch: this.scopeEpochs.get(scope) ?? 0,
-      persistedGlobalGen: map[GLOBAL_INVALIDATION_KEY] ?? 0,
-      persistedScopeGen: map[scope] ?? 0,
-    };
-  }
-
-  private isEpochCurrent(scope: string, token: EpochToken): boolean {
-    if (
-      this.globalEpoch !== token.globalEpoch ||
-      (this.scopeEpochs.get(scope) ?? 0) !== token.scopeEpoch
-    ) {
-      return false;
-    }
-    const map = readInvalidationMap(this.invalidationStorageKey);
-    return (
-      (map[GLOBAL_INVALIDATION_KEY] ?? 0) === token.persistedGlobalGen &&
-      (map[scope] ?? 0) === token.persistedScopeGen
-    );
-  }
-
-  private getFactory(): IDBFactory | null {
-    if (this.disabled) return null;
-    if (this.explicitFactory !== undefined) return this.explicitFactory;
-    return resolveDefaultIdbFactory();
-  }
-
-  private async openDb(): Promise<IDBDatabase | null> {
-    if (this.disabled) return null;
-    if (this.dbInstance) return this.dbInstance;
-    if (this.dbPromise) return this.dbPromise;
-
-    const factory = this.getFactory();
-    if (!factory) {
-      return null;
-    }
-
-    const promise = new Promise<IDBDatabase | null>((resolve) => {
-      let req: IDBOpenDBRequest;
-      try {
-        req = factory.open(this.dbName, NARA_CACHE_DB_VERSION);
-      } catch {
-        this.disabled = true;
-        resolve(null);
-        return;
-      }
-
-      req.onupgradeneeded = () => {
-        try {
-          const db = req.result;
-          const upgradeTx = req.transaction ?? null;
-          ensureStoreWithScopeIndex(db, upgradeTx, STORE_THREADS_SNAPSHOT);
-          ensureStoreWithScopeIndex(db, upgradeTx, STORE_RUNNER_META);
-          const msgStore = ensureStoreWithScopeIndex(db, upgradeTx, STORE_THREAD_MESSAGES);
-          if (msgStore && !msgStore.indexNames.contains(INDEX_BY_SCOPE_ACCESS)) {
-            msgStore.createIndex(INDEX_BY_SCOPE_ACCESS, ['scope', 'lastAccessedAt'], {
-              unique: false,
-            });
-          }
-          const accessStore = ensureStoreWithScopeIndex(db, upgradeTx, STORE_THREAD_ACCESS);
-          if (accessStore && !accessStore.indexNames.contains(INDEX_BY_SCOPE_ACCESS)) {
-            accessStore.createIndex(INDEX_BY_SCOPE_ACCESS, ['scope', 'lastAccessedAt'], {
-              unique: false,
-            });
-          }
-          const historyStore = ensureStoreWithScopeIndex(db, upgradeTx, STORE_THREAD_HISTORY);
-          if (historyStore && !historyStore.indexNames.contains(INDEX_BY_SCOPE_THREAD)) {
-            historyStore.createIndex(INDEX_BY_SCOPE_THREAD, 'scopeThread', {
-              unique: false,
-            });
-          }
-          if (historyStore && !historyStore.indexNames.contains(INDEX_BY_SCOPED_MSG)) {
-            historyStore.createIndex(INDEX_BY_SCOPED_MSG, 'scopedMsgIds', {
-              unique: false,
-              multiEntry: true,
-            });
-          }
-          if (historyStore && !historyStore.indexNames.contains(INDEX_BY_THREAD_NEWEST)) {
-            historyStore.createIndex(INDEX_BY_THREAD_NEWEST, ['scopeThread', 'newestTs'], {
-              unique: false,
-            });
-          }
-          ensureStoreWithScopeIndex(db, upgradeTx, STORE_USER_PREFS);
-        } catch {
-          // handled by onerror / abort
-        }
-      };
-
-      req.onsuccess = () => {
-        const db = req.result;
-        this.dbInstance = db;
-        db.onversionchange = () => {
-          try {
-            db.close();
-          } catch {
-            // ignore close errors
-          }
-          if (this.dbInstance === db) {
-            this.dbInstance = null;
-            this.dbPromise = null;
-          }
-        };
-        db.onclose = () => {
-          if (this.dbInstance === db) {
-            this.dbInstance = null;
-            this.dbPromise = null;
-          }
-        };
-        resolve(db);
-      };
-
-      req.onerror = () => {
-        const errName = req.error?.name ?? '';
-        if (errName === 'SecurityError' || errName === 'InvalidStateError') {
-          this.disabled = true;
-        }
-        this.dbPromise = null;
-        resolve(null);
-      };
-
-      req.onblocked = () => {
-        this.dbPromise = null;
-        resolve(null);
-      };
-    });
-
-    this.dbPromise = promise;
-    return promise;
-  }
-
-  private scheduleAccessTouch(
-    scope: string,
-    threadKey: string,
-    lastAccessedAt: number,
-    token: EpochToken,
-  ): void {
-    const key = makeScopedKey(scope, threadKey);
-    const existing = this.pendingAccessTouches.get(key);
-    const effectiveTs = existing ? Math.max(existing.lastAccessedAt, lastAccessedAt) : lastAccessedAt;
-    this.pendingAccessTouches.set(key, {
-      key,
-      scope,
-      threadKey,
-      lastAccessedAt: effectiveTs,
-      token,
-    });
-    if (this.accessTouchTimer === null) {
-      this.accessTouchTimer = setTimeout(() => {
-        this.accessTouchTimer = null;
-        void this.flushAccessTouches();
-      }, 0);
-    }
-  }
-
-  private async flushAccessTouches(scopeFilter?: string): Promise<void> {
-    if (this.accessTouchTimer !== null && !scopeFilter) {
-      clearTimeout(this.accessTouchTimer);
-      this.accessTouchTimer = null;
-    }
-    const batch: PendingAccessTouch[] = [];
-    for (const [key, touch] of [...this.pendingAccessTouches.entries()]) {
-      if (scopeFilter && touch.scope !== scopeFilter) continue;
-      this.pendingAccessTouches.delete(key);
-      if (this.isEpochCurrent(touch.scope, touch.token)) {
-        batch.push(touch);
-      }
-    }
-    if (batch.length === 0) return;
-
-    const db = await this.openDb();
-    if (!db) return;
-
-    try {
-      const tx = db.transaction([STORE_THREAD_MESSAGES, STORE_THREAD_ACCESS], 'readwrite');
-      const msgStore = tx.objectStore(STORE_THREAD_MESSAGES);
-      const accessStore = tx.objectStore(STORE_THREAD_ACCESS);
-      let checkedAny = false;
-      for (const touch of batch) {
-        if (!this.isEpochCurrent(touch.scope, touch.token)) continue;
-        checkedAny = true;
-        const keyReq = msgStore.getKey(touch.key);
-        keyReq.onsuccess = () => {
-          if (!this.isEpochCurrent(touch.scope, touch.token)) return;
-          if (keyReq.result !== undefined) {
-            const row: ThreadAccessEntry = {
-              key: touch.key,
-              scope: touch.scope,
-              threadKey: touch.threadKey,
-              lastAccessedAt: touch.lastAccessedAt,
-            };
-            accessStore.put(row);
-          } else {
-            accessStore.delete(touch.key);
-          }
-        };
-      }
-      if (checkedAny) {
-        await waitForTransaction(tx);
-      }
-    } catch {
-      // ignore access-touch write errors
-    }
-  }
-
-  async getThreadsSnapshot(
-    scope: string,
-    status: ThreadsSnapshotStatus = 'active',
-  ): Promise<CachedThreadsSnapshotEntry | null> {
-    if (!scope) return null;
-    const key = makeScopedKey(scope, status);
-    const pending = this.pendingSnapshotWrites.get(key);
-    if (pending) {
-      if (!this.isEpochCurrent(scope, pending.token)) {
-        if (pending.timer !== null) clearTimeout(pending.timer);
-        this.pendingSnapshotWrites.delete(key);
-      } else {
-        return {
-          key,
-          scope,
-          status,
-          data: sanitizeThreadsResponse(pending.data),
-          savedAt: pending.savedAt,
-        };
-      }
-    }
-
-    const db = await this.openDb();
-    if (!db) return null;
-    try {
-      const tx = db.transaction(STORE_THREADS_SNAPSHOT, 'readonly');
-      const store = tx.objectStore(STORE_THREADS_SNAPSHOT);
-      const entry = await requestToPromise<CachedThreadsSnapshotEntry | undefined>(store.get(key));
-      if (!entry || entry.scope !== scope) return null;
-      return entry;
-    } catch {
-      return null;
-    }
-  }
-
-  async putThreadsSnapshot(
+  putThreadsSnapshot(
     scope: string,
     status: ThreadsSnapshotStatus,
     data: ThreadsResponse,
     existingToken?: EpochToken,
   ): Promise<boolean> {
-    if (!scope) return false;
-    const key = makeScopedKey(scope, status);
-    const pending = this.pendingSnapshotWrites.get(key);
-    if (pending) {
-      if (pending.timer !== null) clearTimeout(pending.timer);
-      this.pendingSnapshotWrites.delete(key);
-    }
-
-    const token = existingToken ?? this.captureEpoch(scope);
-    if (!this.isEpochCurrent(scope, token)) return false;
-
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return false;
-
-    const entry: CachedThreadsSnapshotEntry = {
-      key,
-      scope,
-      status,
-      data: sanitizeThreadsResponse(data),
-      savedAt: this.nowFn(),
-    };
-
-    try {
-      const tx = db.transaction(STORE_THREADS_SNAPSHOT, 'readwrite');
-      if (!this.isEpochCurrent(scope, token)) return false;
-      tx.objectStore(STORE_THREADS_SNAPSHOT).put(entry);
-      await waitForTransaction(tx);
-      return true;
-    } catch {
-      // silently degrade on quota/storage failure
-      return false;
-    }
+    if (!scope) return Promise.resolve(false);
+    const key = scopedKey(scope, status);
+    this.snapshotWriter.cancel(key);
+    return this.runWrite(STORE.threadsSnapshot, this.epochGuard(scope, existingToken), (tx) => {
+      tx.objectStore(STORE.threadsSnapshot).put({
+        key,
+        scope,
+        status,
+        data: sanitizeThreadsResponse(data),
+        savedAt: this.nowFn(),
+      } satisfies CachedThreadsSnapshotEntry);
+    });
   }
 
   scheduleThreadsSnapshotWrite(
@@ -1087,181 +744,48 @@ export class NaraLocalCache {
     onCommitted?: (committed: boolean) => void,
   ): void {
     if (!scope) return;
-    const key = makeScopedKey(scope, status);
-    const existing = this.pendingSnapshotWrites.get(key);
-    if (existing?.timer !== null && existing?.timer !== undefined) {
-      clearTimeout(existing.timer);
-    }
-    const now = this.nowFn();
-    const record: PendingSnapshotWrite = {
-      scope,
-      status,
-      data: sanitizeThreadsResponse(data),
-      savedAt: now,
-      token: this.captureEpoch(scope),
-      onCommitted,
-      timer: null,
-    };
-    record.timer = setTimeout(() => {
-      const current = this.pendingSnapshotWrites.get(key);
-      if (current !== record) return;
-      this.pendingSnapshotWrites.delete(key);
-      void this.putThreadsSnapshot(record.scope, record.status, record.data, record.token).then(
-        (ok) => record.onCommitted?.(ok),
-      );
-    }, Math.max(0, delayMs));
-    this.pendingSnapshotWrites.set(key, record);
+    this.snapshotWriter.schedule(
+      scopedKey(scope, status),
+      { scope, status, data: sanitizeThreadsResponse(data), savedAt: this.nowFn(), token: this.captureEpoch(scope), onCommitted },
+      delayMs,
+    );
   }
 
-  async getRunnerMeta(scope: string, deviceId: string): Promise<CachedRunnerMetaEntry | null> {
-    if (!scope || !deviceId) return null;
-    const db = await this.openDb();
-    if (!db) return null;
-    const key = makeScopedKey(scope, deviceId);
-    try {
-      const tx = db.transaction(STORE_RUNNER_META, 'readonly');
-      const entry = await requestToPromise<CachedRunnerMetaEntry | undefined>(
-        tx.objectStore(STORE_RUNNER_META).get(key),
-      );
-      if (!entry || entry.scope !== scope) return null;
-      return entry;
-    } catch {
-      return null;
-    }
+  getRunnerMeta(scope: string, deviceId: string): Promise<CachedRunnerMetaEntry | null> {
+    return scope && deviceId ? this.readOne(STORE.runnerMeta, scope, scopedKey(scope, deviceId)) : Promise.resolve(null);
   }
 
-  async getAllRunnerMeta(scope: string): Promise<CachedRunnerMetaEntry[]> {
-    if (!scope) return [];
-    const db = await this.openDb();
-    if (!db) return [];
-    try {
-      const tx = db.transaction(STORE_RUNNER_META, 'readonly');
-      const index = tx.objectStore(STORE_RUNNER_META).index(INDEX_BY_SCOPE);
-      const entries = await requestToPromise<CachedRunnerMetaEntry[]>(index.getAll(scope));
-      return Array.isArray(entries) ? entries.filter((e) => e && e.scope === scope) : [];
-    } catch {
-      return [];
-    }
+  getAllRunnerMeta(scope: string): Promise<CachedRunnerMetaEntry[]> {
+    return this.readAll(STORE.runnerMeta, scope);
   }
 
-  /** Forgets the cached metadata (aliases, workdirs, buddies) of a device deleted from the account. */
-  async deleteRunnerMeta(scope: string, deviceId: string): Promise<boolean> {
-    if (!scope || !deviceId) return false;
-    const token = this.captureEpoch(scope);
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return false;
-    try {
-      const tx = db.transaction(STORE_RUNNER_META, 'readwrite');
-      tx.objectStore(STORE_RUNNER_META).delete(makeScopedKey(scope, deviceId));
-      await waitForTransaction(tx);
-      return true;
-    } catch {
-      return false;
-    }
+  deleteRunnerMeta(scope: string, deviceId: string): Promise<boolean> {
+    if (!scope || !deviceId) return Promise.resolve(false);
+    return this.runWrite(STORE.runnerMeta, this.epochGuard(scope), (tx) => {
+      tx.objectStore(STORE.runnerMeta).delete(scopedKey(scope, deviceId));
+    });
   }
 
-  async putRunnerMeta(
-    scope: string,
-    deviceId: string,
-    patch: RunnerMetaCachePatch,
-  ): Promise<boolean> {
-    if (!scope || !deviceId) return false;
-    const token = this.captureEpoch(scope);
-    if (!this.isEpochCurrent(scope, token)) return false;
-
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return false;
-
-    const key = makeScopedKey(scope, deviceId);
-    let wrote = false;
-    try {
-      const tx = db.transaction(STORE_RUNNER_META, 'readwrite');
-      const store = tx.objectStore(STORE_RUNNER_META);
-      const getReq = store.get(key) as IDBRequest<CachedRunnerMetaEntry | undefined>;
-      getReq.onsuccess = () => {
-        if (!this.isEpochCurrent(scope, token)) return;
-        const existing = getReq.result;
-        const existingValid = existing && existing.scope === scope ? existing : undefined;
-
-        let nextMeta: RunnerMetaResponse | undefined = existingValid?.meta;
-        if (patch.meta !== undefined) {
-          const { projectAliases: _stripAliases, ...incomingMeta } = patch.meta;
-          const keepAgents = patch.preserveMetaAgents && existingValid?.meta;
-          const keepProviders = patch.preserveMetaProviders && existingValid?.meta;
-          const keepFavorites = patch.preserveMetaFavorites && existingValid?.meta;
-          const keepPluginEngines = patch.preserveMetaPluginEngines && existingValid?.meta;
-          const keepRemoteCatalogs = patch.preserveMetaRemoteCatalogs && existingValid?.meta;
-          nextMeta = {
-            ...incomingMeta,
-            workdirs:
-              patch.preserveMetaWorkdirs && existingValid?.meta?.workdirs
-                ? existingValid.meta.workdirs
-                : incomingMeta.workdirs,
-            agents: keepAgents ? existingValid.meta!.agents : incomingMeta.agents,
-            providers: keepProviders
-              ? existingValid.meta!.providers
-              : incomingMeta.providers,
-            ...(keepProviders && existingValid.meta!.providerOrder !== undefined
-              ? { providerOrder: existingValid.meta!.providerOrder }
-              : {}),
-            ...(keepProviders && existingValid.meta!.modelVisibilityOverrides !== undefined
-              ? { modelVisibilityOverrides: existingValid.meta!.modelVisibilityOverrides }
-              : {}),
-            ...(keepProviders && existingValid.meta!.agentFastModeCaps !== undefined
-              ? { agentFastModeCaps: existingValid.meta!.agentFastModeCaps }
-              : {}),
-            ...(keepProviders && existingValid.meta!.agentCapabilities !== undefined
-              ? { agentCapabilities: existingValid.meta!.agentCapabilities }
-              : {}),
-            ...(keepFavorites && existingValid.meta!.favorites !== undefined
-              ? {
-                  favorites: existingValid.meta!.favorites,
-                  favoritesLoaded: existingValid.meta!.favoritesLoaded,
-                  ...(existingValid.meta!.favoritesSourceDeviceId !== undefined
-                    ? { favoritesSourceDeviceId: existingValid.meta!.favoritesSourceDeviceId }
-                    : {}),
-                }
-              : {}),
-            ...(keepPluginEngines && existingValid.meta!.pluginEngines !== undefined
-              ? { pluginEngines: existingValid.meta!.pluginEngines }
-              : {}),
-            ...(keepRemoteCatalogs && existingValid.meta!.remoteCatalogs !== undefined
-              ? { remoteCatalogs: existingValid.meta!.remoteCatalogs }
-              : {}),
-          };
-        }
-
-        const merged: CachedRunnerMetaEntry = {
-          ...(existingValid ?? {}),
-          key,
-          scope,
-          deviceId,
-          ...(nextMeta !== undefined ? { meta: nextMeta } : {}),
-          ...(patch.projectAliases !== undefined ? { projectAliases: patch.projectAliases } : {}),
-          ...(patch.projectOrder !== undefined ? { projectOrder: patch.projectOrder } : {}),
-          ...(patch.recentWorkdirs !== undefined ? { recentWorkdirs: patch.recentWorkdirs } : {}),
-          ...(patch.buddies !== undefined ? { buddies: patch.buddies } : {}),
-          savedAt: this.nowFn(),
-        };
-        store.put(merged);
-        wrote = true;
+  putRunnerMeta(scope: string, deviceId: string, patch: RunnerMetaCachePatch): Promise<boolean> {
+    if (!scope || !deviceId) return Promise.resolve(false);
+    const key = scopedKey(scope, deviceId);
+    return this.updateScopedRecord<CachedRunnerMetaEntry>(STORE.runnerMeta, scope, key, (existing) => {
+      const meta = mergeRunnerMeta(existing?.meta, patch);
+      return {
+        ...existing,
+        key,
+        scope,
+        deviceId,
+        ...(meta !== undefined ? { meta } : {}),
+        ...(patch.projectAliases !== undefined ? { projectAliases: patch.projectAliases } : {}),
+        ...(patch.projectOrder !== undefined ? { projectOrder: patch.projectOrder } : {}),
+        ...(patch.recentWorkdirs !== undefined ? { recentWorkdirs: patch.recentWorkdirs } : {}),
+        ...(patch.buddies !== undefined ? { buddies: patch.buddies } : {}),
+        savedAt: this.nowFn(),
       };
-      await waitForTransaction(tx);
-      return wrote;
-    } catch {
-      // silently degrade on quota/storage failure
-      return false;
-    }
+    });
   }
 
-  /**
-   * Reads a cached transcript using a `readonly` transaction (never rewrites the
-   * transcript payload on read). Updates the lightweight `threadAccess` LRU index
-   * asynchronously in the background.
-   *
-   * Pass `touchAccess: false` for speculative reads (prefetch): a transcript nobody opened
-   * must not move up the eviction order, and the read then writes nothing at all.
-   */
   async getThreadMessages(
     scope: string,
     threadKey: string,
@@ -1269,566 +793,30 @@ export class NaraLocalCache {
   ): Promise<CachedThreadMessagesEntry | null> {
     if (!scope || !threadKey) return null;
     const touchAccess = opts.touchAccess !== false;
-    const key = makeScopedKey(scope, threadKey);
-    const pending = this.pendingThreadWrites.get(key);
+    const key = scopedKey(scope, threadKey);
+    const pending = this.threadWriter.peek(key);
     if (pending) {
-      if (!this.isEpochCurrent(scope, pending.token)) {
-        if (pending.timer !== null) clearTimeout(pending.timer);
-        this.pendingThreadWrites.delete(key);
-      } else {
-        if (touchAccess) pending.lastAccessedAt = this.nowFn();
-        return {
-          key,
-          scope,
-          threadKey,
-          data: pending.data,
-          savedAt: pending.savedAt,
-          lastAccessedAt: pending.lastAccessedAt,
-        };
-      }
+      if (touchAccess) pending.lastAccessedAt = this.nowFn();
+      return { key, scope, threadKey, data: pending.data, savedAt: pending.savedAt, lastAccessedAt: pending.lastAccessedAt };
     }
-
     const token = this.captureEpoch(scope);
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return null;
-
+    const entry = await this.readOne<CachedThreadMessagesEntry>(STORE.threadMessages, scope, key, token);
+    if (!entry || !isRecord(entry.data)) return null;
+    let data: ThreadMessagesResponse;
     try {
-      const tx = db.transaction(STORE_THREAD_MESSAGES, 'readonly');
-      const store = tx.objectStore(STORE_THREAD_MESSAGES);
-      const entry = await requestToPromise<CachedThreadMessagesEntry | undefined>(store.get(key));
-      if (!entry || entry.scope !== scope) return null;
-      const effectiveAccessedAt = touchAccess
-        ? Math.max(this.nowFn(), entry.lastAccessedAt)
-        : entry.lastAccessedAt;
-      if (effectiveAccessedAt > entry.lastAccessedAt && this.isEpochCurrent(scope, token)) {
-        this.scheduleAccessTouch(scope, threadKey, effectiveAccessedAt, token);
-      }
-      return {
-        ...entry,
-        data: boundThreadMessagesResponse(entry.data, this.maxMessagesPerThread),
-        lastAccessedAt: effectiveAccessedAt,
-      };
+      data = boundThreadMessagesResponse(entry.data, this.maxMessagesPerThread);
     } catch {
       return null;
     }
+    const lastAccessedAt = touchAccess ? Math.max(this.nowFn(), entry.lastAccessedAt) : entry.lastAccessedAt;
+    if (lastAccessedAt > entry.lastAccessedAt && this.isEpochCurrent(scope, token)) {
+      this.scheduleAccessTouch({ key, scope, threadKey, lastAccessedAt, token });
+    }
+    return { ...entry, data, lastAccessedAt };
   }
 
-  async putThreadMessages(
-    scope: string,
-    threadKey: string,
-    data: ThreadMessagesResponse,
-    existingToken?: EpochToken,
-  ): Promise<boolean> {
-    if (!scope || !threadKey) return false;
-    const key = makeScopedKey(scope, threadKey);
-    const pending = this.pendingThreadWrites.get(key);
-    if (pending) {
-      if (pending.timer !== null) clearTimeout(pending.timer);
-      this.pendingThreadWrites.delete(key);
-    }
-
-    const token = existingToken ?? this.captureEpoch(scope);
-    if (!this.isEpochCurrent(scope, token)) return false;
-
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return false;
-
-    const now = this.nowFn();
-    const boundedData = boundThreadMessagesResponse(data, this.maxMessagesPerThread);
-    const entry: CachedThreadMessagesEntry = {
-      key,
-      scope,
-      threadKey,
-      data: boundedData,
-      savedAt: now,
-      lastAccessedAt: now,
-    };
-    const accessEntry: ThreadAccessEntry = {
-      key,
-      scope,
-      threadKey,
-      lastAccessedAt: now,
-    };
-
-    // Fold any pending lightweight access touches for this scope into this transaction
-    // so eviction sees exact up-to-date LRU timestamps without an extra round-trip.
-    const scopeTouches: PendingAccessTouch[] = [];
-    for (const [touchKey, touch] of [...this.pendingAccessTouches.entries()]) {
-      if (touch.scope !== scope) continue;
-      this.pendingAccessTouches.delete(touchKey);
-      if (touchKey !== key && this.isEpochCurrent(touch.scope, touch.token)) {
-        scopeTouches.push(touch);
-      }
-    }
-
-    try {
-      const hasHistoryStore = db.objectStoreNames.contains(STORE_THREAD_HISTORY);
-      const txStores = hasHistoryStore
-        ? [STORE_THREAD_MESSAGES, STORE_THREAD_ACCESS, STORE_THREAD_HISTORY]
-        : [STORE_THREAD_MESSAGES, STORE_THREAD_ACCESS];
-      const tx = db.transaction(txStores, 'readwrite');
-      if (!this.isEpochCurrent(scope, token)) return false;
-      const msgStore = tx.objectStore(STORE_THREAD_MESSAGES);
-      const accessStore = tx.objectStore(STORE_THREAD_ACCESS);
-      const historyStore = hasHistoryStore ? tx.objectStore(STORE_THREAD_HISTORY) : null;
-
-      const deleteThreadHistoryForPrimaryKey = (primaryKey: IDBValidKey) => {
-        if (!historyStore || typeof primaryKey !== 'string') return;
-        const hKeysReq = historyStore
-          .index(INDEX_BY_SCOPE_THREAD)
-          .getAllKeys(primaryKey) as IDBRequest<IDBValidKey[]>;
-        hKeysReq.onsuccess = () => {
-          const hKeys = hKeysReq.result;
-          if (!Array.isArray(hKeys)) return;
-          for (const hk of hKeys) {
-            historyStore.delete(hk);
-          }
-        };
-      };
-
-      msgStore.put(entry);
-      accessStore.put(accessEntry);
-      for (const touch of scopeTouches) {
-        const touchKeyReq = msgStore.getKey(touch.key);
-        touchKeyReq.onsuccess = () => {
-          if (touchKeyReq.result !== undefined) {
-            accessStore.put({
-              key: touch.key,
-              scope: touch.scope,
-              threadKey: touch.threadKey,
-              lastAccessedAt: touch.lastAccessedAt,
-            } satisfies ThreadAccessEntry);
-          } else {
-            accessStore.delete(touch.key);
-          }
-        };
-      }
-
-      // Check per-scope count without reading/cloning any transcript values.
-      const countReq = msgStore.index(INDEX_BY_SCOPE).count(scope);
-      countReq.onsuccess = () => {
-        const excess = (countReq.result ?? 0) - this.maxThreadMessages;
-        if (excess <= 0) return;
-
-        const range =
-          typeof IDBKeyRange !== 'undefined' && typeof IDBKeyRange.bound === 'function'
-            ? IDBKeyRange.bound([scope, -Infinity], [scope, Infinity])
-            : undefined;
-        let deleted = 0;
-
-        const walkCursor = (useAccessIndex: boolean) => {
-          const evictIndex = useAccessIndex
-            ? accessStore.index(INDEX_BY_SCOPE_ACCESS)
-            : msgStore.index(INDEX_BY_SCOPE_ACCESS);
-          const cursorReq = evictIndex.openKeyCursor(range, 'next');
-          cursorReq.onsuccess = () => {
-            const cursor = cursorReq.result;
-            if (!cursor) {
-              // If `threadAccess` exhausted before deleting `excess` transcripts (e.g., legacy
-              // v2 rows without `threadAccess` entries), finish evicting via `threadMessages`.
-              if (useAccessIndex && deleted < excess) {
-                walkCursor(false);
-              }
-              return;
-            }
-            if (deleted >= excess) return;
-            const tuple = cursor.key;
-            if (!Array.isArray(tuple) || tuple[0] !== scope) {
-              if (!range) cursor.continue();
-              return;
-            }
-            const primaryKey = cursor.primaryKey;
-            if (!useAccessIndex) {
-              msgStore.delete(primaryKey);
-              accessStore.delete(primaryKey);
-              deleteThreadHistoryForPrimaryKey(primaryKey);
-              deleted += 1;
-              if (deleted < excess) cursor.continue();
-              return;
-            }
-            // Verify the transcript actually exists before counting an eviction so removing
-            // an orphan `threadAccess` row never under-evicts `threadMessages`.
-            const existsReq = msgStore.getKey(primaryKey);
-            existsReq.onsuccess = () => {
-              accessStore.delete(primaryKey);
-              if (existsReq.result !== undefined) {
-                msgStore.delete(primaryKey);
-                deleteThreadHistoryForPrimaryKey(primaryKey);
-                deleted += 1;
-              }
-              if (deleted < excess) {
-                cursor.continue();
-              }
-            };
-          };
-        };
-
-        walkCursor(true);
-      };
-
-      await waitForTransaction(tx);
-      return true;
-    } catch {
-      // silently degrade on quota/storage failure
-      return false;
-    }
-  }
-
-  /**
-   * Reads a contiguous cached older history page preceding `beforeId` for a thread
-   * in a single `readonly` transaction. Returns `null` on a cache miss (or when
-   * `clearedAt` no longer matches).
-   *
-   * Fast path: O(1) lookup by `anchorId === beforeId`, chaining across small spill
-   * chunks up to `targetCount`. Fallback: scans this thread's chunks to reconnect
-   * if `beforeId` falls inside an already-cached chunk (e.g. after a tail shift).
-   */
-  async getOlderThreadHistoryPage(
-    scope: string,
-    threadKey: string,
-    beforeId: string,
-    clearedAt: number | null,
-    targetCount = 80,
-  ): Promise<{ messages: RawMessage[]; hasMoreOlder: boolean } | null> {
-    if (!scope || !threadKey || !beforeId) return null;
-    const token = this.captureEpoch(scope);
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return null;
-    if (!db.objectStoreNames.contains(STORE_THREAD_HISTORY)) return null;
-
-    const scopeThread = makeScopedKey(scope, threadKey);
-    const safeTarget = Math.max(1, targetCount);
-
-    const prependDedup = (
-      older: readonly RawMessage[],
-      acc: RawMessage[],
-      seenIds: Set<string>,
-      seenClientIds: Set<string>,
-    ): RawMessage[] => {
-      const prefix: RawMessage[] = [];
-      for (const msg of older) {
-        if (msg.id && seenIds.has(msg.id)) continue;
-        if (msg.clientId && seenClientIds.has(msg.clientId)) continue;
-        if (msg.id) seenIds.add(msg.id);
-        if (msg.clientId) seenClientIds.add(msg.clientId);
-        prefix.push(msg);
-      }
-      return prefix.length > 0 ? [...prefix, ...acc] : acc;
-    };
-
-    try {
-      const result = await new Promise<{ messages: RawMessage[]; hasMoreOlder: boolean } | null>(
-        (resolve) => {
-          const tx = db.transaction(STORE_THREAD_HISTORY, 'readonly');
-          const store = tx.objectStore(STORE_THREAD_HISTORY);
-          let settled = false;
-          const done = (value: { messages: RawMessage[]; hasMoreOlder: boolean } | null) => {
-            if (settled) return;
-            settled = true;
-            resolve(value);
-          };
-          tx.onerror = () => done(null);
-          tx.onabort = () => done(null);
-
-          const maxHops = Math.min(MAX_HISTORY_CHAIN_HOPS, Math.max(16, safeTarget));
-          const seenAnchors = new Set<string>([beforeId]);
-          const seenIds = new Set<string>([beforeId]);
-          const seenClientIds = new Set<string>();
-          let collected: RawMessage[] = [];
-          let matchedAny = false;
-          let reachedStart = false;
-          let hop = 0;
-
-          const finalize = (acc: RawMessage[], hitStart: boolean) => {
-            if (acc.length > safeTarget) {
-              return {
-                messages: acc.slice(acc.length - safeTarget),
-                hasMoreOlder: true,
-              };
-            }
-            return {
-              messages: acc,
-              hasMoreOlder: !hitStart,
-            };
-          };
-
-          const stepFast = (anchor: string, allowIndexedFallback: boolean) => {
-            const req = store.get(
-              makeHistoryPageKey(scope, threadKey, anchor),
-            ) as IDBRequest<CachedThreadHistoryPageEntry | undefined>;
-            req.onsuccess = () => {
-              const entry = req.result;
-              if (!entry || entry.scope !== scope || entry.clearedAt !== clearedAt) {
-                if (matchedAny) {
-                  done(finalize(collected, reachedStart));
-                  return;
-                }
-                if (!allowIndexedFallback || !store.indexNames.contains(INDEX_BY_SCOPED_MSG)) {
-                  done(null);
-                  return;
-                }
-                // O(1) multiEntry index lookup to find a chunk containing `beforeId`
-                // without loading or sorting unrelated cached message bodies.
-                const msgLookupKey = `${scopeThread}::${beforeId}`;
-                const msgReq = store
-                  .index(INDEX_BY_SCOPED_MSG)
-                  .get(msgLookupKey) as IDBRequest<CachedThreadHistoryPageEntry | undefined>;
-                msgReq.onsuccess = () => {
-                  const containing = msgReq.result;
-                  if (
-                    !containing ||
-                    containing.scope !== scope ||
-                    containing.scopeThread !== scopeThread ||
-                    containing.clearedAt !== clearedAt
-                  ) {
-                    done(null);
-                    return;
-                  }
-                  const msgs = unwrapMessages(containing.messages);
-                  const idx = msgs.findIndex((m) => m.id === beforeId);
-                  if (idx < 0) {
-                    done(null);
-                    return;
-                  }
-                  if (idx === 0) {
-                    done(containing.reachedStart ? { messages: [], hasMoreOlder: false } : null);
-                    return;
-                  }
-                  matchedAny = true;
-                  const initialSlice = msgs.slice(0, idx);
-                  collected = prependDedup(initialSlice, collected, seenIds, seenClientIds);
-                  if (containing.reachedStart) {
-                    reachedStart = true;
-                    done(finalize(collected, true));
-                    return;
-                  }
-                  hop += 1;
-                  if (collected.length >= safeTarget || hop >= maxHops) {
-                    done(finalize(collected, false));
-                    return;
-                  }
-                  const nextAnchor = collected[0]?.id?.trim() || null;
-                  if (!nextAnchor || seenAnchors.has(nextAnchor)) {
-                    done(finalize(collected, false));
-                    return;
-                  }
-                  seenAnchors.add(nextAnchor);
-                  stepFast(nextAnchor, false);
-                };
-                msgReq.onerror = () => done(null);
-                return;
-              }
-              matchedAny = true;
-              const pageMsgs = unwrapMessages(entry.messages);
-              collected = prependDedup(pageMsgs, collected, seenIds, seenClientIds);
-              if (entry.reachedStart) {
-                reachedStart = true;
-                done(finalize(collected, true));
-                return;
-              }
-              hop += 1;
-              if (collected.length >= safeTarget || hop >= maxHops) {
-                done(finalize(collected, false));
-                return;
-              }
-              const oldestId = pageMsgs[0]?.id?.trim() || null;
-              if (!oldestId || seenAnchors.has(oldestId)) {
-                done(finalize(collected, false));
-                return;
-              }
-              seenAnchors.add(oldestId);
-              stepFast(oldestId, false);
-            };
-            req.onerror = () =>
-              done(matchedAny ? finalize(collected, reachedStart) : null);
-          };
-
-          stepFast(beforeId, true);
-        },
-      );
-
-      if (result && this.isEpochCurrent(scope, token)) {
-        this.scheduleAccessTouch(scope, threadKey, this.nowFn(), token);
-      }
-      return result;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Persists an older history page anchored at `anchorId` (the message ID passed as
-   * `before` to `local-db:messages:list`). Silently degrades on quota/storage errors.
-   *
-   * When per-thread page count exceeds `maxHistoryPagesPerThread`, evicts from the
-   * far end of the history chain (lowest `newestTs`) via a key-only cursor so the
-   * contiguous range linked to the latest-page cache stays intact and no bodies are read.
-   */
-  async putOlderThreadHistoryPage(
-    scope: string,
-    threadKey: string,
-    page: {
-      anchorId: string;
-      messages: readonly RawMessage[];
-      reachedStart: boolean;
-      clearedAt: number | null;
-    },
-  ): Promise<boolean> {
-    const anchorId = page.anchorId.trim();
-    if (!scope || !threadKey || !anchorId) return false;
-    if (page.messages.length === 0 && !page.reachedStart) return false;
-
-    const token = this.captureEpoch(scope);
-    if (!this.isEpochCurrent(scope, token)) return false;
-
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return false;
-    if (!db.objectStoreNames.contains(STORE_THREAD_HISTORY)) return false;
-
-    const scopeThread = makeScopedKey(scope, threadKey);
-    const ordered = unwrapMessages(page.messages);
-    let newestTs = -Number.MAX_SAFE_INTEGER;
-    const msgKeySet = new Set<string>();
-    for (const msg of ordered) {
-      const ts = parseMessageTimestamp(msg.createdAt);
-      if (ts !== null && ts > newestTs) newestTs = ts;
-      const id = typeof msg.id === 'string' ? msg.id.trim() : '';
-      if (id) msgKeySet.add(`${scopeThread}::${id}`);
-    }
-
-    const entry: CachedThreadHistoryPageEntry = {
-      key: makeHistoryPageKey(scope, threadKey, anchorId),
-      scope,
-      threadKey,
-      scopeThread,
-      anchorId,
-      messages: ordered,
-      scopedMsgIds: [...msgKeySet],
-      newestTs,
-      reachedStart: page.reachedStart,
-      clearedAt: page.clearedAt,
-      savedAt: this.nowFn(),
-    };
-
-    try {
-      const tx = db.transaction(STORE_THREAD_HISTORY, 'readwrite');
-      if (!this.isEpochCurrent(scope, token)) return false;
-      const store = tx.objectStore(STORE_THREAD_HISTORY);
-      store.put(entry);
-
-      const countReq = store.index(INDEX_BY_SCOPE_THREAD).count(scopeThread);
-      countReq.onsuccess = () => {
-        const excess = (countReq.result ?? 0) - this.maxHistoryPagesPerThread;
-        if (excess <= 0 || !store.indexNames.contains(INDEX_BY_THREAD_NEWEST)) return;
-        const range =
-          typeof IDBKeyRange !== 'undefined' && typeof IDBKeyRange.bound === 'function'
-            ? IDBKeyRange.bound([scopeThread, -Infinity], [scopeThread, Infinity])
-            : undefined;
-        let deleted = 0;
-        const cursorReq = store.index(INDEX_BY_THREAD_NEWEST).openKeyCursor(range, 'next');
-        cursorReq.onsuccess = () => {
-          const cursor = cursorReq.result;
-          if (!cursor || deleted >= excess) return;
-          const tuple = cursor.key;
-          if (!Array.isArray(tuple) || tuple[0] !== scopeThread) {
-            if (!range) cursor.continue();
-            return;
-          }
-          store.delete(cursor.primaryKey);
-          deleted += 1;
-          if (deleted < excess) cursor.continue();
-        };
-      };
-
-      await waitForTransaction(tx);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Removes all cached older history pages for a single thread (e.g. after `/clear`,
-   * message deletion/rewind, or when the latest page covers the entire conversation).
-   */
-  async clearThreadHistoryPages(scope: string, threadKey: string): Promise<void> {
-    if (!scope || !threadKey) return;
-    const token = this.captureEpoch(scope);
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return;
-    if (!db.objectStoreNames.contains(STORE_THREAD_HISTORY)) return;
-
-    const scopeThread = makeScopedKey(scope, threadKey);
-    try {
-      const tx = db.transaction(STORE_THREAD_HISTORY, 'readwrite');
-      if (!this.isEpochCurrent(scope, token)) return;
-      const store = tx.objectStore(STORE_THREAD_HISTORY);
-      const keysReq = store
-        .index(INDEX_BY_SCOPE_THREAD)
-        .getAllKeys(scopeThread) as IDBRequest<IDBValidKey[]>;
-      keysReq.onsuccess = () => {
-        const keys = keysReq.result;
-        if (!Array.isArray(keys)) return;
-        for (const k of keys) {
-          store.delete(k);
-        }
-      };
-      await waitForTransaction(tx);
-    } catch {
-      // silently degrade on storage failure
-    }
-  }
-
-  /**
-   * Purges all persisted transcript data for a deleted thread: cancels any pending
-   * debounced message write and deletes its latest transcript, LRU access record,
-   * and older history pages from IndexedDB.
-   */
-  async deleteThreadData(scope: string, threadKey: string): Promise<void> {
-    if (!scope || !threadKey) return;
-    const scopedKey = makeScopedKey(scope, threadKey);
-    const pending = this.pendingThreadWrites.get(scopedKey);
-    if (pending) {
-      if (pending.timer !== null) clearTimeout(pending.timer);
-      this.pendingThreadWrites.delete(scopedKey);
-      pending.onCommitted?.(false);
-    }
-    const token = this.captureEpoch(scope);
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return;
-
-    const storesToOpen: string[] = [];
-    if (db.objectStoreNames.contains(STORE_THREAD_MESSAGES)) storesToOpen.push(STORE_THREAD_MESSAGES);
-    if (db.objectStoreNames.contains(STORE_THREAD_ACCESS)) storesToOpen.push(STORE_THREAD_ACCESS);
-    if (db.objectStoreNames.contains(STORE_THREAD_HISTORY)) storesToOpen.push(STORE_THREAD_HISTORY);
-    if (storesToOpen.length === 0) return;
-
-    try {
-      const tx = db.transaction(storesToOpen, 'readwrite');
-      if (!this.isEpochCurrent(scope, token)) return;
-      if (storesToOpen.includes(STORE_THREAD_MESSAGES)) {
-        tx.objectStore(STORE_THREAD_MESSAGES).delete(scopedKey);
-      }
-      if (storesToOpen.includes(STORE_THREAD_ACCESS)) {
-        tx.objectStore(STORE_THREAD_ACCESS).delete(scopedKey);
-      }
-      if (storesToOpen.includes(STORE_THREAD_HISTORY)) {
-        const histStore = tx.objectStore(STORE_THREAD_HISTORY);
-        const keysReq = histStore
-          .index(INDEX_BY_SCOPE_THREAD)
-          .getAllKeys(scopedKey) as IDBRequest<IDBValidKey[]>;
-        keysReq.onsuccess = () => {
-          const keys = keysReq.result;
-          if (!Array.isArray(keys)) return;
-          for (const k of keys) {
-            histStore.delete(k);
-          }
-        };
-      }
-      await waitForTransaction(tx);
-    } catch {
-      // silently degrade on storage failure
-    }
+  putThreadMessages(scope: string, threadKey: string, data: ThreadMessagesResponse): Promise<boolean> {
+    return this.writeThreadMessages(scope, threadKey, data, undefined, false);
   }
 
   scheduleThreadMessagesWrite(
@@ -1839,90 +827,453 @@ export class NaraLocalCache {
     onCommitted?: (committed: boolean) => void,
   ): void {
     if (!scope || !threadKey) return;
-    const key = makeScopedKey(scope, threadKey);
-    const existing = this.pendingThreadWrites.get(key);
-    if (existing?.timer !== null && existing?.timer !== undefined) {
-      clearTimeout(existing.timer);
-      existing.onCommitted?.(false);
-    }
     const now = this.nowFn();
-    const record: PendingThreadWrite = {
-      scope,
-      threadKey,
-      data: boundThreadMessagesResponse(data, this.maxMessagesPerThread),
-      savedAt: now,
-      lastAccessedAt: now,
-      token: this.captureEpoch(scope),
-      onCommitted,
-      timer: null,
-    };
-    record.timer = setTimeout(() => {
-      const current = this.pendingThreadWrites.get(key);
-      if (current !== record) return;
-      this.pendingThreadWrites.delete(key);
-      void this.putThreadMessages(record.scope, record.threadKey, record.data, record.token).then(
-        (ok) => record.onCommitted?.(ok),
-      );
-    }, Math.max(0, delayMs));
-    this.pendingThreadWrites.set(key, record);
+    this.threadWriter.schedule(
+      scopedKey(scope, threadKey),
+      {
+        scope,
+        threadKey,
+        data: boundThreadMessagesResponse(data, this.maxMessagesPerThread),
+        savedAt: now,
+        lastAccessedAt: now,
+        token: this.captureEpoch(scope),
+        onCommitted,
+      },
+      delayMs,
+    );
+  }
+
+  async getOlderThreadHistoryPage(
+    scope: string,
+    threadKey: string,
+    beforeId: string,
+    clearedAt: number | null,
+    targetCount = 80,
+  ): Promise<HistoryPageResult | null> {
+    if (!scope || !threadKey || !beforeId) return null;
+    const token = this.captureEpoch(scope);
+    const scopeThread = scopedKey(scope, threadKey);
+    const safeTarget = Math.max(1, targetCount);
+    const maxHops = Math.min(MAX_HISTORY_CHAIN_HOPS, Math.max(16, safeTarget));
+    const result = await this.readTx<HistoryPageResult | null>(STORE.threadHistory, scope, null, (store, done) => {
+      const seenAnchors = new Set([beforeId]);
+      const seenIds = new Set([beforeId]);
+      const seenClientIds = new Set<string>();
+      let collected: RawMessage[] = [];
+      let matchedAny = false;
+      let hops = 0;
+
+      const finish = (hitStart: boolean) =>
+        done(
+          collected.length > safeTarget
+            ? { messages: collected.slice(collected.length - safeTarget), hasMoreOlder: true }
+            : { messages: collected, hasMoreOlder: !hitStart },
+        );
+
+      const consume = (chunk: readonly RawMessage[], hitStart: boolean, anchorFromCollected: boolean) => {
+        matchedAny = true;
+        collected = prependUniqueMessages(chunk, collected, seenIds, seenClientIds);
+        hops += 1;
+        const nextAnchor = trimNonEmpty((anchorFromCollected ? collected : chunk)[0]?.id);
+        if (hitStart || collected.length >= safeTarget || hops >= maxHops || !nextAnchor || seenAnchors.has(nextAnchor)) {
+          return finish(hitStart);
+        }
+        seenAnchors.add(nextAnchor);
+        step(nextAnchor, false);
+      };
+
+      const lookupContaining = () => {
+        const req = store.index(INDEX.byScopedMsg).get(scopedKey(scopeThread, beforeId)) as IDBRequest<
+          CachedThreadHistoryPageEntry | undefined
+        >;
+        onRequest(req, (entry) => {
+          if (!entry || entry.scope !== scope || entry.scopeThread !== scopeThread || entry.clearedAt !== clearedAt) {
+            return done(null);
+          }
+          const msgs = unwrapMessages(entry.messages);
+          const idx = msgs.findIndex((msg) => msg.id === beforeId);
+          if (idx < 0) return done(null);
+          if (idx === 0) return done(entry.reachedStart ? { messages: [], hasMoreOlder: false } : null);
+          consume(msgs.slice(0, idx), entry.reachedStart, true);
+        }, () => done(null));
+      };
+
+      const step = (anchor: string, allowFallback: boolean) => {
+        const req = store.get(scopedKey(scope, threadKey, anchor)) as IDBRequest<CachedThreadHistoryPageEntry | undefined>;
+        onRequest(req, (entry) => {
+          if (!entry || entry.scope !== scope || entry.clearedAt !== clearedAt) {
+            if (matchedAny) finish(false);
+            else if (allowFallback) lookupContaining();
+            else done(null);
+            return;
+          }
+          consume(unwrapMessages(entry.messages), entry.reachedStart, false);
+        }, () => (matchedAny ? finish(false) : done(null)));
+      };
+
+      step(beforeId, true);
+    }, token);
+    if (result && this.isEpochCurrent(scope, token)) {
+      this.scheduleAccessTouch({ key: scopeThread, scope, threadKey, lastAccessedAt: this.nowFn(), token });
+    }
+    return result;
+  }
+
+  putOlderThreadHistoryPage(
+    scope: string,
+    threadKey: string,
+    page: { anchorId: string; messages: readonly RawMessage[]; reachedStart: boolean; clearedAt: number | null },
+  ): Promise<boolean> {
+    const anchorId = page.anchorId.trim();
+    if (!scope || !threadKey || !anchorId || (page.messages.length === 0 && !page.reachedStart)) {
+      return Promise.resolve(false);
+    }
+    const scopeThread = scopedKey(scope, threadKey);
+    return this.runWrite(STORE.threadHistory, this.epochGuard(scope), (tx) => {
+      const store = tx.objectStore(STORE.threadHistory);
+      store.put(buildHistoryPageEntry(scope, threadKey, anchorId, page, this.nowFn()));
+      onRequest(store.index(INDEX.byScopeThread).count(scopeThread), (total) => {
+        const excess = total - this.maxHistoryPagesPerThread;
+        if (excess <= 0) return;
+        let deleted = 0;
+        walkPrefixKeyCursor(store.index(INDEX.byThreadNewest), scopeThread, (primaryKey, next) => {
+          store.delete(primaryKey);
+          deleted += 1;
+          if (deleted < excess) next();
+        });
+      });
+    });
+  }
+
+  async clearThreadHistoryPages(scope: string, threadKey: string): Promise<void> {
+    if (!scope || !threadKey) return;
+    await this.runWrite(STORE.threadHistory, this.epochGuard(scope), (tx) => {
+      deleteByIndex(tx.objectStore(STORE.threadHistory), INDEX.byScopeThread, scopedKey(scope, threadKey));
+    });
+  }
+
+  async deleteThreadData(scope: string, threadKey: string): Promise<void> {
+    if (!scope || !threadKey) return;
+    const key = scopedKey(scope, threadKey);
+    this.threadWriter.cancel(key);
+    this.pendingAccessTouches.delete(key);
+    await this.runWrite(THREAD_STORES, this.epochGuard(scope), (tx, opened) => {
+      if (opened.includes(STORE.threadMessages)) tx.objectStore(STORE.threadMessages).delete(key);
+      if (opened.includes(STORE.threadAccess)) tx.objectStore(STORE.threadAccess).delete(key);
+      if (opened.includes(STORE.threadHistory)) {
+        deleteByIndex(tx.objectStore(STORE.threadHistory), INDEX.byScopeThread, key);
+      }
+    }, true);
   }
 
   async flushPendingWrites(scope?: string): Promise<void> {
-    const writes: Promise<unknown>[] = [];
+    await Promise.all([
+      ...this.threadWriter.flush(scope),
+      ...this.snapshotWriter.flush(scope),
+      this.flushAccessTouches(scope),
+    ]);
+  }
 
-    for (const [key, pending] of [...this.pendingThreadWrites.entries()]) {
-      if (scope && pending.scope !== scope) continue;
-      if (pending.timer !== null) clearTimeout(pending.timer);
-      this.pendingThreadWrites.delete(key);
-      if (!this.isEpochCurrent(pending.scope, pending.token)) {
-        pending.onCommitted?.(false);
-        continue;
-      }
-      writes.push(
-        this.putThreadMessages(pending.scope, pending.threadKey, pending.data, pending.token).then(
-          (ok) => pending.onCommitted?.(ok),
-        ),
-      );
+  getAllUserPrefs(scope: string): Promise<CachedUserPrefEntry[]> {
+    return this.readAll(STORE.userPrefs, scope);
+  }
+
+  putScopePrefs(scope: string, patch: ScopePrefsPatch): Promise<boolean> {
+    if (!scope) return Promise.resolve(false);
+    const key = scopedKey(scope, 'scope');
+    return this.updateScopedRecord<CachedUserPrefEntry>(STORE.userPrefs, scope, key, (existing) => {
+      const now = this.nowFn();
+      const scopePrefs: CachedScopePrefs = { ...(existing?.kind === 'scope' ? existing.scopePrefs : undefined), updatedAt: now };
+      const executorId = trimNonEmpty(patch.lastExecutorId);
+      if (executorId) scopePrefs.lastExecutorId = executorId;
+      if (patch.lastViewedRoute === null) delete scopePrefs.lastViewedRoute;
+      else if (patch.lastViewedRoute !== undefined) scopePrefs.lastViewedRoute = { ...patch.lastViewedRoute };
+      return { key, scope, kind: 'scope', scopePrefs, savedAt: now };
+    });
+  }
+
+  putExecutorComposerPrefs(scope: string, deviceId: string, patch: ExecutorComposerPrefsPatch): Promise<boolean> {
+    const trimmedDeviceId = deviceId.trim();
+    if (!scope || !trimmedDeviceId) return Promise.resolve(false);
+    const key = scopedKey(scope, 'executor', trimmedDeviceId);
+    return this.updateScopedRecord<CachedUserPrefEntry>(STORE.userPrefs, scope, key, (existing) => {
+      const now = this.nowFn();
+      const prev = existing?.kind === 'executor' ? existing.executorPrefs : undefined;
+      return { key, scope, kind: 'executor', deviceId: trimmedDeviceId, executorPrefs: mergeExecutorComposerPrefs(prev, patch, now), savedAt: now };
+    });
+  }
+
+  purgeScopeFromStorage(scope: string, shouldDelete?: () => boolean): Promise<void> {
+    return scope ? this.purgeStorage(scope, shouldDelete) : Promise.resolve();
+  }
+
+  purgeAllFromStorage(shouldDelete?: () => boolean): Promise<void> {
+    return this.purgeStorage(null, shouldDelete);
+  }
+
+  clearScope(scope: string): Promise<void> {
+    return scope ? this.invalidateAndPurge(scope) : Promise.resolve();
+  }
+
+  clearAll(): Promise<void> {
+    return this.invalidateAndPurge(null);
+  }
+
+  dispose(): void {
+    this.openGeneration += 1;
+    this.openFlight.clear();
+    this.cancelPending();
+    const channel = this.syncChannel;
+    this.syncChannel = null;
+    if (channel) safely(() => channel.close());
+    if (this.boundStorageHandler && typeof window !== 'undefined') {
+      window.removeEventListener('storage', this.boundStorageHandler);
+      this.boundStorageHandler = null;
     }
+    const db = this.dbInstance;
+    this.dbInstance = null;
+    if (db) safely(() => db.close());
+  }
 
-    for (const [key, pending] of [...this.pendingSnapshotWrites.entries()]) {
-      if (scope && pending.scope !== scope) continue;
-      if (pending.timer !== null) clearTimeout(pending.timer);
-      this.pendingSnapshotWrites.delete(key);
-      if (!this.isEpochCurrent(pending.scope, pending.token)) {
-        pending.onCommitted?.(false);
-        continue;
+  private writeThreadMessages(
+    scope: string,
+    threadKey: string,
+    data: ThreadMessagesResponse,
+    existingToken: EpochToken | undefined,
+    alreadyBounded: boolean,
+  ): Promise<boolean> {
+    if (!scope || !threadKey) return Promise.resolve(false);
+    const key = scopedKey(scope, threadKey);
+    this.threadWriter.cancel(key);
+    return this.runWrite(THREAD_STORES, this.epochGuard(scope, existingToken), (tx, opened) => {
+      if (!opened.includes(STORE.threadMessages) || !opened.includes(STORE.threadAccess)) {
+        return () => false;
       }
-      writes.push(
-        this.putThreadsSnapshot(pending.scope, pending.status, pending.data, pending.token).then(
-          (ok) => pending.onCommitted?.(ok),
-        ),
+      const now = this.nowFn();
+      const msgStore = tx.objectStore(STORE.threadMessages);
+      const accessStore = tx.objectStore(STORE.threadAccess);
+      const historyStore = opened.includes(STORE.threadHistory) ? tx.objectStore(STORE.threadHistory) : null;
+      msgStore.put({
+        key,
+        scope,
+        threadKey,
+        data: alreadyBounded ? data : boundThreadMessagesResponse(data, this.maxMessagesPerThread),
+        savedAt: now,
+        lastAccessedAt: now,
+      } satisfies CachedThreadMessagesEntry);
+      accessStore.put({ key, scope, threadKey, lastAccessedAt: now } satisfies ThreadAccessEntry);
+      for (const touch of this.drainAccessTouches(scope, key)) {
+        syncAccessRow(msgStore, accessStore, touch);
+      }
+      onRequest(msgStore.index(INDEX.byScope).count(scope), (total) => {
+        const excess = total - this.maxThreadMessages;
+        if (excess > 0) this.evictOldestThreads(msgStore, accessStore, historyStore, scope, excess);
+      });
+    }, true);
+  }
+
+  private evictOldestThreads(
+    msgStore: IDBObjectStore,
+    accessStore: IDBObjectStore,
+    historyStore: IDBObjectStore | null,
+    scope: string,
+    excess: number,
+  ): void {
+    let deleted = 0;
+    const dropTranscript = (primaryKey: IDBValidKey) => {
+      msgStore.delete(primaryKey);
+      if (historyStore) deleteByIndex(historyStore, INDEX.byScopeThread, primaryKey);
+      deleted += 1;
+    };
+    const evictFrom = (useAccessIndex: boolean) => {
+      const index = (useAccessIndex ? accessStore : msgStore).index(INDEX.byScopeAccess);
+      walkPrefixKeyCursor(
+        index,
+        scope,
+        (primaryKey, next) => {
+          if (deleted >= excess) return;
+          accessStore.delete(primaryKey);
+          if (!useAccessIndex) {
+            dropTranscript(primaryKey);
+            if (deleted < excess) next();
+            return;
+          }
+          onRequest(msgStore.getKey(primaryKey), (found) => {
+            if (found !== undefined) dropTranscript(primaryKey);
+            if (deleted < excess) next();
+          });
+        },
+        () => { if (useAccessIndex && deleted < excess) evictFrom(false); },
       );
-    }
+    };
+    evictFrom(true);
+  }
 
-    writes.push(this.flushAccessTouches(scope));
-
-    if (writes.length > 0) {
-      await Promise.all(writes);
+  private async readTx<T>(
+    storeName: string,
+    scope: string,
+    fallback: T,
+    exec: (store: IDBObjectStore, done: (value: T) => void) => void,
+    token = this.captureEpoch(scope),
+  ): Promise<T> {
+    if (!this.isEpochCurrent(scope, token)) return fallback;
+    const db = await this.openDb();
+    if (!db || !this.isEpochCurrent(scope, token)) return fallback;
+    try {
+      const value = await new Promise<T>((resolve) => {
+        let settled = false;
+        const done = (result: T) => {
+          if (!settled) {
+            settled = true;
+            resolve(result);
+          }
+        };
+        const tx = db.transaction(storeName, 'readonly');
+        tx.onerror = () => done(fallback);
+        tx.onabort = () => done(fallback);
+        exec(tx.objectStore(storeName), done);
+      });
+      return this.isEpochCurrent(scope, token) ? value : fallback;
+    } catch {
+      return fallback;
     }
   }
 
-  private cancelPendingForScope(scope?: string): void {
-    for (const [key, pending] of [...this.pendingThreadWrites.entries()]) {
-      if (scope && pending.scope !== scope) continue;
-      if (pending.timer !== null) clearTimeout(pending.timer);
-      this.pendingThreadWrites.delete(key);
-      pending.onCommitted?.(false);
+  private readOne<T extends { scope: string }>(
+    storeName: string,
+    scope: string,
+    key: string,
+    token?: EpochToken,
+  ): Promise<T | null> {
+    return this.readTx<T | null>(storeName, scope, null, (store, done) => {
+      onRequest(store.get(key) as IDBRequest<T | undefined>, (entry) => done(entry?.scope === scope ? entry : null), () => done(null));
+    }, token);
+  }
+
+  private readAll<T extends { scope: string }>(storeName: string, scope: string): Promise<T[]> {
+    if (!scope) return Promise.resolve([]);
+    return this.readTx<T[]>(storeName, scope, [], (store, done) => {
+      onRequest(
+        store.index(INDEX.byScope).getAll(scope) as IDBRequest<T[]>,
+        (rows) => done(rows.filter((row) => row.scope === scope)),
+        () => done([]),
+      );
+    });
+  }
+
+  private async runWrite(
+    stores: string | readonly string[],
+    guard: () => boolean,
+    run: (tx: IDBTransaction, openedStores: readonly string[]) => (() => boolean) | void,
+    presentOnly = false,
+  ): Promise<boolean> {
+    if (!guard()) return false;
+    const db = await this.openDb();
+    if (!db || !guard()) return false;
+    const requested = typeof stores === 'string' ? [stores] : [...stores];
+    const opened = presentOnly ? requested.filter((name) => db.objectStoreNames.contains(name)) : requested;
+    if (opened.length === 0) return false;
+    try {
+      const tx = db.transaction(opened.length === 1 ? opened[0]! : opened, 'readwrite');
+      if (!guard()) return false;
+      const getResult = run(tx, opened);
+      await waitForTransaction(tx);
+      return getResult ? getResult() : true;
+    } catch {
+      return false;
     }
-    for (const [key, pending] of [...this.pendingSnapshotWrites.entries()]) {
-      if (scope && pending.scope !== scope) continue;
-      if (pending.timer !== null) clearTimeout(pending.timer);
-      this.pendingSnapshotWrites.delete(key);
-      pending.onCommitted?.(false);
+  }
+
+  private updateScopedRecord<T extends { scope: string }>(
+    storeName: string,
+    scope: string,
+    key: string,
+    build: (existing: T | undefined) => T,
+  ): Promise<boolean> {
+    const guard = this.epochGuard(scope);
+    return this.runWrite(storeName, guard, (tx) => {
+      let wrote = false;
+      const store = tx.objectStore(storeName);
+      onRequest(store.get(key) as IDBRequest<T | undefined>, (existing) => {
+        if (!guard()) return;
+        store.put(build(existing?.scope === scope ? existing : undefined));
+        wrote = true;
+      });
+      return () => wrote;
+    });
+  }
+
+  private async purgeStorage(scope: string | null, shouldDelete?: () => boolean): Promise<void> {
+    await this.runWrite(ALL_STORES, shouldDelete ?? (() => true), (tx, opened) => {
+      for (const name of opened) {
+        const store = tx.objectStore(name);
+        if (scope === null) store.clear();
+        else deleteByIndex(store, INDEX.byScope, scope, shouldDelete);
+      }
+    }, true);
+  }
+
+  private invalidateAndPurge(scope: string | null): Promise<void> {
+    this.bumpLocalEpoch(scope);
+    const genKey = scope ?? GLOBAL_INVALIDATION_KEY;
+    const generation = bumpInvalidationGeneration(genKey, this.invalidationStorageKey);
+    if (generation > 0) this.observedPersistedGens.set(genKey, generation);
+    const eventId = randomUuid();
+    this.recordSeenEventId(eventId);
+    this.cancelPending(scope ?? undefined);
+    const message: CacheSyncMessage =
+      scope === null ? { type: 'clear-all', generation, eventId } : { type: 'clear-scope', scope, generation, eventId };
+    safely(() => this.syncChannel?.postMessage(message));
+    return this.purgeStorage(scope);
+  }
+
+  private scheduleAccessTouch(touch: PendingAccessTouch): void {
+    const existing = this.pendingAccessTouches.get(touch.key);
+    this.pendingAccessTouches.set(touch.key, {
+      ...touch,
+      lastAccessedAt: existing ? Math.max(existing.lastAccessedAt, touch.lastAccessedAt) : touch.lastAccessedAt,
+    });
+    if (this.accessTouchTimer === null) {
+      this.accessTouchTimer = setTimeout(() => {
+        this.accessTouchTimer = null;
+        void this.flushAccessTouches();
+      }, 0);
     }
-    for (const [key, touch] of [...this.pendingAccessTouches.entries()]) {
-      if (scope && touch.scope !== scope) continue;
+  }
+
+  private drainAccessTouches(scopeFilter?: string, excludeKey?: string): PendingAccessTouch[] {
+    const batch: PendingAccessTouch[] = [];
+    for (const [key, touch] of [...this.pendingAccessTouches]) {
+      if (scopeFilter && touch.scope !== scopeFilter) continue;
       this.pendingAccessTouches.delete(key);
+      if (key !== excludeKey && this.isEpochCurrent(touch.scope, touch.token)) batch.push(touch);
+    }
+    return batch;
+  }
+
+  private async flushAccessTouches(scopeFilter?: string): Promise<void> {
+    if (this.accessTouchTimer !== null && !scopeFilter) {
+      clearTimeout(this.accessTouchTimer);
+      this.accessTouchTimer = null;
+    }
+    const hasPending = () =>
+      [...this.pendingAccessTouches.values()].some(
+        (touch) => (!scopeFilter || touch.scope === scopeFilter) && this.isEpochCurrent(touch.scope, touch.token),
+      );
+    await this.runWrite(ACCESS_STORES, hasPending, (tx) => {
+      const msgStore = tx.objectStore(STORE.threadMessages);
+      const accessStore = tx.objectStore(STORE.threadAccess);
+      for (const touch of this.drainAccessTouches(scopeFilter)) {
+        syncAccessRow(msgStore, accessStore, touch, () => this.isEpochCurrent(touch.scope, touch.token));
+      }
+    });
+  }
+
+  private cancelPending(scope?: string): void {
+    this.threadWriter.cancelScope(scope);
+    this.snapshotWriter.cancelScope(scope);
+    for (const [key, touch] of [...this.pendingAccessTouches]) {
+      if (!scope || touch.scope === scope) this.pendingAccessTouches.delete(key);
     }
     if (!scope && this.accessTouchTimer !== null) {
       clearTimeout(this.accessTouchTimer);
@@ -1930,281 +1281,123 @@ export class NaraLocalCache {
     }
   }
 
-  async getAllUserPrefs(scope: string): Promise<CachedUserPrefEntry[]> {
-    if (!scope) return [];
-    const token = this.captureEpoch(scope);
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return [];
-    if (!db.objectStoreNames.contains(STORE_USER_PREFS)) return [];
-    try {
-      const tx = db.transaction(STORE_USER_PREFS, 'readonly');
-      const index = tx.objectStore(STORE_USER_PREFS).index(INDEX_BY_SCOPE);
-      const entries = await requestToPromise<CachedUserPrefEntry[]>(index.getAll(scope));
-      if (!this.isEpochCurrent(scope, token)) return [];
-      return Array.isArray(entries) ? entries.filter((e) => e && e.scope === scope) : [];
-    } catch {
-      return [];
-    }
+  private bumpLocalEpoch(scope: string | null): void {
+    if (scope === null) this.globalEpoch += 1;
+    else this.scopeEpochs.set(scope, (this.scopeEpochs.get(scope) ?? 0) + 1);
   }
 
-  async putScopePrefs(scope: string, patch: ScopePrefsPatch): Promise<boolean> {
-    if (!scope) return false;
-    const token = this.captureEpoch(scope);
-    if (!this.isEpochCurrent(scope, token)) return false;
+  private captureEpoch(scope: string): EpochToken {
+    const { globalGen, scopeGen } = readInvalidationGenerations(scope, undefined, this.invalidationStorageKey);
+    return { globalEpoch: this.globalEpoch, scopeEpoch: this.scopeEpochs.get(scope) ?? 0, globalGen, scopeGen };
+  }
 
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return false;
-    if (!db.objectStoreNames.contains(STORE_USER_PREFS)) return false;
-
-    const key = makeScopedKey(scope, 'scope');
-    let wrote = false;
-    try {
-      const tx = db.transaction(STORE_USER_PREFS, 'readwrite');
-      const store = tx.objectStore(STORE_USER_PREFS);
-      const getReq = store.get(key) as IDBRequest<CachedUserPrefEntry | undefined>;
-      getReq.onsuccess = () => {
-        if (!this.isEpochCurrent(scope, token)) return;
-        const existing = getReq.result;
-        const prev =
-          existing && existing.scope === scope && existing.kind === 'scope'
-            ? existing.scopePrefs
-            : undefined;
-        const now = this.nowFn();
-        const nextScopePrefs: CachedScopePrefs = {
-          ...(prev ?? {}),
-          updatedAt: now,
-        };
-        if (patch.lastExecutorId !== undefined) {
-          const trimmed = patch.lastExecutorId.trim();
-          if (trimmed) nextScopePrefs.lastExecutorId = trimmed;
-        }
-        if (patch.lastViewedRoute === null) {
-          delete nextScopePrefs.lastViewedRoute;
-        } else if (patch.lastViewedRoute !== undefined) {
-          nextScopePrefs.lastViewedRoute = { ...patch.lastViewedRoute };
-        }
-        const entry: CachedUserPrefEntry = {
-          key,
-          scope,
-          kind: 'scope',
-          scopePrefs: nextScopePrefs,
-          savedAt: now,
-        };
-        store.put(entry);
-        wrote = true;
-      };
-      await waitForTransaction(tx);
-      return wrote;
-    } catch {
+  private isEpochCurrent(scope: string, token: EpochToken): boolean {
+    if (this.globalEpoch !== token.globalEpoch || (this.scopeEpochs.get(scope) ?? 0) !== token.scopeEpoch) {
       return false;
     }
+    const { globalGen, scopeGen } = readInvalidationGenerations(scope, undefined, this.invalidationStorageKey);
+    return globalGen === token.globalGen && scopeGen === token.scopeGen;
   }
 
-  async putExecutorComposerPrefs(
-    scope: string,
-    deviceId: string,
-    patch: ExecutorComposerPrefsPatch,
-  ): Promise<boolean> {
-    const trimmedDeviceId = deviceId.trim();
-    if (!scope || !trimmedDeviceId) return false;
-    const token = this.captureEpoch(scope);
-    if (!this.isEpochCurrent(scope, token)) return false;
+  private epochGuard(scope: string, existingToken?: EpochToken): () => boolean {
+    const token = existingToken ?? this.captureEpoch(scope);
+    return () => this.isEpochCurrent(scope, token);
+  }
 
-    const db = await this.openDb();
-    if (!db || !this.isEpochCurrent(scope, token)) return false;
-    if (!db.objectStoreNames.contains(STORE_USER_PREFS)) return false;
+  private recordSeenEventId(eventId: string): boolean {
+    if (this.seenInvalidationEventIds.has(eventId)) return false;
+    this.seenInvalidationEventIds.add(eventId);
+    if (this.seenInvalidationEventIds.size > MAX_SEEN_EVENT_IDS) {
+      const oldest = this.seenInvalidationEventIds.values().next().value;
+      if (oldest) this.seenInvalidationEventIds.delete(oldest);
+    }
+    return true;
+  }
 
-    const key = makeScopedKey(scope, `executor::${trimmedDeviceId}`);
-    let wrote = false;
-    try {
-      const tx = db.transaction(STORE_USER_PREFS, 'readwrite');
-      const store = tx.objectStore(STORE_USER_PREFS);
-      const getReq = store.get(key) as IDBRequest<CachedUserPrefEntry | undefined>;
-      getReq.onsuccess = () => {
-        if (!this.isEpochCurrent(scope, token)) return;
-        const existing = getReq.result;
-        const prev =
-          existing && existing.scope === scope && existing.kind === 'executor'
-            ? existing.executorPrefs
-            : undefined;
-        const now = this.nowFn();
-        const nextExecutorPrefs = mergeExecutorComposerPrefs(prev, patch, now);
-        const entry: CachedUserPrefEntry = {
-          key,
-          scope,
-          kind: 'executor',
-          deviceId: trimmedDeviceId,
-          executorPrefs: nextExecutorPrefs,
-          savedAt: now,
-        };
-        store.put(entry);
-        wrote = true;
+  private handleExternalInvalidation(scope: string | null, generation: number, eventId?: string): void {
+    const genKey = scope ?? GLOBAL_INVALIDATION_KEY;
+    const prev = this.observedPersistedGens.get(genKey) ?? 0;
+    if (eventId) {
+      if (!this.recordSeenEventId(eventId)) return;
+      if (generation > prev) this.observedPersistedGens.set(genKey, generation);
+    } else {
+      if (generation <= prev) return;
+      this.observedPersistedGens.set(genKey, generation);
+    }
+    this.bumpLocalEpoch(scope);
+    this.cancelPending(scope ?? undefined);
+    for (const listener of [...this.invalidationListeners]) safely(() => listener(scope));
+  }
+
+  private attachCrossTabListeners(): void {
+    this.syncChannel = openBroadcastChannel<CacheSyncMessage>(this.syncChannelName, (msg) => {
+      if (!isRecord(msg)) return;
+      const eventId = trimNonEmpty(typeof msg.eventId === 'string' ? msg.eventId : undefined) ?? undefined;
+      const generation = Number(msg.generation) || 0;
+      if (msg.type === 'clear-scope' && typeof msg.scope === 'string') {
+        this.handleExternalInvalidation(msg.scope, generation, eventId);
+      } else if (msg.type === 'clear-all') {
+        this.handleExternalInvalidation(null, generation, eventId);
+      }
+    });
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    this.boundStorageHandler = (ev: StorageEvent) => {
+      if (ev.key !== this.invalidationStorageKey) return;
+      const latest = readInvalidationMap(this.invalidationStorageKey);
+      const globalGen = ownGet(latest, GLOBAL_INVALIDATION_KEY) ?? 0;
+      if (globalGen > 0) this.handleExternalInvalidation(null, globalGen);
+      for (const [k, gen] of Object.entries(latest)) {
+        if (k !== GLOBAL_INVALIDATION_KEY) this.handleExternalInvalidation(k, gen);
+      }
+    };
+    window.addEventListener('storage', this.boundStorageHandler);
+  }
+
+  private openDb(): Promise<IDBDatabase | null> {
+    if (this.disabled) return Promise.resolve(null);
+    if (this.dbInstance) return Promise.resolve(this.dbInstance);
+    const factory = this.explicitFactory !== undefined ? this.explicitFactory : resolveDefaultIdbFactory();
+    return factory ? this.openFlight.run('db', () => this.connectDb(factory)) : Promise.resolve(null);
+  }
+
+  private connectDb(factory: IDBFactory): Promise<IDBDatabase | null> {
+    const gen = this.openGeneration;
+    return new Promise((resolve) => {
+      let req: IDBOpenDBRequest;
+      try {
+        req = factory.open(this.dbName, NARA_CACHE_DB_VERSION);
+      } catch {
+        this.disabled = true;
+        return resolve(null);
+      }
+      req.onupgradeneeded = () => {
+        try {
+          upgradeSchema(req.result, req.transaction ?? null);
+        } catch {
+          safely(() => req.transaction?.abort());
+        }
       };
-      await waitForTransaction(tx);
-      return wrote;
-    } catch {
-      return false;
-    }
-  }
-
-  private async deleteScopeFromDb(
-    db: IDBDatabase,
-    scope: string,
-    shouldDelete?: () => boolean,
-  ): Promise<void> {
-    const storeNames = [
-      STORE_THREADS_SNAPSHOT,
-      STORE_RUNNER_META,
-      STORE_THREAD_MESSAGES,
-      STORE_THREAD_ACCESS,
-      STORE_THREAD_HISTORY,
-      STORE_USER_PREFS,
-    ].filter((name) => db.objectStoreNames.contains(name));
-    if (storeNames.length === 0) return;
-    try {
-      if (shouldDelete && !shouldDelete()) return;
-      const tx = db.transaction([...storeNames], 'readwrite');
-      for (const name of storeNames) {
-        const store = tx.objectStore(name);
-        const keysReq = store.index(INDEX_BY_SCOPE).getAllKeys(scope) as IDBRequest<IDBValidKey[]>;
-        keysReq.onsuccess = () => {
-          if (shouldDelete && !shouldDelete()) return;
-          const keys = keysReq.result;
-          if (!Array.isArray(keys)) return;
-          for (const key of keys) {
-            store.delete(key);
-          }
+      req.onsuccess = () => {
+        const db = req.result;
+        if (gen !== this.openGeneration) {
+          safely(() => db.close());
+          return resolve(null);
+        }
+        const detach = () => { if (this.dbInstance === db) this.dbInstance = null; };
+        this.dbInstance = db;
+        db.onversionchange = () => {
+          safely(() => db.close());
+          detach();
         };
-      }
-      await waitForTransaction(tx);
-    } catch {
-      // silently degrade on storage failure
-    }
-  }
-
-  private async clearAllFromDb(
-    db: IDBDatabase,
-    shouldDelete?: () => boolean,
-  ): Promise<void> {
-    const storeNames = [
-      STORE_THREADS_SNAPSHOT,
-      STORE_RUNNER_META,
-      STORE_THREAD_MESSAGES,
-      STORE_THREAD_ACCESS,
-      STORE_THREAD_HISTORY,
-      STORE_USER_PREFS,
-    ].filter((name) => db.objectStoreNames.contains(name));
-    if (storeNames.length === 0) return;
-    try {
-      if (shouldDelete && !shouldDelete()) return;
-      const tx = db.transaction([...storeNames], 'readwrite');
-      for (const name of storeNames) {
-        tx.objectStore(name).clear();
-      }
-      await waitForTransaction(tx);
-    } catch {
-      // silently degrade on storage failure
-    }
-  }
-
-  /**
-   * Deletes persisted IndexedDB entries for `scope` without emitting another
-   * cross-tab invalidation broadcast. Used by newer-schema tabs during rolling
-   * upgrades when an older leader tab cannot open the upgraded database.
-   */
-  async purgeScopeFromStorage(scope: string, shouldDelete?: () => boolean): Promise<void> {
-    if (!scope) return;
-    if (shouldDelete && !shouldDelete()) return;
-    const db = await this.openDb();
-    if (!db) return;
-    await this.deleteScopeFromDb(db, scope, shouldDelete);
-  }
-
-  /**
-   * Clears all persisted IndexedDB stores without emitting another cross-tab
-   * invalidation broadcast.
-   */
-  async purgeAllFromStorage(shouldDelete?: () => boolean): Promise<void> {
-    if (shouldDelete && !shouldDelete()) return;
-    const db = await this.openDb();
-    if (!db) return;
-    await this.clearAllFromDb(db, shouldDelete);
-  }
-
-  getPersistedInvalidationSignature(scope: string | null): string {
-    const map = readInvalidationMap(this.invalidationStorageKey);
-    const globalGen = Math.max(
-      map[GLOBAL_INVALIDATION_KEY] ?? 0,
-      this.observedPersistedGens.get(GLOBAL_INVALIDATION_KEY) ?? 0,
-    );
-    const scopeGen = scope
-      ? Math.max(map[scope] ?? 0, this.observedPersistedGens.get(scope) ?? 0)
-      : 0;
-    return `${globalGen}:${scopeGen}`;
-  }
-
-  async clearScope(scope: string): Promise<void> {
-    if (!scope) return;
-    this.scopeEpochs.set(scope, (this.scopeEpochs.get(scope) ?? 0) + 1);
-    const generation = bumpPersistedGeneration(this.invalidationStorageKey, scope);
-    if (generation > 0) {
-      this.observedPersistedGens.set(scope, generation);
-    }
-    const eventId = randomUuid();
-    this.recordSeenEventId(eventId);
-    this.cancelPendingForScope(scope);
-    this.broadcastInvalidation({ type: 'clear-scope', scope, generation, eventId });
-
-    const db = await this.openDb();
-    if (!db) return;
-    await this.deleteScopeFromDb(db, scope);
-  }
-
-  async clearAll(): Promise<void> {
-    this.globalEpoch += 1;
-    const generation = bumpPersistedGeneration(
-      this.invalidationStorageKey,
-      GLOBAL_INVALIDATION_KEY,
-    );
-    if (generation > 0) {
-      this.observedPersistedGens.set(GLOBAL_INVALIDATION_KEY, generation);
-    }
-    const eventId = randomUuid();
-    this.recordSeenEventId(eventId);
-    this.cancelPendingForScope();
-    this.broadcastInvalidation({ type: 'clear-all', generation, eventId });
-
-    const db = await this.openDb();
-    if (!db) return;
-    await this.clearAllFromDb(db);
-  }
-
-  dispose(): void {
-    this.cancelPendingForScope();
-    if (this.syncChannel) {
-      try {
-        this.syncChannel.close();
-      } catch {
-        // ignore close errors
-      }
-      this.syncChannel = null;
-    }
-    if (
-      this.boundStorageHandler &&
-      typeof window !== 'undefined' &&
-      typeof window.removeEventListener === 'function'
-    ) {
-      window.removeEventListener('storage', this.boundStorageHandler);
-      this.boundStorageHandler = null;
-    }
-    if (this.dbInstance) {
-      try {
-        this.dbInstance.close();
-      } catch {
-        // ignore close errors
-      }
-      this.dbInstance = null;
-    }
-    this.dbPromise = null;
+        db.onclose = detach;
+        resolve(db);
+      };
+      req.onerror = () => {
+        const name = req.error?.name ?? '';
+        if (name === 'SecurityError' || name === 'InvalidStateError') this.disabled = true;
+        resolve(null);
+      };
+      req.onblocked = () => resolve(null);
+    });
   }
 }
