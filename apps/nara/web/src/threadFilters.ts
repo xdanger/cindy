@@ -1,5 +1,14 @@
 import { foldProjectOrderKey, hostLocalProjectKeysOnly } from '@cindy/maker-shared/project-order-sync';
 import { collapseWorktreeDir } from './net/projectNaming';
+import {
+  CACHE_INVALIDATION_STORAGE_KEY,
+  createScopeSignOutTracker,
+  extractCacheScope,
+  getDefaultLocalStorage as getDefaultStorage,
+  readInvalidationGenerations,
+  readStorageItem as readStorageValue,
+  type CacheInvalidationGenerations,
+} from './scopedStorage';
 import type { NaraProjectOrderSnapshot, UnifiedThread } from './types';
 
 export type SidebarStatusFilter = 'all' | 'needs_you' | 'running';
@@ -27,8 +36,6 @@ export const TIME_RANGE_STORAGE_KEY = 'nara_thread_time_range';
 export const WAITING_ON_STORAGE_KEY = 'nara_thread_waiting_on';
 export const THREAD_PROJECT_FILTER_STORAGE_PREFIX = 'nara_thread_project_filter_v1:';
 export const GROUP_BY_PROJECT_STORAGE_KEY = 'nara_group_by_project';
-const CACHE_INVALIDATION_STORAGE_KEY = 'nara_local_cache_invalidation_v1';
-const GLOBAL_INVALIDATION_KEY = '*';
 
 const VALID_TIME_RANGES: ReadonlySet<TimeRangeFilter> = new Set([
   'all',
@@ -81,17 +88,6 @@ export function threadProjectFilterStorageKey(
   return trimmed ? `${THREAD_PROJECT_FILTER_STORAGE_PREFIX}${trimmed}` : null;
 }
 
-function getDefaultStorage(): Storage | null {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage;
-    }
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
-}
-
 function normalizeTimeRangeFilter(value: unknown): TimeRangeFilter {
   return isTimeRangeFilter(value) ? value : DEFAULT_THREAD_FILTERS.timeRange;
 }
@@ -112,62 +108,13 @@ function normalizeProjectFilter(value: unknown): string {
     : DEFAULT_THREAD_FILTERS.project;
 }
 
-function readStorageValue(storage: Pick<Storage, 'getItem'>, key: string): string | null {
-  try {
-    return storage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function extractCacheScope(accountScope: string | null | undefined): string | null {
-  const trimmed = typeof accountScope === 'string' ? accountScope.trim() : '';
-  if (!trimmed) return null;
-  const parts = trimmed.split(':');
-  if (parts.length >= 2 && parts[0] && parts[1]) {
-    return `${parts[0]}:${parts[1]}`;
-  }
-  return trimmed;
-}
-
-export interface ThreadFilterInvalidationGenerations {
-  scopeGen: number;
-  globalGen: number;
-}
+export type ThreadFilterInvalidationGenerations = CacheInvalidationGenerations;
 
 export function readThreadFilterInvalidationGenerations(
   accountScope: string | null | undefined,
   storage: Pick<Storage, 'getItem'> | null = getDefaultStorage(),
 ): ThreadFilterInvalidationGenerations {
-  if (!storage) return { scopeGen: 0, globalGen: 0 };
   return readInvalidationGenerations(extractCacheScope(accountScope), storage);
-}
-
-function readInvalidationGenerations(
-  cacheScope: string | null,
-  storage: Pick<Storage, 'getItem'>,
-): ThreadFilterInvalidationGenerations {
-  const raw = readStorageValue(storage, CACHE_INVALIDATION_STORAGE_KEY);
-  if (!raw) return { scopeGen: 0, globalGen: 0 };
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { scopeGen: 0, globalGen: 0 };
-    }
-    const record = parsed as Record<string, unknown>;
-    const rawGlobal = record[GLOBAL_INVALIDATION_KEY];
-    const rawScope = cacheScope ? record[cacheScope] : undefined;
-    return {
-      scopeGen:
-        typeof rawScope === 'number' && Number.isFinite(rawScope) && rawScope >= 0 ? rawScope : 0,
-      globalGen:
-        typeof rawGlobal === 'number' && Number.isFinite(rawGlobal) && rawGlobal >= 0
-          ? rawGlobal
-          : 0,
-    };
-  } catch {
-    return { scopeGen: 0, globalGen: 0 };
-  }
 }
 
 function parseStoredProjectEntry(
@@ -217,28 +164,18 @@ function isStoredProjectEntryStale(
   return current.scopeGen > entry.scopeGen || current.globalGen > entry.globalGen;
 }
 
-const signingOutCacheScopes = new Map<string, number>();
+const signOutTracker = createScopeSignOutTracker();
 
 export function beginThreadProjectFilterSignOut(accountScope: string | null | undefined): void {
-  const cacheScope = extractCacheScope(accountScope);
-  if (!cacheScope) return;
-  signingOutCacheScopes.set(cacheScope, (signingOutCacheScopes.get(cacheScope) ?? 0) + 1);
+  signOutTracker.begin(accountScope);
 }
 
 export function endThreadProjectFilterSignOut(accountScope: string | null | undefined): void {
-  const cacheScope = extractCacheScope(accountScope);
-  if (!cacheScope) return;
-  const count = signingOutCacheScopes.get(cacheScope) ?? 0;
-  if (count <= 1) {
-    signingOutCacheScopes.delete(cacheScope);
-  } else {
-    signingOutCacheScopes.set(cacheScope, count - 1);
-  }
+  signOutTracker.end(accountScope);
 }
 
 function isCacheScopeSigningOut(accountScope: string | null | undefined): boolean {
-  const cacheScope = extractCacheScope(accountScope);
-  return cacheScope !== null && (signingOutCacheScopes.get(cacheScope) ?? 0) > 0;
+  return signOutTracker.isSigningOut(accountScope);
 }
 
 function readScopedProjectFilter(

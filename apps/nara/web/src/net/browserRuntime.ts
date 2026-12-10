@@ -38,19 +38,12 @@ import {
   type UnsentInputMutation,
 } from '@cindy/device-link';
 import {
-  isAnsweredAsyncQuestionClientId,
-  isAsyncQuestionReplyClientId,
-  isAutoSentQueueItem,
-  isOrcaQueueItem,
-  isRemoteExecBackgroundWakeupClientId,
   hasBlockingQueueInteractionLock,
-  isSyntheticTriggerText,
   mapVisibleQueueTargetIndex,
   normalizeTaskTags,
   patchSessionWithDeleteTarget,
   prStatusKey,
   prStatusQuery,
-  queueItemVisibleText,
   readPrDetails,
   remotePrStatuses,
   EMPTY_PR_DETAILS,
@@ -93,15 +86,18 @@ import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-cli
 import {
   buildPersistFileRefs,
   buildPersistImageRefs,
-  categorizeAttachment,
-  getManagedDesktopAttachmentUrl,
-  MAX_ATTACHMENTS,
   stringifyPersistedUserContent,
   type NaraPersistFileRef,
   type NaraPersistImageRef,
   type NaraSerializedAttachment,
 } from '../attachments';
-import { AUTH_REQUEST_TIMEOUT_MS, BrowserAuth, REGION_PUBLIC_ENDPOINTS } from './browserAuth';
+import { normalizeInputProjection, normalizeQueuedInputItems } from '../inputProjection';
+import {
+  CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE,
+  INPUT_RETAINED_UNSENT_ERROR_CODE,
+} from '../runtimeErrorCodes';
+import { AUTH_REQUEST_TIMEOUT_MS, BrowserAuth } from './browserAuth';
+import { REGION_PUBLIC_ENDPOINTS } from '../regionEndpoints';
 import {
   beginModelNameCacheSignOut,
   clearAllScopedModelNameCache,
@@ -119,10 +115,18 @@ import {
 } from '../threadFilters';
 import { randomUuid } from './browserCrypto';
 import {
+  AUTH_TOKEN_WAIT_TIMEOUT_MS,
   BrowserNaraController,
+  DIRECTORY_FETCH_TIMEOUT_MS,
+  LINK_OPEN_BUDGET_MS,
+  OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS,
   getDeviceListSnapshotMeta,
   type BrowserControllerEvent,
 } from './browserController';
+import {
+  isDeviceMissingChannelError as deviceLacksChannel,
+  isUnsupportedChannelError as isUnsupportedScheduleChannelError,
+} from './channelErrors';
 import {
   DeviceConfigSyncStore,
   extractVisibleWorkdirs,
@@ -166,9 +170,8 @@ import { TabSyncHub, type RpcHandlerContext } from './tabSyncHub';
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
 import { getOrCreateShellSingleton } from '../shellHost';
 import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState';
-import { readAutoResumeRecovery } from '../modelRetry';
-import { readNetworkRecoveryWait, readUsageLimitWait } from '../autoContinueWait';
-import { BrowserThreadAggregator, makeThreadKey, parseThreadKey } from './threads';
+import { BrowserThreadAggregator } from './threads';
+import { makeThreadKey, parseThreadKey } from '../threadKey';
 import { threadDraftSync } from '../draftSync';
 import { newThreadDraftStore } from '../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../richAnswerStore';
@@ -387,31 +390,31 @@ const THREAD_PREFETCH_WARMUP_FALLBACK_DELAY_MS = 300;
 const ANSWER_PLUGIN_CALL_RPC_TIMEOUT_MS =
   (resolveRemoteInvokeTimeoutMs(RICH_ANSWER_CALL_CHANNEL) ?? 330_000) + 15_000;
 const ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS = 65_000;
-const ORCA_WORKER_ARCHIVE_RPC_TIMEOUT_MS = ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS + 30_000 + 10_000 + 5_000;
-/**
- * Standby-tab RPC budgets sized above the leader's sequential weak-network deadlines so follower
- * tabs do not discard valid in-flight leader work at TabSyncHub's 35s default.
- */
+const ORCA_WORKER_ARCHIVE_RPC_TIMEOUT_MS =
+  ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS + LINK_OPEN_BUDGET_MS + 10_000 + 5_000;
 const DISCOVER_SSO_RPC_TIMEOUT_MS = AUTH_REQUEST_TIMEOUT_MS * 2 + 5_000;
-// `BrowserAuth.refreshAccessToken()` may retry once if another tab rotates the stored token.
-const REFRESH_WITH_ROTATION_RETRY_MS = AUTH_REQUEST_TIMEOUT_MS * 2;
-const OFFICIAL_FETCH_WITH_REFRESH_MS = 18_000 * 2 + REFRESH_WITH_ROTATION_RETRY_MS;
+const REFRESH_WITH_ROTATION_RETRY_MS = AUTH_TOKEN_WAIT_TIMEOUT_MS;
+const OFFICIAL_FETCH_WITH_REFRESH_MS =
+  OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS * 2 + REFRESH_WITH_ROTATION_RETRY_MS;
 const LIST_RUNNERS_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 5_000;
-// `DeviceLinkClient` allows up to 10s send-admission wait before first socket write + 30s response.
 const RUNNER_INVOKE_BUDGET_MS = 40_000;
-// Directory read (with 401 refresh + rotation retry) + 30s link open + 40s runner invoke + slack.
 const LIST_SCHEDULES_RPC_TIMEOUT_MS =
-  OFFICIAL_FETCH_WITH_REFRESH_MS + 30_000 + RUNNER_INVOKE_BUDGET_MS + 5_000;
-// Also covers sequential Buddy session hydration (`local-db:sessions:get-many`) after `sessions:list`.
+  OFFICIAL_FETCH_WITH_REFRESH_MS + LINK_OPEN_BUDGET_MS + RUNNER_INVOKE_BUDGET_MS + 5_000;
 const LIST_THREADS_RPC_TIMEOUT_MS = LIST_SCHEDULES_RPC_TIMEOUT_MS + RUNNER_INVOKE_BUDGET_MS;
-const RUNNER_INVOKE_RPC_TIMEOUT_MS = 30_000 + RUNNER_INVOKE_BUDGET_MS + 5_000;
-const QUEUE_MOVE_RPC_TIMEOUT_MS = 30_000 + RUNNER_INVOKE_BUDGET_MS * 3 + 5_000;
-// Cold enrollment (with 401 refresh + rotation retry) + 10s directory + 10s Agent-Net PATCH + 18s Device-Link PATCH + slack.
-const RENAME_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 5_000;
-// Enrollment, the signed directory read, then the Device Link and Agent-Net deletes run in sequence.
-const DELETE_RUNNER_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 10_000 + 10_000 + 18_000 + 18_000 + 5_000;
-// Device-Link rejoin (with 401 refresh + rotation retry) + 18s Agent-Net enrollment + slack.
-const REJOIN_DEVICE_RPC_TIMEOUT_MS = OFFICIAL_FETCH_WITH_REFRESH_MS + 18_000 + 5_000;
+const RUNNER_INVOKE_RPC_TIMEOUT_MS = LINK_OPEN_BUDGET_MS + RUNNER_INVOKE_BUDGET_MS + 5_000;
+const QUEUE_MOVE_RPC_TIMEOUT_MS = LINK_OPEN_BUDGET_MS + RUNNER_INVOKE_BUDGET_MS * 3 + 5_000;
+const RENAME_RUNNER_RPC_TIMEOUT_MS =
+  OFFICIAL_FETCH_WITH_REFRESH_MS +
+  DIRECTORY_FETCH_TIMEOUT_MS * 2 +
+  OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS +
+  5_000;
+const DELETE_RUNNER_RPC_TIMEOUT_MS =
+  OFFICIAL_FETCH_WITH_REFRESH_MS +
+  DIRECTORY_FETCH_TIMEOUT_MS * 2 +
+  OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS * 2 +
+  5_000;
+const REJOIN_DEVICE_RPC_TIMEOUT_MS =
+  OFFICIAL_FETCH_WITH_REFRESH_MS + OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS + 5_000;
 
 /**
  * Refusals the device raises before it resolves or runs the tool (see Desktop's
@@ -429,17 +432,6 @@ function refusedBeforeRunning(err: unknown): boolean {
 /** POSIX root, Windows drive, or UNC: a path the device opens as written. */
 function isAbsoluteDevicePath(path: string): boolean {
   return path.startsWith('/') || path.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(path);
-}
-
-/**
- * Whether a device answered that it does not have the channel at all: it either refuses the
- * channel or, allowing it without a handler, reports that wrapped in IPC_ERROR. Anchored at the
- * start, so an error that merely quotes such text further in is not mistaken for it.
- */
-function deviceLacksChannel(err: unknown): boolean {
-  return /^\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]|^\[(?:IPC_ERROR\] \[)?NOT_FOUND\] no local IPC handler\b/.test(
-    err instanceof Error ? err.message : '',
-  );
 }
 
 const WORKDIR_ERROR_KEYS = {
@@ -551,13 +543,6 @@ function isTimeoutInvokeError(error: unknown): boolean {
   return /timed?\s*out|timeout/i.test(message);
 }
 
-function isUnsupportedScheduleChannelError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '');
-  return /CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i.test(
-    message,
-  );
-}
-
 export interface QueuedMessagePayload {
   durableDelivery: true;
   clientId: string;
@@ -592,57 +577,6 @@ export interface QueuedMessagePayload {
     remoteHostId?: string;
   };
 }
-
-function normalizeQueuedFileRef(raw: unknown, idx: number): NaraSerializedAttachment | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const f = raw as Record<string, unknown>;
-  const path = typeof f.path === 'string' ? f.path.trim() : '';
-  if (!path) return null;
-  const originalName =
-    (typeof f.originalName === 'string' && f.originalName.trim()) ||
-    (typeof f.name === 'string' && f.name.trim()) ||
-    path.split(/[\\/]/).pop() ||
-    `file-${idx + 1}`;
-  const name = (typeof f.name === 'string' && f.name.trim()) || originalName;
-  const mimeType =
-    (typeof f.mimeType === 'string' && f.mimeType.trim()) || 'application/octet-stream';
-  const size = typeof f.size === 'number' && Number.isFinite(f.size) && f.size >= 0 ? f.size : 0;
-  const sha256 = typeof f.sha256 === 'string' ? f.sha256.trim() : '';
-  const dotIdx = name.lastIndexOf('.');
-  const ext =
-    typeof f.ext === 'string' && f.ext.trim()
-      ? f.ext.trim()
-      : dotIdx > 0
-        ? name.slice(dotIdx).toLowerCase()
-        : '';
-  const rawCategory = f.category;
-  const category =
-    rawCategory === 'image' ||
-    rawCategory === 'pdf' ||
-    rawCategory === 'text' ||
-    rawCategory === 'office' ||
-    rawCategory === 'file'
-      ? rawCategory
-      : categorizeAttachment(name, mimeType);
-  const id = (typeof f.id === 'string' && f.id.trim()) || `queued-file-${idx}-${name}`;
-  const url = typeof f.url === 'string' && f.url.trim() ? f.url.trim() : undefined;
-  const isRemoteRef = path.startsWith('xdt-oss-attach://') || path.startsWith('xdt-peer-attach://');
-  return {
-    id,
-    name,
-    path,
-    ext,
-    size,
-    sha256,
-    category,
-    mimeType,
-    ...(url ? { url } : {}),
-    originalName,
-    ...(!isRemoteRef ? { pathOrigin: 'desktop-host' as const } : {}),
-  };
-}
-
-export const CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE = 'CONTEXT_WINDOW_CONFIRMATION_REQUIRED';
 
 export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitchIntent | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -679,98 +613,6 @@ export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitc
     ...(preparation ? { preparation } : {}),
     ...(preparationError ? { preparationError } : {}),
   };
-}
-
-function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedInputItem[] {
-  return rawQueue
-    .map((entry) => {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
-      const item = entry as Record<string, unknown>;
-      const clientId = typeof item.clientId === 'string' ? item.clientId.trim() : '';
-      if (!clientId) return null;
-      const visible = queueItemVisibleText(item as Parameters<typeof queueItemVisibleText>[0]).trim();
-      const synthetic =
-        item.autoResume === true ||
-        item.isSyntheticTrigger === true ||
-        isSyntheticTriggerText(visible) ||
-        (typeof item.text === 'string' && isSyntheticTriggerText(item.text));
-      const answeredQuestion = isAsyncQuestionReplyClientId(clientId);
-      const orcaOrigin = isOrcaQueueItem(item);
-      const autoSent = !orcaOrigin && isAutoSentQueueItem(item);
-      const hasStructuredRefs =
-        (Array.isArray(item.sessionRefs) && item.sessionRefs.length > 0) ||
-        (Array.isArray(item.agentReferences) && item.agentReferences.length > 0) ||
-        (Array.isArray(item.mentions) && item.mentions.length > 0);
-      const rawFiles = Array.isArray(item.files) ? item.files : [];
-      const filesCount = rawFiles.length;
-      const files = rawFiles
-        .map((f, idx) => normalizeQueuedFileRef(f, idx))
-        .filter((f): f is NaraSerializedAttachment => f !== null);
-      const MAX_RECAPTURE_MANAGED_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-      const hasNonRoundTripAttachments =
-        filesCount > MAX_ATTACHMENTS ||
-        files.length !== filesCount ||
-        files.some(
-          (file) =>
-            getManagedDesktopAttachmentUrl(file) !== null &&
-            file.size > MAX_RECAPTURE_MANAGED_ATTACHMENT_BYTES,
-        ) ||
-        rawFiles.some((f) => {
-          if (!f || typeof f !== 'object' || Array.isArray(f)) return true;
-          const rec = f as Record<string, unknown>;
-          return (
-            Boolean(rec.base64) ||
-            rec.annotated === true ||
-            (Array.isArray(rec.annotationRegions) && rec.annotationRegions.length > 0) ||
-            rec.mimeType === 'application/x-cindy-folder-tar' ||
-            (typeof rec.path === 'string' && rec.path.endsWith('.contents')) ||
-            (typeof rec.url === 'string' && rec.url.endsWith('.contents'))
-          );
-        });
-      const rawSlashRanges = Array.isArray(item.slashCommandRanges)
-        ? item.slashCommandRanges
-        : item.chatMessage &&
-            typeof item.chatMessage === 'object' &&
-            !Array.isArray(item.chatMessage) &&
-            Array.isArray((item.chatMessage as Record<string, unknown>).slashCommandRanges)
-          ? ((item.chatMessage as Record<string, unknown>).slashCommandRanges as unknown[])
-          : null;
-      const slashCommandRanges = rawSlashRanges
-        ? rawSlashRanges
-            .map((r) => {
-              if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
-              const rec = r as Record<string, unknown>;
-              return typeof rec.start === 'number' &&
-                typeof rec.end === 'number' &&
-                Number.isInteger(rec.start) &&
-                Number.isInteger(rec.end)
-                ? { start: rec.start, end: rec.end }
-                : null;
-            })
-            .filter((r): r is SlashCommandRange => r !== null)
-        : undefined;
-      const nonEditable =
-        synthetic ||
-        answeredQuestion ||
-        autoSent ||
-        orcaOrigin ||
-        hasStructuredRefs ||
-        hasNonRoundTripAttachments;
-      const nonSteerable = synthetic || answeredQuestion || autoSent;
-      return {
-        clientId,
-        text: synthetic ? '' : visible,
-        ...(filesCount > 0 ? { filesCount } : {}),
-        ...(files.length > 0 ? { files } : {}),
-        ...(slashCommandRanges !== undefined ? { slashCommandRanges } : {}),
-        ...(synthetic ? { synthetic: true } : {}),
-        ...(nonEditable && !synthetic ? { nonEditable: true } : {}),
-        ...(nonSteerable && !synthetic ? { nonSteerable: true } : {}),
-        ...(item.held === true ? { held: true } : {}),
-      };
-    })
-    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-    .filter((entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId));
 }
 
 export type QueuedInputMoveDirection = 'up' | 'down';
@@ -823,130 +665,6 @@ export function resolveQueuedInputMoveTarget(
   return mapVisibleQueueTargetIndex(view.full, view.visible, target);
 }
 
-function normalizeUnsentInputs(raw: unknown): UnsentQueuedInput[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.flatMap((value): UnsentQueuedInput[] => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
-    const entry = value as Record<string, unknown>;
-    const generation = typeof entry.generation === 'string' ? entry.generation : '';
-    if (!generation || generation.length > 64) return [];
-    const [item] = normalizeQueuedInputItems([entry.item]);
-    if (!item || isAnsweredAsyncQuestionClientId(item.clientId)) return [];
-    const rawItem = entry.item as Record<string, unknown>;
-    const persistedContent =
-      typeof rawItem.persistedContent === 'string' && rawItem.persistedContent
-        ? rawItem.persistedContent
-        : undefined;
-    const receivedAt =
-      typeof entry.receivedAt === 'number' && Number.isFinite(entry.receivedAt)
-        ? entry.receivedAt
-        : undefined;
-    return [
-      {
-        generation,
-        item,
-        ...(persistedContent ? { persistedContent } : {}),
-        ...(receivedAt !== undefined ? { receivedAt } : {}),
-      },
-    ];
-  });
-}
-
-export const INPUT_RETAINED_UNSENT_ERROR_CODE = 'INPUT_RETAINED_UNSENT';
-
-export function normalizeInputProjection(raw: unknown): ThreadInputProjection | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  const rawQueue = Array.isArray(rec.pendingQueue) ? rec.pendingQueue : [];
-  const pendingQueue = normalizeQueuedInputItems(rawQueue);
-  const hasHiddenQueuedInput = rawQueue.some(
-    (entry) =>
-      Boolean(entry) &&
-      typeof entry === 'object' &&
-      isRemoteExecBackgroundWakeupClientId((entry as { clientId?: unknown }).clientId),
-  );
-  const unsentInputs = normalizeUnsentInputs(rec.unsentInputs);
-  const queuePaused = rec.queuePaused === true;
-  const hasTurnInProgress = typeof rec.turnInProgress === 'boolean';
-  const turnInProgress = rec.turnInProgress === true;
-  const steerUnsupported = rec.steerUnsupported === true;
-  const steeringQueueClientIds = Array.isArray(rec.steeringQueueClientIds)
-    ? rec.steeringQueueClientIds
-        .map((id) => (typeof id === 'string' ? id.trim() : ''))
-        .filter((id) => id.length > 0)
-    : [];
-  const queueEditLocks = Array.isArray(rec.queueEditLocks)
-    ? rec.queueEditLocks
-        .map((id) => (typeof id === 'string' ? id.trim() : ''))
-        .filter((id) => id.length > 0)
-    : [];
-  const queueInteractionLocks = Array.isArray(rec.queueInteractionLocks)
-    ? rec.queueInteractionLocks
-        .map((id) => (typeof id === 'string' ? id.trim() : ''))
-        .filter((id) => id.length > 0)
-    : [];
-  const error = typeof rec.error === 'string' && rec.error.trim() ? rec.error.trim() : null;
-  const errorRetryText =
-    typeof rec.errorRetryText === 'string' && rec.errorRetryText.trim()
-      ? rec.errorRetryText.trim()
-      : null;
-  const errorPersistId =
-    typeof rec.errorPersistId === 'string' && rec.errorPersistId.trim()
-      ? rec.errorPersistId.trim()
-      : null;
-  const rawSnapshot =
-    rec.queueSnapshot && typeof rec.queueSnapshot === 'object' && !Array.isArray(rec.queueSnapshot)
-      ? (rec.queueSnapshot as Record<string, unknown>)
-      : null;
-  const queueSnapshot =
-    rawSnapshot &&
-    typeof rawSnapshot.host === 'string' &&
-    rawSnapshot.host.trim() &&
-    typeof rawSnapshot.sequence === 'number' &&
-    Number.isFinite(rawSnapshot.sequence)
-      ? { host: rawSnapshot.host.trim(), sequence: rawSnapshot.sequence }
-      : null;
-  const autoResumeRecovery = readAutoResumeRecovery(rec.autoResumePending);
-  const usageLimitWait = readUsageLimitWait(rec.usageLimitWait);
-  const networkRecoveryWait = readNetworkRecoveryWait(rec.networkRecoveryWait);
-  const recoveryClientId = readRecoveryClientId(rec.recovery);
-  return {
-    pendingQueue,
-    ...(unsentInputs.length > 0 ? { unsentInputs } : {}),
-    ...(hasHiddenQueuedInput ? { hasHiddenQueuedInput: true } : {}),
-    queuePaused,
-    ...(hasTurnInProgress ? { turnInProgress } : {}),
-    ...(steerUnsupported ? { steerUnsupported: true } : {}),
-    ...(steeringQueueClientIds.length > 0 ? { steeringQueueClientIds } : {}),
-    ...(queueEditLocks.length > 0 ? { queueEditLocks } : {}),
-    ...(queueInteractionLocks.length > 0 ? { queueInteractionLocks } : {}),
-    error,
-    errorRetryText,
-    ...(errorPersistId ? { errorPersistId } : {}),
-    ...(queueSnapshot ? { queueSnapshot } : {}),
-    ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
-    ...(usageLimitWait ? { usageLimitWait } : {}),
-    ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
-    ...(recoveryClientId ? { recoveryClientId } : {}),
-  };
-}
-
-export function readRecoveryClientId(raw: unknown): string | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rec = raw as { kind?: unknown; clientId?: unknown; item?: { clientId?: unknown } | null };
-  const candidate =
-    rec.kind === 'active-turn'
-      ? rec.item?.clientId
-      : rec.kind === 'queue-head'
-        ? rec.clientId
-        : undefined;
-  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
-}
-
-/**
- * Enforces Desktop's `queueSnapshot` (host, sequence) ordering so stale reads or late
- * action replies never overwrite a newer live `maker:input:projection` push.
- */
 export function shouldAcceptInputProjection(
   current: ThreadInputProjection | null,
   next: ThreadInputProjection | null,
@@ -1118,9 +836,7 @@ export class BrowserNaraRuntime {
   readonly aggregator: BrowserThreadAggregator;
   readonly tabLeader: TabConnectionLeader;
   readonly tabHub: TabSyncHub<NaraRuntimeEvent>;
-  readonly liveThreads = new ThreadLiveStateStore({
-    normalizeProjection: normalizeInputProjection,
-  });
+  readonly liveThreads = new ThreadLiveStateStore();
   readonly localCache: NaraLocalCache;
   readonly deviceConfigs: DeviceConfigSyncStore;
   private listeners = new Set<(event: NaraRuntimeEvent) => void>();

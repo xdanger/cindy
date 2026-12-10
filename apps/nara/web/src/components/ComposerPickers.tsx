@@ -16,22 +16,11 @@ import {
   Monitor,
   X,
 } from 'lucide-react';
-import { useI18n } from '../i18n';
+import { useI18n, type MessageKey } from '../i18n';
+import { isImeComposing } from '../ime';
 import { MOBILE_BREAKPOINT_PX } from '../responsive';
 import type { RunnerDevice } from '../types';
-
-export function isImeComposing(event: {
-  isComposing?: boolean;
-  keyCode?: number;
-  nativeEvent?: { isComposing?: boolean; keyCode?: number };
-}): boolean {
-  return Boolean(
-    event.isComposing ||
-      event.keyCode === 229 ||
-      event.nativeEvent?.isComposing ||
-      event.nativeEvent?.keyCode === 229,
-  );
-}
+import { platformLabelKey } from './deviceVisuals';
 
 /**
  * Computes viewport-safe popover placement relative to its anchor:
@@ -155,14 +144,8 @@ export function usePopoverViewportLayout(
 }
 
 function formatPlatform(platform: string, t: ReturnType<typeof useI18n>['t']): string {
-  const lower = platform.trim().toLowerCase();
-  if (lower === 'darwin' || lower === 'macos' || lower === 'mac') return t('status.devices.platformMac');
-  if (lower === 'win32' || lower === 'windows' || lower === 'win') return t('status.devices.platformWindows');
-  if (lower === 'linux') return t('status.devices.platformLinux');
-  if (lower === 'ios') return t('status.devices.platformIos');
-  if (lower === 'android') return t('status.devices.platformAndroid');
-  if (lower === 'web') return t('status.devices.platformWeb');
-  return platform.trim();
+  const key = platformLabelKey(platform);
+  return key ? t(key as MessageKey) : platform.trim();
 }
 
 export function formatWorkdirDisplay(rawPath: string): {

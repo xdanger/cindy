@@ -1,6 +1,6 @@
 import { api } from './api';
 import type { NaraRuntimeEvent } from './net/browserRuntime';
-import { parseThreadKey } from './net/threads';
+import { parseThreadKey } from './threadKey';
 import { isPrReadUnsupportedError } from './prStatus';
 import { threadPrCache } from './threadPrStatusCache';
 

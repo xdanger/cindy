@@ -19,8 +19,6 @@
   --nara-text-scale: 1;
   --nara-accent: #462b7e;
   --nara-ring: #462b7e;
-  --nara-diff-add-standard: #2f8052;
-  --nara-diff-remove-standard: #c44f4a;
   --nara-diff-add-filtered: #3a72b8;
   --nara-diff-remove-filtered: #a65514;
 }
@@ -28,8 +26,6 @@
 :root[data-theme="dark"] {
   --nara-accent: #a28fe1;
   --nara-ring: #a28fe1;
-  --nara-diff-add-standard: #4ba86e;
-  --nara-diff-remove-standard: #d67670;
   --nara-diff-add-filtered: #5b9be0;
   --nara-diff-remove-filtered: #d98a4a;
 }
@@ -38,8 +34,6 @@
   :root:not([data-theme="light"]) {
     --nara-accent: #a28fe1;
     --nara-ring: #a28fe1;
-    --nara-diff-add-standard: #4ba86e;
-    --nara-diff-remove-standard: #d67670;
     --nara-diff-add-filtered: #5b9be0;
     --nara-diff-remove-filtered: #d98a4a;
   }
@@ -85,7 +79,6 @@
   --nara-cta-hover: #262c26;
 
   --nara-secondary-bg: #d6dcd6;
-  --nara-secondary-hover: #c8d0c8;
   --nara-secondary-fg: #2f372f;
 
   --nara-user-bubble-bg: #edf0ed;
@@ -109,7 +102,6 @@
 
   --nara-shimmer-base: #595959;
   --nara-shimmer-mid: #0b0d0b;
-  --nara-shimmer-peak: #595959;
 }
 
 :root[data-theme="dark"][data-palette="theme-0"] {
@@ -135,7 +127,6 @@
   --nara-cta-hover: #d3d9d3;
 
   --nara-secondary-bg: #2f372f;
-  --nara-secondary-hover: #3b453b;
   --nara-secondary-fg: #f6fff5;
 
   --nara-user-bubble-bg: #1e1e24;
@@ -159,7 +150,6 @@
 
   --nara-shimmer-base: #9ca49c;
   --nara-shimmer-mid: #ccccc9;
-  --nara-shimmer-peak: #9ca49c;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -186,7 +176,6 @@
     --nara-cta-hover: #d3d9d3;
 
     --nara-secondary-bg: #2f372f;
-    --nara-secondary-hover: #3b453b;
     --nara-secondary-fg: #f6fff5;
 
     --nara-user-bubble-bg: #1e1e24;
@@ -210,7 +199,6 @@
 
     --nara-shimmer-base: #9ca49c;
     --nara-shimmer-mid: #ccccc9;
-    --nara-shimmer-peak: #9ca49c;
   }
 }
 
@@ -238,7 +226,6 @@
   --nara-cta-hover: #292929;
 
   --nara-secondary-bg: #d9d9d9;
-  --nara-secondary-hover: #cccccc;
   --nara-secondary-fg: #333333;
 
   --nara-user-bubble-bg: #e6e6e6;
@@ -262,7 +249,6 @@
 
   --nara-shimmer-base: #595959;
   --nara-shimmer-mid: #0c0c0c;
-  --nara-shimmer-peak: #595959;
 }
 
 :root[data-theme="dark"][data-palette="theme-1"] {
@@ -288,7 +274,6 @@
   --nara-cta-hover: #d6d6d6;
 
   --nara-secondary-bg: #333333;
-  --nara-secondary-hover: #404040;
   --nara-secondary-fg: #fafafa;
 
   --nara-user-bubble-bg: #2e2e2e;
@@ -312,7 +297,6 @@
 
   --nara-shimmer-base: #a3a3a3;
   --nara-shimmer-mid: #cbcbcb;
-  --nara-shimmer-peak: #a3a3a3;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -339,7 +323,6 @@
     --nara-cta-hover: #d6d6d6;
 
     --nara-secondary-bg: #333333;
-    --nara-secondary-hover: #404040;
     --nara-secondary-fg: #fafafa;
 
     --nara-user-bubble-bg: #2e2e2e;
@@ -363,7 +346,6 @@
 
     --nara-shimmer-base: #a3a3a3;
     --nara-shimmer-mid: #cbcbcb;
-    --nara-shimmer-peak: #a3a3a3;
   }
 }
 
@@ -391,7 +373,6 @@
   --nara-cta-hover: #4a1d1b;
 
   --nara-secondary-bg: #f1cecc;
-  --nara-secondary-hover: #e8b9b6;
   --nara-secondary-fg: #4a1d1b;
 
   --nara-user-bubble-bg: #f8e3e2;
@@ -415,7 +396,6 @@
 
   --nara-shimmer-base: #6c4b49;
   --nara-shimmer-mid: #241011;
-  --nara-shimmer-peak: #6c4b49;
 }
 
 :root[data-theme="dark"][data-palette="theme-2"] {
@@ -441,7 +421,6 @@
   --nara-cta-hover: #ead8d6;
 
   --nara-secondary-bg: #45201f;
-  --nara-secondary-hover: #572725;
   --nara-secondary-fg: #fff6f5;
 
   --nara-user-bubble-bg: #3d1f20;
@@ -465,7 +444,6 @@
 
   --nara-shimmer-base: #b9a09f;
   --nara-shimmer-mid: #dcd3d2;
-  --nara-shimmer-peak: #b9a09f;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -492,7 +470,6 @@
     --nara-cta-hover: #ead8d6;
 
     --nara-secondary-bg: #45201f;
-    --nara-secondary-hover: #572725;
     --nara-secondary-fg: #fff6f5;
 
     --nara-user-bubble-bg: #3d1f20;
@@ -516,7 +493,6 @@
 
     --nara-shimmer-base: #b9a09f;
     --nara-shimmer-mid: #dcd3d2;
-    --nara-shimmer-peak: #b9a09f;
   }
 }
 
@@ -545,7 +521,6 @@
   --nara-cta-hover: #30294e;
 
   --nara-secondary-bg: #ded7ee;
-  --nara-secondary-hover: #cfc6e6;
   --nara-secondary-fg: #30294e;
 
   --nara-user-bubble-bg: #ede9f7;
@@ -569,7 +544,6 @@
 
   --nara-shimmer-base: #5a546a;
   --nara-shimmer-mid: #171428;
-  --nara-shimmer-peak: #5a546a;
 }
 
 :root[data-theme="dark"][data-palette="theme-3"] {
@@ -595,7 +569,6 @@
   --nara-cta-hover: #e1dded;
 
   --nara-secondary-bg: #2b2544;
-  --nara-secondary-hover: #362f52;
   --nara-secondary-fg: #f7f5fd;
 
   --nara-user-bubble-bg: #302745;
@@ -619,7 +592,6 @@
 
   --nara-shimmer-base: #a9a3b9;
   --nara-shimmer-mid: #d4d2db;
-  --nara-shimmer-peak: #a9a3b9;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -646,7 +618,6 @@
     --nara-cta-hover: #e1dded;
 
     --nara-secondary-bg: #2b2544;
-    --nara-secondary-hover: #362f52;
     --nara-secondary-fg: #f7f5fd;
 
     --nara-user-bubble-bg: #302745;
@@ -670,7 +641,6 @@
 
     --nara-shimmer-base: #a9a3b9;
     --nara-shimmer-mid: #d4d2db;
-    --nara-shimmer-peak: #a9a3b9;
   }
 }
 
@@ -698,7 +668,6 @@
   --nara-cta-hover: #262c35;
 
   --nara-secondary-bg: #f8e6a6;
-  --nara-secondary-hover: #f3da80;
   --nara-secondary-fg: #3a2f08;
 
   --nara-user-bubble-bg: #fbf0cb;
@@ -722,7 +691,6 @@
 
   --nara-shimmer-base: #4f5057;
   --nara-shimmer-mid: #090d12;
-  --nara-shimmer-peak: #4f5057;
 }
 
 :root[data-theme="dark"][data-palette="theme-4"] {
@@ -748,7 +716,6 @@
   --nara-cta-hover: #dcdfe4;
 
   --nara-secondary-bg: #3a321c;
-  --nara-secondary-hover: #473d1f;
   --nara-secondary-fg: #f6f7f9;
 
   --nara-user-bubble-bg: #37311f;
@@ -772,7 +739,6 @@
 
   --nara-shimmer-base: #a3a6ad;
   --nara-shimmer-mid: #d2d4d6;
-  --nara-shimmer-peak: #a3a6ad;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -799,7 +765,6 @@
     --nara-cta-hover: #dcdfe4;
 
     --nara-secondary-bg: #3a321c;
-    --nara-secondary-hover: #473d1f;
     --nara-secondary-fg: #f6f7f9;
 
     --nara-user-bubble-bg: #37311f;
@@ -823,7 +788,6 @@
 
     --nara-shimmer-base: #a3a6ad;
     --nara-shimmer-mid: #d2d4d6;
-    --nara-shimmer-peak: #a3a6ad;
   }
 }
 
@@ -851,7 +815,6 @@
   --nara-cta-hover: #163c5f;
 
   --nara-secondary-bg: #d6dfe9;
-  --nara-secondary-hover: #c8d3df;
   --nara-secondary-fg: #082a49;
 
   --nara-user-bubble-bg: #dfe7f1;
@@ -875,7 +838,6 @@
 
   --nara-shimmer-base: #4e5d6c;
   --nara-shimmer-mid: #0e1d2c;
-  --nara-shimmer-peak: #4e5d6c;
 }
 
 :root[data-theme="dark"][data-palette="theme-5"] {
@@ -901,7 +863,6 @@
   --nara-cta-hover: #d8e0e8;
 
   --nara-secondary-bg: #222d38;
-  --nara-secondary-hover: #2a3744;
   --nara-secondary-fg: #f3f6f9;
 
   --nara-user-bubble-bg: #253241;
@@ -925,7 +886,6 @@
 
   --nara-shimmer-base: #a3b0bf;
   --nara-shimmer-mid: #d0d4d8;
-  --nara-shimmer-peak: #a3b0bf;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -952,7 +912,6 @@
     --nara-cta-hover: #d8e0e8;
 
     --nara-secondary-bg: #222d38;
-    --nara-secondary-hover: #2a3744;
     --nara-secondary-fg: #f3f6f9;
 
     --nara-user-bubble-bg: #253241;
@@ -976,7 +935,6 @@
 
     --nara-shimmer-base: #a3b0bf;
     --nara-shimmer-mid: #d0d4d8;
-    --nara-shimmer-peak: #a3b0bf;
   }
 }
 
@@ -1004,7 +962,6 @@
   --nara-cta-hover: #292929;
 
   --nara-secondary-bg: #e0e0e0;
-  --nara-secondary-hover: #d1d1d1;
   --nara-secondary-fg: #333333;
 
   --nara-user-bubble-bg: #e6e6e6;
@@ -1028,7 +985,6 @@
 
   --nara-shimmer-base: #595959;
   --nara-shimmer-mid: #0c0c0c;
-  --nara-shimmer-peak: #595959;
 }
 
 :root[data-theme="dark"][data-palette="theme-6"] {
@@ -1054,7 +1010,6 @@
   --nara-cta-hover: #d1d1d1;
 
   --nara-secondary-bg: #292929;
-  --nara-secondary-hover: #383838;
   --nara-secondary-fg: #f5f5f5;
 
   --nara-user-bubble-bg: #2e2e2e;
@@ -1078,7 +1033,6 @@
 
   --nara-shimmer-base: #a3a3a3;
   --nara-shimmer-mid: #d8d8d8;
-  --nara-shimmer-peak: #a3a3a3;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -1105,7 +1059,6 @@
     --nara-cta-hover: #d1d1d1;
 
     --nara-secondary-bg: #292929;
-    --nara-secondary-hover: #383838;
     --nara-secondary-fg: #f5f5f5;
 
     --nara-user-bubble-bg: #2e2e2e;
@@ -1129,7 +1082,6 @@
 
     --nara-shimmer-base: #a3a3a3;
     --nara-shimmer-mid: #d8d8d8;
-    --nara-shimmer-peak: #a3a3a3;
   }
 }
 

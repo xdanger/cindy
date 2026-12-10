@@ -12,7 +12,7 @@ import { useI18n } from '../i18n';
 import { loadKatex } from '../katexLoader';
 import { useMermaidSvg } from '../mermaidDiagram';
 import { DesktopFileDownloadButton, DesktopVideoPreview, isManagedVideoUrl } from './DesktopMediaViews';
-import { useModalFocusScope } from './ThreadActionModals';
+import { useModalFocusScope } from './useModalFocusScope';
 
 /** Source stays readable while the library loads, while a formula or diagram is still being
  * written, and whenever it cannot be drawn. */

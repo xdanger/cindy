@@ -46,15 +46,24 @@ import {
   type ResolvedModelSelection,
   type ThreadModelRoute,
 } from './modelPickerPure';
+import { REMOTE_CATALOG_TRUST_TTL_MS } from './catalogTrust';
+import { createNullMap, hasOwn, ownGet, ownKeys } from './record';
+import {
+  CACHE_INVALIDATION_STORAGE_KEY,
+  createScopeSignOutTracker,
+  extractCacheScope,
+  getDefaultLocalStorage as getDefaultStorage,
+  readInvalidationGenerations,
+  readStorageItem as readStorageValue,
+  type StorageClearer,
+  type StorageReader,
+  type StorageWriter,
+} from './scopedStorage';
 import type { NaraRemoteRunnerCatalog, RunnerMetaResponse } from './types';
 
 export const MODEL_NAME_CACHE_STORAGE_PREFIX = 'nara_model_names_v1::';
 
-const CACHE_INVALIDATION_STORAGE_KEY = 'nara_local_cache_invalidation_v1';
-const GLOBAL_INVALIDATION_KEY = '*';
-
-/** Matches `DeviceConfigSyncStore`'s remote/share catalog trust window (5 minutes). */
-export const REMOTE_MODEL_NAME_TRUST_TTL_MS = 5 * 60 * 1000;
+export const REMOTE_MODEL_NAME_TRUST_TTL_MS = REMOTE_CATALOG_TRUST_TTL_MS;
 
 export const MAX_CACHED_DEVICES = 16;
 export const MAX_REMOTE_CATALOGS_PER_DEVICE = 16;
@@ -168,10 +177,6 @@ export interface ModelNameCatalog {
   unifiedModelKeyId: typeof unifiedModelKeyId;
 }
 
-type StorageReader = Pick<Storage, 'getItem'>;
-type StorageWriter = Pick<Storage, 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'getItem'>>;
-type StorageClearer = Pick<Storage, 'getItem' | 'length' | 'key' | 'removeItem'>;
-
 interface PendingRunnerMetaRecord {
   accountScope: string;
   meta: RunnerMetaResponse;
@@ -210,53 +215,10 @@ interface ExtractedModelEntry {
   lowPriority?: boolean;
 }
 
-const hasOwn = Object.prototype.hasOwnProperty;
-
-function createNullMap<T>(): Record<string, T> {
-  return Object.create(null) as Record<string, T>;
-}
-
-function ownGet<T>(map: Record<string, T> | null | undefined, key: string): T | undefined {
-  if (!map || !hasOwn.call(map, key)) return undefined;
-  return map[key];
-}
-
-function ownKeys(obj: Record<string, unknown> | null | undefined): string[] {
-  return obj ? Object.keys(obj) : [];
-}
-
 const parsedSnapshotByKey = new Map<string, ParsedCacheSnapshot>();
 const fallbackMemoryByScope = new Map<string, MemoryFallbackEntry>();
-const signingOutCacheScopes = new Map<string, number>();
+const signOutTracker = createScopeSignOutTracker();
 const listenersByScope = new Map<string, Set<() => void>>();
-
-function getDefaultStorage(): Storage | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
-}
-
-function readStorageValue(storage: StorageReader | null, key: string): string | null {
-  if (!storage) return null;
-  try {
-    return storage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function extractCacheScope(accountScope: string | null | undefined): string | null {
-  const trimmed = typeof accountScope === 'string' ? accountScope.trim() : '';
-  if (!trimmed) return null;
-  const parts = trimmed.split(':');
-  if (parts.length >= 2) {
-    if (!parts[0] || !parts[1]) return null;
-    return `${parts[0]}:${parts[1]}`;
-  }
-  return trimmed;
-}
 
 export function modelNameCacheStorageKey(accountScope: string | null | undefined): string | null {
   const cacheScope = extractCacheScope(accountScope);
@@ -271,33 +233,6 @@ export function isModelNameCacheStorageEvent(
   if (eventKey === CACHE_INVALIDATION_STORAGE_KEY) return true;
   const key = modelNameCacheStorageKey(accountScope);
   return key !== null && eventKey === key;
-}
-
-function readInvalidationGenerations(
-  cacheScope: string | null,
-  storage: StorageReader | null,
-): ModelNameInvalidationGenerations {
-  const raw = readStorageValue(storage, CACHE_INVALIDATION_STORAGE_KEY);
-  if (!raw) return { scopeGen: 0, globalGen: 0 };
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { scopeGen: 0, globalGen: 0 };
-    }
-    const rec = parsed as Record<string, unknown>;
-    const rawGlobal = ownGet(rec, GLOBAL_INVALIDATION_KEY);
-    const rawScope = cacheScope ? ownGet(rec, cacheScope) : undefined;
-    return {
-      scopeGen:
-        typeof rawScope === 'number' && Number.isFinite(rawScope) && rawScope >= 0 ? rawScope : 0,
-      globalGen:
-        typeof rawGlobal === 'number' && Number.isFinite(rawGlobal) && rawGlobal >= 0
-          ? rawGlobal
-          : 0,
-    };
-  } catch {
-    return { scopeGen: 0, globalGen: 0 };
-  }
 }
 
 export function readModelNameInvalidationGenerations(
@@ -317,22 +252,15 @@ function isRecordStale(
 }
 
 function isCacheScopeSigningOut(accountScope: string | null | undefined): boolean {
-  const cacheScope = extractCacheScope(accountScope);
-  return cacheScope !== null && (signingOutCacheScopes.get(cacheScope) ?? 0) > 0;
+  return signOutTracker.isSigningOut(accountScope);
 }
 
 export function beginModelNameCacheSignOut(accountScope: string | null | undefined): void {
-  const cacheScope = extractCacheScope(accountScope);
-  if (!cacheScope) return;
-  signingOutCacheScopes.set(cacheScope, (signingOutCacheScopes.get(cacheScope) ?? 0) + 1);
+  signOutTracker.begin(accountScope);
 }
 
 export function endModelNameCacheSignOut(accountScope: string | null | undefined): void {
-  const cacheScope = extractCacheScope(accountScope);
-  if (!cacheScope) return;
-  const remaining = (signingOutCacheScopes.get(cacheScope) ?? 0) - 1;
-  if (remaining > 0) signingOutCacheScopes.set(cacheScope, remaining);
-  else signingOutCacheScopes.delete(cacheScope);
+  signOutTracker.end(accountScope);
 }
 
 function notifyScopeListeners(cacheScope: string): void {

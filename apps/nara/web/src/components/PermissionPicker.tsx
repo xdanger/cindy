@@ -14,7 +14,8 @@ import {
   type PermissionDisplayMode,
   type SharedPermissionMode,
 } from '../permissionMode';
-import { isImeComposing, usePopoverViewportLayout } from './ComposerPickers';
+import { usePopoverViewportLayout } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 
 const PERMISSION_ICONS: Readonly<Record<PermissionDisplayMode, typeof Hand>> = {
   ask: Hand,

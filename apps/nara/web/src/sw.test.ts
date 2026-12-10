@@ -778,7 +778,14 @@ describe('service worker notifications', () => {
 
     await worker.emit('push', {
       data: {
-        json: () => ({ title: 'Done', body: 'Build finished', threadId: 'thread-1', url: 'https://evil.example/x' }),
+        json: () => ({
+          title: 'Done',
+          body: 'Build finished',
+          threadId: 'thread-1',
+          url: 'https://evil.example/x',
+          icon: '/\\evil.example/icon.png',
+          badge: '/\t/evil.example/badge.png',
+        }),
       },
     });
     await worker.emit('push', { data: { json: () => ({ title: '   ', body: 'ignored' }) } });
@@ -790,6 +797,8 @@ describe('service worker notifications', () => {
       'Done',
       expect.objectContaining({
         body: 'Build finished',
+        icon: '/app-icon-192.png?v=2',
+        badge: '/app-icon-monochrome-512.png?v=1',
         tag: 'nara-thread:thread-1',
         renotify: true,
         data: { threadId: 'thread-1', url: '/', kind: 'push' },

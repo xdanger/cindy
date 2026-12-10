@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from '../frameClock';
 import {
   memo,
   useCallback,
@@ -132,10 +133,6 @@ function usePageVisible(): boolean {
     return () => document.removeEventListener('visibilitychange', onChange);
   }, []);
   return visible;
-}
-
-function prefersReducedMotion(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
 }
 
 // ─── Source ──────────────────────────────────────────────────────────────────

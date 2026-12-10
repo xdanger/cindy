@@ -5,6 +5,7 @@
  * `apps/desktop/src/renderer/features/skillhub/lib/builtInSkillPresentation.ts`.
  */
 import { leadingSlashInvocation } from '@cindy/maker-shared/composer-palette';
+import { asRecord } from './record';
 import { getNaraShellHost } from './shellHost';
 
 export { leadingSlashInvocation };
@@ -359,12 +360,6 @@ export function resolveSlashMessageForSend(
     text: rewritten,
     slashCommandRanges: [{ start: rewrittenLeading.start, end: rewrittenLeading.end }],
   };
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function trimString(value: unknown): string | undefined {

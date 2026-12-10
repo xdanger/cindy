@@ -11,10 +11,6 @@ import {
   Check,
   Download,
   ExternalLink,
-  File as FileIcon,
-  FileCode,
-  FileSpreadsheet,
-  FileText,
   Image as ImageIcon,
   Loader2,
   RotateCw,
@@ -57,9 +53,11 @@ import type { TranscriptUserFile, TranscriptUserImage } from '../transcriptModel
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 import {
   DesktopFileDownloadButton,
+  MediaCategoryIcon,
   useRemoteDesktopImage,
   type LightboxImageTarget,
 } from './DesktopMediaViews';
+import { prefersReducedMotion } from '../frameClock';
 
 export type { LightboxImageTarget };
 
@@ -143,27 +141,6 @@ export function hasDraggedFiles(dataTransfer: DataTransfer | null): boolean {
     }
   }
   return Boolean(dataTransfer.files && dataTransfer.files.length > 0);
-}
-
-function AttachmentCategoryIcon({
-  category,
-  size = 14,
-}: {
-  category: NaraAttachmentCategory;
-  size?: number;
-}) {
-  switch (category) {
-    case 'image':
-      return <ImageIcon size={size} />;
-    case 'pdf':
-      return <FileText size={size} />;
-    case 'office':
-      return <FileSpreadsheet size={size} />;
-    case 'text':
-      return <FileCode size={size} />;
-    default:
-      return <FileIcon size={size} />;
-  }
 }
 
 export function useComposerAttachments({
@@ -1142,7 +1119,7 @@ export function ComposerAttachmentTray({
               ) : isError ? (
                 <AlertCircle size={13} />
               ) : (
-                <AttachmentCategoryIcon category={item.category} size={13} />
+                <MediaCategoryIcon category={item.category} size={13} />
               )}
             </span>
             <span className="nara-attach-chip-meta">
@@ -1432,8 +1409,7 @@ function MessageMediaStrip({
     const left = mediaStripScrollTarget(event.key, row);
     if (left === null) return;
     event.preventDefault();
-    const still =
-      event.repeat || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    const still = event.repeat || prefersReducedMotion();
     row.scrollTo({ left, behavior: still ? 'auto' : 'smooth' });
   };
   return (
@@ -1539,7 +1515,7 @@ export function UserMessageAttachments({
                 title={file.size ? `${file.name} · ${formatAttachmentBytes(file.size, locale)}` : file.name}
               >
                 <span className="nara-msg-attach-chip-icon" aria-hidden="true">
-                  <AttachmentCategoryIcon category={category} size={12.5} />
+                  <MediaCategoryIcon category={category} size={12.5} />
                 </span>
                 <span className="nara-msg-attach-chip-name">{file.name}</span>
                 {file.size ? (

@@ -16,6 +16,9 @@ import {
 } from '@cindy/device-link';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
+import { normalizeInputProjection } from '../inputProjection';
+import { REGION_PUBLIC_ENDPOINTS } from '../regionEndpoints';
+import { makeThreadKey } from '../threadKey';
 import {
   DEFAULT_ORCA_COLLABORATION_SETTINGS,
   type OrcaCollaborationSettings,
@@ -2531,9 +2534,6 @@ export class DemoNaraRuntime {
     const schedSeed = buildDemoSchedules(scenario, now);
     this.schedules = schedSeed.schedules;
     this.runsByScheduleId = schedSeed.runsByScheduleId;
-    if (typeof window !== 'undefined') {
-      void this.loadInputProjectionNormalizer().catch(() => undefined);
-    }
 
     this.tabLeader = new TabConnectionLeader({
       buildVersion: getCurrentBuildVersion(),
@@ -2585,30 +2585,16 @@ export class DemoNaraRuntime {
     }
   }
 
-  private inputProjectionNormalizer: ((raw: unknown) => ThreadInputProjection | null) | null = null;
-
-  private loadInputProjectionNormalizer(): Promise<(raw: unknown) => ThreadInputProjection | null> {
-    if (this.inputProjectionNormalizer) return Promise.resolve(this.inputProjectionNormalizer);
-    return import('../net/browserRuntime').then(({ normalizeInputProjection }) => {
-      this.inputProjectionNormalizer = normalizeInputProjection;
-      return normalizeInputProjection;
-    });
-  }
-
   private applyInputProjectionPush(deviceId: string, payload: unknown): void {
     const sessionId =
       payload && typeof payload === 'object' ? (payload as { sessionId?: unknown }).sessionId : null;
     if (typeof sessionId !== 'string' || !sessionId) return;
-    const threadId = `${deviceId}::${sessionId}`;
-    const apply = (normalize: (raw: unknown) => ThreadInputProjection | null) => {
-      const snap = this.liveThreads.applyInputProjection(threadId, normalize(payload));
-      if (!snap) return;
-      const rec = this.records.get(threadId);
-      if (rec) rec.inputProjection = payload as Record<string, unknown>;
-      this.emitLiveSnapshot(snap);
-    };
-    if (this.inputProjectionNormalizer) apply(this.inputProjectionNormalizer);
-    else void this.loadInputProjectionNormalizer().then(apply);
+    const threadId = makeThreadKey(deviceId, sessionId);
+    const snap = this.liveThreads.applyInputProjection(threadId, normalizeInputProjection(payload));
+    if (!snap) return;
+    const rec = this.records.get(threadId);
+    if (rec) rec.inputProjection = payload as Record<string, unknown>;
+    this.emitLiveSnapshot(snap);
   }
 
   private emit(event: NaraRuntimeEvent): void {
@@ -2754,9 +2740,9 @@ export class DemoNaraRuntime {
             credentialStorageMode: 'memory' as const,
             endpoints: {
               region: this.region,
-              authApiBaseUrl: this.region === 'cn' ? 'https://auth.cindy.com.cn' : 'https://auth.cindy.app',
-              agentNetApiBaseUrl: this.region === 'cn' ? 'https://agent-net.cindy.com.cn' : 'https://agent-net.cindy.app',
-              deviceLinkApiBaseUrl: this.region === 'cn' ? 'https://device-link.cindy.com.cn' : 'https://device-link.cindy.app',
+              authApiBaseUrl: REGION_PUBLIC_ENDPOINTS[this.region].authApiBaseUrl,
+              agentNetApiBaseUrl: REGION_PUBLIC_ENDPOINTS[this.region].agentNetApiBaseUrl,
+              deviceLinkApiBaseUrl: REGION_PUBLIC_ENDPOINTS[this.region].deviceLinkApiBaseUrl,
             },
           },
           liveSnapshots: this.liveThreads.exportAll(),
@@ -3891,7 +3877,7 @@ export class DemoNaraRuntime {
     }
     const raw = this.records.get(threadId)?.inputProjection;
     if (!raw) return null;
-    return (await this.loadInputProjectionNormalizer())(raw);
+    return normalizeInputProjection(raw);
   }
 
   async mutateUnsentInput(

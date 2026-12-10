@@ -1,3 +1,4 @@
+import { isRecord } from './record';
 import {
   formatModelRecoveryAction,
   modelRetryCounts,
@@ -20,10 +21,6 @@ interface MakerEventLike {
   turnContinuationId?: unknown;
   agentMeta?: unknown;
   data?: unknown;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 export function isTerminalMakerErrorEvent(event: MakerEventLike): boolean {

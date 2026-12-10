@@ -28,7 +28,7 @@ import {
   type SlashTriggerState,
 } from '../slashCommandEditor';
 import { extractClipboardFiles, hasDraggedFiles } from './ComposerAttachments';
-import { isImeComposing } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 
 type VirtualKeyboardLike = {
   boundingRect?: { height?: number };

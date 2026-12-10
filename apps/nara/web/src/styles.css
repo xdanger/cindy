@@ -22,7 +22,6 @@
   --nara-cta-hover: #30294e;
 
   --nara-secondary-bg: #ded7ee;
-  --nara-secondary-hover: #cfc6e6;
   --nara-secondary-fg: #30294e;
 
   --nara-user-bubble-bg: #ede9f7;
@@ -98,7 +97,6 @@
 
   --nara-shimmer-base: #5a546a;
   --nara-shimmer-mid: #171428;
-  --nara-shimmer-peak: #5a546a;
 
   --nara-shadow-modal: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
   --nara-shadow-popover: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
@@ -173,7 +171,6 @@ html[data-nara-mobile-keyboard="open"] {
   --nara-cta-hover: #e1dded;
 
   --nara-secondary-bg: #2b2544;
-  --nara-secondary-hover: #362f52;
   --nara-secondary-fg: #f7f5fd;
 
   --nara-user-bubble-bg: #302745;
@@ -234,7 +231,6 @@ html[data-nara-mobile-keyboard="open"] {
 
   --nara-shimmer-base: #a9a3b9;
   --nara-shimmer-mid: #d4d2db;
-  --nara-shimmer-peak: #a9a3b9;
 
   --nara-shadow-modal: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(0, 0, 0, 0.8), 0 2px 8px -2px rgba(0, 0, 0, 0.6);
   --nara-shadow-popover: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(0, 0, 0, 0.8), 0 2px 8px -2px rgba(0, 0, 0, 0.6);
@@ -266,7 +262,6 @@ html[data-nara-mobile-keyboard="open"] {
     --nara-cta-hover: #e1dded;
 
     --nara-secondary-bg: #2b2544;
-    --nara-secondary-hover: #362f52;
     --nara-secondary-fg: #f7f5fd;
 
     --nara-user-bubble-bg: #302745;
@@ -327,7 +322,6 @@ html[data-nara-mobile-keyboard="open"] {
 
     --nara-shimmer-base: #a9a3b9;
     --nara-shimmer-mid: #d4d2db;
-    --nara-shimmer-peak: #a9a3b9;
 
     --nara-shadow-modal: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(0, 0, 0, 0.8), 0 2px 8px -2px rgba(0, 0, 0, 0.6);
     --nara-shadow-popover: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(0, 0, 0, 0.8), 0 2px 8px -2px rgba(0, 0, 0, 0.6);
@@ -563,25 +557,6 @@ button:disabled {
 .nara-rail-btn.active {
   background: var(--nara-selected);
   color: var(--nara-fg);
-}
-
-.nara-rail-dot {
-  position: absolute;
-  top: 7px;
-  right: 7px;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--nara-green);
-  border: 1.5px solid var(--nara-shell);
-}
-
-.nara-rail-dot.warn {
-  background: var(--nara-amber);
-}
-
-.nara-rail-dot.offline {
-  background: var(--nara-fg-muted);
 }
 
 .nara-avatar-btn {
@@ -1625,17 +1600,6 @@ button:disabled {
   .nara-working-light::after {
     display: none;
   }
-}
-
-.nara-section-label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 8px 4px;
-  font-size: 0.71875rem;
-  font-weight: 500;
-  color: var(--nara-fg-muted);
-  user-select: none;
 }
 
 /* ─── Amp Filters Button, Popover & Flyout Submenus ──────────────────────── */
@@ -6511,21 +6475,9 @@ a.nara-pr-pop-check:focus-visible {
   color: var(--nara-fg);
 }
 
-.nara-icard-questions {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
 .nara-icard-qblock {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-
-.nara-icard-qmeta {
-  display: flex;
-  align-items: center;
   gap: 8px;
 }
 
@@ -6533,11 +6485,6 @@ a.nara-pr-pop-check:focus-visible {
   font-size: 0.71875rem;
   font-weight: 600;
   letter-spacing: 0.02em;
-  color: var(--nara-fg-muted);
-}
-
-.nara-icard-qhint {
-  font-size: 0.71875rem;
   color: var(--nara-fg-muted);
 }
 
@@ -6789,7 +6736,6 @@ a.nara-pr-pop-check:focus-visible {
   color: var(--nara-fg-muted);
 }
 
-.nara-icard-input,
 .nara-icard-textarea {
   width: 100%;
   border: 1px solid var(--nara-border);
@@ -6803,24 +6749,20 @@ a.nara-pr-pop-check:focus-visible {
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-:root[data-theme="dark"] .nara-icard-input,
 :root[data-theme="dark"] .nara-icard-textarea {
   background: color-mix(in srgb, var(--nara-fg) 2.5%, var(--nara-elevated));
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .nara-icard-input,
   :root:not([data-theme="light"]) .nara-icard-textarea {
     background: color-mix(in srgb, var(--nara-fg) 2.5%, var(--nara-elevated));
   }
 }
 
-.nara-icard-input::placeholder,
 .nara-icard-textarea::placeholder {
   color: var(--nara-fg-placeholder);
 }
 
-.nara-icard-input:focus,
 .nara-icard-textarea:focus {
   outline: none;
   border-color: color-mix(in srgb, var(--nara-fg) 38%, transparent);
@@ -6843,13 +6785,6 @@ a.nara-pr-pop-check:focus-visible {
 
 .nara-icard-plan.is-expanded {
   max-height: 55vh;
-}
-
-.nara-icard-issue-title {
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: var(--nara-fg);
-  line-height: 1.4;
 }
 
 .nara-icard-file-list {
@@ -10819,29 +10754,6 @@ a.nara-pr-pop-check:focus-visible {
   cursor: not-allowed;
 }
 
-.nara-mode-pill {
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid var(--nara-border);
-  font-size: 0.75rem;
-  color: var(--nara-fg-secondary);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.nara-mode-pill:hover {
-  background: var(--nara-hover);
-  color: var(--nara-fg);
-}
-
-.nara-mode-pill.active {
-  background: var(--nara-selected);
-  border-color: var(--nara-border-strong);
-  color: var(--nara-fg);
-}
-
 /* ─── Floating New Thread Modal (Amp command card) ───────────────────────── */
 .nara-modal-backdrop {
   position: fixed;
@@ -11118,7 +11030,7 @@ a.nara-pr-pop-check:focus-visible {
 .nara-permission-row-desc {
   font-size: 0.71875rem;
   line-height: 1.35;
-  color: var(--nara-fg-tertiary);
+  color: var(--nara-fg-muted);
 }
 
 .nara-permission-row-check {
@@ -12168,43 +12080,6 @@ a.nara-pr-pop-check:focus-visible {
 }
 
 /* ─── Runners View (Amp Boxes equivalent) ─────────────────────────────────── */
-.nara-page-scroll {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  overflow-x: hidden;
-  overflow-x: clip;
-  overflow-y: auto;
-  overscroll-behavior-x: none;
-  overscroll-behavior-y: contain;
-  -webkit-overflow-scrolling: touch;
-  padding: 28px 32px;
-}
-
-.nara-page-inner {
-  min-width: 0;
-  max-width: 860px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.nara-page-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.nara-page-head-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
 .nara-page-kicker {
   font-size: 0.6875rem;
   font-weight: 600;
@@ -12212,19 +12087,6 @@ a.nara-pr-pop-check:focus-visible {
   text-transform: uppercase;
   color: var(--nara-fg-muted);
   margin-bottom: 4px;
-}
-
-.nara-page-title {
-  margin: 0;
-  font-size: 1.375rem;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-
-.nara-page-sub {
-  margin: 4px 0 0;
-  font-size: 0.84375rem;
-  color: var(--nara-fg-secondary);
 }
 
 /* ─── Surge-inspired Grouped Device Cards ─────────────────────────────────── */
@@ -12682,30 +12544,6 @@ a.nara-pr-pop-check:focus-visible {
   color: var(--nara-fg-secondary);
 }
 
-/* Logs view */
-.nara-logs-box {
-  border: 1px solid var(--nara-border);
-  border-radius: 12px;
-  background: var(--nara-code-bg);
-  padding: 12px 14px;
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  line-height: 1.55;
-  max-height: 60vh;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.nara-log-warn {
-  color: var(--nara-amber);
-}
-
-.nara-log-error {
-  color: var(--nara-red);
-}
-
 /* Login View */
 .nara-login-shell {
   height: 100%;
@@ -12939,21 +12777,6 @@ a.nara-pr-pop-check:focus-visible {
   border-color: var(--nara-fg);
 }
 
-.nara-popover {
-  position: fixed;
-  left: 58px;
-  bottom: 14px;
-  width: 264px;
-  background: var(--nara-elevated);
-  border-radius: 12px;
-  box-shadow: var(--nara-shadow-popover);
-  padding: 12px;
-  z-index: 50;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
 .nara-empty-muted {
   padding: 28px 14px;
   text-align: center;
@@ -12980,59 +12803,6 @@ a.nara-pr-pop-check:focus-visible {
 }
 
 /* ─── Unified Status Page Tabs & Diagnostics ──────────────────────────────── */
-.nara-status-tabs {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  border-bottom: 1px solid var(--nara-border);
-  padding-bottom: 8px;
-  margin-bottom: 14px;
-}
-
-.nara-status-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 8px;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  color: var(--nara-fg-muted);
-  transition: background 0.12s ease, color 0.12s ease;
-}
-
-.nara-status-tab:hover {
-  background: var(--nara-hover);
-  color: var(--nara-fg);
-}
-
-.nara-status-tab.active {
-  background: var(--nara-selected);
-  color: var(--nara-fg);
-}
-
-.nara-status-tab-count {
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  font-weight: 500;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--nara-subtle);
-  color: var(--nara-fg-muted);
-}
-
-.nara-status-tab.active .nara-status-tab-count {
-  background: var(--nara-elevated);
-  color: var(--nara-fg-secondary);
-}
-
-.nara-status-tab-count.err {
-  color: var(--nara-red);
-  background: color-mix(in srgb, var(--nara-red) 14%, transparent);
-}
-
 .nara-dot.err {
   background: var(--nara-red);
 }
@@ -13130,12 +12900,6 @@ a.nara-pr-pop-check:focus-visible {
 
 .nara-signal-bars.poor .nara-signal-bar.on {
   background: var(--nara-red);
-}
-
-.nara-latency-ms {
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  color: var(--nara-fg-secondary);
 }
 
 /* Sync health & latency sparkline */
@@ -13238,31 +13002,6 @@ a.nara-pr-pop-check:focus-visible {
   gap: 6px;
 }
 
-.nara-diag-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--nara-border);
-  background: var(--nara-surface);
-  color: var(--nara-fg-secondary);
-  font-size: 0.71875rem;
-  transition: background 0.12s ease, color 0.12s ease;
-}
-
-.nara-diag-btn:hover {
-  background: var(--nara-hover);
-  color: var(--nara-fg);
-}
-
-.nara-diag-btn.active {
-  background: var(--nara-selected);
-  border-color: var(--nara-border-strong);
-  color: var(--nara-fg);
-}
-
 .nara-diag-filter-input {
   margin-left: auto;
   height: 24px;
@@ -13303,13 +13042,6 @@ a.nara-pr-pop-check:focus-visible {
   background: var(--nara-selected);
   color: var(--nara-fg);
   font-weight: 500;
-}
-
-.nara-diag-log-msg {
-  flex: 1;
-  min-width: 120px;
-  color: var(--nara-fg-secondary);
-  word-break: break-word;
 }
 
 .nara-diag-stats {
@@ -13367,32 +13099,6 @@ a.nara-pr-pop-check:focus-visible {
   font-family: var(--font-mono);
   font-size: 0.71875rem;
   word-break: break-word;
-}
-
-.nara-diag-tabs {
-  display: flex;
-  gap: 4px;
-  border-bottom: 1px solid var(--nara-border);
-  padding-bottom: 6px;
-}
-
-.nara-diag-tab {
-  font-size: 0.75rem;
-  padding: 3px 9px;
-  border-radius: 6px;
-  color: var(--nara-fg-muted);
-  transition: background 0.12s ease, color 0.12s ease;
-}
-
-.nara-diag-tab:hover {
-  background: var(--nara-hover);
-  color: var(--nara-fg-secondary);
-}
-
-.nara-diag-tab.active {
-  background: var(--nara-selected);
-  color: var(--nara-fg);
-  font-weight: 500;
 }
 
 .nara-diag-list {
@@ -15451,7 +15157,6 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   .nara-icard-step-track {
     display: none;
   }
-  .nara-icard-input,
   .nara-icard-textarea,
   .nara-icard-custom-input {
     font-size: max(16px, 0.875rem);
@@ -15507,26 +15212,6 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   }
   .nara-interactions-wrap.is-replacing-composer {
     padding-bottom: max(10px, var(--nara-safe-bottom));
-  }
-  .nara-page-scroll {
-    padding: calc(14px + var(--nara-safe-top)) max(14px, var(--nara-safe-right))
-      max(20px, var(--nara-safe-bottom)) max(14px, var(--nara-safe-left));
-  }
-  .nara-page-title {
-    font-size: 1.1875rem;
-  }
-  .nara-status-tabs {
-    overflow-x: auto;
-    flex-wrap: nowrap;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-  }
-  .nara-status-tabs::-webkit-scrollbar {
-    display: none;
-  }
-  .nara-status-tab {
-    flex-shrink: 0;
-    white-space: nowrap;
   }
   .nara-modal-backdrop {
     top: var(--nara-shell-top, 0px);
@@ -15611,11 +15296,6 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   .nara-command-shortcut {
     display: none;
   }
-  .nara-page-head {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
-  }
   .nara-settings-row,
   .nara-shortcut-row {
     flex-direction: column;
@@ -15667,7 +15347,6 @@ button.nara-usage-line[aria-expanded="true"] .nara-usage-chevron {
   .nara-command-textarea {
     font-size: max(16px, 1.0625rem);
   }
-  .nara-icard-input,
   .nara-icard-textarea,
   .nara-icard-custom-input {
     font-size: max(16px, 0.875rem);
@@ -19312,40 +18991,6 @@ a.nara-started-task-link:focus-visible {
   min-width: 0;
 }
 
-.nara-auto-mini-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.nara-auto-mini-dot {
-  width: 4px;
-  height: 10px;
-  border-radius: 2px;
-  background: var(--nara-border-strong);
-}
-
-.nara-auto-mini-dot.is-success {
-  background: var(--nara-green);
-}
-
-.nara-auto-mini-dot.is-failed,
-.nara-auto-mini-dot.is-interrupted {
-  background: var(--nara-red);
-}
-
-.nara-auto-mini-dot.is-running {
-  background: var(--nara-blue);
-  animation: nara-sched-pulse 1.4s ease-in-out infinite;
-}
-
-.nara-auto-mini-dot.is-skipped,
-.nara-auto-mini-dot.is-aborted {
-  background: var(--nara-fg-placeholder);
-  opacity: 0.65;
-}
-
 /* Automations Detail Canvas */
 .nara-auto-detail-shell {
   display: flex;
@@ -19751,7 +19396,6 @@ a.nara-started-task-link:focus-visible {
   .nara-rail-indicator-dot.running,
   .nara-sched-status-dot.running,
   .nara-sched-run-dot.is-running,
-  .nara-auto-mini-dot.is-running,
   .nara-auto-health-bar.is-running,
   .nara-sched-popover,
   .nara-slash-palette-panel,

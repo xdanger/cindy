@@ -13,7 +13,7 @@ import {
   formatRelativeScheduleTime,
   formatScheduleCadence,
 } from '../schedules';
-import { isImeComposing } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 import {
   MobileDrawerDock,
   MobileDrawerHeader,

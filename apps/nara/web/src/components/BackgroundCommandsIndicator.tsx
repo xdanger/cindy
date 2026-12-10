@@ -29,7 +29,7 @@ import {
 import { useI18n, type MessageKey } from '../i18n';
 import { formatActivityDuration } from '../transcriptModel';
 import type { RawMessage } from '../types';
-import { isImeComposing } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 
 const UNSUPPORTED_RECHECK_MS = 10 * 60_000;
 const unsupportedExecutors = new Map<string, number>();

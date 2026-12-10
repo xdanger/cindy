@@ -71,16 +71,17 @@ vi.hoisted(() => {
 
 import {
   BrowserNaraRuntime,
-  INPUT_RETAINED_UNSENT_ERROR_CODE,
   buildQueuedMessagePayload,
-  normalizeInputProjection,
   resolveQueuedInputMoveTarget,
   shouldAcceptInputProjection,
 } from './browserRuntime';
+import { normalizeInputProjection } from '../inputProjection';
+import { INPUT_RETAINED_UNSENT_ERROR_CODE } from '../runtimeErrorCodes';
 import { buildUploadedAttachment } from '../attachments';
 import { resolveQueuePauseState } from '../queuePauseState';
 import { NaraLocalCache, type CachedThreadMessagesEntry } from './localCache';
-import { BrowserThreadAggregator, makeThreadKey, type ThreadControllerPort } from './threads';
+import { BrowserThreadAggregator, type ThreadControllerPort } from './threads';
+import { makeThreadKey } from '../threadKey';
 import type { AuthState, RunnerDevice } from '../types';
 import { reconcileAgentSelection } from '../components/NewThreadModal';
 import { reconcileLoginTab } from '../components/LoginView';

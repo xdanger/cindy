@@ -16,17 +16,16 @@ import {
   type StreamingState,
 } from '../streamingReconcile';
 import { unwrapMessages } from '../messageOrder';
-import { makeThreadKey } from './threads';
+import { normalizeInputProjection } from '../inputProjection';
+import { makeThreadKey } from '../threadKey';
 import {
   endsMakerTurn,
   isBackgroundMakerEvent,
   settlesMakerTurn,
   isModelRetryRecoveryOutput,
-  readAutoResumeRecovery,
   readErrorRetryProgress,
   type ModelRetryProgress,
 } from '../modelRetry';
-import { readNetworkRecoveryWait, readUsageLimitWait } from '../autoContinueWait';
 import { applyLiveGenerationStatus, type LiveGeneration } from '../liveGeneration';
 import type {
   InteractionRequest,
@@ -91,61 +90,6 @@ function cloneSnapshot(entry: ThreadLiveSnapshot): ThreadLiveSnapshot {
   };
 }
 
-function normalizeProjection(raw: unknown): ThreadInputProjection | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
-  if (!Array.isArray(obj.pendingQueue)) return null;
-  const rawSnap = obj.queueSnapshot;
-  const queueSnapshot =
-    rawSnap &&
-    typeof rawSnap === 'object' &&
-    typeof (rawSnap as { host?: unknown }).host === 'string' &&
-    typeof (rawSnap as { sequence?: unknown }).sequence === 'number'
-      ? {
-          host: (rawSnap as { host: string }).host,
-          sequence: (rawSnap as { sequence: number }).sequence,
-        }
-      : null;
-  const autoResumeRecovery = readAutoResumeRecovery(obj.autoResumePending);
-  const usageLimitWait = readUsageLimitWait(obj.usageLimitWait);
-  const networkRecoveryWait = readNetworkRecoveryWait(obj.networkRecoveryWait);
-  return {
-    pendingQueue: obj.pendingQueue as ThreadInputProjection['pendingQueue'],
-    queuePaused: Boolean(obj.queuePaused),
-    ...(typeof obj.turnInProgress === 'boolean' ? { turnInProgress: obj.turnInProgress } : {}),
-    ...(typeof obj.steerUnsupported === 'boolean' ? { steerUnsupported: obj.steerUnsupported } : {}),
-    ...(Array.isArray(obj.steeringQueueClientIds)
-      ? {
-          steeringQueueClientIds: obj.steeringQueueClientIds.filter(
-            (id): id is string => typeof id === 'string' && id.trim().length > 0,
-          ),
-        }
-      : {}),
-    ...(Array.isArray(obj.queueEditLocks)
-      ? {
-          queueEditLocks: obj.queueEditLocks.filter(
-            (id): id is string => typeof id === 'string' && id.trim().length > 0,
-          ),
-        }
-      : {}),
-    ...(Array.isArray(obj.queueInteractionLocks)
-      ? {
-          queueInteractionLocks: obj.queueInteractionLocks
-            .map((id) => (typeof id === 'string' ? id.trim() : ''))
-            .filter((id) => id.length > 0),
-        }
-      : {}),
-    error: typeof obj.error === 'string' && obj.error.trim() ? obj.error.trim() : null,
-    errorRetryText:
-      typeof obj.errorRetryText === 'string' && obj.errorRetryText.trim() ? obj.errorRetryText : null,
-    ...(typeof obj.errorPersistId === 'string' ? { errorPersistId: obj.errorPersistId } : {}),
-    ...(queueSnapshot ? { queueSnapshot } : {}),
-    ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
-    ...(usageLimitWait ? { usageLimitWait } : {}),
-    ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
-  };
-}
-
 function streamingChanged(before: StreamingState, after: StreamingState): boolean {
   const newBlock = Boolean(before.persistId) && Boolean(after.persistId) && before.persistId !== after.persistId;
   return newBlock || before.text !== after.text || before.thinking !== after.thinking;
@@ -173,7 +117,7 @@ export class ThreadLiveStateStore {
   private readonly normalizeProjectionFn: (raw: unknown) => ThreadInputProjection | null;
 
   constructor(opts?: { normalizeProjection?: (raw: unknown) => ThreadInputProjection | null }) {
-    this.normalizeProjectionFn = opts?.normalizeProjection ?? normalizeProjection;
+    this.normalizeProjectionFn = opts?.normalizeProjection ?? normalizeInputProjection;
   }
 
   getEventSeq(threadId: string): number {

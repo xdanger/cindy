@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
+import { prefersReducedMotion } from '../frameClock';
 import {
   ArrowDown,
   Check,
@@ -44,7 +45,7 @@ const HEADLINE_KEYS: Readonly<Record<PrHeadline['key'], MessageKey | [one: Messa
  */
 export function playOnce(el: HTMLElement | null, keyframes: Keyframe[], duration: number): void {
   if (!el || typeof el.animate !== 'function') return;
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  if (prefersReducedMotion()) return;
   el.animate(keyframes, { duration, easing: EASE_OUT });
 }
 
@@ -124,9 +125,7 @@ export const HEADLINE_ICONS: Readonly<Partial<Record<PrHeadline['key'], LucideIc
   unavailable: CircleHelp,
 };
 
-export function reducedMotion(): boolean {
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-}
+export { prefersReducedMotion as reducedMotion };
 
 /** The headline in words. */
 export function prHeadlineText(

@@ -1,27 +1,20 @@
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import { modernLocaleOf, type SupportedLocale } from './i18n/locales';
 import type { MessageKey } from './i18n';
-import type { ThreadInputProjection } from './types';
+import { isRecord } from './record';
+import type {
+  NetworkRecoveryWait,
+  NetworkRecoveryWaitReason,
+  ThreadInputProjection,
+  UsageLimitWait,
+} from './types';
 
-export interface UsageLimitWait {
-  resumeAt: number;
-}
-
-export type NetworkRecoveryWaitReason = 'network' | 'remote-device';
-
-export interface NetworkRecoveryWait {
-  expiresAt: number;
-  reason?: NetworkRecoveryWaitReason;
-}
+export type { NetworkRecoveryWait, NetworkRecoveryWaitReason, UsageLimitWait };
 
 export type AutoContinueWaitDisplay =
   | { kind: 'usage-limit'; resumeAt: number; countdown: boolean }
   | { kind: 'network'; expiresAt: number }
   | { kind: 'remote-device'; expiresAt: number };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
 
 const MAX_DATE_MS = 8.64e15;
 

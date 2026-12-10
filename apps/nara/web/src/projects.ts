@@ -9,7 +9,7 @@ import {
 } from '@cindy/maker-shared/project-alias-sync';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
-import { makeThreadKey, parseThreadKey } from './net/threads';
+import { makeThreadKey, parseThreadKey } from './threadKey';
 import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from './types';
 
 /** Days of activity a project's chart covers, today included. */

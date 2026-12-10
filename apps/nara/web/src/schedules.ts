@@ -19,7 +19,7 @@ import type {
   UnifiedThread,
 } from './types';
 import { modernLocaleOf, translate, type SupportedLocale } from './i18n/core';
-import { makeThreadKey } from './net/threads';
+import { makeThreadKey } from './threadKey';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 
 export const SCHEDULE_TITLE_PREFIX = '[Schedule] ';

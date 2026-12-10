@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
 import type { Plugin } from 'vite';
+import { resolveNaraBuildVersion } from '../scripts/buildVersion.mjs';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES, resolveLocaleMatch } from './src/i18n/locales';
+
+export { resolveNaraBuildVersion };
 
 export type LocalizedAnnouncementText = Record<string, string>;
 
@@ -473,24 +475,6 @@ export function compileAnnouncementsDirectory(
   }));
 
   return { announcements, byLocale, assetFiles };
-}
-
-export function resolveNaraBuildVersion(mode: string, cwd: string): string {
-  const override = process.env.NARA_BUILD_VERSION?.trim();
-  if (override) return override;
-  if (mode === 'development') return 'dev';
-  const stamp = String(Date.now());
-  try {
-    const sha = execSync('git rev-parse --short=10 HEAD', {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (sha) return `${sha}-${stamp}`;
-  } catch {
-    // Fallback to timestamp when git metadata is unavailable.
-  }
-  return stamp;
 }
 
 export function naraReleaseArtifactsPlugin(options: {

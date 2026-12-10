@@ -1,4 +1,4 @@
-import { makeThreadKey } from './net/threads';
+import { makeThreadKey } from './threadKey';
 import type { UnifiedThread } from './types';
 
 export type RunningTaskMoveChoice = 'wait' | 'stop';

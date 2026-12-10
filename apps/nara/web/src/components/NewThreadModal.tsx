@@ -72,7 +72,8 @@ import {
   type HydratableDraftAttachment,
   type LightboxImageTarget,
 } from './ComposerAttachments';
-import { DevicePicker, WorkdirPicker, isImeComposing } from './ComposerPickers';
+import { DevicePicker, WorkdirPicker } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 import { isMobileViewportWidth, MOBILE_MEDIA_QUERY } from '../responsive';
 import {
   DEFAULT_COMPOSER_SEND_MODE,

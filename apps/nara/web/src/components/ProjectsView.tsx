@@ -17,10 +17,11 @@ import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import { filterProjects, type ProjectSummary } from '../projects';
 import { formatRelativeScheduleTime } from '../schedules';
 import { useMinuteClock } from '../useMinuteClock';
-import { formatWorkdirDisplay, isImeComposing } from './ComposerPickers';
+import { formatWorkdirDisplay } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 import { ProjectError } from './ProjectError';
 import { ProjectIcon } from './ProjectIcon';
-import { useModalFocusScope } from './ThreadActionModals';
+import { useModalFocusScope } from './useModalFocusScope';
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 

@@ -1,4 +1,5 @@
 import { remoteSubagentStopFailureKind } from '@cindy/maker-shared/agent-task';
+import { isRecord } from './record';
 import type { MessageKey } from './i18n/en';
 import { parseMessageTimestamp } from './messageOrder';
 import { parseContent } from './transcriptModel';
@@ -24,10 +25,6 @@ export type BackgroundCommandOutput =
 export interface BackgroundCommandSource {
   command?: string;
   startedAtMs?: number;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function nonEmptyString(value: unknown): string | undefined {

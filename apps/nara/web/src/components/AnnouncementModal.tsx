@@ -8,7 +8,7 @@ import {
 } from '../announcements';
 import { formatLocalizedIsoDate, useI18n } from '../i18n';
 import { isHashOnlyHref, resolveInternalNaraLink } from '../router';
-import { isImeComposing } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 import { MarkdownProse } from './MarkdownProse';
 import { NaraLink } from './NaraLink';
 

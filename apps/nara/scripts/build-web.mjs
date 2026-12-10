@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveNaraBuildVersion } from './buildVersion.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const naraDir = path.resolve(__dirname, '..');
@@ -19,20 +20,7 @@ if (!viteBinRel) {
 const viteCliPath = path.resolve(path.dirname(vitePkgPath), viteBinRel);
 
 function resolveBuildVersion() {
-  const override = process.env.NARA_BUILD_VERSION?.trim();
-  if (override) return override;
-  const stamp = String(Date.now());
-  try {
-    const sha = execSync('git rev-parse --short=10 HEAD', {
-      cwd: naraDir,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (sha) return `${sha}-${stamp}`;
-  } catch {
-    // Fallback to timestamp when git metadata is unavailable.
-  }
-  return stamp;
+  return resolveNaraBuildVersion('production', naraDir);
 }
 
 function readShellContractVersion() {

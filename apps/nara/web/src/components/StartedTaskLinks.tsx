@@ -6,7 +6,7 @@ import {
   KnownThreadLookupContext,
   sessionDeepLinkHref,
 } from '../messageLinks';
-import { makeThreadKey } from '../net/threads';
+import { makeThreadKey } from '../threadKey';
 import type { StartedTask } from '../startedTaskReceipt';
 import { linkedTaskStatus, startedTaskLink, type LinkedTaskStatus } from '../startedTasks';
 import { NaraLink } from './NaraLink';

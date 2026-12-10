@@ -5,7 +5,7 @@ import { filterProjects, type ProjectSummary } from '../projects';
 import { formatRelativeScheduleTime } from '../schedules';
 import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 import { useMinuteClock } from '../useMinuteClock';
-import { isImeComposing } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 import {
   MobileDrawerDock,
   MobileDrawerHeader,
