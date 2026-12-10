@@ -15,7 +15,7 @@ import { THREAD_CHAT_TAB_ID } from '../threadTabs';
 import type { StatusTab, ThreadUrlAnchorContext } from '../router';
 import type { RunnerDevice, UnifiedThread } from '../types';
 import { useWorkerThreadSession } from '../useWorkerThreadSession';
-import { useModalFocusScope } from './ThreadActionModals';
+import { useModalFocusScope } from './useModalFocusScope';
 import { ThreadCrystal } from './ThreadCrystal';
 import { ThreadView } from './ThreadView';
 import {

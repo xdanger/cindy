@@ -58,7 +58,7 @@ import {
   type Point,
 } from '../threadContextMenuModel';
 import type { RunnerProjectOption, UnifiedThread, WorktreeRemovalPreflight } from '../types';
-import { isImeComposing } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 
 type OpenSubmenu = 'snooze' | 'move' | 'share' | null;
 

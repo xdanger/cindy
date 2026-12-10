@@ -15,10 +15,7 @@
 export const SHELL_RUNTIME_MODULE_EXPORTS = {
   'net/browserRuntime': [
     'browserRuntime',
-    'CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE',
-    'INPUT_RETAINED_UNSENT_ERROR_CODE',
     'extractVisibleWorkdirs',
-    'normalizeInputProjection',
     'normalizeThreadModelSwitchIntent',
     'shouldAcceptInputProjection',
   ],
@@ -35,7 +32,6 @@ export const SHELL_RUNTIME_MODULE_EXPORTS = {
     'remoteVideoCache',
     'sentMediaPreviewCache',
   ],
-  'net/threads': ['makeThreadKey', 'parseOrcaRemoteLead', 'parseThreadKey'],
   draftCloudSocket: ['draftCloudSocket'],
   newThreadDraftStore: [
     'hasMeaningfulNewThreadDraft',

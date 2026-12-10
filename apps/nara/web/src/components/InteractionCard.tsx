@@ -68,7 +68,7 @@ import {
   splitOptionLabelLead,
   unwrapInteractionRequest,
 } from '../interactionQuestionModel';
-import { isImeComposing } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 import {
   MarkdownProse,
   QuestionMarkdown,

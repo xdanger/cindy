@@ -106,12 +106,9 @@ import {
   type ThreadModelRoute,
 } from '../modelPicker';
 import { randomUuid } from '../net/browserCrypto';
-import {
-  CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE,
-  INPUT_RETAINED_UNSENT_ERROR_CODE,
-} from '../net/browserRuntime';
+import { CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE, INPUT_RETAINED_UNSENT_ERROR_CODE } from '../runtimeErrorCodes';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
-import { makeThreadKey } from '../net/threads';
+import { makeThreadKey } from '../threadKey';
 import { resolveTaskMoveFence } from '../taskMove';
 import { sameRouteDivider } from '../routeDivider';
 import { FallbackRouteNotice, RouteDeviceNameContext, RouteDividerRow } from './RouteDivider';
@@ -233,7 +230,8 @@ import {
   useComposerAttachments,
   type LightboxImageTarget,
 } from './ComposerAttachments';
-import { isImeComposing } from './ComposerPickers';
+import { prefersReducedMotion } from '../frameClock';
+import { isImeComposing } from '../ime';
 import {
   DEFAULT_COMPOSER_SEND_MODE,
   detectIsMac,
@@ -1873,10 +1871,7 @@ export function ThreadView({
       if (!el) return;
       nearBottomRef.current = true;
       setShowScrollToBottom(false);
-      const reducedMotion =
-        typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const reducedMotion = prefersReducedMotion();
       const effectiveBehavior: ScrollBehavior =
         behavior === 'smooth' && !reducedMotion ? 'smooth' : 'auto';
       if (effectiveBehavior === 'smooth' && typeof el.scrollTo === 'function') {

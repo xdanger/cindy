@@ -34,10 +34,10 @@ import { OverlayPanelModal } from './components/OverlayPanelModal';
 import { api } from './api';
 import { randomUuid } from './net/browserCrypto';
 import {
-  normalizeInputProjection,
   normalizeThreadModelSwitchIntent,
   shouldAcceptInputProjection,
 } from './net/browserRuntime';
+import { normalizeInputProjection } from './inputProjection';
 import {
   collapseWorktreeDir,
   resolveWorkdirDisplayName,
@@ -94,7 +94,8 @@ import {
   type RecentPresenceSnapshot,
 } from './components/AccountAvatarButton';
 import { ThreadSidebar, type SidebarFilter } from './components/ThreadSidebar';
-import { BuddyAvatar, BuddySidebar } from './components/BuddySidebar';
+import { BuddySidebar } from './components/BuddySidebar';
+import { BuddyAvatar } from './components/BuddyAvatar';
 import {
   ThreadContextMenu,
   syncTagCatalogAuthScope,
@@ -271,7 +272,7 @@ import {
   resolveExecutorPresence,
   restartPresenceCheck,
 } from './executorPresence';
-import { isImeComposing } from './components/ComposerPickers';
+import { isImeComposing } from './ime';
 import { SidebarToggleButton, type MobileDrawerChromeProps } from './components/MobileDrawerChrome';
 import {
   SIDEBAR_DEFAULT_WIDTH,
@@ -297,7 +298,7 @@ import {
   pickPrimaryThreadForBuddy,
   reconcileBuddyAttentionAfterTerminalThreadPatch,
 } from './net/buddies';
-import { makeThreadKey, parseThreadKey } from './net/threads';
+import { makeThreadKey, parseThreadKey } from './threadKey';
 import { parseThreadTaskMove } from './taskMoveRecord';
 import { forgetWorkMemory } from './turnFold';
 import {

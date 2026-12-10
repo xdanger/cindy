@@ -1,3 +1,4 @@
+import { asRecord } from './record';
 import {
   getLatestMessageTodoState,
   isAgentPlanToolName,
@@ -27,12 +28,6 @@ export interface DeriveThreadPlanOptions {
   inTurn?: boolean;
   /** Older pages are not loaded yet, so Claude `Task*` lists may miss their first tasks. */
   taskHistoryMayBeIncomplete?: boolean;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function nonEmptyString(value: unknown): string | undefined {

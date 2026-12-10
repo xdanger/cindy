@@ -1,5 +1,5 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
-import { isImeComposing } from './components/ComposerPickers';
+import { isImeComposing } from './ime';
 import { isPlainLeftClick } from './components/NaraLink';
 import { formatNaraUrl } from './router';
 import type { UnifiedThread } from './types';

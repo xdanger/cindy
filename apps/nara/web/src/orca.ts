@@ -3,7 +3,7 @@
  * are its child rows in the thread list; opening one shows its conversation in place of the Lead's.
  */
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
-import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from './net/threads';
+import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from './threadKey';
 import type { RunnerDevice, UnifiedThread } from './types';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 

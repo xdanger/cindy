@@ -11,6 +11,7 @@
  * reload picks up the new Thin Shell. The swap replaces the whole UI tree, so it only goes ahead
  * while the user is still on a view that needs it.
  */
+import { isDocumentVisible } from './browserUtils';
 import {
   Suspense,
   createElement,
@@ -45,10 +46,6 @@ let recoveryInFlight: Promise<{ swapped: boolean; aborted: boolean }> | null = n
  * One live-bundle lookup serves every view that fails at the same time. It is abandoned, and a
  * staged swap is not committed, once none of those views is still on screen.
  */
-function isDocumentVisible(): boolean {
-  return typeof document === 'undefined' || document.visibilityState !== 'hidden';
-}
-
 export async function swapToLiveUiBundleWhileWanted(isWanted: () => boolean): Promise<boolean> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (!isDocumentVisible() || !isWanted()) return false;

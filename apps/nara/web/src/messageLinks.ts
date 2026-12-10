@@ -5,7 +5,7 @@ import {
   parseSettingsNavigationUrl,
   type SettingsNavigationTarget,
 } from '@cindy/maker-shared/settings-navigation';
-import { makeThreadKey } from './net/threads';
+import { makeThreadKey } from './threadKey';
 import { formatNaraUrl } from './router';
 import type { UnifiedThread } from './types';
 

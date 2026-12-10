@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Check, ChevronRight, KeyRound, Monitor, Plug, Plus, Trash2, X } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
-import { isImeComposing } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 import {
   DEVICE_MANAGE_INSECURE,
   DEVICE_MANAGE_OUTDATED,

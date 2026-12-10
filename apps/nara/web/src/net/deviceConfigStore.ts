@@ -37,6 +37,9 @@ import {
   parseSyncedProjectOrderSnapshot,
   SIDEBAR_GET_PROJECT_ORDER_CHANNEL,
 } from '@cindy/maker-shared/project-order-sync';
+import { isDocumentVisible } from '../browserUtils';
+import { REMOTE_CATALOG_TRUST_TTL_MS } from '../catalogTrust';
+import { isExplicitUnsupportedChannelError as isExplicitUnsupportedError } from './channelErrors';
 import { parseHostProjectAliases } from './projectNaming';
 import type {
   NaraAgentCapabilitySnapshot,
@@ -300,12 +303,6 @@ function parseProjectOrder(raw: unknown): NaraProjectOrderSnapshot | undefined {
   };
 }
 
-/** Bounded reuse window for previously confirmed remote catalogs during transient failures. */
-const REMOTE_CATALOG_TRUST_TTL_MS = 5 * 60 * 1000;
-/**
- * Empty invalidation channels emitted by newer Cindy Desktop / Node Host versions over the
- * persistent `sessions` topic. Defined locally so Nara stays decoupled from branch merge order.
- */
 const PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:plugin-engines:changed';
 const CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:controlled-plugin-engines:changed';
 const PROVIDER_GROUP_CHANGED_CHANNEL = 'provider-group:changed';
@@ -491,22 +488,6 @@ function makeEmptyMeta(deviceId: string): RunnerMetaResponse {
     favoritesLoaded: false,
     pluginEngines: [],
   };
-}
-
-function isExplicitUnsupportedError(err: unknown): boolean {
-  const code =
-    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
-      ? (err as { code: string }).code
-      : '';
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  const combined = `${code} ${msg}`;
-  return /\b(CHANNEL_NOT_ALLOWED|UNSUPPORTED|UNSUPPORTED_CAPABILITY|UNKNOWN_CHANNEL|INVALID_CHANNEL|INVALID_PARAMS|NOT_SUPPORTED|METHOD_NOT_FOUND|PERMISSION_DENIED|FORBIDDEN)\b|unknown channel|not allowed|not supported|unsupported/i.test(
-    combined,
-  );
-}
-
-function isDocumentVisible(): boolean {
-  return typeof document === 'undefined' || document.visibilityState !== 'hidden';
 }
 
 export class DeviceConfigSyncStore {

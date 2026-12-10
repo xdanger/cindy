@@ -1,0 +1,271 @@
+import {
+  isAnsweredAsyncQuestionClientId,
+  isAsyncQuestionReplyClientId,
+  isAutoSentQueueItem,
+  isOrcaQueueItem,
+  isRemoteExecBackgroundWakeupClientId,
+  isSyntheticTriggerText,
+  queueItemVisibleText,
+} from '@cindy/maker-shared';
+import {
+  categorizeAttachment,
+  getManagedDesktopAttachmentUrl,
+  MAX_ATTACHMENTS,
+  type NaraSerializedAttachment,
+} from './attachments';
+import { readNetworkRecoveryWait, readUsageLimitWait } from './autoContinueWait';
+import { readAutoResumeRecovery } from './modelRetry';
+import { asRecord } from './record';
+import type { SlashCommandRange } from './slashCommands';
+import type { QueuedInputItem, ThreadInputProjection, UnsentQueuedInput } from './types';
+
+const MAX_RECAPTURE_MANAGED_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+function normalizeTrimmedIdList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((id) => (typeof id === 'string' ? id.trim() : ''))
+    .filter((id) => id.length > 0);
+}
+
+function normalizeQueuedFileRef(raw: unknown, idx: number): NaraSerializedAttachment | null {
+  const f = asRecord(raw);
+  if (!f) return null;
+  const path = typeof f.path === 'string' ? f.path.trim() : '';
+  if (!path) return null;
+  const originalName =
+    (typeof f.originalName === 'string' && f.originalName.trim()) ||
+    (typeof f.name === 'string' && f.name.trim()) ||
+    path.split(/[\\/]/).pop() ||
+    `file-${idx + 1}`;
+  const name = (typeof f.name === 'string' && f.name.trim()) || originalName;
+  const mimeType =
+    (typeof f.mimeType === 'string' && f.mimeType.trim()) || 'application/octet-stream';
+  const size = typeof f.size === 'number' && Number.isFinite(f.size) && f.size >= 0 ? f.size : 0;
+  const sha256 = typeof f.sha256 === 'string' ? f.sha256.trim() : '';
+  const dotIdx = name.lastIndexOf('.');
+  const ext =
+    typeof f.ext === 'string' && f.ext.trim()
+      ? f.ext.trim()
+      : dotIdx > 0
+        ? name.slice(dotIdx).toLowerCase()
+        : '';
+  const rawCategory = f.category;
+  const category =
+    rawCategory === 'image' ||
+    rawCategory === 'pdf' ||
+    rawCategory === 'text' ||
+    rawCategory === 'office' ||
+    rawCategory === 'file'
+      ? rawCategory
+      : categorizeAttachment(name, mimeType);
+  const id = (typeof f.id === 'string' && f.id.trim()) || `queued-file-${idx}-${name}`;
+  const url = typeof f.url === 'string' && f.url.trim() ? f.url.trim() : undefined;
+  const isRemoteRef = path.startsWith('xdt-oss-attach://') || path.startsWith('xdt-peer-attach://');
+  return {
+    id,
+    name,
+    path,
+    ext,
+    size,
+    sha256,
+    category,
+    mimeType,
+    ...(url ? { url } : {}),
+    originalName,
+    ...(!isRemoteRef ? { pathOrigin: 'desktop-host' as const } : {}),
+  };
+}
+
+export function normalizeQueuedInputItems(rawQueue: readonly unknown[]): QueuedInputItem[] {
+  return rawQueue
+    .map((entry) => {
+      const item = asRecord(entry);
+      if (!item) return null;
+      const clientId = typeof item.clientId === 'string' ? item.clientId.trim() : '';
+      if (!clientId) return null;
+      const visible = queueItemVisibleText(item as Parameters<typeof queueItemVisibleText>[0]).trim();
+      const synthetic =
+        item.autoResume === true ||
+        item.isSyntheticTrigger === true ||
+        isSyntheticTriggerText(visible) ||
+        (typeof item.text === 'string' && isSyntheticTriggerText(item.text));
+      const answeredQuestion = isAsyncQuestionReplyClientId(clientId);
+      const orcaOrigin = isOrcaQueueItem(item);
+      const autoSent = !orcaOrigin && isAutoSentQueueItem(item);
+      const hasStructuredRefs =
+        (Array.isArray(item.sessionRefs) && item.sessionRefs.length > 0) ||
+        (Array.isArray(item.agentReferences) && item.agentReferences.length > 0) ||
+        (Array.isArray(item.mentions) && item.mentions.length > 0);
+      const rawFiles = Array.isArray(item.files) ? item.files : [];
+      const filesCount = rawFiles.length;
+      const files = rawFiles
+        .map((f, idx) => normalizeQueuedFileRef(f, idx))
+        .filter((f): f is NaraSerializedAttachment => f !== null);
+      const hasNonRoundTripAttachments =
+        filesCount > MAX_ATTACHMENTS ||
+        files.length !== filesCount ||
+        files.some(
+          (file) =>
+            getManagedDesktopAttachmentUrl(file) !== null &&
+            file.size > MAX_RECAPTURE_MANAGED_ATTACHMENT_BYTES,
+        ) ||
+        rawFiles.some((f) => {
+          const rec = asRecord(f);
+          if (!rec) return true;
+          return (
+            Boolean(rec.base64) ||
+            rec.annotated === true ||
+            (Array.isArray(rec.annotationRegions) && rec.annotationRegions.length > 0) ||
+            rec.mimeType === 'application/x-cindy-folder-tar' ||
+            (typeof rec.path === 'string' && rec.path.endsWith('.contents')) ||
+            (typeof rec.url === 'string' && rec.url.endsWith('.contents'))
+          );
+        });
+      const chatMessage = asRecord(item.chatMessage);
+      const rawSlashRanges = Array.isArray(item.slashCommandRanges)
+        ? item.slashCommandRanges
+        : chatMessage && Array.isArray(chatMessage.slashCommandRanges)
+          ? chatMessage.slashCommandRanges
+          : null;
+      const slashCommandRanges = rawSlashRanges
+        ? rawSlashRanges
+            .map((r) => {
+              const rec = asRecord(r);
+              if (!rec) return null;
+              return typeof rec.start === 'number' &&
+                typeof rec.end === 'number' &&
+                Number.isInteger(rec.start) &&
+                Number.isInteger(rec.end)
+                ? { start: rec.start, end: rec.end }
+                : null;
+            })
+            .filter((r): r is SlashCommandRange => r !== null)
+        : undefined;
+      const nonEditable =
+        synthetic ||
+        answeredQuestion ||
+        autoSent ||
+        orcaOrigin ||
+        hasStructuredRefs ||
+        hasNonRoundTripAttachments;
+      const nonSteerable = synthetic || answeredQuestion || autoSent;
+      return {
+        clientId,
+        text: synthetic ? '' : visible,
+        ...(filesCount > 0 ? { filesCount } : {}),
+        ...(files.length > 0 ? { files } : {}),
+        ...(slashCommandRanges !== undefined ? { slashCommandRanges } : {}),
+        ...(synthetic ? { synthetic: true } : {}),
+        ...(nonEditable && !synthetic ? { nonEditable: true } : {}),
+        ...(nonSteerable && !synthetic ? { nonSteerable: true } : {}),
+        ...(item.held === true ? { held: true } : {}),
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+    .filter((entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId));
+}
+
+function normalizeUnsentInputs(raw: unknown): UnsentQueuedInput[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((value): UnsentQueuedInput[] => {
+    const entry = asRecord(value);
+    if (!entry) return [];
+    const generation = typeof entry.generation === 'string' ? entry.generation : '';
+    if (!generation || generation.length > 64) return [];
+    const [item] = normalizeQueuedInputItems([entry.item]);
+    if (!item || isAnsweredAsyncQuestionClientId(item.clientId)) return [];
+    const rawItem = entry.item as Record<string, unknown>;
+    const persistedContent =
+      typeof rawItem.persistedContent === 'string' && rawItem.persistedContent
+        ? rawItem.persistedContent
+        : undefined;
+    const receivedAt =
+      typeof entry.receivedAt === 'number' && Number.isFinite(entry.receivedAt)
+        ? entry.receivedAt
+        : undefined;
+    return [
+      {
+        generation,
+        item,
+        ...(persistedContent ? { persistedContent } : {}),
+        ...(receivedAt !== undefined ? { receivedAt } : {}),
+      },
+    ];
+  });
+}
+
+function readRecoveryClientId(raw: unknown): string | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const item = asRecord(rec.item);
+  const candidate =
+    rec.kind === 'active-turn'
+      ? item?.clientId
+      : rec.kind === 'queue-head'
+        ? rec.clientId
+        : undefined;
+  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
+}
+
+export function normalizeInputProjection(raw: unknown): ThreadInputProjection | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const rawQueue = Array.isArray(rec.pendingQueue) ? rec.pendingQueue : [];
+  const pendingQueue = normalizeQueuedInputItems(rawQueue);
+  const hasHiddenQueuedInput = rawQueue.some(
+    (entry) =>
+      Boolean(entry) &&
+      typeof entry === 'object' &&
+      isRemoteExecBackgroundWakeupClientId((entry as { clientId?: unknown }).clientId),
+  );
+  const unsentInputs = normalizeUnsentInputs(rec.unsentInputs);
+  const queuePaused = rec.queuePaused === true;
+  const hasTurnInProgress = typeof rec.turnInProgress === 'boolean';
+  const turnInProgress = rec.turnInProgress === true;
+  const steerUnsupported = rec.steerUnsupported === true;
+  const steeringQueueClientIds = normalizeTrimmedIdList(rec.steeringQueueClientIds);
+  const queueEditLocks = normalizeTrimmedIdList(rec.queueEditLocks);
+  const queueInteractionLocks = normalizeTrimmedIdList(rec.queueInteractionLocks);
+  const error = typeof rec.error === 'string' && rec.error.trim() ? rec.error.trim() : null;
+  const errorRetryText =
+    typeof rec.errorRetryText === 'string' && rec.errorRetryText.trim()
+      ? rec.errorRetryText.trim()
+      : null;
+  const errorPersistId =
+    typeof rec.errorPersistId === 'string' && rec.errorPersistId.trim()
+      ? rec.errorPersistId.trim()
+      : null;
+  const rawSnapshot = asRecord(rec.queueSnapshot);
+  const queueSnapshot =
+    rawSnapshot &&
+    typeof rawSnapshot.host === 'string' &&
+    rawSnapshot.host.trim() &&
+    typeof rawSnapshot.sequence === 'number' &&
+    Number.isFinite(rawSnapshot.sequence)
+      ? { host: rawSnapshot.host.trim(), sequence: rawSnapshot.sequence }
+      : null;
+  const autoResumeRecovery = readAutoResumeRecovery(rec.autoResumePending);
+  const usageLimitWait = readUsageLimitWait(rec.usageLimitWait);
+  const networkRecoveryWait = readNetworkRecoveryWait(rec.networkRecoveryWait);
+  const recoveryClientId = readRecoveryClientId(rec.recovery);
+  return {
+    pendingQueue,
+    ...(unsentInputs.length > 0 ? { unsentInputs } : {}),
+    ...(hasHiddenQueuedInput ? { hasHiddenQueuedInput: true } : {}),
+    queuePaused,
+    ...(hasTurnInProgress ? { turnInProgress } : {}),
+    ...(steerUnsupported ? { steerUnsupported: true } : {}),
+    ...(steeringQueueClientIds.length > 0 ? { steeringQueueClientIds } : {}),
+    ...(queueEditLocks.length > 0 ? { queueEditLocks } : {}),
+    ...(queueInteractionLocks.length > 0 ? { queueInteractionLocks } : {}),
+    error,
+    errorRetryText,
+    ...(errorPersistId ? { errorPersistId } : {}),
+    ...(queueSnapshot ? { queueSnapshot } : {}),
+    ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
+    ...(usageLimitWait ? { usageLimitWait } : {}),
+    ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
+    ...(recoveryClientId ? { recoveryClientId } : {}),
+  };
+}

@@ -19,6 +19,7 @@ import { toBase64Url } from '@cindy/agent-net/portable';
 import { randomBytes, randomUuid, sha256Base64Url } from './browserCrypto';
 import { translateRuntime } from '../i18n/runtimeBridge';
 import { clearScopedModelNameCache } from '../modelNameCache';
+import { REGION_PUBLIC_ENDPOINTS } from '../regionEndpoints';
 import { clearScopedThreadProjectFilters } from '../threadFilters';
 import type { AuthState, PendingSsoLogin, SsoDiscovery } from '../types';
 
@@ -33,30 +34,7 @@ const BROWSER_AUTH_TIMEOUT_MS = 5 * 60_000;
  */
 export const AUTH_REQUEST_TIMEOUT_MS = 25_000;
 
-export const REGION_PUBLIC_ENDPOINTS: Readonly<
-  Record<
-    AuthRegion,
-    {
-      authApiBaseUrl: string;
-      agentNetApiBaseUrl: string;
-      deviceLinkApiBaseUrl: string;
-      authDesktopCallbackUrl: string;
-    }
-  >
-> = {
-  cn: {
-    authApiBaseUrl: 'https://auth.cindy.com.cn',
-    agentNetApiBaseUrl: 'https://agent-net.cindy.com.cn',
-    deviceLinkApiBaseUrl: 'https://device-link.cindy.com.cn',
-    authDesktopCallbackUrl: 'https://auth.cindy.com.cn/api/auth/desktop/callback',
-  },
-  global: {
-    authApiBaseUrl: 'https://auth.cindy.app',
-    agentNetApiBaseUrl: 'https://agent-net.cindy.app',
-    deviceLinkApiBaseUrl: 'https://device-link.cindy.app',
-    authDesktopCallbackUrl: 'https://auth.cindy.app/api/auth/desktop/callback',
-  },
-};
+export { REGION_PUBLIC_ENDPOINTS };
 
 export interface PendingCodeChallenge {
   challengeId: string;

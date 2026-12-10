@@ -13,7 +13,7 @@ import {
 import { ArrowRight, X } from 'lucide-react';
 import { filterRecentAnnouncements, localizeAnnouncement, type NaraAnnouncement } from '../announcements';
 import { useI18n } from '../i18n';
-import { isImeComposing } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 
 const SWIPE_THRESHOLD_PX = 40;
 const MAX_LAYERS = 2;

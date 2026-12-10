@@ -14,7 +14,14 @@
  * rewrite full transcript payloads; LRU access timestamps live in a dedicated
  * lightweight `threadAccess` store updated asynchronously.
  */
+import { openBroadcastChannel } from '../browserUtils';
 import { parseMessageTimestamp, unwrapMessages } from '../messageOrder';
+import {
+  CACHE_INVALIDATION_STORAGE_KEY as DEFAULT_INVALIDATION_STORAGE_KEY,
+  GLOBAL_INVALIDATION_KEY,
+  bumpInvalidationGeneration,
+  readInvalidationMap,
+} from '../scopedStorage';
 import { randomUuid } from './browserCrypto';
 import type {
   AuthState,
@@ -36,8 +43,6 @@ export const DEFAULT_WRITE_DEBOUNCE_MS = 500;
 export const MAX_SAVED_DIR_MODELS = 200;
 
 const DEFAULT_SYNC_CHANNEL_NAME = 'nara_local_cache_sync_v1';
-const DEFAULT_INVALIDATION_STORAGE_KEY = 'nara_local_cache_invalidation_v1';
-const GLOBAL_INVALIDATION_KEY = '*';
 const MAX_SEEN_EVENT_IDS = 64;
 const MAX_HISTORY_CHAIN_HOPS = 100;
 
@@ -561,36 +566,8 @@ function ensureStoreWithScopeIndex(
   return store;
 }
 
-function readInvalidationMap(storageKey: string): Record<string, number> {
-  try {
-    if (typeof localStorage === 'undefined') return {};
-    const raw = localStorage.getItem(storageKey);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, number> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-        out[k] = v;
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
 function bumpPersistedGeneration(storageKey: string, key: string): number {
-  try {
-    if (typeof localStorage === 'undefined') return 0;
-    const map = readInvalidationMap(storageKey);
-    const next = (map[key] ?? 0) + 1;
-    map[key] = next;
-    localStorage.setItem(storageKey, JSON.stringify(map));
-    return next;
-  } catch {
-    return 0;
-  }
+  return bumpInvalidationGeneration(key, storageKey);
 }
 
 export class NaraLocalCache {
@@ -783,24 +760,15 @@ export class NaraLocalCache {
   }
 
   private attachCrossTabListeners(): void {
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        const channel = new BroadcastChannel(this.syncChannelName);
-        channel.onmessage = (ev: MessageEvent<CacheSyncMessage>) => {
-          const msg = ev.data;
-          if (!msg || typeof msg !== 'object') return;
-          const eventId = typeof msg.eventId === 'string' && msg.eventId ? msg.eventId : undefined;
-          if (msg.type === 'clear-scope' && typeof msg.scope === 'string') {
-            this.handleExternalInvalidation(msg.scope, Number(msg.generation) || 0, eventId);
-          } else if (msg.type === 'clear-all') {
-            this.handleExternalInvalidation(null, Number(msg.generation) || 0, eventId);
-          }
-        };
-        this.syncChannel = channel;
-      } catch {
-        // BroadcastChannel unavailable
+    this.syncChannel = openBroadcastChannel<CacheSyncMessage>(this.syncChannelName, (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      const eventId = typeof msg.eventId === 'string' && msg.eventId ? msg.eventId : undefined;
+      if (msg.type === 'clear-scope' && typeof msg.scope === 'string') {
+        this.handleExternalInvalidation(msg.scope, Number(msg.generation) || 0, eventId);
+      } else if (msg.type === 'clear-all') {
+        this.handleExternalInvalidation(null, Number(msg.generation) || 0, eventId);
       }
-    }
+    });
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       this.boundStorageHandler = (ev: StorageEvent) => {

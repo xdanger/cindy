@@ -12,6 +12,7 @@
  * - On non-secure HTTP LAN/Tailscale dev origins where `navigator.locks` is unavailable,
  *   coordination falls back cleanly to `BroadcastChannel` + `localStorage` lease heartbeats.
  */
+import { openBroadcastChannel } from '../browserUtils';
 import { randomUuid } from './browserCrypto';
 
 export type TabLeadershipState = 'leader' | 'standby';
@@ -1377,16 +1378,9 @@ export class TabConnectionLeader {
       this.active = true;
       this.usingWebLocks = canUseWebLocks(this.useWebLocksOption);
 
-      if (typeof BroadcastChannel !== 'undefined') {
-        try {
-          this.channel = new BroadcastChannel(this.channelName);
-          this.channel.onmessage = (ev) => {
-            this.handleMessage(ev.data as LeaderMessage);
-          };
-        } catch {
-          this.channel = null;
-        }
-      }
+      this.channel = openBroadcastChannel<LeaderMessage>(this.channelName, (data) => {
+        this.handleMessage(data);
+      });
 
       if (typeof window !== 'undefined') {
         this.boundStorageHandler = (e: StorageEvent) => {

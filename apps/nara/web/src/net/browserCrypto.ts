@@ -265,11 +265,40 @@ export function uint8ArrayToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function writeBinaryStringToBytes(binary: string, target: Uint8Array, offset: number): void {
+  for (let i = 0; i < binary.length; i += 1) {
+    target[offset + i] = binary.charCodeAt(i);
+  }
+}
+
 export function base64ToUint8Array(base64: string): Uint8Array {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  writeBinaryStringToBytes(binary, bytes, 0);
   return bytes;
+}
+
+export function decodeBase64Into(
+  base64: string,
+  target: Uint8Array,
+  offset: number,
+  expectedBytes: number,
+): boolean {
+  try {
+    const binary = atob(base64);
+    if (
+      !Number.isInteger(offset) ||
+      offset < 0 ||
+      binary.length !== expectedBytes ||
+      offset + expectedBytes > target.byteLength
+    ) {
+      return false;
+    }
+    writeBinaryStringToBytes(binary, target, offset);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function inflateBase64TextBounded(

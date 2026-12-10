@@ -1,6 +1,6 @@
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import type { MessageKey } from './i18n/en';
-import { makeThreadKey } from './net/threads';
+import { makeThreadKey } from './threadKey';
 import type { UnifiedThread } from './types';
 
 export type OrcaWorkerArchiveRefusal = 'busy' | 'unsupported' | 'unconfirmed' | 'failed';

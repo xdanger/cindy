@@ -6,6 +6,7 @@ import {
   type AgentNetRtcRuntime,
 } from '@cindy/agent-net/portable';
 import type { AuthRegion } from '@cindy/auth-client';
+import { parseRetryAfterMs as parseRetryAfterHeader } from '../browserUtils';
 import { diagnosticsReporter } from '../diagnosticsReporter';
 
 export interface BrowserRtcRuntimeOptions {
@@ -24,17 +25,15 @@ const MIN_RETRY_AFTER_MS = 5_000;
 const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
 
 function parseRetryAfterMs(header: string | null, nowMs: number): number {
-  if (!header) return 60_000;
-  const trimmed = header.trim();
-  const seconds = Number(trimmed);
-  if (Number.isFinite(seconds) && seconds > 0) {
-    return Math.min(MAX_RETRY_AFTER_MS, Math.max(MIN_RETRY_AFTER_MS, Math.ceil(seconds * 1000)));
-  }
-  const dateMs = Date.parse(trimmed);
-  if (Number.isFinite(dateMs) && dateMs > nowMs) {
-    return Math.min(MAX_RETRY_AFTER_MS, Math.max(MIN_RETRY_AFTER_MS, dateMs - nowMs));
-  }
-  return 60_000;
+  return (
+    parseRetryAfterHeader(header, {
+      nowMs,
+      minMs: MIN_RETRY_AFTER_MS,
+      maxMs: MAX_RETRY_AFTER_MS,
+      roundUpSeconds: true,
+      ignorePastDate: true,
+    }) ?? 60_000
+  );
 }
 
 interface CachedIceServers {

@@ -5,7 +5,7 @@
  * to a clean, shareable pathname so browser reload, Back/Forward, and pasted links
  * all land on the exact screen and conversation.
  */
-import { makeThreadKey, parseThreadKey } from './net/threads';
+import { makeThreadKey, parseThreadKey } from './threadKey';
 import { BUILTIN_CINDY_BUDDY_ID } from './net/buddies';
 import { THREAD_CHAT_TAB_ID } from './threadTabs';
 import type { BuddyProfile } from './types';

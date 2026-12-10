@@ -12,6 +12,7 @@
  *    send/clear, and a 7-day R2 expiry lifecycle.
  */
 import type { NaraAttachmentCategory, NaraSerializedAttachment } from './attachments';
+import { openBroadcastChannel, parseRetryAfterMs as parseRetryAfterHeader } from './browserUtils';
 import type { ModelSelectionState } from './modelPicker';
 import { normalizeStoredPermissionMode, type SharedPermissionMode } from './permissionMode';
 import { randomUuid } from './net/browserCrypto';
@@ -442,16 +443,13 @@ export function matchesDraftAuthScope(authScope: string | null, draftScope: stri
 }
 
 function parseRetryAfterMs(header: string | null): number {
-  if (!header) return 15_000;
-  const seconds = Number(header.trim());
-  if (Number.isFinite(seconds) && seconds > 0) {
-    return Math.min(120_000, Math.max(1_000, Math.ceil(seconds * 1000)));
-  }
-  const dateMs = Date.parse(header);
-  if (Number.isFinite(dateMs)) {
-    return Math.min(120_000, Math.max(1_000, dateMs - Date.now()));
-  }
-  return 15_000;
+  return (
+    parseRetryAfterHeader(header, {
+      minMs: 1_000,
+      maxMs: 120_000,
+      roundUpSeconds: true,
+    }) ?? 15_000
+  );
 }
 
 function toFile(blob: Blob, name: string, mimeType: string): File {
@@ -798,16 +796,9 @@ export class NewThreadDraftStore {
     if (this.started) return;
     this.started = true;
 
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        this.channel = new BroadcastChannel(this.channelName);
-        this.channel.onmessage = (ev: MessageEvent<SyncChannelMessage>) => {
-          this.handleChannelMessage(ev.data);
-        };
-      } catch {
-        this.channel = null;
-      }
-    }
+    this.channel = openBroadcastChannel<SyncChannelMessage>(this.channelName, (data) => {
+      this.handleChannelMessage(data);
+    });
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       this.boundStorageHandler = (ev: StorageEvent) => {

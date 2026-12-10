@@ -9,6 +9,7 @@
  * instead of throwing.
  */
 import type { ProviderView } from '@cindy/model-providers';
+import { isRecord } from './record';
 import { isOpenAiSubscriptionProvider } from '@cindy/model-providers/provider-identity';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
@@ -110,10 +111,6 @@ const WEEK_MINUTES = 10_080;
 const MONTH_MINUTES = 43_200;
 
 type Rec = Record<string, unknown>;
-
-function isRecord(value: unknown): value is Rec {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 function finite(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;

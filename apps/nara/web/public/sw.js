@@ -410,6 +410,7 @@ async function promotePendingShell() {
       if (!index.has(path)) return;
     }
     await cache.put(SHELL_KEY, pending);
+    await cache.delete(PENDING_SHELL_KEY);
   }
   shellPending = false;
 }
@@ -489,17 +490,27 @@ async function respondWithNavigation(event) {
   return shell;
 }
 
-function sanitizeTargetUrl(rawUrl) {
-  if (typeof rawUrl !== 'string') return '/';
+function sanitizeSameOriginUrl(rawUrl, fallback) {
+  if (typeof rawUrl !== 'string') return fallback;
   const trimmed = rawUrl.trim();
-  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/';
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return fallback;
   try {
     const resolved = new URL(trimmed, self.location.origin);
-    if (resolved.origin !== self.location.origin) return '/';
+    if (
+      resolved.origin !== self.location.origin ||
+      !resolved.pathname.startsWith('/') ||
+      resolved.pathname.startsWith('//')
+    ) {
+      return fallback;
+    }
     return `${resolved.pathname}${resolved.search}${resolved.hash}`;
   } catch {
-    return '/';
+    return fallback;
   }
+}
+
+function sanitizeTargetUrl(rawUrl) {
+  return sanitizeSameOriginUrl(rawUrl, '/');
 }
 
 function isSameOriginClient(client) {
@@ -603,8 +614,8 @@ self.addEventListener('push', (event) => {
             : undefined;
       const options = {
         body: payload.body,
-        icon: typeof payload.icon === 'string' ? payload.icon : '/app-icon-192.png?v=2',
-        badge: typeof payload.badge === 'string' ? payload.badge : '/app-icon-monochrome-512.png?v=1',
+        icon: sanitizeSameOriginUrl(payload.icon, '/app-icon-192.png?v=2'),
+        badge: sanitizeSameOriginUrl(payload.badge, '/app-icon-monochrome-512.png?v=1'),
         tag,
         ...(tag ? { renotify: true } : {}),
         requireInteraction: Boolean(payload.requireInteraction),

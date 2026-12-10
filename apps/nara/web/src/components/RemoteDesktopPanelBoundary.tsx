@@ -1,4 +1,5 @@
 import { Component, Fragment, type ErrorInfo, type ReactNode } from 'react';
+import { isDocumentVisible } from '../browserUtils';
 import { Monitor, RotateCw } from 'lucide-react';
 import { diagnosticsReporter, extractErrorMessageAndStack } from '../diagnosticsReporter';
 import { useI18n } from '../i18n';
@@ -60,10 +61,6 @@ function RemoteDesktopPanelFallback({
       </div>
     </div>
   );
-}
-
-function isDocumentVisible(): boolean {
-  return typeof document === 'undefined' || document.visibilityState !== 'hidden';
 }
 
 export class RemoteDesktopPanelBoundary extends Component<

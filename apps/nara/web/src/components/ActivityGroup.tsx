@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { prefersReducedMotion } from '../frameClock';
 import { ChevronRight, FileText, Image as ImageIcon, Loader2 } from 'lucide-react';
 import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
@@ -53,7 +54,7 @@ function resolveStepState(step: ActivityStep): StepState {
  */
 function playOnce(el: HTMLElement | null, keyframes: Keyframe[], duration: number): void {
   if (!el || typeof el.animate !== 'function') return;
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  if (prefersReducedMotion()) return;
   el.animate(keyframes, { duration, easing: EASE_OUT });
 }
 
@@ -647,7 +648,7 @@ export function ActivityGroup({
       if (!root) return;
       const failed = root.querySelector<HTMLElement>('[data-step-state="error"] > .nara-activity-row');
       const target = failed ?? root.querySelector<HTMLElement>('.nara-activity-header') ?? root;
-      const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+      const calm = prefersReducedMotion();
       target.scrollIntoView?.({ block: failed ? 'center' : 'start', behavior: calm ? 'auto' : 'smooth' });
       target.setAttribute('data-located', '');
       // The tint outlives this effect: it fades on its own clock wherever the group goes next.

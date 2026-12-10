@@ -12,6 +12,7 @@
  * - All failures are silent and respect server Retry-After deadlines + exponential backoff.
  */
 
+import { parseRetryAfterMs as parseRetryAfterHeader } from './browserUtils';
 import { getCurrentBuildVersion } from './versionUpdate';
 import { getOrCreateShellSingleton } from './shellHost';
 import type { ControllerStatus } from './types';
@@ -540,18 +541,13 @@ function sanitizeMeta(raw: Record<string, unknown> | undefined): Record<string, 
 }
 
 function parseRetryAfterMs(headerValue: string | null, nowMs: number): number {
-  if (!headerValue) return 0;
-  const trimmed = headerValue.trim();
-  if (!trimmed) return 0;
-  const seconds = Number(trimmed);
-  if (Number.isFinite(seconds) && seconds > 0) {
-    return Math.min(seconds * 1000, 3_600_000);
-  }
-  const parsedDate = Date.parse(trimmed);
-  if (Number.isFinite(parsedDate) && parsedDate > nowMs) {
-    return Math.min(parsedDate - nowMs, 3_600_000);
-  }
-  return 0;
+  return (
+    parseRetryAfterHeader(headerValue, {
+      nowMs,
+      maxMs: 3_600_000,
+      ignorePastDate: true,
+    }) ?? 0
+  );
 }
 
 function generateShortId(): string {

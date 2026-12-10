@@ -1,3 +1,4 @@
+import { prefersReducedMotion as reducedMotion } from '../frameClock';
 import {
   memo,
   useCallback,
@@ -64,10 +65,6 @@ const KIND_LABELS: ReadonlyArray<readonly [WorkBeatLevel, MessageKey]> = [
   [3, 'thread.work.kind.acting'],
   [4, 'thread.work.kind.editing'],
 ];
-
-function reducedMotion(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-}
 
 /**
  * One child of the fold. It unfolds and folds on a reversible CSS transition, mounts folded so

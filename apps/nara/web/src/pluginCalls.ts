@@ -1,3 +1,5 @@
+import { asRecord } from './record';
+
 const GHOST_CALL_TOOL = /^(?:mcp__cindy(?:_ghosts)?__|mcp:cindy(?:_ghosts)?:)ghost_call$/;
 const GHOST_INFO_TOOL = /^(?:mcp__cindy(?:_ghosts)?__|mcp:cindy(?:_ghosts)?:)ghost_info$/;
 const IDENTITY_FIELDS = new Set(['ghost_id', 'namespace', 'tool']);
@@ -15,10 +17,6 @@ export interface PluginCallInput {
 }
 
 export type PluginNames = ReadonlyMap<string, string>;
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-}
 
 function readNamespace(value: unknown): string | null | undefined {
   return value === null ? null : typeof value === 'string' && value.length <= 128 ? value : undefined;

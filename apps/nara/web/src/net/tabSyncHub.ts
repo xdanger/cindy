@@ -10,6 +10,7 @@
  *   abort, and binary remote media downloads as `Blob`) to the Leader and receive real-time
  *   pushes as if they held the connection directly.
  */
+import { openBroadcastChannel } from '../browserUtils';
 import { randomUuid } from './browserCrypto';
 import type { TabConnectionLeader, TabLeadershipState } from './tabLeader';
 
@@ -305,16 +306,9 @@ export class TabSyncHub<TEvent> {
     if (this.started) return;
     this.started = true;
 
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        this.channel = new BroadcastChannel(this.channelName);
-        this.channel.onmessage = (ev: MessageEvent<HubMessage<TEvent>>) => {
-          this.handleMessage(ev.data);
-        };
-      } catch {
-        this.channel = null;
-      }
-    }
+    this.channel = openBroadcastChannel<HubMessage<TEvent>>(this.channelName, (data) => {
+      this.handleMessage(data);
+    });
 
     this.lastElectedLeaderTabId = this.leader.getLeaderTabId();
     this.setKnownLeader(this.lastElectedLeaderTabId, this.leader.getLeaderBuildVersion());

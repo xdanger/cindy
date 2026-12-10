@@ -1,3 +1,4 @@
+import { asRecord } from './record';
 import {
   messageDispatchRouteMismatch,
   readMessageDispatchRoute,
@@ -41,10 +42,6 @@ export type FallbackDispatchRoute = MessageDispatchRoute & { selected: MessageRo
 
 const PLUGIN_ENGINE_DEFAULT_MODEL = 'default';
 const ENGLISH_HANDOFF_TERMINATOR_TAIL = "; the user's new message follows ==";
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-}
 
 function readText(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
