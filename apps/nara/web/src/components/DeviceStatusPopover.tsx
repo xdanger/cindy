@@ -12,8 +12,10 @@ import { createPortal } from 'react-dom';
 import {
   Activity,
   AlertTriangle,
+  ArrowUpRight,
   Cloud,
   Link2,
+  Loader2,
   ShieldCheck,
   ShieldOff,
   Wifi,
@@ -22,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { StatusTab } from '../router';
+import type { AgentNetPromptMode } from '../agentNetPrompt';
 import type { RunnerDevice } from '../types';
 import {
   DevicePlatformGlyph,
@@ -54,6 +57,9 @@ export interface DeviceStatusPopoverProps {
   compact?: boolean;
   /** Something else covers the thread (an overlay panel), so the card must get out of the way. */
   covered?: boolean;
+  agentNetPromptMode?: AgentNetPromptMode;
+  openingAgentNetSettings?: boolean;
+  onOpenAgentNetSettings?: () => void | Promise<void>;
   onOpenStatus?: (tab: StatusTab) => void;
 }
 
@@ -69,6 +75,9 @@ export function DeviceStatusPopover({
   hasSyncError = false,
   compact = false,
   covered = false,
+  agentNetPromptMode = 'hidden',
+  openingAgentNetSettings = false,
+  onOpenAgentNetSettings,
   onOpenStatus,
 }: DeviceStatusPopoverProps) {
   const { t } = useI18n();
@@ -84,6 +93,8 @@ export function DeviceStatusPopover({
   const timerRef = useRef<number | null>(null);
   /** Set when the keyboard opened the card, so focus follows into its actions once it mounts. */
   const focusCardOnOpenRef = useRef(false);
+  const mountedRef = useRef(true);
+  const openSessionRef = useRef(0);
   const [open, setOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
 
@@ -95,12 +106,19 @@ export function DeviceStatusPopover({
   }, []);
 
   const close = useCallback(() => {
+    openSessionRef.current += 1;
     clearTimer();
     setOpen(false);
     setPinned(false);
   }, [clearTimer]);
 
-  useEffect(() => clearTimer, [clearTimer]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimer();
+    };
+  }, [clearTimer]);
 
   useEffect(() => {
     if (covered) close();
@@ -182,7 +200,7 @@ export function DeviceStatusPopover({
   const handlePointerLeave = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType !== 'mouse') return;
     clearTimer();
-    if (open && !pinned) {
+    if (open && !pinned && !openingAgentNetSettings) {
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
         setOpen(false);
@@ -345,6 +363,64 @@ export function DeviceStatusPopover({
                   </span>
                 </span>
               </div>
+            )}
+
+            {routeKind === 'link' && agentNetPromptMode !== 'hidden' && (
+              onOpenAgentNetSettings ? (
+                <button
+                  type="button"
+                  className="nara-device-pop-upgrade"
+                  disabled={openingAgentNetSettings}
+                  aria-busy={openingAgentNetSettings}
+                  title={t(
+                    agentNetPromptMode === 'update'
+                      ? 'agentNetPrompt.updateBanner'
+                      : 'agentNetPrompt.banner',
+                  )}
+                  onClick={() => {
+                    const session = openSessionRef.current;
+                    setPinned(true);
+                    void Promise.resolve(onOpenAgentNetSettings()).finally(() => {
+                      if (mountedRef.current && openSessionRef.current === session) {
+                        if (cardRef.current?.contains(document.activeElement)) {
+                          triggerRef.current?.focus();
+                        }
+                        close();
+                      }
+                    });
+                  }}
+                >
+                  <ShieldCheck size={12} className="nara-agent-net-shield" aria-hidden="true" />
+                  <span>
+                    {openingAgentNetSettings
+                      ? t('agentNetPrompt.openingSettings')
+                      : t('agentNetPrompt.hint')}
+                  </span>
+                  {openingAgentNetSettings ? (
+                    <Loader2 size={11} className="nara-spin nara-device-upgrade-arrow" aria-hidden="true" />
+                  ) : (
+                    <ArrowUpRight size={11} className="nara-device-upgrade-arrow" aria-hidden="true" />
+                  )}
+                </button>
+              ) : (
+                <div
+                  className="nara-device-pop-upgrade is-static"
+                  title={t(
+                    agentNetPromptMode === 'update'
+                      ? 'agentNetPrompt.updateBanner'
+                      : 'agentNetPrompt.banner',
+                  )}
+                >
+                  <ShieldCheck size={12} className="nara-agent-net-shield" aria-hidden="true" />
+                  <span>
+                    {t(
+                      agentNetPromptMode === 'update'
+                        ? 'agentNetPrompt.updateHint'
+                        : 'agentNetPrompt.hint',
+                    )}
+                  </span>
+                </div>
+              )
             )}
 
             {hasSyncError && (

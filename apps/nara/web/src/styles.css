@@ -12291,7 +12291,7 @@ a.nara-pr-pop-check:focus-visible {
 .nara-device-card {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 10px;
   min-height: 98px;
   padding: 10px 12px 11px;
@@ -12532,6 +12532,7 @@ a.nara-pr-pop-check:focus-visible {
   justify-content: space-between;
   gap: 8px;
   min-height: 18px;
+  margin-top: auto;
 }
 
 .nara-device-state {
@@ -12680,6 +12681,163 @@ a.nara-pr-pop-check:focus-visible {
   width: 100%;
   font-size: 0.75rem;
   color: var(--nara-fg-secondary);
+}
+
+.nara-agent-net-shield {
+  color: var(--nara-green);
+  flex-shrink: 0;
+}
+
+.nara-agent-net-banner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px 10px;
+  margin: 8px 12px 0;
+  padding: 7px 8px 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-subtle);
+  color: var(--nara-fg-secondary);
+  font-size: 0.78125rem;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.nara-agent-net-banner-body {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.nara-agent-net-banner-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border-strong);
+  background: var(--nara-surface);
+  color: var(--nara-fg);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.nara-agent-net-banner-btn:hover:not(:disabled) {
+  background: var(--nara-hover);
+}
+
+.nara-agent-net-banner-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.nara-agent-net-banner-dismiss {
+  width: 24px;
+  height: 24px;
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+.nara-device-card-upgrade,
+.nara-device-pop-upgrade {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid var(--nara-border);
+  background: transparent;
+  color: var(--nara-fg-secondary);
+  font-family: inherit;
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.12s ease, opacity 0.12s ease;
+}
+
+.nara-device-card-upgrade > svg,
+.nara-device-pop-upgrade > svg {
+  margin-top: 1.5px;
+}
+
+.nara-device-card-upgrade > span,
+.nara-device-pop-upgrade > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.nara-device-card-upgrade:hover:not(:disabled):not(.is-static),
+.nara-device-pop-upgrade:hover:not(:disabled):not(.is-static) {
+  color: var(--nara-fg);
+}
+
+.nara-device-card-upgrade:hover:not(:disabled):not(.is-static) > span,
+.nara-device-pop-upgrade:hover:not(:disabled):not(.is-static) > span {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.nara-device-card-upgrade:disabled,
+.nara-device-pop-upgrade:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.nara-device-card-upgrade.is-static,
+.nara-device-pop-upgrade.is-static {
+  cursor: default;
+}
+
+.nara-device-upgrade-arrow {
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+@media (max-width: 560px) {
+  .nara-agent-net-banner {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    margin: 8px 10px 0;
+    padding: 8px 8px 8px 10px;
+  }
+
+  .nara-agent-net-banner-body {
+    align-items: flex-start;
+  }
+
+  .nara-agent-net-banner-body > svg {
+    margin-top: 2px;
+  }
+
+  .nara-agent-net-banner-dismiss {
+    grid-column: 2;
+    grid-row: 1;
+    margin: -2px -2px 0 0;
+  }
+
+  .nara-agent-net-banner-btn {
+    grid-column: 1 / -1;
+    justify-self: start;
+    margin-left: 21px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-agent-net-banner-btn,
+  .nara-device-card-upgrade,
+  .nara-device-pop-upgrade {
+    transition: none;
+  }
 }
 
 /* Logs view */
