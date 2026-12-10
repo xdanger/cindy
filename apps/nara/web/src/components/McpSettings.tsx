@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Check, ChevronRight, KeyRound, Monitor, Plug, Plus, Trash2, X } from 'lucide-react';
+import { AsyncScope, SingleFlight } from '../asyncPrimitives';
 import { useI18n, type MessageKey } from '../i18n';
 import { isImeComposing } from '../ime';
 import {
@@ -81,44 +82,42 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
   const [addUrl, setAddUrl] = useState('');
   const busyRef = useRef(false);
   const aliveRef = useRef(true);
-  const readGenerationRef = useRef(0);
-  const readInFlightRef = useRef<Promise<McpServer[] | null> | null>(null);
+  const [reads] = useState(() => ({
+    scope: new AsyncScope(),
+    flight: new SingleFlight<string, McpServer[] | null>(),
+  }));
 
   const load = useCallback(
-    (force = false): Promise<McpServer[] | null> => {
-      if (!force && readInFlightRef.current) return readInFlightRef.current;
-      const generation = ++readGenerationRef.current;
-      const current = () => aliveRef.current && generation === readGenerationRef.current;
-      const read = (async (): Promise<McpServer[] | null> => {
-        try {
-          const listing = await client.list(deviceId);
-          if (!current()) return null;
-          setState({ status: 'ready', ...listing });
-          setReconnecting(false);
-          return listing.servers;
-        } catch (err) {
-          if (!current()) return null;
-          const unmanageable = unmanageableStatus(err);
-          if (unmanageable) {
-            setState({ status: unmanageable });
+    (force = false): Promise<McpServer[] | null> =>
+      reads.flight.run(
+        'list',
+        async () => {
+          const token = reads.scope.enter();
+          try {
+            const listing = await client.list(deviceId);
+            if (!aliveRef.current || !token.isCurrent()) return null;
+            setState({ status: 'ready', ...listing });
             setReconnecting(false);
-          } else if (deviceManageErrorCode(err) === DEVICE_MANAGE_INSECURE) {
-            setState({ status: 'insecure' });
-            setReconnecting(true);
-          } else {
-            setState((previous) => (previous.status === 'ready' ? previous : { status: 'unreachable' }));
-            setReconnecting(true);
+            return listing.servers;
+          } catch (err) {
+            if (!aliveRef.current || !token.isCurrent()) return null;
+            const unmanageable = unmanageableStatus(err);
+            if (unmanageable) {
+              setState({ status: unmanageable });
+              setReconnecting(false);
+            } else if (deviceManageErrorCode(err) === DEVICE_MANAGE_INSECURE) {
+              setState({ status: 'insecure' });
+              setReconnecting(true);
+            } else {
+              setState((previous) => (previous.status === 'ready' ? previous : { status: 'unreachable' }));
+              setReconnecting(true);
+            }
+            return null;
           }
-          return null;
-        }
-      })();
-      readInFlightRef.current = read;
-      void read.finally(() => {
-        if (readInFlightRef.current === read) readInFlightRef.current = null;
-      });
-      return read;
-    },
-    [client, deviceId],
+        },
+        { mode: force ? 'replace' : 'join' },
+      ),
+    [client, deviceId, reads],
   );
 
   useEffect(() => {
@@ -152,7 +151,7 @@ function McpDeviceCard({ device, client }: { device: RunnerDevice; client: McpSe
     async (id: string, run: () => Promise<void>): Promise<McpServer[] | null> => {
       if (busyRef.current) return null;
       busyRef.current = true;
-      readGenerationRef.current += 1;
+      reads.scope.reset();
       setBusyId(id);
       setErrorKey(null);
       let saved = false;

@@ -16,6 +16,7 @@ import {
   type SsoOrgDiscovery,
 } from '@cindy/auth-client';
 import { toBase64Url } from '@cindy/agent-net/portable';
+import { SingleFlight } from '../asyncPrimitives';
 import { randomBytes, randomUuid, sha256Base64Url } from './browserCrypto';
 import { translateRuntime } from '../i18n/runtimeBridge';
 import { clearScopedModelNameCache } from '../modelNameCache';
@@ -216,7 +217,7 @@ export class BrowserAuth {
   private hydratedFromCacheOnly = false;
   private refreshRetryAfterAt = 0;
   private lastError: string | null = null;
-  private refreshInFlight: Promise<string | null> | null = null;
+  private readonly refreshFlight = new SingleFlight<string, string | null>();
   private sessionGeneration = 0;
   private pendingLogins = new Map<string, PendingAuthInternal>();
   private listeners = new Set<(state: AuthState) => void>();
@@ -295,7 +296,7 @@ export class BrowserAuth {
       this.hydratedFromCacheOnly = false;
       this.refreshRetryAfterAt = 0;
       this.lastError = null;
-      this.refreshInFlight = null;
+      this.refreshFlight.clear();
       this.client = this.buildClient(target);
     }
     return this.region;
@@ -323,7 +324,7 @@ export class BrowserAuth {
     this.hydratedFromCacheOnly = false;
     this.refreshRetryAfterAt = 0;
     this.lastError = null;
-    this.refreshInFlight = null;
+    this.refreshFlight.clear();
     this.client = this.buildClient(next);
     this.emit();
     if (opts?.skipSessionRestore) {
@@ -430,23 +431,21 @@ export class BrowserAuth {
     return this.getState();
   }
 
-  async refreshAccessToken(): Promise<string | null> {
-    if (this.refreshInFlight) return this.refreshInFlight;
+  refreshAccessToken(): Promise<string | null> {
+    const existing = this.refreshFlight.get('refresh');
+    if (existing) return existing;
     if (this.refreshRetryAfterAt > Date.now()) {
-      return null;
+      return Promise.resolve(null);
     }
     const targetRegion = this.region;
-    // Always prefer the freshest rotated refresh token persisted in `localStorage`
-    // (e.g. written by a previous leader tab before failover) over a stale in-memory copy.
     const latestStored = this.readPersistedRefreshToken(targetRegion);
     if (latestStored) {
       this.refreshToken = latestStored;
     }
-    if (!this.refreshToken) return null;
+    if (!this.refreshToken) return Promise.resolve(null);
     const tokenToRefresh = this.refreshToken;
     const startSessionGen = this.sessionGeneration;
-    let refreshPromise: Promise<string | null> | null = null;
-    refreshPromise = (async () => {
+    return this.refreshFlight.run('refresh', async () => {
       try {
         const pair = await this.client.refresh(tokenToRefresh);
         if (this.region !== targetRegion || this.sessionGeneration !== startSessionGen) {
@@ -532,14 +531,8 @@ export class BrowserAuth {
         this.lastError = error instanceof Error ? error.message : String(error);
         this.emit();
         return null;
-      } finally {
-        if (this.refreshInFlight === refreshPromise) {
-          this.refreshInFlight = null;
-        }
       }
-    })();
-    this.refreshInFlight = refreshPromise;
-    return refreshPromise;
+    });
   }
 
   async requestVerificationCode(kind: 'email' | 'phone', identifier: string, captchaToken?: string): Promise<void> {
@@ -787,11 +780,11 @@ export class BrowserAuth {
   }
 
   hasRefreshInFlight(): boolean {
-    return this.refreshInFlight !== null;
+    return this.refreshFlight.has('refresh');
   }
 
   async waitForRefreshInFlight(timeoutMs: number): Promise<boolean> {
-    const pending = this.refreshInFlight;
+    const pending = this.refreshFlight.get('refresh');
     if (!pending) return true;
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
@@ -915,7 +908,7 @@ export class BrowserAuth {
    */
   clearLocalSession(): boolean {
     this.sessionGeneration += 1;
-    this.refreshInFlight = null;
+    this.refreshFlight.clear();
     for (const pending of this.pendingLogins.values()) pending.abort.abort();
     this.pendingLogins.clear();
     const wasAuthed = Boolean(this.accessToken || this.refreshToken || this.membership);
@@ -939,7 +932,7 @@ export class BrowserAuth {
 
   async logout(): Promise<void> {
     this.sessionGeneration += 1;
-    this.refreshInFlight = null;
+    this.refreshFlight.clear();
     for (const pending of this.pendingLogins.values()) pending.abort.abort();
     this.pendingLogins.clear();
     const token = this.accessToken;

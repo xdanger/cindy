@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
+import { AsyncScope, SingleFlight } from './asyncPrimitives';
 import { clearProjectImages } from './projectImages';
 import { buildProjects, canCreateProjects, type ProjectSummary } from './projects';
 import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from './types';
@@ -63,8 +64,7 @@ export function useProjects({
   scopeRef.current = scope;
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
-  /** Reads under way per device; `again` asks for one more read once it settles. */
-  const inFlightRef = useRef(new Map<string, { again: boolean }>());
+  const [reads] = useState(() => ({ scope: new AsyncScope(), flights: new SingleFlight<string, void>() }));
   /** Devices whose last read failed, mapped to the pending early retry (null once it has run). */
   const retryRef = useRef(new Map<string, number | null>());
   const now = useMinuteClock();
@@ -79,55 +79,48 @@ export function useProjects({
     [runners],
   );
 
-  /** `changed` says the device's list is known to have moved, as opposed to a routine look. */
-  const read = useCallback((deviceId: string, changed = false) => {
-    const pending = inFlightRef.current.get(deviceId);
-    if (pending) {
-      // The read under way may predate the change that asked for this one.
-      if (changed) pending.again = true;
-      return;
-    }
-    const entry = { again: false };
-    const startedScope = scopeRef.current;
-    inFlightRef.current.set(deviceId, entry);
-    api
-      .getRunnerProjectCatalog(deviceId)
-      .then(
-        (catalog) => {
-          if (scopeRef.current !== startedScope) return;
-          const timer = retryRef.current.get(deviceId);
-          if (timer != null) window.clearTimeout(timer);
-          retryRef.current.delete(deviceId);
-          setFailed((prev) => without(prev, deviceId));
-          setLoaded((prev) => ({
-            scope: startedScope,
-            catalogs: new Map(prev.scope === startedScope ? prev.catalogs : []).set(deviceId, catalog),
-          }));
+  const read = useCallback(
+    (deviceId: string, changed = false) => {
+      const token = reads.scope.token();
+      const startedScope = scopeRef.current;
+      void reads.flights.run(
+        deviceId,
+        async () => {
+          try {
+            const catalog = await api.getRunnerProjectCatalog(deviceId);
+            if (!token.isCurrent()) return;
+            const timer = retryRef.current.get(deviceId);
+            if (timer != null) window.clearTimeout(timer);
+            retryRef.current.delete(deviceId);
+            setFailed((prev) => without(prev, deviceId));
+            setLoaded((prev) => ({
+              scope: startedScope,
+              catalogs: new Map(prev.scope === startedScope ? prev.catalogs : []).set(deviceId, catalog),
+            }));
+          } catch {
+            if (!token.isCurrent()) return;
+            setFailed((prev) => (prev.has(deviceId) ? prev : new Set(prev).add(deviceId)));
+            if (retryRef.current.has(deviceId)) return;
+            retryRef.current.set(
+              deviceId,
+              window.setTimeout(() => {
+                retryRef.current.set(deviceId, null);
+                if (enabledRef.current && token.isCurrent()) read(deviceId);
+              }, RETRY_MS),
+            );
+          }
         },
-        // The device keeps its last list, and its threads still show its projects, until it answers.
-        () => {
-          if (scopeRef.current !== startedScope) return;
-          setFailed((prev) => (prev.has(deviceId) ? prev : new Set(prev).add(deviceId)));
-          if (retryRef.current.has(deviceId)) return;
-          retryRef.current.set(
-            deviceId,
-            window.setTimeout(() => {
-              retryRef.current.set(deviceId, null);
-              if (enabledRef.current && scopeRef.current === startedScope) read(deviceId);
-            }, RETRY_MS),
-          );
+        {
+          mode: changed ? 'trailing' : 'join',
+          shouldRerun: () => token.isCurrent(),
+          onIdle: () => {
+            if (token.isCurrent()) setRefreshing((prev) => without(prev, deviceId));
+          },
         },
-      )
-      .finally(() => {
-        if (scopeRef.current !== startedScope) return;
-        if (inFlightRef.current.get(deviceId) === entry) inFlightRef.current.delete(deviceId);
-        if (entry.again) {
-          read(deviceId);
-          return;
-        }
-        setRefreshing((prev) => without(prev, deviceId));
-      });
-  }, []);
+      );
+    },
+    [reads],
+  );
 
   const reload = useCallback(
     (deviceId: string) => {
@@ -142,12 +135,13 @@ export function useProjects({
     () => () => {
       for (const timer of retryRef.current.values()) if (timer !== null) window.clearTimeout(timer);
       retryRef.current.clear();
-      inFlightRef.current.clear();
+      reads.scope.reset();
+      reads.flights.clear();
       clearProjectImages();
       setRefreshing(new Set());
       setFailed(new Set());
     },
-    [scope],
+    [scope, reads],
   );
 
   useEffect(() => {

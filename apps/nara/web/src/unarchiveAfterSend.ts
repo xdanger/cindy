@@ -1,4 +1,5 @@
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { KeyedSerialQueue } from './asyncPrimitives';
 import type { UnifiedThread } from './types';
 
 export type UnarchiveCandidate = Pick<
@@ -22,7 +23,7 @@ export interface UnarchiveAfterSendDeps {
 }
 
 export function createUnarchiveAfterSend(deps: UnarchiveAfterSendDeps) {
-  const inFlight = new Map<string, Promise<void>>();
+  const queue = new KeyedSerialQueue<string>();
   const userChanges = new Map<string, number>();
   const revisionOf = (threadId: string) => userChanges.get(threadId) ?? 0;
 
@@ -50,22 +51,16 @@ export function createUnarchiveAfterSend(deps: UnarchiveAfterSendDeps) {
     revisionOf,
     noteUserArchiveChange(threadId: string): Promise<void> {
       userChanges.set(threadId, revisionOf(threadId) + 1);
-      return inFlight.get(threadId) ?? Promise.resolve();
+      return queue.waitForIdle(threadId);
     },
     afterSendAccepted(
       snapshot: UnarchiveCandidate,
       revisionAtSend: number,
       stillCurrent: () => boolean = () => true,
     ): Promise<void> {
-      const threadId = snapshot.id;
-      const run = (inFlight.get(threadId) ?? Promise.resolve()).then(() =>
-        unarchiveOnce(threadId, snapshot, revisionAtSend, stillCurrent),
+      return queue.enqueue(snapshot.id, () =>
+        unarchiveOnce(snapshot.id, snapshot, revisionAtSend, stillCurrent),
       );
-      inFlight.set(threadId, run);
-      void run.finally(() => {
-        if (inFlight.get(threadId) === run) inFlight.delete(threadId);
-      });
-      return run;
     },
   };
 }

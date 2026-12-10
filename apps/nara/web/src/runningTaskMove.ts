@@ -1,3 +1,4 @@
+import { KeyedSerialQueue } from './asyncPrimitives';
 import { makeThreadKey } from './threadKey';
 import type { UnifiedThread } from './types';
 
@@ -99,7 +100,7 @@ const RETRY_DELAYS_MS = [1000, 2000, 4000];
 const ROSTER_POLL_MS = 5000;
 
 const pendingTaskMoves = new Map<string, () => void>();
-const inFlightMoves = new Map<string, Promise<void>>();
+const moveQueue = new KeyedSerialQueue<string>();
 
 export function isThreadTurnRunning(
   thread: Pick<UnifiedThread, 'running' | 'pendingInteractionCount' | 'orcaLeadOwn'>,
@@ -132,17 +133,8 @@ export function taskMoveMemberIds(
   return [thread.id, ...workers.map((worker) => worker.id)];
 }
 
-export async function dispatchTaskMove(key: string, move: () => Promise<void>): Promise<void> {
-  for (let active = inFlightMoves.get(key); active; active = inFlightMoves.get(key)) {
-    await active.catch(() => undefined);
-  }
-  const request = Promise.resolve().then(move);
-  inFlightMoves.set(key, request);
-  try {
-    await request;
-  } finally {
-    if (inFlightMoves.get(key) === request) inFlightMoves.delete(key);
-  }
+export function dispatchTaskMove(key: string, move: () => Promise<void>): Promise<void> {
+  return moveQueue.enqueue(key, move);
 }
 
 export async function moveTaskNow(key: string, move: () => Promise<void>): Promise<void> {

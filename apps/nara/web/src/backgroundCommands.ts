@@ -1,4 +1,5 @@
 import { remoteSubagentStopFailureKind } from '@cindy/maker-shared/agent-task';
+import { AsyncScope, SerialQueue } from './asyncPrimitives';
 import { isRecord } from './record';
 import type { MessageKey } from './i18n/en';
 import { parseMessageTimestamp } from './messageOrder';
@@ -220,9 +221,8 @@ export class BackgroundCommandsSync {
   private unsupported = false;
   private interval: unknown = null;
   private debounce: unknown = null;
-  private inFlight = false;
-  private rerun = false;
-  private generation = 0;
+  private readonly scope = new AsyncScope();
+  private readonly queue = new SerialQueue();
   private failures = 0;
 
   constructor(opts: BackgroundCommandsSyncOptions) {
@@ -255,41 +255,34 @@ export class BackgroundCommandsSync {
 
   discardPending(): void {
     if (!this.active) return;
-    this.generation += 1;
-    if (this.inFlight) this.rerun = true;
+    this.scope.reset();
+    if (this.queue.isBusy) void this.refresh();
     this.notifyChanged();
   }
 
-  async refresh(): Promise<void> {
-    if (!this.active) return;
-    if (this.inFlight) {
-      this.rerun = true;
-      return;
-    }
-    this.inFlight = true;
-    const generation = this.generation;
-    try {
-      const raw = await this.opts.load();
-      if (generation !== this.generation || !this.active) return;
-      this.failures = 0;
-      this.opts.onCommands(normalizeBackgroundCommands(raw));
-    } catch (err) {
-      if (generation !== this.generation || !this.active) return;
-      if (isBackgroundCommandChannelMissing(err)) {
-        this.unsupported = true;
-        this.active = false;
-        this.halt();
-        this.opts.onUnsupported();
-        return;
+  refresh(): Promise<void> {
+    if (!this.active) return Promise.resolve();
+    return this.queue.enqueueLatest(async () => {
+      if (!this.active) return;
+      const token = this.scope.token();
+      try {
+        const raw = await this.opts.load();
+        if (!token.isCurrent() || !this.active) return;
+        this.failures = 0;
+        this.opts.onCommands(normalizeBackgroundCommands(raw));
+      } catch (err) {
+        if (!token.isCurrent() || !this.active) return;
+        if (isBackgroundCommandChannelMissing(err)) {
+          this.unsupported = true;
+          this.active = false;
+          this.halt();
+          this.opts.onUnsupported();
+          return;
+        }
+        this.failures += 1;
+        if (this.failures === BACKGROUND_COMMANDS_STALE_AFTER_FAILURES) this.opts.onCommands([]);
       }
-      this.failures += 1;
-      if (this.failures === BACKGROUND_COMMANDS_STALE_AFTER_FAILURES) this.opts.onCommands([]);
-    } finally {
-      this.inFlight = false;
-      const again = this.rerun && this.active;
-      this.rerun = false;
-      if (again) void this.refresh();
-    }
+    });
   }
 
   dispose(): void {
@@ -298,7 +291,7 @@ export class BackgroundCommandsSync {
   }
 
   private halt(): void {
-    this.generation += 1;
+    this.scope.reset();
     if (this.interval !== null) this.timers.clearInterval(this.interval);
     if (this.debounce !== null) this.timers.clearTimeout(this.debounce);
     this.interval = null;

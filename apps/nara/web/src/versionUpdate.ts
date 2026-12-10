@@ -1,3 +1,4 @@
+import { SingleFlight } from './asyncPrimitives';
 import {
   isDocumentStrictlyVisible as isDocumentVisible,
   openBroadcastChannel,
@@ -164,8 +165,8 @@ export function createVersionUpdateController(
   let shortcutResetTimer: ReturnType<typeof setTimeout> | null = null;
   let noticeGraceTimer: ReturnType<typeof setTimeout> | null = null;
   let backgroundSwapTimer: ReturnType<typeof setTimeout> | null = null;
-  let inFlightCheck: Promise<boolean> | null = null;
-  let inFlightManifestFetch: Promise<VersionManifest | null> | null = null;
+  const manifestFlight = new SingleFlight<string, VersionManifest | null>();
+  const checkFlight = new SingleFlight<string, boolean>();
   let autoReloadInFlight = false;
   let prewarmFailureCount = 0;
   let nextPrewarmRetryAt: number | null = null;
@@ -187,17 +188,8 @@ export function createVersionUpdateController(
     nextPrewarmRetryAt = null;
   };
 
-  const fetchManifestCoalesced = (): Promise<VersionManifest | null> => {
-    if (!inFlightManifestFetch) {
-      const work = fetchVersionManifest(fetchImpl).finally(() => {
-        if (inFlightManifestFetch === work) {
-          inFlightManifestFetch = null;
-        }
-      });
-      inFlightManifestFetch = work;
-    }
-    return inFlightManifestFetch;
-  };
+  const fetchManifestCoalesced = (): Promise<VersionManifest | null> =>
+    manifestFlight.run('manifest', () => fetchVersionManifest(fetchImpl));
 
   const canHotSwapLatest = (): boolean =>
     canHotSwapManifest(shellHost, latestManifest, state.latestVersion, currentRuntimeVersion);
@@ -487,29 +479,22 @@ export function createVersionUpdateController(
     }
   };
 
-  const checkNow = async (force = false): Promise<boolean> => {
-    if (disposed || isDev) return state.updateAvailable;
-    if (!force && state.updateAvailable && !isSameVersionCooldownActive()) return true;
-    if (inFlightCheck) return inFlightCheck;
-
-    pollTimer = clearTimer(pollTimer);
-    inFlightCheck = (async () => {
-      const manifest = await fetchManifestCoalesced();
-      if (disposed) return false;
-      state = { ...state, lastCheckedAt: now() };
-      if (manifest && applyFetchedManifest(manifest, true)) {
-        return true;
-      }
-      emit();
-      return false;
-    })().finally(() => {
-      inFlightCheck = null;
-      if (shouldPollManifest()) {
-        scheduleNextPoll();
+  const checkNow = (force = false): Promise<boolean> => {
+    if (disposed || isDev) return Promise.resolve(state.updateAvailable);
+    if (!force && state.updateAvailable && !isSameVersionCooldownActive()) return Promise.resolve(true);
+    return checkFlight.run('check', async () => {
+      pollTimer = clearTimer(pollTimer);
+      try {
+        const manifest = await fetchManifestCoalesced();
+        if (disposed) return false;
+        state = { ...state, lastCheckedAt: now() };
+        if (manifest && applyFetchedManifest(manifest, true)) return true;
+        emit();
+        return false;
+      } finally {
+        if (shouldPollManifest()) scheduleNextPoll();
       }
     });
-
-    return inFlightCheck;
   };
 
   const deferAutoAttempt = () => {

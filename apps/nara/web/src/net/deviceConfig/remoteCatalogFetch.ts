@@ -81,11 +81,11 @@ async function readSiblingPlugins(
 ): Promise<SiblingPluginsReadResult> {
   const { ctx, deviceId, state } = run;
   const slotKey = `${deviceId}::remotePlugins:${peerId}`;
-  const targetedSlot = ctx.slots.get(slotKey);
-  if (targetedSlot?.inFlight) {
-    await targetedSlot.inFlight.catch(() => undefined);
+  const targeted = ctx.slots.get(slotKey);
+  if (targeted) {
+    await targeted.catch(() => undefined);
     if (!run.isStillWanted()) return { status: 'transient' };
-    if (ctx.slots.get(slotKey)?.inFlight) {
+    if (ctx.slots.has(slotKey)) {
       return { status: 'deferred' };
     }
   }
@@ -100,33 +100,29 @@ async function readSiblingPlugins(
     return { status: 'ok', data: latestEntry?.pluginEngines ?? [] };
   }
   if (!run.isStillWanted()) return { status: 'transient' };
-  const readKey = `${deviceId}::${peerId}`;
-  const readPromise = withRemotePluginConcurrency(ctx, deviceId, async () => {
-    if (!run.isStillWanted()) return { status: 'transient' as const };
-    if (ctx.slots.get(slotKey)?.inFlight) return { status: 'deferred' as const };
-    run.discoveryPluginReadSeq.set(peerId, state.remoteSourcePluginSeq.get(peerId) ?? 0);
-    run.discoveryPluginReadGen.set(peerId, currentRemoteSourcePluginInvalidationGen(state, peerId));
-    const startStaleVer = state.remoteSourcePluginStaleVersion.get(peerId) ?? 0;
-    const res = await readViaTaskRunner<unknown>(
-      ctx,
-      deviceId,
-      peerId,
-      'maker:list-plugin-engines',
-      [],
-    );
-    if (res.status === 'ok' || res.status === 'unsupported') {
-      run.discoveryPluginClearedStaleVer.set(peerId, startStaleVer);
-    }
-    return res;
-  });
-  ctx.discoverySiblingPluginReads.set(readKey, readPromise);
-  try {
-    return await readPromise;
-  } finally {
-    if (ctx.discoverySiblingPluginReads.get(readKey) === readPromise) {
-      ctx.discoverySiblingPluginReads.delete(readKey);
-    }
-  }
+  return ctx.discoverySiblingPluginReads.run(
+    `${deviceId}::${peerId}`,
+    () =>
+      withRemotePluginConcurrency(ctx, deviceId, async () => {
+        if (!run.isStillWanted()) return { status: 'transient' as const };
+        if (ctx.slots.has(slotKey)) return { status: 'deferred' as const };
+        run.discoveryPluginReadSeq.set(peerId, state.remoteSourcePluginSeq.get(peerId) ?? 0);
+        run.discoveryPluginReadGen.set(peerId, currentRemoteSourcePluginInvalidationGen(state, peerId));
+        const startStaleVer = state.remoteSourcePluginStaleVersion.get(peerId) ?? 0;
+        const res = await readViaTaskRunner<unknown>(
+          ctx,
+          deviceId,
+          peerId,
+          'maker:list-plugin-engines',
+          [],
+        );
+        if (res.status === 'ok' || res.status === 'unsupported') {
+          run.discoveryPluginClearedStaleVer.set(peerId, startStaleVer);
+        }
+        return res;
+      }),
+    { mode: 'replace' },
+  ) as Promise<SiblingPluginsReadResult>;
 }
 
 function resolveSiblingProviders(

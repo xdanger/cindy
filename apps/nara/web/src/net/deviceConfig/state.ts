@@ -1,3 +1,4 @@
+import { SingleFlight } from '../../asyncPrimitives';
 import { isDocumentVisible } from '../../browserUtils';
 import type { RunnerMetaResponse } from '../../types';
 import {
@@ -8,7 +9,6 @@ import {
 } from './parsers';
 import {
   PLUGINS_FRESH_TTL_MS,
-  type CoalescedSlot,
   type ConfigDomain,
   type DeviceConfigContext,
   type DeviceConfigSnapshot,
@@ -20,13 +20,13 @@ export function createDeviceConfigContext(deps: DeviceConfigStoreDeps): DeviceCo
   return {
     deps,
     devices: new Map<string, InternalDeviceState>(),
-    slots: new Map<string, CoalescedSlot<unknown>>(),
+    slots: new SingleFlight<string>(),
     listeners: new Set<(deviceId: string, domains: readonly ConfigDomain[]) => void>(),
     activeConsumers: new Map<string, number>(),
     pluginFollowUpTimers: new Map<string, ReturnType<typeof setTimeout>>(),
     remotePluginFollowUpTimers: new Map<string, ReturnType<typeof setTimeout>>(),
     remotePluginPushCoalesceTimers: new Map<string, ReturnType<typeof setTimeout>>(),
-    discoverySiblingPluginReads: new Map<string, Promise<unknown>>(),
+    discoverySiblingPluginReads: new SingleFlight<string>(),
     remotePluginConcurrencyActive: new Map<string, number>(),
     remotePluginConcurrencyQueue: new Map<string, Array<() => void>>(),
     lastPluginHarnessRefreshAt: new Map<string, number>(),
@@ -286,10 +286,7 @@ export function markStale(
   domain: ConfigDomain,
 ): void {
   state.domainVersions.set(domain, (state.domainVersions.get(domain) ?? 0) + 1);
-  const slot = ctx.slots.get(`${state.deviceId}::${domain}`);
-  if (slot?.inFlight) {
-    slot.invalidatedInFlight = true;
-  }
+  ctx.slots.invalidate(`${state.deviceId}::${domain}`);
   state.staleDomains.add(domain);
   if (
     domain === 'agents' ||

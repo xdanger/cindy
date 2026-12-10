@@ -9,6 +9,7 @@ import {
   type SetStateAction,
 } from 'react';
 import { api } from '../../api';
+import { KeyedSerialQueue } from '../../asyncPrimitives';
 import type { MessageKey } from '../../i18n';
 import {
   isModelNameCacheStorageEvent,
@@ -89,6 +90,43 @@ function isLocalUserThread(thread: UnifiedThread): boolean {
   );
 }
 
+function setThreadFlag(
+  setter: Dispatch<SetStateAction<ReadonlySet<string>>>,
+  threadId: string,
+  present: boolean,
+): void {
+  setter((prev) => {
+    if (prev.has(threadId) === present) return prev;
+    const next = new Set(prev);
+    if (present) next.add(threadId);
+    else next.delete(threadId);
+    return next;
+  });
+}
+
+function deleteThreadEntry<T>(
+  setter: Dispatch<SetStateAction<Record<string, T>>>,
+  threadId: string,
+): void {
+  setter((prev) => {
+    if (!(threadId in prev)) return prev;
+    const next = { ...prev };
+    delete next[threadId];
+    return next;
+  });
+}
+
+function resolveComposerWorkingDir(
+  thread: UnifiedThread,
+  preferProjectDir: boolean,
+): string | undefined {
+  if (!isLocalUserThread(thread)) return undefined;
+  if (thread.workspaceKind === 'dialogue') return '';
+  return preferProjectDir
+    ? (thread.projectDir ?? thread.workingDir ?? '')
+    : (thread.workingDir ?? thread.projectDir ?? '');
+}
+
 export function useThreadModelSwitchQueue({
   accountScope,
   activeThread,
@@ -113,6 +151,7 @@ export function useThreadModelSwitchQueue({
   const [optimisticPermissionByThread, setOptimisticPermissionByThread] = useState<
     Record<string, SharedPermissionMode>
   >({});
+  const [switchQueue] = useState(() => new KeyedSerialQueue<string>());
   const inFlightPermissionSwitchThreadsRef = useRef<Set<string>>(new Set());
   const queuedPermissionSwitchesRef = useRef<Map<string, QueuedPermissionSwitch>>(new Map());
   const onSetPermissionModeRef = useRef(onSetPermissionMode);
@@ -338,106 +377,104 @@ export function useThreadModelSwitchQueue({
   }, [earliestCachedModelExpiry]);
 
   const clearThreadModelSwitchUi = useCallback((targetThreadId: string) => {
-    setOptimisticModelByThread((prev) => {
-      if (!(targetThreadId in prev)) return prev;
-      const next = { ...prev };
-      delete next[targetThreadId];
-      return next;
-    });
-    setSwitchingModelThreads((prev) => {
-      if (!prev.has(targetThreadId)) return prev;
-      const next = new Set(prev);
-      next.delete(targetThreadId);
-      return next;
-    });
+    deleteThreadEntry(setOptimisticModelByThread, targetThreadId);
+    setThreadFlag(setSwitchingModelThreads, targetThreadId, false);
   }, []);
 
-  const drainPermissionSwitchQueueRef = useRef<(targetThreadId: string) => void>(() => {});
-  const drainModelSwitchQueueRef = useRef<(targetThreadId: string) => void>(() => {});
+  const clearThreadPermissionSwitchUi = useCallback((targetThreadId: string) => {
+    setThreadFlag(setSwitchingPermissionThreads, targetThreadId, false);
+    deleteThreadEntry(setOptimisticPermissionByThread, targetThreadId);
+  }, []);
 
-  const drainModelSwitchQueue = useCallback(
-    (targetThreadId: string) => {
-      if (
-        inFlightModelSwitchThreadsRef.current.has(targetThreadId) ||
-        inFlightPermissionSwitchThreadsRef.current.has(targetThreadId)
-      ) {
-        return;
-      }
-      const queued = queuedModelSwitchesRef.current.get(targetThreadId);
-      if (!queued) return;
-      queuedModelSwitchesRef.current.delete(targetThreadId);
-      if (!mountedRef.current) return;
+  const runModelSwitch = async (targetThreadId: string): Promise<void> => {
+    const queued = queuedModelSwitchesRef.current.get(targetThreadId);
+    if (!queued) return;
+    queuedModelSwitchesRef.current.delete(targetThreadId);
+    if (!mountedRef.current) return;
+    try {
       const resolved = resolveSelectedModel(queued.selection, queued.catalog);
       const switchFn = onSwitchModelRef.current;
-      if (!resolved || !switchFn) {
-        clearThreadModelSwitchUi(targetThreadId);
-        return;
-      }
+      if (!resolved || !switchFn) return;
       inFlightModelSwitchThreadsRef.current.add(targetThreadId);
-      setSwitchingModelThreads((prev) => {
-        if (prev.has(targetThreadId)) return prev;
-        const next = new Set(prev);
-        next.add(targetThreadId);
-        return next;
-      });
-      if (activeThreadIdRef.current === targetThreadId) {
-        setSendError(null);
-      }
-      void switchFn(targetThreadId, {
+      setThreadFlag(setSwitchingModelThreads, targetThreadId, true);
+      if (activeThreadIdRef.current === targetThreadId) setSendError(null);
+      const fastMode = resolved.item.kind === 'plugin' ? false : resolved.speed;
+      const res = await switchFn(targetThreadId, {
         targetAgentKind: resolved.harness.id,
         model: resolved.harness.wireModelId || resolved.item.modelId,
         providerId: resolved.item.providerId || null,
         agentDeviceId: resolved.item.agentDeviceId ?? null,
         effort: resolved.effort || null,
-        fastMode: resolved.item.kind === 'plugin' ? false : resolved.speed,
-      })
-        .then((res) => {
-          if (!res.superseded && queued.executorId) {
-            const effectiveSelection: ModelSelectionState = {
-              itemId: resolved.item.id,
-              harness: resolved.harness.id,
-              effort: resolved.effort,
-              speed: resolved.item.kind === 'plugin' ? false : resolved.speed,
-            };
-            void api.saveExecutorComposerPrefs(queued.executorId, {
-              lastModel: effectiveSelection,
-              ...(queued.workingDirForModel !== undefined
-                ? {
-                    lastModelForDir: {
-                      workingDir: queued.workingDirForModel,
-                      model: effectiveSelection,
-                    },
-                  }
-                : {}),
-            });
-          }
-        })
-        .catch((err) => {
-          if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
-            const errCode = (err as { code?: unknown } | null)?.code;
-            setSendError(
-              errCode === CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE
-                ? tRef.current('thread.modelSwitchContextWindowConfirm')
-                : formatErrorMessage(err),
-            );
-          }
-        })
-        .finally(() => {
-          inFlightModelSwitchThreadsRef.current.delete(targetThreadId);
-          if (!mountedRef.current) return;
-          if (queuedModelSwitchesRef.current.has(targetThreadId)) {
-            drainModelSwitchQueue(targetThreadId);
-          } else {
-            clearThreadModelSwitchUi(targetThreadId);
-            if (queuedPermissionSwitchesRef.current.has(targetThreadId)) {
-              drainPermissionSwitchQueueRef.current(targetThreadId);
-            }
-          }
+        fastMode,
+      });
+      if (!res.superseded && queued.executorId) {
+        const effectiveSelection: ModelSelectionState = {
+          itemId: resolved.item.id,
+          harness: resolved.harness.id,
+          effort: resolved.effort,
+          speed: fastMode,
+        };
+        void api.saveExecutorComposerPrefs(queued.executorId, {
+          lastModel: effectiveSelection,
+          ...(queued.workingDirForModel !== undefined
+            ? { lastModelForDir: { workingDir: queued.workingDirForModel, model: effectiveSelection } }
+            : {}),
         });
-    },
-    [activeThreadIdRef, clearThreadModelSwitchUi, mountedRef, setSendError, tRef],
-  );
-  drainModelSwitchQueueRef.current = drainModelSwitchQueue;
+      }
+    } catch (err) {
+      if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+        const errCode = (err as { code?: unknown } | null)?.code;
+        setSendError(
+          errCode === CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE
+            ? tRef.current('thread.modelSwitchContextWindowConfirm')
+            : formatErrorMessage(err),
+        );
+      }
+    } finally {
+      inFlightModelSwitchThreadsRef.current.delete(targetThreadId);
+      if (mountedRef.current && !queuedModelSwitchesRef.current.has(targetThreadId)) {
+        clearThreadModelSwitchUi(targetThreadId);
+        if (queuedPermissionSwitchesRef.current.has(targetThreadId)) {
+          void switchQueue.enqueueLatest(targetThreadId, () => runSwitchesRef.current.permission(targetThreadId));
+        }
+      }
+    }
+  };
+
+  const runPermissionSwitch = async (targetThreadId: string): Promise<void> => {
+    const queued = queuedPermissionSwitchesRef.current.get(targetThreadId);
+    queuedPermissionSwitchesRef.current.delete(targetThreadId);
+    if (!mountedRef.current) return;
+    try {
+      const setPermFn = onSetPermissionModeRef.current;
+      if (!queued || !setPermFn) return;
+      inFlightPermissionSwitchThreadsRef.current.add(targetThreadId);
+      await setPermFn(targetThreadId, queued.mode);
+      if (queued.executorId) {
+        void api.saveExecutorComposerPrefs(queued.executorId, {
+          lastPermissionMode: queued.mode,
+          ...(queued.workingDirForPref !== undefined
+            ? { lastPermissionModeForDir: { workingDir: queued.workingDirForPref, permissionMode: queued.mode } }
+            : {}),
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
+        setSendError(formatErrorMessage(err));
+      }
+    } finally {
+      inFlightPermissionSwitchThreadsRef.current.delete(targetThreadId);
+      if (mountedRef.current && !queuedPermissionSwitchesRef.current.has(targetThreadId)) {
+        clearThreadPermissionSwitchUi(targetThreadId);
+        if (queuedModelSwitchesRef.current.has(targetThreadId)) {
+          void switchQueue.enqueueLatest(targetThreadId, () => runSwitchesRef.current.model(targetThreadId));
+        }
+      }
+    }
+  };
+
+  const runSwitchesRef = useRef({ model: runModelSwitch, permission: runPermissionSwitch });
+  runSwitchesRef.current = { model: runModelSwitch, permission: runPermissionSwitch };
 
   const handleSelectModel = useCallback(
     (next: ModelSelectionState) => {
@@ -446,27 +483,17 @@ export function useThreadModelSwitchQueue({
       if (!resolveSelectedModel(next, catalogSnapshot)) return;
       const targetThreadId = activeThread.id;
       setOptimisticModelByThread((prev) => ({ ...prev, [targetThreadId]: next }));
-      const workingDirForModel = isLocalUserThread(activeThread)
-        ? activeThread.workspaceKind === 'dialogue'
-          ? ''
-          : (activeThread.workingDir ?? activeThread.projectDir ?? '')
-        : undefined;
+      const workingDirForModel = resolveComposerWorkingDir(activeThread, false);
       queuedModelSwitchesRef.current.set(targetThreadId, {
         executorId: activeThread.executorId,
         ...(workingDirForModel !== undefined ? { workingDirForModel } : {}),
         selection: next,
         catalog: catalogSnapshot,
       });
-      if (!inFlightModelSwitchThreadsRef.current.has(targetThreadId)) {
-        drainModelSwitchQueue(targetThreadId);
-      } else {
-        setSwitchingModelThreads((prev) => {
-          if (prev.has(targetThreadId)) return prev;
-          const nextSet = new Set(prev);
-          nextSet.add(targetThreadId);
-          return nextSet;
-        });
+      if (inFlightModelSwitchThreadsRef.current.has(targetThreadId)) {
+        setThreadFlag(setSwitchingModelThreads, targetThreadId, true);
       }
+      void switchQueue.enqueueLatest(targetThreadId, () => runSwitchesRef.current.model(targetThreadId));
     },
     [
       activeThread.id,
@@ -480,7 +507,7 @@ export function useThreadModelSwitchQueue({
       activeThread.projectDir,
       activeThread.workingDir,
       canSwitchModel,
-      drainModelSwitchQueue,
+      switchQueue,
     ],
   );
 
@@ -513,90 +540,13 @@ export function useThreadModelSwitchQueue({
     }
   }, [showPermissionMenu, canSwitchPermission, permissionPickerOpen]);
 
-  const clearThreadPermissionSwitchUi = useCallback((targetThreadId: string) => {
-    setSwitchingPermissionThreads((prev) => {
-      if (!prev.has(targetThreadId)) return prev;
-      const next = new Set(prev);
-      next.delete(targetThreadId);
-      return next;
-    });
-    setOptimisticPermissionByThread((prev) => {
-      if (!(targetThreadId in prev)) return prev;
-      const next = { ...prev };
-      delete next[targetThreadId];
-      return next;
-    });
-  }, []);
-
-  const drainPermissionSwitchQueue = useCallback(
-    (targetThreadId: string) => {
-      if (
-        inFlightPermissionSwitchThreadsRef.current.has(targetThreadId) ||
-        inFlightModelSwitchThreadsRef.current.has(targetThreadId)
-      ) {
-        return;
-      }
-      const queued = queuedPermissionSwitchesRef.current.get(targetThreadId);
-      if (!queued) {
-        clearThreadPermissionSwitchUi(targetThreadId);
-        return;
-      }
-      queuedPermissionSwitchesRef.current.delete(targetThreadId);
-      const setPermFn = onSetPermissionModeRef.current;
-      if (!setPermFn) {
-        clearThreadPermissionSwitchUi(targetThreadId);
-        return;
-      }
-      inFlightPermissionSwitchThreadsRef.current.add(targetThreadId);
-      void setPermFn(targetThreadId, queued.mode)
-        .then(() => {
-          if (queued.executorId) {
-            void api.saveExecutorComposerPrefs(queued.executorId, {
-              lastPermissionMode: queued.mode,
-              ...(queued.workingDirForPref !== undefined
-                ? {
-                    lastPermissionModeForDir: {
-                      workingDir: queued.workingDirForPref,
-                      permissionMode: queued.mode,
-                    },
-                  }
-                : {}),
-            });
-          }
-        })
-        .catch((err) => {
-          if (mountedRef.current && activeThreadIdRef.current === targetThreadId) {
-            setSendError(formatErrorMessage(err));
-          }
-        })
-        .finally(() => {
-          inFlightPermissionSwitchThreadsRef.current.delete(targetThreadId);
-          if (!mountedRef.current) return;
-          if (queuedPermissionSwitchesRef.current.has(targetThreadId)) {
-            drainPermissionSwitchQueue(targetThreadId);
-          } else {
-            clearThreadPermissionSwitchUi(targetThreadId);
-            if (queuedModelSwitchesRef.current.has(targetThreadId)) {
-              drainModelSwitchQueueRef.current(targetThreadId);
-            }
-          }
-        });
-    },
-    [activeThreadIdRef, clearThreadPermissionSwitchUi, mountedRef, setSendError],
-  );
-  drainPermissionSwitchQueueRef.current = drainPermissionSwitchQueue;
-
   const handleSelectPermissionMode = useCallback(
     (next: SharedPermissionMode) => {
       if (!canSwitchPermission || !onSetPermissionModeRef.current) return;
       if (next === displayedPermissionMode) return;
       const targetThreadId = activeThread.id;
       setOptimisticPermissionByThread((prev) => ({ ...prev, [targetThreadId]: next }));
-      const workingDirForPref = isLocalUserThread(activeThread)
-        ? activeThread.workspaceKind === 'dialogue'
-          ? ''
-          : (activeThread.projectDir ?? activeThread.workingDir ?? '')
-        : undefined;
+      const workingDirForPref = resolveComposerWorkingDir(activeThread, true);
       queuedPermissionSwitchesRef.current.set(targetThreadId, {
         executorId: activeThread.executorId,
         ...(workingDirForPref !== undefined ? { workingDirForPref } : {}),
@@ -604,14 +554,9 @@ export function useThreadModelSwitchQueue({
       });
       setSendError(null);
       if (!inFlightPermissionSwitchThreadsRef.current.has(targetThreadId)) {
-        setSwitchingPermissionThreads((prev) => {
-          if (prev.has(targetThreadId)) return prev;
-          const nextSet = new Set(prev);
-          nextSet.add(targetThreadId);
-          return nextSet;
-        });
-        drainPermissionSwitchQueue(targetThreadId);
+        setThreadFlag(setSwitchingPermissionThreads, targetThreadId, true);
       }
+      void switchQueue.enqueueLatest(targetThreadId, () => runSwitchesRef.current.permission(targetThreadId));
     },
     [
       activeThread.id,
@@ -626,8 +571,8 @@ export function useThreadModelSwitchQueue({
       activeThread.workingDir,
       canSwitchPermission,
       displayedPermissionMode,
-      drainPermissionSwitchQueue,
       setSendError,
+      switchQueue,
     ],
   );
 

@@ -8,6 +8,7 @@
  */
 
 import type { ShellRuntimeModuleKey } from '../shellRuntimeExports';
+import { SingleFlight } from './asyncPrimitives';
 import type { CloudAuthContext, NaraRuntime } from './net/runtimeContract';
 import type { ListSlashCommandsResult } from './slashCommandTypes';
 
@@ -414,7 +415,7 @@ export function createNaraShellHost(options: CreateShellHostOptions): {
   let activeMount: NaraUiMountHandle | null = null;
   let activeModule: Pick<NaraUiModule, 'mount'> | null = null;
   let heldHandover: UiHandoverSnapshot | null = null;
-  let swapInFlight: Promise<UiSwapOutcome> | null = null;
+  const swapFlight = new SingleFlight<string, UiSwapOutcome>();
   const unattendedListeners = new Set<() => void>();
   let wakeCleanup: (() => void) | null = null;
 
@@ -467,17 +468,15 @@ export function createNaraShellHost(options: CreateShellHostOptions): {
     doc.addEventListener('visibilitychange', onVisible);
   };
 
-  const swapUi = async (target: {
+  const swapUi = (target: {
     version: string;
     uiVersion?: string;
     ui: NaraUiBundleManifest;
     auto?: boolean;
     shouldCommit?: () => boolean;
   }): Promise<UiSwapOutcome> => {
-    if (!isSafeUiBundleManifest(target.ui)) return 'failed';
-    if (swapInFlight) return swapInFlight;
-
-    const work = (async (): Promise<UiSwapOutcome> => {
+    if (!isSafeUiBundleManifest(target.ui)) return Promise.resolve('failed');
+    return swapFlight.run('swap', async (): Promise<UiSwapOutcome> => {
       const stagedLinks: HTMLLinkElement[] = [];
       let aborted = false;
       const cleanupStaged = () => {
@@ -620,15 +619,7 @@ export function createNaraShellHost(options: CreateShellHostOptions): {
         cleanupStaged();
         return 'failed';
       }
-    })();
-
-    const wrapped = work.finally(() => {
-      if (swapInFlight === wrapped) {
-        swapInFlight = null;
-      }
     });
-    swapInFlight = wrapped;
-    return wrapped;
   };
 
   const host: NaraShellHost = {

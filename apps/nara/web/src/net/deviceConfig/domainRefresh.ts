@@ -3,13 +3,7 @@ import { normalizePluginEngines, parseProviderListPayload } from '../../modelPic
 import type { NaraAgentCapabilitySnapshot, RunnerMetaResponse } from '../../types';
 import { parseAgentCapabilities } from './parsers';
 import { refreshProjectAliases, refreshWorkdirs } from './projectDomains';
-import {
-  fetchProvidersFor,
-  getDomainVersion,
-  isReadStillCurrent,
-  persistIfValid,
-  runCoalesced,
-} from './rpc';
+import { fetchProvidersFor, persistIfValid, runDomainRefresh } from './rpc';
 import {
   emitDeviceChange,
   getOrCreateDeviceState,
@@ -37,48 +31,33 @@ export function refreshAgents(
   deviceId: string,
   mode: 'join' | 'trailing' = 'join',
 ): Promise<void> {
-  const state = getOrCreateDeviceState(ctx, deviceId);
-  state.tracked = true;
-  const startGen = ctx.deps.getScopeGeneration();
-  return runCoalesced(
-    ctx,
-    deviceId,
-    'agents',
-    async () => {
-      const startLinkEpoch = state.linkEpoch;
-      const startDomainVersion = getDomainVersion(state, 'agents');
-      try {
-        const agents = await ctx.deps.invoke<unknown[]>(
-          deviceId,
-          'maker:list-available-agents',
-          [],
-        );
-        if (isReadStillCurrent(ctx, state, startGen, startLinkEpoch, 'agents', startDomainVersion)) {
-          state.agentsConfirmed = true;
-          state.agentsLive = true;
-          state.staleDomains.delete('agents');
-          state.meta = {
-            ...state.meta,
-            agents: Array.isArray(agents) ? agents : [],
-            agentsLoadError: null,
-          };
-          persistIfValid(ctx, state, startGen);
-          emitDeviceChange(ctx, deviceId, ['agents']);
-        }
-      } catch (err) {
-        if (ctx.deps.getScopeGeneration() === startGen && state.linkEpoch === startLinkEpoch) {
-          state.staleDomains.add('agents');
-          state.meta = {
-            ...state.meta,
-            agents: [],
-            agentsLoadError: err instanceof Error ? err.message : String(err),
-          };
-          emitDeviceChange(ctx, deviceId, ['agents']);
-        }
+  return runDomainRefresh(ctx, deviceId, 'agents', mode, async ({ state, startGen, isCurrent, isLinkCurrent }) => {
+    try {
+      const agents = await ctx.deps.invoke<unknown[]>(deviceId, 'maker:list-available-agents', []);
+      if (isCurrent()) {
+        state.agentsConfirmed = true;
+        state.agentsLive = true;
+        state.staleDomains.delete('agents');
+        state.meta = {
+          ...state.meta,
+          agents: Array.isArray(agents) ? agents : [],
+          agentsLoadError: null,
+        };
+        persistIfValid(ctx, state, startGen);
+        emitDeviceChange(ctx, deviceId, ['agents']);
       }
-    },
-    mode,
-  );
+    } catch (err) {
+      if (isLinkCurrent()) {
+        state.staleDomains.add('agents');
+        state.meta = {
+          ...state.meta,
+          agents: [],
+          agentsLoadError: err instanceof Error ? err.message : String(err),
+        };
+        emitDeviceChange(ctx, deviceId, ['agents']);
+      }
+    }
+  });
 }
 
 async function readAgentCapabilities(
@@ -99,32 +78,21 @@ export function refreshProviders(
   deviceId: string,
   mode: 'join' | 'trailing' = 'join',
 ): Promise<void> {
-  const state = getOrCreateDeviceState(ctx, deviceId);
-  state.tracked = true;
-  const startGen = ctx.deps.getScopeGeneration();
-  return runCoalesced(
-    ctx,
-    deviceId,
-    'providers',
-    async () => {
-      const startLinkEpoch = state.linkEpoch;
-      const startDomainVersion = getDomainVersion(state, 'providers');
-      let providersLoadError: string | null = null;
-      let providersFailed = false;
+  return runDomainRefresh(ctx, deviceId, 'providers', mode, async ({ state, startGen, isCurrent }) => {
+    let providersLoadError: string | null = null;
+    let providersFailed = false;
 
-      const [rawProviders, ccCap, codexCap, piCap] = await Promise.all([
-        fetchProvidersFor(ctx, deviceId, (msg) => {
-          providersFailed = true;
-          providersLoadError = msg;
-        }),
-        readAgentCapabilities(ctx, deviceId, 'claude-code'),
-        readAgentCapabilities(ctx, deviceId, 'codex'),
-        readAgentCapabilities(ctx, deviceId, 'pi'),
-      ]);
+    const [rawProviders, ccCap, codexCap, piCap] = await Promise.all([
+      fetchProvidersFor(ctx, deviceId, (msg) => {
+        providersFailed = true;
+        providersLoadError = msg;
+      }),
+      readAgentCapabilities(ctx, deviceId, 'claude-code'),
+      readAgentCapabilities(ctx, deviceId, 'codex'),
+      readAgentCapabilities(ctx, deviceId, 'pi'),
+    ]);
 
-      if (!isReadStillCurrent(ctx, state, startGen, startLinkEpoch, 'providers', startDomainVersion)) {
-        return;
-      }
+    if (!isCurrent()) return;
 
       const parsedProviders = providersFailed ? null : parseProviderListPayload(rawProviders);
       if (!providersFailed && parsedProviders) {
@@ -168,9 +136,7 @@ export function refreshProviders(
       };
       persistIfValid(ctx, state, startGen);
       emitDeviceChange(ctx, deviceId, ['providers']);
-    },
-    mode,
-  );
+  });
 }
 
 export function refreshFavorites(
@@ -178,44 +144,26 @@ export function refreshFavorites(
   deviceId: string,
   mode: 'join' | 'trailing' = 'join',
 ): Promise<void> {
-  const state = getOrCreateDeviceState(ctx, deviceId);
-  state.tracked = true;
-  const startGen = ctx.deps.getScopeGeneration();
-  return runCoalesced(
-    ctx,
-    deviceId,
-    'favorites',
-    async () => {
-      const startLinkEpoch = state.linkEpoch;
-      const startDomainVersion = getDomainVersion(state, 'favorites');
-      try {
-        const rawFavorites = await ctx.deps.invoke<unknown>(deviceId, MODEL_FAVORITES_GET, []);
-        const parsed = parseModelFavorites(rawFavorites);
-        if (
-          !isReadStillCurrent(ctx, state, startGen, startLinkEpoch, 'favorites', startDomainVersion)
-        ) {
-          return;
-        }
-        state.localFavorites = parsed;
-        state.favoritesConfirmed = true;
-        state.favoritesLive = true;
-        state.staleDomains.delete('favorites');
-        state.meta = {
-          ...state.meta,
-          favorites: parsed,
-          favoritesLoaded: true,
-          favoritesSourceDeviceId: undefined,
-        };
-        persistIfValid(ctx, state, startGen);
-        emitDeviceChange(ctx, deviceId, ['favorites']);
-      } catch {
-        if (ctx.deps.getScopeGeneration() === startGen) {
-          state.staleDomains.add('favorites');
-        }
-      }
-    },
-    mode,
-  );
+  return runDomainRefresh(ctx, deviceId, 'favorites', mode, async ({ state, startGen, isCurrent, isScopeCurrent }) => {
+    try {
+      const parsed = parseModelFavorites(await ctx.deps.invoke<unknown>(deviceId, MODEL_FAVORITES_GET, []));
+      if (!isCurrent()) return;
+      state.localFavorites = parsed;
+      state.favoritesConfirmed = true;
+      state.favoritesLive = true;
+      state.staleDomains.delete('favorites');
+      state.meta = {
+        ...state.meta,
+        favorites: parsed,
+        favoritesLoaded: true,
+        favoritesSourceDeviceId: undefined,
+      };
+      persistIfValid(ctx, state, startGen);
+      emitDeviceChange(ctx, deviceId, ['favorites']);
+    } catch {
+      if (isScopeCurrent()) state.staleDomains.add('favorites');
+    }
+  });
 }
 
 export function refreshPlugins(
@@ -224,21 +172,14 @@ export function refreshPlugins(
   mode: 'join' | 'trailing' = 'join',
   opts: { followUpIfChanged?: boolean } = {},
 ): Promise<void> {
-  const state = getOrCreateDeviceState(ctx, deviceId);
-  state.tracked = true;
-  if (opts.followUpIfChanged) {
-    state.pluginFollowUpIfChanged = true;
-  }
-  const startGen = ctx.deps.getScopeGeneration();
   const triggerFollowUp = (id: string, nextMode: 'join' | 'trailing') =>
     refreshPlugins(ctx, id, nextMode);
-  return runCoalesced(
+  return runDomainRefresh(
     ctx,
     deviceId,
     'plugins',
-    async () => {
-      const startLinkEpoch = state.linkEpoch;
-      const startDomainVersion = getDomainVersion(state, 'plugins');
+    mode,
+    async ({ state, startGen, isCurrent, isScopeCurrent }) => {
       const checkFollowUpIfChanged = state.pluginFollowUpIfChanged;
       state.pluginFollowUpIfChanged = false;
       try {
@@ -246,7 +187,7 @@ export function refreshPlugins(
           { includeIcons: false },
         ]);
         const engines = normalizePluginEngines(raw);
-        if (!isReadStillCurrent(ctx, state, startGen, startLinkEpoch, 'plugins', startDomainVersion)) {
+        if (!isCurrent()) {
           if (checkFollowUpIfChanged) state.pluginFollowUpIfChanged = true;
           return;
         }
@@ -264,21 +205,21 @@ export function refreshPlugins(
           if (state.pluginFollowUpPendingUntil > 0) {
             const deadline = state.pluginFollowUpPendingUntil;
             state.pluginFollowUpPendingUntil = 0;
-            if (now <= deadline) {
-              schedulePluginFollowUpRefresh(ctx, deviceId, triggerFollowUp);
-            }
+            if (now <= deadline) schedulePluginFollowUpRefresh(ctx, deviceId, triggerFollowUp);
           } else if (checkFollowUpIfChanged && nextFingerprint !== prevFingerprint) {
             schedulePluginFollowUpRefresh(ctx, deviceId, triggerFollowUp);
           }
         }
       } catch {
-        if (ctx.deps.getScopeGeneration() === startGen) {
+        if (isScopeCurrent()) {
           if (checkFollowUpIfChanged) state.pluginFollowUpIfChanged = true;
           state.staleDomains.add('plugins');
         }
       }
     },
-    mode,
+    (state) => {
+      if (opts.followUpIfChanged) state.pluginFollowUpIfChanged = true;
+    },
   );
 }
 

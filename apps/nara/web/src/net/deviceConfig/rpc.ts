@@ -1,8 +1,7 @@
 import { providerPickerListArgs } from '@cindy/device-link';
 import { isExplicitUnsupportedChannelError as isExplicitUnsupportedError } from '../channelErrors';
-import { isDeviceActive, markStale } from './state';
+import { getOrCreateDeviceState, isDeviceActive, markStale } from './state';
 import type {
-  CoalescedSlot,
   ConfigDomain,
   DeviceConfigContext,
   InternalDeviceState,
@@ -16,58 +15,60 @@ export function runCoalesced<T>(
   task: () => Promise<T>,
   mode: 'join' | 'trailing' = 'join',
 ): Promise<T> {
-  const key = `${deviceId}::${domain}`;
-  let slot = ctx.slots.get(key) as CoalescedSlot<T> | undefined;
-  if (!slot) {
-    slot = { inFlight: null, dirty: false, invalidatedInFlight: false };
-    ctx.slots.set(key, slot as CoalescedSlot<unknown>);
-  }
-  if (slot.inFlight) {
-    if (mode === 'trailing' || slot.invalidatedInFlight) {
-      slot.dirty = true;
-    }
-    return slot.inFlight;
-  }
-
   const startGen = ctx.deps.getScopeGeneration();
-  const runPass = (): Promise<T> => {
-    slot!.dirty = false;
-    slot!.invalidatedInFlight = false;
-    const promise = task().finally(() => {
-      if (ctx.deps.getScopeGeneration() !== startGen) {
-        if (slot!.inFlight === promise) {
-          slot!.inFlight = null;
-          slot!.dirty = false;
-          slot!.invalidatedInFlight = false;
-        }
-        return;
+  return ctx.slots.run(`${deviceId}::${domain}`, task, {
+    mode,
+    shouldRerun: () => ctx.deps.getScopeGeneration() === startGen && isDeviceActive(ctx, deviceId),
+    onRerunSkipped: () => {
+      if (ctx.deps.getScopeGeneration() !== startGen) return;
+      const st = ctx.devices.get(deviceId);
+      if (st) {
+        const staleDomain: ConfigDomain = domain.startsWith('remotePlugins:')
+          ? 'remoteCatalogs'
+          : (domain as ConfigDomain);
+        markStale(ctx, st, staleDomain);
       }
-      if (slot!.inFlight === promise) {
-        if (slot!.dirty) {
-          if (isDeviceActive(ctx, deviceId)) {
-            void runPass().catch(() => undefined);
-          } else {
-            slot!.inFlight = null;
-            slot!.dirty = false;
-            slot!.invalidatedInFlight = false;
-            const st = ctx.devices.get(deviceId);
-            if (st) {
-              const staleDomain: ConfigDomain = domain.startsWith('remotePlugins:')
-                ? 'remoteCatalogs'
-                : (domain as ConfigDomain);
-              markStale(ctx, st, staleDomain);
-            }
-          }
-        } else {
-          slot!.inFlight = null;
-        }
-      }
-    });
-    slot!.inFlight = promise;
-    return promise;
-  };
+    },
+  }) as Promise<T>;
+}
 
-  return runPass();
+export interface DomainReadFence {
+  readonly state: InternalDeviceState;
+  readonly startGen: number;
+  isCurrent: () => boolean;
+  isScopeCurrent: () => boolean;
+  isLinkCurrent: () => boolean;
+}
+
+export function runDomainRefresh<T>(
+  ctx: DeviceConfigContext,
+  deviceId: string,
+  domain: ConfigDomain,
+  mode: 'join' | 'trailing',
+  task: (fence: DomainReadFence) => Promise<T>,
+  beforeRun?: (state: InternalDeviceState) => void,
+): Promise<T> {
+  const state = getOrCreateDeviceState(ctx, deviceId);
+  state.tracked = true;
+  beforeRun?.(state);
+  const startGen = ctx.deps.getScopeGeneration();
+  return runCoalesced(
+    ctx,
+    deviceId,
+    domain,
+    () => {
+      const startLinkEpoch = state.linkEpoch;
+      const startDomainVersion = getDomainVersion(state, domain);
+      return task({
+        state,
+        startGen,
+        isCurrent: () => isReadStillCurrent(ctx, state, startGen, startLinkEpoch, domain, startDomainVersion),
+        isScopeCurrent: () => ctx.deps.getScopeGeneration() === startGen,
+        isLinkCurrent: () => ctx.deps.getScopeGeneration() === startGen && state.linkEpoch === startLinkEpoch,
+      });
+    },
+    mode,
+  );
 }
 
 export async function fetchProvidersFor(

@@ -23,29 +23,7 @@ export function enqueueFilePeerTransfer<T>(
   signal: AbortSignal | undefined,
   work: () => Promise<T>,
 ): Promise<T> {
-  const prev = ctx.filePeerQueues.get(deviceId) ?? Promise.resolve();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const tail = prev.then(() => gate);
-  ctx.filePeerQueues.set(deviceId, tail);
-  void tail.finally(() => {
-    if (ctx.filePeerQueues.get(deviceId) === tail) {
-      ctx.filePeerQueues.delete(deviceId);
-    }
-  });
-
-  const run = async (): Promise<T> => {
-    try {
-      await raceWithAbort(prev, signal);
-      signal?.throwIfAborted();
-      return await work();
-    } finally {
-      release();
-    }
-  };
-  return run();
+  return ctx.filePeerQueues.enqueue(deviceId, work, signal);
 }
 
 export async function getFilePeerCaps(
