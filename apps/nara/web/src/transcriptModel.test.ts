@@ -2185,5 +2185,40 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       const folds = buildTranscriptRows(items, false).filter((row) => row.kind === 'work');
       expect(folds.map((row) => (row.kind === 'work' ? row.durationMs : undefined))).toEqual([5000, 7000]);
     });
+
+    it('reuses persisted TranscriptItem references across trailing live text deltas without leaking cached mutations', () => {
+      const messages = [
+        { id: 'u1', role: 'user' as const, content: 'Inspect repo', createdAt: 1000 },
+        { id: 'tu1', toolUseId: 'c1', role: 'tool_use' as const, content: { name: 'Read', input: { file_path: '/a.ts' } }, createdAt: 2000 },
+        { id: 'tr1', toolUseId: 'c1', role: 'tool_result' as const, content: 'ok', createdAt: 3000 },
+        { id: 'a1', role: 'assistant' as const, content: 'Done first pass.', createdAt: 4000 },
+        { id: 'u2', role: 'user' as const, content: 'Continue', createdAt: 5000 },
+      ];
+      const first = buildTranscriptItems(
+        messages,
+        { text: 'Hel', thinking: '', tools: [], timeline: [{ kind: 'text', key: 'lt-1', text: 'Hel', persistId: 'p-live' }] },
+        true,
+      );
+      const second = buildTranscriptItems(
+        messages,
+        { text: 'Hello world', thinking: '', tools: [], timeline: [{ kind: 'text', key: 'lt-1', text: 'Hello world', persistId: 'p-live' }] },
+        true,
+      );
+      expect(first).toHaveLength(5);
+      expect(second).toHaveLength(5);
+      for (let i = 0; i < 4; i += 1) {
+        expect(second[i]).toBe(first[i]);
+      }
+      expect(second[4]).toMatchObject({ kind: 'assistant', key: 'lt-1', text: 'Hello world', isLive: true });
+
+      const matched = buildTranscriptItems(
+        messages,
+        { text: 'Overridden', thinking: '', tools: [], timeline: [{ kind: 'text', key: 'lt-2', text: 'Overridden', persistId: 'a1' }] },
+        true,
+      );
+      expect(matched[2]).toMatchObject({ kind: 'assistant', key: 'a1', text: 'Overridden' });
+      const afterMatched = buildTranscriptItems(messages, null, false);
+      expect(afterMatched[2]).toMatchObject({ kind: 'assistant', key: 'a1', text: 'Done first pass.' });
+    });
   });
 });

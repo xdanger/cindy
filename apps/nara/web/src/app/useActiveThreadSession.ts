@@ -93,7 +93,7 @@ export function useActiveThreadSession({
   pendingCreationsRef,
   updatePendingCreations,
 }: UseActiveThreadSessionParams) {
-  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const snapshot = useSyncExternalStore(store.subscribe, store.getStructuralSnapshot);
   const [modelFieldRevisions] = useState(() => new SessionModelFieldRevisions());
 
   const loadingOlderThreadRef = useRef<string | null>(null);

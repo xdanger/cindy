@@ -209,6 +209,20 @@ const PR_URL_RE = /https:\/\/[^\s<>()[\]"'`]+\/(?:pull|merge_requests)\/\d+/g;
  * request link in a message, or a finished step that opens or manages one. The computer links a
  * request to its task from exactly these, and tells nobody when it does; this is the cue to ask.
  */
+const activityPrCommandCountCache = new WeakMap<Extract<TranscriptItem, { kind: 'activity' }>, number>();
+
+function countActivityPrCommands(item: Extract<TranscriptItem, { kind: 'activity' }>): number {
+  const cached = activityPrCommandCountCache.get(item);
+  if (cached !== undefined) return cached;
+  let count = 0;
+  for (const step of item.steps) {
+    if (step.outputText === undefined || step.category === 'thinking') continue;
+    if (PR_COMMAND_RE.test(step.inputText ?? step.target) || PR_COMMAND_RE.test(step.target)) count += 1;
+  }
+  activityPrCommandCountCache.set(item, count);
+  return count;
+}
+
 export function derivePrSignal(items: readonly TranscriptItem[]): string {
   const links = new Set<string>();
   let commands = 0;
@@ -227,10 +241,7 @@ export function derivePrSignal(items: readonly TranscriptItem[]): string {
         if (ref) links.add(prStatusKey(ref));
       }
     } else if (item.kind === 'activity') {
-      for (const step of item.steps) {
-        if (step.outputText === undefined || step.category === 'thinking') continue;
-        if (PR_COMMAND_RE.test(step.inputText ?? step.target) || PR_COMMAND_RE.test(step.target)) commands += 1;
-      }
+      commands += countActivityPrCommands(item);
     }
   }
   return `${[...links].sort().join(',')}#${commands}`;

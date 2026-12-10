@@ -473,9 +473,26 @@ function flattenAssistantObject(
   return [];
 }
 
-export function flattenMessage(
+interface CachedFlattenEntry {
+  key: string;
+  role: RawMessage['role'];
+  content: RawMessage['content'];
+  agentMeta: RawMessage['agentMeta'];
+  agentKind: RawMessage['agentKind'];
+  toolUseId: RawMessage['toolUseId'];
+  clientId: RawMessage['clientId'];
+  events: readonly FlatEvent[];
+}
+
+const flattenMessageCache = new WeakMap<RawMessage, CachedFlattenEntry>();
+
+function cloneFlatEvents(events: readonly FlatEvent[]): FlatEvent[] {
+  return events.map((ev) => (ev.kind === 'tool_use' ? { ...ev, step: { ...ev.step } } : { ...ev }));
+}
+
+function flattenMessageUncached(
   msg: RawMessage,
-  idx: number,
+  key: string,
   pendingInteractionIds?: ReadonlySet<string>,
 ): FlatEvent[] {
   const deferredWork = parseHistoryWorkMessage(msg);
@@ -489,7 +506,6 @@ export function flattenMessage(
       },
     ];
   }
-  const key = msg.id || msg.clientId || `msg-${idx}`;
   const role = msg.role;
   const taskMoveDivider = role === 'assistant' ? parseTaskMoveDivider(msg.agentMeta) : null;
   if (taskMoveDivider) return [{ kind: 'task_move', key, divider: taskMoveDivider }];
@@ -529,6 +545,42 @@ export function flattenMessage(
   }
   const obj = asRecord(parsed);
   return obj ? flattenAssistantObject(key, obj, msgToolUseId) : [];
+}
+
+export function flattenMessage(
+  msg: RawMessage,
+  idx: number,
+  pendingInteractionIds?: ReadonlySet<string>,
+): FlatEvent[] {
+  const key = msg.id || msg.clientId || `msg-${idx}`;
+  if (msg.role === 'ask_user' || msg.role === 'plan_review') {
+    return flattenMessageUncached(msg, key, pendingInteractionIds);
+  }
+  const cached = flattenMessageCache.get(msg);
+  if (
+    cached &&
+    cached.key === key &&
+    cached.role === msg.role &&
+    cached.content === msg.content &&
+    cached.agentMeta === msg.agentMeta &&
+    cached.agentKind === msg.agentKind &&
+    cached.toolUseId === msg.toolUseId &&
+    cached.clientId === msg.clientId
+  ) {
+    return cloneFlatEvents(cached.events);
+  }
+  const events = flattenMessageUncached(msg, key);
+  flattenMessageCache.set(msg, {
+    key,
+    role: msg.role,
+    content: msg.content,
+    agentMeta: msg.agentMeta,
+    agentKind: msg.agentKind,
+    toolUseId: msg.toolUseId,
+    clientId: msg.clientId,
+    events,
+  });
+  return cloneFlatEvents(events);
 }
 
 export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[]): {

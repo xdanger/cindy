@@ -136,24 +136,50 @@ function livePlanTools(streaming: LiveStreamingInput | null | undefined): LivePl
   return entries.filter((entry) => isAgentPlanToolName(entry.tool.name));
 }
 
-/**
- * Adds plan calls that are still streaming, so the list moves the moment the agent updates it
- * instead of waiting for the stored row.
- */
+interface CachedPlanEntry {
+  length: number;
+  first: RawMessage | undefined;
+  last: RawMessage | undefined;
+  sources: readonly MessageRenderSourceMessageLike[];
+  byFlags: Map<number, ThreadPlan | null>;
+}
+
+const persistedPlanCache = new WeakMap<readonly RawMessage[], CachedPlanEntry>();
+
+function getCachedPlanEntry(messages: readonly RawMessage[]): CachedPlanEntry {
+  const cached = persistedPlanCache.get(messages);
+  if (
+    cached &&
+    cached.length === messages.length &&
+    cached.first === messages[0] &&
+    cached.last === messages[messages.length - 1]
+  ) {
+    return cached;
+  }
+  const entry: CachedPlanEntry = {
+    length: messages.length,
+    first: messages[0],
+    last: messages[messages.length - 1],
+    sources: toPlanSources(messages),
+    byFlags: new Map(),
+  };
+  persistedPlanCache.set(messages, entry);
+  return entry;
+}
+
 function mergeLivePlanTools(
   sources: MessageRenderSourceMessageLike[],
-  streaming: LiveStreamingInput | null | undefined,
+  liveTools: readonly LivePlanTool[],
 ): void {
   const storedIndexByToolUseId = new Map<string, number>();
   sources.forEach((source, idx) => {
     if (source.role === 'tool_use' && source.toolUseId) storedIndexByToolUseId.set(source.toolUseId, idx);
   });
-  livePlanTools(streaming).forEach(({ tool, updated }, idx) => {
+  liveTools.forEach(({ tool, updated }, idx) => {
     const input = tool.input !== undefined ? tool.input : parseContent(tool.detail ?? null);
     const storedIdx = tool.toolUseId ? storedIndexByToolUseId.get(tool.toolUseId) : undefined;
     if (storedIdx !== undefined) {
       if (!updated) return;
-      // A live rewrite of a stored call is newer than the row, and reopens a plan the host closed.
       const stored = sources[storedIdx]!;
       sources[storedIdx] = {
         ...stored,
@@ -176,23 +202,14 @@ function mergeLivePlanTools(
   });
 }
 
-/**
- * The thread's current task list, from `TodoWrite`, Codex/ACP `update_plan`, and Claude `Task*`
- * calls. Grouping and ownership follow `@cindy/maker-shared/message-render`, the same rules the
- * desktop and mobile apps use, so every client agrees on which plan is current.
- */
-export function deriveThreadPlan(
-  messages: readonly RawMessage[],
-  streaming?: LiveStreamingInput | null,
-  options: DeriveThreadPlanOptions = {},
+function computeThreadPlan(
+  sources: readonly MessageRenderSourceMessageLike[],
+  options: DeriveThreadPlanOptions,
 ): ThreadPlan | null {
-  const sources = toPlanSources(messages);
-  mergeLivePlanTools(sources, streaming);
-  const state = getLatestMessageTodoState(sources, {
+  const state = getLatestMessageTodoState(sources as MessageRenderSourceMessageLike[], {
     taskHistoryMayBeIncomplete: options.taskHistoryMayBeIncomplete === true,
   });
   const insertion = state.insertion;
-  // A single step is not a list worth pinning.
   if (!insertion || insertion.todos.length < 2) return null;
 
   let latestUserBoundaryIndex = -1;
@@ -204,8 +221,6 @@ export function deriveThreadPlan(
   }
   const ownsLatestTurn = latestUserBoundaryIndex <= state.latestInsertionIndex;
   const allDone = insertion.todos.every((todo) => todo.status === 'completed');
-  // Only Codex plans carry the host's closing and failure marks. While its turn runs, or after
-  // the turn failed, such a plan stays up even with every step checked.
   const codexPlanOpen =
     insertion.source === 'codex' &&
     insertion.sealed !== true &&
@@ -216,6 +231,25 @@ export function deriveThreadPlan(
     todos: insertion.todos,
     retired: insertion.sealed === true || !ownsLatestTurn || (allDone && !codexPlanOpen),
   };
+}
+
+export function deriveThreadPlan(
+  messages: readonly RawMessage[],
+  streaming?: LiveStreamingInput | null,
+  options: DeriveThreadPlanOptions = {},
+): ThreadPlan | null {
+  const entry = getCachedPlanEntry(messages);
+  const liveTools = livePlanTools(streaming);
+  if (liveTools.length === 0) {
+    const flags = (options.inTurn === true ? 1 : 0) | (options.taskHistoryMayBeIncomplete === true ? 2 : 0);
+    if (entry.byFlags.has(flags)) return entry.byFlags.get(flags)!;
+    const plan = computeThreadPlan(entry.sources, options);
+    entry.byFlags.set(flags, plan);
+    return plan;
+  }
+  const sources = [...entry.sources];
+  mergeLivePlanTools(sources, liveTools);
+  return computeThreadPlan(sources, options);
 }
 
 /**

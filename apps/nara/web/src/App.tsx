@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from 'react';
 import { AlertCircle, AlertTriangle, Loader2, Users } from 'lucide-react';
 import { canConfirmLegacyDeviceLink } from './agentNetPrompt';
 import { api } from './api';
@@ -14,6 +22,7 @@ import { OrcaLeadMenu } from './components/OrcaLeadMenu';
 import { syncTagCatalogAuthScope } from './components/ThreadContextMenu';
 import type { SidebarFilter } from './components/ThreadSidebar';
 import { ThreadView } from './components/ThreadView';
+import type { ThreadViewProps } from './components/thread/types';
 import { useDismissableLayer } from './components/useDismissableLayer';
 import { diagnosticsReporter, type DiagnosticsReporterStatus } from './diagnosticsReporter';
 import {
@@ -119,6 +128,20 @@ import {
 import { useRuntimeEvents } from './app/useRuntimeEvents';
 import { useThreadActions } from './app/useThreadActions';
 import { useThreadsAndSchedulesSync } from './app/useThreadsAndSchedulesSync';
+
+function SubscribedThreadView({
+  sessionStore,
+  ...props
+}: Omit<ThreadViewProps, 'streaming' | 'liveGeneration'> & {
+  sessionStore: ThreadSessionStore;
+}) {
+  const live = useSyncExternalStore(sessionStore.subscribe, sessionStore.getSnapshot);
+  const liveGeneration =
+    live.liveGeneration?.threadId === props.activeThread.id
+      ? live.liveGeneration.generation
+      : null;
+  return <ThreadView {...props} streaming={live.streaming} liveGeneration={liveGeneration} />;
+}
 
 export function App() {
   const { t, tp, locale } = useI18n();
@@ -1814,14 +1837,14 @@ export function App() {
                           className="nara-thread-primary-pane"
                           style={orca.orcaWorkerViewOpen ? { display: 'none' } : undefined}
                         >
-                          <ThreadView
+                          <SubscribedThreadView
+                            sessionStore={sessionStore}
                             accountScope={threadDraftScope}
                             urlAnchorContext={primaryThreadUrlAnchorContext}
                             featureTabs={activeThreadTabsState.tabs}
                             activeTabId={activeThreadTabId}
                             activeThread={activeThread}
                             messages={visibleHistory.messages}
-                            streaming={snap.streaming}
                             pendingInteractions={snap.pendingInteractions}
                             pendingInteractionsKnown={snap.pendingInteractionsKnown}
                             inputProjection={snap.inputProjection}
@@ -1831,11 +1854,6 @@ export function App() {
                             modelRetry={
                               snap.modelRetry?.threadId === activeThread.id
                                 ? snap.modelRetry.progress
-                                : null
-                            }
-                            liveGeneration={
-                              snap.liveGeneration?.threadId === activeThread.id
-                                ? snap.liveGeneration.generation
                                 : null
                             }
                             awaitingTurnStart={snap.awaitingTurnStart}
