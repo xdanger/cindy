@@ -139,20 +139,19 @@ export class SingleFlight<K, V = unknown> {
       this.slots.set(key, slot);
       const finish = (settle: () => void) => {
         if (this.slots.get(key) === slot) {
-          let rerun = false;
           try {
-            rerun = slot.dirty && (!slot.opts?.shouldRerun || slot.opts.shouldRerun());
+            const rerun = slot.dirty && (!slot.opts?.shouldRerun || slot.opts.shouldRerun());
+            if (rerun) {
+              void start(slot.next, slot.opts).catch(() => undefined);
+            } else {
+              this.slots.delete(key);
+              if (slot.dirty) slot.opts?.onRerunSkipped?.();
+              slot.opts?.onIdle?.();
+            }
           } catch (err) {
-            this.slots.delete(key);
+            if (this.slots.get(key) === slot) this.slots.delete(key);
             reject(err);
             return;
-          }
-          if (rerun) {
-            void start(slot.next, slot.opts).catch(() => undefined);
-          } else {
-            this.slots.delete(key);
-            if (slot.dirty) slot.opts?.onRerunSkipped?.();
-            slot.opts?.onIdle?.();
           }
         }
         settle();

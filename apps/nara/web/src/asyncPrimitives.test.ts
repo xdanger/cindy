@@ -197,6 +197,31 @@ describe('SingleFlight', () => {
     expect(flight.has('k')).toBe(false);
     await expect(flight.run('k', () => 'recovered')).resolves.toBe('recovered');
   });
+
+  it('rejects the caller promise instead of hanging when onIdle or onRerunSkipped throws', async () => {
+    const flight = new SingleFlight<string, string>();
+    await expect(
+      flight.run('idle', () => 'ok', {
+        onIdle: () => {
+          throw new Error('idle-boom');
+        },
+      }),
+    ).rejects.toThrow('idle-boom');
+    expect(flight.has('idle')).toBe(false);
+
+    const gate = deferred<string>();
+    const skipped = flight.run('skip', () => gate.promise);
+    flight.run('skip', () => 'next', {
+      mode: 'trailing',
+      shouldRerun: () => false,
+      onRerunSkipped: () => {
+        throw new Error('skip-boom');
+      },
+    });
+    gate.resolve('ok');
+    await expect(skipped).rejects.toThrow('skip-boom');
+    expect(flight.has('skip')).toBe(false);
+  });
 });
 
 describe('SerialQueue', () => {
