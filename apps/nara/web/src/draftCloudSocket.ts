@@ -101,10 +101,10 @@ const WS_OPEN = 1;
 
 function defaultBuildWsUrl(region: 'cn' | 'global', ticketId: string, clientId: string): string {
   if (typeof window === 'undefined' || !window.location?.host) {
-    return `wss://runcindy.com/proxy/drafts/ws?region=${encodeURIComponent(region)}&ws_ticket=${encodeURIComponent(ticketId)}&clientId=${encodeURIComponent(clientId)}`;
+    return `wss://runcindy.com/proxy/drafts/ws?region=${encodeURIComponent(region)}&ws_ticket=${encodeURIComponent(ticketId)}&clientId=${encodeURIComponent(clientId)}&snapshotV=2`;
   }
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.host}/proxy/drafts/ws?region=${encodeURIComponent(region)}&ws_ticket=${encodeURIComponent(ticketId)}&clientId=${encodeURIComponent(clientId)}`;
+  return `${proto}//${window.location.host}/proxy/drafts/ws?region=${encodeURIComponent(region)}&ws_ticket=${encodeURIComponent(ticketId)}&clientId=${encodeURIComponent(clientId)}&snapshotV=2`;
 }
 
 function defaultWebSocketFactory(url: string): DraftCloudWebSocketLike {
@@ -156,6 +156,9 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   private readonly threadSendTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pendingThreadUpdates = new Map<string, PendingThreadEntry>();
   private readonly threadConflictRetries = new Map<string, number>();
+  private readonly pendingTruncatedThreadIds = new Set<string>();
+  private truncatedHydrateTimer: ReturnType<typeof setTimeout> | null = null;
+  private truncatedHydrateAttempts = 0;
 
   private unsubThreadOutbound: (() => void) | null = null;
   private boundOnlineHandler: (() => void) | null = null;
@@ -648,6 +651,15 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     }
   }
 
+  private clearTruncatedHydration(): void {
+    this.pendingTruncatedThreadIds.clear();
+    this.truncatedHydrateAttempts = 0;
+    if (this.truncatedHydrateTimer) {
+      clearTimeout(this.truncatedHydrateTimer);
+      this.truncatedHydrateTimer = null;
+    }
+  }
+
   private teardownConnection(opts: { clearPendingThreadQueue: boolean }): void {
     this.sessionGen += 1;
     this.connecting = false;
@@ -682,6 +694,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     }
     this.pendingThreadAcks.clear();
     this.threadConflictRetries.clear();
+    this.clearTruncatedHydration();
     if (opts.clearPendingThreadQueue) {
       for (const timer of this.threadSendTimers.values()) clearTimeout(timer);
       this.threadSendTimers.clear();
@@ -982,7 +995,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
       socket.onmessage = (ev) => {
         if (this.sessionGen !== gen || this.ws !== socket) return;
         this.clearPongTimer();
-        this.handleWsMessage(session, ev.data);
+        this.handleWsMessage(session, gen, ev.data);
       };
 
       socket.onclose = (ev) => {
@@ -1008,6 +1021,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         }
         this.pendingThreadAcks.clear();
         this.threadConflictRetries.clear();
+        this.clearTruncatedHydration();
         if (ev?.code === 4000) {
           // Server evicted this older connection because the account reached the 16-socket cap.
           // Stay disconnected in the background to avoid tug-of-war; reconnect on visibility or edit.
@@ -1045,7 +1059,160 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     }
   }
 
-  private handleWsMessage(session: NormalizedDraftCloudSession, rawData: unknown): void {
+  private applySnapshotPayload(
+    session: NormalizedDraftCloudSession,
+    newThreadRaw: unknown,
+    remoteThreads: Record<string, Record<string, unknown>>,
+    overflowUpdatedAt: Record<string, number>,
+  ): void {
+    const { scope, threadScope } = session;
+    this.newThreadStore.applyCloudDraft(scope, newThreadRaw);
+
+    for (const [threadId, cloudThread] of Object.entries(remoteThreads)) {
+      if (!threadId || !cloudThread || typeof cloudThread !== 'object') continue;
+      const seq = typeof cloudThread.serverSeq === 'number' ? cloudThread.serverSeq : undefined;
+      this.threadStore.applyCloudDraft(threadScope, threadId, cloudThread, { serverSeq: seq });
+    }
+
+    const localDrafts = this.threadStore.listLocalDrafts(threadScope);
+    for (const localEntry of localDrafts) {
+      const remote = remoteThreads[localEntry.threadId];
+      const hasOverflow = Object.prototype.hasOwnProperty.call(overflowUpdatedAt, localEntry.threadId);
+      const hasRemote = Boolean(remote) || hasOverflow;
+      if (localEntry.draft.dirty === false) continue;
+      if (localEntry.draft.dirty === undefined) {
+        if (!hasRemote && hasAnyThreadDraftContent(localEntry.draft)) {
+          this.pendingThreadUpdates.set(localEntry.threadId, {
+            scope: threadScope,
+            ...localEntry,
+          });
+        }
+        continue;
+      }
+      const remoteUpdatedAt =
+        remote && typeof remote.updatedAt === 'number'
+          ? remote.updatedAt
+          : hasOverflow && typeof overflowUpdatedAt[localEntry.threadId] === 'number'
+            ? overflowUpdatedAt[localEntry.threadId]!
+            : 0;
+      if (!hasRemote) {
+        if (hasAnyThreadDraftContent(localEntry.draft)) {
+          this.pendingThreadUpdates.set(localEntry.threadId, {
+            scope: threadScope,
+            ...localEntry,
+          });
+        }
+      } else if (localEntry.draft.updatedAt >= remoteUpdatedAt) {
+        this.pendingThreadUpdates.set(localEntry.threadId, {
+          scope: threadScope,
+          ...localEntry,
+        });
+      }
+    }
+
+    for (const threadId of [...this.pendingThreadUpdates.keys()]) {
+      if (!this.threadSendTimers.has(threadId)) {
+        this.dispatchPendingThreadUpdate(threadId);
+      }
+    }
+
+    const currentNewThread = this.newThreadStore.getDraft(scope);
+    if (currentNewThread.dirty) {
+      void this.newThreadStore.flushCloudSync(scope);
+    }
+  }
+
+  private scheduleTruncatedSnapshotHydration(
+    session: NormalizedDraftCloudSession,
+    gen: number,
+    retryAfterHeader?: string | null,
+  ): void {
+    if (this.sessionGen !== gen || !this.wsOpen || this.pendingTruncatedThreadIds.size === 0) return;
+    if (this.truncatedHydrateTimer) return;
+    const parsedRetryAfter = retryAfterHeader ? Number(retryAfterHeader.trim()) : NaN;
+    let delayMs: number;
+    if (Number.isFinite(parsedRetryAfter) && parsedRetryAfter > 0) {
+      delayMs = Math.min(RECONNECT_MAX_MS, Math.ceil(parsedRetryAfter * 1000));
+    } else {
+      const base = Math.min(
+        RECONNECT_MAX_MS,
+        RECONNECT_BASE_MS * Math.pow(2, Math.min(this.truncatedHydrateAttempts, 5)),
+      );
+      delayMs = base + Math.floor(base * (0.15 * Math.random()));
+    }
+    this.truncatedHydrateAttempts += 1;
+    this.truncatedHydrateTimer = setTimeout(() => {
+      this.truncatedHydrateTimer = null;
+      void this.hydrateTruncatedSnapshotViaHttp(session, gen);
+    }, delayMs);
+  }
+
+  private async hydrateTruncatedSnapshotViaHttp(
+    session: NormalizedDraftCloudSession,
+    gen: number,
+  ): Promise<void> {
+    if (!this.authProvider || this.sessionGen !== gen || this.pendingTruncatedThreadIds.size === 0) return;
+    if (this.truncatedHydrateTimer) {
+      clearTimeout(this.truncatedHydrateTimer);
+      this.truncatedHydrateTimer = null;
+    }
+    const auth = await this.authProvider({ forceRefresh: false }).catch(() => null);
+    if (this.sessionGen !== gen) return;
+    if (!auth || !auth.token || !matchesDraftAuthScope(auth.accountScope, session.scope)) {
+      this.scheduleTruncatedSnapshotHydration(session, gen);
+      return;
+    }
+    try {
+      const res = await this.fetchFn(
+        `/proxy/drafts/snapshot?region=${encodeURIComponent(auth.region)}`,
+        {
+          method: 'GET',
+          headers: { authorization: `Bearer ${auth.token}` },
+          credentials: 'same-origin',
+        },
+      );
+      if (this.sessionGen !== gen) return;
+      if (!res.ok) {
+        this.scheduleTruncatedSnapshotHydration(session, gen, res.headers.get('retry-after'));
+        return;
+      }
+      const body = (await res.json().catch(() => null)) as { threads?: unknown } | null;
+      if (this.sessionGen !== gen || !this.wsOpen) return;
+      if (!body || !body.threads || typeof body.threads !== 'object') {
+        this.scheduleTruncatedSnapshotHydration(session, gen);
+        return;
+      }
+      this.truncatedHydrateAttempts = 0;
+      const { threadScope } = session;
+      const remoteThreads = body.threads as Record<string, Record<string, unknown>>;
+      for (const threadId of [...this.pendingTruncatedThreadIds]) {
+        this.pendingTruncatedThreadIds.delete(threadId);
+        const cloudThread = remoteThreads[threadId];
+        if (!cloudThread || typeof cloudThread !== 'object') continue;
+        const seq = typeof cloudThread.serverSeq === 'number' ? cloudThread.serverSeq : undefined;
+        const currentSeq = this.threadStore.getServerSeq(threadScope, threadId);
+        if (seq !== undefined && seq <= currentSeq) continue;
+        this.threadStore.applyCloudDraft(threadScope, threadId, cloudThread, { serverSeq: seq });
+        const localDraft = this.threadStore.getDraft(threadScope, threadId);
+        const remoteUpdatedAt = typeof cloudThread.updatedAt === 'number' ? cloudThread.updatedAt : 0;
+        if (localDraft.dirty === true && localDraft.updatedAt >= remoteUpdatedAt) {
+          this.requeuePendingThreadEntry({
+            scope: threadScope,
+            threadId,
+            draft: localDraft,
+            baseServerSeq: this.threadStore.getServerSeq(threadScope, threadId),
+          });
+          if (!this.threadSendTimers.has(threadId)) {
+            this.dispatchPendingThreadUpdate(threadId);
+          }
+        }
+      }
+    } catch {
+      this.scheduleTruncatedSnapshotHydration(session, gen);
+    }
+  }
+
+  private handleWsMessage(session: NormalizedDraftCloudSession, gen: number, rawData: unknown): void {
     const { scope, threadScope } = session;
     if (typeof rawData !== 'string') return;
     if (rawData === 'pong') return;
@@ -1060,61 +1227,23 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
 
     if (frame.type === 'snapshot') {
       const newThreadRaw = 'newThread' in frame ? frame.newThread : null;
-      this.newThreadStore.applyCloudDraft(scope, newThreadRaw);
-
       const remoteThreads =
         frame.threads && typeof frame.threads === 'object'
           ? (frame.threads as Record<string, Record<string, unknown>>)
           : {};
-      for (const [threadId, cloudThread] of Object.entries(remoteThreads)) {
-        if (!threadId || !cloudThread || typeof cloudThread !== 'object') continue;
-        const seq = typeof cloudThread.serverSeq === 'number' ? cloudThread.serverSeq : undefined;
-        this.threadStore.applyCloudDraft(threadScope, threadId, cloudThread, { serverSeq: seq });
-      }
-
-      // Replay ONLY unsynced local thread drafts (`dirty === true`, or legacy pre-DO drafts with
-      // content that were never synced) so 7-day-expired or remotely-cleared drafts never resurrect.
-      const localDrafts = this.threadStore.listLocalDrafts(threadScope);
-      for (const localEntry of localDrafts) {
-        const remote = remoteThreads[localEntry.threadId];
-        if (localEntry.draft.dirty === false) continue;
-        if (localEntry.draft.dirty === undefined) {
-          if (!remote && hasAnyThreadDraftContent(localEntry.draft)) {
-            this.pendingThreadUpdates.set(localEntry.threadId, {
-              scope: threadScope,
-              ...localEntry,
-            });
-          }
-          continue;
-        }
-        const remoteUpdatedAt =
-          remote && typeof remote.updatedAt === 'number' ? remote.updatedAt : 0;
-        if (!remote) {
-          if (hasAnyThreadDraftContent(localEntry.draft)) {
-            this.pendingThreadUpdates.set(localEntry.threadId, {
-              scope: threadScope,
-              ...localEntry,
-            });
-          }
-        } else if (localEntry.draft.updatedAt >= remoteUpdatedAt) {
-          this.pendingThreadUpdates.set(localEntry.threadId, {
-            scope: threadScope,
-            ...localEntry,
-          });
+      const overflowUpdatedAt =
+        frame.overflowThreadUpdatedAt && typeof frame.overflowThreadUpdatedAt === 'object'
+          ? (frame.overflowThreadUpdatedAt as Record<string, number>)
+          : {};
+      this.applySnapshotPayload(session, newThreadRaw, remoteThreads, overflowUpdatedAt);
+      if (Array.isArray(frame.truncatedThreadIds)) {
+        for (const id of frame.truncatedThreadIds) {
+          if (typeof id === 'string' && id) this.pendingTruncatedThreadIds.add(id);
         }
       }
-
-      // Flush any queued thread updates immediately once snapshot reconciliation finishes.
-      for (const threadId of [...this.pendingThreadUpdates.keys()]) {
-        if (!this.threadSendTimers.has(threadId)) {
-          this.dispatchPendingThreadUpdate(threadId);
-        }
-      }
-
-      // Also flush any dirty local new-thread draft now that the live WS is ready.
-      const currentNewThread = this.newThreadStore.getDraft(scope);
-      if (currentNewThread.dirty) {
-        void this.newThreadStore.flushCloudSync(scope);
+      if (this.pendingTruncatedThreadIds.size > 0) {
+        this.truncatedHydrateAttempts = 0;
+        void this.hydrateTruncatedSnapshotViaHttp(session, gen);
       }
       return;
     }
@@ -1128,6 +1257,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
     if (frame.type === 'thread-updated') {
       if (frame.senderClientId === this.clientId) return;
       if (typeof frame.threadId === 'string' && frame.threadId) {
+        this.pendingTruncatedThreadIds.delete(frame.threadId);
         const seq = typeof frame.serverSeq === 'number' ? frame.serverSeq : undefined;
         this.threadStore.applyCloudDraft(threadScope, frame.threadId, frame.draft, { serverSeq: seq });
       }
@@ -1149,6 +1279,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         const threadId = frame.threadId;
         if (frame.type === 'conflict') {
           if (frame.draft) {
+            this.pendingTruncatedThreadIds.delete(threadId);
             this.threadStore.applyCloudDraft(threadScope, threadId, frame.draft, {
               serverSeq: frame.serverSeq,
             });
@@ -1188,6 +1319,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
             );
           }
         } else if (frame.type === 'ack') {
+          this.pendingTruncatedThreadIds.delete(threadId);
           this.threadConflictRetries.delete(threadId);
           this.threadStore.ackCloudUpdate(
             threadScope,
