@@ -2025,4 +2025,147 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
       vi.useRealTimers();
     }
   });
+
+  it('ignores stale truncated snapshot hydration across same-session reconnect and honors Retry-After above 30s', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      const scope = 'cn:u-hyd-gen';
+      const threadScope = 'cn:u-hyd-gen:';
+      let resolveFirstSnapshot!: (res: Response) => void;
+      let snapshotCalls = 0;
+      const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/proxy/ws-ticket')) {
+          return new Response(JSON.stringify({ ok: true, ticketId: `tk-${snapshotCalls}` }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url.includes('/proxy/drafts/snapshot')) {
+          snapshotCalls += 1;
+          if (snapshotCalls === 1) {
+            return new Promise<Response>((resolve) => {
+              resolveFirstSnapshot = resolve;
+            });
+          }
+          if (snapshotCalls === 2) {
+            return new Response(JSON.stringify({ error: 'rate limited' }), {
+              status: 429,
+              headers: { 'content-type': 'application/json', 'retry-after': '60' },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              threads: {
+                't-second': {
+                  schemaVersion: 1,
+                  threadId: 't-second',
+                  text: 'Fresh after reconnect',
+                  attachments: [],
+                  stashedDrafts: [],
+                  rev: 9,
+                  serverSeq: 9,
+                  updatedAt: now + 500,
+                  fields: {
+                    text: { rev: 9, updatedAt: now + 500, senderTabId: 'other' },
+                    attachments: { rev: 0, updatedAt: 0, senderTabId: '' },
+                    stashedDrafts: { rev: 0, updatedAt: 0, senderTabId: '' },
+                  },
+                },
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as unknown as typeof fetch;
+
+      const sockets: DraftCloudWebSocketLike[] = [];
+      const nt = new NewThreadDraftStore({
+        tabId: 'tab-hyd-gen',
+        channelName: 'nt-hyd-gen',
+        fetchFn,
+        now: () => now,
+        disableIndexedDb: true,
+      });
+      const td = new ThreadDraftSyncStore({
+        tabId: 'tab-hyd-gen',
+        channelName: 'td-hyd-gen',
+        now: () => now,
+      });
+      const sock = new DraftCloudSocket({
+        clientId: 'client-hyd-gen',
+        newThreadStore: nt,
+        threadStore: td,
+        authProvider: async () => ({ token: 'tok-u1', region: 'cn', accountScope: scope }),
+        fetchFn,
+        webSocketFactory: () => {
+          const s: DraftCloudWebSocketLike = {
+            readyState: 1,
+            onopen: null,
+            onmessage: null,
+            onclose: null,
+            onerror: null,
+            send: vi.fn(),
+            close: vi.fn(),
+          };
+          sockets.push(s);
+          return s;
+        },
+        heartbeatIntervalMs: 120_000,
+        now: () => now,
+      });
+      disposables.push(sock, nt, td);
+
+      sock.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+      await vi.advanceTimersByTimeAsync(0);
+      sockets[0]!.onopen?.({});
+      sockets[0]!.onmessage?.({
+        data: JSON.stringify({
+          type: 'snapshot',
+          serverSeq: 5,
+          newThread: null,
+          threads: {},
+          overflowThreadUpdatedAt: { 't-first': now },
+          snapshotTruncated: true,
+          truncatedThreadIds: ['t-first'],
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(snapshotCalls).toBe(1);
+
+      sockets[0]!.onclose?.({ code: 1006, reason: 'drop' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sockets.length).toBe(2);
+      sockets[1]!.onopen?.({});
+      sockets[1]!.onmessage?.({
+        data: JSON.stringify({
+          type: 'snapshot',
+          serverSeq: 8,
+          newThread: null,
+          threads: {},
+          overflowThreadUpdatedAt: { 't-second': now + 400 },
+          snapshotTruncated: true,
+          truncatedThreadIds: ['t-second'],
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(snapshotCalls).toBe(2);
+
+      resolveFirstSnapshot(
+        new Response(JSON.stringify({ threads: {} }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(snapshotCalls).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(snapshotCalls).toBe(3);
+      expect(td.getDraft(threadScope, 't-second').text).toBe('Fresh after reconnect');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
