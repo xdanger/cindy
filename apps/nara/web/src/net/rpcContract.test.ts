@@ -155,6 +155,7 @@ describe('DemoNaraRuntime typed hub parity', () => {
     const ctx = makeContext();
 
     try {
+      await demo.bootstrap();
       await expect(internal.handleHubRpc('getDiagnosticsAuthContext', [], ctx)).resolves.toBeNull();
       const schedules = (await internal.handleHubRpc('listSchedules', [false, null], ctx)) as {
         schedules: unknown[];

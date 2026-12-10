@@ -1,5 +1,8 @@
 import type { BrowserRuntimeContext } from './runtime/context';
 import type {
+  BrowserAuthPort,
+  BrowserControllerPort,
+  BrowserLocalCachePort,
   LocalTranscriptRead,
   BrowserNaraRuntimeOptions,
   OlderAnchorRevalidationEntry,
@@ -179,6 +182,9 @@ export {
   normalizeQueuedAgentKind,
   normalizeThreadModelSwitchIntent,
   shouldAcceptInputProjection,
+  type BrowserAuthPort,
+  type BrowserControllerPort,
+  type BrowserLocalCachePort,
   type BrowserNaraRuntimeOptions,
   type QueuedMessagePayload,
   type SupportedQueuedAgentKind,
@@ -211,14 +217,14 @@ export class BrowserNaraRuntime implements NaraRuntime {
       HOST_ENDPOINT_TIMEOUTS,
     );
   }
-  readonly auth: BrowserAuth = new BrowserAuth();
-  readonly controller: BrowserNaraController = new BrowserNaraController(this.auth);
+  readonly auth: BrowserAuthPort;
+  readonly controller: BrowserControllerPort;
   readonly aggregator: BrowserThreadAggregator;
   readonly tabLeader: TabConnectionLeader;
   readonly tabHub: TabSyncHub<NaraRuntimeEvent, NaraRpcSchema>;
   private readonly dispatchHubRpc: (method: string, args: unknown[], ctx: RpcHandlerContext) => Promise<unknown>;
   readonly liveThreads: ThreadLiveStateStore = new ThreadLiveStateStore();
-  readonly localCache: NaraLocalCache;
+  readonly localCache: BrowserLocalCachePort;
   readonly deviceConfigs: DeviceConfigSyncStore;
   private listeners: Set<(event: NaraRuntimeEvent) => void> = new Set();
   private leadershipTerm: number = 0;
@@ -330,6 +336,17 @@ export class BrowserNaraRuntime implements NaraRuntime {
   private readonly runtimeContext: BrowserRuntimeContext;
 
   constructor(opts: BrowserNaraRuntimeOptions = {}) {
+    if (opts.auth && !opts.controller) {
+      throw new Error('controller option is required when supplying a custom auth port');
+    }
+    if (opts.auth && opts.controller) {
+      this.auth = opts.auth;
+      this.controller = opts.controller;
+    } else {
+      const defaultAuth = new BrowserAuth();
+      this.auth = defaultAuth;
+      this.controller = opts.controller ?? new BrowserNaraController(defaultAuth);
+    }
     this.runtimeContext = this.createRuntimeContext();
     this.tabLeader =
       opts.tabLeader ??
@@ -1334,10 +1351,27 @@ if (import.meta.hot && hotGlobal.__naraBrowserRuntime) {
   void hotGlobal.__naraBrowserRuntime.controller.stop();
 }
 
-export const browserRuntime = getOrCreateShellSingleton(
-  'browserRuntime',
-  () => new BrowserNaraRuntime(),
-);
+const hasBrowserStorage =
+  typeof window !== 'undefined' &&
+  typeof localStorage !== 'undefined' &&
+  typeof localStorage.getItem === 'function';
+
+let cachedDefaultRuntime: BrowserNaraRuntime | undefined;
+
+const resolveDefaultRuntime = (): BrowserNaraRuntime => {
+  cachedDefaultRuntime ??= getOrCreateShellSingleton('browserRuntime', () => new BrowserNaraRuntime());
+  return cachedDefaultRuntime;
+};
+
+export const browserRuntime: BrowserNaraRuntime = hasBrowserStorage
+  ? resolveDefaultRuntime()
+  : new Proxy({} as BrowserNaraRuntime, {
+      get(_target, prop) {
+        const instance = resolveDefaultRuntime();
+        const value = Reflect.get(instance, prop, instance);
+        return typeof value === 'function' ? value.bind(instance) : value;
+      },
+    });
 
 if (import.meta.hot) {
   hotGlobal.__naraBrowserRuntime = browserRuntime;

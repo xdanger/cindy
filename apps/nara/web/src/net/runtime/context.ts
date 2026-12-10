@@ -1,4 +1,7 @@
 import type {
+  BrowserAuthPort,
+  BrowserControllerPort,
+  BrowserLocalCachePort,
   LocalTranscriptRead,
   OlderAnchorRevalidationEntry,
   PendingRunnerPatch,
@@ -11,12 +14,9 @@ import type {
   FollowerThumbFlight,
 } from './helpers';
 import type { AuthRegion } from '@cindy/auth-client';
-import type { BrowserAuth } from '../browserAuth';
 import type { ModelNameInvalidationGenerations } from '../../modelNameCache';
-import type { BrowserNaraController } from '../browserController';
 import type { DeviceConfigSyncStore, DeviceConfigSnapshot } from '../deviceConfigStore';
 import type {
-  NaraLocalCache,
   CacheInvalidationSnapshot,
   CachedExecutorComposerPrefs,
   CachedScopePrefs,
@@ -47,14 +47,14 @@ import type {
 
 export interface RuntimeCollaborators {
   readonly facade: NaraRuntime;
-  readonly auth: BrowserAuth;
-  readonly controller: BrowserNaraController;
+  readonly auth: BrowserAuthPort;
+  readonly controller: BrowserControllerPort;
   readonly aggregator: BrowserThreadAggregator;
   readonly tabLeader: TabConnectionLeader;
   readonly tabHub: TabSyncHub<NaraRuntimeEvent, NaraRpcSchema>;
   readonly dispatchHubRpc: (method: string, args: unknown[], ctx: RpcHandlerContext) => Promise<unknown>;
   readonly liveThreads: ThreadLiveStateStore;
-  readonly localCache: NaraLocalCache;
+  readonly localCache: BrowserLocalCachePort;
   readonly deviceConfigs: DeviceConfigSyncStore;
   readonly listeners: Set<(event: NaraRuntimeEvent) => void>;
 }
