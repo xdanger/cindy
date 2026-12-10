@@ -1,5 +1,5 @@
 import { isRecord } from './record';
-import { readStorageItem } from './scopedStorage';
+import { createScopedStore, type StorageReader, type StorageWriter } from './scopedStorage';
 import {
   getNaraBootConfig,
   getNaraShellHost,
@@ -217,74 +217,71 @@ export function readDefaultTabStorage(): VersionUpdateStorage | null {
   }
 }
 
-export function readAutoReloadOnUpdate(
-  storage: Pick<Storage, 'getItem'> | null | undefined,
-): boolean {
-  return readStorageItem(storage ?? null, AUTO_RELOAD_ON_UPDATE_KEY) !== '0';
-}
+const autoReloadOnUpdateStore = createScopedStore<boolean>({
+  key: AUTO_RELOAD_ON_UPDATE_KEY,
+  defaultValue: true,
+  decode: (raw) => raw !== '0',
+  encode: (enabled) => (enabled ? '1' : '0'),
+});
 
-export function writeAutoReloadOnUpdate(
-  enabled: boolean,
-  storage: (Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'removeItem'>>) | null | undefined,
-): void {
-  if (!storage) return;
-  try {
-    storage.setItem(AUTO_RELOAD_ON_UPDATE_KEY, enabled ? '1' : '0');
-  } catch {
-    return;
-  }
-}
+const lastReloadAtStore = createScopedStore<number | null>({
+  key: UPDATE_LAST_RELOAD_KEY,
+  defaultValue: null,
+  decode: (raw) => {
+    const ts = Number(raw);
+    return Number.isFinite(ts) ? ts : null;
+  },
+  encode: (ts) => (ts === null ? null : String(ts)),
+});
 
-export function readLastReloadAt(
-  storage: Pick<Storage, 'getItem'> | null | undefined,
-): number | null {
-  const raw = readStorageItem(storage ?? null, UPDATE_LAST_RELOAD_KEY);
-  if (raw === null) return null;
-  const ts = Number(raw);
-  return Number.isFinite(ts) ? ts : null;
-}
-
-export function markLastReloadAt(
-  storage: Pick<Storage, 'setItem'> | null | undefined,
-  now = Date.now(),
-): void {
-  if (!storage) return;
-  try {
-    storage.setItem(UPDATE_LAST_RELOAD_KEY, String(now));
-  } catch {
-    return;
-  }
-}
-
-export function readLastAutoReload(
-  storage: Pick<Storage, 'getItem'> | null | undefined,
-  key: string = UPDATE_LAST_AUTO_RELOAD_KEY,
-): LastAutoReloadRecord | null {
-  const raw = readStorageItem(storage ?? null, key);
-  if (!raw) return null;
-  try {
+const lastAutoReloadStore = createScopedStore<LastAutoReloadRecord | null, string>({
+  key: (key) => key,
+  defaultValue: null,
+  decode: (raw) => {
     const parsed = JSON.parse(raw) as unknown;
     if (!isRecord(parsed)) return null;
     if (typeof parsed.version !== 'string' || !parsed.version.trim()) return null;
     if (typeof parsed.at !== 'number' || !Number.isFinite(parsed.at)) return null;
     return { version: parsed.version.trim(), at: parsed.at };
-  } catch {
-    return null;
-  }
+  },
+  encode: (record) => (record ? JSON.stringify(record) : null),
+});
+
+export function readAutoReloadOnUpdate(storage: StorageReader | null | undefined): boolean {
+  return autoReloadOnUpdateStore.get({ storage: storage ?? null });
+}
+
+export function writeAutoReloadOnUpdate(
+  enabled: boolean,
+  storage: StorageWriter | null | undefined,
+): void {
+  autoReloadOnUpdateStore.set(enabled, { storage: storage ?? null });
+}
+
+export function readLastReloadAt(storage: StorageReader | null | undefined): number | null {
+  return lastReloadAtStore.get({ storage: storage ?? null });
+}
+
+export function markLastReloadAt(storage: StorageWriter | null | undefined, now = Date.now()): void {
+  lastReloadAtStore.set(now, { storage: storage ?? null });
+}
+
+export function readLastAutoReload(
+  storage: StorageReader | null | undefined,
+  key: string = UPDATE_LAST_AUTO_RELOAD_KEY,
+): LastAutoReloadRecord | null {
+  return lastAutoReloadStore.get(key, { storage: storage ?? null });
 }
 
 export function markLastAutoReload(
-  storage: Pick<Storage, 'setItem'> | null | undefined,
+  storage: StorageWriter | null | undefined,
   version: string,
   now = Date.now(),
   key: string = UPDATE_LAST_AUTO_RELOAD_KEY,
 ): void {
-  if (!storage || !version.trim()) return;
-  try {
-    storage.setItem(key, JSON.stringify({ version: version.trim(), at: now }));
-  } catch {
-    return;
-  }
+  const trimmed = version.trim();
+  if (!trimmed) return;
+  lastAutoReloadStore.set(key, { version: trimmed, at: now }, { storage: storage ?? null });
 }
 
 export function computeRecordCooldownRemainingMs(

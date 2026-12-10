@@ -13,6 +13,7 @@ import {
   normalizeStoredPermissionMode,
   type SharedPermissionMode,
 } from '../../permissionMode';
+import { createScopedStore, extractCacheScope } from '../../scopedStorage';
 import type { RunnerDevice, UnifiedThread } from '../../types';
 import type { ComposerAttachmentItem } from '../ComposerAttachments';
 import type {
@@ -44,38 +45,44 @@ export function modelStorageKey(accountScope: string, executorId: string): strin
   return `${LAST_MODEL_STORAGE_PREFIX}${accountScope}:${executorId}`;
 }
 
+const lastModelSelectionStore = createScopedStore<
+  ModelSelectionState | null,
+  { accountScope: string; executorId: string }
+>({
+  key: ({ accountScope, executorId }) =>
+    accountScope ? modelStorageKey(accountScope, executorId) : null,
+  prefix: LAST_MODEL_STORAGE_PREFIX,
+  scopeOf: ({ accountScope }) => extractCacheScope(accountScope),
+  accountScoped: true,
+  defaultValue: null,
+  decode: (raw) => normalizeSavedModelSelection(JSON.parse(raw) as Partial<ModelSelectionState>),
+  encode: (selection) => (selection ? JSON.stringify(selection) : null),
+});
+
+const lastExecutorIdStore = createScopedStore<string | null>({
+  key: 'nara_last_executor_id',
+  defaultValue: null,
+  decode: (raw) => raw.trim() || null,
+  encode: (value) => value?.trim() || null,
+});
+
 export function writeModelSelectionToStorage(
   accountScope: string,
   executorId: string,
   selection: ModelSelectionState,
 ): void {
-  if (!accountScope) return;
-  try {
-    localStorage.setItem(
-      modelStorageKey(accountScope, executorId),
-      JSON.stringify(selection),
-    );
-  } catch {}
+  lastModelSelectionStore.set({ accountScope, executorId }, selection);
 }
 
 export function readSavedExecutorId(): string | null {
-  const fromDb = api.getLastScopePrefs()?.lastExecutorId?.trim();
-  if (fromDb) return fromDb;
-  try {
-    const legacy = localStorage.getItem('nara_last_executor_id')?.trim();
-    return legacy || null;
-  } catch {
-    return null;
-  }
+  return api.getLastScopePrefs()?.lastExecutorId?.trim() || lastExecutorIdStore.get();
 }
 
 export function writeSavedExecutorId(executorId: string): void {
   const trimmed = executorId.trim();
   if (!trimmed) return;
   void api.saveScopePrefs({ lastExecutorId: trimmed });
-  try {
-    localStorage.setItem('nara_last_executor_id', trimmed);
-  } catch {}
+  lastExecutorIdStore.set(trimmed);
 }
 
 export function readSavedWorkingDir(executorId: string): string {
@@ -155,12 +162,7 @@ export function readSavedExecutorFallbackModelSelection(
   );
   if (fromDb) return fromDb;
   if (!accountScope) return null;
-  try {
-    const raw = localStorage.getItem(modelStorageKey(accountScope, executorId));
-    if (!raw) return null;
-    return normalizeSavedModelSelection(JSON.parse(raw) as Partial<ModelSelectionState>);
-  } catch {}
-  return null;
+  return lastModelSelectionStore.get({ accountScope, executorId });
 }
 
 export function writeSavedModelSelection(

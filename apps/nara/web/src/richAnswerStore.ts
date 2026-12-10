@@ -11,6 +11,12 @@ import {
   RichSubmissionController,
   type RichValues,
 } from '@cindy/maker-shared/rich-answer';
+import {
+  getDefaultLocalStorage,
+  readStorageItem,
+  removeStorageItem,
+  writeStorageItem,
+} from './scopedStorage';
 import { getOrCreateShellSingleton } from './shellHost';
 
 const VIEW_STATE_STORAGE_KEY = 'nara_rich_answer_view_state_v1';
@@ -100,27 +106,20 @@ function createRichAnswerStoreState(): RichAnswerStoreState {
   };
 
   const readViewState = (): string | null => {
-    try {
-      state.lastSeenViewState = localStorage.getItem(VIEW_STATE_STORAGE_KEY);
-    } catch {
-      state.lastSeenViewState = null;
-    }
+    state.lastSeenViewState = readStorageItem(getDefaultLocalStorage(), VIEW_STATE_STORAGE_KEY);
     return state.lastSeenViewState;
   };
 
   const writeViewState = (serialized: string): void => {
-    try {
-      const merged = mergeRichAnswerViewState(
-        localStorage.getItem(VIEW_STATE_STORAGE_KEY),
-        state.lastSeenViewState,
-        serialized,
-      );
-      if (merged === null) return;
-      localStorage.setItem(VIEW_STATE_STORAGE_KEY, merged);
-      // What this tab has now saved; entries it has not touched keep counting as unchanged.
+    const storage = getDefaultLocalStorage();
+    const merged = mergeRichAnswerViewState(
+      readStorageItem(storage, VIEW_STATE_STORAGE_KEY),
+      state.lastSeenViewState,
+      serialized,
+    );
+    if (merged === null) return;
+    if (writeStorageItem(storage, VIEW_STATE_STORAGE_KEY, merged)) {
       state.lastSeenViewState = serialized;
-    } catch {
-      // Storage full or unavailable: entries stay in memory for this page.
     }
   };
 
@@ -157,11 +156,7 @@ export function clearRichAnswerViewState(): void {
   storeState.viewStateEpoch += 1;
   storeState.memory.clear();
   storeState.lastSeenViewState = null;
-  try {
-    localStorage.removeItem(VIEW_STATE_STORAGE_KEY);
-  } catch {
-    // Nothing persisted to remove.
-  }
+  removeStorageItem(getDefaultLocalStorage(), VIEW_STATE_STORAGE_KEY);
 }
 
 /**
@@ -210,12 +205,9 @@ export function claimRichAnswerSendId(
  * message was already sent, or reuse the attempt's id, instead of sending a second copy.
  */
 export function adoptRichAnswerReceipt(receiptKey: string): void {
-  let stored: unknown;
-  try {
-    stored = parseViewState(localStorage.getItem(VIEW_STATE_STORAGE_KEY)).get(receiptKey);
-  } catch {
-    return;
-  }
+  const stored = parseViewState(readStorageItem(getDefaultLocalStorage(), VIEW_STATE_STORAGE_KEY)).get(
+    receiptKey,
+  );
   if (!isFields(stored)) return;
   const current = storeState.memory.get(receiptKey);
   const newer = Object.entries(stored).filter(

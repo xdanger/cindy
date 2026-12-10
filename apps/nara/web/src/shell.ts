@@ -68,10 +68,8 @@ import {
 import {
   clearScopedModelNameCache,
   installModelNameCatalog,
-  isModelNameCacheStorageEvent,
   modelNameCacheStorageKey,
   readModelNameInvalidationGenerations,
-  recordCatalogModelNames,
   recordResolvedModelDisplay,
   recordRunnerMetaModelNames,
   resolveCachedModelDisplay,
@@ -198,10 +196,8 @@ const runtimeModules: ShellRuntimeModuleContract = {
   modelNameCache: {
     clearScopedModelNameCache,
     installModelNameCatalog,
-    isModelNameCacheStorageEvent,
     modelNameCacheStorageKey,
     readModelNameInvalidationGenerations,
-    recordCatalogModelNames,
     recordResolvedModelDisplay,
     recordRunnerMetaModelNames,
     resolveCachedModelDisplay,

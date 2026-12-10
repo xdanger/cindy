@@ -2,15 +2,10 @@ import type { BrowserRuntimeContext } from './context';
 import { createRuntimeError } from './helpers';
 import type { AuthRegion } from '@cindy/auth-client';
 import {
-  beginModelNameCacheSignOut,
-  clearScopedModelNameCache,
-  endModelNameCacheSignOut,
-} from '../../modelNameCache';
-import {
-  beginThreadProjectFilterSignOut,
-  clearScopedThreadProjectFilters,
-  endThreadProjectFilterSignOut,
-} from '../../threadFilters';
+  beginAccountStoreSignOut,
+  endAccountStoreSignOut,
+  invalidateAccountStores,
+} from '../../scopedStorage';
 import { resolveAuthCacheScope, type CacheInvalidationSnapshot } from '../localCache';
 import type { CloudAuthContext } from '../runtimeContract';
 import { threadDraftSync } from '../../draftSync';
@@ -454,8 +449,7 @@ export async function logout(runtime: BrowserRuntimeContext): Promise<void> {
     runtime.clearBackgroundAuthRetry(true);
     const prevScope = runtime.activeScope ?? runtime.getCurrentScope();
     if (prevScope) {
-      beginThreadProjectFilterSignOut(prevScope);
-      beginModelNameCacheSignOut(prevScope);
+      beginAccountStoreSignOut(prevScope);
     }
     try {
       runtime.scopeGeneration += 1;
@@ -473,8 +467,7 @@ export async function logout(runtime: BrowserRuntimeContext): Promise<void> {
       if (prevScope) {
         threadDraftSync.clearScope(prevScope);
         newThreadDraftStore.clearScope(prevScope);
-        clearScopedThreadProjectFilters(prevScope);
-        clearScopedModelNameCache(prevScope);
+        invalidateAccountStores(prevScope);
         clearRichAnswerViewState();
         clearThreadPrStatusCache();
       }
@@ -492,8 +485,7 @@ export async function logout(runtime: BrowserRuntimeContext): Promise<void> {
       }
     } finally {
       if (prevScope) {
-        endThreadProjectFilterSignOut(prevScope);
-        endModelNameCacheSignOut(prevScope);
+        endAccountStoreSignOut(prevScope);
       }
     }
   };
@@ -610,8 +602,7 @@ export async function logout(runtime: BrowserRuntimeContext): Promise<void> {
         runtime.clearMemoryCaches();
         threadDraftSync.clearScope(followerScope);
       }
-      clearScopedThreadProjectFilters(followerScope);
-      clearScopedModelNameCache(followerScope);
+      invalidateAccountStores(followerScope);
       await runtime.localCache.purgeScopeFromStorage(
         followerScope,
         () => !runtime.auth.hasPersistedSession() && runtime.activeScope !== followerScope,

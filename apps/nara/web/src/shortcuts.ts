@@ -5,6 +5,7 @@
  * dispatcher and `/settings/shortcuts` configuration UI pick them up automatically.
  */
 import type { MessageKey } from './i18n';
+import { createScopedStore } from './scopedStorage';
 
 export type ShortcutCategory = 'navigation' | 'threads' | 'composer' | 'selection' | 'general';
 
@@ -229,21 +230,19 @@ export function isComposerSendMode(value: unknown): value is ComposerSendMode {
   return value === 'enter' || value === 'multiline-mod-enter' || value === 'mod-enter';
 }
 
+const sendModeStore = createScopedStore<ComposerSendMode>({
+  key: SEND_MODE_STORAGE_KEY,
+  defaultValue: DEFAULT_COMPOSER_SEND_MODE,
+  decode: (raw) => (isComposerSendMode(raw) ? raw : DEFAULT_COMPOSER_SEND_MODE),
+  encode: (mode) => mode,
+});
+
 export function loadComposerSendMode(): ComposerSendMode {
-  try {
-    const raw = localStorage.getItem(SEND_MODE_STORAGE_KEY);
-    return isComposerSendMode(raw) ? raw : DEFAULT_COMPOSER_SEND_MODE;
-  } catch {
-    return DEFAULT_COMPOSER_SEND_MODE;
-  }
+  return sendModeStore.get();
 }
 
 export function saveComposerSendMode(mode: ComposerSendMode): void {
-  try {
-    localStorage.setItem(SEND_MODE_STORAGE_KEY, mode);
-  } catch {
-    // Ignore storage errors
-  }
+  sendModeStore.set(mode);
 }
 
 const STORAGE_KEY = 'nara_shortcuts_v1';
@@ -480,10 +479,10 @@ export function resolveShortcutBindings(overrides: ShortcutOverrides): ShortcutB
   return bindings;
 }
 
-export function loadShortcutOverrides(): ShortcutOverrides {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
+const shortcutOverridesStore = createScopedStore<ShortcutOverrides>({
+  key: STORAGE_KEY,
+  defaultValue: () => ({}),
+  decode: (raw) => {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object') return {};
     const validIds = new Set(SHORTCUT_DEFINITIONS.filter((d) => d.editable).map((d) => d.id));
@@ -494,22 +493,16 @@ export function loadShortcutOverrides(): ShortcutOverrides {
       }
     }
     return out;
-  } catch {
-    return {};
-  }
+  },
+  encode: (overrides) => (Object.keys(overrides).length === 0 ? null : JSON.stringify(overrides)),
+});
+
+export function loadShortcutOverrides(): ShortcutOverrides {
+  return { ...shortcutOverridesStore.get() };
 }
 
 export function saveShortcutOverrides(overrides: ShortcutOverrides): void {
-  try {
-    const keys = Object.keys(overrides);
-    if (keys.length === 0) {
-      localStorage.removeItem(STORAGE_KEY);
-    } else {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(overrides));
-    }
-  } catch {
-    // Ignore storage errors
-  }
+  shortcutOverridesStore.set(overrides);
 }
 
 export function findShortcutConflict(

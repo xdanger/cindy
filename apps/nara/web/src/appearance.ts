@@ -7,6 +7,7 @@
  */
 import type { MessageKey } from './i18n/en';
 import type { ThemeMode } from './pwa';
+import { createScopedStore, type StorageReader, type StorageWriter } from './scopedStorage';
 
 export const COLOR_PALETTE_IDS = [
   'theme-0',
@@ -154,52 +155,50 @@ export function getColorPalette(id: ColorPaletteId): ColorPaletteDefinition {
   return COLOR_PALETTE_MAP[id] ?? COLOR_PALETTE_MAP[DEFAULT_COLOR_PALETTE];
 }
 
-export function readThemeMode(
-  storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined' ? window.localStorage : null,
-): ThemeMode {
-  if (!storage) return 'system';
-  try {
-    const raw = storage.getItem(THEME_STORAGE_KEY);
-    return raw === 'light' || raw === 'dark' ? raw : 'system';
-  } catch {
-    return 'system';
-  }
-}
+const themeModeStore = createScopedStore<ThemeMode>({
+  key: THEME_STORAGE_KEY,
+  defaultValue: 'system',
+  decode: (raw) => (raw === 'light' || raw === 'dark' ? raw : 'system'),
+  encode: (theme) => (theme === 'system' ? null : theme),
+});
 
-export function readColorPalette(
-  storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined' ? window.localStorage : null,
-): ColorPaletteId {
-  if (!storage) return DEFAULT_COLOR_PALETTE;
-  try {
-    const raw = storage.getItem(PALETTE_STORAGE_KEY);
-    return isColorPaletteId(raw) ? raw : DEFAULT_COLOR_PALETTE;
-  } catch {
-    return DEFAULT_COLOR_PALETTE;
-  }
-}
+const colorPaletteStore = createScopedStore<ColorPaletteId>({
+  key: PALETTE_STORAGE_KEY,
+  defaultValue: DEFAULT_COLOR_PALETTE,
+  decode: (raw) => (isColorPaletteId(raw) ? raw : DEFAULT_COLOR_PALETTE),
+  encode: (palette) => (palette === DEFAULT_COLOR_PALETTE ? null : palette),
+});
 
-export function readTextSize(
-  storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined' ? window.localStorage : null,
-): TextSize {
-  if (!storage) return DEFAULT_TEXT_SIZE;
-  try {
-    const raw = storage.getItem(TEXT_SIZE_STORAGE_KEY);
-    return isTextSize(raw) ? raw : DEFAULT_TEXT_SIZE;
-  } catch {
-    return DEFAULT_TEXT_SIZE;
-  }
-}
+const textSizeStore = createScopedStore<TextSize>({
+  key: TEXT_SIZE_STORAGE_KEY,
+  defaultValue: DEFAULT_TEXT_SIZE,
+  decode: (raw) => (isTextSize(raw) ? raw : DEFAULT_TEXT_SIZE),
+  encode: (textSize) => (textSize === DEFAULT_TEXT_SIZE ? null : textSize),
+});
 
-export function readColorBlind(
-  storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined' ? window.localStorage : null,
-): boolean {
-  if (!storage) return false;
-  try {
-    return storage.getItem(COLOR_BLIND_STORAGE_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
+const colorBlindStore = createScopedStore<boolean>({
+  key: COLOR_BLIND_STORAGE_KEY,
+  defaultValue: false,
+  decode: (raw) => raw === '1',
+  encode: (enabled) => (enabled ? '1' : null),
+});
+
+const readOpts = (storage: StorageReader | null | undefined) =>
+  storage !== undefined ? { storage } : undefined;
+const writeOpts = (storage: StorageWriter | null | undefined) =>
+  storage !== undefined ? { storage } : undefined;
+
+export const readThemeMode = (storage?: StorageReader | null): ThemeMode =>
+  themeModeStore.get(readOpts(storage));
+
+export const readColorPalette = (storage?: StorageReader | null): ColorPaletteId =>
+  colorPaletteStore.get(readOpts(storage));
+
+export const readTextSize = (storage?: StorageReader | null): TextSize =>
+  textSizeStore.get(readOpts(storage));
+
+export const readColorBlind = (storage?: StorageReader | null): boolean =>
+  colorBlindStore.get(readOpts(storage));
 
 export function applyPaletteToRoot(root: HTMLElement, palette: ColorPaletteId): void {
   root.setAttribute('data-palette', palette);
@@ -230,74 +229,14 @@ export function applyColorBlindToRoot(root: HTMLElement, enabled: boolean): void
   }
 }
 
-export function persistThemeMode(
-  theme: ThemeMode,
-  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = typeof window !== 'undefined'
-    ? window.localStorage
-    : null,
-): void {
-  if (!storage) return;
-  try {
-    if (theme === 'system') {
-      storage.removeItem(THEME_STORAGE_KEY);
-    } else {
-      storage.setItem(THEME_STORAGE_KEY, theme);
-    }
-  } catch {
-    // Ignore storage quota or private-mode errors
-  }
-}
+export const persistThemeMode = (theme: ThemeMode, storage?: StorageWriter | null): void =>
+  void themeModeStore.set(theme, writeOpts(storage));
 
-export function persistColorPalette(
-  palette: ColorPaletteId,
-  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = typeof window !== 'undefined'
-    ? window.localStorage
-    : null,
-): void {
-  if (!storage) return;
-  try {
-    if (palette === DEFAULT_COLOR_PALETTE) {
-      storage.removeItem(PALETTE_STORAGE_KEY);
-    } else {
-      storage.setItem(PALETTE_STORAGE_KEY, palette);
-    }
-  } catch {
-    // Ignore storage quota or private-mode errors
-  }
-}
+export const persistColorPalette = (palette: ColorPaletteId, storage?: StorageWriter | null): void =>
+  void colorPaletteStore.set(palette, writeOpts(storage));
 
-export function persistTextSize(
-  textSize: TextSize,
-  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = typeof window !== 'undefined'
-    ? window.localStorage
-    : null,
-): void {
-  if (!storage) return;
-  try {
-    if (textSize === DEFAULT_TEXT_SIZE) {
-      storage.removeItem(TEXT_SIZE_STORAGE_KEY);
-    } else {
-      storage.setItem(TEXT_SIZE_STORAGE_KEY, textSize);
-    }
-  } catch {
-    // Ignore storage quota or private-mode errors
-  }
-}
+export const persistTextSize = (textSize: TextSize, storage?: StorageWriter | null): void =>
+  void textSizeStore.set(textSize, writeOpts(storage));
 
-export function persistColorBlind(
-  enabled: boolean,
-  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = typeof window !== 'undefined'
-    ? window.localStorage
-    : null,
-): void {
-  if (!storage) return;
-  try {
-    if (enabled) {
-      storage.setItem(COLOR_BLIND_STORAGE_KEY, '1');
-    } else {
-      storage.removeItem(COLOR_BLIND_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage quota or private-mode errors
-  }
-}
+export const persistColorBlind = (enabled: boolean, storage?: StorageWriter | null): void =>
+  void colorBlindStore.set(enabled, writeOpts(storage));

@@ -34,11 +34,8 @@ import {
   type QueuedInputMoveDirection,
 } from '../inputProjection';
 import { BrowserAuth } from './browserAuth';
-import {
-  clearAllScopedModelNameCache,
-  type ModelNameInvalidationGenerations,
-} from '../modelNameCache';
-import { clearAllScopedThreadProjectFilters } from '../threadFilters';
+import type { ModelNameInvalidationGenerations } from '../modelNameCache';
+import { invalidateAllAccountStores } from '../scopedStorage';
 import { BrowserNaraController } from './browserController';
 import {
   DeviceConfigSyncStore,
@@ -372,8 +369,7 @@ export class BrowserNaraRuntime implements NaraRuntime {
     this.dispatchHubRpc = this.createHubRpcDispatcher();
     this.tabHub = createRuntimeTabHub(this.runtimeContext, opts);
 
-    clearAllScopedThreadProjectFilters(undefined, { onlyIfStale: true });
-    clearAllScopedModelNameCache(undefined, { onlyIfStale: true });
+    invalidateAllAccountStores({ onlyIfStale: true });
     this.cacheInvalidationUnsub = bindCacheInvalidation(this.runtimeContext);
     bindWindowFlushAndAuthRetry(this.runtimeContext);
     bindTabLeadershipEvents(this.runtimeContext);

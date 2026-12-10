@@ -5,6 +5,7 @@ import {
 } from '@cindy/maker-shared/permission-mode';
 import type { PickerHarnessId } from './modelPicker';
 import { normalizeWorkingDirPrefKey } from './net/localCache';
+import { createScopedStore } from './scopedStorage';
 import type { RunnerMetaResponse, UnifiedThread } from './types';
 
 export type { SharedPermissionMode };
@@ -59,33 +60,29 @@ export function normalizeDefaultPermissionMode(raw: unknown): DefaultPermissionM
   return DEFAULT_PERMISSION_MODE;
 }
 
+const defaultPermissionModeStore = createScopedStore<
+  DefaultPermissionMode,
+  string | null | undefined
+>({
+  key: defaultPermissionModeStorageKey,
+  prefix: DEFAULT_PERMISSION_MODE_STORAGE_PREFIX,
+  accountScoped: true,
+  defaultValue: DEFAULT_PERMISSION_MODE,
+  decode: normalizeDefaultPermissionMode,
+  encode: (mode) => (mode === DEFAULT_PERMISSION_MODE ? null : mode),
+});
+
 export function loadDefaultPermissionMode(
   accountScope: string | null | undefined,
 ): DefaultPermissionMode {
-  const key = defaultPermissionModeStorageKey(accountScope);
-  if (!key || typeof localStorage === 'undefined') return DEFAULT_PERMISSION_MODE;
-  try {
-    return normalizeDefaultPermissionMode(localStorage.getItem(key));
-  } catch {
-    return DEFAULT_PERMISSION_MODE;
-  }
+  return defaultPermissionModeStore.get(accountScope);
 }
 
 export function saveDefaultPermissionMode(
   accountScope: string | null | undefined,
   mode: DefaultPermissionMode,
 ): void {
-  const key = defaultPermissionModeStorageKey(accountScope);
-  if (!key || typeof localStorage === 'undefined') return;
-  try {
-    if (mode === DEFAULT_PERMISSION_MODE) {
-      localStorage.removeItem(key);
-    } else {
-      localStorage.setItem(key, mode);
-    }
-  } catch {
-    // Ignore storage quota / privacy mode errors.
-  }
+  defaultPermissionModeStore.set(accountScope, mode);
 }
 
 /**

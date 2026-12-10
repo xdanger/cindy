@@ -12,7 +12,6 @@ import { api } from '../../api';
 import { KeyedSerialQueue } from '../../asyncPrimitives';
 import type { MessageKey } from '../../i18n';
 import {
-  isModelNameCacheStorageEvent,
   resolveCachedModelDisplay,
   subscribeModelNameCache,
 } from '../../modelNameCache';
@@ -285,18 +284,7 @@ export function useThreadModelSwitchQueue({
   const [modelNameCacheVersion, setModelNameCacheVersion] = useState(0);
   useEffect(() => {
     if (!accountScope) return;
-    const bump = () => setModelNameCacheVersion((v) => v + 1);
-    const unsubscribe = subscribeModelNameCache(accountScope, bump);
-    const onStorage = (event: StorageEvent) => {
-      if (isModelNameCacheStorageEvent(accountScope, event.key)) {
-        bump();
-      }
-    };
-    window.addEventListener('storage', onStorage);
-    return () => {
-      unsubscribe();
-      window.removeEventListener('storage', onStorage);
-    };
+    return subscribeModelNameCache(accountScope, () => setModelNameCacheVersion((v) => v + 1));
   }, [accountScope]);
   useRecordRunnerModelNames(accountScope, activeThread.executorId, threadRunnerMeta);
 

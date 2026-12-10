@@ -12,6 +12,14 @@
  * tabs modifying different threads never overwrite each other.
  */
 
+import {
+  createScopedStore,
+  extractCacheScope,
+  getDefaultLocalStorage,
+  listStorageKeys,
+  matchesEncodedScopeKey,
+} from './scopedStorage';
+
 export const THREAD_CHAT_TAB_ID = 'chat' as const;
 
 export const THREAD_FEATURE_TAB_KINDS = [
@@ -324,128 +332,108 @@ export function closeThreadFeatureTab(
   };
 }
 
-function listAccountStorageKeys(accountScope: string): string[] {
-  if (!accountScope || typeof localStorage === 'undefined') return [];
+const threadTabsStore = createScopedStore<
+  ThreadTabsState | null,
+  { accountScope: string; threadId: string }
+>({
+  key: ({ accountScope, threadId }) =>
+    accountScope && threadId ? threadTabsStorageKey(accountScope, threadId) : null,
+  prefix: STORAGE_PREFIX,
+  scopeOf: ({ accountScope }) => extractCacheScope(accountScope),
+  keyMatchesScope: (storageKey, scope) => matchesEncodedScopeKey(STORAGE_PREFIX, storageKey, scope, true),
+  accountScoped: true,
+  defaultValue: null,
+  decode: (raw) => normalizeThreadTabsState(JSON.parse(raw)),
+  encode: (value) => (value && value.tabs.length > 0 ? JSON.stringify(value) : null),
+});
+
+function listAccountStorageKeys(accountScope: string, storage: Storage | null): string[] {
+  if (!accountScope) return [];
   const prefix = threadTabsAccountPrefix(accountScope);
-  const keys: string[] = [];
-  for (let i = 0; i < localStorage.length; i += 1) {
-    const k = localStorage.key(i);
-    if (k && k.startsWith(prefix)) keys.push(k);
-  }
-  return keys;
+  return listStorageKeys(storage, (key) => key.startsWith(prefix));
 }
 
 export function loadThreadTabsEntry(
   accountScope: string,
   threadId: string,
 ): ThreadTabsState | null {
-  if (!accountScope || !threadId || typeof localStorage === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(threadTabsStorageKey(accountScope, threadId));
-    if (!raw) return null;
-    return normalizeThreadTabsState(JSON.parse(raw));
-  } catch {
-    return null;
-  }
+  return threadTabsStore.get({ accountScope, threadId });
 }
 
 export function loadThreadTabsMap(accountScope: string): ThreadTabsMap {
-  if (!accountScope || typeof localStorage === 'undefined') return {};
-  try {
-    const out: Record<string, ThreadTabsState> = {};
-    for (const key of listAccountStorageKeys(accountScope)) {
-      const threadId = parseThreadIdFromStorageKey(accountScope, key);
-      if (!threadId) continue;
-      const raw = localStorage.getItem(key);
-      if (!raw) continue;
-      try {
-        const normalized = normalizeThreadTabsState(JSON.parse(raw));
-        if (normalized) out[threadId] = normalized;
-      } catch {
-        // Ignore corrupted individual entry
-      }
-    }
-    return out;
-  } catch {
-    return {};
+  const storage = getDefaultLocalStorage();
+  if (!accountScope || !storage) return {};
+  const out: Record<string, ThreadTabsState> = {};
+  for (const key of listAccountStorageKeys(accountScope, storage)) {
+    const threadId = parseThreadIdFromStorageKey(accountScope, key);
+    if (!threadId) continue;
+    const normalized = threadTabsStore.get({ accountScope, threadId }, { storage });
+    if (normalized) out[threadId] = normalized;
   }
+  return out;
 }
 
-function pruneAccountStorage(accountScope: string, protectedKey: string): void {
-  const keys = listAccountStorageKeys(accountScope);
+function pruneAccountStorage(accountScope: string, protectedKey: string, storage: Storage): void {
+  const keys = listAccountStorageKeys(accountScope, storage);
   if (keys.length <= MAX_PERSISTED_THREADS) return;
-  const ranked: Array<{ key: string; updatedAt: number }> = [];
+  const ranked: Array<{ key: string; threadId: string; updatedAt: number }> = [];
   for (const key of keys) {
     if (key === protectedKey) continue;
-    let updatedAt = 0;
-    try {
-      const raw = localStorage.getItem(key);
-      if (raw) {
-        const parsed = normalizeThreadTabsState(JSON.parse(raw));
-        updatedAt = parsed?.updatedAt ?? 0;
-      }
-    } catch {
-      updatedAt = 0;
-    }
-    ranked.push({ key, updatedAt });
+    const threadId = parseThreadIdFromStorageKey(accountScope, key);
+    if (!threadId) continue;
+    const parsed = threadTabsStore.get({ accountScope, threadId }, { storage });
+    ranked.push({ key, threadId, updatedAt: parsed?.updatedAt ?? 0 });
   }
   ranked.sort((a, b) => a.updatedAt - b.updatedAt);
   const excess = keys.length - MAX_PERSISTED_THREADS;
   for (let i = 0; i < excess && i < ranked.length; i += 1) {
-    try {
-      localStorage.removeItem(ranked[i]!.key);
-    } catch {
-      // Ignore removal errors
-    }
+    threadTabsStore.remove({ accountScope, threadId: ranked[i]!.threadId }, { storage });
   }
 }
 
-/**
- * Persists a single thread's tab state to its dedicated per-thread `localStorage` key
- * without reading or rewriting any other thread's key, so concurrent browser windows
- * updating different threads can never clobber each other.
- * Returns `true` when storage succeeded, `false` on quota/storage errors.
- */
 export function persistThreadTabsEntry(
   accountScope: string,
   threadId: string,
   nextState: ThreadTabsState | undefined,
 ): boolean {
-  if (!accountScope || !threadId || typeof localStorage === 'undefined') return false;
-  const key = threadTabsStorageKey(accountScope, threadId);
-  try {
-    if (!nextState || nextState.tabs.length === 0) {
-      localStorage.removeItem(key);
+  const storage = getDefaultLocalStorage();
+  if (!accountScope || !threadId || !storage) return false;
+  if (!nextState || nextState.tabs.length === 0) {
+    try {
+      storage.removeItem(threadTabsStorageKey(accountScope, threadId));
+      threadTabsStore.remove({ accountScope, threadId }, { storage });
       return true;
+    } catch {
+      return false;
     }
-    localStorage.setItem(key, JSON.stringify(nextState));
-    pruneAccountStorage(accountScope, key);
-    return true;
-  } catch {
-    // Ignore storage quota or private-mode errors
-    return false;
   }
+  const key = threadTabsStorageKey(accountScope, threadId);
+  const current = threadTabsStore.get({ accountScope, threadId }, { storage });
+  if (current && JSON.stringify(current) === JSON.stringify(nextState)) return true;
+  if (!threadTabsStore.set({ accountScope, threadId }, nextState, { storage })) return false;
+  pruneAccountStorage(accountScope, key, storage);
+  return true;
 }
 
 export function saveThreadTabsMap(accountScope: string, map: ThreadTabsMap): boolean {
-  if (!accountScope || typeof localStorage === 'undefined') return false;
-  try {
-    const entries = Object.entries(map).filter(([, state]) => state.tabs.length > 0);
-    entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
-    const bounded = entries.slice(0, MAX_PERSISTED_THREADS);
-    const nextKeys = new Set<string>();
-    for (const [threadId, state] of bounded) {
-      const key = threadTabsStorageKey(accountScope, threadId);
-      nextKeys.add(key);
-      localStorage.setItem(key, JSON.stringify(state));
-    }
-    for (const existingKey of listAccountStorageKeys(accountScope)) {
-      if (!nextKeys.has(existingKey)) {
-        localStorage.removeItem(existingKey);
-      }
-    }
-    return true;
-  } catch {
-    return false;
+  const storage = getDefaultLocalStorage();
+  if (!accountScope || !storage) return false;
+  const entries = Object.entries(map)
+    .filter(([, state]) => state.tabs.length > 0)
+    .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+    .slice(0, MAX_PERSISTED_THREADS);
+  const nextKeys = new Set<string>();
+  for (const [threadId, state] of entries) {
+    nextKeys.add(threadTabsStorageKey(accountScope, threadId));
+    const current = threadTabsStore.get({ accountScope, threadId }, { storage });
+    if (current && JSON.stringify(current) === JSON.stringify(state)) continue;
+    if (!threadTabsStore.set({ accountScope, threadId }, state, { storage })) return false;
   }
+  for (const existingKey of listAccountStorageKeys(accountScope, storage)) {
+    if (!nextKeys.has(existingKey)) {
+      const threadId = parseThreadIdFromStorageKey(accountScope, existingKey);
+      if (threadId) threadTabsStore.remove({ accountScope, threadId }, { storage });
+    }
+  }
+  return true;
 }
