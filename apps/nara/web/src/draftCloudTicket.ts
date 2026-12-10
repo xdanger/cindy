@@ -82,7 +82,7 @@ export function defaultBuildWsUrl(
   ticketId: string,
   clientId: string,
 ): string {
-  const query = `region=${encodeURIComponent(region)}&ws_ticket=${encodeURIComponent(ticketId)}&clientId=${encodeURIComponent(clientId)}`;
+  const query = `region=${encodeURIComponent(region)}&ws_ticket=${encodeURIComponent(ticketId)}&clientId=${encodeURIComponent(clientId)}&snapshotV=2`;
   if (typeof window === 'undefined' || !window.location?.host) {
     return `wss://runcindy.com/proxy/drafts/ws?${query}`;
   }

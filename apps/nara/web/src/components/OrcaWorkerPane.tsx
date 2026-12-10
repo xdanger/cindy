@@ -146,6 +146,9 @@ export function OrcaWorkerPane({
   threadById,
   runners,
   controllerOnline,
+  legacyTransportConfirmed = false,
+  dismissedAgentNetDevices,
+  onDismissAgentNetPrompt,
   isMobile,
   covered,
   sendMode,
@@ -170,6 +173,9 @@ export function OrcaWorkerPane({
   threadById: ReadonlyMap<string, UnifiedThread>;
   runners: readonly RunnerDevice[];
   controllerOnline: boolean;
+  legacyTransportConfirmed?: boolean;
+  dismissedAgentNetDevices?: ReadonlySet<string>;
+  onDismissAgentNetPrompt?: (deviceId: string) => void;
   isMobile: boolean;
   covered: boolean;
   sendMode: ComposerSendMode;
@@ -326,6 +332,9 @@ export function OrcaWorkerPane({
           }
           executorDevice={runners.find((r) => r.deviceId === workerThread.executorId) ?? null}
           knownDevices={runners}
+          legacyTransportConfirmed={legacyTransportConfirmed}
+          agentNetPromptDismissed={dismissedAgentNetDevices?.has(workerThread.executorId) ?? false}
+          onDismissAgentNetPrompt={onDismissAgentNetPrompt}
           onOpenDeviceStatus={onOpenDeviceStatus}
           onSelectTab={() => undefined}
           onCloseTab={() => undefined}

@@ -8,6 +8,7 @@ import {
   type NewThreadDraft,
   type NewThreadDraftAttachment,
 } from './newThreadDraftStore';
+import { createFakeDoNamespace } from '../../worker/draftSyncTestHarness';
 import {
   createDiagnosticsIngestLimiter,
   handleProxyRequest,
@@ -261,7 +262,9 @@ describe('NewThreadDraftStore', () => {
   //                        then clears on send; Browser A pulls tombstone and clears its local draft.
   // Tier: unit (real handleProxyRequest + in-memory DraftsR2Bucket).
   it('syncs prompt, settings, attachment binaries, and send-clear tombstones across distinct browsers via Worker R2', async () => {
+    let now = 1_765_000_000_000;
     const { bucket, store } = createMemoryR2Bucket();
+    const doEnv = createFakeDoNamespace(bucket, { now: () => now });
     const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
     const upstream = vi.fn(async () =>
       new Response(JSON.stringify({ passportId: 'u1' }), { status: 200 }),
@@ -270,14 +273,16 @@ describe('NewThreadDraftStore', () => {
       const url = typeof input === 'string' ? `https://runcindy.com${input}` : String(input);
       const headers = new Headers(init?.headers);
       headers.set('origin', 'https://runcindy.com');
-      return handleProxyRequest(
+      const res = await handleProxyRequest(
         new Request(url, { ...init, headers }),
-        { DRAFTS_BUCKET: bucket },
+        { DRAFTS_BUCKET: bucket, DRAFT_SYNC_HUB: doEnv.namespace },
         upstream as typeof fetch,
         undefined,
         undefined,
         limiter,
       );
+      await doEnv.drainAll();
+      return res;
     };
     const authProvider = async () => ({
       token: 'tok-u1',
@@ -285,7 +290,6 @@ describe('NewThreadDraftStore', () => {
       accountScope: 'global:u1',
     });
 
-    let now = 1_765_000_000_000;
     const browserA = new NewThreadDraftStore({
       tabId: 'chrome-a',
       channelName: 'chrome_only_channel',
@@ -383,7 +387,8 @@ describe('NewThreadDraftStore', () => {
   // Minimal failing input: calling clearScope('global:u1') after syncing to R2 while global:u2 also has a local draft.
   // Tier: unit.
   it('clears local drafts on sign-out without affecting other accounts or deleting the cloud draft', async () => {
-    const { bucket, store } = createMemoryR2Bucket();
+    const { bucket } = createMemoryR2Bucket();
+    const doEnv = createFakeDoNamespace(bucket);
     const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
     const upstream = vi.fn(async () =>
       new Response(JSON.stringify({ passportId: 'u1' }), { status: 200 }),
@@ -394,7 +399,7 @@ describe('NewThreadDraftStore', () => {
       headers.set('origin', 'https://runcindy.com');
       return handleProxyRequest(
         new Request(url, { ...init, headers }),
-        { DRAFTS_BUCKET: bucket },
+        { DRAFTS_BUCKET: bucket, DRAFT_SYNC_HUB: doEnv.namespace },
         upstream as typeof fetch,
         undefined,
         undefined,
@@ -412,14 +417,20 @@ describe('NewThreadDraftStore', () => {
 
     s.updateDraft('global:u1', { prompt: 'Private draft' }, { immediatePersist: true });
     s.updateDraft('global:u2', { prompt: 'Other user draft' }, { immediatePersist: true, skipCloudPush: true });
+    const readCloudPrompt = async () => {
+      const res = await workerFetch('/proxy/drafts/new-thread?region=global', {
+        headers: { authorization: 'Bearer tok' },
+      });
+      const data = (await res.json()) as { draft: { prompt: string } | null };
+      return data.draft?.prompt ?? null;
+    };
     await s.flushCloudSync('global:u1');
-    expect(store.has('v1/global/u1/new-thread.json')).toBe(true);
+    expect(await readCloudPrompt()).toBe('Private draft');
 
     s.clearScope('global:u1');
     expect(s.getDraft('global:u1').prompt).toBe('');
     expect(s.getDraft('global:u2').prompt).toBe('Other user draft');
-    // Cloud draft stays intact for other browsers / next sign-in
-    expect(store.has('v1/global/u1/new-thread.json')).toBe(true);
+    expect(await readCloudPrompt()).toBe('Private draft');
   });
 
   // Basis: Agent-Net uploaded attachment refs expire after 24h and are encrypted strictly for the target Runner.
@@ -455,6 +466,7 @@ describe('NewThreadDraftStore', () => {
     expect(matchesDraftAuthScope('global:u1', 'global:u2:')).toBe(false);
 
     const { bucket } = createMemoryR2Bucket();
+    const doEnv = createFakeDoNamespace(bucket);
     const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
     const upstream = vi.fn(async () =>
       new Response(JSON.stringify({ passportId: 'p1', membership: { id: 'u1' } }), { status: 200 }),
@@ -478,14 +490,16 @@ describe('NewThreadDraftStore', () => {
       }
       const headers = new Headers(init?.headers);
       headers.set('origin', 'https://runcindy.com');
-      return handleProxyRequest(
+      const res = await handleProxyRequest(
         new Request(url, { ...init, headers }),
-        { DRAFTS_BUCKET: bucket },
+        { DRAFTS_BUCKET: bucket, DRAFT_SYNC_HUB: doEnv.namespace },
         upstream as typeof fetch,
         undefined,
         undefined,
         limiter,
       );
+      await doEnv.drainAll();
+      return res;
     };
     const authProvider = async () => ({
       token: 'tok-u1',
@@ -566,7 +580,9 @@ describe('NewThreadDraftStore', () => {
   it('advances newer clears past older conflicting saves, ignores stale tombstones, and retries after 429 backoff', async () => {
     vi.useFakeTimers();
     try {
+      let now = 1_765_200_000_000;
       const { bucket } = createMemoryR2Bucket();
+      const doEnv = createFakeDoNamespace(bucket, { now: () => now });
       const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
       const upstream = vi.fn(async () =>
         new Response(JSON.stringify({ passportId: 'p1', membership: { id: 'u1' } }), { status: 200 }),
@@ -583,14 +599,16 @@ describe('NewThreadDraftStore', () => {
         }
         const headers = new Headers(init?.headers);
         headers.set('origin', 'https://runcindy.com');
-        return handleProxyRequest(
+        const res = await handleProxyRequest(
           new Request(url, { ...init, headers }),
-          { DRAFTS_BUCKET: bucket },
+          { DRAFTS_BUCKET: bucket, DRAFT_SYNC_HUB: doEnv.namespace },
           upstream as typeof fetch,
           undefined,
           undefined,
           limiter,
         );
+        await doEnv.drainAll();
+        return res;
       };
       const authProvider = async () => ({
         token: 'tok-u1',
@@ -598,7 +616,6 @@ describe('NewThreadDraftStore', () => {
         accountScope: 'global:u1',
       });
 
-      let now = 1_765_200_000_000;
       const browserA = new NewThreadDraftStore({
         tabId: 'a',
         channelName: 'nt_greptile_a',
@@ -658,7 +675,6 @@ describe('NewThreadDraftStore', () => {
 
       // 3. R2 7-day lifecycle expiration: server object disappears and Browser B creates a fresh draft at serverRev=1;
       //    Browser A (clean at serverRev=4) must adopt the strictly newer cloud draft even though 1 < 4!
-      await bucket.delete('v1/global/u1/new-thread.json');
       now += 8 * 24 * 60 * 60 * 1000;
       browserB.updateDraft('global:u1:', { prompt: 'Fresh draft after 7d expiry' }, { immediatePersist: true });
       await browserB.flushCloudSync('global:u1:');
@@ -678,7 +694,6 @@ describe('NewThreadDraftStore', () => {
       expect(browserA.getDraft('global:u1:').serverRev).toBe(2);
 
       // Now expire R2 and have browserB write + clear a new incarnation ending at serverRev=1 (direct tombstone)
-      await bucket.delete('v1/global/u1/new-thread.json');
       now += 8 * 24 * 60 * 60 * 1000;
       browserB.clearDraft('global:u1:');
       await browserB.flushCloudSync('global:u1:');
@@ -752,6 +767,9 @@ describe('NewThreadDraftStore', () => {
     // 2. Two tabs independently produce different rev-1 edits; Tab A's server-ack must NOT mark
     //    Tab B's distinct rev-1 edit clean.
     const { bucket } = createMemoryR2Bucket();
+    const baseNow = Date.now() - 5_000;
+    let now = baseNow;
+    const doEnv = createFakeDoNamespace(bucket, { now: () => now });
     const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
     const upstream = vi.fn(async () =>
       new Response(JSON.stringify({ passportId: 'p1', membership: { id: 'u1' } }), { status: 200 }),
@@ -760,18 +778,18 @@ describe('NewThreadDraftStore', () => {
       const url = typeof input === 'string' ? `https://runcindy.com${input}` : String(input);
       const headers = new Headers(init?.headers);
       headers.set('origin', 'https://runcindy.com');
-      return handleProxyRequest(
+      const res = await handleProxyRequest(
         new Request(url, { ...init, headers }),
-        { DRAFTS_BUCKET: bucket },
+        { DRAFTS_BUCKET: bucket, DRAFT_SYNC_HUB: doEnv.namespace },
         upstream as typeof fetch,
         undefined,
         undefined,
         limiter,
       );
+      await doEnv.drainAll();
+      return res;
     };
     const authProvider = async () => ({ token: 'tok-u1', region: 'global' as const, accountScope: 'global:u1' });
-    const baseNow = Date.now() - 5_000;
-    let now = baseNow;
     const tabA = new NewThreadDraftStore({
       tabId: 'tab-a-mut',
       channelName: 'test-mut-id-collision',
@@ -965,6 +983,7 @@ describe('NewThreadDraftStore', () => {
 
     // 6. Earlier empty GET arriving after an autosave PUT + clear MUST NOT mark the pending clear clean
     const { bucket: raceBucket } = createMemoryR2Bucket();
+    const raceDoEnv = createFakeDoNamespace(raceBucket);
     const raceLimiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
     const raceUpstream = vi.fn(async () =>
       new Response(JSON.stringify({ passportId: 'p2', membership: { id: 'u2' } }), { status: 200 }),
@@ -980,12 +999,13 @@ describe('NewThreadDraftStore', () => {
       headers.set('origin', 'https://runcindy.com');
       const res = await handleProxyRequest(
         new Request(url, { ...init, headers }),
-        { DRAFTS_BUCKET: raceBucket },
+        { DRAFTS_BUCKET: raceBucket, DRAFT_SYNC_HUB: raceDoEnv.namespace },
         raceUpstream as typeof fetch,
         undefined,
         undefined,
         raceLimiter,
       );
+      await raceDoEnv.drainAll();
       if (holdGet && method === 'GET') {
         holdGet = false;
         await new Promise<void>((resolve) => {
@@ -1027,11 +1047,20 @@ describe('NewThreadDraftStore', () => {
     // Now the in-flight PUT finishes -> serialized clear MUST follow up and commit a tombstone!
     releasePut();
     await vi.waitFor(async () => {
-      const obj = await raceBucket.get('v1/global/u2/new-thread.json');
-      expect(obj).not.toBeNull();
-      const parsed = JSON.parse(await obj!.text()) as { cleared: boolean; prompt: string };
-      expect(parsed.cleared).toBe(true);
-      expect(parsed.prompt).toBe('');
+      const snapRes = await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+          headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-u2' },
+        }),
+        { DRAFTS_BUCKET: raceBucket, DRAFT_SYNC_HUB: raceDoEnv.namespace },
+        raceUpstream as typeof fetch,
+        undefined,
+        undefined,
+        raceLimiter,
+      );
+      const data = (await snapRes.json()) as { draft: { cleared: boolean; prompt: string } | null };
+      expect(data.draft).not.toBeNull();
+      expect(data.draft!.cleared).toBe(true);
+      expect(data.draft!.prompt).toBe('');
       expect(raceStore.getDraft('global:u2:').dirty).toBe(false);
     });
 

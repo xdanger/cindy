@@ -154,6 +154,15 @@ import { endsMakerTurn, settlesMakerTurn, type ModelRetryProgress } from './mode
 import type { LiveGeneration } from './liveGeneration';
 import type { OrcaWorkerModalMode } from './components/OrcaWorkerModal';
 import { orcaWorkerSlotState } from '@cindy/maker-shared/orca-team';
+import { navigateRemoteSettings } from '@cindy/maker-shared/settings-navigation';
+import {
+  buildAgentNetSettingsTarget,
+  canConfirmLegacyDeviceLink,
+  dismissAgentNetPromptDevice,
+  isAgentNetPromptStorageEvent,
+  isCompleteDirectorySnapshot,
+  readDismissedAgentNetPromptDevices,
+} from './agentNetPrompt';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { OrcaLeadMenu } from './components/OrcaLeadMenu';
 import {
@@ -846,11 +855,42 @@ export function App() {
   });
   const [runners, setRunners] = useState<RunnerDevice[]>([]);
   const [runnersFresh, setRunnersFresh] = useState(false);
+  const [runnersDirectoryComplete, setRunnersDirectoryComplete] = useState(false);
   const runnersFreshRef = useRef(false);
-  const setRunnersFreshTracked = useCallback((next: boolean) => {
+  const setRunnersFreshTracked = useCallback((next: boolean, directoryComplete?: boolean) => {
     runnersFreshRef.current = next;
     setRunnersFresh(next);
+    if (!next) {
+      setRunnersDirectoryComplete(false);
+    } else if (directoryComplete !== undefined) {
+      setRunnersDirectoryComplete(directoryComplete);
+    }
   }, []);
+  const [dismissedAgentNetDevices, setDismissedAgentNetDevices] = useState<Set<string>>(() =>
+    readDismissedAgentNetPromptDevices(authScopeKey),
+  );
+  useEffect(() => {
+    setDismissedAgentNetDevices(readDismissedAgentNetPromptDevices(authScopeKey));
+    if (!authScopeKey || typeof window === 'undefined') return;
+    const onStorage = (event: StorageEvent) => {
+      if (!isAgentNetPromptStorageEvent(event, authScopeKey)) return;
+      setDismissedAgentNetDevices(readDismissedAgentNetPromptDevices(authScopeKey));
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [authScopeKey]);
+  const handleDismissAgentNetPrompt = useCallback(
+    (deviceId: string) => {
+      setDismissedAgentNetDevices((prev) =>
+        dismissAgentNetPromptDevice(authScopeKeyRef.current, deviceId, prev),
+      );
+    },
+    [],
+  );
+  const legacyTransportConfirmed = canConfirmLegacyDeviceLink(
+    controller,
+    runnersFresh && runnersDirectoryComplete,
+  );
   const [liveOnlineDeviceIds, setLiveOnlineDeviceIds] = useState<Set<string>>(() => new Set());
   const [presenceCheck, setPresenceCheck] = useState(INITIAL_PRESENCE_CHECK);
   useEffect(() => {
@@ -2478,14 +2518,19 @@ export function App() {
                   : reconciledRunners,
               );
             }
+            const isCurrentDirectoryEvidence =
+              directoryEvidenceEpochRef.current <= syncPresenceEpoch;
             if (
               controllerStatusRef.current === 'online' &&
               (!res.interruptedBySuspend || res.directoryConfirmed === true) &&
               (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
             ) {
-              setRunnersFreshTracked(true);
+              setRunnersFreshTracked(
+                true,
+                isCurrentDirectoryEvidence ? isCompleteDirectorySnapshot(res) : undefined,
+              );
               setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
-              if (!res.runnersUnresolved && directoryEvidenceEpochRef.current <= syncPresenceEpoch) {
+              if (!res.runnersUnresolved && isCurrentDirectoryEvidence) {
                 const newerPresence = newerPresenceEvidence(
                   recentPresenceByDeviceRef.current,
                   syncPresenceEpoch,
@@ -2498,6 +2543,8 @@ export function App() {
                   ),
                 );
               }
+            } else if (isCurrentDirectoryEvidence) {
+              setRunnersDirectoryComplete(false);
             }
           } else {
             const targetSet = new Set(onlyRunnerIds!);
@@ -4521,7 +4568,7 @@ export function App() {
                 ? mergePartialRunners(prev, snap.runners!)
                 : snap.runners!,
             );
-            setRunnersFreshTracked(true);
+            setRunnersFreshTracked(true, isCompleteDirectorySnapshot(snap));
             setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
             directoryEvidenceEpochRef.current = ++presenceEpochRef.current;
             setPresenceCheck((prev) =>
@@ -4531,6 +4578,9 @@ export function App() {
                 snap.directoryConfirmed !== false && snap.directoryComplete !== false,
               ),
             );
+          } else {
+            directoryEvidenceEpochRef.current = ++presenceEpochRef.current;
+            setRunnersDirectoryComplete(false);
           }
         }
         return;
@@ -6694,15 +6744,22 @@ export function App() {
             } else if (hasReconciledRunners) {
               setRunners((prev) => mergePartialRunners(prev, reconciledRunners));
             }
+            const isCurrentDirectoryEvidence =
+              directoryEvidenceEpochRef.current <= syncPresenceEpoch;
             if (
               controllerStatusRef.current === 'online' &&
               (res.directoryConfirmed !== false || reconciledOnlineCount > 0)
             ) {
-              setRunnersFreshTracked(true);
+              setRunnersFreshTracked(
+                true,
+                isCurrentDirectoryEvidence ? isCompleteDirectorySnapshot(res) : undefined,
+              );
               setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
-              if (directoryEvidenceEpochRef.current <= syncPresenceEpoch) {
+              if (isCurrentDirectoryEvidence) {
                 setPresenceCheck((prev) => noteDirectory(prev, reconciledRunners, false));
               }
+            } else if (isCurrentDirectoryEvidence) {
+              setRunnersDirectoryComplete(false);
             }
           }
         })
@@ -7178,17 +7235,19 @@ export function App() {
               : reconciledRunners,
           );
         }
+        const isCurrentDirectoryEvidence =
+          directoryEvidenceEpochRef.current <= syncPresenceEpoch;
         if (
           controllerStatusRef.current === 'online' &&
           (!refreshed.interruptedBySuspend || refreshed.directoryConfirmed === true) &&
           (refreshed.directoryConfirmed !== false || reconciledOnlineCount > 0)
         ) {
-          setRunnersFreshTracked(true);
+          setRunnersFreshTracked(
+            true,
+            isCurrentDirectoryEvidence ? isCompleteDirectorySnapshot(refreshed) : undefined,
+          );
           setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
-          if (
-            !refreshed.runnersUnresolved &&
-            directoryEvidenceEpochRef.current <= syncPresenceEpoch
-          ) {
+          if (!refreshed.runnersUnresolved && isCurrentDirectoryEvidence) {
             const newerPresence = newerPresenceEvidence(
               recentPresenceByDeviceRef.current,
               syncPresenceEpoch,
@@ -7201,6 +7260,8 @@ export function App() {
               ),
             );
           }
+        } else if (isCurrentDirectoryEvidence) {
+          setRunnersDirectoryComplete(false);
         }
       }
       const created = refreshed.threads.find((t) => t.id === res.threadId);
@@ -7463,6 +7524,26 @@ export function App() {
       toastTimerRef.current = null;
     }, 2800);
   }, []);
+
+  const handleOpenAgentNetSettingsFromStatus = useCallback(
+    async (deviceId: string) => {
+      const scopeAtStart = authScopeKeyRef.current;
+      const target = buildAgentNetSettingsTarget(deviceId);
+      if (!target) {
+        showToast(t('settingsLink.unavailable'), 'error');
+        return;
+      }
+      try {
+        await navigateRemoteSettings(target, () => api.navigateDeviceSettings(target), () => undefined);
+        if (authScopeKeyRef.current !== scopeAtStart) return;
+        showToast(t('settingsLink.opened'), 'info');
+      } catch {
+        if (authScopeKeyRef.current !== scopeAtStart) return;
+        showToast(t('settingsLink.unavailable'), 'error');
+      }
+    },
+    [showToast, t],
+  );
 
   useEffect(() => {
     return () => {
@@ -9304,6 +9385,9 @@ export function App() {
                   executorHasSyncError={syncDiag.lastRunnerErrors.some(
                     (e) => e.executorId === activeThread.executorId,
                   )}
+                  legacyTransportConfirmed={legacyTransportConfirmed}
+                  agentNetPromptDismissed={dismissedAgentNetDevices.has(activeThread.executorId)}
+                  onDismissAgentNetPrompt={handleDismissAgentNetPrompt}
                   onOpenDeviceStatus={(tab) => navigate({ kind: 'status', tab })}
               shortcuts={{
                 newThread: displayShortcuts.newThread,
@@ -9662,6 +9746,9 @@ export function App() {
                   threadById={threadById}
                   runners={runners}
                   controllerOnline={controller?.status === 'online'}
+                  legacyTransportConfirmed={legacyTransportConfirmed}
+                  dismissedAgentNetDevices={dismissedAgentNetDevices}
+                  onDismissAgentNetPrompt={handleDismissAgentNetPrompt}
                   isMobile={isMobile}
                   covered={chatCovered || orcaModalMode !== null || orcaEndCollabLeadId !== null}
                   sendMode={sendMode}
@@ -9757,6 +9844,8 @@ export function App() {
           diag={syncDiag}
           diagnosticsStatus={diagnosticsStatus}
           canRename={true}
+          legacyTransportConfirmed={legacyTransportConfirmed}
+          onOpenAgentNetSettings={handleOpenAgentNetSettingsFromStatus}
           rejoiningDevice={rejoiningDevice}
           rejoinDeviceError={rejoinDeviceError}
           onRejoinDevice={handleRejoinDevice}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowUpRight,
   Check,
   Cloud,
   Link2,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
 import { formatLocalizedClock, useI18n } from '../i18n';
+import { canOpenAgentNetSettings, resolveAgentNetPromptMode } from '../agentNetPrompt';
 import type { StatusTab } from '../router';
 import type { AuthRegion } from '@cindy/auth-client';
 import { getActiveSyncErrorCount, type SyncDiagnosticsState } from '../syncDiagnostics';
@@ -104,9 +106,11 @@ export function StatusView({
   diag,
   diagnosticsStatus,
   canRename = true,
+  legacyTransportConfirmed = false,
   rejoiningDevice = false,
   rejoinDeviceError = null,
   onRenameRunner,
+  onOpenAgentNetSettings,
   deleteScope = null,
   onDeleteRunner,
   onRejoinDevice,
@@ -124,9 +128,11 @@ export function StatusView({
   diag: SyncDiagnosticsState;
   diagnosticsStatus?: DiagnosticsReporterStatus;
   canRename?: boolean;
+  legacyTransportConfirmed?: boolean;
   rejoiningDevice?: boolean;
   rejoinDeviceError?: string | null;
   onRenameRunner: (deviceId: string, name: string) => Promise<void>;
+  onOpenAgentNetSettings?: (deviceId: string) => Promise<void>;
   /** Account the Devices list belongs to; a delete is bound to the one shown when it was confirmed. */
   deleteScope?: { region: AuthRegion; userId: string } | null;
   onDeleteRunner: (deviceId: string, scope: { region: AuthRegion; userId: string }) => Promise<void>;
@@ -143,6 +149,27 @@ export function StatusView({
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
   const [editingGroup, setEditingGroup] = useState<'online' | 'offline' | null>(null);
   const [editingName, setEditingName] = useState('');
+  const [openingAgentNetDeviceId, setOpeningAgentNetDeviceId] = useState<string | null>(null);
+  const openAgentNetSeqRef = useRef(0);
+  const statusMountedRef = useRef(true);
+  useEffect(() => {
+    statusMountedRef.current = true;
+    return () => {
+      statusMountedRef.current = false;
+    };
+  }, []);
+  const handleOpenDeviceAgentNetSettings = async (deviceId: string) => {
+    if (!onOpenAgentNetSettings || openingAgentNetDeviceId !== null) return;
+    const seq = ++openAgentNetSeqRef.current;
+    setOpeningAgentNetDeviceId(deviceId);
+    try {
+      await onOpenAgentNetSettings(deviceId);
+    } finally {
+      if (statusMountedRef.current && openAgentNetSeqRef.current === seq) {
+        setOpeningAgentNetDeviceId(null);
+      }
+    }
+  };
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState<{
@@ -625,6 +652,11 @@ export function StatusView({
                         const stateKind = runnerStateKind(r);
                         const statusLabel = t(RUNNER_STATE_LABEL_KEY[stateKind]);
                         const routeKind = runnerRouteKind(r);
+                        const agentNetPromptMode = resolveAgentNetPromptMode(r, legacyTransportConfirmed);
+                        const allowOpenAgentNetSettings =
+                          Boolean(onOpenAgentNetSettings) &&
+                          canOpenAgentNetSettings(r, legacyTransportConfirmed);
+                        const isOpeningAgentNet = openingAgentNetDeviceId === r.deviceId;
                         const hasExplicitDirectPath = routeKind === 'direct';
                         const hasExplicitRelayPath = routeKind === 'relay';
                         const routeLabel = t(RUNNER_ROUTE_LABEL_KEY[routeKind]);
@@ -904,6 +936,49 @@ export function StatusView({
                                   ) : null}
                                 </span>
                               </div>
+                            )}
+
+                            {!isEditing && !isConfirmingDelete && agentNetPromptMode !== 'hidden' && (
+                              allowOpenAgentNetSettings ? (
+                                <button
+                                  type="button"
+                                  className="nara-device-card-upgrade"
+                                  disabled={openingAgentNetDeviceId !== null}
+                                  aria-busy={isOpeningAgentNet}
+                                  title={t('agentNetPrompt.banner')}
+                                  onClick={() => void handleOpenDeviceAgentNetSettings(r.deviceId)}
+                                >
+                                  <ShieldCheck size={12} className="nara-agent-net-shield" aria-hidden="true" />
+                                  <span>
+                                    {isOpeningAgentNet
+                                      ? t('agentNetPrompt.openingSettings')
+                                      : t('agentNetPrompt.hint')}
+                                  </span>
+                                  {isOpeningAgentNet ? (
+                                    <Loader2 size={11} className="nara-spin nara-device-upgrade-arrow" aria-hidden="true" />
+                                  ) : (
+                                    <ArrowUpRight size={11} className="nara-device-upgrade-arrow" aria-hidden="true" />
+                                  )}
+                                </button>
+                              ) : (
+                                <div
+                                  className="nara-device-card-upgrade is-static"
+                                  title={t(
+                                    agentNetPromptMode === 'update'
+                                      ? 'agentNetPrompt.updateBanner'
+                                      : 'agentNetPrompt.banner',
+                                  )}
+                                >
+                                  <ShieldCheck size={12} className="nara-agent-net-shield" aria-hidden="true" />
+                                  <span>
+                                    {t(
+                                      agentNetPromptMode === 'update'
+                                        ? 'agentNetPrompt.updateHint'
+                                        : 'agentNetPrompt.hint',
+                                    )}
+                                  </span>
+                                </div>
+                              )
                             )}
                           </article>
                         );

@@ -193,7 +193,7 @@ interface PairedClientEndpoint {
   };
 }
 
-function createLiveDoCluster(nowFn: () => number) {
+function createLiveDoCluster(nowFn: () => number, opts?: { maxSnapshotBytes?: number }) {
   const sql = new MemorySql();
   const r2Store = new Map<string, Uint8Array>();
   const serverSockets = new Set<DraftSyncWebSocket>();
@@ -351,7 +351,7 @@ function createLiveDoCluster(nowFn: () => number) {
     },
   };
 
-  const hub = new DraftSyncHub(doState, { DRAFTS_BUCKET: bucket }, { now: nowFn });
+  const hub = new DraftSyncHub(doState, { DRAFTS_BUCKET: bucket }, { now: nowFn, ...opts });
   const namespace: DraftSyncHubNamespace = {
     idFromName: (name) => name,
     get: () => ({ fetch: (req) => hub.fetch(req) }),
@@ -1719,6 +1719,309 @@ describe('DraftCloudSocket live two-browser sync over DraftSyncHub DO + R2 blobs
       expect(sock.isConnected(scope)).toBe(true);
     } finally {
       randomSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('replays a persisted offline thread clear when the thread arrives via a split snapshot overflow frame', async () => {
+    let serverNow = Date.UTC(2026, 11, 2, 10, 0, 0);
+    const cluster = createLiveDoCluster(() => serverNow, { maxSnapshotBytes: 720 });
+    const scope = 'cn:u1:';
+    const threadScope = 'cn:u1';
+    const authProvider = async () => ({ token: 'tok-u1', region: 'cn' as const, accountScope: scope });
+    const seedTrans = cluster.createBrowserTransport();
+
+    for (let i = 0; i < 3; i += 1) {
+      serverNow += 100;
+      const res = await seedTrans.fetchFn('/proxy/drafts/threads?region=cn&clientId=seed-browser', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer tok-u1' },
+        body: JSON.stringify({
+          threadId: `t-split-${i}`,
+          text: `remote-text-${i}-${'m'.repeat(160)}`,
+          attachments: [],
+          stashedDrafts: [],
+          rev: 1,
+          baseServerSeq: 0,
+          updatedAt: serverNow,
+        }),
+      });
+      expect(res.status).toBe(200);
+    }
+
+    serverNow += 1_000;
+    const offlineTd = new ThreadDraftSyncStore({
+      tabId: 'tab-offline',
+      channelName: 'td-split-offline',
+      persistDebounceMs: 0,
+      now: () => serverNow,
+    });
+    offlineTd.updateDraft(threadScope, 't-split-0', { text: '' });
+    offlineTd.dispose();
+
+    const reloadedTrans = cluster.createBrowserTransport();
+    const reloadedNt = new NewThreadDraftStore({
+      tabId: 'tab-reloaded',
+      channelName: 'nt-split-reloaded',
+      fetchFn: reloadedTrans.fetchFn,
+      authProvider,
+      now: () => serverNow,
+      disableIndexedDb: true,
+    });
+    const reloadedTd = new ThreadDraftSyncStore({
+      tabId: 'tab-reloaded',
+      channelName: 'td-split-reloaded',
+      persistDebounceMs: 5,
+      now: () => serverNow,
+    });
+    const observedOverflowThreadIds: string[] = [];
+    let observedSnapshotTruncated = false;
+    const observingWsFactory: typeof reloadedTrans.webSocketFactory = (wsUrl) => {
+      const inner = reloadedTrans.webSocketFactory(wsUrl);
+      const proxy: DraftCloudWebSocketLike = {
+        get readyState() {
+          return inner.readyState;
+        },
+        get onopen() {
+          return inner.onopen;
+        },
+        set onopen(fn) {
+          inner.onopen = fn;
+        },
+        get onclose() {
+          return inner.onclose;
+        },
+        set onclose(fn) {
+          inner.onclose = fn;
+        },
+        get onerror() {
+          return inner.onerror;
+        },
+        set onerror(fn) {
+          inner.onerror = fn;
+        },
+        get onmessage() {
+          return inner.onmessage;
+        },
+        set onmessage(fn) {
+          inner.onmessage = (ev) => {
+            if (typeof ev.data === 'string' && ev.data.startsWith('{')) {
+              const frame = JSON.parse(ev.data) as {
+                type?: string;
+                senderClientId?: string;
+                threadId?: string;
+                snapshotTruncated?: boolean;
+              };
+              if (frame.type === 'thread-updated' && frame.senderClientId === 'snapshot:sync' && frame.threadId) {
+                observedOverflowThreadIds.push(frame.threadId);
+              }
+              if (frame.type === 'snapshot' && frame.snapshotTruncated === true) {
+                observedSnapshotTruncated = true;
+              }
+            }
+            fn?.(ev);
+          };
+        },
+        send(data) {
+          inner.send(data);
+        },
+        close(code, reason) {
+          inner.close(code, reason);
+        },
+      };
+      return proxy;
+    };
+    const reloadedSock = new DraftCloudSocket({
+      clientId: 'client-reloaded',
+      newThreadStore: reloadedNt,
+      threadStore: reloadedTd,
+      authProvider,
+      fetchFn: reloadedTrans.fetchFn,
+      webSocketFactory: observingWsFactory,
+      threadSendDebounceMs: 5,
+      now: () => serverNow,
+    });
+    disposables.push(reloadedSock, reloadedNt, reloadedTd, cluster);
+
+    reloadedSock.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+    await vi.waitFor(async () => {
+      const snapRes = await seedTrans.fetchFn('/proxy/drafts/snapshot?region=cn', {
+        headers: { authorization: 'Bearer tok-u1' },
+      });
+      const snap = (await snapRes.json()) as { threads: Record<string, { text: string }> };
+      expect(snap.threads['t-split-0']?.text).toBe('');
+      expect(snap.threads['t-split-2']?.text).toContain('remote-text-2-');
+    });
+    expect(observedSnapshotTruncated).toBe(false);
+    expect(observedOverflowThreadIds).toContain('t-split-0');
+  });
+
+  it('retries truncated thread snapshot hydration honoring Retry-After without overwriting newThread or newer live threads', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.UTC(2026, 11, 2, 11, 0, 0);
+      const scope = 'cn:u1:';
+      const threadScope = 'cn:u1';
+      let snapshotCalls = 0;
+      let socket: DraftCloudWebSocketLike | null = null;
+      const fetchFn: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url === '/proxy/ws-ticket') {
+          return new Response(JSON.stringify({ ok: true, ticketId: 'abcd1234' }), { status: 200 });
+        }
+        if (url.startsWith('/proxy/drafts/snapshot')) {
+          snapshotCalls += 1;
+          if (snapshotCalls === 1) {
+            return new Response('busy', { status: 503, headers: { 'retry-after': '1' } });
+          }
+          return new Response(
+            JSON.stringify({
+              serverSeq: 5,
+              newThread: {
+                schemaVersion: 1,
+                incarnationId: 'inc-stale',
+                prompt: 'Stale prompt that must not resurrect',
+                executorId: '',
+                workingDir: '',
+                modelSelection: null,
+                attachments: [],
+                serverRev: 1,
+                updatedAt: now + 500,
+                cleared: false,
+              },
+              threads: {
+                't-huge-1': {
+                  schemaVersion: 1,
+                  threadId: 't-huge-1',
+                  text: 'Recovered oversized body',
+                  attachments: [],
+                  stashedDrafts: [],
+                  rev: 4,
+                  serverSeq: 4,
+                  updatedAt: now,
+                  fields: {
+                    text: { rev: 4, updatedAt: now, senderTabId: 'other' },
+                    attachments: { rev: 0, updatedAt: 0, senderTabId: '' },
+                    stashedDrafts: { rev: 0, updatedAt: 0, senderTabId: '' },
+                  },
+                },
+                't-huge-live': {
+                  schemaVersion: 1,
+                  threadId: 't-huge-live',
+                  text: 'Stale snapshot copy',
+                  attachments: [],
+                  stashedDrafts: [],
+                  rev: 4,
+                  serverSeq: 4,
+                  updatedAt: now + 500,
+                  fields: {
+                    text: { rev: 4, updatedAt: now + 500, senderTabId: 'other' },
+                    attachments: { rev: 0, updatedAt: 0, senderTabId: '' },
+                    stashedDrafts: { rev: 0, updatedAt: 0, senderTabId: '' },
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('not found', { status: 404 });
+      };
+      const nt = new NewThreadDraftStore({
+        tabId: 'tab-trunc',
+        channelName: 'nt-trunc',
+        fetchFn,
+        now: () => now,
+        disableIndexedDb: true,
+      });
+      const td = new ThreadDraftSyncStore({
+        tabId: 'tab-trunc',
+        channelName: 'td-trunc',
+        now: () => now,
+      });
+      const sock = new DraftCloudSocket({
+        clientId: 'client-trunc',
+        newThreadStore: nt,
+        threadStore: td,
+        authProvider: async () => ({ token: 'tok-u1', region: 'cn', accountScope: scope }),
+        fetchFn,
+        webSocketFactory: () => {
+          socket = {
+            readyState: 1,
+            onopen: null,
+            onmessage: null,
+            onclose: null,
+            onerror: null,
+            send: vi.fn(),
+            close: vi.fn(),
+          };
+          return socket;
+        },
+        now: () => now,
+      });
+      disposables.push(sock, nt, td);
+
+      sock.setSession({ scope, threadScope, region: 'cn', isLeader: true });
+      await vi.advanceTimersByTimeAsync(0);
+      socket!.onopen?.({});
+      socket!.onmessage?.({
+        data: JSON.stringify({
+          type: 'snapshot',
+          serverSeq: 5,
+          newThread: {
+            schemaVersion: 1,
+            incarnationId: 'inc-live',
+            prompt: '',
+            executorId: '',
+            workingDir: '',
+            modelSelection: null,
+            attachments: [],
+            serverRev: 2,
+            updatedAt: now,
+            cleared: true,
+          },
+          threads: {},
+          overflowThreadUpdatedAt: { 't-huge-1': now, 't-huge-live': now },
+          snapshotTruncated: true,
+          truncatedThreadIds: ['t-huge-1', 't-huge-live'],
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(snapshotCalls).toBe(1);
+
+      socket!.onmessage?.({
+        data: JSON.stringify({
+          type: 'thread-updated',
+          senderClientId: 'other-client',
+          threadId: 't-huge-live',
+          serverSeq: 6,
+          draft: {
+            schemaVersion: 1,
+            threadId: 't-huge-live',
+            text: 'Newer live update',
+            attachments: [],
+            stashedDrafts: [],
+            rev: 6,
+            serverSeq: 6,
+            updatedAt: now + 100,
+            fields: {
+              text: { rev: 6, updatedAt: now + 100, senderTabId: 'other' },
+              attachments: { rev: 0, updatedAt: 0, senderTabId: '' },
+              stashedDrafts: { rev: 0, updatedAt: 0, senderTabId: '' },
+            },
+          },
+        }),
+      });
+
+      await vi.advanceTimersByTimeAsync(999);
+      expect(snapshotCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(snapshotCalls).toBe(2);
+      expect(td.getDraft(threadScope, 't-huge-1').text).toBe('Recovered oversized body');
+      expect(td.getDraft(threadScope, 't-huge-live').text).toBe('Newer live update');
+      expect(nt.getDraft(scope).cleared).toBe(true);
+      expect(nt.getDraft(scope).prompt).toBe('');
+    } finally {
       vi.useRealTimers();
     }
   });

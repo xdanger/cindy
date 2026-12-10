@@ -7,6 +7,10 @@
  * deployments update HTML/CSS/JS with zero WebSocket / Agent-Net / WebRTC disconnects.
  */
 
+import type { ShellRuntimeModuleKey } from '../shellRuntimeExports';
+import type { CloudAuthContext, NaraRuntime } from './net/runtimeContract';
+import type { ListSlashCommandsResult } from './slashCommandTypes';
+
 export const SHELL_CONTRACT_VERSION = 1;
 
 export interface NaraUiBundleManifest {
@@ -42,19 +46,79 @@ export interface NaraUiModule {
   ): NaraUiMountHandle;
 }
 
+export type CloudAuthProvider = (opts?: {
+  forceRefresh?: boolean;
+}) => Promise<CloudAuthContext | null>;
+
+export interface DraftCloudSocketSingleton {
+  setAuthProvider(provider: CloudAuthProvider): void;
+  start(): void;
+  disconnect(): void;
+  setSession(
+    session: {
+      scope: string;
+      threadScope?: string;
+      region: 'cn' | 'global';
+      isLeader: boolean;
+    } | null,
+  ): void;
+  isConnected(accountScope: string | null | undefined): boolean;
+}
+
+export interface NewThreadDraftStoreSingleton {
+  setAuthProvider(provider: CloudAuthProvider): void;
+  pullFromCloud(accountScope: string): Promise<unknown>;
+  flushCloudSync(accountScope: string): Promise<unknown>;
+}
+
+export interface ThreadDraftSyncSingleton {
+  clearScope(scope: string): void;
+}
+
+export interface DiagnosticsReporterSingleton {
+  setAuthProvider(provider: CloudAuthProvider): void;
+  installGlobalListeners(): void;
+}
+
+export interface SentMediaPreviewCacheSingleton {
+  lookup(url: string, sha256?: string): { url: string; mimeType: string; size: number } | null;
+  clear(): void;
+}
+
+export interface RemoteMediaCacheSingleton {
+  get(key: string): { url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number } | null;
+  acquire(key: string): {
+    entry: { url: string; mimeType: string; size: number; revoke?: () => void; expiresAt?: number };
+    release: () => void;
+  } | null;
+  delete(key: string): void;
+  clear(): void;
+}
+
+export interface RichAnswerStoreSingleton {
+  memory: object;
+  submissions: object;
+  calls: object;
+  callReceipts: object;
+}
+
+export interface SlashCommandCacheSingleton {
+  cache: Map<string, ListSlashCommandsResult>;
+  generation: number;
+}
+
 export interface NaraShellSingletons {
-  browserRuntime?: unknown;
-  draftCloudSocket?: unknown;
-  newThreadDraftStore?: unknown;
-  threadDraftSync?: unknown;
-  diagnosticsReporter?: unknown;
-  sentMediaPreviewCache?: unknown;
-  remoteMediaCache?: unknown;
-  remoteVideoCache?: unknown;
-  richAnswerStore?: unknown;
-  slashCommandCache?: unknown;
-  /** In-flight `/version.json` lookup shared by chunk-failure recovery (`moduleLoadRecovery.ts`). */
-  versionManifestLookup?: unknown;
+  browserRuntime?: NaraRuntime;
+  draftCloudSocket?: DraftCloudSocketSingleton;
+  newThreadDraftStore?: NewThreadDraftStoreSingleton;
+  threadDraftSync?: ThreadDraftSyncSingleton;
+  diagnosticsReporter?: DiagnosticsReporterSingleton;
+  sentMediaPreviewCache?: SentMediaPreviewCacheSingleton;
+  remoteMediaCache?: RemoteMediaCacheSingleton;
+  remoteVideoCache?: RemoteMediaCacheSingleton;
+  richAnswerStore?: RichAnswerStoreSingleton;
+  slashCommandCache?: SlashCommandCacheSingleton;
+  versionManifestLookup?: Promise<unknown> | null;
 }
 
 export interface ObservedVersionBus {
@@ -72,7 +136,7 @@ export interface NaraShellHost {
   currentUiHash: string | null;
   uiMounted: boolean;
   singletons: NaraShellSingletons;
-  modules?: Record<string, Record<string, unknown>>;
+  modules?: Partial<Record<ShellRuntimeModuleKey, Record<string, unknown>>>;
   observedVersionBus: ObservedVersionBus;
   pendingHandover: UiHandoverSnapshot | null;
   unattendedSwapPending: boolean;
@@ -135,10 +199,10 @@ export function getObservedVersionBus(
  * Resolves a persistent runtime singleton from the active Thin Shell when running inside
  * Nara's dual-bundle shell, or creates a fresh instance directly in tests / standalone mode.
  */
-export function getOrCreateShellSingleton<K extends keyof NaraShellSingletons, T>(
-  key: K,
-  factory: () => T,
-): T {
+export function getOrCreateShellSingleton<
+  K extends keyof NaraShellSingletons,
+  T extends NonNullable<NaraShellSingletons[K]>,
+>(key: K, factory: () => T): T {
   const host = getNaraShellHost();
   if (!host) {
     return factory();

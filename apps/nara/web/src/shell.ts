@@ -5,7 +5,18 @@
  * `draftCloudSocket`, media caches, draft stores, diagnostics) so UI-only updates can
  * hot-swap `ui-entry.tsx` + CSS without dropping Agent-Net / WebSocket / WebRTC sessions.
  */
-import type { SHELL_RUNTIME_MODULE_EXPORTS } from '../shellRuntimeExports';
+import type {
+  SHELL_RUNTIME_MODULE_EXPORTS,
+  ShellRuntimeModuleKey,
+} from '../shellRuntimeExports';
+import type * as BrowserMediaModule from './net/browserMedia';
+import type * as BrowserRuntimeModule from './net/browserRuntime';
+import type * as DiagnosticsReporterModule from './diagnosticsReporter';
+import type * as DraftCloudSocketModule from './draftCloudSocket';
+import type * as DraftSyncModule from './draftSync';
+import type * as ModelNameCacheModule from './modelNameCache';
+import type * as NewThreadDraftStoreModule from './newThreadDraftStore';
+import type * as RichAnswerStoreModule from './richAnswerStore';
 import {
   createNaraShellHost,
   getNaraBootConfig,
@@ -110,11 +121,23 @@ shell.host.singletons.diagnosticsReporter = diagnosticsReporter;
 shell.host.singletons.sentMediaPreviewCache = sentMediaPreviewCache;
 shell.host.singletons.remoteMediaCache = remoteMediaCache;
 shell.host.singletons.remoteVideoCache = remoteVideoCache;
+interface ShellRuntimeModuleMap {
+  'net/browserRuntime': typeof BrowserRuntimeModule;
+  'net/browserMedia': typeof BrowserMediaModule;
+  draftCloudSocket: typeof DraftCloudSocketModule;
+  newThreadDraftStore: typeof NewThreadDraftStoreModule;
+  draftSync: typeof DraftSyncModule;
+  diagnosticsReporter: typeof DiagnosticsReporterModule;
+  richAnswerStore: typeof RichAnswerStoreModule;
+  modelNameCache: typeof ModelNameCacheModule;
+}
+
 type ShellRuntimeModuleContract = {
-  [K in keyof typeof SHELL_RUNTIME_MODULE_EXPORTS]: Record<
-    (typeof SHELL_RUNTIME_MODULE_EXPORTS)[K][number],
-    unknown
-  >;
+  [K in ShellRuntimeModuleKey]: {
+    [E in (typeof SHELL_RUNTIME_MODULE_EXPORTS)[K][number]]: E extends keyof ShellRuntimeModuleMap[K]
+      ? ShellRuntimeModuleMap[K][E]
+      : never;
+  };
 };
 
 // Expose the exact runtime module contract consumed by hot-swapped UI bundles so the
@@ -193,10 +216,10 @@ installVersionHeaderObserver();
 const moduleRecovery = installModuleLoadRecovery({ shellHost: shell.host });
 
 // 4. Wire diagnostics & cross-browser draft auth + global listeners once in the persistent Shell.
-diagnosticsReporter.setAuthProvider((opts) => api.getDiagnosticsAuthContext(opts));
+diagnosticsReporter.setAuthProvider((opts) => api.getCloudAuthContext(opts));
 diagnosticsReporter.installGlobalListeners();
-newThreadDraftStore.setAuthProvider((opts) => api.getDiagnosticsAuthContext(opts));
-draftCloudSocket.setAuthProvider((opts) => api.getDiagnosticsAuthContext(opts));
+newThreadDraftStore.setAuthProvider((opts) => api.getCloudAuthContext(opts));
+draftCloudSocket.setAuthProvider((opts) => api.getCloudAuthContext(opts));
 draftCloudSocket.start();
 
 // 5. Start the runtime now instead of after React mounts, so IndexedDB hydration, tab leader
