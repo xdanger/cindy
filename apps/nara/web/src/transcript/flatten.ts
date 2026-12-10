@@ -1,0 +1,688 @@
+import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
+import {
+  answeredAsyncQuestionRequestId,
+  classifyAskUserCard,
+  normalizeAskQuestionResponder,
+  normalizeAskQuestions,
+  normalizeAskSkippedKeys,
+  placeAnsweredAsyncQuestionsAtReplies,
+  type AsyncQuestionPlacementRole,
+} from '@cindy/maker-shared/interaction';
+import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
+import { messageContentToPreview } from '@cindy/maker-shared/message-normalize';
+import { readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
+import { parseHistoryWorkMessage } from '../historyView';
+import { parseMessageTimestamp } from '../messageOrder';
+import {
+  pluginNameKey,
+  readPluginCall,
+  readPluginInfo,
+  readPluginInfoRequest,
+  type PluginCallInput,
+  type PluginNames,
+} from '../pluginCalls';
+import { asRecord } from '../record';
+import { parseRouteDivider, readFallbackDispatchRoute, type FallbackDispatchRoute } from '../routeDivider';
+import { extractMessageAutomationOrigin } from '../schedules';
+import { parseTaskMoveDivider } from '../taskMove';
+import type { MessageAutomationOriginInfo, RawMessage } from '../types';
+import { describeToolCall } from './activitySummary';
+import {
+  basenameOf,
+  extractToolOutputText,
+  formatJsonOrText,
+  parseContent,
+  readPositiveNumber,
+  readString,
+  readStringRecord,
+} from './contentParsing';
+import {
+  extractInlineBase64Image,
+  parseTranscriptUserFiles,
+  parseTranscriptUserImages,
+} from './media';
+import type {
+  ActivityStep,
+  FlatEvent,
+  LiveStreamingTool,
+  TranscriptPlanReviewStatus,
+  TranscriptUserFile,
+  TranscriptUserImage,
+} from './types';
+
+interface UserOriginFields {
+  automationOrigin?: MessageAutomationOriginInfo;
+  sender?: MessageSender;
+  fallbackRoute?: FallbackDispatchRoute;
+}
+
+function readSlashCommandRanges(raw: unknown): Array<{ start: number; end: number }> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return (raw as unknown[])
+    .map((entry) => asRecord(entry))
+    .filter(
+      (entry): entry is { start: number; end: number } =>
+        entry !== null &&
+        typeof entry.start === 'number' &&
+        typeof entry.end === 'number' &&
+        Number.isInteger(entry.start) &&
+        Number.isInteger(entry.end),
+    );
+}
+
+function readThinkingTiming(obj: Record<string, unknown> | null): {
+  finishedAtMs?: number;
+  durationMs?: number;
+} {
+  const finishedAtMs = parseMessageTimestamp(obj?.finishedAt) ?? undefined;
+  const durationMs = readPositiveNumber(obj?.durationMs);
+  return {
+    ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  };
+}
+
+function flattenUserArray(
+  key: string,
+  items: readonly unknown[],
+  originField: UserOriginFields,
+): FlatEvent[] {
+  const recognized: string[] = [];
+  const unrecognized: string[] = [];
+  const images: TranscriptUserImage[] = [];
+  const files: TranscriptUserFile[] = [];
+  for (const item of items) {
+    if (typeof item === 'string') {
+      if (item.trim()) recognized.push(item);
+      continue;
+    }
+    const obj = asRecord(item);
+    if (obj?.type === 'image') {
+      const url = readString(obj.url) ?? readString(obj.path);
+      if (url) {
+        const mimeType = readString(obj.mimeType);
+        images.push({
+          url,
+          name: readString(obj.originalName) ?? readString(obj.name) ?? basenameOf(url),
+          ...(mimeType ? { mimeType } : {}),
+        });
+        continue;
+      }
+      const inlineImg = extractInlineBase64Image(obj, images.length);
+      if (inlineImg) {
+        images.push(inlineImg);
+        continue;
+      }
+    }
+    if (obj?.type === 'file') {
+      const path = readString(obj.path) ?? readString(obj.url) ?? '';
+      const name = readString(obj.originalName) ?? readString(obj.name) ?? (path ? basenameOf(path) : null);
+      if (name) {
+        files.push({ name, path });
+        continue;
+      }
+    }
+    const text = readString(obj?.text) ?? readString(obj?.content);
+    if (text) {
+      recognized.push(text);
+    } else {
+      const fallback = formatJsonOrText(item);
+      if (fallback) unrecognized.push(fallback);
+    }
+  }
+  if (recognized.length === 0 && images.length === 0 && files.length === 0 && items.length > 0) {
+    const fallback = formatJsonOrText(items);
+    return fallback ? [{ kind: 'user', key, text: fallback, ...originField }] : [];
+  }
+  const text = [...recognized, ...unrecognized].join('\n\n');
+  if (!text && images.length === 0 && files.length === 0) return [];
+  return [
+    {
+      kind: 'user',
+      key,
+      text,
+      ...(images.length > 0 ? { images } : {}),
+      ...(files.length > 0 ? { files } : {}),
+      ...originField,
+    },
+  ];
+}
+
+function flattenUserObject(
+  key: string,
+  obj: Record<string, unknown>,
+  originField: UserOriginFields,
+): FlatEvent[] {
+  const images = parseTranscriptUserImages(obj.images);
+  const files = parseTranscriptUserFiles(obj.files);
+  const slashRanges = readSlashCommandRanges(obj.slashCommandRanges);
+  const rawText = typeof obj.text === 'string' ? obj.text : typeof obj.content === 'string' ? obj.content : null;
+  const projectedRawText =
+    rawText !== null && slashRanges && slashRanges.length > 0
+      ? projectSlashCommandsInText(rawText, slashRanges)
+      : rawText;
+  if (images.length > 0 || files.length > 0) {
+    return [
+      {
+        kind: 'user',
+        key,
+        text: projectedRawText?.trim() ? projectedRawText : '',
+        ...(images.length > 0 ? { images } : {}),
+        ...(files.length > 0 ? { files } : {}),
+        ...originField,
+      },
+    ];
+  }
+  const text =
+    (projectedRawText && projectedRawText.trim() ? projectedRawText.trim() : null) ??
+    readString(obj.text) ??
+    readString(obj.content) ??
+    formatJsonOrText(obj);
+  return text ? [{ kind: 'user', key, text, ...originField }] : [];
+}
+
+function flattenUserMessage(key: string, parsed: unknown, msg: RawMessage): FlatEvent[] {
+  const automationOrigin = extractMessageAutomationOrigin(msg.agentMeta);
+  const sender = readMessageSender(parsed, msg.agentMeta);
+  const fallbackRoute = readFallbackDispatchRoute(msg.agentMeta);
+  const originField: UserOriginFields = {
+    ...(automationOrigin ? { automationOrigin } : {}),
+    ...(sender ? { sender } : {}),
+    ...(fallbackRoute ? { fallbackRoute } : {}),
+  };
+  if (typeof parsed === 'string') {
+    return parsed.trim() ? [{ kind: 'user', key, text: parsed, ...originField }] : [];
+  }
+  if (Array.isArray(parsed)) {
+    return flattenUserArray(key, parsed, originField);
+  }
+  const obj = asRecord(parsed);
+  if (obj) {
+    return flattenUserObject(key, obj, originField);
+  }
+  const text = formatJsonOrText(parsed);
+  return text ? [{ kind: 'user', key, text, ...originField }] : [];
+}
+
+function flattenThinkingMessage(key: string, parsed: unknown, clientId?: string): FlatEvent[] {
+  const obj = asRecord(parsed);
+  const text =
+    typeof parsed === 'string'
+      ? parsed.trim()
+      : obj
+        ? (readString(obj.thinking) ?? readString(obj.text) ?? '')
+        : (formatJsonOrText(parsed) ?? '');
+  if (!text) return [];
+  return [
+    {
+      kind: 'thinking',
+      key,
+      ...(clientId ? { sourceKey: clientId } : {}),
+      text,
+      ...readThinkingTiming(obj),
+    },
+  ];
+}
+
+function flattenToolUseMessage(
+  key: string,
+  parsed: unknown,
+  msgToolUseId: string | undefined,
+  clientId?: string,
+): FlatEvent[] {
+  const obj = asRecord(parsed);
+  const toolUseId = msgToolUseId ?? readString(obj?.toolUseId) ?? readString(obj?.id) ?? undefined;
+  const toolName =
+    readString(obj?.toolName) ??
+    readString(obj?.name) ??
+    (typeof parsed === 'string' ? parsed.trim() : null) ??
+    'Tool';
+  const acpKind = readString(obj?.acpKind) ?? undefined;
+  const mcpToolName = readString(obj?.mcpToolName) ?? undefined;
+  const input = obj ? (obj.input ?? obj.arguments ?? obj.args ?? null) : null;
+  return [
+    {
+      kind: 'tool_use',
+      key,
+      step: {
+        ...describeToolCall({ id: key, toolName, input, acpKind, toolUseId, mcpToolName }),
+        ...(clientId ? { sourceKey: clientId } : {}),
+      },
+      rawToolName: toolName,
+      rawInput: input,
+      ...(mcpToolName ? { mcpToolName } : {}),
+    },
+  ];
+}
+
+function flattenToolResultMessage(
+  key: string,
+  parsed: unknown,
+  msgToolUseId: string | undefined,
+  rawContent: unknown,
+): FlatEvent[] {
+  const obj = asRecord(parsed);
+  const toolUseId = msgToolUseId ?? readString(obj?.toolUseId) ?? readString(obj?.tool_use_id) ?? undefined;
+  const { text, isError } = extractToolOutputText(parsed);
+  return [
+    {
+      kind: 'tool_result',
+      key,
+      toolUseId,
+      outputText: text,
+      isError,
+      rawResult: parsed,
+      resultPreview: messageContentToPreview(rawContent),
+    },
+  ];
+}
+
+function shouldSuppressPendingInteraction(
+  rawStatus: string | null,
+  requestId: string | undefined,
+  pendingInteractionIds?: ReadonlySet<string>,
+): boolean {
+  return (
+    rawStatus === 'pending' &&
+    (pendingInteractionIds === undefined || !requestId || pendingInteractionIds.has(requestId))
+  );
+}
+
+function flattenAskUserMessage(
+  key: string,
+  parsed: unknown,
+  pendingInteractionIds?: ReadonlySet<string>,
+): FlatEvent[] {
+  const obj = asRecord(parsed);
+  if (!obj) return [];
+  const requestId = readString(obj.requestId) ?? undefined;
+  const rawStatus = readString(obj.status);
+  if (shouldSuppressPendingInteraction(rawStatus, requestId, pendingInteractionIds)) {
+    return [];
+  }
+  const questions = normalizeAskQuestions(obj.questions);
+  const answers = readStringRecord(obj.answers);
+  const skippedKeys = normalizeAskSkippedKeys(obj.skippedKeys);
+  const answeredBy = normalizeAskQuestionResponder(obj.answeredBy);
+  const withdrawalReason = rawStatus === 'cancelled' ? (readString(obj.withdrawalReason) ?? undefined) : undefined;
+  const legacyQuestion = readString(obj.question) ?? undefined;
+  const legacyReply = readString(obj.reply);
+  const effectiveStatus = rawStatus === 'answered' ? 'answered' : 'expired';
+  const classification = classifyAskUserCard({
+    status: effectiveStatus,
+    questions,
+    legacyQuestion,
+    legacyReply,
+    answers,
+    skippedKeys,
+    withdrawalReason,
+    answeredBy,
+  });
+  if (classification.items.length === 0) return [];
+  const images =
+    rawStatus === 'answered' && classification.unansweredCount === 0 ? parseTranscriptUserImages(obj.images) : [];
+  return [
+    {
+      kind: 'ask_user',
+      key,
+      ...(requestId ? { requestId } : {}),
+      ...(images.length > 0 ? { images } : {}),
+      classification,
+    },
+  ];
+}
+
+function flattenPlanReviewMessage(
+  key: string,
+  parsed: unknown,
+  pendingInteractionIds?: ReadonlySet<string>,
+): FlatEvent[] {
+  const obj = asRecord(parsed);
+  if (!obj) return [];
+  const requestId = readString(obj.requestId) ?? undefined;
+  const rawStatus = readString(obj.status);
+  if (shouldSuppressPendingInteraction(rawStatus, requestId, pendingInteractionIds)) {
+    return [];
+  }
+  const status: TranscriptPlanReviewStatus =
+    rawStatus === 'approved' || rawStatus === 'revised' || rawStatus === 'cancelled'
+      ? rawStatus
+      : 'expired';
+  const plan = readString(obj.plan) ?? '';
+  const planFilePath = readString(obj.planFilePath) ?? undefined;
+  const feedback = readString(obj.feedback) ?? undefined;
+  if (!plan && !feedback) return [];
+  return [
+    {
+      kind: 'plan_review',
+      key,
+      ...(requestId ? { requestId } : {}),
+      status,
+      plan,
+      ...(planFilePath ? { planFilePath } : {}),
+      ...(feedback ? { feedback } : {}),
+    },
+  ];
+}
+
+function flattenErrorMessage(key: string, parsed: unknown): FlatEvent[] {
+  const obj = asRecord(parsed);
+  const text =
+    typeof parsed === 'string'
+      ? parsed.trim()
+      : (readString(obj?.message) ?? readString(obj?.text) ?? formatJsonOrText(parsed) ?? '');
+  return text ? [{ kind: 'error', key, text }] : [];
+}
+
+function flattenAssistantArray(key: string, items: readonly unknown[]): FlatEvent[] {
+  const events: FlatEvent[] = [];
+  const unrecognizedItems: Array<{ key: string; item: unknown }> = [];
+  items.forEach((item, bIdx) => {
+    const bKey = `${key}-${bIdx}`;
+    if (typeof item === 'string') {
+      if (item.trim()) events.push({ kind: 'assistant', key: bKey, text: item });
+      return;
+    }
+    const obj = asRecord(item);
+    if (!obj) {
+      unrecognizedItems.push({ key: bKey, item });
+      return;
+    }
+    if (obj.type === 'text' && typeof obj.text === 'string') {
+      if (obj.text.trim()) events.push({ kind: 'assistant', key: bKey, text: obj.text });
+    } else if (obj.type === 'thinking') {
+      const body = readString(obj.thinking) ?? readString(obj.text);
+      if (body) {
+        events.push({
+          kind: 'thinking',
+          key: bKey,
+          text: body,
+          ...readThinkingTiming(obj),
+        });
+      }
+    } else if (obj.type === 'tool_use') {
+      const toolUseId = readString(obj.id) ?? readString(obj.toolUseId) ?? undefined;
+      const toolName = readString(obj.name) ?? readString(obj.toolName) ?? 'Tool';
+      const acpKind = readString(obj.acpKind) ?? undefined;
+      events.push({
+        kind: 'tool_use',
+        key: bKey,
+        step: describeToolCall({ id: bKey, toolName, input: obj.input ?? null, acpKind, toolUseId }),
+        rawToolName: toolName,
+        rawInput: obj.input ?? null,
+      });
+    } else if (obj.type === 'tool_result') {
+      const toolUseId = readString(obj.tool_use_id) ?? readString(obj.toolUseId) ?? undefined;
+      const { text, isError } = extractToolOutputText(obj);
+      events.push({
+        kind: 'tool_result',
+        key: bKey,
+        toolUseId,
+        outputText: text,
+        isError,
+        rawResult: obj,
+        resultPreview: messageContentToPreview(obj),
+      });
+    } else {
+      unrecognizedItems.push({ key: bKey, item: obj });
+    }
+  });
+  if (events.length === 0 && items.length > 0) {
+    const fallback = formatJsonOrText(items);
+    if (fallback) {
+      return [{ kind: 'assistant', key, text: `\`\`\`json\n${fallback}\n\`\`\`` }];
+    }
+  } else if (unrecognizedItems.length > 0) {
+    for (const entry of unrecognizedItems) {
+      const fallback = formatJsonOrText(entry.item);
+      if (fallback) {
+        events.push({ kind: 'assistant', key: entry.key, text: `\`\`\`json\n${fallback}\n\`\`\`` });
+      }
+    }
+  }
+  return events;
+}
+
+function flattenAssistantObject(
+  key: string,
+  obj: Record<string, unknown>,
+  msgToolUseId: string | undefined,
+): FlatEvent[] {
+  if (obj.toolName || (obj.name && obj.input !== undefined)) {
+    const toolUseId = msgToolUseId ?? readString(obj.toolUseId) ?? readString(obj.id) ?? undefined;
+    const toolName = readString(obj.toolName) ?? readString(obj.name) ?? 'Tool';
+    const acpKind = readString(obj.acpKind) ?? undefined;
+    return [
+      {
+        kind: 'tool_use',
+        key,
+        step: describeToolCall({ id: key, toolName, input: obj.input ?? null, acpKind, toolUseId }),
+        rawToolName: toolName,
+        rawInput: obj.input ?? null,
+      },
+    ];
+  }
+  const textCandidate = readString(obj.text) ?? readString(obj.message) ?? readString(obj.content);
+  if (textCandidate) {
+    return [{ kind: 'assistant', key, text: textCandidate }];
+  }
+  const fallbackJson = formatJsonOrText(obj);
+  if (fallbackJson) {
+    return [{ kind: 'assistant', key, text: `\`\`\`json\n${fallbackJson}\n\`\`\`` }];
+  }
+  return [];
+}
+
+export function flattenMessage(
+  msg: RawMessage,
+  idx: number,
+  pendingInteractionIds?: ReadonlySet<string>,
+): FlatEvent[] {
+  const deferredWork = parseHistoryWorkMessage(msg);
+  if (deferredWork) {
+    return [
+      {
+        kind: 'history_work',
+        key: deferredWork.key,
+        workKey: deferredWork.key,
+        summary: deferredWork.summary,
+      },
+    ];
+  }
+  const key = msg.id || msg.clientId || `msg-${idx}`;
+  const role = msg.role;
+  const taskMoveDivider = role === 'assistant' ? parseTaskMoveDivider(msg.agentMeta) : null;
+  if (taskMoveDivider) return [{ kind: 'task_move', key, divider: taskMoveDivider }];
+  const parsed = parseContent(msg.content);
+  const routeDivider = parseRouteDivider(role, parsed, msg.agentMeta, msg.agentKind);
+  if (routeDivider) return [{ kind: 'route_divider', key, divider: routeDivider }];
+  const msgToolUseId = readString(msg.toolUseId) ?? undefined;
+
+  switch (role) {
+    case 'user':
+      return flattenUserMessage(key, parsed, msg);
+    case 'thinking':
+      return flattenThinkingMessage(key, parsed, msg.clientId);
+    case 'tool_use':
+      return flattenToolUseMessage(key, parsed, msgToolUseId, msg.clientId);
+    case 'tool_result':
+      return flattenToolResultMessage(key, parsed, msgToolUseId, msg.content);
+    case 'ask_user':
+      return flattenAskUserMessage(key, parsed, pendingInteractionIds);
+    case 'plan_review':
+      return flattenPlanReviewMessage(key, parsed, pendingInteractionIds);
+    case 'error':
+      return flattenErrorMessage(key, parsed);
+    default:
+      break;
+  }
+
+  if (role === 'assistant' && asRecord(msg.agentMeta)?.mcpApp === true) {
+    const app = parseMcpAppHistory(parsed);
+    if (app) return [{ kind: 'mcp_app', key, app }];
+  }
+  if (typeof parsed === 'string') {
+    return parsed.trim() ? [{ kind: 'assistant', key, text: parsed }] : [];
+  }
+  if (Array.isArray(parsed)) {
+    return flattenAssistantArray(key, parsed);
+  }
+  const obj = asRecord(parsed);
+  return obj ? flattenAssistantObject(key, obj, msgToolUseId) : [];
+}
+
+export function placeAnsweredQuestionsAtReplies(messages: readonly RawMessage[]): {
+  ordered: readonly RawMessage[];
+  pairedReplies: ReadonlySet<RawMessage>;
+  replyClientIdByRequestId: ReadonlyMap<string, string>;
+} {
+  const fullyShownRequestIds = new Set<string>();
+  const replies: Array<{ msg: RawMessage; requestId: string }> = [];
+  const roles = new Map<RawMessage, AsyncQuestionPlacementRole>();
+  for (const msg of messages) {
+    let role: AsyncQuestionPlacementRole = null;
+    if (msg.role === 'ask_user') {
+      const content = asRecord(parseContent(msg.content));
+      const requestId = readString(content?.requestId);
+      if (content?.status === 'answered' && requestId) {
+        role = { kind: 'answered-ask', requestId };
+        const card = flattenMessage(msg, 0).find((ev) => ev.kind === 'ask_user');
+        if (card?.kind === 'ask_user' && card.classification.unansweredCount === 0) {
+          fullyShownRequestIds.add(requestId);
+        }
+      }
+    } else if (msg.role === 'user') {
+      const requestId = answeredAsyncQuestionRequestId(msg.clientId);
+      if (requestId) {
+        role = { kind: 'answer-reply', requestId };
+        replies.push({ msg, requestId });
+      }
+    }
+    if (role) roles.set(msg, role);
+  }
+  const pairedReplies = new Set<RawMessage>();
+  const replyClientIdByRequestId = new Map<string, string>();
+  for (const { msg, requestId } of replies) {
+    if (!fullyShownRequestIds.has(requestId)) continue;
+    pairedReplies.add(msg);
+    if (typeof msg.clientId === 'string' && !replyClientIdByRequestId.has(requestId)) {
+      replyClientIdByRequestId.set(requestId, msg.clientId);
+    }
+  }
+  const ordered = placeAnsweredAsyncQuestionsAtReplies(
+    messages,
+    (msg) => roles.get(msg) ?? null,
+    (ask, reply) => (reply?.createdAt !== undefined ? { ...ask, createdAt: reply.createdAt } : ask),
+  );
+  return { ordered, pairedReplies, replyClientIdByRequestId };
+}
+
+export function collectPluginNames(
+  flat: readonly FlatEvent[],
+  known?: PluginNames,
+  onCall?: (ev: Extract<FlatEvent, { kind: 'tool_use' }>, call: PluginCallInput, names: PluginNames) => void,
+  onHistoryWork?: (ev: Extract<FlatEvent, { kind: 'history_work' }>, names: PluginNames) => void,
+  firstNames?: Map<string, string>,
+): Map<string, string> {
+  const requests = new Map<string, PluginCallInput>();
+  const names = new Map<string, string>(known);
+  let previous: FlatEvent | undefined;
+  for (const ev of flat) {
+    const before = previous;
+    previous = ev;
+    if (ev.kind === 'history_work') {
+      onHistoryWork?.(ev, names);
+    } else if (ev.kind === 'tool_use') {
+      const toolName = ev.mcpToolName ?? ev.rawToolName;
+      if (!toolName) continue;
+      const request = readPluginInfoRequest(toolName, ev.rawInput);
+      if (request && ev.step.toolUseId) requests.set(ev.step.toolUseId, request);
+      const call = onCall ? readPluginCall(toolName, ev.rawInput) : null;
+      if (call) onCall!(ev, call, names);
+    } else if (ev.kind === 'tool_result') {
+      const request = ev.toolUseId
+        ? requests.get(ev.toolUseId)
+        : before?.kind === 'tool_use' && (before.mcpToolName ?? before.rawToolName)
+          ? readPluginInfoRequest((before.mcpToolName ?? before.rawToolName)!, before.rawInput)
+          : null;
+      if (!request) continue;
+      const info =
+        readPluginInfo(ev.rawResult, request.id) ??
+        (ev.resultPreview ? readPluginInfo(ev.resultPreview, request.id) : undefined);
+      if (!info) continue;
+      const keys = [pluginNameKey(request), ...(info.namespace !== undefined ? [pluginNameKey(info)] : [])];
+      for (const key of keys) {
+        names.set(key, info.name);
+        if (!firstNames?.has(key)) firstNames?.set(key, info.name);
+      }
+    }
+  }
+  return names;
+}
+
+export function isSavedPluginCall(ev: Extract<FlatEvent, { kind: 'tool_use' }>): boolean {
+  return readPluginCall(ev.mcpToolName ?? ev.rawToolName ?? '', ev.rawInput) !== null;
+}
+
+export function adoptLivePluginCall(
+  persisted: Extract<FlatEvent, { kind: 'tool_use' }>,
+  live: ActivityStep,
+  tool: LiveStreamingTool,
+  input: unknown,
+  liveUpdated = false,
+): void {
+  const liveName = tool.mcpToolName ?? tool.name;
+  const liveInfo = readPluginInfoRequest(liveName, input);
+  if (liveInfo) {
+    const savedInfo = readPluginInfoRequest(persisted.mcpToolName ?? persisted.rawToolName ?? '', persisted.rawInput);
+    if (!savedInfo || (liveUpdated && pluginNameKey(savedInfo) !== pluginNameKey(liveInfo))) {
+      persisted.rawInput = input;
+      if (tool.mcpToolName) persisted.mcpToolName = tool.mcpToolName;
+    }
+    return;
+  }
+  const liveCall = readPluginCall(liveName, input);
+  if (!liveCall) return;
+  const saved = readPluginCall(persisted.mcpToolName ?? persisted.rawToolName ?? '', persisted.rawInput);
+  const corrected =
+    liveUpdated &&
+    saved &&
+    (saved.id !== liveCall.id ||
+      saved.namespace !== liveCall.namespace ||
+      saved.tool !== liveCall.tool ||
+      JSON.stringify(saved.details) !== JSON.stringify(liveCall.details));
+  if (saved?.tool && !corrected) return;
+  persisted.rawInput = input;
+  if (tool.mcpToolName) persisted.mcpToolName = tool.mcpToolName;
+  const step = persisted.step;
+  step.category = live.category;
+  step.verb = live.verb;
+  delete step.verbKey;
+  step.target = live.target;
+  step.monoTarget = live.monoTarget;
+  step.inputText = live.inputText;
+  delete step.filePath;
+}
+
+export function applyPluginNames(
+  flat: readonly FlatEvent[],
+  finalNames: PluginNames,
+  known?: PluginNames,
+): Map<string, PluginNames> {
+  const byWork = new Map<string, PluginNames>();
+  if (finalNames.size === 0) return byWork;
+  const firstNames = new Map<string, string>(known);
+  collectPluginNames(flat, known, undefined, undefined, firstNames);
+  collectPluginNames(
+    flat,
+    known,
+    (ev, call, namesSoFar) => {
+      const key = pluginNameKey(call);
+      ev.step.verb = namesSoFar.get(key) ?? firstNames.get(key) ?? ev.step.verb;
+    },
+    (ev, namesSoFar) => {
+      byWork.set(ev.workKey, new Map([...firstNames, ...namesSoFar]));
+    },
+  );
+  return byWork;
+}

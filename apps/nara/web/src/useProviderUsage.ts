@@ -6,12 +6,12 @@ import {
   type ProviderUsageSnapshot,
   type UsageRunner,
 } from './providerUsageStore';
-import { useProviderUsageOf } from './providerUsageScope';
+import { useProviderUsageOf, type ProviderUsageConnector } from './providerUsageScope';
 
-function usageConnector(withOverview: boolean): () => ProviderUsageStore {
+function usageConnector(withOverview: boolean): ProviderUsageConnector {
   let store: ProviderUsageStore | null = null;
   let release: (() => void) | null = null;
-  return () => {
+  const connect: ProviderUsageConnector = () => {
     if (store) return store;
     const created = new ProviderUsageStore({
       readDevice: (deviceId, signal) => api.readProviderUsage(deviceId, signal),
@@ -45,6 +45,8 @@ function usageConnector(withOverview: boolean): () => ProviderUsageStore {
     store = created;
     return created;
   };
+  connect.peek = () => store;
+  return connect;
 }
 
 /**

@@ -1,0 +1,291 @@
+import type { AskUserCardClassification } from '@cindy/maker-shared/interaction';
+import type { McpAppHistory } from '@cindy/maker-shared/mcp-apps';
+import type { MessageSender } from '@cindy/maker-shared/message-sender';
+import type { UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
+import type { ActivityCategory, ActivityStep, ActivityVerbKey } from '../activityTypes';
+import type { HistoryWorkSummary } from '../historyView';
+import type { PluginNames } from '../pluginCalls';
+import type { FallbackDispatchRoute, RouteDivider } from '../routeDivider';
+import type { TaskMoveDivider } from '../taskMove';
+import type { MessageAutomationOriginInfo } from '../types';
+
+export type { ActivityCategory, ActivityStep, ActivityVerbKey };
+
+export type TranscriptPlanReviewStatus = 'pending' | 'approved' | 'revised' | 'cancelled' | 'expired';
+
+export const MAX_LIVE_ACTIVITY_STEPS = 3;
+
+export interface TranscriptUserImage {
+  url: string;
+  name: string;
+  mimeType?: string;
+  size?: number;
+  sha256?: string;
+}
+
+export interface TranscriptUserFile {
+  name: string;
+  path: string;
+  size?: number;
+  sha256?: string;
+}
+
+export interface TranscriptToolMedia {
+  kind: 'image' | 'video' | 'audio' | 'file';
+  url: string;
+  name?: string;
+}
+
+export interface TranscriptTurnUsage {
+  money?: UsageCostMoney;
+  isEstimate?: boolean;
+  isUserTurnTotal?: boolean;
+  aggregated?: boolean;
+  totalTokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreateTokens?: number;
+  rawDetails?: Record<string, unknown>;
+}
+
+export type TranscriptItem =
+  | {
+      kind: 'user';
+      key: string;
+      clientId?: string;
+      createdAtMs?: number;
+      delivery?: string;
+      text: string;
+      images?: TranscriptUserImage[];
+      files?: TranscriptUserFile[];
+      automationOrigin?: MessageAutomationOriginInfo;
+      sender?: MessageSender;
+      fallbackRoute?: FallbackDispatchRoute;
+    }
+  | {
+      kind: 'assistant';
+      key: string;
+      clientId?: string;
+      createdAtMs?: number;
+      text: string;
+      isLive?: boolean;
+      stateKey?: string;
+      usage?: TranscriptTurnUsage;
+      carriesToolMedia?: boolean;
+      failedAttempt?: boolean;
+      turnCompleted?: boolean;
+    }
+  | { kind: 'error'; key: string; text: string }
+  | { kind: 'task_move'; key: string; divider: TaskMoveDivider }
+  | {
+      kind: 'route_divider';
+      key: string;
+      clientId?: string;
+      collapsedClientIds?: readonly string[];
+      divider: RouteDivider;
+    }
+  | {
+      kind: 'mcp_app';
+      key: string;
+      clientId?: string;
+      app: McpAppHistory;
+    }
+  | {
+      kind: 'ask_user';
+      key: string;
+      requestId?: string;
+      answerClientId?: string;
+      answerText?: string;
+      images?: TranscriptUserImage[];
+      classification: AskUserCardClassification;
+    }
+  | {
+      kind: 'plan_review';
+      key: string;
+      requestId?: string;
+      status: TranscriptPlanReviewStatus;
+      plan: string;
+      planFilePath?: string;
+      feedback?: string;
+    }
+  | {
+      kind: 'activity';
+      key: string;
+      steps: ActivityStep[];
+      media?: TranscriptToolMedia[];
+      running: boolean;
+      startedAtMs?: number;
+      durationMs?: number;
+      deferredWork?: {
+        key: string;
+        summary: HistoryWorkSummary;
+        pluginNames?: PluginNames;
+      };
+    };
+
+export interface LiveStreamingTool {
+  name: string;
+  input?: unknown;
+  acpKind?: string;
+  mcpToolName?: string;
+  detail?: string;
+  toolUseId?: string;
+  agentMeta?: Record<string, unknown> | null;
+}
+
+export type LiveStreamingEntry =
+  | { kind: 'thinking'; key: string; text: string; blockId?: string | null; atMs?: number }
+  | { kind: 'tool_use'; key: string; tool: LiveStreamingTool; atMs?: number; updatedLive?: boolean }
+  | {
+      kind: 'text';
+      key: string;
+      text: string;
+      persistId?: string | null;
+      atMs?: number;
+      reconciled?: boolean;
+    };
+
+export interface LiveStreamingInput {
+  text: string;
+  thinking: string;
+  tools: LiveStreamingTool[];
+  timeline?: readonly LiveStreamingEntry[];
+  startedAtMs?: number | null;
+  textStartedAtMs?: number | null;
+  thinkingAtTail?: boolean;
+}
+
+export interface ActivityGroupView {
+  canToggle: boolean;
+  effectiveExpanded: boolean;
+  isLivePreview: boolean;
+  visibleSteps: readonly ActivityStep[];
+  hiddenCount: number;
+}
+
+export interface ParsedTurnCostPush {
+  sessionId: string;
+  clientId: string;
+  patch: Record<string, unknown>;
+}
+
+export interface BuildTranscriptOptions {
+  pendingInteractionIds?: ReadonlySet<string>;
+  pluginNames?: PluginNames;
+}
+
+export type TimestampClock = 'host' | 'local';
+
+export type FlatEvent =
+  | {
+      kind: 'history_work';
+      key: string;
+      workKey: string;
+      summary: HistoryWorkSummary;
+      timestampMs?: number;
+      clock?: TimestampClock;
+      localAtMs?: number;
+    }
+  | {
+      kind: 'user';
+      key: string;
+      clientId?: string;
+      delivery?: string;
+      text: string;
+      images?: TranscriptUserImage[];
+      files?: TranscriptUserFile[];
+      automationOrigin?: MessageAutomationOriginInfo;
+      sender?: MessageSender;
+      fallbackRoute?: FallbackDispatchRoute;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | {
+      kind: 'assistant';
+      key: string;
+      clientId?: string;
+      text: string;
+      isLive?: boolean;
+      stateKey?: string;
+      usage?: TranscriptTurnUsage;
+      turnCompleted?: boolean;
+      failedAttempt?: boolean;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | { kind: 'error'; key: string; text: string; timestampMs?: number; clock?: TimestampClock }
+  | {
+      kind: 'mcp_app';
+      key: string;
+      clientId?: string;
+      app: McpAppHistory;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | { kind: 'task_move'; key: string; divider: TaskMoveDivider; timestampMs?: number; clock?: TimestampClock }
+  | {
+      kind: 'route_divider';
+      key: string;
+      clientId?: string;
+      divider: RouteDivider;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | { kind: 'answer_reply'; key: string; timestampMs?: number; clock?: TimestampClock }
+  | {
+      kind: 'ask_user';
+      key: string;
+      requestId?: string;
+      answerClientId?: string;
+      answerText?: string;
+      images?: TranscriptUserImage[];
+      classification: AskUserCardClassification;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | {
+      kind: 'plan_review';
+      key: string;
+      requestId?: string;
+      status: TranscriptPlanReviewStatus;
+      plan: string;
+      planFilePath?: string;
+      feedback?: string;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | {
+      kind: 'thinking';
+      key: string;
+      sourceKey?: string;
+      text: string;
+      running?: boolean;
+      timestampMs?: number;
+      clock?: TimestampClock;
+      localAtMs?: number;
+      finishedAtMs?: number;
+      durationMs?: number;
+    }
+  | {
+      kind: 'tool_use';
+      key: string;
+      step: ActivityStep;
+      rawToolName?: string;
+      mcpToolName?: string;
+      rawInput?: unknown;
+      timestampMs?: number;
+      clock?: TimestampClock;
+      localAtMs?: number;
+    }
+  | {
+      kind: 'tool_result';
+      key: string;
+      toolUseId?: string;
+      outputText: string;
+      isError: boolean;
+      rawResult?: unknown;
+      resultPreview?: string;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    };
