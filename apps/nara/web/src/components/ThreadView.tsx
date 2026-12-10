@@ -48,13 +48,13 @@ import {
   useComposerAttachments,
   type LightboxImageTarget,
 } from './ComposerAttachments';
-import { FilePreviewModal } from './FilePreviewModal';
-import { FileTabPreview } from './FilePreviewPane';
 import { useVirtualKeyboardActive, type MarkdownComposerHandle } from './MarkdownComposer';
 import type { MarkdownMediaContext } from './MarkdownProse';
 import { NaraHashLinkProvider, NaraLinkNavigationProvider } from './NaraLink';
 import { RemoteDesktopPanelBoundary } from './RemoteDesktopPanelBoundary';
 import { SelectionToolbar } from './SelectionToolbar';
+import { Spinner } from './Spinner';
+import { useDismissableLayer } from './useDismissableLayer';
 import { useFileDropZone } from './useFileDropZone';
 import { useIdempotentSend } from './useIdempotentSend';
 import { runnerRouteKind } from './deviceVisuals';
@@ -111,6 +111,50 @@ const RemoteDesktopPane = lazyView(
   { isWanted: (props) => props.recoveryActive ?? props.active },
 );
 
+function FileTabLoadingFallback() {
+  return (
+    <div className="nara-file-preview-status is-loading" role="status" aria-busy="true">
+      <Spinner size={14} />
+    </div>
+  );
+}
+
+function FilePreviewModalLoadingFallback({ onClose }: { onClose: () => void }) {
+  useDismissableLayer({
+    escapeCapture: false,
+    stopEscapePropagation: false,
+    onEscapeKeyDown: onClose,
+  });
+  return (
+    <div
+      className="nara-file-preview-backdrop"
+      role="status"
+      aria-busy="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <Spinner size={16} />
+    </div>
+  );
+}
+
+const FileTabPreview = lazyView(
+  () => import('./FilePreviewPane'),
+  (mod) => mod.FileTabPreview,
+  { isWanted: (props) => props.active, fallback: <FileTabLoadingFallback /> },
+);
+
+const FilePreviewModal = lazyView(
+  () => import('./FilePreviewModal'),
+  (mod) => mod.FilePreviewModal,
+  { fallback: (props) => <FilePreviewModalLoadingFallback onClose={props.onClose} /> },
+);
+
+export const preloadFileTabPreview = FileTabPreview.preload;
+export const isFileTabPreviewLoaded = FileTabPreview.isLoaded;
+export const preloadFilePreviewModal = FilePreviewModal.preload;
+export const isFilePreviewModalLoaded = FilePreviewModal.isLoaded;
 export const preloadRemoteDesktopPane = RemoteDesktopPane.preload;
 export const isRemoteDesktopPaneLoaded = RemoteDesktopPane.isLoaded;
 

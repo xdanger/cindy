@@ -35,7 +35,7 @@ import {
   upsertPendingInteraction,
   type ThreadSessionRemotePushCallbacks,
 } from './threadSessionStore';
-import type { InteractionRequest, RawMessage, UnifiedThread } from './types';
+import type { InteractionRequest, PendingInteractionEntry, RawMessage, UnifiedThread } from './types';
 
 function makeCallbacks(
   overrides: Partial<ThreadSessionRemotePushCallbacks> = {},
@@ -633,5 +633,95 @@ describe('ThreadSessionStore', () => {
     expect(store.trimMessages(120, 80)).toBe(true);
     expect(store.getSnapshot().messages).toHaveLength(80);
     expect(store.getSnapshot().hasMoreOlder).toBe(true);
+  });
+
+  it('coalesces mid-stream snapshot emits per animation frame while preserving structural snapshot identity and flushing immediately on settle', () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      return rafQueue.push(cb);
+    });
+    const cancelSpy = vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => {
+      rafQueue.length = 0;
+    });
+    try {
+      const store = new ThreadSessionStore(true);
+      store.setThreadId('dev-1::s-1');
+      const listener = vi.fn();
+      store.subscribe(listener);
+      const clearAwaiting = vi.fn();
+
+      const pushText = (text: string, inTurn = true) => {
+        store.applyLiveStateSnapshot(
+          {
+            threadId: 'dev-1::s-1',
+            streaming: text
+              ? { active: true, text, thinking: '', tools: [], persistId: 'p-1' }
+              : EMPTY_STREAMING,
+            inTurn,
+            pendingInteractions: [],
+            inputProjection: null,
+            updatedAt: Date.now(),
+          },
+          { setInteractionsKnown: false, onClearAwaitingTurnStart: clearAwaiting },
+        );
+      };
+
+      pushText('a', true);
+      expect(listener).toHaveBeenCalledTimes(1);
+      const structuralDuringTurn = store.getStructuralSnapshot();
+      const pendingDuringTurn = structuralDuringTurn.pendingInteractions;
+
+      pushText('ab', true);
+      pushText('abc', true);
+      pushText('abcd', true);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+      expect(store.getSnapshot().streaming.text).toBe('abcd');
+      expect(store.getStructuralSnapshot()).toBe(structuralDuringTurn);
+      expect(store.getSnapshot().pendingInteractions).toBe(pendingDuringTurn);
+
+      const frame = rafQueue.shift()!;
+      frame(16);
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(store.getStructuralSnapshot()).toBe(structuralDuringTurn);
+
+      pushText('abcde', true);
+      expect(listener).toHaveBeenCalledTimes(2);
+      pushText('', false);
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledTimes(3);
+      expect(store.getSnapshot().inTurn).toBe(false);
+      expect(store.getStructuralSnapshot()).not.toBe(structuralDuringTurn);
+
+      const flatV1 = { requestId: 'flat-1', kind: 'approve', revision: 1 } as unknown as PendingInteractionEntry;
+      const flatV2 = { requestId: 'flat-1', kind: 'approve', revision: 2 } as unknown as PendingInteractionEntry;
+      store.applyLiveStateSnapshot(
+        {
+          threadId: 'dev-1::s-1',
+          streaming: EMPTY_STREAMING,
+          inTurn: false,
+          pendingInteractions: [flatV1],
+          inputProjection: null,
+          updatedAt: 10,
+        },
+        { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+      );
+      store.applyLiveStateSnapshot(
+        {
+          threadId: 'dev-1::s-1',
+          streaming: EMPTY_STREAMING,
+          inTurn: false,
+          pendingInteractions: [flatV2],
+          inputProjection: null,
+          updatedAt: 11,
+        },
+        { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+      );
+      expect(store.getSnapshot().pendingInteractions).toEqual([flatV2]);
+      expect(store.getSnapshot().pendingInteractions[0]).toBe(flatV2);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
   });
 });

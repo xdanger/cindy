@@ -21,9 +21,28 @@ import {
 
 const ENDS = ['x1', 'y1', 'x2', 'y2'] as const;
 
+interface CachedStrokeNodes {
+  fades: NodeListOf<SVGLinearGradientElement>;
+  lines: NodeListOf<SVGPolylineElement>;
+}
+
+const strokeNodesCache = new WeakMap<SVGSVGElement, CachedStrokeNodes>();
+
+function strokeNodesOf(svg: SVGSVGElement, expected: number): CachedStrokeNodes {
+  const cached = strokeNodesCache.get(svg);
+  if (cached && cached.fades.length === expected && cached.lines.length === expected) {
+    return cached;
+  }
+  const next = {
+    fades: svg.querySelectorAll('linearGradient'),
+    lines: svg.querySelectorAll('polyline'),
+  };
+  strokeNodesCache.set(svg, next);
+  return next;
+}
+
 function drawStrokes(svg: SVGSVGElement, strokes: readonly PrGlyphStroke[]) {
-  const fades = svg.querySelectorAll('linearGradient');
-  const lines = svg.querySelectorAll('polyline');
+  const { fades, lines } = strokeNodesOf(svg, strokes.length);
   strokes.forEach((stroke, i) => {
     const fade = fades[i];
     const line = lines[i];

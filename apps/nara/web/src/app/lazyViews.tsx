@@ -1,6 +1,13 @@
 import { api } from '../api';
 import { isRichAnswerLoaded, preloadRichAnswer } from '../components/AssistantBody';
-import { isRemoteDesktopPaneLoaded, preloadRemoteDesktopPane } from '../components/ThreadView';
+import {
+  isFilePreviewModalLoaded,
+  isFileTabPreviewLoaded,
+  isRemoteDesktopPaneLoaded,
+  preloadFilePreviewModal,
+  preloadFileTabPreview,
+  preloadRemoteDesktopPane,
+} from '../components/ThreadView';
 import { useDismissableLayer } from '../components/useDismissableLayer';
 import { useI18n } from '../i18n';
 import { lazyView } from '../lazyView';
@@ -126,6 +133,8 @@ export const MAX_THREADS_PER_RUNNER = 200;
 
 export const LAZY_VIEWS = [
   { preload: preloadRichAnswer, isLoaded: isRichAnswerLoaded },
+  { preload: preloadFileTabPreview, isLoaded: isFileTabPreviewLoaded },
+  { preload: preloadFilePreviewModal, isLoaded: isFilePreviewModalLoaded },
   { preload: preloadRemoteDesktopPane, isLoaded: isRemoteDesktopPaneLoaded },
   NewThreadModal,
   ThreadShareModal,

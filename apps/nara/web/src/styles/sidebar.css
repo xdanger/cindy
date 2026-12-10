@@ -933,14 +933,6 @@ a.nara-thread-row {
   }
 }
 
-.nara-thread-crystal line {
-  stroke-linecap: round;
-}
-
-.nara-thread-crystal stop {
-  stop-color: currentColor;
-}
-
 .nara-thread-glyph {
   display: inline-flex;
   flex-shrink: 0;

@@ -573,18 +573,28 @@ function deduplicateRenderedAssistantMedia(items: TranscriptItem[]): void {
   }
 }
 
-export function buildTranscriptItems(
-  messages: readonly RawMessage[],
-  streaming?: LiveStreamingInput | null,
-  inTurn = false,
-  options?: BuildTranscriptOptions,
-): TranscriptItem[] {
-  const { flat, index } = flattenPersistedMessages(messages, options?.pendingInteractionIds);
-  if (streaming) {
-    mergeStreamingIntoFlat(flat, index, streaming, inTurn);
-  }
-  const pluginNames = collectPluginNames(flat, options?.pluginNames);
-  const pluginNamesByWork = applyPluginNames(flat, pluginNames, options?.pluginNames);
+interface PersistedTranscriptCache {
+  length: number;
+  first: RawMessage | undefined;
+  last: RawMessage | undefined;
+  inTurn: boolean;
+  pendingInteractionIds: ReadonlySet<string> | undefined;
+  pluginNames: PluginNames | undefined;
+  assistantIds: ReadonlySet<string>;
+  openGroup: boolean;
+  trailingActivityHasMedia: boolean;
+  items: readonly TranscriptItem[];
+}
+
+const persistedTranscriptCache = new WeakMap<readonly RawMessage[], PersistedTranscriptCache>();
+
+function buildItemsFromFlat(
+  flat: readonly FlatEvent[],
+  inTurn: boolean,
+  knownPluginNames?: PluginNames,
+): { items: TranscriptItem[]; openGroup: boolean; trailingActivityHasMedia: boolean } {
+  const pluginNames = collectPluginNames(flat, knownPluginNames);
+  const pluginNamesByWork = applyPluginNames(flat, pluginNames, knownPluginNames);
 
   const state: ActivityGroupBuilderState = {
     items: [],
@@ -598,12 +608,129 @@ export function buildTranscriptItems(
   for (const ev of flat) {
     applyFlatEvent(state, ev);
   }
+  const openGroup = state.currentGroup !== null;
   if (state.currentGroup && inTurn) {
     markTrailingGroupRunning(state.currentGroup);
   }
   flushGroup(state);
   deduplicateRenderedAssistantMedia(state.items);
-  return state.items;
+  const lastItem = state.items[state.items.length - 1];
+  const trailingActivityHasMedia = lastItem?.kind === 'activity' && Boolean(lastItem.media?.length);
+  return { items: state.items, openGroup, trailingActivityHasMedia };
+}
+
+function getPersistedTranscript(
+  messages: readonly RawMessage[],
+  inTurn: boolean,
+  pendingInteractionIds: ReadonlySet<string> | undefined,
+  pluginNames: PluginNames | undefined,
+): PersistedTranscriptCache {
+  const cached = persistedTranscriptCache.get(messages);
+  if (
+    cached &&
+    cached.length === messages.length &&
+    cached.first === messages[0] &&
+    cached.last === messages[messages.length - 1] &&
+    cached.inTurn === inTurn &&
+    cached.pendingInteractionIds === pendingInteractionIds &&
+    cached.pluginNames === pluginNames
+  ) {
+    return cached;
+  }
+  const { flat, index } = flattenPersistedMessages(messages, pendingInteractionIds);
+  const built = buildItemsFromFlat(flat, inTurn, pluginNames);
+  const entry: PersistedTranscriptCache = {
+    length: messages.length,
+    first: messages[0],
+    last: messages[messages.length - 1],
+    inTurn,
+    pendingInteractionIds,
+    pluginNames,
+    assistantIds: new Set(index.assistantById.keys()),
+    openGroup: built.openGroup,
+    trailingActivityHasMedia: built.trailingActivityHasMedia,
+    items: built.items,
+  };
+  persistedTranscriptCache.set(messages, entry);
+  return entry;
+}
+
+function resolveSingleTailLiveAssistant(
+  streaming: LiveStreamingInput,
+): { ok: false } | { ok: true; persistId?: string; item: Extract<TranscriptItem, { kind: 'assistant' }> | null } {
+  if (streaming.timeline && streaming.timeline.length > 0) {
+    let item: Extract<TranscriptItem, { kind: 'assistant' }> | null = null;
+    let persistId: string | undefined;
+    for (const entry of streaming.timeline) {
+      if (entry.kind === 'thinking') {
+        if (entry.text.trim()) return { ok: false };
+        continue;
+      }
+      if (entry.kind === 'tool_use') return { ok: false };
+      if (entry.reconciled) return { ok: false };
+      if (!entry.text.trim()) continue;
+      if (item !== null) return { ok: false };
+      const atMs = typeof entry.atMs === 'number' && Number.isFinite(entry.atMs) ? entry.atMs : undefined;
+      persistId = entry.persistId ?? undefined;
+      item = {
+        kind: 'assistant',
+        key: entry.key,
+        text: entry.text,
+        isLive: true,
+        ...(entry.persistId ? { stateKey: entry.persistId } : {}),
+        ...(atMs !== undefined ? { createdAtMs: atMs } : {}),
+      };
+    }
+    return { ok: true, persistId, item };
+  }
+  if (streaming.thinking.trim() || streaming.tools.length > 0) return { ok: false };
+  if (!streaming.text.trim()) return { ok: true, item: null };
+  const atMs =
+    typeof streaming.textStartedAtMs === 'number' && Number.isFinite(streaming.textStartedAtMs)
+      ? streaming.textStartedAtMs
+      : undefined;
+  return {
+    ok: true,
+    item: {
+      kind: 'assistant',
+      key: 'live-text',
+      text: streaming.text,
+      isLive: true,
+      ...(atMs !== undefined ? { createdAtMs: atMs } : {}),
+    },
+  };
+}
+
+export function buildTranscriptItems(
+  messages: readonly RawMessage[],
+  streaming?: LiveStreamingInput | null,
+  inTurn = false,
+  options?: BuildTranscriptOptions,
+): TranscriptItem[] {
+  if (!streaming) {
+    return getPersistedTranscript(
+      messages,
+      inTurn,
+      options?.pendingInteractionIds,
+      options?.pluginNames,
+    ).items.slice();
+  }
+  const tail = resolveSingleTailLiveAssistant(streaming);
+  if (tail.ok) {
+    const persisted = getPersistedTranscript(
+      messages,
+      inTurn,
+      options?.pendingInteractionIds,
+      options?.pluginNames,
+    );
+    if (!persisted.openGroup && (!tail.persistId || !persisted.assistantIds.has(tail.persistId))) {
+      if (!tail.item) return persisted.items.slice();
+      if (!persisted.trailingActivityHasMedia) return [...persisted.items, tail.item];
+    }
+  }
+  const { flat, index } = flattenPersistedMessages(messages, options?.pendingInteractionIds);
+  mergeStreamingIntoFlat(flat, index, streaming, inTurn);
+  return buildItemsFromFlat(flat, inTurn, options?.pluginNames).items;
 }
 
 export function buildActivityStepsFromWorkMessages(

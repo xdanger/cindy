@@ -21,6 +21,15 @@ let frames: FrameRequestCallback[] = [];
 let reducedMotion = false;
 let motionListeners: Array<() => void> = [];
 let onScreen: ((visible: boolean) => void) | null = null;
+let docHidden = false;
+const drawnByCanvas = new WeakMap<HTMLCanvasElement, number[][]>();
+
+function setDocumentHidden(hidden: boolean) {
+  docHidden = hidden;
+  act(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+}
 
 function preferReducedMotion(reduce: boolean) {
   reducedMotion = reduce;
@@ -47,24 +56,15 @@ function render(running: boolean) {
 }
 
 const still = () => container.querySelector('span.nara-thread-crystal.is-resting');
-const moving = () => container.querySelector('svg.nara-thread-crystal');
-const firstEdge = () => {
-  const line = moving()!.querySelector('line')!;
-  return ['x1', 'y1', 'x2', 'y2'].map((name) => Number(line.getAttribute(name)));
-};
+const moving = () => container.querySelector('canvas.nara-thread-crystal') as HTMLCanvasElement | null;
+const drawnEdges = () => drawnByCanvas.get(moving()!) ?? [];
+const firstEdge = () => drawnEdges()[0]!;
 const restEdge = (() => {
-  const edge = CRYSTAL_REST_EDGES[0]!;
+  const edge = CRYSTAL_REST_EDGES.find((item) => item.opacity1 > 0 || item.opacity2 > 0)!;
   return [edge.x1, edge.y1, edge.x2, edge.y2];
 })();
-/**
- * How far the drawn frame is from the rest pose: the largest distance from any drawn edge to
- * the nearest rest edge. Which edge is which does not matter, since a quarter turn maps the
- * frame onto itself.
- */
 function drift() {
-  const drawn = [...moving()!.querySelectorAll('line')].map((line) =>
-    ['x1', 'y1', 'x2', 'y2'].map((name) => Number(line.getAttribute(name))),
-  );
+  const drawn = drawnEdges();
   const gap = (a: number[], b: number[]) =>
     Math.max(Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!), Math.hypot(a[2]! - b[2]!, a[3]! - b[3]!));
   return Math.max(
@@ -87,6 +87,50 @@ beforeEach(() => {
   reducedMotion = false;
   motionListeners = [];
   onScreen = null;
+  docHidden = false;
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => docHidden });
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    const target = this;
+    let curX = 0;
+    let curY = 0;
+    const ensure = () => {
+      let list = drawnByCanvas.get(target);
+      if (!list) {
+        list = [];
+        drawnByCanvas.set(target, list);
+      }
+      return list;
+    };
+    return {
+      globalCompositeOperation: 'source-over',
+      lineCap: 'round',
+      lineWidth: 1,
+      strokeStyle: '#000',
+      fillStyle: '#000',
+      setTransform() {},
+      clearRect() {
+        drawnByCanvas.set(target, []);
+      },
+      createLinearGradient() {
+        return { addColorStop() {} };
+      },
+      beginPath() {},
+      moveTo(x: number, y: number) {
+        curX = x;
+        curY = y;
+      },
+      lineTo(x: number, y: number) {
+        ensure().push([curX, curY, x, y]);
+      },
+      stroke() {},
+      fillRect() {},
+      drawImage(source: HTMLCanvasElement) {
+        drawnByCanvas.set(target, (drawnByCanvas.get(source) ?? []).map((seg) => [...seg]));
+      },
+    } as unknown as CanvasRenderingContext2D;
+  });
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
   vi.stubGlobal('cancelAnimationFrame', () => {
@@ -233,5 +277,14 @@ describe('ThreadCrystal', () => {
     act(() => onScreen!(false));
     expect(moving()).toBeNull();
     expect(still()).not.toBeNull();
+  });
+
+  it('pauses frame scheduling while the document is hidden and resumes when visible', () => {
+    render(true);
+    expect(frames.length).toBeGreaterThan(0);
+    setDocumentHidden(true);
+    expect(frames).toHaveLength(0);
+    setDocumentHidden(false);
+    expect(frames.length).toBeGreaterThan(0);
   });
 });

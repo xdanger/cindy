@@ -99,23 +99,29 @@ export function useThreadTabStrip({
     return () => observer.disconnect();
   }, [activeThreadId, activeFeatureTabId]);
 
-  const tabOrderIds = [THREAD_CHAT_TAB_ID, ...featureTabs.map((tab) => tab.id)];
+  const tabOrderIds = useMemo(
+    () => [THREAD_CHAT_TAB_ID, ...featureTabs.map((tab) => tab.id)],
+    [featureTabs],
+  );
   const tabStrip = useHorizontalScrollStrip<HTMLDivElement>(tabOrderIds.join('\n'));
-  const handleTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, currentId: string) => {
-    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    const idx = tabOrderIds.indexOf(currentId);
-    if (idx < 0) return;
-    let nextIdx: number | null = null;
-    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabOrderIds.length;
-    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabOrderIds.length) % tabOrderIds.length;
-    else if (e.key === 'Home') nextIdx = 0;
-    else if (e.key === 'End') nextIdx = tabOrderIds.length - 1;
-    if (nextIdx === null) return;
-    e.preventDefault();
-    const nextId = tabOrderIds[nextIdx]!;
-    onSelectTab(nextId);
-    tabButtonRefs.current.get(nextId)?.focus();
-  };
+  const handleTabKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLButtonElement>, currentId: string) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const idx = tabOrderIds.indexOf(currentId);
+      if (idx < 0) return;
+      let nextIdx: number | null = null;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabOrderIds.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabOrderIds.length) % tabOrderIds.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = tabOrderIds.length - 1;
+      if (nextIdx === null) return;
+      e.preventDefault();
+      const nextId = tabOrderIds[nextIdx]!;
+      onSelectTab(nextId);
+      tabButtonRefs.current.get(nextId)?.focus();
+    },
+    [onSelectTab, tabOrderIds],
+  );
 
   return {
     tablistRef,
@@ -354,7 +360,9 @@ export function useThreadTranscriptHelpers({
     const canForkRow = new Array<boolean>(transcriptItems.length).fill(false);
     let lastCompletedAssistantIndex = -1;
 
-    for (let i = 0; i < transcriptItems.length; i += 1) {
+    let seenUserAfter = false;
+    let seenWorkBeforeNextUser = false;
+    for (let i = transcriptItems.length - 1; i >= 0; i -= 1) {
       const item = transcriptItems[i]!;
       if (item.kind === 'user') {
         showBar[i] = true;
@@ -364,33 +372,30 @@ export function useThreadTranscriptHelpers({
           Boolean(item.clientId) &&
           !isFirstSessionUser &&
           item.delivery !== 'steer';
+        if (item.delivery !== 'steer') {
+          seenUserAfter = true;
+          seenWorkBeforeNextUser = false;
+        }
+        continue;
+      }
+      if (item.kind === 'activity') {
+        seenWorkBeforeNextUser = true;
         continue;
       }
       if (item.kind === 'assistant') {
-        if (item.isLive || item.failedAttempt) continue;
-        let nextUserIdx = -1;
-        for (let j = i + 1; j < transcriptItems.length; j += 1) {
-          const candidate = transcriptItems[j]!;
-          if (candidate.kind === 'user' && candidate.delivery !== 'steer') {
-            nextUserIdx = j;
-            break;
-          }
-        }
-        if (nextUserIdx === -1 && inTurn) continue;
-        const scanEnd = nextUserIdx === -1 ? transcriptItems.length : nextUserIdx;
-        let hasLaterWorkInTurn = false;
-        for (let j = i + 1; j < scanEnd; j += 1) {
-          const k = transcriptItems[j]!.kind;
-          if (k === 'assistant' || k === 'activity') {
-            hasLaterWorkInTurn = true;
-            break;
-          }
-        }
-        if (!hasLaterWorkInTurn) {
+        if (
+          !item.isLive &&
+          !item.failedAttempt &&
+          (seenUserAfter || !inTurn) &&
+          !seenWorkBeforeNextUser
+        ) {
           showBar[i] = true;
           canForkRow[i] = threadCanFork && Boolean(item.clientId);
-          lastCompletedAssistantIndex = i;
+          if (lastCompletedAssistantIndex === -1) {
+            lastCompletedAssistantIndex = i;
+          }
         }
+        seenWorkBeforeNextUser = true;
       }
     }
 

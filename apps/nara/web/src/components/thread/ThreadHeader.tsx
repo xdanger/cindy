@@ -1,4 +1,4 @@
-import type { KeyboardEvent as ReactKeyboardEvent, MutableRefObject, ReactNode } from 'react';
+import { memo, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type ReactNode } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -22,7 +22,7 @@ import type {
 } from '../../types';
 import { BackgroundCommandsIndicator } from '../BackgroundCommandsIndicator';
 import { DeviceStatusPopover } from '../DeviceStatusPopover';
-import { FileGlyph } from '../FilePreviewPane';
+import { FileGlyph } from '../FileGlyph';
 import { Spinner } from '../Spinner';
 import { ThreadCrystal } from '../ThreadCrystal';
 import { ThreadSchedulePopover } from '../ThreadSchedulePopover';
@@ -75,7 +75,7 @@ export interface ThreadHeaderProps {
   onTabKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>, currentId: string) => void;
 }
 
-export function ThreadHeader({
+export const ThreadHeader = memo(function ThreadHeader({
   isMobile,
   activeThread,
   featureTabs,
@@ -386,7 +386,7 @@ export function ThreadHeader({
       </div>
     </header>
   );
-}
+});
 
 export function AgentNetUpgradeBanner({
   mode,

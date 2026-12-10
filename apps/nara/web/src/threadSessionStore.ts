@@ -259,11 +259,46 @@ export function createEmptyThreadSessionSnapshot(
 }
 
 export function isLiveSnapshotActive(snap: ThreadLiveSnapshot): boolean {
+  return Boolean(snap.inTurn || hasStreamingContent(snap.streaming));
+}
+
+function hasStreamingContent(streaming: StreamingState): boolean {
   return Boolean(
-    snap.inTurn ||
-      snap.streaming.text ||
-      snap.streaming.thinking ||
-      snap.streaming.tools.length > 0,
+    streaming.text ||
+      streaming.thinking ||
+      streaming.tools.length > 0 ||
+      (streaming.timeline?.length ?? 0) > 0,
+  );
+}
+
+function samePendingInteractions(
+  prev: readonly PendingInteractionEntry[],
+  next: readonly PendingInteractionEntry[],
+): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i]!;
+    const b = next[i]!;
+    if (a !== b && (!a.request || a.request !== b.request || a.requestId !== b.requestId)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameModelRetry(
+  prev: ThreadSessionModelRetry | null,
+  nextThreadId: string,
+  next: ModelRetryProgress | null | undefined,
+): boolean {
+  if (!next) return prev === null;
+  return (
+    prev !== null &&
+    prev.threadId === nextThreadId &&
+    prev.progress.recoveryAction === next.recoveryAction &&
+    prev.progress.attempt === next.attempt &&
+    prev.progress.maxAttempts === next.maxAttempts
   );
 }
 
@@ -461,10 +496,13 @@ export function createSharedThreadInputActions(
 
 export class ThreadSessionStore {
   private snapshot: ThreadSessionSnapshot;
+  private structuralSnapshot: ThreadSessionSnapshot;
   private targetThreadId: string | null = null;
   private readonly listeners = new Set<() => void>();
   private batchDepth = 0;
   private dirty = false;
+  private immediateDirty = false;
+  private emitFrame: number | null = null;
 
   clearedAt: number | null = null;
   liveRevision = 0;
@@ -473,16 +511,39 @@ export class ThreadSessionStore {
   readonly historyLoadsInFlight = new Map<string, number>();
 
   constructor(initialPendingInteractionsKnown = false) {
-    this.snapshot = createEmptyThreadSessionSnapshot(initialPendingInteractionsKnown);
+    const initial = createEmptyThreadSessionSnapshot(initialPendingInteractionsKnown);
+    this.snapshot = initial;
+    this.structuralSnapshot = initial;
   }
 
   getSnapshot = (): ThreadSessionSnapshot => this.snapshot;
+
+  getStructuralSnapshot = (): ThreadSessionSnapshot => this.structuralSnapshot;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+      if (this.listeners.size === 0 && this.emitFrame !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(this.emitFrame);
+        }
+        this.emitFrame = null;
+        this.dirty = false;
+        this.immediateDirty = false;
+      }
     };
+  };
+
+  flush = (): void => {
+    if (this.emitFrame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.emitFrame);
+    }
+    this.emitFrame = null;
+    if (!this.dirty) return;
+    this.dirty = false;
+    this.immediateDirty = false;
+    this.emit();
   };
 
   getTargetThreadId(): string | null {
@@ -505,14 +566,15 @@ export class ThreadSessionStore {
     } finally {
       this.batchDepth -= 1;
       if (this.batchDepth === 0 && this.dirty) {
-        this.dirty = false;
-        this.emit();
+        this.scheduleOrFlushEmit();
       }
     }
   }
 
   patch(partial: Partial<ThreadSessionSnapshot>): void {
     let changed = false;
+    let structuralChanged = false;
+    let needsImmediate = false;
     const current = this.snapshot;
     const next: Record<string, unknown> = { ...current };
     for (const key of Object.keys(partial) as Array<keyof ThreadSessionSnapshot>) {
@@ -520,15 +582,35 @@ export class ThreadSessionStore {
       if (!Object.is(current[key], value)) {
         next[key] = value;
         changed = true;
+        if (key === 'streaming') {
+          if (hasStreamingContent(current.streaming) !== hasStreamingContent(value as StreamingState)) {
+            needsImmediate = true;
+          }
+        } else if (key === 'liveGeneration') {
+          const prevThreadId = current.liveGeneration?.threadId ?? null;
+          const nextThreadId = (value as ThreadSessionLiveGeneration | null)?.threadId ?? null;
+          if (prevThreadId !== nextThreadId) {
+            needsImmediate = true;
+          }
+        } else {
+          structuralChanged = true;
+          needsImmediate = true;
+        }
       }
     }
     if (!changed) return;
-    this.snapshot = next as unknown as ThreadSessionSnapshot;
-    if (this.batchDepth > 0) {
-      this.dirty = true;
-      return;
+    const committed = next as unknown as ThreadSessionSnapshot;
+    this.snapshot = committed;
+    if (structuralChanged) {
+      this.structuralSnapshot = committed;
     }
-    this.emit();
+    this.dirty = true;
+    if (needsImmediate) {
+      this.immediateDirty = true;
+    }
+    if (this.batchDepth === 0) {
+      this.scheduleOrFlushEmit();
+    }
   }
 
   setMessages(messages: RawMessage[]): void {
@@ -634,14 +716,30 @@ export class ThreadSessionStore {
     this.liveRevision += 1;
     this.freshRevision += 1;
     this.batch(() => {
+      const current = this.snapshot;
+      const nextModelRetry = sameModelRetry(current.modelRetry, snap.threadId, snap.modelRetry)
+        ? current.modelRetry
+        : snap.modelRetry
+          ? { threadId: snap.threadId, progress: snap.modelRetry }
+          : null;
+      const nextLiveGeneration = !snap.generation
+        ? null
+        : current.liveGeneration?.threadId === snap.threadId &&
+            current.liveGeneration.generation === snap.generation
+          ? current.liveGeneration
+          : { threadId: snap.threadId, generation: snap.generation };
+      const nextPendingInteractions = samePendingInteractions(
+        current.pendingInteractions,
+        snap.pendingInteractions,
+      )
+        ? current.pendingInteractions
+        : snap.pendingInteractions;
       this.patch({
         streaming: snap.streaming,
         inTurn: snap.inTurn,
-        modelRetry: snap.modelRetry ? { threadId: snap.threadId, progress: snap.modelRetry } : null,
-        liveGeneration: snap.generation
-          ? { threadId: snap.threadId, generation: snap.generation }
-          : null,
-        pendingInteractions: snap.pendingInteractions,
+        modelRetry: nextModelRetry,
+        liveGeneration: nextLiveGeneration,
+        pendingInteractions: nextPendingInteractions,
         ...(opts.setInteractionsKnown ? { pendingInteractionsKnown: true } : {}),
       });
       if (isLiveSnapshotActive(snap)) {
@@ -915,6 +1013,27 @@ export class ThreadSessionStore {
     }
 
     return false;
+  }
+
+  private scheduleOrFlushEmit(): void {
+    if (!this.dirty) return;
+    if (this.listeners.size === 0) {
+      this.dirty = false;
+      this.immediateDirty = false;
+      return;
+    }
+    if (this.immediateDirty || typeof requestAnimationFrame !== 'function') {
+      this.flush();
+      return;
+    }
+    if (this.emitFrame !== null) return;
+    this.emitFrame = requestAnimationFrame(() => {
+      this.emitFrame = null;
+      if (!this.dirty) return;
+      this.dirty = false;
+      this.immediateDirty = false;
+      this.emit();
+    });
   }
 
   private emit(): void {
