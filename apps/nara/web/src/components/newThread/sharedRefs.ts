@@ -3,14 +3,23 @@ import type { ModelSelectionState } from '../../modelPicker';
 import type { SharedPermissionMode } from '../../permissionMode';
 import type { NewThreadDraftRestore } from '../../pendingThreadCreation';
 import type { RunnerDevice, UnifiedThread } from '../../types';
+import type { MarkdownComposerHandle } from '../MarkdownComposer';
 import { buildProjectLaunchKey } from './prefs';
 import type {
+  ArmedDirPickShownModel,
   ComposerAttachmentsController,
-  NewThreadSharedRefs,
+  DraftAttachmentMeta,
+  ModelSelectionSource,
   OpenComposerPicker,
+  ParkedProjectLaunchDraft,
+  PendingCreatedThread,
+  PendingProjectAttachmentRestore,
+  PermissionSelectionSource,
+  ProjectAttachmentUploadMeta,
+  StashedModalDraft,
 } from './types';
 
-interface InitialSharedRefsInput {
+export interface NewThreadSnapshot {
   executorId: string;
   open: boolean;
   accountScope: string;
@@ -30,133 +39,127 @@ interface InitialSharedRefsInput {
   onConsumeRestoreDraft: (() => void) | undefined;
 }
 
-interface SyncSharedRefsInput extends InitialSharedRefsInput {
-  isProjectLaunch: boolean;
-  attachments: ComposerAttachmentsController;
+const noop: (...args: never[]) => void = () => {};
+const noopFalse = () => false;
+
+function createNewThreadRefs(initial: NewThreadSnapshot) {
+  const initialIsProjectLaunch = Boolean(
+    initial.open && initial.preferredWorkingDir != null && !initial.restoreDraft,
+  );
+  const initialProjectLaunchKey =
+    initial.preferredWorkingDir != null
+      ? buildProjectLaunchKey(
+          initial.accountScope,
+          initial.preferredExecutorId,
+          initial.preferredWorkingDir,
+        )
+      : null;
+  return {
+    backdropRef: { current: null as HTMLDivElement | null },
+    composerRef: { current: null as MarkdownComposerHandle | null },
+    composerCardRef: { current: null as HTMLDivElement | null },
+    fileInputRef: { current: null as HTMLInputElement | null },
+    dirPickShownModel: null as ArmedDirPickShownModel | null,
+    pendingCreatedThread: null as PendingCreatedThread | null,
+    prevExecutorId: initial.executorId,
+    activeExecutorId: initial.executorId,
+    onlineRunners: initial.onlineRunners,
+    workingDir: initial.workingDir,
+    modelSelection: initial.modelSelection,
+    prompt: initial.prompt,
+    appliedSavedWorkdirKey: '',
+    appliedPreferredWorkdir: false,
+    activePreferredTarget: null as { executorId: string; workingDir: string } | null,
+    launchedAsProject: false,
+    activeProjectDraftKey: null as string | null,
+    manualProjectRunnerId: null as string | null,
+    projectExplicitModel: null as ModelSelectionState | null,
+    projectExplicitPerm: null as SharedPermissionMode | null,
+    rehydrateGlobalOnNextOpen: false,
+    preserveGlobalDraftDuringRestore: false,
+    projectAttachmentUploadMeta: new Map<string, ProjectAttachmentUploadMeta>(),
+    pendingProjectAttachmentRestore: null as PendingProjectAttachmentRestore | null,
+    previousAttachmentScopeKey: null as string | null,
+    projectLaunchDrafts: new Map<string, ParkedProjectLaunchDraft>(),
+    restoreDraft: initial.restoreDraft ?? null,
+    preferredTargetProp: {
+      executorId: initial.preferredExecutorId ?? null,
+      workingDir: initial.preferredWorkingDir ?? null,
+    },
+    appliedRestoreNonce: null as number | null,
+    isProjectLaunch: initialIsProjectLaunch,
+    lastAttachmentScopeKey:
+      initialIsProjectLaunch && initialProjectLaunchKey
+        ? initialProjectLaunchKey
+        : initial.accountScope || 'anonymous',
+    prevAccountScopeForAttach: initial.accountScope,
+    openPicker: initial.openPicker,
+    loadingRoster: initial.loadingRoster,
+    onRefreshRunners: initial.onRefreshRunners,
+    onDraftBusyChange: initial.onDraftBusyChange,
+    onConsumeRestoreDraft: initial.onConsumeRestoreDraft,
+    desiredSelection: null as ModelSelectionState | null,
+    selectionSource: null as ModelSelectionSource,
+    permissionMode: initial.permissionMode,
+    permissionSource: null as PermissionSelectionSource,
+    draftPermissionMode: null as SharedPermissionMode | null,
+    threads: initial.threads,
+    draftExecutorId: '',
+    draftWorkingDir: null as string | null,
+    draftModelSelection: null as ModelSelectionState | null,
+    open: initial.open,
+    accountScope: initial.accountScope,
+    suppressDraftSync: false,
+    hydrationGen: 0,
+    savedLocalBlobs: new Set<string>(),
+    draftAttachmentMeta: new Map<string, DraftAttachmentMeta>(),
+    lastPersistedAttachmentsSig: '',
+    wasOpen: initial.open,
+    stashedDraft: null as StashedModalDraft | null,
+    restoreStashedOnNextOpen: false,
+    hydrateDraftAttachments: noop as ComposerAttachmentsController['hydrateDraftAttachments'],
+    attachResolvedFile: noop as ComposerAttachmentsController['attachResolvedFile'],
+    revalidateExpiredAttachments:
+      noopFalse as ComposerAttachmentsController['revalidateExpiredAttachments'],
+  };
 }
 
-const noopHydrateDraftAttachments: ComposerAttachmentsController['hydrateDraftAttachments'] = () => {};
-const noopAttachResolvedFile: ComposerAttachmentsController['attachResolvedFile'] = () => {};
-const noopRevalidateExpiredAttachments: ComposerAttachmentsController['revalidateExpiredAttachments'] =
-  () => false;
+export type NewThreadSharedRefs = ReturnType<typeof createNewThreadRefs>;
 
-export function useNewThreadSharedRefs(initial: InitialSharedRefsInput): NewThreadSharedRefs {
+export function useNewThreadSharedRefs(initial: NewThreadSnapshot): NewThreadSharedRefs {
   const bagRef = useRef<NewThreadSharedRefs | null>(null);
   if (bagRef.current === null) {
-    const initialHasPendingRestore = Boolean(initial.restoreDraft);
-    const initialIsProjectLaunch = Boolean(
-      initial.open && initial.preferredWorkingDir != null && !initialHasPendingRestore,
-    );
-    const initialProjectLaunchKey =
-      initial.preferredWorkingDir != null
-        ? buildProjectLaunchKey(
-            initial.accountScope,
-            initial.preferredExecutorId,
-            initial.preferredWorkingDir,
-          )
-        : null;
-    bagRef.current = {
-      backdropRef: { current: null },
-      composerRef: { current: null },
-      composerCardRef: { current: null },
-      fileInputRef: { current: null },
-      dirPickShownModelRef: { current: null },
-      pendingCreatedThreadRef: { current: null },
-      prevExecutorIdRef: { current: initial.executorId },
-      activeExecutorIdRef: { current: initial.executorId },
-      onlineRunnersRef: { current: initial.onlineRunners },
-      workingDirRef: { current: initial.workingDir },
-      modelSelectionRef: { current: initial.modelSelection },
-      promptRef: { current: initial.prompt },
-      appliedSavedWorkdirKeyRef: { current: '' },
-      appliedPreferredWorkdirRef: { current: false },
-      activePreferredTargetRef: { current: null },
-      launchedAsProjectRef: { current: false },
-      activeProjectDraftKeyRef: { current: null },
-      manualProjectRunnerIdRef: { current: null },
-      projectExplicitModelRef: { current: null },
-      projectExplicitPermRef: { current: null },
-      rehydrateGlobalOnNextOpenRef: { current: false },
-      preserveGlobalDraftDuringRestoreRef: { current: false },
-      projectAttachmentUploadMetaRef: { current: new Map() },
-      pendingProjectAttachmentRestoreRef: { current: null },
-      previousAttachmentScopeKeyRef: { current: null },
-      projectLaunchDraftsRef: { current: new Map() },
-      restoreDraftRef: { current: initial.restoreDraft ?? null },
-      preferredTargetPropRef: {
-        current: {
-          executorId: initial.preferredExecutorId ?? null,
-          workingDir: initial.preferredWorkingDir ?? null,
-        },
-      },
-      appliedRestoreNonceRef: { current: null },
-      isProjectLaunchRef: { current: initialIsProjectLaunch },
-      lastAttachmentScopeKeyRef: {
-        current:
-          initialIsProjectLaunch && initialProjectLaunchKey
-            ? initialProjectLaunchKey
-            : initial.accountScope || 'anonymous',
-      },
-      prevAccountScopeForAttachRef: { current: initial.accountScope },
-      openPickerRef: { current: initial.openPicker },
-      loadingRosterRef: { current: initial.loadingRoster },
-      onRefreshRunnersRef: { current: initial.onRefreshRunners },
-      onDraftBusyChangeRef: { current: initial.onDraftBusyChange },
-      onConsumeRestoreDraftRef: { current: initial.onConsumeRestoreDraft },
-      desiredSelectionRef: { current: null },
-      selectionSourceRef: { current: null },
-      permissionModeRef: { current: initial.permissionMode },
-      permissionSourceRef: { current: null },
-      draftPermissionModeRef: { current: null },
-      threadsRef: { current: initial.threads },
-      draftExecutorIdRef: { current: '' },
-      draftWorkingDirRef: { current: null },
-      draftModelSelectionRef: { current: null },
-      openRef: { current: initial.open },
-      accountScopeRef: { current: initial.accountScope },
-      suppressDraftSyncRef: { current: false },
-      hydrationGenRef: { current: 0 },
-      savedLocalBlobsRef: { current: new Set() },
-      draftAttachmentMetaRef: { current: new Map() },
-      lastPersistedAttachmentsSigRef: { current: '' },
-      wasOpenRef: { current: initial.open },
-      stashedDraftRef: { current: null },
-      restoreStashedOnNextOpenRef: { current: false },
-      hydrateDraftAttachmentsRef: { current: noopHydrateDraftAttachments },
-      attachResolvedFileRef: { current: noopAttachResolvedFile },
-      revalidateExpiredAttachmentsRef: { current: noopRevalidateExpiredAttachments },
-    };
+    bagRef.current = createNewThreadRefs(initial);
   }
   return bagRef.current;
 }
 
 export function syncNewThreadSharedRefs(
   refs: NewThreadSharedRefs,
-  snapshot: SyncSharedRefsInput,
+  snapshot: NewThreadSnapshot & {
+    isProjectLaunch: boolean;
+    attachments: ComposerAttachmentsController;
+  },
 ): void {
-  refs.onlineRunnersRef.current = snapshot.onlineRunners;
-  refs.workingDirRef.current = snapshot.workingDir;
-  refs.modelSelectionRef.current = snapshot.modelSelection;
-  refs.promptRef.current = snapshot.prompt;
-  refs.restoreDraftRef.current = snapshot.restoreDraft ?? null;
-  refs.preferredTargetPropRef.current = {
-    executorId: snapshot.preferredExecutorId ?? null,
-    workingDir: snapshot.preferredWorkingDir ?? null,
-  };
-  refs.isProjectLaunchRef.current = snapshot.isProjectLaunch;
-  refs.permissionModeRef.current = snapshot.permissionMode;
-  refs.threadsRef.current = snapshot.threads;
-  refs.openRef.current = snapshot.open;
-  refs.accountScopeRef.current = snapshot.accountScope;
-  refs.activeExecutorIdRef.current = snapshot.executorId;
-  refs.openPickerRef.current = snapshot.openPicker;
-  refs.loadingRosterRef.current = snapshot.loadingRoster;
-  refs.onRefreshRunnersRef.current = snapshot.onRefreshRunners;
-  refs.onDraftBusyChangeRef.current = snapshot.onDraftBusyChange;
-  refs.onConsumeRestoreDraftRef.current = snapshot.onConsumeRestoreDraft;
-  refs.hydrateDraftAttachmentsRef.current = snapshot.attachments.hydrateDraftAttachments;
-  refs.attachResolvedFileRef.current = snapshot.attachments.attachResolvedFile;
-  refs.revalidateExpiredAttachmentsRef.current = snapshot.attachments.revalidateExpiredAttachments;
+  const {
+    executorId,
+    preferredExecutorId,
+    preferredWorkingDir,
+    restoreDraft,
+    attachments,
+    ...direct
+  } = snapshot;
+  Object.assign(refs, direct, {
+    activeExecutorId: executorId,
+    restoreDraft: restoreDraft ?? null,
+    preferredTargetProp: {
+      executorId: preferredExecutorId ?? null,
+      workingDir: preferredWorkingDir ?? null,
+    },
+    hydrateDraftAttachments: attachments.hydrateDraftAttachments,
+    attachResolvedFile: attachments.attachResolvedFile,
+    revalidateExpiredAttachments: attachments.revalidateExpiredAttachments,
+  });
 }
 
 export function readGlobalDraftTargetFields(refs: NewThreadSharedRefs): {
@@ -166,24 +169,19 @@ export function readGlobalDraftTargetFields(refs: NewThreadSharedRefs): {
   permissionMode: SharedPermissionMode | null;
 } {
   const retainOfflineTarget =
-    Boolean(refs.draftExecutorIdRef.current) &&
-    refs.draftExecutorIdRef.current !== refs.activeExecutorIdRef.current;
+    Boolean(refs.draftExecutorId) && refs.draftExecutorId !== refs.activeExecutorId;
   return {
-    executorId: retainOfflineTarget
-      ? refs.draftExecutorIdRef.current
-      : refs.activeExecutorIdRef.current,
-    workingDir: retainOfflineTarget
-      ? (refs.draftWorkingDirRef.current ?? '')
-      : refs.workingDirRef.current,
+    executorId: retainOfflineTarget ? refs.draftExecutorId : refs.activeExecutorId,
+    workingDir: retainOfflineTarget ? (refs.draftWorkingDir ?? '') : refs.workingDir,
     modelSelection: retainOfflineTarget
-      ? refs.draftModelSelectionRef.current
-      : refs.selectionSourceRef.current === 'explicit'
-        ? refs.modelSelectionRef.current
+      ? refs.draftModelSelection
+      : refs.selectionSource === 'explicit'
+        ? refs.modelSelection
         : null,
     permissionMode: retainOfflineTarget
-      ? refs.draftPermissionModeRef.current
-      : refs.permissionSourceRef.current === 'explicit'
-        ? refs.permissionModeRef.current
+      ? refs.draftPermissionMode
+      : refs.permissionSource === 'explicit'
+        ? refs.permissionMode
         : null,
   };
 }

@@ -15,12 +15,12 @@ import { writeModelSelectionToStorage, writeSavedExecutorId } from './prefs';
 import type {
   ComposerAttachmentsController,
   CreatedThreadResult,
-  NewThreadSharedRefs,
   ResolvedModelSelection,
   RetainedAttachmentExpiryCheck,
-  StateSetter,
   TranslateFn,
+  NewThreadSetters,
 } from './types';
+import type { NewThreadSharedRefs } from './sharedRefs';
 
 export function createNewThreadSubmitHandler({
   accountScope,
@@ -42,14 +42,10 @@ export function createNewThreadSubmitHandler({
   isRetainedAttachmentExpired,
   t,
   refs,
-  setSubmitting,
-  setError,
-  setParkedProjectDraftCount,
-  setHasExplicitDraftPermission,
-  setPrompt,
   onClose,
   onCreated,
   onSubmitDraft,
+  setters,
 }: {
   accountScope: string;
   executorId: string;
@@ -70,43 +66,40 @@ export function createNewThreadSubmitHandler({
   isRetainedAttachmentExpired: RetainedAttachmentExpiryCheck;
   t: TranslateFn;
   refs: NewThreadSharedRefs;
-  setSubmitting: StateSetter<boolean>;
-  setError: StateSetter<string | null>;
-  setParkedProjectDraftCount: StateSetter<number>;
-  setHasExplicitDraftPermission: StateSetter<boolean>;
-  setPrompt: StateSetter<string>;
   onClose: () => void;
   onCreated?: (result: CreatedThreadResult) => void;
   onSubmitDraft?: (draft: NewThreadDraftSubmission) => void;
+  setters: NewThreadSetters;
 }): () => Promise<void> {
+  const { setSubmitting, setError, setParkedProjectDraftCount, setHasExplicitDraftPermission, setPrompt } = setters;
   const clearDraftAfterAcceptedSubmit = (options: {
     restoreStashedOnSuccess: boolean;
     clearSubmittingBeforeClose: boolean;
   }) => {
-    const submittingProjectLaunch = refs.isProjectLaunchRef.current;
+    const submittingProjectLaunch = refs.isProjectLaunch;
     const keepGlobalDraft =
-      submittingProjectLaunch || refs.preserveGlobalDraftDuringRestoreRef.current;
-    if (submittingProjectLaunch && refs.activeProjectDraftKeyRef.current) {
-      refs.projectLaunchDraftsRef.current.delete(refs.activeProjectDraftKeyRef.current);
-      setParkedProjectDraftCount(refs.projectLaunchDraftsRef.current.size);
+      submittingProjectLaunch || refs.preserveGlobalDraftDuringRestore;
+    if (submittingProjectLaunch && refs.activeProjectDraftKey) {
+      refs.projectLaunchDrafts.delete(refs.activeProjectDraftKey);
+      setParkedProjectDraftCount(refs.projectLaunchDrafts.size);
     }
     pendingSend.clear();
-    refs.pendingCreatedThreadRef.current = null;
+    refs.pendingCreatedThread = null;
     if (options.restoreStashedOnSuccess && !keepGlobalDraft) {
-      refs.restoreStashedOnNextOpenRef.current = Boolean(refs.stashedDraftRef.current);
+      refs.restoreStashedOnNextOpen = Boolean(refs.stashedDraft);
     }
-    refs.suppressDraftSyncRef.current = true;
+    refs.suppressDraftSync = true;
     if (!keepGlobalDraft) {
-      refs.draftExecutorIdRef.current = '';
-      refs.draftWorkingDirRef.current = null;
-      refs.draftModelSelectionRef.current = null;
-      refs.draftPermissionModeRef.current = null;
-      refs.savedLocalBlobsRef.current.clear();
-      refs.draftAttachmentMetaRef.current.clear();
-      refs.lastPersistedAttachmentsSigRef.current = '';
+      refs.draftExecutorId = '';
+      refs.draftWorkingDir = null;
+      refs.draftModelSelection = null;
+      refs.draftPermissionMode = null;
+      refs.savedLocalBlobs.clear();
+      refs.draftAttachmentMeta.clear();
+      refs.lastPersistedAttachmentsSig = '';
     }
     setHasExplicitDraftPermission(false);
-    refs.promptRef.current = '';
+    refs.prompt = '';
     setPrompt('');
     refs.composerRef.current?.clear();
     if (options.clearSubmittingBeforeClose) {
@@ -114,17 +107,17 @@ export function createNewThreadSubmitHandler({
     }
     attachments.clearAll({ discardRemote: false });
     if (submittingProjectLaunch) {
-      refs.activeProjectDraftKeyRef.current = null;
+      refs.activeProjectDraftKey = null;
     }
-    if (refs.preserveGlobalDraftDuringRestoreRef.current) {
-      refs.preserveGlobalDraftDuringRestoreRef.current = false;
-      refs.rehydrateGlobalOnNextOpenRef.current = true;
+    if (refs.preserveGlobalDraftDuringRestore) {
+      refs.preserveGlobalDraftDuringRestore = false;
+      refs.rehydrateGlobalOnNextOpen = true;
     }
     if (accountScope && !keepGlobalDraft) {
       newThreadDraftStore.clearDraft(accountScope, { keepExecutorAndModel: true });
     }
     queueMicrotask(() => {
-      refs.suppressDraftSyncRef.current = false;
+      refs.suppressDraftSync = false;
     });
     onClose();
   };
@@ -153,9 +146,9 @@ export function createNewThreadSubmitHandler({
       : { text: '' };
     if (
       resolvedSend.cancelled ||
-      !refs.openRef.current ||
-      refs.accountScopeRef.current !== submittedAccountScope ||
-      refs.activeExecutorIdRef.current !== submittedExecutorId
+      !refs.open ||
+      refs.accountScope !== submittedAccountScope ||
+      refs.activeExecutorId !== submittedExecutorId
     ) {
       setSubmitting(false);
       return;
@@ -238,7 +231,7 @@ export function createNewThreadSubmitHandler({
     attachments.beginSubmission(readyAttachments);
     try {
       let res: { threadId: string | null; executorId: string; sessionId: string };
-      const existingCreated = refs.pendingCreatedThreadRef.current;
+      const existingCreated = refs.pendingCreatedThread;
       if (existingCreated && existingCreated.configKey === configKey) {
         await api.sendMessage(
           existingCreated.threadId,
@@ -281,7 +274,7 @@ export function createNewThreadSubmitHandler({
           ? (err as { createdThread?: CreatedThreadResult }).createdThread
           : undefined;
       if (createdThread) {
-        refs.pendingCreatedThreadRef.current = { ...createdThread, configKey };
+        refs.pendingCreatedThread = { ...createdThread, configKey };
       }
       setError(msg);
     } finally {

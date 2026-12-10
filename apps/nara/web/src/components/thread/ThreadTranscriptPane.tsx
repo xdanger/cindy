@@ -1,21 +1,14 @@
-import {
-  Fragment,
-  type MutableRefObject,
-  type TouchEvent as ReactTouchEvent,
-  type WheelEvent as ReactWheelEvent,
-} from 'react';
+import { Fragment } from 'react';
 import { AlertCircle, ArrowDown, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
-import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
-import type { FilePreviewTarget } from '../../filePreview';
 import type { HistoryWorkReference } from '../../historyView';
 import { useI18n } from '../../i18n';
 import type { MessageSenderHome } from '../../orca';
 import type { PendingSend } from '../../pendingSends';
 import type { ThreadPrEntry } from '../../prStatus';
 import { isRelayFoldOpen, relayElementKey, type RelayFoldRow } from '../../relayFold';
-import { RichAnswerHostProvider, type RichAnswerHost } from '../../richAnswerHost';
+import { RichAnswerHostProvider } from '../../richAnswerHost';
 import type { StartedTask } from '../../startedTaskReceipt';
 import { buildMessageShareUrl } from '../../threadContextMenuModel';
 import type { TranscriptItem, TranscriptToolMedia } from '../../transcriptModel';
@@ -32,7 +25,10 @@ import { Spinner } from '../Spinner';
 import { StartedTaskLinks } from '../StartedTaskLinks';
 import { TurnFold, type WorkReveal } from '../TurnFold';
 import { TranscriptItemRow } from './TranscriptItemRow';
-import type { TranscriptActionMeta } from './useThreadTranscriptHelpers';
+import type { useQueuedItemEditor } from './useQueuedItemEditor';
+import type { useThreadModelSwitchQueue } from './useThreadModelSwitchQueue';
+import type { useThreadScrollPagination } from './useThreadScrollPagination';
+import type { useThreadTranscriptHelpers } from './useThreadTranscriptHelpers';
 
 export interface ThreadTranscriptPaneProps {
   activeThread: UnifiedThread;
@@ -41,20 +37,15 @@ export interface ThreadTranscriptPaneProps {
   isChatTabActive: boolean;
   inTurn: boolean;
   aborting: boolean;
-  switchingModel: boolean;
-  switchingPermission: boolean;
   loadingMessages: boolean;
   hasMoreOlder: boolean;
   loadingOlder: boolean;
-  autoBackfillPaused: boolean;
   transcriptItemsLength: number;
   timelineRowsLength: number;
   displayRows: readonly (TimelineRow | RelayFoldRow)[];
   tailPendingSends: readonly PendingSend[];
   startedTasksByKey: ReadonlyMap<string, StartedTask[]>;
-  transcriptActionMeta: TranscriptActionMeta;
   inputProjection: ThreadInputProjection | null;
-  unsentActions: Readonly<Record<string, UnsentInputMutation>>;
   expandedWorkKeys: ReadonlySet<string>;
   onToggleWorkFold: (key: string) => void;
   onToggleRelayFold: (row: RelayFoldRow) => void;
@@ -63,14 +54,9 @@ export interface ThreadTranscriptPaneProps {
   hasForkHandler: boolean;
   hasDeleteHandler: boolean;
   hasOpenSenderHandler: boolean;
-  onForkAtMessage: (messageClientId: string, draftText?: string) => void;
-  onDeleteAtMessage: (messageClientId: string) => void;
-  onMessageLinkCopied: (ok: boolean) => void;
+  hasMutateUnsentHandler: boolean;
   onPreviewImage: (target: LightboxImageTarget) => void;
-  onOpenFile: (target: FilePreviewTarget) => void;
-  onOpenSettingsLink: (target: SettingsNavigationTarget) => Promise<void>;
   onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
-  onOpenSender: (sender: MessageSender) => void;
   resolveMessageSenderHome?: (
     thread: UnifiedThread,
     sender: MessageSender,
@@ -80,23 +66,13 @@ export interface ThreadTranscriptPaneProps {
     opts?: { signal?: AbortSignal; after?: string },
   ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
   workDetailsInvalidationRev?: number;
-  hasMutateUnsentHandler: boolean;
-  onMutateUnsent: (mutation: UnsentInputMutation) => Promise<void>;
   trailingTurnRow: 'retrying' | 'pulse' | null;
   recoveryLabel: string | null;
   prEntries: readonly ThreadPrEntry[];
-  answerHost: RichAnswerHost;
-  onReplyResized: (block: HTMLElement, grewBy: number) => void;
-  routeDeviceName: (deviceId: string) => string | null;
-  scrollRef: MutableRefObject<HTMLDivElement | null>;
-  showScrollToBottom: boolean;
-  onScrollToBottom: (behavior?: ScrollBehavior) => void;
-  onTriggerManualLoadOlder: () => void;
-  onScroll: () => void;
-  onWheel: (e: ReactWheelEvent<HTMLDivElement>) => void;
-  onTouchStart: (e: ReactTouchEvent<HTMLDivElement>) => void;
-  onTouchMove: (e: ReactTouchEvent<HTMLDivElement>) => void;
-  onTouchEnd: () => void;
+  modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
+  queueEditor: ReturnType<typeof useQueuedItemEditor>;
+  helpers: ReturnType<typeof useThreadTranscriptHelpers>;
+  scroll: ReturnType<typeof useThreadScrollPagination>;
 }
 
 export function ThreadTranscriptPane({
@@ -106,20 +82,15 @@ export function ThreadTranscriptPane({
   isChatTabActive,
   inTurn,
   aborting,
-  switchingModel,
-  switchingPermission,
   loadingMessages,
   hasMoreOlder,
   loadingOlder,
-  autoBackfillPaused,
   transcriptItemsLength,
   timelineRowsLength,
   displayRows,
   tailPendingSends,
   startedTasksByKey,
-  transcriptActionMeta,
   inputProjection,
-  unsentActions,
   expandedWorkKeys,
   onToggleWorkFold,
   onToggleRelayFold,
@@ -128,35 +99,46 @@ export function ThreadTranscriptPane({
   hasForkHandler,
   hasDeleteHandler,
   hasOpenSenderHandler,
-  onForkAtMessage,
-  onDeleteAtMessage,
-  onMessageLinkCopied,
+  hasMutateUnsentHandler,
   onPreviewImage,
-  onOpenFile,
-  onOpenSettingsLink,
   onOpenAutomationById,
-  onOpenSender,
   resolveMessageSenderHome,
   onLoadWorkDetails,
   workDetailsInvalidationRev,
-  hasMutateUnsentHandler,
-  onMutateUnsent,
   trailingTurnRow,
   recoveryLabel,
   prEntries,
-  answerHost,
-  onReplyResized,
-  routeDeviceName,
-  scrollRef,
-  showScrollToBottom,
-  onScrollToBottom,
-  onTriggerManualLoadOlder,
-  onScroll,
-  onWheel,
-  onTouchStart,
-  onTouchMove,
-  onTouchEnd,
+  modelQueue,
+  queueEditor,
+  helpers,
+  scroll,
 }: ThreadTranscriptPaneProps) {
+  const { switchingModel, switchingPermission } = modelQueue;
+  const { unsentActions, handleMutateUnsent: onMutateUnsent } = queueEditor;
+  const {
+    transcriptActionMeta,
+    handleForkAtMessage: onForkAtMessage,
+    handleDeleteAtMessage: onDeleteAtMessage,
+    handleMessageLinkCopied: onMessageLinkCopied,
+    handleOpenFile: onOpenFile,
+    handleOpenSettingsLink: onOpenSettingsLink,
+    handleOpenSender: onOpenSender,
+    answerHost,
+    routeDeviceName,
+  } = helpers;
+  const {
+    autoBackfillPaused,
+    handleReplyResized: onReplyResized,
+    scrollRef,
+    showScrollToBottom,
+    scrollToBottom: onScrollToBottom,
+    triggerManualLoadOlder: onTriggerManualLoadOlder,
+    handleTranscriptScroll: onScroll,
+    handleTranscriptWheel: onWheel,
+    handleTranscriptTouchStart: onTouchStart,
+    handleTranscriptTouchMove: onTouchMove,
+    handleTranscriptTouchEnd: onTouchEnd,
+  } = scroll;
   const { t } = useI18n();
   const messageOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 

@@ -1,29 +1,15 @@
-import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
-import type { TaskTag } from '@cindy/maker-shared';
+import type { Dispatch, SetStateAction } from 'react';
 import { Gauge, X } from 'lucide-react';
-import type { NaraAnnouncement } from '../announcements';
 import { api } from '../api';
-import type { ColorPaletteId, TextSize } from '../appearance';
-import { keepCurrentWorkerSchedules, type ArchiveBoundSchedule } from '../archiveBoundSchedules';
+import { keepCurrentWorkerSchedules } from '../archiveBoundSchedules';
 import { AnnouncementModal } from '../components/AnnouncementModal';
-import type { OrcaWorkerModalMode } from '../components/OrcaWorkerModal';
 import { OverlayPanelModal } from '../components/OverlayPanelModal';
 import { ThreadContextMenu } from '../components/ThreadContextMenu';
 import { diagnosticsReporter, type DiagnosticsReporterStatus } from '../diagnosticsReporter';
 import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import { OrcaWorkerArchiveKeptError } from '../orcaWorkerArchive';
-import type { NewThreadDraftRestore, NewThreadDraftSubmission } from '../pendingThreadCreation';
-import type { DefaultPermissionMode } from '../permissionMode';
 import { projectDeviceId } from '../projects';
-import type { NotificationCapability, resolveInstallHintKind, ThemeMode } from '../pwa';
-import type { NaraRoute, SettingsSection, StatusTab } from '../router';
-import type { RunningTaskMoveChoice } from '../runningTaskMove';
-import type {
-  ComposerSendMode,
-  ShortcutActionId,
-  ShortcutBindings,
-  ShortcutOverrides,
-} from '../shortcuts';
+import type { resolveInstallHintKind } from '../pwa';
 import { INITIAL_SYNC_DIAGNOSTICS, type SyncDiagnosticsState } from '../syncDiagnostics';
 import { canMarkThreadRead } from '../threadMarkRead';
 import type {
@@ -32,11 +18,8 @@ import type {
   LogEntry,
   RunnerDevice,
   UnifiedThread,
-  WorktreeRemovalPreflight,
 } from '../types';
-import type { useOrcaTeam } from '../useOrcaTeam';
 import type { useProjects } from '../useProjects';
-import type { VersionUpdateState } from '../versionUpdate';
 import {
   DeleteMessageConfirmModal,
   ForkSessionConfirmModal,
@@ -54,23 +37,32 @@ import {
   ThreadTagManagerModal,
   UsageSettings,
 } from './lazyViews';
+import type { AppSharedState } from './types';
+import type { useAppLifecycle } from './useAppLifecycle';
+import type { useAppNotifications } from './useAppNotifications';
+import type { useAppPreferences } from './useAppPreferences';
+import type { useAppRouting } from './useAppRouting';
+import type { useOrcaCollab } from './useOrcaCollab';
 import type {
-  DisplayShortcuts,
-  RunningMovePromptState,
-  TaskMoveNoticeEntry,
-  ThreadContextMenuState,
-  ThreadModalState,
-  ToastNoticeState,
-} from './types';
+  usePendingCreationsState,
+  usePendingThreadCreations,
+} from './usePendingThreadCreations';
+import type { useThreadActions } from './useThreadActions';
+import type { useThreadsAndSchedulesSync } from './useThreadsAndSchedulesSync';
 
 export interface AppModalsProps {
+  shared: AppSharedState;
+  routing: ReturnType<typeof useAppRouting>;
+  prefs: ReturnType<typeof useAppPreferences>;
+  notifications: ReturnType<typeof useAppNotifications>;
+  lifecycle: ReturnType<typeof useAppLifecycle>;
+  orca: ReturnType<typeof useOrcaCollab>;
+  pendingState: ReturnType<typeof usePendingCreationsState>;
+  pendingActions: ReturnType<typeof usePendingThreadCreations>;
+  actions: ReturnType<typeof useThreadActions>;
+  sync: ReturnType<typeof useThreadsAndSchedulesSync>;
   auth: AuthState;
   authScopeKey: string;
-  authScopeKeyRef: MutableRefObject<string>;
-  authSessionGenRef: MutableRefObject<number>;
-  route: NaraRoute;
-  statusTab: StatusTab;
-  settingsSection: SettingsSection;
   activeThread: UnifiedThread | null;
   runners: RunnerDevice[];
   threads: UnifiedThread[];
@@ -82,137 +74,41 @@ export interface AppModalsProps {
   legacyTransportConfirmed: boolean;
   rejoiningDevice: boolean;
   rejoinDeviceError: string | null;
-  onRejoinDevice: () => Promise<void>;
-  onOpenAgentNetSettings: (deviceId: string) => Promise<void>;
-  onRenameRunner: (deviceId: string, name: string) => Promise<void>;
-  onRefreshRunners: () => void;
-  onForceSync: () => void;
-  onSetSyncDiag: Dispatch<SetStateAction<SyncDiagnosticsState>>;
-  orcaModalMode: OrcaWorkerModalMode | null;
-  setOrcaModalMode: Dispatch<SetStateAction<OrcaWorkerModalMode | null>>;
-  orcaEndCollabLeadId: string | null;
-  setOrcaEndCollabLeadId: Dispatch<SetStateAction<string | null>>;
-  orcaTeam: ReturnType<typeof useOrcaTeam>;
-  theme: ThemeMode;
-  palette: ColorPaletteId;
-  textSize: TextSize;
-  colorBlind: boolean;
-  shortcutBindings: ShortcutBindings;
-  shortcutOverrides: ShortcutOverrides;
-  displayShortcuts: DisplayShortcuts;
-  allowPwaShortcutAliases: boolean;
-  sendMode: ComposerSendMode;
-  defaultPermissionMode: DefaultPermissionMode;
-  notificationsEnabled: boolean;
-  notificationCapability: NotificationCapability;
-  versionUpdate: VersionUpdateState;
   installHintKind: ReturnType<typeof resolveInstallHintKind>;
-  onChangeSendMode: (next: ComposerSendMode) => void;
-  onChangeDefaultPermissionMode: (next: DefaultPermissionMode) => void;
-  onThemeChange: (next: ThemeMode) => void;
-  onPaletteChange: (next: ColorPaletteId) => void;
-  onTextSizeChange: (next: TextSize) => void;
-  onColorBlindChange: (next: boolean) => void;
-  onToggleNotifications: (next: boolean) => Promise<void>;
-  onTestNotification: () => Promise<void>;
-  onToggleAutoReload: (next: boolean) => void;
-  onInstallApp: () => Promise<void>;
-  onUpdateShortcut: (actionId: ShortcutActionId, combo: string) => void;
-  onResetShortcut: (actionId: ShortcutActionId) => void;
-  onResetAllShortcuts: () => void;
-  onRecordingChange: (recording: boolean) => void;
   newProjectOpen: boolean;
   setNewProjectOpen: Dispatch<SetStateAction<boolean>>;
   projectsPage: ReturnType<typeof useProjects>;
   selectedProjectId: string | null;
-  newThreadModalMounted: boolean;
-  newThreadOpen: boolean;
-  newThreadExecutorId: string | null;
-  newThreadWorkingDir: string | null;
-  newThreadRestoreDraft: NewThreadDraftRestore | null;
-  onDraftBusyChange: (busy: boolean) => void;
-  onConsumeRestoreDraft: () => void;
+  onRejoinDevice: () => Promise<void>;
+  onRenameRunner: (deviceId: string, name: string) => Promise<void>;
+  onForceSync: () => void;
   onCloseNewThread: () => void;
-  onThreadCreated: (res: { threadId: string; executorId: string; sessionId: string }) => Promise<void>;
-  onSubmitNewThreadDraft: (draft: NewThreadDraftSubmission) => void;
-  activeAnnouncement: NaraAnnouncement | null;
-  onCloseAnnouncement: () => void;
-  threadContextMenu: ThreadContextMenuState | null;
-  setThreadContextMenu: Dispatch<SetStateAction<ThreadContextMenuState | null>>;
-  threadModal: ThreadModalState | null;
-  setThreadModal: Dispatch<SetStateAction<ThreadModalState | null>>;
-  setRenamingThreadId: Dispatch<SetStateAction<string | null>>;
-  findThreadById: (threadId: string) => UnifiedThread | null;
-  markReadUnsupportedKeys: ReadonlySet<string>;
-  onMarkThreadRead: (thread: UnifiedThread) => Promise<void>;
-  onTogglePinThread: (thread: UnifiedThread) => Promise<void>;
-  onSnoozeThread: (
-    thread: UnifiedThread,
-    untilIso: string | null,
-    opts?: { rethrow?: boolean },
-  ) => Promise<void>;
-  onThreadTagsChanged: (thread: UnifiedThread, nextTags: TaskTag[], catalog: TaskTag[]) => void;
-  onCopyThreadLink: (thread: UnifiedThread) => Promise<void>;
-  onOpenThreadInNewTab: (thread: UnifiedThread) => void;
-  onCopyShareInvite: (thread: UnifiedThread, sharedTaskId: string, title: string) => Promise<void>;
-  onMoveThreadToProject: (
-    thread: UnifiedThread,
-    workingDir: string | null,
-    projectName?: string,
-  ) => Promise<void>;
-  onRequestArchiveToggle: (
-    thread: UnifiedThread,
-    preflightHint?: WorktreeRemovalPreflight | null,
-  ) => Promise<void>;
-  onRequestDeleteThread: (
-    thread: UnifiedThread,
-    preflightHint?: WorktreeRemovalPreflight | null,
-  ) => Promise<void>;
-  onExecuteDeleteThread: (thread: UnifiedThread) => Promise<void>;
-  onExecuteArchiveThread: (
-    thread: UnifiedThread,
-    nextStatus: 'active' | 'archived',
-    opts?: { discardWorktreeChanges?: true },
-  ) => Promise<boolean>;
-  describeArchiveFailure: (err: unknown) => string;
-  deleteSchedulesAfterArchive: (
-    items: readonly ArchiveBoundSchedule[],
-    scope: string,
-    sessionGen: number,
-    alreadyLeftAlone?: number,
-  ) => Promise<void>;
-  onExecuteForkThread: (
-    thread: UnifiedThread,
-    messageClientId?: string,
-    draftText?: string,
-  ) => Promise<void>;
-  onExecuteDeleteMessage: (thread: UnifiedThread, messageClientId: string) => Promise<void>;
-  runningMovePrompt: RunningMovePromptState | null;
-  onRunningMoveChoice: (choice: RunningTaskMoveChoice | null) => void;
-  taskMoveNotices: TaskMoveNoticeEntry[];
-  toastNotice: ToastNoticeState | null;
-  onScheduleThreadsSync: (reason: string, immediate?: boolean) => void;
-  onShowToast: (message: string, kind?: 'info' | 'error') => void;
-  onNavigate: (route: NaraRoute) => void;
-  onCloseOverlayPanel: () => void;
 }
 
 export function AppModals(props: AppModalsProps) {
   const { t } = useI18n();
   const {
+    shared,
+    routing,
+    prefs,
+    notifications,
+    lifecycle,
+    orca,
+    pendingState,
+    pendingActions,
+    actions,
+    sync,
     auth,
     authScopeKey,
-    authScopeKeyRef,
-    authSessionGenRef,
-    route,
     activeThread,
     runners,
     threads,
-    orcaModalMode,
-    setOrcaModalMode,
-    orcaEndCollabLeadId,
-    setOrcaEndCollabLeadId,
-    orcaTeam,
+  } = props;
+  const { authScopeKeyRef, authSessionGenRef, setSyncDiag } = shared;
+  const { route, navigate, closeOverlayPanel } = routing;
+  const { orcaModalMode, setOrcaModalMode, orcaEndCollabLeadId, setOrcaEndCollabLeadId, orcaTeam } =
+    orca;
+  const {
     threadContextMenu,
     setThreadContextMenu,
     threadModal,
@@ -221,10 +117,8 @@ export function AppModals(props: AppModalsProps) {
     runningMovePrompt,
     taskMoveNotices,
     toastNotice,
-    onShowToast,
-    onNavigate,
-    onCloseOverlayPanel,
-  } = props;
+    showToast,
+  } = actions;
 
   const contextMenuTarget = threadContextMenu ? findThreadById(threadContextMenu.threadId) : null;
   const modalTarget = threadModal
@@ -245,23 +139,23 @@ export function AppModals(props: AppModalsProps) {
             const res = await orcaTeam.enableTeam(targetLeadId, opts);
             const taskRequested = Boolean(opts.delegateTask?.trim());
             if (res.dispatchError || (taskRequested && res.dispatched === false)) {
-              onShowToast(
+              showToast(
                 t('orca.toast.dispatchFailed', { reason: res.dispatchError || '' }).trim(),
                 'error',
               );
             }
-            props.onScheduleThreadsSync('orca:enable', true);
+            sync.scheduleThreadsSync('orca:enable', true);
           }}
           onCreateWorker={async (targetLeadId, opts) => {
             const res = await orcaTeam.createWorker(targetLeadId, opts);
             const taskRequested = Boolean(opts.initialTask?.trim());
             if (res.dispatchError || (taskRequested && res.dispatched === false)) {
-              onShowToast(
+              showToast(
                 t('orca.toast.dispatchFailed', { reason: res.dispatchError || '' }).trim(),
                 'error',
               );
             }
-            props.onScheduleThreadsSync('orca:worker-create', true);
+            sync.scheduleThreadsSync('orca:worker-create', true);
           }}
           onUpdateWorker={async (targetLeadId, workerId, patch) => {
             await orcaTeam.updateWorker(targetLeadId, workerId, patch);
@@ -274,15 +168,15 @@ export function AppModals(props: AppModalsProps) {
           leadThreadId={orcaEndCollabLeadId}
           onClose={() => setOrcaEndCollabLeadId(null)}
           onDisableTeam={orcaTeam.disableTeam}
-          onToast={onShowToast}
+          onToast={showToast}
         />
       )}
 
       {route.kind === 'status' && (
         <StatusView
-          tab={props.statusTab}
-          onTabChange={(nextTab) => onNavigate({ kind: 'status', tab: nextTab })}
-          onClose={onCloseOverlayPanel}
+          tab={routing.statusTab}
+          onTabChange={(nextTab) => navigate({ kind: 'status', tab: nextTab })}
+          onClose={closeOverlayPanel}
           runners={runners}
           controller={props.controller}
           credentialStorageMode={props.credentialStorageMode}
@@ -291,7 +185,7 @@ export function AppModals(props: AppModalsProps) {
           diagnosticsStatus={props.diagnosticsStatus}
           canRename={true}
           legacyTransportConfirmed={props.legacyTransportConfirmed}
-          onOpenAgentNetSettings={props.onOpenAgentNetSettings}
+          onOpenAgentNetSettings={actions.handleOpenAgentNetSettingsFromStatus}
           rejoiningDevice={props.rejoiningDevice}
           rejoinDeviceError={props.rejoinDeviceError}
           onRejoinDevice={props.onRejoinDevice}
@@ -306,11 +200,11 @@ export function AppModals(props: AppModalsProps) {
             if (!result.deleted) {
               throw Object.assign(new Error('Device was not deleted'), { code: 'NOT_DELETED' });
             }
-            onShowToast(t('status.devices.deleted'));
-            props.onRefreshRunners();
+            showToast(t('status.devices.deleted'));
+            sync.handleRefreshRunners();
           }}
           onForceSync={props.onForceSync}
-          onClearSyncDiag={() => props.onSetSyncDiag(INITIAL_SYNC_DIAGNOSTICS)}
+          onClearSyncDiag={() => setSyncDiag(INITIAL_SYNC_DIAGNOSTICS)}
           onSendDiagnosticsNow={async () => {
             if (!props.controller) return;
             await diagnosticsReporter.sendSnapshot({
@@ -334,7 +228,7 @@ export function AppModals(props: AppModalsProps) {
           closeLabel={t('overlay.close')}
           testId="nara-usage-modal"
           onSelect={() => {}}
-          onClose={onCloseOverlayPanel}
+          onClose={closeOverlayPanel}
         >
           <UsageSettings runners={runners} auth={auth} />
         </OverlayPanelModal>
@@ -342,40 +236,40 @@ export function AppModals(props: AppModalsProps) {
 
       {route.kind === 'settings' && (
         <SettingsView
-          section={props.settingsSection}
+          section={routing.settingsSection}
           runners={runners}
           onManageDevice={api.manageDevice}
-          theme={props.theme}
-          palette={props.palette}
-          textSize={props.textSize}
-          colorBlind={props.colorBlind}
-          bindings={props.shortcutBindings}
-          overrides={props.shortcutOverrides}
-          allowPwaAliases={props.allowPwaShortcutAliases}
-          sendMode={props.sendMode}
-          defaultPermissionMode={props.defaultPermissionMode}
-          notificationsEnabled={props.notificationsEnabled}
-          notificationCapability={props.notificationCapability}
-          autoReloadOnUpdate={props.versionUpdate.autoReloadEnabled}
+          theme={prefs.theme}
+          palette={prefs.palette}
+          textSize={prefs.textSize}
+          colorBlind={prefs.colorBlind}
+          bindings={prefs.shortcutBindings}
+          overrides={prefs.shortcutOverrides}
+          allowPwaAliases={lifecycle.allowPwaShortcutAliases}
+          sendMode={prefs.sendMode}
+          defaultPermissionMode={prefs.defaultPermissionMode}
+          notificationsEnabled={notifications.notificationsEnabled}
+          notificationCapability={notifications.notificationCapability}
+          autoReloadOnUpdate={lifecycle.versionUpdate.autoReloadEnabled}
           diagnosticsEnabled={props.diagnosticsStatus.enabled}
           installHintKind={props.installHintKind}
-          onChangeSendMode={props.onChangeSendMode}
-          onChangeDefaultPermissionMode={props.onChangeDefaultPermissionMode}
-          onThemeChange={props.onThemeChange}
-          onPaletteChange={props.onPaletteChange}
-          onTextSizeChange={props.onTextSizeChange}
-          onColorBlindChange={props.onColorBlindChange}
-          onToggleNotifications={props.onToggleNotifications}
-          onTestNotification={props.onTestNotification}
-          onToggleAutoReload={props.onToggleAutoReload}
+          onChangeSendMode={prefs.handleChangeSendMode}
+          onChangeDefaultPermissionMode={prefs.handleChangeDefaultPermissionMode}
+          onThemeChange={prefs.handleThemeChange}
+          onPaletteChange={prefs.handlePaletteChange}
+          onTextSizeChange={prefs.handleTextSizeChange}
+          onColorBlindChange={prefs.handleColorBlindChange}
+          onToggleNotifications={notifications.handleToggleNotifications}
+          onTestNotification={notifications.handleTestNotification}
+          onToggleAutoReload={lifecycle.handleToggleAutoReload}
           onToggleDiagnostics={(next) => diagnosticsReporter.setEnabled(next)}
-          onInstallApp={props.onInstallApp}
-          onSectionChange={(nextSection) => onNavigate({ kind: 'settings', section: nextSection })}
-          onUpdateShortcut={props.onUpdateShortcut}
-          onResetShortcut={props.onResetShortcut}
-          onResetAllShortcuts={props.onResetAllShortcuts}
-          onRecordingChange={props.onRecordingChange}
-          onClose={onCloseOverlayPanel}
+          onInstallApp={notifications.handleInstallApp}
+          onSectionChange={(nextSection) => navigate({ kind: 'settings', section: nextSection })}
+          onUpdateShortcut={prefs.handleUpdateShortcut}
+          onResetShortcut={prefs.handleResetShortcut}
+          onResetAllShortcuts={prefs.handleResetAllShortcuts}
+          onRecordingChange={prefs.handleRecordingChange}
+          onClose={closeOverlayPanel}
         />
       )}
 
@@ -388,35 +282,35 @@ export function AppModals(props: AppModalsProps) {
           onCreated={(projectId, deviceId) => {
             props.setNewProjectOpen(false);
             props.projectsPage.reload(deviceId);
-            onNavigate(projectId ? { kind: 'projects', projectId } : { kind: 'projects' });
+            navigate(projectId ? { kind: 'projects', projectId } : { kind: 'projects' });
           }}
         />
       )}
 
-      {props.newThreadModalMounted && (
+      {pendingState.newThreadModalMounted && (
         <NewThreadModal
-          open={props.newThreadOpen}
+          open={pendingState.newThreadOpen}
           accountScope={authScopeKey}
           runners={runners}
           threads={threads}
-          preferredExecutorId={props.newThreadExecutorId}
-          preferredWorkingDir={props.newThreadWorkingDir}
-          restoreDraft={props.newThreadRestoreDraft}
-          sendShortcut={props.displayShortcuts.sendMessage}
-          sendMode={props.sendMode}
-          defaultPermissionMode={props.defaultPermissionMode}
-          onRefreshRunners={props.onRefreshRunners}
-          onDraftBusyChange={props.onDraftBusyChange}
-          onConsumeRestoreDraft={props.onConsumeRestoreDraft}
+          preferredExecutorId={pendingState.newThreadExecutorId}
+          preferredWorkingDir={pendingState.newThreadWorkingDir}
+          restoreDraft={pendingState.newThreadRestoreDraft}
+          sendShortcut={prefs.displayShortcuts.sendMessage}
+          sendMode={prefs.sendMode}
+          defaultPermissionMode={prefs.defaultPermissionMode}
+          onRefreshRunners={sync.handleRefreshRunners}
+          onDraftBusyChange={lifecycle.handleNewThreadDraftBusyChange}
+          onConsumeRestoreDraft={() => pendingState.setNewThreadRestoreDraft(null)}
           onClose={props.onCloseNewThread}
-          onCreated={(res) => void props.onThreadCreated(res)}
-          onSubmitDraft={props.onSubmitNewThreadDraft}
+          onCreated={(res) => void pendingActions.handleThreadCreated(res)}
+          onSubmitDraft={pendingActions.handleSubmitNewThreadDraft}
         />
       )}
 
       <AnnouncementModal
-        announcement={props.activeAnnouncement}
-        onClose={props.onCloseAnnouncement}
+        announcement={lifecycle.activeAnnouncement}
+        onClose={lifecycle.handleCloseAnnouncement}
       />
 
       {threadContextMenu && contextMenuTarget && (
@@ -427,24 +321,24 @@ export function AppModals(props: AppModalsProps) {
           isMainBuddyThread={threadContextMenu.isMainBuddyThread}
           onClose={() => setThreadContextMenu(null)}
           onMarkRead={
-            canMarkThreadRead(contextMenuTarget, runners, props.markReadUnsupportedKeys)
-              ? (th) => void props.onMarkThreadRead(th)
+            canMarkThreadRead(contextMenuTarget, runners, actions.markReadUnsupportedKeys)
+              ? (th) => void actions.handleMarkThreadRead(th)
               : undefined
           }
-          onTogglePin={(th) => void props.onTogglePinThread(th)}
-          onSnooze={(th, untilIso) => void props.onSnoozeThread(th, untilIso)}
+          onTogglePin={(th) => void actions.handleTogglePinThread(th)}
+          onSnooze={(th, untilIso) => void actions.handleSnoozeThread(th, untilIso)}
           onOpenCustomSnooze={(th) => setThreadModal({ kind: 'custom-snooze', threadId: th.id })}
-          onStartRename={(th) => props.setRenamingThreadId(th.id)}
+          onStartRename={(th) => actions.setRenamingThreadId(th.id)}
           onFork={(th) => setThreadModal({ kind: 'fork', threadId: th.id })}
-          onTagsChanged={props.onThreadTagsChanged}
+          onTagsChanged={actions.handleThreadTagsChanged}
           onOpenTagManager={(th) => setThreadModal({ kind: 'tags', threadId: th.id })}
-          onCopyLink={(th) => void props.onCopyThreadLink(th)}
-          onOpenInNewTab={props.onOpenThreadInNewTab}
+          onCopyLink={(th) => void actions.handleCopyThreadLink(th)}
+          onOpenInNewTab={actions.handleOpenThreadInNewTab}
           onOpenShareModal={(th, initialState) =>
             setThreadModal({ kind: 'share', threadId: th.id, initialState })
           }
           onCopyShareInvite={(th, sharedTaskId, title) =>
-            void props.onCopyShareInvite(th, sharedTaskId, title)
+            void actions.handleCopyShareInvite(th, sharedTaskId, title)
           }
           onRequestStopSharing={(th, initialState) =>
             setThreadModal({
@@ -455,11 +349,11 @@ export function AppModals(props: AppModalsProps) {
             })
           }
           onMoveToProject={(th, workingDir, projectName) =>
-            void props.onMoveThreadToProject(th, workingDir, projectName)
+            void actions.handleMoveThreadToProject(th, workingDir, projectName)
           }
-          onArchiveToggle={(th, hint) => void props.onRequestArchiveToggle(th, hint)}
-          onRequestDelete={(th, hint) => void props.onRequestDeleteThread(th, hint)}
-          onError={(msg) => onShowToast(msg, 'error')}
+          onArchiveToggle={(th, hint) => void actions.handleRequestArchiveToggle(th, hint)}
+          onRequestDelete={(th, hint) => void actions.handleRequestDeleteThread(th, hint)}
+          onError={(msg) => showToast(msg, 'error')}
         />
       )}
 
@@ -468,7 +362,7 @@ export function AppModals(props: AppModalsProps) {
           thread={modalTarget}
           preflight={threadModal.preflight}
           onClose={() => setThreadModal(null)}
-          onConfirm={() => props.onExecuteDeleteThread(modalTarget)}
+          onConfirm={() => actions.executeDeleteThread(modalTarget)}
         />
       )}
 
@@ -492,19 +386,19 @@ export function AppModals(props: AppModalsProps) {
             if (authScopeKeyRef.current !== scope || authSessionGenRef.current !== sessionGen) {
               return;
             }
-            const archived = await props
-              .onExecuteArchiveThread(
+            const archived = await actions
+              .executeArchiveThread(
                 modalTarget,
                 'archived',
                 opts?.discardWorktreeChanges ? { discardWorktreeChanges: true } : undefined,
               )
               .catch((err: unknown) => {
                 throw err instanceof OrcaWorkerArchiveKeptError
-                  ? new Error(props.describeArchiveFailure(err))
+                  ? new Error(actions.describeArchiveFailure(err))
                   : err;
               });
             if (archived && opts?.deleteSchedules?.length) {
-              await props.deleteSchedulesAfterArchive(
+              await actions.deleteSchedulesAfterArchive(
                 schedulesToDelete,
                 scope,
                 sessionGen,
@@ -519,7 +413,7 @@ export function AppModals(props: AppModalsProps) {
         <ThreadCustomSnoozeModal
           thread={modalTarget}
           onClose={() => setThreadModal(null)}
-          onConfirm={(untilIso) => props.onSnoozeThread(modalTarget, untilIso, { rethrow: true })}
+          onConfirm={(untilIso) => actions.handleSnoozeThread(modalTarget, untilIso, { rethrow: true })}
         />
       )}
 
@@ -528,7 +422,7 @@ export function AppModals(props: AppModalsProps) {
           thread={modalTarget}
           onClose={() => setThreadModal(null)}
           onTagsUpdated={(nextTags, catalog) =>
-            props.onThreadTagsChanged(modalTarget, nextTags, catalog)
+            actions.handleThreadTagsChanged(modalTarget, nextTags, catalog)
           }
         />
       )}
@@ -537,7 +431,7 @@ export function AppModals(props: AppModalsProps) {
         <ForkSessionConfirmModal
           onClose={() => setThreadModal(null)}
           onConfirm={() =>
-            props.onExecuteForkThread(modalTarget, threadModal.messageClientId, threadModal.draftText)
+            actions.executeForkThread(modalTarget, threadModal.messageClientId, threadModal.draftText)
           }
         />
       )}
@@ -545,7 +439,7 @@ export function AppModals(props: AppModalsProps) {
       {threadModal && modalTarget && threadModal.kind === 'delete-message' && (
         <DeleteMessageConfirmModal
           onClose={() => setThreadModal(null)}
-          onConfirm={() => props.onExecuteDeleteMessage(modalTarget, threadModal.messageClientId)}
+          onConfirm={() => actions.executeDeleteMessage(modalTarget, threadModal.messageClientId)}
         />
       )}
 
@@ -555,14 +449,14 @@ export function AppModals(props: AppModalsProps) {
           initialState={threadModal.initialState}
           initialConfirm={threadModal.initialConfirm}
           onClose={() => setThreadModal(null)}
-          onToast={onShowToast}
+          onToast={showToast}
         />
       )}
 
       {runningMovePrompt && (
         <RunningTaskMoveModal
           name={runningMovePrompt.name ?? t('threadMove.chat')}
-          onChoose={props.onRunningMoveChoice}
+          onChoose={actions.handleRunningMoveChoice}
         />
       )}
 

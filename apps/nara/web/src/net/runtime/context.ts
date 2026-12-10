@@ -1,35 +1,6 @@
-import type {
-  LocalTranscriptRead,
-  OlderAnchorRevalidationEntry,
-  PendingRunnerPatch,
-  PendingCreationOp,
-  InFlightListThreadsEntry,
-  InFlightThreadMessageReadEntry,
-  LatestRemoteIssue,
-  LatestRemoteController,
-  PendingScopeActivation,
-  FollowerThumbFlight,
-} from './helpers';
 import type { AuthRegion } from '@cindy/auth-client';
-import type { BrowserAuth } from '../browserAuth';
-import type { ModelNameInvalidationGenerations } from '../../modelNameCache';
-import type { BrowserNaraController } from '../browserController';
-import type { DeviceConfigSyncStore, DeviceConfigSnapshot } from '../deviceConfigStore';
-import type {
-  NaraLocalCache,
-  CacheInvalidationSnapshot,
-  CachedExecutorComposerPrefs,
-  CachedScopePrefs,
-  ThreadsSnapshotStatus,
-} from '../localCache';
-import type { TabConnectionLeader, TabLeadershipState } from '../tabLeader';
-import type { TabSyncHub, RpcCallOptions, RpcHandlerContext } from '../tabSyncHub';
-import type { NaraRpcMethod, NaraRpcSchema } from '../rpcContract';
-import type { AnswerPluginCallOutcome, NaraRuntime, NaraRuntimeEvent } from '../runtimeContract';
-import type { DecodedRemotePush } from '../remoteEvents';
-import type { ThreadLiveStateStore } from '../threadLiveState';
-import type { BrowserThreadAggregator } from '../threads';
 import type { HistoryWorkPatch } from '../../historyView';
+import type { ModelNameInvalidationGenerations } from '../../modelNameCache';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
 import type {
   AppStateResponse,
@@ -37,148 +8,236 @@ import type {
   RunnerDevice,
   RunnerMetaResponse,
   SchedulesResponse,
+  SyncProvenance,
   ThreadInputProjection,
   ThreadMessagesResponse,
+  ThreadsResponse,
   UnifiedSchedule,
   UnifiedThread,
-  SyncProvenance,
-  ThreadsResponse,
 } from '../../types';
+import type { BrowserAuth } from '../browserAuth';
+import type { BrowserNaraController } from '../browserController';
+import type { DeviceConfigSnapshot, DeviceConfigSyncStore } from '../deviceConfigStore';
+import type {
+  CacheInvalidationSnapshot,
+  CachedExecutorComposerPrefs,
+  CachedScopePrefs,
+  NaraLocalCache,
+  ThreadsSnapshotStatus,
+} from '../localCache';
+import type { DecodedRemotePush } from '../remoteEvents';
+import type { NaraRpcMethod, NaraRpcSchema } from '../rpcContract';
+import type { AnswerPluginCallOutcome, NaraRuntime, NaraRuntimeEvent } from '../runtimeContract';
+import type { TabConnectionLeader, TabLeadershipState } from '../tabLeader';
+import type { RpcCallOptions, RpcHandlerContext, TabSyncHub } from '../tabSyncHub';
+import type { ThreadLiveStateStore } from '../threadLiveState';
+import type { BrowserThreadAggregator } from '../threads';
+import type {
+  FollowerThumbFlight,
+  InFlightListThreadsEntry,
+  InFlightThreadMessageReadEntry,
+  LatestRemoteController,
+  LatestRemoteIssue,
+  LocalTranscriptRead,
+  OlderAnchorRevalidationEntry,
+  PendingCreationOp,
+  PendingRunnerPatch,
+  PendingScopeActivation,
+} from './helpers';
 
-export interface RuntimeCollaborators {
-  readonly facade: NaraRuntime;
-  readonly auth: BrowserAuth;
-  readonly controller: BrowserNaraController;
-  readonly aggregator: BrowserThreadAggregator;
-  readonly tabLeader: TabConnectionLeader;
-  readonly tabHub: TabSyncHub<NaraRuntimeEvent, NaraRpcSchema>;
-  readonly dispatchHubRpc: (method: string, args: unknown[], ctx: RpcHandlerContext) => Promise<unknown>;
-  readonly liveThreads: ThreadLiveStateStore;
-  readonly localCache: NaraLocalCache;
-  readonly deviceConfigs: DeviceConfigSyncStore;
-  readonly listeners: Set<(event: NaraRuntimeEvent) => void>;
+export interface RuntimeStateDeps {
+  facade: NaraRuntime;
+  auth: BrowserAuth;
+  controller: BrowserNaraController;
+  aggregator: BrowserThreadAggregator;
+  tabLeader: TabConnectionLeader;
+  liveThreads: ThreadLiveStateStore;
+  localCache: NaraLocalCache;
+  deviceConfigs: DeviceConfigSyncStore;
 }
 
-export interface RuntimeSyncState {
-  leadershipTerm: number;
-  cachedRunners: RunnerDevice[];
-  cachedRunnersVersion: number;
-  cachedRunnersReplaceSeq: number;
-  readonly cachedRunnersReplaceSeqByLeader: Map<string, number>;
-  readonly pendingRunnerPatches: Map<string, Map<string, PendingRunnerPatch>>;
-  mirroredAppState: AppStateResponse | null;
-  mirroredAppStateLeaderTabId: string | null;
-  readonly mirroredDeviceConfigs: Map<string, DeviceConfigSnapshot>;
-  mirroredPendingCreations: Record<string, PendingThreadCreation>;
-  pendingCreationsVersion: number;
-  pendingCreationsSnapshotSeq: number;
-  readonly pendingCreationsSnapshotSeqByLeader: Map<string, number>;
-  readonly pendingCreationOps: Map<string, Map<string, PendingCreationOp>>;
-  activeFullSyncCount: number;
-  scopeMismatchSyncInFlight: Promise<AppStateResponse | null> | null;
-  pendingLeaderSyncTabId: string | null;
-  deferredLeaderConfirm: { leaderTabId: string; overflowed: boolean } | null;
-  overflowRecoveryLeaderTabId: string | null;
-  overflowRecoveryRetryTimer: ReturnType<typeof setTimeout> | null;
-  overflowRecoveryRetryAttempt: number;
-  overflowRecoverySyncInFlight: boolean;
-  readonly leaderConfigRetainers: Map<string, () => void>;
-  promotionPromise: Promise<void> | null;
-  activeLeaderOps: number;
-  leaderOpDrainWaiters: Array<() => void>;
-  remoteIssueSeq: number;
-  latestRemoteIssue: LatestRemoteIssue | null;
-  remoteControllerSeq: number;
-  latestRemoteController: LatestRemoteController | null;
+export function createRuntimeState(deps: RuntimeStateDeps) {
+  const listeners = new Set<(event: NaraRuntimeEvent) => void>();
+  let stateRef!: {
+    tabLeader: TabConnectionLeader;
+    tabHub: TabSyncHub<NaraRuntimeEvent, NaraRpcSchema>;
+  };
+
+  const emitLocal = (event: NaraRuntimeEvent): void => {
+    for (const listener of [...listeners]) {
+      try {
+        listener(event);
+      } catch {
+      }
+    }
+  };
+
+  const emit = (event: NaraRuntimeEvent): void => {
+    emitLocal(event);
+    if (
+      stateRef.tabLeader.getState() === 'leader' &&
+      event.type !== 'tab-leadership' &&
+      event.type !== 'cache-hydrated'
+    ) {
+      stateRef.tabHub.broadcastEvent(event);
+    }
+  };
+
+  const state = {
+    ...deps,
+    tabHub: null as unknown as TabSyncHub<NaraRuntimeEvent, NaraRpcSchema>,
+    dispatchHubRpc: null as unknown as (
+      method: string,
+      args: unknown[],
+      ctx: RpcHandlerContext,
+    ) => Promise<unknown>,
+    listeners,
+    emitLocal,
+    emit,
+    dropLiveGenerations(deviceId?: string): void {
+      const threadIds = deps.liveThreads.dropGenerations(deviceId);
+      if (threadIds.length > 0) emit({ type: 'thread-live-generation-cleared', data: { threadIds } });
+    },
+    dropLiveGeneration(threadId: string): void {
+      if (deps.liveThreads.dropGeneration(threadId)) {
+        emit({ type: 'thread-live-generation-cleared', data: { threadIds: [threadId] } });
+      }
+    },
+    getTabLeadership(): TabLeadershipState {
+      return stateRef.tabLeader.getState();
+    },
+    leadershipTerm: 0,
+    cachedRunners: [] as RunnerDevice[],
+    cachedRunnersVersion: 0,
+    cachedRunnersReplaceSeq: 0,
+    cachedRunnersReplaceSeqByLeader: new Map<string, number>(),
+    pendingRunnerPatches: new Map<string, Map<string, PendingRunnerPatch>>(),
+    mirroredAppState: null as AppStateResponse | null,
+    mirroredAppStateLeaderTabId: null as string | null,
+    mirroredDeviceConfigs: new Map<string, DeviceConfigSnapshot>(),
+    mirroredPendingCreations: {} as Record<string, PendingThreadCreation>,
+    pendingCreationsVersion: 0,
+    pendingCreationsSnapshotSeq: 0,
+    pendingCreationsSnapshotSeqByLeader: new Map<string, number>(),
+    pendingCreationOps: new Map<string, Map<string, PendingCreationOp>>(),
+    activeFullSyncCount: 0,
+    scopeMismatchSyncInFlight: null as Promise<AppStateResponse | null> | null,
+    pendingLeaderSyncTabId: null as string | null,
+    deferredLeaderConfirm: null as { leaderTabId: string; overflowed: boolean } | null,
+    overflowRecoveryLeaderTabId: null as string | null,
+    overflowRecoveryRetryTimer: null as ReturnType<typeof setTimeout> | null,
+    overflowRecoveryRetryAttempt: 0,
+    overflowRecoverySyncInFlight: false,
+    leaderConfigRetainers: new Map<string, () => void>(),
+    promotionPromise: null as Promise<void> | null,
+    activeLeaderOps: 0,
+    leaderOpDrainWaiters: [] as Array<() => void>,
+    remoteIssueSeq: 0,
+    latestRemoteIssue: null as LatestRemoteIssue | null,
+    remoteControllerSeq: 0,
+    latestRemoteController: null as LatestRemoteController | null,
+    activeScope: null as string | null,
+    activeScopeModelNameGens: null as {
+      scope: string;
+      gens: ModelNameInvalidationGenerations;
+    } | null,
+    scopeGeneration: 0,
+    scopeActivationSeq: 0,
+    pendingScopeActivation: null as PendingScopeActivation | null,
+    mediaScopeGeneration: 0,
+    activeMediaScope: null as string | null,
+    followerThumbInFlight: new Map<string, FollowerThumbFlight>(),
+    hydrationPromise: null as Promise<void> | null,
+    hydratedStatuses: new Set<ThreadsSnapshotStatus>(),
+    schedulesCacheByDevice: new Map<string, UnifiedSchedule[]>(),
+    inFlightListSchedules: new Map<string, Promise<SchedulesResponse>>(),
+    answerPluginCalls: new Map<string, Promise<AnswerPluginCallOutcome>>(),
+    runnerMetaMemCache: new Map<string, RunnerMetaResponse>(),
+    usageProviderLists: new Map<string, { providers: unknown[]; at: number }>(),
+    usageProviderListGen: new Map<string, number>(),
+    runnerMetaLiveVersion: new Map<string, number>(),
+    threadMessagesMemCache: new Map<string, ThreadMessagesResponse>(),
+    threadMessagesLiveVersion: new Map<string, number>(),
+    inFlightLocalTranscriptReads: new Map<string, Promise<LocalTranscriptRead>>(),
+    queuedThreadPrefetches: new Map<
+      string,
+      { promise: Promise<boolean>; resolve: (warm: boolean) => void }
+    >(),
+    activeThreadPrefetchReads: 0,
+    localTranscriptReadEpoch: 0,
+    speculativeThreadKeys: new Set<string>(),
+    cancelRecentThreadWarmup: null as (() => void) | null,
+    lastPersistedSnapshotFp: new Map<string, string>(),
+    lastPersistedRunnerMetaFp: new Map<string, string>(),
+    lastPersistedThreadMessagesFp: new Map<string, string>(),
+    cachedScopePrefs: null as CachedScopePrefs | null,
+    scopePrefsTouched: false,
+    cachedExecutorPrefs: new Map<string, CachedExecutorComposerPrefs>(),
+    executorPrefsTouched: new Set<string>(),
+    inFlightThreadSubscribes: new Map<string, Promise<void>>(),
+    confirmedThreadSubscriptions: new Set<string>(),
+    creationOnlySubscriptions: new Set<string>(),
+    inFlightListThreads: new Map<string, InFlightListThreadsEntry>(),
+    inFlightThreadMessageReads: new Map<string, InFlightThreadMessageReadEntry>(),
+    renameEpoch: 0,
+    deleteEpoch: 0,
+    recentDeletes: new Map<string, number>(),
+    recentRenames: new Map<string, { name: string; epoch: number }>(),
+    inFlightRenames: new Set<string>(),
+    threadMessagesFetchSeq: new Map<string, number>(),
+    threadHistoryGeneration: new Map<string, number>(),
+    historyViewUnsupportedExecutors: new Set<string>(),
+    workDetailsCache: new Map<string, RawMessage[]>(),
+    generatedImageRecoveryAt: new Map<string, number>(),
+    validatedOlderAnchors: new Map<string, Map<string, OlderAnchorRevalidationEntry>>(),
+    inFlightOlderRevalidations: new Set<string>(),
+    pendingOfflineRevalidations: new Map<string, Map<string, OlderAnchorRevalidationEntry>>(),
+    activeThreadOps: new Map<string, number>(),
+    inFlightFetchCount: new Map<string, number>(),
+    inFlightPushedMessages: new Map<string, RawMessage[]>(),
+    inFlightTurnCostPatches: new Map<string, Map<string, Record<string, unknown>>>(),
+    inFlightHistoryWorkPatches: new Map<string, HistoryWorkPatch[]>(),
+    sessionModelPatchVersion: new Map<string, number>(),
+    sessionModelMutationSeq: new Map<string, number>(),
+    sessionModelFieldVersions: new Map<string, Map<string, { version: number; value: unknown }>>(),
+    threadStopGeneration: new Map<string, number>(),
+    pendingEnqueueClientIds: new Map<string, Set<string>>(),
+    cancelledEnqueueClientIds: new Set<string>(),
+    pendingTimedOutSteers: new Set<string>(),
+    inFlightProjectionFetches: new Map<string, Promise<ThreadInputProjection | null>>(),
+    initPromise: null as Promise<void> | null,
+    authInvalidationGen: 0,
+    hasCompletedInitialBootstrap: false,
+    isRestoringSession: false,
+    backgroundAuthRestorePromise: null as Promise<void> | null,
+    backgroundAuthRetryTimer: null as ReturnType<typeof setTimeout> | null,
+    backgroundAuthRetryAttempt: 0,
+    disposed: false,
+    restoreInvalidationSnapshot: null as CacheInvalidationSnapshot | null,
+    invalidatedDuringRestore: new Set<string>(),
+    invalidatedAllDuringRestore: false,
+    flushListenersDispose: null as (() => void) | null,
+    cacheInvalidationUnsub: null as (() => void) | null,
+  };
+  stateRef = state;
+  return state;
 }
 
-export interface RuntimeCacheState {
-  activeScope: string | null;
-  activeScopeModelNameGens: { scope: string; gens: ModelNameInvalidationGenerations } | null;
-  scopeGeneration: number;
-  scopeActivationSeq: number;
-  pendingScopeActivation: PendingScopeActivation | null;
-  mediaScopeGeneration: number;
-  activeMediaScope: string | null;
-  readonly followerThumbInFlight: Map<string, FollowerThumbFlight>;
-  hydrationPromise: Promise<void> | null;
-  readonly hydratedStatuses: Set<ThreadsSnapshotStatus>;
-  readonly schedulesCacheByDevice: Map<string, UnifiedSchedule[]>;
-  readonly inFlightListSchedules: Map<string, Promise<SchedulesResponse>>;
-  readonly answerPluginCalls: Map<string, Promise<AnswerPluginCallOutcome>>;
-  readonly runnerMetaMemCache: Map<string, RunnerMetaResponse>;
-  readonly usageProviderLists: Map<string, { providers: unknown[]; at: number }>;
-  readonly usageProviderListGen: Map<string, number>;
-  readonly runnerMetaLiveVersion: Map<string, number>;
-  readonly threadMessagesMemCache: Map<string, ThreadMessagesResponse>;
-  readonly threadMessagesLiveVersion: Map<string, number>;
-  readonly inFlightLocalTranscriptReads: Map<string, Promise<LocalTranscriptRead>>;
-  readonly queuedThreadPrefetches: Map<string, { promise: Promise<boolean>; resolve: (warm: boolean) => void }>;
-  activeThreadPrefetchReads: number;
-  localTranscriptReadEpoch: number;
-  readonly speculativeThreadKeys: Set<string>;
-  cancelRecentThreadWarmup: (() => void) | null;
-  readonly lastPersistedSnapshotFp: Map<string, string>;
-  readonly lastPersistedRunnerMetaFp: Map<string, string>;
-  readonly lastPersistedThreadMessagesFp: Map<string, string>;
-  cachedScopePrefs: CachedScopePrefs | null;
-  scopePrefsTouched: boolean;
-  readonly cachedExecutorPrefs: Map<string, CachedExecutorComposerPrefs>;
-  readonly executorPrefsTouched: Set<string>;
-}
+export type RemoteHubEventMeta =
+  | string
+  | {
+      fromLeaderTabId: string;
+      hasAccountScope?: boolean;
+      accountScope?: string | null;
+      isReplay?: boolean;
+    };
 
-export interface RuntimeThreadState {
-  readonly inFlightThreadSubscribes: Map<string, Promise<void>>;
-  readonly confirmedThreadSubscriptions: Set<string>;
-  readonly creationOnlySubscriptions: Set<string>;
-  readonly inFlightListThreads: Map<string, InFlightListThreadsEntry>;
-  readonly inFlightThreadMessageReads: Map<string, InFlightThreadMessageReadEntry>;
-  renameEpoch: number;
-  deleteEpoch: number;
-  readonly recentDeletes: Map<string, number>;
-  readonly recentRenames: Map<string, { name: string; epoch: number }>;
-  readonly inFlightRenames: Set<string>;
-  readonly threadMessagesFetchSeq: Map<string, number>;
-  readonly threadHistoryGeneration: Map<string, number>;
-  readonly historyViewUnsupportedExecutors: Set<string>;
-  readonly workDetailsCache: Map<string, RawMessage[]>;
-  readonly generatedImageRecoveryAt: Map<string, number>;
-  readonly validatedOlderAnchors: Map<string, Map<string, OlderAnchorRevalidationEntry>>;
-  readonly inFlightOlderRevalidations: Set<string>;
-  readonly pendingOfflineRevalidations: Map<string, Map<string, OlderAnchorRevalidationEntry>>;
-  readonly activeThreadOps: Map<string, number>;
-  readonly inFlightFetchCount: Map<string, number>;
-  readonly inFlightPushedMessages: Map<string, RawMessage[]>;
-  readonly inFlightTurnCostPatches: Map<string, Map<string, Record<string, unknown>>>;
-  readonly inFlightHistoryWorkPatches: Map<string, HistoryWorkPatch[]>;
-}
-
-export interface RuntimeInputAndModelState {
-  readonly sessionModelPatchVersion: Map<string, number>;
-  readonly sessionModelMutationSeq: Map<string, number>;
-  readonly sessionModelFieldVersions: Map<string, Map<string, { version: number; value: unknown }>>;
-  readonly threadStopGeneration: Map<string, number>;
-  readonly pendingEnqueueClientIds: Map<string, Set<string>>;
-  readonly cancelledEnqueueClientIds: Set<string>;
-  readonly pendingTimedOutSteers: Set<string>;
-  readonly inFlightProjectionFetches: Map<string, Promise<ThreadInputProjection | null>>;
-}
-
-export interface RuntimeAuthAndLifecycleState {
-  initPromise: Promise<void> | null;
-  authInvalidationGen: number;
-  hasCompletedInitialBootstrap: boolean;
-  isRestoringSession: boolean;
-  backgroundAuthRestorePromise: Promise<void> | null;
-  backgroundAuthRetryTimer: ReturnType<typeof setTimeout> | null;
-  backgroundAuthRetryAttempt: number;
-  disposed: boolean;
-  restoreInvalidationSnapshot: CacheInvalidationSnapshot | null;
-  readonly invalidatedDuringRestore: Set<string>;
-  invalidatedAllDuringRestore: boolean;
-  flushListenersDispose: (() => void) | null;
-  cacheInvalidationUnsub: (() => void) | null;
-}
+export type RunOrProxyOptions = Omit<RpcCallOptions, 'onLeaderResolved'> & {
+  retryOnFailover?: boolean;
+  shouldRetry?: () => boolean;
+  onAttempt?: (provenance: SyncProvenance) => void;
+  onLeaderId?: (leaderTabId: string | null) => void;
+};
 
 export interface RuntimeCoordinators {
   trackPendingEnqueue(threadId: string, clientId: string): () => void;
@@ -193,30 +252,26 @@ export interface RuntimeCoordinators {
   runTrackedLeaderOp<T>(fn: () => Promise<T>): Promise<T>;
   waitForActiveLeaderWorkToDrain(timeoutMs?: number): Promise<boolean>;
   requireThreadKey(threadId: string): { executorId: string; sessionId: string };
-  runOrProxy<K extends NaraRpcMethod>(method: K, args: NaraRpcSchema[K]['args'], localFn: () => Promise<NaraRpcSchema[K]['result']>, opts?: Omit<RpcCallOptions, 'onLeaderResolved'> & {
-      retryOnFailover?: boolean;
-      shouldRetry?: () => boolean;
-      onAttempt?: (provenance: SyncProvenance) => void;
-      onLeaderId?: (leaderTabId: string | null) => void;
-    }): Promise<NaraRpcSchema[K]['result']>;
+  runOrProxy<K extends NaraRpcMethod>(
+    method: K,
+    args: NaraRpcSchema[K]['args'],
+    localFn: () => Promise<NaraRpcSchema[K]['result']>,
+    opts?: RunOrProxyOptions,
+  ): Promise<NaraRpcSchema[K]['result']>;
   syncFromLeader(reason: string, expectedLeaderTabId?: string | null): Promise<AppStateResponse | null>;
   triggerScopeMismatchSync(): void;
   clearOverflowRecoveryRetry(resetAttempt?: boolean): void;
   runOverflowRecoverySync(leaderTabId: string): Promise<void>;
-  verifyPreUpgradeLeaderScope(startGen: number, startScope: string | null, expectedLeaderTabId: string | null, preRpcMirroredLeaderId: string | null, preRpcMirroredScope: string | null, hasLeaderChanged: () => boolean): Promise<boolean>;
+  verifyPreUpgradeLeaderScope(
+    startGen: number,
+    startScope: string | null,
+    expectedLeaderTabId: string | null,
+    preRpcMirroredLeaderId: string | null,
+    preRpcMirroredScope: string | null,
+    hasLeaderChanged: () => boolean,
+  ): Promise<boolean>;
   getPendingRunnerPatchesForLeader(leaderTabId: string | null): Map<string, PendingRunnerPatch>;
-  handleRemoteHubEvent(ev: NaraRuntimeEvent, meta?: | string
-      | {
-          fromLeaderTabId: string;
-          hasAccountScope?: boolean;
-          accountScope?: string | null;
-          isReplay?: boolean;
-        }): void;
-  createHubRpcDispatcher(): (
-    method: string,
-    args: unknown[],
-    ctx: RpcHandlerContext,
-  ) => Promise<unknown>;
+  handleRemoteHubEvent(ev: NaraRuntimeEvent, meta?: RemoteHubEventMeta): void;
   handleHubRpc(method: string, args: unknown[], ctx: RpcHandlerContext): Promise<unknown>;
   clearMediaCaches(): void;
   clearMemoryCaches(opts?: { preserveMediaCaches?: boolean }): void;
@@ -228,55 +283,81 @@ export interface RuntimeCoordinators {
   discardUnopenedTranscripts(): void;
   discardUnopenedTranscriptOnHistoryRemoval(push: DecodedRemotePush): void;
   resetThreadPrefetchState(): void;
-  persistThreadMessagesIfChanged(scope: string, startGen: number, threadId: string, bounded: ThreadMessagesResponse, opts?: { immediate?: boolean }): void;
+  persistThreadMessagesIfChanged(
+    scope: string,
+    startGen: number,
+    threadId: string,
+    bounded: ThreadMessagesResponse,
+    opts?: { immediate?: boolean },
+  ): void;
   activateScope(scope: string | null): Promise<boolean>;
   applyRemotePushToLocalCache(push: DecodedRemotePush, aggregatorChanged: boolean): void;
   buildCachedThreadsSnapshot(status: ThreadsSnapshotStatus): ThreadsResponse | null;
-  emitLocal(event: NaraRuntimeEvent): void;
-  emit(event: NaraRuntimeEvent): void;
-  dropLiveGenerations(deviceId?: string): void;
-  dropLiveGeneration(threadId: string): void;
-  applyPendingCreationPatchOnLeader(patch: Record<string, PendingThreadCreation | null>, senderTabId: string): void;
+  applyPendingCreationPatchOnLeader(
+    patch: Record<string, PendingThreadCreation | null>,
+    senderTabId: string,
+  ): void;
   clearBackgroundAuthRetry(resetAttempt?: boolean): void;
   scheduleBackgroundAuthRetry(): void;
-  startBackgroundAuthRestore(expectedScope: string | null, snapshot: CacheInvalidationSnapshot | null): void;
+  startBackgroundAuthRestore(
+    expectedScope: string | null,
+    snapshot: CacheInvalidationSnapshot | null,
+  ): void;
   syncDraftCloudSocket(): void;
-  getTabLeadership(): TabLeadershipState;
   getStateSnapshot(): AppStateResponse;
   logout(): Promise<void>;
   collectRenameOverrides(sinceEpoch: number): Map<string, string>;
-  listThreadsForCaller(status: 'active' | 'archived' | undefined, limit: number | undefined, executorId: string | null | undefined, force: boolean | undefined, callerTabId: string, onlyRunnerIds?: readonly string[] | null): Promise<ThreadsResponse>;
-  getThreadMessagesForCaller(threadId: string, limit: number | undefined, callerTabId: string): Promise<ThreadMessagesResponse>;
+  listThreadsForCaller(
+    status: 'active' | 'archived' | undefined,
+    limit: number | undefined,
+    executorId: string | null | undefined,
+    force: boolean | undefined,
+    callerTabId: string,
+    onlyRunnerIds?: readonly string[] | null,
+  ): Promise<ThreadsResponse>;
+  getThreadMessagesForCaller(
+    threadId: string,
+    limit: number | undefined,
+    callerTabId: string,
+  ): Promise<ThreadMessagesResponse>;
   clearWorkDetailsCacheForThread(threadId: string): void;
-  wasMessageAccepted(executorId: string, sessionId: string, clientId: string, opts?: { steer?: boolean }): Promise<boolean | 'retained'>;
+  wasMessageAccepted(
+    executorId: string,
+    sessionId: string,
+    clientId: string,
+    opts?: { steer?: boolean },
+  ): Promise<boolean | 'retained'>;
   purgeRunnerThreadCaches(deviceId: string, scopeOverride?: string | null): void;
   purgeDeletedThreadCache(threadId: string, scopeOverride?: string | null): void;
-  rejoinDevice(expectedScope?: {
-      region: AuthRegion;
-      userId: string;
-    }, opts?: { signal?: AbortSignal }): Promise<{ agentNet: 'rejoined' | 'unavailable' }>;
-  deleteRunner(deviceId: string, expectedScope?: { region: AuthRegion; userId: string }): Promise<{ deviceId: string; deleted: boolean }>;
-  persistRunnerMetaCache(startGen: number, startScope: string | null, deviceId: string, result: RunnerMetaResponse, preserve: {
-      workdirs: boolean;
-      projectAliases: boolean;
-      agents: boolean;
-      providers: boolean;
-      favorites: boolean;
-      pluginEngines: boolean;
-      remoteCatalogs: boolean;
-    }): void;
-  recordSessionModelFields(threadId: string, patch: Record<string, unknown>, opts?: { fromHost?: boolean }): void;
-  syncSessionModelFieldsFromRead(threadId: string, snapshot: Record<string, unknown> | null, startModelMutationSeq: number): void;
-  mergeNewerModelFieldsIntoThread(thread: UnifiedThread, startModelMutationSeq: number): UnifiedThread;
-  mergeNewerModelFieldsIntoSession(threadId: string, session: Record<string, unknown> | null, startModelMutationSeq: number): Record<string, unknown> | null;
+  rejoinDevice(
+    expectedScope?: { region: AuthRegion; userId: string },
+    opts?: { signal?: AbortSignal },
+  ): Promise<{ agentNet: 'rejoined' | 'unavailable' }>;
+  deleteRunner(
+    deviceId: string,
+    expectedScope?: { region: AuthRegion; userId: string },
+  ): Promise<{ deviceId: string; deleted: boolean }>;
+  recordSessionModelFields(
+    threadId: string,
+    patch: Record<string, unknown>,
+    opts?: { fromHost?: boolean },
+  ): void;
+  syncSessionModelFieldsFromRead(
+    threadId: string,
+    snapshot: Record<string, unknown> | null,
+    startModelMutationSeq: number,
+  ): void;
+  mergeNewerModelFieldsIntoThread(
+    thread: UnifiedThread,
+    startModelMutationSeq: number,
+  ): UnifiedThread;
+  mergeNewerModelFieldsIntoSession(
+    threadId: string,
+    session: Record<string, unknown> | null,
+    startModelMutationSeq: number,
+  ): Record<string, unknown> | null;
   usageInvoke(signal?: AbortSignal): (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   invalidateUsageProviderList(deviceId: string): void;
 }
 
-export type BrowserRuntimeContext = RuntimeCollaborators &
-  RuntimeSyncState &
-  RuntimeCacheState &
-  RuntimeThreadState &
-  RuntimeInputAndModelState &
-  RuntimeAuthAndLifecycleState &
-  RuntimeCoordinators;
+export type BrowserRuntimeContext = ReturnType<typeof createRuntimeState> & RuntimeCoordinators;

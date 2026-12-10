@@ -34,6 +34,8 @@ import { useHorizontalScrollStrip } from '../../useHorizontalScrollStrip';
 import type { LightboxImageTarget } from '../ComposerAttachments';
 import type { MarkdownComposerHandle } from '../MarkdownComposer';
 import type { ThreadViewProps } from './types';
+import type { useThreadModelSwitchQueue } from './useThreadModelSwitchQueue';
+import type { useThreadScrollPagination } from './useThreadScrollPagination';
 
 export interface TranscriptActionMeta {
   showBar: boolean[];
@@ -139,15 +141,10 @@ export interface UseThreadTranscriptHelpersParams {
   activeTabId: string;
   mountedRef: MutableRefObject<boolean>;
   composerRef: MutableRefObject<MarkdownComposerHandle | null>;
-  nearBottomRef: MutableRefObject<boolean>;
-  scrollToBottom: (behavior?: ScrollBehavior) => void;
-  inFlightModelSwitchThreadsRef: MutableRefObject<Set<string>>;
-  inFlightPermissionSwitchThreadsRef: MutableRefObject<Set<string>>;
-  queuedPermissionSwitchesRef: MutableRefObject<Map<string, unknown>>;
+  scroll: ReturnType<typeof useThreadScrollPagination>;
+  modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
   acceptsInput: boolean;
   creationPending: boolean;
-  switchingModel: boolean;
-  switchingPermission: boolean;
   isStreaming: boolean;
   inTurn: boolean;
   hasMoreOlder: boolean;
@@ -182,15 +179,10 @@ export function useThreadTranscriptHelpers({
   activeTabId,
   mountedRef,
   composerRef,
-  nearBottomRef,
-  scrollToBottom,
-  inFlightModelSwitchThreadsRef,
-  inFlightPermissionSwitchThreadsRef,
-  queuedPermissionSwitchesRef,
+  scroll,
+  modelQueue,
   acceptsInput,
   creationPending,
-  switchingModel,
-  switchingPermission,
   isStreaming,
   inTurn,
   hasMoreOlder,
@@ -217,6 +209,14 @@ export function useThreadTranscriptHelpers({
   t,
   tRef,
 }: UseThreadTranscriptHelpersParams) {
+  const { nearBottomRef, scrollToBottom } = scroll;
+  const {
+    inFlightModelSwitchThreadsRef,
+    inFlightPermissionSwitchThreadsRef,
+    queuedPermissionSwitchesRef,
+    switchingModel,
+    switchingPermission,
+  } = modelQueue;
   const activeThreadRef = useRef(activeThread);
   activeThreadRef.current = activeThread;
   const onForkMessageRef = useRef(onForkMessage);

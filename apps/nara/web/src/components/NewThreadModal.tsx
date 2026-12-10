@@ -109,7 +109,7 @@ export function NewThreadModal({
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
   const [parkedProjectDraftCount, setParkedProjectDraftCount] = useState(0);
 
-  const refs = useNewThreadSharedRefs({
+  const snapshot = {
     executorId,
     open,
     accountScope,
@@ -127,10 +127,34 @@ export function NewThreadModal({
     onRefreshRunners,
     onDraftBusyChange,
     onConsumeRestoreDraft,
-  });
+  };
+  const refs = useNewThreadSharedRefs(snapshot);
+  const setters = useMemo(
+    () => ({
+      setExecutorId,
+      setPrompt,
+      setWorkingDir,
+      setRecentDirs,
+      setProjectAliases,
+      setLoadingWorkdirs,
+      setRunnerMeta,
+      setModelSelection,
+      setPermissionMode,
+      setHasExplicitDraftPermission,
+      setLoadingRoster,
+      setLoadingRemoteCatalogs,
+      setRosterLoadError,
+      setOpenPicker,
+      setSubmitting,
+      setError,
+      setLightboxImage,
+      setParkedProjectDraftCount,
+    }),
+    [],
+  );
 
   const hasPendingRestore = Boolean(
-    restoreDraft && refs.appliedRestoreNonceRef.current !== restoreDraft.nonce,
+    restoreDraft && refs.appliedRestoreNonce !== restoreDraft.nonce,
   );
   const isProjectLaunch = Boolean(open && preferredWorkingDir != null && !hasPendingRestore);
   const projectLaunchKey =
@@ -139,8 +163,8 @@ export function NewThreadModal({
       : null;
   const awaitingTargetExecutor =
     (isProjectLaunch &&
-      !refs.appliedPreferredWorkdirRef.current &&
-      refs.manualProjectRunnerIdRef.current === null &&
+      !refs.appliedPreferredWorkdir &&
+      refs.manualProjectRunnerId === null &&
       Boolean(preferredExecutorId) &&
       executorId !== preferredExecutorId) ||
     (hasPendingRestore &&
@@ -149,19 +173,19 @@ export function NewThreadModal({
       executorId !== restoreDraft!.executorId);
   const awaitingTargetWorkingDir =
     isProjectLaunch &&
-    !refs.appliedPreferredWorkdirRef.current &&
+    !refs.appliedPreferredWorkdir &&
     preferredWorkingDir != null &&
     normalizeWorkingDirPrefKey(workingDir) !== normalizeWorkingDirPrefKey(preferredWorkingDir);
 
-  if (refs.prevAccountScopeForAttachRef.current !== accountScope) {
-    refs.prevAccountScopeForAttachRef.current = accountScope;
-    refs.lastAttachmentScopeKeyRef.current =
+  if (refs.prevAccountScopeForAttach !== accountScope) {
+    refs.prevAccountScopeForAttach = accountScope;
+    refs.lastAttachmentScopeKey =
       isProjectLaunch && projectLaunchKey ? projectLaunchKey : accountScope || 'anonymous';
   } else if (open) {
-    refs.lastAttachmentScopeKeyRef.current =
+    refs.lastAttachmentScopeKey =
       isProjectLaunch && projectLaunchKey ? projectLaunchKey : accountScope || 'anonymous';
   }
-  const attachmentScopeKey = refs.lastAttachmentScopeKeyRef.current;
+  const attachmentScopeKey = refs.lastAttachmentScopeKey;
 
   const attachments = useComposerAttachments({
     executorId: awaitingTargetExecutor ? '' : executorId,
@@ -181,23 +205,7 @@ export function NewThreadModal({
   const { isDragOver } = dropZone;
 
   syncNewThreadSharedRefs(refs, {
-    executorId,
-    open,
-    accountScope,
-    preferredExecutorId,
-    preferredWorkingDir,
-    restoreDraft,
-    onlineRunners,
-    workingDir,
-    modelSelection,
-    prompt,
-    permissionMode,
-    threads,
-    openPicker,
-    loadingRoster,
-    onRefreshRunners,
-    onDraftBusyChange,
-    onConsumeRestoreDraft,
+    ...snapshot,
     isProjectLaunch,
     attachments,
   });
@@ -208,26 +216,26 @@ export function NewThreadModal({
     attachments.items.length > 0 ||
     parkedProjectDraftCount > 0;
   useEffect(() => {
-    refs.onDraftBusyChangeRef.current?.(hasPreservedDraft);
+    refs.onDraftBusyChange?.(hasPreservedDraft);
   }, [hasPreservedDraft, refs]);
 
   useEffect(() => {
     return () => {
-      refs.onDraftBusyChangeRef.current?.(false);
-      const stashed = refs.stashedDraftRef.current;
-      refs.stashedDraftRef.current = null;
+      refs.onDraftBusyChange?.(false);
+      const stashed = refs.stashedDraft;
+      refs.stashedDraft = null;
       if (stashed?.attachments.length) {
         for (const item of stashed.attachments) {
           void api.discardUploadedAttachment(item.uploaded);
         }
       }
-      for (const savedProject of refs.projectLaunchDraftsRef.current.values()) {
+      for (const savedProject of refs.projectLaunchDrafts.values()) {
         for (const item of savedProject.readyAttachments) {
           void api.discardUploadedAttachment(item.uploaded);
         }
       }
-      refs.projectLaunchDraftsRef.current.clear();
-      refs.projectAttachmentUploadMetaRef.current.clear();
+      refs.projectLaunchDrafts.clear();
+      refs.projectAttachmentUploadMeta.clear();
     };
   }, [refs]);
 
@@ -248,7 +256,7 @@ export function NewThreadModal({
     executorId,
     resolvedModel,
     isModelPickerOpen: openPicker === 'model',
-    dirPickShownModelRef: refs.dirPickShownModelRef,
+    refs,
   });
 
   const useNonAutoSelection =
@@ -348,12 +356,7 @@ export function NewThreadModal({
     accountScope,
     t,
     refs,
-    setRecentDirs,
-    setProjectAliases,
-    setLoadingWorkdirs,
-    setRunnerMeta,
-    setModelSelection,
-    setRosterLoadError,
+    setters,
   });
 
   const { isRetainedAttachmentExpired, applySyncedDraft } = useNewThreadDraftSync({
@@ -363,12 +366,7 @@ export function NewThreadModal({
     submitting,
     attachments,
     refs,
-    setPrompt,
-    setExecutorId,
-    setWorkingDir,
-    setPermissionMode,
-    setHasExplicitDraftPermission,
-    setModelSelection,
+    setters,
   });
 
   useProjectLaunchLifecycle({
@@ -389,13 +387,7 @@ export function NewThreadModal({
     applySyncedDraft,
     isRetainedAttachmentExpired,
     refs,
-    setOpenPicker,
-    setParkedProjectDraftCount,
-    setError,
-    setPrompt,
-    setWorkingDir,
-    setExecutorId,
-    setLightboxImage,
+    setters,
   });
 
   useRunnerMetaHydration({
@@ -407,17 +399,7 @@ export function NewThreadModal({
     applyMetaState,
     t,
     refs,
-    setWorkingDir,
-    setRosterLoadError,
-    setError,
-    setRunnerMeta,
-    setLoadingRemoteCatalogs,
-    setRecentDirs,
-    setProjectAliases,
-    setModelSelection,
-    setHasExplicitDraftPermission,
-    setPermissionMode,
-    setLoadingRoster,
+    setters,
   });
 
   useRestoreNewThreadDraft({
@@ -433,12 +415,7 @@ export function NewThreadModal({
     modelSelection,
     showPermissionMenu,
     refs,
-    setPrompt,
-    setWorkingDir,
-    setError,
-    setModelSelection,
-    setHasExplicitDraftPermission,
-    setPermissionMode,
+    setters,
   });
 
   useRunnerLiveRefresh({
@@ -452,9 +429,7 @@ export function NewThreadModal({
     triggerWorkdirRefresh,
     applyMetaState,
     refs,
-    setProjectAliases,
-    setLoadingRoster,
-    setModelSelection,
+    setters,
   });
 
   useEffect(() => {
@@ -502,12 +477,7 @@ export function NewThreadModal({
     invalidatePendingSend,
     clearPendingSend: pendingSend.clear,
     refs,
-    setPrompt,
-    setExecutorId,
-    setWorkingDir,
-    setModelSelection,
-    setPermissionMode,
-    setHasExplicitDraftPermission,
+    setters,
   });
 
   const handleSubmit = createNewThreadSubmitHandler({
@@ -530,11 +500,7 @@ export function NewThreadModal({
     isRetainedAttachmentExpired,
     t,
     refs,
-    setSubmitting,
-    setError,
-    setParkedProjectDraftCount,
-    setHasExplicitDraftPermission,
-    setPrompt,
+    setters,
     onClose,
     onCreated,
     onSubmitDraft,

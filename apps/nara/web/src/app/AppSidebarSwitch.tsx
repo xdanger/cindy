@@ -1,4 +1,4 @@
-import type { MutableRefObject, ReactNode, RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { Clock, Folders, MessageSquare, SquarePen } from 'lucide-react';
 import { api } from '../api';
 import {
@@ -13,42 +13,44 @@ import { UpdateNoticeButton } from '../components/UpdateNoticeButton';
 import { resolveBuddyPresence, type ExecutorPresence } from '../executorPresence';
 import { useI18n } from '../i18n';
 import { listThreadsForBuddy, pickDefaultBuddy } from '../net/buddies';
-import type { PendingThreadCreation } from '../pendingThreadCreation';
-import type { NaraRoute } from '../router';
 import type { buildThreadScheduleIndex } from '../schedules';
 import type { SyncDiagnosticsState } from '../syncDiagnostics';
-import type { ThreadFiltersState } from '../threadFilters';
 import {
   THREAD_CHAT_TAB_ID,
   getThreadTabsState,
   resolveActiveThreadTabId,
-  type ThreadTabsMap,
 } from '../threadTabs';
 import type { BuddyProfile, UnifiedSchedule, UnifiedThread } from '../types';
 import type { useProjectOrders } from '../useProjectOrders';
 import type { useProjects } from '../useProjects';
-import type { VersionUpdateState } from '../versionUpdate';
 import {
   AutomationsSidebar,
   MAX_THREADS_PER_RUNNER,
   ProjectsSidebar,
 } from './lazyViews';
-import type { DisplayShortcuts, NavSection, ThreadContextMenuState } from './types';
+import type { AppSharedState } from './types';
+import type { useActiveThreadSession } from './useActiveThreadSession';
+import type { useAppLifecycle } from './useAppLifecycle';
+import type { useAppPreferences } from './useAppPreferences';
+import type { useAppRouting } from './useAppRouting';
+import type { useOrcaCollab } from './useOrcaCollab';
+import type { usePendingCreationsState } from './usePendingThreadCreations';
+import type { useThreadActions } from './useThreadActions';
+import type { useThreadsAndSchedulesSync } from './useThreadsAndSchedulesSync';
 
 export interface AppIconRailProps {
-  isOverlayOpen: boolean;
+  routing: ReturnType<typeof useAppRouting>;
+  prefs: ReturnType<typeof useAppPreferences>;
+  lifecycle: ReturnType<typeof useAppLifecycle>;
   buddies: BuddyProfile[];
   workspaceNavSection: 'buddy' | 'threads' | 'automations' | 'projects';
   activeBuddy: BuddyProfile | null;
-  displayShortcuts: DisplayShortcuts;
   threadsRailTitle: string;
   automationsRailTitle: string;
   projectsRailTitle: string;
   automationsAlertCount: number;
   automationsRunningCount: number;
   onlineRunnerCount: number;
-  versionUpdate: VersionUpdateState;
-  reloadShortcutLabel: string;
   newsNode: ReactNode;
   accountTriggerRef: RefObject<HTMLButtonElement | null>;
   initials: string;
@@ -60,27 +62,23 @@ export interface AppIconRailProps {
   resolvePresence: (executorId: string, executorOnline: boolean) => ExecutorPresence;
   onSelectBuddy: (buddy: BuddyProfile) => void;
   onSelectThreads: () => void;
-  onSelectAutomations: () => void;
-  onSelectProjects: () => void;
   onNewThread: () => void;
-  onTriggerReload: () => void;
   onToggleAccount: () => void;
 }
 
 export function AppIconRail({
-  isOverlayOpen,
+  routing,
+  prefs,
+  lifecycle,
   buddies,
   workspaceNavSection,
   activeBuddy,
-  displayShortcuts,
   threadsRailTitle,
   automationsRailTitle,
   projectsRailTitle,
   automationsAlertCount,
   automationsRunningCount,
   onlineRunnerCount,
-  versionUpdate,
-  reloadShortcutLabel,
   newsNode,
   accountTriggerRef,
   initials,
@@ -92,13 +90,15 @@ export function AppIconRail({
   resolvePresence,
   onSelectBuddy,
   onSelectThreads,
-  onSelectAutomations,
-  onSelectProjects,
   onNewThread,
-  onTriggerReload,
   onToggleAccount,
 }: AppIconRailProps) {
   const { t } = useI18n();
+  const { displayShortcuts } = prefs;
+  const { versionUpdate, reloadShortcutLabel, handleTriggerReload: onTriggerReload } = lifecycle;
+  const { isOverlayOpen, navigate } = routing;
+  const onSelectAutomations = () => navigate({ kind: 'automations' });
+  const onSelectProjects = () => navigate({ kind: 'projects' });
   return (
     <nav className="nara-rail" aria-label={t('nav.primary')} inert={isOverlayOpen}>
       <div className="nara-rail-group">
@@ -206,7 +206,15 @@ export function AppIconRail({
 }
 
 export interface AppSidebarSwitchProps {
-  navSection: NavSection;
+  shared: AppSharedState;
+  routing: ReturnType<typeof useAppRouting>;
+  prefs: ReturnType<typeof useAppPreferences>;
+  lifecycle: ReturnType<typeof useAppLifecycle>;
+  orca: ReturnType<typeof useOrcaCollab>;
+  pendingState: ReturnType<typeof usePendingCreationsState>;
+  session: ReturnType<typeof useActiveThreadSession>;
+  sync: ReturnType<typeof useThreadsAndSchedulesSync>;
+  actions: ReturnType<typeof useThreadActions>;
   workspaceNavSection: 'buddy' | 'threads' | 'automations' | 'projects';
   buddies: BuddyProfile[];
   activeBuddy: BuddyProfile | null;
@@ -214,9 +222,7 @@ export interface AppSidebarSwitchProps {
   activeBuddyThreads: UnifiedThread[];
   threads: UnifiedThread[];
   nonBuddyThreads: UnifiedThread[];
-  sidebarThreads: UnifiedThread[];
   activeThreadId: string | null;
-  orcaWorkerViewThread: UnifiedThread | null;
   projectOrders: ReturnType<typeof useProjectOrders>;
   projectsPage: ReturnType<typeof useProjects>;
   selectedProjectId: string | null;
@@ -227,7 +233,7 @@ export interface AppSidebarSwitchProps {
   schedulesSyncedOnce: boolean;
   statusMode: 'active' | 'archived';
   filter: SidebarFilter;
-  filters: ThreadFiltersState;
+  onSetFilter: (filter: SidebarFilter) => void;
   searchOpen: boolean;
   searchQuery: string;
   syncDiag: SyncDiagnosticsState;
@@ -235,8 +241,6 @@ export interface AppSidebarSwitchProps {
   onlineRunnerCount: number;
   onlineRunnerIds: Set<string>;
   limitPerRunner: number;
-  displayShortcuts: DisplayShortcuts;
-  isMobile: boolean;
   initials: string;
   accountTitle: string;
   accountOpen: boolean;
@@ -248,43 +252,21 @@ export interface AppSidebarSwitchProps {
   automationsAlertCount: number;
   automationsRunningCount: number;
   drawerNewsSlot: ReactNode;
-  versionUpdate: VersionUpdateState;
-  reloadShortcutLabel: string;
-  threadContextMenu: ThreadContextMenuState | null;
-  renamingThreadId: string | null;
-  pendingCreationsById: Record<string, PendingThreadCreation>;
-  sidebarThreadOrderRef: MutableRefObject<readonly string[] | null>;
-  threadTabsByThread: ThreadTabsMap;
-  onTriggerReload: () => void;
-  onSelectBuddy: (buddy: BuddyProfile) => void;
   onSelectThreadsNav: () => void;
-  onSetSidebarOpen: (open: boolean) => void;
-  onSetMobileDrawerOpen: (open: boolean) => void;
-  onSetAccountOpen: (next: boolean | ((prev: boolean) => boolean)) => void;
-  onSetSearchOpen: (next: boolean | ((prev: boolean) => boolean)) => void;
-  onSetSearchQuery: (query: string) => void;
-  onSetFilter: (filter: SidebarFilter) => void;
-  onFiltersChange: (next: ThreadFiltersState, patch?: Partial<ThreadFiltersState>) => void;
-  onSetStatusMode: (next: 'active' | 'archived') => void;
-  onShowOlderThreads: (reason: string) => void;
-  onOpenThread: (
-    thread: UnifiedThread,
-    targetNav?: 'buddy' | 'threads',
-    opts?: { buddyId?: string },
-  ) => Promise<void>;
-  onOpenOrcaWorker: (lead: UnifiedThread, workerSessionId: string) => void;
   onOpenNewThread: (executorId?: string | null, workingDir?: string | null) => void;
   onOpenNewProject: () => void;
-  onQuickArchiveToggle: (thread: UnifiedThread) => Promise<void>;
-  onSetThreadContextMenu: (menu: ThreadContextMenuState | null) => void;
-  onSetRenamingThreadId: (threadId: string | null) => void;
-  onCommitRenameThread: (thread: UnifiedThread, nextTitle: string) => Promise<void>;
-  onShowToast: (message: string, kind?: 'info' | 'error') => void;
-  onNavigate: (route: NaraRoute) => void;
 }
 
 export function AppSidebarSwitch({
-  navSection,
+  shared,
+  routing,
+  prefs,
+  lifecycle,
+  orca,
+  pendingState,
+  session,
+  sync,
+  actions,
   workspaceNavSection,
   buddies,
   activeBuddy,
@@ -292,9 +274,7 @@ export function AppSidebarSwitch({
   activeBuddyThreads,
   threads,
   nonBuddyThreads,
-  sidebarThreads,
   activeThreadId,
-  orcaWorkerViewThread,
   projectOrders,
   projectsPage,
   selectedProjectId,
@@ -305,7 +285,7 @@ export function AppSidebarSwitch({
   schedulesSyncedOnce,
   statusMode,
   filter,
-  filters,
+  onSetFilter,
   searchOpen,
   searchQuery,
   syncDiag,
@@ -313,8 +293,6 @@ export function AppSidebarSwitch({
   onlineRunnerCount,
   onlineRunnerIds,
   limitPerRunner,
-  displayShortcuts,
-  isMobile,
   initials,
   accountTitle,
   accountOpen,
@@ -326,36 +304,41 @@ export function AppSidebarSwitch({
   automationsAlertCount,
   automationsRunningCount,
   drawerNewsSlot,
-  versionUpdate,
-  reloadShortcutLabel,
-  threadContextMenu,
-  renamingThreadId,
-  pendingCreationsById,
-  sidebarThreadOrderRef,
-  threadTabsByThread,
-  onTriggerReload,
-  onSelectBuddy,
   onSelectThreadsNav,
-  onSetSidebarOpen,
-  onSetMobileDrawerOpen,
-  onSetAccountOpen,
-  onSetSearchOpen,
-  onSetSearchQuery,
-  onSetFilter,
-  onFiltersChange,
-  onSetStatusMode,
-  onShowOlderThreads,
-  onOpenThread,
-  onOpenOrcaWorker,
   onOpenNewThread,
   onOpenNewProject,
-  onQuickArchiveToggle,
-  onSetThreadContextMenu,
-  onSetRenamingThreadId,
-  onCommitRenameThread,
-  onShowToast,
-  onNavigate,
 }: AppSidebarSwitchProps) {
+  const {
+    setAccountOpen: onSetAccountOpen,
+    setSearchOpen: onSetSearchOpen,
+    setSearchQuery: onSetSearchQuery,
+    setStatusMode: onSetStatusMode,
+  } = shared;
+  const { navSection, threadTabsByThread, navigate: onNavigate } = routing;
+  const {
+    filters,
+    displayShortcuts,
+    isMobile,
+    setSidebarOpen: onSetSidebarOpen,
+    setMobileDrawerOpen: onSetMobileDrawerOpen,
+    handleFiltersChange: onFiltersChange,
+  } = prefs;
+  const { versionUpdate, reloadShortcutLabel, handleTriggerReload: onTriggerReload } = lifecycle;
+  const { sidebarThreads, orcaWorkerViewThread } = orca;
+  const { pendingCreationsById } = pendingState;
+  const { selectBuddy: onSelectBuddy, openThread: onOpenThread } = session;
+  const { showOlderThreads: onShowOlderThreads } = sync;
+  const {
+    threadContextMenu,
+    renamingThreadId,
+    sidebarThreadOrderRef,
+    openOrcaWorker: onOpenOrcaWorker,
+    handleQuickArchiveToggle: onQuickArchiveToggle,
+    setThreadContextMenu: onSetThreadContextMenu,
+    setRenamingThreadId: onSetRenamingThreadId,
+    handleCommitRenameThread: onCommitRenameThread,
+    showToast: onShowToast,
+  } = actions;
   const { t } = useI18n();
 
   const closeSearchAndDrawerOnMobile = () => {

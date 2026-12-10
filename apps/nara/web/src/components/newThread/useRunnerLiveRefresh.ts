@@ -5,18 +5,16 @@ import {
   reconcileModelSelection,
   usesUnavailableSourceCopy,
   type ModelPickerCatalog,
-  type ModelSelectionState,
 } from '../../modelPicker';
 import { newThreadDraftStore } from '../../newThreadDraftStore';
 import type { UnifiedThread } from '../../types';
 import { readSavedDirModelSelection } from './prefs';
 import type {
   ApplyMetaStateFn,
-  NewThreadSharedRefs,
   OpenComposerPicker,
-  RunnerAliasesSetter,
-  StateSetter,
+  NewThreadSetters,
 } from './types';
+import type { NewThreadSharedRefs } from './sharedRefs';
 
 export function useRunnerLiveRefresh({
   open,
@@ -29,9 +27,7 @@ export function useRunnerLiveRefresh({
   triggerWorkdirRefresh,
   applyMetaState,
   refs,
-  setProjectAliases,
-  setLoadingRoster,
-  setModelSelection,
+  setters,
 }: {
   open: boolean;
   openPicker: OpenComposerPicker;
@@ -43,18 +39,17 @@ export function useRunnerLiveRefresh({
   triggerWorkdirRefresh: (targetExecutorId: string) => void;
   applyMetaState: ApplyMetaStateFn;
   refs: NewThreadSharedRefs;
-  setProjectAliases: RunnerAliasesSetter;
-  setLoadingRoster: StateSetter<boolean>;
-  setModelSelection: StateSetter<ModelSelectionState | null>;
+  setters: NewThreadSetters;
 }): void {
+  const { setProjectAliases, setLoadingRoster, setModelSelection } = setters;
   useEffect(() => {
     if (!open) return;
     let active = true;
     if (openPicker === 'device') {
-      refs.onRefreshRunnersRef.current?.();
+      refs.onRefreshRunners?.();
     } else if (openPicker === 'workdir' && executorId) {
       triggerWorkdirRefresh(executorId);
-    } else if (openPicker === 'model' && executorId && !refs.loadingRosterRef.current) {
+    } else if (openPicker === 'model' && executorId && !refs.loadingRoster) {
       const snap = api.getDeviceConfigSnapshot(executorId);
       const needsPrimary = !snap || !snap.primaryLoaded || snap.hasStalePrimary;
       const needsRemote = !snap || !snap.remoteCatalogsFresh;
@@ -106,7 +101,7 @@ export function useRunnerLiveRefresh({
       } else {
         void api.refreshRunnerPluginsIfStale(executorId, 2_000).catch(() => undefined);
         if (
-          refs.openPickerRef.current === 'workdir' &&
+          refs.openPicker === 'workdir' &&
           (!snap || snap.hasStaleWorkdirs || snap.hasStaleProjectAliases)
         ) {
           triggerWorkdirRefresh(executorId);
@@ -118,7 +113,7 @@ export function useRunnerLiveRefresh({
             })
             .catch(() => undefined);
         }
-        if (!refs.loadingRosterRef.current && needsRemote) {
+        if (!refs.loadingRoster && needsRemote) {
           void api.getRunnerRemoteCatalogs(executorId).catch(() => undefined);
         }
       }
@@ -148,37 +143,37 @@ export function useRunnerLiveRefresh({
 
   useEffect(() => {
     if (!open || !executorId || catalog.allItems.length === 0) return;
-    const source = refs.selectionSourceRef.current;
+    const source = refs.selectionSource;
     if (source === 'explicit' || source === 'dir-saved') return;
-    const dirSaved = readSavedDirModelSelection(executorId, refs.workingDirRef.current);
+    const dirSaved = readSavedDirModelSelection(executorId, refs.workingDir);
     if (dirSaved) {
       const reconciled = reconcileModelSelection(dirSaved, catalog, { allowFallback: false });
-      refs.desiredSelectionRef.current = dirSaved;
-      refs.selectionSourceRef.current = 'dir-saved';
-      refs.modelSelectionRef.current = reconciled;
+      refs.desiredSelection = dirSaved;
+      refs.selectionSource = 'dir-saved';
+      refs.modelSelection = reconciled;
       setModelSelection(reconciled);
       return;
     }
     const threadMatch = findLastThreadModelSelectionForDir({
       threads,
       executorId,
-      workingDir: refs.workingDirRef.current,
+      workingDir: refs.workingDir,
       catalog,
     });
     if (!threadMatch) {
-      const inferred = refs.modelSelectionRef.current;
+      const inferred = refs.modelSelection;
       if (inferred && usesUnavailableSourceCopy(inferred, catalog)) {
         const replacement = reconcileModelSelection(null, catalog);
-        refs.desiredSelectionRef.current = replacement;
-        refs.selectionSourceRef.current = replacement ? 'fallback' : null;
-        refs.modelSelectionRef.current = replacement;
+        refs.desiredSelection = replacement;
+        refs.selectionSource = replacement ? 'fallback' : null;
+        refs.modelSelection = replacement;
         setModelSelection(replacement);
       }
       return;
     }
-    refs.desiredSelectionRef.current = threadMatch;
-    refs.selectionSourceRef.current = 'dir-thread';
-    const prev = refs.modelSelectionRef.current;
+    refs.desiredSelection = threadMatch;
+    refs.selectionSource = 'dir-thread';
+    const prev = refs.modelSelection;
     if (
       prev &&
       prev.itemId === threadMatch.itemId &&
@@ -188,7 +183,7 @@ export function useRunnerLiveRefresh({
     ) {
       return;
     }
-    refs.modelSelectionRef.current = threadMatch;
+    refs.modelSelection = threadMatch;
     setModelSelection(threadMatch);
   }, [open, executorId, threads, catalog]);
 }

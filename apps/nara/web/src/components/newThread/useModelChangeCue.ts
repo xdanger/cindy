@@ -2,21 +2,21 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ModelSpeed } from '../../types';
 import type { ModelChangeCue } from '../ModelPicker';
 import type {
-  ArmedDirPickShownModel,
   ResolvedModelSelection,
   ShownModelSnapshot,
 } from './types';
+import type { NewThreadSharedRefs } from './sharedRefs';
 
 export function useModelChangeCue({
   executorId,
   resolvedModel,
   isModelPickerOpen,
-  dirPickShownModelRef,
+  refs,
 }: {
   executorId: string;
   resolvedModel: ResolvedModelSelection | null;
   isModelPickerOpen: boolean;
-  dirPickShownModelRef: { current: ArmedDirPickShownModel | null };
+  refs: NewThreadSharedRefs;
 }): {
   modelChangeCue: ModelChangeCue | null;
   currentShownModel: ShownModelSnapshot | null;
@@ -50,10 +50,10 @@ export function useModelChangeCue({
   }, [executorId]);
 
   useEffect(() => {
-    const armed = dirPickShownModelRef.current;
+    const armed = refs.dirPickShownModel;
     if (!armed) return;
     if (armed.executorId !== executorId) {
-      dirPickShownModelRef.current = null;
+      refs.dirPickShownModel = null;
       return;
     }
     if (shownModelRouteKey === null) {
@@ -95,7 +95,7 @@ export function useModelChangeCue({
     shownModelSpeed,
     executorId,
     isModelPickerOpen,
-    dirPickShownModelRef,
+    refs,
   ]);
 
   const currentShownModel: ShownModelSnapshot | null =

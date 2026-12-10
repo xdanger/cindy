@@ -15,7 +15,7 @@ import type {
   PortableAgentNetClient,
 } from '@cindy/agent-net/portable';
 import type { DeviceCertificate, DeviceView } from '@cindy/agent-net-protocol';
-import type { KeyedSerialQueue } from '../../asyncPrimitives';
+import { KeyedSerialQueue } from '../../asyncPrimitives';
 import type { BrowserAuth } from '../browserAuth';
 import type { BrowserAgentNetIdentity } from '../browserCrypto';
 import type { BrowserControllerEvent } from '../runtimeContract';
@@ -153,112 +153,154 @@ export interface LinkOpenPayload {
   capabilities: readonly string[];
 }
 
-export interface ControllerContext {
-  readonly auth: BrowserAuth;
-  client: PeerLinks | null;
-  routedClient: RoutedDeviceLinkClient | null;
-  sessionLinks: AgentNetSessionLinks | null;
-  agentNetSocket: AgentNetSocket | null;
-  agentNetApi: PortableAgentNetClient | null;
-  agentNetIdentity: BrowserAgentNetIdentity | null;
-  agentNetMemberInFlight: Promise<{ api: PortableAgentNetClient; identity: BrowserAgentNetIdentity }> | null;
-  agentNetRefused: boolean;
-  mediaRetryDelayMs: number;
-  status: DeviceLinkStatus;
-  issue: DeviceLinkConnectionIssue | null;
-  legacyDeviceRemovedIssue: DeviceLinkConnectionIssue | null;
-  missingSelfDeviceRemovedIssue: DeviceLinkConnectionIssue | null;
-  agentNetRevokedIssue: DeviceLinkConnectionIssue | null;
-  compatLegacyReachedOnline: boolean;
-  lastDeviceLinkSelfCheckSeq: number;
-  lastDeviceLinkPartialSelfSeenSeq: number;
-  rejoinInFlight: Promise<{ agentNet: 'rejoined' | 'unavailable' }> | null;
-  primaryEncrypted: boolean;
-  readonly presenceById: Map<string, PresenceCacheEntry>;
-  presenceEpoch: number;
-  statusOnlineEpoch: number;
-  deviceRenameEpoch: number;
-  readonly recentDeviceRenames: Map<string, { name: string; epoch: number }>;
-  deviceDeleteEpoch: number;
-  readonly recentDeviceDeletes: Map<string, number>;
-  readonly latestSeenAtByDevice: Map<string, number>;
-  readonly filePeerCaps: Map<string, FilePeerCapsEntry>;
-  readonly filePeerCapsInFlight: Map<string, FilePeerCapsFlight>;
-  readonly filePeerQueues: KeyedSerialQueue<string>;
-  readonly mediaFetchRpcInFlight: Map<string, MediaFetchRpcFlight>;
-  readonly carrierPreSendByPayload: WeakMap<object, (carrier: OutboundCarrierKind) => void>;
-  readonly carrierWrappedClients: WeakSet<object>;
-  readonly plaintextMediaFrameHistory: WeakMap<
-    DeviceLinkClient,
-    { written: Set<string>; rejected: Set<string> }
-  >;
-  readonly knownAgentNetPeers: Map<string, DeviceCertificate>;
-  readonly knownAgentNetPeerIds: Set<string>;
-  readonly removedAgentNetPeers: Set<string>;
-  readonly previousAgentNetOnlinePeers: Set<string>;
-  readonly authenticatedPeerAgentNetMode: Map<string, boolean>;
-  handingOffCompatLegacyToFallback: boolean;
-  stoppedLegacyForFallback: ReturnType<RoutedDeviceLinkClient['legacyConnection']>;
-  directoryDiscoveryInFlight: { work: Promise<boolean>; waiters: number } | null;
-  lastDirectorySuccessAt: number;
-  directorySnapshotSeq: number;
-  lastDirectoryCompletedSeq: number;
-  lastDirectorySnapshot: DirectorySnapshot | null;
-  partialV2RenameEpoch: number;
-  readonly partialV2Renames: Map<string, { name: string; epoch: number }>;
-  readonly linkedDevices: Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>;
-  readonly openingLinks: Map<string, Promise<LinkAcceptPayload>>;
-  readonly openLinkAttempts: Map<string, OpenLinkAttemptMeta>;
-  readonly openLinkAttemptByPayload: WeakMap<object, OpenLinkAttemptMeta>;
-  readonly linkOpenConnectionReplaced: Map<string, Set<LinkOpenConnectionWatcher>>;
-  readonly agentNetPeerReadyWaiters: Map<string, Set<() => void>>;
-  readonly compatLegacyOnlineWaiters: Set<() => void>;
-  readonly agentNetPeerDisconnectedWaiters: Map<string, Set<() => void>>;
-  readonly agentNetDirectoryWaiters: Set<(directory?: readonly DeviceView[]) => void>;
-  agentNetRosterOnline: Map<string, boolean> | null;
-  agentNetTopologySeq: number;
-  lastAgentNetDirectorySeq: number;
-  readonly peerSessionAttachedSeq: Map<string, number>;
-  readonly peerDirectoryOfflineSeq: Map<string, number>;
-  readonly peerLinkInvalidatedWaiters: Map<string, Set<(reason?: string) => void>>;
-  readonly peerRemoteDisabledWaiters: Map<string, Set<() => void>>;
-  readonly pendingSubscribes: Map<string, Map<Topic, Promise<void>>>;
-  readonly rehydrateTopics: Map<string, Set<Topic>>;
-  readonly peerLinkEpochs: Map<string, number>;
-  readonly explicitlyClosedPeers: Set<string>;
-  readonly remoteControlDisabledPeers: Set<string>;
-  readonly remoteDisabledClosedPeers: Set<string>;
-  readonly deferredSessionReopenTargets: Map<
-    string,
-    { session: unknown; forceRetrySameSession: boolean }
-  >;
-  readonly deferredDirectoryReopenPeers: Set<string>;
-  startedScope: string | null;
-  startInFlight: Promise<void> | null;
-  startGeneration: number;
-  recentLogs: LogEntry[];
-  readonly connectedAt: Map<string, number>;
-  readonly peerConnectionId: Map<string, number>;
-  readonly disconnectedAgentNetPeers: Set<string>;
-  readonly suppressAgentNetLinkClosePeers: Set<string>;
-  readonly abandonedSessionOpenRevision: Map<string, number>;
-  nextPeerConnectionId: number;
-  lifecycleListenersDispose: (() => void) | null;
-  suspendWatchTimer: ReturnType<typeof setInterval> | null;
-  lastSuspendTickAt: number | null;
-  wasHiddenSinceLastTick: boolean;
-  detectedSuspendWhileHidden: boolean;
-  pendingHiddenRelayProbe: boolean;
-  wasFrozen: boolean;
-  suspendWakeEpoch: number;
-  wasOffline: boolean;
-  lastForegroundRestartAt: number;
-  lastForegroundResumeAt: number;
-  lastHiddenProbeAt: number;
+export function createControllerState(auth: BrowserAuth, defaultMediaRetryDelayMs: number) {
+  const listeners = new Set<(event: BrowserControllerEvent) => void>();
+  let stateRef!: {
+    issue: DeviceLinkConnectionIssue | null;
+    legacyDeviceRemovedIssue: DeviceLinkConnectionIssue | null;
+    agentNetRevokedIssue: DeviceLinkConnectionIssue | null;
+    missingSelfDeviceRemovedIssue: DeviceLinkConnectionIssue | null;
+    recentLogs: LogEntry[];
+  };
 
-  emit(event: BrowserControllerEvent): void;
-  log(level: 'info' | 'warn' | 'error', message: string): void;
-  effectiveIssue(): DeviceLinkConnectionIssue | null;
+  const emit = (event: BrowserControllerEvent): void => {
+    for (const listener of [...listeners]) {
+      try {
+        listener(event);
+      } catch {
+        continue;
+      }
+    }
+  };
+
+  const log = (level: 'info' | 'warn' | 'error', message: string): void => {
+    const entry: LogEntry = { at: Date.now(), level, message };
+    stateRef.recentLogs.push(entry);
+    if (stateRef.recentLogs.length > 120) stateRef.recentLogs.shift();
+    emit({ type: 'log', data: entry });
+  };
+
+  const effectiveIssue = (): DeviceLinkConnectionIssue | null =>
+    stateRef.issue ??
+    stateRef.legacyDeviceRemovedIssue ??
+    stateRef.agentNetRevokedIssue ??
+    stateRef.missingSelfDeviceRemovedIssue;
+
+  const state = {
+    auth,
+    listeners,
+    emit,
+    log,
+    effectiveIssue,
+    client: null as PeerLinks | null,
+    routedClient: null as RoutedDeviceLinkClient | null,
+    sessionLinks: null as AgentNetSessionLinks | null,
+    agentNetSocket: null as AgentNetSocket | null,
+    agentNetApi: null as PortableAgentNetClient | null,
+    agentNetIdentity: null as BrowserAgentNetIdentity | null,
+    agentNetMemberInFlight: null as Promise<{
+      api: PortableAgentNetClient;
+      identity: BrowserAgentNetIdentity;
+    }> | null,
+    agentNetRefused: false,
+    mediaRetryDelayMs: defaultMediaRetryDelayMs,
+    status: 'stopped' as DeviceLinkStatus,
+    issue: null as DeviceLinkConnectionIssue | null,
+    legacyDeviceRemovedIssue: null as DeviceLinkConnectionIssue | null,
+    missingSelfDeviceRemovedIssue: null as DeviceLinkConnectionIssue | null,
+    agentNetRevokedIssue: null as DeviceLinkConnectionIssue | null,
+    compatLegacyReachedOnline: false,
+    lastDeviceLinkSelfCheckSeq: 0,
+    lastDeviceLinkPartialSelfSeenSeq: 0,
+    rejoinInFlight: null as Promise<{ agentNet: 'rejoined' | 'unavailable' }> | null,
+    primaryEncrypted: false,
+    presenceById: new Map<string, PresenceCacheEntry>(),
+    presenceEpoch: 0,
+    statusOnlineEpoch: 0,
+    deviceRenameEpoch: 0,
+    recentDeviceRenames: new Map<string, { name: string; epoch: number }>(),
+    deviceDeleteEpoch: 0,
+    recentDeviceDeletes: new Map<string, number>(),
+    latestSeenAtByDevice: new Map<string, number>(),
+    filePeerCaps: new Map<string, FilePeerCapsEntry>(),
+    filePeerCapsInFlight: new Map<string, FilePeerCapsFlight>(),
+    filePeerQueues: new KeyedSerialQueue<string>(),
+    mediaFetchRpcInFlight: new Map<string, MediaFetchRpcFlight>(),
+    carrierPreSendByPayload: new WeakMap<object, (carrier: OutboundCarrierKind) => void>(),
+    carrierWrappedClients: new WeakSet<object>(),
+    plaintextMediaFrameHistory: new WeakMap<
+      DeviceLinkClient,
+      { written: Set<string>; rejected: Set<string> }
+    >(),
+    knownAgentNetPeers: new Map<string, DeviceCertificate>(),
+    knownAgentNetPeerIds: new Set<string>(),
+    removedAgentNetPeers: new Set<string>(),
+    previousAgentNetOnlinePeers: new Set<string>(),
+    authenticatedPeerAgentNetMode: new Map<string, boolean>(),
+    handingOffCompatLegacyToFallback: false,
+    stoppedLegacyForFallback: null as ReturnType<RoutedDeviceLinkClient['legacyConnection']>,
+    directoryDiscoveryInFlight: null as { work: Promise<boolean>; waiters: number } | null,
+    lastDirectorySuccessAt: 0,
+    directorySnapshotSeq: 0,
+    lastDirectoryCompletedSeq: 0,
+    lastDirectorySnapshot: null as DirectorySnapshot | null,
+    partialV2RenameEpoch: 0,
+    partialV2Renames: new Map<string, { name: string; epoch: number }>(),
+    linkedDevices: new Map<string, { accepted: LinkAcceptPayload; topics: Set<Topic> }>(),
+    openingLinks: new Map<string, Promise<LinkAcceptPayload>>(),
+    openLinkAttempts: new Map<string, OpenLinkAttemptMeta>(),
+    openLinkAttemptByPayload: new WeakMap<object, OpenLinkAttemptMeta>(),
+    linkOpenConnectionReplaced: new Map<string, Set<LinkOpenConnectionWatcher>>(),
+    agentNetPeerReadyWaiters: new Map<string, Set<() => void>>(),
+    compatLegacyOnlineWaiters: new Set<() => void>(),
+    agentNetPeerDisconnectedWaiters: new Map<string, Set<() => void>>(),
+    agentNetDirectoryWaiters: new Set<(directory?: readonly DeviceView[]) => void>(),
+    agentNetRosterOnline: null as Map<string, boolean> | null,
+    agentNetTopologySeq: 0,
+    lastAgentNetDirectorySeq: 0,
+    peerSessionAttachedSeq: new Map<string, number>(),
+    peerDirectoryOfflineSeq: new Map<string, number>(),
+    peerLinkInvalidatedWaiters: new Map<string, Set<(reason?: string) => void>>(),
+    peerRemoteDisabledWaiters: new Map<string, Set<() => void>>(),
+    pendingSubscribes: new Map<string, Map<Topic, Promise<void>>>(),
+    rehydrateTopics: new Map<string, Set<Topic>>(),
+    peerLinkEpochs: new Map<string, number>(),
+    explicitlyClosedPeers: new Set<string>(),
+    remoteControlDisabledPeers: new Set<string>(),
+    remoteDisabledClosedPeers: new Set<string>(),
+    deferredSessionReopenTargets: new Map<
+      string,
+      { session: unknown; forceRetrySameSession: boolean }
+    >(),
+    deferredDirectoryReopenPeers: new Set<string>(),
+    startedScope: null as string | null,
+    startInFlight: null as Promise<void> | null,
+    startGeneration: 0,
+    recentLogs: [] as LogEntry[],
+    connectedAt: new Map<string, number>(),
+    peerConnectionId: new Map<string, number>(),
+    disconnectedAgentNetPeers: new Set<string>(),
+    suppressAgentNetLinkClosePeers: new Set<string>(),
+    abandonedSessionOpenRevision: new Map<string, number>(),
+    nextPeerConnectionId: 0,
+    lifecycleListenersDispose: null as (() => void) | null,
+    suspendWatchTimer: null as ReturnType<typeof setInterval> | null,
+    lastSuspendTickAt: null as number | null,
+    wasHiddenSinceLastTick: false,
+    detectedSuspendWhileHidden: false,
+    pendingHiddenRelayProbe: false,
+    wasFrozen: false,
+    suspendWakeEpoch: 0,
+    wasOffline: false,
+    lastForegroundRestartAt: 0,
+    lastForegroundResumeAt: 0,
+    lastHiddenProbeAt: 0,
+  };
+  stateRef = state;
+  return state;
+}
+
+export interface ControllerCoordinators {
   getStatusSnapshot(): ControllerStatus;
   checkSuspendWake(): number;
   checkSuspendWakeBeforeTraffic(skipReopenDeviceId?: string): void;
@@ -334,3 +376,5 @@ export interface ControllerContext {
   subscribe(deviceId: string, topics: Topic[], opts?: { force?: boolean }): Promise<void>;
   closeDevice(deviceId: string): Promise<void>;
 }
+
+export type ControllerContext = ReturnType<typeof createControllerState> & ControllerCoordinators;

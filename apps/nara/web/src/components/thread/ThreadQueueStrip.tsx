@@ -1,4 +1,4 @@
-import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -18,6 +18,7 @@ import type { resolveQueuePauseState } from '../../queuePauseState';
 import type { QueuedInputItem, ThreadInputProjection } from '../../types';
 import { Spinner } from '../Spinner';
 import { formatErrorMessage, type OpenQueueMenuState } from './types';
+import type { useQueuedItemEditor } from './useQueuedItemEditor';
 
 type QueuePauseState = ReturnType<typeof resolveQueuePauseState>;
 
@@ -381,45 +382,42 @@ export function ThreadQueuedInputsStrip({
 
 export interface ThreadQueueItemMenuProps {
   openQueueMenu: OpenQueueMenuState;
-  setOpenQueueMenu: Dispatch<SetStateAction<OpenQueueMenuState | null>>;
-  queueMenuRef: MutableRefObject<HTMLDivElement | null>;
+  queueEditor: ReturnType<typeof useQueuedItemEditor>;
   inputProjection: ThreadInputProjection | null;
   queuePause: QueuePauseState;
   queueMove: QueueMoveController;
   sending: boolean;
   withdrawingEditClientId: string | null;
-  removingClientId: string | null;
-  steeringClientId: string | null;
   hasUploadingAttachments: boolean;
   hasFailedAttachments: boolean;
   canWithdrawQueuedInput: boolean;
   canSteerQueuedInput: boolean;
   canRemoveQueuedInput: boolean;
-  onEditQueuedItem: (item: QueuedInputItem) => Promise<void>;
-  onSteerQueuedItem: (item: QueuedInputItem) => Promise<void>;
-  onRemoveQueuedItem: (item: QueuedInputItem) => Promise<void>;
 }
 
 export function ThreadQueueItemMenu({
   openQueueMenu,
-  setOpenQueueMenu,
-  queueMenuRef,
+  queueEditor,
   inputProjection,
   queuePause,
   queueMove,
   sending,
   withdrawingEditClientId,
-  removingClientId,
-  steeringClientId,
   hasUploadingAttachments,
   hasFailedAttachments,
   canWithdrawQueuedInput,
   canSteerQueuedInput,
   canRemoveQueuedInput,
-  onEditQueuedItem,
-  onSteerQueuedItem,
-  onRemoveQueuedItem,
 }: ThreadQueueItemMenuProps) {
+  const {
+    setOpenQueueMenu,
+    queueMenuRef,
+    removingClientId,
+    steeringClientId,
+    handleEditQueuedItem: onEditQueuedItem,
+    handleSteerQueuedItem: onSteerQueuedItem,
+    handleRemoveQueuedItem: onRemoveQueuedItem,
+  } = queueEditor;
   const { t } = useI18n();
   const menuItem = inputProjection?.pendingQueue.find(
     (entry) => entry.clientId === openQueueMenu.clientId,

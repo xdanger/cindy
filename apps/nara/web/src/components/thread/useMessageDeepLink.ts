@@ -21,6 +21,7 @@ import type { UnifiedThread } from '../../types';
 import { useInternalLinkNavigator } from '../NaraLink';
 import type { TimelineRow } from '../../unsentInputs';
 import type { ThreadViewProps } from './types';
+import type { useThreadScrollPagination } from './useThreadScrollPagination';
 
 export interface UseMessageDeepLinkParams {
   activeThread: UnifiedThread;
@@ -34,10 +35,7 @@ export interface UseMessageDeepLinkParams {
   setExpandedWorkKeys: Dispatch<SetStateAction<ReadonlySet<string>>>;
   transcriptRowsRef: MutableRefObject<readonly TranscriptRow[]>;
   displayRowsRef: MutableRefObject<readonly (TimelineRow | RelayFoldRow)[]>;
-  scrollRef: MutableRefObject<HTMLDivElement | null>;
-  nearBottomRef: MutableRefObject<boolean>;
-  locatingHashTargetRef: MutableRefObject<boolean>;
-  hasScrolledThreadRef: MutableRefObject<string | null>;
+  scroll: ReturnType<typeof useThreadScrollPagination>;
   onLoadMessageAroundClientId?: ThreadViewProps['onLoadMessageAroundClientId'];
 }
 
@@ -53,12 +51,10 @@ export function useMessageDeepLink({
   setExpandedWorkKeys,
   transcriptRowsRef,
   displayRowsRef,
-  scrollRef,
-  nearBottomRef,
-  locatingHashTargetRef,
-  hasScrolledThreadRef,
+  scroll,
   onLoadMessageAroundClientId,
 }: UseMessageDeepLinkParams) {
+  const { scrollRef, nearBottomRef, locatingHashTargetRef, hasScrolledThreadRef } = scroll;
   const hashOpenedFoldRef = useRef<string | null>(null);
   const [urlHash, setUrlHash] = useState(() =>
     typeof window !== 'undefined' &&

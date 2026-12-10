@@ -4,7 +4,6 @@ import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { api } from '../api';
 import type { NaraSerializedAttachment } from '../attachments';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
-import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { SharedPermissionMode } from '../permissionMode';
 import type { ThreadNotificationTracker } from '../pwa';
 import type { SlashCommandRange } from '../slashCommands';
@@ -12,70 +11,56 @@ import {
   createSharedThreadInputActions,
   dismissPendingInteraction,
   shouldOptimisticallyDropInteraction,
-  type SessionModelField,
   type ThreadSessionStore,
 } from '../threadSessionStore';
 import type {
   SwitchThreadModelPayload,
   ThreadInputProjection,
-  ThreadModelSwitchIntent,
   UnifiedThread,
 } from '../types';
-import type { createUnarchiveAfterSend } from '../unarchiveAfterSend';
 import type { createUnsentRetryTracker } from '../unsentRetryTracker';
 import type { AppSharedState } from './types';
+import type { useActiveThreadSession } from './useActiveThreadSession';
+import type { usePendingCreationsState } from './usePendingThreadCreations';
+import type { useThreadActions } from './useThreadActions';
+import type { useThreadsAndSchedulesSync } from './useThreadsAndSchedulesSync';
 
 export interface UseActiveThreadCommandsParams {
   activeThread: UnifiedThread | null;
   store: ThreadSessionStore;
   shared: AppSharedState;
-  getSessionModelPatchRev: (threadId: string) => number;
-  getSessionModelFieldRev: (threadId: string, field: SessionModelField) => number;
-  applySessionModelFieldsToThread: (
-    targetThreadId: string,
-    rawPatch: Record<string, unknown> | null | undefined,
-    opts?: { authoritative?: boolean; readStartedAtRev?: number; freshRead?: true },
-  ) => void;
-  modelSwitchIntentsByThreadRef: MutableRefObject<Map<string, ThreadModelSwitchIntent | null>>;
-  modelIntentRevisionRef: MutableRefObject<number>;
-  pendingCreationsRef: MutableRefObject<Record<string, PendingThreadCreation>>;
+  session: ReturnType<typeof useActiveThreadSession>;
+  sync: ReturnType<typeof useThreadsAndSchedulesSync>;
+  pendingState: ReturnType<typeof usePendingCreationsState>;
+  actions: ReturnType<typeof useThreadActions>;
   notificationTrackerRef: MutableRefObject<ThreadNotificationTracker>;
-  unarchiveAfterSend: ReturnType<typeof createUnarchiveAfterSend>;
   unsentRetryTracker: ReturnType<typeof createUnsentRetryTracker>;
-  findLatestThread: (threadId: string) => UnifiedThread | null;
-  clearAwaitingTurnStart: () => void;
-  armAwaitingTurnStart: (threadId: string) => void;
-  loadMessagesForThread: (
-    threadId: string,
-    reason?: string,
-    opts?: { silent?: boolean; forceReplace?: boolean },
-  ) => Promise<void>;
-  scheduleThreadsSync: (
-    reason: string,
-    immediate?: boolean,
-    onlyRunnerIds?: readonly string[] | null,
-  ) => void;
 }
 
 export function useActiveThreadCommands({
   activeThread,
   store,
   shared,
-  getSessionModelPatchRev,
-  getSessionModelFieldRev,
-  applySessionModelFieldsToThread,
-  modelSwitchIntentsByThreadRef,
-  modelIntentRevisionRef,
-  pendingCreationsRef,
+  session,
+  sync,
+  pendingState,
+  actions,
   notificationTrackerRef,
-  unarchiveAfterSend,
   unsentRetryTracker,
-  findLatestThread,
-  clearAwaitingTurnStart,
-  armAwaitingTurnStart,
-  loadMessagesForThread,
-  scheduleThreadsSync,
 }: UseActiveThreadCommandsParams) {
+  const {
+    getSessionModelPatchRev,
+    getSessionModelFieldRev,
+    applySessionModelFieldsToThread,
+    modelSwitchIntentsByThreadRef,
+    modelIntentRevisionRef,
+    clearAwaitingTurnStart,
+    armAwaitingTurnStart,
+    loadMessagesForThread,
+  } = session;
+  const { scheduleThreadsSync } = sync;
+  const { pendingCreationsRef } = pendingState;
+  const { unarchiveAfterSend, findLatestThread } = actions;
   const sharedInputActions = useMemo(
     () =>
       createSharedThreadInputActions(
