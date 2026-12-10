@@ -16,7 +16,11 @@ import {
 } from '@cindy/device-link';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
-import { normalizeInputProjection } from '../inputProjection';
+import {
+  normalizeInputProjection,
+  resolveQueuedInputMoveTarget,
+  type QueuedInputMoveDirection,
+} from '../inputProjection';
 import { REGION_PUBLIC_ENDPOINTS } from '../regionEndpoints';
 import { makeThreadKey } from '../threadKey';
 import {
@@ -48,11 +52,22 @@ import type {
   CachedExecutorComposerPrefs,
   CachedScopePrefs,
   ExecutorComposerPrefsPatch,
-  NaraRuntimeEvent,
-  QueuedInputMoveDirection,
   ScopePrefsPatch,
   ThreadLiveSnapshot,
 } from '../net/browserRuntime';
+import {
+  createRpcDispatcher,
+  createSharedNaraRpcHandlers,
+  type NaraRpcSchema,
+  type RpcEndpoint,
+} from '../net/rpcContract';
+import type {
+  CloudAuthContext,
+  NaraRuntime,
+  NaraRuntimeEvent,
+  ThreadWorkDetailRef,
+  ThreadWorkDetailsResult,
+} from '../net/runtimeContract';
 import { cloneExecutorComposerPrefs, mergeExecutorComposerPrefs } from '../net/localCache';
 import { planThreadModelSwitch, type ThreadModelRoute } from '../modelPickerPure';
 import {
@@ -2485,7 +2500,19 @@ function buildDemoSchedules(
   return { schedules: sortUnifiedSchedules(schedules), runsByScheduleId };
 }
 
-export class DemoNaraRuntime {
+interface DemoFullSyncStatePayload {
+  state: AppStateResponse;
+  liveSnapshots: ThreadLiveSnapshot[];
+  pendingCreations: Record<string, PendingThreadCreation>;
+  records: Array<[string, DemoThreadRecord]>;
+  runners: RunnerDevice[];
+}
+
+type DemoRpcSchema = NaraRpcSchema<DemoFullSyncStatePayload> & {
+  getDemoRecords: RpcEndpoint<[], Array<[string, DemoThreadRecord]>>;
+};
+
+export class DemoNaraRuntime implements NaraRuntime {
   private readonly scenario: DemoScenario;
   private region: AuthRegion = 'global';
   private authenticated: boolean;
@@ -2499,7 +2526,8 @@ export class DemoNaraRuntime {
   private readonly activeTimers = new Map<string, number[]>();
   private readonly liveThreads = new ThreadLiveStateStore();
   private readonly tabLeader: TabConnectionLeader;
-  private readonly tabHub: TabSyncHub<NaraRuntimeEvent>;
+  private readonly tabHub: TabSyncHub<NaraRuntimeEvent, DemoRpcSchema>;
+  private readonly dispatchHubRpc: ReturnType<typeof createRpcDispatcher<DemoRpcSchema>>;
   private mirroredPendingCreations: Record<string, PendingThreadCreation> = {};
   private bootstrapped = false;
   private nextSeq = 1;
@@ -2545,7 +2573,48 @@ export class DemoNaraRuntime {
       storageKey: `nara_demo_lease_${scenario}_v1`,
       lockName: `nara_demo_lock_${scenario}_v1`,
     });
-    this.tabHub = new TabSyncHub<NaraRuntimeEvent>({
+    this.dispatchHubRpc = createRpcDispatcher<DemoRpcSchema>({
+      ...createSharedNaraRpcHandlers(this),
+      getFullSyncState: () => ({
+        state: {
+          auth: this.buildAuthState(),
+          controller: this.buildControllerStatus(),
+          credentialStorageMode: 'memory' as const,
+          endpoints: {
+            region: this.region,
+            authApiBaseUrl: REGION_PUBLIC_ENDPOINTS[this.region].authApiBaseUrl,
+            agentNetApiBaseUrl: REGION_PUBLIC_ENDPOINTS[this.region].agentNetApiBaseUrl,
+            deviceLinkApiBaseUrl: REGION_PUBLIC_ENDPOINTS[this.region].deviceLinkApiBaseUrl,
+          },
+        },
+        liveSnapshots: this.liveThreads.exportAll(),
+        pendingCreations: { ...this.mirroredPendingCreations },
+        records: [...this.records.entries()],
+        runners: this.runners.map((r) => ({ ...r })),
+      }),
+      getDemoRecords: () => [...this.records.entries()],
+      subscribeThreadForPeer: async ([threadId]) => {
+        await this.ensureDemoThreadSubscribed(threadId);
+        return { liveSnapshot: this.liveThreads.getSnapshot(threadId) };
+      },
+      publishPendingCreationsPatch: ([patch, rawSenderTabId], ctx) => {
+        const senderTabId = rawSenderTabId || ctx.fromTabId;
+        const next = { ...this.mirroredPendingCreations };
+        for (const [id, entry] of Object.entries(patch)) {
+          if (entry === null) delete next[id];
+          else next[id] = entry;
+        }
+        this.mirroredPendingCreations = next;
+        const ev: NaraRuntimeEvent = {
+          type: 'pending-creations',
+          data: { senderTabId, patch },
+        };
+        if (senderTabId !== this.tabLeader.tabId) this.emitLocal(ev);
+        this.tabHub.broadcastEvent(ev);
+        return { ok: true };
+      },
+    });
+    this.tabHub = new TabSyncHub<NaraRuntimeEvent, DemoRpcSchema>({
       leader: this.tabLeader,
       channelName: `nara_demo_hub_${scenario}_v1`,
       handleRpc: (method, args, ctx) => this.handleHubRpc(method, args, ctx),
@@ -2679,10 +2748,7 @@ export class DemoNaraRuntime {
   private async syncDemoRecordsFromLeader(): Promise<void> {
     if (!this.isFollowerProxy()) return;
     try {
-      const records = await this.tabHub.callRpc<Array<[string, DemoThreadRecord]>>(
-        'getDemoRecords',
-        [],
-      );
+      const records = await this.tabHub.callRpc('getDemoRecords', []);
       if (Array.isArray(records)) {
         this.records.clear();
         for (const [id, rec] of records) {
@@ -2697,13 +2763,7 @@ export class DemoNaraRuntime {
   private async syncFromLeader(reason: string): Promise<AppStateResponse | null> {
     if (!this.isFollowerProxy()) return null;
     try {
-      const full = await this.tabHub.callRpc<{
-        state: AppStateResponse;
-        liveSnapshots: ThreadLiveSnapshot[];
-        pendingCreations: Record<string, PendingThreadCreation>;
-        records?: Array<[string, DemoThreadRecord]>;
-        runners?: RunnerDevice[];
-      }>('getFullSyncState', []);
+      const full = await this.tabHub.callRpc('getFullSyncState', []);
       this.authenticated = full.state.auth.authenticated;
       this.region = full.state.auth.region;
       if (Array.isArray(full.records)) {
@@ -2730,198 +2790,12 @@ export class DemoNaraRuntime {
     }
   }
 
-  private async handleHubRpc(
+  private handleHubRpc(
     method: string,
     args: unknown[],
     ctx: { fromTabId: string; signal: AbortSignal; onProgress: (loadedBytes: number, totalBytes: number) => void },
   ): Promise<unknown> {
-    switch (method) {
-      case 'getFullSyncState':
-        return {
-          state: {
-            auth: this.buildAuthState(),
-            controller: this.buildControllerStatus(),
-            credentialStorageMode: 'memory' as const,
-            endpoints: {
-              region: this.region,
-              authApiBaseUrl: REGION_PUBLIC_ENDPOINTS[this.region].authApiBaseUrl,
-              agentNetApiBaseUrl: REGION_PUBLIC_ENDPOINTS[this.region].agentNetApiBaseUrl,
-              deviceLinkApiBaseUrl: REGION_PUBLIC_ENDPOINTS[this.region].deviceLinkApiBaseUrl,
-            },
-          },
-          liveSnapshots: this.liveThreads.exportAll(),
-          pendingCreations: { ...this.mirroredPendingCreations },
-          records: [...this.records.entries()],
-          runners: this.runners.map((r) => ({ ...r })),
-        };
-      case 'getDemoRecords':
-        return [...this.records.entries()];
-      case 'getThreadInputProjection':
-        return this.getThreadInputProjection(args[0] as string);
-      case 'mutateUnsentInput':
-        return this.mutateUnsentInput(args[0] as string, args[1] as UnsentInputMutation);
-      case 'moveQueuedInput':
-        return this.moveQueuedInput(
-          args[0] as string,
-          args[1] as string,
-          args[2] as string,
-          args[3] as QueuedInputMoveDirection,
-        );
-      case 'listThreads':
-        return this.listThreads(
-          args[0] as 'active' | 'archived' | undefined,
-          args[1] as number | undefined,
-          args[2] as string | null | undefined,
-          args[3] as boolean | undefined,
-        );
-      case 'createThread':
-        return this.createThread(args[0] as CreateThreadPayload);
-      case 'getThreadMessages':
-        return this.getThreadMessages(args[0] as string, args[1] as number | undefined);
-      case 'loadOlderThreadMessages':
-        return this.loadOlderThreadMessages(
-          args[0] as string,
-          (args[1] ?? {}) as Parameters<DemoNaraRuntime['loadOlderThreadMessages']>[1],
-        );
-      case 'loadThreadWorkDetails': {
-        const rpcOpts = args[2] as { after?: string } | undefined;
-        return this.loadThreadWorkDetails(
-          args[0] as string,
-          args[1] as { firstMessageId?: string; lastMessageId?: string },
-          { signal: ctx.signal, ...(rpcOpts?.after ? { after: rpcOpts.after } : {}) },
-        );
-      }
-      case 'subscribeThreadForPeer': {
-        const threadId = args[0] as string;
-        await this.ensureDemoThreadSubscribed(threadId);
-        return { liveSnapshot: this.liveThreads.getSnapshot(threadId) };
-      }
-      case 'sendMessage':
-        return this.sendMessage(
-          args[0] as string,
-          args[1] as string,
-          args[2] as 'send' | 'steer' | 'enqueue' | undefined,
-          args[3] as readonly NaraSerializedAttachment[] | undefined,
-          args[4] as { clientId?: string } | undefined,
-        );
-      case 'abortThread':
-        return this.abortThread(args[0] as string);
-      case 'archiveThread':
-        return this.archiveThread(
-          args[0] as string,
-          args[1] as 'active' | 'archived' | undefined,
-          args[2] as { discardWorktreeChanges?: true } | undefined,
-        );
-      case 'patchThreadMeta':
-        return this.patchThreadMeta(args[0] as string, args[1] as ThreadMetaPatch);
-      case 'clearThreadAttention':
-        return this.clearThreadAttention(args[0] as string);
-      case 'deleteThread':
-        return this.deleteThread(
-          args[0] as string,
-          args[1] as { deleteTarget?: SessionDeleteTarget } | undefined,
-        );
-      case 'forkThread':
-        return this.forkThread(
-          args[0] as string,
-          args[1] as { messageClientId?: string; requestId?: string } | undefined,
-        );
-      case 'deleteMessage':
-        return this.deleteMessage(args[0] as string, args[1] as string);
-      case 'getMessagesAroundClientId':
-        return this.getMessagesAroundClientId(
-          args[0] as string,
-          args[1] as string,
-          args[2] as number | undefined,
-        );
-      case 'regenerateThreadTitle':
-        return this.regenerateThreadTitle(args[0] as string);
-      case 'getWorktreeRemovalPreview':
-        return this.getWorktreeRemovalPreview(args[0] as string);
-      case 'executeTaskTags':
-        return this.executeTaskTags(args[0] as string, args[1] as TaskTagRequest);
-      case 'moveThreadToProject':
-        return this.moveThreadToProject(args[0] as string, args[1] as string | null);
-      case 'getRunnerProjects':
-        return this.getRunnerProjects(args[0] as string);
-      case 'invokeSharedTaskHost':
-        return this.invokeSharedTaskHost(args[0] as string, args[1] as SharedTaskHostCommand);
-      case 'remoteDesktopRequest':
-        return this.remoteDesktopRequest(args[0] as string, args[1] as RemoteDesktopRequest);
-      case 'navigateDeviceSettings':
-        return this.navigateDeviceSettings(args[0] as SettingsNavigationTarget);
-      case 'manageDevice':
-        return this.manageDevice(args[0] as string, args[1] as DeviceManageCommand);
-      case 'listRunners':
-        return this.listRunners();
-      case 'renameRunner':
-        return this.renameRunner(args[0] as string, args[1] as string);
-      case 'deleteRunner':
-        return this.deleteRunner(args[0] as string, args[1] as { region: string; userId: string } | undefined);
-      case 'rejoinDevice':
-        return this.rejoinDevice();
-      case 'getRunnerMeta':
-        return this.getRunnerMeta(args[0] as string, args[1] as { onlyStale?: boolean } | undefined);
-      case 'getRunnerProjectAliases':
-        return this.getRunnerProjectAliases(args[0] as string);
-      case 'getRunnerProjectCatalog':
-        return this.getRunnerProjectCatalog(args[0] as string);
-      case 'saveRunnerProject':
-        return this.saveRunnerProject(args[0] as string, args[1] as SaveRunnerProjectInput);
-      case 'removeRunnerProject':
-        return this.removeRunnerProject(args[0] as string, args[1] as string);
-      case 'listRunnerDirectory':
-        return this.listRunnerDirectory(args[0] as string, args[1] as string);
-      case 'createRunnerDirectory':
-        return this.createRunnerDirectory(args[0] as string, args[1] as string);
-      case 'getRunnerProjectIconImage':
-        return this.getRunnerProjectIconImage(args[0] as string, args[1] as string);
-      case 'getRunnerProjectOrder':
-        return this.getRunnerProjectOrder(args[0] as string);
-      case 'resolveInteraction':
-        return this.resolveInteraction(args[0] as string, args[1] as string, args[2]);
-      case 'getThreadModelSwitchIntent':
-        return this.getThreadModelSwitchIntent(args[0] as string);
-      case 'switchThreadModel':
-        return this.switchThreadModel(
-          args[0] as string,
-          args[1] as SwitchThreadModelPayload,
-          args[2] as {
-            current?: ThreadModelRoute;
-            pendingIntent?: ThreadModelSwitchIntent | null;
-          } | undefined,
-        );
-      case 'setThreadPermissionMode':
-        return this.setThreadPermissionMode(args[0] as string, args[1] as string);
-      case 'uploadAttachment':
-        return this.uploadAttachment(args[0] as string, args[1] as File, {
-          signal: ctx.signal,
-          onProgress: ctx.onProgress,
-        });
-      case 'logout':
-        return this.logout();
-      case 'startSocial':
-        return this.startSocial(args[0] as SocialProvider);
-      case 'publishPendingCreationsPatch': {
-        const patch = args[0] as Record<string, PendingThreadCreation | null>;
-        const senderTabId = (args[1] as string) || ctx.fromTabId;
-        const next = { ...this.mirroredPendingCreations };
-        for (const [id, entry] of Object.entries(patch)) {
-          if (entry === null) delete next[id];
-          else next[id] = entry;
-        }
-        this.mirroredPendingCreations = next;
-        const ev: NaraRuntimeEvent = {
-          type: 'pending-creations',
-          data: { senderTabId, patch },
-        };
-        if (senderTabId !== this.tabLeader.tabId) this.emitLocal(ev);
-        this.tabHub.broadcastEvent(ev);
-        return { ok: true };
-      }
-      default:
-        return null;
-    }
+    return this.dispatchHubRpc(method, args, ctx);
   }
 
   peekThreadLiveState(threadId: string): ThreadLiveSnapshot | null {
@@ -3209,7 +3083,7 @@ export class DemoNaraRuntime {
     onlyRunnerIds?: readonly string[] | null,
   ): Promise<ThreadsResponse> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc<ThreadsResponse>('listThreads', [
+      return this.tabHub.callRpc('listThreads', [
         status,
         limit,
         executorId,
@@ -3343,7 +3217,7 @@ export class DemoNaraRuntime {
 
   async getThreadMessages(threadId: string, limit = 80): Promise<ThreadMessagesResponse> {
     if (this.isFollowerProxy()) {
-      const snap = await this.tabHub.callRpc<ThreadMessagesResponse>('getThreadMessages', [threadId, limit]);
+      const snap = await this.tabHub.callRpc('getThreadMessages', [threadId, limit]);
       this.liveThreads.applyMessagesResponse(threadId, snap);
       return snap;
     }
@@ -3357,9 +3231,9 @@ export class DemoNaraRuntime {
 
   async loadThreadWorkDetails(
     threadId: string,
-    ref: { firstMessageId?: string; lastMessageId?: string },
+    ref: ThreadWorkDetailRef,
     opts?: { signal?: AbortSignal; after?: string },
-  ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor: string | null }> {
+  ): Promise<ThreadWorkDetailsResult> {
     if (this.isFollowerProxy()) {
       return this.tabHub.callRpc(
         'loadThreadWorkDetails',
@@ -3549,7 +3423,7 @@ export class DemoNaraRuntime {
   async subscribeThread(threadId: string, previousThreadId?: string | null): Promise<void> {
     const { removed } = this.tabHub.setLocalThreadSubscription(threadId, previousThreadId);
     if (this.isFollowerProxy()) {
-      const res = await this.tabHub.callRpc<{ liveSnapshot: ThreadLiveSnapshot | null }>(
+      const res = await this.tabHub.callRpc(
         'subscribeThreadForPeer',
         [threadId],
       );
@@ -3579,9 +3453,9 @@ export class DemoNaraRuntime {
     mode: 'send' | 'steer' | 'enqueue' = 'send',
     attachments: readonly NaraSerializedAttachment[] = [],
     opts?: { clientId?: string; slashCommandRanges?: readonly SlashCommandRange[] },
-  ): Promise<null> {
+  ): Promise<ThreadInputProjection | null> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc<null>('sendMessage', [threadId, text, mode, attachments, opts]);
+      return this.tabHub.callRpc('sendMessage', [threadId, text, mode, attachments, opts]);
     }
     const rec = this.records.get(threadId);
     if (!rec) return null;
@@ -3844,9 +3718,9 @@ export class DemoNaraRuntime {
     return Object.assign({}, EMPTY_PR_DETAILS, ...answers) as PrDetails;
   }
 
-  async abortThread(threadId: string): Promise<null> {
+  async abortThread(threadId: string): Promise<ThreadInputProjection | null> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc<null>('abortThread', [threadId]);
+      return this.tabHub.callRpc('abortThread', [threadId]);
     }
     const rec = this.records.get(threadId);
     if (!rec) return null;
@@ -3879,7 +3753,7 @@ export class DemoNaraRuntime {
 
   async getThreadInputProjection(threadId: string): Promise<ThreadInputProjection | null> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc<ThreadInputProjection | null>('getThreadInputProjection', [threadId]);
+      return this.tabHub.callRpc('getThreadInputProjection', [threadId]);
     }
     const raw = this.records.get(threadId)?.inputProjection;
     if (!raw) return null;
@@ -3891,7 +3765,7 @@ export class DemoNaraRuntime {
     mutation: UnsentInputMutation,
   ): Promise<ThreadInputProjection | null> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc<ThreadInputProjection | null>('mutateUnsentInput', [
+      return this.tabHub.callRpc('mutateUnsentInput', [
         threadId,
         mutation,
       ]);
@@ -3925,7 +3799,7 @@ export class DemoNaraRuntime {
     direction: QueuedInputMoveDirection,
   ): Promise<ThreadInputProjection | null> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc<ThreadInputProjection | null>('moveQueuedInput', [
+      return this.tabHub.callRpc('moveQueuedInput', [
         threadId,
         clientId,
         anchorId,
@@ -3935,7 +3809,6 @@ export class DemoNaraRuntime {
     await new Promise((resolve) => window.setTimeout(resolve, 700));
     const rec = this.records.get(threadId);
     if (!rec?.inputProjection) return null;
-    const { resolveQueuedInputMoveTarget } = await import('../net/browserRuntime');
     const targetIndex = resolveQueuedInputMoveTarget(rec.inputProjection, clientId, anchorId, direction);
     if (targetIndex !== null) {
       rec.inputProjection = applyDemoQueueMove(rec.inputProjection, clientId, targetIndex);
@@ -4485,7 +4358,7 @@ export class DemoNaraRuntime {
   /** A stand-in computer with two displays and no video: the pane shows its still pictures. */
   async remoteDesktopRequest<T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc('remoteDesktopRequest', [deviceId, request]);
+      return (await this.tabHub.callRpc('remoteDesktopRequest', [deviceId, request])) as T;
     }
     const displays = [
       { id: 'demo-1', name: 'Built-in Display', width: 1440, height: 900 },
@@ -4571,7 +4444,7 @@ export class DemoNaraRuntime {
     command: SharedTaskHostCommand,
   ): Promise<T> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc('invokeSharedTaskHost', [executorId, command]);
+      return (await this.tabHub.callRpc('invokeSharedTaskHost', [executorId, command])) as T;
     }
     if (command.action === 'state') {
       const existing = this.demoSharedTasks.get(command.sessionId);
@@ -4666,7 +4539,12 @@ export class DemoNaraRuntime {
     expectedScope?: { region: string; userId: string },
   ): Promise<{ deviceId: string; deleted: boolean }> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc('deleteRunner', [deviceId, expectedScope]);
+      return this.tabHub.callRpc('deleteRunner', [
+        deviceId,
+        expectedScope && (expectedScope.region === 'cn' || expectedScope.region === 'global')
+          ? { region: expectedScope.region, userId: expectedScope.userId }
+          : { region: this.region, userId: 'demo-user' },
+      ]);
     }
     const runner = this.runners.find((r) => r.deviceId === deviceId);
     if (!runner) throw Object.assign(new Error('Device not found'), { code: 'NOT_FOUND', status: 404 });
@@ -5079,9 +4957,9 @@ export class DemoNaraRuntime {
     this.tabLeader.claim();
   }
 
-  async getDiagnosticsAuthContext(_opts?: {
+  async getCloudAuthContext(_opts?: {
     forceRefresh?: boolean;
-  }): Promise<{ token: string; region: 'cn' | 'global'; accountScope: string | null } | null> {
+  }): Promise<CloudAuthContext | null> {
     return null;
   }
 
@@ -5178,7 +5056,7 @@ export class DemoNaraRuntime {
 
   async getThreadModelSwitchIntent(threadId: string): Promise<ThreadModelSwitchIntent | null> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc<ThreadModelSwitchIntent | null>('getThreadModelSwitchIntent', [
+      return this.tabHub.callRpc('getThreadModelSwitchIntent', [
         threadId,
       ]);
     }
@@ -5190,7 +5068,7 @@ export class DemoNaraRuntime {
     mode: string,
   ): Promise<{ hostPatchedDuringSwitch: boolean }> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc<{ hostPatchedDuringSwitch: boolean }>('setThreadPermissionMode', [
+      return this.tabHub.callRpc('setThreadPermissionMode', [
         threadId,
         mode,
       ]);
@@ -5224,7 +5102,7 @@ export class DemoNaraRuntime {
     },
   ): Promise<SwitchThreadModelResult> {
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc<SwitchThreadModelResult>('switchThreadModel', [
+      return this.tabHub.callRpc('switchThreadModel', [
         threadId,
         payload,
         opts,
@@ -5427,7 +5305,7 @@ export class DemoNaraRuntime {
   async clearThreadAttention(threadKey: string, stillViewing?: () => boolean): Promise<boolean> {
     if (stillViewing && !stillViewing()) throw new Error('Read receipt superseded');
     if (this.isFollowerProxy()) {
-      return this.tabHub.callRpc<boolean>('clearThreadAttention', [threadKey]);
+      return this.tabHub.callRpc('clearThreadAttention', [threadKey]);
     }
     const rec = this.records.get(threadKey);
     if (rec?.thread.unreadAttention) {

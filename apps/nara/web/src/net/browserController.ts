@@ -122,18 +122,9 @@ import {
 } from '../diagnosticsReporter';
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../types';
 
-export interface BrowserControllerEvent {
-  type:
-    | 'status'
-    | 'issue'
-    | 'presence'
-    | 'devices'
-    | 'remote-push'
-    | 'link-closed'
-    | 'log'
-    | 'compat-legacy-online';
-  data: unknown;
-}
+import type { BrowserControllerEvent } from './runtimeContract';
+
+export type { BrowserControllerEvent };
 
 export interface DeviceListSnapshotMeta {
   seq?: number;

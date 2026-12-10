@@ -17,8 +17,68 @@ import {
 import { isMessageDeepLink } from './messageLinks';
 import {
   MAX_BROWSER_IN_MEMORY_MEDIA_BYTES,
+  buildRemoteThumbCacheKey,
+  buildRemoteVideoCacheKey,
+  isMediaPreflightUnsupportedError,
+  isTransientAgentNetMediaError,
+  parseMediaExceedsMaxBytesError,
+  remoteMediaCache,
+  remoteVideoCache,
   sentMediaPreviewCache,
+  type AcquiredRemoteMediaEntry,
+  type CachedRemoteMediaEntry,
 } from './net/browserMedia';
+
+export {
+  buildRemoteThumbCacheKey,
+  buildRemoteVideoCacheKey,
+  isMediaPreflightUnsupportedError,
+  isTransientAgentNetMediaError,
+  parseMediaExceedsMaxBytesError,
+};
+
+export function lookupSentMediaPreview(url: string, sha256?: string) {
+  return sentMediaPreviewCache.lookup(url, sha256);
+}
+
+export function peekCachedRemoteMedia(cacheKey: string): CachedRemoteMediaEntry | null {
+  return remoteMediaCache.get(cacheKey);
+}
+
+export function acquireCachedRemoteMedia(cacheKey: string): AcquiredRemoteMediaEntry | null {
+  return remoteMediaCache.acquire(cacheKey);
+}
+
+export function evictCachedRemoteMedia(cacheKey: string): void {
+  remoteMediaCache.delete(cacheKey);
+}
+
+export function peekCachedRemoteVideo(cacheKey: string): CachedRemoteMediaEntry | null {
+  return remoteVideoCache.get(cacheKey);
+}
+
+export function acquireCachedRemoteVideo(cacheKey: string): AcquiredRemoteMediaEntry | null {
+  return remoteVideoCache.acquire(cacheKey);
+}
+
+export function acquireOrLoadRemoteVideo(
+  cacheKey: string,
+  load: (signal: AbortSignal) => Promise<CachedRemoteMediaEntry>,
+  consumerSignal?: AbortSignal,
+): Promise<AcquiredRemoteMediaEntry> {
+  return remoteVideoCache.acquireOrLoad(cacheKey, load, consumerSignal);
+}
+
+export function joinInFlightRemoteVideo(
+  cacheKey: string,
+  consumerSignal?: AbortSignal,
+): Promise<AcquiredRemoteMediaEntry | null> {
+  return remoteVideoCache.joinInFlight(cacheKey, consumerSignal);
+}
+
+export function evictCachedRemoteVideo(cacheKey: string): void {
+  remoteVideoCache.delete(cacheKey);
+}
 
 export const AUTO_PREVIEW_MAX_BYTES = 4 * 1024 * 1024;
 export const BROWSER_DOWNLOAD_MAX_BYTES = MAX_BROWSER_IN_MEMORY_MEDIA_BYTES;
