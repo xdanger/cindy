@@ -953,7 +953,7 @@ export function StatusView({
                                       : t('agentNetPrompt.hint')}
                                   </span>
                                   {isOpeningAgentNet ? (
-                                    <Loader2 size={11} className="nara-spin nara-device-upgrade-arrow" aria-hidden="true" />
+                                    <Spinner size={11} className="nara-device-upgrade-arrow" />
                                   ) : (
                                     <ArrowUpRight size={11} className="nara-device-upgrade-arrow" aria-hidden="true" />
                                   )}

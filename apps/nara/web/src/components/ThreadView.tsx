@@ -5814,7 +5814,7 @@ export function ThreadView({
                     : t('agentNetPrompt.openSettings')}
                 </span>
                 {openingAgentNetSettings ? (
-                  <Loader2 size={12} className="nara-spin" aria-hidden="true" />
+                  <Spinner size={12} />
                 ) : (
                   <ArrowUpRight size={12} aria-hidden="true" />
                 )}
