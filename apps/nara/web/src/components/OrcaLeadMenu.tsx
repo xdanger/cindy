@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Plus, Users, X } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { useDismissableLayer } from './useDismissableLayer';
 
 /**
  * The collaboration actions of a Lead's thread header: add a Worker, or end the collaboration.
@@ -24,23 +25,11 @@ export function OrcaLeadMenu({
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.target instanceof Node && !anchorRef.current?.contains(e.target)) setOpen(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.stopPropagation();
-      setOpen(false);
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open]);
+  useDismissableLayer({
+    enabled: open,
+    refs: [anchorRef],
+    onDismiss: () => setOpen(false),
+  });
 
   const addWorkerLabel =
     workerLimit != null

@@ -18,8 +18,10 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { BadgeCheck, Loader2 } from 'lucide-react';
+import { BadgeCheck } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { Spinner } from './Spinner';
+import { useDismissableLayer } from './useDismissableLayer';
 import {
   builtInSkillDescriptionKey,
   isCindyOfficialSlashCommand,
@@ -96,23 +98,12 @@ export function SlashCommandPalette({
     maxHeight: number;
   } | null>(null);
 
-  // Outside click dismissal (ignoring clicks inside panel, portaled tooltip, or composer card).
-  useEffect(() => {
-    const handleMouseDown = (event: MouseEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (
-        rootRef.current?.contains(target) ||
-        tooltipRef.current?.contains(target) ||
-        composerContainerRef?.current?.contains(target)
-      ) {
-        return;
-      }
-      onClose();
-    };
-    document.addEventListener('mousedown', handleMouseDown);
-    return () => document.removeEventListener('mousedown', handleMouseDown);
-  }, [onClose, composerContainerRef]);
+  useDismissableLayer({
+    refs: composerContainerRef ? [rootRef, tooltipRef, composerContainerRef] : [rootRef, tooltipRef],
+    pointerEvent: 'mousedown',
+    pointerTarget: 'document',
+    onPointerDownOutside: onClose,
+  });
 
   // Keep focused row scrolled into view on ArrowUp/ArrowDown navigation.
   useEffect(() => {
@@ -253,9 +244,7 @@ export function SlashCommandPalette({
       >
         {loading && commands.length === 0 ? (
           <div className="nara-slash-palette-empty" aria-busy="true">
-            <span className="nara-spin" style={{ display: 'inline-flex' }} aria-hidden="true">
-              <Loader2 size={14} />
-            </span>
+            <Spinner size={14} />
           </div>
         ) : commands.length === 0 ? (
           showBuddyNewHint && query.trim().toLowerCase() === 'new' ? (

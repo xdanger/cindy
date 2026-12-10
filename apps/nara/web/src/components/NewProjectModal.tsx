@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FolderClosed, X } from 'lucide-react';
+import { FolderClosed } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import { canCreateProjects, makeProjectId, projectPlatform } from '../projects';
 import type { RunnerDevice, RunnerProjectCatalog } from '../types';
 import { DevicePicker } from './ComposerPickers';
 import { isImeComposing } from '../ime';
+import { ActionModal } from './ActionModal';
 import { FolderPathField, useFolderPathBrowser } from './FolderPathField';
 import { ProjectError } from './ProjectError';
-import { useModalFocusScope } from './useModalFocusScope';
 
 export { splitTypedPath } from './FolderPathField';
 
@@ -47,19 +47,8 @@ export function NewProjectModal({
   const [name, setName] = useState('');
   const [busy, setBusy] = useState<'folder' | 'project' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const modalRef = useRef<HTMLDivElement | null>(null);
   const pathRef = useRef<HTMLInputElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
-  useModalFocusScope(
-    modalRef,
-    () => {
-      if (busy) return;
-      if (devicePickerOpen) setDevicePickerOpen(false);
-      else if (step === 'name') setStep('folder');
-      else onClose();
-    },
-    pathRef,
-  );
 
   // A device that went away takes its folders with it; browsing moves to one still here.
   useEffect(() => {
@@ -111,25 +100,59 @@ export function NewProjectModal({
   };
 
   return (
-    <div className="nara-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="nara-new-project-title">
-      <div className="nara-action-modal nara-new-project-modal" ref={modalRef} tabIndex={-1}>
-        <div className="nara-action-modal-head">
-          <h3 id="nara-new-project-title" className="nara-action-modal-title">
-            {t('projects.new')}
-          </h3>
-          <button
-            type="button"
-            className="nara-icon-btn"
-            disabled={busy !== null}
-            onClick={onClose}
-            aria-label={t('newThread.close')}
-          >
-            <X size={15} />
-          </button>
-        </div>
-
-        <div className="nara-action-modal-body">
-          {devices.length === 0 ? (
+    <ActionModal
+      title={t('projects.new')}
+      titleId="nara-new-project-title"
+      className="nara-new-project-modal"
+      onClose={onClose}
+      onEscape={() => {
+        if (busy) return;
+        if (devicePickerOpen) setDevicePickerOpen(false);
+        else if (step === 'name') setStep('folder');
+        else onClose();
+      }}
+      closeLabel={t('newThread.close')}
+      closeDisabled={busy !== null}
+      initialFocusRef={pathRef}
+      footer={
+        step === 'folder' ? (
+          <>
+            <button type="button" className="nara-btn-ghost" disabled={busy !== null} onClick={onClose}>
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              className="nara-btn-primary"
+              disabled={!chosen || busy !== null}
+              onClick={() => setStep('name')}
+            >
+              {t('projects.next')}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="nara-btn-ghost"
+              disabled={busy !== null}
+              onClick={() => setStep('folder')}
+            >
+              {t('projects.back')}
+            </button>
+            <button
+              type="button"
+              className="nara-btn-primary"
+              disabled={!chosen || busy !== null}
+              onClick={() => void createProject()}
+            >
+              {busy === 'project' && <span className="nara-working-light" aria-hidden="true" />}
+              {t('projects.add', { folder: name.trim() || picked?.basename || '~' })}
+            </button>
+          </>
+        )
+      }
+    >
+      {devices.length === 0 ? (
             <div className="nara-action-modal-empty">{t('threads.noOnlineDevices')}</div>
           ) : step === 'folder' ? (
             <FolderPathField
@@ -186,47 +209,7 @@ export function NewProjectModal({
             </>
           )}
 
-          {error && <ProjectError message={error} />}
-        </div>
-
-        <div className="nara-action-modal-footer">
-          {step === 'folder' ? (
-            <>
-              <button type="button" className="nara-btn-ghost" disabled={busy !== null} onClick={onClose}>
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="nara-btn-primary"
-                disabled={!chosen || busy !== null}
-                onClick={() => setStep('name')}
-              >
-                {t('projects.next')}
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="nara-btn-ghost"
-                disabled={busy !== null}
-                onClick={() => setStep('folder')}
-              >
-                {t('projects.back')}
-              </button>
-              <button
-                type="button"
-                className="nara-btn-primary"
-                disabled={!chosen || busy !== null}
-                onClick={() => void createProject()}
-              >
-                {busy === 'project' && <span className="nara-working-light" aria-hidden="true" />}
-                {t('projects.add', { folder: name.trim() || picked?.basename || '~' })}
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+      {error && <ProjectError message={error} />}
+    </ActionModal>
   );
 }

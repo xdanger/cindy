@@ -11,8 +11,9 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import {
-  ArrowUpRight, Crosshair, Hand, Image as ImageIcon, Loader2, Maximize, Minus, MousePointer2, Pencil, Plus, Redo2, Square, Trash2, Undo2,
+  ArrowUpRight, Crosshair, Hand, Image as ImageIcon, Maximize, Minus, MousePointer2, Pencil, Plus, Redo2, Square, Trash2, Undo2,
 } from 'lucide-react';
+import { Spinner } from './Spinner';
 import {
   richMarks, richMarksValue, richMarkTools, richNextMarkId, richStageHeight, richString,
   type RichData, type RichMark, type RichMarkType, type RichNode,
@@ -178,7 +179,7 @@ function DeviceImage({ target, executorId, executorOnline, children }: {
     <div ref={host} className="rich-answer-layout rich-answer-stack">
       <button type="button" className="rich-answer-btn is-quiet rich-answer-device-media" disabled={busy || !executorOnline} aria-busy={busy || undefined}
         title={target.fileName} onClick={() => load(original)}>
-        {busy ? <span className="nara-spin" aria-hidden="true"><Loader2 size={14} /></span> : <ImageIcon size={14} aria-hidden="true" />}
+        {busy ? <Spinner size={14} /> : <ImageIcon size={14} aria-hidden="true" />}
         <span>{target.fileName}</span>
       </button>
       {state.status === 'failed' && <p className="rich-answer-caption" role="alert">{t('richAnswer.annotate.imageUnavailable')}</p>}

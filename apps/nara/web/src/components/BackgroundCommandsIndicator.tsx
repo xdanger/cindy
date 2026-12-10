@@ -29,7 +29,7 @@ import {
 import { useI18n, type MessageKey } from '../i18n';
 import { formatActivityDuration } from '../transcriptModel';
 import type { RawMessage } from '../types';
-import { isImeComposing } from '../ime';
+import { useDismissableLayer } from './useDismissableLayer';
 
 const UNSUPPORTED_RECHECK_MS = 10 * 60_000;
 const unsupportedExecutors = new Map<string, number>();
@@ -519,32 +519,17 @@ export function BackgroundCommandsIndicator({
     if (expandedId && !commands.some((cmd) => cmd.taskId === expandedId)) setExpandedId(null);
   }, [commands, expandedId]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      const focusInside = !document.activeElement || document.activeElement === document.body || wrapRef.current?.contains(document.activeElement);
-      if (e.key === 'Escape' && focusInside && !isImeComposing(e)) {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-    const onFocusIn = (e: FocusEvent) => {
-      if (wrapRef.current && e.target instanceof Node && !wrapRef.current.contains(e.target)) setOpen(false);
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('focusin', onFocusIn);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('focusin', onFocusIn);
-    };
-  }, [open]);
+  useDismissableLayer({
+    enabled: open,
+    refs: [wrapRef],
+    requireFocusWithinForEscape: true,
+    onPointerDownOutside: () => setOpen(false),
+    onFocusOutside: () => setOpen(false),
+    onEscapeKeyDown: () => {
+      setOpen(false);
+      triggerRef.current?.focus();
+    },
+  });
 
   if (!shown) return null;
 

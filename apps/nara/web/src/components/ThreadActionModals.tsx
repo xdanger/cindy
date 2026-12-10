@@ -5,13 +5,11 @@ import {
   Clock,
   Copy,
   Link2,
-  Loader2,
   Pencil,
   Plus,
   Trash2,
   UserMinus,
   Users,
-  X,
 } from 'lucide-react';
 import { extractForkErrorCode } from '@cindy/maker-shared/fork-request';
 import {
@@ -49,7 +47,8 @@ import {
 import type { ArchiveBoundSchedule } from '../archiveBoundSchedules';
 import type { UnifiedThread, WorktreeRemovalPreflight } from '../types';
 import { isImeComposing } from '../ime';
-import { useModalFocusScope } from './useModalFocusScope';
+import { ActionModal } from './ActionModal';
+import { Spinner } from './Spinner';
 
 function tagSwatchColor(color: TaskTagColor): string {
   const resolved = color === 'none' || color === 'white' ? 'white' : color;
@@ -88,15 +87,7 @@ export function ThreadDeleteConfirmModal({
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const modalRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
-  useModalFocusScope(
-    modalRef,
-    () => {
-      if (!busy) onClose();
-    },
-    cancelBtnRef,
-  );
 
   const dirty = isDirtyWorktreePreflight(preflight);
   const unmerged = isUnmergedWorktreePreflight(preflight);
@@ -120,46 +111,15 @@ export function ThreadDeleteConfirmModal({
   };
 
   return (
-    <div
-      className="nara-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="nara-delete-thread-title"
-    >
-      <div className="nara-action-modal" ref={modalRef} tabIndex={-1}>
-        <div className="nara-action-modal-head">
-          <h3 id="nara-delete-thread-title" className="nara-action-modal-title">
-            {t('threadMenu.deleteModal.title')}
-          </h3>
-          <button
-            type="button"
-            className="nara-icon-btn"
-            disabled={busy}
-            onClick={onClose}
-            aria-label={t('newThread.close')}
-          >
-            <X size={15} />
-          </button>
-        </div>
-
-        <div className="nara-action-modal-body">
-          <p className="nara-action-modal-desc">
-            {t('threadMenu.deleteModal.body', { title: formatThreadDisplayTitle(thread.title, t) })}
-          </p>
-          {dirty && (
-            <div className="nara-action-modal-warn" role="alert">
-              <AlertTriangle size={14} className="nara-action-modal-warn-icon" />
-              <span>
-                {unmerged
-                  ? t('threadMenu.worktree.unmergedWarning')
-                  : t('threadMenu.worktree.dirtyWarning')}
-              </span>
-            </div>
-          )}
-          {error && <div className="nara-action-modal-err">{error}</div>}
-        </div>
-
-        <div className="nara-action-modal-footer">
+    <ActionModal
+      title={t('threadMenu.deleteModal.title')}
+      titleId="nara-delete-thread-title"
+      onClose={onClose}
+      closeLabel={t('newThread.close')}
+      closeDisabled={busy}
+      initialFocusRef={cancelBtnRef}
+      footer={
+        <>
           <button
             ref={cancelBtnRef}
             type="button"
@@ -175,16 +135,27 @@ export function ThreadDeleteConfirmModal({
             disabled={busy}
             onClick={() => void handleConfirm()}
           >
-            {busy && (
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={13} />
-              </span>
-            )}
+            {busy && <Spinner size={13} />}
             <span>{t('threadMenu.delete')}</span>
           </button>
+        </>
+      }
+    >
+      <p className="nara-action-modal-desc">
+        {t('threadMenu.deleteModal.body', { title: formatThreadDisplayTitle(thread.title, t) })}
+      </p>
+      {dirty && (
+        <div className="nara-action-modal-warn" role="alert">
+          <AlertTriangle size={14} className="nara-action-modal-warn-icon" />
+          <span>
+            {unmerged
+              ? t('threadMenu.worktree.unmergedWarning')
+              : t('threadMenu.worktree.dirtyWarning')}
+          </span>
         </div>
-      </div>
-    </div>
+      )}
+      {error && <div className="nara-action-modal-err">{error}</div>}
+    </ActionModal>
   );
 }
 
@@ -210,15 +181,7 @@ export function ThreadArchiveConfirmModal({
   const [busyMode, setBusyMode] = useState<'keep' | 'discard' | null>(null);
   const [deleteSchedulesChecked, setDeleteSchedulesChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const modalRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
-  useModalFocusScope(
-    modalRef,
-    () => {
-      if (!busyMode) onClose();
-    },
-    cancelBtnRef,
-  );
 
   const unmerged = isUnmergedWorktreePreflight(preflight);
   const canDiscard = canDiscardWorktreePreflight(preflight);
@@ -279,30 +242,61 @@ export function ThreadArchiveConfirmModal({
   };
 
   return (
-    <div
-      className="nara-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="nara-archive-thread-title"
-    >
-      <div className="nara-action-modal" ref={modalRef} tabIndex={-1}>
-        <div className="nara-action-modal-head">
-          <h3 id="nara-archive-thread-title" className="nara-action-modal-title">
-            {t('threadMenu.archiveModal.title')}
-          </h3>
+    <ActionModal
+      title={t('threadMenu.archiveModal.title')}
+      titleId="nara-archive-thread-title"
+      footerClassName="is-wrapping"
+      onClose={onClose}
+      closeLabel={t('newThread.close')}
+      closeDisabled={busyMode !== null}
+      initialFocusRef={cancelBtnRef}
+      footer={
+        <>
           <button
+            ref={cancelBtnRef}
             type="button"
-            className="nara-icon-btn"
+            className="nara-btn-ghost"
             disabled={busyMode !== null}
             onClick={onClose}
-            aria-label={t('newThread.close')}
           >
-            <X size={15} />
+            {t('common.cancel')}
           </button>
-        </div>
-
-        <div className="nara-action-modal-body">
-          <p className="nara-action-modal-desc">
+          {canDiscard && (
+            <button
+              type="button"
+              className="nara-btn-danger"
+              disabled={busyMode !== null}
+              onClick={() => void submit('discard')}
+            >
+              {busyMode === 'discard' && <Spinner size={13} />}
+              <span className="nara-action-modal-swap">
+                <span data-hidden={deleting}>{t('threadMenu.archiveModal.discardAndArchive')}</span>
+                {deletableSchedules.length > 0 && (
+                  <span data-hidden={!deleting}>
+                    {t('threadMenu.archiveModal.discardDeleteAndArchive')}
+                  </span>
+                )}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={deleting ? 'nara-btn-danger' : 'nara-btn-primary'}
+            disabled={busyMode !== null}
+            onClick={() => void submit('keep')}
+          >
+            {busyMode === 'keep' && <Spinner size={13} />}
+            <span className="nara-action-modal-swap">
+              <span data-hidden={deleting}>{t('threadMenu.archive')}</span>
+              {deletableSchedules.length > 0 && (
+                <span data-hidden={!deleting}>{t('threadMenu.archiveModal.deleteAndArchive')}</span>
+              )}
+            </span>
+          </button>
+        </>
+      }
+    >
+      <p className="nara-action-modal-desc">
             {t('threadMenu.archiveModal.body', { title: formatThreadDisplayTitle(thread.title, t) })}
           </p>
           {worktreeAtRisk && (
@@ -359,62 +353,8 @@ export function ThreadArchiveConfirmModal({
               </span>
             </label>
           )}
-          {error && <div className="nara-action-modal-err">{error}</div>}
-        </div>
-
-        <div className="nara-action-modal-footer is-wrapping">
-          <button
-            ref={cancelBtnRef}
-            type="button"
-            className="nara-btn-ghost"
-            disabled={busyMode !== null}
-            onClick={onClose}
-          >
-            {t('common.cancel')}
-          </button>
-          {canDiscard && (
-            <button
-              type="button"
-              className="nara-btn-danger"
-              disabled={busyMode !== null}
-              onClick={() => void submit('discard')}
-            >
-              {busyMode === 'discard' && (
-                <span className="nara-spin" aria-hidden="true">
-                  <Loader2 size={13} />
-                </span>
-              )}
-              <span className="nara-action-modal-swap">
-                <span data-hidden={deleting}>{t('threadMenu.archiveModal.discardAndArchive')}</span>
-                {deletableSchedules.length > 0 && (
-                  <span data-hidden={!deleting}>
-                    {t('threadMenu.archiveModal.discardDeleteAndArchive')}
-                  </span>
-                )}
-              </span>
-            </button>
-          )}
-          <button
-            type="button"
-            className={deleting ? 'nara-btn-danger' : 'nara-btn-primary'}
-            disabled={busyMode !== null}
-            onClick={() => void submit('keep')}
-          >
-            {busyMode === 'keep' && (
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={13} />
-              </span>
-            )}
-            <span className="nara-action-modal-swap">
-              <span data-hidden={deleting}>{t('threadMenu.archive')}</span>
-              {deletableSchedules.length > 0 && (
-                <span data-hidden={!deleting}>{t('threadMenu.archiveModal.deleteAndArchive')}</span>
-              )}
-            </span>
-          </button>
-        </div>
-      </div>
-    </div>
+      {error && <div className="nara-action-modal-err">{error}</div>}
+    </ActionModal>
   );
 }
 
@@ -444,15 +384,7 @@ export function ThreadCustomSnoozeModal({
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const modalRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  useModalFocusScope(
-    modalRef,
-    () => {
-      if (!busy) onClose();
-    },
-    inputRef,
-  );
 
   const parsed = parseTaskSnoozeTime(value, Date.now());
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -475,60 +407,20 @@ export function ThreadCustomSnoozeModal({
   };
 
   return (
-    <div
-      className="nara-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="nara-custom-snooze-title"
-    >
-      <div className="nara-action-modal" ref={modalRef} tabIndex={-1}>
-        <div className="nara-action-modal-head">
-          <h3 id="nara-custom-snooze-title" className="nara-action-modal-title">
-            <Clock size={15} />
-            <span>{t('threadMenu.snooze.title')}</span>
-          </h3>
-          <button
-            type="button"
-            className="nara-icon-btn"
-            disabled={busy}
-            onClick={onClose}
-            aria-label={t('newThread.close')}
-          >
-            <X size={15} />
-          </button>
-        </div>
-
-        <div className="nara-action-modal-body">
-          <label className="nara-action-field">
-            <span className="nara-action-field-label">{t('threadMenu.snooze.wakeAt')}</span>
-            <input
-              ref={inputRef}
-              type="datetime-local"
-              className="nara-action-input"
-              value={value}
-              min={toLocalDateTimeValue(new Date(Date.now() + 60_000))}
-              max={toLocalDateTimeValue(new Date(Date.now() + 366 * 86_400_000))}
-              onChange={(e) => {
-                setValue(e.target.value);
-                setError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !isImeComposing(e)) {
-                  e.preventDefault();
-                  void submit();
-                }
-              }}
-            />
-            <span className="nara-action-field-hint">
-              {t('threadMenu.snooze.timeZone', { zone: timeZone })}
-            </span>
-          </label>
-          {(!parsed || error) && (
-            <div className="nara-action-modal-err">{error ?? t('threadMenu.snooze.invalidTime')}</div>
-          )}
-        </div>
-
-        <div className="nara-action-modal-footer">
+    <ActionModal
+      title={
+        <>
+          <Clock size={15} />
+          <span>{t('threadMenu.snooze.title')}</span>
+        </>
+      }
+      titleId="nara-custom-snooze-title"
+      onClose={onClose}
+      closeLabel={t('newThread.close')}
+      closeDisabled={busy}
+      initialFocusRef={inputRef}
+      footer={
+        <>
           <button type="button" className="nara-btn-ghost" disabled={busy} onClick={onClose}>
             {t('common.cancel')}
           </button>
@@ -538,16 +430,40 @@ export function ThreadCustomSnoozeModal({
             disabled={busy || !parsed}
             onClick={() => void submit()}
           >
-            {busy && (
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={13} />
-              </span>
-            )}
+            {busy && <Spinner size={13} />}
             <span>{t('threadMenu.snooze.title')}</span>
           </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <label className="nara-action-field">
+        <span className="nara-action-field-label">{t('threadMenu.snooze.wakeAt')}</span>
+        <input
+          ref={inputRef}
+          type="datetime-local"
+          className="nara-action-input"
+          value={value}
+          min={toLocalDateTimeValue(new Date(Date.now() + 60_000))}
+          max={toLocalDateTimeValue(new Date(Date.now() + 366 * 86_400_000))}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !isImeComposing(e)) {
+              e.preventDefault();
+              void submit();
+            }
+          }}
+        />
+        <span className="nara-action-field-hint">
+          {t('threadMenu.snooze.timeZone', { zone: timeZone })}
+        </span>
+      </label>
+      {(!parsed || error) && (
+        <div className="nara-action-modal-err">{error ?? t('threadMenu.snooze.invalidTime')}</div>
+      )}
+    </ActionModal>
   );
 }
 
@@ -581,24 +497,7 @@ export function ThreadTagManagerModal({
     count: number;
   } | null>(null);
 
-  const modalRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  useModalFocusScope(
-    modalRef,
-    () => {
-      if (busy) return;
-      if (confirmDelete) {
-        setConfirmDelete(null);
-        return;
-      }
-      if (editingTag) {
-        setEditingTag(null);
-        return;
-      }
-      onClose();
-    },
-    closeBtnRef,
-  );
 
   useEffect(() => {
     let alive = true;
@@ -758,31 +657,29 @@ export function ThreadTagManagerModal({
   };
 
   return (
-    <div
-      className="nara-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="nara-tag-manager-title"
+    <ActionModal
+      title={t('tags.manageTitle')}
+      titleId="nara-tag-manager-title"
+      className="nara-tag-modal"
+      onClose={onClose}
+      onEscape={() => {
+        if (busy) return;
+        if (confirmDelete) {
+          setConfirmDelete(null);
+          return;
+        }
+        if (editingTag) {
+          setEditingTag(null);
+          return;
+        }
+        onClose();
+      }}
+      closeLabel={t('newThread.close')}
+      closeDisabled={busy}
+      initialFocusRef={closeBtnRef}
+      closeButtonRef={closeBtnRef}
     >
-      <div className="nara-action-modal nara-tag-modal" ref={modalRef} tabIndex={-1}>
-        <div className="nara-action-modal-head">
-          <h3 id="nara-tag-manager-title" className="nara-action-modal-title">
-            {t('tags.manageTitle')}
-          </h3>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            className="nara-icon-btn"
-            disabled={busy}
-            onClick={onClose}
-            aria-label={t('newThread.close')}
-          >
-            <X size={15} />
-          </button>
-        </div>
-
-        <div className="nara-action-modal-body">
-          {confirmDelete ? (
+      {confirmDelete ? (
             <div className="nara-tag-confirm-box">
               <p className="nara-action-modal-desc">
                 {confirmDelete.count > 0
@@ -867,9 +764,7 @@ export function ThreadTagManagerModal({
             <>
               {loading ? (
                 <div className="nara-action-modal-loading">
-                  <span className="nara-spin" aria-hidden="true">
-                    <Loader2 size={14} />
-                  </span>
+                  <Spinner size={14} />
                   <span>{t('tags.loading')}</span>
                 </div>
               ) : (
@@ -976,10 +871,8 @@ export function ThreadTagManagerModal({
             </>
           )}
 
-          {error && <div className="nara-action-modal-err">{error}</div>}
-        </div>
-      </div>
-    </div>
+      {error && <div className="nara-action-modal-err">{error}</div>}
+    </ActionModal>
   );
 }
 
@@ -1011,22 +904,8 @@ export function ThreadShareModal({
   const [confirmAction, setConfirmAction] = useState<ShareConfirmation | null>(
     initialConfirm === 'close' ? { kind: 'close' } : null,
   );
-  const modalRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const confirmCancelRef = useRef<HTMLButtonElement | null>(null);
-
-  useModalFocusScope(
-    modalRef,
-    () => {
-      if (busy) return;
-      if (confirmAction && initialConfirm !== 'close') {
-        setConfirmAction(null);
-        return;
-      }
-      onClose();
-    },
-    initialConfirm === 'close' ? confirmCancelRef : closeBtnRef,
-  );
 
   useEffect(() => {
     if (confirmAction) {
@@ -1156,38 +1035,120 @@ export function ThreadShareModal({
   };
 
   return (
-    <div
-      className="nara-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="nara-share-thread-title"
-    >
-      <div className="nara-action-modal" ref={modalRef} tabIndex={-1}>
-        <div className="nara-action-modal-head">
-          <h3 id="nara-share-thread-title" className="nara-action-modal-title">
-            <Users size={15} />
-            <span>{t('threadMenu.share.title')}</span>
-          </h3>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            className="nara-icon-btn"
-            disabled={busy}
-            onClick={onClose}
-            aria-label={t('newThread.close')}
-          >
-            <X size={15} />
-          </button>
-        </div>
-
-        <div className="nara-action-modal-body">
-          {loading ? (
-            <div className="nara-action-modal-loading">
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={14} />
+    <ActionModal
+      title={
+        <>
+          <Users size={15} />
+          <span>{t('threadMenu.share.title')}</span>
+        </>
+      }
+      titleId="nara-share-thread-title"
+      onClose={onClose}
+      onEscape={() => {
+        if (busy) return;
+        if (confirmAction && initialConfirm !== 'close') {
+          setConfirmAction(null);
+          return;
+        }
+        onClose();
+      }}
+      closeLabel={t('newThread.close')}
+      closeDisabled={busy}
+      initialFocusRef={initialConfirm === 'close' ? confirmCancelRef : closeBtnRef}
+      closeButtonRef={closeBtnRef}
+      footer={
+        activeDetail && confirmAction?.kind === 'close' ? (
+          <>
+            <button
+              ref={confirmCancelRef}
+              type="button"
+              className="nara-btn-ghost"
+              disabled={busy}
+              onClick={() => {
+                if (initialConfirm === 'close') onClose();
+                else setConfirmAction(null);
+              }}
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              className="nara-btn-danger"
+              disabled={busy}
+              onClick={() => void handleConfirmStopSharing()}
+            >
+              {busy && <Spinner size={13} />}
+              <span>{t('threadMenu.share.stopSharing')}</span>
+            </button>
+          </>
+        ) : activeDetail && confirmAction?.kind === 'remove' ? (
+          <>
+            <button
+              ref={confirmCancelRef}
+              type="button"
+              className="nara-btn-ghost"
+              disabled={busy}
+              onClick={() => setConfirmAction(null)}
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              className="nara-btn-danger"
+              disabled={busy}
+              onClick={() => void handleConfirmRemoveMember(confirmAction.memberId)}
+            >
+              {busy && <Spinner size={13} />}
+              <span>{t('threadMenu.share.removeMember')}</span>
+            </button>
+          </>
+        ) : activeDetail ? (
+          <>
+            <button
+              type="button"
+              className="nara-btn-danger"
+              disabled={busy}
+              onClick={() => setConfirmAction({ kind: 'close' })}
+            >
+              {t('threadMenu.share.stopSharing')}
+            </button>
+            <button
+              type="button"
+              className="nara-btn-primary"
+              disabled={busy}
+              onClick={() => void handleCopyInvite()}
+            >
+              {inviteCopied ? <Check size={13} /> : <Copy size={13} />}
+              <span>
+                {inviteCopied ? t('threadMenu.share.inviteCopied') : t('threadMenu.share.copyInvite')}
               </span>
-              <span>{t('threadMenu.share.loading')}</span>
-            </div>
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="nara-btn-ghost" disabled={busy} onClick={onClose}>
+              {t('common.cancel')}
+            </button>
+            {(!state || state.available) && (
+              <button
+                type="button"
+                className="nara-btn-primary"
+                disabled={busy || loading || !thread.executorOnline}
+                onClick={() => void handleStartSharing()}
+              >
+                {busy ? <Spinner size={13} /> : <Link2 size={13} />}
+                <span>{t('threadMenu.share.startAndCopy')}</span>
+              </button>
+            )}
+          </>
+        )
+      }
+    >
+      {loading ? (
+        <div className="nara-action-modal-loading">
+          <Spinner size={14} />
+          <span>{t('threadMenu.share.loading')}</span>
+        </div>
           ) : activeDetail && confirmAction?.kind === 'close' ? (
             <p className="nara-action-modal-desc">
               {t('threadMenu.share.confirmStopDesc', {
@@ -1246,112 +1207,8 @@ export function ThreadShareModal({
             </p>
           )}
 
-          {error && <div className="nara-action-modal-err">{error}</div>}
-        </div>
-
-        <div className="nara-action-modal-footer">
-          {activeDetail && confirmAction?.kind === 'close' ? (
-            <>
-              <button
-                ref={confirmCancelRef}
-                type="button"
-                className="nara-btn-ghost"
-                disabled={busy}
-                onClick={() => {
-                  if (initialConfirm === 'close') onClose();
-                  else setConfirmAction(null);
-                }}
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="nara-btn-danger"
-                disabled={busy}
-                onClick={() => void handleConfirmStopSharing()}
-              >
-                {busy && (
-                  <span className="nara-spin" aria-hidden="true">
-                    <Loader2 size={13} />
-                  </span>
-                )}
-                <span>{t('threadMenu.share.stopSharing')}</span>
-              </button>
-            </>
-          ) : activeDetail && confirmAction?.kind === 'remove' ? (
-            <>
-              <button
-                ref={confirmCancelRef}
-                type="button"
-                className="nara-btn-ghost"
-                disabled={busy}
-                onClick={() => setConfirmAction(null)}
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="nara-btn-danger"
-                disabled={busy}
-                onClick={() => void handleConfirmRemoveMember(confirmAction.memberId)}
-              >
-                {busy && (
-                  <span className="nara-spin" aria-hidden="true">
-                    <Loader2 size={13} />
-                  </span>
-                )}
-                <span>{t('threadMenu.share.removeMember')}</span>
-              </button>
-            </>
-          ) : activeDetail ? (
-            <>
-              <button
-                type="button"
-                className="nara-btn-danger"
-                disabled={busy}
-                onClick={() => setConfirmAction({ kind: 'close' })}
-              >
-                {t('threadMenu.share.stopSharing')}
-              </button>
-              <button
-                type="button"
-                className="nara-btn-primary"
-                disabled={busy}
-                onClick={() => void handleCopyInvite()}
-              >
-                {inviteCopied ? <Check size={13} /> : <Copy size={13} />}
-                <span>
-                  {inviteCopied ? t('threadMenu.share.inviteCopied') : t('threadMenu.share.copyInvite')}
-                </span>
-              </button>
-            </>
-          ) : (
-            <>
-              <button type="button" className="nara-btn-ghost" disabled={busy} onClick={onClose}>
-                {t('common.cancel')}
-              </button>
-              {(!state || state.available) && (
-                <button
-                  type="button"
-                  className="nara-btn-primary"
-                  disabled={busy || loading || !thread.executorOnline}
-                  onClick={() => void handleStartSharing()}
-                >
-                  {busy ? (
-                    <span className="nara-spin" aria-hidden="true">
-                      <Loader2 size={13} />
-                    </span>
-                  ) : (
-                    <Link2 size={13} />
-                  )}
-                  <span>{t('threadMenu.share.startAndCopy')}</span>
-                </button>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+      {error && <div className="nara-action-modal-err">{error}</div>}
+    </ActionModal>
   );
 }
 
@@ -1390,15 +1247,7 @@ export function ForkSessionConfirmModal({
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const modalRef = useRef<HTMLDivElement | null>(null);
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
-  useModalFocusScope(
-    modalRef,
-    () => {
-      if (!busy) onClose();
-    },
-    confirmBtnRef,
-  );
 
   const handleConfirm = async () => {
     if (busy) return;
@@ -1414,25 +1263,15 @@ export function ForkSessionConfirmModal({
   };
 
   return (
-    <div
-      className="nara-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="nara-fork-session-title"
-    >
-      <div className="nara-action-modal nara-confirm-dialog" ref={modalRef} tabIndex={-1}>
-        <h3 id="nara-fork-session-title" className="nara-confirm-dialog-title">
-          {t('messageActionBar.forkConfirmTitle')}
-        </h3>
-        <p className="nara-confirm-dialog-desc">
-          {t('messageActionBar.forkConfirmDescription')}
-        </p>
-        {error && (
-          <div className="nara-action-modal-err" role="alert">
-            {error}
-          </div>
-        )}
-        <div className="nara-confirm-dialog-footer">
+    <ActionModal
+      variant="confirm"
+      title={t('messageActionBar.forkConfirmTitle')}
+      titleId="nara-fork-session-title"
+      onClose={onClose}
+      closeDisabled={busy}
+      initialFocusRef={confirmBtnRef}
+      footer={
+        <>
           <button
             type="button"
             className="nara-confirm-pill-cancel"
@@ -1448,20 +1287,23 @@ export function ForkSessionConfirmModal({
             disabled={busy}
             onClick={() => void handleConfirm()}
           >
-            {busy && (
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={13} />
-              </span>
-            )}
+            {busy && <Spinner size={13} />}
             <span>{t('messageActionBar.forkConfirm')}</span>
           </button>
+        </>
+      }
+    >
+      <p className="nara-confirm-dialog-desc">
+        {t('messageActionBar.forkConfirmDescription')}
+      </p>
+      {error && (
+        <div className="nara-action-modal-err" role="alert">
+          {error}
         </div>
-      </div>
-    </div>
+      )}
+    </ActionModal>
   );
 }
-
-/* ─── Delete Message Confirmation Modal ────────────────────────────────── */
 
 export function DeleteMessageConfirmModal({
   onClose,
@@ -1473,15 +1315,7 @@ export function DeleteMessageConfirmModal({
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const modalRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
-  useModalFocusScope(
-    modalRef,
-    () => {
-      if (!busy) onClose();
-    },
-    cancelBtnRef,
-  );
 
   const handleConfirm = async () => {
     if (busy) return;
@@ -1502,25 +1336,15 @@ export function DeleteMessageConfirmModal({
   };
 
   return (
-    <div
-      className="nara-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="nara-delete-message-title"
-    >
-      <div className="nara-action-modal nara-confirm-dialog" ref={modalRef} tabIndex={-1}>
-        <h3 id="nara-delete-message-title" className="nara-confirm-dialog-title">
-          {t('messageActionBar.deleteConfirmTitle')}
-        </h3>
-        <p className="nara-confirm-dialog-desc">
-          {t('messageActionBar.deleteConfirmDescription')}
-        </p>
-        {error && (
-          <div className="nara-action-modal-err" role="alert">
-            {error}
-          </div>
-        )}
-        <div className="nara-confirm-dialog-footer">
+    <ActionModal
+      variant="confirm"
+      title={t('messageActionBar.deleteConfirmTitle')}
+      titleId="nara-delete-message-title"
+      onClose={onClose}
+      closeDisabled={busy}
+      initialFocusRef={cancelBtnRef}
+      footer={
+        <>
           <button
             ref={cancelBtnRef}
             type="button"
@@ -1536,16 +1360,21 @@ export function DeleteMessageConfirmModal({
             disabled={busy}
             onClick={() => void handleConfirm()}
           >
-            {busy && (
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={13} />
-              </span>
-            )}
+            {busy && <Spinner size={13} />}
             <span>{t('messageActionBar.deleteConfirm')}</span>
           </button>
+        </>
+      }
+    >
+      <p className="nara-confirm-dialog-desc">
+        {t('messageActionBar.deleteConfirmDescription')}
+      </p>
+      {error && (
+        <div className="nara-action-modal-err" role="alert">
+          {error}
         </div>
-      </div>
-    </div>
+      )}
+    </ActionModal>
   );
 }
 
@@ -1557,26 +1386,19 @@ export function RunningTaskMoveModal({
   onChoose: (choice: 'wait' | 'stop' | null) => void;
 }) {
   const { t } = useI18n();
-  const modalRef = useRef<HTMLDivElement | null>(null);
   const waitBtnRef = useRef<HTMLButtonElement | null>(null);
-  useModalFocusScope(modalRef, () => onChoose(null), waitBtnRef);
 
   return (
-    <div
-      className="nara-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="nara-running-move-title"
-      aria-describedby="nara-running-move-desc"
-    >
-      <div className="nara-action-modal nara-confirm-dialog" ref={modalRef} tabIndex={-1}>
-        <h3 id="nara-running-move-title" className="nara-confirm-dialog-title">
-          {t('threadMove.running.title')}
-        </h3>
-        <p id="nara-running-move-desc" className="nara-confirm-dialog-desc">
-          {t('threadMove.running.description', { name })}
-        </p>
-        <div className="nara-confirm-dialog-footer nara-confirm-dialog-footer-wrap">
+    <ActionModal
+      variant="confirm"
+      title={t('threadMove.running.title')}
+      titleId="nara-running-move-title"
+      describedBy="nara-running-move-desc"
+      footerClassName="nara-confirm-dialog-footer-wrap"
+      onClose={() => onChoose(null)}
+      initialFocusRef={waitBtnRef}
+      footer={
+        <>
           <button type="button" className="nara-confirm-pill-cancel" onClick={() => onChoose(null)}>
             {t('common.cancel')}
           </button>
@@ -1591,8 +1413,12 @@ export function RunningTaskMoveModal({
           >
             {t('threadMove.running.wait')}
           </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <p id="nara-running-move-desc" className="nara-confirm-dialog-desc">
+        {t('threadMove.running.description', { name })}
+      </p>
+    </ActionModal>
   );
 }

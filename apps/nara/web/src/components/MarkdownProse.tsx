@@ -14,7 +14,8 @@ import {
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { getSchema } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
-import { Check, Copy, Image as ImageIcon, Loader2, Settings } from 'lucide-react';
+import { Check, Copy, Image as ImageIcon, Settings } from 'lucide-react';
+import { Spinner } from './Spinner';
 import { splitQuestionReferences } from '@cindy/maker-shared/interaction';
 import {
   parseSettingsNavigationUrl,
@@ -285,9 +286,7 @@ function CodeFrame({ lang, source, busy = false, frameRef, children }: {
         <span className="nara-code-lang">
           {lang}
           {busy && (
-            <span className="nara-spin" aria-hidden="true">
-              <Loader2 size={11} />
-            </span>
+            <Spinner size={11} />
           )}
         </span>
         <button type="button" className="nara-code-copy" onClick={handleCopy}>

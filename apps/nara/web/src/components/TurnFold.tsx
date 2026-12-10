@@ -17,6 +17,7 @@ import {
 import { createPortal } from 'react-dom';
 import { ChevronRight, FilePen } from 'lucide-react';
 import { useI18n, type MessageKey } from '../i18n';
+import { useDismissableLayer } from './useDismissableLayer';
 import {
   formatActivityDuration,
   formatActivityTarget,
@@ -347,19 +348,20 @@ const WorkBeats = memo(function WorkBeats({
     else timerRef.current = window.setTimeout(open, CARD_DELAY_MS);
   };
   useEffect(() => clearTimer, []);
-  // The card is pinned to where its cluster was; anything that moves the page lets go of it.
+  useDismissableLayer({
+    enabled: card !== null,
+    escapeCapture: false,
+    preventEscapeDefault: false,
+    stopEscapePropagation: false,
+    onEscapeKeyDown: closeCard,
+  });
   useEffect(() => {
     if (!card) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeCard();
-    };
     window.addEventListener('scroll', closeCard, true);
     window.addEventListener('resize', closeCard);
-    window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('scroll', closeCard, true);
       window.removeEventListener('resize', closeCard);
-      window.removeEventListener('keydown', onKey);
     };
   }, [card, closeCard]);
 

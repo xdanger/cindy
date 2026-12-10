@@ -29,7 +29,6 @@ import {
   FolderOpen,
   Globe,
   Layers,
-  Loader2,
   Monitor,
   MonitorUp,
   Paperclip,
@@ -85,11 +84,8 @@ import {
 } from '../draftSync';
 import {
   isModelNameCacheStorageEvent,
-  readModelNameInvalidationGenerations,
-  recordRunnerMetaModelNames,
   resolveCachedModelDisplay,
   subscribeModelNameCache,
-  type ModelNameInvalidationGenerations,
 } from '../modelNameCache';
 import {
   filterCatalogForThread,
@@ -220,10 +216,14 @@ import {
   ComposerAttachmentTray,
   ImageLightbox,
   UserMessageAttachments,
-  hasDraggedFiles,
   useComposerAttachments,
   type LightboxImageTarget,
 } from './ComposerAttachments';
+import { Spinner } from './Spinner';
+import { useDismissableLayer } from './useDismissableLayer';
+import { useFileDropZone } from './useFileDropZone';
+import { useIdempotentSend } from './useIdempotentSend';
+import { useRecordRunnerModelNames } from './useRecordRunnerModelNames';
 import { prefersReducedMotion } from '../frameClock';
 import { isImeComposing } from '../ime';
 import {
@@ -1548,7 +1548,6 @@ export function ThreadView({
   const tRef = useRef(t);
   tRef.current = t;
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
-  const [isDragOver, setIsDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
   const [filePreview, setFilePreview] = useState<FilePreviewTarget | null>(null);
   const [activeInteractionId, setActiveInteractionId] = useState<string | null>(null);
@@ -1570,8 +1569,6 @@ export function ThreadView({
   }, [workDetailsInvalidationRev, workScope]);
   const activeThreadIdRef = useRef<string>(activeThread.id);
   activeThreadIdRef.current = activeThread.id;
-  const dragDepthRef = useRef(0);
-  const pendingSendClientIdRef = useRef<string | null>(null);
   const tablistRef = useRef<HTMLDivElement | null>(null);
   const tabButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const hasScrolledThreadRef = useRef<string | null>(null);
@@ -1630,6 +1627,16 @@ export function ThreadView({
     enabled: activeThread.executorOnline,
     discardOnScopeChange: false,
   });
+  const pendingSend = useIdempotentSend(attachments.reuploadProtectedItems);
+  const { clientIdRef: pendingSendClientIdRef, invalidate: invalidatePendingSend } = pendingSend;
+  const dropZone = useFileDropZone({
+    enabled: acceptsInput && !(sending || withdrawingEditClientId !== null),
+    onDropFiles: (files) => {
+      pendingSend.invalidate();
+      attachments.addFiles(files);
+    },
+  });
+  const { isDragOver } = dropZone;
   const attachmentsItemsRef = useRef(attachments.items);
   attachmentsItemsRef.current = attachments.items;
   const syncReadyAttachmentsRef = useRef(attachments.syncReadyAttachments);
@@ -1680,7 +1687,7 @@ export function ThreadView({
         next.text !== draftRef.current ||
         next.attachments.map((a) => a.path).join('\u0000') !== lastSyncedAttachmentsKeyRef.current
       ) {
-        invalidatePendingSendRef.current();
+        invalidatePendingSend();
       }
       applySyncedDraft(next);
     });
@@ -2079,36 +2086,25 @@ export function ThreadView({
     return () => mq.removeListener(update);
   }, []);
 
-  // Close mobile/touch queued-item action menu on outside pointerdown, Escape, scroll, or resize
+  useDismissableLayer({
+    enabled: openQueueMenu !== null,
+    refs: [queueMenuRef],
+    isInside: (target) =>
+      openQueueMenu !== null &&
+      target instanceof Element &&
+      target.closest('[data-queue-menu-trigger]')?.getAttribute('data-queue-menu-trigger') ===
+        openQueueMenu.clientId,
+    escapeCapture: false,
+    stopEscapePropagation: false,
+    onDismiss: () => setOpenQueueMenu(null),
+  });
+
   useEffect(() => {
     if (!openQueueMenu) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node | null;
-      if (target && queueMenuRef.current?.contains(target)) return;
-      if (
-        target instanceof Element &&
-        target.closest('[data-queue-menu-trigger]')?.getAttribute('data-queue-menu-trigger') ===
-          openQueueMenu.clientId
-      ) {
-        return;
-      }
-      setOpenQueueMenu(null);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (isImeComposing(e)) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setOpenQueueMenu(null);
-      }
-    };
     const onClose = () => setOpenQueueMenu(null);
-    window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', onClose);
     window.addEventListener('scroll', onClose, true);
     return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onClose);
       window.removeEventListener('scroll', onClose, true);
     };
@@ -2217,14 +2213,13 @@ export function ThreadView({
     setSendError(null);
     setModelPickerOpen(false);
     setPermissionPickerOpen(false);
-    setIsDragOver(false);
+    dropZone.reset();
     setAborting(false);
     setWithdrawingEditClientId(null);
     setRemovingClientId(null);
     setSteeringClientId(null);
     setOpenQueueMenu(null);
-    dragDepthRef.current = 0;
-    pendingSendClientIdRef.current = null;
+    pendingSend.clear();
     setLightboxImage(null);
     setFilePreview(null);
     setActiveInteractionId(null);
@@ -2646,16 +2641,6 @@ export function ThreadView({
   });
 
   const [modelNameCacheVersion, setModelNameCacheVersion] = useState(0);
-  const modelNameGenRef = useRef<{
-    scope: string;
-    gens: ModelNameInvalidationGenerations;
-  } | null>(null);
-  if (!modelNameGenRef.current || modelNameGenRef.current.scope !== accountScope) {
-    modelNameGenRef.current = {
-      scope: accountScope,
-      gens: readModelNameInvalidationGenerations(accountScope),
-    };
-  }
   useEffect(() => {
     if (!accountScope) return;
     const bump = () => setModelNameCacheVersion((v) => v + 1);
@@ -2671,22 +2656,7 @@ export function ThreadView({
       window.removeEventListener('storage', onStorage);
     };
   }, [accountScope]);
-
-  useEffect(() => {
-    if (
-      accountScope &&
-      activeThread.executorId &&
-      threadRunnerMeta &&
-      threadRunnerMeta.deviceId === activeThread.executorId &&
-      !threadRunnerMeta.agentsLoadError
-    ) {
-      recordRunnerMetaModelNames(accountScope, threadRunnerMeta, {
-        deviceId: activeThread.executorId,
-        expectedGenerations: modelNameGenRef.current?.gens,
-        replaceRemoteCatalogs: false,
-      });
-    }
-  }, [accountScope, activeThread.executorId, threadRunnerMeta]);
+  useRecordRunnerModelNames(accountScope, activeThread.executorId, threadRunnerMeta);
 
   const optimisticModelSelection = optimisticModelByThread[activeThread.id] ?? null;
   const matchedModelSelection = useMemo(
@@ -3306,8 +3276,7 @@ export function ThreadView({
       ? threadDraftSync.getDraft(submittedScope, targetThreadId).rev
       : null;
     const effectiveMode = isStreaming ? 'enqueue' : 'send';
-    const clientId = pendingSendClientIdRef.current ?? randomUuid();
-    pendingSendClientIdRef.current = clientId;
+    const clientId = pendingSend.acquire();
     uncertainUnsentErrorRef.current = null;
     const submittedDraft = draft;
     const submittedAttachments = attachments.items.flatMap((item) =>
@@ -3382,7 +3351,7 @@ export function ThreadView({
     };
     const settleAccepted = () => {
       attachments.endSubmission(ready, { accepted: true });
-      if (pendingSendClientIdRef.current === clientId) pendingSendClientIdRef.current = null;
+      pendingSend.clearIfMatches(clientId);
       const revBeforeSettle = submittedScope ? threadDraftSync.getDraft(submittedScope, targetThreadId).rev : null;
       restoreTopStashedOrClear(targetThreadId, targetExecutorId, true, {
         expectedRev: submittedDraftRev,
@@ -3496,7 +3465,7 @@ export function ThreadView({
       }
       restoreSubmittedDraft(!retainedUnsent);
       if (retainedUnsent) {
-        if (pendingSendClientIdRef.current === clientId) invalidatePendingSend();
+        pendingSend.invalidateIfMatches(clientId);
         if (viewing) {
           setSendError(t('thread.unsentLabel'));
         }
@@ -4370,35 +4339,6 @@ export function ThreadView({
     }
   };
 
-  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!acceptsInput || composerLocked || !hasDraggedFiles(e.dataTransfer)) return;
-    e.preventDefault();
-    dragDepthRef.current += 1;
-    setIsDragOver(true);
-  };
-
-  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!acceptsInput || composerLocked || !hasDraggedFiles(e.dataTransfer)) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
-  };
-
-  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!hasDraggedFiles(e.dataTransfer)) return;
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) {
-      setIsDragOver(false);
-    }
-  };
-
-  const invalidatePendingSend = () => {
-    if (pendingSendClientIdRef.current) {
-      pendingSendClientIdRef.current = null;
-      attachments.reuploadProtectedItems();
-    }
-  };
-  const invalidatePendingSendRef = useRef(invalidatePendingSend);
-  invalidatePendingSendRef.current = invalidatePendingSend;
   useEffect(() => {
     const failed = uncertainUnsentErrorRef.current;
     if (
@@ -4431,22 +4371,9 @@ export function ThreadView({
         latest?.pendingQueue.some((item) => item.clientId === pending) ||
         latest?.steeringQueueClientIds?.includes(pending) ||
         messagesRef.current.some((m) => m.clientId === pending);
-      if (!deliveredSince) invalidatePendingSendRef.current();
+      if (!deliveredSince) invalidatePendingSend();
     }
-  }, [unsentClientIdsKey, sending]);
-
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!hasDraggedFiles(e.dataTransfer)) return;
-    e.preventDefault();
-    dragDepthRef.current = 0;
-    setIsDragOver(false);
-    if (!acceptsInput || composerLocked) return;
-    const dropped = e.dataTransfer.files;
-    if (dropped && dropped.length > 0) {
-      invalidatePendingSend();
-      attachments.addFiles(dropped);
-    }
-  };
+  }, [unsentClientIdsKey, sending, invalidatePendingSend]);
 
   const projectBadgeLabel =
     (activeThread.projectName && activeThread.projectName.trim()) ||
@@ -5814,18 +5741,13 @@ export function ThreadView({
         className="nara-chat-panel"
         role="tabpanel"
         hidden={!isChatTabActive}
-        onDragEnter={handleDragEnter}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
+        {...dropZone.handlers}
       >
         {/* Centered Reading Column */}
         <div className="nara-thread-body-wrap">
           {loadingOlder && transcriptItems.length > 0 && (
             <div className="nara-history-loader" role="status" aria-label={t('thread.loadingOlder')}>
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={13} />
-              </span>
+              <Spinner size={13} />
             </div>
           )}
           <div
@@ -5855,9 +5777,7 @@ export function ThreadView({
               )}
               {loadingMessages && timelineRows.length === 0 && tailPendingSends.length === 0 ? (
                 <div className="nara-empty-muted" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                  <span className="nara-spin" aria-hidden="true">
-                    <Loader2 size={14} />
-                  </span>
+                  <Spinner size={14} />
                   <span>{t('thread.loadingMessages')}</span>
                 </div>
               ) : timelineRows.length === 0 && tailPendingSends.length === 0 && !inTurn ? (
@@ -6340,9 +6260,7 @@ export function ThreadView({
                                 onClick={() => void handleRemoveQueuedItem(item)}
                               >
                                 {isRemovingThis ? (
-                                  <span className="nara-spin" aria-hidden="true">
-                                    <Loader2 size={11} />
-                                  </span>
+                                  <Spinner size={11} />
                                 ) : (
                                   <X size={12} />
                                 )}
@@ -6372,9 +6290,7 @@ export function ThreadView({
                                 }}
                               >
                                 {isBusyThis ? (
-                                  <span className="nara-spin" aria-hidden="true">
-                                    <Loader2 size={12} />
-                                  </span>
+                                  <Spinner size={12} />
                                 ) : (
                                   <ChevronDown size={13} />
                                 )}
@@ -6421,9 +6337,7 @@ export function ThreadView({
                                     aria-label={t('thread.queueEdit')}
                                   >
                                     {isWithdrawingThis ? (
-                                      <span className="nara-spin" aria-hidden="true">
-                                        <Loader2 size={11} />
-                                      </span>
+                                      <Spinner size={11} />
                                     ) : (
                                       <Pencil size={12} />
                                     )}
@@ -6450,9 +6364,7 @@ export function ThreadView({
                                     aria-label={t('thread.queueSteer')}
                                   >
                                     {isSteeringThis ? (
-                                      <span className="nara-spin" aria-hidden="true">
-                                        <Loader2 size={11} />
-                                      </span>
+                                      <Spinner size={11} />
                                     ) : (
                                       <CornerDownRight size={12} />
                                     )}
@@ -6468,9 +6380,7 @@ export function ThreadView({
                                     aria-label={t('thread.queueEditRemove')}
                                   >
                                     {isRemovingThis ? (
-                                      <span className="nara-spin" aria-hidden="true">
-                                        <Loader2 size={11} />
-                                      </span>
+                                      <Spinner size={11} />
                                     ) : (
                                       <Trash2 size={12} />
                                     )}
@@ -6733,9 +6643,7 @@ export function ThreadView({
                     aria-label={t('thread.stop')}
                   >
                     {actionButton.loading ? (
-                      <span className="nara-spin" aria-hidden="true">
-                        <Loader2 size={14} />
-                      </span>
+                      <Spinner size={14} />
                     ) : (
                       <Square size={9} fill="currentColor" />
                     )}
@@ -6754,9 +6662,7 @@ export function ThreadView({
                       aria-keyshortcuts={sendTooltip.ariaShortcut ?? undefined}
                     >
                       {actionButton.loading ? (
-                        <span className="nara-spin" aria-hidden="true">
-                          <Loader2 size={14} />
-                        </span>
+                        <Spinner size={14} />
                       ) : (
                         <ArrowUp size={15} />
                       )}

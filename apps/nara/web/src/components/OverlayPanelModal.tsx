@@ -7,9 +7,7 @@ import {
 } from 'react';
 import { X } from 'lucide-react';
 import { isImeComposing } from '../ime';
-
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+import { SHELL_FOCUS_FALLBACK_SELECTOR, useModalFocusScope } from './useModalFocusScope';
 
 export interface OverlayPanelNavItem<T extends string = string> {
   id: T;
@@ -57,12 +55,6 @@ export function resolveNextOverlayTabIndex(
   return null;
 }
 
-function getVisibleFocusables(root: HTMLElement): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
-    (el) => el.tabIndex >= 0 && (el.offsetParent !== null || el === document.activeElement),
-  );
-}
-
 export function OverlayPanelModal<T extends string = string>({
   title,
   titleIcon,
@@ -81,94 +73,16 @@ export function OverlayPanelModal<T extends string = string>({
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
-  const prevFocusRef = useRef<HTMLElement | null>(null);
   const backdropPointerDownRef = useRef(false);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
 
-  // Move focus into the floating panel on mount, trap Tab, close on unhandled Escape,
-  // and restore previous focus cleanly on unmount.
-  useEffect(() => {
-    prevFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-
-    const raf = window.requestAnimationFrame(() => {
-      const panel = panelRef.current;
-      if (!panel) return;
-      if (!panel.contains(document.activeElement)) {
-        panel.focus({ preventScroll: true });
-      }
-    });
-
-    const onWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || isImeComposing(e)) return;
-      if (e.key === 'Tab' && panelRef.current) {
-        const focusables = getVisibleFocusables(panelRef.current);
-        if (focusables.length === 0) {
-          e.preventDefault();
-          panelRef.current.focus({ preventScroll: true });
-          return;
-        }
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        if (e.shiftKey) {
-          if (
-            !active ||
-            active === panelRef.current ||
-            active === first ||
-            !panelRef.current.contains(active)
-          ) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else if (!active || active === last || !panelRef.current.contains(active)) {
-          e.preventDefault();
-          first.focus();
-        }
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onCloseRef.current();
-      }
-    };
-
-    const onWindowFocusIn = () => {
-      const panel = panelRef.current;
-      if (!panel) return;
-      const active = document.activeElement;
-      if (active && active !== document.body && !panel.contains(active)) {
-        panel.focus({ preventScroll: true });
-      }
-    };
-
-    window.addEventListener('keydown', onWindowKeyDown);
-    window.addEventListener('focusin', onWindowFocusIn);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      window.removeEventListener('keydown', onWindowKeyDown);
-      window.removeEventListener('focusin', onWindowFocusIn);
-      const prev = prevFocusRef.current;
-      const isPrevVisible =
-        Boolean(prev && prev.isConnected) &&
-        prev!.closest('[aria-hidden="true"], [inert]') === null &&
-        prev!.offsetParent !== null;
-      if (isPrevVisible) {
-        prev!.focus();
-      } else {
-        const fallback = [
-          ...document.querySelectorAll<HTMLElement>(
-            '.nara-sidebar-toggle-btn, .nara-sidebar button, .nara-rail button',
-          ),
-        ].find(
-          (el) => el.closest('[aria-hidden="true"], [inert]') === null && el.offsetParent !== null,
-        );
-        fallback?.focus();
-      }
-    };
-  }, []);
+  useModalFocusScope(panelRef, onClose, undefined, {
+    initialFocus: 'container',
+    deferInitialFocus: true,
+    restoreFallbackSelector: SHELL_FOCUS_FALLBACK_SELECTOR,
+    containFocus: true,
+    capture: false,
+    ignoreDefaultPrevented: true,
+  });
 
   // Scroll the content pane back to the top, keep the active horizontal tab visible on switch,
   // and recover focus if an unmounted control inside the previous tab held focus.

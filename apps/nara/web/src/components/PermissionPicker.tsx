@@ -4,7 +4,6 @@ import {
   ClipboardList,
   CodeXml,
   Hand,
-  Loader2,
   LockOpen,
   Sparkles,
 } from 'lucide-react';
@@ -16,6 +15,8 @@ import {
 } from '../permissionMode';
 import { usePopoverViewportLayout } from './ComposerPickers';
 import { isImeComposing } from '../ime';
+import { Spinner } from './Spinner';
+import { useDismissableLayer } from './useDismissableLayer';
 
 const PERMISSION_ICONS: Readonly<Record<PermissionDisplayMode, typeof Hand>> = {
   ask: Hand,
@@ -114,26 +115,14 @@ export function PermissionPicker({
     return () => window.clearTimeout(timer);
   }, [open, modes, value]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) {
-        onOpenChange(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || isImeComposing(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeAndRestoreFocus();
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open, onOpenChange]);
+  useDismissableLayer({
+    enabled: open,
+    refs: [anchorRef],
+    pointerTarget: 'document',
+    escapeTarget: 'document',
+    onPointerDownOutside: () => onOpenChange(false),
+    onEscapeKeyDown: closeAndRestoreFocus,
+  });
 
   const handleOptionKeyDown = (
     event: ReactKeyboardEvent<HTMLButtonElement>,
@@ -174,9 +163,7 @@ export function PermissionPicker({
         onClick={() => onOpenChange(!open)}
       >
         {switching ? (
-          <span className="nara-spin" aria-hidden="true">
-            <Loader2 size={14} />
-          </span>
+          <Spinner size={14} />
         ) : (
           <PermissionModeIcon mode={value} size={15} />
         )}

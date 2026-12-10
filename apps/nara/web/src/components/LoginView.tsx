@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { APPLE_GLYPH_PATH } from './deviceVisuals';
-import { Building2, ExternalLink, Globe, Info, Loader2, Mail, ShieldCheck, Smartphone } from 'lucide-react';
+import { Building2, ExternalLink, Globe, Info, Mail, ShieldCheck, Smartphone } from 'lucide-react';
+import { Spinner } from './Spinner';
 import type { ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import { api } from '../api';
 import { useI18n, type MessageKey } from '../i18n';
@@ -494,9 +495,7 @@ export function LoginView({
                     disabled={busy}
                   >
                     {busy && !codeSent ? (
-                      <span className="nara-spin" aria-hidden="true">
-                        <Loader2 size={14} />
-                      </span>
+                      <Spinner size={14} />
                     ) : codeSent ? (
                       t('login.resendCode')
                     ) : (
@@ -525,9 +524,7 @@ export function LoginView({
                       disabled={busy || !loginCode.trim()}
                     >
                       {busy ? (
-                        <span className="nara-spin" aria-hidden="true">
-                          <Loader2 size={14} />
-                        </span>
+                        <Spinner size={14} />
                       ) : (
                         t('login.signIn')
                       )}
@@ -566,9 +563,7 @@ export function LoginView({
                       disabled={busy}
                     >
                       {busy ? (
-                        <span className="nara-spin" aria-hidden="true">
-                          <Loader2 size={14} />
-                        </span>
+                        <Spinner size={14} />
                       ) : (
                         t('login.continue')
                       )}
@@ -627,9 +622,7 @@ export function LoginView({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 500 }}>
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={14} />
-              </span>
+              <Spinner size={14} />
               <span>
                 {pending.orgName
                   ? t('login.ssoWaiting', { org: pending.orgName })

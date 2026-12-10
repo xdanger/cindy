@@ -11,7 +11,6 @@ import {
   Check,
   FolderClosed,
   FolderPlus,
-  Loader2,
   MessageSquare,
   Monitor,
   X,
@@ -21,6 +20,49 @@ import { isImeComposing } from '../ime';
 import { MOBILE_BREAKPOINT_PX } from '../responsive';
 import type { RunnerDevice } from '../types';
 import { platformLabelKey } from './deviceVisuals';
+import { Spinner } from './Spinner';
+import { useDismissableLayer } from './useDismissableLayer';
+
+function useSearchablePickerPopover({
+  open,
+  onOpenChange,
+  anchorRef,
+  triggerRef,
+  searchRef,
+  setQuery,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  anchorRef: RefObject<HTMLDivElement | null>;
+  triggerRef: RefObject<HTMLButtonElement | null>;
+  searchRef: RefObject<HTMLInputElement | null>;
+  setQuery: (value: string) => void;
+}) {
+  const closeAndRestoreFocus = () => {
+    onOpenChange(false);
+    window.requestAnimationFrame(() => triggerRef.current?.focus());
+  };
+
+  useEffect(() => {
+    if (!open) {
+      setQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => searchRef.current?.focus(), 10);
+    return () => window.clearTimeout(timer);
+  }, [open, searchRef, setQuery]);
+
+  useDismissableLayer({
+    enabled: open,
+    refs: [anchorRef],
+    pointerTarget: 'document',
+    escapeTarget: 'document',
+    onPointerDownOutside: () => onOpenChange(false),
+    onEscapeKeyDown: closeAndRestoreFocus,
+  });
+
+  return closeAndRestoreFocus;
+}
 
 /**
  * Computes viewport-safe popover placement relative to its anchor:
@@ -163,7 +205,7 @@ export function formatWorkdirDisplay(rawPath: string): {
   return { basename, shortPath };
 }
 
-export function isExplicitPathWorkdirQuery(query: string): boolean {
+function isExplicitPathWorkdirQuery(query: string): boolean {
   const trimmed = query.trim();
   return (
     trimmed.startsWith('/') ||
@@ -300,10 +342,14 @@ export function DevicePicker({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
-  const closeAndRestoreFocus = () => {
-    onOpenChange(false);
-    window.requestAnimationFrame(() => triggerRef.current?.focus());
-  };
+  const closeAndRestoreFocus = useSearchablePickerPopover({
+    open,
+    onOpenChange,
+    anchorRef,
+    triggerRef,
+    searchRef,
+    setQuery,
+  });
 
   const selected = useMemo(
     () => runners.find((r) => r.deviceId === value) ?? null,
@@ -326,36 +372,6 @@ export function DevicePicker({
     anchorRef,
     popoverRef,
   );
-
-  useEffect(() => {
-    if (!open) {
-      setQuery('');
-      return;
-    }
-    const timer = window.setTimeout(() => searchRef.current?.focus(), 10);
-    return () => window.clearTimeout(timer);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) {
-        onOpenChange(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || isImeComposing(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeAndRestoreFocus();
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open, onOpenChange]);
 
   const formatRunnerMeta = (runner: RunnerDevice): string => {
     const parts: string[] = [];
@@ -500,10 +516,14 @@ export function WorkdirPicker({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
-  const closeAndRestoreFocus = () => {
-    onOpenChange(false);
-    window.requestAnimationFrame(() => triggerRef.current?.focus());
-  };
+  const closeAndRestoreFocus = useSearchablePickerPopover({
+    open,
+    onOpenChange,
+    anchorRef,
+    triggerRef,
+    searchRef,
+    setQuery,
+  });
 
   const uniqueDirs = useMemo(() => {
     const seen = new Set<string>();
@@ -541,36 +561,6 @@ export function WorkdirPicker({
     anchorRef,
     popoverRef,
   );
-
-  useEffect(() => {
-    if (!open) {
-      setQuery('');
-      return;
-    }
-    const timer = window.setTimeout(() => searchRef.current?.focus(), 10);
-    return () => window.clearTimeout(timer);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) {
-        onOpenChange(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || isImeComposing(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeAndRestoreFocus();
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open, onOpenChange]);
 
   const selectedDisplay = formatWorkdirDisplay(value);
   const selectedResolved = value.trim() ? resolveDirName?.(value.trim())?.trim() : '';
@@ -731,9 +721,7 @@ export function WorkdirPicker({
               </div>
             ) : loading && !trimmedQuery ? (
               <div className="nara-popover-empty" aria-busy="true">
-                <span className="nara-spin" style={{ display: 'inline-flex' }} aria-hidden="true">
-                  <Loader2 size={14} />
-                </span>
+                <Spinner size={14} />
               </div>
             ) : !showCustomRow && !showNoDirRow ? (
               <div className="nara-popover-empty">{t('newThread.noMatchingWorkdirs')}</div>

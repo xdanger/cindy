@@ -23,6 +23,7 @@ import {
 import { useI18n } from '../i18n';
 import type { StatusTab } from '../router';
 import type { RunnerDevice } from '../types';
+import { useDismissableLayer } from './useDismissableLayer';
 import {
   DevicePlatformGlyph,
   LatencyBars,
@@ -132,41 +133,24 @@ export function DeviceStatusPopover({
     cardRef.current?.querySelector<HTMLButtonElement>(FIRST_ACTION)?.focus();
   }, [position]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node;
-      if (wrapRef.current?.contains(target) || cardRef.current?.contains(target)) return;
-      close();
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing) return;
-      // A pinned card owns Escape; a hover preview closes but lets the key reach other handlers.
-      if (pinned) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+  useDismissableLayer({
+    enabled: open,
+    refs: [wrapRef, cardRef],
+    preventEscapeDefault: pinned,
+    stopEscapePropagation: pinned,
+    onPointerDownOutside: close,
+    onFocusOutside: close,
+    onEscapeKeyDown: () => {
       if (cardRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
       close();
-    };
-    // Focus landing elsewhere means another surface took over (a modal opened by shortcut, say):
-    // step aside so the card neither sits on top of it nor swallows its Escape.
-    const onFocusIn = (e: FocusEvent) => {
-      const target = e.target as Node;
-      if (wrapRef.current?.contains(target) || cardRef.current?.contains(target)) return;
-      close();
-    };
-    window.addEventListener('focusin', onFocusIn);
-    window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown, true);
+    },
+  });
+
+  useEffect(() => {
+    if (!open) return;
     window.addEventListener('resize', close);
-    return () => {
-      window.removeEventListener('focusin', onFocusIn);
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('resize', close);
-    };
-  }, [open, pinned, close]);
+    return () => window.removeEventListener('resize', close);
+  }, [open, close]);
 
   const handlePointerEnter = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType !== 'mouse') return;

@@ -5,7 +5,6 @@ import {
   Check,
   Cloud,
   Link2,
-  Loader2,
   Monitor,
   Pencil,
   Play,
@@ -22,6 +21,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { OverlayPanelModal, type OverlayPanelNavItem } from './OverlayPanelModal';
+import { Spinner } from './Spinner';
 import { formatLocalizedClock, useI18n } from '../i18n';
 import type { StatusTab } from '../router';
 import type { AuthRegion } from '@cindy/auth-client';
@@ -571,7 +571,7 @@ export function StatusView({
                 disabled={rejoiningDevice}
                 onClick={() => void onRejoinDevice()}
               >
-                {rejoiningDevice && <Loader2 size={12} className="nara-spin" aria-hidden="true" />}
+                {rejoiningDevice && <Spinner size={12} />}
                 <span>
                   {rejoiningDevice
                     ? t('status.deviceRemoved.rejoining')
@@ -805,9 +805,7 @@ export function StatusView({
                                       aria-label={t('status.devices.renameConfirm')}
                                     >
                                       {renaming ? (
-                                        <span className="nara-spin" aria-hidden="true">
-                                          <Loader2 size={13} />
-                                        </span>
+                                        <Spinner size={13} />
                                       ) : (
                                         <Check size={13} />
                                       )}
@@ -1183,7 +1181,7 @@ export function StatusView({
                       style={{ marginRight: 6 }}
                     >
                       {diagnosticsStatus.uploading ? (
-                        <Loader2 size={13} className="nara-spin" />
+                        <Spinner size={13} />
                       ) : (
                         <UploadCloud size={13} />
                       )}

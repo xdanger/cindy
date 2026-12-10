@@ -12,6 +12,7 @@ import type { UnifiedThread } from '../types';
 import { useI18n } from '../i18n';
 import { useExecutorPresence } from '../executorPresence';
 import { formatRelativeMessageTime } from './MessageActionBar';
+import { useDismissableLayer } from './useDismissableLayer';
 
 const SHOW_DELAY_MS = 400;
 /** Moving between rows within this window after a card closed skips the show delay. */
@@ -86,18 +87,16 @@ export function useThreadHoverCard(enabled: boolean) {
 
   // The anchor is measured once; a resized window invalidates it, so close instead of drifting.
   const isOpen = hover !== null;
+  useDismissableLayer({
+    enabled: isOpen,
+    preventEscapeDefault: false,
+    stopEscapePropagation: false,
+    onEscapeKeyDown: dismiss,
+  });
   useEffect(() => {
     if (!isOpen) return;
-    // Escape closes the card without moving the pointer; the key still reaches other handlers.
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') dismiss();
-    };
     window.addEventListener('resize', dismiss);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('resize', dismiss);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
+    return () => window.removeEventListener('resize', dismiss);
   }, [isOpen, dismiss]);
 
   return { hover, onRowPointerEnter, dismiss };

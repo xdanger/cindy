@@ -1,14 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Loader2, Paperclip, X } from 'lucide-react';
+import { ArrowRight, Paperclip, X } from 'lucide-react';
 import { api } from '../api';
 import { isUncertainDeliveryError } from '../net/tabSyncHub';
 import { useI18n } from '../i18n';
-import {
-  readModelNameInvalidationGenerations,
-  recordResolvedModelDisplay,
-  recordRunnerMetaModelNames,
-  type ModelNameInvalidationGenerations,
-} from '../modelNameCache';
+import { recordResolvedModelDisplay } from '../modelNameCache';
 import {
   buildModelPickerCatalog,
   findLastThreadModelSelectionForDir,
@@ -35,7 +30,6 @@ import {
   type DefaultPermissionMode,
   type SharedPermissionMode,
 } from '../permissionMode';
-import { randomUuid } from '../net/browserCrypto';
 import {
   hasMeaningfulNewThreadDraft,
   isUploadedRefReusable,
@@ -67,13 +61,16 @@ import type {
 import {
   ComposerAttachmentTray,
   ImageLightbox,
-  hasDraggedFiles,
   useComposerAttachments,
   type HydratableDraftAttachment,
   type LightboxImageTarget,
 } from './ComposerAttachments';
 import { DevicePicker, WorkdirPicker } from './ComposerPickers';
-import { isImeComposing } from '../ime';
+import { Spinner } from './Spinner';
+import { useFileDropZone } from './useFileDropZone';
+import { useIdempotentSend } from './useIdempotentSend';
+import { useModalFocusScope } from './useModalFocusScope';
+import { useRecordRunnerModelNames } from './useRecordRunnerModelNames';
 import { isMobileViewportWidth, MOBILE_MEDIA_QUERY } from '../responsive';
 import {
   DEFAULT_COMPOSER_SEND_MODE,
@@ -339,13 +336,11 @@ export function NewThreadModal({
   const [openPicker, setOpenPicker] = useState<OpenComposerPicker>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [isDragOver, setIsDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImageTarget | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<MarkdownComposerHandle | null>(null);
   const composerCardRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const dragDepthRef = useRef(0);
-  const pendingSendClientIdRef = useRef<string | null>(null);
   const pendingCreatedThreadRef = useRef<{
     threadId: string;
     executorId: string;
@@ -472,6 +467,16 @@ export function NewThreadModal({
     enabled: Boolean(executorId) && !awaitingTargetExecutor,
     discardOnScopeChange: false,
   });
+  const pendingSend = useIdempotentSend(attachments.reuploadProtectedItems);
+  const { invalidate: invalidatePendingSend } = pendingSend;
+  const dropZone = useFileDropZone({
+    enabled: Boolean(executorId) && !submitting,
+    onDropFiles: (files) => {
+      pendingSend.invalidate();
+      attachments.addFiles(files);
+    },
+  });
+  const { isDragOver } = dropZone;
   const openPickerRef = useRef<OpenComposerPicker>(openPicker);
   const loadingRosterRef = useRef<boolean>(loadingRoster);
   const onRefreshRunnersRef = useRef(onRefreshRunners);
@@ -576,31 +581,7 @@ export function NewThreadModal({
     () => (runnerMeta ? buildModelPickerCatalog(runnerMeta) : EMPTY_CATALOG),
     [runnerMeta],
   );
-  const modelNameGenRef = useRef<{
-    scope: string;
-    gens: ModelNameInvalidationGenerations;
-  } | null>(null);
-  if (!modelNameGenRef.current || modelNameGenRef.current.scope !== accountScope) {
-    modelNameGenRef.current = {
-      scope: accountScope,
-      gens: readModelNameInvalidationGenerations(accountScope),
-    };
-  }
-  useEffect(() => {
-    if (
-      accountScope &&
-      executorId &&
-      runnerMeta &&
-      runnerMeta.deviceId === executorId &&
-      !runnerMeta.agentsLoadError
-    ) {
-      recordRunnerMetaModelNames(accountScope, runnerMeta, {
-        deviceId: executorId,
-        expectedGenerations: modelNameGenRef.current?.gens,
-        replaceRemoteCatalogs: false,
-      });
-    }
-  }, [accountScope, executorId, runnerMeta]);
+  const modelNameGenerations = useRecordRunnerModelNames(accountScope, executorId, runnerMeta);
   const resolvedModel = useMemo(
     () => resolveSelectedModel(modelSelection, catalog),
     [modelSelection, catalog],
@@ -745,6 +726,30 @@ export function NewThreadModal({
     agentDeviceId: resolvedModel?.item.agentDeviceId ?? null,
     composerRef,
   });
+
+  useModalFocusScope(
+    backdropRef,
+    () => {
+      if (lightboxImage) {
+        setLightboxImage(null);
+      } else if (slash.open) {
+        slash.onClosePalette();
+      } else if (openPicker) {
+        setOpenPicker(null);
+      } else {
+        onClose();
+      }
+    },
+    undefined,
+    {
+      enabled: open && !lightboxImage,
+      initialFocus: 'none',
+      restoreFocus: false,
+      capture: false,
+      ignoreDefaultPrevented: true,
+      stopEscapePropagation: false,
+    },
+  );
 
   const parsedProjectAliases = useMemo(
     () => toProjectAliasMap(projectAliases, selectedRunner?.platform || 'darwin'),
@@ -1381,9 +1386,8 @@ export function NewThreadModal({
   useEffect(() => {
     if (!open) {
       setOpenPicker(null);
-      setIsDragOver(false);
-      dragDepthRef.current = 0;
-      pendingSendClientIdRef.current = null;
+      dropZone.reset();
+      pendingSend.clear();
       pendingCreatedThreadRef.current = null;
       appliedSavedWorkdirKeyRef.current = '';
       appliedPreferredWorkdirRef.current = false;
@@ -2397,7 +2401,7 @@ export function NewThreadModal({
     if (accountScope) {
       recordResolvedModelDisplay(accountScope, resolvedModel, {
         executorId,
-        expectedGenerations: modelNameGenRef.current?.gens,
+        expectedGenerations: modelNameGenerations,
       });
       try {
         localStorage.setItem(
@@ -2409,8 +2413,7 @@ export function NewThreadModal({
       }
     }
     const readyAttachments = attachments.readyAttachments;
-    const clientId = pendingSendClientIdRef.current ?? randomUuid();
-    pendingSendClientIdRef.current = clientId;
+    const clientId = pendingSend.acquire();
     const createConfig = {
       executorId,
       workingDir: workingDir.trim() || undefined,
@@ -2440,7 +2443,7 @@ export function NewThreadModal({
         projectLaunchDraftsRef.current.delete(activeProjectDraftKeyRef.current);
         setParkedProjectDraftCount(projectLaunchDraftsRef.current.size);
       }
-      pendingSendClientIdRef.current = null;
+      pendingSend.clear();
       pendingCreatedThreadRef.current = null;
       if (!keepGlobalDraft) {
         restoreStashedOnNextOpenRef.current = Boolean(stashedDraftRef.current);
@@ -2518,7 +2521,7 @@ export function NewThreadModal({
         projectLaunchDraftsRef.current.delete(activeProjectDraftKeyRef.current);
         setParkedProjectDraftCount(projectLaunchDraftsRef.current.size);
       }
-      pendingSendClientIdRef.current = null;
+      pendingSend.clear();
       pendingCreatedThreadRef.current = null;
       suppressDraftSyncRef.current = true;
       if (!keepGlobalDraft) {
@@ -2577,49 +2580,9 @@ export function NewThreadModal({
     }
   };
 
-  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!executorId || submitting || !hasDraggedFiles(e.dataTransfer)) return;
-    e.preventDefault();
-    dragDepthRef.current += 1;
-    setIsDragOver(true);
-  };
-
-  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!executorId || submitting || !hasDraggedFiles(e.dataTransfer)) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
-  };
-
-  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!hasDraggedFiles(e.dataTransfer)) return;
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) {
-      setIsDragOver(false);
-    }
-  };
-
-  const invalidatePendingSend = () => {
-    if (pendingSendClientIdRef.current) {
-      pendingSendClientIdRef.current = null;
-      attachments.reuploadProtectedItems();
-    }
-  };
-
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!hasDraggedFiles(e.dataTransfer)) return;
-    e.preventDefault();
-    dragDepthRef.current = 0;
-    setIsDragOver(false);
-    if (!executorId || submitting) return;
-    const dropped = e.dataTransfer.files;
-    if (dropped && dropped.length > 0) {
-      invalidatePendingSend();
-      attachments.addFiles(dropped);
-    }
-  };
-
   return (
     <div
+      ref={backdropRef}
       className="nara-modal-backdrop nara-new-thread-backdrop"
       role="dialog"
       aria-modal="true"
@@ -2627,10 +2590,6 @@ export function NewThreadModal({
       tabIndex={-1}
       onClick={(e) => {
         if (e.target !== e.currentTarget) return;
-        // On mobile the backdrop is an opaque full-screen shell surface; avoid accidental
-        // tap-below-card dismissal that would clear an in-progress draft or attachments,
-        // while keeping focus inside the dialog so Escape stays functional without popping
-        // the on-screen keyboard back up.
         const isMobile =
           typeof window !== 'undefined' &&
           (typeof window.matchMedia === 'function'
@@ -2642,58 +2601,11 @@ export function NewThreadModal({
         }
         onClose();
       }}
-      onKeyDown={(e) => {
-        if (isImeComposing(e) || e.defaultPrevented) return;
-        if (e.key === 'Tab') {
-          const focusables = Array.from(
-            e.currentTarget.querySelectorAll<HTMLElement>(
-              'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
-            ),
-          ).filter((el) => el.offsetParent !== null);
-          if (focusables.length === 0) {
-            e.preventDefault();
-            return;
-          }
-          const first = focusables[0]!;
-          const last = focusables[focusables.length - 1]!;
-          const active = document.activeElement as HTMLElement | null;
-          if (e.shiftKey) {
-            if (
-              !active ||
-              active === e.currentTarget ||
-              active === first ||
-              !e.currentTarget.contains(active)
-            ) {
-              e.preventDefault();
-              last.focus();
-            }
-          } else if (!active || active === last || !e.currentTarget.contains(active)) {
-            e.preventDefault();
-            first.focus();
-          }
-          return;
-        }
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          if (lightboxImage) {
-            setLightboxImage(null);
-          } else if (slash.open) {
-            slash.onClosePalette();
-          } else if (openPicker) {
-            setOpenPicker(null);
-          } else {
-            onClose();
-          }
-        }
-      }}
     >
       <div
         ref={composerCardRef}
         className={`nara-command-card ${isDragOver ? 'is-drag-over' : ''}`}
-        onDragEnter={handleDragEnter}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
+        {...dropZone.handlers}
       >
         {slash.open && slash.trigger.kind === 'slash' && (
           <SlashCommandPalette
@@ -2884,7 +2796,7 @@ export function NewThreadModal({
                     projectExplicitModelRef.current = null;
                     projectExplicitPermRef.current = null;
                   }
-                  pendingSendClientIdRef.current = null;
+                  pendingSend.clear();
                   pendingCreatedThreadRef.current = null;
                   if (!isProjectLaunchRef.current && !preserveGlobalDraftDuringRestoreRef.current) {
                     draftExecutorIdRef.current = nextId;
@@ -3088,9 +3000,7 @@ export function NewThreadModal({
                 aria-keyshortcuts={submitTooltip.ariaShortcut ?? undefined}
               >
                 {submitting ? (
-                  <span className="nara-spin" aria-hidden="true">
-                    <Loader2 size={14} />
-                  </span>
+                  <Spinner size={14} />
                 ) : (
                   <ArrowRight size={15} />
                 )}

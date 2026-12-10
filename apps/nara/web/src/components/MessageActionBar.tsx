@@ -8,7 +8,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, Ellipsis, Link2, Loader2, Split, Trash2 } from 'lucide-react';
+import { Check, Copy, Ellipsis, Link2, Split, Trash2 } from 'lucide-react';
 import {
   messageCostParts,
   type UsageCostMoney,
@@ -22,8 +22,9 @@ import {
 } from '../threadContextMenuModel';
 import type { TranscriptTurnUsage } from '../transcriptModel';
 import { turnOutputRate } from '../liveGeneration';
-import { isImeComposing } from '../ime';
 import { useMinuteClock } from '../useMinuteClock';
+import { Spinner } from './Spinner';
+import { useDismissableLayer } from './useDismissableLayer';
 
 export function formatTurnCostMoney(money: UsageCostMoney): string {
   const symbol = money.currency === 'CNY' ? '¥' : '$';
@@ -233,35 +234,24 @@ export function MessageActionBar({
     );
   }, [menuOpen, align]);
 
+  useDismissableLayer({
+    enabled: menuOpen,
+    refs: [menuRef, moreBtnRef],
+    pointerCapture: true,
+    onPointerDownOutside: () => setMenuOpen(false),
+    onEscapeKeyDown: () => {
+      setMenuOpen(false);
+      moreBtnRef.current?.focus();
+    },
+  });
+
   useEffect(() => {
     if (!menuOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node | null;
-      if (
-        (menuRef.current && target && menuRef.current.contains(target)) ||
-        (moreBtnRef.current && target && moreBtnRef.current.contains(target))
-      ) {
-        return;
-      }
-      setMenuOpen(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isImeComposing(e)) {
-        e.preventDefault();
-        e.stopPropagation();
-        setMenuOpen(false);
-        moreBtnRef.current?.focus();
-      }
-    };
     const onClose = () => setMenuOpen(false);
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('scroll', onClose, true);
     window.addEventListener('resize', onClose);
     window.addEventListener('blur', onClose);
     return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('scroll', onClose, true);
       window.removeEventListener('resize', onClose);
       window.removeEventListener('blur', onClose);
@@ -350,9 +340,7 @@ export function MessageActionBar({
       }}
     >
       {forking ? (
-        <span className="nara-spin" aria-hidden="true">
-          <Loader2 size={14} strokeWidth={2} />
-        </span>
+        <Spinner size={14} strokeWidth={2} />
       ) : (
         <Split size={14} strokeWidth={2} />
       )}

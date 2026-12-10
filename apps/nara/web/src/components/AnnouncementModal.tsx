@@ -8,26 +8,20 @@ import {
 } from '../announcements';
 import { formatLocalizedIsoDate, useI18n } from '../i18n';
 import { isHashOnlyHref, resolveInternalNaraLink } from '../router';
-import { isImeComposing } from '../ime';
 import { MarkdownProse } from './MarkdownProse';
 import { NaraLink } from './NaraLink';
+import { SHELL_FOCUS_FALLBACK_SELECTOR, useModalFocusScope } from './useModalFocusScope';
 
 export interface AnnouncementModalProps {
   announcement: NaraAnnouncement | null;
   onClose: () => void;
 }
 
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 export function AnnouncementModal({ announcement, onClose }: AnnouncementModalProps) {
   const { locale, t, tp } = useI18n();
   const [imageBroken, setImageBroken] = useState(false);
   const modalRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const prevFocusRef = useRef<HTMLElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
 
   useEffect(() => {
     setImageBroken(false);
@@ -35,62 +29,11 @@ export function AnnouncementModal({ announcement, onClose }: AnnouncementModalPr
 
   const announcementSlug = announcement?.slug ?? null;
 
-  useEffect(() => {
-    if (!announcementSlug) return;
-    prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeBtnRef.current?.focus();
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isImeComposing(e)) {
-        e.preventDefault();
-        e.stopPropagation();
-        onCloseRef.current();
-        return;
-      }
-      if (e.key === 'Tab' && modalRef.current) {
-        const focusables = [...modalRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
-          (el) => el.offsetParent !== null || el === document.activeElement,
-        );
-        if (focusables.length === 0) {
-          e.preventDefault();
-          return;
-        }
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        if (e.shiftKey) {
-          if (!active || !modalRef.current.contains(active) || active === first) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else if (!active || !modalRef.current.contains(active) || active === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      const prev = prevFocusRef.current;
-      const isPrevVisible =
-        Boolean(prev && prev.isConnected) &&
-        prev!.closest('[aria-hidden="true"], [inert]') === null &&
-        prev!.offsetParent !== null;
-      if (isPrevVisible) {
-        prev!.focus();
-      } else {
-        const fallback = [
-          ...document.querySelectorAll<HTMLElement>(
-            '.nara-sidebar-toggle-btn, .nara-sidebar button, .nara-rail button',
-          ),
-        ].find(
-          (el) => el.closest('[aria-hidden="true"], [inert]') === null && el.offsetParent !== null,
-        );
-        fallback?.focus();
-      }
-    };
-  }, [announcementSlug]);
+  useModalFocusScope(modalRef, onClose, closeBtnRef, {
+    enabled: announcementSlug !== null,
+    resetKey: announcementSlug,
+    restoreFallbackSelector: SHELL_FOCUS_FALLBACK_SELECTOR,
+  });
 
   if (!announcement) return null;
 

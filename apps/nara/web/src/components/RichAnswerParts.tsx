@@ -3,7 +3,7 @@
  * (Mermaid) load their library on first use, device video and audio fetch their bytes on a
  * click, and `expand` opens a part over the window.
  */
-import { Loader2, Maximize2, Play, X } from 'lucide-react';
+import { Maximize2, Play, X } from 'lucide-react';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api';
@@ -12,6 +12,7 @@ import { useI18n } from '../i18n';
 import { loadKatex } from '../katexLoader';
 import { useMermaidSvg } from '../mermaidDiagram';
 import { DesktopFileDownloadButton, DesktopVideoPreview, isManagedVideoUrl } from './DesktopMediaViews';
+import { Spinner } from './Spinner';
 import { useModalFocusScope } from './useModalFocusScope';
 
 /** Source stays readable while the library loads, while a formula or diagram is still being
@@ -19,11 +20,7 @@ import { useModalFocusScope } from './useModalFocusScope';
 function PartSource({ text, busy }: { text: string; busy: boolean }) {
   return (
     <pre className="rich-answer-part-source" aria-busy={busy || undefined}>
-      {busy && (
-        <span className="nara-spin rich-answer-part-busy" aria-hidden="true">
-          <Loader2 size={12} />
-        </span>
-      )}
+      {busy && <Spinner size={12} className="rich-answer-part-busy" />}
       <code>{text}</code>
     </pre>
   );
@@ -154,7 +151,7 @@ function RichClickToPlayMedia({
   return (
     <button type="button" className="rich-answer-btn is-quiet rich-answer-device-media" disabled={busy || !executorOnline} aria-busy={busy || undefined} onClick={play} title={fileName}>
       {busy
-        ? <span className="nara-spin" aria-hidden="true"><Loader2 size={14} /></span>
+        ? <Spinner size={14} />
         : <Play size={14} aria-hidden="true" />}
       <span>{label}</span>
     </button>

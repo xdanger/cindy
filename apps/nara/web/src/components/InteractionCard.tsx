@@ -22,7 +22,6 @@ import {
   Folder,
   FolderLock,
   HelpCircle,
-  Loader2,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -33,6 +32,7 @@ import {
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
+import { Spinner } from './Spinner';
 import {
   answerKey,
   buildAskUserQuestionDecision,
@@ -599,7 +599,7 @@ function PermissionInteractionCard({
                 disabled={submitting}
                 onClick={handleAllow}
               >
-                {submitting && <Loader2 size={13} className="nara-spin" aria-hidden="true" />}
+                {submitting && <Spinner size={13} />}
                 <span>
                   {armedHighRisk
                     ? t('thread.interaction.allowConfirm')
@@ -1359,7 +1359,7 @@ function AskUserInteractionCard({
             disabled={primaryDisabled}
             onClick={handlePrimaryAction}
           >
-            {submitting && <Loader2 size={13} className="nara-spin" aria-hidden="true" />}
+            {submitting && <Spinner size={13} />}
             <span>
               {isFinalStep
                 ? t('thread.interaction.submitAnswer')
@@ -1644,7 +1644,7 @@ function PlanReviewInteractionCard({
               disabled={submitting || !feedback.trim()}
               onClick={() => submitPlanDecision(buildPlanReviewDecision(false, plan, feedback))}
             >
-              {submitting && <Loader2 size={13} className="nara-spin" aria-hidden="true" />}
+              {submitting && <Spinner size={13} />}
               <span>{t('thread.interaction.sendFeedback')}</span>
             </button>
           </>
@@ -1675,7 +1675,7 @@ function PlanReviewInteractionCard({
                 disabled={submitting}
                 onClick={() => submitPlanDecision(buildPlanReviewDecision(true, plan))}
               >
-                {submitting && <Loader2 size={13} className="nara-spin" aria-hidden="true" />}
+                {submitting && <Spinner size={13} />}
                 <span>{t('thread.interaction.approvePlan')}</span>
               </button>
             </div>
@@ -1784,7 +1784,7 @@ function GhostGrantInteractionCard({
               })
             }
           >
-            {submitting && <Loader2 size={13} className="nara-spin" aria-hidden="true" />}
+            {submitting && <Spinner size={13} />}
             <span>{t('thread.interaction.allow')}</span>
           </button>
         </>
@@ -1921,7 +1921,7 @@ function PluginSetupInteractionCard({
             disabled={submitting}
             onClick={() => void onSubmit(cancelDecision)}
           >
-            {submitting && <Loader2 size={13} className="nara-spin" aria-hidden="true" />}
+            {submitting && <Spinner size={13} />}
             <span>{t('thread.interaction.cancelRequest')}</span>
           </button>
         ) : undefined
@@ -1942,7 +1942,7 @@ function PluginSetupInteractionCard({
                   {done ? (
                     <Check size={12} />
                   ) : running ? (
-                    <Loader2 size={12} className="nara-spin" />
+                    <Spinner size={12} />
                   ) : failed ? (
                     <AlertCircle size={12} />
                   ) : (

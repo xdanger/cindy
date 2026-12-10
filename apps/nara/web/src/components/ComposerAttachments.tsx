@@ -12,10 +12,11 @@ import {
   Download,
   ExternalLink,
   Image as ImageIcon,
-  Loader2,
   RotateCw,
   X,
 } from 'lucide-react';
+import { Spinner } from './Spinner';
+import { useModalFocusScope } from './useModalFocusScope';
 import { api } from '../api';
 import { threadDraftSync } from '../draftSync';
 import { makeDraftBlobId } from '../newThreadDraftStore';
@@ -133,15 +134,7 @@ export function extractClipboardFiles(dataTransfer: DataTransfer | null): File[]
   return files;
 }
 
-export function hasDraggedFiles(dataTransfer: DataTransfer | null): boolean {
-  if (!dataTransfer) return false;
-  if (dataTransfer.types) {
-    for (let i = 0; i < dataTransfer.types.length; i += 1) {
-      if (dataTransfer.types[i] === 'Files') return true;
-    }
-  }
-  return Boolean(dataTransfer.files && dataTransfer.files.length > 0);
-}
+export { hasDraggedFiles } from './useFileDropZone';
 
 export function useComposerAttachments({
   executorId,
@@ -1071,9 +1064,7 @@ export function ComposerAttachmentTray({
                 <img src={item.previewUrl} alt={item.name} className="nara-attach-thumb-img" />
                 {isUploading && (
                   <span className="nara-attach-thumb-overlay" aria-label={t('composer.attachUploading')}>
-                    <span className="nara-spin" aria-hidden="true">
-                      <Loader2 size={15} />
-                    </span>
+                    <Spinner size={15} />
                   </span>
                 )}
                 {isError && (
@@ -1113,9 +1104,7 @@ export function ComposerAttachmentTray({
           >
             <span className="nara-attach-chip-icon" aria-hidden="true">
               {isUploading ? (
-                <span className="nara-spin">
-                  <Loader2 size={13} />
-                </span>
+                <Spinner size={13} />
               ) : isError ? (
                 <AlertCircle size={13} />
               ) : (
@@ -1540,8 +1529,6 @@ export function ImageLightbox({
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
   const hadTargetRef = useRef(false);
   const [src, setSrc] = useState<string | null>(null);
   const [fullResSrc, setFullResSrc] = useState<{ url: string; mimeType?: string } | null>(null);
@@ -1551,6 +1538,14 @@ export function ImageLightbox({
   const downloadAbortRef = useRef<AbortController | null>(null);
   const downloadDoneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightFullResRef = useRef<Promise<{ url: string; mimeType?: string }> | null>(null);
+
+  useModalFocusScope(dialogRef, onClose, closeBtnRef, {
+    enabled: target !== null,
+    resetKey: target,
+    capture: false,
+    ignoreDefaultPrevented: true,
+    stopEscapePropagation: false,
+  });
 
   useEffect(() => {
     if (!target) {
@@ -1572,53 +1567,6 @@ export function ImageLightbox({
     }
     hadTargetRef.current = true;
     setDownloadStatus('idle');
-
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeBtnRef.current?.focus();
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onCloseRef.current();
-        return;
-      }
-      if (e.key === 'Tab') {
-        const dialog = dialogRef.current;
-        if (!dialog) {
-          e.preventDefault();
-          return;
-        }
-        const focusables = Array.from(
-          dialog.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-          ),
-        );
-        if (focusables.length === 0) {
-          e.preventDefault();
-          return;
-        }
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        const active = document.activeElement as HTMLElement | null;
-        if (!active || !dialog.contains(active)) {
-          e.preventDefault();
-          (e.shiftKey ? last : first).focus();
-        } else if (e.shiftKey && active === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && active === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      if (opener && opener.isConnected) {
-        opener.focus();
-      }
-    };
   }, [target]);
 
   useEffect(() => {
@@ -1900,9 +1848,7 @@ export function ImageLightbox({
             aria-label={downloadLabel}
           >
             {downloadStatus === 'downloading' ? (
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={15} />
-              </span>
+              <Spinner size={15} />
             ) : downloadStatus === 'done' ? (
               <Check size={15} />
             ) : downloadStatus === 'error' ? (
@@ -1926,9 +1872,7 @@ export function ImageLightbox({
       <div className="nara-lightbox-stage" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
         {loading ? (
           <div className="nara-lightbox-status">
-            <span className="nara-spin" aria-hidden="true">
-              <Loader2 size={20} />
-            </span>
+            <Spinner size={20} />
           </div>
         ) : failed || !src ? (
           <div className="nara-lightbox-status">{t('composer.imageLoadFailed')}</div>
