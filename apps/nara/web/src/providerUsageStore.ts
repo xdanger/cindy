@@ -156,17 +156,15 @@ export class ProviderUsageStore {
   }
 
   matchesRunners(runners: readonly UsageRunner[]): boolean {
-    return (
-      runners.length === this.runners.length &&
-      runners.every((runner, index) => {
-        const previous = this.runners[index]!;
-        return previous.deviceId === runner.deviceId && previous.name === runner.name && previous.online === runner.online;
-      })
-    );
+    return sameUsageRunners(this.runners, runners);
+  }
+
+  projectSnapshot(runners: readonly UsageRunner[]): ProviderUsageSnapshot {
+    return this.buildSnapshot(runners);
   }
 
   setRunners(runners: readonly UsageRunner[]): void {
-    if (this.matchesRunners(runners)) return;
+    if (sameUsageRunners(this.runners, runners)) return;
     const next = runners.map((r) => ({ deviceId: r.deviceId, name: r.name, online: r.online }));
     const wasOnline = new Set(this.runners.filter((r) => r.online).map((r) => r.deviceId));
     this.runners = next;
@@ -442,7 +440,7 @@ export class ProviderUsageStore {
     }
   }
 
-  private publish(): void {
+  private buildSnapshot(runners: readonly UsageRunner[]): ProviderUsageSnapshot {
     const now = this.deps.now();
     const accounts: UsageAccount[] = [];
     const unreadableDeviceIds: string[] = [];
@@ -450,7 +448,7 @@ export class ProviderUsageStore {
     const currentReadAtByDevice: Record<string, number> = {};
     let loading = false;
     let hasOnlineRunner = false;
-    for (const runner of this.runners) {
+    for (const runner of runners) {
       const state = this.devices.get(runner.deviceId);
       if (runner.online) {
         hasOnlineRunner = true;
@@ -465,29 +463,42 @@ export class ProviderUsageStore {
       const device = { id: runner.deviceId, name: runner.name };
       for (const account of state.read.accounts) {
         const named = { ...account, devices: [device] };
-        // A card carried over a failed read already knows when it was really read; cards of a
-        // runner that is offline, or whose latest read failed outright, date from its last answer.
         const current = runner.online && !state.failed;
         const seenAtMs = account.lastSeenAtMs ?? (current ? null : state.read.readAtMs);
         accounts.push(seenAtMs === null ? named : retainedUsageAccount(named, seenAtMs, now));
       }
     }
     const overviewSource =
-      this.overview?.scope === 'local'
-        ? this.runners.find((runner) => runner.deviceId === this.overviewSourceId)
+      this.overviewSourceId !== null
+        ? runners.find((runner) => runner.deviceId === this.overviewSourceId)
         : undefined;
-    this.snapshot = {
+    const overview = overviewSource ? this.overview : null;
+    return {
       accounts: mergeUsageAccounts(accounts),
-      overview: this.overview,
-      overviewDeviceName: overviewSource?.name ?? null,
+      overview,
+      overviewDeviceName: overview?.scope === 'local' ? (overviewSource?.name ?? null) : null,
       loading,
       hasOnlineRunner,
       unreadableDeviceIds,
       currentByDevice,
       currentReadAtByDevice,
     };
+  }
+
+  private publish(): void {
+    this.snapshot = this.buildSnapshot(this.runners);
     for (const listener of [...this.listeners]) listener();
   }
+}
+
+export function sameUsageRunners(left: readonly UsageRunner[], right: readonly UsageRunner[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((runner, index) => {
+      const other = right[index]!;
+      return other.deviceId === runner.deviceId && other.name === runner.name && other.online === runner.online;
+    })
+  );
 }
 
 /**

@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderUsageDeviceRead } from './net/providerUsageRead';
-import type { UsageAccount } from './providerUsage';
+import type { UsageAccount, UsageOverview } from './providerUsage';
 import { useProviderUsageOf, type ProviderUsageConnector } from './providerUsageScope';
 import { EMPTY_USAGE_SNAPSHOT, ProviderUsageStore, type ProviderUsageSnapshot, type UsageRunner } from './providerUsageStore';
 
@@ -147,10 +147,12 @@ describe('useProviderUsageOf', () => {
     expect(observed[0]).toEqual({
       scope: 'us:alice:',
       connectCallsDuringRender: 2,
-      identities: [],
+      identities: ['alice@example.com'],
       loading: false,
       hasOnlineRunner: false,
     });
+    expect(latestSnapshot.currentReadAtByDevice).toEqual({});
+    expect(latestSnapshot.accounts[0]?.lastSeenAtMs).toBe(1_000);
 
     activeIdentity = 'bob@example.com';
     observed.length = 0;
@@ -207,5 +209,217 @@ describe('useProviderUsageOf', () => {
       root.render(<Probe accountScope="us:signed-out:" enabled={false} />);
     });
     expect(latestSnapshot).toBe(EMPTY_USAGE_SNAPSHOT);
+  });
+
+  it('projects runner transitions immediately while mounted without clearing unaffected rows or history', async () => {
+    const secondRunnerOnline: readonly UsageRunner[] = [
+      { deviceId: 'studio', name: 'Studio', online: true },
+      { deviceId: 'laptop', name: 'Laptop', online: true },
+    ];
+    const studioOfflineLaptopOnline: readonly UsageRunner[] = [
+      { deviceId: 'studio', name: 'Studio', online: false },
+      { deviceId: 'laptop', name: 'Laptop', online: true },
+    ];
+    const laptopOverview: UsageOverview = {
+      generatedAtMs: 1_000,
+      moneySymbol: '$',
+      scope: 'local',
+      balance: null,
+      days: [],
+      models: [],
+    };
+    const createdStore = new ProviderUsageStore({
+      readDevice: async (deviceId): Promise<ProviderUsageDeviceRead> => ({
+        deviceId,
+        accounts: [makeAccount(`${deviceId}@example.com`)],
+        failedProviderIds: [],
+        readAtMs: 1_000,
+      }),
+      readOverview: async (deviceId) => (deviceId === 'laptop' ? laptopOverview : null),
+      now: () => 1_000,
+    });
+    activeStore = createdStore;
+    const connect: ProviderUsageConnector = () => createdStore;
+
+    const observed: Array<{
+      currentDevices: string[];
+      identities: Array<string | null>;
+      studioLastSeenAtMs: number | null | undefined;
+      overview: UsageOverview | null;
+      overviewDeviceName: string | null;
+      loading: boolean;
+      hasOnlineRunner: boolean;
+    }> = [];
+    let latestSnapshot: ProviderUsageSnapshot = EMPTY_USAGE_SNAPSHOT;
+
+    function Probe({ runners }: { runners: readonly UsageRunner[] }) {
+      const snapshot = useProviderUsageOf(connect, runners, 'us:alice:');
+      latestSnapshot = snapshot;
+      observed.push({
+        currentDevices: Object.keys(snapshot.currentReadAtByDevice).sort(),
+        identities: snapshot.accounts.map((account) => account.identity).sort(),
+        studioLastSeenAtMs: snapshot.accounts.find((account) => account.identity === 'studio@example.com')?.lastSeenAtMs,
+        overview: snapshot.overview,
+        overviewDeviceName: snapshot.overviewDeviceName,
+        loading: snapshot.loading,
+        hasOnlineRunner: snapshot.hasOnlineRunner,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Probe runners={secondRunnerOnline} />);
+    });
+    expect(Object.keys(latestSnapshot.currentReadAtByDevice).sort()).toEqual(['laptop', 'studio']);
+    expect(latestSnapshot.overview).toBe(laptopOverview);
+
+    const renamedAndReordered: readonly UsageRunner[] = [
+      { deviceId: 'laptop', name: 'Work Laptop', online: true },
+      { deviceId: 'studio', name: 'Main Studio', online: true },
+    ];
+    observed.length = 0;
+    await act(async () => {
+      root.render(<Probe runners={renamedAndReordered} />);
+    });
+    expect(observed[0]).toEqual({
+      currentDevices: ['laptop', 'studio'],
+      identities: ['laptop@example.com', 'studio@example.com'],
+      studioLastSeenAtMs: undefined,
+      overview: laptopOverview,
+      overviewDeviceName: 'Work Laptop',
+      loading: false,
+      hasOnlineRunner: true,
+    });
+
+    observed.length = 0;
+    await act(async () => {
+      root.render(<Probe runners={studioOfflineLaptopOnline} />);
+    });
+    expect(observed[0]).toEqual({
+      currentDevices: ['laptop'],
+      identities: ['laptop@example.com', 'studio@example.com'],
+      studioLastSeenAtMs: 1_000,
+      overview: laptopOverview,
+      overviewDeviceName: 'Laptop',
+      loading: false,
+      hasOnlineRunner: true,
+    });
+    for (const entry of observed) {
+      expect(entry.currentDevices).not.toContain('studio');
+    }
+
+    observed.length = 0;
+    await act(async () => {
+      root.render(<Probe runners={OFFLINE_RUNNERS} />);
+    });
+    expect(observed[0]).toEqual({
+      currentDevices: [],
+      identities: ['studio@example.com'],
+      studioLastSeenAtMs: 1_000,
+      overview: null,
+      overviewDeviceName: null,
+      loading: false,
+      hasOnlineRunner: false,
+    });
+    for (const entry of observed) {
+      expect(entry.currentDevices).toEqual([]);
+      expect(entry.identities).not.toContain('laptop@example.com');
+    }
+
+    observed.length = 0;
+    await act(async () => {
+      root.render(<Probe runners={[]} />);
+    });
+    expect(observed[0]).toEqual({
+      currentDevices: [],
+      identities: [],
+      studioLastSeenAtMs: undefined,
+      overview: null,
+      overviewDeviceName: null,
+      loading: false,
+      hasOnlineRunner: false,
+    });
+    expect(latestSnapshot.accounts).toEqual([]);
+  });
+
+  it('shows loading while keeping retained history when reopening with a newly online runner', async () => {
+    const retainedOverview: UsageOverview = {
+      generatedAtMs: 1_000,
+      moneySymbol: '$',
+      scope: 'all',
+      balance: null,
+      days: [],
+      models: [],
+    };
+    const createdStore = new ProviderUsageStore({
+      readDevice: async (deviceId): Promise<ProviderUsageDeviceRead> => ({
+        deviceId,
+        accounts: deviceId === 'laptop' ? [makeAccount('laptop@example.com')] : [],
+        failedProviderIds: [],
+        readAtMs: 1_000,
+      }),
+      readOverview: async () => retainedOverview,
+      now: () => 1_000,
+    });
+    activeStore = createdStore;
+
+    let retained: ProviderUsageStore | null = null;
+    const connect: ProviderUsageConnector = Object.assign(
+      () => {
+        retained = createdStore;
+        return createdStore;
+      },
+      { peek: () => retained },
+    );
+
+    const observed: Array<{
+      identities: Array<string | null>;
+      overview: UsageOverview | null;
+      loading: boolean;
+      hasOnlineRunner: boolean;
+    }> = [];
+    let latestSnapshot: ProviderUsageSnapshot = EMPTY_USAGE_SNAPSHOT;
+
+    function Probe({ runners }: { runners: readonly UsageRunner[] }) {
+      const snapshot = useProviderUsageOf(connect, runners, 'us:alice:');
+      latestSnapshot = snapshot;
+      observed.push({
+        identities: snapshot.accounts.map((account) => account.identity),
+        overview: snapshot.overview,
+        loading: snapshot.loading,
+        hasOnlineRunner: snapshot.hasOnlineRunner,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Probe runners={ONLINE_RUNNERS} />);
+    });
+    expect(latestSnapshot.accounts).toEqual([]);
+    expect(latestSnapshot.overview).toBe(retainedOverview);
+    expect(latestSnapshot.loading).toBe(false);
+    expect(latestSnapshot.hasOnlineRunner).toBe(true);
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    observed.length = 0;
+
+    await act(async () => {
+      root.render(
+        <Probe
+          runners={[
+            { deviceId: 'studio', name: 'Studio', online: true },
+            { deviceId: 'laptop', name: 'Laptop', online: true },
+          ]}
+        />,
+      );
+    });
+    expect(observed[0]).toEqual({
+      identities: [],
+      overview: retainedOverview,
+      loading: true,
+      hasOnlineRunner: true,
+    });
+    expect(latestSnapshot.accounts.map((account) => account.identity)).toEqual(['laptop@example.com']);
   });
 });
