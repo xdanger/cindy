@@ -1,3 +1,4 @@
+import { parseRetryAfterMs } from './browserUtils';
 import { diagnosticsReporter } from './diagnosticsReporter';
 import {
   buildThreadDraftWirePayload,
@@ -43,6 +44,7 @@ const DEFAULT_ACK_TIMEOUT_MS = 6_000;
 const DEFAULT_WS_TICKET_TIMEOUT_MS = 12_000;
 const DEFAULT_WS_AUTH_TIMEOUT_MS = 25_000;
 const DEFAULT_WS_CONNECT_TIMEOUT_MS = 15_000;
+const MAX_TRUNCATED_HYDRATE_RETRY_AFTER_MS = 5 * 60_000;
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 const WS_OPEN = 1;
@@ -125,6 +127,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   private readonly pendingTruncatedThreadIds = new Set<string>();
   private truncatedHydrateTimer: ReturnType<typeof setTimeout> | null = null;
   private truncatedHydrateAttempts = 0;
+  private truncatedHydrateGen = 0;
 
   private unsubThreadOutbound: (() => void) | null = null;
   private boundOnlineHandler: (() => void) | null = null;
@@ -608,6 +611,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   }
 
   private clearTruncatedHydration(): void {
+    this.truncatedHydrateGen += 1;
     this.pendingTruncatedThreadIds.clear();
     this.truncatedHydrateAttempts = 0;
     if (this.truncatedHydrateTimer) {
@@ -959,27 +963,43 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
   private scheduleTruncatedSnapshotHydration(
     session: NormalizedDraftCloudSession,
     gen: number,
+    hydrateGen: number,
     retryAfterHeader?: string | null,
   ): void {
-    if (this.sessionGen !== gen || !this.wsOpen || this.pendingTruncatedThreadIds.size === 0) return;
+    if (
+      this.sessionGen !== gen ||
+      this.truncatedHydrateGen !== hydrateGen ||
+      !this.wsOpen ||
+      this.pendingTruncatedThreadIds.size === 0
+    ) {
+      return;
+    }
     if (this.truncatedHydrateTimer) return;
-    const parsedRetryAfter = retryAfterHeader ? Number(retryAfterHeader.trim()) : NaN;
-    const delayMs =
-      Number.isFinite(parsedRetryAfter) && parsedRetryAfter > 0
-        ? Math.min(RECONNECT_MAX_MS, Math.ceil(parsedRetryAfter * 1000))
-        : computeBackoffDelayMs(this.truncatedHydrateAttempts);
+    const retryAfterMs = parseRetryAfterMs(retryAfterHeader ?? null, {
+      maxMs: MAX_TRUNCATED_HYDRATE_RETRY_AFTER_MS,
+      roundUpSeconds: true,
+      ignorePastDate: true,
+    });
+    const delayMs = retryAfterMs ?? computeBackoffDelayMs(this.truncatedHydrateAttempts);
     this.truncatedHydrateAttempts += 1;
     this.truncatedHydrateTimer = setTimeout(() => {
       this.truncatedHydrateTimer = null;
-      void this.hydrateTruncatedSnapshotViaHttp(session, gen);
+      void this.hydrateTruncatedSnapshotViaHttp(session, gen, hydrateGen);
     }, delayMs);
   }
 
   private async hydrateTruncatedSnapshotViaHttp(
     session: NormalizedDraftCloudSession,
     gen: number,
+    hydrateGen: number,
   ): Promise<void> {
-    if (!this.authProvider || this.sessionGen !== gen || this.pendingTruncatedThreadIds.size === 0) {
+    if (
+      !this.authProvider ||
+      this.sessionGen !== gen ||
+      this.truncatedHydrateGen !== hydrateGen ||
+      !this.wsOpen ||
+      this.pendingTruncatedThreadIds.size === 0
+    ) {
       return;
     }
     if (this.truncatedHydrateTimer) {
@@ -987,9 +1007,9 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
       this.truncatedHydrateTimer = null;
     }
     const auth = await this.authProvider({ forceRefresh: false }).catch(() => null);
-    if (this.sessionGen !== gen) return;
+    if (this.sessionGen !== gen || this.truncatedHydrateGen !== hydrateGen || !this.wsOpen) return;
     if (!auth || !auth.token || !matchesDraftAuthScope(auth.accountScope, session.scope)) {
-      this.scheduleTruncatedSnapshotHydration(session, gen);
+      this.scheduleTruncatedSnapshotHydration(session, gen, hydrateGen);
       return;
     }
     try {
@@ -1001,20 +1021,21 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
           credentials: 'same-origin',
         },
       );
-      if (this.sessionGen !== gen) return;
+      if (this.sessionGen !== gen || this.truncatedHydrateGen !== hydrateGen || !this.wsOpen) return;
       if (!res.ok) {
         this.scheduleTruncatedSnapshotHydration(
           session,
           gen,
+          hydrateGen,
           res.headers?.get?.('retry-after') ?? null,
         );
         return;
       }
       const body = (await res.json().catch(() => null)) as { threads?: unknown } | null;
-      if (this.sessionGen !== gen || !this.wsOpen) return;
+      if (this.sessionGen !== gen || this.truncatedHydrateGen !== hydrateGen || !this.wsOpen) return;
       const remoteThreads = body ? asRecord(body.threads) : null;
       if (!remoteThreads) {
-        this.scheduleTruncatedSnapshotHydration(session, gen);
+        this.scheduleTruncatedSnapshotHydration(session, gen, hydrateGen);
         return;
       }
       this.truncatedHydrateAttempts = 0;
@@ -1042,7 +1063,7 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
         }
       }
     } catch {
-      this.scheduleTruncatedSnapshotHydration(session, gen);
+      this.scheduleTruncatedSnapshotHydration(session, gen, hydrateGen);
     }
   }
 
@@ -1063,8 +1084,10 @@ export class DraftCloudSocket implements NewThreadDraftLiveTransport {
       }
     }
     if (this.pendingTruncatedThreadIds.size > 0) {
+      this.truncatedHydrateGen += 1;
+      const hydrateGen = this.truncatedHydrateGen;
       this.truncatedHydrateAttempts = 0;
-      void this.hydrateTruncatedSnapshotViaHttp(session, gen);
+      void this.hydrateTruncatedSnapshotViaHttp(session, gen, hydrateGen);
     }
   }
 
