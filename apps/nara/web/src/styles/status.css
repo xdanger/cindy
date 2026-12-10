@@ -1,0 +1,401 @@
+/* ─── Unified Status Page Tabs & Diagnostics ──────────────────────────────── */
+.nara-dot.err {
+  background: var(--nara-red);
+}
+
+.nara-diag-panel {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--nara-border);
+  border-radius: 12px;
+  background: var(--nara-elevated);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nara-sync-progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--nara-blue) 18%, transparent);
+  overflow: hidden;
+}
+
+.nara-sync-progress::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, var(--nara-blue), transparent);
+  animation: nara-sync-sweep 1.2s ease-in-out infinite;
+}
+
+@keyframes nara-sync-sweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+.nara-dot.pulsing {
+  animation: nara-dot-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes nara-dot-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+/* Visual 3-bar signal / latency meter */
+.nara-signal-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+  vertical-align: middle;
+}
+
+.nara-signal-bar {
+  width: 2.5px;
+  border-radius: 1px;
+  background: var(--nara-border-strong);
+}
+
+.nara-signal-bar.b1 {
+  height: 4px;
+}
+
+.nara-signal-bar.b2 {
+  height: 7px;
+}
+
+.nara-signal-bar.b3 {
+  height: 11px;
+}
+
+.nara-signal-bars.good .nara-signal-bar.on {
+  background: var(--nara-green);
+}
+
+.nara-signal-bars.fair .nara-signal-bar.on {
+  background: var(--nara-amber);
+}
+
+.nara-signal-bars.poor .nara-signal-bar.on {
+  background: var(--nara-red);
+}
+
+/* Sync health & latency sparkline */
+.nara-sync-sparkline {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 28px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--nara-code-bg);
+  border: 1px solid var(--nara-border);
+}
+
+.nara-spark-bar {
+  flex: 1;
+  max-width: 10px;
+  min-height: 4px;
+  border-radius: 2px 2px 1px 1px;
+  transition: opacity 0.12s ease;
+}
+
+.nara-spark-bar:hover {
+  opacity: 0.78;
+}
+
+.nara-spark-bar.ok {
+  background: color-mix(in srgb, var(--nara-green) 78%, transparent);
+}
+
+.nara-spark-bar.busy {
+  background: var(--nara-amber);
+  animation: nara-dot-pulse 1.2s ease-in-out infinite;
+}
+
+.nara-spark-bar.warn {
+  background: var(--nara-amber);
+}
+
+.nara-spark-bar.err {
+  background: var(--nara-red);
+}
+
+.nara-spark-bar.muted {
+  background: var(--nara-border-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-sync-progress::after {
+    width: 100%;
+    transform: none;
+    animation: none;
+    opacity: 0.45;
+  }
+  .nara-dot.pulsing,
+  .nara-spark-bar.busy {
+    animation: none;
+  }
+}
+
+.nara-diag-panel.compact {
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+.nara-diag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nara-diag-status-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.nara-diag-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--nara-fg);
+}
+
+.nara-diag-pill {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--nara-subtle);
+  border: 1px solid var(--nara-border);
+  color: var(--nara-fg-secondary);
+}
+
+.nara-diag-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nara-diag-filter-input {
+  margin-left: auto;
+  height: 24px;
+  width: 150px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-surface);
+  color: var(--nara-fg);
+  font-size: 0.71875rem;
+  outline: none;
+}
+
+.nara-diag-filter-input:focus {
+  border-color: var(--nara-border-strong);
+}
+
+.nara-diag-level-group {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 2px;
+}
+
+.nara-diag-level-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 0.6875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-diag-level-btn:hover {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-diag-level-btn.active {
+  background: var(--nara-selected);
+  color: var(--nara-fg);
+  font-weight: 500;
+}
+
+.nara-diag-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--nara-code-bg);
+  border: 1px solid var(--nara-border);
+}
+
+.nara-diag-stat {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.nara-diag-stat-k {
+  font-size: 0.6875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-diag-stat-v {
+  font-family: var(--font-mono);
+  font-size: 0.71875rem;
+  font-weight: 600;
+  color: var(--nara-fg);
+}
+
+.nara-diag-stat-v.err {
+  color: var(--nara-red);
+}
+
+.nara-diag-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--nara-red) 35%, transparent);
+  background: color-mix(in srgb, var(--nara-red) 7%, transparent);
+  color: var(--nara-red);
+  font-size: 0.75rem;
+}
+
+.nara-diag-errors-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.nara-diag-error-line {
+  font-family: var(--font-mono);
+  font-size: 0.71875rem;
+  word-break: break-word;
+}
+
+.nara-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 0.71875rem;
+}
+
+.nara-diag-panel.compact .nara-diag-list {
+  max-height: 200px;
+}
+
+.nara-diag-empty {
+  padding: 12px 4px;
+  color: var(--nara-fg-muted);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+}
+
+.nara-diag-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--nara-code-bg);
+}
+
+.nara-diag-time {
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+.nara-diag-badge {
+  font-size: 0.65625rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.nara-diag-badge.ok {
+  color: var(--nara-green);
+  background: color-mix(in srgb, var(--nara-green) 14%, transparent);
+}
+
+.nara-diag-badge.busy {
+  color: var(--nara-amber);
+  background: color-mix(in srgb, var(--nara-amber) 14%, transparent);
+}
+
+.nara-diag-badge.warn {
+  color: var(--nara-amber);
+  background: color-mix(in srgb, var(--nara-amber) 14%, transparent);
+}
+
+.nara-diag-badge.err {
+  color: var(--nara-red);
+  background: color-mix(in srgb, var(--nara-red) 14%, transparent);
+}
+
+.nara-diag-badge.muted {
+  color: var(--nara-fg-muted);
+  background: var(--nara-hover);
+}
+
+.nara-diag-target {
+  color: var(--nara-fg-secondary);
+  flex-shrink: 0;
+}
+
+.nara-diag-reason {
+  flex: 1;
+  min-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nara-fg);
+}
+
+.nara-diag-meta {
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+.nara-diag-row-err {
+  width: 100%;
+  color: var(--nara-red);
+  font-size: 0.6875rem;
+  padding-top: 2px;
+  word-break: break-word;
+}
+
+.nara-diag-row-warn {
+  width: 100%;
+  color: var(--nara-amber);
+  font-size: 0.6875rem;
+  padding-top: 2px;
+  word-break: break-word;
+}

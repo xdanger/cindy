@@ -1,0 +1,445 @@
+:root {
+  /* Amp-exact shell & surface hierarchy (default: Theme 3 — Remarkable Dusk) */
+  --nara-background: #fbfafe;
+  --nara-shell: #f3f1f8;
+  --nara-surface: #fbfafe;
+  --nara-elevated: #fbfafe;
+  --nara-input-bg: #fdfcfe;
+  --nara-card: rgba(34, 30, 50, 0.024);
+  --nara-subtle: #ece9f1;
+  --nara-border: rgba(96, 81, 136, 0.13);
+  --nara-border-strong: rgba(52, 40, 96, 0.18);
+  --nara-selected: rgba(72, 46, 129, 0.09);
+  --nara-hover: rgba(72, 46, 129, 0.05);
+
+  --nara-fg: #171428;
+  --nara-fg-secondary: #403a51;
+  --nara-fg-muted: #5a546a;
+  --nara-fg-placeholder: rgba(90, 84, 106, 0.68);
+
+  --nara-cta-bg: #171428;
+  --nara-cta-fg: #fbfafe;
+  --nara-cta-hover: #30294e;
+
+  --nara-secondary-bg: #ded7ee;
+  --nara-secondary-fg: #30294e;
+
+  --nara-user-bubble-bg: #ede9f7;
+  --nara-user-bubble-fg: #241a3d;
+  --nara-user-bubble-border: transparent;
+  --nara-user-bubble-glow-1: 98 70 180;
+  --nara-user-bubble-glow-2: 80 70 160;
+  --nara-user-bubble-glow-3: 160 70 150;
+  --nara-user-bubble-glow-peak: 0.108;
+  --nara-user-bubble-glow-strength: 0.3;
+  --nara-user-bubble-link-tint: 72%;
+  --nara-user-bubble-grain: none;
+  --nara-user-bubble-pos-2: 150% 35%;
+  --nara-user-bubble-pos-3: 150% 90%;
+
+  /* Syntax colours come from the palette, so every theme and both modes colour code their own way. */
+  --nara-syn-foreground: var(--nara-fg);
+  --nara-syn-token-comment: var(--nara-fg-muted);
+  --nara-syn-token-keyword: var(--nara-red, #c44f4a);
+  --nara-syn-token-string: var(--nara-green, #2f8052);
+  --nara-syn-token-string-expression: var(--nara-green, #2f8052);
+  --nara-syn-token-constant: var(--nara-blue, #286bbd);
+  --nara-syn-token-function: var(--nara-amber, #a07013);
+  --nara-syn-token-parameter: var(--nara-fg);
+  --nara-syn-token-punctuation: var(--nara-fg-secondary);
+  --nara-syn-token-link: var(--nara-blue, #286bbd);
+
+  --nara-news-eyebrow: color-mix(in srgb, var(--nara-fg) 35%, #a96522e6);
+  --nara-news-accent: #d4882f;
+
+  --nara-code-bg: rgba(23, 20, 40, 0.05);
+  --nara-code-header: rgba(23, 20, 40, 0.03);
+  --nara-code-border: rgba(23, 20, 40, 0.1);
+  --nara-inline-code-bg: rgba(23, 20, 40, 0.06);
+
+  --nara-composer-outline: rgba(0, 0, 0, 0.15);
+  --nara-composer-outline-focus: rgba(0, 0, 0, 0.24);
+  --nara-composer-shadow: 1;
+
+  --nara-panel-ring: rgba(0, 0, 0, 0.06);
+  --nara-panel-shadow:
+    0 0 0 1px var(--nara-panel-ring),
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 4px 12px -4px rgba(0, 0, 0, 0.08);
+
+  --nara-overlay-nav-bg: color-mix(in srgb, var(--nara-surface) 97%, var(--nara-fg) 3%);
+  --nara-overlay-content-bg: var(--nara-surface);
+
+  --nara-blue: #286bbd;
+  --nara-green: #059669;
+  --nara-amber: #a07013;
+  --nara-red: #dc2626;
+
+  --nara-avatar-ring-width: 2.5px;
+  --nara-avatar-ring-gap: 1.5px;
+  --nara-avatar-sheen-opacity: 0.22;
+  --nara-avatar-connected-deep: #045f44;
+  --nara-avatar-connected-core: var(--nara-green);
+  --nara-avatar-connected-mid: #06939a;
+  --nara-avatar-connected-highlight: #0386bb;
+  --nara-avatar-connecting-deep: #884412;
+  --nara-avatar-connecting-core: var(--nara-amber);
+  --nara-avatar-connecting-mid: #ba730d;
+  --nara-avatar-connecting-highlight: #c8750a;
+
+  --nara-tag-red: #ed615f;
+  --nara-tag-orange: #eea34e;
+  --nara-tag-yellow: #e5c744;
+  --nara-tag-green: #70b568;
+  --nara-tag-blue: #609bd4;
+  --nara-tag-purple: #ab7bc6;
+  --nara-tag-gray: #969696;
+  --nara-tag-pink: #df83b0;
+  --nara-tag-coral: #de8970;
+  --nara-tag-teal: #53a89d;
+  --nara-tag-indigo: #7c83cf;
+  --nara-tag-white: #ffffff;
+  --nara-tag-white-check: #525252;
+
+  /* Tagged thread titles. Lightness and chroma follow Amp's thread colors:
+   * one pair for resting rows, a stronger pair for the selected row. White
+   * cannot read on a light sidebar, so there it keeps the default title color
+   * and its dot alone marks the tag. */
+  --nara-tag-text-l: 48%;
+  --nara-tag-text-c: 0.18;
+  --nara-tag-text-strong-l: 46%;
+  --nara-tag-text-strong-c: 0.18;
+  --nara-tag-text-cap-off: 0;
+  --nara-tag-text-white: var(--nara-fg);
+  --nara-tag-text-white-strong: var(--nara-fg);
+
+  --nara-shimmer-base: #5a546a;
+  --nara-shimmer-mid: #171428;
+
+  --nara-shadow-modal: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
+  --nara-shadow-popover: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+  --nara-scrim: rgba(248, 250, 252, 0.78);
+  --nara-new-thread-scrim: rgba(0, 0, 0, 0.25);
+
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+
+  --rail-width: 52px;
+  --sidebar-width: 268px;
+  --thread-max-width: 760px;
+
+  --nara-safe-top: 0px;
+  --nara-safe-right: 0px;
+  --nara-safe-bottom: 0px;
+  --nara-safe-left: 0px;
+
+  --nara-z-base: 0;
+  --nara-z-raised: 1;
+  --nara-z-sticky: 2;
+  --nara-z-local-overlay: 3;
+  --nara-z-local-badge: 4;
+  --nara-z-drop-overlay: 6;
+
+  --nara-z-header: 10;
+  --nara-z-canvas-float: 15;
+  --nara-z-resizer: 20;
+  --nara-z-inline-toolbar: 40;
+  --nara-z-drawer-scrim: 45;
+  --nara-z-drawer: 50;
+  --nara-z-tooltip: 50;
+  --nara-z-account-menu: 55;
+  --nara-z-modal: 60;
+  --nara-z-panel-popover: 60;
+  --nara-z-menu: 65;
+  --nara-z-menu-submenu: 70;
+  --nara-z-composer-popover: 80;
+  --nara-z-queue-menu: 90;
+  --nara-z-slash-palette: 95;
+  --nara-z-hover-card: 110;
+  --nara-z-file-preview: 110;
+  --nara-z-lightbox: 120;
+  --nara-z-context-menu: 120;
+  --nara-z-context-submenu: 125;
+  --nara-z-task-move-waits: 140;
+  --nara-z-toast: 150;
+  --nara-z-floating-tooltip: 160;
+}
+
+@supports (padding: env(safe-area-inset-bottom)) {
+  :root {
+    --nara-safe-top: env(safe-area-inset-top);
+    --nara-safe-right: env(safe-area-inset-right);
+    --nara-safe-bottom: env(safe-area-inset-bottom);
+    --nara-safe-left: env(safe-area-inset-left);
+  }
+}
+
+html[data-nara-mobile-keyboard="open"] {
+  --nara-safe-bottom: 0px;
+}
+
+/* Locale-specific CJK font stacks so Traditional Chinese, Japanese, and Korean render native glyphs */
+:root:lang(zh-CN),
+:root:lang(zh-Hans) {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+}
+
+:root:lang(zh-TW),
+:root:lang(zh-Hant) {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "PingFang TC", "Hiragino Sans CNS", "Microsoft JhengHei", "Segoe UI", Roboto, sans-serif;
+}
+
+:root:lang(ja) {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Segoe UI", Roboto, sans-serif;
+}
+
+:root:lang(ko) {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
+}
+
+:root[data-theme="dark"] {
+  --nara-background: #0e0c17;
+  --nara-shell: #14111f;
+  --nara-surface: #1e1a2e;
+  --nara-elevated: #1e1a2e;
+  --nara-input-bg: #0e0c17;
+  --nara-card: rgba(247, 245, 253, 0.035);
+  --nara-subtle: rgba(72, 46, 129, 0.16);
+  --nara-border: rgba(165, 146, 229, 0.12);
+  --nara-border-strong: rgba(247, 245, 253, 0.16);
+  --nara-selected: rgba(135, 106, 218, 0.16);
+  --nara-hover: rgba(135, 106, 218, 0.09);
+
+  --nara-fg: #d4d2db;
+  --nara-fg-secondary: #c4c0ce;
+  --nara-fg-muted: #a9a3b9;
+  --nara-fg-placeholder: rgba(169, 163, 185, 0.65);
+
+  --nara-cta-bg: #f7f5fd;
+  --nara-cta-fg: #0e0c17;
+  --nara-cta-hover: #e1dded;
+
+  --nara-secondary-bg: #2b2544;
+  --nara-secondary-fg: #f7f5fd;
+
+  --nara-user-bubble-bg: #302745;
+  --nara-user-bubble-fg: #e7e2f3;
+  --nara-user-bubble-border: rgba(246, 255, 245, 0.072);
+  --nara-user-bubble-glow-1: 162 143 225;
+  --nara-user-bubble-glow-2: 110 95 175;
+  --nara-user-bubble-glow-3: 190 110 180;
+  --nara-user-bubble-glow-peak: 0.07;
+  --nara-user-bubble-pos-2: 75% 35%;
+  --nara-user-bubble-pos-3: 55% 90%;
+
+  --nara-code-bg: rgba(212, 210, 219, 0.05);
+  --nara-code-header: rgba(212, 210, 219, 0.03);
+  --nara-code-border: rgba(212, 210, 219, 0.1);
+  --nara-inline-code-bg: rgba(72, 46, 129, 0.16);
+
+  --nara-composer-outline: rgba(255, 255, 255, 0.1);
+  --nara-composer-outline-focus: rgba(255, 255, 255, 0.2);
+  --nara-composer-shadow: 3;
+
+  --nara-panel-ring: rgba(255, 255, 255, 0.07);
+  --nara-panel-shadow:
+    0 0 0 1px var(--nara-panel-ring),
+    0 1px 2px rgba(0, 0, 0, 0.2),
+    0 4px 12px -4px rgba(0, 0, 0, 0.35);
+
+  --nara-overlay-nav-bg: var(--nara-surface);
+  --nara-overlay-content-bg: color-mix(in srgb, var(--nara-surface) 97%, var(--nara-fg) 3%);
+
+  --nara-blue: #6ca0e0;
+  --nara-green: #34d399;
+  --nara-amber: #d6a038;
+  --nara-red: #f87171;
+
+  --nara-avatar-sheen-opacity: 0.78;
+  --nara-avatar-connected-deep: #168964;
+  --nara-avatar-connected-core: var(--nara-green);
+  --nara-avatar-connected-mid: #36c4da;
+  --nara-avatar-connected-highlight: #c8eef4;
+  --nara-avatar-connecting-deep: #cb6b1f;
+  --nara-avatar-connecting-core: var(--nara-amber);
+  --nara-avatar-connecting-mid: #eeb52b;
+  --nara-avatar-connecting-highlight: #f9eeb7;
+
+  --nara-tag-pink: #e79fc1;
+  --nara-tag-coral: #e6a08c;
+  --nara-tag-teal: #75bfb4;
+  --nara-tag-indigo: #999fdf;
+
+  --nara-tag-text-l: 70%;
+  --nara-tag-text-c: 0.1;
+  --nara-tag-text-strong-l: 84%;
+  --nara-tag-text-strong-c: 0.12;
+  --nara-tag-text-cap-off: 1;
+  --nara-tag-text-white: #f0f0f0;
+  --nara-tag-text-white-strong: #ffffff;
+
+  --nara-shimmer-base: #a9a3b9;
+  --nara-shimmer-mid: #d4d2db;
+
+  --nara-shadow-modal: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(0, 0, 0, 0.8), 0 2px 8px -2px rgba(0, 0, 0, 0.6);
+  --nara-shadow-popover: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(0, 0, 0, 0.8), 0 2px 8px -2px rgba(0, 0, 0, 0.6);
+  --nara-scrim: rgba(10, 10, 14, 0.64);
+  --nara-new-thread-scrim: var(--nara-scrim);
+
+  --nara-news-eyebrow: color-mix(in srgb, var(--nara-fg) 25%, #d8a460d9);
+  --nara-news-accent: #e3a75c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --nara-background: #0e0c17;
+    --nara-shell: #14111f;
+    --nara-surface: #1e1a2e;
+    --nara-elevated: #1e1a2e;
+    --nara-input-bg: #0e0c17;
+    --nara-card: rgba(247, 245, 253, 0.035);
+    --nara-subtle: rgba(72, 46, 129, 0.16);
+    --nara-border: rgba(165, 146, 229, 0.12);
+    --nara-border-strong: rgba(247, 245, 253, 0.16);
+    --nara-selected: rgba(135, 106, 218, 0.16);
+    --nara-hover: rgba(135, 106, 218, 0.09);
+
+    --nara-fg: #d4d2db;
+    --nara-fg-secondary: #c4c0ce;
+    --nara-fg-muted: #a9a3b9;
+    --nara-fg-placeholder: rgba(169, 163, 185, 0.65);
+
+    --nara-cta-bg: #f7f5fd;
+    --nara-cta-fg: #0e0c17;
+    --nara-cta-hover: #e1dded;
+
+    --nara-secondary-bg: #2b2544;
+    --nara-secondary-fg: #f7f5fd;
+
+    --nara-user-bubble-bg: #302745;
+    --nara-user-bubble-fg: #e7e2f3;
+    --nara-user-bubble-border: rgba(246, 255, 245, 0.072);
+    --nara-user-bubble-glow-1: 162 143 225;
+    --nara-user-bubble-glow-2: 110 95 175;
+    --nara-user-bubble-glow-3: 190 110 180;
+    --nara-user-bubble-glow-peak: 0.07;
+    --nara-user-bubble-pos-2: 75% 35%;
+    --nara-user-bubble-pos-3: 55% 90%;
+
+    --nara-code-bg: rgba(212, 210, 219, 0.05);
+    --nara-code-header: rgba(212, 210, 219, 0.03);
+    --nara-code-border: rgba(212, 210, 219, 0.1);
+    --nara-inline-code-bg: rgba(72, 46, 129, 0.16);
+
+    --nara-composer-outline: rgba(255, 255, 255, 0.1);
+    --nara-composer-outline-focus: rgba(255, 255, 255, 0.2);
+    --nara-composer-shadow: 3;
+
+    --nara-panel-ring: rgba(255, 255, 255, 0.07);
+    --nara-panel-shadow:
+      0 0 0 1px var(--nara-panel-ring),
+      0 1px 2px rgba(0, 0, 0, 0.2),
+      0 4px 12px -4px rgba(0, 0, 0, 0.35);
+
+    --nara-overlay-nav-bg: var(--nara-surface);
+    --nara-overlay-content-bg: color-mix(in srgb, var(--nara-surface) 97%, var(--nara-fg) 3%);
+
+    --nara-blue: #6ca0e0;
+    --nara-green: #34d399;
+    --nara-amber: #d6a038;
+    --nara-red: #f87171;
+
+    --nara-avatar-sheen-opacity: 0.78;
+    --nara-avatar-connected-deep: #168964;
+    --nara-avatar-connected-core: var(--nara-green);
+    --nara-avatar-connected-mid: #36c4da;
+    --nara-avatar-connected-highlight: #c8eef4;
+    --nara-avatar-connecting-deep: #cb6b1f;
+    --nara-avatar-connecting-core: var(--nara-amber);
+    --nara-avatar-connecting-mid: #eeb52b;
+    --nara-avatar-connecting-highlight: #f9eeb7;
+
+    --nara-tag-pink: #e79fc1;
+    --nara-tag-coral: #e6a08c;
+    --nara-tag-teal: #75bfb4;
+    --nara-tag-indigo: #999fdf;
+
+    --nara-tag-text-l: 70%;
+    --nara-tag-text-c: 0.1;
+    --nara-tag-text-strong-l: 84%;
+    --nara-tag-text-strong-c: 0.12;
+    --nara-tag-text-cap-off: 1;
+    --nara-tag-text-white: #f0f0f0;
+    --nara-tag-text-white-strong: #ffffff;
+
+    --nara-shimmer-base: #a9a3b9;
+    --nara-shimmer-mid: #d4d2db;
+
+    --nara-shadow-modal: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(0, 0, 0, 0.8), 0 2px 8px -2px rgba(0, 0, 0, 0.6);
+    --nara-shadow-popover: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 10px 24px -6px rgba(0, 0, 0, 0.8), 0 2px 8px -2px rgba(0, 0, 0, 0.6);
+    --nara-scrim: rgba(10, 10, 14, 0.64);
+    --nara-new-thread-scrim: var(--nara-scrim);
+
+    --nara-news-eyebrow: color-mix(in srgb, var(--nara-fg) 25%, #d8a460d9);
+    --nara-news-accent: #e3a75c;
+  }
+}
+
+@supports (color: color-mix(in srgb, white 50%, black)) {
+  :root {
+    --nara-scrim: color-mix(in srgb, var(--nara-shell) 72%, color-mix(in srgb, var(--nara-fg) 20%, transparent));
+    --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 38%, #043d2e);
+    --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 42%, #0891b2);
+    --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 14%, #0284c7);
+    --nara-avatar-connecting-deep: color-mix(in srgb, var(--nara-amber) 34%, #7c2d12);
+    --nara-avatar-connecting-mid: color-mix(in srgb, var(--nara-amber) 54%, #d97706);
+    --nara-avatar-connecting-highlight: color-mix(in srgb, var(--nara-amber) 30%, #d97706);
+  }
+  :root[data-theme="dark"] {
+    --nara-scrim: color-mix(in srgb, color-mix(in srgb, var(--nara-surface) 50%, #000000) 64%, transparent);
+    --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 36%, #065f46);
+    --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 36%, #38bdf8);
+    --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 14%, #e0f2fe);
+    --nara-avatar-connecting-deep: color-mix(in srgb, var(--nara-amber) 44%, #c2410c);
+    --nara-avatar-connecting-mid: color-mix(in srgb, var(--nara-amber) 34%, #fbbf24);
+    --nara-avatar-connecting-highlight: color-mix(in srgb, var(--nara-amber) 12%, #fef9c3);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --nara-scrim: color-mix(in srgb, color-mix(in srgb, var(--nara-surface) 50%, #000000) 64%, transparent);
+      --nara-avatar-connected-deep: color-mix(in srgb, var(--nara-green) 36%, #065f46);
+      --nara-avatar-connected-mid: color-mix(in srgb, var(--nara-green) 36%, #38bdf8);
+      --nara-avatar-connected-highlight: color-mix(in srgb, var(--nara-green) 14%, #e0f2fe);
+      --nara-avatar-connecting-deep: color-mix(in srgb, var(--nara-amber) 44%, #c2410c);
+      --nara-avatar-connecting-mid: color-mix(in srgb, var(--nara-amber) 34%, #fbbf24);
+      --nara-avatar-connecting-highlight: color-mix(in srgb, var(--nara-amber) 12%, #fef9c3);
+    }
+  }
+}
+
+/* Amp renders the glow at 30% strength and without grain, except on Apple devices with
+ * high-density screens, where it runs at full strength under a soft-light grain texture.
+ * The brighter bubble needs links closer to the text color to stay readable. */
+@supports (background-image: radial-gradient(in oklab, red, blue)) {
+  :root {
+    --nara-user-bubble-glow-interp: in oklab;
+  }
+}
+
+@media (min-resolution: 2x) {
+  :root[data-apple-device] {
+    --nara-user-bubble-glow-strength: 1;
+    --nara-user-bubble-link-tint: 50%;
+    --nara-user-bubble-grain: url('../assets/bubble-grain-light.png');
+  }
+
+  :root[data-apple-device][data-theme='dark'] {
+    --nara-user-bubble-grain: url('../assets/bubble-grain-dark.png');
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root[data-apple-device]:not([data-theme='light']) {
+      --nara-user-bubble-grain: url('../assets/bubble-grain-dark.png');
+    }
+  }
+}

@@ -1,0 +1,140 @@
+/* ─── Floating New Thread Modal (Amp command card) ───────────────────────── */
+.nara-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--nara-scrim);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 11vh 16px 24px;
+  z-index: var(--nara-z-modal);
+  outline: none;
+}
+
+.nara-modal-backdrop.nara-new-thread-backdrop {
+  background: var(--nara-new-thread-scrim);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.nara-command-card {
+  position: relative;
+  width: 100%;
+  max-width: 680px;
+  border-radius: 18px;
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-modal);
+}
+
+.nara-command-body {
+  padding: 15px 18px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nara-command-body-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nara-command-attach-btn {
+  width: 30px;
+  height: 30px;
+  margin-left: -6px;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-command-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.78125rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-command-close {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--nara-fg-muted);
+  padding: 3px 6px;
+  margin-left: -6px;
+  border-radius: 7px;
+  font-size: 0.8125rem;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.nara-command-close:hover {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-command-shortcut {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.78125rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-command-textarea {
+  width: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  font-size: 1.0625rem;
+  line-height: 1.55;
+  min-height: 102px;
+  max-height: 260px;
+  color: var(--nara-fg);
+}
+
+.nara-command-textarea::placeholder {
+  color: var(--nara-fg-placeholder);
+}
+
+.nara-command-footer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-top: 1px solid var(--nara-border);
+  background: transparent;
+  border-radius: 0 0 15px 15px;
+}
+
+.nara-new-thread-backdrop .nara-command-footer {
+  background: color-mix(in srgb, var(--nara-subtle) 45%, transparent);
+}
+
+.nara-command-footer .nara-send-circle,
+.nara-command-footer .nara-stop-circle {
+  width: 32px;
+  height: 32px;
+}
+
+.nara-command-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.nara-command-pills {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}

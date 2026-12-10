@@ -1,0 +1,1148 @@
+/* Sidebar (Amp 268px flat threads sidebar) */
+.nara-sidebar {
+  width: var(--sidebar-width);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 6px 8px 10px 4px;
+  min-width: 0;
+}
+
+.nara-sidebar-top {
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+  flex-shrink: 0;
+}
+
+.nara-sidebar-top-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nara-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-secondary);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.nara-icon-btn:hover:not(:disabled) {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-icon-btn.active {
+  background: var(--nara-selected);
+  color: var(--nara-fg);
+}
+
+.nara-new-thread-circle {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--nara-cta-bg);
+  color: var(--nara-cta-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, transform 0.12s ease;
+}
+
+.nara-new-thread-circle:hover:not(:disabled) {
+  background: var(--nara-cta-hover);
+}
+
+.nara-search-wrap {
+  padding: 6px 4px 2px;
+}
+
+.nara-search-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nara-search-close-btn {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.nara-search-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px 0 28px;
+  border-radius: 8px;
+  border: 1px solid var(--nara-border-strong);
+  background: var(--nara-input-bg);
+  font-size: 0.78125rem;
+  outline: none;
+}
+
+.nara-search-input:focus {
+  border-color: var(--nara-ring);
+}
+
+.nara-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.nara-search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--nara-fg-muted);
+  pointer-events: none;
+}
+
+/* Status filter strip: "N Needs You" / "N Running" */
+.nara-status-strip {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 8px 4px 2px;
+  gap: 4px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.nara-status-pills {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 0 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  /* Chromium ignores ::-webkit-scrollbar while scrollbar-width/color are set. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+
+.nara-status-pills::-webkit-scrollbar {
+  height: 4px;
+}
+
+.nara-status-pills::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nara-status-pills::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
+  border-radius: 999px;
+}
+
+@media (hover: hover) {
+  .nara-status-pills::-webkit-scrollbar-thumb {
+    background: transparent;
+  }
+
+  .nara-status-pills:hover::-webkit-scrollbar-thumb,
+  .nara-status-pills:focus-visible::-webkit-scrollbar-thumb,
+  .nara-status-pills:has(:focus-visible)::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
+  }
+}
+
+.nara-status-pills::-webkit-scrollbar-thumb:hover,
+.nara-status-pills::-webkit-scrollbar-thumb:active {
+  background: var(--nara-fg-secondary);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .nara-status-pills {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
+  }
+
+  @media (hover: hover) {
+    .nara-status-pills {
+      scrollbar-color: transparent transparent;
+    }
+
+    .nara-status-pills:hover,
+    .nara-status-pills:active,
+    .nara-status-pills:focus-visible,
+    .nara-status-pills:has(:focus-visible) {
+      scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
+    }
+  }
+}
+
+.nara-status-pills.can-scroll-left:not(.can-scroll-right) {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 100%);
+}
+
+.nara-status-pills.can-scroll-right:not(.can-scroll-left) {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+}
+
+.nara-status-pills.can-scroll-left.can-scroll-right {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 14px,
+    #000 calc(100% - 14px),
+    transparent 100%
+  );
+}
+
+.nara-status-btn {
+  position: relative;
+  height: 26px;
+  min-width: max-content;
+  padding: 0 8px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.75rem;
+  color: var(--nara-fg-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.nara-status-btn:hover {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-status-btn.active {
+  background: var(--nara-selected);
+  color: var(--nara-fg);
+  font-weight: 500;
+}
+
+.nara-status-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--nara-fg);
+  flex-shrink: 0;
+}
+
+.nara-needs-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--nara-blue);
+  flex-shrink: 0;
+}
+
+.nara-running-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--nara-green);
+  flex-shrink: 0;
+  animation: nara-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes nara-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+/* A working task breathes instead of spinning. The dot itself stays solid so it reads at any
+   point in the cycle; the breath is its halo swelling and fading. */
+.nara-working-light {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  margin: 0 3px;
+  border-radius: 999px;
+  background: var(--nara-green);
+  flex-shrink: 0;
+  animation: nara-working-breathe 2.4s ease-in-out infinite;
+}
+
+.nara-working-light::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  background: var(--nara-green);
+  opacity: 0.22;
+  animation: nara-working-halo 2.4s ease-in-out infinite;
+}
+
+@keyframes nara-working-breathe {
+  0%, 100% { transform: scale(0.86); }
+  50% { transform: scale(1); }
+}
+
+@keyframes nara-working-halo {
+  0%, 100% { opacity: 0; transform: scale(0.55); }
+  50% { opacity: 0.32; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-working-light,
+  .nara-working-light::after {
+    animation: none;
+  }
+}
+
+/* Forced colors repaint fills with the page background, so the dot takes the text color. */
+@media (forced-colors: active) {
+  .nara-working-light {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .nara-working-light::after {
+    display: none;
+  }
+}
+
+/* ─── Amp Filters Button, Popover & Flyout Submenus ──────────────────────── */
+.nara-filter-wrap {
+  position: relative;
+  flex-shrink: 0;
+  max-width: 50%;
+}
+
+.nara-filter-trigger {
+  height: 28px;
+  min-width: 28px;
+  max-width: 100%;
+  padding: 0 7px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 0.75rem;
+  color: var(--nara-fg-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.nara-filter-trigger svg {
+  flex-shrink: 0;
+}
+
+.nara-filter-trigger:hover,
+.nara-filter-trigger.open {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-filter-trigger.has-active {
+  padding: 0 10px;
+  background: color-mix(in srgb, var(--nara-blue) 12%, transparent);
+  color: var(--nara-blue);
+  font-weight: 500;
+}
+
+.nara-filter-trigger.has-active:hover,
+.nara-filter-trigger.has-active.open {
+  background: color-mix(in srgb, var(--nara-blue) 18%, transparent);
+  color: var(--nara-blue);
+}
+
+.nara-filter-badge-label {
+  min-width: 0;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-filter-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  width: 272px;
+  background: var(--nara-elevated);
+  border-radius: 12px;
+  box-shadow: var(--nara-shadow-popover);
+  padding: 4px;
+  z-index: var(--nara-z-menu);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nara-filter-sub-anchor {
+  position: relative;
+}
+
+.nara-filter-row {
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.8125rem;
+  color: var(--nara-fg);
+  text-align: left;
+  transition: background 0.1s ease;
+}
+
+.nara-filter-row:hover,
+.nara-filter-row.highlighted {
+  background: var(--nara-hover);
+}
+
+.nara-filter-row-label {
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.nara-filter-row-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78125rem;
+  color: var(--nara-fg-muted);
+  min-width: 0;
+}
+
+.nara-filter-value-truncate {
+  max-width: 124px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-filter-check-row {
+  justify-content: flex-start;
+  gap: 9px;
+}
+
+.nara-filter-checkbox {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1.25px solid var(--nara-border-strong);
+  background: var(--nara-surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg);
+  flex-shrink: 0;
+}
+
+.nara-filter-checkbox.checked {
+  background: var(--nara-subtle);
+  border-color: var(--nara-border-strong);
+}
+
+.nara-filter-clear-row {
+  justify-content: flex-start;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-filter-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--nara-border);
+}
+
+.nara-filter-submenu {
+  position: absolute;
+  top: -4px;
+  left: calc(100% + 4px);
+  min-width: 158px;
+  max-width: 240px;
+  max-height: 70vh;
+  overflow-y: auto;
+  background: var(--nara-elevated);
+  border-radius: 12px;
+  box-shadow: var(--nara-shadow-popover);
+  padding: 4px;
+  z-index: var(--nara-z-menu-submenu);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nara-filter-submenu-projects {
+  min-width: 210px;
+}
+
+.nara-filter-sub-row {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  color: var(--nara-fg);
+  text-align: left;
+  transition: background 0.1s ease;
+}
+
+.nara-filter-sub-row:hover {
+  background: var(--nara-hover);
+}
+
+.nara-filter-radio-slot {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nara-filter-radio-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--nara-fg);
+}
+
+.nara-filter-folder-icon {
+  color: var(--nara-fg-secondary);
+  flex-shrink: 0;
+}
+
+.nara-filter-sub-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-filter-sub-count {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+/* ─── Amp Collapsible Project Group Headers (`📁 project ──── 3 ⌄`) ───────── */
+.nara-project-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nara-project-group.expanded + .nara-project-group {
+  margin-top: 10px;
+}
+
+.nara-project-group.collapsed + .nara-project-group {
+  margin-top: 2px;
+}
+
+.nara-group-header-row {
+  width: 100%;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--nara-fg-muted);
+  user-select: none;
+  min-width: 0;
+  transition: color 0.14s ease;
+}
+
+.nara-group-header {
+  width: 100%;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 0.78125rem;
+  font-weight: 400;
+  color: var(--nara-fg-muted);
+  user-select: none;
+  min-width: 0;
+  text-align: left;
+  transition: color 0.14s ease;
+}
+
+.nara-group-header-row > .nara-group-header {
+  flex: 1;
+  width: auto;
+  padding: 4px 0;
+}
+
+.nara-group-header:hover,
+.nara-group-header:focus-visible,
+.nara-group-header-row:hover > .nara-group-header,
+.nara-group-header-row:has(:focus-visible) > .nara-group-header {
+  color: var(--nara-fg-secondary);
+  outline: none;
+}
+
+.nara-group-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.nara-group-folder-icon {
+  color: currentColor;
+  flex-shrink: 0;
+}
+
+.nara-group-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-group-status-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.nara-group-rule {
+  flex: 1;
+  height: 1px;
+  min-width: 12px;
+  background: var(--nara-border);
+  transform: translateY(0.5px);
+  transition: background 0.14s ease;
+}
+
+.nara-group-header:hover .nara-group-rule,
+.nara-group-header:focus-visible .nara-group-rule,
+.nara-group-header-row:hover .nara-group-rule,
+.nara-group-header-row:has(:focus-visible) .nara-group-rule {
+  background: var(--nara-border-strong);
+}
+
+.nara-group-new-thread-wrap {
+  width: 0;
+  height: 22px;
+  margin-left: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    width 0.15s ease-out,
+    margin-left 0.15s ease-out,
+    opacity 0.15s ease-out;
+}
+
+.nara-group-header-row:hover .nara-group-new-thread-wrap,
+.nara-group-header-row:has(:focus-visible) .nara-group-new-thread-wrap {
+  width: 22px;
+  margin-left: 6px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.nara-group-new-thread-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.nara-group-new-thread-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.nara-group-new-thread-btn svg {
+  flex-shrink: 0;
+}
+
+.nara-group-new-thread-btn:hover:not(:disabled),
+.nara-group-new-thread-btn:focus-visible:not(:disabled) {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+  outline: none;
+}
+
+.nara-group-new-thread-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nara-blue) 45%, transparent);
+}
+
+.nara-group-action-tooltip {
+  position: fixed;
+  z-index: var(--nara-z-context-menu);
+  transform: translate(-50%, -100%);
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--nara-cta-bg);
+  color: var(--nara-cta-fg);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  max-width: min(320px, calc(100vw - 16px));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--nara-shadow-popover);
+  pointer-events: none;
+}
+
+.nara-group-action-tooltip.is-below {
+  transform: translate(-50%, 0);
+}
+
+.nara-group-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+}
+
+.nara-group-header-row .nara-group-meta {
+  min-height: 24px;
+  cursor: pointer;
+  margin-left: 0;
+  transition: margin-left 0.15s ease-out;
+}
+
+.nara-group-header-row.collapsed .nara-group-meta {
+  margin-left: 7px;
+}
+
+.nara-group-header-row:hover .nara-group-meta,
+.nara-group-header-row:has(:focus-visible) .nara-group-meta {
+  margin-left: 4px;
+}
+
+/* Amp micro-interaction:
+   - Expanded idle: action, count & chevron hidden
+   - Expanded hover: reveals `[SquarePen] 3 ⌄`
+   - Collapsed idle: persistent count `3` visible, action & chevron hidden
+   - Collapsed hover: reveals `[SquarePen] 3 >` (chevron slides in & rotates -90deg) */
+.nara-group-count {
+  display: none;
+  white-space: nowrap;
+  transition: margin-right 0.15s ease-out;
+}
+
+.nara-group-header.collapsed .nara-group-count,
+.nara-group-header:hover .nara-group-count,
+.nara-group-header:focus-visible .nara-group-count,
+.nara-group-header-row.collapsed .nara-group-count,
+.nara-group-header-row:hover .nara-group-count,
+.nara-group-header-row:has(:focus-visible) .nara-group-count {
+  display: inline;
+}
+
+.nara-group-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: width 0.15s ease-out, opacity 0.15s ease-out;
+}
+
+.nara-group-chevron svg {
+  flex-shrink: 0;
+  transition: transform 0.2s ease-out;
+}
+
+.nara-group-header.collapsed .nara-group-chevron svg,
+.nara-group-header-row.collapsed .nara-group-chevron svg {
+  transform: rotate(-90deg);
+}
+
+.nara-group-header:hover .nara-group-count,
+.nara-group-header:focus-visible .nara-group-count,
+.nara-group-header-row:hover .nara-group-count,
+.nara-group-header-row:has(:focus-visible) .nara-group-count {
+  margin-right: 4px;
+}
+
+.nara-group-header:hover .nara-group-chevron,
+.nara-group-header:focus-visible .nara-group-chevron,
+.nara-group-header-row:hover .nara-group-chevron,
+.nara-group-header-row:has(:focus-visible) .nara-group-chevron {
+  width: 12px;
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .nara-group-header,
+  .nara-group-header-row,
+  .nara-group-header-row .nara-group-meta {
+    min-height: 32px;
+  }
+  .nara-group-new-thread-wrap {
+    width: 26px;
+    height: 26px;
+    margin-left: 6px;
+    opacity: 0.85;
+    pointer-events: auto;
+  }
+  .nara-group-new-thread-btn {
+    width: 26px;
+    height: 26px;
+  }
+  .nara-group-new-thread-btn:disabled {
+    opacity: 0.35;
+  }
+  .nara-group-header-row .nara-group-meta,
+  .nara-group-header-row.collapsed .nara-group-meta {
+    margin-left: 4px;
+  }
+  .nara-group-count {
+    display: inline;
+    margin-right: 4px;
+  }
+  .nara-group-chevron {
+    width: 12px;
+    opacity: 0.75;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-group-header-row,
+  .nara-group-header,
+  .nara-group-rule,
+  .nara-group-new-thread-wrap,
+  .nara-group-new-thread-btn,
+  .nara-group-header-row .nara-group-meta,
+  .nara-group-count,
+  .nara-group-chevron,
+  .nara-group-chevron svg {
+    transition: none;
+  }
+}
+
+.nara-thread-list {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-x: clip;
+  overflow-y: auto;
+  overscroll-behavior-x: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-bottom: 12px;
+}
+
+.nara-thread-row {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  text-align: left;
+  transition: background 0.12s ease;
+  min-width: 0;
+}
+
+.nara-thread-row:hover {
+  background: var(--nara-hover);
+}
+
+.nara-thread-row.active {
+  background: var(--nara-selected);
+}
+
+.nara-thread-row:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
+}
+
+a.nara-thread-row {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.nara-thread-icon-wrap {
+  position: relative;
+  width: 16px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  transition: color 0.3s ease;
+}
+
+/* The thread icon: a hollow frame of edges, each fading toward its far end. */
+.nara-thread-crystal {
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+/* Idle icons are one element each: the text color showing through the rest pose's shape. */
+.nara-thread-crystal.is-resting {
+  background-color: currentColor;
+  -webkit-mask: var(--nara-thread-crystal-rest) center / 100% 100% no-repeat;
+  mask: var(--nara-thread-crystal-rest) center / 100% 100% no-repeat;
+}
+
+@media (forced-colors: active) {
+  .nara-thread-crystal.is-resting {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+}
+
+.nara-thread-crystal line {
+  stroke-linecap: round;
+}
+
+.nara-thread-crystal stop {
+  stop-color: currentColor;
+}
+
+.nara-thread-glyph {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  transition: color 0.3s ease;
+}
+
+.nara-thread-glyph.running {
+  color: var(--nara-green);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-thread-icon-wrap,
+  .nara-thread-glyph {
+    transition: none;
+  }
+}
+
+/* The icon's color is its only state cue, in this order: working, waiting on you, then the
+   schedule tints further down. The bold title already says a working thread needs you. */
+.nara-thread-icon-wrap.running {
+  color: var(--nara-green);
+}
+
+.nara-thread-icon-wrap.needs-you:not(.running) {
+  color: var(--nara-blue);
+}
+
+/* Forced colors paint every crystal alike, so a working one is ringed instead. The ring goes
+   on the holder: the idle form of the crystal is masked, which would clip it. */
+@media (forced-colors: active) {
+  .nara-thread-icon-wrap.running,
+  .nara-thread-glyph.running {
+    outline: 1px solid CanvasText;
+    outline-offset: 1px;
+    border-radius: 999px;
+  }
+}
+
+.nara-thread-icon-wrap.offline {
+  opacity: 0.45;
+}
+
+.nara-thread-badge-dot {
+  position: absolute;
+  top: 2px;
+  right: -1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  border: 1.5px solid var(--nara-shell);
+}
+
+.nara-thread-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-thread-title {
+  font-size: 0.8125rem;
+  line-height: 20px;
+  font-weight: 400;
+  color: var(--nara-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-thread-row.active .nara-thread-title {
+  font-weight: 500;
+}
+
+.nara-thread-row.needs-you .nara-thread-title {
+  font-weight: 650;
+}
+
+.nara-thread-title[data-tag-color] {
+  color: oklch(
+    var(--nara-tag-text-l)
+      min(
+        calc(var(--nara-tag-text-c) * var(--nara-tag-text-chroma, 1)),
+        max(var(--nara-tag-text-cap, 1), var(--nara-tag-text-cap-off))
+      )
+      var(--nara-tag-text-hue, 0)
+  );
+}
+
+.nara-thread-row.active .nara-thread-title[data-tag-color] {
+  --nara-tag-text-l: var(--nara-tag-text-strong-l);
+  --nara-tag-text-c: var(--nara-tag-text-strong-c);
+}
+
+/* Hues follow Amp where it has the color. Coral sits between red and orange,
+ * so it drops chroma to stay distinct from both. A cap is the most chroma sRGB
+ * holds for that hue at the light-theme lightness: past it browsers clip the
+ * color lighter and the title loses contrast on hovered and selected rows. */
+.nara-thread-title[data-tag-color="red"] { --nara-tag-text-hue: 22; }
+.nara-thread-title[data-tag-color="coral"] { --nara-tag-text-hue: 38; --nara-tag-text-chroma: 0.55; }
+.nara-thread-title[data-tag-color="orange"] { --nara-tag-text-hue: 62; --nara-tag-text-cap: 0.105; }
+.nara-thread-title[data-tag-color="yellow"] { --nara-tag-text-hue: 90; --nara-tag-text-cap: 0.09; }
+.nara-thread-title[data-tag-color="green"] { --nara-tag-text-hue: 150; --nara-tag-text-cap: 0.12; }
+.nara-thread-title[data-tag-color="teal"] { --nara-tag-text-hue: 185; --nara-tag-text-cap: 0.078; }
+.nara-thread-title[data-tag-color="blue"] { --nara-tag-text-hue: 250; --nara-tag-text-cap: 0.125; }
+.nara-thread-title[data-tag-color="indigo"] { --nara-tag-text-hue: 275; }
+.nara-thread-title[data-tag-color="purple"] { --nara-tag-text-hue: 300; }
+.nara-thread-title[data-tag-color="pink"] { --nara-tag-text-hue: 345; }
+.nara-thread-title[data-tag-color="gray"] { --nara-tag-text-chroma: 0; }
+
+.nara-thread-title[data-tag-color="white"] {
+  color: var(--nara-tag-text-white);
+}
+
+.nara-thread-row.active .nara-thread-title[data-tag-color="white"] {
+  color: var(--nara-tag-text-white-strong);
+}
+
+@media (forced-colors: active) {
+  .nara-thread-title[data-tag-color] {
+    color: CanvasText;
+  }
+}
+
+@media (forced-colors: active) {
+  .nara-thread-row.active:not(:focus-visible) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}
+
+.nara-thread-preview {
+  font-size: 0.71875rem;
+  line-height: 16px;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-sidebar-footer {
+  padding: 6px 8px 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.nara-footer-link {
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+  padding: 4px 8px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.nara-footer-link:hover {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-footer-link.active {
+  background: var(--nara-selected);
+  color: var(--nara-fg);
+}
+
+.nara-footer-link-icon {
+  flex-shrink: 0;
+}
+
+.nara-footer-link-icon.is-stacked-only {
+  display: none;
+}
+
+/* Desktop: one action per row. The mobile drawer and short windows keep the
+   compact single row so the dock and both actions stay reachable. */
+@media (min-height: 520px) {
+  .nara-sidebar:not(.is-mobile) .nara-sidebar-footer {
+    padding: 6px 0 2px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .nara-sidebar:not(.is-mobile) .nara-footer-link {
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    gap: 7px;
+    text-align: left;
+  }
+
+  .nara-sidebar:not(.is-mobile) .nara-footer-link > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .nara-sidebar:not(.is-mobile) .nara-footer-link-icon.is-stacked-only {
+    display: block;
+  }
+}

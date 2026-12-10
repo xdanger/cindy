@@ -1,0 +1,557 @@
+/* Assistant editorial prose — NO bubble, NO border */
+.nara-msg-assistant {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--nara-fg);
+  font-size: 0.90625rem;
+  line-height: 1.65;
+  overflow-wrap: break-word;
+}
+
+/* ─── Desktop-Aligned Message Footer Action Bar ─────────────────────────── */
+.nara-msg-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin-top: 6px;
+  min-height: 24px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease-out;
+  user-select: none;
+}
+
+.nara-msg-action-bar.align-left {
+  justify-content: flex-start;
+}
+
+.nara-msg-action-bar.align-right {
+  justify-content: flex-end;
+}
+
+.nara-msg-action-bar.always-visible {
+  opacity: 0.78;
+  pointer-events: auto;
+}
+
+.nara-msg-user-row:hover > .nara-msg-action-bar,
+.nara-msg-user-row:focus-within > .nara-msg-action-bar,
+.nara-msg-agent:hover > .nara-msg-action-bar,
+.nara-msg-agent:focus-within > .nara-msg-action-bar,
+.nara-msg-assistant:hover > .nara-msg-action-bar,
+.nara-msg-assistant:focus-within > .nara-msg-action-bar,
+.nara-msg-action-bar:hover,
+.nara-msg-action-bar.is-active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nara-msg-action-bar {
+    opacity: 0.78;
+    pointer-events: auto;
+  }
+}
+
+.nara-msg-action-btn {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-muted);
+  background: transparent;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.nara-msg-action-btn:hover:not(:disabled),
+.nara-msg-action-btn:focus-visible:not(:disabled),
+.nara-msg-action-btn.open:not(:disabled) {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+  outline: none;
+}
+
+.nara-msg-action-btn:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nara-blue) 45%, transparent);
+}
+
+.nara-msg-action-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* Dark pill tooltip above hovered action button (matching Desktop screenshot) */
+.nara-msg-action-btn[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translate(-50%, 3px);
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: var(--nara-cta-bg);
+  color: var(--nara-cta-fg);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: var(--nara-shadow-popover);
+  opacity: 0;
+  pointer-events: none;
+  z-index: var(--nara-z-inline-toolbar);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.nara-msg-action-btn[data-tooltip]:hover:not(:disabled)::after,
+.nara-msg-action-btn[data-tooltip]:focus-visible:not(:disabled)::after {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* ─── Selection toolbar: quick actions for text selected in the transcript ─── */
+.nara-selection-toolbar {
+  position: fixed;
+  /* Over the transcript, under any dialog opened on top of it. */
+  z-index: var(--nara-z-inline-toolbar);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-popover);
+  user-select: none;
+  -webkit-user-select: none;
+  animation: nara-selection-toolbar-in 0.12s ease-out;
+}
+
+@keyframes nara-selection-toolbar-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.nara-selection-btn {
+  width: 28px;
+  height: 28px;
+}
+
+/* The label sits on the side away from the selected text. */
+.nara-selection-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(calc(-50% + var(--nara-selection-tip-shift, 0px)));
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px 5px 10px;
+  border-radius: 10px;
+  background: var(--nara-cta-bg);
+  color: var(--nara-cta-fg);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: var(--nara-shadow-popover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.nara-selection-toolbar[data-side='below'] .nara-selection-tip {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+
+.nara-selection-btn:hover .nara-selection-tip,
+.nara-selection-btn:focus-visible .nara-selection-tip {
+  opacity: 1;
+}
+
+.nara-selection-kbd {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  opacity: 0.62;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nara-selection-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .nara-selection-tip {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-selection-toolbar {
+    animation: none;
+  }
+
+  .nara-selection-tip {
+    transition: none;
+  }
+}
+
+.nara-msg-action-meta {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+  cursor: default;
+  margin-left: 4px;
+}
+
+.nara-msg-action-meta.is-leading {
+  margin-left: 0;
+  margin-right: 6px;
+}
+
+.nara-msg-action-meta.is-usage {
+  margin-left: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-msg-more-menu {
+  min-width: 196px;
+}
+
+.nara-msg-user-row.is-hash-target,
+.nara-msg-agent.is-hash-target,
+.nara-msg-assistant.is-hash-target {
+  border-radius: 12px;
+  animation: nara-hash-target-flash 1.6s ease-out;
+}
+
+.nara-tcard-anchor.is-hash-target > .nara-tcard {
+  animation: nara-hash-target-ring 1.6s ease-out;
+}
+
+@keyframes nara-hash-target-ring {
+  0% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--nara-blue) 22%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+
+@keyframes nara-hash-target-flash {
+  0% {
+    background: color-mix(in srgb, var(--nara-blue) 14%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+.nara-msg-error {
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--nara-red) 35%, transparent);
+  background: color-mix(in srgb, var(--nara-red) 7%, transparent);
+  color: color-mix(in srgb, var(--nara-red) 84%, var(--nara-fg));
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+/* Markdown Prose (matching Amp typography tokens) */
+.nara-prose {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
+.nara-prose > *:first-child {
+  margin-top: 0;
+}
+
+.nara-prose > *:last-child {
+  margin-bottom: 0;
+}
+
+.nara-prose p,
+.nara-prose li,
+.nara-prose blockquote,
+.nara-prose h1,
+.nara-prose h2,
+.nara-prose h3,
+.nara-prose h4,
+.nara-prose h5,
+.nara-prose h6 {
+  overflow-wrap: anywhere;
+}
+
+.nara-prose img {
+  max-width: 100%;
+  height: auto;
+}
+
+.nara-prose p {
+  margin: 0.7em 0;
+}
+
+.nara-prose h1 {
+  font-size: 1.5em;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.018em;
+  margin: 1.6em 0 0.5em;
+}
+
+.nara-prose h2 {
+  font-size: 1.25em;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  margin: 1.4em 0 0.45em;
+}
+
+.nara-prose h3 {
+  font-size: 1em;
+  font-weight: 600;
+  margin: 1.15em 0 0.35em;
+}
+
+.nara-prose h4,
+.nara-prose h5,
+.nara-prose h6 {
+  font-size: 0.95em;
+  font-weight: 600;
+  margin: 1em 0 0.3em;
+}
+
+.nara-prose ul,
+.nara-prose ol {
+  margin: 0.65em 0;
+  padding-left: 1.4em;
+}
+
+.nara-prose li {
+  margin: 0.3em 0;
+}
+
+.nara-prose blockquote {
+  margin: 0.9em 0;
+  padding: 2px 0 2px 14px;
+  border-left: 3px solid color-mix(in srgb, var(--nara-fg-muted) 45%, transparent);
+  color: color-mix(in oklab, var(--nara-fg) 80%, transparent);
+}
+
+.nara-prose a {
+  color: var(--nara-blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.nara-prose hr {
+  border: none;
+  border-top: 1px solid var(--nara-border);
+  margin: 1.4em 0;
+}
+
+.nara-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  padding: 1.5px 5px;
+  border-radius: 5px;
+  background: var(--nara-inline-code-bg);
+  border: none;
+  overflow-wrap: anywhere;
+}
+
+.nara-prose pre {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.nara-prose pre code {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 0.78125rem;
+  line-height: 1.55;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.nara-math-block {
+  margin: 0.9em 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.nara-math-block .katex-display {
+  margin: 0;
+  padding-block: 2px;
+}
+
+.nara-math-inline.is-wide {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  vertical-align: bottom;
+}
+
+.nara-math-source {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  color: var(--nara-fg-muted);
+}
+
+.nara-math-block.nara-math-source {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nara-math-source.is-writing {
+  animation: nara-math-writing 1.8s ease-in-out infinite;
+}
+
+@keyframes nara-math-writing {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-math-source.is-writing {
+    animation: none;
+  }
+}
+
+.nara-code-block {
+  margin: 1em 0;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--nara-code-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--nara-code-bg);
+}
+
+.nara-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  background: var(--nara-code-header);
+  border-bottom: 1px solid var(--nara-border);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-sans);
+  font-size: 0.71875rem;
+  color: var(--nara-fg-secondary);
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+
+.nara-code-copy:hover {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-code-body {
+  max-width: 100%;
+  min-width: 0;
+  padding: 11px 13px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.nara-code-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* A `mermaid` block drawn as its diagram. */
+.nara-code-diagram {
+  max-width: 100%;
+  min-width: 0;
+  padding: 14px 13px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Only the diagram itself: icons inside one are SVGs too, sized by Mermaid. */
+.nara-code-diagram > svg {
+  display: block;
+  max-width: 100%;
+  /* A wide diagram shrinks to the column only while its labels stay readable, then scrolls. */
+  min-width: calc(var(--nara-diagram-width, 0px) * 0.6);
+  height: auto;
+  margin-inline: auto;
+}
+
+/* Rounded GFM Tables (matching amp_thread.png!) */
+.nara-table-wrap {
+  margin: 1em 0;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--nara-border);
+  border-radius: 10px;
+}
+
+.nara-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.nara-prose thead {
+  background: color-mix(in srgb, var(--nara-subtle) 28%, transparent);
+}
+
+.nara-prose th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+  padding: 9px 13px;
+  border-bottom: 1px solid var(--nara-border);
+}
+
+.nara-prose td {
+  padding: 9px 13px;
+  border-bottom: 1px solid var(--nara-border);
+}
+
+.nara-prose tbody tr:last-child td {
+  border-bottom: none;
+}

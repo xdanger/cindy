@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin, type Rollup } from 'vite';
 import react from '@vitejs/plugin-react';
 import { naraReleaseArtifactsPlugin, resolveNaraBuildVersion } from './buildPlugins';
+import { mirrorDarkThemeCss } from './mirrorDarkThemeCss';
 import { SHELL_RUNTIME_MODULE_EXPORTS } from './shellRuntimeExports';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -102,6 +103,23 @@ function agentNetCoreWasmPlugin(coreWasm: { sourcePath: string; url: string; fil
  * `globalThis.__NARA_SHELL__.modules` during `NARA_BUILD_TARGET=ui` builds so the UI bundle
  * never ships a duplicate copy of the network/WASM/auth runtime.
  */
+function naraMirrorDarkThemePlugin(): Plugin {
+  const themesCssFile = path.resolve(__dirname, 'src', 'themes.css');
+  return {
+    name: 'nara-mirror-dark-theme',
+    enforce: 'pre',
+    transform(code, id) {
+      const [rawPath, query = ''] = id.split('?');
+      if (/(?:^|&)raw(?:=|&|$)/.test(query)) return null;
+      if (path.resolve(rawPath ?? id) !== themesCssFile) return null;
+      return {
+        code: mirrorDarkThemeCss(code),
+        map: null,
+      };
+    },
+  };
+}
+
 function naraUiShellRuntimeProxyPlugin(): Plugin {
   const srcRoot = path.resolve(__dirname, 'src');
   const demoRuntimeFile = path.resolve(srcRoot, 'dev', 'demoRuntime.ts');
@@ -272,7 +290,7 @@ export default defineConfig(({ mode }) => {
         __NARA_BUILD_VERSION__: JSON.stringify(''),
         __NARA_CORE_WASM_URL__: JSON.stringify(coreWasm.url),
       },
-      plugins: [naraUiShellRuntimeProxyPlugin(), react()],
+      plugins: [naraMirrorDarkThemePlugin(), naraUiShellRuntimeProxyPlugin(), react()],
       build: {
         outDir,
         emptyOutDir: true,
@@ -326,6 +344,7 @@ export default defineConfig(({ mode }) => {
       __NARA_CORE_WASM_URL__: JSON.stringify(coreWasm.url),
     },
     plugins: [
+      naraMirrorDarkThemePlugin(),
       react(),
       agentNetCoreWasmPlugin(coreWasm),
       naraReleaseArtifactsPlugin({ announcementsDir, outDir, buildVersion }),
