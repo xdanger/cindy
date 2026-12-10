@@ -20,14 +20,173 @@ const LEADER_WAIT_TIMEOUT_MS = 4_500;
 const PEER_HEARTBEAT_MS = 5_000;
 const PEER_EXPIRE_MS = 16_000;
 
+export interface RpcEndpoint<
+  TArgs extends readonly unknown[] = readonly unknown[],
+  TResult = unknown,
+> {
+  args: TArgs;
+  result: TResult;
+}
+
+export type RpcSchema = Record<string, RpcEndpoint>;
+
+export type RpcHandlerMap<TSchema extends RpcSchema> = {
+  [K in keyof TSchema]: (
+    args: TSchema[K]['args'],
+    ctx: RpcHandlerContext,
+  ) => Promise<TSchema[K]['result']> | TSchema[K]['result'];
+};
+
+export interface RpcCallOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  onProgress?: (loadedBytes: number, totalBytes: number) => void;
+  onLeaderResolved?: (info: {
+    leaderTabId: string | null;
+    leaderBuildVersion: string | null;
+  }) => void;
+}
+
 export interface SerializedRpcError {
+  name?: string;
   message: string;
   code?: string;
   status?: number;
+  requestId?: string;
+  size?: number;
+  maxBytes?: number;
   appliedName?: string;
   uncertainDelivery?: boolean;
   deviceAnswered?: boolean;
   createdThread?: unknown;
+  extra?: Record<string, unknown>;
+}
+
+const MAX_RPC_ERROR_EXTRA_DEPTH = 4;
+
+const FORBIDDEN_ERROR_EXTRA_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'prototype',
+  'constructor',
+]);
+
+const RESERVED_RPC_ERROR_KEYS: ReadonlySet<string> = new Set([
+  'name',
+  'message',
+  'stack',
+  'cause',
+  'code',
+  'status',
+  'requestId',
+  'size',
+  'maxBytes',
+  'appliedName',
+  'uncertainDelivery',
+  'deviceAnswered',
+  'createdThread',
+  'extra',
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function safeReadProperty(target: object, key: string): unknown {
+  try {
+    return (target as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeErrorFallbackMessage(err: unknown): string {
+  try {
+    return String(err);
+  } catch {
+    return 'Cross-tab RPC failed';
+  }
+}
+
+function forEachOwnEnumerableDataProperty(
+  target: object,
+  visitor: (key: string, value: unknown) => void,
+): void {
+  let keys: string[];
+  try {
+    keys = Object.keys(target);
+  } catch {
+    return;
+  }
+  for (const key of keys) {
+    if (FORBIDDEN_ERROR_EXTRA_KEYS.has(key)) continue;
+    let descriptor: PropertyDescriptor | undefined;
+    try {
+      descriptor = Object.getOwnPropertyDescriptor(target, key);
+    } catch {
+      continue;
+    }
+    if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) continue;
+    visitor(key, descriptor.value);
+  }
+}
+
+function sanitizeRpcErrorValue(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet(),
+): { ok: true; value: unknown } | { ok: false } {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return { ok: true, value };
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? { ok: true, value } : { ok: false };
+  }
+  if (depth >= MAX_RPC_ERROR_EXTRA_DEPTH || typeof value !== 'object') {
+    return { ok: false };
+  }
+  if (seen.has(value)) {
+    return { ok: false };
+  }
+  if (Array.isArray(value)) {
+    seen.add(value);
+    const out: unknown[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, i);
+      if (!descriptor || !('value' in descriptor)) {
+        out.push(undefined);
+        continue;
+      }
+      const sanitized = sanitizeRpcErrorValue(descriptor.value, depth + 1, seen);
+      out.push(sanitized.ok ? sanitized.value : undefined);
+    }
+    seen.delete(value);
+    return { ok: true, value: out };
+  }
+  if (!isPlainRecord(value)) {
+    return { ok: false };
+  }
+  seen.add(value);
+  const out: Record<string, unknown> = {};
+  forEachOwnEnumerableDataProperty(value, (key, entry) => {
+    if (entry === undefined) return;
+    const sanitized = sanitizeRpcErrorValue(entry, depth + 1, seen);
+    if (sanitized.ok) {
+      out[key] = sanitized.value;
+    }
+  });
+  seen.delete(value);
+  return { ok: true, value: out };
+}
+
+function assignOwnErrorField(err: Error, key: string, value: unknown): void {
+  Object.defineProperty(err, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 /**
@@ -56,7 +215,7 @@ type HubMessage<TEvent> =
       accountScope?: string | null;
       originScoped?: true;
       method: string;
-      args: unknown[];
+      args: readonly unknown[];
     }
   | {
       kind: 'rpc-res';
@@ -170,52 +329,107 @@ interface PendingRpc {
 
 export function serializeRpcError(err: unknown): SerializedRpcError {
   if (err && typeof err === 'object') {
-    const e = err as {
-      message?: unknown;
-      code?: unknown;
-      status?: unknown;
-      appliedName?: unknown;
-      uncertainDelivery?: unknown;
-      deviceAnswered?: unknown;
-      createdThread?: unknown;
-    };
+    const rawName = safeReadProperty(err, 'name');
+    const rawMessage = safeReadProperty(err, 'message');
+    const rawCode = safeReadProperty(err, 'code');
+    const rawStatus = safeReadProperty(err, 'status');
+    const rawRequestId = safeReadProperty(err, 'requestId');
+    const rawSize = safeReadProperty(err, 'size');
+    const rawMaxBytes = safeReadProperty(err, 'maxBytes');
+    const rawAppliedName = safeReadProperty(err, 'appliedName');
+    const rawUncertainDelivery = safeReadProperty(err, 'uncertainDelivery');
+    const rawDeviceAnswered = safeReadProperty(err, 'deviceAnswered');
+    const rawCreatedThread = safeReadProperty(err, 'createdThread');
+    const createdThread =
+      rawCreatedThread !== undefined ? sanitizeRpcErrorValue(rawCreatedThread) : null;
+    const extra: Record<string, unknown> = {};
+    let hasExtra = false;
+    forEachOwnEnumerableDataProperty(err, (key, value) => {
+      if (RESERVED_RPC_ERROR_KEYS.has(key) || value === undefined) {
+        return;
+      }
+      const sanitized = sanitizeRpcErrorValue(value);
+      if (sanitized.ok) {
+        extra[key] = sanitized.value;
+        hasExtra = true;
+      }
+    });
     return {
-      message: typeof e.message === 'string' ? e.message : String(err),
-      ...(typeof e.code === 'string' ? { code: e.code } : {}),
-      ...(typeof e.status === 'number' ? { status: e.status } : {}),
-      ...(typeof e.appliedName === 'string' ? { appliedName: e.appliedName } : {}),
-      ...(typeof e.uncertainDelivery === 'boolean' ? { uncertainDelivery: e.uncertainDelivery } : {}),
-      ...(e.deviceAnswered === true ? { deviceAnswered: true } : {}),
-      ...(e.createdThread !== undefined ? { createdThread: e.createdThread } : {}),
+      ...(typeof rawName === 'string' && rawName.length > 0 && rawName !== 'Error'
+        ? { name: rawName }
+        : {}),
+      message: typeof rawMessage === 'string' ? rawMessage : safeErrorFallbackMessage(err),
+      ...(typeof rawCode === 'string' ? { code: rawCode } : {}),
+      ...(typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+        ? { status: rawStatus }
+        : {}),
+      ...(typeof rawRequestId === 'string' ? { requestId: rawRequestId } : {}),
+      ...(typeof rawSize === 'number' && Number.isFinite(rawSize) ? { size: rawSize } : {}),
+      ...(typeof rawMaxBytes === 'number' && Number.isFinite(rawMaxBytes)
+        ? { maxBytes: rawMaxBytes }
+        : {}),
+      ...(typeof rawAppliedName === 'string' ? { appliedName: rawAppliedName } : {}),
+      ...(typeof rawUncertainDelivery === 'boolean'
+        ? { uncertainDelivery: rawUncertainDelivery }
+        : {}),
+      ...(rawDeviceAnswered === true ? { deviceAnswered: true } : {}),
+      ...(createdThread?.ok ? { createdThread: createdThread.value } : {}),
+      ...(hasExtra ? { extra } : {}),
     };
   }
-  return { message: String(err) };
+  return { message: safeErrorFallbackMessage(err) };
 }
 
 export function deserializeRpcError(payload: SerializedRpcError): Error {
   const err = new Error(payload.message || 'Cross-tab RPC failed');
-  if (payload.code !== undefined) {
-    (err as Error & { code?: string }).code = payload.code;
+  if (typeof payload.name === 'string' && payload.name.length > 0 && payload.name !== 'Error') {
+    err.name = payload.name;
   }
-  if (payload.status !== undefined) {
-    (err as Error & { status?: number }).status = payload.status;
+  if (typeof payload.code === 'string') {
+    assignOwnErrorField(err, 'code', payload.code);
   }
-  if (payload.appliedName !== undefined) {
-    (err as Error & { appliedName?: string }).appliedName = payload.appliedName;
+  if (typeof payload.status === 'number' && Number.isFinite(payload.status)) {
+    assignOwnErrorField(err, 'status', payload.status);
+  }
+  if (typeof payload.requestId === 'string') {
+    assignOwnErrorField(err, 'requestId', payload.requestId);
+  }
+  if (typeof payload.size === 'number' && Number.isFinite(payload.size)) {
+    assignOwnErrorField(err, 'size', payload.size);
+  }
+  if (typeof payload.maxBytes === 'number' && Number.isFinite(payload.maxBytes)) {
+    assignOwnErrorField(err, 'maxBytes', payload.maxBytes);
+  }
+  if (typeof payload.appliedName === 'string') {
+    assignOwnErrorField(err, 'appliedName', payload.appliedName);
   }
   if (typeof payload.uncertainDelivery === 'boolean') {
-    (err as Error & { uncertainDelivery?: boolean }).uncertainDelivery = payload.uncertainDelivery;
+    assignOwnErrorField(err, 'uncertainDelivery', payload.uncertainDelivery);
   }
   if (payload.deviceAnswered === true) {
-    (err as Error & { deviceAnswered?: boolean }).deviceAnswered = true;
+    assignOwnErrorField(err, 'deviceAnswered', true);
   }
   if (payload.createdThread !== undefined) {
-    (err as Error & { createdThread?: unknown }).createdThread = payload.createdThread;
+    const createdThread = sanitizeRpcErrorValue(payload.createdThread);
+    if (createdThread.ok) {
+      assignOwnErrorField(err, 'createdThread', createdThread.value);
+    }
+  }
+  if (isPlainRecord(payload.extra)) {
+    forEachOwnEnumerableDataProperty(payload.extra, (key, value) => {
+      if (RESERVED_RPC_ERROR_KEYS.has(key) || value === undefined) {
+        return;
+      }
+      const sanitized = sanitizeRpcErrorValue(value);
+      if (sanitized.ok) {
+        assignOwnErrorField(err, key, sanitized.value);
+      }
+    });
   }
   return err;
 }
 
-export class TabSyncHub<TEvent> {
+export class TabSyncHub<TEvent, TRpcSchema extends RpcSchema = RpcSchema> {
   readonly tabId: string;
   private readonly leader: TabConnectionLeader;
   private readonly channelName: string;
@@ -734,19 +948,21 @@ export class TabSyncHub<TEvent> {
     });
   }
 
-  async callRpc<T = unknown>(
+  async callRpc<K extends keyof TRpcSchema & string>(
+    method: K,
+    args: TRpcSchema[K]['args'],
+    opts?: RpcCallOptions,
+  ): Promise<TRpcSchema[K]['result']>;
+  async callRpc<TResult>(
+    method: string extends keyof TRpcSchema ? string : never,
+    args?: readonly unknown[],
+    opts?: RpcCallOptions,
+  ): Promise<TResult>;
+  async callRpc(
     method: string,
-    args: unknown[] = [],
-    opts?: {
-      timeoutMs?: number;
-      signal?: AbortSignal;
-      onProgress?: (loadedBytes: number, totalBytes: number) => void;
-      onLeaderResolved?: (info: {
-        leaderTabId: string | null;
-        leaderBuildVersion: string | null;
-      }) => void;
-    },
-  ): Promise<T> {
+    args: readonly unknown[] = [],
+    opts?: RpcCallOptions,
+  ): Promise<unknown> {
     if (!this.channel) {
       throw Object.assign(new Error('Cross-tab channel unavailable'), { code: 'NO_CHANNEL' });
     }
@@ -789,7 +1005,7 @@ export class TabSyncHub<TEvent> {
     const reqId = randomUuid();
     const timeoutMs = opts?.timeoutMs ?? this.rpcTimeoutMs;
 
-    return new Promise<T>((resolve, reject) => {
+    return new Promise<unknown>((resolve, reject) => {
       const cleanup = () => {
         const pending = this.pendingRpcs.get(reqId);
         if (pending) {
@@ -1321,7 +1537,7 @@ export class TabSyncHub<TEvent> {
       this.activeRpcAborts.set(msg.reqId, ac);
       const hasAccountScope = 'accountScope' in msg;
       const hasOriginAccountScope = hasAccountScope && msg.originScoped === true;
-      void this.handleRpcFn(msg.method, msg.args, {
+      void this.handleRpcFn(msg.method, msg.args as unknown[], {
         fromTabId: msg.fromTabId,
         signal: ac.signal,
         ...(hasAccountScope

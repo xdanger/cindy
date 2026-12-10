@@ -1,10 +1,12 @@
 import {
+  hasBlockingQueueInteractionLock,
   isAnsweredAsyncQuestionClientId,
   isAsyncQuestionReplyClientId,
   isAutoSentQueueItem,
   isOrcaQueueItem,
   isRemoteExecBackgroundWakeupClientId,
   isSyntheticTriggerText,
+  mapVisibleQueueTargetIndex,
   queueItemVisibleText,
 } from '@cindy/maker-shared';
 import {
@@ -16,7 +18,7 @@ import {
 import { readNetworkRecoveryWait, readUsageLimitWait } from './autoContinueWait';
 import { readAutoResumeRecovery } from './modelRetry';
 import { asRecord } from './record';
-import type { SlashCommandRange } from './slashCommands';
+import type { SlashCommandRange } from './slashCommandTypes';
 import type { QueuedInputItem, ThreadInputProjection, UnsentQueuedInput } from './types';
 
 const MAX_RECAPTURE_MANAGED_ATTACHMENT_BYTES = 25 * 1024 * 1024;
@@ -268,4 +270,51 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
     ...(recoveryClientId ? { recoveryClientId } : {}),
   };
+}
+
+export type QueuedInputMoveDirection = 'up' | 'down';
+
+export const QUEUE_MOVE_UNSUPPORTED_ERROR_CODE = 'QUEUE_MOVE_UNSUPPORTED';
+
+export function readQueueMoveView(rawProjection: unknown) {
+  const rec = asRecord(rawProjection);
+  const rawQueue: unknown[] = Array.isArray(rec?.pendingQueue) ? rec.pendingQueue : [];
+  const full = rawQueue.map((entry) => {
+    const id = asRecord(entry)?.clientId;
+    return { clientId: typeof id === 'string' ? id.trim() : '' };
+  });
+  const visible = normalizeQueuedInputItems(rawQueue);
+  const locked = new Set(
+    [rec?.steeringQueueClientIds, rec?.queueEditLocks].flatMap((ids) =>
+      Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [],
+    ),
+  );
+  const blocked = hasBlockingQueueInteractionLock(
+    Array.isArray(rec?.queueInteractionLocks)
+      ? rec.queueInteractionLocks.filter((id): id is string => typeof id === 'string')
+      : null,
+  );
+  return { full, visible, locked, blocked, stop: visible.findIndex((item) => item.held) };
+}
+
+function movableQueueIndex(view: ReturnType<typeof readQueueMoveView>, clientId: string): number {
+  const index = view.visible.findIndex((item) => item.clientId === clientId);
+  if (index < 0 || view.blocked || view.visible[index]?.synthetic || view.locked.has(clientId)) return -1;
+  return view.stop >= 0 && index >= view.stop ? -1 : index;
+}
+
+export function resolveQueuedInputMoveTarget(
+  rawProjection: unknown,
+  clientId: string,
+  anchorId: string,
+  direction: QueuedInputMoveDirection,
+): number | null {
+  const view = readQueueMoveView(rawProjection);
+  const from = movableQueueIndex(view, clientId);
+  const anchor = view.visible.findIndex((item) => item.clientId === anchorId);
+  if (from < 0 || anchor < 0) return null;
+  if (from === (direction === 'up' ? anchor - 1 : anchor + 1)) return null;
+  const target = direction === 'up' ? anchor : anchor + 1;
+  if (view.stop >= 0 && target > view.stop) return null;
+  return mapVisibleQueueTargetIndex(view.full, view.visible, target);
 }

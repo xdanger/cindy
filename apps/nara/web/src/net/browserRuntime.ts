@@ -38,8 +38,6 @@ import {
   type UnsentInputMutation,
 } from '@cindy/device-link';
 import {
-  hasBlockingQueueInteractionLock,
-  mapVisibleQueueTargetIndex,
   normalizeTaskTags,
   patchSessionWithDeleteTarget,
   prStatusKey,
@@ -91,7 +89,13 @@ import {
   type NaraPersistImageRef,
   type NaraSerializedAttachment,
 } from '../attachments';
-import { normalizeInputProjection, normalizeQueuedInputItems } from '../inputProjection';
+import {
+  QUEUE_MOVE_UNSUPPORTED_ERROR_CODE,
+  normalizeInputProjection,
+  readQueueMoveView,
+  resolveQueuedInputMoveTarget,
+  type QueuedInputMoveDirection,
+} from '../inputProjection';
 import {
   CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE,
   INPUT_RETAINED_UNSENT_ERROR_CODE,
@@ -121,7 +125,6 @@ import {
   LINK_OPEN_BUDGET_MS,
   OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS,
   getDeviceListSnapshotMeta,
-  type BrowserControllerEvent,
 } from './browserController';
 import {
   isDeviceMissingChannelError as deviceLacksChannel,
@@ -166,7 +169,24 @@ import {
   type DeviceManageCommand,
   type DeviceManageResult,
 } from '../mcpSettings';
-import { TabSyncHub, type RpcHandlerContext } from './tabSyncHub';
+import { TabSyncHub, type RpcCallOptions, type RpcHandlerContext } from './tabSyncHub';
+import {
+  createRpcDispatcher,
+  createSharedNaraRpcHandlers,
+  fetchMediaAsBlob,
+  isUnscopedAuthRpcMethod,
+  type NaraRpcMethod,
+  type NaraRpcSchema,
+} from './rpcContract';
+import {
+  isAccountScopeTarget,
+  type AnswerPluginCallOutcome,
+  type CloudAuthContext,
+  type FullSyncStatePayload,
+  type NaraRuntime,
+  type NaraRuntimeEvent,
+  type QueuedInputReceiptResult,
+} from './runtimeContract';
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
 import { getOrCreateShellSingleton } from '../shellHost';
 import { ThreadLiveStateStore, type ThreadLiveSnapshot } from './threadLiveState';
@@ -313,57 +333,7 @@ export {
   type ThreadLiveSnapshot,
 };
 
-export type NaraRuntimeEvent =
-  | { type: 'auth'; data: AuthState }
-  | { type: 'tab-leadership'; data: TabLeadershipState }
-  | { type: 'cache-hydrated'; data: { scope: string } }
-  | {
-      type: 'user-prefs';
-      data: {
-        scope: string;
-        scopePrefs?: CachedScopePrefs | null;
-        executorPrefs?: {
-          deviceId: string;
-          prefs: CachedExecutorComposerPrefs;
-          supportsDirModel?: boolean;
-          supportsDirPermission?: boolean;
-        };
-      };
-    }
-  | {
-      type: 'device-config';
-      data: {
-        deviceId: string;
-        domains: readonly ConfigDomain[];
-        snapshot?: DeviceConfigSnapshot | null;
-      };
-    }
-  | {
-      type: 'thread-history-revalidated';
-      data: {
-        threadId: string;
-        anchorId: string;
-        previousIds: string[];
-        messages: RawMessage[];
-        hasMoreOlder: boolean;
-      };
-    }
-  | { type: 'thread-live-state'; data: ThreadLiveSnapshot }
-  | { type: 'thread-live-generation-cleared'; data: { threadIds: string[] } }
-  | { type: 'threads-changed'; data: { reason: string; threadId?: string } }
-  | { type: 'orca-workers-changed'; data: { executorId: string; leadSessionId: string; leadThreadId: string } }
-  | { type: 'schedules-changed'; data: { reason: string; executorId?: string; scheduleId?: string } }
-  | {
-      type: 'pending-creations';
-      data: {
-        senderTabId: string;
-        patch?: Record<string, PendingThreadCreation | null>;
-        snapshot?: Record<string, PendingThreadCreation>;
-      };
-    }
-  | { type: 'runner-renamed'; data: { deviceId: string; name: string } }
-  | { type: 'runner-removed'; data: { deviceId: string } }
-  | BrowserControllerEvent;
+export type { AnswerPluginCallOutcome, CloudAuthContext, NaraRuntime, NaraRuntimeEvent };
 
 const USAGE_PROVIDER_LIST_TTL_MS = 10 * 60_000;
 const USAGE_PROVIDER_LIST_PUSH_CHANNELS: ReadonlySet<string> = new Set([
@@ -450,8 +420,6 @@ function localizeWorkingDirError(err: unknown): unknown {
   return err;
 }
 
-/** The request reached the link but its outcome is not known: the plugin tool may or may not have run. */
-export type AnswerPluginCallOutcome = RichPluginCallResult | { ok: false; message: ''; unconfirmed: true };
 const ANSWER_PLUGIN_CALL_UNCONFIRMED: AnswerPluginCallOutcome = { ok: false, message: '', unconfirmed: true };
 
 /**
@@ -467,16 +435,6 @@ export interface BrowserNaraRuntimeOptions {
   localCache?: NaraLocalCache;
   tabLeader?: TabConnectionLeader;
   hubChannelName?: string;
-}
-
-interface FullSyncStatePayload {
-  state: AppStateResponse;
-  liveSnapshots: ThreadLiveSnapshot[];
-  deviceConfigs: Array<[string, DeviceConfigSnapshot]>;
-  pendingCreations: Record<string, PendingThreadCreation>;
-  cachedRunners: RunnerDevice[];
-  scopePrefs: CachedScopePrefs | null;
-  executorPrefs: Array<[string, CachedExecutorComposerPrefs]>;
 }
 
 function sanitizePendingCreationsForBroadcast(
@@ -615,55 +573,11 @@ export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitc
   };
 }
 
-export type QueuedInputMoveDirection = 'up' | 'down';
-
-export const QUEUE_MOVE_UNSUPPORTED_ERROR_CODE = 'QUEUE_MOVE_UNSUPPORTED';
-
-function readQueueMoveView(rawProjection: unknown) {
-  const rec =
-    rawProjection && typeof rawProjection === 'object' && !Array.isArray(rawProjection)
-      ? (rawProjection as Record<string, unknown>)
-      : null;
-  const rawQueue: unknown[] = Array.isArray(rec?.pendingQueue) ? rec.pendingQueue : [];
-  const full = rawQueue.map((entry) => {
-    const id = entry && typeof entry === 'object' ? (entry as { clientId?: unknown }).clientId : null;
-    return { clientId: typeof id === 'string' ? id.trim() : '' };
-  });
-  const visible = normalizeQueuedInputItems(rawQueue);
-  const locked = new Set(
-    [rec?.steeringQueueClientIds, rec?.queueEditLocks].flatMap((ids) =>
-      Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [],
-    ),
-  );
-  const blocked = hasBlockingQueueInteractionLock(
-    Array.isArray(rec?.queueInteractionLocks)
-      ? rec.queueInteractionLocks.filter((id): id is string => typeof id === 'string')
-      : null,
-  );
-  return { full, visible, locked, blocked, stop: visible.findIndex((item) => item.held) };
-}
-
-function movableQueueIndex(view: ReturnType<typeof readQueueMoveView>, clientId: string): number {
-  const index = view.visible.findIndex((item) => item.clientId === clientId);
-  if (index < 0 || view.blocked || view.visible[index]?.synthetic || view.locked.has(clientId)) return -1;
-  return view.stop >= 0 && index >= view.stop ? -1 : index;
-}
-
-export function resolveQueuedInputMoveTarget(
-  rawProjection: unknown,
-  clientId: string,
-  anchorId: string,
-  direction: QueuedInputMoveDirection,
-): number | null {
-  const view = readQueueMoveView(rawProjection);
-  const from = movableQueueIndex(view, clientId);
-  const anchor = view.visible.findIndex((item) => item.clientId === anchorId);
-  if (from < 0 || anchor < 0) return null;
-  if (from === (direction === 'up' ? anchor - 1 : anchor + 1)) return null;
-  const target = direction === 'up' ? anchor : anchor + 1;
-  if (view.stop >= 0 && target > view.stop) return null;
-  return mapVisibleQueueTargetIndex(view.full, view.visible, target);
-}
+export {
+  QUEUE_MOVE_UNSUPPORTED_ERROR_CODE,
+  resolveQueuedInputMoveTarget,
+  type QueuedInputMoveDirection,
+};
 
 export function shouldAcceptInputProjection(
   current: ThreadInputProjection | null,
@@ -812,30 +726,17 @@ function hydrateOfflineRunner(runner: RunnerDevice): RunnerDevice {
   };
 }
 
-function isUnscopedAuthRpcMethod(method: string): boolean {
-  return (
-    method === 'getFullSyncState' ||
-    method === 'setRegion' ||
-    method === 'getDiagnosticsAuthContext' ||
-    method === 'getProviders' ||
-    method === 'startSocial' ||
-    method === 'discoverSso' ||
-    method === 'startSso' ||
-    method === 'getSsoStatus' ||
-    method === 'requestCode' ||
-    method === 'verifyCode' ||
-    method === 'selectAccount' ||
-    method === 'requestSsoCode' ||
-    method === 'verifySsoCode'
-  );
-}
-
-export class BrowserNaraRuntime {
+export class BrowserNaraRuntime implements NaraRuntime {
   readonly auth = new BrowserAuth();
   readonly controller = new BrowserNaraController(this.auth);
   readonly aggregator: BrowserThreadAggregator;
   readonly tabLeader: TabConnectionLeader;
-  readonly tabHub: TabSyncHub<NaraRuntimeEvent>;
+  readonly tabHub: TabSyncHub<NaraRuntimeEvent, NaraRpcSchema>;
+  private readonly dispatchHubRpc: (
+    method: string,
+    args: unknown[],
+    ctx: RpcHandlerContext,
+  ) => Promise<unknown>;
   readonly liveThreads = new ThreadLiveStateStore();
   readonly localCache: NaraLocalCache;
   readonly deviceConfigs: DeviceConfigSyncStore;
@@ -1059,7 +960,8 @@ export class BrowserNaraRuntime {
       peekProjectAliases: (deviceId) => this.deviceConfigs.peekProjectAliases(deviceId),
     });
 
-    this.tabHub = new TabSyncHub<NaraRuntimeEvent>({
+    this.dispatchHubRpc = this.createHubRpcDispatcher();
+    this.tabHub = new TabSyncHub<NaraRuntimeEvent, NaraRpcSchema>({
       leader: this.tabLeader,
       channelName: opts.hubChannelName,
       handleRpc: (method, args, ctx) => this.handleHubRpc(method, args, ctx),
@@ -1739,20 +1641,51 @@ export class BrowserNaraRuntime {
     return !this.auth.hasActivePendingLogin() && this.auth.getRefreshRetryAfterMs() <= 0;
   }
 
-  private async runOrProxy<T>(
-    method: string,
-    args: unknown[],
-    localFn: () => Promise<T>,
+  private requireThreadKey(threadId: string): { executorId: string; sessionId: string } {
+    const parsed = parseThreadKey(threadId);
+    if (!parsed) throw new Error('Invalid thread id');
+    return parsed;
+  }
+
+  private invokeOnThread<K extends NaraRpcMethod>(
+    method: K,
+    args: NaraRpcSchema[K]['args'],
+    threadId: string,
+    channel: string,
+    buildPayload: (sessionId: string) => unknown[],
     opts?: {
       timeoutMs?: number;
-      signal?: AbortSignal;
-      onProgress?: (loadedBytes: number, totalBytes: number) => void;
+      invokeTimeoutMs?: number;
+      retryOnFailover?: boolean;
+    },
+  ): Promise<NaraRpcSchema[K]['result']> {
+    const parsed = this.requireThreadKey(threadId);
+    return this.runOrProxy(
+      method,
+      args,
+      () =>
+        this.controller.invoke<NaraRpcSchema[K]['result']>(
+          parsed.executorId,
+          channel,
+          buildPayload(parsed.sessionId),
+          opts?.invokeTimeoutMs !== undefined ? { timeoutMs: opts.invokeTimeoutMs } : undefined,
+        ),
+      opts,
+    );
+  }
+
+  private async runOrProxy<K extends NaraRpcMethod>(
+    method: K,
+    args: NaraRpcSchema[K]['args'],
+    localFn: () => Promise<NaraRpcSchema[K]['result']>,
+    opts?: Omit<RpcCallOptions, 'onLeaderResolved'> & {
       retryOnFailover?: boolean;
       shouldRetry?: () => boolean;
       onAttempt?: (provenance: SyncProvenance) => void;
       onLeaderId?: (leaderTabId: string | null) => void;
     },
-  ): Promise<T> {
+  ): Promise<NaraRpcSchema[K]['result']> {
+    type T = NaraRpcSchema[K]['result'];
     const scopedRpc = !isUnscopedAuthRpcMethod(method);
     const originScopeGen = this.scopeGeneration;
     const originScope = this.activeScope ?? this.getCurrentScope();
@@ -1792,13 +1725,13 @@ export class BrowserNaraRuntime {
       assertOriginScopeIntact();
       const callPromise =
         !opts?.onAttempt && !opts?.onLeaderId
-          ? this.tabHub.callRpc<T>(method, args, opts)
+          ? this.tabHub.callRpc(method, args, opts)
           : (() => {
               opts.onAttempt?.({
                 tabRole: 'standby',
                 leaderBuildVersion: this.tabLeader.getLeaderBuildVersion() ?? 'unknown',
               });
-              return this.tabHub.callRpc<T>(method, args, {
+              return this.tabHub.callRpc(method, args, {
                 ...opts,
                 onLeaderResolved: ({ leaderTabId, leaderBuildVersion }) => {
                   opts.onLeaderId?.(leaderTabId);
@@ -1980,7 +1913,7 @@ export class BrowserNaraRuntime {
     let pendingCreationsVersionBaseline = this.pendingCreationsVersion;
     this.activeFullSyncCount += 1;
     try {
-      const full = await this.tabHub.callRpc<FullSyncStatePayload>('getFullSyncState', [], {
+      const full = await this.tabHub.callRpc('getFullSyncState', [], {
         timeoutMs: 12_000,
         onLeaderResolved: (info) => {
           if (info.leaderTabId) {
@@ -2308,7 +2241,7 @@ export class BrowserNaraRuntime {
     }
     try {
       let verifiedLeaderTabId: string | null = null;
-      const full = await this.tabHub.callRpc<FullSyncStatePayload>('getFullSyncState', [], {
+      const full = await this.tabHub.callRpc('getFullSyncState', [], {
         timeoutMs: 5_000,
         onLeaderResolved: ({ leaderTabId }) => {
           verifiedLeaderTabId = leaderTabId;
@@ -2985,71 +2918,26 @@ export class BrowserNaraRuntime {
     this.emitLocal(ev);
   }
 
-  private async handleHubRpc(
+  private createHubRpcDispatcher(): (
     method: string,
     args: unknown[],
     ctx: RpcHandlerContext,
-  ): Promise<unknown> {
-    const startTerm = this.leadershipTerm;
-    if (this.promotionPromise) {
-      await this.promotionPromise;
-    }
-    if (this.tabLeader.getState() !== 'leader' || this.leadershipTerm !== startTerm) {
-      throw Object.assign(new Error('Tab leader changed before dispatch'), {
-        code: 'LEADER_CHANGED_BEFORE_DISPATCH',
-        uncertainDelivery: false,
-      });
-    }
-    if (ctx?.signal?.aborted) {
-      throw Object.assign(new Error('Aborted'), {
-        name: 'AbortError',
-        code: 'ABORTED',
-        uncertainDelivery: false,
-      });
-    }
-    const isUnscopedAuthRpc = isUnscopedAuthRpcMethod(method);
-    if (!isUnscopedAuthRpc && method !== 'listThreads') {
-      const currentScope = this.activeScope ?? this.getCurrentScope();
-      const hasMethodExplicitScope =
-        (method === 'logoutScoped' && args.length >= 2) ||
-        (method === 'subscribeThreadForPeer' && args.length >= 2) ||
-        (method === 'deleteRunner' &&
-          args[1] != null &&
-          typeof args[1] === 'object' &&
-          ((args[1] as { region?: unknown }).region === 'cn' ||
-            (args[1] as { region?: unknown }).region === 'global') &&
-          typeof (args[1] as { userId?: unknown }).userId === 'string') ||
-        (method === 'rejoinDevice' &&
-          args[0] != null &&
-          typeof args[0] === 'object' &&
-          ((args[0] as { region?: unknown }).region === 'cn' ||
-            (args[0] as { region?: unknown }).region === 'global') &&
-          typeof (args[0] as { userId?: unknown }).userId === 'string') ||
-        (method === 'saveScopePrefs' &&
-          typeof args[1] === 'string' &&
-          args[1].trim().length > 0) ||
-        (method === 'saveExecutorComposerPrefs' &&
-          typeof args[2] === 'string' &&
-          args[2].trim().length > 0);
-      if (ctx?.hasAccountScope && ctx.accountScope !== currentScope) {
-        throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
-          code: 'ACCOUNT_SCOPE_CHANGED',
-          uncertainDelivery: false,
-        });
-      }
-      if (
-        this.tabHub.hasCrossedAccountBoundary() &&
-        !ctx?.hasOriginAccountScope &&
-        !hasMethodExplicitScope
-      ) {
-        throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
-          code: 'ACCOUNT_SCOPE_CHANGED',
-          uncertainDelivery: false,
-        });
-      }
-    }
-    switch (method) {
-      case 'getFullSyncState': {
+  ) => Promise<unknown> {
+    const fetchControllerMediaBlob = (
+      [deviceId, url, opts]: NaraRpcSchema['fetchRemoteMediaBlob']['args'],
+      ctx: RpcHandlerContext,
+    ) =>
+      fetchMediaAsBlob(
+        this.controller.fetchRemoteMedia.bind(this.controller),
+        deviceId,
+        url,
+        opts,
+        ctx?.signal,
+      );
+
+    return createRpcDispatcher<NaraRpcSchema>({
+      ...createSharedNaraRpcHandlers(this),
+      getFullSyncState: async () => {
         if (this.initPromise) {
           await this.initPromise.catch(() => undefined);
         }
@@ -3066,46 +2954,12 @@ export class BrowserNaraRuntime {
           ]),
         };
         return payload;
-      }
-      case 'setRegion':
-        return this.setRegion(
-          args[0] as AuthRegion,
-          args[1] as { skipSessionRestore?: boolean } | undefined,
-        );
-      case 'getDiagnosticsAuthContext':
-        return this.getDiagnosticsAuthContext(args[0] as { forceRefresh?: boolean } | undefined);
-      case 'getProviders':
-        return this.getProviders();
-      case 'startSocial':
-        return this.startSocial(args[0] as SocialProvider);
-      case 'discoverSso':
-        return this.discoverSso(args[0] as string);
-      case 'startSso':
-        return this.startSso(
-          args[0] as string,
-          args[1] as string | undefined,
-          args[2] as SsoDiscovery | undefined,
-        );
-      case 'getSsoStatus':
-        return this.getSsoStatus(args[0] as string);
-      case 'requestCode':
-        return this.requestCode(
-          args[0] as 'email' | 'phone',
-          args[1] as string,
-          args[2] as string | undefined,
-        );
-      case 'verifyCode':
-        return this.verifyCode(args[0] as 'email' | 'phone', args[1] as string, args[2] as string);
-      case 'selectAccount':
-        return this.selectAccount(args[0] as string, args[1] as string);
-      case 'requestSsoCode':
-        return this.requestSsoCode(args[0] as string);
-      case 'verifySsoCode':
-        return this.verifySsoCode(args[0] as string, args[1] as string);
-      case 'logoutScoped': {
+      },
+      logoutScoped: ([rawScope, rawInvalidationSig]) => {
         const expectedScope =
-          typeof args[0] === 'string' && args[0].trim() ? args[0].trim() : null;
-        const expectedInvalidationSig = typeof args[1] === 'string' ? args[1] : null;
+          typeof rawScope === 'string' && rawScope.trim() ? rawScope.trim() : null;
+        const expectedInvalidationSig =
+          typeof rawInvalidationSig === 'string' ? rawInvalidationSig : null;
         const currentScope = this.activeScope ?? this.getCurrentScope();
         const currentInvalidationSig =
           this.localCache.getPersistedInvalidationSignature(currentScope);
@@ -3119,8 +2973,8 @@ export class BrowserNaraRuntime {
           });
         }
         return this.logout();
-      }
-      case 'logout':
+      },
+      logout: () => {
         if (this.tabHub.hasCrossedAccountBoundary()) {
           throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
             code: 'ACCOUNT_SCOPE_CHANGED',
@@ -3128,15 +2982,19 @@ export class BrowserNaraRuntime {
           });
         }
         return this.logout();
-      case 'listThreads': {
+      },
+      listThreads: async (args, ctx) => {
+        const startTerm = this.leadershipTerm;
+        const [status, limit, executorId, force, onlyRunnerIds, rawExpectedScope] = args;
         const hasExpectedScope = args.length >= 6;
         const expectedScope =
-          typeof args[5] === 'string' && args[5].trim() ? args[5].trim() : null;
+          typeof rawExpectedScope === 'string' && rawExpectedScope.trim()
+            ? rawExpectedScope.trim()
+            : null;
         const currentLeaderScope = () => this.activeScope ?? this.getCurrentScope();
         const isUnverifiedLegacyAfterBoundary = () =>
           !hasExpectedScope && this.tabHub.hasCrossedAccountBoundary();
-        const isScopeMismatch = () =>
-          hasExpectedScope && currentLeaderScope() !== expectedScope;
+        const isScopeMismatch = () => hasExpectedScope && currentLeaderScope() !== expectedScope;
         const buildLegacyScopeError = () =>
           Object.assign(new Error(translateRuntime('runtime.errSessionExpired')), {
             code: 'ACCOUNT_SCOPE_CHANGED',
@@ -3163,12 +3021,12 @@ export class BrowserNaraRuntime {
           return buildLeaderScopeReset();
         }
         const res = await this.listThreadsForCaller(
-          args[0] as 'active' | 'archived' | undefined,
-          args[1] as number | undefined,
-          args[2] as string | null | undefined,
-          args[3] as boolean | undefined,
+          status,
+          limit,
+          executorId,
+          force,
           ctx.fromTabId,
-          args[4] as readonly string[] | null | undefined,
+          onlyRunnerIds,
         );
         if (isUnverifiedLegacyAfterBoundary()) {
           throw buildLegacyScopeError();
@@ -3189,46 +3047,13 @@ export class BrowserNaraRuntime {
           });
         }
         return { ...res, accountScope: currentLeaderScope() };
-      }
-      case 'createThread':
-        return this.createThread(args[0] as CreateThreadPayload);
-      case 'getThreadMessages':
-        return this.getThreadMessagesForCaller(
-          args[0] as string,
-          args[1] as number | undefined,
-          ctx.fromTabId,
-        );
-      case 'loadOlderThreadMessages':
-        return this.loadOlderThreadMessages(
-          args[0] as string,
-          (args[1] ?? {}) as Parameters<BrowserNaraRuntime['loadOlderThreadMessages']>[1],
-        );
-      case 'loadThreadWorkDetails': {
-        const rpcOpts = args[2] as { after?: string } | undefined;
-        return this.loadThreadWorkDetails(args[0] as string, args[1] as HistoryWorkReference, {
-          signal: ctx.signal,
-          ...(rpcOpts?.after ? { after: rpcOpts.after } : {}),
-        });
-      }
-      case 'getThreadInputProjection':
-        return this.getThreadInputProjection(args[0] as string);
-      case 'getThreadModelSwitchIntent':
-        return this.getThreadModelSwitchIntent(args[0] as string);
-      case 'switchThreadModel':
-        return this.switchThreadModel(
-          args[0] as string,
-          args[1] as SwitchThreadModelPayload,
-          args[2] as {
-            current?: ThreadModelRoute;
-            pendingIntent?: ThreadModelSwitchIntent | null;
-          } | undefined,
-        );
-      case 'setThreadPermissionMode':
-        return this.setThreadPermissionMode(args[0] as string, args[1] as string);
-      case 'subscribeThreadForPeer': {
-        const threadId = args[0] as string;
+      },
+      getThreadMessages: ([threadId, limit], ctx) =>
+        this.getThreadMessagesForCaller(threadId, limit, ctx.fromTabId),
+      subscribeThreadForPeer: async (args, ctx) => {
+        const [threadId, rawExpectedScope] = args;
         const hasExpectedScope = args.length >= 2;
-        const expectedScope = hasExpectedScope ? ((args[1] as string | null) ?? null) : undefined;
+        const expectedScope = hasExpectedScope ? (rawExpectedScope ?? null) : undefined;
         const currentScope = this.activeScope ?? this.getCurrentScope();
         if (
           (hasExpectedScope && expectedScope !== currentScope) ||
@@ -3281,10 +3106,12 @@ export class BrowserNaraRuntime {
           liveSnapshot: this.liveThreads.getSnapshot(threadId),
           accountScope: currentScope,
         };
-      }
-      case 'unsubscribeOrphanThread': {
-        const threadId = args[0] as string;
-        if (this.creationOnlySubscriptions.delete(threadId) && !this.tabHub.isThreadSubscribed(threadId)) {
+      },
+      unsubscribeOrphanThread: async ([threadId]) => {
+        if (
+          this.creationOnlySubscriptions.delete(threadId) &&
+          !this.tabHub.isThreadSubscribed(threadId)
+        ) {
           this.confirmedThreadSubscriptions.delete(threadId);
           this.validatedOlderAnchors.delete(threadId);
           this.pendingOfflineRevalidations.delete(threadId);
@@ -3297,327 +3124,97 @@ export class BrowserNaraRuntime {
           }
         }
         return null;
-      }
-      case 'sendMessage':
-        return this.sendMessage(
-          args[0] as string,
-          args[1] as string,
-          args[2] as 'send' | 'steer' | 'enqueue' | undefined,
-          args[3] as readonly NaraSerializedAttachment[] | undefined,
-          args[4] as { clientId?: string; uiLanguage?: string | null } | undefined,
-        );
-      case 'uploadAttachment':
-        return this.controller.uploadAttachment(args[0] as string, args[1] as File, {
+      },
+      uploadAttachment: ([deviceId, file], ctx) =>
+        this.controller.uploadAttachment(deviceId, file, {
           signal: ctx.signal,
           onProgress: ctx.onProgress,
-        });
-      case 'discardUploadedAttachment':
-        return this.discardUploadedAttachment(args[0] as { path: string });
-      case 'fetchRemoteMediaBlob':
-      case 'fetchRemoteMediaBlobBounded': {
-        const res = await this.controller.fetchRemoteMedia(
-          args[0] as string,
-          args[1] as string,
-          {
-            ...(args[2] as {
-              thumbnail?: boolean;
-              sha256?: string;
-              cacheVersion?: string;
-              maxBytes?: number;
-              requireBoundedPreflight?: boolean;
-            } | undefined),
-            signal: ctx.signal,
-          },
-        );
-        try {
-          const fetched = await fetch(res.url, { signal: ctx.signal });
-          if (!fetched.ok) {
-            throw new Error(`Failed to fetch remote media (${fetched.status})`);
-          }
-          const blob = await fetched.blob();
-          return { blob, mimeType: res.mimeType, size: res.size };
-        } finally {
-          res.revoke?.();
-        }
-      }
-      case 'abortThread':
-        return this.abortThread(args[0] as string);
-      case 'resumeThreadQueue':
-        return this.resumeThreadQueue(args[0] as string);
-      case 'retryThreadInputError':
-        return this.retryThreadInputError(args[0] as string, args[1] as string | null | undefined);
-      case 'clearThreadInputError':
-        return this.clearThreadInputError(args[0] as string);
-      case 'cancelThreadAutoContinue':
-        return this.cancelThreadAutoContinue(args[0] as string);
-      case 'removeQueuedInput':
-        return this.removeQueuedInput(args[0] as string, args[1] as string);
-      case 'moveQueuedInput':
-        return this.moveQueuedInput(
-          args[0] as string,
-          args[1] as string,
-          args[2] as string,
-          args[3] as QueuedInputMoveDirection,
-        );
-      case 'mutateUnsentInput':
-        return this.mutateUnsentInput(args[0] as string, args[1] as UnsentInputMutation);
-      case 'withdrawQueuedInput':
-        return this.withdrawQueuedInput(
-          args[0] as string,
-          args[1] as string,
-          args[2] as { hadEditLock?: boolean } | undefined,
-        );
-      case 'getQueuedInputReceipt':
-        return this.getQueuedInputReceipt(
-          args[0] as string,
-          args[1] as string,
-          args[2] as { hadEditLock?: boolean; sinceTimestamp?: number } | undefined,
-        );
-      case 'setQueuedInputEditLock':
-        return this.setQueuedInputEditLock(args[0] as string, args[1] as string, args[2] as boolean);
-      case 'steerQueuedInput':
-        return this.steerQueuedInput(
-          args[0] as string,
-          args[1] as {
-            clientId: string;
-            text: string;
-            files?: readonly NaraSerializedAttachment[];
-            slashCommandRanges?: readonly SlashCommandRange[];
-            uiLanguage?: string | null;
-          },
-        );
-      case 'archiveThread':
-        return this.archiveThread(
-          args[0] as string,
-          args[1] as 'active' | 'archived' | undefined,
-          args[2] as { discardWorktreeChanges?: true } | undefined,
-        );
-      case 'patchThreadMeta':
-        return this.patchThreadMeta(args[0] as string, args[1] as ThreadMetaPatch);
-      case 'deleteThread':
-        return this.deleteThread(
-          args[0] as string,
-          args[1] as { deleteTarget?: SessionDeleteTarget } | undefined,
-        );
-      case 'forkThread':
-        return this.forkThread(
-          args[0] as string,
-          args[1] as { messageClientId?: string; requestId?: string } | undefined,
-        );
-      case 'deleteMessage':
-        return this.deleteMessage(args[0] as string, args[1] as string);
-      case 'listOrcaWorkers':
-        return this.listOrcaWorkers(args[0] as string);
-      case 'getOrcaLeadByWorkerThread':
-        return this.getOrcaLeadByWorkerThread(args[0] as string);
-      case 'readProviderUsage':
-        return this.readProviderUsage(args[0] as string, ctx.signal);
-      case 'readUsageOverview':
-        return this.readUsageOverview(args[0] as string, ctx.signal);
-      case 'manageDevice':
-        return this.manageDevice(args[0] as string, args[1] as DeviceManageCommand);
-      case 'getOrcaCollaborationSettings':
-        return this.getOrcaCollaborationSettings(args[0] as string);
-      case 'getOrcaCollabPolicy':
-        return this.getOrcaCollabPolicy(
-          args[0] as string,
-          args[1] as 'project' | 'dialogue',
-          args[2] as string | null | undefined,
-        );
-      case 'listOrcaExecutionDevices':
-        return this.listOrcaExecutionDevices(args[0] as string);
-      case 'readOrcaWorkerProjectSupport':
-        return this.readOrcaWorkerProjectSupport(args[0] as string);
-      case 'getOrcaWorkerProjectContext':
-        return this.getOrcaWorkerProjectContext(args[0] as string);
-      case 'probeOrcaWorkerProject':
-        return this.probeOrcaWorkerProject(args[0] as string, args[1] as string);
-      case 'enableOrcaTeam':
-        return this.enableOrcaTeam(args[0] as string, args[1] as OrcaEnableTeamOptions);
-      case 'disableOrcaTeam':
-        return this.disableOrcaTeam(args[0] as string);
-      case 'createOrcaWorker':
-        return this.createOrcaWorker(args[0] as string, args[1] as OrcaCreateWorkerOptions);
-      case 'switchOrcaWorkerFocus':
-        return this.switchOrcaWorkerFocus(args[0] as string, args[1] as string);
-      case 'acknowledgeOrcaWorkerDone':
-        return this.acknowledgeOrcaWorkerDone(args[0] as string, args[1] as string);
-      case 'updateOrcaWorker':
-        return this.updateOrcaWorker(
-          args[0] as string,
-          args[1] as string,
-          args[2] as OrcaUpdateWorkerOptions,
-        );
-      case 'archiveOrcaWorker':
-        return this.archiveOrcaWorker(args[0] as string, args[1] as string);
-      case 'listBackgroundCommands':
-        return this.listBackgroundCommands(args[0] as string);
-      case 'readBackgroundCommandOutput':
-        return this.readBackgroundCommandOutput(args[0] as string, args[1] as string);
-      case 'stopBackgroundCommand':
-        return this.stopBackgroundCommand(args[0] as string, args[1] as string);
-      case 'getMessagesAroundClientId':
-        return this.getMessagesAroundClientId(
-          args[0] as string,
-          args[1] as string,
-          args[2] as number | undefined,
-        );
-      case 'regenerateThreadTitle':
-        return this.regenerateThreadTitle(args[0] as string);
-      case 'getWorktreeRemovalPreview':
-        return this.getWorktreeRemovalPreview(args[0] as string);
-      case 'getThreadPrStatus':
-        return this.getThreadPrStatus(
-          args[0] as string,
-          Array.isArray(args[1]) ? (args[1] as string[]) : [],
-          ctx.signal,
-        );
-      case 'getPrDetails':
-        return this.getPrDetails(
-          args[0] as string,
-          args[1] as PrIdentity,
-          Array.isArray(args[2]) ? (args[2] as PrDetailKind[]) : [],
-          args[3] === true,
-          typeof args[4] === 'string' ? args[4] : null,
-        );
-      case 'executeTaskTags':
-        return this.executeTaskTags(args[0] as string, args[1] as TaskTagRequest);
-      case 'moveThreadToProject':
-        return this.moveThreadToProject(args[0] as string, args[1] as string | null);
-      case 'getRunnerProjects':
-        return this.getRunnerProjects(args[0] as string);
-      case 'invokeSharedTaskHost':
-        return this.invokeSharedTaskHost(args[0] as string, args[1] as SharedTaskHostCommand);
-      case 'remoteDesktopRequest':
-        return this.remoteDesktopRequest(args[0] as string, args[1] as RemoteDesktopRequest);
-      case 'remoteDesktopIce':
-        return this.remoteDesktopIce(args[0] as string);
-      case 'navigateDeviceSettings': {
-        const target = parseSettingsNavigationTarget(args[0]);
+        }),
+      fetchRemoteMediaBlob: fetchControllerMediaBlob,
+      fetchRemoteMediaBlobBounded: fetchControllerMediaBlob,
+      navigateDeviceSettings: ([rawTarget]) => {
+        const target = parseSettingsNavigationTarget(rawTarget);
         if (!target) throw new Error('Invalid settings target');
         return this.navigateDeviceSettings(target);
-      }
-      case 'listSchedules':
-        return this.listSchedules(
-          args[0] as boolean | undefined,
-          args[1] as readonly string[] | null | undefined,
-        );
-      case 'getSchedule':
-        return this.getSchedule(args[0] as string);
-      case 'getScheduleInflightCount':
-        return this.getScheduleInflightCount(args[0] as string);
-      case 'listScheduleRuns':
-        return this.listScheduleRuns(args[0] as string, args[1] as number | undefined);
-      case 'pauseSchedule':
-        return this.pauseSchedule(args[0] as string);
-      case 'callAnswerPlugin':
-        return this.callAnswerPlugin(args[0] as string, args[1] as RichCallRequest, args[2] as string);
-      case 'resumeSchedule':
-        return this.resumeSchedule(args[0] as string);
-      case 'runScheduleNow':
-        return this.runScheduleNow(args[0] as string);
-      case 'deleteSchedule':
-        return this.deleteSchedule(
-          args[0] as string,
-          args[1] as
-            | {
-                source?: string | null;
-                workingDir?: string | null;
-                projectConfigId?: string | null;
-              }
-            | undefined,
-        );
-      case 'markScheduleRunsRead':
-        return this.markScheduleRunsRead(args[0] as string);
-      case 'clearThreadAttention':
-        return this.clearThreadAttention(args[0] as string);
-      case 'listRunners':
-        return this.listRunners();
-      case 'renameRunner':
-        return this.renameRunner(args[0] as string, args[1] as string);
-      case 'deleteRunner': {
-        const scopeArg = args[1] as { region?: unknown; userId?: unknown } | null | undefined;
-        if (
-          !scopeArg ||
-          (scopeArg.region !== 'cn' && scopeArg.region !== 'global') ||
-          typeof scopeArg.userId !== 'string'
-        ) {
-          throw Object.assign(new Error('Delete request is missing its account'), { code: 'INVALID_PARAMS' });
+      },
+      deleteRunner: ([deviceId, scopeArg]) => {
+        if (!isAccountScopeTarget(scopeArg)) {
+          throw Object.assign(new Error('Delete request is missing its account'), {
+            code: 'INVALID_PARAMS',
+          });
         }
-        return this.deleteRunner(args[0] as string, {
+        return this.deleteRunner(deviceId, {
           region: scopeArg.region,
           userId: scopeArg.userId,
         });
-      }
-      case 'rejoinDevice': {
-        const scopeArg = args[0];
-        const expectedScope =
-          scopeArg &&
-          typeof scopeArg === 'object' &&
-          ((scopeArg as { region?: unknown }).region === 'cn' ||
-            (scopeArg as { region?: unknown }).region === 'global') &&
-          typeof (scopeArg as { userId?: unknown }).userId === 'string'
-            ? {
-                region: (scopeArg as { region: AuthRegion }).region,
-                userId: (scopeArg as { userId: string }).userId,
-              }
-            : undefined;
+      },
+      rejoinDevice: ([scopeArg], ctx) => {
+        const expectedScope = isAccountScopeTarget(scopeArg)
+          ? { region: scopeArg.region, userId: scopeArg.userId }
+          : undefined;
         return this.rejoinDevice(expectedScope, { signal: ctx?.signal });
-      }
-      case 'getRunnerMeta':
-        return this.getRunnerMeta(args[0] as string, args[1] as { onlyStale?: boolean } | undefined);
-      case 'getRunnerWorkdirs':
-        return this.getRunnerWorkdirs(args[0] as string);
-      case 'getRunnerProjectAliases':
-        return this.getRunnerProjectAliases(args[0] as string);
-      case 'getRunnerProjectCatalog':
-        return this.getRunnerProjectCatalog(args[0] as string);
-      case 'saveRunnerProject':
-        return this.saveRunnerProject(args[0] as string, args[1] as SaveRunnerProjectInput);
-      case 'removeRunnerProject':
-        return this.removeRunnerProject(args[0] as string, args[1] as string);
-      case 'listRunnerDirectory':
-        return this.listRunnerDirectory(args[0] as string, args[1] as string);
-      case 'createRunnerDirectory':
-        return this.createRunnerDirectory(args[0] as string, args[1] as string);
-      case 'getRunnerProjectIconImage':
-        return this.getRunnerProjectIconImage(args[0] as string, args[1] as string);
-      case 'getRunnerProjectOrder':
-        return this.getRunnerProjectOrder(args[0] as string);
-      case 'getRunnerRemoteCatalogs':
-        return this.getRunnerRemoteCatalogs(args[0] as string);
-      case 'listSlashCommands':
-        return this.listSlashCommands(args[0] as ListSlashCommandsParams);
-      case 'refreshRunnerPluginsForPicker':
-        return this.refreshRunnerPluginsForPicker(args[0] as string);
-      case 'refreshRunnerPluginsIfStale':
-        return this.refreshRunnerPluginsIfStale(args[0] as string, args[1] as number | undefined);
-      case 'resolveInteraction':
-        return this.resolveInteraction(args[0] as string, args[1] as string, args[2]);
-      case 'publishPendingCreationsPatch': {
-        const patch = args[0] as Record<string, PendingThreadCreation | null>;
-        const senderTabId = (args[1] as string) || ctx.fromTabId;
-        this.applyPendingCreationPatchOnLeader(patch, senderTabId);
+      },
+      publishPendingCreationsPatch: ([patch, senderTabId], ctx) => {
+        this.applyPendingCreationPatchOnLeader(patch, senderTabId || ctx.fromTabId);
         return { ok: true };
-      }
-      case 'saveScopePrefs':
-        await this.saveScopePrefs(
-          args[0] as ScopePrefsPatch,
-          args[1] as string | null | undefined,
-        );
-        return { ok: true };
-      case 'saveExecutorComposerPrefs':
-        await this.saveExecutorComposerPrefs(
-          args[0] as string,
-          args[1] as ExecutorComposerPrefsPatch,
-          args[2] as string | null | undefined,
-        );
-        return { ok: true, supportsDirModel: true, supportsDirPermission: true };
-      default:
-        throw Object.assign(new Error(`Unknown cross-tab RPC method: ${method}`), {
-          code: 'UNKNOWN_RPC',
-        });
+      },
+    });
+  }
+
+  private async handleHubRpc(
+    method: string,
+    args: unknown[],
+    ctx: RpcHandlerContext,
+  ): Promise<unknown> {
+    const startTerm = this.leadershipTerm;
+    if (this.promotionPromise) {
+      await this.promotionPromise;
     }
+    if (this.tabLeader.getState() !== 'leader' || this.leadershipTerm !== startTerm) {
+      throw Object.assign(new Error('Tab leader changed before dispatch'), {
+        code: 'LEADER_CHANGED_BEFORE_DISPATCH',
+        uncertainDelivery: false,
+      });
+    }
+    if (ctx?.signal?.aborted) {
+      throw Object.assign(new Error('Aborted'), {
+        name: 'AbortError',
+        code: 'ABORTED',
+        uncertainDelivery: false,
+      });
+    }
+    const isUnscopedAuthRpc = isUnscopedAuthRpcMethod(method);
+    if (!isUnscopedAuthRpc && method !== 'listThreads') {
+      const currentScope = this.activeScope ?? this.getCurrentScope();
+      const hasMethodExplicitScope =
+        (method === 'logoutScoped' && args.length >= 2) ||
+        (method === 'subscribeThreadForPeer' && args.length >= 2) ||
+        (method === 'deleteRunner' && isAccountScopeTarget(args[1])) ||
+        (method === 'rejoinDevice' && isAccountScopeTarget(args[0])) ||
+        (method === 'saveScopePrefs' &&
+          typeof args[1] === 'string' &&
+          args[1].trim().length > 0) ||
+        (method === 'saveExecutorComposerPrefs' &&
+          typeof args[2] === 'string' &&
+          args[2].trim().length > 0);
+      if (ctx?.hasAccountScope && ctx.accountScope !== currentScope) {
+        throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
+          code: 'ACCOUNT_SCOPE_CHANGED',
+          uncertainDelivery: false,
+        });
+      }
+      if (
+        this.tabHub.hasCrossedAccountBoundary() &&
+        !ctx?.hasOriginAccountScope &&
+        !hasMethodExplicitScope
+      ) {
+        throw Object.assign(new Error('Account scope changed before RPC dispatch'), {
+          code: 'ACCOUNT_SCOPE_CHANGED',
+          uncertainDelivery: false,
+        });
+      }
+    }
+    return this.dispatchHubRpc(method, args, ctx);
   }
 
   private scopeActivationSeq = 0;
@@ -5049,9 +4646,9 @@ export class BrowserNaraRuntime {
     this.tabLeader.claim();
   }
 
-  async getDiagnosticsAuthContext(opts?: {
+  async getCloudAuthContext(opts?: {
     forceRefresh?: boolean;
-  }): Promise<{ token: string; region: 'cn' | 'global'; accountScope: string | null } | null> {
+  }): Promise<CloudAuthContext | null> {
     if (!this.isFollowerProxy() && !this.auth.getState().authenticated) {
       await this.bootstrap().catch(() => undefined);
     }
@@ -5521,9 +5118,7 @@ export class BrowserNaraRuntime {
     };
 
     try {
-      const result = await this.runOrProxy<
-        { ok?: boolean; supportsDirModel?: boolean; supportsDirPermission?: boolean } | void
-      >(
+      const result = await this.runOrProxy(
         'saveExecutorComposerPrefs',
         [trimmed, patch, originScope],
         persistOnLeader,
@@ -6010,7 +5605,7 @@ export class BrowserNaraRuntime {
         }
       });
       try {
-        const rawRes = await this.runOrProxy<ThreadsResponse & { accountScope?: string | null }>(
+        const rawRes = await this.runOrProxy(
           'listThreads',
           [status, limit, executorId, force, normalizedOnlyRunners, startScope],
           async () => {
@@ -6580,7 +6175,7 @@ export class BrowserNaraRuntime {
       const startedAtSeq = this.liveThreads.getEventSeq(threadId);
       this.beginThreadOp(threadId);
       try {
-        const liveResult = await this.runOrProxy<ThreadMessagesResponse>(
+        const liveResult = await this.runOrProxy(
           'getThreadMessages',
           [threadId, limit],
           () => this.getThreadMessages(threadId, limit),
@@ -6612,8 +6207,7 @@ export class BrowserNaraRuntime {
     limit = 80,
     callerTabId: string,
   ): Promise<ThreadMessagesResponse> {
-    const parsed = parseThreadKey(threadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(threadId);
     const { executorId, sessionId } = parsed;
     const startGen = this.scopeGeneration;
     const boundedLimit = Math.min(Math.max(1, limit), 100);
@@ -6890,15 +6484,14 @@ export class BrowserNaraRuntime {
     },
   ): Promise<OlderThreadMessagesResponse> {
     if (this.isFollowerProxy()) {
-      return this.runOrProxy<OlderThreadMessagesResponse>(
+      return this.runOrProxy(
         'loadOlderThreadMessages',
         [threadId, opts],
         () => this.loadOlderThreadMessages(threadId, opts),
         { retryOnFailover: true },
       );
     }
-    const parsed = parseThreadKey(threadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(threadId);
     const { executorId, sessionId } = parsed;
     const pageSize = Math.min(Math.max(1, opts.limit ?? 80), 100);
     const startGen = this.scopeGeneration;
@@ -7130,17 +6723,16 @@ export class BrowserNaraRuntime {
     threadId: string,
     ref: HistoryWorkReference & { revision?: string },
     opts?: { signal?: AbortSignal; after?: string },
-  ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor: string | null }> {
+  ): Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }> {
     if (this.isFollowerProxy()) {
-      return this.runOrProxy<{ messages: RawMessage[]; complete: boolean; nextCursor: string | null }>(
+      return this.runOrProxy(
         'loadThreadWorkDetails',
         [threadId, ref, opts?.after ? { after: opts.after } : undefined],
         () => this.loadThreadWorkDetails(threadId, ref, opts),
         { retryOnFailover: true, signal: opts?.signal },
       );
     }
-    const parsed = parseThreadKey(threadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(threadId);
     const { executorId, sessionId } = parsed;
     const startGen = this.scopeGeneration;
     const startScope = this.activeScope;
@@ -7659,8 +7251,7 @@ export class BrowserNaraRuntime {
   }
 
   async subscribeThread(threadId: string, previousThreadId?: string | null): Promise<void> {
-    const parsed = parseThreadKey(threadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(threadId);
     if (previousThreadId && previousThreadId !== threadId) {
       void this.localCache.flushPendingWrites(this.activeScope ?? undefined);
     }
@@ -7692,10 +7283,7 @@ export class BrowserNaraRuntime {
       });
       try {
         try {
-          res = await this.runOrProxy<{
-            liveSnapshot: ThreadLiveSnapshot | null;
-            accountScope?: string | null;
-          }>(
+          res = await this.runOrProxy(
             'subscribeThreadForPeer',
             [threadId, startScope],
             async () => {
@@ -8026,8 +7614,7 @@ export class BrowserNaraRuntime {
       'getThreadInputProjection',
       [threadId],
       async () => {
-        const parsed = parseThreadKey(threadId);
-        if (!parsed) throw new Error('Invalid thread id');
+        const parsed = this.requireThreadKey(threadId);
         const existing = this.inFlightProjectionFetches.get(threadId);
         if (existing) return existing;
         const promise = this.controller
@@ -8095,8 +7682,7 @@ export class BrowserNaraRuntime {
       uiLanguage?: string | null;
     },
   ): Promise<ThreadInputProjection | null> {
-    const parsed = parseThreadKey(threadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(threadId);
     const trimmed = text.trim();
     const hasAttachments = attachments.length > 0;
     if (!trimmed && !hasAttachments) throw new Error(translateRuntime('runtime.errEmptyMessage'));
@@ -8344,7 +7930,7 @@ export class BrowserNaraRuntime {
     const proxyBlobFetch = async (signal?: AbortSignal) => {
       let transferred: { blob: Blob; mimeType: string; size: number };
       try {
-        transferred = await this.runOrProxy<{ blob: Blob; mimeType: string; size: number }>(
+        transferred = await this.runOrProxy(
           rpcMethod,
           [
             deviceId,
@@ -8540,8 +8126,7 @@ export class BrowserNaraRuntime {
 
   async abortThread(threadId: string): Promise<ThreadInputProjection | null> {
     return this.runOrProxy('abortThread', [threadId], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       this.threadStopGeneration.set(threadId, (this.threadStopGeneration.get(threadId) ?? 0) + 1);
       const inFlightClientIds = [...(this.pendingEnqueueClientIds.get(threadId) ?? [])];
       let cancelledProjection: ThreadInputProjection | null = null;
@@ -8578,8 +8163,7 @@ export class BrowserNaraRuntime {
 
   async resumeThreadQueue(threadId: string): Promise<ThreadInputProjection | null> {
     return this.runOrProxy('resumeThreadQueue', [threadId], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:resume', [
         parsed.sessionId,
         { resumeExecution: true },
@@ -8599,8 +8183,7 @@ export class BrowserNaraRuntime {
   ): Promise<ThreadInputProjection | null> {
     const confirmed = confirmedRecoveryClientId?.trim() || null;
     return this.runOrProxy('retryThreadInputError', [threadId, confirmed], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const raw = await this.controller.invoke<unknown>(
         parsed.executorId,
         'maker:input:retry-last-error',
@@ -8619,8 +8202,7 @@ export class BrowserNaraRuntime {
 
   async clearThreadInputError(threadId: string): Promise<ThreadInputProjection | null> {
     return this.runOrProxy('clearThreadInputError', [threadId], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:clear-error', [
         parsed.sessionId,
       ]);
@@ -8635,8 +8217,7 @@ export class BrowserNaraRuntime {
 
   async cancelThreadAutoContinue(threadId: string): Promise<ThreadInputProjection | null> {
     return this.runOrProxy('cancelThreadAutoContinue', [threadId], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const raw = await this.controller.invoke<unknown>(
         parsed.executorId,
         'maker:input:cancel-usage-limit-wait',
@@ -8653,8 +8234,7 @@ export class BrowserNaraRuntime {
 
   async removeQueuedInput(threadId: string, clientId: string): Promise<ThreadInputProjection | null> {
     return this.runOrProxy('removeQueuedInput', [threadId, clientId], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:remove', [
         parsed.sessionId,
         clientId,
@@ -8675,8 +8255,7 @@ export class BrowserNaraRuntime {
     direction: QueuedInputMoveDirection,
   ): Promise<ThreadInputProjection | null> {
     return this.runOrProxy('moveQueuedInput', [threadId, clientId, anchorId, direction], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const startScopeGen = this.scopeGeneration;
       const current = await this.controller.invoke<unknown>(
         parsed.executorId,
@@ -8718,8 +8297,7 @@ export class BrowserNaraRuntime {
     mutation: UnsentInputMutation,
   ): Promise<ThreadInputProjection | null> {
     return this.runOrProxy('mutateUnsentInput', [threadId, mutation], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const stopGen = this.threadStopGeneration.get(threadId) ?? 0;
       const startScopeGen = this.scopeGeneration;
       const assertNotStopped = () => {
@@ -8770,8 +8348,7 @@ export class BrowserNaraRuntime {
     locked: boolean,
   ): Promise<ThreadInputProjection | null> {
     return this.runOrProxy('setQueuedInputEditLock', [threadId, clientId, locked], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const raw = await this.controller.invoke<unknown>(
         parsed.executorId,
         'maker:input:set-edit-lock',
@@ -8794,9 +8371,11 @@ export class BrowserNaraRuntime {
     state: 'removed' | 'accepted' | 'pending' | 'unknown';
     inputProjection: ThreadInputProjection | null;
   }> {
-    return this.runOrProxy('getQueuedInputReceipt', [threadId, clientId, opts], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+    return this.runOrProxy(
+      'getQueuedInputReceipt',
+      [threadId, clientId, opts],
+      async (): Promise<QueuedInputReceiptResult> => {
+      const parsed = this.requireThreadKey(threadId);
       const raw = await this.controller.invoke<unknown>(
         parsed.executorId,
         'maker:input:get-projection',
@@ -8874,8 +8453,7 @@ export class BrowserNaraRuntime {
     opts?: { hadEditLock?: boolean },
   ): Promise<{ removed: boolean; inputProjection: ThreadInputProjection | null }> {
     return this.runOrProxy('withdrawQueuedInput', [threadId, clientId, opts], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const raw = await this.controller.invoke<unknown>(parsed.executorId, 'maker:input:remove', [
         parsed.sessionId,
         clientId,
@@ -8934,8 +8512,7 @@ export class BrowserNaraRuntime {
     const located =
       item.uiLanguage !== undefined ? item : { ...item, uiLanguage: readRuntimeLocale() };
     return this.runOrProxy('steerQueuedInput', [threadId, located], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const stopGen = this.threadStopGeneration.get(threadId) ?? 0;
       const assertNotStopped = () => {
         if ((this.threadStopGeneration.get(threadId) ?? 0) !== stopGen) {
@@ -9025,8 +8602,7 @@ export class BrowserNaraRuntime {
       return parsed ? { id: parsed.sessionId, status: 'deleted' } : null;
     }
     return this.runOrProxy('patchThreadMeta', [threadId, patch], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const updated = (await this.controller.invoke<Record<string, unknown> | null>(
         parsed.executorId,
         'local-db:sessions:patch-meta',
@@ -9076,8 +8652,7 @@ export class BrowserNaraRuntime {
   ): Promise<void> {
     const wasFollower = this.isFollowerProxy();
     await this.runOrProxy('deleteThread', [threadId, opts], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const startGen = this.scopeGeneration;
       const startScope = this.activeScope ?? this.getCurrentScope();
       const assertCurrent = () => {
@@ -9276,8 +8851,7 @@ export class BrowserNaraRuntime {
       'forkThread',
       [threadId, opts],
       async () => {
-        const parsed = parseThreadKey(threadId);
-        if (!parsed) throw new Error('Invalid thread id');
+        const parsed = this.requireThreadKey(threadId);
         const { executorId, sessionId } = parsed;
         const explicitMessageClientId =
           typeof opts?.messageClientId === 'string' && opts.messageClientId.trim()
@@ -9469,8 +9043,7 @@ export class BrowserNaraRuntime {
 
   async deleteMessage(threadId: string, messageClientId: string): Promise<DeleteMessageResult> {
     return this.runOrProxy('deleteMessage', [threadId, messageClientId], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const { executorId, sessionId } = parsed;
       const res = (await this.controller.invoke<{
         sessionId?: string;
@@ -9508,8 +9081,7 @@ export class BrowserNaraRuntime {
 
   async regenerateThreadTitle(threadId: string): Promise<{ title: string | null }> {
     return this.runOrProxy('regenerateThreadTitle', [threadId], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const res = (await this.controller.invoke<{ title?: unknown } | null>(
         parsed.executorId,
         'maker:regenerate-title',
@@ -9673,8 +9245,7 @@ export class BrowserNaraRuntime {
     workingDir: string | null,
   ): Promise<MovedThreadProjectResult> {
     return this.runOrProxy('moveThreadToProject', [threadId, workingDir], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const result = await this.controller.invoke<TaskMigrationView>(
         parsed.executorId,
         TASK_MIGRATION_CHANNEL,
@@ -9888,7 +9459,7 @@ export class BrowserNaraRuntime {
     executorId: string,
     command: SharedTaskHostCommand,
   ): Promise<T> {
-    return this.runOrProxy('invokeSharedTaskHost', [executorId, command], async () => {
+    return (await this.runOrProxy('invokeSharedTaskHost', [executorId, command], async () => {
       const res = await this.controller.invoke<T>(executorId, SHARED_TASK_HOST_CHANNEL, [command]);
       if (command.action === 'invite' && res && typeof res === 'object' && !Array.isArray(res)) {
         const rec = res as { invitation?: unknown; invitationLink?: unknown };
@@ -9908,7 +9479,7 @@ export class BrowserNaraRuntime {
         }
       }
       return res;
-    });
+    })) as T;
   }
 
   /** One remote desktop request to a device; the viewer in the page owns the lease and media. */
@@ -9916,7 +9487,7 @@ export class BrowserNaraRuntime {
     // A renewal that has not come back within 5s is given up, so the next one can still reach
     // the device before its 12s lease runs out; everything else gets the channel's full budget.
     const heartbeat = request.op === 'heartbeat';
-    return this.runOrProxy(
+    return (await this.runOrProxy(
       'remoteDesktopRequest',
       [deviceId, request],
       () =>
@@ -9926,10 +9497,8 @@ export class BrowserNaraRuntime {
           [request],
           heartbeat ? { maxTimeoutMs: REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } : undefined,
         ),
-      // From another tab the wait also covers opening the link, so a slow but valid answer
-      // (a cold computer's first video offer) is not dropped on the way back.
       { timeoutMs: heartbeat ? undefined : REMOTE_DESKTOP_INVOKE_MS + REMOTE_DESKTOP_PROXY_MARGIN_MS },
-    );
+    )) as T;
   }
 
   async remoteDesktopIce(deviceId: string): Promise<DesktopVideoIceConfig> {
@@ -10263,8 +9832,7 @@ export class BrowserNaraRuntime {
     const running = this.answerPluginCalls.get(key);
     if (running) return running;
     const call = (async (): Promise<AnswerPluginCallOutcome> => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       let written = false;
       try {
         await this.controller.ensureLink(parsed.executorId);
@@ -11015,8 +10583,7 @@ export class BrowserNaraRuntime {
       'getThreadModelSwitchIntent',
       [threadId],
       async () => {
-        const parsed = parseThreadKey(threadId);
-        if (!parsed) throw new Error('Invalid thread id');
+        const parsed = this.requireThreadKey(threadId);
         try {
           const raw = await this.controller.invoke<unknown>(
             parsed.executorId,
@@ -11192,8 +10759,7 @@ export class BrowserNaraRuntime {
     mode: string,
   ): Promise<{ hostPatchedDuringSwitch: boolean }> {
     return this.runOrProxy('setThreadPermissionMode', [threadId, mode], async () => {
-      const parsed = parseThreadKey(threadId);
-      if (!parsed) throw new Error('Invalid thread id');
+      const parsed = this.requireThreadKey(threadId);
       const normalized = mode.trim();
       if (!normalized) throw new Error('Invalid permission mode');
       const permVerBefore =
@@ -11238,8 +10804,7 @@ export class BrowserNaraRuntime {
       pendingIntent?: ThreadModelSwitchIntent | null;
     },
   ): Promise<SwitchThreadModelResult> {
-    const parsed = parseThreadKey(threadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(threadId);
     const cachedThread = this.aggregator.getCachedThread(threadId);
     const cachedSession = this.threadMessagesMemCache.get(threadId)?.session ?? null;
     const liveFields = this.sessionModelFieldVersions.get(threadId);
@@ -11832,8 +11397,7 @@ export class BrowserNaraRuntime {
   }
 
   async getOrcaWorkerProjectContext(leadThreadId: string): Promise<OrcaWorkerProjectContext> {
-    const parsed = parseThreadKey(leadThreadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(leadThreadId);
     return this.runOrProxy(
       'getOrcaWorkerProjectContext',
       [leadThreadId],
@@ -11851,8 +11415,7 @@ export class BrowserNaraRuntime {
     leadThreadId: string,
     directory: string,
   ): Promise<OrcaWorkerProjectInfo> {
-    const parsed = parseThreadKey(leadThreadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(leadThreadId);
     return this.runOrProxy(
       'probeOrcaWorkerProject',
       [leadThreadId, directory],
@@ -11922,8 +11485,7 @@ export class BrowserNaraRuntime {
     leadThreadId: string,
     options: OrcaEnableTeamOptions,
   ): Promise<OrcaTeamMutationResult> {
-    const parsed = parseThreadKey(leadThreadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(leadThreadId);
     return this.runOrProxy('enableOrcaTeam', [leadThreadId, options], async () => {
       await this.assertOrcaWorkerCapabilities(parsed.executorId, options.workerAgent, options);
       const raw = await this.controller.invoke<Record<string, unknown> | null>(
@@ -11954,8 +11516,7 @@ export class BrowserNaraRuntime {
   }
 
   async disableOrcaTeam(leadThreadId: string): Promise<void> {
-    const parsed = parseThreadKey(leadThreadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(leadThreadId);
     return this.runOrProxy('disableOrcaTeam', [leadThreadId], async () => {
       await this.controller.invoke(parsed.executorId, 'maker:session:disable-orca', [
         parsed.sessionId,
@@ -11980,8 +11541,7 @@ export class BrowserNaraRuntime {
     leadThreadId: string,
     options: OrcaCreateWorkerOptions,
   ): Promise<OrcaTeamMutationResult> {
-    const parsed = parseThreadKey(leadThreadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(leadThreadId);
     return this.runOrProxy('createOrcaWorker', [leadThreadId, options], async () => {
       await this.assertOrcaWorkerCapabilities(parsed.executorId, options.agent, options);
       const raw = await this.controller.invoke<Record<string, unknown> | null>(
@@ -12054,8 +11614,7 @@ export class BrowserNaraRuntime {
     workerId: string,
     patch: OrcaUpdateWorkerOptions,
   ): Promise<void> {
-    const parsed = parseThreadKey(leadThreadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(leadThreadId);
     return this.runOrProxy('updateOrcaWorker', [leadThreadId, workerId, patch], async () => {
       await this.controller.invoke(parsed.executorId, 'maker:worker:update', [
         {
@@ -12077,8 +11636,7 @@ export class BrowserNaraRuntime {
   }
 
   async archiveOrcaWorker(leadThreadId: string, workerId: string): Promise<void> {
-    const parsed = parseThreadKey(leadThreadId);
-    if (!parsed) throw new Error('Invalid thread id');
+    const parsed = this.requireThreadKey(leadThreadId);
     return this.runOrProxy('archiveOrcaWorker', [leadThreadId, workerId], async () => {
       try {
         await this.controller.invoke(
@@ -12102,27 +11660,36 @@ export class BrowserNaraRuntime {
   }
 
   async listBackgroundCommands(threadId: string): Promise<unknown> {
-    const parsed = parseThreadKey(threadId);
-    if (!parsed) throw new Error('Invalid thread id');
-    return this.runOrProxy('listBackgroundCommands', [threadId], () =>
-      this.controller.invoke(parsed.executorId, 'maker:session-background-tasks:list', [parsed.sessionId]),
-    { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS });
+    return this.invokeOnThread(
+      'listBackgroundCommands',
+      [threadId],
+      threadId,
+      'maker:session-background-tasks:list',
+      (sessionId) => [sessionId],
+      { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS },
+    );
   }
 
   async readBackgroundCommandOutput(threadId: string, taskId: string): Promise<unknown> {
-    const parsed = parseThreadKey(threadId);
-    if (!parsed) throw new Error('Invalid thread id');
-    return this.runOrProxy('readBackgroundCommandOutput', [threadId, taskId], () =>
-      this.controller.invoke(parsed.executorId, 'maker:background-task:output-tail', [parsed.sessionId, taskId]),
-    { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS });
+    return this.invokeOnThread(
+      'readBackgroundCommandOutput',
+      [threadId, taskId],
+      threadId,
+      'maker:background-task:output-tail',
+      (sessionId) => [sessionId, taskId],
+      { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS },
+    );
   }
 
   async stopBackgroundCommand(threadId: string, taskId: string): Promise<void> {
-    const parsed = parseThreadKey(threadId);
-    if (!parsed) throw new Error('Invalid thread id');
-    return this.runOrProxy('stopBackgroundCommand', [threadId, taskId], async () => {
-      await this.controller.invoke(parsed.executorId, 'maker:agent-task:stop', [parsed.sessionId, taskId]);
-    }, { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS });
+    await this.invokeOnThread(
+      'stopBackgroundCommand',
+      [threadId, taskId],
+      threadId,
+      'maker:agent-task:stop',
+      (sessionId) => [sessionId, taskId],
+      { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS },
+    );
   }
 }
 

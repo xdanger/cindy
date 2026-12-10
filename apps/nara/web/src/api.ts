@@ -1,5 +1,11 @@
 import type { RichCallRequest } from '@cindy/maker-shared/rich-answer';
-import type { AnswerPluginCallOutcome } from './net/browserRuntime';
+import type {
+  AnswerPluginCallOutcome,
+  CloudAuthContext,
+  NaraRuntime,
+  NaraRuntimeEvent,
+} from './net/runtimeContract';
+import { draftCloudSocket } from './draftCloudSocket';
 import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
 import type {
   DesktopVideoIceConfig,
@@ -17,7 +23,6 @@ import {
   type CachedScopePrefs,
   type DeviceConfigSnapshot,
   type ExecutorComposerPrefsPatch,
-  type NaraRuntimeEvent,
   type ScopePrefsPatch,
   type ThreadLiveSnapshot,
 } from './net/browserRuntime';
@@ -69,16 +74,16 @@ import type {
   UnifiedSchedule,
   WorktreeRemovalPreflight,
 } from './types';
-import type { ThreadModelRoute } from './modelPicker';
+import type { ThreadModelRoute } from './modelPickerPure';
 import type {
   ListSlashCommandsParams,
   ListSlashCommandsResult,
   SlashCommandRange,
-} from './slashCommands';
+} from './slashCommandTypes';
 
-export type { NaraRuntimeEvent, ThreadLiveSnapshot };
+export type { CloudAuthContext, NaraRuntime, NaraRuntimeEvent, ThreadLiveSnapshot };
 
-const runtime = (() => {
+const runtime: NaraRuntime = (() => {
   if (import.meta.env.DEV && typeof window !== 'undefined') {
     const scenario = parseDemoScenario(window.location.search);
     if (scenario) {
@@ -572,10 +577,11 @@ export const api = {
 
   claimTabLeadership: (): void => runtime.claimTabLeadership(),
 
-  getDiagnosticsAuthContext: (opts?: {
-    forceRefresh?: boolean;
-  }): Promise<{ token: string; region: 'cn' | 'global'; accountScope: string | null } | null> =>
-    runtime.getDiagnosticsAuthContext(opts),
+  getCloudAuthContext: (opts?: { forceRefresh?: boolean }): Promise<CloudAuthContext | null> =>
+    runtime.getCloudAuthContext(opts),
+
+  isDraftCloudSocketConnected: (accountScope: string): boolean =>
+    draftCloudSocket.isConnected(accountScope),
 
   peekThreadLiveState: (threadId: string): ThreadLiveSnapshot | null =>
     runtime.peekThreadLiveState(threadId),

@@ -33,6 +33,8 @@ import {
   applyBrowserDownloadSizeCap,
   downloadDesktopMedia,
   downloadResolvedUrl,
+  isTransientAgentNetMediaError,
+  lookupSentMediaPreview,
   resolveDesktopMediaTarget,
   type DesktopMediaContext,
 } from '../desktopMedia';
@@ -45,10 +47,6 @@ import {
   rememberMediaSize,
   resolveMediaTileGeometry,
 } from '../messageMedia';
-import {
-  isTransientAgentNetMediaError,
-  sentMediaPreviewCache,
-} from '../net/browserMedia';
 import type { TranscriptUserFile, TranscriptUserImage } from '../transcriptModel';
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
 import {
@@ -1194,7 +1192,7 @@ function RemoteImageThumb({
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
   const geometry = resolveMediaTileGeometry(naturalSize, tileHeight);
 
-  const sentCached = sentMediaPreviewCache.lookup(image.url, image.sha256);
+  const sentCached = lookupSentMediaPreview(image.url, image.sha256);
   const target = resolveDesktopMediaTarget(image.url, mediaContext, { kindHint: 'image' });
   const autoPreview =
     Boolean(sentCached) ||
@@ -1628,7 +1626,7 @@ export function ImageLightbox({
 
     // Resolve locally uploaded attachment bytes first so Download always receives a real blob URL
     // rather than an un-fetchable Desktop scheme URL.
-    const cached = sentMediaPreviewCache.lookup(target.url, target.sha256);
+    const cached = lookupSentMediaPreview(target.url, target.sha256);
     if (cached) {
       setSrc(cached.url);
       setFullResSrc({ url: cached.url, mimeType: cached.mimeType });
