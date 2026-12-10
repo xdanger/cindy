@@ -1,0 +1,448 @@
+import type { KeyboardEvent as ReactKeyboardEvent, MutableRefObject, ReactNode } from 'react';
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowUpRight,
+  FolderClosed,
+  Monitor,
+  ShieldCheck,
+  SquarePen,
+  X,
+} from 'lucide-react';
+import type { AgentNetPromptMode } from '../../agentNetPrompt';
+import { formatThreadDisplayTitle, useI18n } from '../../i18n';
+import type { StatusTab } from '../../router';
+import { THREAD_CHAT_TAB_ID, type ThreadFeatureTab } from '../../threadTabs';
+import type {
+  RawMessage,
+  RunScheduleNowResult,
+  RunnerDevice,
+  UnifiedSchedule,
+  UnifiedThread,
+} from '../../types';
+import { BackgroundCommandsIndicator } from '../BackgroundCommandsIndicator';
+import { DeviceStatusPopover } from '../DeviceStatusPopover';
+import { FileGlyph } from '../FilePreviewPane';
+import { Spinner } from '../Spinner';
+import { ThreadCrystal } from '../ThreadCrystal';
+import { ThreadSchedulePopover } from '../ThreadSchedulePopover';
+import { FeatureTabIcon } from './FeatureTabIcon';
+import { featureTabLabel, isDesktopPlatform } from './types';
+
+export interface ThreadHeaderProps {
+  isMobile: boolean;
+  activeThread: UnifiedThread;
+  featureTabs: readonly ThreadFeatureTab[];
+  activeFeatureTab: ThreadFeatureTab | null;
+  isChatTabActive: boolean;
+  messages: RawMessage[];
+  hasTaskMoveFence: boolean;
+  chatSurfaceVisible: boolean;
+  covered: boolean;
+  leadingControl?: ReactNode;
+  headerExtraAction?: ReactNode;
+  projectBadgeLabel: string | null;
+  executorDevice: RunnerDevice | null;
+  executorPresence: string;
+  executorHasSyncError: boolean;
+  legacyAgentNetPromptMode: AgentNetPromptMode;
+  openingAgentNetSettings: boolean;
+  hasAgentNetSettingsTarget: boolean;
+  onOpenAgentNetSettings: () => Promise<void>;
+  onOpenDeviceStatus?: (tab: StatusTab) => void;
+  onSelectTab: (tabId: string) => void;
+  onCloseTab: (tabId: string) => void;
+  onOpenFeatureTab?: (tab: ThreadFeatureTab) => void;
+  onNewThread?: () => void;
+  onArchiveToggle: () => Promise<void>;
+  archiveDisabled?: boolean;
+  shortcuts: {
+    newThread?: string;
+    closeTab: string;
+  };
+  threadSchedules?: readonly UnifiedSchedule[];
+  onToggleSchedulePause?: (schedule: UnifiedSchedule) => Promise<void>;
+  onRunScheduleNow?: (schedule: UnifiedSchedule) => Promise<RunScheduleNowResult>;
+  onDeleteSchedule?: (schedule: UnifiedSchedule) => Promise<void>;
+  onOpenAutomation?: (schedule: UnifiedSchedule) => void;
+  onScheduleHydrated?: (schedule: UnifiedSchedule) => void;
+  tablistRef: MutableRefObject<HTMLDivElement | null>;
+  tabButtonRefs: MutableRefObject<Map<string, HTMLButtonElement>>;
+  tablistHadFocusRef: MutableRefObject<boolean>;
+  tabStripRef: MutableRefObject<HTMLDivElement | null>;
+  tabStripEdgeClassName: string;
+  onTabStripScroll: () => void;
+  onTabKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>, currentId: string) => void;
+}
+
+export function ThreadHeader({
+  isMobile,
+  activeThread,
+  featureTabs,
+  activeFeatureTab,
+  isChatTabActive,
+  messages,
+  hasTaskMoveFence,
+  chatSurfaceVisible,
+  covered,
+  leadingControl,
+  headerExtraAction,
+  projectBadgeLabel,
+  executorDevice,
+  executorPresence,
+  executorHasSyncError,
+  legacyAgentNetPromptMode,
+  openingAgentNetSettings,
+  hasAgentNetSettingsTarget,
+  onOpenAgentNetSettings,
+  onOpenDeviceStatus,
+  onSelectTab,
+  onCloseTab,
+  onOpenFeatureTab,
+  onNewThread,
+  onArchiveToggle,
+  archiveDisabled,
+  shortcuts,
+  threadSchedules,
+  onToggleSchedulePause,
+  onRunScheduleNow,
+  onDeleteSchedule,
+  onOpenAutomation,
+  onScheduleHydrated,
+  tablistRef,
+  tabButtonRefs,
+  tablistHadFocusRef,
+  tabStripRef,
+  tabStripEdgeClassName,
+  onTabStripScroll,
+  onTabKeyDown,
+}: ThreadHeaderProps) {
+  const { t } = useI18n();
+  const displayTitle = formatThreadDisplayTitle(activeThread.title, t);
+  const archiveLabel =
+    activeThread.status === 'archived' ? t('thread.unarchive') : t('thread.archive');
+
+  const renderRemoteDesktopAction = (compact: boolean) =>
+    onOpenFeatureTab && isDesktopPlatform(executorDevice?.platform) ? (
+      <button
+        type="button"
+        className={compact ? 'nara-icon-btn nara-mobile-icon-btn' : 'nara-icon-btn'}
+        disabled={!activeThread.executorOnline}
+        onClick={() => onOpenFeatureTab({ id: 'remote-desktop', kind: 'remote-desktop' })}
+        title={t('thread.tab.remoteDesktop')}
+        aria-label={t('thread.tab.remoteDesktop')}
+      >
+        <Monitor size={compact ? 16 : 14} />
+      </button>
+    ) : null;
+
+  const renderSchedulesPopover = (compact: boolean) =>
+    threadSchedules &&
+    threadSchedules.length > 0 &&
+    onToggleSchedulePause &&
+    onRunScheduleNow &&
+    onDeleteSchedule &&
+    onOpenAutomation ? (
+      <ThreadSchedulePopover
+        schedules={threadSchedules}
+        compact={compact || undefined}
+        onTogglePause={onToggleSchedulePause}
+        onRunNow={onRunScheduleNow}
+        onDelete={onDeleteSchedule}
+        onOpenAutomation={onOpenAutomation}
+        onScheduleHydrated={onScheduleHydrated}
+      />
+    ) : null;
+
+  const renderTablist = () => (
+    <div
+      ref={(el) => {
+        tablistRef.current = el;
+        tabStripRef.current = el;
+      }}
+      className={`nara-tabs ${tabStripEdgeClassName}`.trim()}
+      onScroll={onTabStripScroll}
+      role="tablist"
+      onFocus={() => {
+        tablistHadFocusRef.current = true;
+      }}
+      onBlur={(e) => {
+        const nextFocused = e.relatedTarget as Node | null;
+        if (nextFocused && !tablistRef.current?.contains(nextFocused)) {
+          tablistHadFocusRef.current = false;
+        }
+      }}
+    >
+      <div className={`nara-tab pinned ${isChatTabActive ? 'active' : ''}`}>
+        <button
+          ref={(el) => {
+            if (el) tabButtonRefs.current.set(THREAD_CHAT_TAB_ID, el);
+            else tabButtonRefs.current.delete(THREAD_CHAT_TAB_ID);
+          }}
+          type="button"
+          role="tab"
+          aria-selected={isChatTabActive}
+          tabIndex={isChatTabActive ? 0 : -1}
+          className="nara-tab-trigger"
+          onClick={() => onSelectTab(THREAD_CHAT_TAB_ID)}
+          onKeyDown={(e) => onTabKeyDown(e, THREAD_CHAT_TAB_ID)}
+          title={displayTitle}
+        >
+          <span className={`nara-thread-glyph ${activeThread.running ? 'running' : ''}`}>
+            <ThreadCrystal key={activeThread.id} running={activeThread.running} size={14} />
+          </span>
+          <span className="nara-tab-title">{displayTitle}</span>
+          {activeThread.needsYou && <span className="nara-needs-dot" />}
+        </button>
+      </div>
+      {featureTabs.map((tab) => {
+        const isCurrent = activeFeatureTab?.id === tab.id;
+        const label = featureTabLabel(tab, t);
+        return (
+          <div key={tab.id} className={`nara-tab ${isCurrent ? 'active' : ''}`}>
+            <button
+              ref={(el) => {
+                if (el) tabButtonRefs.current.set(tab.id, el);
+                else tabButtonRefs.current.delete(tab.id);
+              }}
+              type="button"
+              role="tab"
+              aria-selected={isCurrent}
+              tabIndex={isCurrent ? 0 : -1}
+              className="nara-tab-trigger"
+              onClick={() => onSelectTab(tab.id)}
+              onKeyDown={(e) => onTabKeyDown(e, tab.id)}
+              title={label}
+            >
+              {tab.kind === 'file' ? (
+                <span className="nara-tab-file-glyph" aria-hidden="true">
+                  <FileGlyph fileName={label} size={12} />
+                </span>
+              ) : (
+                <FeatureTabIcon kind={tab.kind} size={12} />
+              )}
+              <span className="nara-tab-title">{label}</span>
+            </button>
+            <button
+              type="button"
+              className="nara-tab-close"
+              title={
+                isCurrent
+                  ? t('thread.closeTabWithShortcut', { title: label, shortcut: shortcuts.closeTab })
+                  : t('thread.closeTab', { title: label })
+              }
+              aria-label={t('thread.closeTab', { title: label })}
+              onClick={() => onCloseTab(tab.id)}
+            >
+              <X size={11} />
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  if (isMobile) {
+    return (
+      <>
+        <header className="nara-mobile-topbar">
+          <div className="nara-mobile-topbar-left">
+            {leadingControl}
+            <span
+              className={`nara-mobile-topbar-glyph nara-thread-glyph ${activeThread.running ? 'running' : ''}`}
+            >
+              <ThreadCrystal key={activeThread.id} running={activeThread.running} />
+            </span>
+            <h1 className="nara-mobile-topbar-title" title={displayTitle}>
+              {displayTitle}
+            </h1>
+          </div>
+
+          <div className="nara-mobile-topbar-right">
+            <BackgroundCommandsIndicator
+              threadId={activeThread.id}
+              executorOnline={activeThread.executorOnline}
+              messages={messages}
+              canStop={!hasTaskMoveFence}
+              visible={chatSurfaceVisible}
+              agentKind={activeThread.agentKind}
+              remoteExecution={Boolean(activeThread.remoteHostId || activeThread.agentDeviceId)}
+              outputReadable={!activeThread.remoteHostId}
+              compact={true}
+            />
+            {renderRemoteDesktopAction(true)}
+            {headerExtraAction}
+            {renderSchedulesPopover(true)}
+            <DeviceStatusPopover
+              compact={true}
+              name={activeThread.executorName}
+              online={activeThread.executorOnline}
+              checking={executorPresence === 'checking'}
+              device={executorDevice ?? null}
+              hasSyncError={executorHasSyncError}
+              covered={covered}
+              agentNetPromptMode={legacyAgentNetPromptMode}
+              openingAgentNetSettings={openingAgentNetSettings}
+              onOpenAgentNetSettings={
+                hasAgentNetSettingsTarget ? onOpenAgentNetSettings : undefined
+              }
+              onOpenStatus={onOpenDeviceStatus}
+            />
+            <button
+              type="button"
+              className="nara-icon-btn nara-mobile-icon-btn"
+              disabled={archiveDisabled}
+              onClick={() => void onArchiveToggle()}
+              title={archiveLabel}
+              aria-label={archiveLabel}
+            >
+              {activeThread.status === 'archived' ? (
+                <ArchiveRestore size={16} />
+              ) : (
+                <Archive size={16} />
+              )}
+            </button>
+            {onNewThread && (
+              <button
+                type="button"
+                className="nara-icon-btn nara-mobile-icon-btn"
+                onClick={onNewThread}
+                title={
+                  shortcuts.newThread
+                    ? t('threads.newThread', { shortcut: shortcuts.newThread })
+                    : t('newThread.title')
+                }
+                aria-label={t('newThread.title')}
+              >
+                <SquarePen size={16} />
+              </button>
+            )}
+          </div>
+        </header>
+        {featureTabs.length > 0 && <div className="nara-mobile-subtabbar">{renderTablist()}</div>}
+      </>
+    );
+  }
+
+  return (
+    <header className="nara-tabbar">
+      <div className="nara-tabbar-left">
+        {leadingControl && (
+          <div className="nara-tabbar-leading">
+            {leadingControl}
+            <span className="nara-tabbar-sep" aria-hidden="true" />
+          </div>
+        )}
+        {renderTablist()}
+      </div>
+
+      <div className="nara-tabbar-meta">
+        <BackgroundCommandsIndicator
+          threadId={activeThread.id}
+          executorOnline={activeThread.executorOnline}
+          messages={messages}
+          canStop={!hasTaskMoveFence}
+          visible={chatSurfaceVisible}
+          agentKind={activeThread.agentKind}
+          remoteExecution={Boolean(activeThread.remoteHostId || activeThread.agentDeviceId)}
+          outputReadable={!activeThread.remoteHostId}
+        />
+        {renderSchedulesPopover(false)}
+        {projectBadgeLabel && (
+          <span
+            className="nara-meta-chip nara-meta-project"
+            title={activeThread.workingDir ?? activeThread.projectDir ?? undefined}
+          >
+            <FolderClosed size={12} style={{ flexShrink: 0 }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {projectBadgeLabel}
+            </span>
+          </span>
+        )}
+        <DeviceStatusPopover
+          name={activeThread.executorName}
+          online={activeThread.executorOnline}
+          checking={executorPresence === 'checking'}
+          device={executorDevice ?? null}
+          hasSyncError={executorHasSyncError}
+          covered={covered}
+          agentNetPromptMode={legacyAgentNetPromptMode}
+          openingAgentNetSettings={openingAgentNetSettings}
+          onOpenAgentNetSettings={hasAgentNetSettingsTarget ? onOpenAgentNetSettings : undefined}
+          onOpenStatus={onOpenDeviceStatus}
+        />
+        {renderRemoteDesktopAction(false)}
+        {headerExtraAction}
+        <button
+          type="button"
+          className="nara-icon-btn"
+          disabled={archiveDisabled}
+          onClick={() => void onArchiveToggle()}
+          title={archiveLabel}
+          aria-label={archiveLabel}
+        >
+          {activeThread.status === 'archived' ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+        </button>
+      </div>
+    </header>
+  );
+}
+
+export function AgentNetUpgradeBanner({
+  mode,
+  deviceId,
+  hasSettingsTarget,
+  openingSettings,
+  onOpenSettings,
+  onDismiss,
+}: {
+  mode: AgentNetPromptMode;
+  deviceId: string;
+  hasSettingsTarget: boolean;
+  openingSettings: boolean;
+  onOpenSettings: () => Promise<void>;
+  onDismiss?: (deviceId: string) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="nara-agent-net-banner" role="status">
+      <div className="nara-agent-net-banner-body">
+        <ShieldCheck size={14} className="nara-agent-net-shield" aria-hidden="true" />
+        <span>
+          {t(mode === 'update' ? 'agentNetPrompt.updateBanner' : 'agentNetPrompt.banner')}
+        </span>
+      </div>
+      {hasSettingsTarget && (
+        <button
+          type="button"
+          className="nara-agent-net-banner-btn"
+          disabled={openingSettings}
+          aria-busy={openingSettings}
+          onClick={onOpenSettings}
+        >
+          <span>
+            {openingSettings
+              ? t('agentNetPrompt.openingSettings')
+              : t('agentNetPrompt.openSettings')}
+          </span>
+          {openingSettings ? (
+            <Spinner size={12} />
+          ) : (
+            <ArrowUpRight size={12} aria-hidden="true" />
+          )}
+        </button>
+      )}
+      {onDismiss && (
+        <button
+          type="button"
+          className="nara-icon-btn nara-agent-net-banner-dismiss"
+          onClick={() => onDismiss(deviceId)}
+          title={t('thread.inputDismiss')}
+          aria-label={t('thread.inputDismiss')}
+        >
+          <X size={13} />
+        </button>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,850 @@
+import type {
+  Dispatch,
+  MutableRefObject,
+  PointerEvent as ReactPointerEvent,
+  SetStateAction,
+} from 'react';
+import {
+  AlertCircle,
+  ArrowUp,
+  ArrowUpRight,
+  FileText,
+  MonitorUp,
+  Paperclip,
+  Pencil,
+  RotateCcw,
+  Sparkles,
+  Square,
+  TimerOff,
+  X,
+} from 'lucide-react';
+import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
+import type { ThreadPlan } from '../../agentPlan';
+import { isCompanionModelRequiredError } from '../../companionModelRequired';
+import type { ComposerActionButtonState, StashedComposerDraft } from '../../composerState';
+import { useI18n } from '../../i18n';
+import type { LiveGeneration } from '../../liveGeneration';
+import type {
+  FallbackModelDisplay,
+  ModelPickerCatalog,
+  ModelSelectionState,
+} from '../../modelPicker';
+import type { ModelRetryProgress } from '../../modelRetry';
+import type { PendingSend } from '../../pendingSends';
+import type { PendingThreadCreation } from '../../pendingThreadCreation';
+import type { SharedPermissionMode } from '../../permissionMode';
+import type { resolveQueuePauseState } from '../../queuePauseState';
+import { formatNaraUrl } from '../../router';
+import type { ComposerSendMode } from '../../shortcuts';
+import type { resolveTaskMoveFence } from '../../taskMove';
+import type {
+  PendingInteractionEntry,
+  QueuedInputItem,
+  ThreadInputProjection,
+  ThreadModelSwitchIntent,
+  UnifiedThread,
+} from '../../types';
+import type { useSlashCommands } from '../../useSlashCommands';
+import { AutoContinueWaitText, type useAutoContinueWait } from '../AutoContinueWaitLabel';
+import {
+  ComposerAttachmentTray,
+  type LightboxImageTarget,
+  type useComposerAttachments,
+} from '../ComposerAttachments';
+import { CollapsedInteractionBar, InteractionCard } from '../InteractionCard';
+import { LiveTokenRate } from '../LiveTokenRate';
+import { MarkdownComposer, type MarkdownComposerHandle } from '../MarkdownComposer';
+import type { MarkdownMediaContext } from '../MarkdownProse';
+import { ModelPicker } from '../ModelPicker';
+import { NaraLink } from '../NaraLink';
+import { PermissionPicker } from '../PermissionPicker';
+import { PlanDock } from '../PlanDock';
+import { SlashCommandPalette } from '../SlashCommandPalette';
+import { Spinner } from '../Spinner';
+import { ThreadQueuedInputsStrip, type QueueMoveController } from './ThreadQueueStrip';
+import { formatErrorMessage, type OpenQueueMenuState } from './types';
+
+type ComposerAttachmentsHandle = ReturnType<typeof useComposerAttachments>;
+type SlashCommandsHandle = ReturnType<typeof useSlashCommands>;
+type QueuePauseState = ReturnType<typeof resolveQueuePauseState>;
+type TaskMoveFence = ReturnType<typeof resolveTaskMoveFence>;
+type AutoContinueWait = ReturnType<typeof useAutoContinueWait>;
+
+export interface ThreadComposerDockProps {
+  activeThread: UnifiedThread;
+  acceptsInput: boolean;
+  executorPresence: string;
+  inTurn: boolean;
+  isStreaming: boolean;
+  awaitingTurnStart: boolean;
+  sending: boolean;
+  composerLocked: boolean;
+  composerHasInput: boolean;
+  isDragOver: boolean;
+  chatSurfaceVisible: boolean;
+  fileTabContext: MarkdownMediaContext;
+  onOpenSettingsLink: (target: SettingsNavigationTarget) => Promise<void>;
+  pendingInteractions: PendingInteractionEntry[];
+  activeInteractionEntry: PendingInteractionEntry | null;
+  activeInteractionReqId: string | null;
+  resolvedInteractionIndex: number;
+  hasAnyBlockingInteraction: boolean;
+  activeInteractionCollapsed: boolean;
+  hideComposerForInteraction: boolean;
+  hasComposerAuxStrip: boolean;
+  composerHasHiddenDraft: boolean;
+  setActiveInteractionId: Dispatch<SetStateAction<string | null>>;
+  setInteractionsCollapsed: Dispatch<SetStateAction<boolean>>;
+  onResolveInteraction: (requestId: string, decision: unknown) => Promise<void>;
+  threadPlan: ThreadPlan | null;
+  pendingCreation: PendingThreadCreation | null;
+  onEditPendingCreation?: () => void;
+  onRetryPendingCreation?: () => void;
+  onDismissPendingCreation?: () => void;
+  inputProjection: ThreadInputProjection | null;
+  autoContinueWait: AutoContinueWait;
+  inputErrorText: string;
+  onCancelAutoContinue?: () => Promise<void>;
+  onRetryInputError?: (confirmedRecoveryClientId: string | null) => Promise<void>;
+  onClearInputError?: () => Promise<void>;
+  stashedDrafts: readonly StashedComposerDraft[];
+  hasAnyStashedDrafts: boolean;
+  onRestoreStashedDraft: (target: StashedComposerDraft) => void;
+  onDiscardStashedDraft: (id: string) => void;
+  sendError: string | null;
+  setSendError: Dispatch<SetStateAction<string | null>>;
+  taskMoveFence: TaskMoveFence;
+  taskMoveDeviceName: string;
+  queuedPendingSends: readonly PendingSend[];
+  queuePause: QueuePauseState;
+  withdrawingEditClientId: string | null;
+  removingClientId: string | null;
+  steeringClientId: string | null;
+  canWithdrawQueuedInput: boolean;
+  canSteerQueuedInput: boolean;
+  canRemoveQueuedInput: boolean;
+  useQueueDropdownMenu: boolean;
+  openQueueMenu: OpenQueueMenuState | null;
+  setOpenQueueMenu: Dispatch<SetStateAction<OpenQueueMenuState | null>>;
+  queueMove: QueueMoveController;
+  onResumeQueue?: () => Promise<void>;
+  onEditQueuedItem: (item: QueuedInputItem) => Promise<void>;
+  onSteerQueuedItem: (item: QueuedInputItem) => Promise<void>;
+  onRemoveQueuedItem: (item: QueuedInputItem) => Promise<void>;
+  composerBoxRef: MutableRefObject<HTMLDivElement | null>;
+  composerRef: MutableRefObject<MarkdownComposerHandle | null>;
+  fileInputRef: MutableRefObject<HTMLInputElement | null>;
+  onComposerPointerMove: (e: ReactPointerEvent<HTMLDivElement>) => void;
+  slash: SlashCommandsHandle;
+  attachments: ComposerAttachmentsHandle;
+  invalidatePendingSend: () => void;
+  onPreviewImage: (target: LightboxImageTarget) => void;
+  draft: string;
+  onDraftChange: (nextValue: string) => void;
+  sendMode: ComposerSendMode;
+  onPlainEnterSendChange: (plainEnter: boolean) => void;
+  showPermissionMenu: boolean;
+  supportedPermissionModes: readonly SharedPermissionMode[];
+  displayedPermissionMode: SharedPermissionMode;
+  switchingPermission: boolean;
+  canSwitchPermission: boolean;
+  permissionPickerOpen: boolean;
+  setPermissionPickerOpen: Dispatch<SetStateAction<boolean>>;
+  onSelectPermissionMode: (next: SharedPermissionMode) => void;
+  modelCatalog: ModelPickerCatalog;
+  displayedModelSelection: ModelSelectionState | null;
+  optimisticModelSelection: ModelSelectionState | null;
+  fallbackModelDisplay: FallbackModelDisplay | null;
+  committedModelDisplay: FallbackModelDisplay | null;
+  modelSwitchIntent: ThreadModelSwitchIntent | null;
+  loadingModelCatalog: boolean;
+  switchingModel: boolean;
+  canSwitchModel: boolean;
+  isReviewThread: boolean;
+  isSshCodexThread: boolean;
+  currentModelSource: { agentDeviceId: string | null; providerId: string } | null;
+  modelPickerOpen: boolean;
+  setModelPickerOpen: Dispatch<SetStateAction<boolean>>;
+  onSelectModel: (next: ModelSelectionState) => void;
+  liveGeneration: LiveGeneration | null;
+  recoveryProgress: ModelRetryProgress | null;
+  actionButton: ComposerActionButtonState;
+  sendTooltipId: string;
+  sendTooltip: { label: string; shortcut: string | null; ariaShortcut: string | null };
+  onSubmit: () => Promise<void>;
+  onAbort: () => Promise<void>;
+}
+
+export function ThreadComposerDock({
+  activeThread,
+  acceptsInput,
+  executorPresence,
+  inTurn,
+  isStreaming,
+  awaitingTurnStart,
+  sending,
+  composerLocked,
+  composerHasInput,
+  isDragOver,
+  chatSurfaceVisible,
+  fileTabContext,
+  onOpenSettingsLink,
+  pendingInteractions,
+  activeInteractionEntry,
+  activeInteractionReqId,
+  resolvedInteractionIndex,
+  hasAnyBlockingInteraction,
+  activeInteractionCollapsed,
+  hideComposerForInteraction,
+  hasComposerAuxStrip,
+  composerHasHiddenDraft,
+  setActiveInteractionId,
+  setInteractionsCollapsed,
+  onResolveInteraction,
+  threadPlan,
+  pendingCreation,
+  onEditPendingCreation,
+  onRetryPendingCreation,
+  onDismissPendingCreation,
+  inputProjection,
+  autoContinueWait,
+  inputErrorText,
+  onCancelAutoContinue,
+  onRetryInputError,
+  onClearInputError,
+  stashedDrafts,
+  hasAnyStashedDrafts,
+  onRestoreStashedDraft,
+  onDiscardStashedDraft,
+  sendError,
+  setSendError,
+  taskMoveFence,
+  taskMoveDeviceName,
+  queuedPendingSends,
+  queuePause,
+  withdrawingEditClientId,
+  removingClientId,
+  steeringClientId,
+  canWithdrawQueuedInput,
+  canSteerQueuedInput,
+  canRemoveQueuedInput,
+  useQueueDropdownMenu,
+  openQueueMenu,
+  setOpenQueueMenu,
+  queueMove,
+  onResumeQueue,
+  onEditQueuedItem,
+  onSteerQueuedItem,
+  onRemoveQueuedItem,
+  composerBoxRef,
+  composerRef,
+  fileInputRef,
+  onComposerPointerMove,
+  slash,
+  attachments,
+  invalidatePendingSend,
+  onPreviewImage,
+  draft,
+  onDraftChange,
+  sendMode,
+  onPlainEnterSendChange,
+  showPermissionMenu,
+  supportedPermissionModes,
+  displayedPermissionMode,
+  switchingPermission,
+  canSwitchPermission,
+  permissionPickerOpen,
+  setPermissionPickerOpen,
+  onSelectPermissionMode,
+  modelCatalog,
+  displayedModelSelection,
+  optimisticModelSelection,
+  fallbackModelDisplay,
+  committedModelDisplay,
+  modelSwitchIntent,
+  loadingModelCatalog,
+  switchingModel,
+  canSwitchModel,
+  isReviewThread,
+  isSshCodexThread,
+  currentModelSource,
+  modelPickerOpen,
+  setModelPickerOpen,
+  onSelectModel,
+  liveGeneration,
+  recoveryProgress,
+  actionButton,
+  sendTooltipId,
+  sendTooltip,
+  onSubmit,
+  onAbort,
+}: ThreadComposerDockProps) {
+  const { t, tp } = useI18n();
+
+  const renderCompanionModelChooser = () =>
+    canSwitchModel && modelCatalog.allItems.length > 0 && !hideComposerForInteraction ? (
+      <button
+        type="button"
+        className="nara-input-icon-btn"
+        title={t('thread.companionModelChoose')}
+        aria-label={t('thread.companionModelChoose')}
+        onClick={() => {
+          setPermissionPickerOpen(false);
+          setModelPickerOpen(true);
+        }}
+      >
+        <Sparkles size={13} />
+      </button>
+    ) : null;
+
+  const composerPlaceholder = activeThread.executorOnline
+    ? isStreaming
+      ? t('thread.composerInTurnPlaceholder')
+      : t('thread.composerPlaceholder')
+    : executorPresence === 'checking'
+      ? t('thread.composerCheckingPlaceholder', { device: activeThread.executorName })
+      : t('thread.composerOfflinePlaceholder', { device: activeThread.executorName });
+
+  return (
+    <>
+      {activeInteractionEntry && (
+        <div
+          className={`nara-interactions-wrap ${
+            activeInteractionCollapsed
+              ? 'is-collapsed'
+              : hideComposerForInteraction
+                ? hasComposerAuxStrip
+                  ? 'is-composer-hidden'
+                  : 'is-composer-hidden is-replacing-composer'
+                : ''
+          }`}
+          data-composer-busy={composerHasHiddenDraft ? 'true' : undefined}
+        >
+          {activeInteractionCollapsed ? (
+            <CollapsedInteractionBar
+              entry={activeInteractionEntry}
+              threadId={activeThread.id}
+              pendingEntries={pendingInteractions}
+              pendingCount={pendingInteractions.length}
+              onExpand={() => setInteractionsCollapsed(false)}
+            />
+          ) : (
+            <InteractionCard
+              key={activeInteractionReqId ?? `inter-${resolvedInteractionIndex}`}
+              entry={activeInteractionEntry}
+              threadId={activeThread.id}
+              mediaContext={{
+                ...fileTabContext,
+                cacheScope: activeInteractionReqId ?? undefined,
+                onOpenSettingsLink,
+                visible: chatSurfaceVisible,
+              }}
+              queueMeta={
+                pendingInteractions.length > 1
+                  ? {
+                      index: resolvedInteractionIndex,
+                      total: pendingInteractions.length,
+                      onSelect: (nextIdx) => {
+                        const target = pendingInteractions[nextIdx];
+                        const targetId =
+                          target?.request?.requestId ?? target?.requestId ?? null;
+                        setActiveInteractionId(targetId);
+                      },
+                    }
+                  : undefined
+              }
+              onCollapse={
+                hasAnyBlockingInteraction ? () => setInteractionsCollapsed(true) : undefined
+              }
+              onResolve={onResolveInteraction}
+            />
+          )}
+        </div>
+      )}
+
+      <div
+        className={`nara-composer-outer ${
+          hideComposerForInteraction
+            ? hasComposerAuxStrip
+              ? 'is-aux-only'
+              : 'is-hidden-by-interaction'
+            : ''
+        }`}
+        hidden={hideComposerForInteraction && !hasComposerAuxStrip}
+        aria-hidden={hideComposerForInteraction && !hasComposerAuxStrip ? true : undefined}
+        onPointerMove={onComposerPointerMove}
+      >
+        <PlanDock
+          key={activeThread.id}
+          plan={threadPlan}
+          running={inTurn}
+          hidden={hideComposerForInteraction}
+        />
+        {pendingCreation?.status === 'error' && pendingCreation.error && (
+          <div className="nara-msg-error nara-input-error-bar" role="alert">
+            <span className="nara-input-error-text">
+              <AlertCircle size={14} className="nara-input-error-icon" />
+              <span>{pendingCreation.error}</span>
+            </span>
+            <span className="nara-input-error-actions">
+              {onEditPendingCreation && (
+                <button
+                  type="button"
+                  className="nara-input-icon-btn"
+                  title={t('thread.inputEdit')}
+                  aria-label={t('thread.inputEdit')}
+                  onClick={onEditPendingCreation}
+                >
+                  <Pencil size={13} />
+                </button>
+              )}
+              {onRetryPendingCreation && activeThread.executorOnline && (
+                <button
+                  type="button"
+                  className="nara-input-icon-btn"
+                  title={t('thread.inputRetry')}
+                  aria-label={t('thread.inputRetry')}
+                  onClick={onRetryPendingCreation}
+                >
+                  <RotateCcw size={13} />
+                </button>
+              )}
+              {onDismissPendingCreation && (
+                <button
+                  type="button"
+                  className="nara-input-icon-btn"
+                  title={t('thread.inputDismiss')}
+                  aria-label={t('thread.inputDismiss')}
+                  onClick={onDismissPendingCreation}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </span>
+          </div>
+        )}
+        {inputProjection?.error && (
+          <div
+            className={
+              autoContinueWait
+                ? 'nara-msg-error nara-input-error-bar is-auto-continue'
+                : 'nara-msg-error nara-input-error-bar'
+            }
+            role={autoContinueWait ? 'status' : 'alert'}
+            data-auto-continue={autoContinueWait?.kind}
+          >
+            {autoContinueWait ? (
+              <AutoContinueWaitText wait={autoContinueWait} error={inputErrorText} />
+            ) : (
+              <span className="nara-input-error-text">
+                <AlertCircle size={14} className="nara-input-error-icon" />
+                <span>{inputErrorText}</span>
+              </span>
+            )}
+            <span className="nara-input-error-actions">
+              {!autoContinueWait &&
+                isCompanionModelRequiredError(inputProjection.error) &&
+                renderCompanionModelChooser()}
+              {autoContinueWait && onCancelAutoContinue && activeThread.executorOnline && (
+                <button
+                  type="button"
+                  className="nara-input-icon-btn"
+                  title={t('thread.autoContinue.cancel')}
+                  aria-label={t('thread.autoContinue.cancel')}
+                  onClick={() =>
+                    void onCancelAutoContinue().catch((err) =>
+                      setSendError(formatErrorMessage(err)),
+                    )
+                  }
+                >
+                  <TimerOff size={13} />
+                </button>
+              )}
+              {Boolean(inputProjection.errorRetryText) && onRetryInputError && acceptsInput && (
+                <button
+                  type="button"
+                  className="nara-input-icon-btn"
+                  title={t('thread.inputRetry')}
+                  aria-label={t('thread.inputRetry')}
+                  onClick={() =>
+                    void onRetryInputError(inputProjection.recoveryClientId ?? null).catch((err) =>
+                      setSendError(formatErrorMessage(err)),
+                    )
+                  }
+                >
+                  <RotateCcw size={13} />
+                </button>
+              )}
+              {onClearInputError && activeThread.executorOnline && (
+                <button
+                  type="button"
+                  className="nara-input-icon-btn"
+                  title={t('thread.inputDismiss')}
+                  aria-label={t('thread.inputDismiss')}
+                  onClick={() =>
+                    void onClearInputError().catch((err) => setSendError(formatErrorMessage(err)))
+                  }
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </span>
+          </div>
+        )}
+        {stashedDrafts.length > 0 && (
+          <div className="nara-stashed-drafts" role="list">
+            {[...stashedDrafts].reverse().map((stashed) => {
+              const previewText =
+                stashed.text.trim() ||
+                (stashed.attachments.length > 0
+                  ? tp(
+                      stashed.attachments.length,
+                      'thread.queueAttachmentCountOne',
+                      'thread.queueAttachmentCount',
+                    )
+                  : '');
+              return (
+                <div key={stashed.id} className="nara-stashed-draft-row" role="listitem">
+                  <button
+                    type="button"
+                    className="nara-stashed-draft-main"
+                    disabled={
+                      composerLocked ||
+                      Boolean(taskMoveFence) ||
+                      attachments.hasUploading ||
+                      attachments.hasFailed
+                    }
+                    onClick={() => onRestoreStashedDraft(stashed)}
+                    title={t('thread.draftRestore')}
+                  >
+                    <span className="nara-stashed-draft-badge">
+                      <FileText size={11} />
+                      <span>{t('thread.draftLabel')}</span>
+                    </span>
+                    <span className="nara-stashed-draft-text">{previewText}</span>
+                    {Boolean(stashed.text.trim()) && stashed.attachments.length > 0 && (
+                      <span className="nara-input-queue-item-files">
+                        <Paperclip size={10} />
+                        <span>{stashed.attachments.length}</span>
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="nara-input-icon-btn"
+                    title={t('thread.draftDiscard')}
+                    aria-label={t('thread.draftDiscard')}
+                    onClick={() => onDiscardStashedDraft(stashed.id)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {(sendError || attachments.notice) && (
+          <div
+            className={`nara-msg-error ${isCompanionModelRequiredError(sendError) ? 'nara-input-error-bar' : ''}`}
+            style={{ marginBottom: hideComposerForInteraction ? 0 : 8 }}
+          >
+            {isCompanionModelRequiredError(sendError) ? (
+              <>
+                <span className="nara-input-error-text">{t('thread.companionModelRequired')}</span>
+                <span className="nara-input-error-actions">{renderCompanionModelChooser()}</span>
+              </>
+            ) : (
+              sendError || attachments.notice
+            )}
+          </div>
+        )}
+        {taskMoveFence && (
+          <div
+            className={`nara-task-move-notice ${taskMoveFence.state === 'moving' ? 'is-moving' : ''}`}
+            role="status"
+          >
+            <MonitorUp
+              size={14}
+              strokeWidth={1.9}
+              className="nara-task-move-notice-icon"
+              aria-hidden="true"
+            />
+            <span className="nara-task-move-notice-text">
+              {t(taskMoveFence.state === 'moved' ? 'thread.taskMoved' : 'thread.taskMoving', {
+                device: taskMoveDeviceName,
+              })}
+            </span>
+            {taskMoveFence.destinationThreadKey && (
+              <NaraLink
+                className="nara-input-icon-btn nara-task-move-notice-link"
+                href={formatNaraUrl(
+                  {
+                    kind: 'threads',
+                    statusMode: 'active',
+                    threadId: taskMoveFence.destinationThreadKey,
+                  },
+                  window.location.search,
+                )}
+                title={t('thread.taskMoveOpen', { device: taskMoveDeviceName })}
+                aria-label={t('thread.taskMoveOpen', { device: taskMoveDeviceName })}
+              >
+                <ArrowUpRight size={13} />
+              </NaraLink>
+            )}
+          </div>
+        )}
+        {inputProjection && (
+          <ThreadQueuedInputsStrip
+            inputProjection={inputProjection}
+            queuedPendingSends={queuedPendingSends}
+            queuePause={queuePause}
+            isStreaming={isStreaming}
+            acceptsInput={acceptsInput}
+            executorOnline={activeThread.executorOnline}
+            sending={sending}
+            withdrawingEditClientId={withdrawingEditClientId}
+            removingClientId={removingClientId}
+            steeringClientId={steeringClientId}
+            hasUploadingAttachments={attachments.hasUploading}
+            hasFailedAttachments={attachments.hasFailed}
+            canWithdrawQueuedInput={canWithdrawQueuedInput}
+            canSteerQueuedInput={canSteerQueuedInput}
+            canRemoveQueuedInput={canRemoveQueuedInput}
+            useQueueDropdownMenu={useQueueDropdownMenu}
+            openQueueMenu={openQueueMenu}
+            setOpenQueueMenu={setOpenQueueMenu}
+            queueMove={queueMove}
+            onResumeQueue={onResumeQueue}
+            onEditQueuedItem={onEditQueuedItem}
+            onSteerQueuedItem={onSteerQueuedItem}
+            onRemoveQueuedItem={onRemoveQueuedItem}
+            setSendError={setSendError}
+          />
+        )}
+        <div
+          ref={composerBoxRef}
+          className={`nara-composer-box nara-dock ${
+            permissionPickerOpen ||
+            modelPickerOpen ||
+            slash.open ||
+            switchingModel ||
+            switchingPermission
+              ? 'is-engaged'
+              : ''
+          } ${isDragOver ? 'is-drag-over' : ''} ${
+            hideComposerForInteraction ? 'is-hidden-by-interaction' : ''
+          } ${taskMoveFence ? 'is-task-moved' : ''}`}
+          hidden={hideComposerForInteraction || Boolean(taskMoveFence)}
+          inert={hideComposerForInteraction || Boolean(taskMoveFence) || undefined}
+          aria-hidden={hideComposerForInteraction || taskMoveFence ? true : undefined}
+          data-composer-busy={
+            composerLocked ||
+            attachments.items.length > 0 ||
+            draft.trim().length > 0 ||
+            hasAnyStashedDrafts
+              ? 'true'
+              : undefined
+          }
+        >
+          {slash.open && slash.trigger.kind === 'slash' && (
+            <SlashCommandPalette
+              query={slash.trigger.query}
+              commands={slash.filteredCommands}
+              loading={slash.loading}
+              showBuddyNewHint={Boolean(activeThread.isBuddyThread)}
+              focusedIndex={slash.focusedIndex}
+              listboxId={slash.listboxId}
+              onFocusedIndexChange={slash.setFocusedIndex}
+              onSelect={slash.onSelectCommand}
+              onClose={slash.onClosePalette}
+              composerContainerRef={composerBoxRef}
+            />
+          )}
+          {isDragOver && (
+            <div className="nara-composer-drop-overlay is-card" aria-hidden="true">
+              <Paperclip size={15} />
+              <span>{t('composer.attachDropHint')}</span>
+            </div>
+          )}
+          <div className="nara-dock-body">
+            <ComposerAttachmentTray
+              items={attachments.items}
+              disabled={composerLocked}
+              onRemove={(id) => {
+                invalidatePendingSend();
+                attachments.removeItem(id);
+              }}
+              onRetry={attachments.retryItem}
+              onPreviewImage={onPreviewImage}
+            />
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              tabIndex={-1}
+              disabled={composerLocked}
+              onChange={(e) => {
+                if (!composerLocked && e.target.files && e.target.files.length > 0) {
+                  invalidatePendingSend();
+                  attachments.addFiles(e.target.files);
+                }
+                e.target.value = '';
+              }}
+            />
+            <MarkdownComposer
+              ref={composerRef}
+              className="nara-composer-textarea"
+              placeholder={composerPlaceholder}
+              ariaLabel={composerPlaceholder}
+              value={draft}
+              disabled={!acceptsInput || composerLocked}
+              sendMode={sendMode}
+              hasAttachments={attachments.readyAttachments.length > 0}
+              ariaExpanded={slash.open}
+              ariaControls={slash.open ? slash.listboxId : undefined}
+              ariaActiveDescendant={slash.activeOptionId}
+              slashCommands={slash.availableCommands}
+              onSlashTriggerChange={slash.onTriggerChange}
+              onKeyDownIntercept={slash.onKeyDownIntercept}
+              onChange={onDraftChange}
+              onPlainEnterSendChange={onPlainEnterSendChange}
+              onPasteFiles={(files) => {
+                if (composerLocked) return;
+                invalidatePendingSend();
+                attachments.addFiles(files);
+              }}
+              onSubmit={() => {
+                void onSubmit();
+              }}
+            />
+          </div>
+          <div className="nara-dock-tools">
+            <div className="nara-dock-controls">
+              <button
+                type="button"
+                className="nara-attach-btn"
+                disabled={!acceptsInput || composerLocked}
+                onClick={() => fileInputRef.current?.click()}
+                title={t('composer.attach')}
+                aria-label={t('composer.attach')}
+              >
+                <Paperclip size={15} />
+              </button>
+              {showPermissionMenu && (
+                <PermissionPicker
+                  modes={supportedPermissionModes}
+                  value={displayedPermissionMode}
+                  switching={switchingPermission}
+                  disabled={!canSwitchPermission}
+                  disabledTitle={
+                    isReviewThread ? t('thread.permissionSwitchLockedReview') : null
+                  }
+                  open={permissionPickerOpen}
+                  onOpenChange={(next) => {
+                    setPermissionPickerOpen(next);
+                    if (next) setModelPickerOpen(false);
+                  }}
+                  onSelect={onSelectPermissionMode}
+                />
+              )}
+              <ModelPicker
+                catalog={modelCatalog}
+                selection={displayedModelSelection}
+                fallbackDisplay={fallbackModelDisplay}
+                committedDisplay={committedModelDisplay}
+                preparationStatus={
+                  optimisticModelSelection ? undefined : modelSwitchIntent?.preparation
+                }
+                preparationError={
+                  optimisticModelSelection
+                    ? null
+                    : (modelSwitchIntent?.preparationError ?? null)
+                }
+                loading={loadingModelCatalog}
+                switching={switchingModel}
+                disabled={!canSwitchModel}
+                disabledTitle={
+                  isReviewThread
+                    ? t('thread.modelSwitchLockedReview')
+                    : isSshCodexThread
+                      ? t('thread.modelSwitchLockedSshCodex')
+                      : null
+                }
+                homeDeviceName={activeThread.executorName || null}
+                homeDeviceId={activeThread.executorId || null}
+                currentSource={currentModelSource}
+                open={modelPickerOpen}
+                onOpenChange={(next) => {
+                  setModelPickerOpen(next);
+                  if (next) setPermissionPickerOpen(false);
+                }}
+                onSelect={onSelectModel}
+              />
+            </div>
+
+            <LiveTokenRate
+              key={`live-rate:${activeThread.id}`}
+              threadId={activeThread.id}
+              generation={liveGeneration}
+              paused={Boolean(recoveryProgress)}
+              active={inTurn && executorPresence === 'online' && !activeInteractionEntry}
+            />
+
+            <div
+              className={`nara-dock-action ${
+                actionButton.kind === 'send' &&
+                !actionButton.loading &&
+                !awaitingTurnStart &&
+                !composerHasInput
+                  ? 'is-idle'
+                  : ''
+              }`}
+            >
+              {actionButton.kind === 'stop' ? (
+                <button
+                  type="button"
+                  className="nara-stop-circle"
+                  onClick={() => void onAbort()}
+                  disabled={actionButton.disabled}
+                  title={actionButton.loading ? t('thread.stoppingTitle') : t('thread.stopTitle')}
+                  aria-label={t('thread.stop')}
+                >
+                  {actionButton.loading ? (
+                    <Spinner size={14} />
+                  ) : (
+                    <Square size={9} fill="currentColor" />
+                  )}
+                </button>
+              ) : (
+                <div className="nara-send-tooltip-wrap">
+                  <button
+                    type="button"
+                    className="nara-send-circle"
+                    onClick={() => void onSubmit()}
+                    disabled={actionButton.disabled}
+                    aria-label={
+                      actionButton.mode === 'enqueue' ? t('thread.queueSend') : t('thread.send')
+                    }
+                    aria-describedby={sendTooltipId}
+                    aria-keyshortcuts={sendTooltip.ariaShortcut ?? undefined}
+                  >
+                    {actionButton.loading ? <Spinner size={14} /> : <ArrowUp size={15} />}
+                  </button>
+                  <div id={sendTooltipId} className="nara-send-tooltip" role="tooltip">
+                    <span>{sendTooltip.label}</span>
+                    {sendTooltip.shortcut && (
+                      <kbd className="nara-update-kbd" aria-hidden="true">
+                        {sendTooltip.shortcut}
+                      </kbd>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
