@@ -31,7 +31,8 @@ import {
   type PickerHarnessId,
 } from '../modelPicker';
 import type { ModelSpeed } from '../types';
-import { isImeComposing, usePopoverViewportLayout } from './ComposerPickers';
+import { usePopoverViewportLayout } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 import { ModelQuotaDetail, ModelQuotaMeter, useModelQuotas } from './ModelQuota';
 
 const ANTHROPIC_PATH =

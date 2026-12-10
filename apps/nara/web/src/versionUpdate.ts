@@ -21,6 +21,11 @@
  */
 
 import {
+  isDocumentStrictlyVisible as isDocumentVisible,
+  openBroadcastChannel,
+  raceWithAbort as racePromiseWithAbort,
+} from './browserUtils';
+import {
   getNaraBootConfig,
   getNaraShellHost,
   getObservedVersionBus,
@@ -354,26 +359,7 @@ export async function fetchVersionManifest(
 }
 
 function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) {
-    return Promise.reject(new Error('aborted'));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      reject(new Error('aborted'));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(err);
-      },
-    );
-  });
+  return racePromiseWithAbort(promise, signal, () => new Error('aborted'));
 }
 
 async function readTextWithProgress(
@@ -912,9 +898,6 @@ export function createVersionUpdateController(
       manifest.uiVersion &&
       manifest.uiVersion === shellHost.currentUiHash,
     );
-
-  const isDocumentVisible = () =>
-    typeof document === 'undefined' ? true : document.visibilityState === 'visible';
 
   let hiddenSince: number | null = isDocumentVisible() ? null : now();
 
@@ -1585,12 +1568,10 @@ export function createVersionUpdateController(
       ? subscribeObservedServerVersion(handleObservedServerVersion)
       : null;
 
-  // Cross-tab BroadcastChannel sync
-  if (!isDev && typeof BroadcastChannel !== 'undefined') {
-    try {
-      channel = new BroadcastChannel(UPDATE_SYNC_CHANNEL);
-      channel.onmessage = (event: MessageEvent) => {
-        const data = event.data as { type?: unknown; version?: unknown } | null;
+  if (!isDev) {
+    channel = openBroadcastChannel<{ type?: unknown; version?: unknown } | null>(
+      UPDATE_SYNC_CHANNEL,
+      (data) => {
         if (
           data?.type !== 'update-available' ||
           typeof data.version !== 'string' ||
@@ -1603,16 +1584,10 @@ export function createVersionUpdateController(
           markUpdateDetected(announced, false);
           return;
         }
-        // Learn whether the announced build can hot swap before surfacing it, so a UI-only build
-        // stays silent in this tab too.
         const pendingAtRequest = state.latestVersion;
         void fetchManifestCoalesced().then((manifest) => {
-          // Another route may have detected a build while this lookup was in flight; a late answer
-          // must not replace it.
           if (disposed || state.latestVersion !== pendingAtRequest) return;
           if (manifest && manifest.version !== currentVersion) {
-            // The server's answer outranks the announcement: overlapping announcements share one
-            // lookup, and it names the build that is live now.
             if (isRunningBundles(manifest)) {
               acknowledgeContentOnlyDeploy(manifest);
               return;
@@ -1623,10 +1598,8 @@ export function createVersionUpdateController(
           }
           markUpdateDetected(announced, false);
         });
-      };
-    } catch {
-      channel = null;
-    }
+      },
+    );
   }
 
   // Foreground idle & background-return scheduler: silent UI hot swaps by default, page reloads

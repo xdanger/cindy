@@ -9,6 +9,7 @@
  * - Monotonic Lamport revision (`rev`) + `senderTabId` prevent echo loops and stale overwrites.
  */
 import type { NaraSerializedAttachment } from './attachments';
+import { openBroadcastChannel } from './browserUtils';
 import type { StashedComposerDraft } from './composerState';
 import { randomUuid } from './net/browserCrypto';
 import { getOrCreateShellSingleton } from './shellHost';
@@ -350,16 +351,11 @@ export class ThreadDraftSyncStore {
     if (this.started) return;
     this.started = true;
 
-    if (typeof BroadcastChannel !== 'undefined') {
-      try {
-        this.channel = new BroadcastChannel(this.channelName);
-        this.channel.onmessage = (ev: MessageEvent<DraftSyncMessage>) => {
-          this.handleMessage(ev.data);
-        };
-        this.broadcast({ type: 'inflight-attachments-query', senderTabId: this.tabId });
-      } catch {
-        this.channel = null;
-      }
+    this.channel = openBroadcastChannel<DraftSyncMessage>(this.channelName, (data) => {
+      this.handleMessage(data);
+    });
+    if (this.channel) {
+      this.broadcast({ type: 'inflight-attachments-query', senderTabId: this.tabId });
     }
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

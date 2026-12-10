@@ -11,7 +11,11 @@ import {
   normalizeUsageCostMoney,
   type UsageCostMoney,
 } from '@cindy/maker-shared/usage-cost-details';
+import type { ActivityCategory, ActivityStep, ActivityVerbKey } from './activityTypes';
+import { asRecord } from './record';
 import type { MessageAutomationOriginInfo, RawMessage } from './types';
+
+export type { ActivityCategory, ActivityStep, ActivityVerbKey };
 import { extractMessageAutomationOrigin } from './schedules';
 import { readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import {
@@ -82,25 +86,6 @@ export function stripRedundantQuestionPrefix(text: string): string {
 /** Number of recent activity rows visible in the rolling live preview while running. */
 export const MAX_LIVE_ACTIVITY_STEPS = 3;
 
-export type ActivityCategory = 'command' | 'search' | 'read' | 'edit' | 'thinking' | 'other';
-
-export type ActivityVerbKey =
-  | 'ran'
-  | 'search'
-  | 'grep'
-  | 'glob'
-  | 'read'
-  | 'fetched'
-  | 'listed'
-  | 'edited'
-  | 'wrote'
-  | 'thinking'
-  | 'thought'
-  | 'tool'
-  | 'result'
-  | 'error'
-  | 'failedAttempt';
-
 const VERB_MESSAGE_KEYS: Readonly<Record<ActivityVerbKey, MessageKey>> = {
   ran: 'thread.activity.verb.ran',
   search: 'thread.activity.verb.search',
@@ -118,32 +103,6 @@ const VERB_MESSAGE_KEYS: Readonly<Record<ActivityVerbKey, MessageKey>> = {
   error: 'thread.activity.verb.error',
   failedAttempt: 'thread.activity.verb.failedAttempt',
 };
-
-export interface ActivityStep {
-  id: string;
-  category: ActivityCategory;
-  verb: string;
-  verbKey?: ActivityVerbKey;
-  target: string;
-  /** Localized multi-file target count (e.g. Host `fileChange` workLine with >1 files). */
-  targetFileCount?: number;
-  monoTarget: boolean;
-  /** Path of the one file this step read or changed, as the tool received it; the row opens it. */
-  filePath?: string;
-  /** Every path the step changed, when it changed more than one and so has no single file to open. */
-  changedFiles?: readonly string[];
-  /**
-   * The saved message the step came from, as the computer names it. A step read from a group's
-   * details and the line the computer projected for the same call carry the same one.
-   */
-  sourceKey?: string;
-  toolUseId?: string;
-  inputText?: string;
-  outputText?: string;
-  isError?: boolean;
-  running?: boolean;
-  startedTask?: StartedTask;
-}
 
 export function formatActivityVerb(
   step: Pick<ActivityStep, 'verb' | 'verbKey'>,
@@ -411,12 +370,6 @@ export function parseContent(raw: unknown): unknown {
     return raw;
   }
   return raw;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function readString(value: unknown): string | null {

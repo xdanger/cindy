@@ -4,10 +4,11 @@ import { api } from '../api';
 import { useI18n } from '../i18n';
 import { canCreateProjects, makeProjectId, projectPlatform } from '../projects';
 import type { RunnerDevice, RunnerProjectCatalog } from '../types';
-import { DevicePicker, isImeComposing } from './ComposerPickers';
+import { DevicePicker } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 import { FolderPathField, useFolderPathBrowser } from './FolderPathField';
 import { ProjectError } from './ProjectError';
-import { useModalFocusScope } from './ThreadActionModals';
+import { useModalFocusScope } from './useModalFocusScope';
 
 export { splitTypedPath } from './FolderPathField';
 

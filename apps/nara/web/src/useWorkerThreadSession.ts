@@ -13,10 +13,10 @@ import { api } from './api';
 import { settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
 import type { LiveGeneration } from './liveGeneration';
 import {
-  INPUT_RETAINED_UNSENT_ERROR_CODE,
-  normalizeInputProjection,
   shouldAcceptInputProjection,
 } from './net/browserRuntime';
+import { normalizeInputProjection } from './inputProjection';
+import { INPUT_RETAINED_UNSENT_ERROR_CODE } from './runtimeErrorCodes';
 import type { NaraSerializedAttachment } from './attachments';
 import {
   applyHistoryWorkPatchToMessages,

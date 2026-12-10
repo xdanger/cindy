@@ -49,15 +49,11 @@ import {
   sentMediaPreviewCache,
 } from './net/browserMedia';
 import {
-  CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE,
-  INPUT_RETAINED_UNSENT_ERROR_CODE,
   browserRuntime,
   extractVisibleWorkdirs,
-  normalizeInputProjection,
   normalizeThreadModelSwitchIntent,
   shouldAcceptInputProjection,
 } from './net/browserRuntime';
-import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from './net/threads';
 import {
   clearScopedModelNameCache,
   installModelNameCatalog,
@@ -128,10 +124,7 @@ type ShellRuntimeModuleContract = {
 const runtimeModules: ShellRuntimeModuleContract = {
   'net/browserRuntime': {
     browserRuntime,
-    CONTEXT_WINDOW_CONFIRMATION_ERROR_CODE,
-    INPUT_RETAINED_UNSENT_ERROR_CODE,
     extractVisibleWorkdirs,
-    normalizeInputProjection,
     normalizeThreadModelSwitchIntent,
     shouldAcceptInputProjection,
   },
@@ -147,11 +140,6 @@ const runtimeModules: ShellRuntimeModuleContract = {
     remoteMediaCache,
     remoteVideoCache,
     sentMediaPreviewCache,
-  },
-  'net/threads': {
-    makeThreadKey,
-    parseOrcaRemoteLead,
-    parseThreadKey,
   },
   draftCloudSocket: {
     draftCloudSocket,

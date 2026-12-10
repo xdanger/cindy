@@ -5,8 +5,8 @@ import { resolveBuddyPresence, useExecutorPresence } from '../executorPresence';
 import { resolveHorizontalScrollEdges, type HorizontalScrollEdges } from '../responsive';
 import type { BuddyProfile } from '../types';
 import { AccountAvatarButton, type ServerConnectionState } from './AccountAvatarButton';
-import { BuddyAvatar } from './BuddySidebar';
-import { isImeComposing } from './ComposerPickers';
+import { BuddyAvatar } from './BuddyAvatar';
+import { isImeComposing } from '../ime';
 
 export function SidebarToggleButton({
   needsYouCount = 0,

@@ -6,6 +6,7 @@
  * - Connects to official Agent-Net (E2EE primary via `/core.wasm`) and falls back to
  *   Device Link Relay for older non-Agent-Net peers, both routed through `/proxy/{region}/*`.
  */
+import { parseRetryAfterMs, raceWithAbort } from '../browserUtils';
 import { translateRuntime } from '../i18n/runtimeBridge';
 import {
   AGENT_NET_DEVICE_NAME_MAX_LENGTH,
@@ -96,9 +97,11 @@ import {
   uploadBrowserEncryptedMedia,
 } from './browserMedia';
 import {
+  base64ToUint8Array,
   browserTransferCodec,
   createBrowserSigner,
   createBrowserTransportModeProof,
+  decodeBase64Into as decodeBase64SliceInto,
   deriveIdentityFromSeed,
   randomBytes,
   sha256Base64Url,
@@ -183,7 +186,7 @@ const HIDDEN_RELAY_PROBE_DEDUP_MS = 15_000;
  */
 const CONNECT_READY_TIMEOUT_MS = 12_000;
 /** The Device Link request timeout a link-open waits by default; re-sends share this one budget. */
-const LINK_OPEN_BUDGET_MS = 30_000;
+export const LINK_OPEN_BUDGET_MS = 30_000;
 /** Max redial retries inside one `openLink` budget when a stale Agent-Net session drops mid-handshake. */
 const MAX_AGENT_NET_SESSION_DROP_RETRIES = 2;
 /**
@@ -197,36 +200,9 @@ const LEGACY_PROXY_UPLOAD_MAX_BYTES = 95 * 1024 * 1024;
 const MAX_LEGACY_UPLOAD_RETRY_AFTER_MS = 10_000;
 
 function parseRetryAfterHeaderMs(raw: string | null): number | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (/^\d+$/.test(trimmed)) {
-    const seconds = Number(trimmed);
-    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
-  }
-  const parsedDate = Date.parse(trimmed);
-  if (!Number.isFinite(parsedDate)) return null;
-  return Math.max(0, parsedDate - Date.now());
-}
-
-function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return work;
-  if (signal.aborted) {
-    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-    signal.addEventListener('abort', onAbort, { once: true });
-    work.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(err);
-      },
-    );
+  return parseRetryAfterMs(raw, {
+    allowZeroSeconds: true,
+    integerSecondsOnly: true,
   });
 }
 
@@ -276,19 +252,10 @@ const CONTROLLER_CAPABILITIES = [
 
 const AGENT_NET_NODE_SENTINEL_TOKEN = 'agent-net-browser-node';
 /** Covers initial `/api/auth/refresh` plus one rotated-token retry in `BrowserAuth.refreshAccessToken()`. */
-const AUTH_TOKEN_WAIT_TIMEOUT_MS = AUTH_REQUEST_TIMEOUT_MS * 2;
+export const AUTH_TOKEN_WAIT_TIMEOUT_MS = AUTH_REQUEST_TIMEOUT_MS * 2;
 const LEGACY_FALLBACK_TOKEN_TIMEOUT_MS = AUTH_TOKEN_WAIT_TIMEOUT_MS;
-/**
- * Default timeout for control-plane official HTTP calls (including `/api/device-link/devices`
- * and `/api/agent-net/enroll`). Sized for slow weak-network downloads of large device rosters
- * (~20-30 KB over 4 KB/s + cross-border RTT).
- */
-const OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS = 18_000;
-/**
- * Timeout for Agent-Net signed `/directory` reads. Matches `PortableAgentNetClient.request()`'s
- * internal 10s ceiling (up from 8s so callers never abort prematurely before the client's own cap).
- */
-const DIRECTORY_FETCH_TIMEOUT_MS = 10_000;
+export const OFFICIAL_FETCH_DEFAULT_TIMEOUT_MS = 18_000;
+export const DIRECTORY_FETCH_TIMEOUT_MS = 10_000;
 
 let compiledCorePromise: Promise<WebAssembly.Module> | null = null;
 
@@ -7091,12 +7058,7 @@ export class BrowserNaraController {
   private decodeBase64Bytes(base64: string): Uint8Array | null {
     if (!base64) return new Uint8Array(0);
     try {
-      const binary = atob(base64);
-      const out = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i += 1) {
-        out[i] = binary.charCodeAt(i);
-      }
-      return out;
+      return base64ToUint8Array(base64);
     } catch {
       return null;
     }
@@ -7108,18 +7070,7 @@ export class BrowserNaraController {
     offset: number,
     expectedBytes: number,
   ): boolean {
-    try {
-      const binary = atob(base64);
-      if (binary.length !== expectedBytes || offset + expectedBytes > target.byteLength) {
-        return false;
-      }
-      for (let i = 0; i < binary.length; i += 1) {
-        target[offset + i] = binary.charCodeAt(i);
-      }
-      return true;
-    } catch {
-      return false;
-    }
+    return decodeBase64SliceInto(base64, target, offset, expectedBytes);
   }
 
   private isOutboundOnAgentNetSession(deviceId: string): boolean {

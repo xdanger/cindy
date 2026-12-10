@@ -1,5 +1,5 @@
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { isImeComposing } from './components/ComposerPickers';
+import { isImeComposing } from './ime';
 import { isEditableEventTarget } from './shortcuts';
 
 export type ThreadListNavAction = 'next' | 'prev' | 'first' | 'last';

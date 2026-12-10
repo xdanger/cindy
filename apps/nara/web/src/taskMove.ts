@@ -1,4 +1,4 @@
-import { makeThreadKey } from './net/threads';
+import { makeThreadKey } from './threadKey';
 import type { RunnerDevice, ThreadTaskMove } from './types';
 
 export interface TaskMoveFence {

@@ -4,7 +4,8 @@ import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import type { RunnerDirectoryListing } from '../types';
-import { formatWorkdirDisplay, isImeComposing } from './ComposerPickers';
+import { formatWorkdirDisplay } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 import { ProjectError } from './ProjectError';
 
 function separatorOf(path: string): '/' | '\\' {

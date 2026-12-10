@@ -1,4 +1,4 @@
-import { parseThreadKey } from './net/threads';
+import { parseThreadKey } from './threadKey';
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import { resolveOrcaLeadThreadKeyForWorker, resolveWorkerThreadKey } from './orca';
 import { buildThreadScheduleIndex, type ThreadScheduleIndex } from './schedules';

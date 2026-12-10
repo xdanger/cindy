@@ -53,6 +53,6 @@ export function subscribeReducedMotion(onChange: () => void) {
   return () => query?.removeEventListener('change', onChange);
 }
 
-export function prefersReducedMotion() {
-  return window.matchMedia?.(REDUCED_MOTION).matches === true;
+export function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia?.(REDUCED_MOTION)?.matches === true;
 }

@@ -16,7 +16,7 @@ import {
 import type { ToolUseDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 import { parseMessageTimestamp } from './messageOrder';
 import { isPluginCallToolName, pluginDisplayName, prettifyPluginId, type PluginNames } from './pluginCalls';
-import type { ActivityCategory, ActivityStep, ActivityVerbKey } from './transcriptModel';
+import type { ActivityCategory, ActivityStep, ActivityVerbKey } from './activityTypes';
 import type { RawMessage } from './types';
 
 export {

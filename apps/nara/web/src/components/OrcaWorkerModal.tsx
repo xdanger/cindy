@@ -40,7 +40,7 @@ import {
   type OrcaWorkerDirectoryFields,
 } from '../orcaWorkerProject';
 import { FolderPathField, useFolderPathBrowser } from './FolderPathField';
-import { useModalFocusScope } from './ThreadActionModals';
+import { useModalFocusScope } from './useModalFocusScope';
 import type {
   OrcaCreateWorkerOptions,
   OrcaEnableTeamOptions,

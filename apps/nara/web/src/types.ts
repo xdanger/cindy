@@ -6,7 +6,17 @@ import type {
 } from '@cindy/maker-shared/schedule-model';
 import type { NaraSerializedAttachment } from './attachments';
 import type { ModelRetryProgress } from './modelRetry';
-import type { NetworkRecoveryWait, UsageLimitWait } from './autoContinueWait';
+
+export interface UsageLimitWait {
+  resumeAt: number;
+}
+
+export type NetworkRecoveryWaitReason = 'network' | 'remote-device';
+
+export interface NetworkRecoveryWait {
+  expiresAt: number;
+  reason?: NetworkRecoveryWaitReason;
+}
 
 export interface AuthUser {
   id: string;

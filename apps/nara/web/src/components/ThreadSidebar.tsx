@@ -27,7 +27,7 @@ import {
   type ThreadScheduleIndex,
 } from '../schedules';
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
-import { isImeComposing } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 import { InlineThreadRename, ThreadTagDots, threadTitleTagColor } from './ThreadContextMenu';
 import { ProjectIcon } from './ProjectIcon';
 import { ThreadCrystal } from './ThreadCrystal';

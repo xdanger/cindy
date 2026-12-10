@@ -22,7 +22,7 @@ import {
 } from '../threadContextMenuModel';
 import type { TranscriptTurnUsage } from '../transcriptModel';
 import { turnOutputRate } from '../liveGeneration';
-import { isImeComposing } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 import { useMinuteClock } from '../useMinuteClock';
 
 export function formatTurnCostMoney(money: UsageCostMoney): string {

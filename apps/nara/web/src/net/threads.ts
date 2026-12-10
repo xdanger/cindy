@@ -7,6 +7,8 @@ import { normalizeTaskTags, reconcileTaskTags, type TaskTag } from '@cindy/maker
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { getDeviceListSnapshotMeta } from './browserController';
+import { extractErrorCode, isUnsupportedChannelError } from './channelErrors';
+import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from '../threadKey';
 import type {
   BuddyProfile,
   OrcaRemoteLeadInfo,
@@ -84,19 +86,6 @@ export interface ThreadControllerPort {
   ensureLink(deviceId: string): Promise<unknown>;
   subscribe(deviceId: string, topics: Topic[]): Promise<void>;
   invoke<T = unknown>(deviceId: string, channel: string, args?: unknown[]): Promise<T>;
-}
-
-export function makeThreadKey(executorId: string, sessionId: string): string {
-  return `${executorId}::${sessionId}`;
-}
-
-export function parseThreadKey(threadKey: string): { executorId: string; sessionId: string } | null {
-  const idx = threadKey.indexOf('::');
-  if (idx <= 0 || idx === threadKey.length - 2) return null;
-  return {
-    executorId: threadKey.slice(0, idx),
-    sessionId: threadKey.slice(idx + 2),
-  };
 }
 
 function asTimestamp(value: unknown, fallback = 0): number {
@@ -199,49 +188,6 @@ const META_CACHE_TTL_MS = 120_000;
 const MAX_LIVE_PATCH_ENTRIES = 256;
 const LIVE_PATCH_TTL_MS = 60_000;
 
-export function parseOrcaRemoteLead(raw: unknown): OrcaRemoteLeadInfo | null {
-  if (!raw) return null;
-  let value = raw;
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (!trimmed) return null;
-    try {
-      value = JSON.parse(trimmed);
-    } catch {
-      return null;
-    }
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const obj = value as Record<string, unknown>;
-  const leadDeviceId =
-    typeof obj.leadDeviceId === 'string' && obj.leadDeviceId.trim()
-      ? obj.leadDeviceId.trim()
-      : null;
-  const leadSessionId =
-    typeof obj.leadSessionId === 'string' && obj.leadSessionId.trim()
-      ? obj.leadSessionId.trim()
-      : null;
-  if (!leadDeviceId || !leadSessionId) return null;
-  return {
-    leadDeviceId,
-    leadDeviceName:
-      typeof obj.leadDeviceName === 'string' && obj.leadDeviceName.trim()
-        ? obj.leadDeviceName.trim()
-        : null,
-    leadSessionId,
-    leadTitle:
-      typeof obj.leadTitle === 'string' && obj.leadTitle.trim() ? obj.leadTitle.trim() : null,
-    workerLabel:
-      typeof obj.workerLabel === 'string' && obj.workerLabel.trim()
-        ? obj.workerLabel.trim()
-        : null,
-    releasedAt:
-      typeof obj.releasedAt === 'number' && Number.isFinite(obj.releasedAt)
-        ? obj.releasedAt
-        : null,
-  };
-}
-
 interface LiveSessionFieldPatch {
   title?: string;
   pinnedAt?: string | null;
@@ -275,22 +221,9 @@ interface RunnerBackoffEntry {
   lastErrorCode?: string;
 }
 
-function extractErrorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const code = (error as { code?: unknown }).code;
-  if (typeof code !== 'string') return undefined;
-  const trimmed = code.trim();
-  return trimmed ? trimmed : undefined;
-}
-
 interface RunnerMetaBackoffEntry {
   failures: number;
   nextRetryAt: number;
-}
-
-function isUnsupportedChannelError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error ?? '');
-  return /CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|not allowed|unknown channel/i.test(msg);
 }
 
 function isLocalControllerNotReadyError(error: unknown): boolean {

@@ -14,7 +14,7 @@ import {
   formatRelativeScheduleTime,
   formatScheduleCadence,
 } from '../schedules';
-import { isImeComposing } from './ComposerPickers';
+import { isImeComposing } from '../ime';
 
 export interface ThreadSchedulePopoverProps {
   schedules: readonly UnifiedSchedule[];
