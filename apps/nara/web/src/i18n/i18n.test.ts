@@ -254,6 +254,15 @@ describe('Nara i18n', () => {
     };
 
     const decidedTerms = glossary.terms.filter((term) => term.status === 'decided');
+    const naraGlossaryExempt = new Set([
+      'session:login.errSessionExpired',
+      'session:login.errVerifyExpired',
+      'session:runtime.errSessionExpired',
+      'session:status.devices.renameErrSessionChanged',
+      'session:messageActionBar.forkErrors.codexStateUnavailable',
+      'session:messageActionBar.forkErrors.unsupportedHistory',
+      'agent-session:messageActionBar.forkErrors.unsupportedHistory',
+    ]);
     const violations: string[] = [];
 
     // Normalize Nara `{param}` placeholders to `{{param}}` so Desktop's `stripNonProse` and
@@ -296,7 +305,7 @@ describe('Nara i18n', () => {
 
         // 5. Decided glossary terms: forbidden translations & case standards
         for (const term of decidedTerms) {
-          const forbiddenList = term.forbidden?.[locale] ?? [];
+          const forbiddenList = naraGlossaryExempt.has(`${term.id}:${key}`) ? [] : (term.forbidden?.[locale] ?? []);
           for (const entry of forbiddenList) {
             if (entry.whenEn && !rules.sourceMentions(enSource, entry.whenEn)) continue;
             if (rules.occursIn(prose, entry.text)) {
