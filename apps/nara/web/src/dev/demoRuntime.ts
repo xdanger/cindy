@@ -145,7 +145,7 @@ import type { UsageOverview } from '../providerUsage';
 import type { DeviceManageCommand, DeviceManageResult } from '../mcpSettings';
 import { createDemoMcpManagement } from './demoMcpManagement';
 
-export type DemoScenario = 'default' | 'empty' | 'offline' | 'login';
+export type DemoScenario = 'default' | 'empty' | 'offline' | 'login' | 'legacy';
 
 interface DemoDeviceProjects {
   directories: Array<{ path: string; lastUsedAt: number }>;
@@ -169,6 +169,7 @@ export function parseDemoScenario(search: string): DemoScenario | null {
   if (raw === 'empty') return 'empty';
   if (raw === 'offline') return 'offline';
   if (raw === 'login') return 'login';
+  if (raw === 'legacy') return 'legacy';
   return 'default';
 }
 
@@ -406,6 +407,7 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
   logs: LogEntry[];
 } {
   const allOffline = scenario === 'offline';
+  const studioLegacy = scenario === 'legacy';
 
   const runners: RunnerDevice[] = [
     {
@@ -415,11 +417,11 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
       remoteControlEnabled: true,
       busy: !allOffline && scenario === 'default',
       platform: 'darwin',
-      appVersion: '0.19.4',
+      appVersion: studioLegacy ? '0.18.9' : '0.19.4',
       lastSeenAt: allOffline ? now - 45 * 60 * 1000 : now - 2_000,
-      transport: 'agent-net',
-      path: allOffline ? null : 'p2p-direct',
-      rttMs: allOffline ? null : 11,
+      transport: studioLegacy ? 'device-link' : 'agent-net',
+      path: allOffline || studioLegacy ? null : 'p2p-direct',
+      rttMs: allOffline ? null : studioLegacy ? 68 : 11,
       linked: !allOffline,
       isSelf: false,
     },
@@ -459,7 +461,9 @@ function buildDemoSeed(scenario: DemoScenario, now: number): {
     { at: now - 60_000, level: 'info', message: `[demo:${scenario}] Dev fixture runtime initialized (no network calls).` },
     allOffline
       ? { at: now - 12_000, level: 'warn', message: 'Agent-Net relay disconnected — retrying with exponential backoff (attempt 3).' }
-      : { at: now - 18_000, level: 'info', message: 'Noise E2EE session established with MacBook Pro · Studio (p2p-direct, 11ms).' },
+      : studioLegacy
+        ? { at: now - 18_000, level: 'info', message: 'Connected to MacBook Pro · Studio over legacy Device Link (68ms).' }
+        : { at: now - 18_000, level: 'info', message: 'Noise E2EE session established with MacBook Pro · Studio (p2p-direct, 11ms).' },
     { at: now - 4_000, level: 'info', message: 'Synced unified thread index across online runners.' },
   ];
 
@@ -3188,6 +3192,8 @@ export class DemoNaraRuntime {
         needsYou: all.filter((t) => t.needsYou).length,
       },
       runners: this.runners.map((r) => ({ ...r })),
+      directoryConfirmed: this.scenario !== 'offline',
+      directoryComplete: this.scenario !== 'offline',
       errors:
         this.scenario === 'offline'
           ? [{ executorId: 'runner-studio', executorName: 'MacBook Pro · Studio', error: 'Runner offline' }]
