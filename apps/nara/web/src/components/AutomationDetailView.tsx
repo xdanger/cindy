@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Clock,
   FolderClosed,
-  Loader2,
   Play,
   SkipForward,
   Trash2,
@@ -23,6 +22,7 @@ import {
 } from '../schedules';
 import { describeScheduleRunFailure, latestUnrecoveredFailedRun } from '../scheduleFailureReason';
 import { MarkdownProse } from './MarkdownProse';
+import { Spinner } from './Spinner';
 
 interface ScopedRunsState {
   scheduleId: string | null;
@@ -173,9 +173,7 @@ export function AutomationDetailView({
         <div className="nara-home">
           {loading ? (
             <div className="nara-empty-muted" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={14} />
-              </span>
+              <Spinner size={14} />
               <span>{t('automations.loading')}</span>
             </div>
           ) : scheduleNotFound ? (
@@ -343,9 +341,7 @@ export function AutomationDetailView({
         aria-label={t('automations.action.runNow')}
       >
         {busyAction === 'run' ? (
-          <span className="nara-spin" aria-hidden="true">
-            <Loader2 size={14} />
-          </span>
+          <Spinner size={14} />
         ) : (
           <Play size={14} />
         )}
@@ -360,9 +356,7 @@ export function AutomationDetailView({
             onClick={() => void handleConfirmDelete()}
           >
             {busyAction === 'delete' ? (
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={11} />
-              </span>
+              <Spinner size={11} />
             ) : (
               t('automations.action.confirmDelete')
             )}
@@ -399,9 +393,7 @@ export function AutomationDetailView({
             {leadingControl}
             <span className="nara-mobile-topbar-glyph" aria-hidden="true">
               {schedule.running ? (
-                <span className="nara-spin" style={{ color: 'var(--nara-green)' }}>
-                  <Loader2 size={14} />
-                </span>
+                <Spinner size={14} style={{ color: 'var(--nara-green)' }} />
               ) : (
                 <Clock size={14} style={{ color: 'var(--nara-fg-secondary)' }} />
               )}
@@ -423,9 +415,7 @@ export function AutomationDetailView({
             )}
             <div className="nara-auto-header-title-wrap">
               {schedule.running ? (
-                <span className="nara-spin" aria-hidden="true" style={{ color: 'var(--nara-green)', flexShrink: 0 }}>
-                  <Loader2 size={14} />
-                </span>
+                <Spinner size={14} style={{ color: 'var(--nara-green)', flexShrink: 0 }} />
               ) : (
                 <Clock size={14} style={{ color: 'var(--nara-fg-muted)', flexShrink: 0 }} />
               )}
@@ -614,9 +604,7 @@ export function AutomationDetailView({
             <div className="nara-auto-section-head">
               <span className="nara-auto-section-title">{t('automations.field.runs')}</span>
               {loadingRuns && (
-                <span className="nara-spin" aria-hidden="true" style={{ color: 'var(--nara-fg-muted)' }}>
-                  <Loader2 size={12} />
-                </span>
+                <Spinner size={12} style={{ color: 'var(--nara-fg-muted)' }} />
               )}
             </div>
 
@@ -646,9 +634,7 @@ export function AutomationDetailView({
                     >
                       <div className="nara-auto-run-icon" title={statusLabel}>
                         {run.status === 'running' ? (
-                          <span className="nara-spin" aria-hidden="true">
-                            <Loader2 size={14} />
-                          </span>
+                          <Spinner size={14} />
                         ) : run.status === 'success' ? (
                           <CheckCircle2 size={14} />
                         ) : run.status === 'failed' || run.status === 'interrupted' ? (

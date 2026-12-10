@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
 import { CAPTCHA_CHALLENGE_PAGE_PATH } from '@cindy/auth-client';
 import { useI18n } from '../i18n';
+import { useModalFocusScope } from './useModalFocusScope';
 
 const MAX_CAPTCHA_TOKEN_LENGTH = 2048;
 
@@ -96,13 +97,17 @@ export function TurnstileChallengeModal({
   onCancel,
 }: TurnstileChallengeModalProps) {
   const { t } = useI18n();
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const onTokenRef = useRef(onToken);
   const onErrorRef = useRef(onError);
-  const onCancelRef = useRef(onCancel);
   onTokenRef.current = onToken;
   onErrorRef.current = onError;
-  onCancelRef.current = onCancel;
+
+  useModalFocusScope(cardRef, onCancel, cancelBtnRef, {
+    enabled: open,
+  });
 
   const { expectedOrigin, challengeUrl } = useMemo(() => {
     if (!open) {
@@ -140,18 +145,9 @@ export function TurnstileChallengeModal({
       }
     };
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onCancelRef.current();
-      }
-    };
-
     window.addEventListener('message', handleMessage);
-    window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('message', handleMessage);
-      window.removeEventListener('keydown', handleKeyDown);
     };
   }, [open, expectedOrigin, challengeUrl]);
 
@@ -168,6 +164,8 @@ export function TurnstileChallengeModal({
       }}
     >
       <div
+        ref={cardRef}
+        tabIndex={-1}
         className="nara-login-card"
         style={{
           boxShadow: 'var(--nara-shadow-modal)',
@@ -197,6 +195,7 @@ export function TurnstileChallengeModal({
             <span>{t('captcha.title')}</span>
           </div>
           <button
+            ref={cancelBtnRef}
             type="button"
             className="nara-btn-secondary"
             style={{ height: 28, padding: '0 10px', fontSize: 12, flexShrink: 0 }}

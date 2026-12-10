@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
-  Loader2,
   Sparkles,
   X,
   Zap,
@@ -34,6 +33,8 @@ import type { ModelSpeed } from '../types';
 import { usePopoverViewportLayout } from './ComposerPickers';
 import { isImeComposing } from '../ime';
 import { ModelQuotaDetail, ModelQuotaMeter, useModelQuotas } from './ModelQuota';
+import { Spinner } from './Spinner';
+import { useDismissableLayer } from './useDismissableLayer';
 
 const ANTHROPIC_PATH =
   'M13.827 3.52h3.603L24 20h-3.603l-6.57-16.48zm-7.258 0h3.767L16.906 20h-3.674l-1.343-3.461H5.017l-1.344 3.461H0L6.57 3.52zm4.132 9.876L8.453 7.247 6.205 13.396z';
@@ -413,17 +414,13 @@ export function ModelPicker({
     return () => window.clearTimeout(timer);
   }, [open, showOtherModels]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || isImeComposing(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
+  useDismissableLayer({
+    enabled: open,
+    refs: [anchorRef],
+    pointerTarget: 'document',
+    escapeTarget: 'document',
+    onPointerDownOutside: () => setOpen(false),
+    onEscapeKeyDown: () => {
       if (activeSubmenu) {
         const closing = activeSubmenu;
         hoverOpenedSubmenuRef.current = null;
@@ -441,14 +438,8 @@ export function ModelPicker({
       } else {
         closeAndRestoreFocus();
       }
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open, activeSubmenu, showOtherModels]);
+    },
+  });
 
   const trimmedQuery = query.trim();
 
@@ -872,9 +863,7 @@ export function ModelPicker({
             role="status"
           >
             {preparationStatus === 'preparing' ? (
-              <span className="nara-spin nara-model-pill-status-icon" aria-hidden="true">
-                <Loader2 size={12} />
-              </span>
+              <Spinner size={12} className="nara-model-pill-status-icon" />
             ) : (
               <CircleAlert size={12} className="nara-model-pill-status-icon" aria-hidden="true" />
             )}
@@ -882,9 +871,7 @@ export function ModelPicker({
           </span>
         )}
         {switching || (loading && !hasDisplayModel) ? (
-          <span className="nara-spin nara-composer-pill-icon" aria-hidden="true">
-            <Loader2 size={14} />
-          </span>
+          <Spinner size={14} className="nara-composer-pill-icon" />
         ) : (
           <span className="nara-composer-pill-icon">
             <ModelBrandIcon kind={displayIconKind} size={14} />

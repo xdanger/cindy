@@ -21,7 +21,6 @@ import {
   FolderClosed,
   FolderInput,
   Link2,
-  Loader2,
   MessageCircle,
   MoreHorizontal,
   Pencil,
@@ -59,6 +58,8 @@ import {
 } from '../threadContextMenuModel';
 import type { RunnerProjectOption, UnifiedThread, WorktreeRemovalPreflight } from '../types';
 import { isImeComposing } from '../ime';
+import { Spinner } from './Spinner';
+import { useDismissableLayer } from './useDismissableLayer';
 
 type OpenSubmenu = 'snooze' | 'move' | 'share' | null;
 
@@ -202,15 +203,12 @@ export function InlineThreadRename({
     };
   }, []);
 
-  useEffect(() => {
-    const onOutsidePointerDown = (e: PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        commit(latestRef.current.value);
-      }
-    };
-    document.addEventListener('pointerdown', onOutsidePointerDown, true);
-    return () => document.removeEventListener('pointerdown', onOutsidePointerDown, true);
-  }, [commit]);
+  useDismissableLayer({
+    refs: [wrapRef],
+    pointerTarget: 'document',
+    pointerCapture: true,
+    onPointerDownOutside: () => commit(latestRef.current.value),
+  });
 
   const handleRegenerate = async () => {
     if (generating || !thread.executorOnline) return;
@@ -283,9 +281,7 @@ export function InlineThreadRename({
           aria-label={t('threadMenu.rename.regenerate')}
         >
           {generating ? (
-            <span className="nara-spin" aria-hidden="true">
-              <Loader2 size={12} />
-            </span>
+            <Spinner size={12} />
           ) : (
             <Sparkles size={12} />
           )}
@@ -634,40 +630,27 @@ export function ThreadContextMenu({
           ? moveTriggerRef.current
           : null;
 
-  // Dismiss on outside click, Escape, scroll, blur, or resize.
-  useEffect(() => {
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node | null;
-      if (
-        (menuRef.current && target && menuRef.current.contains(target)) ||
-        (submenuRef.current && target && submenuRef.current.contains(target))
-      ) {
-        return;
-      }
-      // When right-clicking another thread row while open, let its contextmenu handler
-      // seamlessly reposition this menu without unmount/remount flicker.
-      if (
-        e.button === 2 &&
-        target instanceof Element &&
-        target.closest('.nara-thread-row')
-      ) {
+  useDismissableLayer({
+    refs: [menuRef, submenuRef],
+    pointerCapture: true,
+    onPointerDownOutside: (e) => {
+      if (e.button === 2 && e.target instanceof Element && e.target.closest('.nara-thread-row')) {
         return;
       }
       onClose();
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isImeComposing(e)) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (openSubmenu) {
-          const trigger = getSubmenuTrigger(openSubmenu);
-          setOpenSubmenu(null);
-          trigger?.focus();
-        } else {
-          onClose();
-        }
+    },
+    onEscapeKeyDown: () => {
+      if (openSubmenu) {
+        const trigger = getSubmenuTrigger(openSubmenu);
+        setOpenSubmenu(null);
+        trigger?.focus();
+      } else {
+        onClose();
       }
-    };
+    },
+  });
+
+  useEffect(() => {
     const onScroll = (e: Event) => {
       const target = e.target as Node | null;
       if (
@@ -680,19 +663,15 @@ export function ThreadContextMenu({
     };
     const onBlurOrResize = () => onClose();
 
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', onBlurOrResize);
     window.addEventListener('blur', onBlurOrResize);
     return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onBlurOrResize);
       window.removeEventListener('blur', onBlurOrResize);
     };
-  }, [onClose, openSubmenu]);
+  }, [onClose]);
 
   useEffect(() => {
     return () => {
@@ -1368,9 +1347,7 @@ export function ThreadContextMenu({
           </div>
           {projectsLoading ? (
             <div className="nara-ctx-status-row">
-              <span className="nara-spin" aria-hidden="true">
-                <Loader2 size={13} />
-              </span>
+              <Spinner size={13} />
               <span>{t('threadMenu.move.loading')}</span>
             </div>
           ) : projectsError ? (

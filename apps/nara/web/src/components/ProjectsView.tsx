@@ -10,7 +10,6 @@ import {
   Search,
   SquarePen,
   Trash2,
-  X,
 } from 'lucide-react';
 import { api } from '../api';
 import { formatThreadDisplayTitle, useI18n } from '../i18n';
@@ -19,9 +18,9 @@ import { formatRelativeScheduleTime } from '../schedules';
 import { useMinuteClock } from '../useMinuteClock';
 import { formatWorkdirDisplay } from './ComposerPickers';
 import { isImeComposing } from '../ime';
+import { ActionModal } from './ActionModal';
 import { ProjectError } from './ProjectError';
 import { ProjectIcon } from './ProjectIcon';
-import { useModalFocusScope } from './useModalFocusScope';
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
@@ -59,15 +58,7 @@ function RemoveProjectModal({
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const modalRef = useRef<HTMLDivElement | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
-  useModalFocusScope(
-    modalRef,
-    () => {
-      if (!busy) onClose();
-    },
-    cancelRef,
-  );
 
   const remove = async () => {
     if (busy) return;
@@ -83,29 +74,15 @@ function RemoveProjectModal({
   };
 
   return (
-    <div className="nara-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="nara-remove-project-title">
-      <div className="nara-action-modal" ref={modalRef} tabIndex={-1}>
-        <div className="nara-action-modal-head">
-          <h3 id="nara-remove-project-title" className="nara-action-modal-title">
-            {t('projects.removeModal.title', { project: project.name })}
-          </h3>
-          <button
-            type="button"
-            className="nara-icon-btn"
-            disabled={busy}
-            onClick={onClose}
-            aria-label={t('newThread.close')}
-          >
-            <X size={15} />
-          </button>
-        </div>
-        <div className="nara-action-modal-body">
-          <p className="nara-action-modal-desc">
-            {t('projects.removeModal.body', { device: project.deviceName })}
-          </p>
-          {error && <ProjectError message={error} />}
-        </div>
-        <div className="nara-action-modal-footer">
+    <ActionModal
+      title={t('projects.removeModal.title', { project: project.name })}
+      titleId="nara-remove-project-title"
+      onClose={onClose}
+      closeLabel={t('newThread.close')}
+      closeDisabled={busy}
+      initialFocusRef={cancelRef}
+      footer={
+        <>
           <button ref={cancelRef} type="button" className="nara-btn-ghost" disabled={busy} onClick={onClose}>
             {t('common.cancel')}
           </button>
@@ -113,9 +90,14 @@ function RemoveProjectModal({
             {busy && <span className="nara-working-light" aria-hidden="true" />}
             {t('projects.remove')}
           </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <p className="nara-action-modal-desc">
+        {t('projects.removeModal.body', { device: project.deviceName })}
+      </p>
+      {error && <ProjectError message={error} />}
+    </ActionModal>
   );
 }
 

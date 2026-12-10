@@ -62,6 +62,7 @@ import { useSidebarScrollAnchor } from '../sidebarScrollAnchor';
 import { useExecutorPresence } from '../executorPresence';
 import { threadRowHref, threadRowLinkProps } from '../threadRowLink';
 import { workerRowKey } from '../threadRemovalNavigation';
+import { useDismissableLayer } from './useDismissableLayer';
 
 const TIME_RANGE_LABEL_KEYS: Record<TimeRangeFilter, MessageKey> = {
   all: 'threads.filter.time.all',
@@ -268,15 +269,13 @@ export function ThreadSidebar({
       return null;
     });
   }, []);
-  useEffect(() => {
-    if (!projectActionTooltip) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.target instanceof Element && e.target.closest('.nara-group-new-thread-wrap')) return;
-      setProjectActionTooltip(null);
-    };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    return () => window.removeEventListener('pointerdown', onPointerDown, true);
-  }, [projectActionTooltip]);
+  useDismissableLayer({
+    enabled: projectActionTooltip !== null,
+    isInside: (target) =>
+      target instanceof Element && target.closest('.nara-group-new-thread-wrap') !== null,
+    pointerCapture: true,
+    onPointerDownOutside: () => setProjectActionTooltip(null),
+  });
   let hoverCard: ReactNode = null;
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
@@ -340,30 +339,15 @@ export function ThreadSidebar({
     }
   }, [searchOpen]);
 
-  // Close Filters popover on outside pointer down or Escape (capture so Escape claims before mobile drawer)
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (filterWrapRef.current && !filterWrapRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-        setOpenSubmenu(null);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !isImeComposing(e)) {
-        e.preventDefault();
-        e.stopPropagation();
-        setMenuOpen(false);
-        setOpenSubmenu(null);
-      }
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [menuOpen]);
+  useDismissableLayer({
+    enabled: menuOpen,
+    refs: [filterWrapRef],
+    ignoreDefaultPrevented: true,
+    onDismiss: () => {
+      setMenuOpen(false);
+      setOpenSubmenu(null);
+    },
+  });
 
   const activeSearchOpen = isMobile ? Boolean(mobileChrome?.searchOpen) : searchOpen;
   const activeSearchQuery = isMobile ? (mobileChrome?.searchQuery ?? '') : searchQuery;

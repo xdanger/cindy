@@ -27,7 +27,6 @@ import {
   FileText,
   FileVideo,
   Image as ImageIcon,
-  Loader2,
   WrapText,
   X,
 } from 'lucide-react';
@@ -51,9 +50,8 @@ import { parseDelimitedText } from '../fileTable';
 import { useI18n } from '../i18n';
 import type { ThreadFeatureTab } from '../threadTabs';
 import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
-
-export const FILE_PREVIEW_FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), iframe:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+import { Spinner } from './Spinner';
+import { FOCUSABLE_SELECTOR } from './useModalFocusScope';
 
 /** A file shown again is read again only when the last read is at least this old. */
 const REVALIDATE_MIN_INTERVAL_MS = 2_000;
@@ -538,11 +536,7 @@ function useFileDownload(
 
 function DownloadStatusIcon({ status, size }: { status: DownloadStatus; size: number }) {
   if (status === 'downloading') {
-    return (
-      <span className="nara-spin nara-fp-download-state" aria-hidden="true">
-        <Loader2 size={size} />
-      </span>
-    );
+    return <Spinner size={size} className="nara-fp-download-state" />;
   }
   if (status === 'done') return <Check size={size} className="nara-fp-download-done" />;
   if (status === 'error') return <AlertCircle size={size} className="nara-fp-download-error" />;
@@ -864,18 +858,16 @@ export function FilePreviewPane({
         if (!onCloseRef.current) {
           // In a tab the page is one stop in the app's own order: focus moves on past it, or back
           // to what came before it, rather than circling inside the pane.
-          const order = Array.from(document.querySelectorAll<HTMLElement>(FILE_PREVIEW_FOCUSABLE_SELECTOR)).filter(
+          const order = Array.from(document.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
             (el) => el === iframeRef.current || el.checkVisibility?.() !== false,
           );
           const at = iframeRef.current ? order.indexOf(iframeRef.current) : -1;
           if (at < 0) return;
-          // Past the last stop on the page, or before the first, focus comes round to the other end.
           const next = order[(at + (data.shiftKey ? -1 : 1) + order.length) % order.length];
           if (next !== iframeRef.current) next?.focus();
           return;
         }
-        // Over the conversation the pane is a dialog, and focus stays inside it.
-        const focusables = Array.from(root.querySelectorAll<HTMLElement>(FILE_PREVIEW_FOCUSABLE_SELECTOR)).filter(
+        const focusables = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
           (el) => el.tagName !== 'IFRAME',
         );
         if (focusables.length === 0) return;

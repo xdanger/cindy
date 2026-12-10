@@ -25,6 +25,7 @@ import { prCommentCount, resolvePrHeadline, type OkPrStatus, type PrTone, type T
 import { formatActivityDuration } from '../transcriptModel';
 import { usePrDetails } from '../usePrDetails';
 import { ChecksMeter, HEADLINE_ICONS, StateGlyph, prChecksLabel, prHeadlineText } from './PrStatusParts';
+import { useDismissableLayer } from './useDismissableLayer';
 
 /** Resting on a card this long opens its panel; passing over the row on the way elsewhere does not. */
 const OPEN_DELAY_MS = 320;
@@ -122,32 +123,25 @@ export function usePrHoverCard(resetKey: string) {
   useEffect(() => dismiss, [resetKey, dismiss]);
 
   const open = target !== null;
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+  useDismissableLayer({
+    enabled: open,
+    refs: [panelRef],
+    isInside: (at) => at instanceof Node && Boolean(targetRef.current?.el.contains(at)),
+    pointerTarget: 'document',
+    pointerCapture: true,
+    preventEscapeDefault: false,
+    stopEscapePropagation: false,
+    onPointerDownOutside: dismiss,
+    onEscapeKeyDown: () => {
       const card = targetRef.current?.el;
       const inside = panelRef.current?.contains(document.activeElement) === true;
       dismiss();
       if (!inside || !card) return;
-      // Back to the card, without that focus opening the panel again.
       quietFocus.current = true;
       card.focus();
       quietFocus.current = false;
-    };
-    // A press anywhere but the card or its panel puts the panel away.
-    const onPointerDown = (event: PointerEvent) => {
-      const at = event.target as Node | null;
-      if (at && (panelRef.current?.contains(at) || targetRef.current?.el.contains(at))) return;
-      dismiss();
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    document.addEventListener('pointerdown', onPointerDown, true);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      document.removeEventListener('pointerdown', onPointerDown, true);
-    };
-  }, [open, dismiss]);
+    },
+  });
 
   const cardProps = (key: string) => ({
     onPointerEnter: (event: ReactPointerEvent<HTMLElement>) => {

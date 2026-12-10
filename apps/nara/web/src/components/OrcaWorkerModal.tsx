@@ -11,7 +11,6 @@ import {
   Shield,
   ShieldCheck,
   Users,
-  X,
 } from 'lucide-react';
 import {
   createWorkerLabel,
@@ -39,8 +38,8 @@ import {
   type OrcaWorkerDirectoryChoice,
   type OrcaWorkerDirectoryFields,
 } from '../orcaWorkerProject';
+import { ActionModal } from './ActionModal';
 import { FolderPathField, useFolderPathBrowser } from './FolderPathField';
-import { useModalFocusScope } from './useModalFocusScope';
 import type {
   OrcaCreateWorkerOptions,
   OrcaEnableTeamOptions,
@@ -139,24 +138,12 @@ export function OrcaWorkerModal({
   const [dirChoice, setDirChoice] = useState<OrcaWorkerDirectoryChoice | null>(null);
   const [projectLookupPending, setProjectLookupPending] = useState(() => !isEdit && !isSshLead);
 
-  const modalRef = useRef<HTMLDivElement | null>(null);
   const taskInputRef = useRef<HTMLTextAreaElement | null>(null);
   const roleInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const dirChipRef = useRef<HTMLButtonElement | null>(null);
   const dirListRef = useRef<HTMLDivElement | null>(null);
   const previousStepRef = useRef(step);
-
-  useModalFocusScope(
-    modalRef,
-    () => {
-      if (submitting) return;
-      if (step === 'folder') setStep('directory');
-      else if (step === 'directory') setStep('main');
-      else onClose();
-    },
-    isEdit ? roleInputRef : taskInputRef,
-  );
 
   const leadUnreachable = !isRunnerReachable(runners, leadThread.executorId);
 
@@ -683,39 +670,31 @@ export function OrcaWorkerModal({
         : t('orca.modal.permissionDefault');
 
   return (
-    <div
-      className="nara-modal-backdrop"
-      role="presentation"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
+    <ActionModal
+      title={
+        <>
+          <Users size={15} strokeWidth={1.85} />
+          <span>{titleText}</span>
+        </>
+      }
+      titleAs="h2"
+      ariaLabel={titleText}
+      className="nara-orca-modal"
+      wrapBody={false}
+      onClose={onClose}
+      onEscape={() => {
+        if (submitting) return;
+        if (step === 'folder') setStep('directory');
+        else if (step === 'directory') setStep('main');
+        else onClose();
       }}
+      closeLabel={t('overlay.close')}
+      closeTitle={t('overlay.close')}
+      closeDisabled={submitting}
+      closeOnBackdrop
+      initialFocusRef={isEdit ? roleInputRef : taskInputRef}
     >
-      <div
-        ref={modalRef}
-        tabIndex={-1}
-        className="nara-action-modal nara-orca-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={titleText}
-      >
-        <div className="nara-action-modal-head">
-          <h2 className="nara-action-modal-title">
-            <Users size={15} strokeWidth={1.85} />
-            <span>{titleText}</span>
-          </h2>
-          <button
-            type="button"
-            className="nara-icon-btn"
-            onClick={onClose}
-            disabled={submitting}
-            title={t('overlay.close')}
-            aria-label={t('overlay.close')}
-          >
-            <X size={15} />
-          </button>
-        </div>
-
-        <form className="nara-orca-modal-body" onSubmit={(e) => void handleSubmit(e)}>
+      <form className="nara-orca-modal-body" onSubmit={(e) => void handleSubmit(e)}>
           {isStart && step === 'main' && <p className="nara-orca-modal-intro">{t('orca.modal.startIntro')}</p>}
 
           {!isEdit && step === 'directory' ? (
@@ -1016,8 +995,7 @@ export function OrcaWorkerModal({
               </button>
             </div>
           )}
-        </form>
-      </div>
-    </div>
+      </form>
+    </ActionModal>
   );
 }

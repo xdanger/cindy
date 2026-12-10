@@ -10,11 +10,11 @@ import {
   FileText,
   FileVideo,
   Image as ImageIcon,
-  Loader2,
   Play,
   RotateCw,
 } from 'lucide-react';
 import { api } from '../api';
+import { Spinner } from './Spinner';
 import {
   categorizeAttachment,
   formatAttachmentBytes,
@@ -613,9 +613,7 @@ export function DesktopMarkdownImage({
           aria-label={executorOnline ? t('composer.imageLoading') : `${label} — ${t('composer.attachOffline')}`}
         >
           {executorOnline ? (
-            <span className="nara-spin" aria-hidden="true">
-              <Loader2 size={14} />
-            </span>
+            <Spinner size={14} />
           ) : (
             <ImageIcon size={14} aria-hidden="true" />
           )}
@@ -766,9 +764,7 @@ export function DesktopFileDownloadButton({
 
   const trailingIcon =
     status === 'downloading' ? (
-      <span className="nara-spin nara-msg-attach-chip-action" aria-hidden="true">
-        <Loader2 size={11.5} />
-      </span>
+      <Spinner size={11.5} className="nara-msg-attach-chip-action" />
     ) : status === 'done' ? (
       <span className="nara-msg-attach-chip-action is-done" aria-hidden="true">
         <Check size={11.5} />
@@ -1347,9 +1343,7 @@ export function DesktopVideoPreview({
 
   const downloadIcon =
     downloadStatus === 'downloading' ? (
-      <span className="nara-spin" aria-hidden="true">
-        <Loader2 size={13} />
-      </span>
+      <Spinner size={13} />
     ) : downloadStatus === 'done' ? (
       <Check size={13} aria-hidden="true" />
     ) : downloadStatus === 'error' ? (
@@ -1426,9 +1420,7 @@ export function DesktopVideoPreview({
         }
       >
         {isLoading ? (
-          <span className="nara-spin" aria-hidden="true">
-            <Loader2 size={15} />
-          </span>
+          <Spinner size={15} />
         ) : isError ? (
           <RotateCw size={14} aria-hidden="true" />
         ) : (

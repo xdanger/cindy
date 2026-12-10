@@ -165,6 +165,7 @@ import {
 } from './agentNetPrompt';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { OrcaLeadMenu } from './components/OrcaLeadMenu';
+import { useDismissableLayer } from './components/useDismissableLayer';
 import {
   attachOrcaWorkers,
   buildRosterWorkerThreads,
@@ -460,16 +461,11 @@ function AppLoadingShell() {
  * workspace behind is already inert, so the click that opened it needs an answer and a way back.
  */
 function OverlayLoadingScrim({ onClose }: { onClose: () => void }) {
-  // The overlay's own Escape handling arrives with its chunk.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing) return;
-      event.preventDefault();
-      onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  useDismissableLayer({
+    escapeCapture: false,
+    stopEscapePropagation: false,
+    onEscapeKeyDown: onClose,
+  });
   return (
     <div
       className="nara-modal-backdrop nara-overlay-panel-backdrop"
@@ -1625,41 +1621,27 @@ export function App() {
   const controllerStatusRef = useRef<string | null>(null);
   controllerStatusRef.current = controller?.status ?? null;
 
-  // Close Account menu on outside pointer down or Escape
-  useEffect(() => {
-    if (!accountOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node;
+  useDismissableLayer({
+    enabled: accountOpen,
+    refs: [accountMenuRef, accountTriggerRef, mobileAccountTriggerRef],
+    escapeTarget: 'document',
+    ignoreDefaultPrevented: true,
+    preventEscapeDefault: false,
+    stopEscapePropagation: false,
+    onPointerDownOutside: () => setAccountOpen(false),
+    onEscapeKeyDown: (e) => {
       if (
-        accountMenuRef.current?.contains(target) ||
-        accountTriggerRef.current?.contains(target) ||
-        mobileAccountTriggerRef.current?.contains(target)
+        newThreadOpenRef.current ||
+        activeAnnouncementRef.current !== null ||
+        isOverlayRoute(routeRef.current)
       ) {
         return;
       }
+      e.preventDefault();
+      e.stopPropagation();
       setAccountOpen(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (isImeComposing(e)) return;
-      if (
-        e.key === 'Escape' &&
-        !e.defaultPrevented &&
-        !newThreadOpenRef.current &&
-        activeAnnouncementRef.current === null &&
-        !isOverlayRoute(routeRef.current)
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        setAccountOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [accountOpen]);
+    },
+  });
 
   // Keep mobile account menu closed when the drawer closes
   useEffect(() => {

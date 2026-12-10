@@ -13,7 +13,7 @@ import {
 import { ArrowRight, X } from 'lucide-react';
 import { filterRecentAnnouncements, localizeAnnouncement, type NaraAnnouncement } from '../announcements';
 import { useI18n } from '../i18n';
-import { isImeComposing } from '../ime';
+import { useDismissableLayer } from './useDismissableLayer';
 
 const SWIPE_THRESHOLD_PX = 40;
 const MAX_LAYERS = 2;
@@ -117,28 +117,20 @@ export function NewsButton({ announcements, seenSlugs, placement, onSeen, onOpen
     if (visible && activeCard && !seenSlugs.has(activeCard.slug)) onSeen(activeCard.slug);
   }, [visible, activeCard, seenSlugs, onSeen]);
 
+  useDismissableLayer({
+    enabled: visible,
+    refs: [wrapRef],
+    pointerTarget: 'document',
+    pointerCapture: true,
+    requireFocusWithinForEscape: true,
+    onPointerDownOutside: () => close(false),
+    onEscapeKeyDown: () => close(true),
+  });
+
   useEffect(() => {
     if (!visible) return;
     readRef.current?.focus({ preventScroll: true });
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.target instanceof Node && wrapRef.current?.contains(e.target)) return;
-      close(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || isImeComposing(e)) return;
-      const active = document.activeElement;
-      if (active && active !== document.body && !wrapRef.current?.contains(active)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      close(true);
-    };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [visible, close]);
+  }, [visible]);
 
   if (cards.length === 0) return null;
 

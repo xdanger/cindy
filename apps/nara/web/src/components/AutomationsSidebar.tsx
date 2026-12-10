@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Clock,
-  Loader2,
   PanelLeftClose,
   Search,
   X,
@@ -21,6 +20,7 @@ import {
 } from './MobileDrawerChrome';
 import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 import { useHorizontalScrollStrip } from '../useHorizontalScrollStrip';
+import { Spinner } from './Spinner';
 
 export type AutomationsStatusFilter = 'all' | 'active' | 'paused' | 'failed';
 
@@ -333,9 +333,7 @@ export function AutomationsSidebar({
                 >
                   <div className={iconClass}>
                     {schedule.running ? (
-                      <span className="nara-spin" aria-hidden="true">
-                        <Loader2 size={13} />
-                      </span>
+                      <Spinner size={13} />
                     ) : (
                       <Clock size={13} strokeWidth={1.85} />
                     )}

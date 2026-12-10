@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Clock,
-  Loader2,
   Play,
   Trash2,
 } from 'lucide-react';
@@ -14,7 +13,8 @@ import {
   formatRelativeScheduleTime,
   formatScheduleCadence,
 } from '../schedules';
-import { isImeComposing } from '../ime';
+import { Spinner } from './Spinner';
+import { useDismissableLayer } from './useDismissableLayer';
 
 export interface ThreadSchedulePopoverProps {
   schedules: readonly UnifiedSchedule[];
@@ -108,27 +108,11 @@ export function ThreadSchedulePopover({
     activeSchedule?.running,
   ]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isImeComposing(e)) {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open]);
+  useDismissableLayer({
+    enabled: open,
+    refs: [wrapRef],
+    onDismiss: () => setOpen(false),
+  });
 
   if (!activeSchedule) return null;
 
@@ -259,9 +243,7 @@ export function ThreadSchedulePopover({
         aria-haspopup="dialog"
       >
         {anyRunning ? (
-          <span className="nara-spin" aria-hidden="true">
-            <Loader2 size={compact ? 15 : 12} />
-          </span>
+          <Spinner size={compact ? 15 : 12} />
         ) : (
           <Clock size={compact ? 15 : 12} strokeWidth={1.85} />
         )}
@@ -446,9 +428,7 @@ export function ThreadSchedulePopover({
               }
             >
               {busyAction === 'run' ? (
-                <span className="nara-spin" aria-hidden="true">
-                  <Loader2 size={12} />
-                </span>
+                <Spinner size={12} />
               ) : (
                 <Play size={12} />
               )}
@@ -478,9 +458,7 @@ export function ThreadSchedulePopover({
                     onClick={() => void handleConfirmDelete()}
                   >
                     {busyAction === 'delete' ? (
-                      <span className="nara-spin" aria-hidden="true">
-                        <Loader2 size={11} />
-                      </span>
+                      <Spinner size={11} />
                     ) : (
                       t('automations.action.confirmDelete')
                     )}

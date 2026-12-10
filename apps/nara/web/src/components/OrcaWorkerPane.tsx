@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useRef, type ReactNode } from 'react';
-import { ChevronRight, Loader2, Pencil, WifiOff } from 'lucide-react';
+import { ChevronRight, Pencil, WifiOff } from 'lucide-react';
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import type { ComposerSendMode, ShortcutBindings } from '../shortcuts';
 import { formatThreadDisplayTitle, useI18n } from '../i18n';
@@ -15,7 +15,8 @@ import { THREAD_CHAT_TAB_ID } from '../threadTabs';
 import type { StatusTab, ThreadUrlAnchorContext } from '../router';
 import type { RunnerDevice, UnifiedThread } from '../types';
 import { useWorkerThreadSession } from '../useWorkerThreadSession';
-import { useModalFocusScope } from './useModalFocusScope';
+import { ActionModal } from './ActionModal';
+import { Spinner } from './Spinner';
 import { ThreadCrystal } from './ThreadCrystal';
 import { ThreadView } from './ThreadView';
 import {
@@ -40,38 +41,18 @@ function OrcaConfirmDialog({
   onClose: () => void;
   onConfirm: () => void;
 }) {
-  const modalRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
-  useModalFocusScope(
-    modalRef,
-    () => {
-      if (!busy) onClose();
-    },
-    cancelBtnRef,
-  );
   return (
-    <div
-      className="nara-modal-backdrop"
-      role="presentation"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !busy) onClose();
-      }}
-    >
-      <div
-        ref={modalRef}
-        tabIndex={-1}
-        className="nara-action-modal nara-orca-confirm-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-      >
-        <div className="nara-action-modal-head">
-          <h3 className="nara-action-modal-title">{title}</h3>
-        </div>
-        <div className="nara-action-modal-body">
-          <p className="nara-action-modal-desc">{description}</p>
-        </div>
-        <div className="nara-action-modal-footer">
+    <ActionModal
+      title={title}
+      ariaLabel={title}
+      className="nara-orca-confirm-modal"
+      onClose={onClose}
+      closeDisabled={busy}
+      closeOnBackdrop
+      initialFocusRef={cancelBtnRef}
+      footer={
+        <>
           <button
             ref={cancelBtnRef}
             type="button"
@@ -89,9 +70,11 @@ function OrcaConfirmDialog({
           >
             {confirmLabel}
           </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <p className="nara-action-modal-desc">{description}</p>
+    </ActionModal>
   );
 }
 
@@ -267,9 +250,7 @@ export function OrcaWorkerPane({
           <div className="nara-orca-empty" role="status">
             {pending === 'loading' ? (
               <>
-                <span className="nara-spin" aria-hidden="true">
-                  <Loader2 size={15} />
-                </span>
+                <Spinner size={15} />
                 <span>{t('orca.panel.loading')}</span>
               </>
             ) : (

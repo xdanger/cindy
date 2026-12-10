@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { prefersReducedMotion } from '../frameClock';
-import { ChevronRight, FileText, Image as ImageIcon, Loader2 } from 'lucide-react';
+import { ChevronRight, FileText, Image as ImageIcon } from 'lucide-react';
+import { Spinner } from './Spinner';
 import type { FilePreviewTarget } from '../filePreview';
 import { useI18n } from '../i18n';
 import type { HistoryWorkReference, HistoryWorkSummary } from '../historyView';
@@ -844,7 +845,7 @@ export function ActivityGroup({
             ))}
             {view.effectiveExpanded && loadingDetails && (
               <div className="nara-activity-status-row" role="status">
-                <Loader2 size={12} className="nara-spin" aria-hidden="true" />
+                <Spinner size={12} />
                 <span>{t('thread.activity.loadingDetails')}</span>
               </div>
             )}
