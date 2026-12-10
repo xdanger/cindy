@@ -321,7 +321,7 @@ import { refreshSubscriptionAccountModels } from '../maker-host/subscription-acc
 import { syncSubscriptionAccountUsage } from '../usage/subscriptionAccountUsage.js';
 import { clearLocalCapacityTurnInFlight } from '../usage/subscriptionCapacityQuota.js';
 import { clearXaiRateLimitSnapshot } from '../usageBroadcaster.js';
-import { subscriptionAccountKind, subscriptionAccountState, loginSubscriptionAccount, logoutSubscriptionAccount, cancelSubscriptionAccountLogin, removeSubscriptionAccountCredentialsReversibly } from '../maker-host/subscription-account-auth.js';
+import { isXaiSubscriptionProviderId, subscriptionAccountKind, subscriptionAccountState, loginSubscriptionAccount, logoutSubscriptionAccount, cancelSubscriptionAccountLogin, removeSubscriptionAccountCredentialsReversibly } from '../maker-host/subscription-account-auth.js';
 import { isCodexAccountProvider, codexAccountState, codexAccountLoginName, loginCodexAccount, logoutCodexAccount, cancelCodexAccountLogin, removeCodexAccountCredentialsReversibly, retireCodexAccount } from '../maker-host/codex-account-auth.desktop.js';
 import { projectRemoteBotDelegations } from './remoteBotDelegations.js';
 import { registerRetiredBotDelegationIpc } from './retiredBotDelegationIpc.js';
@@ -361,8 +361,10 @@ import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import {
   isPluginEngineEffort,
   isPluginEngineKind,
+  matchesHostModelProviderAllowlist,
   parseOfferedPluginEngines,
   PLUGIN_ENGINES_INVOKE,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   type PluginEngineView,
@@ -13995,6 +13997,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'];
     authorizationGuard?: BotAuthorizationInputGuard;
     assertDispatchCurrent?: () => void;
+    readBackgroundWakeMessage?: () => string;
     createDefaults?: SendToSessionCreateDefaults;
     inheritSourcePermissionMode?: boolean;
     forceQueue?: boolean;
@@ -14996,6 +14999,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           botTaskCoordination: params.botTaskCoordination,
           authorizationGuard: params.authorizationGuard,
           assertDispatchCurrent: params.assertDispatchCurrent,
+          readBackgroundWakeMessage: params.readBackgroundWakeMessage,
           files: params.files,
           contextFiles: params.contextFiles,
           pastedTextRanges: params.pastedTextRanges,
@@ -15543,12 +15547,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         pendingNativeWakes: (id) => (maker.getSession(id) as WiredSession | undefined)?.countPendingWakeContinuations() ?? 0,
       }),
       prepare: (sessionId) => inputCoordinator.ensureQueueRestored(sessionId),
-      send: ({ sessionId, clientId, message, assertDispatchCurrent }) =>
+      send: (input) =>
         runTaskActionRequest(async () => {
+          const { sessionId, clientId, assertDispatchCurrent } = input;
           await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+          const message = input.message;
           const result = await runHostWake(captureHostWakeRoute(sessionId), sessionId, clientId, () => sendToSessionInternal({
             targetSessionId: sessionId,
             message,
+            readBackgroundWakeMessage: () => input.message,
             persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
             clientId,
             forceQueue: true,
@@ -18412,6 +18419,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'];
     authorizationGuard?: BotAuthorizationInputGuard;
     assertDispatchCurrent?: () => void;
+    readBackgroundWakeMessage?: () => string;
     silent?: boolean;
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }): Promise<void> {
@@ -18431,6 +18439,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           params.onAcceptedRollback,
           params.onAcceptedCommit,
         );
+      }
+      if (params.readBackgroundWakeMessage) {
+        const content = `${UI_ACTION_TRIGGER_PREFIX}${params.readBackgroundWakeMessage()}`;
+        queued.text = queued.persistedContent = queued.chatMessage.content = content;
       }
       inputCoordinator.enqueue(params.targetSessionId, queued,
         params.manualUiSend ? { manualUiSend: true } : undefined, params.sharedReconnectTarget);
@@ -22053,6 +22065,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
     maker, runtimePluginControl, readSessionRuntimeProfiles, isPluginModelRouteAvailableNow, log,
     readClaudeApiKey,
+    managedAcpRequestSupported: async sessionId => {
+      const profiles = await readAcpSessionRuntimeProfiles(sessionId, id => maker.getSession(id));
+      const route = profiles?.pendingMutation?.profile ?? profiles?.effective;
+      if (route?.agentKind !== 'acp' || route.agentDeviceId || maker.getSession(sessionId)?.remoteHostId) return false;
+      const provider = pluginEngineHostProviderIdFromProviderId(route.providerId);
+      if (!provider || provider.startsWith('byok-')) return false;
+      const key = pluginEngineKeyFromProviderId(route.providerId);
+      const routing = getPluginHarnessRegistry().list().find(harness => harness.key === key)?.hostModelRouting;
+      return !!routing?.protocols.length && matchesHostModelProviderAllowlist(
+        routing.providers, provider, { xai: () => isXaiSubscriptionProviderId(provider) },
+      );
+    },
     applyRoute: async (sessionId, route, assertCurrent) => {
       const current = await sessionControlService.getSessionRuntime({ targetSessionId: sessionId });
       if (!current.ok) throw new Error('Task runtime unavailable');
