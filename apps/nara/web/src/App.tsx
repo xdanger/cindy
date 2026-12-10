@@ -868,11 +868,11 @@ export function App() {
   );
 
   const routeActions = useRouteThreadReconciliation({
+    shared,
+    routing,
+    prefs,
+    session,
     authenticated: Boolean(auth?.authenticated),
-    authScopeKeyRef,
-    route: routing.route,
-    routeRef: routing.routeRef,
-    backgroundRouteRef: routing.backgroundRouteRef,
     effectiveBackgroundRoute,
     buddies,
     threads,
@@ -880,70 +880,30 @@ export function App() {
     onlineRunnerSignature,
     threadById,
     activeBuddyId,
-    setActiveBuddyId,
     statusMode,
-    statusModeRef,
-    setStatusMode,
-    isMobile: prefs.isMobile,
-    setMobileDrawerOpen: prefs.setMobileDrawerOpen,
     lastThreadsSyncAt: syncDiag.lastThreadsSyncAt,
-    threadTabsRef: routing.threadTabsRef,
-    updateThreadTabs: routing.updateThreadTabs,
-    navigate: routing.navigate,
-    syncActiveThreadTabInUrl: routing.syncActiveThreadTabInUrl,
     getActiveThreadId,
     setActiveThreadIdDirect,
-    clearActiveThreadView: session.clearActiveThreadView,
     setLoadingMessages: setLoadingMessagesDirect,
-    getSessionModelPatchRev: session.getSessionModelPatchRev,
-    applySessionModelFieldsToThread: session.applySessionModelFieldsToThread,
-    subscribedThreadIdRef: session.subscribedThreadIdRef,
-    pendingSubscribeThreadIdRef: session.pendingSubscribeThreadIdRef,
-    deepLinkThreadRef,
-    setDeepLinkThread,
-    setDeepLinkUnavailableId,
-    deepLinkInFlightRef,
-    deepLinkCacheCheckedRef,
-    deepLinkFailedKeyRef,
-    openThread: session.openThread,
   });
 
   const lifecycle = useAppLifecycle({
+    shared,
+    store: sessionStore,
+    prefs,
+    routing,
+    routeActions,
+    session,
+    pendingState,
     authenticated: Boolean(auth?.authenticated),
-    authRef,
     locale,
     isMac,
-    isMobile: prefs.isMobile,
     pwaEnv: notifications.pwaEnv,
-    store: sessionStore,
-    olderPagesLoadedRef: session.olderPagesLoadedRef,
     syncStatusKnownRef,
-    isRecordingShortcutRef: prefs.isRecordingShortcutRef,
-    newThreadOpenRef: pendingState.newThreadOpenRef,
-    pendingCreationsRef: pendingState.pendingCreationsRef,
-    buddiesRef,
-    threadsRef,
-    routeRef: routing.routeRef,
-    statusModeRef,
-    threadTabsRef: routing.threadTabsRef,
-    themeRef: prefs.themeRef,
-    shortcutBindings: prefs.shortcutBindings,
-    setSidebarOpen: prefs.setSidebarOpen,
-    setMobileDrawerOpen: prefs.setMobileDrawerOpen,
-    setAccountOpen,
-    setSearchOpen,
-    setNewThreadOpen: pendingState.setNewThreadOpen,
-    setNewThreadExecutorId: pendingState.setNewThreadExecutorId,
-    setNewThreadWorkingDir: pendingState.setNewThreadWorkingDir,
     activeBuddy,
     activeBuddyId,
     buddies,
     threadById,
-    selectBuddy: session.selectBuddy,
-    navigate: routing.navigate,
-    closeOverlayPanel: routing.closeOverlayPanel,
-    handleCloseFeatureTab: routeActions.handleCloseFeatureTab,
-    handleThemeChange: prefs.handleThemeChange,
   });
 
   useEffect(() => {
@@ -961,56 +921,35 @@ export function App() {
     shared,
     store: sessionStore,
     state: pendingState,
+    session,
+    sync,
+    routing,
+    routeActions,
     t,
-    messageLoadSeqRef: session.messageLoadSeqRef,
-    threadOpenEpochRef: session.threadOpenEpochRef,
-    pendingSubscribeThreadIdRef: session.pendingSubscribeThreadIdRef,
-    subscribedThreadIdRef: session.subscribedThreadIdRef,
     notificationTrackerRef: notifications.notificationTrackerRef,
-    resetOlderMessagesState: session.resetOlderMessagesState,
-    resetInputProjection: session.resetInputProjection,
-    subscribeActiveThread: session.subscribeActiveThread,
-    loadMessagesForThread: session.loadMessagesForThread,
-    openThread: session.openThread,
-    leaveActiveThread: routeActions.leaveActiveThread,
-    scheduleThreadsSync: sync.scheduleThreadsSync,
-    applyFullRunnerDirectorySnapshot: sync.applyFullRunnerDirectorySnapshot,
-    navigate: routing.navigate,
   });
 
   const actions = useThreadActions({
     shared,
     store: sessionStore,
+    prefs,
+    routing,
+    routeActions,
+    session,
+    sync,
+    pendingState,
+    pendingActions,
+    orca,
     authScopeKey,
     threadDraftScope,
-    isMobile: prefs.isMobile,
     threads,
     deepLinkThread,
     activeBuddy,
     activeThread,
-    activeLeadWorkerThreads: orca.activeLeadWorkerThreads,
-    sidebarThreads: orca.sidebarThreads,
     threadById,
     runners,
-    orcaWorkers: orca.orcaTeam.workers,
     scheduleIndex,
-    pendingCreationsRef: pendingState.pendingCreationsRef,
-    routeRef: routing.routeRef,
-    threadTabsRef: routing.threadTabsRef,
-    fragmentScrollCleanupRef: routing.fragmentScrollCleanupRef,
-    updateThreadTabs: routing.updateThreadTabs,
-    navigate: routing.navigate,
-    setMobileDrawerOpen: prefs.setMobileDrawerOpen,
     setActiveAnnouncementSlug: lifecycle.setActiveAnnouncementSlug,
-    setNewThreadOpen: pendingState.setNewThreadOpen,
-    setNewThreadExecutorId: pendingState.setNewThreadExecutorId,
-    setNewThreadWorkingDir: pendingState.setNewThreadWorkingDir,
-    openThread: session.openThread,
-    leaveActiveThread: routeActions.leaveActiveThread,
-    handleLoadOlderMessages: session.handleLoadOlderMessages,
-    handleThreadCreated: pendingActions.handleThreadCreated,
-    scheduleThreadsSync: sync.scheduleThreadsSync,
-    scheduleSchedulesSync: sync.scheduleSchedulesSync,
     t,
     tp,
   });
@@ -1019,20 +958,12 @@ export function App() {
     activeThread,
     store: sessionStore,
     shared,
-    getSessionModelPatchRev: session.getSessionModelPatchRev,
-    getSessionModelFieldRev: session.getSessionModelFieldRev,
-    applySessionModelFieldsToThread: session.applySessionModelFieldsToThread,
-    modelSwitchIntentsByThreadRef: session.modelSwitchIntentsByThreadRef,
-    modelIntentRevisionRef: session.modelIntentRevisionRef,
-    pendingCreationsRef: pendingState.pendingCreationsRef,
+    session,
+    sync,
+    pendingState,
+    actions,
     notificationTrackerRef: notifications.notificationTrackerRef,
-    unarchiveAfterSend: actions.unarchiveAfterSend,
     unsentRetryTracker,
-    findLatestThread: actions.findLatestThread,
-    clearAwaitingTurnStart: session.clearAwaitingTurnStart,
-    armAwaitingTurnStart: session.armAwaitingTurnStart,
-    loadMessagesForThread: session.loadMessagesForThread,
-    scheduleThreadsSync: sync.scheduleThreadsSync,
   });
 
   const chatCovered =
@@ -1046,30 +977,16 @@ export function App() {
   chatCoveredRef.current = chatCovered;
 
   usePrimaryReadReceiptsAndBadge({
+    shared,
+    store: sessionStore,
+    routing,
+    session,
+    notifications,
     bootstrapped,
     tabLeadership,
     authenticated: Boolean(auth?.authenticated),
-    notificationsEnabled: notifications.notificationsEnabled,
-    notificationCapability: notifications.notificationCapability,
-    activeAttentionCount: notifications.activeAttentionCount,
-    route: routing.route,
-    activeThreadId,
-    threadTabsByThread: routing.threadTabsByThread,
-    hasRenderedMessages: session.hasRenderedMessages,
-    loadingMessages: session.snapshot.loadingMessages,
-    historyLoadsRev: session.snapshot.historyLoadsRev,
-    historyLoadsInFlight: sessionStore.historyLoadsInFlight,
-    freshHistoryThreadId: session.snapshot.freshHistoryThreadId,
-    freshHistoryRev: session.snapshot.freshHistoryRev,
     chatCovered,
     chatCoveredRef,
-    leadPaneHiddenByCollabRef,
-    threadsRef,
-    readReceiptGateRef: notifications.readReceiptGateRef,
-    readReceiptTick: notifications.readReceiptTick,
-    setReadReceiptTick: notifications.setReadReceiptTick,
-    getRouteChatThreadId: notifications.getRouteChatThreadId,
-    getViewedThreadId: notifications.getViewedThreadId,
   });
 
   useDismissableLayer({
@@ -1502,7 +1419,15 @@ export function App() {
 
   const sidebarContent = (
     <AppSidebarSwitch
-      navSection={routing.navSection}
+      shared={shared}
+      routing={routing}
+      prefs={prefs}
+      lifecycle={lifecycle}
+      orca={orca}
+      pendingState={pendingState}
+      session={session}
+      sync={sync}
+      actions={actions}
       workspaceNavSection={workspaceNavSection}
       buddies={buddies}
       activeBuddy={activeBuddy}
@@ -1510,9 +1435,7 @@ export function App() {
       activeBuddyThreads={activeBuddyThreads}
       threads={threads}
       nonBuddyThreads={nonBuddyThreads}
-      sidebarThreads={orca.sidebarThreads}
       activeThreadId={activeThreadId}
-      orcaWorkerViewThread={orca.orcaWorkerViewThread}
       projectOrders={projectOrders}
       projectsPage={projectsPage}
       selectedProjectId={selectedProjectId}
@@ -1523,7 +1446,7 @@ export function App() {
       schedulesSyncedOnce={schedulesSyncedOnce}
       statusMode={statusMode}
       filter={filter}
-      filters={prefs.filters}
+      onSetFilter={setFilter}
       searchOpen={searchOpen}
       searchQuery={searchQuery}
       syncDiag={syncDiag}
@@ -1531,8 +1454,6 @@ export function App() {
       onlineRunnerCount={onlineRunnerCount}
       onlineRunnerIds={onlineRunnerIds}
       limitPerRunner={limitPerRunner}
-      displayShortcuts={prefs.displayShortcuts}
-      isMobile={prefs.isMobile}
       initials={initials}
       accountTitle={auth.user?.displayName || t('account.menu')}
       accountOpen={accountOpen}
@@ -1544,35 +1465,9 @@ export function App() {
       automationsAlertCount={automationsAlertCount}
       automationsRunningCount={automationsRunningCount}
       drawerNewsSlot={renderNewsButton('drawer')}
-      versionUpdate={lifecycle.versionUpdate}
-      reloadShortcutLabel={lifecycle.reloadShortcutLabel}
-      threadContextMenu={actions.threadContextMenu}
-      renamingThreadId={actions.renamingThreadId}
-      pendingCreationsById={pendingState.pendingCreationsById}
-      sidebarThreadOrderRef={actions.sidebarThreadOrderRef}
-      threadTabsByThread={routing.threadTabsByThread}
-      onTriggerReload={lifecycle.handleTriggerReload}
-      onSelectBuddy={session.selectBuddy}
       onSelectThreadsNav={handleSelectThreadsNav}
-      onSetSidebarOpen={prefs.setSidebarOpen}
-      onSetMobileDrawerOpen={prefs.setMobileDrawerOpen}
-      onSetAccountOpen={setAccountOpen}
-      onSetSearchOpen={setSearchOpen}
-      onSetSearchQuery={setSearchQuery}
-      onSetFilter={setFilter}
-      onFiltersChange={prefs.handleFiltersChange}
-      onSetStatusMode={setStatusMode}
-      onShowOlderThreads={sync.showOlderThreads}
-      onOpenThread={session.openThread}
-      onOpenOrcaWorker={actions.openOrcaWorker}
       onOpenNewThread={openNewThread}
       onOpenNewProject={() => setNewProjectOpen(true)}
-      onQuickArchiveToggle={actions.handleQuickArchiveToggle}
-      onSetThreadContextMenu={actions.setThreadContextMenu}
-      onSetRenamingThreadId={actions.setRenamingThreadId}
-      onCommitRenameThread={actions.handleCommitRenameThread}
-      onShowToast={actions.showToast}
-      onNavigate={routing.navigate}
     />
   );
 
@@ -1635,19 +1530,18 @@ export function App() {
               >
                 {!prefs.isMobile && (
                   <AppIconRail
-                    isOverlayOpen={routing.isOverlayOpen}
+                    routing={routing}
+                    prefs={prefs}
+                    lifecycle={lifecycle}
                     buddies={buddies}
                     workspaceNavSection={workspaceNavSection}
                     activeBuddy={activeBuddy}
-                    displayShortcuts={prefs.displayShortcuts}
                     threadsRailTitle={threadsRailTitle}
                     automationsRailTitle={automationsRailTitle}
                     projectsRailTitle={projectsRailTitle}
                     automationsAlertCount={automationsAlertCount}
                     automationsRunningCount={automationsRunningCount}
                     onlineRunnerCount={onlineRunnerCount}
-                    versionUpdate={lifecycle.versionUpdate}
-                    reloadShortcutLabel={lifecycle.reloadShortcutLabel}
                     newsNode={renderNewsButton('rail')}
                     accountTriggerRef={accountTriggerRef}
                     initials={initials}
@@ -1659,10 +1553,7 @@ export function App() {
                     resolvePresence={resolvePresence}
                     onSelectBuddy={session.selectBuddy}
                     onSelectThreads={handleSelectThreadsNav}
-                    onSelectAutomations={() => routing.navigate({ kind: 'automations' })}
-                    onSelectProjects={() => routing.navigate({ kind: 'projects' })}
                     onNewThread={() => openNewThread(null, null)}
-                    onTriggerReload={lifecycle.handleTriggerReload}
                     onToggleAccount={() => setAccountOpen((v) => !v)}
                   />
                 )}
@@ -2034,13 +1925,18 @@ export function App() {
                 </div>
 
                 <AppModals
+                  shared={shared}
+                  routing={routing}
+                  prefs={prefs}
+                  notifications={notifications}
+                  lifecycle={lifecycle}
+                  orca={orca}
+                  pendingState={pendingState}
+                  pendingActions={pendingActions}
+                  actions={actions}
+                  sync={sync}
                   auth={auth}
                   authScopeKey={authScopeKey}
-                  authScopeKeyRef={authScopeKeyRef}
-                  authSessionGenRef={authSessionGenRef}
-                  route={routing.route}
-                  statusTab={routing.statusTab}
-                  settingsSection={routing.settingsSection}
                   activeThread={activeThread}
                   runners={runners}
                   threads={threads}
@@ -2052,10 +1948,13 @@ export function App() {
                   legacyTransportConfirmed={legacyTransportConfirmed}
                   rejoiningDevice={rejoiningDevice}
                   rejoinDeviceError={rejoinDeviceError}
+                  installHintKind={installHintKind}
+                  newProjectOpen={newProjectOpen}
+                  setNewProjectOpen={setNewProjectOpen}
+                  projectsPage={projectsPage}
+                  selectedProjectId={selectedProjectId}
                   onRejoinDevice={handleRejoinDevice}
-                  onOpenAgentNetSettings={actions.handleOpenAgentNetSettingsFromStatus}
                   onRenameRunner={handleRenameRunner}
-                  onRefreshRunners={sync.handleRefreshRunners}
                   onForceSync={() => {
                     const work = () =>
                       sync.runThreadsSyncNow('debug:manual', undefined, undefined, true);
@@ -2063,87 +1962,7 @@ export function App() {
                       ? sync.syncSchedulerRef.current.trackExternal(work)
                       : work());
                   }}
-                  onSetSyncDiag={setSyncDiag}
-                  orcaModalMode={orca.orcaModalMode}
-                  setOrcaModalMode={orca.setOrcaModalMode}
-                  orcaEndCollabLeadId={orca.orcaEndCollabLeadId}
-                  setOrcaEndCollabLeadId={orca.setOrcaEndCollabLeadId}
-                  orcaTeam={orca.orcaTeam}
-                  theme={prefs.theme}
-                  palette={prefs.palette}
-                  textSize={prefs.textSize}
-                  colorBlind={prefs.colorBlind}
-                  shortcutBindings={prefs.shortcutBindings}
-                  shortcutOverrides={prefs.shortcutOverrides}
-                  displayShortcuts={prefs.displayShortcuts}
-                  allowPwaShortcutAliases={lifecycle.allowPwaShortcutAliases}
-                  sendMode={prefs.sendMode}
-                  defaultPermissionMode={prefs.defaultPermissionMode}
-                  notificationsEnabled={notifications.notificationsEnabled}
-                  notificationCapability={notifications.notificationCapability}
-                  versionUpdate={lifecycle.versionUpdate}
-                  installHintKind={installHintKind}
-                  onChangeSendMode={prefs.handleChangeSendMode}
-                  onChangeDefaultPermissionMode={prefs.handleChangeDefaultPermissionMode}
-                  onThemeChange={prefs.handleThemeChange}
-                  onPaletteChange={prefs.handlePaletteChange}
-                  onTextSizeChange={prefs.handleTextSizeChange}
-                  onColorBlindChange={prefs.handleColorBlindChange}
-                  onToggleNotifications={notifications.handleToggleNotifications}
-                  onTestNotification={notifications.handleTestNotification}
-                  onToggleAutoReload={lifecycle.handleToggleAutoReload}
-                  onInstallApp={notifications.handleInstallApp}
-                  onUpdateShortcut={prefs.handleUpdateShortcut}
-                  onResetShortcut={prefs.handleResetShortcut}
-                  onResetAllShortcuts={prefs.handleResetAllShortcuts}
-                  onRecordingChange={prefs.handleRecordingChange}
-                  newProjectOpen={newProjectOpen}
-                  setNewProjectOpen={setNewProjectOpen}
-                  projectsPage={projectsPage}
-                  selectedProjectId={selectedProjectId}
-                  newThreadModalMounted={pendingState.newThreadModalMounted}
-                  newThreadOpen={pendingState.newThreadOpen}
-                  newThreadExecutorId={pendingState.newThreadExecutorId}
-                  newThreadWorkingDir={pendingState.newThreadWorkingDir}
-                  newThreadRestoreDraft={pendingState.newThreadRestoreDraft}
-                  onDraftBusyChange={lifecycle.handleNewThreadDraftBusyChange}
-                  onConsumeRestoreDraft={() => pendingState.setNewThreadRestoreDraft(null)}
                   onCloseNewThread={closeNewThread}
-                  onThreadCreated={pendingActions.handleThreadCreated}
-                  onSubmitNewThreadDraft={pendingActions.handleSubmitNewThreadDraft}
-                  activeAnnouncement={lifecycle.activeAnnouncement}
-                  onCloseAnnouncement={lifecycle.handleCloseAnnouncement}
-                  threadContextMenu={actions.threadContextMenu}
-                  setThreadContextMenu={actions.setThreadContextMenu}
-                  threadModal={actions.threadModal}
-                  setThreadModal={actions.setThreadModal}
-                  setRenamingThreadId={actions.setRenamingThreadId}
-                  findThreadById={actions.findThreadById}
-                  markReadUnsupportedKeys={actions.markReadUnsupportedKeys}
-                  onMarkThreadRead={actions.handleMarkThreadRead}
-                  onTogglePinThread={actions.handleTogglePinThread}
-                  onSnoozeThread={actions.handleSnoozeThread}
-                  onThreadTagsChanged={actions.handleThreadTagsChanged}
-                  onCopyThreadLink={actions.handleCopyThreadLink}
-                  onOpenThreadInNewTab={actions.handleOpenThreadInNewTab}
-                  onCopyShareInvite={actions.handleCopyShareInvite}
-                  onMoveThreadToProject={actions.handleMoveThreadToProject}
-                  onRequestArchiveToggle={actions.handleRequestArchiveToggle}
-                  onRequestDeleteThread={actions.handleRequestDeleteThread}
-                  onExecuteDeleteThread={actions.executeDeleteThread}
-                  onExecuteArchiveThread={actions.executeArchiveThread}
-                  describeArchiveFailure={actions.describeArchiveFailure}
-                  deleteSchedulesAfterArchive={actions.deleteSchedulesAfterArchive}
-                  onExecuteForkThread={actions.executeForkThread}
-                  onExecuteDeleteMessage={actions.executeDeleteMessage}
-                  runningMovePrompt={actions.runningMovePrompt}
-                  onRunningMoveChoice={actions.handleRunningMoveChoice}
-                  taskMoveNotices={actions.taskMoveNotices}
-                  toastNotice={actions.toastNotice}
-                  onScheduleThreadsSync={sync.scheduleThreadsSync}
-                  onShowToast={actions.showToast}
-                  onNavigate={routing.navigate}
-                  onCloseOverlayPanel={routing.closeOverlayPanel}
                 />
               </div>
             </ProviderUsageScopeContext.Provider>

@@ -9,46 +9,42 @@ import {
 } from '../../modelPicker';
 import { extractVisibleWorkdirs } from '../../net/browserRuntime';
 import { newThreadDraftStore } from '../../newThreadDraftStore';
-import type { RunnerMetaResponse } from '../../types';
 import {
   readSavedDirModelSelection,
   readSavedExecutorFallbackModelSelection,
 } from './prefs';
 import type {
   ApplyMetaStateFn,
-  NewThreadSharedRefs,
-  RunnerAliasesSetter,
-  StateSetter,
   TranslateFn,
+  NewThreadSetters,
 } from './types';
+import type { NewThreadSharedRefs } from './sharedRefs';
 
 export function useRunnerMetaHandlers({
   accountScope,
   t,
   refs,
-  setRecentDirs,
-  setProjectAliases,
-  setLoadingWorkdirs,
-  setRunnerMeta,
-  setModelSelection,
-  setRosterLoadError,
+  setters,
 }: {
   accountScope: string;
   t: TranslateFn;
   refs: NewThreadSharedRefs;
-  setRecentDirs: StateSetter<string[]>;
-  setProjectAliases: RunnerAliasesSetter;
-  setLoadingWorkdirs: StateSetter<boolean>;
-  setRunnerMeta: StateSetter<RunnerMetaResponse | null>;
-  setModelSelection: StateSetter<ModelSelectionState | null>;
-  setRosterLoadError: StateSetter<string | null>;
+  setters: NewThreadSetters;
 }): {
   applyMetaState: ApplyMetaStateFn;
   triggerWorkdirRefresh: (targetExecutorId: string) => void;
 } {
+  const {
+    setRecentDirs,
+    setProjectAliases,
+    setLoadingWorkdirs,
+    setRunnerMeta,
+    setModelSelection,
+    setRosterLoadError,
+  } = setters;
   const applyMetaState = useCallback<ApplyMetaStateFn>(
     (meta, targetExecutorId, opts) => {
-      if (refs.activeExecutorIdRef.current !== targetExecutorId) return;
+      if (refs.activeExecutorId !== targetExecutorId) return;
       setRecentDirs(extractVisibleWorkdirs(meta.workdirs));
       if (meta.projectAliases !== undefined) {
         setProjectAliases(meta.projectAliases);
@@ -63,45 +59,45 @@ export function useRunnerMetaHandlers({
       const nextCatalog = buildModelPickerCatalog(meta);
       let nextSelection: ModelSelectionState | null;
       const rejectedItemIds = new Set<string>();
-      const source = refs.selectionSourceRef.current;
+      const source = refs.selectionSource;
       if (source === 'explicit' || source === 'dir-saved') {
-        const desired = refs.desiredSelectionRef.current;
+        const desired = refs.desiredSelection;
         nextSelection = reconcileModelSelection(desired, nextCatalog, {
           allowFallback: desired === null,
         });
       } else {
-        const dirSaved = readSavedDirModelSelection(targetExecutorId, refs.workingDirRef.current);
+        const dirSaved = readSavedDirModelSelection(targetExecutorId, refs.workingDir);
         if (dirSaved) {
-          refs.desiredSelectionRef.current = dirSaved;
-          refs.selectionSourceRef.current = 'dir-saved';
+          refs.desiredSelection = dirSaved;
+          refs.selectionSource = 'dir-saved';
           nextSelection = reconcileModelSelection(dirSaved, nextCatalog, {
             allowFallback: false,
           });
         } else {
           const threadMatch = findLastThreadModelSelectionForDir({
-            threads: refs.threadsRef.current,
+            threads: refs.threads,
             executorId: targetExecutorId,
-            workingDir: refs.workingDirRef.current,
+            workingDir: refs.workingDir,
             catalog: nextCatalog,
           });
           if (threadMatch) {
-            refs.desiredSelectionRef.current = threadMatch;
-            refs.selectionSourceRef.current = 'dir-thread';
+            refs.desiredSelection = threadMatch;
+            refs.selectionSource = 'dir-thread';
             nextSelection = threadMatch;
           } else if (
             (source === 'dir-thread' || source === 'fallback') &&
-            refs.desiredSelectionRef.current &&
-            !usesUnavailableSourceCopy(refs.desiredSelectionRef.current, nextCatalog)
+            refs.desiredSelection &&
+            !usesUnavailableSourceCopy(refs.desiredSelection, nextCatalog)
           ) {
-            nextSelection = reconcileModelSelection(refs.desiredSelectionRef.current, nextCatalog, {
+            nextSelection = reconcileModelSelection(refs.desiredSelection, nextCatalog, {
               allowFallback: false,
             });
           } else {
             if (
               (source === 'dir-thread' || source === 'fallback') &&
-              refs.desiredSelectionRef.current
+              refs.desiredSelection
             ) {
-              rejectedItemIds.add(refs.desiredSelectionRef.current.itemId);
+              rejectedItemIds.add(refs.desiredSelection.itemId);
             }
             const savedExecutorFallback = readSavedExecutorFallbackModelSelection(
               accountScope,
@@ -121,36 +117,36 @@ export function useRunnerMetaHandlers({
             if (opts.isLive) {
               const pinned = executorFallback ?? nextSelection;
               if (pinned !== null) {
-                refs.desiredSelectionRef.current = pinned;
-                refs.selectionSourceRef.current = 'fallback';
+                refs.desiredSelection = pinned;
+                refs.selectionSource = 'fallback';
               }
             }
           }
         }
       }
-      refs.modelSelectionRef.current = nextSelection;
+      refs.modelSelection = nextSelection;
       setModelSelection(nextSelection);
-      const draftOnTarget = (refs.draftExecutorIdRef.current || targetExecutorId) === targetExecutorId;
+      const draftOnTarget = (refs.draftExecutorId || targetExecutorId) === targetExecutorId;
       if (
         draftOnTarget &&
-        refs.draftModelSelectionRef.current &&
-        rejectedItemIds.has(refs.draftModelSelectionRef.current.itemId)
+        refs.draftModelSelection &&
+        rejectedItemIds.has(refs.draftModelSelection.itemId)
       ) {
-        refs.draftModelSelectionRef.current = null;
+        refs.draftModelSelection = null;
       }
       if (
-        refs.desiredSelectionRef.current &&
-        rejectedItemIds.has(refs.desiredSelectionRef.current.itemId)
+        refs.desiredSelection &&
+        rejectedItemIds.has(refs.desiredSelection.itemId)
       ) {
-        refs.desiredSelectionRef.current = null;
-        refs.selectionSourceRef.current = null;
+        refs.desiredSelection = null;
+        refs.selectionSource = null;
       }
       if (
         rejectedItemIds.size > 0 &&
         accountScope &&
-        !refs.suppressDraftSyncRef.current &&
-        !refs.isProjectLaunchRef.current &&
-        !refs.preserveGlobalDraftDuringRestoreRef.current
+        !refs.suppressDraftSync &&
+        !refs.isProjectLaunch &&
+        !refs.preserveGlobalDraftDuringRestore
       ) {
         const draft = newThreadDraftStore.getDraft(accountScope);
         if (
@@ -192,7 +188,7 @@ export function useRunnerMetaHandlers({
         void api
           .getRunnerProjectAliases(targetExecutorId)
           .then((aliases) => {
-            if (refs.activeExecutorIdRef.current !== targetExecutorId || !aliases) return;
+            if (refs.activeExecutorId !== targetExecutorId || !aliases) return;
             setProjectAliases(aliases);
           })
           .catch(() => {});
@@ -200,12 +196,12 @@ export function useRunnerMetaHandlers({
       void api
         .getRunnerWorkdirs(targetExecutorId)
         .then((dirs) => {
-          if (refs.activeExecutorIdRef.current !== targetExecutorId) return;
+          if (refs.activeExecutorId !== targetExecutorId) return;
           setRecentDirs(dirs);
         })
         .catch(() => {})
         .finally(() => {
-          if (refs.activeExecutorIdRef.current === targetExecutorId) {
+          if (refs.activeExecutorId === targetExecutorId) {
             setLoadingWorkdirs(false);
           }
         });

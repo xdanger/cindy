@@ -477,21 +477,15 @@ export function ThreadView({
     messagesRef,
     pendingSendClientIdRef,
     invalidatePendingSend,
-    sending: draftBridge.sending,
-    sendingRef: draftBridge.sendingRef,
+    draftBridge,
+    modelQueue,
     aborting,
-    switchingModel: modelQueue.switchingModel,
-    switchingPermission: modelQueue.switchingPermission,
-    inFlightModelSwitchThreadsRef: modelQueue.inFlightModelSwitchThreadsRef,
-    inFlightPermissionSwitchThreadsRef: modelQueue.inFlightPermissionSwitchThreadsRef,
-    queuedPermissionSwitchesRef: modelQueue.queuedPermissionSwitchesRef,
     hasUploadingAttachments: attachments.hasUploading,
     hasFailedAttachments: attachments.hasFailed,
     withdrawingEditClientId,
     setWithdrawingEditClientId,
     setSendError,
     setInteractionsCollapsed,
-    applyWithdrawnPromptToDraft: draftBridge.applyWithdrawnPromptToDraft,
     onWithdrawQueuedInput,
     onGetQueuedInputReceipt,
     onSetQueuedInputEditLock,
@@ -633,34 +627,17 @@ export function ThreadView({
     mountedRef,
     composerRef,
     messagesRef,
-    nearBottomRef: scroll.nearBottomRef,
-    scrollToBottom: scroll.scrollToBottom,
-    switchingModel: modelQueue.switchingModel,
-    switchingPermission: modelQueue.switchingPermission,
-    inFlightModelSwitchThreadsRef: modelQueue.inFlightModelSwitchThreadsRef,
-    inFlightPermissionSwitchThreadsRef: modelQueue.inFlightPermissionSwitchThreadsRef,
-    queuedPermissionSwitchesRef: modelQueue.queuedPermissionSwitchesRef,
+    scroll,
+    modelQueue,
+    draftBridge,
+    queueEditor,
     actionButton,
-    draft: draftBridge.draft,
-    setDraft: draftBridge.setDraft,
-    draftRef: draftBridge.draftRef,
-    lastSyncedAttachmentsKeyRef: draftBridge.lastSyncedAttachmentsKeyRef,
     attachments,
-    attachmentsItemsRef: draftBridge.attachmentsItemsRef,
     pendingSend,
     isStreaming,
-    setSending: draftBridge.setSending,
-    sendingRef: draftBridge.sendingRef,
     aborting,
     setAborting,
-    inFlightSubmissionRef: draftBridge.inFlightSubmissionRef,
-    historyConfirmedSendsRef: draftBridge.historyConfirmedSendsRef,
-    updatePendingSends: draftBridge.updatePendingSends,
-    stashedDraftsRef: draftBridge.stashedDraftsRef,
-    uncertainUnsentErrorRef: queueEditor.uncertainUnsentErrorRef,
     setSendError,
-    applyWithdrawnPromptToDraft: draftBridge.applyWithdrawnPromptToDraft,
-    restoreTopStashedOrClear: draftBridge.restoreTopStashedOrClear,
     resolveSendPayload: slash.resolveSendPayload,
     onSend,
     onAbort,
@@ -773,11 +750,8 @@ export function ThreadView({
     pendingSendKey,
     storedPendingSends,
     visiblePendingSends,
-    updatePendingSends: draftBridge.updatePendingSends,
-    inFlightSubmissionRef: draftBridge.inFlightSubmissionRef,
-    sendingRef: draftBridge.sendingRef,
     historyClientIds,
-    historyConfirmedSendsRef: draftBridge.historyConfirmedSendsRef,
+    draftBridge,
   });
 
   const queuedPendingSends = inputProjection
@@ -812,18 +786,13 @@ export function ThreadView({
       : null;
 
   useScrollFollowTail({
-    scrollRef: scroll.scrollRef,
-    nearBottomRef: scroll.nearBottomRef,
-    locatingHashTargetRef: scroll.locatingHashTargetRef,
-    anchoredMessagesRef: scroll.anchoredMessagesRef,
+    scroll,
     messagesRef,
     isChatTabActive,
     isChatTabActiveRef,
     newestTailPendingSendId,
     prRowCount: prEntries.length,
     trailingTurnRow,
-    scrollToBottom: scroll.scrollToBottom,
-    setScrollTopProgrammatically: scroll.setScrollTopProgrammatically,
   });
 
   const [expandedWorkKeys, setExpandedWorkKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -853,15 +822,10 @@ export function ThreadView({
     activeTabId,
     mountedRef,
     composerRef,
-    nearBottomRef: scroll.nearBottomRef,
-    scrollToBottom: scroll.scrollToBottom,
-    inFlightModelSwitchThreadsRef: modelQueue.inFlightModelSwitchThreadsRef,
-    inFlightPermissionSwitchThreadsRef: modelQueue.inFlightPermissionSwitchThreadsRef,
-    queuedPermissionSwitchesRef: modelQueue.queuedPermissionSwitchesRef,
+    scroll,
+    modelQueue,
     acceptsInput,
     creationPending,
-    switchingModel: modelQueue.switchingModel,
-    switchingPermission: modelQueue.switchingPermission,
     isStreaming,
     inTurn,
     hasMoreOlder,
@@ -901,10 +865,7 @@ export function ThreadView({
     setExpandedWorkKeys,
     transcriptRowsRef,
     displayRowsRef,
-    scrollRef: scroll.scrollRef,
-    nearBottomRef: scroll.nearBottomRef,
-    locatingHashTargetRef: scroll.locatingHashTargetRef,
-    hasScrolledThreadRef: scroll.hasScrolledThreadRef,
+    scroll,
     onLoadMessageAroundClientId,
   });
 
@@ -1150,20 +1111,15 @@ export function ThreadView({
           isChatTabActive={isChatTabActive}
           inTurn={inTurn}
           aborting={aborting}
-          switchingModel={modelQueue.switchingModel}
-          switchingPermission={modelQueue.switchingPermission}
           loadingMessages={loadingMessages}
           hasMoreOlder={hasMoreOlder}
           loadingOlder={loadingOlder}
-          autoBackfillPaused={scroll.autoBackfillPaused}
           transcriptItemsLength={transcriptItems.length}
           timelineRowsLength={timelineRows.length}
           displayRows={displayRows}
           tailPendingSends={tailPendingSends}
           startedTasksByKey={startedTasksByKey}
-          transcriptActionMeta={helpers.transcriptActionMeta}
           inputProjection={inputProjection}
-          unsentActions={queueEditor.unsentActions}
           expandedWorkKeys={expandedWorkKeys}
           onToggleWorkFold={toggleWorkFold}
           onToggleRelayFold={toggleRelayFold}
@@ -1172,34 +1128,19 @@ export function ThreadView({
           hasForkHandler={Boolean(onForkMessage)}
           hasDeleteHandler={Boolean(onDeleteMessage)}
           hasOpenSenderHandler={Boolean(onOpenMessageSender)}
-          onForkAtMessage={helpers.handleForkAtMessage}
-          onDeleteAtMessage={helpers.handleDeleteAtMessage}
-          onMessageLinkCopied={helpers.handleMessageLinkCopied}
+          hasMutateUnsentHandler={Boolean(onMutateUnsentInput)}
           onPreviewImage={setLightboxImage}
-          onOpenFile={helpers.handleOpenFile}
-          onOpenSettingsLink={helpers.handleOpenSettingsLink}
           onOpenAutomationById={onOpenAutomationById}
-          onOpenSender={helpers.handleOpenSender}
           resolveMessageSenderHome={resolveMessageSenderHome}
           onLoadWorkDetails={onLoadWorkDetails}
           workDetailsInvalidationRev={workDetailsInvalidationRev}
-          hasMutateUnsentHandler={Boolean(onMutateUnsentInput)}
-          onMutateUnsent={queueEditor.handleMutateUnsent}
           trailingTurnRow={trailingTurnRow}
           recoveryLabel={recoveryLabel}
           prEntries={prEntries}
-          answerHost={helpers.answerHost}
-          onReplyResized={scroll.handleReplyResized}
-          routeDeviceName={helpers.routeDeviceName}
-          scrollRef={scroll.scrollRef}
-          showScrollToBottom={scroll.showScrollToBottom}
-          onScrollToBottom={scroll.scrollToBottom}
-          onTriggerManualLoadOlder={scroll.triggerManualLoadOlder}
-          onScroll={scroll.handleTranscriptScroll}
-          onWheel={scroll.handleTranscriptWheel}
-          onTouchStart={scroll.handleTranscriptTouchStart}
-          onTouchMove={scroll.handleTranscriptTouchMove}
-          onTouchEnd={scroll.handleTranscriptTouchEnd}
+          modelQueue={modelQueue}
+          queueEditor={queueEditor}
+          helpers={helpers}
+          scroll={scroll}
         />
 
         <ThreadComposerDock
@@ -1209,7 +1150,6 @@ export function ThreadView({
           inTurn={inTurn}
           isStreaming={isStreaming}
           awaitingTurnStart={awaitingTurnStart}
-          sending={draftBridge.sending}
           composerLocked={composerLocked}
           composerHasInput={composerHasInput}
           isDragOver={dropZone.isDragOver}
@@ -1239,10 +1179,6 @@ export function ThreadView({
           onCancelAutoContinue={onCancelAutoContinue}
           onRetryInputError={onRetryInputError}
           onClearInputError={onClearInputError}
-          stashedDrafts={draftBridge.stashedDrafts}
-          hasAnyStashedDrafts={draftBridge.hasAnyStashedDrafts}
-          onRestoreStashedDraft={draftBridge.handleRestoreStashedDraft}
-          onDiscardStashedDraft={draftBridge.handleDiscardStashedDraft}
           sendError={sendError}
           setSendError={setSendError}
           taskMoveFence={taskMoveFence}
@@ -1250,19 +1186,12 @@ export function ThreadView({
           queuedPendingSends={queuedPendingSends}
           queuePause={queuePause}
           withdrawingEditClientId={withdrawingEditClientId}
-          removingClientId={queueEditor.removingClientId}
-          steeringClientId={queueEditor.steeringClientId}
           canWithdrawQueuedInput={Boolean(onWithdrawQueuedInput)}
           canSteerQueuedInput={Boolean(onSteerQueuedInput)}
           canRemoveQueuedInput={Boolean(onRemoveQueuedInput)}
           useQueueDropdownMenu={useQueueDropdownMenu}
-          openQueueMenu={queueEditor.openQueueMenu}
-          setOpenQueueMenu={queueEditor.setOpenQueueMenu}
           queueMove={queueMove}
           onResumeQueue={onResumeQueue}
-          onEditQueuedItem={queueEditor.handleEditQueuedItem}
-          onSteerQueuedItem={queueEditor.handleSteerQueuedItem}
-          onRemoveQueuedItem={queueEditor.handleRemoveQueuedItem}
           composerBoxRef={composerBoxRef}
           composerRef={composerRef}
           fileInputRef={fileInputRef}
@@ -1271,7 +1200,6 @@ export function ThreadView({
           attachments={attachments}
           invalidatePendingSend={invalidatePendingSend}
           onPreviewImage={setLightboxImage}
-          draft={draftBridge.draft}
           onDraftChange={(nextValue) => {
             invalidatePendingSend();
             draftBridge.setDraft(nextValue);
@@ -1283,29 +1211,7 @@ export function ThreadView({
           }}
           sendMode={sendMode}
           onPlainEnterSendChange={setPlainEnterSends}
-          showPermissionMenu={modelQueue.showPermissionMenu}
-          supportedPermissionModes={modelQueue.supportedPermissionModes}
-          displayedPermissionMode={modelQueue.displayedPermissionMode}
-          switchingPermission={modelQueue.switchingPermission}
-          canSwitchPermission={modelQueue.canSwitchPermission}
-          permissionPickerOpen={modelQueue.permissionPickerOpen}
-          setPermissionPickerOpen={modelQueue.setPermissionPickerOpen}
-          onSelectPermissionMode={modelQueue.handleSelectPermissionMode}
-          modelCatalog={modelQueue.modelCatalog}
-          displayedModelSelection={modelQueue.displayedModelSelection}
-          optimisticModelSelection={modelQueue.optimisticModelSelection}
-          fallbackModelDisplay={modelQueue.fallbackModelDisplay}
-          committedModelDisplay={modelQueue.committedModelDisplay}
           modelSwitchIntent={modelSwitchIntent}
-          loadingModelCatalog={modelQueue.loadingModelCatalog}
-          switchingModel={modelQueue.switchingModel}
-          canSwitchModel={modelQueue.canSwitchModel}
-          isReviewThread={modelQueue.isReviewThread}
-          isSshCodexThread={modelQueue.isSshCodexThread}
-          currentModelSource={modelQueue.currentModelSource}
-          modelPickerOpen={modelQueue.modelPickerOpen}
-          setModelPickerOpen={modelQueue.setModelPickerOpen}
-          onSelectModel={modelQueue.handleSelectModel}
           liveGeneration={liveGeneration}
           recoveryProgress={recoveryProgress}
           actionButton={actionButton}
@@ -1313,29 +1219,26 @@ export function ThreadView({
           sendTooltip={sendTooltip}
           onSubmit={handleSubmit}
           onAbort={handleAbort}
+          draftBridge={draftBridge}
+          queueEditor={queueEditor}
+          modelQueue={modelQueue}
         />
       </div>
 
       {queueEditor.openQueueMenu && (
         <ThreadQueueItemMenu
           openQueueMenu={queueEditor.openQueueMenu}
-          setOpenQueueMenu={queueEditor.setOpenQueueMenu}
-          queueMenuRef={queueEditor.queueMenuRef}
+          queueEditor={queueEditor}
           inputProjection={inputProjection}
           queuePause={queuePause}
           queueMove={queueMove}
           sending={draftBridge.sending}
           withdrawingEditClientId={withdrawingEditClientId}
-          removingClientId={queueEditor.removingClientId}
-          steeringClientId={queueEditor.steeringClientId}
           hasUploadingAttachments={attachments.hasUploading}
           hasFailedAttachments={attachments.hasFailed}
           canWithdrawQueuedInput={Boolean(onWithdrawQueuedInput)}
           canSteerQueuedInput={Boolean(onSteerQueuedInput)}
           canRemoveQueuedInput={Boolean(onRemoveQueuedInput)}
-          onEditQueuedItem={queueEditor.handleEditQueuedItem}
-          onSteerQueuedItem={queueEditor.handleSteerQueuedItem}
-          onRemoveQueuedItem={queueEditor.handleRemoveQueuedItem}
         />
       )}
 
@@ -1349,40 +1252,39 @@ export function ThreadView({
         onCopied={helpers.handleSelectionCopied}
       />
       <ImageLightbox target={lightboxImage} onClose={() => setLightboxImage(null)} />
-      {filePreview && (
-        <NaraHashLinkProvider
-          onNavigateHash={(hash) => {
-            setFilePreview(null);
-            deepLink.handleThreadHashNavigate(hash);
-          }}
-          resolveHashHref={deepLink.resolveThreadHashHref}
-        >
-          {deepLink.navigateInternal ? (
-            <NaraLinkNavigationProvider
-              onNavigate={(target) => {
-                setFilePreview(null);
-                deepLink.navigateInternal!(target);
-              }}
-            >
-              <FilePreviewModal
-                key={filePreview.fetchUrl}
-                agentRunning={inTurn}
-                target={filePreview}
-                mediaContext={filePreviewMediaContext}
-                onClose={() => setFilePreview(null)}
-              />
-            </NaraLinkNavigationProvider>
-          ) : (
-            <FilePreviewModal
-              key={filePreview.fetchUrl}
-              agentRunning={inTurn}
-              target={filePreview}
-              mediaContext={filePreviewMediaContext}
-              onClose={() => setFilePreview(null)}
-            />
-          )}
-        </NaraHashLinkProvider>
-      )}
+      {filePreview && (() => {
+        const modal = (
+          <FilePreviewModal
+            key={filePreview.fetchUrl}
+            agentRunning={inTurn}
+            target={filePreview}
+            mediaContext={filePreviewMediaContext}
+            onClose={() => setFilePreview(null)}
+          />
+        );
+        return (
+          <NaraHashLinkProvider
+            onNavigateHash={(hash) => {
+              setFilePreview(null);
+              deepLink.handleThreadHashNavigate(hash);
+            }}
+            resolveHashHref={deepLink.resolveThreadHashHref}
+          >
+            {deepLink.navigateInternal ? (
+              <NaraLinkNavigationProvider
+                onNavigate={(target) => {
+                  setFilePreview(null);
+                  deepLink.navigateInternal!(target);
+                }}
+              >
+                {modal}
+              </NaraLinkNavigationProvider>
+            ) : (
+              modal
+            )}
+          </NaraHashLinkProvider>
+        );
+      })()}
     </NaraHashLinkProvider>
   );
 }

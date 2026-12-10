@@ -4,9 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
-  type Dispatch,
   type MutableRefObject,
-  type SetStateAction,
 } from 'react';
 import {
   ANNOUNCEMENTS_SEEN_KEY,
@@ -17,24 +15,21 @@ import {
 } from '../announcements';
 import type { SupportedLocale } from '../i18n';
 import { pickDefaultBuddy } from '../net/buddies';
-import type { PendingThreadCreation } from '../pendingThreadCreation';
-import { supportsStandaloneWindowShortcuts, type PwaEnvironment, type ThemeMode } from '../pwa';
-import { isOverlayRoute, type NaraRoute } from '../router';
+import { supportsStandaloneWindowShortcuts, type PwaEnvironment } from '../pwa';
+import { isOverlayRoute } from '../router';
 import {
   formatShortcutForDisplay,
   isEditableEventTarget,
   matchGlobalShortcutAction,
   matchesShortcut,
-  type ShortcutBindings,
 } from '../shortcuts';
 import type { ThreadSessionStore } from '../threadSessionStore';
 import {
   THREAD_CHAT_TAB_ID,
   getThreadTabsState,
   resolveActiveThreadTabId,
-  type ThreadTabsMap,
 } from '../threadTabs';
-import type { AuthState, BuddyProfile, UnifiedThread } from '../types';
+import type { BuddyProfile, UnifiedThread } from '../types';
 import {
   createVersionUpdateController,
   getCurrentBuildVersion,
@@ -43,6 +38,11 @@ import {
   type VersionUpdateController,
   type VersionUpdateState,
 } from '../versionUpdate';
+import type { AppSharedState } from './types';
+import type { useActiveThreadSession } from './useActiveThreadSession';
+import type { useAppPreferences } from './useAppPreferences';
+import type { useAppRouting, useRouteThreadReconciliation } from './useAppRouting';
+import type { usePendingCreationsState } from './usePendingThreadCreations';
 
 function hasUnsentFormOrModal(): boolean {
   if (typeof document === 'undefined') return false;
@@ -74,80 +74,62 @@ function hasUnsentFormOrModal(): boolean {
 }
 
 export interface UseAppLifecycleParams {
+  shared: AppSharedState;
+  store: ThreadSessionStore;
+  prefs: ReturnType<typeof useAppPreferences>;
+  routing: ReturnType<typeof useAppRouting>;
+  routeActions: ReturnType<typeof useRouteThreadReconciliation>;
+  session: ReturnType<typeof useActiveThreadSession>;
+  pendingState: ReturnType<typeof usePendingCreationsState>;
   authenticated: boolean;
-  authRef: MutableRefObject<AuthState | null>;
   locale: SupportedLocale;
   isMac: boolean;
-  isMobile: boolean;
   pwaEnv: PwaEnvironment;
-  store: ThreadSessionStore;
-  olderPagesLoadedRef: MutableRefObject<boolean>;
   syncStatusKnownRef: MutableRefObject<boolean>;
-  isRecordingShortcutRef: MutableRefObject<boolean>;
-  newThreadOpenRef: MutableRefObject<boolean>;
-  pendingCreationsRef: MutableRefObject<Record<string, PendingThreadCreation>>;
-  buddiesRef: MutableRefObject<BuddyProfile[]>;
-  threadsRef: MutableRefObject<UnifiedThread[]>;
-  routeRef: MutableRefObject<NaraRoute>;
-  statusModeRef: MutableRefObject<'active' | 'archived'>;
-  threadTabsRef: MutableRefObject<ThreadTabsMap>;
-  themeRef: MutableRefObject<ThemeMode>;
-  shortcutBindings: ShortcutBindings;
-  setSidebarOpen: (next: boolean | ((prev: boolean) => boolean)) => void;
-  setMobileDrawerOpen: Dispatch<SetStateAction<boolean>>;
-  setAccountOpen: Dispatch<SetStateAction<boolean>>;
-  setSearchOpen: Dispatch<SetStateAction<boolean>>;
-  setNewThreadOpen: Dispatch<SetStateAction<boolean>>;
-  setNewThreadExecutorId: Dispatch<SetStateAction<string | null>>;
-  setNewThreadWorkingDir: Dispatch<SetStateAction<string | null>>;
   activeBuddy: BuddyProfile | null;
   activeBuddyId: string | null;
   buddies: BuddyProfile[];
   threadById: Map<string, UnifiedThread>;
-  selectBuddy: (buddy: BuddyProfile) => void;
-  navigate: (route: NaraRoute) => void;
-  closeOverlayPanel: () => void;
-  handleCloseFeatureTab: (tabId: string) => void;
-  handleThemeChange: (next: ThemeMode) => void;
 }
 
 export function useAppLifecycle({
+  shared,
+  store,
+  prefs,
+  routing,
+  routeActions,
+  session,
+  pendingState,
   authenticated,
-  authRef,
   locale,
   isMac,
-  isMobile,
   pwaEnv,
-  store,
-  olderPagesLoadedRef,
   syncStatusKnownRef,
-  isRecordingShortcutRef,
-  newThreadOpenRef,
-  pendingCreationsRef,
-  buddiesRef,
-  threadsRef,
-  routeRef,
-  statusModeRef,
-  threadTabsRef,
-  themeRef,
-  shortcutBindings,
-  setSidebarOpen,
-  setMobileDrawerOpen,
-  setAccountOpen,
-  setSearchOpen,
-  setNewThreadOpen,
-  setNewThreadExecutorId,
-  setNewThreadWorkingDir,
   activeBuddy,
   activeBuddyId,
   buddies,
   threadById,
-  selectBuddy,
-  navigate,
-  closeOverlayPanel,
-  handleCloseFeatureTab,
-  handleThemeChange,
 }: UseAppLifecycleParams) {
+  const { authRef, buddiesRef, threadsRef, statusModeRef, setAccountOpen, setSearchOpen } = shared;
+  const {
+    isMobile,
+    isRecordingShortcutRef,
+    themeRef,
+    shortcutBindings,
+    setSidebarOpen,
+    setMobileDrawerOpen,
+    handleThemeChange,
+  } = prefs;
+  const { routeRef, threadTabsRef, navigate, closeOverlayPanel } = routing;
+  const { handleCloseFeatureTab } = routeActions;
+  const { olderPagesLoadedRef, selectBuddy } = session;
+  const {
+    newThreadOpenRef,
+    pendingCreationsRef,
+    setNewThreadOpen,
+    setNewThreadExecutorId,
+    setNewThreadWorkingDir,
+  } = pendingState;
   const [versionUpdate, setVersionUpdate] = useState<VersionUpdateState>(() => ({
     currentVersion: getCurrentBuildVersion(),
     latestVersion: null,

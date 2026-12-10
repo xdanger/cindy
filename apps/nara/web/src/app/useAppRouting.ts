@@ -45,7 +45,9 @@ import {
 } from '../threadTabs';
 import type { BuddyProfile, RunnerDevice, UnifiedThread } from '../types';
 import { buildBuddyCanonicalStub, synthesizeDeepLinkThread } from './lazyViews';
-import type { NavSection } from './types';
+import type { AppSharedState, NavSection } from './types';
+import type { useActiveThreadSession } from './useActiveThreadSession';
+import type { useAppPreferences } from './useAppPreferences';
 
 export interface UseAppRoutingParams {
   authScopeKey: string;
@@ -335,11 +337,11 @@ export function useAppRouting({
 }
 
 export interface UseRouteThreadReconciliationParams {
+  shared: AppSharedState;
+  routing: ReturnType<typeof useAppRouting>;
+  prefs: ReturnType<typeof useAppPreferences>;
+  session: ReturnType<typeof useActiveThreadSession>;
   authenticated: boolean;
-  authScopeKeyRef: MutableRefObject<string>;
-  route: NaraRoute;
-  routeRef: MutableRefObject<NaraRoute>;
-  backgroundRouteRef: MutableRefObject<WorkspaceRoute>;
   effectiveBackgroundRoute: WorkspaceRoute;
   buddies: BuddyProfile[];
   threads: UnifiedThread[];
@@ -347,62 +349,19 @@ export interface UseRouteThreadReconciliationParams {
   onlineRunnerSignature: string;
   threadById: Map<string, UnifiedThread>;
   activeBuddyId: string | null;
-  setActiveBuddyId: Dispatch<SetStateAction<string | null>>;
   statusMode: 'active' | 'archived';
-  statusModeRef: MutableRefObject<'active' | 'archived'>;
-  setStatusMode: Dispatch<SetStateAction<'active' | 'archived'>>;
-  isMobile: boolean;
-  setMobileDrawerOpen: Dispatch<SetStateAction<boolean>>;
   lastThreadsSyncAt: number | null;
-  threadTabsRef: MutableRefObject<ThreadTabsMap>;
-  updateThreadTabs: (
-    threadId: string,
-    updater: (prev: ThreadTabsMap) => ThreadTabsMap,
-  ) => ThreadTabsMap;
-  navigate: (
-    requested: NaraRoute,
-    replace?: boolean,
-    opts?: { preserveHash?: boolean; hash?: string; exactLine?: boolean },
-  ) => void;
-  syncActiveThreadTabInUrl: (threadId: string, nextTabId: string, replace?: boolean) => void;
   getActiveThreadId: () => string | null;
   setActiveThreadIdDirect: (threadId: string | null) => void;
-  clearActiveThreadView: () => void;
   setLoadingMessages: (loading: boolean) => void;
-  getSessionModelPatchRev: (threadId: string) => number;
-  applySessionModelFieldsToThread: (
-    targetThreadId: string,
-    rawPatch: Record<string, unknown> | null | undefined,
-    opts?: { authoritative?: boolean; readStartedAtRev?: number; freshRead?: true },
-  ) => void;
-  subscribedThreadIdRef: MutableRefObject<string | null>;
-  pendingSubscribeThreadIdRef: MutableRefObject<string | null>;
-  deepLinkThreadRef: MutableRefObject<UnifiedThread | null>;
-  setDeepLinkThread: Dispatch<SetStateAction<UnifiedThread | null>>;
-  setDeepLinkUnavailableId: Dispatch<SetStateAction<string | null>>;
-  deepLinkInFlightRef: MutableRefObject<Set<string>>;
-  deepLinkCacheCheckedRef: MutableRefObject<Set<string>>;
-  deepLinkFailedKeyRef: MutableRefObject<Map<string, string>>;
-  openThread: (
-    thread: UnifiedThread,
-    targetNav?: 'buddy' | 'threads',
-    opts?: {
-      syncUrl?: boolean;
-      replaceHistory?: boolean;
-      hash?: string;
-      buddyId?: string;
-      prefetchedData?: Awaited<ReturnType<typeof api.getThreadMessages>>;
-      prefetchedModelPatchRev?: number;
-    },
-  ) => Promise<void>;
 }
 
 export function useRouteThreadReconciliation({
+  shared,
+  routing,
+  prefs,
+  session,
   authenticated,
-  authScopeKeyRef,
-  route,
-  routeRef,
-  backgroundRouteRef,
   effectiveBackgroundRoute,
   buddies,
   threads,
@@ -410,33 +369,42 @@ export function useRouteThreadReconciliation({
   onlineRunnerSignature,
   threadById,
   activeBuddyId,
-  setActiveBuddyId,
   statusMode,
-  statusModeRef,
-  setStatusMode,
-  isMobile,
-  setMobileDrawerOpen,
   lastThreadsSyncAt,
-  threadTabsRef,
-  updateThreadTabs,
-  navigate,
-  syncActiveThreadTabInUrl,
   getActiveThreadId,
   setActiveThreadIdDirect,
-  clearActiveThreadView,
   setLoadingMessages,
-  getSessionModelPatchRev,
-  applySessionModelFieldsToThread,
-  subscribedThreadIdRef,
-  pendingSubscribeThreadIdRef,
-  deepLinkThreadRef,
-  setDeepLinkThread,
-  setDeepLinkUnavailableId,
-  deepLinkInFlightRef,
-  deepLinkCacheCheckedRef,
-  deepLinkFailedKeyRef,
-  openThread,
 }: UseRouteThreadReconciliationParams) {
+  const {
+    authScopeKeyRef,
+    setActiveBuddyId,
+    statusModeRef,
+    setStatusMode,
+    deepLinkThreadRef,
+    setDeepLinkThread,
+    setDeepLinkUnavailableId,
+    deepLinkInFlightRef,
+    deepLinkCacheCheckedRef,
+    deepLinkFailedKeyRef,
+  } = shared;
+  const {
+    route,
+    routeRef,
+    backgroundRouteRef,
+    threadTabsRef,
+    updateThreadTabs,
+    navigate,
+    syncActiveThreadTabInUrl,
+  } = routing;
+  const { isMobile, setMobileDrawerOpen } = prefs;
+  const {
+    clearActiveThreadView,
+    getSessionModelPatchRev,
+    applySessionModelFieldsToThread,
+    subscribedThreadIdRef,
+    pendingSubscribeThreadIdRef,
+    openThread,
+  } = session;
   useEffect(() => {
     if (!authenticated) return;
     if (route.kind === 'threads' && route.threadId) {

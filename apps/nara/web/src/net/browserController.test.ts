@@ -1,3 +1,4 @@
+import { guardPlaintextMediaSocket } from './controller/mediaGuard';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
@@ -238,7 +239,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('preserves Device-Link custom name when Agent-Net directory still reports default hostname', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
       presenceById: Map<string, { snap: PresenceSnapshot; epoch: number }>;
@@ -290,7 +291,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('dual-writes renameDevice to Agent-Net and Device-Link when enrolled in Agent-Net, and updates cached presence', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
       presenceById: Map<string, { snap: PresenceSnapshot; epoch: number }>;
@@ -333,7 +334,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('deletes from Device Link first, then the verified Agent-Net member, like desktop', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as DeleteInternals;
+    const internal = controller.state as unknown as DeleteInternals;
     const calls: string[] = [];
     internal.agentNetApi = {
       directory: vi.fn(async () => [{ certificate: { deviceId: 'old-mac' } }]),
@@ -361,7 +362,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('refuses before either delete when Agent-Net reports the device online', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as DeleteInternals;
+    const internal = controller.state as unknown as DeleteInternals;
     internal.agentNetApi = {
       directory: vi.fn(async () => [{ certificate: { deviceId: 'back-online' }, online: true }]),
       request: vi.fn(),
@@ -374,7 +375,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('stops before any delete when Agent-Net cannot be checked, and finishes a delete that already landed', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as DeleteInternals & { agentNetRefused: boolean };
+    const internal = controller.state as unknown as DeleteInternals & { agentNetRefused: boolean };
     internal.agentNetApi = null;
     internal.agentNetRefused = true;
     internal.officialFetch = vi.fn();
@@ -393,7 +394,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('removes an Agent-Net-only device when Device Link has no row for it', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as DeleteInternals;
+    const internal = controller.state as unknown as DeleteInternals;
     internal.agentNetApi = {
       directory: vi.fn(async () => [{ certificate: { deviceId: 'v2-only' } }]),
       request: vi.fn(async () => ({ deviceId: 'v2-only', deleted: true })),
@@ -408,7 +409,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('never revokes the Agent-Net member when Device Link refuses, and reports a half-finished delete', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as DeleteInternals;
+    const internal = controller.state as unknown as DeleteInternals;
     internal.agentNetApi = {
       directory: vi.fn(async () => [{ certificate: { deviceId: 'siena' } }]),
       request: vi.fn(async () => ({ deviceId: 'siena', deleted: true })),
@@ -439,7 +440,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('keeps a directory read started before a delete from bringing the device back', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as DeleteInternals;
+    const internal = controller.state as unknown as DeleteInternals;
     let releaseList!: (value: unknown) => void;
     let releaseDirectory!: (value: unknown) => void;
     let deleting = false;
@@ -486,7 +487,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('skips Agent-Net PATCH for Device Link-only devices absent from directory, and supports V2-only 404 on Device Link', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
     };
@@ -522,7 +523,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('surfaces RENAME_PARTIAL with appliedName when Agent-Net saves but Device Link fails', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
       presenceById: Map<string, { snap: PresenceSnapshot; epoch: number }>;
@@ -557,7 +558,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('rejects renameDevice with AGENT_NET_UNAVAILABLE instead of writing Device-Link-only when Agent-Net is unavailable', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: unknown;
       agentNetRefused: boolean;
@@ -574,7 +575,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('marks Agent-Net and Device-Link-only transport failures as RENAME_UNCERTAIN', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
     };
@@ -606,7 +607,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('preserves a confirmed partial Agent-Net hostname rename against stale Device-Link custom alias until reconciled', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
     };
@@ -657,7 +658,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('does not let an in-flight pre-rename listDevices clear partialV2Renames protection', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
     };
@@ -744,7 +745,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('normalizes ISO string lastSeenAt values from the Device-Link REST directory to epoch ms', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: unknown;
     };
@@ -771,7 +772,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('keeps the newest lastSeenAt across Device-Link and Agent-Net and preserves Agent-Net busy flag', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
     };
@@ -852,7 +853,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('aborts renameDevice with SESSION_CHANGED if account switches mid-flight before Device Link write', async () => {
     const { controller, setUserId } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
     };
@@ -874,7 +875,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('rejects empty, oversized, or control-character device names before issuing requests', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> };
     };
@@ -906,7 +907,7 @@ describe('BrowserNaraController device naming & rename', () => {
           resolveInvoke = () => resolve(undefined);
         }),
     );
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       client: { needsLinkRecovery: () => boolean };
       linkedDevices: Map<string, { accepted: unknown; topics: Set<string> }>;
     };
@@ -930,7 +931,7 @@ describe('BrowserNaraController device naming & rename', () => {
   // Tier: unit
   it('refuses legacy OSS fallback on Agent-Net peers and accepts inline E2EE thumbnails in fetchRemoteMedia', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       agentNetSocket: { knowsPeer: (id: string) => boolean };
       officialFetch: ReturnType<typeof vi.fn>;
     };
@@ -983,7 +984,7 @@ describe('BrowserNaraController device naming & rename', () => {
   // Tier: unit
   it('fails closed on attachment uploads for directory-discovered Agent-Net peers when socket is unavailable', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { rootPublicKey: string; directory: ReturnType<typeof vi.fn> };
       agentNetIdentity: { transportKey: string };
@@ -1024,7 +1025,7 @@ describe('BrowserNaraController device naming & rename', () => {
   // Tier: unit
   it('shares directory discovery across concurrent and batch uploads to a legacy peer', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { rootPublicKey: string; directory: ReturnType<typeof vi.fn> };
       agentNetIdentity: { transportKey: string };
@@ -1094,7 +1095,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('aborts in-flight proxied legacy upload cleanly, cleans up late-completed keys, and skips failure diagnostics on cancel', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: null;
       agentNetIdentity: null;
@@ -1162,7 +1163,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('refreshes tokens on 401, retries via accelerate route on transient proxy errors, and records redacted diagnostics on failure', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       auth: { getAccessToken: ReturnType<typeof vi.fn>; refreshAccessToken: ReturnType<typeof vi.fn> };
       agentNetApi: null;
       agentNetIdentity: null;
@@ -1266,7 +1267,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
   it('uses direct presigned PUT above 95 MiB, never replays lost proxy responses, honors Retry-After, and guards cross-session diagnostics', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       auth: {
         getAccessToken: ReturnType<typeof vi.fn>;
         refreshAccessToken: ReturnType<typeof vi.fn>;
@@ -1530,7 +1531,7 @@ describe('BrowserNaraController device naming & rename', () => {
   // Tier: unit
   it('allows legacy media fallback only for peers with authenticated disabled Agent-Net mode', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean };
       authenticatedPeerAgentNetMode: Map<string, boolean>;
@@ -1577,7 +1578,7 @@ describe('BrowserNaraController device naming & rename', () => {
   // Tier: unit
   it('fetches full remote media via prepareOnly inline and FILE_PEER_CHANNEL stream-read on Agent-Net peers', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean };
       routedClient: {
@@ -1746,7 +1747,7 @@ describe('BrowserNaraController device naming & rename', () => {
   // Tier: unit
   it('uses prepareOnly + filePeer preview for thumbnail fetches without triggering plaintext OSS uploads', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean } | null;
       sessionLinks: { ownsOutbound: (id: string) => boolean; available: (id: string) => boolean } | null;
@@ -1976,7 +1977,7 @@ describe('BrowserNaraController device naming & rename', () => {
   // Tier: unit
   it('cancels thumbnail filePeer transfers when the last viewer leaves and refuses upload fallback on filePeer errors', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean } | null;
       sessionLinks: { ownsOutbound: (id: string) => boolean; available: (id: string) => boolean } | null;
@@ -2157,7 +2158,7 @@ describe('BrowserNaraController device naming & rename', () => {
     const { controller } = makeControllerHarness();
     const legacyConn = { id: 'legacy-conn' };
     const primaryConn = { id: 'primary-conn' };
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { request: ReturnType<typeof vi.fn> } | null;
       agentNetIdentity: { deviceId: string; transportKey: string } | null;
@@ -2362,7 +2363,7 @@ describe('BrowserNaraController device naming & rename', () => {
     const legacyConn = { id: 'legacy-conn' };
     const primaryConn = { id: 'primary-conn' };
     let sessionAlive = true;
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { request: ReturnType<typeof vi.fn> } | null;
       agentNetIdentity: { deviceId: string; transportKey: string } | null;
@@ -2617,7 +2618,7 @@ describe('BrowserNaraController device naming & rename', () => {
     const primaryConn = { id: 'primary-conn' };
     let legacyLinkReady = false;
     let routeOnLegacy = false;
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean } | null;
       sessionLinks: { ownsOutbound: (id: string) => boolean; available: (id: string) => boolean } | null;
@@ -2766,7 +2767,7 @@ describe('BrowserNaraController device naming & rename', () => {
       // 5. Transient Agent-Net init failure putting primary on legacy relay (primaryEncrypted=false,
       //    agentNetSocket=null, legacyConnection=null) still blocks directory-known peers before dispatch
       const { controller: fallbackCtrl } = makeControllerHarness();
-      const fbInternal = fallbackCtrl as unknown as {
+      const fbInternal = fallbackCtrl.state as unknown as {
         primaryEncrypted: boolean;
         agentNetSocket: null;
         knownAgentNetPeerIds: Set<string>;
@@ -2833,7 +2834,7 @@ describe('BrowserNaraController device naming & rename', () => {
 
       // 6. Oversized original (>128 MiB) on an Agent-Net peer lacking streamTransport rejects BEFORE upload fallback
       const { controller: hugeCtrl } = makeControllerHarness();
-      const hugeInternal = hugeCtrl as unknown as {
+      const hugeInternal = hugeCtrl.state as unknown as {
         primaryEncrypted: boolean;
         agentNetApi: { request: ReturnType<typeof vi.fn> };
         agentNetIdentity: { deviceId: string; transportKey: string };
@@ -2886,7 +2887,7 @@ describe('BrowserNaraController device naming & rename', () => {
       // returning viewer in the settlement microtask window from joining the deleting ossKey.
       remoteMediaCache.clear();
       const { controller: raceCtrl } = makeControllerHarness();
-      const raceInternal = raceCtrl as unknown as {
+      const raceInternal = raceCtrl.state as unknown as {
         primaryEncrypted: boolean;
         agentNetApi: { request: ReturnType<typeof vi.fn> };
         agentNetIdentity: { deviceId: string; transportKey: string };
@@ -2972,7 +2973,7 @@ describe('BrowserNaraController device naming & rename', () => {
       // `routedClient.connectionFor(deviceId)` later switches to the encrypted primary.
       remoteMediaCache.clear();
       const { controller: preWriteCtrl } = makeControllerHarness();
-      const preWriteInternal = preWriteCtrl as unknown as {
+      const preWriteInternal = preWriteCtrl.state as unknown as {
         primaryEncrypted: boolean;
         agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean };
         routedClient: {
@@ -3040,7 +3041,7 @@ describe('BrowserNaraController device naming & rename', () => {
       // abort listener so `ensureLink()`'s continuation sees `waiters === 0` before dispatching.
       remoteMediaCache.clear();
       const { controller: syncAbortCtrl } = makeControllerHarness();
-      const syncAbortInternal = syncAbortCtrl as unknown as {
+      const syncAbortInternal = syncAbortCtrl.state as unknown as {
         primaryEncrypted: boolean;
         agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean };
         routedClient: {
@@ -3074,6 +3075,7 @@ describe('BrowserNaraController device naming & rename', () => {
       syncAbortAc.abort(new DOMException('Left immediately', 'AbortError'));
       await expect(syncAbortPromise).rejects.toMatchObject({ name: 'AbortError' });
       await new Promise((r) => setTimeout(r, 0));
+      expect(syncAbortInternal.ensureLink).toHaveBeenCalledTimes(1);
       expect(syncClientInvoke).not.toHaveBeenCalled();
     } finally {
       URL.createObjectURL = origCreateObjectURL;
@@ -3092,7 +3094,7 @@ describe('BrowserNaraController device naming & rename', () => {
   // Tier: unit
   it('enforces session-only streaming, late open cleanup, queue serialization, bounded preflight, 404 retry, and >128MiB OSS downloads', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetSocket: { knowsPeer: (id: string) => boolean; supports: (id: string) => boolean } | null;
       routedClient: {
@@ -3441,7 +3443,7 @@ describe('BrowserNaraController device naming & rename', () => {
         return { deleted: true } as never;
       },
     };
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       primaryEncrypted: boolean;
       agentNetApi: EncryptedMediaApiPort | null;
       agentNetIdentity: typeof browserIdentity | null;
@@ -3814,7 +3816,7 @@ describe('BrowserNaraController device naming & rename', () => {
     try {
       vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
       const { controller } = makeControllerHarness();
-      const internal = controller as unknown as {
+      const internal = controller.state as unknown as {
         officialFetch: ReturnType<typeof vi.fn>;
         agentNetSocket: null;
       };
@@ -3895,7 +3897,7 @@ describe('BrowserNaraController device naming & rename', () => {
       request: vi.fn(async () => ({})),
     };
 
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: unknown;
       agentNetIdentity: unknown;
@@ -3997,7 +3999,7 @@ describe('BrowserNaraController device naming & rename', () => {
       request: vi.fn(async () => ({ deleted: true })),
     };
 
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       agentNetApi: unknown;
       agentNetIdentity: unknown;
       mediaRetryDelayMs: number;
@@ -4045,7 +4047,7 @@ describe('BrowserNaraController device naming & rename', () => {
   // Tier: unit
   it('skips directory retry when all waiting uploads have canceled', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       agentNetApi: { rootPublicKey: string; directory: ReturnType<typeof vi.fn> };
       agentNetIdentity: { transportKey: string };
       mediaRetryDelayMs: number;
@@ -4086,7 +4088,7 @@ describe('BrowserNaraController device naming & rename', () => {
   // Tier: unit
   it('rejects uploads with SESSION_CHANGED if stopped during startup and renews near-expiry Agent-Net certificates', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       startInFlight: Promise<void> | null;
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { certificate: { expiresAt: number } } | null;
@@ -4132,7 +4134,7 @@ describe('BrowserNaraController device naming & rename', () => {
   // Tier: unit
   it('preserves mid-flight device renames in listDevices results and emitted devices snapshots', async () => {
     const { controller } = makeControllerHarness();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       status: string;
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: {
@@ -4710,7 +4712,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       openOptions = options;
       return fakeAnSocket as unknown as AgentNetSocket;
     });
-    (controller as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
+    (controller.state as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
       api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
       identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
     }));
@@ -5007,7 +5009,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         restartConnection: vi.fn(),
         connectNow: vi.fn(),
       };
-      const internal = controller as unknown as {
+      const internal = controller.state as unknown as {
         primaryEncrypted: boolean;
         agentNetRefused: boolean;
         agentNetSocket: typeof fakeAnSocket | null;
@@ -5398,7 +5400,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
 
       // 2. PEER_RESET error on invoke invalidates cached link so next invoke immediately re-opens
       // and rehydrates active topics with zero dropped frames
-      const internal = controller as unknown as {
+      const internal = controller.state as unknown as {
         client: { invoke: (...args: unknown[]) => Promise<unknown> };
       };
       env.resetHostPeer('siena');
@@ -5452,7 +5454,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     });
     const controller = makeLiveController();
     const { fakeAnSocket, openBindingsSpy } = installFakeAgentNetPrimary(env, controller);
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       client: {
         needsLinkRecovery: (id: string) => boolean;
         invoke: (...args: unknown[]) => Promise<unknown>;
@@ -5813,7 +5815,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await env2.flushMicrotasks();
       expect(controller2.getStatusSnapshot().primaryEncrypted).toBe(true);
       const transport = await createTransport();
-      const routed = (controller2 as unknown as {
+      const routed = (controller2.state as unknown as {
         routedClient: {
           connectionFor: (id: string) => unknown;
           legacyConnection: () => {
@@ -5961,7 +5963,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       env2.resetHostPeer('legacy-pinned');
       env2.setHoldSocketOpens(true);
       legacy.restartConnection('foreground-resume');
-      (controller2 as unknown as { invalidateAllPeerLinks: (opts: { preserveTopics: boolean }) => void }).invalidateAllPeerLinks({
+      (controller2.state as unknown as { invalidateAllPeerLinks: (opts: { preserveTopics: boolean }) => void }).invalidateAllPeerLinks({
         preserveTopics: false,
       });
       expect(legacy.getStatus()).not.toBe('online');
@@ -7429,7 +7431,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await vi.advanceTimersByTimeAsync(2_000);
       const clientStatusSpy = vi
         .spyOn(
-          (controller as unknown as { client: { getStatus: () => string } }).client,
+          (controller.state as unknown as { client: { getStatus: () => string } }).client,
           'getStatus',
         )
         .mockReturnValue('connecting');
@@ -7471,7 +7473,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       vi.setSystemTime(new Date('2026-12-06T11:14:49.000Z'));
       await controller.start();
       await env.flushMicrotasks();
-      const routed = (controller as unknown as {
+      const routed = (controller.state as unknown as {
         routedClient: {
           legacyConnection: () => {
             getStatus: () => string;
@@ -7508,7 +7510,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       env.setHoldSocketOpens(true);
       legacy.restartConnection('foreground-resume');
       (
-        controller as unknown as { invalidateAllPeerLinks: (opts: { preserveTopics: boolean }) => void }
+        controller.state as unknown as { invalidateAllPeerLinks: (opts: { preserveTopics: boolean }) => void }
       ).invalidateAllPeerLinks({ preserveTopics: false });
       expect(legacy.getStatus()).toBe('connecting');
 
@@ -7576,7 +7578,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await vi.advanceTimersByTimeAsync(1_000);
       expect(revokedDuringReconnectErr).toBeUndefined();
       (
-        controller as unknown as {
+        controller.state as unknown as {
           invalidatePeerLink: (id: string, opts?: { preserveTopics?: boolean; closeReason?: string }) => boolean;
         }
       ).invalidatePeerLink('legacy-uuid-runner', { preserveTopics: false, closeReason: 'revoked' });
@@ -7605,7 +7607,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       await vi.advanceTimersByTimeAsync(1_000);
       expect(revokedDuringDialErr).toBeUndefined();
       (
-        controller as unknown as {
+        controller.state as unknown as {
           invalidatePeerLink: (id: string, opts?: { preserveTopics?: boolean; closeReason?: string }) => boolean;
         }
       ).invalidatePeerLink('legacy-uuid-runner', { preserveTopics: false, closeReason: 'revoked' });
@@ -7653,7 +7655,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
   // Tier: unit
   it('marks allDirectoriesConfirmed false when Agent-Net directory fails while Device-Link succeeds', async () => {
     const controller = makeLiveController();
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> } | null;
     };
@@ -7721,8 +7723,8 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         }),
     );
     const staleDirPromise = controller.listDevices();
-    (controller as unknown as { statusOnlineEpoch: number; lastDirectorySnapshot: unknown }).statusOnlineEpoch += 1;
-    (controller as unknown as { lastDirectorySnapshot: unknown }).lastDirectorySnapshot = null;
+    (controller.state as unknown as { statusOnlineEpoch: number; lastDirectorySnapshot: unknown }).statusOnlineEpoch += 1;
+    (controller.state as unknown as { lastDirectorySnapshot: unknown }).lastDirectorySnapshot = null;
     resolveStaleDir({
       devices: [{ deviceId: 'dl-1', name: 'Stale', online: true, remoteControlEnabled: true }],
     });
@@ -7734,7 +7736,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
     const controller = makeLiveController();
     const events: Array<{ type: string; data: unknown }> = [];
     controller.onEvent((ev) => events.push(ev));
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       status: string;
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: unknown;
@@ -7788,7 +7790,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       supports: vi.fn(() => true),
       knowsPeer: vi.fn(() => true),
     };
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       status: string;
       primaryEncrypted: boolean;
       suspendWakeEpoch: number;
@@ -7921,7 +7923,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       { deviceId: 'an-fallback', path: 'relay', rttMs: 65, open: true, sentAgoMs: 10, receivedAgoMs: 5 },
       { deviceId: 'an-disabled-fallback', path: 'relay', rttMs: 61, open: true, sentAgoMs: 10, receivedAgoMs: 5 },
     ];
-    const internal = controller as unknown as {
+    const internal = controller.state as unknown as {
       officialFetch: ReturnType<typeof vi.fn>;
       agentNetApi: { directory: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn> } | null;
       agentNetSocket: {
@@ -8454,7 +8456,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       const fx = await createFixture();
       try {
         const routedClient = (
-          fx.controller as unknown as {
+          fx.controller.state as unknown as {
             routedClient: {
               legacyConnection: () => unknown;
               connectionFor: (peer: string) => unknown;
@@ -8830,7 +8832,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         ).toBeGreaterThanOrEqual(1);
 
         const routedClient = (
-          fx5.controller as unknown as {
+          fx5.controller.state as unknown as {
             routedClient: {
               pending: Map<string, { expectKind?: string }>;
             };
@@ -8908,7 +8910,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         await fx7.env.flushMicrotasks();
 
         const routedClient = (
-          fx7.controller as unknown as {
+          fx7.controller.state as unknown as {
             routedClient: {
               legacyConnection: () => {
                 pending: Map<string, { expectKind?: string }>;
@@ -8965,7 +8967,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         await fx8.env.flushMicrotasks();
 
         const routedClient = (
-          fx8.controller as unknown as {
+          fx8.controller.state as unknown as {
             routedClient: {
               connectionFor: (peer: string) => unknown;
               legacyConnection: () => {
@@ -9022,7 +9024,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         await fx9.env.flushMicrotasks();
 
         const routedClient = (
-          fx9.controller as unknown as {
+          fx9.controller.state as unknown as {
             routedClient: {
               pending: Map<string, { expectKind?: string }>;
               connectionFor: (peer: string) => unknown;
@@ -10557,7 +10559,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         enableCoreWasm: true,
       });
       const controller1 = makeLiveController();
-      (controller1 as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
+      (controller1.state as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
         api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
         identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
       }));
@@ -10602,7 +10604,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         await vi.advanceTimersByTimeAsync(30_000);
 
         // Trigger primary reconnect into socket #2 without emitting socket #1's onPathChanged(null).
-        const routed1 = (controller1 as unknown as {
+        const routed1 = (controller1.state as unknown as {
           routedClient: { restartConnection: (reason?: string) => void };
         }).routedClient;
         routed1.restartConnection('foreground-resume');
@@ -10650,7 +10652,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         enableCoreWasm: true,
       });
       const controller2 = makeLiveController();
-      (controller2 as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
+      (controller2.state as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
         api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
         identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
       }));
@@ -10709,7 +10711,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           controller2.invoke<{ channel: string }>('legacy-route-peer', 'local-db:sessions:list', []),
         ).resolves.toMatchObject({ channel: 'local-db:sessions:list' });
 
-        const routed2 = (controller2 as unknown as {
+        const routed2 = (controller2.state as unknown as {
           routedClient: {
             restartConnection: (reason?: string) => void;
             connectAllNow: (reason?: string, opts?: { keepInFlightAttempt?: boolean }) => void;
@@ -10753,7 +10755,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         }
 
         // Known peer identities from the retired socket stay pinned fail-closed across reconnects.
-        const isKnownPeer = (controller2 as unknown as { isKnownAgentNetPeer: (id: string) => boolean });
+        const isKnownPeer = (controller2.state as unknown as { isKnownAgentNetPeer: (id: string) => boolean });
         expect(isKnownPeer.isKnownAgentNetPeer('v2-only-peer')).toBe(true);
         expect(isKnownPeer.isKnownAgentNetPeer('v2-dir-peer')).toBe(true);
         // Stopped compatibility legacy BEFORE opening fallback primary WS, without discarding the
@@ -11015,9 +11017,9 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         'web-self',
       );
       const api3 = { rootPublicKey: rootPub3, certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } };
-      (controller3 as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => {
-        (controller3 as unknown as { agentNetApi: unknown; agentNetIdentity: unknown }).agentNetApi = api3;
-        (controller3 as unknown as { agentNetApi: unknown; agentNetIdentity: unknown }).agentNetIdentity = webSelfId3;
+      (controller3.state as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => {
+        (controller3.state as unknown as { agentNetApi: unknown; agentNetIdentity: unknown }).agentNetApi = api3;
+        (controller3.state as unknown as { agentNetApi: unknown; agentNetIdentity: unknown }).agentNetIdentity = webSelfId3;
         return { api: api3, identity: webSelfId3 };
       });
       const openedFirst3 = createBarrier();
@@ -11071,7 +11073,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         // Record `v2-removed` in initial live directory so its historical cert is cached.
         optsFirst3!.onDirectory?.([{ certificate: removedPeer.cert, online: false } as never]);
 
-        const routed3 = (controller3 as unknown as {
+        const routed3 = (controller3.state as unknown as {
           routedClient: {
             restartConnection: (reason?: string) => void;
             connectAllNow: (reason?: string, opts?: { keepInFlightAttempt?: boolean }) => void;
@@ -11176,7 +11178,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         // reconnect must NOT let that stale `enabled: false` attestation bypass media encryption.
         env3.releaseHeldSocketOpens();
         await env3.flushMicrotasks();
-        const isFallbackAuth = (controller3 as unknown as {
+        const isFallbackAuth = (controller3.state as unknown as {
           isPeerAgentNetFallbackAuthenticated: (id: string) => boolean;
         });
         await expect(controller3.ensureLink('v2-reenabled')).resolves.toMatchObject({
@@ -11230,7 +11232,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         enableCoreWasm: true,
       });
       const controller4 = makeLiveController();
-      (controller4 as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
+      (controller4.state as unknown as { ensureAgentNetMember: unknown }).ensureAgentNetMember = vi.fn(async () => ({
         api: { certificate: { expiresAt: Date.now() + 72 * 60 * 60_000 } },
         identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) },
       }));
@@ -11262,7 +11264,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         await controller4.start();
         await env4.flushMicrotasks();
         expect(controller4.getStatusSnapshot().primaryEncrypted).toBe(true);
-        const routed4 = (controller4 as unknown as {
+        const routed4 = (controller4.state as unknown as {
           routedClient: {
             restartConnection: (reason?: string) => void;
             legacyConnection: () => { stop: () => void; getStatus: () => string } | null;
@@ -11279,7 +11281,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
 
         // Supersede attempt #2 with restart #3 while holding getAccessToken so connEpoch advances
         // BEFORE attempt #3 enters createWebSocket (agentNetOpenAttempt has not bumped yet).
-        const auth4 = (controller4 as unknown as {
+        const auth4 = (controller4.state as unknown as {
           auth: { getAccessToken: ReturnType<typeof vi.fn> };
         }).auth;
         let releaseNewToken!: (token: string) => void;
@@ -11359,7 +11361,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         expect(controller.getStatusSnapshot().status).toBe('online');
         expect(controller.getStatusSnapshot().primaryEncrypted).toBe(true);
 
-        const routed = (controller as unknown as {
+        const routed = (controller.state as unknown as {
           routedClient: {
             legacyConnection: () => {
               getStatus: () => string;
@@ -11657,10 +11659,10 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
 
         // 0. Before compatibility legacy has reached online, `/api/device-link/devices` omitting
         // `web-self` must NOT falsely flag device-removed (avoids cold-start registration races).
-        (controller as unknown as { compatLegacyReachedOnline: boolean }).compatLegacyReachedOnline = false;
+        (controller.state as unknown as { compatLegacyReachedOnline: boolean }).compatLegacyReachedOnline = false;
         await controller.listDevices();
         expect(controller.getStatusSnapshot().issue).toBeNull();
-        (controller as unknown as { compatLegacyReachedOnline: boolean }).compatLegacyReachedOnline = true;
+        (controller.state as unknown as { compatLegacyReachedOnline: boolean }).compatLegacyReachedOnline = true;
 
         // 1. After compatibility legacy has reached online, `/api/device-link/devices` omitting
         // `web-self` surfaces `device-removed` (`missing-from-device-list`) via `issue` event
@@ -11753,7 +11755,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           detail: 'agent-net-rejoin-unavailable',
         });
         expect(
-          (controller as unknown as { agentNetIdentity: unknown }).agentNetIdentity,
+          (controller.state as unknown as { agentNetIdentity: unknown }).agentNetIdentity,
         ).not.toBeNull();
 
         // 3d. Clicking Rejoin again once Agent-Net succeeds restores Agent-Net E2EE and clears issue.
@@ -11768,7 +11770,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
 
         // 4. Out-of-order concurrent `listDevices()`: an older reply containing `web-self` that
         // finishes AFTER a newer reply omitting `web-self` must NOT clear `device-removed`.
-        (controller as unknown as { compatLegacyReachedOnline: boolean }).compatLegacyReachedOnline = true;
+        (controller.state as unknown as { compatLegacyReachedOnline: boolean }).compatLegacyReachedOnline = true;
         let resolveStaleList!: (res: Response) => void;
         pendingDlResponses.push(
           () =>
@@ -11813,7 +11815,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         // local signing identity available for signed `enabled: false` transport proofs.
         await controller.stop();
         localStorage.removeItem(
-          (controller as unknown as { identityStorageKey: (r: string, u: string) => string }).identityStorageKey(
+          (controller.state as unknown as { identityStorageKey: (r: string, u: string) => string }).identityStorageKey(
             'cn',
             'user-a',
           ),
@@ -11829,14 +11831,14 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
           detail: 'agent-net-revoked',
         });
         expect(
-          (controller as unknown as { agentNetIdentity: unknown }).agentNetIdentity,
+          (controller.state as unknown as { agentNetIdentity: unknown }).agentNetIdentity,
         ).not.toBeNull();
 
         // 7. Key mismatch (`403 DEVICE_REENROLLMENT_REQUIRES_APPROVAL` with `reportRevocation: true`)
         // falls back to Device Link without falsely marking the browser as removed.
         await controller.stop();
         localStorage.removeItem(
-          (controller as unknown as { identityStorageKey: (r: string, u: string) => string }).identityStorageKey(
+          (controller.state as unknown as { identityStorageKey: (r: string, u: string) => string }).identityStorageKey(
             'cn',
             'user-a',
           ),
@@ -12067,7 +12069,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       try {
         await controller.start();
         await env.flushMicrotasks();
-        (controller as unknown as { compatLegacyReachedOnline: boolean }).compatLegacyReachedOnline = true;
+        (controller.state as unknown as { compatLegacyReachedOnline: boolean }).compatLegacyReachedOnline = true;
 
         const initial = await controller.listDevices();
         expect(initial.map((d) => d.deviceId)).toEqual(['other-mac']);
@@ -12348,8 +12350,8 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         await olderCompleteRead;
         expect(controller.getStatusSnapshot().issue).toBeNull();
 
-        (controller as unknown as { agentNetSocket: unknown; primaryEncrypted: boolean }).agentNetSocket = null;
-        (controller as unknown as { primaryEncrypted: boolean }).primaryEncrypted = false;
+        (controller.state as unknown as { agentNetSocket: unknown; primaryEncrypted: boolean }).agentNetSocket = null;
+        (controller.state as unknown as { primaryEncrypted: boolean }).primaryEncrypted = false;
         agentNetDirectoryRevoked = true;
         queuedDlResponses.push(
           () =>
@@ -12370,7 +12372,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         });
         agentNetDirectoryRevoked = false;
 
-        (controller as unknown as { agentNetRevokedIssue: { kind: string; detail: string; at: number } | null }).agentNetRevokedIssue = {
+        (controller.state as unknown as { agentNetRevokedIssue: { kind: string; detail: string; at: number } | null }).agentNetRevokedIssue = {
           kind: 'device-removed',
           detail: 'agent-net-rejoin-unavailable',
           at: Date.now(),
@@ -12480,7 +12482,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
       try {
         await liveCtrl.start();
         await env.flushMicrotasks();
-        const liveInternal = liveCtrl as unknown as {
+        const liveInternal = liveCtrl.state as unknown as {
           primaryEncrypted: boolean;
           knownAgentNetPeerIds: Set<string>;
           authenticatedPeerAgentNetMode: Map<string, boolean>;
@@ -12553,7 +12555,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         // replays, retires the carrier while preserving topics & recovery eligibility, and NEVER
         // blocks unrelated invokes whose argument text mentions `device-link:media:fetch`.
         const rawSendSpy = vi.fn();
-        const plaintextWs = liveInternal.guardPlaintextMediaSocket(
+        const plaintextWs = guardPlaintextMediaSocket(liveCtrl.state, 
           { send: rawSendSpy },
           () => routed,
           () => true,
@@ -12666,7 +12668,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
         // Stale plaintext socket (`isCurrent() === false`, e.g., during logout before stop())
         // must fail closed on media writes with 0 rawSend calls while leaving non-media frames untouched.
         const staleRawSendSpy = vi.fn();
-        const staleWs = liveInternal.guardPlaintextMediaSocket(
+        const staleWs = guardPlaintextMediaSocket(liveCtrl.state, 
           { send: staleRawSendSpy },
           () => routed,
           () => false,
@@ -12697,7 +12699,7 @@ describe('BrowserNaraController foreground resume & network recovery', () => {
             },
           });
         const settingsRawSendSpy = vi.fn();
-        const settingsWs = liveInternal.guardPlaintextMediaSocket(
+        const settingsWs = guardPlaintextMediaSocket(liveCtrl.state, 
           { send: settingsRawSendSpy },
           () => routed,
           () => true,

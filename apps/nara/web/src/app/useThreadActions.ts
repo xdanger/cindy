@@ -5,12 +5,10 @@ import {
   useRef,
   useState,
   type Dispatch,
-  type MutableRefObject,
   type SetStateAction,
 } from 'react';
 import { reconcileTaskTags, type TaskTag } from '@cindy/maker-shared';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
-import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import { navigateRemoteSettings } from '@cindy/maker-shared/settings-navigation';
 import { buildAgentNetSettingsTarget } from '../agentNetPrompt';
 import { api } from '../api';
@@ -40,9 +38,8 @@ import {
   OrcaWorkerArchiveKeptError,
   setThreadArchiveStatus,
 } from '../orcaWorkerArchive';
-import type { PendingThreadCreation } from '../pendingThreadCreation';
 import { shouldAutoOpenMobileDrawer } from '../responsive';
-import { scrollToDomFragment, type InternalNaraLink, type NaraRoute } from '../router';
+import { scrollToDomFragment, type InternalNaraLink } from '../router';
 import {
   TaskMoveMembers,
   cancelAllTaskMoves,
@@ -65,7 +62,7 @@ import { makeThreadKey } from '../threadKey';
 import { markReadSupportKey } from '../threadMarkRead';
 import { parseRowKey, pickThreadAfterRemoval } from '../threadRemovalNavigation';
 import type { ThreadSessionStore } from '../threadSessionStore';
-import { getThreadTabsState, openThreadFeatureTab, type ThreadTabsMap } from '../threadTabs';
+import { getThreadTabsState, openThreadFeatureTab } from '../threadTabs';
 import type {
   BuddyProfile,
   RunScheduleNowResult,
@@ -85,6 +82,15 @@ import type {
   ThreadModalState,
   ToastNoticeState,
 } from './types';
+import type { useActiveThreadSession } from './useActiveThreadSession';
+import type { useAppPreferences } from './useAppPreferences';
+import type { useAppRouting, useRouteThreadReconciliation } from './useAppRouting';
+import type { useOrcaCollab } from './useOrcaCollab';
+import type {
+  usePendingCreationsState,
+  usePendingThreadCreations,
+} from './usePendingThreadCreations';
+import type { useThreadsAndSchedulesSync } from './useThreadsAndSchedulesSync';
 
 function stripThreadFromBuddies(
   buddies: BuddyProfile[],
@@ -107,60 +113,24 @@ function stripThreadFromBuddies(
 export interface UseThreadActionsParams {
   shared: AppSharedState;
   store: ThreadSessionStore;
+  prefs: ReturnType<typeof useAppPreferences>;
+  routing: ReturnType<typeof useAppRouting>;
+  routeActions: ReturnType<typeof useRouteThreadReconciliation>;
+  session: ReturnType<typeof useActiveThreadSession>;
+  sync: ReturnType<typeof useThreadsAndSchedulesSync>;
+  pendingState: ReturnType<typeof usePendingCreationsState>;
+  pendingActions: ReturnType<typeof usePendingThreadCreations>;
+  orca: ReturnType<typeof useOrcaCollab>;
   authScopeKey: string;
   threadDraftScope: string;
-  isMobile: boolean;
   threads: UnifiedThread[];
   deepLinkThread: UnifiedThread | null;
   activeBuddy: BuddyProfile | null;
   activeThread: UnifiedThread | null;
-  activeLeadWorkerThreads: UnifiedThread[];
-  sidebarThreads: UnifiedThread[];
   threadById: Map<string, UnifiedThread>;
   runners: RunnerDevice[];
-  orcaWorkers: OrcaTeamWorker[];
   scheduleIndex: ReturnType<typeof buildThreadScheduleIndex>;
-  pendingCreationsRef: MutableRefObject<Record<string, PendingThreadCreation>>;
-  routeRef: MutableRefObject<NaraRoute>;
-  threadTabsRef: MutableRefObject<ThreadTabsMap>;
-  fragmentScrollCleanupRef: MutableRefObject<(() => void) | null>;
-  updateThreadTabs: (
-    threadId: string,
-    updater: (prev: ThreadTabsMap) => ThreadTabsMap,
-  ) => ThreadTabsMap;
-  navigate: (
-    requested: NaraRoute,
-    replace?: boolean,
-    opts?: { preserveHash?: boolean; hash?: string; exactLine?: boolean },
-  ) => void;
-  setMobileDrawerOpen: Dispatch<SetStateAction<boolean>>;
   setActiveAnnouncementSlug: Dispatch<SetStateAction<string | null>>;
-  setNewThreadOpen: Dispatch<SetStateAction<boolean>>;
-  setNewThreadExecutorId: Dispatch<SetStateAction<string | null>>;
-  setNewThreadWorkingDir: Dispatch<SetStateAction<string | null>>;
-  openThread: (
-    thread: UnifiedThread,
-    targetNav?: 'buddy' | 'threads',
-    opts?: { syncUrl?: boolean; hash?: string },
-  ) => Promise<void>;
-  leaveActiveThread: (targetThreadId: string, buddyFallback?: UnifiedThread | null) => void;
-  handleLoadOlderMessages: () => Promise<{
-    loadedCount: number;
-    hasMoreOlder: boolean;
-    cacheExhaustedOffline?: boolean;
-    failed?: boolean;
-  }>;
-  handleThreadCreated: (
-    res: { threadId: string; executorId: string; sessionId: string },
-    originAuthScope?: string,
-    originAuthSessionGen?: number,
-  ) => Promise<void>;
-  scheduleThreadsSync: (
-    reason: string,
-    immediate?: boolean,
-    onlyRunnerIds?: readonly string[] | null,
-  ) => void;
-  scheduleSchedulesSync: (immediate?: boolean, targetDeviceId?: string | null) => void;
   t: (key: MessageKey, params?: Record<string, string | number>) => string;
   tp: (
     count: number,
@@ -173,39 +143,37 @@ export interface UseThreadActionsParams {
 export function useThreadActions({
   shared,
   store,
+  prefs,
+  routing,
+  routeActions,
+  session,
+  sync,
+  pendingState,
+  pendingActions,
+  orca,
   authScopeKey,
   threadDraftScope,
-  isMobile,
   threads,
   deepLinkThread,
   activeBuddy,
   activeThread,
-  activeLeadWorkerThreads,
-  sidebarThreads,
   threadById,
   runners,
-  orcaWorkers,
   scheduleIndex,
-  pendingCreationsRef,
-  routeRef,
-  threadTabsRef,
-  fragmentScrollCleanupRef,
-  updateThreadTabs,
-  navigate,
-  setMobileDrawerOpen,
   setActiveAnnouncementSlug,
-  setNewThreadOpen,
-  setNewThreadExecutorId,
-  setNewThreadWorkingDir,
-  openThread,
-  leaveActiveThread,
-  handleLoadOlderMessages,
-  handleThreadCreated,
-  scheduleThreadsSync,
-  scheduleSchedulesSync,
   t,
   tp,
 }: UseThreadActionsParams) {
+  const { isMobile, setMobileDrawerOpen } = prefs;
+  const { routeRef, threadTabsRef, fragmentScrollCleanupRef, updateThreadTabs, navigate } = routing;
+  const { leaveActiveThread } = routeActions;
+  const { openThread, handleLoadOlderMessages } = session;
+  const { scheduleThreadsSync, scheduleSchedulesSync } = sync;
+  const { pendingCreationsRef, setNewThreadOpen, setNewThreadExecutorId, setNewThreadWorkingDir } =
+    pendingState;
+  const { handleThreadCreated } = pendingActions;
+  const { activeLeadWorkerThreads, sidebarThreads } = orca;
+  const orcaWorkers = orca.orcaTeam.workers;
   const [threadContextMenu, setThreadContextMenu] = useState<ThreadContextMenuState | null>(null);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [threadModal, setThreadModal] = useState<ThreadModalState | null>(null);

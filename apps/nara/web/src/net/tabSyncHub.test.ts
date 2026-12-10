@@ -1,3 +1,4 @@
+import { hydrateFromLocalCache } from './runtime/cacheSync';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { createMemoryStorage } = vi.hoisted(() => {
@@ -222,7 +223,7 @@ describe('Multi-window Leader-Hub sync (BrowserNaraRuntime + TabSyncHub + Thread
 
     // Window A subscribes to s1 and streams tokens BEFORE Window B opens s1
     await rtA.subscribeThread('dev-1::s1');
-    const emitController = (rtA.controller as unknown as { emit: (ev: unknown) => void }).emit.bind(
+    const emitController = (rtA.controller.state as unknown as { emit: (ev: unknown) => void }).emit.bind(
       rtA.controller,
     );
     emitController({
@@ -538,7 +539,7 @@ describe('Multi-window Leader-Hub sync (BrowserNaraRuntime + TabSyncHub + Thread
       await uploadStarted;
 
       const tabHubA = (
-        rtA as unknown as { tabHub: { waitForActiveRpcsToDrain: (ms?: number) => Promise<boolean> } }
+        rtA.state as unknown as { tabHub: { waitForActiveRpcsToDrain: (ms?: number) => Promise<boolean> } }
       ).tabHub;
       let drainOutcome: boolean | null = null;
       const drainPromise = tabHubA.waitForActiveRpcsToDrain(5_000).then((ok) => {
@@ -556,7 +557,7 @@ describe('Multi-window Leader-Hub sync (BrowserNaraRuntime + TabSyncHub + Thread
 
       // 2. Pending sign-in defers voluntary upgrade drain (`false`), and leader-local renameDevice
       // keeps drain waiting until rename settles.
-      const rtInternal = rtA as unknown as {
+      const rtInternal = rtA.state as unknown as {
         waitForActiveLeaderWorkToDrain: (ms?: number) => Promise<boolean>;
       };
       const pendingLoginSpy = vi.spyOn(rtA.auth, 'hasActivePendingLogin').mockReturnValue(true);
@@ -596,7 +597,7 @@ describe('Multi-window Leader-Hub sync (BrowserNaraRuntime + TabSyncHub + Thread
           }) as never,
       );
       (
-        rtA as unknown as {
+        rtA.state as unknown as {
           startBackgroundAuthRestore: (scope: string | null, snap: unknown) => void;
         }
       ).startBackgroundAuthRestore('user-drain', null);
@@ -674,7 +675,7 @@ describe('Multi-window Leader-Hub sync (BrowserNaraRuntime + TabSyncHub + Thread
       const restoreAfterDemotionSpy = vi.spyOn(rtA.auth, 'restoreSession');
       restoreAfterDemotionSpy.mockClear();
       (
-        rtA as unknown as {
+        rtA.state as unknown as {
           startBackgroundAuthRestore: (scope: string | null, snap: unknown) => void;
         }
       ).startBackgroundAuthRestore('user-drain', null);
@@ -816,14 +817,14 @@ describe('cross-tab RPC errors', () => {
       await rtB.bootstrap();
       const listDevicesSpy = vi.spyOn(rtA.controller, 'listDevices');
       let resolvePromo!: () => void;
-      (rtA as unknown as { promotionPromise: Promise<void> | null }).promotionPromise =
+      (rtA.state as unknown as { promotionPromise: Promise<void> | null }).promotionPromise =
         new Promise<void>((resolve) => {
           resolvePromo = resolve;
         });
 
       const ac = new AbortController();
       const rpcPromise = (
-        rtA as unknown as {
+        rtA.state as unknown as {
           handleHubRpc: (
             method: string,
             args: unknown[],
@@ -886,7 +887,7 @@ describe('cross-tab RPC errors', () => {
         expect(resolveListA).toBeDefined();
       });
 
-      const rtInternal = rt as unknown as {
+      const rtInternal = rt.state as unknown as {
         scopeGeneration: number;
         cachedRunners: RunnerDevice[];
       };
@@ -1194,7 +1195,7 @@ describe('cross-tab RPC errors', () => {
       expect(res.errors).toEqual([]);
       expect(res.threads.map((t) => t.sessionId)).toEqual(['sess-c']);
 
-      const rtBHub = (rtB as unknown as { tabHub: TabSyncHub<NaraRuntimeEvent> }).tabHub;
+      const rtBHub = (rtB.state as unknown as { tabHub: TabSyncHub<NaraRuntimeEvent> }).tabHub;
       (rtBHub as unknown as { knownLeaderTabId: string | null }).knownLeaderTabId = 'leader-a';
       const mismatchRes = await rtB.listThreads('active', 80, null, true);
       expect(mismatchRes.cancelled).toBeUndefined();
@@ -1379,7 +1380,7 @@ describe('cross-tab RPC errors', () => {
 
       const ac = new AbortController();
       const rpcPromise = (
-        rtA as unknown as {
+        rtA.state as unknown as {
           handleHubRpc: (
             method: string,
             args: unknown[],
@@ -1424,7 +1425,7 @@ describe('cross-tab RPC errors', () => {
 
     try {
       await rt.bootstrap();
-      const rtInternal = rt as unknown as {
+      const rtInternal = rt.state as unknown as {
         activeScope: string | null;
         localCache: NaraLocalCache;
         wasRestoredScopeInvalidated: (scope: string | null) => boolean;
@@ -1596,7 +1597,7 @@ describe('cross-tab RPC errors', () => {
       const initial = await rt.listThreads('active', 80, null, true);
       expect(initial.threads).toHaveLength(1);
 
-      const rtInternal = rt as unknown as {
+      const rtInternal = rt.state as unknown as {
         activeScope: string | null;
         localCache: NaraLocalCache;
         activateScope: (scope: string | null) => Promise<boolean>;
@@ -1863,14 +1864,14 @@ describe('cross-tab RPC errors', () => {
       await rtA.bootstrap();
       await rtB.bootstrap();
 
-      const rtAInternal = rtA as unknown as {
+      const rtAInternal = rtA.state as unknown as {
         activeScope: string | null;
         scopeGeneration: number;
         tabHub: TabSyncHub<NaraRuntimeEvent>;
         confirmedThreadSubscriptions: Set<string>;
         subscribeThreadRemoteDeduped: (threadId: string) => Promise<void>;
       };
-      const rtBInternal = rtB as unknown as {
+      const rtBInternal = rtB.state as unknown as {
         activeScope: string | null;
         localCache: NaraLocalCache;
         syncFromLeader: (reason: string) => Promise<unknown>;
@@ -1960,10 +1961,10 @@ describe('cross-tab RPC errors', () => {
         appVersion: '0.1.167',
         lastSeenAt: 2000,
       };
-      (rtA as unknown as { cachedRunners: RunnerDevice[] }).cachedRunners = [staleRunner];
+      (rtA.state as unknown as { cachedRunners: RunnerDevice[] }).cachedRunners = [staleRunner];
 
       const baseStateA = rtA.getStateSnapshot();
-      const rtBInternalState = rtB as unknown as {
+      const rtBInternalState = rtB.state as unknown as {
         mirroredAppState: AppStateResponse | null;
         cachedRunners: RunnerDevice[];
       };
@@ -2040,7 +2041,7 @@ describe('cross-tab RPC errors', () => {
             createdAt: 3000,
           },
         });
-        (rtA as unknown as { activeScope: string | null }).activeScope = 'global:user-b';
+        (rtA.state as unknown as { activeScope: string | null }).activeScope = 'global:user-b';
         rtAInternal.tabHub.broadcastEvent({
           type: 'status',
           data: {
@@ -2367,12 +2368,12 @@ describe('cross-tab RPC errors', () => {
     try {
       await rtLeader.bootstrap();
       await rtStandby.bootstrap();
-      const standbyInternal = rtStandby as unknown as {
+      const standbyInternal = rtStandby.state as unknown as {
         activeScope: string | null;
         tabHub: TabSyncHub<NaraRuntimeEvent>;
         localCache: NaraLocalCache;
       };
-      const leaderInternal = rtLeader as unknown as {
+      const leaderInternal = rtLeader.state as unknown as {
         tabHub: TabSyncHub<NaraRuntimeEvent>;
         localCache: NaraLocalCache;
       };
@@ -2435,7 +2436,7 @@ describe('cross-tab RPC errors', () => {
         lastSeenAt: 1000,
       };
 
-      const rtAInternal = rtA as unknown as {
+      const rtAInternal = rtA.state as unknown as {
         cachedRunners: RunnerDevice[];
         mirroredPendingCreations: Record<string, { tempId: string; executorId: string; title: string; prompt: string; createdAt: number }>;
         tabHub: TabSyncHub<NaraRuntimeEvent>;
@@ -2461,7 +2462,7 @@ describe('cross-tab RPC errors', () => {
         },
       });
 
-      const rtBInternal = rtB as unknown as {
+      const rtBInternal = rtB.state as unknown as {
         cachedRunners: RunnerDevice[];
         pendingCreationOps: Map<string, unknown>;
         pendingRunnerPatches: Map<string, unknown>;
@@ -2595,7 +2596,7 @@ describe('cross-tab RPC errors', () => {
       await rtA.bootstrap();
       await rtB.bootstrap();
 
-      const rtBInternal = rtB as unknown as {
+      const rtBInternal = rtB.state as unknown as {
         tabHub: TabSyncHub<NaraRuntimeEvent>;
         cachedRunners: RunnerDevice[];
         handleRemoteHubEvent: (
@@ -2728,7 +2729,7 @@ describe('cross-tab RPC errors', () => {
           }),
       );
       rtBInternal.cachedRunners = [];
-      const hydratePromise = rtBInternal.hydrateFromLocalCache(
+      const hydratePromise = hydrateFromLocalCache(rtB.state, 
         'cn:user-b',
         rtBInternal.scopeGeneration,
         rtBInternal.cachedRunnersReplaceSeq,
@@ -2804,7 +2805,7 @@ describe('cross-tab RPC errors', () => {
           recentWorkdirs: ['/removed'],
         },
       ]);
-      const hydrateRemovedPromise = rtBInternal.hydrateFromLocalCache(
+      const hydrateRemovedPromise = hydrateFromLocalCache(rtB.state, 
         'cn:user-b',
         rtBInternal.scopeGeneration,
         rtBInternal.cachedRunnersReplaceSeq,
@@ -2827,7 +2828,7 @@ describe('cross-tab RPC errors', () => {
       expect(rtB.getCachedThreads('active')?.buddies ?? []).toEqual([]);
       expect(rtB.peekCachedRunnerMeta('dev-removed-disk')).toBeNull();
 
-      const rtAInternal = rtA as unknown as {
+      const rtAInternal = rtA.state as unknown as {
         tabHub: TabSyncHub<NaraRuntimeEvent>;
         confirmedThreadSubscriptions: Set<string>;
         subscribeThreadRemoteDeduped: (threadId: string) => Promise<void>;
@@ -2862,7 +2863,7 @@ describe('cross-tab RPC errors', () => {
 
       const acCallerAborted = new AbortController();
       acCallerAborted.abort();
-      const rtAHub = rtA as unknown as {
+      const rtAHub = rtA.state as unknown as {
         handleHubRpc: (
           method: string,
           args: unknown[],
@@ -2951,7 +2952,7 @@ describe('cross-tab RPC errors', () => {
       await rtSignedOut.bootstrap();
       await rtSignedOut.setRegion('global');
       expect(
-        (rtSignedOut as unknown as { tabHub: TabSyncHub<NaraRuntimeEvent> }).tabHub.hasCrossedAccountBoundary(),
+        (rtSignedOut.state as unknown as { tabHub: TabSyncHub<NaraRuntimeEvent> }).tabHub.hasCrossedAccountBoundary(),
       ).toBe(false);
     } finally {
       rtSignedOut.dispose();
@@ -3176,7 +3177,7 @@ describe('cross-tab RPC errors', () => {
       await rtCatchA.bootstrap();
       await rtCatchB.bootstrap();
 
-      const rtCatchBInternal = rtCatchB as unknown as {
+      const rtCatchBInternal = rtCatchB.state as unknown as {
         tabHub: TabSyncHub<NaraRuntimeEvent>;
         tabLeader: TabConnectionLeader & {
           setLeaderTabId: (id: string | null) => void;
@@ -3234,7 +3235,7 @@ describe('cross-tab RPC errors', () => {
         expect(rtCatchB.getTabLeadership()).toBe('leader');
       });
       const isFollowerSpy = vi
-        .spyOn(rtCatchB as unknown as { isFollowerProxy: () => boolean }, 'isFollowerProxy')
+        .spyOn(rtCatchB.state as unknown as { isFollowerProxy: () => boolean }, 'isFollowerProxy')
         .mockReturnValueOnce(true)
         .mockReturnValueOnce(true)
         .mockReturnValue(false);
@@ -3265,7 +3266,7 @@ describe('cross-tab RPC errors', () => {
       await vi.waitFor(() => {
         expect(resolveUnsub).not.toBeNull();
       });
-      (rtCatchA as unknown as { scopeGeneration: number }).scopeGeneration += 1;
+      (rtCatchA.state as unknown as { scopeGeneration: number }).scopeGeneration += 1;
       resolveUnsub!();
       await expect(switchScopeSub).rejects.toMatchObject({
         code: 'ACCOUNT_SCOPE_CHANGED',
@@ -3311,14 +3312,14 @@ describe('cross-tab RPC errors', () => {
           }
           return origCallRpcCatchB(method, args, opts as never);
         }) as typeof rtCatchBInternal.tabHub.callRpc);
-      (rtCatchB as unknown as { mirroredAppStateLeaderTabId: string | null }).mirroredAppStateLeaderTabId =
+      (rtCatchB.state as unknown as { mirroredAppStateLeaderTabId: string | null }).mirroredAppStateLeaderTabId =
         'leader-catch-other';
       const unbracketedMixed = await rtCatchB.listThreads('active', 80, null, true);
       expect(unbracketedMixed.cancelled).toBe(true);
       expect(unbracketedMixed.cancelledByScopeReset).toBeUndefined();
       await vi.waitFor(() => {
         expect(
-          (rtCatchB as unknown as { mirroredAppStateLeaderTabId: string | null })
+          (rtCatchB.state as unknown as { mirroredAppStateLeaderTabId: string | null })
             .mirroredAppStateLeaderTabId,
         ).toBe('leader-catch-a');
       });
@@ -3332,7 +3333,7 @@ describe('cross-tab RPC errors', () => {
       expect(mixedSwitchedRes.cancelledByScopeReset).toBeUndefined();
       mixedRpcSpy.mockRestore();
 
-      const rtCatchAInternal = rtCatchA as unknown as {
+      const rtCatchAInternal = rtCatchA.state as unknown as {
         cachedRunnersReplaceSeq: number;
         aggregator: {
           syncAllDetailed: () => Promise<{
@@ -3410,7 +3411,7 @@ describe('cross-tab RPC errors', () => {
     });
     try {
       await rtBootA.bootstrap();
-      const rtBootBInternal = rtBootB as unknown as {
+      const rtBootBInternal = rtBootB.state as unknown as {
         tabHub: TabSyncHub<NaraRuntimeEvent>;
         tabLeader: TabConnectionLeader & { setLeaderTabId: (id: string | null) => void };
         syncFromLeader: (reason: string, expectedLeaderTabId?: string | null) => Promise<unknown>;
@@ -3469,7 +3470,7 @@ describe('cross-tab RPC errors', () => {
       expect(bootSyncCalls).toBe(3);
       expect(finalBootState.controller.status).toBe('online');
 
-      const rtBootBFull = rtBootB as unknown as {
+      const rtBootBFull = rtBootB.state as unknown as {
         overflowRecoveryLeaderTabId: string | null;
         cachedRunners: RunnerDevice[];
         handleRemoteHubEvent: (
@@ -3513,10 +3514,10 @@ describe('cross-tab RPC errors', () => {
       expect(rtBootBFull.overflowRecoveryLeaderTabId).toBeNull();
       rtBootBFull.handleRemoteHubEvent({ type: 'auth', data: bootSnap.auth }, 'leader-boot-c');
       await vi.waitFor(() => {
-        expect((rtBootB as unknown as { activeScope: string | null }).activeScope).toBe('cn:user-a');
+        expect((rtBootB.state as unknown as { activeScope: string | null }).activeScope).toBe('cn:user-a');
       });
       const mismatchedRpcErr = await (
-        rtBootA as unknown as {
+        rtBootA.state as unknown as {
           handleHubRpc: (
             method: string,
             args: unknown[],
@@ -3554,7 +3555,7 @@ describe('cross-tab RPC errors', () => {
       );
       expect(rtBootBFull.cachedRunners).toEqual([]);
       const pendingMismatch = (
-        rtBootB as unknown as { scopeMismatchSyncInFlight: Promise<unknown> | null }
+        rtBootB.state as unknown as { scopeMismatchSyncInFlight: Promise<unknown> | null }
       ).scopeMismatchSyncInFlight;
       if (pendingMismatch) {
         await pendingMismatch;
@@ -3644,7 +3645,7 @@ describe('cross-tab RPC errors', () => {
       unsubOverflowRefresh();
 
       rtBootBFull.overflowRecoveryLeaderTabId = 'leader-boot-c';
-      (rtBootB as unknown as { overflowRecoveryRetryAttempt: number }).overflowRecoveryRetryAttempt = 5;
+      (rtBootB.state as unknown as { overflowRecoveryRetryAttempt: number }).overflowRecoveryRetryAttempt = 5;
       const resumeRpcSpy = vi.spyOn(rtBootBInternal.tabHub, 'callRpc').mockImplementationOnce(
         async (
           _method: string,
@@ -3731,7 +3732,7 @@ describe('cross-tab RPC errors', () => {
     try {
       await rtLeader.bootstrap();
       await rtFollower.bootstrap();
-      const leaderInt = rtLeader as unknown as {
+      const leaderInt = rtLeader.state as unknown as {
         activeScope: string | null;
         scopeGeneration: number;
         mirroredPendingCreations: Record<string, { id: string; prompt: string; createdAt: number }>;
@@ -3750,7 +3751,7 @@ describe('cross-tab RPC errors', () => {
           },
         ) => Promise<unknown>;
       };
-      const followerInt = rtFollower as unknown as {
+      const followerInt = rtFollower.state as unknown as {
         activeScope: string | null;
         scopeGeneration: number;
         tabHub: TabSyncHub<NaraRuntimeEvent>;
@@ -4141,7 +4142,7 @@ describe('cross-tab RPC errors', () => {
       followerInt.scopeGeneration = 48;
       let releasePromotedDemote: (() => void) | null = null;
       (
-        rtFollower as unknown as { promotionPromise: Promise<void> | null }
+        rtFollower.state as unknown as { promotionPromise: Promise<void> | null }
       ).promotionPromise = new Promise<void>((resolve) => {
         releasePromotedDemote = resolve;
       });
@@ -4160,7 +4161,7 @@ describe('cross-tab RPC errors', () => {
         expect(promoDemoteRpcSpy).toHaveBeenCalledTimes(1);
       });
       releasePromotedDemote!();
-      (rtFollower as unknown as { promotionPromise: Promise<void> | null }).promotionPromise = null;
+      (rtFollower.state as unknown as { promotionPromise: Promise<void> | null }).promotionPromise = null;
       await expect(promoDemoteLogout).resolves.toBeUndefined();
       expect(promoDemoteAuthSpy).not.toHaveBeenCalled();
       expect(promoDemoteRpcSpy).toHaveBeenNthCalledWith(
@@ -4196,7 +4197,7 @@ describe('cross-tab RPC errors', () => {
       followerInt.scopeGeneration = 50;
       const retryMismatchSyncSpy = vi
         .spyOn(
-          rtFollower as unknown as { triggerScopeMismatchSync: () => void },
+          rtFollower.state as unknown as { triggerScopeMismatchSync: () => void },
           'triggerScopeMismatchSync',
         )
         .mockImplementation(() => undefined);
@@ -4241,7 +4242,7 @@ describe('cross-tab RPC errors', () => {
         .mockReturnValue(true);
       let resolvePromoGate: (() => void) | null = null;
       (
-        rtFollower as unknown as { promotionPromise: Promise<void> | null }
+        rtFollower.state as unknown as { promotionPromise: Promise<void> | null }
       ).promotionPromise = new Promise<void>((resolve) => {
         resolvePromoGate = resolve;
       });
@@ -4264,7 +4265,7 @@ describe('cross-tab RPC errors', () => {
         expect(demotedWaitSpy).toHaveBeenCalledWith(22_000, expect.anything());
       });
       resolvePromoGate!();
-      (rtFollower as unknown as { promotionPromise: Promise<void> | null }).promotionPromise = null;
+      (rtFollower.state as unknown as { promotionPromise: Promise<void> | null }).promotionPromise = null;
       await demotedLogoutPromise;
       expect(demotedLocalAuthSpy).not.toHaveBeenCalled();
       expect(demotedRpcSpy).toHaveBeenNthCalledWith(

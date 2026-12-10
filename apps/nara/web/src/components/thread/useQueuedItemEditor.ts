@@ -24,11 +24,12 @@ import { useDismissableLayer } from '../useDismissableLayer';
 import {
   formatErrorMessage,
   isCancelledByStop,
-  type ApplyWithdrawnPromptArgs,
   type OpenQueueMenuState,
   type PendingQueueWithdrawalRecord,
   type ThreadViewProps,
 } from './types';
+import type { useThreadDraftBridge } from './useThreadDraftBridge';
+import type { useThreadModelSwitchQueue } from './useThreadModelSwitchQueue';
 import {
   claimWithdrawalConsumption,
   clearPendingWithdrawal,
@@ -90,21 +91,15 @@ export interface UseQueuedItemEditorParams {
   messagesRef: MutableRefObject<RawMessage[]>;
   pendingSendClientIdRef: MutableRefObject<string | null>;
   invalidatePendingSend: () => void;
-  sending: boolean;
-  sendingRef: MutableRefObject<boolean>;
+  draftBridge: ReturnType<typeof useThreadDraftBridge>;
+  modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
   aborting: boolean;
-  switchingModel: boolean;
-  switchingPermission: boolean;
-  inFlightModelSwitchThreadsRef: MutableRefObject<Set<string>>;
-  inFlightPermissionSwitchThreadsRef: MutableRefObject<Set<string>>;
-  queuedPermissionSwitchesRef: MutableRefObject<Map<string, unknown>>;
   hasUploadingAttachments: boolean;
   hasFailedAttachments: boolean;
   withdrawingEditClientId: string | null;
   setWithdrawingEditClientId: Dispatch<SetStateAction<string | null>>;
   setSendError: Dispatch<SetStateAction<string | null>>;
   setInteractionsCollapsed: Dispatch<SetStateAction<boolean>>;
-  applyWithdrawnPromptToDraft: (opts: ApplyWithdrawnPromptArgs) => void;
   onWithdrawQueuedInput?: ThreadViewProps['onWithdrawQueuedInput'];
   onGetQueuedInputReceipt?: ThreadViewProps['onGetQueuedInputReceipt'];
   onSetQueuedInputEditLock?: ThreadViewProps['onSetQueuedInputEditLock'];
@@ -125,21 +120,15 @@ export function useQueuedItemEditor({
   messagesRef,
   pendingSendClientIdRef,
   invalidatePendingSend,
-  sending,
-  sendingRef,
+  draftBridge,
+  modelQueue,
   aborting,
-  switchingModel,
-  switchingPermission,
-  inFlightModelSwitchThreadsRef,
-  inFlightPermissionSwitchThreadsRef,
-  queuedPermissionSwitchesRef,
   hasUploadingAttachments,
   hasFailedAttachments,
   withdrawingEditClientId,
   setWithdrawingEditClientId,
   setSendError,
   setInteractionsCollapsed,
-  applyWithdrawnPromptToDraft,
   onWithdrawQueuedInput,
   onGetQueuedInputReceipt,
   onSetQueuedInputEditLock,
@@ -148,6 +137,14 @@ export function useQueuedItemEditor({
   onMutateUnsentInput,
   t,
 }: UseQueuedItemEditorParams) {
+  const { sending, sendingRef, applyWithdrawnPromptToDraft } = draftBridge;
+  const {
+    switchingModel,
+    switchingPermission,
+    inFlightModelSwitchThreadsRef,
+    inFlightPermissionSwitchThreadsRef,
+    queuedPermissionSwitchesRef,
+  } = modelQueue;
   const [removingClientId, setRemovingClientId] = useState<string | null>(null);
   const [steeringClientId, setSteeringClientId] = useState<string | null>(null);
   const [unsentActions, setUnsentActions] = useState<Record<string, UnsentInputMutation>>({});

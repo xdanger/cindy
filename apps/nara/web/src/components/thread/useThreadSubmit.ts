@@ -1,10 +1,8 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
-import type { UnsentInputMutation } from '@cindy/device-link';
 import {
   hasDraftContent,
   pushStashedDraft,
   type ComposerActionButtonState,
-  type StashedComposerDraft,
 } from '../../composerState';
 import {
   deserializeStashedDrafts,
@@ -14,11 +12,7 @@ import {
 import type { MessageKey } from '../../i18n';
 import { randomUuid } from '../../net/browserCrypto';
 import { isUncertainDeliveryError } from '../../net/tabSyncHub';
-import {
-  ACKED_PENDING_SEND_TTL_MS,
-  createPendingSend,
-  type PendingSend,
-} from '../../pendingSends';
+import { ACKED_PENDING_SEND_TTL_MS, createPendingSend } from '../../pendingSends';
 import { INPUT_RETAINED_UNSENT_ERROR_CODE } from '../../runtimeErrorCodes';
 import type { SlashCommandRange } from '../../slashCommands';
 import type { RawMessage, UnifiedThread } from '../../types';
@@ -29,13 +23,12 @@ import {
   EMPTY_STASHED_DRAFTS,
   formatErrorMessage,
   isCancelledByStop,
-  type ApplyWithdrawnPromptArgs,
-  type InFlightSubmission,
   type ThreadViewProps,
 } from './types';
-
-type ComposerAttachmentsHandle = ReturnType<typeof useComposerAttachments>;
-type IdempotentSendHandle = ReturnType<typeof useIdempotentSend>;
+import type { useQueuedItemEditor } from './useQueuedItemEditor';
+import type { useThreadDraftBridge } from './useThreadDraftBridge';
+import type { useThreadModelSwitchQueue } from './useThreadModelSwitchQueue';
+import type { useThreadScrollPagination } from './useThreadScrollPagination';
 
 export interface UseThreadSubmitParams {
   activeThread: UnifiedThread;
@@ -44,44 +37,17 @@ export interface UseThreadSubmitParams {
   mountedRef: MutableRefObject<boolean>;
   composerRef: MutableRefObject<MarkdownComposerHandle | null>;
   messagesRef: MutableRefObject<RawMessage[]>;
-  nearBottomRef: MutableRefObject<boolean>;
-  scrollToBottom: (behavior?: ScrollBehavior) => void;
-  switchingModel: boolean;
-  switchingPermission: boolean;
-  inFlightModelSwitchThreadsRef: MutableRefObject<Set<string>>;
-  inFlightPermissionSwitchThreadsRef: MutableRefObject<Set<string>>;
-  queuedPermissionSwitchesRef: MutableRefObject<Map<string, unknown>>;
+  scroll: ReturnType<typeof useThreadScrollPagination>;
+  modelQueue: ReturnType<typeof useThreadModelSwitchQueue>;
+  draftBridge: ReturnType<typeof useThreadDraftBridge>;
+  queueEditor: ReturnType<typeof useQueuedItemEditor>;
   actionButton: ComposerActionButtonState;
-  draft: string;
-  setDraft: Dispatch<SetStateAction<string>>;
-  draftRef: MutableRefObject<string>;
-  lastSyncedAttachmentsKeyRef: MutableRefObject<string>;
-  attachments: ComposerAttachmentsHandle;
-  attachmentsItemsRef: MutableRefObject<ComposerAttachmentsHandle['items']>;
-  pendingSend: IdempotentSendHandle;
+  attachments: ReturnType<typeof useComposerAttachments>;
+  pendingSend: ReturnType<typeof useIdempotentSend>;
   isStreaming: boolean;
-  setSending: Dispatch<SetStateAction<boolean>>;
-  sendingRef: MutableRefObject<boolean>;
   aborting: boolean;
   setAborting: Dispatch<SetStateAction<boolean>>;
-  inFlightSubmissionRef: MutableRefObject<InFlightSubmission | null>;
-  historyConfirmedSendsRef: MutableRefObject<Set<string>>;
-  updatePendingSends: (
-    key: string,
-    update: (list: readonly PendingSend[]) => readonly PendingSend[],
-  ) => void;
-  stashedDraftsRef: MutableRefObject<Record<string, StashedComposerDraft[]>>;
-  uncertainUnsentErrorRef: MutableRefObject<
-    (UnsentInputMutation & { threadId: string; message: string }) | null
-  >;
   setSendError: Dispatch<SetStateAction<string | null>>;
-  applyWithdrawnPromptToDraft: (opts: ApplyWithdrawnPromptArgs) => void;
-  restoreTopStashedOrClear: (
-    targetThreadId: string,
-    targetExecutorId: string,
-    focusAfter?: boolean,
-    opts?: { expectedRev?: number | null; scope?: string; hydrateIfDiverged?: boolean },
-  ) => void;
   resolveSendPayload: (rawText: string) => Promise<{
     text: string;
     cancelled?: boolean;
@@ -99,39 +65,46 @@ export function useThreadSubmit({
   mountedRef,
   composerRef,
   messagesRef,
-  nearBottomRef,
-  scrollToBottom,
-  switchingModel,
-  switchingPermission,
-  inFlightModelSwitchThreadsRef,
-  inFlightPermissionSwitchThreadsRef,
-  queuedPermissionSwitchesRef,
+  scroll,
+  modelQueue,
+  draftBridge,
+  queueEditor,
   actionButton,
-  draft,
-  setDraft,
-  draftRef,
-  lastSyncedAttachmentsKeyRef,
   attachments,
-  attachmentsItemsRef,
   pendingSend,
   isStreaming,
-  setSending,
-  sendingRef,
   aborting,
   setAborting,
-  inFlightSubmissionRef,
-  historyConfirmedSendsRef,
-  updatePendingSends,
-  stashedDraftsRef,
-  uncertainUnsentErrorRef,
   setSendError,
-  applyWithdrawnPromptToDraft,
-  restoreTopStashedOrClear,
   resolveSendPayload,
   onSend,
   onAbort,
   t,
 }: UseThreadSubmitParams) {
+  const { nearBottomRef, scrollToBottom } = scroll;
+  const {
+    switchingModel,
+    switchingPermission,
+    inFlightModelSwitchThreadsRef,
+    inFlightPermissionSwitchThreadsRef,
+    queuedPermissionSwitchesRef,
+  } = modelQueue;
+  const {
+    draft,
+    setDraft,
+    draftRef,
+    lastSyncedAttachmentsKeyRef,
+    attachmentsItemsRef,
+    setSending,
+    sendingRef,
+    inFlightSubmissionRef,
+    historyConfirmedSendsRef,
+    updatePendingSends,
+    stashedDraftsRef,
+    applyWithdrawnPromptToDraft,
+    restoreTopStashedOrClear,
+  } = draftBridge;
+  const { uncertainUnsentErrorRef } = queueEditor;
   const handleSubmit = async () => {
     if (
       switchingModel ||

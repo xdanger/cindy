@@ -732,32 +732,30 @@ export function useThreadScrollPagination({
 }
 
 export function useScrollFollowTail({
-  scrollRef,
-  nearBottomRef,
-  locatingHashTargetRef,
-  anchoredMessagesRef,
+  scroll,
   messagesRef,
   isChatTabActive,
   isChatTabActiveRef,
   newestTailPendingSendId,
   prRowCount,
   trailingTurnRow,
-  scrollToBottom,
-  setScrollTopProgrammatically,
 }: {
-  scrollRef: MutableRefObject<HTMLDivElement | null>;
-  nearBottomRef: MutableRefObject<boolean>;
-  locatingHashTargetRef: MutableRefObject<boolean>;
-  anchoredMessagesRef: MutableRefObject<RawMessage[] | null>;
+  scroll: ReturnType<typeof useThreadScrollPagination>;
   messagesRef: MutableRefObject<RawMessage[]>;
   isChatTabActive: boolean;
   isChatTabActiveRef: MutableRefObject<boolean>;
   newestTailPendingSendId: string | null;
   prRowCount: number;
   trailingTurnRow: 'retrying' | 'pulse' | null;
-  scrollToBottom: (behavior?: ScrollBehavior) => void;
-  setScrollTopProgrammatically: (el: HTMLDivElement, nextTop: number) => void;
 }) {
+  const {
+    scrollRef,
+    nearBottomRef,
+    locatingHashTargetRef,
+    anchoredMessagesRef,
+    scrollToBottom,
+    setScrollTopProgrammatically,
+  } = scroll;
   useLayoutEffect(() => {
     if (newestTailPendingSendId && nearBottomRef.current) scrollToBottom('auto');
   }, [nearBottomRef, newestTailPendingSendId, scrollToBottom]);

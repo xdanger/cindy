@@ -10,15 +10,14 @@ import type {
 } from '../../pendingThreadCreation';
 import {
   normalizeStoredPermissionMode,
-  type SharedPermissionMode,
 } from '../../permissionMode';
 import type { RunnerDevice } from '../../types';
 import { readSavedDirPermissionMode } from './prefs';
 import type {
   ComposerAttachmentsController,
-  NewThreadSharedRefs,
-  StateSetter,
+  NewThreadSetters,
 } from './types';
+import type { NewThreadSharedRefs } from './sharedRefs';
 
 export function useRestoreNewThreadDraft({
   open,
@@ -33,12 +32,7 @@ export function useRestoreNewThreadDraft({
   modelSelection,
   showPermissionMenu,
   refs,
-  setPrompt,
-  setWorkingDir,
-  setError,
-  setModelSelection,
-  setHasExplicitDraftPermission,
-  setPermissionMode,
+  setters,
 }: {
   open: boolean;
   accountScope: string;
@@ -52,22 +46,18 @@ export function useRestoreNewThreadDraft({
   modelSelection: ModelSelectionState | null;
   showPermissionMenu: boolean;
   refs: NewThreadSharedRefs;
-  setPrompt: StateSetter<string>;
-  setWorkingDir: StateSetter<string>;
-  setError: StateSetter<string | null>;
-  setModelSelection: StateSetter<ModelSelectionState | null>;
-  setHasExplicitDraftPermission: StateSetter<boolean>;
-  setPermissionMode: StateSetter<SharedPermissionMode | null>;
+  setters: NewThreadSetters;
 }): void {
+  const { setPrompt, setWorkingDir, setError, setModelSelection, setHasExplicitDraftPermission, setPermissionMode } = setters;
   useEffect(() => {
     if (!open) return;
-    if (restoreDraft && refs.appliedRestoreNonceRef.current !== restoreDraft.nonce) {
+    if (restoreDraft && refs.appliedRestoreNonce !== restoreDraft.nonce) {
       const targetOnline = onlineRunners.some((r) => r.deviceId === restoreDraft.executorId);
       if (targetOnline && executorId !== restoreDraft.executorId) return;
-      refs.appliedRestoreNonceRef.current = restoreDraft.nonce;
-      refs.activePreferredTargetRef.current = null;
-      refs.restoreStashedOnNextOpenRef.current = false;
-      refs.prevExecutorIdRef.current = executorId;
+      refs.appliedRestoreNonce = restoreDraft.nonce;
+      refs.activePreferredTarget = null;
+      refs.restoreStashedOnNextOpen = false;
+      refs.prevExecutorId = executorId;
       const nextPrompt = restoreDraft.prompt ?? '';
       const existingUploadedFiles: PreservedDraftAttachment[] = attachments.items
         .filter((item): item is typeof item & { uploaded: NonNullable<typeof item.uploaded> } =>
@@ -78,73 +68,73 @@ export function useRestoreNewThreadDraft({
       const differsFromRestore =
         prompt.trim() !== nextPrompt.trim() || existingUploadedFiles.length > 0;
       const persistedGlobalDraft =
-        accountScope && refs.rehydrateGlobalOnNextOpenRef.current
+        accountScope && refs.rehydrateGlobalOnNextOpen
           ? newThreadDraftStore.getDraft(accountScope)
           : null;
       const hasUntouchedGlobalDraft = Boolean(
         persistedGlobalDraft && hasMeaningfulNewThreadDraft(persistedGlobalDraft),
       );
       if (hasUntouchedGlobalDraft) {
-        refs.preserveGlobalDraftDuringRestoreRef.current = true;
-      } else if (hasExistingDraft && differsFromRestore && !refs.stashedDraftRef.current) {
-        refs.stashedDraftRef.current = {
+        refs.preserveGlobalDraftDuringRestore = true;
+      } else if (hasExistingDraft && differsFromRestore && !refs.stashedDraft) {
+        refs.stashedDraft = {
           executorId,
           prompt,
           workingDir,
           modelSelection,
           permissionMode:
-            showPermissionMenu && refs.permissionSourceRef.current === 'explicit'
-              ? refs.permissionModeRef.current
+            showPermissionMenu && refs.permissionSource === 'explicit'
+              ? refs.permissionMode
               : null,
           attachments: existingUploadedFiles,
         };
       }
-      refs.rehydrateGlobalOnNextOpenRef.current = false;
+      refs.rehydrateGlobalOnNextOpen = false;
       setPrompt(nextPrompt);
       const restoredDir = restoreDraft.workingDir ?? '';
-      refs.workingDirRef.current = restoredDir;
+      refs.workingDir = restoredDir;
       setWorkingDir(restoredDir);
       setError(restoreDraft.error ?? null);
-      if (!refs.preserveGlobalDraftDuringRestoreRef.current) {
-        refs.draftExecutorIdRef.current = executorId;
-        refs.draftWorkingDirRef.current = restoredDir;
+      if (!refs.preserveGlobalDraftDuringRestore) {
+        refs.draftExecutorId = executorId;
+        refs.draftWorkingDir = restoredDir;
       }
       if (restoreDraft.modelSelection) {
-        refs.desiredSelectionRef.current = restoreDraft.modelSelection;
-        refs.selectionSourceRef.current = 'explicit';
-        if (!refs.preserveGlobalDraftDuringRestoreRef.current) {
-          refs.draftModelSelectionRef.current = restoreDraft.modelSelection;
+        refs.desiredSelection = restoreDraft.modelSelection;
+        refs.selectionSource = 'explicit';
+        if (!refs.preserveGlobalDraftDuringRestore) {
+          refs.draftModelSelection = restoreDraft.modelSelection;
         }
-        refs.modelSelectionRef.current = restoreDraft.modelSelection;
+        refs.modelSelection = restoreDraft.modelSelection;
         setModelSelection(restoreDraft.modelSelection);
       }
       const sameDevice = executorId === restoreDraft.executorId;
       const restoredPerm = normalizeStoredPermissionMode(restoreDraft.permissionMode);
       const appliedRestoredPerm = sameDevice ? restoredPerm : null;
       if (appliedRestoredPerm) {
-        refs.permissionSourceRef.current = 'explicit';
+        refs.permissionSource = 'explicit';
         setHasExplicitDraftPermission(true);
-        if (!refs.preserveGlobalDraftDuringRestoreRef.current) {
-          refs.draftPermissionModeRef.current = appliedRestoredPerm;
+        if (!refs.preserveGlobalDraftDuringRestore) {
+          refs.draftPermissionMode = appliedRestoredPerm;
         }
-        refs.permissionModeRef.current = appliedRestoredPerm;
+        refs.permissionMode = appliedRestoredPerm;
         setPermissionMode(appliedRestoredPerm);
       } else {
         setHasExplicitDraftPermission(false);
-        if (!refs.preserveGlobalDraftDuringRestoreRef.current) {
-          refs.draftPermissionModeRef.current = null;
+        if (!refs.preserveGlobalDraftDuringRestore) {
+          refs.draftPermissionMode = null;
         }
         const dirSavedPerm = executorId
           ? readSavedDirPermissionMode(executorId, restoredDir)
           : null;
-        refs.permissionSourceRef.current = dirSavedPerm ? 'dir-saved' : null;
-        refs.permissionModeRef.current = dirSavedPerm;
+        refs.permissionSource = dirSavedPerm ? 'dir-saved' : null;
+        refs.permissionMode = dirSavedPerm;
         setPermissionMode(dirSavedPerm);
       }
       attachments.restoreReadyAttachments(restoreDraft.attachments ?? [], executorId, {
         reupload: Boolean(restoreDraft.keepProtected) || !sameDevice,
       });
-      if (accountScope && !refs.preserveGlobalDraftDuringRestoreRef.current) {
+      if (accountScope && !refs.preserveGlobalDraftDuringRestore) {
         newThreadDraftStore.updateDraft(
           accountScope,
           {
@@ -157,47 +147,47 @@ export function useRestoreNewThreadDraft({
           { immediatePersist: true, immediateCloudPush: true },
         );
       }
-      refs.onConsumeRestoreDraftRef.current?.();
+      refs.onConsumeRestoreDraft?.();
       return;
     }
 
     if (
       !restoreDraft &&
       !isProjectLaunch &&
-      refs.restoreStashedOnNextOpenRef.current &&
-      refs.stashedDraftRef.current
+      refs.restoreStashedOnNextOpen &&
+      refs.stashedDraft
     ) {
-      const stashed = refs.stashedDraftRef.current;
-      refs.stashedDraftRef.current = null;
-      refs.restoreStashedOnNextOpenRef.current = false;
+      const stashed = refs.stashedDraft;
+      refs.stashedDraft = null;
+      refs.restoreStashedOnNextOpen = false;
       setPrompt(stashed.prompt);
-      refs.workingDirRef.current = stashed.workingDir;
+      refs.workingDir = stashed.workingDir;
       setWorkingDir(stashed.workingDir);
-      refs.draftExecutorIdRef.current = executorId;
-      refs.draftWorkingDirRef.current = stashed.workingDir;
+      refs.draftExecutorId = executorId;
+      refs.draftWorkingDir = stashed.workingDir;
       if (stashed.modelSelection) {
-        refs.desiredSelectionRef.current = stashed.modelSelection;
-        refs.selectionSourceRef.current = 'explicit';
-        refs.draftModelSelectionRef.current = stashed.modelSelection;
-        refs.modelSelectionRef.current = stashed.modelSelection;
+        refs.desiredSelection = stashed.modelSelection;
+        refs.selectionSource = 'explicit';
+        refs.draftModelSelection = stashed.modelSelection;
+        refs.modelSelection = stashed.modelSelection;
         setModelSelection(stashed.modelSelection);
       }
       const stashedSameDevice = executorId === stashed.executorId;
       const appliedStashedPerm = stashedSameDevice ? stashed.permissionMode : null;
       if (appliedStashedPerm) {
-        refs.permissionSourceRef.current = 'explicit';
+        refs.permissionSource = 'explicit';
         setHasExplicitDraftPermission(true);
-        refs.draftPermissionModeRef.current = appliedStashedPerm;
-        refs.permissionModeRef.current = appliedStashedPerm;
+        refs.draftPermissionMode = appliedStashedPerm;
+        refs.permissionMode = appliedStashedPerm;
         setPermissionMode(appliedStashedPerm);
       } else {
         setHasExplicitDraftPermission(false);
-        refs.draftPermissionModeRef.current = null;
+        refs.draftPermissionMode = null;
         const dirSavedPerm = executorId
           ? readSavedDirPermissionMode(executorId, stashed.workingDir)
           : null;
-        refs.permissionSourceRef.current = dirSavedPerm ? 'dir-saved' : null;
-        refs.permissionModeRef.current = dirSavedPerm;
+        refs.permissionSource = dirSavedPerm ? 'dir-saved' : null;
+        refs.permissionMode = dirSavedPerm;
         setPermissionMode(dirSavedPerm);
       }
       if (stashed.attachments.length > 0) {
