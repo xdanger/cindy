@@ -1,0 +1,666 @@
+import { memo, useMemo } from 'react';
+import { CircleSlash, Clock } from 'lucide-react';
+import { sameMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
+import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
+import { isCompanionModelRequiredError } from '../../companionModelRequired';
+import { resolveFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
+import type { HistoryWorkReference } from '../../historyView';
+import { useI18n } from '../../i18n';
+import type { MessageSenderHome } from '../../orca';
+import { pluginNamesSignature } from '../../pluginCalls';
+import { sameRouteDivider } from '../../routeDivider';
+import type { StartedTask } from '../../startedTaskReceipt';
+import { startedTasksEqual } from '../../startedTasks';
+import { makeThreadKey } from '../../threadKey';
+import type { TranscriptItem, TranscriptUserImage } from '../../transcriptModel';
+import { workMemoryKey } from '../../turnFold';
+import type { RawMessage } from '../../types';
+import { ActivityGroup, type ActivityFileLinks } from '../ActivityGroup';
+import { AgentMessage } from '../AgentMessage';
+import { AssistantBody, assistantPlainText } from '../AssistantBody';
+import { UserMessageAttachments, type LightboxImageTarget } from '../ComposerAttachments';
+import { ToolMediaStrip } from '../DesktopMediaViews';
+import { TranscriptAskUserCard, TranscriptPlanReviewCard } from '../InteractionCard';
+import { UserMessageMarkdown } from '../MarkdownProse';
+import { McpAppCard } from '../McpAppCard';
+import { MessageActionBar } from '../MessageActionBar';
+import { FallbackRouteNotice, RouteDividerRow } from '../RouteDivider';
+import { StartedTaskLinks } from '../StartedTaskLinks';
+import type { WorkReveal } from '../TurnFold';
+import { TaskMoveDividerRow } from './TaskMoveDividerRow';
+
+function answerStateKey(item: Extract<TranscriptItem, { kind: 'assistant' }>): string {
+  return item.stateKey ?? (item.isLive ? `live:${item.createdAtMs ?? ''}` : item.key);
+}
+
+const SENDER_HOME_FIELDS = [
+  'executorId',
+  'executorOnline',
+  'workingDir',
+  'projectDir',
+  'sessionId',
+  'remoteHostId',
+] as const;
+
+function sameTranscriptImages(
+  a: readonly TranscriptUserImage[] | undefined,
+  b: readonly TranscriptUserImage[] | undefined,
+): boolean {
+  const imgsA = a ?? [];
+  const imgsB = b ?? [];
+  if (imgsA.length !== imgsB.length) return false;
+  return imgsA.every((ia, i) => {
+    const ib = imgsB[i]!;
+    return (
+      ia.url === ib.url &&
+      ia.name === ib.name &&
+      ia.mimeType === ib.mimeType &&
+      ia.size === ib.size &&
+      ia.sha256 === ib.sha256
+    );
+  });
+}
+
+function sameSenderHome(
+  a: MessageSenderHome | undefined,
+  b: MessageSenderHome | undefined,
+): boolean {
+  return a === b || (!!a && !!b && SENDER_HOME_FIELDS.every((field) => a[field] === b[field]));
+}
+
+export interface TranscriptItemRowProps {
+  item: TranscriptItem;
+  executorId: string;
+  executorOnline: boolean;
+  workingDir?: string | null;
+  projectDir?: string | null;
+  sessionId?: string | null;
+  remoteHostId?: string | null;
+  visible: boolean;
+  inFold?: boolean;
+  headless?: boolean;
+  reveal?: WorkReveal;
+  streaming?: boolean;
+  showActionBar?: boolean;
+  alwaysShowActionBar?: boolean;
+  canFork?: boolean;
+  canDelete?: boolean;
+  deleteBlocked?: boolean;
+  forking?: boolean;
+  copyLinkText?: string;
+  onFork?: (messageClientId: string, draftText?: string) => void;
+  onDelete?: (messageClientId: string) => void;
+  onCopiedLink?: (ok: boolean) => void;
+  onPreviewImage: (target: LightboxImageTarget) => void;
+  onOpenFile?: (target: FilePreviewTarget) => void;
+  onOpenSettingsLink?: (target: SettingsNavigationTarget) => Promise<void>;
+  onOpenAutomationById?: (executorId: string, scheduleId: string) => void;
+  onOpenSender?: (sender: MessageSender) => void;
+  senderHome?: MessageSenderHome;
+  startedTasks?: readonly StartedTask[];
+  onLoadWorkDetails?: (
+    ref: HistoryWorkReference & { revision?: string },
+    opts?: { signal?: AbortSignal; after?: string },
+  ) => Promise<{ messages: RawMessage[]; complete: boolean; nextCursor?: string | null }>;
+  workDetailsInvalidationRev?: number;
+}
+
+function areTranscriptItemRowPropsEqual(
+  prev: TranscriptItemRowProps,
+  next: TranscriptItemRowProps,
+): boolean {
+  if (
+    prev.executorId !== next.executorId ||
+    prev.executorOnline !== next.executorOnline ||
+    prev.workingDir !== next.workingDir ||
+    prev.projectDir !== next.projectDir ||
+    prev.sessionId !== next.sessionId ||
+    prev.remoteHostId !== next.remoteHostId ||
+    prev.visible !== next.visible ||
+    prev.inFold !== next.inFold ||
+    prev.headless !== next.headless ||
+    prev.reveal?.nonce !== next.reveal?.nonce ||
+    prev.streaming !== next.streaming ||
+    prev.showActionBar !== next.showActionBar ||
+    prev.alwaysShowActionBar !== next.alwaysShowActionBar ||
+    prev.canFork !== next.canFork ||
+    prev.canDelete !== next.canDelete ||
+    prev.deleteBlocked !== next.deleteBlocked ||
+    prev.forking !== next.forking ||
+    prev.copyLinkText !== next.copyLinkText ||
+    prev.onFork !== next.onFork ||
+    prev.onDelete !== next.onDelete ||
+    prev.onCopiedLink !== next.onCopiedLink ||
+    prev.onPreviewImage !== next.onPreviewImage ||
+    prev.onOpenFile !== next.onOpenFile ||
+    prev.onOpenSettingsLink !== next.onOpenSettingsLink ||
+    prev.onOpenAutomationById !== next.onOpenAutomationById ||
+    prev.onOpenSender !== next.onOpenSender ||
+    !sameSenderHome(prev.senderHome, next.senderHome) ||
+    !startedTasksEqual(prev.startedTasks, next.startedTasks) ||
+    prev.onLoadWorkDetails !== next.onLoadWorkDetails ||
+    prev.workDetailsInvalidationRev !== next.workDetailsInvalidationRev
+  ) {
+    return false;
+  }
+  const a = prev.item;
+  const b = next.item;
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.key !== b.key) return false;
+  if (a.kind === 'assistant' && b.kind === 'assistant') {
+    return (
+      a.text === b.text &&
+      a.clientId === b.clientId &&
+      a.createdAtMs === b.createdAtMs &&
+      a.isLive === b.isLive &&
+      a.failedAttempt === b.failedAttempt &&
+      a.stateKey === b.stateKey &&
+      a.usage?.money?.amount === b.usage?.money?.amount &&
+      a.usage?.money?.currency === b.usage?.money?.currency &&
+      a.usage?.money?.kind === b.usage?.money?.kind &&
+      a.usage?.isEstimate === b.usage?.isEstimate &&
+      a.usage?.isUserTurnTotal === b.usage?.isUserTurnTotal &&
+      a.usage?.aggregated === b.usage?.aggregated &&
+      a.usage?.totalTokens === b.usage?.totalTokens &&
+      a.usage?.inputTokens === b.usage?.inputTokens &&
+      a.usage?.outputTokens === b.usage?.outputTokens &&
+      a.usage?.cacheReadTokens === b.usage?.cacheReadTokens &&
+      a.usage?.cacheCreateTokens === b.usage?.cacheCreateTokens &&
+      a.usage?.rawDetails === b.usage?.rawDetails
+    );
+  }
+  if (a.kind === 'error' && b.kind === 'error') return a.text === b.text;
+  if (a.kind === 'mcp_app' && b.kind === 'mcp_app') {
+    return a.clientId === b.clientId && JSON.stringify(a.app) === JSON.stringify(b.app);
+  }
+  if (a.kind === 'route_divider' && b.kind === 'route_divider') {
+    return (
+      a.clientId === b.clientId &&
+      a.collapsedClientIds?.join('\n') === b.collapsedClientIds?.join('\n') &&
+      sameRouteDivider(a.divider, b.divider)
+    );
+  }
+  if (a.kind === 'task_move' && b.kind === 'task_move') {
+    return (
+      a.divider.from === b.divider.from &&
+      a.divider.to === b.divider.to &&
+      a.divider.model?.from === b.divider.model?.from &&
+      a.divider.model?.to === b.divider.model?.to
+    );
+  }
+  if (a.kind === 'plan_review' && b.kind === 'plan_review') {
+    return (
+      a.requestId === b.requestId &&
+      a.status === b.status &&
+      a.plan === b.plan &&
+      a.planFilePath === b.planFilePath &&
+      a.feedback === b.feedback
+    );
+  }
+  if (a.kind === 'ask_user' && b.kind === 'ask_user') {
+    if (
+      a.requestId !== b.requestId ||
+      a.answerClientId !== b.answerClientId ||
+      !sameTranscriptImages(a.images, b.images) ||
+      a.classification.kind !== b.classification.kind ||
+      a.classification.withdrawalReason !== b.classification.withdrawalReason ||
+      a.classification.items.length !== b.classification.items.length
+    ) {
+      return false;
+    }
+    for (let i = 0; i < a.classification.items.length; i += 1) {
+      const ia = a.classification.items[i]!;
+      const ib = b.classification.items[i]!;
+      if (
+        ia.key !== ib.key ||
+        ia.status !== ib.status ||
+        ia.question.question !== ib.question.question ||
+        ia.answerItems.length !== ib.answerItems.length ||
+        ia.answerItems.some((ans, j) => ans !== ib.answerItems[j])
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (a.kind === 'user' && b.kind === 'user') {
+    if (a.text !== b.text || a.clientId !== b.clientId || a.createdAtMs !== b.createdAtMs) {
+      return false;
+    }
+    if (!sameMessageSender(a.sender, b.sender)) return false;
+    if (JSON.stringify(a.fallbackRoute ?? null) !== JSON.stringify(b.fallbackRoute ?? null)) {
+      return false;
+    }
+    if (
+      a.automationOrigin?.scheduleId !== b.automationOrigin?.scheduleId ||
+      a.automationOrigin?.scheduleName !== b.automationOrigin?.scheduleName
+    ) {
+      return false;
+    }
+    if (!sameTranscriptImages(a.images, b.images)) return false;
+    const filesA = a.files ?? [];
+    const filesB = b.files ?? [];
+    if (filesA.length !== filesB.length) return false;
+    for (let i = 0; i < filesA.length; i += 1) {
+      const fa = filesA[i]!;
+      const fb = filesB[i]!;
+      if (
+        fa.path !== fb.path ||
+        fa.name !== fb.name ||
+        fa.size !== fb.size ||
+        fa.sha256 !== fb.sha256
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (a.kind === 'activity' && b.kind === 'activity') {
+    if (
+      a.running !== b.running ||
+      a.startedAtMs !== b.startedAtMs ||
+      a.durationMs !== b.durationMs ||
+      a.deferredWork?.key !== b.deferredWork?.key ||
+      a.deferredWork?.summary.revision !== b.deferredWork?.summary.revision ||
+      a.deferredWork?.summary.toolCount !== b.deferredWork?.summary.toolCount ||
+      pluginNamesSignature(a.deferredWork?.pluginNames) !==
+        pluginNamesSignature(b.deferredWork?.pluginNames) ||
+      a.steps.length !== b.steps.length
+    ) {
+      return false;
+    }
+    for (let i = 0; i < a.steps.length; i += 1) {
+      const sa = a.steps[i]!;
+      const sb = b.steps[i]!;
+      if (
+        sa.id !== sb.id ||
+        sa.category !== sb.category ||
+        sa.verb !== sb.verb ||
+        sa.verbKey !== sb.verbKey ||
+        sa.target !== sb.target ||
+        sa.monoTarget !== sb.monoTarget ||
+        sa.filePath !== sb.filePath ||
+        sa.toolUseId !== sb.toolUseId ||
+        sa.running !== sb.running ||
+        sa.inputText !== sb.inputText ||
+        sa.outputText !== sb.outputText ||
+        sa.isError !== sb.isError
+      ) {
+        return false;
+      }
+    }
+    const mediaA = a.media ?? [];
+    const mediaB = b.media ?? [];
+    if (mediaA.length !== mediaB.length) return false;
+    for (let i = 0; i < mediaA.length; i += 1) {
+      const ma = mediaA[i]!;
+      const mb = mediaB[i]!;
+      if (ma.kind !== mb.kind || ma.url !== mb.url || ma.name !== mb.name) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+export const TranscriptItemRow = memo(function TranscriptItemRow({
+  item,
+  executorId,
+  executorOnline,
+  workingDir,
+  projectDir,
+  sessionId,
+  remoteHostId,
+  visible,
+  inFold = false,
+  headless = false,
+  reveal,
+  streaming = false,
+  showActionBar = false,
+  alwaysShowActionBar = false,
+  canFork = false,
+  canDelete = false,
+  deleteBlocked = false,
+  forking = false,
+  copyLinkText,
+  onFork,
+  onDelete,
+  onCopiedLink,
+  onPreviewImage,
+  onOpenFile,
+  onOpenSettingsLink,
+  onOpenAutomationById,
+  onOpenSender,
+  senderHome,
+  startedTasks,
+  onLoadWorkDetails,
+  workDetailsInvalidationRev,
+}: TranscriptItemRowProps) {
+  const { t } = useI18n();
+  const fileLinks = useMemo<ActivityFileLinks | undefined>(
+    () =>
+      onOpenFile && executorId
+        ? {
+            resolve: (filePath) =>
+              resolveFilePreviewTarget(filePath, {
+                executorId,
+                executorOnline,
+                workingDir,
+                projectDir,
+                sessionId,
+                remoteHostId,
+              }),
+            online: executorOnline,
+            open: onOpenFile,
+          }
+        : undefined,
+    [onOpenFile, executorId, executorOnline, workingDir, projectDir, sessionId, remoteHostId],
+  );
+  if (item.kind === 'user') {
+    const hasAttachments = Boolean(item.images?.length || item.files?.length);
+    const origin = item.automationOrigin;
+    const originLabel = origin
+      ? origin.scheduleName
+        ? t('automations.thread.originNamed', { name: origin.scheduleName })
+        : t('automations.thread.originLabel')
+      : null;
+    const clientId = item.clientId;
+    const attachments = hasAttachments ? (
+      <UserMessageAttachments
+        images={item.images}
+        files={item.files}
+        executorId={executorId}
+        executorOnline={executorOnline}
+        workingDir={workingDir}
+        projectDir={projectDir}
+        sessionId={sessionId}
+        remoteHostId={remoteHostId}
+        cacheScope={item.key}
+        visible={visible}
+        onPreviewImage={onPreviewImage}
+      />
+    ) : null;
+    const sender = item.sender;
+    const fallbackNotice = item.fallbackRoute ? (
+      <FallbackRouteNotice route={item.fallbackRoute} />
+    ) : null;
+    const actionBar = showActionBar ? (
+      <MessageActionBar
+        align={sender ? 'left' : 'right'}
+        copyText={item.text}
+        copyLinkText={copyLinkText}
+        createdAtMs={item.createdAtMs}
+        executorOnline={executorOnline}
+        deleteBlocked={deleteBlocked}
+        forking={forking}
+        onFork={
+          canFork && clientId && onFork
+            ? () => onFork(clientId, sender ? undefined : item.text || undefined)
+            : undefined
+        }
+        onDelete={canDelete && clientId && onDelete ? () => onDelete(clientId) : undefined}
+        onCopiedLink={onCopiedLink}
+      />
+    ) : null;
+    if (sender) {
+      return (
+        <AgentMessage
+          itemKey={item.key}
+          clientId={clientId}
+          sender={sender}
+          text={item.text}
+          mediaContext={{
+            executorId: senderHome?.executorId ?? executorId,
+            executorOnline: senderHome ? senderHome.executorOnline : executorOnline,
+            workingDir: senderHome ? senderHome.workingDir : workingDir,
+            projectDir: senderHome ? senderHome.projectDir : projectDir,
+            sessionId: senderHome ? senderHome.sessionId : sessionId,
+            remoteHostId: senderHome ? senderHome.remoteHostId : remoteHostId,
+            visible,
+            cacheScope: item.key,
+            onPreviewImage,
+            onPreviewFile: !senderHome || senderHome.executorId === executorId ? onOpenFile : undefined,
+            onOpenSettingsLink,
+          }}
+          attachments={
+            fallbackNotice ? (
+              <>
+                {fallbackNotice}
+                {attachments}
+              </>
+            ) : (
+              attachments
+            )
+          }
+          onOpen={
+            onOpenSender && sender.kind !== 'workers' && sender.sessionId
+              ? () => onOpenSender(sender)
+              : undefined
+          }
+        >
+          {actionBar}
+        </AgentMessage>
+      );
+    }
+    return (
+      <div
+        className={`nara-msg-user-row ${origin && originLabel ? 'has-origin' : ''}`}
+        data-transcript-key={item.key}
+        data-message-client-id={clientId}
+      >
+        {origin && originLabel && (
+          <div className="nara-msg-origin-row">
+            {origin.scheduleId && onOpenAutomationById ? (
+              <button
+                type="button"
+                className="nara-msg-origin-chip is-interactive"
+                onClick={() => onOpenAutomationById(executorId, origin.scheduleId!)}
+                title={t('automations.action.openDetail')}
+              >
+                <Clock size={11} strokeWidth={1.9} />
+                <span>{originLabel}</span>
+              </button>
+            ) : (
+              <span className="nara-msg-origin-chip">
+                <Clock size={11} strokeWidth={1.9} />
+                <span>{originLabel}</span>
+              </span>
+            )}
+          </div>
+        )}
+        {fallbackNotice}
+        <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
+          {attachments}
+          {item.text && (
+            <div className="nara-msg-user-text">
+              <UserMessageMarkdown text={item.text} />
+            </div>
+          )}
+        </div>
+        {actionBar}
+      </div>
+    );
+  }
+  if (item.kind === 'activity') {
+    const mediaContext = {
+      executorId,
+      executorOnline,
+      workingDir,
+      projectDir,
+      sessionId,
+      remoteHostId,
+    };
+    return (
+      <div data-transcript-key={item.key}>
+        <ActivityGroup
+          steps={item.steps}
+          running={item.running}
+          startedAtMs={item.startedAtMs}
+          durationMs={item.durationMs}
+          visible={visible}
+          deferredWork={item.deferredWork}
+          onLoadWorkDetails={onLoadWorkDetails}
+          detailsInvalidationRev={workDetailsInvalidationRev}
+          renderHydratedMedia={(hydratedMedia, cacheScope) => (
+            <ToolMediaStrip
+              media={hydratedMedia}
+              mediaContext={mediaContext}
+              visible={visible}
+              cacheScope={cacheScope}
+              onPreviewImage={onPreviewImage}
+            />
+          )}
+          headless={headless}
+          fileLinks={fileLinks}
+          rhythmKey={workMemoryKey(makeThreadKey(executorId, sessionId ?? ''), item.key)}
+          reveal={reveal}
+        />
+        {!inFold && item.media && item.media.length > 0 && (
+          <ToolMediaStrip
+            media={item.media}
+            mediaContext={mediaContext}
+            visible={visible}
+            cacheScope={item.key}
+            onPreviewImage={onPreviewImage}
+          />
+        )}
+      </div>
+    );
+  }
+  if (item.kind === 'error') {
+    return (
+      <div className="nara-msg-error" data-transcript-key={item.key}>
+        {isCompanionModelRequiredError(item.text) ? t('thread.companionModelRequired') : item.text}
+      </div>
+    );
+  }
+  if (item.kind === 'ask_user') {
+    return (
+      <div
+        className="nara-tcard-anchor"
+        data-transcript-key={item.key}
+        data-message-client-id={item.answerClientId}
+      >
+        <TranscriptAskUserCard
+          classification={item.classification}
+          mediaContext={{
+            executorId,
+            executorOnline,
+            workingDir,
+            projectDir,
+            sessionId,
+            remoteHostId,
+            visible,
+            cacheScope: item.key,
+            onPreviewImage,
+            onPreviewFile: onOpenFile,
+            onOpenSettingsLink,
+          }}
+          attachments={
+            item.images && (
+              <UserMessageAttachments
+                images={item.images}
+                executorId={executorId}
+                executorOnline={executorOnline}
+                workingDir={workingDir}
+                projectDir={projectDir}
+                sessionId={sessionId}
+                remoteHostId={remoteHostId}
+                cacheScope={item.key}
+                visible={visible}
+                onPreviewImage={onPreviewImage}
+              />
+            )
+          }
+        />
+      </div>
+    );
+  }
+  if (item.kind === 'task_move') {
+    return <TaskMoveDividerRow item={item} />;
+  }
+  if (item.kind === 'route_divider') {
+    return (
+      <RouteDividerRow
+        itemKey={item.key}
+        clientId={item.clientId}
+        collapsedClientIds={item.collapsedClientIds}
+        divider={item.divider}
+      />
+    );
+  }
+  if (item.kind === 'plan_review') {
+    return (
+      <div data-transcript-key={item.key}>
+        <TranscriptPlanReviewCard
+          status={item.status}
+          plan={item.plan}
+          planFilePath={item.planFilePath}
+          feedback={item.feedback}
+        />
+      </div>
+    );
+  }
+  if (item.kind === 'mcp_app') {
+    return (
+      <div
+        className="nara-tcard-anchor"
+        data-transcript-key={item.key}
+        data-message-client-id={item.clientId}
+      >
+        <McpAppCard app={item.app} />
+      </div>
+    );
+  }
+  const clientId = item.clientId;
+  return (
+    <div
+      className={`nara-msg-assistant ${item.failedAttempt ? 'is-failed-attempt' : ''}`}
+      data-transcript-key={item.key}
+      data-message-client-id={clientId}
+    >
+      {item.failedAttempt && (
+        <div className="nara-msg-failed-attempt">
+          <CircleSlash size={12} aria-hidden="true" />
+          <span>{t('thread.activity.verb.failedAttempt')}</span>
+        </div>
+      )}
+      <AssistantBody
+        text={item.text}
+        streaming={streaming || Boolean(item.isLive)}
+        messageKey={answerStateKey(item)}
+        mediaContext={{
+          executorId,
+          executorOnline,
+          workingDir,
+          projectDir,
+          sessionId,
+          remoteHostId,
+          visible,
+          cacheScope: item.key,
+          onPreviewImage,
+          onPreviewFile: onOpenFile,
+          onOpenSettingsLink,
+        }}
+      />
+      {startedTasks && <StartedTaskLinks tasks={startedTasks} executorId={executorId} />}
+      {showActionBar && (
+        <MessageActionBar
+          align="left"
+          copyText={assistantPlainText(item.text)}
+          copyLinkText={copyLinkText}
+          createdAtMs={item.createdAtMs}
+          usage={item.usage}
+          alwaysVisible={alwaysShowActionBar}
+          executorOnline={executorOnline}
+          deleteBlocked={deleteBlocked}
+          forking={forking}
+          onFork={canFork && clientId && onFork ? () => onFork(clientId) : undefined}
+          onDelete={canDelete && clientId && onDelete ? () => onDelete(clientId) : undefined}
+          onCopiedLink={onCopiedLink}
+        />
+      )}
+    </div>
+  );
+}, areTranscriptItemRowPropsEqual);
