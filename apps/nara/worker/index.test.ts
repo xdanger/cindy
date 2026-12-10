@@ -2794,4 +2794,115 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     );
     expect(diagRes.status).toBe(503);
   });
+
+  it('retains a finished upload reservation until older in-flight quota reads settle', async () => {
+    const authUpstream = vi.fn(async () =>
+      new Response(JSON.stringify({ passportId: 'p-race', userId: 'u-race' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const twentyMb = 20 * 1024 * 1024;
+    const tenMb = 10 * 1024 * 1024;
+    const stored = new Map<string, number>([['v1/global/p-race/blobs/nd_base_20m', twentyMb]]);
+    let firstListStarted!: () => void;
+    const waitFirstListStarted = new Promise<void>((resolve) => {
+      firstListStarted = resolve;
+    });
+    let releaseFirstList!: () => void;
+    const waitReleaseFirstList = new Promise<void>((resolve) => {
+      releaseFirstList = resolve;
+    });
+    let listCalls = 0;
+    const bucket = {
+      list: async (opts?: { prefix?: string }) => {
+        listCalls += 1;
+        const prefix = opts?.prefix ?? '';
+        const snapshot = [...stored.entries()]
+          .filter(([key]) => key.startsWith(prefix))
+          .map(([key, size]) => ({ key, size }));
+        if (listCalls === 1) {
+          firstListStarted();
+          await waitReleaseFirstList;
+        }
+        return { objects: snapshot, truncated: false };
+      },
+      get: async () => null,
+      put: async (key: string, body: unknown, opts?: { customMetadata?: Record<string, string> }) => {
+        await new Response(body as BodyInit).arrayBuffer();
+        stored.set(key, Number(opts?.customMetadata?.size ?? twentyMb));
+      },
+      delete: async () => {},
+    };
+    class FakeFixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
+      constructor(_length: number) {
+        super();
+      }
+    }
+    const g = globalThis as unknown as { FixedLengthStream?: unknown };
+    const origFixed = g.FixedLengthStream;
+    g.FixedLengthStream = FakeFixedLengthStream;
+    const limiter = createDiagnosticsIngestLimiter();
+    try {
+      const slowReaderUploadPromise = handleProxyRequest(
+        new Request('https://runcindy.com/proxy/drafts/blobs/nd_race_blob_b?region=global', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            authorization: 'Bearer tok-race',
+            'content-length': String(twentyMb),
+          },
+          body: new Uint8Array([1, 2, 3]),
+        }),
+        { DRAFTS_BUCKET: bucket },
+        authUpstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      );
+      await waitFirstListStarted;
+
+      const fastFinishUpload = await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/drafts/blobs/nd_race_blob_a?region=global', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            authorization: 'Bearer tok-race',
+            'content-length': String(twentyMb),
+          },
+          body: new Uint8Array([4, 5, 6]),
+        }),
+        { DRAFTS_BUCKET: bucket },
+        authUpstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      );
+      expect(fastFinishUpload.status).toBe(200);
+
+      releaseFirstList();
+      const slowReaderUpload = await slowReaderUploadPromise;
+      expect(slowReaderUpload.status).toBe(413);
+
+      const fittingFollowUp = await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/drafts/blobs/nd_race_blob_c?region=global', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            authorization: 'Bearer tok-race',
+            'content-length': String(tenMb),
+          },
+          body: new Uint8Array([7, 8, 9]),
+        }),
+        { DRAFTS_BUCKET: bucket },
+        authUpstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      );
+      expect(fittingFollowUp.status).toBe(200);
+    } finally {
+      g.FixedLengthStream = origFixed;
+    }
+  });
 });

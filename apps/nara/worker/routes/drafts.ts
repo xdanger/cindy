@@ -70,20 +70,67 @@ interface BlobQuotaSnapshot {
 interface PendingBlobReservation {
   key: string;
   bytes: number;
+  releasedAtSeq?: number;
 }
 
 const pendingBlobUploadsByAccount = new Map<string, Map<symbol, PendingBlobReservation>>();
+const activeQuotaReadSeqsByAccount = new Map<string, Set<number>>();
+let nextQuotaReadSeq = 0;
+
+function pruneReleasedBlobReservations(accountScope: string): void {
+  const entries = pendingBlobUploadsByAccount.get(accountScope);
+  if (!entries) return;
+  const activeReads = activeQuotaReadSeqsByAccount.get(accountScope);
+  let minActiveSeq = Infinity;
+  if (activeReads) {
+    for (const seq of activeReads) {
+      if (seq < minActiveSeq) minActiveSeq = seq;
+    }
+  }
+  for (const [token, reservation] of entries.entries()) {
+    if (reservation.releasedAtSeq !== undefined && reservation.releasedAtSeq < minActiveSeq) {
+      entries.delete(token);
+    }
+  }
+  if (entries.size === 0) pendingBlobUploadsByAccount.delete(accountScope);
+}
+
+function beginQuotaRead(accountScope: string): { seq: number; end: () => void } {
+  const seq = ++nextQuotaReadSeq;
+  let activeReads = activeQuotaReadSeqsByAccount.get(accountScope);
+  if (!activeReads) {
+    activeReads = new Set();
+    activeQuotaReadSeqsByAccount.set(accountScope, activeReads);
+  }
+  activeReads.add(seq);
+  let ended = false;
+  return {
+    seq,
+    end: () => {
+      if (ended) return;
+      ended = true;
+      const current = activeQuotaReadSeqsByAccount.get(accountScope);
+      if (current) {
+        current.delete(seq);
+        if (current.size === 0) activeQuotaReadSeqsByAccount.delete(accountScope);
+      }
+      pruneReleasedBlobReservations(accountScope);
+    },
+  };
+}
 
 function summarizePendingReservations(
   accountScope: string,
   existingSizes: ReadonlyMap<string, number>,
   targetKey: string,
+  readSeq: number,
 ): { extraCount: number; extraBytes: number } {
   const entries = pendingBlobUploadsByAccount.get(accountScope);
   if (!entries || entries.size === 0) return { extraCount: 0, extraBytes: 0 };
   const maxReservedByKey = new Map<string, number>();
   for (const reservation of entries.values()) {
     if (reservation.key === targetKey) continue;
+    if (reservation.releasedAtSeq !== undefined && reservation.releasedAtSeq < readSeq) continue;
     const prev = maxReservedByKey.get(reservation.key) ?? 0;
     if (reservation.bytes > prev) maxReservedByKey.set(reservation.key, reservation.bytes);
   }
@@ -104,7 +151,7 @@ function summarizePendingReservations(
 function acquireBlobReservation(
   accountScope: string,
   reservation: PendingBlobReservation,
-): () => void {
+): (mayHaveWritten: boolean) => void {
   const token = Symbol();
   let entries = pendingBlobUploadsByAccount.get(accountScope);
   if (!entries) {
@@ -112,7 +159,15 @@ function acquireBlobReservation(
     pendingBlobUploadsByAccount.set(accountScope, entries);
   }
   entries.set(token, reservation);
-  return () => {
+  let released = false;
+  return (mayHaveWritten: boolean) => {
+    if (released) return;
+    released = true;
+    const activeReads = activeQuotaReadSeqsByAccount.get(accountScope);
+    if (mayHaveWritten && activeReads && activeReads.size > 0) {
+      reservation.releasedAtSeq = nextQuotaReadSeq;
+      return;
+    }
     const current = pendingBlobUploadsByAccount.get(accountScope);
     if (!current) return;
     current.delete(token);
@@ -185,48 +240,61 @@ async function handleDraftBlobPut(
   }
 
   const hasListQuota = typeof bucket.list === 'function';
-  const quota = await inspectBlobQuota(bucket, region, safeAccount, key);
-  if (!quota.ok) {
-    await cancelBody(request.body);
-    return jsonResponse(503, { error: 'Failed to verify draft storage quota' });
-  }
   const accountScope = `${region}:${safeAccount}`;
-  const pending = hasListQuota
-    ? summarizePendingReservations(accountScope, quota.existingSizes, key)
-    : { extraCount: 0, extraBytes: 0 };
-  if (!quota.replacingExisting && quota.storedCount + pending.extraCount >= DRAFTS_MAX_ATTACHMENTS) {
-    await cancelBody(request.body);
-    return jsonResponse(413, { error: 'Draft attachment count limit exceeded' });
-  }
-  const remainingBytes = DRAFTS_MAX_TOTAL_CLOUD_BYTES - (quota.storedBytes + pending.extraBytes);
-  if (remainingBytes <= 0 || (declaredLength !== null && declaredLength > remainingBytes)) {
-    await cancelBody(request.body);
-    return jsonResponse(413, { error: 'Draft storage exceeds 50 MiB total limit' });
-  }
-
-  const effectiveMaxBytes = Math.min(DRAFTS_MAX_BLOB_BYTES, remainingBytes);
   const contentType = sanitizeMimeType(request.headers.get('content-type'));
   const rawSha256 = request.headers.get('x-nara-sha256')?.trim() ?? '';
   const sha256Meta = DRAFTS_SHA256_RE.test(rawSha256) ? rawSha256.toLowerCase() : undefined;
   const strictLength = !request.headers.has('content-encoding')
     ? parseStrictPositiveContentLength(request.headers)
     : null;
-  const reservation: PendingBlobReservation = {
-    key,
-    bytes:
-      strictLength !== null
-        ? strictLength
-        : declaredLength !== null
-          ? Math.ceil(declaredLength)
-          : effectiveMaxBytes,
-  };
-  const releaseReservation = hasListQuota ? acquireBlobReservation(accountScope, reservation) : () => undefined;
+  const initialRead = hasListQuota ? beginQuotaRead(accountScope) : null;
+  let quota: BlobQuotaSnapshot;
+  let remainingBytes: number;
+  let effectiveMaxBytes: number;
+  let reservation: PendingBlobReservation;
+  let releaseReservation: (mayHaveWritten: boolean) => void;
+  let writeAttempted = false;
+  try {
+    const inspected = await inspectBlobQuota(bucket, region, safeAccount, key);
+    if (!inspected.ok) {
+      await cancelBody(request.body);
+      return jsonResponse(503, { error: 'Failed to verify draft storage quota' });
+    }
+    quota = inspected;
+    const pending =
+      hasListQuota && initialRead
+        ? summarizePendingReservations(accountScope, quota.existingSizes, key, initialRead.seq)
+        : { extraCount: 0, extraBytes: 0 };
+    if (!quota.replacingExisting && quota.storedCount + pending.extraCount >= DRAFTS_MAX_ATTACHMENTS) {
+      await cancelBody(request.body);
+      return jsonResponse(413, { error: 'Draft attachment count limit exceeded' });
+    }
+    remainingBytes = DRAFTS_MAX_TOTAL_CLOUD_BYTES - (quota.storedBytes + pending.extraBytes);
+    if (remainingBytes <= 0 || (declaredLength !== null && declaredLength > remainingBytes)) {
+      await cancelBody(request.body);
+      return jsonResponse(413, { error: 'Draft storage exceeds 50 MiB total limit' });
+    }
+    effectiveMaxBytes = Math.min(DRAFTS_MAX_BLOB_BYTES, remainingBytes);
+    reservation = {
+      key,
+      bytes:
+        strictLength !== null
+          ? strictLength
+          : declaredLength !== null
+            ? Math.ceil(declaredLength)
+            : effectiveMaxBytes,
+    };
+    releaseReservation = hasListQuota ? acquireBlobReservation(accountScope, reservation) : () => undefined;
+  } finally {
+    initialRead?.end();
+  }
 
   try {
     if (request.body && strictLength !== null && strictLength <= effectiveMaxBytes) {
       const wrapped = wrapFixedLengthBody(request.body, strictLength);
       if (wrapped.usedFixedLength) {
         try {
+          writeAttempted = true;
           await bucket.put(key, wrapped.body, {
             httpMetadata: { contentType },
             customMetadata: {
@@ -274,19 +342,30 @@ async function handleDraftBlobPut(
     }
     reservation.bytes = readRes.bytes.byteLength;
     if (hasListQuota) {
-      const latestQuota = await inspectBlobQuota(bucket, region, safeAccount, key);
-      if (!latestQuota.ok) {
-        return jsonResponse(503, { error: 'Failed to verify draft storage quota' });
-      }
-      const latestPending = summarizePendingReservations(accountScope, latestQuota.existingSizes, key);
-      if (!latestQuota.replacingExisting && latestQuota.storedCount + latestPending.extraCount >= DRAFTS_MAX_ATTACHMENTS) {
-        return jsonResponse(413, { error: 'Draft attachment count limit exceeded' });
-      }
-      if (latestQuota.storedBytes + latestPending.extraBytes + readRes.bytes.byteLength > DRAFTS_MAX_TOTAL_CLOUD_BYTES) {
-        return jsonResponse(413, { error: 'Draft storage exceeds 50 MiB total limit' });
+      const recheckRead = beginQuotaRead(accountScope);
+      try {
+        const latestQuota = await inspectBlobQuota(bucket, region, safeAccount, key);
+        if (!latestQuota.ok) {
+          return jsonResponse(503, { error: 'Failed to verify draft storage quota' });
+        }
+        const latestPending = summarizePendingReservations(
+          accountScope,
+          latestQuota.existingSizes,
+          key,
+          recheckRead.seq,
+        );
+        if (!latestQuota.replacingExisting && latestQuota.storedCount + latestPending.extraCount >= DRAFTS_MAX_ATTACHMENTS) {
+          return jsonResponse(413, { error: 'Draft attachment count limit exceeded' });
+        }
+        if (latestQuota.storedBytes + latestPending.extraBytes + readRes.bytes.byteLength > DRAFTS_MAX_TOTAL_CLOUD_BYTES) {
+          return jsonResponse(413, { error: 'Draft storage exceeds 50 MiB total limit' });
+        }
+      } finally {
+        recheckRead.end();
       }
     }
     try {
+      writeAttempted = true;
       await bucket.put(key, readRes.bytes, {
         httpMetadata: { contentType },
         customMetadata: {
@@ -301,7 +380,7 @@ async function handleDraftBlobPut(
     }
     return jsonResponse(200, { ok: true, blobId, size: readRes.bytes.byteLength });
   } finally {
-    releaseReservation();
+    releaseReservation(writeAttempted);
   }
 }
 
