@@ -1,4 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import { buildDocumentCsp } from './http.ts';
+import { createFakeDoNamespace } from './draftSyncTestHarness.ts';
 import {
   createDiagnosticsIngestLimiter,
   createTurnCredentialLimiter,
@@ -1040,9 +1045,21 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
       return new Response('Unauthorized', { status: 401 });
     });
 
+    let draftNow = Date.now();
+    const doEnv = createFakeDoNamespace(bucket, { now: () => draftNow });
     const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
-    const call = (req: Request) =>
-      handleProxyRequest(req, { DRAFTS_BUCKET: bucket }, upstream as typeof fetch, undefined, undefined, limiter);
+    const call = async (req: Request) => {
+      const res = await handleProxyRequest(
+        req,
+        { DRAFTS_BUCKET: bucket, DRAFT_SYNC_HUB: doEnv.namespace },
+        upstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      );
+      await doEnv.drainAll();
+      return res;
+    };
 
     // 1. Initial GET returns null draft
     const initialRes = await call(
@@ -1277,43 +1294,31 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     );
     expect(unconfigured.status).toBe(503);
 
-    // 8. Concurrent conditional write race (ETag changed between GET and PUT) returns 409 and preserves blobs
-    const racingBucket: DraftsR2Bucket = {
-      get: bucket.get,
-      delete: bucket.delete,
-      async put(key, value, options) {
-        if (key.endsWith('/new-thread.json') && options?.onlyIf) {
-          return null; // Simulate another isolate committing first
-        }
-        return bucket.put(key, value, options);
-      },
-    };
-    const racedRes = await handleProxyRequest(
+    const missingHub = await handleProxyRequest(
       new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
-        method: 'PUT',
-        headers: {
-          origin: 'https://runcindy.com',
-          authorization: 'Bearer tok-alice',
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          schemaVersion: 1,
-          prompt: 'Raced edit',
-          executorId: 'dev-1',
-          workingDir: '',
-          modelSelection: null,
-          attachments: [],
-          updatedAt: Date.now(),
-          expectedServerRev: 3,
-        }),
+        method: 'GET',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice' },
       }),
-      { DRAFTS_BUCKET: racingBucket },
+      { DRAFTS_BUCKET: bucket },
       upstream as typeof fetch,
       undefined,
       undefined,
       limiter,
     );
-    expect(racedRes.status).toBe(409);
+    expect(missingHub.status).toBe(503);
+
+    const missingHubBlobDelete = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/drafts/blobs/nd_blob0001?region=global', {
+        method: 'DELETE',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-alice' },
+      }),
+      { DRAFTS_BUCKET: bucket },
+      upstream as typeof fetch,
+      undefined,
+      undefined,
+      limiter,
+    );
+    expect(missingHubBlobDelete.status).toBe(503);
 
     // 9. Per-account 50 MiB stored-blob quota is enforced directly on blob PUT against stored R2 objects
     //    even without saving draft metadata first.
@@ -1388,7 +1393,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     const firstIncarnation = expiredBody.draft.incarnationId;
     expect(typeof firstIncarnation).toBe('string');
 
-    await bucket.delete('v1/global/user-alice/new-thread.json');
+    draftNow += 8 * 24 * 60 * 60 * 1000;
     const reincarnatedPut = await call(
       new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
         method: 'PUT',
@@ -1404,7 +1409,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
           workingDir: '',
           modelSelection: null,
           attachments: [],
-          updatedAt: Date.now(),
+          updatedAt: draftNow,
           expectedServerRev: 0,
         }),
       }),
@@ -1416,8 +1421,6 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect(reincarnatedBody.draft.serverRev).toBe(1);
     expect(reincarnatedBody.draft.incarnationId).not.toBe(firstIncarnation);
 
-    // Explicit permissionMode saved by a newer client is preserved when a legacy client omits the
-    // field on the same target, and cleared when a newer client explicitly sends `permissionMode: null`.
     const withPermPut = await call(
       new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
         method: 'PUT',
@@ -1434,7 +1437,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
           modelSelection: null,
           permissionMode: 'ask',
           attachments: [],
-          updatedAt: Date.now() + 100,
+          updatedAt: draftNow + 100,
           expectedServerRev: 1,
         }),
       }),
@@ -1457,7 +1460,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
           workingDir: '/work/repo',
           modelSelection: null,
           attachments: [],
-          updatedAt: Date.now() + 200,
+          updatedAt: draftNow + 200,
           expectedServerRev: 2,
         }),
       }),
@@ -1481,7 +1484,7 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
           modelSelection: null,
           permissionMode: null,
           attachments: [],
-          updatedAt: Date.now() + 300,
+          updatedAt: draftNow + 300,
           expectedServerRev: 3,
         }),
       }),
@@ -2244,5 +2247,551 @@ describe('Nara Cloudflare Worker thin edge proxy', () => {
     expect(putCalls).toHaveLength(1);
     expect(putCalls[0]!.body).toContain('"category":"media-error"');
     expect(putCalls[0]!.body).toContain('"code":"UPLOAD_NETWORK_ERROR"');
+  });
+
+  it('rejects non-__Host- WebSocket auth cookies and cross-site upgrades on HTTPS while keeping localhost HTTP working', async () => {
+    const encodedBearer = Buffer.from('Bearer tossed-token').toString('base64url');
+    const encodedService = Buffer.from('Bearer service-token').toString('base64url');
+    const encodedLegacy = Buffer.from('Bearer legacy-token').toString('base64url');
+    const upstream = vi.fn(async () => new Response(null, { status: 200 }));
+
+    for (const cookie of [
+      `nara_wst_abcd1234=${encodedBearer}`,
+      `nara_ws_auth_dl=${encodedBearer}`,
+      `nara_ws_auth=${encodedBearer}`,
+    ]) {
+      const res = await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/cn/device-link/api/device-link/ws?ws_ticket=abcd1234', {
+          headers: { origin: 'https://runcindy.com', upgrade: 'websocket', cookie },
+        }),
+        {},
+        upstream as typeof fetch,
+      );
+      expect(res.status).toBe(401);
+    }
+    expect(upstream).not.toHaveBeenCalled();
+
+    const crossSiteWs = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/api/device-link/ws', {
+        headers: {
+          origin: 'https://runcindy.com',
+          'sec-fetch-site': 'cross-site',
+          upgrade: 'websocket',
+          cookie: `__Host-nara_ws_auth=${encodedLegacy}`,
+        },
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    expect(crossSiteWs.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+
+    const seenAuths: Array<string | null> = [];
+    const capturingUpstream = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenAuths.push(new Headers(init?.headers).get('authorization'));
+      return new Response(null, { status: 200 });
+    });
+    const prefRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/cn/device-link/api/device-link/ws', {
+        headers: {
+          origin: 'https://runcindy.com',
+          upgrade: 'websocket',
+          cookie: `__Host-nara_ws_auth=${encodedLegacy}; __Host-nara_ws_auth_dl=${encodedService}`,
+        },
+      }),
+      {},
+      capturingUpstream as typeof fetch,
+    );
+    expect(prefRes.status).toBe(200);
+
+    const localRes = await handleProxyRequest(
+      new Request('http://127.0.0.1:8787/proxy/cn/device-link/api/device-link/ws?ws_ticket=abcd1234', {
+        headers: {
+          origin: 'http://127.0.0.1:8787',
+          upgrade: 'websocket',
+          cookie: `nara_wst_abcd1234=${encodedBearer}`,
+        },
+      }),
+      {},
+      capturingUpstream as typeof fetch,
+    );
+    expect(localRes.status).toBe(200);
+    expect(seenAuths).toEqual(['Bearer service-token', 'Bearer tossed-token']);
+  });
+
+  it('bounds /proxy/ws-ticket and /proxy/turn-credentials request JSON bodies and rejects unknown ticket services', async () => {
+    const oversizedTicket = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/ws-ticket', {
+        method: 'POST',
+        headers: { origin: 'https://runcindy.com', 'content-type': 'application/json' },
+        body: JSON.stringify({ authorization: `Bearer ${'a'.repeat(17 * 1024)}` }),
+      }),
+      {},
+    );
+    expect(oversizedTicket.status).toBe(413);
+
+    const invalidService = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/ws-ticket', {
+        method: 'POST',
+        headers: { origin: 'https://runcindy.com', 'content-type': 'application/json' },
+        body: JSON.stringify({ authorization: 'Bearer tok-1', service: 'unknown-svc' }),
+      }),
+      {},
+    );
+    expect(invalidService.status).toBe(400);
+
+    const oversizedTurn = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-1',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ region: 'cn', pad: 'x'.repeat(5 * 1024) }),
+      }),
+      { CF_TURN_TOKEN_ID: 'key-abc', CF_TURN_API_TOKEN: 'secret-tok' },
+      vi.fn() as typeof fetch,
+      createTurnCredentialLimiter(),
+    );
+    expect(oversizedTurn.status).toBe(413);
+  });
+
+  it('enforces local JWT expiry, verified account cache, and IP unverified admission limit on /proxy/turn-credentials', async () => {
+    const encodeSeg = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    const expiredJwt = `${encodeSeg({ alg: 'HS256' })}.${encodeSeg({ exp: 1000 })}.sig`;
+    const validJwt = `${encodeSeg({ alg: 'HS256' })}.${encodeSeg({ exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`;
+    const env = { CF_TURN_TOKEN_ID: 'key-abc', CF_TURN_API_TOKEN: 'secret-tok' };
+    let clock = Date.now();
+    const limiter = createTurnCredentialLimiter({
+      now: () => clock,
+      maxUnverifiedPerWindow: 1,
+      authCacheTtlMs: 5 * 60 * 1000,
+    });
+
+    let meCalls = 0;
+    const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/me')) {
+        meCalls += 1;
+        const auth = new Headers(init?.headers).get('authorization');
+        if (auth === `Bearer ${validJwt}`) {
+          return new Response(JSON.stringify({ passportId: 'pp-turn-cache' }), { status: 200 });
+        }
+        return new Response('unauthorized', { status: 401 });
+      }
+      return new Response(
+        JSON.stringify({ iceServers: [{ urls: ['turns:turn.cloudflare.com:443'] }] }),
+        { status: 201 },
+      );
+    });
+
+    const expiredRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: `Bearer ${expiredJwt}`,
+          'cf-connecting-ip': '198.51.100.1',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      env,
+      upstream as typeof fetch,
+      limiter,
+    );
+    expect(expiredRes.status).toBe(401);
+    expect(meCalls).toBe(0);
+
+    const firstValid = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: `Bearer ${validJwt}`,
+          'cf-connecting-ip': '198.51.100.1',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      env,
+      upstream as typeof fetch,
+      limiter,
+    );
+    expect(firstValid.status).toBe(200);
+    expect(meCalls).toBe(1);
+
+    clock += 10_000;
+    const secondValid = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: `Bearer ${validJwt}`,
+          'cf-connecting-ip': '198.51.100.1',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      env,
+      upstream as typeof fetch,
+      limiter,
+    );
+    expect(secondValid.status).toBe(200);
+    expect(meCalls).toBe(1);
+
+    const admissionLimited = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/turn-credentials', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer distinct-unverified-token',
+          'cf-connecting-ip': '198.51.100.1',
+        },
+        body: JSON.stringify({ region: 'cn' }),
+      }),
+      env,
+      upstream as typeof fetch,
+      limiter,
+    );
+    expect(admissionLimited.status).toBe(429);
+    expect(meCalls).toBe(1);
+  });
+
+  it('applies baseline security headers and matching CSP across API and HTML responses while omitting HSTS on localhost', async () => {
+    const apiRes = await handleProxyRequest(new Request('https://runcindy.com/proxy/health'), {});
+    expect(apiRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(apiRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(apiRes.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+    expect(apiRes.headers.get('permissions-policy')).toBe(
+      'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+    );
+    expect(apiRes.headers.get('strict-transport-security')).toBe('max-age=31536000');
+    expect(apiRes.headers.get('content-security-policy')).toBe("default-src 'none'; frame-ancestors 'none'");
+
+    const htmlAssets = {
+      fetch: vi.fn(async () =>
+        new Response('<!doctype html><html></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        }),
+      ),
+    };
+    const htmlRes = await handleProxyRequest(new Request('https://runcindy.com/'), { ASSETS: htmlAssets });
+    const expectedProdCsp = buildDocumentCsp(false);
+    expect(expectedProdCsp).toContain("script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' data:");
+    expect(expectedProdCsp).toContain("style-src 'self' 'unsafe-inline' data:");
+    expect(htmlRes.headers.get('content-security-policy')).toBe(expectedProdCsp);
+    expect(htmlRes.headers.get('strict-transport-security')).toBe('max-age=31536000');
+
+    const htmlWithHstsAssets = {
+      fetch: vi.fn(async () =>
+        new Response('<!doctype html><html></html>', {
+          status: 200,
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'strict-transport-security': 'max-age=31536000',
+          },
+        }),
+      ),
+    };
+    const localHtmlRes = await handleProxyRequest(new Request('https://127.0.0.1:8787/'), {
+      ASSETS: htmlWithHstsAssets,
+    });
+    expect(localHtmlRes.headers.get('strict-transport-security')).toBeNull();
+    expect(localHtmlRes.headers.get('content-security-policy')).toBe(buildDocumentCsp(true));
+
+    const headersFilePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web/public/_headers');
+    const headersFile = fs.readFileSync(headersFilePath, 'utf8');
+    expect(headersFile).toContain(`Content-Security-Policy: ${expectedProdCsp}`);
+    expect(headersFile).toContain('https://runcindy.com/*\n  Strict-Transport-Security: max-age=31536000');
+    const wildcardBlock = headersFile.split('\n\n')[0] ?? '';
+    expect(wildcardBlock).not.toContain('Strict-Transport-Security');
+  });
+
+  it('rejects over-quota draft blob PUT before reading the body stream and preserves repeated upstream headers', async () => {
+    let bodyPulled = false;
+    let bodyCancelled = false;
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          bodyPulled = true;
+          controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+          controller.close();
+        },
+        cancel() {
+          bodyCancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const quotaBucket: DraftsR2Bucket = {
+      async list() {
+        return {
+          objects: [{ key: 'v1/global/u-quota/blobs/nd_existing1', size: 50 * 1024 * 1024 }],
+          truncated: false,
+        };
+      },
+      async get() {
+        return null;
+      },
+      async put() {
+        return null;
+      },
+      async delete() {},
+    };
+    const upstream = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/api/me')) {
+        return new Response(JSON.stringify({ passportId: 'p-q', membership: { id: 'u-quota' } }), { status: 200 });
+      }
+      const headers = new Headers();
+      headers.append('vary', 'Origin');
+      headers.append('vary', 'Accept-Encoding');
+      headers.append('set-cookie', 'drop=me');
+      return new Response('ok', { status: 200, headers });
+    });
+
+    const blobRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/drafts/blobs/nd_newblob1?region=global', {
+        method: 'PUT',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-quota' },
+        body: stream,
+        duplex: 'half',
+      } as RequestInit),
+      { DRAFTS_BUCKET: quotaBucket },
+      upstream as typeof fetch,
+      undefined,
+      undefined,
+      createDiagnosticsIngestLimiter(),
+    );
+    expect(blobRes.status).toBe(413);
+    expect(bodyPulled).toBe(false);
+    expect(bodyCancelled).toBe(true);
+
+    const fixedLengths: number[] = [];
+    class FakeFixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
+      constructor(length: number) {
+        super();
+        fixedLengths.push(length);
+      }
+    }
+    const g = globalThis as unknown as { FixedLengthStream?: unknown };
+    const origFixed = g.FixedLengthStream;
+    g.FixedLengthStream = FakeFixedLengthStream;
+    const putMock = vi.fn(async (_key: string, value: unknown) => {
+      await new Response(value as BodyInit).arrayBuffer();
+      return { etag: 'e1' };
+    });
+    try {
+      const streamedPut = await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/drafts/blobs/nd_stream01?region=global', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            authorization: 'Bearer tok-quota',
+            'content-length': '4',
+            'content-type': 'image/png',
+          },
+          body: new Uint8Array([1, 2, 3, 4]),
+        }),
+        {
+          DRAFTS_BUCKET: {
+            list: async () => ({ objects: [], truncated: false }),
+            get: async () => null,
+            put: putMock,
+            delete: async () => {},
+          },
+        },
+        upstream as typeof fetch,
+        undefined,
+        undefined,
+        createDiagnosticsIngestLimiter(),
+      );
+      expect(streamedPut.status).toBe(200);
+      expect(fixedLengths).toEqual([4]);
+      expect(putMock).toHaveBeenCalledTimes(1);
+    } finally {
+      g.FixedLengthStream = origFixed;
+    }
+
+    const doForwardedBodies: Array<string | null> = [];
+    const emptyPutRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/drafts/new-thread?region=global', {
+        method: 'PUT',
+        headers: { origin: 'https://runcindy.com', authorization: 'Bearer tok-quota' },
+        body: '',
+      }),
+      {
+        DRAFT_SYNC_HUB: {
+          idFromName: (name) => name,
+          get: () => ({
+            fetch: async (req) => {
+              doForwardedBodies.push(await req.text());
+              return new Response(JSON.stringify({ error: 'Invalid JSON body' }), { status: 400 });
+            },
+          }),
+        },
+      },
+      upstream as typeof fetch,
+      undefined,
+      undefined,
+      createDiagnosticsIngestLimiter(),
+    );
+    expect(emptyPutRes.status).toBe(400);
+    expect(doForwardedBodies).toEqual(['']);
+
+    const proxyRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/global/auth/api/check', {
+        headers: { origin: 'https://runcindy.com' },
+      }),
+      {},
+      upstream as typeof fetch,
+    );
+    expect(proxyRes.headers.get('vary')).toBe('Origin, Accept-Encoding');
+    expect(proxyRes.headers.get('set-cookie')).toBeNull();
+    expect(proxyRes.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('reserves concurrent draft blob quota, preserves 503 on storage put failure before stream read, and returns 503 for oversized /api/me responses', async () => {
+    const authUpstream = vi.fn(async () =>
+      new Response(JSON.stringify({ passportId: 'p-conc', membership: { id: 'u-conc' } }), { status: 200 }),
+    );
+    const limiter = createDiagnosticsIngestLimiter({ maxRequestsPerWindow: 60 });
+    let releaseFirstPut!: () => void;
+    let firstPutStarted!: () => void;
+    const firstPutReady = new Promise<void>((resolve) => {
+      firstPutStarted = resolve;
+    });
+    const stored = new Map<string, number>();
+    const slowBucket: DraftsR2Bucket = {
+      async list() {
+        return {
+          objects: [...stored.entries()].map(([key, size]) => ({ key, size })),
+          truncated: false,
+        };
+      },
+      async get() {
+        return null;
+      },
+      async put(key, value) {
+        if (key.endsWith('/nd_slow_blob1')) {
+          firstPutStarted();
+          await new Promise<void>((resolve) => {
+            releaseFirstPut = resolve;
+          });
+        }
+        const buf = await new Response(value as BodyInit).arrayBuffer();
+        stored.set(key, buf.byteLength);
+        return { etag: 'e1' };
+      },
+      async delete(keys) {
+        for (const k of Array.isArray(keys) ? keys : [keys]) stored.delete(k);
+      },
+    };
+
+    class FakeFixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
+      constructor(_length: number) {
+        super();
+      }
+    }
+    const g = globalThis as unknown as { FixedLengthStream?: unknown };
+    const origFixed = g.FixedLengthStream;
+    g.FixedLengthStream = FakeFixedLengthStream;
+    try {
+      const twentyMb = 20 * 1024 * 1024;
+      stored.set('v1/global/u-conc/blobs/nd_existing_20m', twentyMb);
+      const firstUploadPromise = handleProxyRequest(
+        new Request('https://runcindy.com/proxy/drafts/blobs/nd_slow_blob1?region=global', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            authorization: 'Bearer tok-conc',
+            'content-length': String(twentyMb),
+          },
+          body: new Uint8Array([1, 2, 3]),
+        }),
+        { DRAFTS_BUCKET: slowBucket },
+        authUpstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      );
+      await firstPutReady;
+
+      const overlappingUpload = await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/drafts/blobs/nd_fast_blob2?region=global', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            authorization: 'Bearer tok-conc',
+            'content-length': String(twentyMb),
+          },
+          body: new Uint8Array([4, 5, 6]),
+        }),
+        { DRAFTS_BUCKET: slowBucket },
+        authUpstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      );
+      expect(overlappingUpload.status).toBe(413);
+
+      releaseFirstPut();
+      const firstUpload = await firstUploadPromise;
+      expect(firstUpload.status).toBe(200);
+
+      const storageFailureRes = await handleProxyRequest(
+        new Request('https://runcindy.com/proxy/drafts/blobs/nd_fail_put1?region=global', {
+          method: 'PUT',
+          headers: {
+            origin: 'https://runcindy.com',
+            authorization: 'Bearer tok-conc',
+            'content-length': '4',
+          },
+          body: new Uint8Array([1, 2, 3, 4]),
+        }),
+        {
+          DRAFTS_BUCKET: {
+            list: async () => ({ objects: [], truncated: false }),
+            get: async () => null,
+            put: async () => {
+              throw new Error('R2 temporary failure');
+            },
+            delete: async () => {},
+          },
+        },
+        authUpstream as typeof fetch,
+        undefined,
+        undefined,
+        limiter,
+      );
+      expect(storageFailureRes.status).toBe(503);
+    } finally {
+      g.FixedLengthStream = origFixed;
+    }
+
+    const oversizedMeUpstream = vi.fn(async () =>
+      new Response(JSON.stringify({ passportId: 'p-big', pad: 'x'.repeat(70 * 1024) }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const diagRes = await handleProxyRequest(
+      new Request('https://runcindy.com/proxy/diagnostics', {
+        method: 'POST',
+        headers: {
+          origin: 'https://runcindy.com',
+          authorization: 'Bearer tok-oversized-me',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          region: 'cn',
+          events: [{ level: 'error', category: 'runtime-error', message: 'boom' }],
+        }),
+      }),
+      { DIAGNOSTICS_BUCKET: { put: async () => {} } },
+      oversizedMeUpstream as typeof fetch,
+      undefined,
+      createDiagnosticsIngestLimiter(),
+    );
+    expect(diagRes.status).toBe(503);
   });
 });

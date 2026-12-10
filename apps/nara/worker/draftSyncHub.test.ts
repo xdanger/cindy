@@ -1,262 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FakeDoWebSocket, createFakeDoHarness } from './draftSyncTestHarness';
 import {
-  DraftSyncHub,
   handleProxyRequest,
   createDiagnosticsIngestLimiter,
-  type DraftSyncDurableObjectState,
-  type DraftSyncWebSocket,
   type DraftSyncHubNamespace,
-  type DraftsR2Bucket,
 } from './index';
-
-interface StoredDraftRow {
-  draft_key: string;
-  kind: string;
-  payload_json: string;
-  server_seq: number;
-  updated_at: number;
-  expires_at: number;
-  cleared: number;
-}
-
-class InMemorySqlStorage {
-  private readonly meta = new Map<string, string>();
-  private readonly drafts = new Map<string, StoredDraftRow>();
-
-  exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]): { toArray(): T[] } {
-    const q = query.replace(/\s+/g, ' ').trim();
-    if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX')) {
-      return { toArray: () => [] };
-    }
-    if (q.startsWith('SELECT value FROM meta WHERE key = ?')) {
-      const val = this.meta.get(String(bindings[0]));
-      return { toArray: () => (val !== undefined ? ([{ value: val }] as T[]) : []) };
-    }
-    if (q.startsWith('INSERT INTO meta')) {
-      this.meta.set(String(bindings[0]), String(bindings[1]));
-      return { toArray: () => [] };
-    }
-    if (q.startsWith('SELECT draft_key, kind, payload_json, server_seq, updated_at, expires_at, cleared FROM drafts WHERE draft_key = ?')) {
-      const row = this.drafts.get(String(bindings[0]));
-      return { toArray: () => (row ? ([{ ...row }] as T[]) : []) };
-    }
-    if (q.startsWith('SELECT draft_key, kind, payload_json, server_seq, updated_at, expires_at, cleared FROM drafts WHERE expires_at <= ?')) {
-      const cutoff = Number(bindings[0]);
-      const rows = [...this.drafts.values()].filter((r) => r.expires_at <= cutoff).map((r) => ({ ...r }));
-      return { toArray: () => rows as T[] };
-    }
-    if (q.startsWith('SELECT draft_key, kind, payload_json, server_seq, updated_at, expires_at, cleared FROM drafts ORDER BY updated_at DESC')) {
-      const rows = [...this.drafts.values()]
-        .sort((a, b) => b.updated_at - a.updated_at)
-        .map((r) => ({ ...r }));
-      return { toArray: () => rows as T[] };
-    }
-    if (q.startsWith("SELECT draft_key FROM drafts WHERE kind = 'thread' ORDER BY updated_at DESC LIMIT -1 OFFSET ?")) {
-      const offset = Number(bindings[0]);
-      const rows = [...this.drafts.values()]
-        .filter((r) => r.kind === 'thread')
-        .sort((a, b) => b.updated_at - a.updated_at)
-        .slice(offset)
-        .map((r) => ({ draft_key: r.draft_key }));
-      return { toArray: () => rows as T[] };
-    }
-    if (q.startsWith('SELECT MIN(expires_at) AS next_exp FROM drafts')) {
-      const all = [...this.drafts.values()];
-      const nextExp = all.length > 0 ? Math.min(...all.map((r) => r.expires_at)) : null;
-      return { toArray: () => [{ next_exp: nextExp }] as T[] };
-    }
-    if (q.startsWith('DELETE FROM drafts WHERE expires_at <= ?')) {
-      const cutoff = Number(bindings[0]);
-      for (const [k, row] of this.drafts.entries()) {
-        if (row.expires_at <= cutoff) this.drafts.delete(k);
-      }
-      return { toArray: () => [] };
-    }
-    if (q.startsWith('DELETE FROM drafts WHERE draft_key = ?')) {
-      this.drafts.delete(String(bindings[0]));
-      return { toArray: () => [] };
-    }
-    if (q.startsWith("INSERT INTO drafts (draft_key, kind, payload_json, server_seq, updated_at, expires_at, cleared) VALUES (?, 'new_thread'")) {
-      const [draftKey, payloadJson, serverSeq, updatedAt, expiresAt, clearedBinding] = bindings;
-      const key = String(draftKey);
-      if (q.includes('DO NOTHING') && this.drafts.has(key)) {
-        return { toArray: () => [] };
-      }
-      const cleared =
-        typeof clearedBinding === 'number'
-          ? clearedBinding
-          : q.includes(', 1) ON CONFLICT')
-            ? 1
-            : 0;
-      this.drafts.set(key, {
-        draft_key: key,
-        kind: 'new_thread',
-        payload_json: String(payloadJson),
-        server_seq: Number(serverSeq),
-        updated_at: Number(updatedAt),
-        expires_at: Number(expiresAt),
-        cleared,
-      });
-      return { toArray: () => [] };
-    }
-    if (q.startsWith("INSERT INTO drafts (draft_key, kind, payload_json, server_seq, updated_at, expires_at, cleared) VALUES (?, 'thread'")) {
-      const [draftKey, payloadJson, serverSeq, updatedAt, expiresAt, cleared] = bindings;
-      this.drafts.set(String(draftKey), {
-        draft_key: String(draftKey),
-        kind: 'thread',
-        payload_json: String(payloadJson),
-        server_seq: Number(serverSeq),
-        updated_at: Number(updatedAt),
-        expires_at: Number(expiresAt),
-        cleared: Number(cleared),
-      });
-      return { toArray: () => [] };
-    }
-    throw new Error(`Unexpected SQL in test harness: ${q}`);
-  }
-}
-
-class FakeDoWebSocket implements DraftSyncWebSocket {
-  readonly sent: string[] = [];
-  closed = false;
-  closeCode?: number;
-  closeReason?: string;
-  private attachment: unknown = null;
-  peer: FakeDoWebSocket | null = null;
-  onCloseCallback: (() => void) | null = null;
-
-  send(message: string | ArrayBuffer | ArrayBufferView): void {
-    if (this.closed) throw new Error('WebSocket closed');
-    const text =
-      typeof message === 'string'
-        ? message
-        : new TextDecoder().decode(
-            message instanceof ArrayBuffer
-              ? new Uint8Array(message)
-              : new Uint8Array(message.buffer, message.byteOffset, message.byteLength),
-          );
-    this.sent.push(text);
-  }
-
-  close(code?: number, reason?: string): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.closeCode = code;
-    this.closeReason = reason;
-    this.onCloseCallback?.();
-  }
-
-  serializeAttachment(attachment: unknown): void {
-    this.attachment = structuredClone(attachment);
-  }
-
-  deserializeAttachment(): unknown {
-    return this.attachment ? structuredClone(this.attachment) : null;
-  }
-}
-
-function createFakeDoHarness(opts?: { now?: () => number }) {
-  const sql = new InMemorySqlStorage();
-  const sockets = new Set<FakeDoWebSocket>();
-  const waitUntilPromises: Promise<unknown>[] = [];
-  let alarmAt: number | null = null;
-  const r2Store = new Map<string, Uint8Array>();
-
-  const bucket: DraftsR2Bucket = {
-    async get(key) {
-      const bytes = r2Store.get(key);
-      if (!bytes) return null;
-      const copy = new Uint8Array(bytes);
-      return {
-        size: copy.byteLength,
-        body: new ReadableStream({
-          start(controller) {
-            controller.enqueue(copy);
-            controller.close();
-          },
-        }),
-        text: async () => new TextDecoder().decode(copy),
-      };
-    },
-    async head(key) {
-      const bytes = r2Store.get(key);
-      return bytes ? { size: bytes.byteLength } : null;
-    },
-    async list(options) {
-      const prefix = options?.prefix ?? '';
-      const objects: Array<{ key: string; size: number }> = [];
-      for (const [k, v] of r2Store.entries()) {
-        if (k.startsWith(prefix)) objects.push({ key: k, size: v.byteLength });
-      }
-      return { objects, truncated: false };
-    },
-    async put(key, value) {
-      const bytes =
-        typeof value === 'string'
-          ? new TextEncoder().encode(value)
-          : value instanceof Uint8Array
-            ? new Uint8Array(value)
-            : value instanceof ArrayBuffer
-              ? new Uint8Array(value)
-              : ArrayBuffer.isView(value)
-                ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
-                : new Uint8Array(await new Response(value).arrayBuffer());
-      r2Store.set(key, bytes);
-      return { etag: 'e1' };
-    },
-    async delete(keys) {
-      const list = Array.isArray(keys) ? keys : [keys];
-      for (const k of list) r2Store.delete(k);
-    },
-  };
-
-  const state: DraftSyncDurableObjectState = {
-    storage: {
-      sql,
-      async getAlarm() {
-        return alarmAt;
-      },
-      async setAlarm(t) {
-        alarmAt = typeof t === 'number' ? t : t.getTime();
-      },
-      async deleteAlarm() {
-        alarmAt = null;
-      },
-    },
-    async blockConcurrencyWhile<T>(cb: () => Promise<T>): Promise<T> {
-      return cb();
-    },
-    waitUntil(promise) {
-      waitUntilPromises.push(promise);
-    },
-    acceptWebSocket(ws) {
-      const fake = ws as FakeDoWebSocket;
-      sockets.add(fake);
-      fake.onCloseCallback = () => sockets.delete(fake);
-    },
-    getWebSockets() {
-      return [...sockets];
-    },
-  };
-
-  const hub = new DraftSyncHub(state, { DRAFTS_BUCKET: bucket }, opts);
-  const drainWaitUntil = async () => {
-    while (waitUntilPromises.length > 0) {
-      const batch = waitUntilPromises.splice(0, waitUntilPromises.length);
-      await Promise.all(batch);
-    }
-  };
-
-  return {
-    hub,
-    state,
-    bucket,
-    r2Store,
-    sockets,
-    getAlarmAt: () => alarmAt,
-    drainWaitUntil,
-  };
-}
 
 describe('DraftSyncHub Durable Object & Worker live draft sync routes', () => {
   const origWebSocketPair = (globalThis as { WebSocketPair?: unknown }).WebSocketPair;
@@ -1212,5 +960,376 @@ describe('DraftSyncHub Durable Object & Worker live draft sync routes', () => {
     const tiePutBBody = (await tiePutB.json()) as { serverSeq: number; draft: { text: string } };
     expect(tiePutBBody.draft.text).toBe('from-b');
     expect(tiePutBBody.serverSeq).toBeGreaterThan(tiePutABody.serverSeq);
+  });
+
+  it('fails closed when internal identity headers or socket attachments are missing or invalid', async () => {
+    const harness = createFakeDoHarness();
+    const missingRegion = await harness.hub.fetch(
+      new Request('https://draft-sync.internal/snapshot', {
+        headers: { 'x-nara-account': 'u-alice' },
+      }),
+    );
+    expect(missingRegion.status).toBe(400);
+
+    const invalidRegion = await harness.hub.fetch(
+      new Request('https://draft-sync.internal/snapshot', {
+        headers: { 'x-nara-region': 'eu', 'x-nara-account': 'u-alice' },
+      }),
+    );
+    expect(invalidRegion.status).toBe(400);
+
+    const missingAccount = await harness.hub.fetch(
+      new Request('https://draft-sync.internal/snapshot', {
+        headers: { 'x-nara-region': 'cn' },
+      }),
+    );
+    expect(missingAccount.status).toBe(400);
+
+    const traversalAccount = await harness.hub.fetch(
+      new Request('https://draft-sync.internal/snapshot', {
+        headers: { 'x-nara-region': 'cn', 'x-nara-account': '../evil' },
+      }),
+    );
+    expect(traversalAccount.status).toBe(400);
+
+    const ws = new FakeDoWebSocket();
+    ws.serializeAttachment({ clientId: 'c-1', connectedAt: 1, authExpiresAt: Date.now() + 60_000 });
+    await harness.hub.webSocketMessage(ws, JSON.stringify({ type: 'request-snapshot' }));
+    expect(ws.closed).toBe(true);
+    expect(ws.closeCode).toBe(4401);
+  });
+
+  it('cleans expired blobs and alarms on 409 conflicts, blob-less snapshots, and DELETE /blobs/:blobId', async () => {
+    let now = 1_765_400_000_000;
+    const harness = createFakeDoHarness({ now: () => now });
+    const headers = {
+      'x-nara-region': 'cn',
+      'x-nara-account': 'u-exp',
+      'content-type': 'application/json',
+    };
+    const expiredBlobKey = 'v1/cn/u-exp/blobs/nd_exp_blob1';
+    await harness.bucket.put(expiredBlobKey, new Uint8Array([1, 2, 3]));
+    await harness.hub.fetch(
+      new Request('https://draft-sync.internal/new-thread', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'Expiring draft',
+          executorId: '',
+          workingDir: '',
+          modelSelection: null,
+          attachments: [
+            {
+              blobId: 'nd_exp_blob1',
+              name: 'a.bin',
+              size: 3,
+              mimeType: 'application/octet-stream',
+              category: 'file',
+              cloudStored: true,
+            },
+          ],
+          updatedAt: now,
+          expectedServerRev: 0,
+        }),
+      }),
+    );
+    await harness.drainWaitUntil();
+    expect(harness.getAlarmAt()).not.toBeNull();
+
+    now += 8 * 24 * 60 * 60 * 1000;
+    const conflictPut = await harness.hub.fetch(
+      new Request('https://draft-sync.internal/new-thread', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'Stale write after expiry',
+          executorId: '',
+          workingDir: '',
+          modelSelection: null,
+          attachments: [],
+          updatedAt: now,
+          expectedServerRev: 1,
+        }),
+      }),
+    );
+    expect(conflictPut.status).toBe(409);
+    await harness.drainWaitUntil();
+    expect(harness.r2Store.has(expiredBlobKey)).toBe(false);
+    expect(harness.getAlarmAt()).toBeNull();
+
+    await harness.hub.fetch(
+      new Request('https://draft-sync.internal/thread', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          threadId: 't-noblob',
+          text: 'Temporary text',
+          attachments: [],
+          stashedDrafts: [],
+          rev: 1,
+          baseServerSeq: 0,
+          updatedAt: now,
+        }),
+      }),
+    );
+    await harness.drainWaitUntil();
+    expect(harness.getAlarmAt()).not.toBeNull();
+
+    now += 8 * 24 * 60 * 60 * 1000;
+    const snapRes = await harness.hub.fetch(new Request('https://draft-sync.internal/snapshot', { headers }));
+    expect(snapRes.status).toBe(200);
+    await harness.drainWaitUntil();
+    expect(harness.getAlarmAt()).toBeNull();
+
+    const expiredBlobKey2 = 'v1/cn/u-exp/blobs/nd_exp_blob2';
+    await harness.bucket.put(expiredBlobKey2, new Uint8Array([4, 5, 6]));
+    await harness.hub.fetch(
+      new Request('https://draft-sync.internal/new-thread', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'Expiring before blob delete',
+          executorId: '',
+          workingDir: '',
+          modelSelection: null,
+          attachments: [
+            {
+              blobId: 'nd_exp_blob2',
+              name: 'b.bin',
+              size: 3,
+              mimeType: 'application/octet-stream',
+              category: 'file',
+              cloudStored: true,
+            },
+          ],
+          updatedAt: now,
+          expectedServerRev: 0,
+        }),
+      }),
+    );
+    await harness.drainWaitUntil();
+    now += 8 * 24 * 60 * 60 * 1000;
+
+    const delExpiredBlob = await harness.hub.fetch(
+      new Request('https://draft-sync.internal/blobs/nd_exp_blob2', {
+        method: 'DELETE',
+        headers,
+      }),
+    );
+    expect(delExpiredBlob.status).toBe(200);
+    await harness.drainWaitUntil();
+    expect(harness.r2Store.has(expiredBlobKey2)).toBe(false);
+    expect(harness.getAlarmAt()).toBeNull();
+
+    const dayMs = 24 * 60 * 60 * 1000;
+    await harness.hub.fetch(
+      new Request('https://draft-sync.internal/thread', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          threadId: 't-expires-first',
+          text: 'Older thread',
+          attachments: [],
+          stashedDrafts: [],
+          rev: 1,
+          baseServerSeq: 0,
+          updatedAt: now,
+        }),
+      }),
+    );
+    await harness.drainWaitUntil();
+    const earlierAlarm = harness.getAlarmAt()!;
+
+    now += 2 * dayMs;
+    await harness.hub.fetch(
+      new Request('https://draft-sync.internal/new-thread', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          schemaVersion: 1,
+          prompt: 'Still fresh new-thread',
+          executorId: '',
+          workingDir: '',
+          modelSelection: null,
+          attachments: [],
+          updatedAt: now,
+          expectedServerRev: 0,
+        }),
+      }),
+    );
+    await harness.drainWaitUntil();
+    const expectedLaterAlarm = now + 7 * dayMs;
+    expect(harness.getAlarmAt()).toBe(earlierAlarm);
+
+    now += 5 * dayMs + 1_000;
+    const conflictDelete = await harness.hub.fetch(
+      new Request('https://draft-sync.internal/new-thread?expectedServerRev=99', {
+        method: 'DELETE',
+        headers,
+      }),
+    );
+    expect(conflictDelete.status).toBe(409);
+    await harness.drainWaitUntil();
+    expect(harness.getAlarmAt()).toBe(expectedLaterAlarm);
+  });
+
+  it('rejects oversized binary WebSocket frames before decoding, splits large snapshots, and closes on send failure', async () => {
+    const pairs = installFakeWebSocketPair();
+    const now = 1_765_500_000_000;
+    const maxSnapshotBytes = 720;
+    const harness = createFakeDoHarness({ now: () => now, maxSnapshotBytes });
+    const headers = {
+      'x-nara-region': 'global',
+      'x-nara-account': 'u-snap',
+      'content-type': 'application/json',
+    };
+
+    for (let i = 0; i < 3; i += 1) {
+      await harness.hub.fetch(
+        new Request('https://draft-sync.internal/thread', {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({
+            threadId: `thread-big-${i}`,
+            text: `payload-${i}-${'z'.repeat(160)}`,
+            attachments: [],
+            stashedDrafts: [],
+            rev: 1,
+            baseServerSeq: 0,
+            updatedAt: now + i,
+          }),
+        }),
+      );
+    }
+    await harness.hub.fetch(
+      new Request('https://draft-sync.internal/thread', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          threadId: 'thread-huge',
+          text: 'h'.repeat(700),
+          attachments: [],
+          stashedDrafts: [],
+          rev: 1,
+          baseServerSeq: 0,
+          updatedAt: now + 10,
+        }),
+      }),
+    );
+
+    const legacyWsRes = await harness.hub.fetch(
+      new Request('https://draft-sync.internal/ws', {
+        headers: {
+          upgrade: 'websocket',
+          'x-nara-region': 'global',
+          'x-nara-account': 'u-snap',
+          'x-nara-client-id': 'client-legacy',
+          'x-nara-auth-exp': String(now + 60_000),
+        },
+      }),
+    );
+    expect(legacyWsRes.status).toBe(101);
+    const legacyWs = pairs[0]!.server;
+    expect(legacyWs.sent).toHaveLength(1);
+    const legacySnapshot = JSON.parse(legacyWs.sent[0]!) as {
+      type: string;
+      threads: Record<string, unknown>;
+      overflowThreadUpdatedAt?: unknown;
+    };
+    expect(legacySnapshot.type).toBe('snapshot');
+    expect(legacySnapshot.overflowThreadUpdatedAt).toBeUndefined();
+    expect(Object.keys(legacySnapshot.threads).sort()).toEqual([
+      'thread-big-0',
+      'thread-big-1',
+      'thread-big-2',
+      'thread-huge',
+    ]);
+
+    const wsRes = await harness.hub.fetch(
+      new Request('https://draft-sync.internal/ws', {
+        headers: {
+          upgrade: 'websocket',
+          'x-nara-region': 'global',
+          'x-nara-account': 'u-snap',
+          'x-nara-client-id': 'client-snap',
+          'x-nara-auth-exp': String(now + 60_000),
+          'x-nara-snapshot-version': '2',
+        },
+      }),
+    );
+    expect(wsRes.status).toBe(101);
+    const serverWs = pairs[1]!.server;
+    for (const raw of serverWs.sent) {
+      expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(maxSnapshotBytes);
+    }
+    const frames = serverWs.sent.map(
+      (raw) =>
+        JSON.parse(raw) as {
+          type: string;
+          senderClientId?: string;
+          threadId?: string;
+          threads?: Record<string, unknown>;
+          overflowThreadUpdatedAt?: Record<string, number>;
+          snapshotTruncated?: boolean;
+          truncatedThreadIds?: string[];
+        },
+    );
+    expect(frames.length).toBeGreaterThan(1);
+    const headFrame = frames.at(-1)!;
+    expect(headFrame.type).toBe('snapshot');
+    expect(headFrame.snapshotTruncated).toBe(true);
+    expect(headFrame.truncatedThreadIds).toEqual(['thread-huge']);
+    expect(headFrame.overflowThreadUpdatedAt?.['thread-huge']).toBe(now + 10);
+    const deliveredIds = new Set<string>(Object.keys(headFrame.threads ?? {}));
+    for (const frame of frames.slice(0, -1)) {
+      expect(frame.type).toBe('thread-updated');
+      expect(frame.senderClientId).toBe('snapshot:sync');
+      if (frame.threadId) {
+        deliveredIds.add(frame.threadId);
+        expect(headFrame.overflowThreadUpdatedAt?.[frame.threadId]).toBeTypeOf('number');
+      }
+    }
+    expect(deliveredIds).toEqual(new Set(['thread-big-0', 'thread-big-1', 'thread-big-2']));
+
+    const decodeSpy = vi.spyOn(TextDecoder.prototype, 'decode');
+    try {
+      const oversized = new ArrayBuffer(192 * 1024 + 1);
+      await harness.hub.webSocketMessage(serverWs, oversized);
+      expect(decodeSpy).not.toHaveBeenCalled();
+      expect(JSON.parse(serverWs.sent.at(-1)!)).toMatchObject({
+        type: 'error',
+        code: 'payload_too_large',
+      });
+    } finally {
+      decodeSpy.mockRestore();
+    }
+
+    serverWs.throwOnSend = true;
+    await harness.hub.webSocketMessage(serverWs, JSON.stringify({ type: 'request-snapshot' }));
+    expect(serverWs.closed).toBe(true);
+    expect(serverWs.closeCode).toBe(1011);
+
+    const OrigPair = (globalThis as { WebSocketPair: new () => { 0: FakeDoWebSocket; 1: FakeDoWebSocket } }).WebSocketPair;
+    (globalThis as { WebSocketPair: unknown }).WebSocketPair = class extends OrigPair {
+      constructor() {
+        super();
+        this[1].throwOnSend = true;
+      }
+    };
+    const failedUpgrade = await harness.hub.fetch(
+      new Request('https://draft-sync.internal/ws', {
+        headers: {
+          upgrade: 'websocket',
+          'x-nara-region': 'global',
+          'x-nara-account': 'u-snap',
+          'x-nara-client-id': 'client-fail',
+          'x-nara-auth-exp': String(now + 60_000),
+        },
+      }),
+    );
+    expect(failedUpgrade.status).toBe(503);
   });
 });

@@ -52,4 +52,4 @@ jobs:
 
       - name: Dry-run Cloudflare Worker bundle
         working-directory: apps/nara
-        run: npx --yes wrangler@4 deploy --dry-run
+        run: npx --yes wrangler@4.172.0 deploy --dry-run
