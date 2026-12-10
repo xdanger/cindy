@@ -1319,4 +1319,68 @@ describe('NaraLocalCache (IndexedDB SWR cache)', () => {
 
     cache.dispose();
   });
+
+  it('writes, deletes, and clears available stores on a partial v6 schema', async () => {
+    const factory = createFakeIdbFactory();
+    await new Promise<void>((resolve) => {
+      const req = factory.open('partial_v6', NARA_CACHE_DB_VERSION);
+      req.onupgradeneeded = () => {
+        for (const name of ['threadMessages', 'threadAccess']) {
+          const store = req.result.createObjectStore(name, { keyPath: 'key' });
+          store.createIndex('by_scope', 'scope', { unique: false });
+          store.createIndex('by_scope_access', ['scope', 'lastAccessedAt'], { unique: false });
+        }
+      };
+      req.onsuccess = () => resolve();
+    });
+
+    const cache = new NaraLocalCache({ dbName: 'partial_v6', indexedDBFactory: factory });
+    expect(await cache.putThreadMessages('cn:u1', 'dev-1::t1', makeMessagesResponse('dev-1::t1', 'one'))).toBe(true);
+    expect(await cache.putThreadMessages('cn:u1', 'dev-1::t2', makeMessagesResponse('dev-1::t2', 'two'))).toBe(true);
+    await cache.deleteThreadData('cn:u1', 'dev-1::t1');
+    expect(await cache.getThreadMessages('cn:u1', 'dev-1::t1')).toBeNull();
+    expect(await cache.getThreadMessages('cn:u1', 'dev-1::t2')).not.toBeNull();
+    await cache.clearScope('cn:u1');
+    expect(await cache.getThreadMessages('cn:u1', 'dev-1::t2')).toBeNull();
+    cache.dispose();
+  });
+
+  it('treats malformed persisted transcript rows as cache misses without touching access', async () => {
+    const factory = createFakeIdbFactory();
+    const cache = new NaraLocalCache({ indexedDBFactory: factory, nowFn: () => 5_000 });
+    await cache.putThreadMessages('cn:u1', 'dev-1::corrupt', makeMessagesResponse('dev-1::corrupt', 'ok'));
+
+    const db = await new Promise<IDBDatabase>((resolve) => {
+      const req = factory.open('nara_local_cache_v1', NARA_CACHE_DB_VERSION);
+      req.onsuccess = () => resolve(req.result);
+    });
+    const tx = db.transaction(['threadMessages', 'threadAccess'], 'readwrite');
+    tx.objectStore('threadMessages').put({
+      key: 'cn:u1::dev-1::corrupt',
+      scope: 'cn:u1',
+      threadKey: 'dev-1::corrupt',
+      data: null,
+      savedAt: 1_000,
+      lastAccessedAt: 1_000,
+    });
+    tx.objectStore('threadAccess').put({
+      key: 'cn:u1::dev-1::corrupt',
+      scope: 'cn:u1',
+      threadKey: 'dev-1::corrupt',
+      lastAccessedAt: 1_000,
+    });
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = () => resolve();
+    });
+
+    await expect(cache.getThreadMessages('cn:u1', 'dev-1::corrupt')).resolves.toBeNull();
+    await cache.flushPendingWrites('cn:u1');
+
+    const accessRow = await new Promise<{ lastAccessedAt: number } | undefined>((resolve) => {
+      const readReq = db.transaction('threadAccess', 'readonly').objectStore('threadAccess').get('cn:u1::dev-1::corrupt');
+      readReq.onsuccess = () => resolve(readReq.result as { lastAccessedAt: number } | undefined);
+    });
+    expect(accessRow?.lastAccessedAt).toBe(1_000);
+    cache.dispose();
+  });
 });
