@@ -421,6 +421,22 @@ export function createScopedStore<T, K = void>(
     try { ensureChannel()?.postMessage({ key: eventKey }); } catch {}
   };
 
+  const MAX_CACHE_ENTRIES = 256;
+  const setCached = (bucket: object, key: string, entry: CacheEntry<T>): void => {
+    const map = getOrInitMap(cache, bucket);
+    map.delete(key);
+    map.set(key, entry);
+    if (map.size <= MAX_CACHE_ENTRIES) return;
+    for (const [oldestKey, oldestEntry] of map) {
+      if (!oldestEntry.memOnly) {
+        map.delete(oldestKey);
+        return;
+      }
+    }
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  };
+
   const get = (scope: K, opts?: ScopedReadOptions): T => {
     const key = keyFn(scope);
     const storage = opts?.storage !== undefined ? opts.storage : getDefaultLocalStorage();
@@ -429,19 +445,25 @@ export function createScopedStore<T, K = void>(
     const cacheScope = scopeOf(scope);
     const gens = options.versioned ? readInvalidationGenerations(cacheScope, storage) : ZERO_GENS;
     const stamp = epochStamp(bucket, cacheScope, key);
-    const cached = cache.get(bucket)?.get(key);
+    const cachedMap = cache.get(bucket);
+    const cached = cachedMap?.get(key);
     const valid = cached !== undefined && cached.stamp === stamp;
+    const hit = (entry: CacheEntry<T>): T => {
+      cachedMap!.delete(key);
+      cachedMap!.set(key, entry);
+      return resolveEntry(entry, gens);
+    };
     if (valid && cached.memOnly) {
       const probe = tryRead(storage, key);
-      if (!probe.ok || probe.raw === cached.raw) return resolveEntry(cached, gens);
+      if (!probe.ok || probe.raw === cached.raw) return hit(cached);
     } else if (valid && !opts?.fresh && isEventTracked(storage)) {
-      return resolveEntry(cached, gens);
+      return hit(cached);
     }
     const { ok, raw } = tryRead(storage, key);
     if (!ok) return fallback();
-    if (valid && !cached.memOnly && cached.raw === raw) return resolveEntry(cached, gens);
+    if (valid && !cached.memOnly && cached.raw === raw) return hit(cached);
     const decoded = raw === null ? { hasValue: false, value: undefined, ...gens } : decodeRaw(raw);
-    getOrInitMap(cache, bucket).set(key, { ...decoded, raw, memRaw: raw, stamp, memOnly: false });
+    setCached(bucket, key, { ...decoded, raw, memRaw: raw, stamp, memOnly: false });
     return resolveEntry(decoded, gens);
   };
 
@@ -453,20 +475,31 @@ export function createScopedStore<T, K = void>(
     if (valid && (cached.memOnly ? cached.memRaw === serialized : cached.raw === serialized && (isEventTracked(storage) || (reader !== null && readStorageItem(reader, key) === serialized)))) {
       return false;
     }
+    if (serialized === null && (!valid || (!cached.memOnly && !cached.hasValue)) && reader !== null) {
+      const probe = tryRead(reader, key);
+      if (probe.ok && probe.raw === null) {
+        if (bucket) cache.get(bucket)?.delete(key);
+        return false;
+      }
+    }
     const persisted = serialized === null ? removeStorageItem(storage, key) : writeStorageItem(storage, key, serialized);
     if (persisted || (options.fallbackToMemory && bucket)) {
       if (bucket) {
-        const raw = persisted ? serialized : valid && cached.memOnly ? cached.raw : tryRead(reader, key).raw;
         bumpEpoch(bucket, `k:${key}`);
-        getOrInitMap(cache, bucket).set(key, {
-          hasValue: serialized !== null,
-          value: serialized !== null ? value : undefined,
-          raw,
-          memRaw: serialized,
-          stamp: epochStamp(bucket, cacheScope, key),
-          ...gens,
-          memOnly: !persisted,
-        });
+        if (persisted && serialized === null) {
+          cache.get(bucket)?.delete(key);
+        } else {
+          const raw = persisted ? serialized : valid && cached.memOnly ? cached.raw : tryRead(reader, key).raw;
+          setCached(bucket, key, {
+            hasValue: serialized !== null,
+            value: serialized !== null ? value : undefined,
+            raw,
+            memRaw: serialized,
+            stamp: epochStamp(bucket, cacheScope, key),
+            ...gens,
+            memOnly: !persisted,
+          });
+        }
       }
       if (persisted) broadcast(key, storage);
       notify(key);

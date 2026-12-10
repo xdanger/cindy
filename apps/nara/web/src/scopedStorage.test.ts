@@ -179,4 +179,37 @@ describe('scopedStorage', () => {
     endAccountStoreSignOut('cn:u-2');
     expect(store.get('cn:u-2')).toBe('');
   });
+
+  it('drops removed keys and caps per-storage cached entries including misses', () => {
+    const decode = vi.fn((raw: string) => raw);
+    const store = createScopedStore<string, string>({
+      key: (id) => `test_bounded_store_v1:${id}`,
+      prefix: 'test_bounded_store_v1:',
+      defaultValue: '',
+      decode,
+      encode: (value) => value || null,
+    });
+    const { data: backing, storage } = createMemoryStorage();
+
+    expect(store.set('drop-me', 'v1', { storage })).toBe(true);
+    expect(store.remove('drop-me', { storage })).toBe(true);
+    expect(store.remove('drop-me', { storage })).toBe(false);
+
+    const listener = vi.fn();
+    const unsub = store.subscribe('cleared-out-of-band', listener);
+    expect(store.set('cleared-out-of-band', 'v1', { storage })).toBe(true);
+    backing.delete('test_bounded_store_v1:cleared-out-of-band');
+    expect(store.remove('cleared-out-of-band', { storage })).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(2);
+    unsub();
+
+    backing.set('test_bounded_store_v1:k0', 'zero');
+    expect(store.get('k0', { storage })).toBe('zero');
+    expect(decode).toHaveBeenCalledTimes(1);
+    for (let i = 1; i <= 260; i++) {
+      store.get(`missing-${i}`, { storage });
+    }
+    expect(store.get('k0', { storage })).toBe('zero');
+    expect(decode).toHaveBeenCalledTimes(2);
+  });
 });
