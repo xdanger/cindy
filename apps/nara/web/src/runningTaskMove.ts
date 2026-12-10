@@ -105,8 +105,8 @@ const moveQueue = new KeyedSerialQueue<string>();
 export function isThreadTurnRunning(
   thread: Pick<UnifiedThread, 'running' | 'pendingInteractionCount' | 'orcaLeadOwn'>,
 ): boolean {
-  const own = thread.orcaLeadOwn ?? thread;
-  return own.running || own.pendingInteractionCount > 0;
+  const ownRunning = thread.orcaLeadOwn ? thread.orcaLeadOwn.running : thread.running;
+  return ownRunning || thread.pendingInteractionCount > 0;
 }
 
 export function taskMoveTargetName(workingDir: string | null, chatName: string): string {

@@ -401,7 +401,7 @@ describe('task move helpers', () => {
       isThreadTurnRunning(
         makeThread({
           running: true,
-          orcaLeadOwn: { running: false, needsYou: false, waitingOn: 'none', pendingInteractionCount: 0 },
+          orcaLeadOwn: { running: false },
         }),
       ),
     ).toBe(false);
