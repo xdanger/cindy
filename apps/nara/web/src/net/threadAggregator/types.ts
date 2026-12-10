@@ -1,0 +1,223 @@
+import type { Topic } from '@cindy/device-link';
+import type { TaskTag } from '@cindy/maker-shared';
+import type {
+  BuddyProfile,
+  OrcaRemoteLeadInfo,
+  RunnerDevice,
+  RunnerSyncError,
+  ThreadTaskMove,
+  ThreadsResponse,
+  UnifiedThread,
+} from '../../types';
+import type { parseHostProjectAliases } from '../projectNaming';
+import type { CachedRunnerAliases } from '../localCache';
+
+export type ThreadStatus = 'active' | 'archived';
+
+export type ParsedProjectAliases = ReturnType<typeof parseHostProjectAliases>;
+
+export interface AggregatorRunnerMetaSnapshot {
+  deviceId: string;
+  projectAliases?: CachedRunnerAliases;
+  recentWorkdirs?: readonly string[];
+  buddies?: readonly BuddyProfile[];
+}
+
+export interface AggregatorCacheHydration {
+  threads?: readonly UnifiedThread[];
+  buddies?: readonly BuddyProfile[];
+  runnerNames?: ReadonlyMap<string, string>;
+  runnerMeta?: readonly AggregatorRunnerMetaSnapshot[];
+}
+
+export interface SyncAllDetailedResult {
+  response: ThreadsResponse;
+  authoritativeRunnerIds: string[];
+  hasAuthoritativeUpdate: boolean;
+}
+
+export interface DirectorySnapshotInput {
+  seq?: number;
+  runners: RunnerDevice[];
+  directoryConfirmed: boolean;
+  directoryComplete: boolean;
+  presenceEpoch: number;
+  suspendWakeEpoch?: number;
+}
+
+export interface DirectorySnapshot {
+  seq: number;
+  runners: RunnerDevice[];
+  directoryConfirmed: boolean;
+  directoryComplete: boolean;
+  presenceEpoch: number;
+  suspendWakeEpoch: number;
+}
+
+export interface ThreadControllerPort {
+  listDevices(): Promise<RunnerDevice[]>;
+  reconcileDevicesWithLivePresence?(
+    devices: readonly RunnerDevice[],
+    sinceEpoch: number,
+  ): RunnerDevice[];
+  hasNewerOnlinePresence?(deviceId: string, sinceEpoch: number): boolean;
+  getLatestDirectorySnapshot?(): DirectorySnapshotInput | null;
+  getSuspendWakeEpoch?(): number;
+  checkSuspendWake?(): number;
+  getStatusSnapshot?(): { status: string };
+  ensureLink(deviceId: string): Promise<unknown>;
+  subscribe(deviceId: string, topics: Topic[]): Promise<void>;
+  invoke<T = unknown>(deviceId: string, channel: string, args?: unknown[]): Promise<T>;
+}
+
+export interface BrowserThreadAggregatorOptions {
+  readProjectAliases?: (
+    deviceId: string,
+    opts: { force: boolean; platform?: string },
+  ) => Promise<{ ok: boolean; snapshot: CachedRunnerAliases | null }>;
+  peekProjectAliases?: (deviceId: string) => CachedRunnerAliases | null;
+}
+
+export interface SyncAllOptions {
+  status?: ThreadStatus;
+  limitPerRunner?: number;
+  executorId?: string | null;
+  onlyRunnerIds?: readonly string[] | null;
+  force?: boolean;
+}
+
+export interface LocalThreadPatch {
+  status?: ThreadStatus | 'deleted';
+  title?: string;
+  pinnedAt?: string | null;
+  snoozedUntil?: string | null;
+  snoozedAt?: string | null;
+  workingDir?: string | null;
+  projectDir?: string | null;
+  workspaceKind?: string | null;
+  tags?: TaskTag[];
+}
+
+export interface LiveSessionFieldPatch {
+  title?: string;
+  pinnedAt?: string | null;
+  snoozedUntil?: string | null;
+  snoozedAt?: string | null;
+  userSendAt?: string | null;
+  workingDir?: string | null;
+  projectDir?: string | null;
+  workspaceKind?: string | null;
+  tags?: TaskTag[];
+  orcaRole?: string | null;
+  orcaLeadSessionId?: string | null;
+  orcaRemoteLead?: OrcaRemoteLeadInfo | null;
+  taskMove?: ThreadTaskMove | null;
+}
+
+export interface LiveSessionPatch {
+  deviceId: string;
+  seq: number;
+  activityAt: number | null;
+  status: ThreadStatus | 'deleted' | null;
+  fields: LiveSessionFieldPatch;
+  recordedAtMs: number;
+}
+
+export interface LiveSessionPatchUpdate {
+  activityAt?: number | null;
+  status?: ThreadStatus | 'deleted' | null;
+  fields?: LiveSessionFieldPatch;
+}
+
+export interface RunnerBackoffEntry {
+  executorName: string;
+  failures: number;
+  nextRetryAt: number;
+  lastError: string;
+  lastErrorCode?: string;
+}
+
+export interface RunnerMetaBackoffEntry {
+  failures: number;
+  nextRetryAt: number;
+}
+
+export interface PendingGlobalForceEntry {
+  seq: number;
+  appliedRunnerIds: Set<string>;
+}
+
+export interface ActiveSessionMeta {
+  running: boolean;
+  needsYou: boolean;
+  unreadAttention: boolean;
+  pendingCount: number;
+}
+
+export interface PreparedSessionRow {
+  row: Record<string, unknown>;
+  sid: string;
+  key: string;
+  prev: UnifiedThread | undefined;
+  updatedAt: number;
+  createdAt: number;
+  workingDir: string | null;
+  projectDir: string | null;
+  workspaceKind: string | null;
+  remoteHostId: string | null;
+  companionId: string | null;
+  isBuddyThread: boolean;
+  patchedStatus: ThreadStatus | 'deleted' | null;
+  patchedFields: LiveSessionFieldPatch | null;
+}
+
+export interface RunnerSyncBatchContext {
+  status: ThreadStatus;
+  limitPerRunner: number;
+  force: boolean;
+  requestStartSeq: number;
+  startGen: number;
+  now: number;
+  errors: RunnerSyncError[];
+  unhealthyRunners: RunnerSyncError[];
+  authoritativeRunnerIds: string[];
+  interruptedRunnerIds: string[];
+}
+
+export interface ThreadAggregatorContext {
+  readonly controller: ThreadControllerPort;
+  readonly nowFn: () => number;
+  readonly options?: BrowserThreadAggregatorOptions;
+  readonly cache: Map<string, UnifiedThread>;
+  readonly buddyCache: Map<string, BuddyProfile>;
+  readonly liveInteractions: Map<string, Set<string>>;
+  readonly runnerBackoff: Map<string, RunnerBackoffEntry>;
+  readonly runnerMetaBackoff: Map<string, RunnerMetaBackoffEntry>;
+  readonly runnerMetaFreshUntil: Map<string, number>;
+  readonly runnerMetaVersion: Map<string, number>;
+  readonly lastConnectable: Map<string, boolean>;
+  readonly runnerAliasesCache: Map<string, ParsedProjectAliases>;
+  readonly runnerRecentWorkdirsCache: Map<string, string[]>;
+  readonly liveSyncedStatuses: Set<string>;
+  readonly liveSyncedAliasRunners: Set<string>;
+  readonly liveSyncedWorkdirRunners: Set<string>;
+  readonly liveSyncedBuddyRunners: Set<string>;
+  readonly liveTouchedThreads: Set<string>;
+  readonly liveSessionPatches: Map<string, LiveSessionPatch>;
+  readonly inFlightRunnerSyncCounts: Map<string, number>;
+  readonly runnerAppliedSeqByLimit: Map<string, Map<number, number>>;
+  readonly inFlightRunnerLimits: Map<string, Map<number, number>>;
+  readonly runnerMaxSyncedLimit: Map<string, number>;
+  readonly threadWriteSeq: Map<string, number>;
+  readonly pendingForceRefreshKeys: Map<string, number>;
+  readonly pendingGlobalForceByStatus: Map<ThreadStatus, PendingGlobalForceEntry>;
+  readonly lastForcedRunnerAttemptSeq: Map<string, number>;
+  readonly generationChangeWaiters: Set<() => void>;
+  nextRunnerSyncSeq: number;
+  runnerCooldownOverrideEpoch: number;
+  directorySnapshotSeq: number;
+  lastDirectorySnapshot: DirectorySnapshot | null;
+  patchPushSeq: number;
+  generation: number;
+  scopeGeneration: number;
+}
