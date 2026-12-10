@@ -1232,7 +1232,13 @@ function createDemoController(
   ) => {
     const leadId = makeThreadKey(deviceId, leadSessionId);
     const list = orcaWorkersByLead.get(leadId);
-    if (list) orcaWorkersByLead.set(leadId, list.map(transform));
+    if (list) {
+      const next = list.map(transform);
+      if (next.some((worker, index) => worker !== list[index])) {
+        orcaWorkersByLead.set(leadId, next);
+        pushRemote(deviceId, 'maker:orca:worker-changed', { leadSessionId });
+      }
+    }
     return null;
   };
 
@@ -2079,10 +2085,10 @@ function createDemoController(
       }
       case 'maker:worker:switch-focus': {
         const { leadSessionId, workerIdOrLabel } = args[0] as { leadSessionId: string; workerIdOrLabel: string };
-        return updateOrcaWorkers(deviceId, leadSessionId, (w) => ({
-          ...w,
-          focused: w.workerId === workerIdOrLabel || w.label === workerIdOrLabel || w.sessionId === workerIdOrLabel,
-        }));
+        return updateOrcaWorkers(deviceId, leadSessionId, (w) => {
+          const focused = w.workerId === workerIdOrLabel || w.label === workerIdOrLabel || w.sessionId === workerIdOrLabel;
+          return w.focused === focused ? w : { ...w, focused };
+        });
       }
       case 'maker:worker:acknowledge-done': {
         const { leadSessionId, workerId } = args[0] as { leadSessionId: string; workerId: string };

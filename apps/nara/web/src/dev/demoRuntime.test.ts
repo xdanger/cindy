@@ -276,6 +276,18 @@ describe('demoRuntime', () => {
       });
       expect(await rt.getOrcaLeadByWorkerThread(`runner-linux::${remoteWorker.workerSessionId}`)).toBeNull();
 
+      const rosterEvents: string[] = [];
+      const stopRoster = rt.onEvent((event) => {
+        if (event.type === 'orca-workers-changed') rosterEvents.push(event.data.leadThreadId);
+      });
+      await rt.acknowledgeOrcaWorkerDone(leadId, 'w-art');
+      await rt.acknowledgeOrcaWorkerDone(leadId, 'w-art');
+      await rt.switchOrcaWorkerFocus(leadId, localWorker.workerId);
+      stopRoster();
+      expect(rosterEvents).toEqual([leadId, leadId]);
+      const workers = await rt.listOrcaWorkers(leadId);
+      expect(workers.find((w) => w.workerId === 'w-art')?.status).toBe('idle');
+
       await offline.bootstrap();
       const offlineSchedules = await offline.listSchedules();
       expect(offlineSchedules.schedules).toHaveLength(3);
