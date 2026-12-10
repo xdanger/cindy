@@ -149,12 +149,15 @@ describe('createSharedNaraRpcHandlers', () => {
 describe('DemoNaraRuntime typed hub parity', () => {
   it('dispatches methods from the shared schema and rejects unknown methods', async () => {
     const demo = createDemoRuntime('default');
-    const internal = demo as unknown as {
-      handleHubRpc: (method: string, args: unknown[], ctx: RpcHandlerContext) => Promise<unknown>;
-    };
+    const internal = (demo as unknown as {
+      state: {
+        handleHubRpc: (method: string, args: unknown[], ctx: RpcHandlerContext) => Promise<unknown>;
+      };
+    }).state;
     const ctx = makeContext();
 
     try {
+      await demo.bootstrap();
       await expect(internal.handleHubRpc('getDiagnosticsAuthContext', [], ctx)).resolves.toBeNull();
       const schedules = (await internal.handleHubRpc('listSchedules', [false, null], ctx)) as {
         schedules: unknown[];

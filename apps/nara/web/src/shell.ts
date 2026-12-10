@@ -215,8 +215,10 @@ const moduleRecovery = installModuleLoadRecovery({ shellHost: shell.host });
 diagnosticsReporter.setAuthProvider((opts) => api.getCloudAuthContext(opts));
 diagnosticsReporter.installGlobalListeners();
 newThreadDraftStore.setAuthProvider((opts) => api.getCloudAuthContext(opts));
-draftCloudSocket.setAuthProvider((opts) => api.getCloudAuthContext(opts));
-draftCloudSocket.start();
+if (!demoActive) {
+  draftCloudSocket.setAuthProvider((opts) => api.getCloudAuthContext(opts));
+  draftCloudSocket.start();
+}
 
 // 5. Start the runtime now instead of after React mounts, so IndexedDB hydration, tab leader
 // election and the Agent-Net connection overlap with the UI bundle download and parse.

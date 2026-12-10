@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { unwrapMessages } from '../messageOrder';
+import { BrowserNaraRuntime } from '../net/browserRuntime';
 import {
   historyAfterBoundary,
   sideChatCreatedAtOf,
@@ -19,6 +20,7 @@ describe('demoRuntime', () => {
     expect(parseDemoScenario('?demo=empty')).toBe('empty');
     expect(parseDemoScenario('?demo=offline')).toBe('offline');
     expect(parseDemoScenario('?demo=login')).toBe('login');
+    expect(parseDemoScenario('?demo=legacy')).toBe('legacy');
   });
 
   it('provides rich active/archived threads, resolves interactions, and creates threads', async () => {
@@ -121,5 +123,178 @@ describe('demoRuntime', () => {
       'work',
       'm-fa-answer',
     ]);
+  });
+
+  it('runs on top of BrowserNaraRuntime and exercises host endpoints, live push emit, and mutations', async () => {
+    const rt = createDemoRuntime('default');
+    try {
+      expect(rt).toBeInstanceOf(BrowserNaraRuntime);
+      await rt.bootstrap();
+
+      const seen: string[] = [];
+      const unsub = rt.onEvent((event) => {
+        seen.push(event.type);
+      });
+      const threadId = 'runner-studio::sess-approval';
+      rt.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'runner-studio',
+          channel: 'maker:event',
+          payload: {
+            sessionId: 'sess-approval',
+            persistId: 'demo-emit-1',
+            event: { type: 'text', data: { text: 'streamed via emit' } },
+          },
+        },
+      });
+      unsub();
+      expect(seen).toContain('thread-live-state');
+      expect(seen).toContain('remote-push');
+      expect(rt.peekThreadLiveState(threadId)?.streaming.text).toContain('streamed via emit');
+
+      const studioUsage = await rt.readProviderUsage('runner-studio');
+      expect(studioUsage.accounts.length).toBeGreaterThan(0);
+      expect(studioUsage.failedProviderIds).toEqual([]);
+      const linuxUsage = await rt.readProviderUsage('runner-linux');
+      expect(linuxUsage.accounts.length).toBeGreaterThan(0);
+      expect(linuxUsage.failedProviderIds).toEqual([]);
+      expect(await rt.readUsageOverview('runner-studio')).not.toBeNull();
+
+      const schedules = await rt.listSchedules();
+      expect(schedules.schedules.length).toBeGreaterThan(0);
+      const firstSchedId = schedules.schedules[0]!.id;
+      await rt.pauseSchedule(firstSchedId);
+      expect((await rt.getSchedule(firstSchedId))?.status).toBe('paused');
+      await rt.resumeSchedule(firstSchedId);
+      expect((await rt.getSchedule(firstSchedId))?.status).toBe('active');
+      await rt.runScheduleNow(firstSchedId);
+      expect((await rt.listScheduleRuns(firstSchedId))[0]?.resultText).toContain('Triggered manually');
+
+      const meta = await rt.getRunnerMeta('runner-studio');
+      expect(meta.agents.length).toBe(3);
+      expect(meta.providers.length).toBeGreaterThanOrEqual(2);
+      expect(meta.pluginEngines?.length).toBe(1);
+      expect(meta.favorites?.length).toBe(2);
+
+      const newDir = await rt.createRunnerDirectory('runner-studio', '/workspace/demo-new');
+      expect(newDir).toBe('/workspace/demo-new');
+      const listing = await rt.listRunnerDirectory('runner-studio', '/workspace');
+      expect(listing.entries.some((entry) => entry.path === '/workspace/demo-new')).toBe(true);
+      await rt.saveRunnerProject('runner-studio', { dir: newDir, create: true, name: 'Demo New' });
+      const catalog = await rt.getRunnerProjectCatalog('runner-studio');
+      expect(catalog.directories.some((entry) => entry.path === newDir)).toBe(true);
+
+      const switched = await rt.switchThreadModel(threadId, {
+        targetAgentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+      });
+      expect(switched.deferred).toBe(true);
+      expect((await rt.getThreadModelSwitchIntent(threadId))?.model).toBe('claude-opus-5-5');
+
+      const renamed = await rt.renameRunner('runner-studio', 'Studio Renamed');
+      expect(renamed.name).toBe('Studio Renamed');
+      const deleted = await rt.deleteRunner('runner-mini', { region: 'global', userId: 'demo-user-01' });
+      expect(deleted.deleted).toBe(true);
+
+      const bg = (await rt.listBackgroundCommands('runner-studio::sess-stream')) as { tasks: unknown[] };
+      expect(bg.tasks).toHaveLength(2);
+      const pluginRes = await rt.callAnswerPlugin(
+        threadId,
+        { tool: 'capture_frames', args: { scene: 'night' } } as never,
+        'receipt-1',
+      );
+      expect(pluginRes.ok).toBe(true);
+    } finally {
+      rt.dispose();
+    }
+  });
+
+  it('exposes legacy Device Link transport and login sign-in flow', async () => {
+    const legacy = createDemoRuntime('legacy');
+    const login = createDemoRuntime('login');
+    try {
+      await legacy.bootstrap();
+      const runners = (await legacy.listRunners()).runners;
+      expect(runners.find((r) => r.deviceId === 'runner-studio')?.transport).toBe('device-link');
+
+      expect((await login.bootstrap()).auth.authenticated).toBe(false);
+      await login.startSocial('google');
+      expect((await login.bootstrap()).auth.authenticated).toBe(true);
+      await login.logout();
+      expect((await login.bootstrap()).auth.authenticated).toBe(false);
+    } finally {
+      legacy.dispose();
+      login.dispose();
+    }
+  });
+
+  it('serves PR details, remote catalogs, forks, non-duplicating queued steers, scoped Orca worker lookup, and offline schedules', async () => {
+    const rt = createDemoRuntime('default');
+    const offline = createDemoRuntime('offline');
+    try {
+      await rt.bootstrap();
+
+      const workFoldId = 'runner-studio::sess-work-fold';
+      const prEntries = await rt.getThreadPrStatus(workFoldId);
+      const prDetails = await rt.getPrDetails(workFoldId, prEntries[0]!.ref, ['checks', 'reviews']);
+      expect(prDetails.checks).not.toBeNull();
+      expect(prDetails.reviewers).not.toBeNull();
+
+      const remoteCatalogs = await rt.getRunnerRemoteCatalogs('runner-studio');
+      expect(remoteCatalogs.remoteCatalogs.some((entry) => entry.deviceId === 'runner-linux')).toBe(true);
+
+      const created = await rt.createThread({
+        executorId: 'runner-studio',
+        prompt: 'Start forkable thread',
+        cwd: '/workspace/cindy',
+      });
+      const forked = await rt.forkThread(created.threadId);
+      expect(forked.threadId).toContain('runner-studio::demo-fork-');
+
+      const queueThreadId = 'runner-studio::sess-queue';
+      const beforeQueue = await rt.getThreadMessages(queueThreadId);
+      const beforeCount = unwrapMessages(beforeQueue.messages).length;
+      const queuedItem = (await rt.getThreadInputProjection(queueThreadId))?.pendingQueue[0];
+      expect(queuedItem).toBeDefined();
+      const steerResult = await rt.steerQueuedInput(queueThreadId, {
+        clientId: queuedItem!.clientId,
+        text: queuedItem!.text,
+      });
+      expect(steerResult.steered).toBe(false);
+      const afterQueue = await rt.getThreadMessages(queueThreadId);
+      expect(unwrapMessages(afterQueue.messages).length).toBe(beforeCount);
+
+      const leadId = 'runner-studio::sess-orca-lead';
+      const localWorker = await rt.createOrcaWorker(leadId, { agent: 'codex', role: 'local-check' });
+      expect(await rt.getOrcaLeadByWorkerThread(`runner-studio::${localWorker.workerSessionId}`)).toBe(leadId);
+      const remoteWorker = await rt.createOrcaWorker(leadId, {
+        agent: 'codex',
+        role: 'remote-check',
+        executionDeviceId: 'runner-linux',
+      });
+      expect(await rt.getOrcaLeadByWorkerThread(`runner-linux::${remoteWorker.workerSessionId}`)).toBeNull();
+
+      const rosterEvents: string[] = [];
+      const stopRoster = rt.onEvent((event) => {
+        if (event.type === 'orca-workers-changed') rosterEvents.push(event.data.leadThreadId);
+      });
+      await rt.acknowledgeOrcaWorkerDone(leadId, 'w-art');
+      await rt.acknowledgeOrcaWorkerDone(leadId, 'w-art');
+      await rt.switchOrcaWorkerFocus(leadId, localWorker.workerId);
+      stopRoster();
+      expect(rosterEvents).toEqual([leadId, leadId]);
+      const workers = await rt.listOrcaWorkers(leadId);
+      expect(workers.find((w) => w.workerId === 'w-art')?.status).toBe('idle');
+
+      await offline.bootstrap();
+      const offlineSchedules = await offline.listSchedules();
+      expect(offlineSchedules.schedules).toHaveLength(3);
+      expect(offlineSchedules.schedules.every((item) => !item.executorOnline)).toBe(true);
+    } finally {
+      rt.dispose();
+      offline.dispose();
+    }
   });
 });

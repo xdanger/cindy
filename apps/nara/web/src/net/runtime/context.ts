@@ -15,14 +15,11 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
 } from '../../types';
-import type { BrowserAuth } from '../browserAuth';
-import type { BrowserNaraController } from '../browserController';
 import type { DeviceConfigSnapshot, DeviceConfigSyncStore } from '../deviceConfigStore';
 import type {
   CacheInvalidationSnapshot,
   CachedExecutorComposerPrefs,
   CachedScopePrefs,
-  NaraLocalCache,
   ThreadsSnapshotStatus,
 } from '../localCache';
 import type { DecodedRemotePush } from '../remoteEvents';
@@ -33,6 +30,9 @@ import type { RpcCallOptions, RpcHandlerContext, TabSyncHub } from '../tabSyncHu
 import type { ThreadLiveStateStore } from '../threadLiveState';
 import type { BrowserThreadAggregator } from '../threads';
 import type {
+  BrowserAuthPort,
+  BrowserControllerPort,
+  BrowserLocalCachePort,
   FollowerThumbFlight,
   InFlightListThreadsEntry,
   InFlightThreadMessageReadEntry,
@@ -47,12 +47,12 @@ import type {
 
 export interface RuntimeStateDeps {
   facade: NaraRuntime;
-  auth: BrowserAuth;
-  controller: BrowserNaraController;
+  auth: BrowserAuthPort;
+  controller: BrowserControllerPort;
   aggregator: BrowserThreadAggregator;
   tabLeader: TabConnectionLeader;
   liveThreads: ThreadLiveStateStore;
-  localCache: NaraLocalCache;
+  localCache: BrowserLocalCachePort;
   deviceConfigs: DeviceConfigSyncStore;
 }
 

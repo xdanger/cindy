@@ -14,6 +14,8 @@ import {
   type NaraSerializedAttachment,
 } from '../../attachments';
 import { randomUuid } from '../browserCrypto';
+import type { BrowserAuth } from '../browserAuth';
+import type { BrowserNaraController } from '../browserController';
 import type { NaraLocalCache } from '../localCache';
 import type { TabConnectionLeader } from '../tabLeader';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
@@ -113,8 +115,103 @@ export interface LocalTranscriptRead {
   missing?: true;
 }
 
+export type BrowserAuthPort = Pick<
+  BrowserAuth,
+  | 'clearLocalSession'
+  | 'discoverSso'
+  | 'getAccessToken'
+  | 'getPendingLogin'
+  | 'getProviders'
+  | 'getPublicEndpoints'
+  | 'getRefreshRetryAfterMs'
+  | 'getRegion'
+  | 'getState'
+  | 'hasActivePendingLogin'
+  | 'hasPersistedSession'
+  | 'hasRefreshInFlight'
+  | 'hydratePersistedSession'
+  | 'isSessionCachedOnly'
+  | 'logout'
+  | 'onChange'
+  | 'refreshAccessToken'
+  | 'requestSsoVerificationCode'
+  | 'requestVerificationCode'
+  | 'restoreSession'
+  | 'selectAccount'
+  | 'setRegion'
+  | 'startSocialLogin'
+  | 'startSsoLogin'
+  | 'syncRegionFromStorage'
+  | 'verifyLoginCode'
+  | 'verifySsoCode'
+  | 'waitForRefreshInFlight'
+>;
+
+export type BrowserControllerPort = Pick<
+  BrowserNaraController,
+  | 'checkSuspendWake'
+  | 'clearLogs'
+  | 'deleteDevice'
+  | 'discardUploadedAttachment'
+  | 'ensureLink'
+  | 'fetchRemoteMedia'
+  | 'getLatestDirectorySnapshot'
+  | 'getStatusSnapshot'
+  | 'hasNewerOnlinePresence'
+  | 'hasValidCachedAgentNetCertificate'
+  | 'invoke'
+  | 'isCarrierEndToEndEncrypted'
+  | 'isPeerUsingCompatibilityRelay'
+  | 'listDevices'
+  | 'loadRemoteDesktopIce'
+  | 'notifyForegroundResume'
+  | 'onEvent'
+  | 'peerSupportsCapability'
+  | 'reconcileDevicesWithLivePresence'
+  | 'recordLog'
+  | 'rejoinDevice'
+  | 'renameDevice'
+  | 'start'
+  | 'stop'
+  | 'subscribe'
+  | 'unsubscribe'
+  | 'uploadAttachment'
+>;
+
+export type BrowserLocalCachePort = Pick<
+  NaraLocalCache,
+  | 'clearScope'
+  | 'clearThreadHistoryPages'
+  | 'deleteRunnerMeta'
+  | 'deleteThreadData'
+  | 'dispose'
+  | 'flushPendingWrites'
+  | 'getAllRunnerMeta'
+  | 'getAllUserPrefs'
+  | 'getOlderThreadHistoryPage'
+  | 'getPersistedInvalidationSignature'
+  | 'getRunnerMeta'
+  | 'getThreadMessages'
+  | 'getThreadsSnapshot'
+  | 'onScopeInvalidated'
+  | 'purgeAllFromStorage'
+  | 'purgeScopeFromStorage'
+  | 'putExecutorComposerPrefs'
+  | 'putOlderThreadHistoryPage'
+  | 'putRunnerMeta'
+  | 'putScopePrefs'
+  | 'putThreadsSnapshot'
+  | 'scheduleThreadMessagesWrite'
+  | 'scheduleThreadsSnapshotWrite'
+  | 'snapshotInvalidationState'
+  | 'touchThreadAccess'
+  | 'wasScopeInvalidatedSince'
+>;
+
 export interface BrowserNaraRuntimeOptions {
-  localCache?: NaraLocalCache;
+  auth?: BrowserAuthPort;
+  controller?: BrowserControllerPort;
+  localCache?: BrowserLocalCachePort;
   tabLeader?: TabConnectionLeader;
   hubChannelName?: string;
 }

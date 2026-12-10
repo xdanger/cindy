@@ -3,13 +3,9 @@
  * fed through the production readers, so the demo exercises the same parsing as a real runner.
  */
 import {
-  readDeviceProviderUsage,
-  readDeviceUsageOverview,
   USAGE_OVERVIEW_CHANNEL,
-  type ProviderUsageDeviceRead,
   type UsageInvoke,
 } from '../net/providerUsageRead';
-import type { UsageOverview } from '../providerUsage';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -28,7 +24,7 @@ function oauthProvider(id: string, name: string, extra: Record<string, unknown> 
   };
 }
 
-const PROVIDERS: Record<string, Record<string, unknown>[]> = {
+export const DEMO_USAGE_PROVIDERS: Readonly<Record<string, readonly Record<string, unknown>[]>> = {
   'runner-studio': [
     oauthProvider('anthropic', 'Anthropic'),
     oauthProvider('openai', 'OpenAI'),
@@ -357,15 +353,6 @@ function demoInvoke(now: number): UsageInvoke {
   };
 }
 
-export function readDemoProviderUsage(deviceId: string, now: number): Promise<ProviderUsageDeviceRead> {
-  return readDeviceProviderUsage({
-    invoke: demoInvoke(now),
-    device: { id: deviceId, name: deviceId },
-    providers: PROVIDERS[deviceId] ?? [],
-    nowMs: now,
-  });
-}
-
-export function readDemoUsageOverview(deviceId: string, now: number): Promise<UsageOverview | null> {
-  return readDeviceUsageOverview(demoInvoke(now), deviceId);
+export function createDemoUsageInvoke(now: number): UsageInvoke {
+  return demoInvoke(now);
 }

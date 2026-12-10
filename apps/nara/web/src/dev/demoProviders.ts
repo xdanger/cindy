@@ -1,5 +1,3 @@
-import type { NaraRemoteRunnerCatalog, RunnerDevice } from '../types';
-
 export function buildDemoProviders(deviceId: string): unknown[] {
   const providers: unknown[] = [
     {
@@ -118,18 +116,4 @@ export function buildDemoProviders(deviceId: string): unknown[] {
   if (deviceId !== 'runner-studio') return providers;
   const claude = providers[0] as Record<string, unknown>;
   return [...providers, { ...claude, id: 'anthropic-work', name: 'Claude (work login)' }];
-}
-
-export function buildDemoRemoteCatalogs(
-  runners: readonly RunnerDevice[],
-  deviceId: string,
-): NaraRemoteRunnerCatalog[] {
-  return runners
-    .filter((runner) => runner.online && runner.deviceId !== deviceId)
-    .map((runner) => ({
-      deviceId: runner.deviceId,
-      deviceName: runner.name,
-      providers: buildDemoProviders(runner.deviceId),
-      pluginEngines: [],
-    }));
 }
