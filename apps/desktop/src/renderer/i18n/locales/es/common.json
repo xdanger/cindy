@@ -10443,6 +10443,8 @@
         "subscribeToolExecutionDetail": "Recibe nombres, entradas, resultados y errores de herramientas. Observa sin cambiar la ejecución.",
         "subscribeNativeRecovery": "Eventos nativos de recuperación",
         "subscribeNativeRecoveryDetail": "Recibe el estado del motor durante los reintentos, la compactación del contexto y la detención de tareas.",
+        "subscribeComposerState": "Eventos del borrador del editor",
+        "subscribeComposerStateDetail": "Recibe el texto sin enviar, los metadatos de los adjuntos, la configuración pendiente y el recuento de tokens de contexto de la tarea local abierta.",
         "subscribeTaskState": "Eventos de estado de tareas",
         "subscribeTaskStateDetail": "Recibe cambios de ejecución, espera, finalización, archivo y ocultación de tareas.",
         "subscribeActivity": "Observa cuándo la IA está pensando y cuándo te está esperando",
@@ -10598,6 +10600,7 @@
             "composer_toolbar": "barra de herramientas de entrada",
             "session_header": "cabecera de la tarea",
             "statusbar": "barra de estado",
+            "statusbar_trailing": "lado derecho de la barra de estado",
             "message_actions": "barra de acciones del mensaje",
             "message_menu": "menú Más del mensaje",
             "turn_footer": "pie de la respuesta",
@@ -16453,7 +16456,17 @@
           "earlierSteps_many": "… {{count}} pasos anteriores no se muestran",
           "recordTitle_one": "Registro de actividad · {{count}} paso · {{elapsed}}",
           "recordTitle_other": "Registro de actividad · {{count}} pasos · {{elapsed}}",
-          "recordTitle_many": "Registro de actividad · {{count}} pasos · {{elapsed}}"
+          "recordTitle_many": "Registro de actividad · {{count}} pasos · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} paso anterior oculto",
+          "planOmittedBefore_other": "… {{count}} pasos anteriores ocultos",
+          "planOmittedBefore_many": "… {{count}} pasos anteriores ocultos",
+          "planOmittedAfter_one": "… {{count}} paso más oculto",
+          "planOmittedAfter_other": "… {{count}} pasos más ocultos",
+          "planOmittedAfter_many": "… {{count}} pasos más ocultos",
+          "planRecordTitle": "Registro de actividad · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Registro de actividad · {{completed}}/{{total}} · {{count}} paso · {{elapsed}}",
+          "recordTitleWithPlan_other": "Registro de actividad · {{completed}}/{{total}} · {{count}} pasos · {{elapsed}}",
+          "recordTitleWithPlan_many": "Registro de actividad · {{completed}}/{{total}} · {{count}} pasos · {{elapsed}}"
         },
         "images": {
           "notSent_one": "No se pudo enviar {{count}} imagen como archivo adjunto.",
@@ -17690,6 +17703,7 @@
       "inputNotSupported": "Este ordenador no permite enviar este tipo de mensaje a la tarea.",
       "taskClearedBeforeSend": "La tarea se ha vaciado o se está vaciando. El mensaje sigue guardado en este dispositivo.",
       "invalidInput": "El ordenador ha rechazado el mensaje porque contiene datos no válidos.",
+      "maintenanceRetry": "El equipo se está preparando para el mantenimiento. Se ha conservado tu borrador. Vuelve a intentarlo más tarde.",
       "profileInUseByDesktop": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos. Ciérrala y vuelve a enviar.",
       "other": "Esta acción no terminó. Inténtalo de nuevo en un momento.",
       "deleteConfirmTitle": "¿Eliminar este mensaje?",
@@ -20612,6 +20626,7 @@
         "custom": "Arrastra las filas"
       },
       "filterCreatorsHeading": "Amigos",
+      "showTeammateTasks": "Mostrar tareas de amigos",
       "filterCreatorsAny": "Todo",
       "hideHeading": "Ocultar",
       "hideOptions": {
@@ -27472,7 +27487,9 @@
     "invalid": "Este archivo de Cindy no es válido o está dañado. Obtén otra copia.",
     "failed": "No se pudo importar este archivo. Inténtalo de nuevo.",
     "themeInstalled": "Tema añadido. Selecciónalo en los ajustes de apariencia.",
-    "refreshFailed": "El tema se ha instalado, pero no se pudo actualizar la lista. Actualízala en los ajustes de apariencia."
+    "refreshFailed": "El tema se ha instalado, pero no se pudo actualizar la lista. Actualízala en los ajustes de apariencia.",
+    "installInCindy": "Instalar en Cindy",
+    "packageReadyHint": "Paquete de complemento o tema de Cindy listo para instalar."
   },
   "modelGroups": {
     "title": "Enrutamiento inteligente",
