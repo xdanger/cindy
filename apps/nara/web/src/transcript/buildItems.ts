@@ -1,0 +1,644 @@
+import { answeredAsyncQuestionRequestId } from '@cindy/maker-shared/interaction';
+import { historyWorkLinesToActivitySteps, type HistoryWorkSummary } from '../historyView';
+import { parseMessageTimestamp } from '../messageOrder';
+import type { PluginNames } from '../pluginCalls';
+import { asRecord } from '../record';
+import { isRepeatedIdleGap } from '../routeDivider';
+import { startedTaskFromTool } from '../startedTaskReceipt';
+import type { RawMessage } from '../types';
+import { collapseSingleLine, readString, resultSaysFailed } from './contentParsing';
+import {
+  applyPluginNames,
+  collectPluginNames,
+  flattenMessage,
+  placeAnsweredQuestionsAtReplies,
+} from './flatten';
+import {
+  clearPersistedTurnSinceUser,
+  createPersistedTurnIndex,
+  indexPersistedAssistant,
+  indexPersistedThinking,
+  indexPersistedToolUse,
+  mergeStreamingIntoFlat,
+  type PersistedTurnIndex,
+} from './liveTimeline';
+import { extractRenderedMarkdownMediaUrls, extractToolResultMedia, isCodingOrShellTool } from './media';
+import { aggregateRoundTurnUsage, extractTurnUsage, isUserTurnBoundaryMessage } from './turnUsage';
+import type {
+  ActivityStep,
+  BuildTranscriptOptions,
+  FlatEvent,
+  LiveStreamingInput,
+  TimestampClock,
+  TranscriptItem,
+  TranscriptToolMedia,
+  TranscriptTurnUsage,
+} from './types';
+
+interface ClockRange {
+  start?: number;
+  end?: number;
+  count: number;
+  hasEnd: boolean;
+}
+
+interface PendingActivityGroup {
+  key: string;
+  steps: ActivityStep[];
+  media: TranscriptToolMedia[];
+  mediaKeys: Set<string>;
+  emittedItem?: Extract<TranscriptItem, { kind: 'activity' }>;
+  running: boolean;
+  host: ClockRange;
+  local: ClockRange;
+  fallbackDurationMs?: number;
+  deferredWork?: {
+    key: string;
+    summary: HistoryWorkSummary;
+    pluginNames?: PluginNames;
+  };
+}
+
+interface TrackedToolStep {
+  step: ActivityStep;
+  group: PendingActivityGroup;
+  rawToolName?: string;
+  mcpToolName?: string;
+  rawInput?: unknown;
+}
+
+interface ActivityGroupBuilderState {
+  items: TranscriptItem[];
+  stepByToolUseId: Map<string, TrackedToolStep>;
+  currentGroup: PendingActivityGroup | null;
+  lastToolStep: TrackedToolStep | null;
+  inTurn: boolean;
+  pluginNames: PluginNames;
+  pluginNamesByWork: Map<string, PluginNames>;
+}
+
+interface FlushGroupOptions {
+  settle?: boolean;
+  closingTimestampMs?: number;
+  closingClock?: TimestampClock;
+}
+
+function flattenPersistedMessages(
+  messages: readonly RawMessage[],
+  pendingInteractionIds?: ReadonlySet<string>,
+): { flat: FlatEvent[]; index: PersistedTurnIndex } {
+  const flat: FlatEvent[] = [];
+  const index = createPersistedTurnIndex();
+  const { ordered, pairedReplies, replyClientIdByRequestId } = placeAnsweredQuestionsAtReplies(messages);
+  const replyTextByRequestId = new Map<string, string>();
+  let hasUserTurnBoundary = false;
+  let roundUsageSegments: TranscriptTurnUsage[] = [];
+
+  ordered.forEach((msg, idx) => {
+    const ts = parseMessageTimestamp(msg.createdAt) ?? undefined;
+    const msgClientId =
+      typeof msg.clientId === 'string' && msg.clientId.trim() ? msg.clientId.trim() : undefined;
+    if (isUserTurnBoundaryMessage(msg)) {
+      hasUserTurnBoundary = true;
+      roundUsageSegments = [];
+    }
+    const rawMsgUsage = msg.role === 'assistant' ? extractTurnUsage(msg.agentMeta) : undefined;
+    let effectiveMsgUsage = rawMsgUsage;
+    if (rawMsgUsage) {
+      roundUsageSegments.push(rawMsgUsage);
+      if (hasUserTurnBoundary && roundUsageSegments.length > 1) {
+        effectiveMsgUsage = aggregateRoundTurnUsage(roundUsageSegments, rawMsgUsage);
+      }
+    }
+    const pairedReplyRequestId = pairedReplies.has(msg) ? answeredAsyncQuestionRequestId(msg.clientId) : null;
+    let events: FlatEvent[];
+    if (pairedReplyRequestId) {
+      const replyText = flattenMessage(msg, idx).find((ev) => ev.kind === 'user')?.text;
+      if (replyText && !replyTextByRequestId.has(pairedReplyRequestId)) {
+        replyTextByRequestId.set(pairedReplyRequestId, replyText);
+      }
+      events = [{ kind: 'answer_reply', key: msg.id || msg.clientId || `msg-${idx}` }];
+    } else {
+      events = flattenMessage(msg, idx, pendingInteractionIds);
+    }
+
+    let lastAssistantEvent: Extract<FlatEvent, { kind: 'assistant' }> | null = null;
+    const meta = asRecord(msg.agentMeta);
+    const failedAttempt = msg.role === 'assistant' && Boolean(meta?.failedSamplingAttempt);
+
+    for (const ev of events) {
+      if (ts !== undefined) {
+        ev.timestampMs = ts;
+        ev.clock = 'host';
+      } else if (ev.kind === 'thinking' && ev.finishedAtMs !== undefined) {
+        ev.clock = 'host';
+      }
+      if (ev.kind === 'ask_user') {
+        const answerClientId = ev.requestId ? replyClientIdByRequestId.get(ev.requestId) : undefined;
+        if (answerClientId) ev.answerClientId = answerClientId;
+        const answerText = ev.requestId ? replyTextByRequestId.get(ev.requestId) : undefined;
+        if (answerText) ev.answerText = answerText;
+      } else if (ev.kind === 'user' || ev.kind === 'answer_reply') {
+        if (ev.kind === 'user') {
+          if (msgClientId) ev.clientId = msgClientId;
+          const delivery = readString(meta?.delivery) ?? undefined;
+          if (delivery) ev.delivery = delivery;
+        }
+        clearPersistedTurnSinceUser(index);
+      } else if (ev.kind === 'mcp_app' || ev.kind === 'route_divider') {
+        if (msgClientId) ev.clientId = msgClientId;
+      } else if (ev.kind === 'assistant') {
+        if (msgClientId) ev.clientId = msgClientId;
+        if (failedAttempt) ev.failedAttempt = true;
+        const messageId = msgClientId ?? (typeof msg.id === 'string' && msg.id ? msg.id : undefined);
+        if (messageId) {
+          ev.stateKey = lastAssistantEvent ? `${messageId}:${ev.key}` : messageId;
+        }
+        lastAssistantEvent = ev;
+        indexPersistedAssistant(index, msg, ev);
+      } else if (ev.kind === 'tool_use') {
+        indexPersistedToolUse(index, ev);
+      } else if (ev.kind === 'thinking') {
+        indexPersistedThinking(index, msg, ev);
+      }
+    }
+
+    if (lastAssistantEvent && effectiveMsgUsage) {
+      lastAssistantEvent.usage = effectiveMsgUsage;
+    }
+    if (lastAssistantEvent && meta?.turnCompleted === true) {
+      lastAssistantEvent.turnCompleted = true;
+    }
+    flat.push(...events);
+  });
+
+  return { flat, index };
+}
+
+function recordClockTimestamp(range: ClockRange, ts?: number, isEnd = false): void {
+  if (ts === undefined || !Number.isFinite(ts)) return;
+  range.start = range.start === undefined ? ts : Math.min(range.start, ts);
+  range.end = range.end === undefined ? ts : Math.max(range.end, ts);
+  range.count += 1;
+  if (isEnd) range.hasEnd = true;
+}
+
+function recordGroupTimestamp(
+  group: PendingActivityGroup,
+  ts?: number,
+  clock: TimestampClock = 'host',
+  isEnd = false,
+): void {
+  recordClockTimestamp(clock === 'local' ? group.local : group.host, ts, isEnd);
+}
+
+function settleGroup(group: PendingActivityGroup, closingTimestampMs?: number, closingClock?: TimestampClock): void {
+  group.running = false;
+  for (const step of group.steps) {
+    if (step.running) {
+      step.running = false;
+      if (step.category === 'thinking' && step.verbKey === 'thinking') {
+        step.verb = 'Thought';
+        step.verbKey = 'thought';
+      }
+    }
+  }
+  if (closingTimestampMs !== undefined) {
+    const closingRange = closingClock === 'local' ? group.local : group.host;
+    if (closingRange.start !== undefined && closingTimestampMs >= closingRange.start) {
+      closingRange.end = Math.max(closingRange.end ?? closingTimestampMs, closingTimestampMs);
+      closingRange.count += 1;
+      closingRange.hasEnd = true;
+    }
+  }
+}
+
+function resolveClockDurationMs(range: ClockRange, running: boolean): number | undefined {
+  return !running && range.start !== undefined && range.end !== undefined && range.count >= 2
+    ? Math.max(0, range.end - range.start)
+    : undefined;
+}
+
+function resolveGroupDurationMs(group: PendingActivityGroup): number | undefined {
+  const hostDurationMs = resolveClockDurationMs(group.host, group.running);
+  const localDurationMs = resolveClockDurationMs(group.local, group.running);
+  if (hostDurationMs !== undefined && group.host.hasEnd) return hostDurationMs;
+  if (localDurationMs !== undefined && group.local.hasEnd) return localDurationMs;
+  if (hostDurationMs !== undefined) return hostDurationMs;
+  if (localDurationMs !== undefined) return localDurationMs;
+  return !group.running && group.fallbackDurationMs !== undefined ? group.fallbackDurationMs : undefined;
+}
+
+function flushGroup(state: ActivityGroupBuilderState, opts?: FlushGroupOptions): void {
+  const group = state.currentGroup;
+  if (group && (group.steps.length > 0 || group.deferredWork)) {
+    if (opts?.settle) {
+      settleGroup(group, opts.closingTimestampMs, opts.closingClock);
+    }
+    const durationMs = resolveGroupDurationMs(group);
+    const startedAtMs = group.running ? group.local.start : (group.host.start ?? group.local.start);
+    const activityItem: Extract<TranscriptItem, { kind: 'activity' }> = {
+      kind: 'activity',
+      key: group.key,
+      steps: group.steps,
+      ...(group.media.length > 0 ? { media: group.media } : {}),
+      running: group.running,
+      ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(group.deferredWork ? { deferredWork: group.deferredWork } : {}),
+    };
+    group.emittedItem = activityItem;
+    state.items.push(activityItem);
+  }
+  state.currentGroup = null;
+}
+
+function closeGroupAtEvent(
+  state: ActivityGroupBuilderState,
+  ev: { timestampMs?: number; clock?: TimestampClock },
+): void {
+  flushGroup(state, { settle: true, closingTimestampMs: ev.timestampMs, closingClock: ev.clock });
+  state.lastToolStep = null;
+}
+
+function ensureGroup(state: ActivityGroupBuilderState, key: string, running = false): PendingActivityGroup {
+  if (!state.currentGroup) {
+    state.currentGroup = {
+      key: `act-${key}`,
+      steps: [],
+      media: [],
+      mediaKeys: new Set(),
+      running,
+      host: { count: 0, hasEnd: false },
+      local: { count: 0, hasEnd: false },
+    };
+  } else if (running) {
+    state.currentGroup.running = true;
+  }
+  return state.currentGroup;
+}
+
+function appendGroupMedia(group: PendingActivityGroup, media?: readonly TranscriptToolMedia[]): void {
+  if (!media || media.length === 0) return;
+  for (const item of media) {
+    const dedupeKey = `${item.kind}:${item.url}`;
+    if (group.mediaKeys.has(dedupeKey)) continue;
+    group.mediaKeys.add(dedupeKey);
+    group.media.push(item);
+  }
+  if (group.emittedItem && group.media.length > 0 && !group.emittedItem.media) {
+    group.emittedItem.media = group.media;
+  }
+}
+
+function handleHistoryWorkEvent(
+  state: ActivityGroupBuilderState,
+  ev: Extract<FlatEvent, { kind: 'history_work' }>,
+): void {
+  if (state.currentGroup && (state.currentGroup.deferredWork || state.currentGroup.steps.length > 0)) {
+    flushGroup(state, { settle: true });
+    state.lastToolStep = null;
+  }
+  const isRunningWork = Boolean(ev.summary.isStreaming && state.inTurn);
+  const group = ensureGroup(state, ev.workKey, isRunningWork);
+  const workPluginNames = state.pluginNamesByWork.get(ev.workKey) ?? state.pluginNames;
+  group.deferredWork = {
+    key: ev.workKey,
+    summary: ev.summary,
+    ...(workPluginNames.size > 0 ? { pluginNames: workPluginNames } : {}),
+  };
+  if (Number.isFinite(ev.summary.startedAtMs)) {
+    recordGroupTimestamp(group, ev.summary.startedAtMs, 'host');
+  }
+  if (Number.isFinite(ev.summary.endedAtMs)) {
+    recordGroupTimestamp(group, ev.summary.endedAtMs, 'host', true);
+  }
+  if (ev.localAtMs !== undefined) {
+    recordGroupTimestamp(group, ev.localAtMs, 'local');
+  }
+  if (isRunningWork && ev.summary.lines && ev.summary.lines.length > 0) {
+    group.steps.push(
+      ...historyWorkLinesToActivitySteps(ev.summary.lines, ev.workKey, workPluginNames, ev.summary.pluginCalls),
+    );
+  }
+}
+
+function handleRouteDividerEvent(
+  state: ActivityGroupBuilderState,
+  ev: Extract<FlatEvent, { kind: 'route_divider' }>,
+): void {
+  closeGroupAtEvent(state, ev);
+  const previous = state.items[state.items.length - 1];
+  const collapsedClientIds: string[] = [];
+  if (previous?.kind === 'route_divider' && isRepeatedIdleGap(previous.divider, ev.divider)) {
+    state.items.pop();
+    collapsedClientIds.push(...(previous.collapsedClientIds ?? []));
+    if (previous.clientId) collapsedClientIds.push(previous.clientId);
+  }
+  state.items.push({
+    kind: 'route_divider',
+    key: ev.key,
+    ...(ev.clientId ? { clientId: ev.clientId } : {}),
+    ...(collapsedClientIds.length > 0 ? { collapsedClientIds } : {}),
+    divider: ev.divider,
+  });
+}
+
+function handleThinkingEvent(
+  state: ActivityGroupBuilderState,
+  ev: Extract<FlatEvent, { kind: 'thinking' }>,
+): void {
+  const group = ensureGroup(state, ev.key, Boolean(ev.running));
+  const clock = ev.clock ?? 'host';
+  recordGroupTimestamp(group, ev.timestampMs, clock);
+  if (ev.localAtMs !== undefined) {
+    recordGroupTimestamp(group, ev.localAtMs, 'local');
+  }
+  if (ev.finishedAtMs !== undefined) {
+    if (ev.timestampMs === undefined && ev.durationMs !== undefined) {
+      recordGroupTimestamp(group, ev.finishedAtMs - ev.durationMs, clock);
+    }
+    recordGroupTimestamp(group, ev.finishedAtMs, clock, true);
+  } else if (ev.durationMs !== undefined) {
+    if (ev.timestampMs !== undefined) {
+      recordGroupTimestamp(group, ev.timestampMs + ev.durationMs, clock, true);
+    } else {
+      group.fallbackDurationMs = (group.fallbackDurationMs ?? 0) + ev.durationMs;
+    }
+  }
+  group.steps.push({
+    id: ev.key,
+    ...(ev.sourceKey ? { sourceKey: ev.sourceKey } : {}),
+    category: 'thinking',
+    verb: ev.running ? 'Thinking' : 'Thought',
+    verbKey: ev.running ? 'thinking' : 'thought',
+    target: collapseSingleLine(ev.text),
+    monoTarget: false,
+    outputText: ev.text,
+    running: ev.running,
+  });
+}
+
+function handleToolUseEvent(
+  state: ActivityGroupBuilderState,
+  ev: Extract<FlatEvent, { kind: 'tool_use' }>,
+): void {
+  const group = ensureGroup(state, ev.key, Boolean(ev.step.running));
+  recordGroupTimestamp(group, ev.timestampMs, ev.clock ?? 'host');
+  if (ev.localAtMs !== undefined) {
+    recordGroupTimestamp(group, ev.localAtMs, 'local');
+  }
+  group.steps.push(ev.step);
+  const entry: TrackedToolStep = {
+    step: ev.step,
+    group,
+    rawToolName: ev.rawToolName,
+    mcpToolName: ev.mcpToolName,
+    rawInput: ev.rawInput,
+  };
+  if (ev.step.toolUseId) {
+    state.stepByToolUseId.set(ev.step.toolUseId, entry);
+  }
+  state.lastToolStep = entry;
+}
+
+function handleToolResultEvent(
+  state: ActivityGroupBuilderState,
+  ev: Extract<FlatEvent, { kind: 'tool_result' }>,
+): void {
+  const pairedById = ev.toolUseId ? state.stepByToolUseId.get(ev.toolUseId) : undefined;
+  const targetEntry =
+    pairedById ??
+    (state.lastToolStep && state.lastToolStep.step.outputText === undefined ? state.lastToolStep : undefined);
+  const media = isCodingOrShellTool(targetEntry?.step, targetEntry?.rawToolName)
+    ? []
+    : extractToolResultMedia(ev.rawResult, { allowLegacyTextFiles: true });
+  if (targetEntry) {
+    if (state.currentGroup && targetEntry.group === state.currentGroup) {
+      recordGroupTimestamp(state.currentGroup, ev.timestampMs, ev.clock ?? 'host', true);
+    }
+    targetEntry.step.outputText = ev.outputText;
+    targetEntry.step.isError = ev.isError || resultSaysFailed(ev, targetEntry);
+    targetEntry.step.running = false;
+    const startedTask =
+      targetEntry.step.isError || (!pairedById && ev.toolUseId && targetEntry.step.toolUseId)
+        ? null
+        : startedTaskFromTool(targetEntry.mcpToolName ?? targetEntry.rawToolName, targetEntry.rawInput, [
+            ev.rawResult,
+            ev.outputText,
+          ]);
+    if (startedTask) targetEntry.step.startedTask = startedTask;
+    else delete targetEntry.step.startedTask;
+    appendGroupMedia(targetEntry.group, media);
+    return;
+  }
+  const group = ensureGroup(state, ev.key, false);
+  recordGroupTimestamp(group, ev.timestampMs, ev.clock ?? 'host');
+  const failed = ev.isError || resultSaysFailed(ev);
+  group.steps.push({
+    id: ev.key,
+    category: 'other',
+    verb: failed ? 'Error' : 'Result',
+    verbKey: failed ? 'error' : 'result',
+    target: collapseSingleLine(ev.outputText).slice(0, 120),
+    monoTarget: true,
+    outputText: ev.outputText,
+    isError: failed,
+  });
+  appendGroupMedia(group, media);
+}
+
+function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
+  switch (ev.kind) {
+    case 'history_work':
+      handleHistoryWorkEvent(state, ev);
+      break;
+    case 'user':
+      flushGroup(state, { settle: true });
+      state.lastToolStep = null;
+      state.items.push({
+        kind: 'user',
+        key: ev.key,
+        ...(ev.clientId ? { clientId: ev.clientId } : {}),
+        ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
+        ...(ev.delivery ? { delivery: ev.delivery } : {}),
+        text: ev.text,
+        ...(ev.images ? { images: ev.images } : {}),
+        ...(ev.files ? { files: ev.files } : {}),
+        ...(ev.automationOrigin ? { automationOrigin: ev.automationOrigin } : {}),
+        ...(ev.sender ? { sender: ev.sender } : {}),
+        ...(ev.fallbackRoute ? { fallbackRoute: ev.fallbackRoute } : {}),
+      });
+      break;
+    case 'assistant':
+      closeGroupAtEvent(state, ev);
+      state.items.push({
+        kind: 'assistant',
+        key: ev.key,
+        ...(ev.clientId ? { clientId: ev.clientId } : {}),
+        ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
+        text: ev.text,
+        ...(ev.isLive ? { isLive: true } : {}),
+        ...(ev.stateKey ? { stateKey: ev.stateKey } : {}),
+        ...(ev.usage ? { usage: ev.usage } : {}),
+        ...(ev.turnCompleted ? { turnCompleted: true } : {}),
+        ...(ev.failedAttempt ? { failedAttempt: true } : {}),
+      });
+      break;
+    case 'mcp_app':
+      closeGroupAtEvent(state, ev);
+      state.items.push({ kind: 'mcp_app', key: ev.key, ...(ev.clientId ? { clientId: ev.clientId } : {}), app: ev.app });
+      break;
+    case 'error':
+      closeGroupAtEvent(state, ev);
+      state.items.push({ kind: 'error', key: ev.key, text: ev.text });
+      break;
+    case 'task_move':
+      closeGroupAtEvent(state, ev);
+      state.items.push({ kind: 'task_move', key: ev.key, divider: ev.divider });
+      break;
+    case 'route_divider':
+      handleRouteDividerEvent(state, ev);
+      break;
+    case 'answer_reply':
+      flushGroup(state, { settle: true });
+      state.lastToolStep = null;
+      break;
+    case 'ask_user':
+      closeGroupAtEvent(state, ev);
+      state.items.push({
+        kind: 'ask_user',
+        key: ev.key,
+        ...(ev.requestId ? { requestId: ev.requestId } : {}),
+        ...(ev.answerClientId ? { answerClientId: ev.answerClientId } : {}),
+        ...(ev.answerText ? { answerText: ev.answerText } : {}),
+        ...(ev.images ? { images: ev.images } : {}),
+        classification: ev.classification,
+      });
+      break;
+    case 'plan_review':
+      closeGroupAtEvent(state, ev);
+      state.items.push({
+        kind: 'plan_review',
+        key: ev.key,
+        ...(ev.requestId ? { requestId: ev.requestId } : {}),
+        status: ev.status,
+        plan: ev.plan,
+        ...(ev.planFilePath ? { planFilePath: ev.planFilePath } : {}),
+        ...(ev.feedback ? { feedback: ev.feedback } : {}),
+      });
+      break;
+    case 'thinking':
+      handleThinkingEvent(state, ev);
+      break;
+    case 'tool_use':
+      handleToolUseEvent(state, ev);
+      break;
+    case 'tool_result':
+      handleToolResultEvent(state, ev);
+      break;
+  }
+}
+
+function markTrailingGroupRunning(group: PendingActivityGroup): void {
+  group.running = true;
+  const last = group.steps[group.steps.length - 1];
+  if (last && last.category === 'thinking') {
+    last.running = true;
+    last.verb = 'Thinking';
+    last.verbKey = 'thinking';
+  }
+  for (const step of group.steps) {
+    if (step.category !== 'thinking' && step.outputText === undefined) {
+      step.running = true;
+    }
+  }
+}
+
+function deduplicateRenderedAssistantMedia(items: TranscriptItem[]): void {
+  for (let i = 0; i < items.length - 1; i += 1) {
+    const cur = items[i]!;
+    const next = items[i + 1]!;
+    if (cur.kind !== 'activity' || !cur.media?.length || next.kind !== 'assistant' || next.failedAttempt) continue;
+    const renderedUrls = extractRenderedMarkdownMediaUrls(next.text);
+    if (renderedUrls.size === 0) continue;
+    const filtered = cur.media.filter((entry) => !renderedUrls.has(entry.url));
+    if (filtered.length === cur.media.length) continue;
+    next.carriesToolMedia = true;
+    if (filtered.length > 0) {
+      cur.media = filtered;
+    } else {
+      delete cur.media;
+    }
+  }
+}
+
+export function buildTranscriptItems(
+  messages: readonly RawMessage[],
+  streaming?: LiveStreamingInput | null,
+  inTurn = false,
+  options?: BuildTranscriptOptions,
+): TranscriptItem[] {
+  const { flat, index } = flattenPersistedMessages(messages, options?.pendingInteractionIds);
+  if (streaming) {
+    mergeStreamingIntoFlat(flat, index, streaming, inTurn);
+  }
+  const pluginNames = collectPluginNames(flat, options?.pluginNames);
+  const pluginNamesByWork = applyPluginNames(flat, pluginNames, options?.pluginNames);
+
+  const state: ActivityGroupBuilderState = {
+    items: [],
+    stepByToolUseId: new Map(),
+    currentGroup: null,
+    lastToolStep: null,
+    inTurn,
+    pluginNames,
+    pluginNamesByWork,
+  };
+  for (const ev of flat) {
+    applyFlatEvent(state, ev);
+  }
+  if (state.currentGroup && inTurn) {
+    markTrailingGroupRunning(state.currentGroup);
+  }
+  flushGroup(state);
+  deduplicateRenderedAssistantMedia(state.items);
+  return state.items;
+}
+
+export function buildActivityStepsFromWorkMessages(
+  messages: readonly RawMessage[],
+  pluginNames?: PluginNames,
+): { steps: ActivityStep[]; media: TranscriptToolMedia[] } {
+  if (messages.length === 0) return { steps: [], media: [] };
+  const built = buildTranscriptItems(messages, null, false, pluginNames ? { pluginNames } : undefined);
+  const steps: ActivityStep[] = [];
+  const media: TranscriptToolMedia[] = [];
+  const mediaKeys = new Set<string>();
+  for (const item of built) {
+    if (item.kind === 'activity') {
+      steps.push(...item.steps);
+      if (item.media) {
+        for (const m of item.media) {
+          const key = `${m.kind}:${m.url}`;
+          if (!mediaKeys.has(key)) {
+            mediaKeys.add(key);
+            media.push(m);
+          }
+        }
+      }
+    } else if (item.kind === 'assistant' && item.text.trim()) {
+      const trimmed = item.text.trim();
+      steps.push({
+        id: `work-prose-${item.key}`,
+        category: 'thinking',
+        verb: item.failedAttempt ? 'Failed attempt' : 'Thought',
+        verbKey: item.failedAttempt ? 'failedAttempt' : 'thought',
+        target: collapseSingleLine(trimmed).slice(0, 160),
+        monoTarget: false,
+        outputText: trimmed,
+      });
+    }
+  }
+  return { steps, media };
+}

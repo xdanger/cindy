@@ -155,15 +155,19 @@ export class ProviderUsageStore {
     return this.listeners.size > 0 || this.retainTimer !== null;
   }
 
+  matchesRunners(runners: readonly UsageRunner[]): boolean {
+    return (
+      runners.length === this.runners.length &&
+      runners.every((runner, index) => {
+        const previous = this.runners[index]!;
+        return previous.deviceId === runner.deviceId && previous.name === runner.name && previous.online === runner.online;
+      })
+    );
+  }
+
   setRunners(runners: readonly UsageRunner[]): void {
+    if (this.matchesRunners(runners)) return;
     const next = runners.map((r) => ({ deviceId: r.deviceId, name: r.name, online: r.online }));
-    const same =
-      next.length === this.runners.length &&
-      next.every((r, i) => {
-        const prev = this.runners[i]!;
-        return prev.deviceId === r.deviceId && prev.name === r.name && prev.online === r.online;
-      });
-    if (same) return;
     const wasOnline = new Set(this.runners.filter((r) => r.online).map((r) => r.deviceId));
     this.runners = next;
     const known = new Set(next.map((r) => r.deviceId));
@@ -220,6 +224,10 @@ export class ProviderUsageStore {
       state.pushTimer = null;
       this.enqueue(deviceId);
     }, delay);
+  }
+
+  getAccountScope(): string | undefined {
+    return this.accountScope;
   }
 
   /**

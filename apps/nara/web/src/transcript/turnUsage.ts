@@ -1,0 +1,184 @@
+import { normalizeUsageCostMoney, type UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
+import { asRecord } from '../record';
+import type { RawMessage } from '../types';
+import { readNonNegativeInt, readString } from './contentParsing';
+import type { ParsedTurnCostPush, TranscriptTurnUsage } from './types';
+
+function resolveUsageMoney(rawMoney: unknown, rawCostUsd: unknown, isEstimate: boolean): UsageCostMoney | undefined {
+  return (
+    normalizeUsageCostMoney(rawMoney) ??
+    (typeof rawCostUsd === 'number' && Number.isFinite(rawCostUsd) && rawCostUsd > 0
+      ? {
+          amount: rawCostUsd,
+          currency: 'USD' as const,
+          approximate: isEstimate,
+          kind: (isEstimate ? 'value-estimate' : 'actual-cost') as 'value-estimate' | 'actual-cost',
+        }
+      : undefined)
+  );
+}
+
+function writeCostPatchFields(
+  patch: Record<string, unknown>,
+  rawMoney: unknown,
+  rawCostUsd: unknown,
+  rawIsEstimate: unknown,
+  keys: { costKey: string; usdKey: string; estimateKey: string },
+): void {
+  const money = normalizeUsageCostMoney(rawMoney);
+  const costUsd = typeof rawCostUsd === 'number' && Number.isFinite(rawCostUsd) ? rawCostUsd : null;
+  const isEstimate = rawIsEstimate === true;
+  if (money && money.amount > 0) {
+    patch[keys.costKey] = money;
+    if (money.currency === 'USD') {
+      patch[keys.usdKey] = money.amount;
+    }
+    patch[keys.estimateKey] = isEstimate || money.kind === 'value-estimate';
+  } else if (costUsd !== null && costUsd > 0) {
+    patch[keys.usdKey] = costUsd;
+    patch[keys.estimateKey] = isEstimate;
+  }
+}
+
+export function extractTurnUsage(agentMeta: unknown): TranscriptTurnUsage | undefined {
+  const meta = asRecord(agentMeta);
+  if (!meta) return undefined;
+  const userTurnMoney = resolveUsageMoney(
+    meta.userTurnCost,
+    meta.userTurnCostUsd,
+    meta.userTurnCostIsEstimate === true,
+  );
+  const turnMoney = resolveUsageMoney(meta.turnCost, meta.turnCostUsd, meta.turnCostIsEstimate === true);
+  const money = userTurnMoney ?? turnMoney;
+  const isUserTurnTotal = userTurnMoney != null;
+  const isEstimate = isUserTurnTotal
+    ? meta.userTurnCostIsEstimate === true || userTurnMoney?.kind === 'value-estimate'
+    : meta.turnCostIsEstimate === true || turnMoney?.kind === 'value-estimate';
+
+  const detailsObj = asRecord(meta.userTurnUsageDetails) ?? asRecord(meta.turnUsageDetails);
+  const totalTokens = readNonNegativeInt(detailsObj?.totalTokens);
+  const inputTokens = readNonNegativeInt(detailsObj?.inputTokens);
+  const outputTokens = readNonNegativeInt(detailsObj?.outputTokens);
+  const cacheReadTokens = readNonNegativeInt(detailsObj?.cacheReadTokens);
+  const cacheCreateTokens = readNonNegativeInt(detailsObj?.cacheCreateTokens);
+
+  if (!money && (!totalTokens || totalTokens <= 0)) return undefined;
+  return {
+    ...(money && money.amount > 0 ? { money } : {}),
+    ...(isEstimate ? { isEstimate: true } : {}),
+    ...(isUserTurnTotal ? { isUserTurnTotal: true } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheCreateTokens !== undefined ? { cacheCreateTokens } : {}),
+    ...(detailsObj ? { rawDetails: detailsObj } : {}),
+  };
+}
+
+export function buildTurnCostAgentMetaPatch(payload: unknown): ParsedTurnCostPush | null {
+  const record = asRecord(payload);
+  if (!record) return null;
+  const sessionId = readString(record.sessionId);
+  const clientId = readString(record.clientId);
+  if (!sessionId || !clientId) return null;
+
+  const patch: Record<string, unknown> = {};
+  const turnUsageDetails = asRecord(record.turnUsageDetails);
+  if (turnUsageDetails) {
+    patch.turnUsageDetails = turnUsageDetails;
+  }
+
+  writeCostPatchFields(patch, record.userTurnMoney, record.userTurnCostUsd, record.userTurnCostIsEstimate, {
+    costKey: 'userTurnCost',
+    usdKey: 'userTurnCostUsd',
+    estimateKey: 'userTurnCostIsEstimate',
+  });
+  writeCostPatchFields(patch, record.turnMoney, record.turnCostUsd, record.turnCostIsEstimate, {
+    costKey: 'turnCost',
+    usdKey: 'turnCostUsd',
+    estimateKey: 'turnCostIsEstimate',
+  });
+
+  if (Object.keys(patch).length === 0) return null;
+  return { sessionId, clientId, patch };
+}
+
+export function applyTurnCostPatchToMessages(
+  messages: readonly RawMessage[],
+  clientId: string,
+  patch: Record<string, unknown>,
+): RawMessage[] | null {
+  let changed = false;
+  const next = messages.map((msg) => {
+    if (msg.clientId !== clientId) return msg;
+    changed = true;
+    const prevMeta = asRecord(msg.agentMeta);
+    return {
+      ...msg,
+      agentMeta: {
+        ...(prevMeta ?? {}),
+        ...patch,
+      },
+    };
+  });
+  return changed ? next : null;
+}
+
+export function isUserTurnBoundaryMessage(msg: RawMessage): boolean {
+  if (msg.role !== 'user') return false;
+  const meta = asRecord(msg.agentMeta);
+  if (readString(meta?.delivery) === 'steer') return false;
+  if (readString(meta?.systemCardType) === 'auto-resume') return false;
+  return true;
+}
+
+export function aggregateRoundTurnUsage(
+  segments: readonly TranscriptTurnUsage[],
+  latest: TranscriptTurnUsage,
+): TranscriptTurnUsage {
+  if (segments.length <= 1) return latest;
+  let totalTokens = 0;
+  let hasTotal = false;
+  let inputTokens = 0;
+  let hasInput = false;
+  let outputTokens = 0;
+  let hasOutput = false;
+  let cacheReadTokens = 0;
+  let hasCacheRead = false;
+  let cacheCreateTokens = 0;
+  let hasCacheCreate = false;
+
+  for (const seg of segments) {
+    if (seg.totalTokens !== undefined) {
+      totalTokens += seg.totalTokens;
+      hasTotal = true;
+    }
+    if (seg.inputTokens !== undefined) {
+      inputTokens += seg.inputTokens;
+      hasInput = true;
+    }
+    if (seg.outputTokens !== undefined) {
+      outputTokens += seg.outputTokens;
+      hasOutput = true;
+    }
+    if (seg.cacheReadTokens !== undefined) {
+      cacheReadTokens += seg.cacheReadTokens;
+      hasCacheRead = true;
+    }
+    if (seg.cacheCreateTokens !== undefined) {
+      cacheCreateTokens += seg.cacheCreateTokens;
+      hasCacheCreate = true;
+    }
+  }
+
+  return {
+    ...latest,
+    aggregated: true,
+    ...(hasTotal ? { totalTokens } : {}),
+    ...(hasInput ? { inputTokens } : {}),
+    ...(hasOutput ? { outputTokens } : {}),
+    ...(hasCacheRead ? { cacheReadTokens } : {}),
+    ...(hasCacheCreate ? { cacheCreateTokens } : {}),
+  };
+}
