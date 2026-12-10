@@ -1,0 +1,925 @@
+import { SESSION_SYNC_CHANNEL, type UnsentInputMutation } from '@cindy/device-link';
+import { applyLivePlanRewrite, type LivePlanRewrite } from './agentPlan';
+import { api } from './api';
+import {
+  applyHistoryWorkPatchToMessages,
+  HISTORY_VIEW_CHANGED_CHANNEL,
+  HISTORY_WORK_PATCH_CHANNEL,
+  HISTORY_WORK_ROLE,
+  isHistoryWorkPatch,
+  isMessageCoveredByHistoryWork,
+} from './historyView';
+import { normalizeInputProjection } from './inputProjection';
+import type { LiveGeneration } from './liveGeneration';
+import {
+  applyRevalidatedOlderPage,
+  extractDeletedMessageIds,
+  parseMessageTimestamp,
+  removeDeletedMessages,
+} from './messageOrder';
+import { settlesMakerTurn, type ModelRetryProgress } from './modelRetry';
+import {
+  normalizeThreadModelSwitchIntent,
+  shouldAcceptInputProjection,
+} from './net/browserRuntime';
+import type { ThreadLiveSnapshot } from './net/threadLiveState';
+import { upsertPushedMessage } from './pendingThreadCreation';
+import { classifyActivityPhase, type ClassifiedActivityPhase } from './pwa';
+import type { ReadReceiptGate } from './readReceipt';
+import {
+  applyStreamingText,
+  EMPTY_STREAMING,
+  reconcileStreamingOnAssistantMessage,
+  type StreamingState,
+} from './streamingReconcile';
+import { parseThreadTaskMove } from './taskMoveRecord';
+import {
+  applyTurnCostPatchToMessages,
+  buildTurnCostAgentMetaPatch,
+} from './transcriptModel';
+import type {
+  InteractionRequest,
+  PendingInteractionEntry,
+  QueuedInputItem,
+  RawMessage,
+  ThreadInputProjection,
+  ThreadModelSwitchIntent,
+  UnifiedThread,
+} from './types';
+
+export interface ThreadSessionModelRetry {
+  threadId: string;
+  progress: ModelRetryProgress;
+}
+
+export interface ThreadSessionLiveGeneration {
+  threadId: string;
+  generation: LiveGeneration;
+}
+
+export interface ThreadSessionSnapshot {
+  threadId: string | null;
+  messages: RawMessage[];
+  streaming: StreamingState;
+  pendingInteractions: PendingInteractionEntry[];
+  pendingInteractionsKnown: boolean;
+  inputProjection: ThreadInputProjection | null;
+  modelSwitchIntent: ThreadModelSwitchIntent | null;
+  inTurn: boolean;
+  modelRetry: ThreadSessionModelRetry | null;
+  liveGeneration: ThreadSessionLiveGeneration | null;
+  awaitingTurnStart: boolean;
+  loadingMessages: boolean;
+  hasMoreOlder: boolean;
+  loadingOlder: boolean;
+  freshHistoryThreadId: string | null;
+  freshHistoryRev: number;
+  historyLoadsRev: number;
+  workDetailsInvalidationRev: number;
+}
+
+export interface ThreadSessionRemotePushInput {
+  deviceId?: string;
+  channel?: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface ThreadSessionActivityInfo {
+  classified: ClassifiedActivityPhase;
+  running: boolean;
+  attention: boolean | undefined;
+  completionToken: string | undefined;
+}
+
+export interface ThreadSessionRemotePushCallbacks {
+  bumpInteractionLiveRev?: boolean;
+  bumpInputProjectionLiveRev?: boolean;
+  acceptActivityPhaseAliases?: boolean;
+  markIdleOnTurnStop?: boolean;
+  matchMissingThreadKeyOnDismiss?: boolean;
+  onModelSwitchIntent?: (threadId: string, intent: ThreadModelSwitchIntent | null) => void;
+  onSessionCleared?: (threadId: string, nextClearedAt: number | null) => void;
+  onActivity?: (threadId: string, info: ThreadSessionActivityInfo) => void;
+  onBeforeMessagesDeleted?: (threadId: string) => void;
+  onReloadMessages: (
+    threadId: string,
+    reason: string,
+    opts: { silent: boolean; forceReplace?: boolean },
+  ) => void;
+  onScheduleCoalescedRefresh: (threadId: string, reason: string) => void;
+  onTurnSettled?: (threadId: string, reason: string) => void;
+  onClearAwaitingTurnStart: () => void;
+}
+
+export interface ThreadHistoryRevalidationInput {
+  threadId: string;
+  anchorId: string;
+  previousIds: string[];
+  messages: RawMessage[];
+  hasMoreOlder: boolean;
+}
+
+const SESSION_MODEL_FIELDS = [
+  'agentKind',
+  'model',
+  'providerId',
+  'agentDeviceId',
+  'effort',
+  'fastMode',
+  'permissionMode',
+  'remoteHostId',
+  'source',
+  'taskMove',
+] as const;
+
+export type SessionModelField = (typeof SESSION_MODEL_FIELDS)[number];
+
+const TRIMMED_STRING_MODEL_FIELDS = [
+  'agentKind',
+  'model',
+  'providerId',
+  'agentDeviceId',
+  'effort',
+  'permissionMode',
+  'remoteHostId',
+  'source',
+] as const;
+
+function readTrimmedStringOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+export class SessionModelFieldRevisions {
+  private readonly patchRevs = new Map<string, number>();
+  private readonly fieldRevs = new Map<string, Map<string, number>>();
+
+  getPatchRev(threadId: string): number {
+    return this.patchRevs.get(threadId) ?? 0;
+  }
+
+  getFieldRev(threadId: string, field: SessionModelField): number {
+    return this.fieldRevs.get(threadId)?.get(field) ?? 0;
+  }
+
+  preparePatch(
+    targetThreadId: string,
+    rawPatch: Record<string, unknown> | null | undefined,
+    opts?: {
+      authoritative?: boolean;
+      readStartedAtRev?: number;
+      freshRead?: true;
+      sideChatCreatedAt?: number;
+    },
+  ): ((thread: UnifiedThread) => UnifiedThread) | null {
+    if (!rawPatch || typeof rawPatch !== 'object') return null;
+    const patch: Record<string, unknown> =
+      opts?.freshRead && !('taskMove' in rawPatch) ? { ...rawPatch, taskMove: null } : rawPatch;
+    const presentFields = SESSION_MODEL_FIELDS.filter((field) => field in patch);
+    const sideChatCreatedAt = opts?.sideChatCreatedAt;
+    if (presentFields.length === 0 && sideChatCreatedAt === undefined) return null;
+
+    let perField = this.fieldRevs.get(targetThreadId);
+    if (opts?.authoritative) {
+      const nextRev = (this.patchRevs.get(targetThreadId) ?? 0) + 1;
+      this.patchRevs.set(targetThreadId, nextRev);
+      if (!perField) {
+        perField = new Map();
+        this.fieldRevs.set(targetThreadId, perField);
+      }
+      for (const field of presentFields) {
+        perField.set(field, nextRev);
+      }
+    }
+
+    const canApplyField = (field: SessionModelField): boolean => {
+      if (!(field in patch)) return false;
+      if (opts?.readStartedAtRev === undefined || !perField) return true;
+      return (perField.get(field) ?? 0) <= opts.readStartedAtRev;
+    };
+
+    return (thread: UnifiedThread): UnifiedThread => {
+      if (thread.id !== targetThreadId) return thread;
+      const next: UnifiedThread = { ...thread };
+      let changed = false;
+      for (const field of TRIMMED_STRING_MODEL_FIELDS) {
+        if (!canApplyField(field)) continue;
+        const val = readTrimmedStringOrNull(patch[field]);
+        if ((next[field] ?? null) !== val) {
+          next[field] = val;
+          changed = true;
+        }
+      }
+      if (canApplyField('fastMode')) {
+        const val =
+          patch.fastMode === true || patch.fastMode === 'ultrafast' ? patch.fastMode : false;
+        if ((next.fastMode ?? false) !== val) {
+          next.fastMode = val;
+          changed = true;
+        }
+      }
+      if (canApplyField('taskMove')) {
+        const val = parseThreadTaskMove(patch.taskMove);
+        if (JSON.stringify(next.taskMove ?? null) !== JSON.stringify(val)) {
+          next.taskMove = val;
+          changed = true;
+        }
+      }
+      if (sideChatCreatedAt !== undefined && next.sideChatCreatedAt !== sideChatCreatedAt) {
+        next.sideChatCreatedAt = sideChatCreatedAt;
+        changed = true;
+      }
+      return changed ? next : thread;
+    };
+  }
+}
+
+export function createEmptyThreadSessionSnapshot(
+  initialPendingInteractionsKnown = false,
+): ThreadSessionSnapshot {
+  return {
+    threadId: null,
+    messages: [],
+    streaming: EMPTY_STREAMING,
+    pendingInteractions: [],
+    pendingInteractionsKnown: initialPendingInteractionsKnown,
+    inputProjection: null,
+    modelSwitchIntent: null,
+    inTurn: false,
+    modelRetry: null,
+    liveGeneration: null,
+    awaitingTurnStart: false,
+    loadingMessages: false,
+    hasMoreOlder: false,
+    loadingOlder: false,
+    freshHistoryThreadId: null,
+    freshHistoryRev: 0,
+    historyLoadsRev: 0,
+    workDetailsInvalidationRev: 0,
+  };
+}
+
+export function isLiveSnapshotActive(snap: ThreadLiveSnapshot): boolean {
+  return Boolean(
+    snap.inTurn ||
+      snap.streaming.text ||
+      snap.streaming.thinking ||
+      snap.streaming.tools.length > 0,
+  );
+}
+
+export function upsertPendingInteraction(
+  prev: PendingInteractionEntry[],
+  request: InteractionRequest,
+): PendingInteractionEntry[] {
+  const existingIndex = prev.findIndex(
+    (entry) => (entry.request?.requestId ?? entry.requestId) === request.requestId,
+  );
+  if (existingIndex < 0) return [...prev, { request }];
+  const existing = prev[existingIndex];
+  if (
+    typeof existing?.request?.revision === 'number' &&
+    typeof request.revision === 'number' &&
+    request.revision < existing.request.revision
+  ) {
+    return prev;
+  }
+  return prev.map((entry, index) => (index === existingIndex ? { request } : entry));
+}
+
+export function dismissPendingInteraction(
+  prev: PendingInteractionEntry[],
+  requestId: string,
+): PendingInteractionEntry[] {
+  const next = prev.filter((entry) => (entry.request?.requestId ?? entry.requestId) !== requestId);
+  return next.length === prev.length ? prev : next;
+}
+
+export function shouldOptimisticallyDropInteraction(decision: unknown): boolean {
+  const decisionKind =
+    decision && typeof decision === 'object' && !Array.isArray(decision)
+      ? (decision as { kind?: unknown }).kind
+      : undefined;
+  return decisionKind !== 'plugin_setup';
+}
+
+export function recordLivePlanRewrite(
+  prev: readonly LivePlanRewrite[],
+  threadId: string,
+  rev: number,
+  data: Record<string, unknown> | undefined,
+): LivePlanRewrite[] {
+  if (!data || (data.name ?? data.toolName) !== 'update_plan') {
+    return prev as LivePlanRewrite[];
+  }
+  const toolUseId = data.toolUseId ?? data.id ?? data.callId;
+  return [
+    ...prev.filter(
+      (held) =>
+        held.threadId === threadId &&
+        (held.event.toolUseId ?? held.event.id ?? held.event.callId) !== toolUseId,
+    ),
+    { threadId, rev, event: data },
+  ];
+}
+
+export function filterMessagesAfterClear(
+  messages: RawMessage[],
+  clearedAt: number | null,
+): RawMessage[] {
+  if (clearedAt === null) return messages;
+  return messages.filter((message) => {
+    const ts = parseMessageTimestamp(message.createdAt);
+    return ts !== null && ts > clearedAt;
+  });
+}
+
+export function trimMessagesToWindow(
+  messages: RawMessage[],
+  minMessages: number,
+  keepMessages: number,
+): RawMessage[] | null {
+  if (messages.length <= minMessages) return null;
+  return messages.slice(messages.length - keepMessages);
+}
+
+export function classifyThreadActivityPhase(
+  phase: string,
+  includeAliases = false,
+): ClassifiedActivityPhase {
+  const canonical = classifyActivityPhase(phase);
+  if (canonical !== 'other' || !includeAliases) return canonical;
+  const lower = phase.toLowerCase();
+  const normalizedCanonical = classifyActivityPhase(lower);
+  if (normalizedCanonical !== 'other') return normalizedCanonical;
+  if (lower === 'streaming' || lower === 'tool' || lower === 'thinking') {
+    return 'running';
+  }
+  if (lower === 'awaiting_interaction' || lower === 'interaction') {
+    return 'interaction';
+  }
+  if (lower === 'done' || lower === 'idle') {
+    return 'completed';
+  }
+  if (lower === 'failed') {
+    return 'error';
+  }
+  return 'other';
+}
+
+export function observeActivityReadReceipt(
+  gate: ReadReceiptGate,
+  threadId: string,
+  classified: ClassifiedActivityPhase,
+  attention: boolean | undefined,
+  completionToken: string | undefined,
+): boolean {
+  const listNeedsAttention = classified === 'interaction' || attention === true;
+  const attentionRose =
+    (listNeedsAttention || attention === false || classified !== 'other') &&
+    gate.observeAttention(threadId, listNeedsAttention);
+  const newResult =
+    completionToken !== undefined && gate.observeResult(threadId, completionToken);
+  return attentionRose || newResult;
+}
+
+export function createSharedThreadInputActions(
+  getActiveThreadId: () => string | null,
+  applyInputProjection: (threadId: string, next: ThreadInputProjection | null) => boolean,
+) {
+  return {
+    onClearInputError: async () => {
+      const targetId = getActiveThreadId();
+      if (!targetId) return;
+      const proj = await api.clearThreadInputError(targetId);
+      if (proj) applyInputProjection(targetId, proj);
+    },
+    onCancelAutoContinue: async () => {
+      const targetId = getActiveThreadId();
+      if (!targetId) return;
+      const proj = await api.cancelThreadAutoContinue(targetId);
+      if (proj) applyInputProjection(targetId, proj);
+    },
+    onRemoveQueuedInput: async (clientId: string) => {
+      const targetId = getActiveThreadId();
+      if (!targetId) return;
+      const proj = await api.removeQueuedInput(targetId, clientId);
+      if (proj) applyInputProjection(targetId, proj);
+    },
+    onMoveQueuedInput: async (clientId: string, anchorId: string, direction: 'up' | 'down') => {
+      const targetId = getActiveThreadId();
+      if (!targetId) return;
+      const proj = await api.moveQueuedInput(targetId, clientId, anchorId, direction);
+      if (proj) applyInputProjection(targetId, proj);
+    },
+    onWithdrawQueuedInput: async (
+      targetThreadId: string,
+      clientId: string,
+      opts?: { hadEditLock?: boolean },
+    ) => {
+      const res = await api.withdrawQueuedInput(targetThreadId, clientId, opts);
+      if (res.inputProjection) applyInputProjection(targetThreadId, res.inputProjection);
+      return res;
+    },
+    onGetQueuedInputReceipt: async (
+      targetThreadId: string,
+      clientId: string,
+      opts?: { hadEditLock?: boolean; sinceTimestamp?: number },
+    ) => {
+      const res = await api.getQueuedInputReceipt(targetThreadId, clientId, opts);
+      if (res.inputProjection) applyInputProjection(targetThreadId, res.inputProjection);
+      return res;
+    },
+    onSetQueuedInputEditLock: async (
+      targetThreadId: string,
+      clientId: string,
+      locked: boolean,
+    ) => {
+      const proj = await api.setQueuedInputEditLock(targetThreadId, clientId, locked);
+      if (proj) applyInputProjection(targetThreadId, proj);
+      return proj;
+    },
+    onSteerQueuedInput: async (item: QueuedInputItem) => {
+      const targetId = getActiveThreadId();
+      if (!targetId) return false;
+      const res = await api.steerQueuedInput(targetId, {
+        clientId: item.clientId,
+        text: item.text,
+        files: item.files,
+        slashCommandRanges: item.slashCommandRanges,
+      });
+      if (res.inputProjection) applyInputProjection(targetId, res.inputProjection);
+      return res.steered;
+    },
+    onMutateUnsentInputSimple: async (mutation: UnsentInputMutation) => {
+      const targetId = getActiveThreadId();
+      if (!targetId) return;
+      const proj = await api.mutateUnsentInput(targetId, mutation);
+      if (proj) applyInputProjection(targetId, proj);
+    },
+  };
+}
+
+export class ThreadSessionStore {
+  private snapshot: ThreadSessionSnapshot;
+  private targetThreadId: string | null = null;
+  private readonly listeners = new Set<() => void>();
+  private batchDepth = 0;
+  private dirty = false;
+
+  clearedAt: number | null = null;
+  liveRevision = 0;
+  freshRevision = 0;
+  livePlanRewrites: LivePlanRewrite[] = [];
+  readonly historyLoadsInFlight = new Map<string, number>();
+
+  constructor(initialPendingInteractionsKnown = false) {
+    this.snapshot = createEmptyThreadSessionSnapshot(initialPendingInteractionsKnown);
+  }
+
+  getSnapshot = (): ThreadSessionSnapshot => this.snapshot;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getTargetThreadId(): string | null {
+    return this.targetThreadId;
+  }
+
+  setTargetThreadIdSilently(threadId: string | null): void {
+    this.targetThreadId = threadId;
+  }
+
+  setThreadId(threadId: string | null): void {
+    this.targetThreadId = threadId;
+    this.patch({ threadId });
+  }
+
+  batch(fn: () => void): void {
+    this.batchDepth += 1;
+    try {
+      fn();
+    } finally {
+      this.batchDepth -= 1;
+      if (this.batchDepth === 0 && this.dirty) {
+        this.dirty = false;
+        this.emit();
+      }
+    }
+  }
+
+  patch(partial: Partial<ThreadSessionSnapshot>): void {
+    let changed = false;
+    const current = this.snapshot;
+    const next: Record<string, unknown> = { ...current };
+    for (const key of Object.keys(partial) as Array<keyof ThreadSessionSnapshot>) {
+      const value = partial[key];
+      if (!Object.is(current[key], value)) {
+        next[key] = value;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    this.snapshot = next as unknown as ThreadSessionSnapshot;
+    if (this.batchDepth > 0) {
+      this.dirty = true;
+      return;
+    }
+    this.emit();
+  }
+
+  setMessages(messages: RawMessage[]): void {
+    this.patch({ messages });
+  }
+
+  updateMessages(updater: (prev: RawMessage[]) => RawMessage[]): void {
+    const prev = this.snapshot.messages;
+    const next = updater(prev);
+    if (next !== prev) {
+      this.patch({ messages: next });
+    }
+  }
+
+  setStreaming(streaming: StreamingState): void {
+    this.patch({ streaming });
+  }
+
+  updateStreaming(updater: (prev: StreamingState) => StreamingState): void {
+    const prev = this.snapshot.streaming;
+    const next = updater(prev);
+    if (next !== prev) {
+      this.patch({ streaming: next });
+    }
+  }
+
+  setPendingInteractions(pendingInteractions: PendingInteractionEntry[]): void {
+    this.patch({ pendingInteractions });
+  }
+
+  updatePendingInteractions(
+    updater: (prev: PendingInteractionEntry[]) => PendingInteractionEntry[],
+  ): void {
+    const prev = this.snapshot.pendingInteractions;
+    const next = updater(prev);
+    if (next !== prev) {
+      this.patch({ pendingInteractions: next });
+    }
+  }
+
+  applyInputProjection = (
+    targetThreadId: string,
+    next: ThreadInputProjection | null,
+  ): boolean => {
+    if (this.targetThreadId !== targetThreadId || !next) return false;
+    if (!shouldAcceptInputProjection(this.snapshot.inputProjection, next)) return false;
+    this.patch({ inputProjection: next });
+    return true;
+  };
+
+  markInputProjectionTurnIdle = (targetThreadId: string): void => {
+    if (this.targetThreadId !== targetThreadId) return;
+    const cur = this.snapshot.inputProjection;
+    if (!cur || cur.turnInProgress !== true) return;
+    this.patch({ inputProjection: { ...cur, turnInProgress: false } });
+  };
+
+  clearLiveGenerationFor(threadIds: readonly string[]): void {
+    const current = this.snapshot.liveGeneration;
+    if (!current || !threadIds.includes(current.threadId)) return;
+    this.patch({ liveGeneration: null });
+  }
+
+  beginHistoryLoad(threadId: string): void {
+    this.historyLoadsInFlight.set(threadId, (this.historyLoadsInFlight.get(threadId) ?? 0) + 1);
+    this.patch({ historyLoadsRev: this.snapshot.historyLoadsRev + 1 });
+  }
+
+  endHistoryLoad(threadId: string): number {
+    const remaining = (this.historyLoadsInFlight.get(threadId) ?? 1) - 1;
+    if (remaining <= 0) {
+      this.historyLoadsInFlight.delete(threadId);
+    } else {
+      this.historyLoadsInFlight.set(threadId, remaining);
+    }
+    this.patch({ historyLoadsRev: this.snapshot.historyLoadsRev + 1 });
+    return remaining;
+  }
+
+  markFreshHistory(threadId: string): void {
+    this.patch({
+      freshHistoryThreadId: threadId,
+      freshHistoryRev: this.snapshot.freshHistoryRev + 1,
+    });
+  }
+
+  invalidateWorkDetails(): void {
+    this.patch({ workDetailsInvalidationRev: this.snapshot.workDetailsInvalidationRev + 1 });
+  }
+
+  trimMessages(minMessages: number, keepMessages: number): boolean {
+    const trimmed = trimMessagesToWindow(this.snapshot.messages, minMessages, keepMessages);
+    if (!trimmed) return false;
+    this.patch({ messages: trimmed, hasMoreOlder: true });
+    return true;
+  }
+
+  applyLiveStateSnapshot(
+    snap: ThreadLiveSnapshot,
+    opts: { setInteractionsKnown: boolean; onClearAwaitingTurnStart: () => void },
+  ): boolean {
+    if (snap.threadId !== this.targetThreadId) return false;
+    this.liveRevision += 1;
+    this.freshRevision += 1;
+    this.batch(() => {
+      this.patch({
+        streaming: snap.streaming,
+        inTurn: snap.inTurn,
+        modelRetry: snap.modelRetry ? { threadId: snap.threadId, progress: snap.modelRetry } : null,
+        liveGeneration: snap.generation
+          ? { threadId: snap.threadId, generation: snap.generation }
+          : null,
+        pendingInteractions: snap.pendingInteractions,
+        ...(opts.setInteractionsKnown ? { pendingInteractionsKnown: true } : {}),
+      });
+      if (isLiveSnapshotActive(snap)) {
+        opts.onClearAwaitingTurnStart();
+      }
+      if (snap.inputProjection) {
+        this.applyInputProjection(snap.threadId, snap.inputProjection);
+      }
+    });
+    return true;
+  }
+
+  applyHistoryRevalidation(
+    reval: ThreadHistoryRevalidationInput,
+    beforeApply?: () => void,
+  ): boolean {
+    if (reval.threadId !== this.targetThreadId) return false;
+    const applied = applyRevalidatedOlderPage(this.snapshot.messages, reval);
+    if (!applied) return false;
+    beforeApply?.();
+    this.patch({
+      messages: applied.messages,
+      ...(applied.syncHasMoreOlder ? { hasMoreOlder: applied.hasMoreOlder } : {}),
+    });
+    return true;
+  }
+
+  applyRemotePush(
+    push: ThreadSessionRemotePushInput,
+    callbacks: ThreadSessionRemotePushCallbacks,
+  ): boolean {
+    const activeId = this.targetThreadId;
+    const { deviceId, channel, payload } = push;
+    if (!activeId || !deviceId || !channel || !payload) return false;
+
+    if (channel === 'usage:message-turn-cost') {
+      const parsed = buildTurnCostAgentMetaPatch(payload);
+      if (parsed && `${deviceId}::${parsed.sessionId}` === activeId) {
+        this.updateMessages(
+          (prev) => applyTurnCostPatchToMessages(prev, parsed.clientId, parsed.patch) ?? prev,
+        );
+        return true;
+      }
+      return false;
+    }
+
+    const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : null;
+    const threadKey = sessionId ? `${deviceId}::${sessionId}` : null;
+
+    if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
+      const matches =
+        threadKey === activeId || (callbacks.matchMissingThreadKeyOnDismiss === true && threadKey === null);
+      if (!matches) return false;
+      if (callbacks.bumpInteractionLiveRev) this.liveRevision += 1;
+      this.freshRevision += 1;
+      const reqId = payload.requestId;
+      this.updatePendingInteractions((prev) => dismissPendingInteraction(prev, reqId));
+      return true;
+    }
+
+    if (threadKey !== activeId) return false;
+
+    if (channel === 'local-db:sessions:patched') {
+      const patch =
+        payload.patch && typeof payload.patch === 'object'
+          ? (payload.patch as Record<string, unknown>)
+          : null;
+      if (!patch) return false;
+      let shouldReloadCleared = false;
+      this.batch(() => {
+        if ('agentSwitchIntent' in patch) {
+          const nextIntent = normalizeThreadModelSwitchIntent(patch.agentSwitchIntent);
+          if (callbacks.onModelSwitchIntent) {
+            callbacks.onModelSwitchIntent(activeId, nextIntent);
+          } else {
+            this.patch({ modelSwitchIntent: nextIntent });
+          }
+        }
+        if ('clearedAt' in patch) {
+          const nextClearedAt = parseMessageTimestamp(patch.clearedAt);
+          if (nextClearedAt !== this.clearedAt) {
+            this.clearedAt = nextClearedAt;
+            callbacks.onSessionCleared?.(activeId, nextClearedAt);
+            const surviving = filterMessagesAfterClear(this.snapshot.messages, nextClearedAt);
+            this.patch({ hasMoreOlder: false, messages: surviving });
+            shouldReloadCleared = true;
+          }
+        }
+      });
+      if (shouldReloadCleared) {
+        callbacks.onReloadMessages(activeId, 'sessions:cleared', {
+          silent: true,
+          forceReplace: true,
+        });
+      }
+      return true;
+    }
+
+    if (channel === 'local-db:sessions:activity') {
+      this.liveRevision += 1;
+      this.freshRevision += 1;
+      const phase = typeof payload.phase === 'string' ? payload.phase : '';
+      const classified = classifyThreadActivityPhase(
+        phase,
+        callbacks.acceptActivityPhaseAliases === true,
+      );
+      const running = classified === 'running';
+      const attention = typeof payload.attention === 'boolean' ? payload.attention : undefined;
+      const completionToken =
+        typeof payload.completionToken === 'string' && payload.completionToken.trim()
+          ? payload.completionToken.trim()
+          : undefined;
+      this.batch(() => {
+        callbacks.onClearAwaitingTurnStart();
+        this.patch({ inTurn: running });
+        if (!running && callbacks.markIdleOnTurnStop) {
+          this.markInputProjectionTurnIdle(activeId);
+        }
+      });
+      callbacks.onActivity?.(activeId, { classified, running, attention, completionToken });
+      return true;
+    }
+
+    if (channel === SESSION_SYNC_CHANNEL) {
+      const ev =
+        payload.event && typeof payload.event === 'object'
+          ? (payload.event as { type?: string; data?: Record<string, unknown> })
+          : null;
+      const persistId =
+        typeof payload.persistId === 'string' && payload.persistId.trim()
+          ? payload.persistId.trim()
+          : null;
+      this.batch(() => {
+        if (ev?.type === 'text' && typeof ev.data?.text === 'string') {
+          this.liveRevision += 1;
+          this.freshRevision += 1;
+          const snapshotText = ev.data.text;
+          this.updateStreaming((prev) =>
+            applyStreamingText(prev, { chunk: snapshotText, full: true, persistId }),
+          );
+          const stillRunning = ev.data.isFinal !== true;
+          callbacks.onClearAwaitingTurnStart();
+          this.patch({ inTurn: stillRunning });
+          if (!stillRunning && callbacks.markIdleOnTurnStop) {
+            this.markInputProjectionTurnIdle(activeId);
+          }
+        } else if (payload.resyncRequired === true) {
+          this.liveRevision += 1;
+          this.freshRevision += 1;
+          this.setStreaming(EMPTY_STREAMING);
+        }
+      });
+      if (payload.resyncRequired === true) {
+        callbacks.onReloadMessages(activeId, 'session-sync:resync', { silent: true });
+      }
+      return true;
+    }
+
+    if (channel === 'maker:interaction-request' && payload.request) {
+      if (callbacks.bumpInteractionLiveRev) this.liveRevision += 1;
+      this.freshRevision += 1;
+      const req = payload.request as InteractionRequest;
+      this.batch(() => {
+        this.updatePendingInteractions((prev) => upsertPendingInteraction(prev, req));
+        this.patch({ pendingInteractionsKnown: true });
+      });
+      return true;
+    }
+
+    if (channel === 'maker:input:projection') {
+      if (callbacks.bumpInputProjectionLiveRev) this.liveRevision += 1;
+      const normalized = normalizeInputProjection(payload);
+      this.batch(() => {
+        if (normalized && this.applyInputProjection(activeId, normalized)) {
+          if (normalized.turnInProgress === false) {
+            callbacks.onClearAwaitingTurnStart();
+            this.patch({ inTurn: false });
+          }
+        }
+      });
+      return true;
+    }
+
+    if (channel === 'local-db:messages:deleted') {
+      const deletedIds = extractDeletedMessageIds(payload);
+      const current = this.snapshot.messages;
+      const hasFoldedWork = current.some((message) => message.role === HISTORY_WORK_ROLE);
+      this.batch(() => {
+        callbacks.onBeforeMessagesDeleted?.(activeId);
+        if (hasFoldedWork) {
+          this.invalidateWorkDetails();
+        }
+        if (deletedIds.size > 0) {
+          const filtered = removeDeletedMessages(this.snapshot.messages, deletedIds);
+          if (filtered !== this.snapshot.messages) {
+            this.setMessages(filtered);
+          }
+        }
+      });
+      callbacks.onReloadMessages(activeId, 'messages:deleted', {
+        silent: true,
+        forceReplace: !(deletedIds.size > 0 && !hasFoldedWork),
+      });
+      return true;
+    }
+
+    if (channel === HISTORY_WORK_PATCH_CHANNEL && isHistoryWorkPatch(payload)) {
+      this.freshRevision += 1;
+      const applied = applyHistoryWorkPatchToMessages(this.snapshot.messages, payload);
+      if (applied.matched) {
+        this.setMessages(applied.messages);
+      } else {
+        callbacks.onScheduleCoalescedRefresh(activeId, 'history-work-patch-resync');
+      }
+      return true;
+    }
+
+    if (channel === HISTORY_VIEW_CHANGED_CHANNEL) {
+      this.freshRevision += 1;
+      callbacks.onScheduleCoalescedRefresh(activeId, 'history-view-changed');
+      return true;
+    }
+
+    if (channel === 'local-db:messages:created' && payload.message) {
+      this.freshRevision += 1;
+      const msg = payload.message as RawMessage;
+      this.batch(() => {
+        this.updateMessages((prev) =>
+          isMessageCoveredByHistoryWork(msg, prev) ? prev : upsertPushedMessage(prev, msg),
+        );
+        if (msg.role === 'assistant') {
+          this.updateStreaming((prev) => reconcileStreamingOnAssistantMessage(prev, msg));
+        }
+      });
+      return true;
+    }
+
+    if (channel === 'maker:event' && payload.event) {
+      this.liveRevision += 1;
+      this.freshRevision += 1;
+      const ev = payload.event as {
+        type?: string;
+        turnScope?: unknown;
+        data?: Record<string, unknown>;
+      };
+      if (ev.type === 'tool_use') {
+        const data = ev.data;
+        this.livePlanRewrites = recordLivePlanRewrite(
+          this.livePlanRewrites,
+          activeId,
+          this.liveRevision,
+          data,
+        );
+        this.updateMessages((prev) => applyLivePlanRewrite(prev, data) as RawMessage[]);
+      } else if (settlesMakerTurn(ev)) {
+        this.livePlanRewrites = [];
+        this.batch(() => {
+          callbacks.onClearAwaitingTurnStart();
+          if (callbacks.markIdleOnTurnStop) {
+            this.markInputProjectionTurnIdle(activeId);
+          }
+        });
+        const reason = ev.type === 'status' ? 'maker:status-idle' : `maker:${ev.type}`;
+        if (callbacks.onTurnSettled) {
+          callbacks.onTurnSettled(activeId, reason);
+        } else {
+          callbacks.onReloadMessages(activeId, reason, { silent: true });
+        }
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  private emit(): void {
+    for (const listener of [...this.listeners]) {
+      listener();
+    }
+  }
+}
