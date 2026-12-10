@@ -1,0 +1,172 @@
+/* ─── Main Inset Canvas (Amp elevated rounded white surface) ─────────────── */
+.nara-main-wrap {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 8px 8px 8px 0;
+  display: flex;
+}
+
+.nara-main-surface {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: var(--nara-surface);
+  border: none;
+  box-shadow: var(--nara-panel-shadow);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+/* Top Tab Bar inside Main Surface */
+.nara-tabbar {
+  height: 40px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--nara-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  gap: 8px;
+  background: var(--nara-surface);
+}
+
+.nara-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  min-width: 0;
+  scrollbar-width: none;
+}
+
+.nara-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.nara-tabs.can-scroll-left:not(.can-scroll-right) {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 20px);
+  mask-image: linear-gradient(to right, transparent, #000 20px);
+}
+
+.nara-tabs.can-scroll-right:not(.can-scroll-left) {
+  -webkit-mask-image: linear-gradient(to left, transparent, #000 20px);
+  mask-image: linear-gradient(to left, transparent, #000 20px);
+}
+
+.nara-tabs.can-scroll-left.can-scroll-right {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+}
+
+.nara-tabbar-left {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+
+.nara-tabbar-leading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.nara-tabbar-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--nara-border);
+  margin-right: 2px;
+  flex-shrink: 0;
+}
+
+.nara-tab {
+  height: 28px;
+  flex: 0 1 200px;
+  /* Wide enough to tell files apart; past that the strip scrolls instead of squeezing. */
+  min-width: 124px;
+  max-width: 220px;
+  padding: 0 6px 0 0;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 0.78125rem;
+  color: var(--nara-fg-secondary);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.nara-tab.pinned {
+  padding: 0;
+}
+
+.nara-tab-trigger {
+  height: 100%;
+  min-width: 0;
+  padding: 0 4px 0 10px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.nara-tab.pinned .nara-tab-trigger {
+  padding: 0 10px;
+}
+
+.nara-tab-trigger:focus-visible,
+.nara-tab-close:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
+}
+
+.nara-tab:hover {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-tab.active {
+  background: var(--nara-selected);
+  color: var(--nara-fg);
+  font-weight: 500;
+}
+
+.nara-chat-panel {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.nara-chat-panel[hidden] {
+  display: none;
+}
+
+.nara-feature-tab-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.nara-feature-tab-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--nara-fg-muted);
+  font-size: 0.8125rem;
+}

@@ -1,0 +1,59 @@
+* {
+  box-sizing: border-box;
+}
+
+/* Standard scrollbar props keep macOS overlay scrollbars, and draw a thin thumb on a
+   transparent track instead of the bordered classic track when scrollbars always show. */
+@media not (forced-colors: active) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
+  }
+}
+
+html {
+  font-size: calc(16px * var(--nara-text-scale, 1));
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--nara-shell);
+  color: var(--nara-fg);
+  font-family: var(--font-sans);
+  line-height: 1.5;
+}
+
+body,
+#root {
+  font-size: 0.875rem;
+  overflow-wrap: break-word;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

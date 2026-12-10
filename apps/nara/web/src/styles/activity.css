@@ -1,0 +1,1045 @@
+/* Work-activity group. A hairline rail threads the header glyph through one node per step.
+   While running it shows a rolling preview of the latest steps; once settled it folds into a one-line summary. */
+.nara-activity-group {
+  --activity-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --activity-rail-x: 8px;
+  --activity-indent: 24px;
+  --activity-row-h: 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+}
+
+@media (pointer: coarse) {
+  .nara-activity-group {
+    --activity-row-h: 32px;
+  }
+}
+
+/* The beam that crosses the live step is the theme's accent, pushed to a lightness and chroma that
+   stand apart from grey text: a vivid mid-tone on light surfaces, a bright tint on dark ones. An
+   accent with no hue (the monochrome themes) has nothing to saturate, so `min(c * 12, 1)` fades the
+   lightness target back to plain contrast instead: near-black on light, near-white on dark. The
+   light target (L 0.5, chroma capped at 0.22) keeps the lit text above 4.5:1 on every theme's
+   surface, including where an already-saturated accent would clip to a lighter primary. */
+.nara-activity-group,
+.nara-model-pill {
+  --activity-beam: var(--nara-shimmer-mid);
+}
+
+@supports (color: oklch(from red l c h)) {
+  .nara-activity-group,
+  .nara-model-pill {
+    --activity-beam: oklch(from var(--nara-accent) calc(0.15 + min(c * 12, 1) * 0.35) min(c * 2, 0.22) h);
+  }
+
+  :root[data-theme='dark'] .nara-activity-group,
+  :root[data-theme='dark'] .nara-model-pill {
+    --activity-beam: oklch(from var(--nara-accent) calc(0.97 - min(c * 12, 1) * 0.13) calc(c * 1.5) h);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) .nara-activity-group,
+    :root:not([data-theme='light']) .nara-model-pill {
+      --activity-beam: oklch(from var(--nara-accent) calc(0.97 - min(c * 12, 1) * 0.13) calc(c * 1.5) h);
+    }
+  }
+}
+
+.nara-activity-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  min-height: var(--activity-row-h);
+  padding: 0 6px 0 0;
+  border-radius: 6px;
+  font-size: 0.84375rem;
+  line-height: 1.45;
+  font-weight: 400;
+  color: var(--nara-fg-secondary);
+  text-align: left;
+  transition: color 0.16s ease;
+}
+
+.nara-activity-header:not(.is-static):hover {
+  color: var(--nara-fg);
+}
+
+.nara-activity-header:focus-visible,
+.nara-activity-row:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+.nara-activity-header.is-static,
+.nara-activity-row.is-static {
+  cursor: default;
+}
+
+/* Header glyph: an orbiting ring while running; it settles into the node that heads the rail.
+   Loops below animate only transform/opacity on HTML boxes so they stay on the compositor. */
+.nara-activity-glyph {
+  position: relative;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-activity-glyph-ring,
+.nara-activity-glyph-dot {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.nara-activity-glyph-ring {
+  inset: 2.5px;
+  border: 1.5px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-top-color: currentColor;
+  opacity: 0;
+}
+
+.nara-activity-glyph-dot {
+  inset: 5px;
+  background: currentColor;
+  opacity: 0.75;
+}
+
+.nara-activity-header.is-running .nara-activity-glyph {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-activity-header.is-running .nara-activity-glyph-ring {
+  opacity: 1;
+  animation: nara-activity-orbit 1.1s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite;
+}
+
+.nara-activity-header.is-running .nara-activity-glyph-dot {
+  opacity: 0;
+}
+
+@keyframes nara-activity-orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Settle: the ring ripples out as the node lands and the summary replaces the status. */
+.nara-activity-group[data-activity-settled] .nara-activity-glyph-ring {
+  border-color: currentColor;
+  animation: nara-activity-ring-out 0.5s ease-out backwards;
+}
+
+.nara-activity-group[data-activity-settled] .nara-activity-glyph-dot {
+  animation: nara-activity-dot-in 0.42s var(--activity-ease) backwards;
+}
+
+.nara-activity-group[data-activity-settled] .nara-activity-header-text,
+.nara-activity-group[data-activity-settled] .nara-activity-duration {
+  animation: nara-activity-label-in 0.36s var(--activity-ease) backwards;
+}
+
+@keyframes nara-activity-ring-out {
+  from {
+    opacity: 0.4;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+
+@keyframes nara-activity-dot-in {
+  from {
+    opacity: 0;
+    transform: scale(0);
+  }
+}
+
+@keyframes nara-activity-label-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+.nara-activity-header-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-activity-duration {
+  flex-shrink: 0;
+  font-size: 0.78125rem;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+}
+
+.nara-activity-chevron {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  opacity: 0.55;
+  transition:
+    transform 0.2s var(--activity-ease),
+    opacity 0.16s ease;
+}
+
+.nara-activity-chevron.is-expanded {
+  transform: rotate(90deg);
+  opacity: 0.9;
+}
+
+.nara-activity-header:hover .nara-activity-chevron {
+  opacity: 1;
+}
+
+/* Step chevrons stay out of the way until the row is pointed at. */
+.nara-activity-row .nara-activity-chevron:not(.is-expanded) {
+  opacity: 0;
+}
+
+.nara-activity-row:hover .nara-activity-chevron:not(.is-expanded),
+.nara-activity-row:focus-visible .nara-activity-chevron:not(.is-expanded) {
+  opacity: 0.75;
+}
+
+@media (hover: none) {
+  .nara-activity-row .nara-activity-chevron:not(.is-expanded) {
+    opacity: 0.45;
+  }
+}
+
+/* The body folds on a grid track so its height can animate without measuring. */
+.nara-activity-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-width: 0;
+  overflow: hidden;
+  transition:
+    grid-template-rows 0.28s var(--activity-ease),
+    opacity 0.2s ease;
+}
+
+.nara-activity-body[data-open='false'] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.nara-activity-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.nara-activity-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Rail segments above and below each node, leaving a gap around it. */
+.nara-activity-item::before,
+.nara-activity-item::after {
+  content: '';
+  position: absolute;
+  left: calc(var(--activity-rail-x) - 0.5px);
+  width: 1px;
+  background: var(--nara-border-strong);
+  pointer-events: none;
+}
+
+.nara-activity-item::before {
+  top: 0;
+  height: calc(var(--activity-row-h) / 2 - 6px);
+}
+
+.nara-activity-item::after {
+  top: calc(var(--activity-row-h) / 2 + 6px);
+  bottom: 0;
+}
+
+.nara-activity-item:last-child::after {
+  display: none;
+}
+
+/* With no header glyph above it, the rail starts at the first node. */
+.nara-activity-group[data-activity-headless] .nara-activity-item:first-child::before {
+  display: none;
+}
+
+.nara-activity-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  min-height: var(--activity-row-h);
+  padding: 0 6px 0 var(--activity-indent);
+  border-radius: 6px;
+  text-align: left;
+}
+
+.nara-activity-node {
+  position: absolute;
+  left: calc(var(--activity-rail-x) - 2.5px);
+  top: calc(var(--activity-row-h) / 2 - 2.5px);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--nara-fg-muted) 50%, transparent);
+  transition:
+    background-color 0.4s ease,
+    box-shadow 0.4s ease;
+}
+
+.nara-activity-item[data-step-state='pending'] .nara-activity-node {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--nara-fg-muted) 60%, transparent);
+}
+
+/* The live node marks where the run is now: the step being executed, or the newest step while the
+   agent decides what to do next. It stays lit and still; the motion is the light on its text. */
+.nara-activity-item[data-step-live] .nara-activity-node {
+  background: var(--nara-fg);
+}
+
+.nara-activity-item[data-step-state='error'] .nara-activity-node {
+  background: var(--nara-red);
+}
+
+.nara-activity-row-text {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nara-activity-verb,
+.nara-activity-target,
+.nara-activity-thinking-text {
+  font-size: 0.84375rem;
+  line-height: 1.45;
+  transition: color 0.4s ease;
+}
+
+.nara-activity-verb {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-activity-target,
+.nara-activity-thinking-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-activity-target {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-activity-target.mono {
+  font-family: var(--font-mono);
+  font-size: 0.78125rem;
+  letter-spacing: -0.01em;
+}
+
+/* A step's file opens on click. It stays text, marked only by a small icon and a hairline under the
+   name, and its states change colour alone so nothing in the row moves. */
+.nara-activity-row.has-file > .nara-activity-row-text {
+  align-self: stretch;
+}
+
+.nara-activity-file {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 4px;
+  margin-left: -2px;
+  padding: 0 2px;
+  border-radius: 4px;
+}
+
+.nara-activity-file > svg {
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+
+.nara-activity-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 34%, transparent);
+  transition: text-decoration-color 0.16s ease;
+}
+
+button.nara-activity-file:hover .nara-activity-file-name,
+button.nara-activity-file:focus-visible .nara-activity-file-name {
+  text-decoration-color: currentColor;
+}
+
+.nara-activity-item:not([data-step-live]) button.nara-activity-file:hover {
+  color: var(--nara-fg);
+  transition-duration: 0.16s;
+}
+
+button.nara-activity-file:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+/* Offline, the file cannot be fetched: the name stays where it is and only loses its hairline. */
+button.nara-activity-file:disabled {
+  opacity: 1;
+  cursor: inherit;
+}
+
+button.nara-activity-file:disabled .nara-activity-file-name {
+  text-decoration-color: transparent;
+}
+
+/* The row's toggle lies under its content so the file link is not nested inside another button. */
+.nara-activity-row.has-file:not(.is-static) {
+  cursor: pointer;
+}
+
+.nara-activity-row-hit {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.nara-activity-row-hit:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+.nara-activity-row.has-file > :not(.nara-activity-row-hit) {
+  pointer-events: none;
+}
+
+.nara-activity-row.has-file button.nara-activity-file:not(:disabled) {
+  pointer-events: auto;
+}
+
+.nara-activity-row.has-file:focus-within .nara-activity-chevron:not(.is-expanded) {
+  opacity: 0.75;
+}
+
+.nara-activity-thinking-text {
+  color: var(--nara-fg-muted);
+}
+
+/* A beam of light crosses the live step's text, then rests, and repeats. The text sits at the dim
+   end of the theme's shimmer pair; the beam is a window onto a copy of the same text in
+   `--activity-beam`. The window slides right while the copy slides left by the same distance, so the text holds
+   still and only transforms on HTML boxes animate. */
+.nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-verb,
+.nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-target,
+.nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-thinking-text {
+  color: var(--nara-shimmer-base);
+}
+
+.nara-activity-sheen {
+  --sheen-width: 0.32;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(100% * var(--sheen-width));
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent);
+  animation: nara-activity-sheen 2.4s linear infinite;
+}
+
+.nara-activity-sheen-text {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: calc(100% / var(--sheen-width));
+  height: 100%;
+  animation: nara-activity-sheen-counter 2.4s linear infinite;
+}
+
+.nara-activity-sheen-text > * {
+  color: var(--activity-beam);
+}
+
+@keyframes nara-activity-sheen {
+  from {
+    transform: translateX(-100%);
+  }
+  60%,
+  to {
+    transform: translateX(calc(100% / var(--sheen-width)));
+  }
+}
+
+@keyframes nara-activity-sheen-counter {
+  from {
+    transform: translateX(calc(100% * var(--sheen-width)));
+  }
+  60%,
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+/* Pointing at a step brightens it. The live step is left alone: brightening it would paint the text
+   and the beam the same colour and hide the sweep. */
+.nara-activity-item:not([data-step-live]) .nara-activity-row:not(.is-static):hover .nara-activity-verb,
+.nara-activity-item:not([data-step-live]) .nara-activity-row:not(.is-static):hover .nara-activity-thinking-text {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-activity-item:not([data-step-live]) .nara-activity-row:not(.is-static):hover .nara-activity-target {
+  color: var(--nara-fg);
+}
+
+.nara-activity-item:not([data-step-live]) .nara-activity-row:not(.is-static):hover .nara-activity-verb,
+.nara-activity-item:not([data-step-live]) .nara-activity-row:not(.is-static):hover .nara-activity-target,
+.nara-activity-item:not([data-step-live]) .nara-activity-row:not(.is-static):hover .nara-activity-thinking-text {
+  transition-duration: 0.16s;
+}
+
+.nara-activity-err-badge {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  line-height: 1.3;
+  color: var(--nara-red);
+}
+
+.nara-activity-detail {
+  width: calc(100% - var(--activity-indent));
+  margin: 4px 0 8px var(--activity-indent);
+  border-radius: 8px;
+  background: var(--nara-code-bg);
+  padding: 10px 12px;
+  font-size: 0.78125rem;
+  line-height: 1.5;
+  color: var(--nara-fg-secondary);
+  max-height: 320px;
+  overflow: auto;
+}
+
+.nara-activity-detail.prose {
+  font-family: var(--font-sans);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.nara-activity-detail.mono {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nara-activity-detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nara-activity-detail-label {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--nara-fg-muted);
+}
+
+.nara-activity-detail-pre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--nara-fg-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Work fold. A turn's process as one line: how long it took, then the rhythm of its steps as
+   ticks. Each child folds on its own grid track, so a phase that finishes mid-run closes into the
+   line while the phase after it stays in view. */
+.nara-fold {
+  --fold-gap: 14px;
+}
+
+/* The line is a row: the toggle, then the strip, whose clusters are controls of their own. */
+.nara-fold-head {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.nara-fold-header {
+  flex: 0 1 auto;
+  scroll-margin-top: 96px;
+}
+
+.nara-fold-header .nara-activity-chevron {
+  margin-left: -3px;
+}
+
+.nara-fold[data-fold-settled] > .nara-fold-head .nara-activity-glyph-ring {
+  border-color: currentColor;
+  animation: nara-activity-ring-out 0.5s ease-out backwards;
+}
+
+.nara-fold[data-fold-settled] > .nara-fold-head .nara-activity-glyph-dot {
+  animation: nara-activity-dot-in 0.42s var(--activity-ease) backwards;
+}
+
+.nara-fold[data-fold-settled] > .nara-fold-head .nara-activity-header-text {
+  animation: nara-activity-label-in 0.36s var(--activity-ease) backwards;
+}
+
+/* Ticks sit on a centre line like a waveform. When the line is too narrow the oldest ticks are the
+   ones cut, so the step the run is on stays in view. At rest the strip is quiet; it comes forward
+   when the line is pointed at, opened, or running. */
+.nara-fold-beats {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  height: var(--activity-row-h);
+  overflow: hidden;
+  color: var(--nara-fg-muted);
+  opacity: 0.6;
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+
+.nara-fold-head:hover .nara-fold-beats,
+.nara-fold-head:focus-within .nara-fold-beats,
+.nara-fold[data-fold-expanded] .nara-fold-beats,
+.nara-fold[data-fold-running='true'] .nara-fold-beats {
+  opacity: 1;
+}
+
+.nara-fold-beat-cluster {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+  margin: 0;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+
+.nara-fold-beat-cluster:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -3px;
+}
+
+/* A tick is a bar whose height and ink grow with how much the step changed. A step known only by
+   count is a dot; when its details arrive the dot stands up into its bar. */
+.nara-fold-beat {
+  display: block;
+  flex-shrink: 0;
+  width: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.5;
+  transition:
+    height 0.5s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--beat-index, 0) * 22ms),
+    opacity 0.2s ease,
+    background-color 0.3s ease;
+}
+
+.nara-fold-beat[data-level='1'] {
+  height: 4px;
+  opacity: 1;
+}
+
+.nara-fold-beat[data-level='2'] {
+  height: 7px;
+  opacity: 1;
+}
+
+.nara-fold-beat[data-level='3'] {
+  height: 10px;
+  color: var(--nara-fg-secondary);
+  opacity: 1;
+}
+
+.nara-fold-beat[data-level='4'] {
+  height: 14px;
+  color: var(--nara-fg);
+  opacity: 1;
+}
+
+.nara-fold-beat[data-error] {
+  color: var(--nara-red);
+}
+
+/* Where the run is: the newest tick breathes in the accent. */
+.nara-fold-beat[data-live] {
+  color: var(--activity-beam);
+  animation: nara-fold-beat-breathe 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes nara-fold-beat-breathe {
+  from {
+    transform: scaleY(0.62);
+    opacity: 0.7;
+  }
+  to {
+    transform: scaleY(1.12);
+    opacity: 1;
+  }
+}
+
+@keyframes nara-fold-beat-hop {
+  40% {
+    transform: scaleY(1.5);
+  }
+}
+
+/* A finished run sends one wave along the strip. */
+.nara-fold[data-fold-settled] .nara-fold-beat {
+  animation: nara-fold-beat-hop 0.5s var(--activity-ease) calc(var(--beat-order, 0) * 14ms) backwards;
+}
+
+/* Pointing at a phase: its ticks ripple once and the other phases step back. The surface behind
+   them never changes. */
+@media (hover: hover) {
+  .nara-fold-beat-cluster:hover .nara-fold-beat {
+    animation: nara-fold-beat-hop 0.46s var(--activity-ease) calc(var(--beat-index, 0) * 20ms) backwards;
+  }
+
+  .nara-fold-beats:has(.nara-fold-beat-cluster:hover) .nara-fold-beat-cluster:not(:hover),
+  .nara-fold-beats[data-card] .nara-fold-beat-cluster:not([data-shown]) {
+    opacity: 0.3;
+  }
+}
+
+/* On touch a cluster is too small to aim at: the strip is part of the line, which opens the fold. */
+@media (hover: none) {
+  .nara-fold-beat-cluster {
+    pointer-events: none;
+  }
+}
+
+/* The legend points at a kind: its ticks stay as drawn and the rest step back. */
+.nara-fold-beats[data-brush] .nara-fold-beat {
+  opacity: 0.18;
+}
+
+.nara-fold-beats[data-brush='1'] .nara-fold-beat[data-level='1'],
+.nara-fold-beats[data-brush='2'] .nara-fold-beat[data-level='2'],
+.nara-fold-beats[data-brush='3'] .nara-fold-beat[data-level='3'],
+.nara-fold-beats[data-brush='4'] .nara-fold-beat[data-level='4'],
+.nara-fold-beats[data-brush='error'] .nara-fold-beat[data-error] {
+  opacity: 1;
+}
+
+/* A legend entry: the tick as the strip draws it, its name, its count. */
+.nara-fold-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.nara-fold-count b {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-fold-legend-tick {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 4px;
+  height: 14px;
+}
+
+.nara-fold-legend-tick .nara-fold-beat {
+  transition: none;
+}
+
+/* First line of an opened fold: what was done, by kind. It doubles as the strip's legend. */
+.nara-fold-overview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 14px;
+  min-height: 22px;
+  padding-left: var(--activity-indent);
+  font-size: 0.78125rem;
+  line-height: 1.4;
+  color: var(--nara-fg-muted);
+}
+
+.nara-fold-overview .nara-fold-count {
+  min-height: 22px;
+  cursor: default;
+  transition: color 0.16s ease;
+}
+
+.nara-fold-overview .nara-fold-count b {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-fold-overview .nara-fold-count:not(.is-total):hover {
+  color: var(--nara-fg);
+}
+
+.nara-fold-count.is-action {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.nara-fold-overview .nara-fold-count.is-action:hover,
+.nara-fold-overview .nara-fold-count.is-action:hover b {
+  color: var(--nara-red);
+}
+
+.nara-fold-count.is-action:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 3px;
+}
+
+@media (pointer: coarse) {
+  .nara-fold-overview .nara-fold-count {
+    min-height: 32px;
+  }
+}
+
+/* Phase card. It sits beside the cluster it describes and glides along the strip with the
+   pointer; it never takes the pointer itself. */
+.nara-fold-card {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--nara-z-hover-card);
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.nara-fold-card[data-placed] {
+  visibility: visible;
+}
+
+.nara-fold-card[data-gliding] {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nara-fold-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: max-content;
+  min-width: 150px;
+  max-width: min(300px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-popover);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--nara-fg-secondary);
+  transform-origin: 50% 100%;
+  animation: nara-fold-card-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.nara-fold-card[data-below] .nara-fold-card-body {
+  transform-origin: 50% 0;
+}
+
+@keyframes nara-fold-card-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.nara-fold-card-title {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--nara-fg);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.nara-fold-card-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-fold-card-counts b {
+  color: var(--nara-fg-secondary);
+}
+
+.nara-fold-card-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nara-fold-card-line > svg {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-fold-card-line.is-error {
+  color: var(--nara-red);
+}
+
+.nara-fold-card-files {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-fold-card-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 7px;
+  border-top: 1px solid var(--nara-border);
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+}
+
+.nara-fold-card-foot i {
+  margin: 0 2px;
+  font-style: normal;
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-fold-card[data-gliding] {
+    transition: none;
+  }
+
+  .nara-fold-card-body {
+    animation: none;
+  }
+}
+
+/* Where the strip led: the row it landed on holds a tint that fades. */
+.nara-activity-header[data-located],
+.nara-activity-row[data-located] {
+  animation: nara-activity-located 1.5s ease-out;
+}
+
+.nara-activity-header {
+  scroll-margin-top: 96px;
+}
+
+@keyframes nara-activity-located {
+  0%,
+  30% {
+    background-color: color-mix(in srgb, var(--activity-beam) 13%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--activity-beam) 13%, transparent);
+  }
+}
+
+.nara-fold-section {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-width: 0;
+  transition:
+    grid-template-rows 0.3s var(--activity-ease),
+    opacity 0.22s ease;
+}
+
+.nara-fold-section[data-open='false'] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.nara-fold-section-clip {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nara-fold-section-pad {
+  padding-top: var(--fold-gap);
+}
+
+/* Opened by the viewer, the finished phases read as a log beside the reply they led to: smaller
+   and quieter. A phase folding away on its own keeps its look until it is gone. */
+.nara-fold[data-fold-expanded] .nara-fold-section:not([data-tail]) .nara-msg-assistant {
+  color: var(--nara-fg-secondary);
+  font-size: 0.84375rem;
+  line-height: 1.6;
+}
+
+.nara-fold > .nara-tool-media {
+  margin-top: var(--fold-gap);
+}
+
+@media (forced-colors: active) {
+  .nara-fold-beat {
+    forced-color-adjust: none;
+    background: CanvasText;
+    opacity: 1;
+  }
+  .nara-fold-beat[data-error] {
+    background: Mark;
+  }
+  .nara-fold-beat[data-live] {
+    background: Highlight;
+  }
+}

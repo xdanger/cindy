@@ -1,0 +1,920 @@
+/* Pull request cards. One row under the conversation, a fixed height however many requests the
+   task has gathered. A card's border and glyph carry its state, a coloured bar its checks. */
+.nara-pr-panel,
+.nara-pr-pop {
+  --pr-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --pr-good: var(--nara-green);
+  --pr-bad: var(--nara-red);
+  --pr-wait: var(--nara-amber);
+  --pr-done: var(--nara-tag-purple);
+}
+
+.nara-pr-panel {
+  min-width: 0;
+}
+
+/* The strip is padded so a card's focus ring and glow have room, and pulled back out by the same
+   amount so the cards still line up with the column. */
+.nara-pr-strip {
+  display: flex;
+  gap: 8px;
+  margin: -10px -6px -6px;
+  padding: 10px 6px 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  /* Chromium ignores ::-webkit-scrollbar while scrollbar-width/color are set. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+
+/* More cards past an edge: that edge fades out instead of cutting a card off. */
+.nara-pr-panel[data-more-right] .nara-pr-strip {
+  mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+}
+
+.nara-pr-panel[data-more-left] .nara-pr-strip {
+  mask-image: linear-gradient(to right, transparent, #000 36px);
+}
+
+.nara-pr-panel[data-more-left][data-more-right] .nara-pr-strip {
+  mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+}
+
+.nara-pr-strip::-webkit-scrollbar {
+  height: 4px;
+}
+
+.nara-pr-strip::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nara-pr-strip::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
+  border-radius: 999px;
+}
+
+@media (hover: hover) {
+  .nara-pr-strip::-webkit-scrollbar-thumb {
+    background: transparent;
+  }
+
+  .nara-pr-strip:hover::-webkit-scrollbar-thumb,
+  .nara-pr-strip:has(:focus-visible)::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
+  }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .nara-pr-strip {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
+  }
+}
+
+.nara-pr-card {
+  --pr-state: var(--nara-fg-muted);
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 9px;
+  width: 236px;
+  max-width: 84%;
+  height: 54px;
+  padding: 0 12px 0 10px;
+  border: 1px solid color-mix(in srgb, var(--pr-state) 36%, var(--nara-border));
+  border-radius: 12px;
+  color: var(--nara-fg);
+  text-decoration: none;
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.24s ease;
+}
+
+.nara-pr-card[data-state='open'],
+.nara-pr-pop[data-state='open'] {
+  --pr-state: var(--pr-good);
+}
+
+.nara-pr-card[data-state='merged'],
+.nara-pr-pop[data-state='merged'] {
+  --pr-state: var(--pr-done);
+}
+
+.nara-pr-card[data-state='closed'],
+.nara-pr-pop[data-state='closed'] {
+  --pr-state: var(--pr-bad);
+}
+
+a.nara-pr-card:hover,
+a.nara-pr-card:focus-visible,
+.nara-pr-card[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--pr-state) 72%, var(--nara-border));
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--pr-state) 12%, transparent),
+    0 4px 10px color-mix(in srgb, var(--pr-state) 9%, transparent),
+    0 10px 22px color-mix(in srgb, var(--pr-state) 6%, transparent);
+}
+
+@property --nara-pr-orbit-x {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+@property --nara-pr-orbit-y {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  a.nara-pr-card:hover,
+  a.nara-pr-card:focus-visible,
+  .nara-pr-card[aria-expanded='true'] {
+    border-color: color-mix(in srgb, var(--pr-state) 36%, var(--nara-border));
+  }
+
+  .nara-pr-card::before,
+  .nara-pr-card::after {
+    --pr-light: color-mix(in srgb, var(--pr-state) 80%, var(--nara-fg));
+    content: "";
+    position: absolute;
+    inset: -1px;
+    padding: 1.5px;
+    border-radius: inherit;
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--pr-state) 70%, transparent));
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.4s ease;
+  }
+
+  .nara-pr-card::before {
+    background:
+      radial-gradient(
+        96px circle at var(--nara-pr-orbit-x) var(--nara-pr-orbit-y),
+        var(--pr-light),
+        color-mix(in srgb, var(--pr-light) 26%, transparent) 46%,
+        transparent 78%
+      ),
+      radial-gradient(
+        96px circle at calc(100% - var(--nara-pr-orbit-x)) calc(100% - var(--nara-pr-orbit-y)),
+        var(--pr-light),
+        color-mix(in srgb, var(--pr-light) 26%, transparent) 46%,
+        transparent 78%
+      );
+    animation: nara-pr-orbit 4.2s linear infinite paused;
+  }
+
+  .nara-pr-card::after {
+    background: radial-gradient(
+      120px circle at calc(var(--nara-pr-light-x, 50%) + 1px) calc(var(--nara-pr-light-y, 100%) + 1px),
+      var(--pr-light),
+      color-mix(in srgb, var(--pr-light) 26%, transparent) 46%,
+      transparent 78%
+    );
+  }
+
+  a.nara-pr-card:hover:not([data-light='follow'])::before,
+  a.nara-pr-card:focus-visible:not([data-light='follow'])::before,
+  .nara-pr-card[aria-expanded='true']:not([data-light='follow'])::before {
+    opacity: 1;
+    animation-play-state: running;
+  }
+
+  .nara-pr-card[data-light='follow']::after {
+    opacity: 1;
+  }
+}
+
+@keyframes nara-pr-orbit {
+  0% {
+    --nara-pr-orbit-x: 0%;
+    --nara-pr-orbit-y: 0%;
+  }
+  40.7% {
+    --nara-pr-orbit-x: 100%;
+    --nara-pr-orbit-y: 0%;
+  }
+  50% {
+    --nara-pr-orbit-x: 100%;
+    --nara-pr-orbit-y: 100%;
+  }
+  90.7% {
+    --nara-pr-orbit-x: 0%;
+    --nara-pr-orbit-y: 100%;
+  }
+  100% {
+    --nara-pr-orbit-x: 0%;
+    --nara-pr-orbit-y: 0%;
+  }
+}
+
+a.nara-pr-card:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 2px;
+}
+
+/* Lit once when the card's status changes. */
+.nara-pr-card-flash {
+  position: absolute;
+  inset: -1px;
+  border: 1.5px solid var(--pr-state);
+  border-radius: inherit;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--pr-state) 45%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.nara-pr-card-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nara-pr-card-title {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-pr-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+
+/* A long `owner/repo#12` gives way first: it shortens to an ellipsis so the bar and marks stay. */
+.nara-pr-card-id {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-pr-card-marks {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 9px;
+  margin-left: auto;
+}
+
+
+.nara-pr-card-mark,
+.nara-pr-card-mark > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-pr-card-mark > [data-tone='good'] {
+  color: var(--pr-good);
+}
+
+.nara-pr-card-mark > [data-tone='bad'] {
+  color: var(--pr-bad);
+}
+
+.nara-pr-card-mark > [data-tone='wait'] {
+  color: var(--pr-wait);
+}
+
+.nara-pr-glyph {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--pr-state);
+}
+
+.nara-pr-glyph::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.13;
+}
+
+.nara-pr-glyph-icon {
+  position: relative;
+  display: flex;
+}
+
+.nara-pr-glyph-figure {
+  display: block;
+  overflow: visible;
+  fill: none;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.nara-pr-glyph-figure stop {
+  stop-color: currentColor;
+}
+
+.nara-pr-glyph-ripple {
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* The checks, between the number and the marks: one bar, a coloured segment per kind. */
+.nara-pr-meter {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 2px;
+  min-width: 28px;
+  height: 4px;
+}
+
+.nara-pr-meter-part {
+  position: relative;
+  flex-basis: 0;
+  min-width: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  transition: flex-grow 0.6s var(--pr-ease);
+}
+
+.nara-pr-meter-part[data-kind='failed'] {
+  background: var(--pr-bad);
+}
+
+.nara-pr-meter-part[data-kind='pending'] {
+  background: color-mix(in srgb, var(--pr-wait) 45%, transparent);
+}
+
+.nara-pr-meter-part[data-kind='passed'] {
+  background: var(--pr-good);
+}
+
+.nara-pr-meter-part[data-kind='skipped'] {
+  background: color-mix(in srgb, var(--nara-fg-muted) 45%, transparent);
+}
+
+.nara-pr-meter-sheen {
+  position: absolute;
+  inset: 0;
+  width: 70%;
+  background: linear-gradient(90deg, transparent, var(--pr-wait), transparent);
+  animation: nara-pr-sheen 1.7s linear infinite;
+}
+
+@keyframes nara-pr-sheen {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(160%);
+  }
+}
+
+/* The panel a card opens: the request's whole title, where it stands, and what is behind the
+   card's counts. It hangs above its card, or below when there is no room above. */
+.nara-pr-pop {
+  --pr-state: var(--nara-fg-muted);
+  position: fixed;
+  z-index: var(--nara-z-hover-card);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 12px 12px 10px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 14px;
+  background: var(--nara-elevated);
+  box-shadow:
+    var(--nara-shadow-popover),
+    0 12px 24px rgb(0 0 0 / 0.06),
+    0 24px 48px rgb(0 0 0 / 0.05);
+  color: var(--nara-fg);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  transform-origin: 24px 100%;
+  animation: nara-pr-pop-in 0.2s var(--pr-ease);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 45%, transparent) transparent;
+}
+
+.nara-pr-pop[data-place='below'] {
+  transform-origin: 24px 0;
+  animation-name: nara-pr-pop-in-below;
+}
+
+@keyframes nara-pr-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.98);
+  }
+}
+
+@keyframes nara-pr-pop-in-below {
+  from {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.98);
+  }
+}
+
+.nara-pr-pop-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.nara-pr-pop-head > .nara-pr-glyph {
+  margin-top: 1px;
+}
+
+.nara-pr-pop-heading {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.nara-pr-pop-title {
+  color: var(--nara-fg);
+  font-size: 0.875rem;
+  font-weight: 550;
+  line-height: 1.38;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.nara-pr-pop-title > svg {
+  display: inline-block;
+  margin-left: 3px;
+  color: var(--nara-fg-muted);
+  vertical-align: -1px;
+  opacity: 0.7;
+  transition:
+    opacity 0.16s ease,
+    transform 0.2s var(--pr-ease);
+}
+
+a.nara-pr-pop-title:hover,
+a.nara-pr-pop-title:focus-visible {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
+}
+
+a.nara-pr-pop-title:hover > svg,
+a.nara-pr-pop-title:focus-visible > svg {
+  opacity: 1;
+  transform: translate(1px, -1px);
+}
+
+.nara-pr-pop a:focus-visible {
+  border-radius: 4px;
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 2px;
+}
+
+.nara-pr-pop-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop-id {
+  flex: 0 0 auto;
+  max-width: 60%;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-pr-pop-branch {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 5px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  white-space: nowrap;
+}
+
+.nara-pr-pop-branch > span:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nara-pr-pop-base {
+  flex: 0 0 auto;
+  opacity: 0.75;
+}
+
+.nara-pr-pop-headline {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 1px;
+  color: var(--nara-fg-secondary);
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop [data-tone='good'] {
+  color: var(--pr-good);
+}
+
+.nara-pr-pop [data-tone='bad'] {
+  color: var(--pr-bad);
+}
+
+.nara-pr-pop [data-tone='wait'] {
+  color: var(--pr-wait);
+}
+
+.nara-pr-pop [data-tone='done'] {
+  color: var(--pr-done);
+}
+
+.nara-pr-pop [data-tone='none'] {
+  color: var(--nara-fg-muted);
+  opacity: 0.6;
+}
+
+.nara-pr-pop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--nara-border);
+}
+
+.nara-pr-pop-row-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 18px;
+}
+
+.nara-pr-pop-label {
+  flex: 0 0 auto;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop-row-head > .nara-pr-meter {
+  max-width: none;
+}
+
+.nara-pr-pop-value {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--nara-fg-secondary);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-pr-pop-note {
+  color: var(--nara-fg-secondary);
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop-list,
+.nara-pr-pop-reviewers {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nara-pr-pop-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -6px;
+}
+
+/* Many checks scroll inside their own section; the ones that need attention are at the top, and
+   the height cuts a row in half so it is plain there are more. */
+.nara-pr-pop-checks {
+  max-height: 195px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 45%, transparent) transparent;
+}
+
+.nara-pr-pop-check,
+.nara-pr-pop-reviewers > li {
+  animation: nara-pr-pop-row-in 0.28s var(--pr-ease) backwards;
+  animation-delay: calc(var(--i, 0) * 22ms);
+}
+
+@keyframes nara-pr-pop-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+.nara-pr-pop-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 7px;
+  color: var(--nara-fg);
+  text-decoration: none;
+}
+
+.nara-pr-pop-check[data-state='skipped'] {
+  color: var(--nara-fg-muted);
+}
+
+a.nara-pr-pop-check {
+  transition: background-color 0.14s ease;
+}
+
+a.nara-pr-pop-check:hover,
+a.nara-pr-pop-check:focus-visible {
+  background: var(--nara-hover);
+}
+
+.nara-pr-pop-check-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-pr-pop-check[data-state='passed'] > .nara-pr-pop-check-icon {
+  color: var(--pr-good);
+}
+
+.nara-pr-pop-check[data-state='failed'] > .nara-pr-pop-check-icon {
+  color: var(--pr-bad);
+}
+
+.nara-pr-pop-check[data-state='running'] > .nara-pr-pop-check-icon,
+.nara-pr-pop-check[data-state='queued'] > .nara-pr-pop-check-icon {
+  color: var(--pr-wait);
+}
+
+/* A check in flight: a short arc going round, the same light the card's glyph carries. */
+.nara-pr-pop-spin {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 1.6px solid color-mix(in srgb, currentColor 26%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: nara-activity-orbit 1.1s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite;
+}
+
+.nara-pr-pop-check-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-pr-pop-check-time {
+  flex: 0 0 auto;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Rows being read: as many faint bars as there are checks to come, a light passing over them. */
+.nara-pr-pop-skeleton {
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-pr-pop-skeleton > span {
+  position: relative;
+  height: 26px;
+}
+
+.nara-pr-pop-skeleton > span::before {
+  content: '';
+  position: absolute;
+  top: 9px;
+  left: 0;
+  width: var(--w, 50%);
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(
+      90deg,
+      transparent 30%,
+      color-mix(in srgb, var(--nara-fg-muted) 22%, transparent) 50%,
+      transparent 70%
+    )
+    0 0 / 220% 100%,
+    color-mix(in srgb, var(--nara-fg-muted) 14%, transparent);
+  animation: nara-pr-pop-shimmer 1.5s linear infinite;
+  animation-delay: calc(var(--i) * 90ms);
+}
+
+@keyframes nara-pr-pop-shimmer {
+  from {
+    background-position:
+      120% 0,
+      0 0;
+  }
+  to {
+    background-position:
+      -100% 0,
+      0 0;
+  }
+}
+
+.nara-pr-pop-reviewers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.nara-pr-pop-reviewers > li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 0.75rem;
+}
+
+.nara-pr-pop-reviewers > li > span {
+  overflow: hidden;
+  color: var(--nara-fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-pr-panel *,
+  .nara-pr-panel *::before,
+  .nara-pr-panel *::after,
+  .nara-pr-pop,
+  .nara-pr-pop *,
+  .nara-pr-pop *::before,
+  .nara-pr-pop *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .nara-pr-meter-sheen {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .nara-pr-meter-part {
+    forced-color-adjust: none;
+  }
+  .nara-pr-pop {
+    border: 1px solid CanvasText;
+  }
+}
+
+.nara-turn-pulse {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 7px;
+  padding: 4px 0 2px 1px;
+}
+
+.nara-turn-pulse.is-retrying {
+  color: var(--nara-fg-secondary);
+  min-width: 0;
+}
+
+.nara-turn-pulse-icon {
+  flex: none;
+  animation: nara-dot-breathe 1.6s ease-in-out infinite;
+}
+
+.nara-turn-pulse-label {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes nara-dot-breathe {
+  0%,
+  100% {
+    opacity: 0.32;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(1.06);
+  }
+}
+
+.nara-turn-pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--nara-fg-secondary);
+  animation: nara-dot-breathe 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-activity-group *,
+  .nara-activity-group *::before,
+  .nara-activity-group *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  /* Without the beam, the live step is told apart by standing one notch brighter. */
+  .nara-activity-sheen {
+    display: none;
+  }
+  .nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-verb,
+  .nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-thinking-text {
+    color: var(--nara-fg-secondary);
+  }
+  .nara-activity-item[data-step-live] .nara-activity-row-text > .nara-activity-target {
+    color: var(--nara-fg);
+  }
+  .nara-turn-pulse-dot,
+  .nara-turn-pulse-icon {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+/* Forced colors drop fills and shadows, so step states switch to shape: filled, hollow, square; the live node is ringed. */
+@media (forced-colors: active) {
+  .nara-activity-node,
+  .nara-activity-glyph-dot,
+  .nara-activity-glyph-ring,
+  .nara-activity-item::before,
+  .nara-activity-item::after {
+    forced-color-adjust: none;
+  }
+  .nara-activity-node,
+  .nara-activity-glyph-dot {
+    background: CanvasText;
+    box-shadow: none;
+  }
+  .nara-activity-glyph-ring {
+    border-color: GrayText;
+    border-top-color: CanvasText;
+  }
+  .nara-activity-item::before,
+  .nara-activity-item::after {
+    background: GrayText;
+  }
+  .nara-activity-item[data-step-state='pending'] .nara-activity-node {
+    background: Canvas;
+    box-shadow: none;
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .nara-activity-item[data-step-state='error'] .nara-activity-node {
+    background: CanvasText;
+    border-radius: 0;
+  }
+  .nara-activity-item[data-step-live] .nara-activity-node {
+    outline: 1px solid Highlight;
+    outline-offset: 2px;
+  }
+  .nara-activity-item[data-step-state='running'] .nara-activity-node {
+    background: Highlight;
+  }
+}

@@ -1,0 +1,1183 @@
+/* ─── Amp-style Composer Pills & Popovers ─────────────────────────────────── */
+.nara-composer-picker-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.nara-composer-pill {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  border: 1px solid var(--nara-border);
+  background: color-mix(in srgb, var(--nara-fg) 3.5%, transparent);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--nara-fg);
+  cursor: pointer;
+  max-width: 210px;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.nara-composer-pill:hover:not(:disabled),
+.nara-composer-pill.is-open {
+  background: var(--nara-selected);
+  border-color: var(--nara-border-strong);
+}
+
+.nara-composer-pill:focus {
+  outline: none;
+}
+
+.nara-composer-pill:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: 1px;
+}
+
+.nara-composer-pill.is-muted {
+  color: var(--nara-fg-muted);
+}
+
+.nara-composer-pill:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.nara-composer-pill-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-secondary);
+  flex-shrink: 0;
+}
+
+.nara-composer-pill.is-muted .nara-composer-pill-icon {
+  color: var(--nara-fg-muted);
+}
+
+.nara-composer-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-model-brand-svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.nara-composer-popover {
+  position: absolute;
+  top: calc(100% + 12px);
+  left: 0;
+  background: var(--nara-elevated);
+  border-radius: 14px;
+  box-shadow: var(--nara-shadow-popover);
+  border: 1px solid var(--nara-border-strong);
+  z-index: var(--nara-z-composer-popover);
+  outline: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.nara-composer-popover.is-upward {
+  top: auto;
+  bottom: calc(100% + 12px);
+}
+
+.nara-device-popover {
+  width: 348px;
+  max-width: calc(100vw - 32px);
+}
+
+.nara-workdir-popover {
+  width: 440px;
+  max-width: calc(100vw - 32px);
+}
+
+.nara-model-popover {
+  width: 576px;
+  max-width: calc(100vw - 32px);
+}
+
+.nara-permission-trigger.is-open {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-permission-popover {
+  width: 276px;
+  max-width: calc(100vw - 32px);
+}
+
+.nara-permission-list {
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-permission-row {
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+}
+
+.nara-permission-row-icon {
+  margin-top: 1px;
+}
+
+.nara-permission-row-desc {
+  font-size: 0.71875rem;
+  line-height: 1.35;
+  color: var(--nara-fg-muted);
+}
+
+.nara-permission-row-check {
+  color: var(--nara-fg-secondary);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.nara-popover-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 11px 15px;
+  border-bottom: 1px solid var(--nara-border);
+}
+
+.nara-popover-search-input {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: var(--nara-fg);
+  padding: 1px 24px 1px 0;
+}
+
+.nara-popover-search-input::placeholder {
+  color: var(--nara-fg-placeholder);
+}
+
+.nara-popover-search-clear {
+  position: absolute;
+  right: 12px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-muted);
+  cursor: pointer;
+}
+
+.nara-popover-search-clear:hover {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-popover-scroll {
+  padding: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 330px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-popover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-popover-section + .nara-popover-section {
+  margin-top: 6px;
+}
+
+.nara-popover-section-label {
+  padding: 6px 10px 4px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+}
+
+.nara-popover-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  text-align: left;
+  color: var(--nara-fg);
+  cursor: pointer;
+  transition: background 100ms ease, border-color 100ms ease;
+}
+
+.nara-popover-row:hover {
+  background: var(--nara-hover);
+}
+
+.nara-popover-row.is-selected {
+  background: var(--nara-selected);
+  border-color: var(--nara-border);
+}
+
+.nara-popover-row-icon {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-secondary);
+  flex-shrink: 0;
+}
+
+.nara-popover-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-popover-row-title {
+  font-size: 0.84375rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--nara-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-popover-row-sub {
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-popover-check {
+  color: var(--nara-fg);
+  flex-shrink: 0;
+}
+
+.nara-popover-empty {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 0.8125rem;
+  color: var(--nara-fg-muted);
+}
+
+/* ─── Amp-style 2-Column Model Popover ────────────────────────────────────── */
+.nara-model-subview-head {
+  padding: 8px 10px 0;
+  display: flex;
+  align-items: center;
+}
+
+.nara-model-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 0.78125rem;
+  font-weight: 500;
+  color: var(--nara-fg-secondary);
+  cursor: pointer;
+}
+
+.nara-model-back-btn:hover {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-model-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.36fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 8px;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nara-model-left {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-model-right {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 2px 2px 0;
+}
+
+.nara-model-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 296px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-model-list-tall {
+  max-height: 360px;
+}
+
+.nara-model-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-model-group + .nara-model-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--nara-border);
+}
+
+.nara-model-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  text-align: left;
+  color: var(--nara-fg);
+  cursor: pointer;
+  transition: background 100ms ease, border-color 100ms ease;
+}
+
+.nara-model-row:hover,
+.nara-model-row.is-highlighted {
+  background: var(--nara-hover);
+}
+
+.nara-model-row.is-selected {
+  background: var(--nara-selected);
+  border-color: var(--nara-border);
+}
+
+.nara-model-row.is-offline {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+.nara-model-row.is-offline:hover {
+  background: transparent;
+}
+
+.nara-model-offline-tag {
+  font-size: 0.6875rem;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-model-row-icon {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-secondary);
+  flex-shrink: 0;
+}
+
+.nara-model-row.is-selected .nara-model-row-icon {
+  color: var(--nara-fg);
+}
+
+.nara-model-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-model-row-title {
+  font-size: 0.84375rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--nara-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-model-row-desc {
+  font-size: 0.75rem;
+  line-height: 1.32;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-model-row-desc.is-wrapping {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.nara-model-row-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.nara-model-source-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-muted);
+  opacity: 0.8;
+}
+
+.nara-model-plugin-mark {
+  display: block;
+}
+
+.nara-model-quota,
+.nara-model-detail-quota {
+  --nara-model-quota-color: color-mix(in srgb, var(--nara-fg) 55%, transparent);
+}
+
+.nara-model-quota {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-model-quota.warn,
+.nara-model-quota-bar.warn,
+.nara-model-detail-quota-row.warn {
+  --nara-model-quota-color: var(--nara-amber);
+}
+
+.nara-model-quota.error,
+.nara-model-quota-bar.error,
+.nara-model-detail-quota-row.error {
+  --nara-model-quota-color: var(--nara-red);
+}
+
+.nara-model-quota-bar {
+  position: relative;
+  display: block;
+  width: 26px;
+  height: 4px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--nara-fg) 10%, transparent);
+}
+
+.nara-model-quota-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  min-width: 3px;
+  border-radius: inherit;
+  background: var(--nara-model-quota-color);
+  transform-origin: left center;
+  animation: nara-model-quota-pour 0.5s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes nara-model-quota-pour {
+  from { transform: scaleX(0); }
+}
+
+.nara-model-quota.warn .nara-model-quota-value,
+.nara-model-quota.error .nara-model-quota-value {
+  color: var(--nara-model-quota-color);
+}
+
+.nara-model-detail-quota {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px auto auto;
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--nara-border);
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+}
+
+.nara-model-detail-quota-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+.nara-model-detail-quota-row .nara-model-quota-bar {
+  width: 100%;
+}
+
+.nara-model-detail-quota-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-model-detail-quota-value {
+  text-align: right;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-model-detail-quota-row.warn .nara-model-detail-quota-value,
+.nara-model-detail-quota-row.error .nara-model-detail-quota-value {
+  color: var(--nara-model-quota-color);
+}
+
+.nara-model-detail-quota-reset {
+  text-align: right;
+}
+
+.nara-model-quota-inline {
+  display: none;
+  padding: 2px 10px 0;
+}
+
+.nara-model-popover.is-compact .nara-model-quota-inline {
+  display: block;
+}
+
+@media (max-width: 767px) {
+  .nara-model-quota-inline {
+    display: block;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-model-quota-fill {
+    animation: none;
+    transition: none;
+  }
+}
+
+.nara-model-divider {
+  height: 1px;
+  background: var(--nara-border);
+  margin: 6px 4px;
+}
+
+.nara-model-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-model-option-wrap {
+  position: relative;
+}
+
+.nara-model-option-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  font-size: 0.84375rem;
+  color: var(--nara-fg);
+  text-align: left;
+  cursor: pointer;
+  transition: background 100ms ease, border-color 100ms ease;
+}
+
+.nara-model-option-row:hover:not(.is-static),
+.nara-model-option-row.is-active {
+  background: var(--nara-selected);
+  border-color: var(--nara-border);
+}
+
+.nara-model-option-row.is-static {
+  cursor: default;
+}
+
+.nara-model-option-label {
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+.nara-model-option-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78125rem;
+  color: var(--nara-fg-muted);
+  min-width: 0;
+}
+
+.nara-model-other-active {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-model-detail-card {
+  background: var(--nara-subtle);
+  border: 1px solid var(--nara-border);
+  border-radius: 10px;
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nara-model-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nara-model-detail-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg);
+  flex-shrink: 0;
+}
+
+.nara-model-detail-title {
+  font-size: 0.90625rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--nara-fg);
+}
+
+.nara-model-detail-desc {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-model-detail-meta {
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--nara-fg-muted);
+}
+
+.nara-model-detail-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.nara-model-detail-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  font-size: 0.71875rem;
+  font-weight: 500;
+  color: var(--nara-fg-secondary);
+  background: var(--nara-elevated);
+  border: 1px solid var(--nara-border);
+}
+
+.nara-model-pill {
+  position: relative;
+  max-width: 280px;
+  --model-cue-beam: var(--activity-beam);
+}
+
+:root[data-theme='dark'] .nara-model-pill {
+  --model-cue-beam: var(--nara-accent, #ffffff);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .nara-model-pill {
+    --model-cue-beam: var(--nara-accent, #ffffff);
+  }
+}
+
+/* Match `.nara-activity-sheen`'s `--activity-beam`, nudging Light-mode chromatic lightness from
+   0.50 to 0.45 so the lit text stays >=4.5:1 even on the pill's tinted hover/open surface. */
+@supports (color: oklch(from red l c h)) {
+  .nara-model-pill {
+    --model-cue-beam: oklch(from var(--nara-accent) calc(0.15 + min(c * 12, 1) * 0.30) min(c * 2, 0.22) h);
+  }
+
+  :root[data-theme='dark'] .nara-model-pill {
+    --model-cue-beam: var(--activity-beam);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) .nara-model-pill {
+      --model-cue-beam: var(--activity-beam);
+    }
+  }
+}
+
+/* Picking a directory can restore that directory's saved model, effort, or speed. A single
+   spotlight beam — matching `.nara-activity-sheen` on live tool steps — sweeps once across only
+   the changed text segment (model name, thinking effort, or both as one pass). */
+.nara-model-pill-text-group {
+  --cue-dur: 1.15s;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nara-model-pill-text-group.is-cued {
+  --cue-dur: 1.35s;
+}
+
+.nara-model-pill-segment {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.nara-model-pill-name-segment {
+  min-width: 0;
+}
+
+.nara-model-pill-effort-segment {
+  flex-shrink: 0;
+}
+
+/* Match `.nara-activity-item[data-step-live]`: base text sits at `--nara-shimmer-base` while the
+   beam crosses so the `--activity-beam` copy stands apart with >4.5:1 contrast in Light and Dark. */
+.nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+.nara-model-pill-effort-segment.is-cued > .nara-model-pill-effort,
+.nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
+.nara-model-pill-text-group.is-cued > .nara-model-pill-effort-segment > .nara-model-pill-effort {
+  animation: nara-model-pill-cue-base var(--cue-dur) ease-in-out both;
+}
+
+.nara-model-pill-cue-beam {
+  --cue-beam-w: 0.42;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(100% * var(--cue-beam-w));
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent);
+  animation: nara-model-pill-cue-beam var(--cue-dur) linear both;
+}
+
+.nara-model-pill-cue-beam.is-wide {
+  --cue-beam-w: 0.32;
+}
+
+.nara-model-pill-cue-beam-inner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(100% / var(--cue-beam-w));
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  animation: nara-model-pill-cue-beam-counter var(--cue-dur) linear both;
+}
+
+.nara-model-pill-cue-beam-inner.is-group {
+  gap: 6px;
+}
+
+.nara-model-pill-cue-beam-inner > .nara-composer-pill-label {
+  min-width: 0;
+}
+
+/* Explicitly target both child classes so specificity beats `.nara-model-pill-effort` below. */
+.nara-model-pill-cue-beam-inner > .nara-composer-pill-label,
+.nara-model-pill-cue-beam-inner > .nara-model-pill-effort {
+  color: var(--model-cue-beam);
+}
+
+@keyframes nara-model-pill-cue-base {
+  15%,
+  85% {
+    color: var(--nara-shimmer-base);
+  }
+}
+
+@keyframes nara-model-pill-cue-beam {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(calc(100% / var(--cue-beam-w)));
+  }
+}
+
+@keyframes nara-model-pill-cue-beam-counter {
+  from {
+    transform: translateX(calc(100% * var(--cue-beam-w)));
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes nara-model-pill-cue-fade {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  35%,
+  65% {
+    opacity: 1;
+  }
+}
+
+@keyframes nara-model-pill-cue-text-fade {
+  35%,
+  65% {
+    color: var(--model-cue-beam);
+  }
+}
+
+.nara-model-pill-speed.is-cued {
+  animation: nara-model-pill-cue-speed 1.15s ease-in-out both;
+}
+
+@keyframes nara-model-pill-cue-speed {
+  15%,
+  85% {
+    color: var(--nara-shimmer-base);
+  }
+  35%,
+  65% {
+    color: var(--model-cue-beam);
+  }
+}
+
+/* Without motion, the changed text itself illuminates in `--model-cue-beam` and fades back —
+   pure typography light with no extra box, border, background fill, or underline. */
+@media (prefers-reduced-motion: reduce) {
+  .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+  .nara-model-pill-effort-segment.is-cued > .nara-model-pill-effort,
+  .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
+  .nara-model-pill-text-group.is-cued > .nara-model-pill-effort-segment > .nara-model-pill-effort {
+    animation: nara-model-pill-cue-text-fade var(--cue-dur) ease-in-out both;
+  }
+
+  .nara-model-pill-cue-beam {
+    width: 100%;
+    transform: none;
+    -webkit-mask-image: none;
+    mask-image: none;
+    animation: nara-model-pill-cue-fade var(--cue-dur) ease-in-out both;
+  }
+
+  .nara-model-pill-cue-beam-inner {
+    display: none;
+  }
+
+  /* On monochrome light palettes (or browsers without relative oklch() where `--model-cue-beam`
+     falls back to `--nara-shimmer-mid` == `--nara-fg`), breathe the dark model name toward
+     `--nara-shimmer-base` (>=6:1) while muted effort steps up to `--model-cue-beam`. */
+  @supports not (color: oklch(from red l c h)) {
+    :root[data-theme='light'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+    :root[data-theme='light'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+      --model-cue-beam: var(--nara-shimmer-base);
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme='dark']) .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+      :root:not([data-theme='dark']) .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+        --model-cue-beam: var(--nara-shimmer-base);
+      }
+    }
+  }
+
+  :root[data-theme='light'][data-palette='theme-1'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+  :root[data-theme='light'][data-palette='theme-6'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+  :root[data-theme='light'][data-palette='theme-1'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
+  :root[data-theme='light'][data-palette='theme-6'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+    --model-cue-beam: var(--nara-shimmer-base);
+  }
+
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme='dark'])[data-palette='theme-1'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+    :root:not([data-theme='dark'])[data-palette='theme-6'] .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+    :root:not([data-theme='dark'])[data-palette='theme-1'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
+    :root:not([data-theme='dark'])[data-palette='theme-6'] .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label {
+      --model-cue-beam: var(--nara-shimmer-base);
+    }
+  }
+}
+
+/* Forced colours drop custom gradients and accents, so the changed part lights in Highlight
+   instead while preserving system ButtonText contrast at rest. */
+@media (forced-colors: active) {
+  .nara-model-pill-name-segment.is-cued > .nara-composer-pill-label,
+  .nara-model-pill-effort-segment.is-cued > .nara-model-pill-effort,
+  .nara-model-pill-text-group.is-cued > .nara-model-pill-name-segment > .nara-composer-pill-label,
+  .nara-model-pill-text-group.is-cued > .nara-model-pill-effort-segment > .nara-model-pill-effort {
+    animation: none;
+  }
+
+  .nara-model-pill-cue-beam {
+    width: 100%;
+    transform: none;
+    -webkit-mask-image: none;
+    mask-image: none;
+    animation: nara-model-pill-cue-fade var(--cue-dur) ease-in-out both;
+    forced-color-adjust: none;
+  }
+
+  .nara-model-pill-cue-beam-inner {
+    display: inline-flex;
+    width: 100%;
+    transform: none;
+    animation: none;
+  }
+
+  .nara-model-pill-cue-beam-inner > .nara-composer-pill-label,
+  .nara-model-pill-cue-beam-inner > .nara-model-pill-effort {
+    color: Highlight;
+  }
+
+  .nara-model-pill .nara-model-pill-speed.is-cued,
+  .nara-model-pill .nara-model-pill-speed.is-ultrafast.is-cued,
+  .nara-model-pill.is-open .nara-model-pill-speed.is-cued {
+    --nara-shimmer-base: ButtonText;
+    --model-cue-beam: Highlight;
+    color: ButtonText;
+    forced-color-adjust: none;
+  }
+}
+
+.nara-model-pill.has-status {
+  max-width: min(340px, 100%);
+}
+
+.nara-model-pill-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.71875rem;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nara-model-pill-status.is-failed {
+  color: var(--nara-red);
+}
+
+.nara-model-pill-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nara-model-pill-effort {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nara-model-pill-speed {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-left: -1px;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-model-pill.is-open .nara-model-pill-speed,
+.nara-model-pill-speed.is-ultrafast {
+  color: var(--nara-fg);
+}
+
+.nara-model-speed-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+.nara-model-subrow-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nara-model-detail-submenu {
+  padding: 8px;
+  gap: 4px;
+}
+
+.nara-model-detail-subhead {
+  padding: 4px 8px 6px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+}
+
+.nara-model-detail-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-model-inline-submenu {
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  margin: 3px 0 4px 10px;
+  padding: 4px;
+  border-radius: 9px;
+  background: var(--nara-subtle);
+  border: 1px solid var(--nara-border);
+}
+
+.nara-model-subrow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 0.8125rem;
+  color: var(--nara-fg);
+  text-align: left;
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.nara-model-subrow:hover {
+  background: var(--nara-hover);
+}
+
+.nara-model-subrow.is-selected {
+  background: var(--nara-selected);
+  font-weight: 500;
+}
+
+.nara-model-popover.is-compact {
+  width: 340px;
+}
+
+.nara-model-popover.is-compact .nara-model-body {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-y: auto;
+}
+
+.nara-model-popover.is-compact .nara-model-left {
+  min-height: auto;
+}
+
+.nara-model-popover.is-compact .nara-model-list,
+.nara-model-popover.is-compact .nara-model-list-tall {
+  flex: 0 0 auto;
+  max-height: none;
+  overflow-y: visible;
+}
+
+.nara-model-popover.is-compact .nara-model-right {
+  display: none;
+}
+
+.nara-model-popover.is-compact .nara-model-inline-submenu {
+  display: flex;
+}
+
+@media (max-width: 767px) {
+  .nara-composer-picker-anchor {
+    position: static;
+  }
+
+  .nara-composer-popover,
+  .nara-device-popover,
+  .nara-workdir-popover,
+  .nara-model-popover,
+  .nara-permission-popover {
+    left: 0;
+    right: 0;
+    width: auto;
+    max-width: 100%;
+  }
+
+  .nara-model-body {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+  }
+
+  .nara-model-left {
+    min-height: auto;
+  }
+
+  .nara-model-list,
+  .nara-model-list-tall {
+    flex: 0 0 auto;
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  .nara-model-right {
+    display: none;
+  }
+
+  .nara-model-inline-submenu {
+    display: flex;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-command-close,
+  .nara-composer-pill,
+  .nara-popover-row,
+  .nara-model-row,
+  .nara-model-option-row,
+  .nara-model-subrow {
+    transition: none;
+  }
+}

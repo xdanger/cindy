@@ -1,0 +1,526 @@
+/* ─── Thread Row Enhancements (Context Hold, Inline Rename, Tag Dots, Snooze) */
+.nara-thread-row.context-open {
+  background: var(--nara-hover);
+}
+
+.nara-thread-row.editing {
+  background: var(--nara-hover);
+  cursor: default;
+}
+
+.nara-thread-title-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.nara-thread-title-row .nara-thread-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.nara-thread-tag-dots {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding-left: 3px;
+}
+
+.nara-thread-tag-dot {
+  width: 8px;
+  height: 8px;
+  margin-left: -3px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-shell);
+  flex-shrink: 0;
+}
+
+.nara-thread-row.active .nara-thread-tag-dot {
+  border-color: var(--nara-surface);
+}
+
+.nara-thread-tag-dot.is-white {
+  border-color: var(--nara-border-strong);
+}
+
+.nara-thread-meta-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+/* ─── Thread Row Hover: quick archive action + info card ─────────────────── */
+.nara-thread-row-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.nara-thread-row-wrap:hover > .nara-thread-row:not(.active) {
+  background: var(--nara-hover);
+}
+
+.nara-thread-row-action {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-muted);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+/* Outranks the global `button:disabled` opacity so a blocked action stays hidden until hover. */
+.nara-thread-row-action:disabled {
+  opacity: 0;
+}
+
+.nara-thread-row-wrap:hover > .nara-thread-row-action {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.nara-thread-row-action:hover:not(:disabled) {
+  color: var(--nara-fg);
+}
+
+.nara-thread-row-wrap:hover > .nara-thread-row-action:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Fade the row text out under the action instead of reflowing it. */
+.nara-thread-row-wrap.has-action:hover .nara-thread-title-row {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent calc(100% - 24px));
+  mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent calc(100% - 24px));
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nara-thread-row-action {
+    display: none;
+  }
+  .nara-thread-row-wrap.has-action:hover .nara-thread-title-row {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+.nara-thread-hover-card {
+  position: fixed;
+  z-index: var(--nara-z-hover-card);
+  width: max-content;
+  min-width: 200px;
+  max-width: min(360px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-popover);
+  pointer-events: none;
+  animation: nara-thread-hover-in 0.12s ease-out;
+}
+
+@keyframes nara-thread-hover-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.nara-thread-hover-title {
+  font-size: 0.875rem;
+  line-height: 1.35;
+  font-weight: 500;
+  color: var(--nara-fg);
+  overflow-wrap: anywhere;
+}
+
+.nara-thread-hover-time {
+  margin-top: 1px;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--nara-fg-muted);
+}
+
+.nara-thread-hover-meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 14px;
+  row-gap: 3px;
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--nara-border);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.nara-thread-hover-meta dt {
+  color: var(--nara-fg-muted);
+}
+
+.nara-thread-hover-meta dd {
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: var(--nara-fg-secondary);
+  overflow-wrap: anywhere;
+}
+
+.nara-thread-hover-meta dd > svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-thread-hover-meta dd > span {
+  min-width: 0;
+}
+
+.nara-thread-hover-offline {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-thread-hover-card {
+    animation: none;
+  }
+  .nara-thread-row-action {
+    transition: none;
+  }
+}
+
+.nara-inline-rename {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  height: 22px;
+  padding: 0 3px 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--nara-border-strong);
+  background: var(--nara-surface);
+}
+
+.nara-inline-rename:focus-within {
+  border-color: var(--nara-blue);
+}
+
+.nara-inline-rename-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 0.8125rem;
+  line-height: 20px;
+  font-weight: 400;
+  color: var(--nara-fg);
+}
+
+.nara-inline-rename-magic {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.nara-inline-rename-magic:hover:not(:disabled) {
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}
+
+.nara-inline-rename-magic:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ─── Amp-Style Thread Context Menu & Flyout Submenus ────────────────────── */
+.nara-ctx-menu {
+  position: fixed;
+  z-index: var(--nara-z-context-menu);
+  min-width: 212px;
+  max-width: 288px;
+  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--nara-elevated);
+  box-shadow: var(--nara-shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  user-select: none;
+  animation: nara-ctx-enter 0.11s ease-out;
+}
+
+@keyframes nara-ctx-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.nara-ctx-submenu {
+  z-index: var(--nara-z-context-submenu);
+  min-width: 204px;
+  max-width: 276px;
+}
+
+.nara-ctx-submenu-projects {
+  min-width: 236px;
+  max-width: 310px;
+}
+
+.nara-ctx-item {
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--nara-fg);
+  text-align: left;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.nara-ctx-item:hover:not(:disabled),
+.nara-ctx-item:focus-visible:not(:disabled),
+.nara-ctx-item.highlighted:not(:disabled) {
+  background: var(--nara-hover);
+  outline: none;
+}
+
+.nara-ctx-item:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.nara-ctx-item.danger {
+  color: var(--nara-red);
+}
+
+.nara-ctx-item.danger:hover:not(:disabled),
+.nara-ctx-item.danger:focus-visible:not(:disabled) {
+  background: color-mix(in srgb, var(--nara-red) 10%, transparent);
+}
+
+.nara-ctx-icon {
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-secondary);
+  flex-shrink: 0;
+}
+
+.nara-ctx-item.danger .nara-ctx-icon {
+  color: var(--nara-red);
+}
+
+.nara-ctx-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-ctx-meta {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+.nara-ctx-chevron {
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+}
+
+.nara-ctx-divider {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--nara-border);
+}
+
+.nara-ctx-section-label {
+  padding: 5px 9px 3px;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-ctx-status-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  font-size: 0.78125rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-ctx-scroll {
+  max-height: 224px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nara-ctx-project-item {
+  align-items: flex-start;
+  padding: 6px 9px;
+}
+
+.nara-ctx-project-item .nara-ctx-icon {
+  margin-top: 2px;
+}
+
+.nara-ctx-project-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.nara-ctx-project-name {
+  font-size: 0.8125rem;
+  line-height: 1.3;
+  color: var(--nara-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-ctx-project-path {
+  font-size: 0.6875rem;
+  line-height: 1.3;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Inline Task Tag Swatch Strip inside Context Menu */
+.nara-ctx-tags {
+  padding: 4px 8px 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nara-ctx-tags-header {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-ctx-tags-row {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.nara-ctx-tag-btn {
+  width: 24px;
+  height: 26px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nara-ctx-tag-btn:focus-visible {
+  outline: 2px solid var(--nara-blue);
+  outline-offset: -2px;
+}
+
+.nara-ctx-tag-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.nara-ctx-tag-ball {
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 0.5px solid var(--nara-border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  transition: transform 0.12s ease;
+}
+
+.nara-ctx-tag-ball.is-white {
+  color: var(--nara-tag-white-check);
+}
+
+.nara-ctx-tag-btn:hover:not(:disabled) .nara-ctx-tag-ball,
+.nara-ctx-tag-btn:focus-visible:not(:disabled) .nara-ctx-tag-ball {
+  transform: scale(1.32);
+}
+
+.nara-ctx-tag-plus {
+  opacity: 0;
+  transition: opacity 0.1s ease;
+}
+
+.nara-ctx-tag-btn:hover:not(:disabled) .nara-ctx-tag-plus,
+.nara-ctx-tag-btn:focus-visible:not(:disabled) .nara-ctx-tag-plus {
+  opacity: 1;
+}
+
+.nara-ctx-tag-more {
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-secondary);
+  transition: transform 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.nara-ctx-tag-btn:hover .nara-ctx-tag-more,
+.nara-ctx-tag-btn:focus-visible .nara-ctx-tag-more {
+  transform: scale(1.25);
+  background: var(--nara-hover);
+  color: var(--nara-fg);
+}

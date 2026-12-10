@@ -1,0 +1,593 @@
+/* File viewer: a file from a reply or a step, shown in a thread tab (or over a thread without tabs). */
+.nara-feature-tab-panel[hidden] {
+  display: none;
+}
+
+.nara-tab-file-glyph {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+}
+
+.nara-file-preview-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--nara-z-file-preview);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--nara-scrim);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  animation: nara-file-preview-fade 0.16s ease both;
+}
+
+.nara-file-preview {
+  --nara-fp-bg: var(--nara-elevated);
+  display: flex;
+  flex-direction: column;
+  width: min(920px, 100%);
+  height: min(820px, 100%);
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--nara-fp-bg);
+  box-shadow: var(--nara-shadow-modal);
+  animation: nara-file-preview-rise 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nara-file-preview.is-html {
+  width: min(1160px, 100%);
+  height: min(880px, 100%);
+}
+
+@keyframes nara-file-preview-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes nara-file-preview-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+
+.nara-fp {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--nara-fp-bg, var(--nara-surface));
+  container: nara-fp / inline-size;
+}
+
+.nara-file-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 6px 8px 6px 16px;
+  border-bottom: 1px solid var(--nara-border);
+}
+
+.nara-file-preview-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: 0.8125rem;
+}
+
+.nara-fp-glyph {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-right: 8px;
+  color: var(--nara-fg-muted);
+}
+
+.nara-file-preview-dir {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* Keep the nearest folders in view when the path is too long for the bar. */
+  direction: rtl;
+  text-align: left;
+  color: var(--nara-fg-muted);
+}
+
+.nara-file-preview-name {
+  flex: 0 1 auto;
+  min-width: 3ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+.nara-fp-meta {
+  flex-shrink: 0;
+  margin-left: 12px;
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--nara-fg-muted);
+}
+
+.nara-file-preview-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.nara-file-preview-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--nara-fg-muted);
+  transition: color 0.12s ease;
+}
+
+.nara-file-preview-action:hover:not(:disabled),
+.nara-file-preview-action.is-on {
+  color: var(--nara-fg);
+}
+
+.nara-file-preview-action.is-on {
+  background: var(--nara-selected);
+}
+
+.nara-file-preview-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.nara-file-preview-action:focus-visible,
+.nara-fp-segment:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+.nara-fp-download-done {
+  color: var(--nara-green);
+}
+
+.nara-fp-download-error {
+  color: var(--nara-red);
+}
+
+.nara-fp-download-state {
+  display: inline-flex;
+}
+
+/* Preview or source: one control, the chosen side raised. */
+.nara-fp-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 4px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--nara-hover);
+}
+
+.nara-fp-segment {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--nara-fg-muted);
+  transition: color 0.12s ease;
+}
+
+.nara-fp-segment:hover {
+  color: var(--nara-fg);
+}
+
+.nara-fp-segment.is-on {
+  color: var(--nara-fg);
+  background: var(--nara-fp-bg, var(--nara-surface));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 1px var(--nara-border);
+}
+
+.nara-file-preview-status {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  font-size: 0.8125rem;
+  color: var(--nara-fg-secondary);
+  text-align: center;
+}
+
+.nara-fp-empty-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 60px;
+  height: 60px;
+  margin-bottom: 10px;
+  border-radius: 16px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-card);
+  color: var(--nara-fg-muted);
+}
+
+.nara-fp-empty-name {
+  max-width: min(420px, 100%);
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+.nara-fp-empty-reason {
+  color: var(--nara-fg-muted);
+}
+
+.nara-fp-download-btn {
+  max-width: min(420px, 100%);
+  margin-top: 14px;
+}
+
+.nara-fp-download-btn > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-fp-download-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* A fast read shows no placeholder at all; a slow one fades it in. */
+.nara-file-preview-status.is-loading {
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 36px 32px;
+  animation: nara-file-preview-fade 0.2s ease 0.3s both;
+}
+
+.nara-fp-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.nara-fp-skeleton > span {
+  height: 10px;
+  border-radius: 5px;
+  background: var(--nara-selected);
+  animation: nara-fp-skeleton-breathe 1.6s ease-in-out infinite;
+}
+
+.nara-fp-skeleton > span:nth-child(3n + 2) {
+  animation-delay: 0.18s;
+}
+
+.nara-fp-skeleton > span:nth-child(3n) {
+  animation-delay: 0.36s;
+}
+
+@keyframes nara-fp-skeleton-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.nara-file-preview-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.nara-file-preview-body:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+.nara-file-preview-body.is-html {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.nara-file-preview-html {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: #ffffff;
+}
+
+/* Document: a reading column, with its headings beside it when there is room. */
+.nara-fp-doc {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 784px;
+  margin: 0 auto;
+  padding: 28px 32px 64px;
+}
+
+.nara-fp-article {
+  min-width: 0;
+}
+
+.nara-fp-outline {
+  display: none;
+}
+
+@container nara-fp (min-width: 1080px) {
+  .nara-fp-doc:has(> .nara-fp-outline) {
+    grid-template-columns: minmax(0, 720px) 220px;
+    column-gap: 56px;
+    max-width: 1060px;
+  }
+
+  .nara-fp-outline {
+    position: sticky;
+    top: 28px;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 220px);
+    overflow-y: auto;
+    scrollbar-width: none;
+    border-left: 1px solid var(--nara-border);
+  }
+}
+
+.nara-fp-outline-item {
+  flex-shrink: 0;
+  margin-left: -1px;
+  padding: 4px 8px 4px calc(14px + var(--nara-fp-outline-depth, 0) * 12px);
+  border-left: 1px solid transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--nara-fg-muted);
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.nara-fp-outline-item:hover {
+  color: var(--nara-fg);
+}
+
+.nara-fp-outline-item.is-current {
+  border-left-color: var(--nara-fg);
+  color: var(--nara-fg);
+}
+
+.nara-fp-outline-item:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+/* Source: numbered lines, coloured as they are read. */
+.nara-src {
+  --nara-src-gutter: calc(var(--nara-src-digits, 2) * 1ch + 34px);
+  min-width: max-content;
+  padding: 12px 0 40px;
+  font-family: var(--font-mono);
+  font-size: 0.78125rem;
+  line-height: 1.6;
+  tab-size: 4;
+  color: var(--nara-syn-foreground);
+}
+
+.nara-src.is-wrap {
+  min-width: 0;
+}
+
+/* Every line is one row high until it wraps, so a chunk off screen has a known height. */
+.nara-src-chunk {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--nara-src-chunk-lines) * 1.6em);
+}
+
+.nara-src.is-wrap .nara-src-chunk {
+  content-visibility: visible;
+}
+
+/* A chunk of a very long file that is far from view holds its place without its lines. */
+.nara-src .nara-src-chunk.is-parked {
+  content-visibility: visible;
+  block-size: calc(var(--nara-src-chunk-lines) * 1.6em);
+}
+
+.nara-src-line {
+  counter-increment: nara-src-line;
+  min-height: 1.6em;
+  padding: 0 24px 0 var(--nara-src-gutter);
+  white-space: pre;
+}
+
+.nara-src.is-wrap .nara-src-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nara-src-line.is-target,
+.nara-src-line.is-target::before {
+  background: color-mix(in srgb, var(--nara-blue) 12%, var(--nara-fp-bg, var(--nara-surface)));
+}
+
+.nara-src-line.is-target::before {
+  color: var(--nara-blue);
+}
+
+.nara-src-line::before {
+  content: counter(nara-src-line);
+  position: sticky;
+  left: 0;
+  display: inline-block;
+  box-sizing: border-box;
+  width: var(--nara-src-gutter);
+  margin-left: calc(-1 * var(--nara-src-gutter));
+  padding-right: 18px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--nara-fg-muted) 58%, transparent);
+  background: var(--nara-fp-bg, var(--nara-surface));
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Table: the header and the row numbers stay put while the cells scroll. */
+.nara-fp-table {
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.78125rem;
+  line-height: 1.5;
+  color: var(--nara-fg);
+}
+
+.nara-fp-table th,
+.nara-fp-table td {
+  max-width: 420px;
+  padding: 7px 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  border-bottom: 1px solid var(--nara-border);
+}
+
+.nara-fp-table th {
+  position: sticky;
+  top: 0;
+  z-index: var(--nara-z-raised);
+  font-weight: 500;
+  background: var(--nara-fp-bg, var(--nara-surface));
+  border-bottom-color: var(--nara-border-strong);
+}
+
+.nara-fp-table .is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-fp-table .nara-fp-table-index {
+  position: sticky;
+  left: 0;
+  width: 1%;
+  padding-left: 16px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--nara-fg-muted) 58%, transparent);
+  background: var(--nara-fp-bg, var(--nara-surface));
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.nara-fp-table th.nara-fp-table-index {
+  z-index: var(--nara-z-sticky);
+}
+
+.nara-fp-table-more {
+  position: sticky;
+  left: 0;
+  padding: 14px 16px 32px;
+  font-size: 0.75rem;
+  color: var(--nara-fg-muted);
+}
+
+@container nara-fp (max-width: 560px) {
+  /* The name is what the reader looks for; its folder stays in the tooltip. */
+  .nara-fp-meta,
+  .nara-file-preview-dir {
+    display: none;
+  }
+
+  .nara-file-preview-head {
+    padding-left: 12px;
+  }
+
+  .nara-fp-doc {
+    padding: 18px 16px 40px;
+  }
+
+  .nara-src {
+    --nara-src-gutter: calc(var(--nara-src-digits, 2) * 1ch + 22px);
+  }
+
+  .nara-src-line {
+    padding-right: 14px;
+  }
+
+  .nara-src-line::before {
+    padding-right: 12px;
+  }
+}
+
+@media (max-width: 767px) {
+  .nara-file-preview-backdrop {
+    top: var(--nara-shell-top, 0px);
+    bottom: auto;
+    height: var(--nara-shell-height, 100dvh);
+    padding: max(10px, var(--nara-safe-top)) max(10px, var(--nara-safe-right))
+      max(10px, var(--nara-safe-bottom)) max(10px, var(--nara-safe-left));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-file-preview-backdrop,
+  .nara-file-preview,
+  .nara-file-preview-status.is-loading,
+  .nara-fp-skeleton > span {
+    animation: none;
+  }
+
+  .nara-file-preview-action,
+  .nara-fp-segment,
+  .nara-fp-outline-item,
+  .nara-activity-file-name {
+    transition: none;
+  }
+}
+
+.nara-composer-textarea {
+  width: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  font-size: 0.90625rem;
+  line-height: 1.55;
+  min-height: 44px;
+  max-height: 220px;
+  color: var(--nara-fg);
+}
+
+.nara-composer-textarea::placeholder {
+  color: var(--nara-fg-placeholder);
+}
