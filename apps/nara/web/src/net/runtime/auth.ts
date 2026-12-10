@@ -1,8 +1,6 @@
 import type { BrowserRuntimeContext } from './context';
-import { DISCOVER_SSO_RPC_TIMEOUT_MS } from './constants';
 import { createRuntimeError } from './helpers';
-import { translateRuntime } from '../../i18n/runtimeBridge';
-import type { AuthRegion, ProviderConfig, SocialProvider } from '@cindy/auth-client';
+import type { AuthRegion } from '@cindy/auth-client';
 import {
   beginModelNameCacheSignOut,
   clearScopedModelNameCache,
@@ -21,7 +19,7 @@ import { clearRichAnswerViewState } from '../../richAnswerStore';
 import { clearThreadPrStatusCache } from '../../threadPrStatusCache';
 import { draftCloudSocket, makeDraftScopeFromAuth } from '../../draftCloudSocket';
 import { resetSlashCommandCache } from '../../slashCommands';
-import type { AppStateResponse, PendingSsoLogin, SsoDiscovery } from '../../types';
+import type { AppStateResponse } from '../../types';
 
 export function clearBackgroundAuthRetry(runtime: BrowserRuntimeContext, resetAttempt = false): void {
   if (runtime.backgroundAuthRetryTimer !== null) {
@@ -427,77 +425,6 @@ export async function setRegion(
     }
     return runtime.getStateSnapshot();
   });
-}
-
-export function getProviders(runtime: BrowserRuntimeContext): Promise<ProviderConfig> {
-  return runtime.runOrProxy('getProviders', [], () => runtime.auth.getProviders(), {
-    retryOnFailover: true,
-  });
-}
-
-export function startSocial(runtime: BrowserRuntimeContext, provider: SocialProvider): Promise<PendingSsoLogin> {
-  return runtime.runOrProxy('startSocial', [provider], () => runtime.auth.startSocialLogin(provider));
-}
-
-export function discoverSso(runtime: BrowserRuntimeContext, org: string): Promise<SsoDiscovery> {
-  return runtime.runOrProxy('discoverSso', [org], () => runtime.auth.discoverSso(org), {
-    retryOnFailover: true,
-    timeoutMs: DISCOVER_SSO_RPC_TIMEOUT_MS,
-  });
-}
-
-export function startSso(
-  runtime: BrowserRuntimeContext,
-  org: string,
-  connectionId?: string,
-  discovery?: SsoDiscovery,
-): Promise<PendingSsoLogin> {
-  return runtime.runOrProxy('startSso', [org, connectionId, discovery], () =>
-    runtime.auth.startSsoLogin({ org, connectionId, discovery }),
-  );
-}
-
-export function getSsoStatus(runtime: BrowserRuntimeContext, loginId: string): Promise<PendingSsoLogin> {
-  return runtime.runOrProxy('getSsoStatus', [loginId], async () => {
-    const pending = runtime.auth.getPendingLogin(loginId);
-    if (!pending) throw new Error(translateRuntime('runtime.errSessionExpired'));
-    return pending;
-  });
-}
-
-export function requestCode(
-  runtime: BrowserRuntimeContext,
-  kind: 'email' | 'phone',
-  identifier: string,
-  captchaToken?: string,
-): Promise<void> {
-  return runtime.runOrProxy('requestCode', [kind, identifier, captchaToken], () =>
-    runtime.auth.requestVerificationCode(kind, identifier, captchaToken),
-  );
-}
-
-export function verifyCode(runtime: BrowserRuntimeContext, kind: 'email' | 'phone', identifier: string, code: string): Promise<PendingSsoLogin> {
-  return runtime.runOrProxy('verifyCode', [kind, identifier, code], () =>
-    runtime.auth.verifyLoginCode(kind, identifier, code),
-  );
-}
-
-export function selectAccount(runtime: BrowserRuntimeContext, loginId: string, accountId: string): Promise<PendingSsoLogin> {
-  return runtime.runOrProxy('selectAccount', [loginId, accountId], () =>
-    runtime.auth.selectAccount(loginId, accountId),
-  );
-}
-
-export function requestSsoCode(runtime: BrowserRuntimeContext, loginId: string): Promise<void> {
-  return runtime.runOrProxy('requestSsoCode', [loginId], () =>
-    runtime.auth.requestSsoVerificationCode(loginId),
-  );
-}
-
-export function verifySsoCode(runtime: BrowserRuntimeContext, loginId: string, code: string): Promise<PendingSsoLogin> {
-  return runtime.runOrProxy('verifySsoCode', [loginId, code], () =>
-    runtime.auth.verifySsoCode(loginId, code),
-  );
 }
 
 export async function logout(runtime: BrowserRuntimeContext): Promise<void> {

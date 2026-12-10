@@ -17,7 +17,6 @@ import { randomUuid } from '../browserCrypto';
 import type { NaraLocalCache } from '../localCache';
 import type { TabConnectionLeader } from '../tabLeader';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
-import { normalizeAgentKindToHarness, normalizeModelSpeed } from '../../modelPickerPure';
 import type { SlashCommandRange } from '../../slashCommands';
 import type {
   AppStateResponse,
@@ -25,9 +24,10 @@ import type {
   RunnerDevice,
   ThreadInputProjection,
   ThreadMessagesResponse,
-  ThreadModelSwitchIntent,
   ThreadsResponse,
 } from '../../types';
+
+export { normalizeThreadModelSwitchIntent } from '../endpoints';
 
 export interface PendingRunnerPatch {
   snapshot?: { seq: number; runner: RunnerDevice };
@@ -207,43 +207,6 @@ export interface QueuedMessagePayload {
     resumeSessionId?: string;
     providerId?: string;
     remoteHostId?: string;
-  };
-}
-
-export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitchIntent | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  const targetAgentKind = normalizeAgentKindToHarness(
-    typeof rec.targetAgentKind === 'string' ? rec.targetAgentKind : null,
-  );
-  const model = typeof rec.model === 'string' ? rec.model.trim() : '';
-  if (!targetAgentKind || !model) return null;
-  const providerId =
-    typeof rec.providerId === 'string' && rec.providerId.trim() ? rec.providerId.trim() : null;
-  const effort = typeof rec.effort === 'string' && rec.effort.trim() ? rec.effort.trim() : undefined;
-  const hasFastMode = rec.fastMode === true || rec.fastMode === false || rec.fastMode === 'ultrafast';
-  const hasAgentDeviceId = 'agentDeviceId' in rec;
-  const agentDeviceId =
-    typeof rec.agentDeviceId === 'string' && rec.agentDeviceId.trim()
-      ? rec.agentDeviceId.trim()
-      : null;
-  const preparation =
-    rec.preparation === 'preparing' || rec.preparation === 'failed'
-      ? rec.preparation
-      : undefined;
-  const preparationError =
-    typeof rec.preparationError === 'string' && rec.preparationError.trim()
-      ? rec.preparationError.trim().slice(0, 4000)
-      : undefined;
-  return {
-    targetAgentKind,
-    model,
-    providerId,
-    ...(effort ? { effort } : {}),
-    ...(hasFastMode ? { fastMode: normalizeModelSpeed(rec.fastMode) } : {}),
-    ...(hasAgentDeviceId ? { agentDeviceId } : {}),
-    ...(preparation ? { preparation } : {}),
-    ...(preparationError ? { preparationError } : {}),
   };
 }
 

@@ -62,6 +62,7 @@ export interface SerializedRpcError {
   extra?: Record<string, unknown>;
 }
 
+const UNSERIALIZABLE = Symbol('unserializable');
 const MAX_RPC_ERROR_EXTRA_DEPTH = 4;
 
 const FORBIDDEN_ERROR_EXTRA_KEYS: ReadonlySet<string> = new Set([
@@ -70,19 +71,30 @@ const FORBIDDEN_ERROR_EXTRA_KEYS: ReadonlySet<string> = new Set([
   'constructor',
 ]);
 
+type KnownScalarRpcErrorKey = Exclude<
+  keyof SerializedRpcError,
+  'message' | 'createdThread' | 'extra'
+>;
+
+const RPC_ERROR_FIELD_GUARDS: ReadonlyArray<
+  readonly [KnownScalarRpcErrorKey, (value: unknown) => boolean]
+> = [
+  ['name', (v) => typeof v === 'string' && v.length > 0 && v !== 'Error'],
+  ['code', (v) => typeof v === 'string'],
+  ['status', (v) => typeof v === 'number' && Number.isFinite(v)],
+  ['requestId', (v) => typeof v === 'string'],
+  ['size', (v) => typeof v === 'number' && Number.isFinite(v)],
+  ['maxBytes', (v) => typeof v === 'number' && Number.isFinite(v)],
+  ['appliedName', (v) => typeof v === 'string'],
+  ['uncertainDelivery', (v) => typeof v === 'boolean'],
+  ['deviceAnswered', (v) => v === true],
+];
+
 const RESERVED_RPC_ERROR_KEYS: ReadonlySet<string> = new Set([
-  'name',
+  ...RPC_ERROR_FIELD_GUARDS.map(([key]) => key),
   'message',
   'stack',
   'cause',
-  'code',
-  'status',
-  'requestId',
-  'size',
-  'maxBytes',
-  'appliedName',
-  'uncertainDelivery',
-  'deviceAnswered',
   'createdThread',
   'extra',
 ]);
@@ -93,100 +105,67 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function safeReadProperty(target: object, key: string): unknown {
-  try {
-    return (target as Record<string, unknown>)[key];
-  } catch {
-    return undefined;
-  }
-}
-
-function safeErrorFallbackMessage(err: unknown): string {
-  try {
-    return String(err);
-  } catch {
-    return 'Cross-tab RPC failed';
-  }
-}
-
-function forEachOwnEnumerableDataProperty(
-  target: object,
-  visitor: (key: string, value: unknown) => void,
-): void {
-  let keys: string[];
-  try {
-    keys = Object.keys(target);
-  } catch {
-    return;
-  }
-  for (const key of keys) {
-    if (FORBIDDEN_ERROR_EXTRA_KEYS.has(key)) continue;
-    let descriptor: PropertyDescriptor | undefined;
-    try {
-      descriptor = Object.getOwnPropertyDescriptor(target, key);
-    } catch {
-      continue;
-    }
-    if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) continue;
-    visitor(key, descriptor.value);
-  }
-}
-
 function sanitizeRpcErrorValue(
   value: unknown,
   depth = 0,
   seen: WeakSet<object> = new WeakSet(),
-): { ok: true; value: unknown } | { ok: false } {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
-    return { ok: true, value };
-  }
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? { ok: true, value } : { ok: false };
-  }
-  if (depth >= MAX_RPC_ERROR_EXTRA_DEPTH || typeof value !== 'object') {
-    return { ok: false };
-  }
-  if (seen.has(value)) {
-    return { ok: false };
+): unknown {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : UNSERIALIZABLE;
+  if (depth >= MAX_RPC_ERROR_EXTRA_DEPTH || typeof value !== 'object' || seen.has(value)) {
+    return UNSERIALIZABLE;
   }
   if (Array.isArray(value)) {
     seen.add(value);
-    const out: unknown[] = [];
+    const out: unknown[] = new Array(value.length);
     for (let i = 0; i < value.length; i += 1) {
-      const descriptor = Object.getOwnPropertyDescriptor(value, i);
-      if (!descriptor || !('value' in descriptor)) {
-        out.push(undefined);
-        continue;
-      }
-      const sanitized = sanitizeRpcErrorValue(descriptor.value, depth + 1, seen);
-      out.push(sanitized.ok ? sanitized.value : undefined);
+      const sanitized = sanitizeRpcErrorValue(value[i], depth + 1, seen);
+      out[i] = sanitized === UNSERIALIZABLE ? undefined : sanitized;
     }
     seen.delete(value);
-    return { ok: true, value: out };
+    return out;
   }
-  if (!isPlainRecord(value)) {
-    return { ok: false };
-  }
+  if (!isPlainRecord(value)) return UNSERIALIZABLE;
   seen.add(value);
   const out: Record<string, unknown> = {};
-  forEachOwnEnumerableDataProperty(value, (key, entry) => {
-    if (entry === undefined) return;
+  for (const [key, entry] of Object.entries(value)) {
+    if (FORBIDDEN_ERROR_EXTRA_KEYS.has(key) || entry === undefined) continue;
     const sanitized = sanitizeRpcErrorValue(entry, depth + 1, seen);
-    if (sanitized.ok) {
-      out[key] = sanitized.value;
-    }
-  });
+    if (sanitized !== UNSERIALIZABLE) out[key] = sanitized;
+  }
   seen.delete(value);
-  return { ok: true, value: out };
+  return out;
 }
 
-function assignOwnErrorField(err: Error, key: string, value: unknown): void {
-  Object.defineProperty(err, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
+function copyKnownRpcErrorFields(
+  source: Record<string, unknown>,
+  target: Record<string, unknown>,
+): void {
+  for (const [key, guard] of RPC_ERROR_FIELD_GUARDS) {
+    const value = source[key];
+    if (guard(value)) target[key] = value;
+  }
+  if (source.createdThread !== undefined) {
+    const createdThread = sanitizeRpcErrorValue(source.createdThread);
+    if (createdThread !== UNSERIALIZABLE) target.createdThread = createdThread;
+  }
+}
+
+function copySanitizedRpcErrorExtra(
+  source: object,
+  assign: (key: string, value: unknown) => void,
+): void {
+  for (const [key, value] of Object.entries(source)) {
+    if (
+      FORBIDDEN_ERROR_EXTRA_KEYS.has(key) ||
+      RESERVED_RPC_ERROR_KEYS.has(key) ||
+      value === undefined
+    ) {
+      continue;
+    }
+    const sanitized = sanitizeRpcErrorValue(value);
+    if (sanitized !== UNSERIALIZABLE) assign(key, sanitized);
+  }
 }
 
 /**
@@ -327,103 +306,44 @@ interface PendingRpc {
   cleanupAbort?: () => void;
 }
 
+function safeErrorFallbackMessage(err: unknown): string {
+  try {
+    return String(err);
+  } catch {
+    return 'Cross-tab RPC failed';
+  }
+}
+
 export function serializeRpcError(err: unknown): SerializedRpcError {
-  if (err && typeof err === 'object') {
-    const rawName = safeReadProperty(err, 'name');
-    const rawMessage = safeReadProperty(err, 'message');
-    const rawCode = safeReadProperty(err, 'code');
-    const rawStatus = safeReadProperty(err, 'status');
-    const rawRequestId = safeReadProperty(err, 'requestId');
-    const rawSize = safeReadProperty(err, 'size');
-    const rawMaxBytes = safeReadProperty(err, 'maxBytes');
-    const rawAppliedName = safeReadProperty(err, 'appliedName');
-    const rawUncertainDelivery = safeReadProperty(err, 'uncertainDelivery');
-    const rawDeviceAnswered = safeReadProperty(err, 'deviceAnswered');
-    const rawCreatedThread = safeReadProperty(err, 'createdThread');
-    const createdThread =
-      rawCreatedThread !== undefined ? sanitizeRpcErrorValue(rawCreatedThread) : null;
+  if (!err || typeof err !== 'object') {
+    return { message: safeErrorFallbackMessage(err) };
+  }
+  try {
+    const source = err as Record<string, unknown>;
+    const out: SerializedRpcError = {
+      message: typeof source.message === 'string' ? source.message : safeErrorFallbackMessage(err),
+    };
+    copyKnownRpcErrorFields(source, out as unknown as Record<string, unknown>);
     const extra: Record<string, unknown> = {};
     let hasExtra = false;
-    forEachOwnEnumerableDataProperty(err, (key, value) => {
-      if (RESERVED_RPC_ERROR_KEYS.has(key) || value === undefined) {
-        return;
-      }
-      const sanitized = sanitizeRpcErrorValue(value);
-      if (sanitized.ok) {
-        extra[key] = sanitized.value;
-        hasExtra = true;
-      }
+    copySanitizedRpcErrorExtra(source, (key, value) => {
+      extra[key] = value;
+      hasExtra = true;
     });
-    return {
-      ...(typeof rawName === 'string' && rawName.length > 0 && rawName !== 'Error'
-        ? { name: rawName }
-        : {}),
-      message: typeof rawMessage === 'string' ? rawMessage : safeErrorFallbackMessage(err),
-      ...(typeof rawCode === 'string' ? { code: rawCode } : {}),
-      ...(typeof rawStatus === 'number' && Number.isFinite(rawStatus)
-        ? { status: rawStatus }
-        : {}),
-      ...(typeof rawRequestId === 'string' ? { requestId: rawRequestId } : {}),
-      ...(typeof rawSize === 'number' && Number.isFinite(rawSize) ? { size: rawSize } : {}),
-      ...(typeof rawMaxBytes === 'number' && Number.isFinite(rawMaxBytes)
-        ? { maxBytes: rawMaxBytes }
-        : {}),
-      ...(typeof rawAppliedName === 'string' ? { appliedName: rawAppliedName } : {}),
-      ...(typeof rawUncertainDelivery === 'boolean'
-        ? { uncertainDelivery: rawUncertainDelivery }
-        : {}),
-      ...(rawDeviceAnswered === true ? { deviceAnswered: true } : {}),
-      ...(createdThread?.ok ? { createdThread: createdThread.value } : {}),
-      ...(hasExtra ? { extra } : {}),
-    };
+    if (hasExtra) out.extra = extra;
+    return out;
+  } catch {
+    return { message: safeErrorFallbackMessage(err) };
   }
-  return { message: safeErrorFallbackMessage(err) };
 }
 
 export function deserializeRpcError(payload: SerializedRpcError): Error {
   const err = new Error(payload.message || 'Cross-tab RPC failed');
-  if (typeof payload.name === 'string' && payload.name.length > 0 && payload.name !== 'Error') {
-    err.name = payload.name;
-  }
-  if (typeof payload.code === 'string') {
-    assignOwnErrorField(err, 'code', payload.code);
-  }
-  if (typeof payload.status === 'number' && Number.isFinite(payload.status)) {
-    assignOwnErrorField(err, 'status', payload.status);
-  }
-  if (typeof payload.requestId === 'string') {
-    assignOwnErrorField(err, 'requestId', payload.requestId);
-  }
-  if (typeof payload.size === 'number' && Number.isFinite(payload.size)) {
-    assignOwnErrorField(err, 'size', payload.size);
-  }
-  if (typeof payload.maxBytes === 'number' && Number.isFinite(payload.maxBytes)) {
-    assignOwnErrorField(err, 'maxBytes', payload.maxBytes);
-  }
-  if (typeof payload.appliedName === 'string') {
-    assignOwnErrorField(err, 'appliedName', payload.appliedName);
-  }
-  if (typeof payload.uncertainDelivery === 'boolean') {
-    assignOwnErrorField(err, 'uncertainDelivery', payload.uncertainDelivery);
-  }
-  if (payload.deviceAnswered === true) {
-    assignOwnErrorField(err, 'deviceAnswered', true);
-  }
-  if (payload.createdThread !== undefined) {
-    const createdThread = sanitizeRpcErrorValue(payload.createdThread);
-    if (createdThread.ok) {
-      assignOwnErrorField(err, 'createdThread', createdThread.value);
-    }
-  }
+  const target = err as unknown as Record<string, unknown>;
+  copyKnownRpcErrorFields(payload as unknown as Record<string, unknown>, target);
   if (isPlainRecord(payload.extra)) {
-    forEachOwnEnumerableDataProperty(payload.extra, (key, value) => {
-      if (RESERVED_RPC_ERROR_KEYS.has(key) || value === undefined) {
-        return;
-      }
-      const sanitized = sanitizeRpcErrorValue(value);
-      if (sanitized.ok) {
-        assignOwnErrorField(err, key, sanitized.value);
-      }
+    copySanitizedRpcErrorExtra(payload.extra, (key, value) => {
+      target[key] = value;
     });
   }
   return err;

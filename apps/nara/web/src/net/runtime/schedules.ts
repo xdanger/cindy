@@ -245,25 +245,6 @@ export async function getSchedule(runtime: BrowserRuntimeContext, scheduleKey: s
   );
 }
 
-export async function getScheduleInflightCount(runtime: BrowserRuntimeContext, scheduleKey: string): Promise<number> {
-  return runtime.runOrProxy(
-    'getScheduleInflightCount',
-    [scheduleKey],
-    async () => {
-      const parsed = parseThreadKey(scheduleKey);
-      if (!parsed) return 0;
-      await runtime.controller.ensureLink(parsed.executorId);
-      const raw = await runtime.controller.invoke(
-        parsed.executorId,
-        'maker:schedule:get-inflight-count',
-        [parsed.sessionId],
-      );
-      return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 0;
-    },
-    { retryOnFailover: true },
-  );
-}
-
 export async function listScheduleRuns(runtime: BrowserRuntimeContext, scheduleKey: string, limit = 30): Promise<ScheduleRunEntry[]> {
   return runtime.runOrProxy(
     'listScheduleRuns',
@@ -366,51 +347,47 @@ function callAnswerPluginOnce(
   return call;
 }
 
-export async function pauseSchedule(runtime: BrowserRuntimeContext, scheduleKey: string): Promise<void> {
-  return runtime.runOrProxy('pauseSchedule', [scheduleKey], async () => {
+function mutateSchedule(
+  runtime: BrowserRuntimeContext,
+  method: 'pauseSchedule' | 'resumeSchedule' | 'markScheduleRunsRead',
+  scheduleKey: string,
+  channel: string,
+  reason: string,
+  patch: Partial<UnifiedSchedule>,
+): Promise<void> {
+  return runtime.runOrProxy(method, [scheduleKey], async () => {
     const parsed = parseThreadKey(scheduleKey);
     if (!parsed) throw new Error('Invalid schedule id');
     const startGen = runtime.scopeGeneration;
     await runtime.controller.ensureLink(parsed.executorId);
-    await runtime.controller.invoke(parsed.executorId, 'maker:schedule:pause', [parsed.sessionId]);
+    await runtime.controller.invoke(parsed.executorId, channel, [parsed.sessionId]);
     if (runtime.scopeGeneration !== startGen) return;
     const cached = runtime.schedulesCacheByDevice.get(parsed.executorId);
     if (cached) {
       runtime.schedulesCacheByDevice.set(
         parsed.executorId,
-        cached.map((s) =>
-          s.scheduleId === parsed.sessionId
-            ? { ...s, status: 'paused', running: false, unreadCount: 0, unreadFailedCount: 0 }
-            : s,
-        ),
+        cached.map((s) => (s.scheduleId === parsed.sessionId ? { ...s, ...patch } : s)),
       );
     }
     runtime.emit({
       type: 'schedules-changed',
-      data: { reason: 'pause', executorId: parsed.executorId, scheduleId: parsed.sessionId },
+      data: { reason, executorId: parsed.executorId, scheduleId: parsed.sessionId },
     });
   });
 }
 
-export async function resumeSchedule(runtime: BrowserRuntimeContext, scheduleKey: string): Promise<void> {
-  return runtime.runOrProxy('resumeSchedule', [scheduleKey], async () => {
-    const parsed = parseThreadKey(scheduleKey);
-    if (!parsed) throw new Error('Invalid schedule id');
-    const startGen = runtime.scopeGeneration;
-    await runtime.controller.ensureLink(parsed.executorId);
-    await runtime.controller.invoke(parsed.executorId, 'maker:schedule:resume', [parsed.sessionId]);
-    if (runtime.scopeGeneration !== startGen) return;
-    const cached = runtime.schedulesCacheByDevice.get(parsed.executorId);
-    if (cached) {
-      runtime.schedulesCacheByDevice.set(
-        parsed.executorId,
-        cached.map((s) => (s.scheduleId === parsed.sessionId ? { ...s, status: 'active' } : s)),
-      );
-    }
-    runtime.emit({
-      type: 'schedules-changed',
-      data: { reason: 'resume', executorId: parsed.executorId, scheduleId: parsed.sessionId },
-    });
+export function pauseSchedule(runtime: BrowserRuntimeContext, scheduleKey: string): Promise<void> {
+  return mutateSchedule(runtime, 'pauseSchedule', scheduleKey, 'maker:schedule:pause', 'pause', {
+    status: 'paused',
+    running: false,
+    unreadCount: 0,
+    unreadFailedCount: 0,
+  });
+}
+
+export function resumeSchedule(runtime: BrowserRuntimeContext, scheduleKey: string): Promise<void> {
+  return mutateSchedule(runtime, 'resumeSchedule', scheduleKey, 'maker:schedule:resume', 'resume', {
+    status: 'active',
   });
 }
 
@@ -517,30 +494,15 @@ export async function deleteSchedule(
   });
 }
 
-export async function markScheduleRunsRead(runtime: BrowserRuntimeContext, scheduleKey: string): Promise<void> {
-  return runtime.runOrProxy('markScheduleRunsRead', [scheduleKey], async () => {
-    const parsed = parseThreadKey(scheduleKey);
-    if (!parsed) throw new Error('Invalid schedule id');
-    const startGen = runtime.scopeGeneration;
-    await runtime.controller.ensureLink(parsed.executorId);
-    await runtime.controller.invoke(parsed.executorId, 'maker:schedule:mark-schedule-runs-read', [
-      parsed.sessionId,
-    ]);
-    if (runtime.scopeGeneration !== startGen) return;
-    const cached = runtime.schedulesCacheByDevice.get(parsed.executorId);
-    if (cached) {
-      runtime.schedulesCacheByDevice.set(
-        parsed.executorId,
-        cached.map((s) =>
-          s.scheduleId === parsed.sessionId ? { ...s, unreadCount: 0, unreadFailedCount: 0 } : s,
-        ),
-      );
-    }
-    runtime.emit({
-      type: 'schedules-changed',
-      data: { reason: 'mark-read', executorId: parsed.executorId, scheduleId: parsed.sessionId },
-    });
-  });
+export function markScheduleRunsRead(runtime: BrowserRuntimeContext, scheduleKey: string): Promise<void> {
+  return mutateSchedule(
+    runtime,
+    'markScheduleRunsRead',
+    scheduleKey,
+    'maker:schedule:mark-schedule-runs-read',
+    'mark-read',
+    { unreadCount: 0, unreadFailedCount: 0 },
+  );
 }
 
 export async function clearThreadAttention(runtime: BrowserRuntimeContext, threadKey: string, stillViewing?: () => boolean): Promise<boolean> {

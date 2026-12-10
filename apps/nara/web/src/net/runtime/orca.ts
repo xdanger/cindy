@@ -1,31 +1,11 @@
 import type { BrowserRuntimeContext } from './context';
-import {
-  ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS,
-  ORCA_WORKER_ARCHIVE_RPC_TIMEOUT_MS,
-  LIST_SCHEDULES_RPC_TIMEOUT_MS,
-  RUNNER_INVOKE_RPC_TIMEOUT_MS,
-} from './constants';
-import {
-  DEVICE_REMOTE_SETTINGS_CHANNEL,
-  ORCA_EXECUTION_DEVICES_CHANNEL,
-} from '@cindy/device-link';
-import {
-  DEFAULT_ORCA_COLLABORATION_SETTINGS,
-  parseOrcaCollaborationSettings,
-  parseOrcaTeamWorkers,
-  readOrcaCollabPolicy,
-  readOrcaTeamLeadSessionId,
-  type OrcaCollaborationSettings,
-  type OrcaTeamWorker,
-} from '@cindy/maker-shared/orca-team';
+import { RUNNER_INVOKE_RPC_TIMEOUT_MS } from './constants';
+import { DEVICE_REMOTE_SETTINGS_CHANNEL } from '@cindy/device-link';
 import { normalizeMobileAgentCapabilities } from '@cindy/maker-shared/agent-capabilities';
 import {
   hasOrcaWorkerProjectFields,
-  ORCA_WORKER_PROJECT_CONTEXT_CHANNEL,
   orcaWorkerProjectAllowed,
   orcaWorkerProjectUnsupportedError,
-  parseOrcaWorkerProjectContext,
-  parseOrcaWorkerProjectInfo,
   readOrcaWorkerProjectSupport as readOrcaWorkerProjectSupportFromCapabilities,
 } from '../../orcaWorkerProject';
 import { isDeviceMissingChannelError as deviceLacksChannel } from '../channelErrors';
@@ -37,55 +17,12 @@ import {
   type DeviceManageCommand,
   type DeviceManageResult,
 } from '../../mcpSettings';
-import { makeThreadKey, parseThreadKey } from '../../threadKey';
 import type {
-  OrcaCollabPolicyResult,
   OrcaCreateWorkerOptions,
   OrcaEnableTeamOptions,
-  OrcaExecutionDeviceOption,
   OrcaTeamMutationResult,
-  OrcaWorkerProjectContext,
-  OrcaWorkerProjectInfo,
   OrcaWorkerProjectSupport,
-  OrcaUpdateWorkerOptions,
 } from '../../types';
-
-export async function listOrcaWorkers(runtime: BrowserRuntimeContext, leadThreadId: string): Promise<OrcaTeamWorker[]> {
-  const parsed = parseThreadKey(leadThreadId);
-  if (!parsed) return [];
-  return runtime.runOrProxy(
-    'listOrcaWorkers',
-    [leadThreadId],
-    async () => {
-      const raw = await runtime.controller.invoke<unknown>(
-        parsed.executorId,
-        'local-db:orca-workflows:list-workers-by-lead',
-        [parsed.sessionId],
-      );
-      return parseOrcaTeamWorkers(raw);
-    },
-    { retryOnFailover: true, timeoutMs: LIST_SCHEDULES_RPC_TIMEOUT_MS },
-  );
-}
-
-export async function getOrcaLeadByWorkerThread(runtime: BrowserRuntimeContext, workerThreadId: string): Promise<string | null> {
-  const parsed = parseThreadKey(workerThreadId);
-  if (!parsed) return null;
-  return runtime.runOrProxy(
-    'getOrcaLeadByWorkerThread',
-    [workerThreadId],
-    async () => {
-      const raw = await runtime.controller.invoke<unknown>(
-        parsed.executorId,
-        'local-db:orca-workflows:get-by-worker-session',
-        [parsed.sessionId],
-      );
-      const leadSessionId = readOrcaTeamLeadSessionId(raw);
-      return leadSessionId ? makeThreadKey(parsed.executorId, leadSessionId) : null;
-    },
-    { retryOnFailover: true, timeoutMs: LIST_SCHEDULES_RPC_TIMEOUT_MS },
-  );
-}
 
 export async function manageDevice(runtime: BrowserRuntimeContext, deviceId: string, command: DeviceManageCommand): Promise<DeviceManageResult> {
   return runtime.runOrProxy(
@@ -114,77 +51,6 @@ export async function manageDevice(runtime: BrowserRuntimeContext, deviceId: str
       return parseDeviceManageReply(raw);
     },
     { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS },
-  );
-}
-
-export async function getOrcaCollaborationSettings(runtime: BrowserRuntimeContext, executorId: string): Promise<OrcaCollaborationSettings> {
-  if (!executorId) return DEFAULT_ORCA_COLLABORATION_SETTINGS;
-  return runtime.runOrProxy(
-    'getOrcaCollaborationSettings',
-    [executorId],
-    async () => {
-      const raw = await runtime.controller
-        .invoke<unknown>(executorId, 'maker:collaboration-settings:get', [])
-        .catch(() => null);
-      return parseOrcaCollaborationSettings(raw);
-    },
-    { retryOnFailover: true },
-  );
-}
-
-export async function getOrcaCollabPolicy(
-  runtime: BrowserRuntimeContext,
-  executorId: string,
-  workspaceKind: 'project' | 'dialogue',
-  workingDir?: string | null,
-): Promise<OrcaCollabPolicyResult> {
-  if (!executorId) return { enabled: false, unsupported: true };
-  return runtime.runOrProxy(
-    'getOrcaCollabPolicy',
-    [executorId, workspaceKind, workingDir ?? null],
-    async () => {
-      try {
-        const raw = await runtime.controller.invoke<unknown>(
-          executorId,
-          'maker:plugins:get-state',
-          ['collab', workingDir ?? null, workspaceKind],
-        );
-        return readOrcaCollabPolicy(raw, workspaceKind);
-      } catch {
-        return { enabled: false, unsupported: true };
-      }
-    },
-    { retryOnFailover: true },
-  );
-}
-
-export async function listOrcaExecutionDevices(runtime: BrowserRuntimeContext, executorId: string): Promise<OrcaExecutionDeviceOption[]> {
-  if (!executorId) return [];
-  return runtime.runOrProxy(
-    'listOrcaExecutionDevices',
-    [executorId],
-    async () => {
-      const raw = await runtime.controller
-        .invoke<unknown>(executorId, ORCA_EXECUTION_DEVICES_CHANNEL, [])
-        .catch(() => null);
-      const devices = (raw as { devices?: unknown } | null)?.devices;
-      if (!Array.isArray(devices)) return [];
-      const out: OrcaExecutionDeviceOption[] = [];
-      for (const item of devices) {
-        const row = item as Record<string, unknown> | null;
-        if (!row || typeof row.deviceId !== 'string' || !row.deviceId) continue;
-        out.push({
-          deviceId: row.deviceId,
-          name: typeof row.name === 'string' && row.name ? row.name : row.deviceId,
-          platform: typeof row.platform === 'string' ? row.platform : null,
-          supported: row.supported === true,
-          ...(row.supportsAgentDevice === true ? { supportsAgentDevice: true } : {}),
-          ...(row.supportsModelGroup === true ? { supportsModelGroup: true } : {}),
-        });
-      }
-      return out;
-    },
-    { retryOnFailover: true },
   );
 }
 
@@ -273,37 +139,6 @@ export async function readOrcaWorkerProjectSupport(runtime: BrowserRuntimeContex
   );
 }
 
-export async function getOrcaWorkerProjectContext(runtime: BrowserRuntimeContext, leadThreadId: string): Promise<OrcaWorkerProjectContext> {
-  const parsed = runtime.requireThreadKey(leadThreadId);
-  return runtime.runOrProxy(
-    'getOrcaWorkerProjectContext',
-    [leadThreadId],
-    async () =>
-      parseOrcaWorkerProjectContext(
-        await runtime.controller.invoke<unknown>(parsed.executorId, ORCA_WORKER_PROJECT_CONTEXT_CHANNEL, [
-          parsed.sessionId,
-        ]),
-      ),
-    { retryOnFailover: true },
-  );
-}
-
-export async function probeOrcaWorkerProject(runtime: BrowserRuntimeContext, leadThreadId: string, directory: string): Promise<OrcaWorkerProjectInfo> {
-  const parsed = runtime.requireThreadKey(leadThreadId);
-  return runtime.runOrProxy(
-    'probeOrcaWorkerProject',
-    [leadThreadId, directory],
-    async () =>
-      parseOrcaWorkerProjectInfo(
-        await runtime.controller.invoke<unknown>(parsed.executorId, ORCA_WORKER_PROJECT_CONTEXT_CHANNEL, [
-          parsed.sessionId,
-          directory,
-        ]),
-      ),
-    { retryOnFailover: true },
-  );
-}
-
 async function assertOrcaWorkerCapabilities(
   runtime: BrowserRuntimeContext,
   executorId: string,
@@ -385,28 +220,6 @@ export async function enableOrcaTeam(runtime: BrowserRuntimeContext, leadThreadI
   });
 }
 
-export async function disableOrcaTeam(runtime: BrowserRuntimeContext, leadThreadId: string): Promise<void> {
-  const parsed = runtime.requireThreadKey(leadThreadId);
-  return runtime.runOrProxy('disableOrcaTeam', [leadThreadId], async () => {
-    await runtime.controller.invoke(parsed.executorId, 'maker:session:disable-orca', [
-      parsed.sessionId,
-    ]);
-    runtime.aggregator.applyRemotePush(parsed.executorId, 'local-db:sessions:patched', {
-      sessionId: parsed.sessionId,
-      patch: { orcaRole: null },
-    });
-    runtime.emit({
-      type: 'orca-workers-changed',
-      data: {
-        executorId: parsed.executorId,
-        leadSessionId: parsed.sessionId,
-        leadThreadId,
-      },
-    });
-    runtime.emit({ type: 'threads-changed', data: { reason: 'orca-disable', threadId: leadThreadId } });
-  });
-}
-
 export async function createOrcaWorker(runtime: BrowserRuntimeContext, leadThreadId: string, options: OrcaCreateWorkerOptions): Promise<OrcaTeamMutationResult> {
   const parsed = runtime.requireThreadKey(leadThreadId);
   return runtime.runOrProxy('createOrcaWorker', [leadThreadId, options], async () => {
@@ -433,127 +246,4 @@ export async function createOrcaWorker(runtime: BrowserRuntimeContext, leadThrea
       ...extractDispatchReceipt(raw, Boolean(options.initialTask?.trim())),
     };
   });
-}
-
-export async function switchOrcaWorkerFocus(runtime: BrowserRuntimeContext, leadThreadId: string, workerIdOrLabel: string): Promise<void> {
-  const parsed = parseThreadKey(leadThreadId);
-  if (!parsed) return;
-  return runtime.runOrProxy(
-    'switchOrcaWorkerFocus',
-    [leadThreadId, workerIdOrLabel],
-    async () => {
-      await runtime.controller.invoke(parsed.executorId, 'maker:worker:switch-focus', [
-        { leadSessionId: parsed.sessionId, workerIdOrLabel },
-      ]);
-    },
-    { retryOnFailover: true },
-  );
-}
-
-export async function acknowledgeOrcaWorkerDone(runtime: BrowserRuntimeContext, leadThreadId: string, workerId: string): Promise<void> {
-  const parsed = parseThreadKey(leadThreadId);
-  if (!parsed) return;
-  return runtime.runOrProxy(
-    'acknowledgeOrcaWorkerDone',
-    [leadThreadId, workerId],
-    async () => {
-      try {
-        await runtime.controller.invoke(parsed.executorId, 'maker:worker:acknowledge-done', [
-          { leadSessionId: parsed.sessionId, workerId },
-        ]);
-      } catch (err) {
-        const code = (err as { code?: unknown } | null)?.code;
-        const msg = err instanceof Error ? err.message : String(err ?? '');
-        if (code === 'CHANNEL_NOT_ALLOWED' || /CHANNEL_NOT_ALLOWED/i.test(msg)) {
-          return;
-        }
-        throw err;
-      }
-    },
-    { retryOnFailover: true },
-  );
-}
-
-export async function updateOrcaWorker(
-  runtime: BrowserRuntimeContext,
-  leadThreadId: string,
-  workerId: string,
-  patch: OrcaUpdateWorkerOptions,
-): Promise<void> {
-  const parsed = runtime.requireThreadKey(leadThreadId);
-  return runtime.runOrProxy('updateOrcaWorker', [leadThreadId, workerId, patch], async () => {
-    await runtime.controller.invoke(parsed.executorId, 'maker:worker:update', [
-      {
-        leadSessionId: parsed.sessionId,
-        workerId,
-        ...(patch.role !== undefined ? { role: patch.role } : {}),
-        ...(patch.label !== undefined ? { label: patch.label } : {}),
-      },
-    ]);
-    runtime.emit({
-      type: 'orca-workers-changed',
-      data: {
-        executorId: parsed.executorId,
-        leadSessionId: parsed.sessionId,
-        leadThreadId,
-      },
-    });
-  });
-}
-
-export async function archiveOrcaWorker(runtime: BrowserRuntimeContext, leadThreadId: string, workerId: string): Promise<void> {
-  const parsed = runtime.requireThreadKey(leadThreadId);
-  return runtime.runOrProxy('archiveOrcaWorker', [leadThreadId, workerId], async () => {
-    try {
-      await runtime.controller.invoke(
-        parsed.executorId,
-        'maker:worker:archive',
-        [{ leadSessionId: parsed.sessionId, workerId }],
-        { timeoutMs: ORCA_WORKER_ARCHIVE_INVOKE_TIMEOUT_MS },
-      );
-    } finally {
-      runtime.emit({
-        type: 'orca-workers-changed',
-        data: {
-          executorId: parsed.executorId,
-          leadSessionId: parsed.sessionId,
-          leadThreadId,
-        },
-      });
-      runtime.emit({ type: 'threads-changed', data: { reason: 'orca-worker-archive', threadId: leadThreadId } });
-    }
-  }, { timeoutMs: ORCA_WORKER_ARCHIVE_RPC_TIMEOUT_MS });
-}
-
-export async function listBackgroundCommands(runtime: BrowserRuntimeContext, threadId: string): Promise<unknown> {
-  return runtime.invokeOnThread(
-    'listBackgroundCommands',
-    [threadId],
-    threadId,
-    'maker:session-background-tasks:list',
-    (sessionId) => [sessionId],
-    { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS },
-  );
-}
-
-export async function readBackgroundCommandOutput(runtime: BrowserRuntimeContext, threadId: string, taskId: string): Promise<unknown> {
-  return runtime.invokeOnThread(
-    'readBackgroundCommandOutput',
-    [threadId, taskId],
-    threadId,
-    'maker:background-task:output-tail',
-    (sessionId) => [sessionId, taskId],
-    { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS },
-  );
-}
-
-export async function stopBackgroundCommand(runtime: BrowserRuntimeContext, threadId: string, taskId: string): Promise<void> {
-  await runtime.invokeOnThread(
-    'stopBackgroundCommand',
-    [threadId, taskId],
-    threadId,
-    'maker:agent-task:stop',
-    (sessionId) => [sessionId, taskId],
-    { timeoutMs: RUNNER_INVOKE_RPC_TIMEOUT_MS },
-  );
 }

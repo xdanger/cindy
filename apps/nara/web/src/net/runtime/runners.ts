@@ -32,8 +32,6 @@ import type {
   RunnerDevice,
   RunnerMetaResponse,
   RunnerProjectAliasesSnapshot,
-  NaraProjectOrderSnapshot,
-  RunnerRemoteCatalogsResult,
 } from '../../types';
 
 export function peekCachedRunnerMeta(runtime: BrowserRuntimeContext, deviceId: string): RunnerMetaResponse | null {
@@ -70,34 +68,6 @@ export function retainDeviceConfig(runtime: BrowserRuntimeContext, deviceId: str
   };
 }
 
-export function refreshRunnerPluginsForPicker(runtime: BrowserRuntimeContext, deviceId: string): Promise<void> {
-  return runtime.runOrProxy(
-    'refreshRunnerPluginsForPicker',
-    [deviceId],
-    () => {
-      if (deviceId) {
-        void runtime.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
-      }
-      return runtime.deviceConfigs.refreshPluginsForPicker(deviceId);
-    },
-    { retryOnFailover: true },
-  );
-}
-
-export function refreshRunnerPluginsIfStale(runtime: BrowserRuntimeContext, deviceId: string, maxAgeMs?: number): Promise<void> {
-  return runtime.runOrProxy(
-    'refreshRunnerPluginsIfStale',
-    [deviceId, maxAgeMs],
-    () => {
-      if (deviceId) {
-        void runtime.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
-      }
-      return runtime.deviceConfigs.refreshPluginsIfStale(deviceId, maxAgeMs);
-    },
-    { retryOnFailover: true },
-  );
-}
-
 export function peekCachedRunnerWorkdirs(runtime: BrowserRuntimeContext, deviceId: string): string[] | null {
   const mirroredDirs = runtime.mirroredDeviceConfigs.get(deviceId)?.meta.workdirs;
   if (Array.isArray(mirroredDirs)) {
@@ -116,15 +86,6 @@ export function peekCachedRunnerWorkdirs(runtime: BrowserRuntimeContext, deviceI
   return null;
 }
 
-export async function getRunnerWorkdirs(runtime: BrowserRuntimeContext, deviceId: string): Promise<string[]> {
-  return runtime.runOrProxy(
-    'getRunnerWorkdirs',
-    [deviceId],
-    () => runtime.deviceConfigs.refreshWorkdirs(deviceId),
-    { retryOnFailover: true },
-  );
-}
-
 export function peekCachedRunnerProjectAliases(runtime: BrowserRuntimeContext, deviceId: string): RunnerProjectAliasesSnapshot | null {
   if (runtime.isFollowerProxy()) {
     const mirroredAliases = runtime.mirroredDeviceConfigs.get(deviceId)?.meta.projectAliases;
@@ -135,24 +96,6 @@ export function peekCachedRunnerProjectAliases(runtime: BrowserRuntimeContext, d
   const cachedMeta = runtime.runnerMetaMemCache.get(deviceId);
   if (cachedMeta?.projectAliases) return cachedMeta.projectAliases;
   return runtime.aggregator.peekRunnerProjectAliases(deviceId);
-}
-
-export async function getRunnerProjectOrder(runtime: BrowserRuntimeContext, deviceId: string): Promise<NaraProjectOrderSnapshot | null> {
-  return runtime.runOrProxy(
-    'getRunnerProjectOrder',
-    [deviceId],
-    () => runtime.deviceConfigs.readProjectOrder(deviceId),
-    { retryOnFailover: true },
-  );
-}
-
-export async function getRunnerProjectAliases(runtime: BrowserRuntimeContext, deviceId: string): Promise<RunnerProjectAliasesSnapshot | null> {
-  return runtime.runOrProxy(
-    'getRunnerProjectAliases',
-    [deviceId],
-    () => runtime.deviceConfigs.refreshProjectAliases(deviceId),
-    { retryOnFailover: true },
-  );
 }
 
 export async function getCachedRunnerMeta(runtime: BrowserRuntimeContext, deviceId: string): Promise<RunnerMetaResponse | null> {
@@ -552,29 +495,6 @@ export function persistRunnerMetaCache(
         }
       });
   }
-}
-
-export async function getRunnerMeta(runtime: BrowserRuntimeContext, deviceId: string, opts?: { onlyStale?: boolean }): Promise<RunnerMetaResponse> {
-  return runtime.runOrProxy(
-    'getRunnerMeta',
-    [deviceId, opts],
-    () => {
-      if (deviceId) {
-        void runtime.controller.subscribe?.(deviceId, ['sessions'])?.catch(() => undefined);
-      }
-      return runtime.deviceConfigs.loadPrimaryMeta(deviceId, opts);
-    },
-    { retryOnFailover: true },
-  );
-}
-
-export async function getRunnerRemoteCatalogs(runtime: BrowserRuntimeContext, deviceId: string): Promise<RunnerRemoteCatalogsResult> {
-  return runtime.runOrProxy(
-    'getRunnerRemoteCatalogs',
-    [deviceId],
-    () => runtime.deviceConfigs.refreshRemoteCatalogs(deviceId),
-    { retryOnFailover: true },
-  );
 }
 
 export async function listSlashCommands(runtime: BrowserRuntimeContext, params: ListSlashCommandsParams): Promise<ListSlashCommandsResult> {
