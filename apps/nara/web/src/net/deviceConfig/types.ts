@@ -149,9 +149,6 @@ export interface DeviceConfigContext {
   readonly lastPluginHarnessRefreshAt: Map<string, number>;
 }
 
-export const PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:plugin-engines:changed';
-export const CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:controlled-plugin-engines:changed';
-export const PROVIDER_GROUP_CHANGED_CHANNEL = 'provider-group:changed';
 export const PLUGINS_FRESH_TTL_MS = 10 * 1000;
 export const PLUGIN_REFRESH_REREAD_DELAY_MS = 2500;
 export const PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS = 30 * 1000;

@@ -8,17 +8,17 @@ import {
   type CachedComposerModelPref,
 } from '../localCache';
 import type { FullSyncStatePayload, NaraRuntimeEvent } from '../runtimeContract';
-import { makeThreadKey } from '../../threadKey';
+import { readRemotePush } from '../remoteEvents';
 import { threadDraftSync } from '../../draftSync';
 import { newThreadDraftStore } from '../../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../../richAnswerStore';
 import { clearThreadPrStatusCache } from '../../threadPrStatusCache';
 import { draftCloudSocket } from '../../draftCloudSocket';
-import { applyTurnCostPatchToMessages, buildTurnCostAgentMetaPatch } from '../../transcriptModel';
+import { applyTurnCostPatchToMessages } from '../../transcriptModel';
 import { unwrapMessages } from '../../messageOrder';
 import { replaceWithSettledRow, type PendingThreadCreation } from '../../pendingThreadCreation';
 import { resetSlashCommandCache } from '../../slashCommands';
-import type { AppStateResponse, RawMessage, RunnerDevice } from '../../types';
+import type { AppStateResponse, RunnerDevice } from '../../types';
 
 export async function syncFromLeader(runtime: BrowserRuntimeContext, reason: string, expectedLeaderTabId?: string | null): Promise<AppStateResponse | null> {
   if (runtime.tabLeader.isLegacyLeader()) {
@@ -964,61 +964,42 @@ export function handleRemoteHubEvent(
       }
       runtime.cachedExecutorPrefs.set(ev.data.executorPrefs.deviceId, incoming);
     }
-  } else if (ev.type === 'remote-push' && ev.data && typeof ev.data === 'object') {
-    const push = ev.data as { deviceId: string; channel: string; payload: unknown };
-    const liveSnap = runtime.liveThreads.applyRemotePush(push.deviceId, push.channel, push.payload);
-    if (liveSnap) {
-      runtime.emitLocal({ type: 'thread-live-state', data: liveSnap });
-    }
-    runtime.discardUnopenedTranscriptOnHistoryRemoval(push.deviceId, push.channel, push.payload);
-    if (push.channel === 'local-db:messages:created' && push.payload && typeof push.payload === 'object') {
-      const p = push.payload as { sessionId?: unknown; message?: unknown };
-      if (typeof p.sessionId === 'string' && p.message && typeof p.message === 'object') {
-        const threadKey = makeThreadKey(push.deviceId, p.sessionId);
-        const existing = runtime.threadMessagesMemCache.get(threadKey);
+  } else if (ev.type === 'remote-push') {
+    const push = readRemotePush(ev.data);
+    if (push) {
+      const liveSnap = runtime.liveThreads.applyRemotePush(push);
+      if (liveSnap) {
+        runtime.emitLocal({ type: 'thread-live-state', data: liveSnap });
+      }
+      runtime.discardUnopenedTranscriptOnHistoryRemoval(push);
+      if (push.kind === 'message-created') {
+        const existing = runtime.threadMessagesMemCache.get(push.threadId);
         if (existing) {
-          const msg = p.message as RawMessage;
+          const msg = push.message;
           const prevList = unwrapMessages(existing.messages);
           const dup = prevList.some(
             (m) => (m.id && m.id === msg.id) || (m.clientId && m.clientId === msg.clientId),
           );
           const closed = replaceWithSettledRow(prevList, msg);
           if (closed) {
-            runtime.setMemThreadMessages(threadKey, { ...existing, messages: closed });
+            runtime.setMemThreadMessages(push.threadId, { ...existing, messages: closed });
           } else if (!dup) {
-            runtime.setMemThreadMessages(threadKey, { ...existing, messages: [...prevList, msg] });
+            runtime.setMemThreadMessages(push.threadId, { ...existing, messages: [...prevList, msg] });
           }
         }
-      }
-    } else if (
-      push.channel === 'local-db:sessions:patched' &&
-      push.payload &&
-      typeof push.payload === 'object'
-    ) {
-      const p = push.payload as { sessionId?: unknown; patch?: unknown };
-      if (
-        typeof p.sessionId === 'string' &&
-        p.patch &&
-        typeof p.patch === 'object' &&
-        (p.patch as Record<string, unknown>).status === 'deleted'
-      ) {
-        const threadKey = makeThreadKey(push.deviceId, p.sessionId);
-        runtime.aggregator.applyLocalThreadPatch(threadKey, { status: 'deleted' });
-        runtime.purgeDeletedThreadCache(threadKey);
-      }
-    } else if (push.channel === 'usage:message-turn-cost') {
-      const parsed = buildTurnCostAgentMetaPatch(push.payload);
-      if (parsed) {
-        const threadKey = makeThreadKey(push.deviceId, parsed.sessionId);
-        const existing = runtime.threadMessagesMemCache.get(threadKey);
+      } else if (push.kind === 'session-patched' && push.threadId && push.status === 'deleted') {
+        runtime.aggregator.applyLocalThreadPatch(push.threadId, { status: 'deleted' });
+        runtime.purgeDeletedThreadCache(push.threadId);
+      } else if (push.kind === 'message-turn-cost') {
+        const existing = runtime.threadMessagesMemCache.get(push.threadId);
         if (existing) {
           const patched = applyTurnCostPatchToMessages(
             unwrapMessages(existing.messages),
-            parsed.clientId,
-            parsed.patch,
+            push.clientId,
+            push.patch,
           );
           if (patched) {
-            runtime.setMemThreadMessages(threadKey, { ...existing, messages: patched });
+            runtime.setMemThreadMessages(push.threadId, { ...existing, messages: patched });
           }
         }
       }

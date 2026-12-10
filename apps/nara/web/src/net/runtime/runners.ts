@@ -11,6 +11,7 @@ import { translateRuntime } from '../../i18n/runtimeBridge';
 import type { AuthRegion } from '@cindy/auth-client';
 import { recordRunnerMetaModelNames } from '../../modelNameCache';
 import { getDeviceListSnapshotMeta } from '../browserController';
+import { readRemotePush } from '../remoteEvents';
 import { extractVisibleWorkdirs, type DeviceConfigSnapshot } from '../deviceConfigStore';
 import {
   readDeviceProviderUsage,
@@ -669,23 +670,17 @@ export async function resolveInteraction(runtime: BrowserRuntimeContext, executo
         ? (decision as { kind?: unknown }).kind
         : undefined;
     if (sessionId && decisionKind !== 'plugin_setup') {
-      const dismissedPayload = { requestId, sessionId };
-      const liveSnap = runtime.liveThreads.applyRemotePush(
-        executorId,
-        'maker:interaction-dismissed',
-        dismissedPayload,
-      );
+      const dismissedData = {
+        deviceId: executorId,
+        channel: 'maker:interaction-dismissed',
+        payload: { requestId, sessionId },
+      };
+      const dismissed = readRemotePush(dismissedData);
+      const liveSnap = dismissed ? runtime.liveThreads.applyRemotePush(dismissed) : null;
       if (liveSnap) {
         runtime.emitLocal({ type: 'thread-live-state', data: liveSnap });
       }
-      runtime.emit({
-        type: 'remote-push',
-        data: {
-          deviceId: executorId,
-          channel: 'maker:interaction-dismissed',
-          payload: dismissedPayload,
-        },
-      });
+      runtime.emit({ type: 'remote-push', data: dismissedData });
     }
   });
 }

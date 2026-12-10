@@ -13,6 +13,7 @@ import {
   unwrapMessages,
 } from './messageOrder';
 import type { ModelRetryProgress } from './modelRetry';
+import { readRemotePush } from './net/remoteEvents';
 import { READ_RECEIPT_DWELL_MS, READ_RECEIPT_TAIL_SLACK_PX, ReadReceiptGate } from './readReceipt';
 import { INPUT_RETAINED_UNSENT_ERROR_CODE } from './runtimeErrorCodes';
 import type { SlashCommandRange } from './slashCommands';
@@ -524,9 +525,9 @@ export function useWorkerThreadSession({
       }
 
       if (event.type !== 'remote-push') return;
-      store.applyRemotePush(
-        event.data as { deviceId?: string; channel?: string; payload?: Record<string, unknown> },
-        {
+      const push = readRemotePush(event.data);
+      if (!push) return;
+      store.applyRemotePush(push, {
           bumpInteractionLiveRev: true,
           bumpInputProjectionLiveRev: true,
           acceptActivityPhaseAliases: true,

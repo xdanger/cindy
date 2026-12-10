@@ -1,6 +1,6 @@
 import type { BrowserRuntimeContext } from './context';
-import { USAGE_PROVIDER_LIST_PUSH_CHANNELS } from './constants';
 import type { BrowserNaraRuntimeOptions } from './helpers';
+import { readRemotePush } from '../remoteEvents';
 import type { Topic } from '@cindy/device-link';
 import { clearAllScopedModelNameCache, clearScopedModelNameCache } from '../../modelNameCache';
 import {
@@ -337,17 +337,19 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
       );
       return;
     }
-    if (ev.type === 'remote-push' && ev.data && typeof ev.data === 'object') {
-      const push = ev.data as { deviceId: string; channel: string; payload: unknown };
-      const changed = runtime.aggregator.applyRemotePush(push.deviceId, push.channel, push.payload);
-      runtime.applyRemotePushToLocalCache(push.deviceId, push.channel, push.payload, changed);
-      runtime.deviceConfigs.handleRemotePush(push.deviceId, push.channel, push.payload);
-      if (USAGE_PROVIDER_LIST_PUSH_CHANNELS.has(push.channel)) {
-        runtime.invalidateUsageProviderList(push.deviceId);
-      }
-      const liveSnap = runtime.liveThreads.applyRemotePush(push.deviceId, push.channel, push.payload);
-      if (liveSnap) {
-        runtime.emitLocal({ type: 'thread-live-state', data: liveSnap });
+    if (ev.type === 'remote-push') {
+      const push = readRemotePush(ev.data);
+      if (push) {
+        const changed = runtime.aggregator.applyRemotePush(push);
+        runtime.applyRemotePushToLocalCache(push, changed);
+        runtime.deviceConfigs.handleRemotePush(push);
+        if (push.kind === 'providers-changed' || push.kind === 'subscription-accounts-changed') {
+          runtime.invalidateUsageProviderList(push.deviceId);
+        }
+        const liveSnap = runtime.liveThreads.applyRemotePush(push);
+        if (liveSnap) {
+          runtime.emitLocal({ type: 'thread-live-state', data: liveSnap });
+        }
       }
     } else if (ev.type === 'presence' && ev.data && typeof ev.data === 'object') {
       const snap = ev.data as {

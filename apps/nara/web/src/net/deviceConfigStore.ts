@@ -24,6 +24,7 @@ import {
   handleLinkClosed,
   handleRemotePush,
 } from './deviceConfig/pushAndPresence';
+import { resolveRemotePush, type DecodedRemotePush } from './remoteEvents';
 import { refreshRemoteCatalogs } from './deviceConfig/remoteCatalogs';
 import {
   buildDeviceConfigSnapshot,
@@ -264,7 +265,13 @@ export class DeviceConfigSyncStore {
     handleLinkClosed(this.ctx, deviceId);
   }
 
-  handleRemotePush(sourceDeviceId: string, channel: string, payload: unknown): void {
-    handleRemotePush(this.ctx, sourceDeviceId, channel, payload);
+  handleRemotePush(push: DecodedRemotePush): void;
+  handleRemotePush(sourceDeviceId: string, channel: string, payload: unknown): void;
+  handleRemotePush(
+    pushOrDeviceId: DecodedRemotePush | string,
+    channel?: string,
+    payload?: unknown,
+  ): void {
+    handleRemotePush(this.ctx, resolveRemotePush(pushOrDeviceId, channel, payload));
   }
 }

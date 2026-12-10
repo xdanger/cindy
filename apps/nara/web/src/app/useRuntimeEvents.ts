@@ -19,6 +19,7 @@ import {
 } from '../net/buddies';
 import { normalizeThreadModelSwitchIntent } from '../net/browserRuntime';
 import { resolveWorkdirDisplayName, toProjectAliasMap } from '../net/projectNaming';
+import { isRunnerMetaInvalidation, readRemotePush } from '../net/remoteEvents';
 import { parseOrcaRemoteLead } from '../orca';
 import {
   isOrcaWorkerActivityThread,
@@ -30,7 +31,6 @@ import {
   type PendingThreadCreation,
 } from '../pendingThreadCreation';
 import {
-  classifyActivityPhase,
   closeThreadNotifications,
   showNaraNotification,
   type NotificationDispatchContext,
@@ -63,8 +63,6 @@ import type {
   ControllerStatus,
   InteractionRequest,
   LogEntry,
-  RawMessage,
-  RemotePushEvent,
   RunnerDevice,
   ThreadModelSwitchIntent,
   UnifiedThread,
@@ -862,10 +860,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
 
       if (event.type !== 'remote-push') return;
 
-      const push = event.data as RemotePushEvent;
-      const { deviceId, channel, payload } = push;
-      const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : null;
-      const threadKey = sessionId ? `${deviceId}::${sessionId}` : null;
+      const push = readRemotePush(event.data);
+      if (!push) return;
+      const { deviceId, channel } = push;
 
       if (channel !== 'maker:event') {
         shared.setSyncDiag((prev) =>
@@ -874,21 +871,19 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             at: Date.now(),
             deviceId,
             channel,
-            detail: sessionId ? `session:${sessionId.slice(0, 8)}` : 'global',
+            detail: push.sessionId ? `session:${push.sessionId.slice(0, 8)}` : 'global',
           }),
         );
       }
 
-      if (channel === 'local-db:task-tags:changed') {
-        const catalog = normalizeTaskTags(payload.tags, 256);
-        updateCachedTagCatalog(shared.authScopeKeyRef.current, deviceId, catalog);
+      if (push.kind === 'task-tags-changed') {
+        updateCachedTagCatalog(shared.authScopeKeyRef.current, deviceId, push.tags);
         shared.setThreads((prev) => {
           let changed = false;
           const next = prev.map((th) => {
             if (th.executorId !== deviceId || !th.tags || th.tags.length === 0) return th;
-            const reconciled = reconcileTaskTags(th.tags, catalog);
             changed = true;
-            return { ...th, tags: reconciled };
+            return { ...th, tags: reconcileTaskTags(th.tags, push.tags) };
           });
           if (changed) shared.threadsRef.current = next;
           return changed ? next : prev;
@@ -898,42 +893,36 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
       }
 
       if (
-        channel === 'local-db:sessions:created' ||
-        channel === 'local-db:sessions:patched' ||
-        channel === 'local-db:project-aliases:changed' ||
-        channel === 'local-db:recent-workdirs:changed' ||
-        channel === 'sidebar-settings:project-aliases-changed' ||
-        (channel === 'maker:remote-resources:changed' && payload.collectionId === 'teammates')
+        push.kind === 'session-created' ||
+        push.kind === 'session-patched' ||
+        (push.kind !== 'bots-changed' && isRunnerMetaInvalidation(push))
       ) {
-        if (channel === 'local-db:sessions:patched' && threadKey) {
-          const patch =
-            payload.patch && typeof payload.patch === 'object'
-              ? (payload.patch as Record<string, unknown>)
-              : null;
-          if (patch) {
-            session.applySessionModelFieldsToThread(threadKey, patch, { authoritative: true });
-            if ('agentSwitchIntent' in patch) {
-              const nextIntent = normalizeThreadModelSwitchIntent(patch.agentSwitchIntent);
-              session.modelSwitchIntentsByThreadRef.current.set(threadKey, nextIntent);
-            }
-            if (
-              'title' in patch ||
-              'pinnedAt' in patch ||
-              'snoozedUntil' in patch ||
-              'userSendAt' in patch ||
-              'tags' in patch ||
-              'orcaRole' in patch ||
-              'orcaLeadSessionId' in patch ||
-              'orcaRemoteLead' in patch
-            ) {
-              shared.setThreads((prev) => {
-                const next = applySessionMetadataPatchToThreads(prev, threadKey, patch);
-                if (next !== prev) shared.threadsRef.current = next;
-                return next;
-              });
-            }
+        if (push.kind === 'session-patched' && push.threadId && push.patch) {
+          const { threadId: threadKey, patch } = push;
+          session.applySessionModelFieldsToThread(threadKey, patch, { authoritative: true });
+          if ('agentSwitchIntent' in patch) {
+            session.modelSwitchIntentsByThreadRef.current.set(
+              threadKey,
+              normalizeThreadModelSwitchIntent(patch.agentSwitchIntent),
+            );
           }
-          const activityTs = parseMessageTimestamp(patch?.lastActivityAt ?? patch?.userSendAt);
+          if (
+            'title' in patch ||
+            'pinnedAt' in patch ||
+            'snoozedUntil' in patch ||
+            'userSendAt' in patch ||
+            'tags' in patch ||
+            'orcaRole' in patch ||
+            'orcaLeadSessionId' in patch ||
+            'orcaRemoteLead' in patch
+          ) {
+            shared.setThreads((prev) => {
+              const next = applySessionMetadataPatchToThreads(prev, threadKey, patch);
+              if (next !== prev) shared.threadsRef.current = next;
+              return next;
+            });
+          }
+          const activityTs = parseMessageTimestamp(patch.lastActivityAt ?? patch.userSendAt);
           if (activityTs != null) {
             shared.setThreads((prev) =>
               prev.map((t) =>
@@ -941,10 +930,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               ),
             );
           }
-          if (patch && (patch.status === 'archived' || patch.status === 'deleted')) {
+          if (push.status === 'archived' || push.status === 'deleted') {
             if (
-              patch.status === 'deleted' ||
-              (patch.status === 'archived' && shared.statusModeRef.current === 'active')
+              push.status === 'deleted' ||
+              (push.status === 'archived' && shared.statusModeRef.current === 'active')
             ) {
               const filtered = shared.threadsRef.current.filter((t) => t.id !== threadKey);
               if (filtered.length !== shared.threadsRef.current.length) {
@@ -954,9 +943,8 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             }
             notifications.setThreadActiveAttention(threadKey, false);
             void closeThreadNotifications(threadKey);
-            const cachedActiveThreads = api.getCachedThreads('active')?.threads ?? [];
             const activeThreadsById = new Map<string, UnifiedThread>(
-              cachedActiveThreads.map((t) => [t.id, t]),
+              (api.getCachedThreads('active')?.threads ?? []).map((t) => [t.id, t]),
             );
             if (shared.statusModeRef.current === 'active') {
               for (const t of shared.threadsRef.current) {
@@ -982,34 +970,21 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         return;
       }
 
-      if (channel === 'local-db:sessions:activity' && threadKey) {
-        const phase = typeof payload.phase === 'string' ? payload.phase : '';
-        const classified = classifyActivityPhase(phase);
+      if (push.kind === 'session-activity') {
+        const { threadId: threadKey, phase, classified, attention, compactDetail, completionToken } = push;
         const running = classified === 'running';
         if (running) liveInteractionIds.clear(threadKey);
         const needsInteraction = classified === 'interaction';
-        const attention = typeof payload.attention === 'boolean' ? payload.attention : undefined;
-        const compactDetail =
-          typeof payload.compactDetail === 'string' ? payload.compactDetail.trim() : '';
-        const completionNotification =
-          typeof payload.completionNotification === 'string'
-            ? payload.completionNotification
-            : undefined;
-        const completionToken =
-          typeof payload.completionToken === 'string' && payload.completionToken.trim()
-            ? payload.completionToken.trim()
-            : undefined;
         const knownThread = shared.threadsRef.current.find((t) => t.id === threadKey);
-        const orcaWorker = isOrcaWorkerActivityThread(
-          threadKey,
-          knownThread,
-          shared.orcaRosterWorkerThreadIdsRef.current,
-        );
         const sidebarOnly = isSidebarOnlyActivity({
-          orcaWorker,
+          orcaWorker: isOrcaWorkerActivityThread(
+            threadKey,
+            knownThread,
+            shared.orcaRosterWorkerThreadIdsRef.current,
+          ),
           knownThread: knownThread !== undefined,
           attention,
-          fromOrcaWorkerActivityHost: push.orcaWorkerActivityHost === true,
+          fromOrcaWorkerActivityHost: push.orcaWorkerActivityHost,
         });
         const capturedScope = shared.authScopeKeyRef.current;
         const meta = notifications.resolveThreadNotificationMeta(threadKey);
@@ -1017,7 +992,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           threadId: threadKey,
           phase,
           attention,
-          completionNotification,
+          completionNotification: push.completionNotification,
           completionToken,
           title: meta.title,
           completedBody: compactDetail || tRef.current('notifications.completedBody'),
@@ -1027,9 +1002,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           accountScope: capturedScope || null,
           context: notifications.getNotificationContext(),
         });
-        if (outcome.shouldCloseExisting) {
-          void closeThreadNotifications(threadKey);
-        }
+        if (outcome.shouldCloseExisting) void closeThreadNotifications(threadKey);
         const activityDescriptor = notifiableActivityDescriptor(outcome.descriptor, sidebarOnly);
         if (activityDescriptor) {
           void showNaraNotification(
@@ -1053,14 +1026,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           notifications.setReadReceiptTick((n) => n + 1);
         }
         const listNeedsAttention = needsInteraction || attention === true;
+        const clearsPhase = classified === 'running' || classified === 'completed' || classified === 'error';
         if (listNeedsAttention) {
           notifications.setThreadActiveAttention(threadKey, true);
-        } else if (
-          attention === false ||
-          classified === 'running' ||
-          classified === 'completed' ||
-          classified === 'error'
-        ) {
+        } else if (attention === false || clearsPhase) {
           notifications.setThreadActiveAttention(threadKey, false);
         }
         const nextThreads = shared.threadsRef.current.map((t) =>
@@ -1068,30 +1037,18 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             ? {
                 ...t,
                 running,
-                needsYou: listNeedsAttention
-                  ? true
-                  : attention === false ||
-                      classified === 'running' ||
-                      classified === 'completed' ||
-                      classified === 'error'
-                    ? false
-                    : t.needsYou,
+                needsYou: listNeedsAttention ? true : attention === false || clearsPhase ? false : t.needsYou,
                 unreadAttention: liveInteractionIds.has(threadKey)
                   ? false
                   : nextUnreadAttention(t.unreadAttention, phase, attention),
                 waitingOn: needsInteraction
                   ? 'user'
-                  : (classified === 'running' ||
-                        classified === 'completed' ||
-                        classified === 'error') &&
-                      t.waitingOn === 'user'
+                  : clearsPhase && t.waitingOn === 'user'
                     ? 'none'
                     : t.waitingOn,
                 pendingInteractionCount: needsInteraction
                   ? Math.max(1, t.pendingInteractionCount)
-                  : classified === 'running' ||
-                      classified === 'completed' ||
-                      classified === 'error'
+                  : clearsPhase
                     ? 0
                     : t.pendingInteractionCount,
               }
@@ -1104,18 +1061,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           const next = prev.map((b) => {
             const members =
               shared.statusModeRef.current === 'active' ? listThreadsForBuddy(nextThreads, b) : [];
-            const belongs =
-              b.canonicalThreadId === threadKey || members.some((t) => t.id === threadKey);
-            if (!belongs) return b;
-            let nextRunning = b.running;
-            let nextNeedsYou = b.needsYou;
-            if (members.length > 0) {
-              nextRunning = members.some((t) => t.running);
-              nextNeedsYou = members.some((t) => t.needsYou);
-            } else {
-              if (running) nextRunning = true;
-              if (listNeedsAttention) nextNeedsYou = true;
-            }
+            if (b.canonicalThreadId !== threadKey && !members.some((t) => t.id === threadKey)) return b;
+            const nextRunning = members.length > 0 ? members.some((t) => t.running) : running || b.running;
+            const nextNeedsYou =
+              members.length > 0 ? members.some((t) => t.needsYou) : listNeedsAttention || b.needsYou;
             if (nextRunning === b.running && nextNeedsYou === b.needsYou) return b;
             changed = true;
             return { ...b, running: nextRunning, needsYou: nextNeedsYou };
@@ -1126,14 +1075,14 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         return;
       }
 
-      if (channel === 'maker:interaction-request' && threadKey && payload.request) {
-        const req = payload.request as InteractionRequest;
+      if (push.kind === 'interaction-request') {
+        const { threadId: threadKey, request: req, requestId } = push;
         const capturedScope = shared.authScopeKeyRef.current;
         const meta = notifications.resolveThreadNotificationMeta(threadKey);
         const notificationDescriptor =
           notifications.notificationTrackerRef.current.recordInteractionRequest({
             threadId: threadKey,
-            requestId: typeof req.requestId === 'string' ? req.requestId : null,
+            requestId,
             title: meta.title,
             body: notifications.formatInteractionNotificationBody(req),
             url: meta.url,
@@ -1151,7 +1100,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           );
         }
         notifications.setThreadActiveAttention(threadKey, true);
-        liveInteractionIds.add(threadKey, typeof req.requestId === 'string' ? req.requestId : null);
+        liveInteractionIds.add(threadKey, requestId);
         const nextThreads = shared.threadsRef.current.map((t) =>
           t.id === threadKey
             ? {
@@ -1182,15 +1131,14 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         return;
       }
 
-      if (channel === 'maker:interaction-dismissed' && typeof payload.requestId === 'string') {
-        const reqId = payload.requestId;
+      if (push.kind === 'interaction-dismissed') {
+        const reqId = push.requestId;
         const activeId = store.getTargetThreadId();
         liveInteractionIds.dismiss(reqId);
-        const handledActive = store.applyRemotePush(push, pushCallbacks);
-        if (!handledActive) {
+        if (!store.applyRemotePush(push, pushCallbacks)) {
           store.freshRevision += 1;
         }
-        const dismissedThreadId = threadKey ?? activeId;
+        const dismissedThreadId = push.threadId ?? activeId;
         let remainingCount = 0;
         if (dismissedThreadId && dismissedThreadId === activeId) {
           remainingCount = store.getSnapshot().pendingInteractions.length;
@@ -1221,14 +1169,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         return;
       }
 
-      if (channel === 'local-db:messages:deleted' && threadKey) {
-        forgetWorkMemory(threadKey);
-        store.applyRemotePush(push, pushCallbacks);
-        return;
-      }
-
-      if (channel === 'local-db:messages:created' && threadKey && payload.message) {
-        const msg = payload.message as RawMessage;
+      if (push.kind === 'messages-deleted') {
+        forgetWorkMemory(push.threadId);
+      } else if (push.kind === 'message-created') {
+        const { threadId: threadKey, message: msg, preview } = push;
         if (msg.role === 'user' && msg.clientId) {
           const createdClientId = msg.clientId;
           unsentRetryTracker.settle(threadKey, null, (clientId) => clientId === createdClientId);
@@ -1251,17 +1195,11 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           }
           sync.scheduleThreadsSync('pending-reconciled-push', true, [deviceId]);
         }
-        if ((msg.role === 'user' || msg.role === 'assistant') && typeof msg.content === 'string') {
-          const preview = msg.content.replace(/\s+/g, ' ').trim();
-          if (preview && !preview.startsWith('{') && !preview.startsWith('[')) {
-            const nextPreview = preview.slice(0, 140);
-            shared.setThreads((prev) =>
-              prev.map((t) => (t.id === threadKey ? { ...t, preview: nextPreview } : t)),
-            );
-          }
+        if (preview) {
+          shared.setThreads((prev) =>
+            prev.map((t) => (t.id === threadKey ? { ...t, preview } : t)),
+          );
         }
-        store.applyRemotePush(push, pushCallbacks);
-        return;
       }
 
       store.applyRemotePush(push, pushCallbacks);

@@ -10,11 +10,6 @@ import type { AnswerPluginCallOutcome } from '../runtimeContract';
 import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
 
 export const USAGE_PROVIDER_LIST_TTL_MS = 10 * 60_000;
-export const USAGE_PROVIDER_LIST_PUSH_CHANNELS: ReadonlySet<string> = new Set([
-  'maker:provider:changed',
-  'provider-group:changed',
-  'subscription-accounts:changed',
-]);
 export const REMOTE_DESKTOP_PROXY_MARGIN_MS = 35_000;
 export const THREAD_PREFETCH_MAX_CONCURRENT = 2;
 export const THREAD_PREFETCH_MAX_QUEUED = 6;
