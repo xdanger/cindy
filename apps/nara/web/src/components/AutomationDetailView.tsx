@@ -1,4 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { isDeterministicRemoteRefusalError } from '@cindy/device-link';
+import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import {
   AlertCircle,
   ArrowUpRight,
@@ -15,12 +18,23 @@ import type { RunScheduleNowResult, ScheduleRunEntry, UnifiedSchedule } from '..
 import { formatAutomationDisplayName, useI18n } from '../i18n';
 import { useMinuteClock } from '../useMinuteClock';
 import {
+  extractErrorCode,
+  isDeviceMissingChannelError,
+  isExplicitUnsupportedChannelError,
+  isUnsupportedChannelError,
+} from '../net/channelErrors';
+import {
   formatAbsoluteScheduleTime,
   formatRelativeScheduleTime,
   formatScheduleCadence,
   formatScheduleRunDuration,
+  summarizeScheduleRuns,
 } from '../schedules';
-import { describeScheduleRunFailure, latestUnrecoveredFailedRun } from '../scheduleFailureReason';
+import {
+  describeScheduleRunFailure,
+  describeScheduleRunSkip,
+  latestUnrecoveredFailedRun,
+} from '../scheduleFailureReason';
 import { MarkdownProse } from './MarkdownProse';
 import { Spinner } from './Spinner';
 
@@ -28,6 +42,66 @@ interface ScopedRunsState {
   scheduleId: string | null;
   items: ScheduleRunEntry[];
   loading: boolean;
+}
+
+const SCHEDULE_RUN_HISTORY_LIMIT = 30;
+const TRANSIENT_MARK_READ_RETRY_MS = 25_000;
+const MAX_TRANSIENT_MARK_READ_RETRIES = 1;
+
+interface MarkReadVisitState {
+  scheduleId: string | null;
+  prevExecutorOnline: boolean;
+  unreadCount: number;
+  connectionGen: number;
+  attemptGen: number;
+  mounted: boolean;
+  inFlight: { token: symbol; attemptGen: number } | null;
+  retryAfterInFlight: boolean;
+  latchedUnreadCount: number | null;
+  latchedOutcome: 'fulfilled' | 'transient-error' | null;
+  permanentlyBlocked: boolean;
+  transientRetriesUsed: number;
+  retryTimerId: ReturnType<typeof setTimeout> | null;
+}
+
+function clearMarkReadRetryTimer(visit: MarkReadVisitState): void {
+  if (visit.retryTimerId !== null) {
+    clearTimeout(visit.retryTimerId);
+    visit.retryTimerId = null;
+  }
+}
+
+function scheduleMarkReadRetry(
+  visit: MarkReadVisitState,
+  targetId: string,
+  attemptGen: number,
+  trigger: () => void,
+): void {
+  clearMarkReadRetryTimer(visit);
+  visit.retryTimerId = setTimeout(() => {
+    visit.retryTimerId = null;
+    if (!visit.mounted || visit.scheduleId !== targetId || visit.attemptGen !== attemptGen) return;
+    visit.latchedUnreadCount = null;
+    visit.latchedOutcome = null;
+    trigger();
+  }, TRANSIENT_MARK_READ_RETRY_MS);
+}
+
+function isPermanentScheduleReadError(error: unknown): boolean {
+  if (
+    isDeterministicRemoteRefusalError(error) ||
+    isUnsupportedChannelError(error) ||
+    isDeviceMissingChannelError(error) ||
+    isExplicitUnsupportedChannelError(error) ||
+    isAccessRevokedRemoteError(error)
+  ) {
+    return true;
+  }
+  const code = extractErrorCode(error) ?? '';
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /\b(?:DEVICE_LINK_)?(?:CHANNEL_NOT_ALLOWED|REMOTE_DISABLED|CONTROL_DISABLED)\b/.test(
+    `${code} ${message}`,
+  );
 }
 
 export function AutomationDetailView({
@@ -75,8 +149,27 @@ export function AutomationDetailView({
   const [confirmPauseInflight, setConfirmPauseInflight] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [markReadRetryRevision, setMarkReadRetryRevision] = useState(0);
+  const scheduleRef = useRef(schedule);
+  const onMarkReadRef = useRef(onMarkRead);
+  const markReadVisitRef = useRef<MarkReadVisitState>({
+    scheduleId: null,
+    prevExecutorOnline: false,
+    unreadCount: 0,
+    connectionGen: 0,
+    attemptGen: 0,
+    mounted: false,
+    inFlight: null,
+    retryAfterInFlight: false,
+    latchedUnreadCount: null,
+    latchedOutcome: null,
+    permanentlyBlocked: false,
+    transientRetriesUsed: 0,
+    retryTimerId: null,
+  });
 
   const scheduleId = schedule?.id ?? null;
+  const executorId = schedule?.executorId ?? null;
   const executorOnline = schedule?.executorOnline ?? false;
   const unreadCount = schedule?.unreadCount ?? 0;
   const lastFiredAt = schedule?.lastFiredAt ?? null;
@@ -126,7 +219,7 @@ export function AutomationDetailView({
         : { scheduleId, items: [], loading: true },
     );
     void api
-      .listScheduleRuns(scheduleId, 30)
+      .listScheduleRuns(scheduleId, SCHEDULE_RUN_HISTORY_LIMIT)
       .then((list) => {
         if (cancelled) return;
         setRunsState({ scheduleId, items: list, loading: false });
@@ -148,15 +241,173 @@ export function AutomationDetailView({
   }, [scheduleId, executorOnline, lastFiredAt, latestRunStatus, isRunning, onLatestRunLoaded]);
 
   useEffect(() => {
-    if (!allowMarkRead || !schedule || !executorOnline || unreadCount <= 0) return;
-    let acknowledged = false;
+    scheduleRef.current = schedule;
+    onMarkReadRef.current = onMarkRead;
+  });
+
+  useEffect(() => {
+    const visit = markReadVisitRef.current;
+    visit.mounted = true;
+    return () => {
+      clearMarkReadRetryTimer(visit);
+      visit.mounted = false;
+      visit.connectionGen += 1;
+      visit.attemptGen += 1;
+      visit.inFlight = null;
+      visit.retryAfterInFlight = false;
+      visit.latchedUnreadCount = null;
+      visit.latchedOutcome = null;
+      visit.permanentlyBlocked = false;
+      visit.transientRetriesUsed = 0;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!scheduleId || !executorId) return;
+    return api.subscribeEvents((event) => {
+      const visit = markReadVisitRef.current;
+      if (!visit.mounted || visit.scheduleId !== scheduleId) return;
+      if (event.type === 'link-closed') {
+        const data = event.data as { deviceId?: unknown; payload?: { reason?: unknown } } | null;
+        if (!data || data.deviceId !== executorId || data.payload?.reason !== 'transport-timeout') return;
+        if (visit.permanentlyBlocked || !visit.prevExecutorOnline) return;
+        if (visit.inFlight) {
+          visit.transientRetriesUsed = 0;
+          return;
+        }
+        if (visit.latchedOutcome === 'transient-error' && visit.retryTimerId === null) {
+          scheduleMarkReadRetry(visit, scheduleId, visit.attemptGen, () =>
+            setMarkReadRetryRevision((n) => n + 1),
+          );
+        }
+        return;
+      }
+      if (event.type !== 'presence') return;
+      const data = event.data as {
+        deviceId?: unknown;
+        online?: unknown;
+        remoteControlEnabled?: unknown;
+        becameConnectable?: unknown;
+      } | null;
+      if (!data || data.deviceId !== executorId) return;
+      if (!data.online || !data.remoteControlEnabled || !data.becameConnectable) return;
+      if (!visit.inFlight && visit.latchedUnreadCount === null && !visit.permanentlyBlocked) return;
+      clearMarkReadRetryTimer(visit);
+      visit.connectionGen += 1;
+      visit.attemptGen += 1;
+      visit.latchedUnreadCount = null;
+      visit.latchedOutcome = null;
+      visit.permanentlyBlocked = false;
+      visit.transientRetriesUsed = 0;
+      if (visit.inFlight) {
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          visit.retryAfterInFlight = true;
+        }
+        return;
+      }
+      setMarkReadRetryRevision((n) => n + 1);
+    });
+  }, [scheduleId, executorId]);
+
+  useEffect(() => {
+    const visit = markReadVisitRef.current;
+    if (visit.scheduleId !== scheduleId) {
+      clearMarkReadRetryTimer(visit);
+      visit.scheduleId = scheduleId;
+      visit.prevExecutorOnline = executorOnline;
+      visit.unreadCount = unreadCount;
+      visit.connectionGen += 1;
+      visit.attemptGen += 1;
+      visit.inFlight = null;
+      visit.retryAfterInFlight = false;
+      visit.latchedUnreadCount = null;
+      visit.latchedOutcome = null;
+      visit.permanentlyBlocked = false;
+      visit.transientRetriesUsed = 0;
+    } else {
+      const recovered = !visit.prevExecutorOnline && executorOnline;
+      visit.prevExecutorOnline = executorOnline;
+      if (!executorOnline) {
+        clearMarkReadRetryTimer(visit);
+      } else if (recovered) {
+        clearMarkReadRetryTimer(visit);
+        visit.connectionGen += 1;
+        visit.attemptGen += 1;
+        visit.latchedUnreadCount = null;
+        visit.latchedOutcome = null;
+        visit.permanentlyBlocked = false;
+        visit.transientRetriesUsed = 0;
+      }
+      if (visit.unreadCount !== unreadCount) {
+        clearMarkReadRetryTimer(visit);
+        visit.unreadCount = unreadCount;
+        visit.attemptGen += 1;
+        visit.latchedUnreadCount = null;
+        visit.latchedOutcome = null;
+        visit.transientRetriesUsed = 0;
+      }
+    }
+    if (!allowMarkRead || !scheduleId || !executorOnline || unreadCount <= 0) return;
     const acknowledgeIfVisible = () => {
-      if (acknowledged) return;
+      const currentSchedule = scheduleRef.current;
+      if (!currentSchedule || currentSchedule.id !== scheduleId) return;
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      acknowledged = true;
-      void onMarkRead(schedule).catch(() => {
-        acknowledged = false;
-      });
+      if (visit.permanentlyBlocked) return;
+      if (visit.inFlight) {
+        if (visit.inFlight.attemptGen !== visit.attemptGen) {
+          visit.retryAfterInFlight = true;
+        }
+        return;
+      }
+      if (visit.latchedUnreadCount === unreadCount) return;
+      clearMarkReadRetryTimer(visit);
+      const token = Symbol();
+      const targetId = scheduleId;
+      const connectionGen = visit.connectionGen;
+      const attemptGen = visit.attemptGen;
+      const attemptUnreadCount = unreadCount;
+      visit.inFlight = { token, attemptGen };
+      visit.retryAfterInFlight = false;
+      const settle = (outcome: 'fulfilled' | 'transient-error' | 'permanent-error') => {
+        if (!visit.mounted || visit.scheduleId !== targetId || visit.inFlight?.token !== token) return;
+        const shouldRetry = visit.retryAfterInFlight;
+        visit.inFlight = null;
+        visit.retryAfterInFlight = false;
+        if (outcome === 'permanent-error') {
+          if (visit.connectionGen === connectionGen) {
+            visit.permanentlyBlocked = true;
+            return;
+          }
+        } else if (visit.attemptGen === attemptGen) {
+          visit.latchedUnreadCount = attemptUnreadCount;
+          visit.latchedOutcome = outcome;
+          if (
+            outcome === 'transient-error' &&
+            visit.prevExecutorOnline &&
+            visit.transientRetriesUsed < MAX_TRANSIENT_MARK_READ_RETRIES
+          ) {
+            visit.transientRetriesUsed += 1;
+            scheduleMarkReadRetry(visit, targetId, attemptGen, () =>
+              setMarkReadRetryRevision((n) => n + 1),
+            );
+          }
+          return;
+        }
+        if (shouldRetry) {
+          setMarkReadRetryRevision((n) => n + 1);
+        }
+      };
+      let pending: Promise<void>;
+      try {
+        pending = Promise.resolve(onMarkReadRef.current(currentSchedule));
+      } catch (error) {
+        settle(isPermanentScheduleReadError(error) ? 'permanent-error' : 'transient-error');
+        return;
+      }
+      pending.then(
+        () => settle('fulfilled'),
+        (error) => settle(isPermanentScheduleReadError(error) ? 'permanent-error' : 'transient-error'),
+      );
     };
     acknowledgeIfVisible();
     if (typeof document === 'undefined') return;
@@ -164,7 +415,13 @@ export function AutomationDetailView({
     return () => {
       document.removeEventListener('visibilitychange', acknowledgeIfVisible);
     };
-  }, [allowMarkRead, schedule, executorOnline, unreadCount, onMarkRead]);
+  }, [allowMarkRead, scheduleId, executorOnline, unreadCount, markReadRetryRevision]);
+
+  const scopedRuns = useMemo(
+    () => (scheduleId && runsState.scheduleId === scheduleId ? runsState.items : []),
+    [scheduleId, runsState.scheduleId, runsState.items],
+  );
+  const runsSummary = useMemo(() => summarizeScheduleRuns(scopedRuns), [scopedRuns]);
 
   if (!schedule) {
     return (
@@ -202,8 +459,34 @@ export function AutomationDetailView({
     );
   }
 
-  const runs = runsState.scheduleId === schedule.id ? runsState.items : [];
+  const runs = scopedRuns;
   const loadingRuns = runsState.scheduleId === schedule.id ? runsState.loading : false;
+  const runSummaryParts: string[] = [];
+  if (runsSummary.skipped > 0) {
+    runSummaryParts.push(
+      t('automations.runs.summary.breakdown', {
+        executed: runsSummary.executed,
+        skipped: runsSummary.skipped,
+      }),
+    );
+  }
+  if (runsSummary.totalTokens > 0) {
+    const tokenDenominator = Math.max(runsSummary.executed, runsSummary.tokenRunCount);
+    const formattedTokens = formatCompactTokens(runsSummary.totalTokens);
+    runSummaryParts.push(
+      runsSummary.tokenRunCount < tokenDenominator
+        ? t('automations.runs.summary.partialTokens', {
+            count: runsSummary.tokenRunCount,
+            total: tokenDenominator,
+            tokens: formattedTokens,
+          })
+        : t('automations.runs.summary.totalTokens', {
+            count: runsSummary.tokenRunCount,
+            tokens: formattedTokens,
+          }),
+    );
+  }
+  const hasRunSummary = runSummaryParts.length > 0 || runsSummary.highRounds;
 
   const cadence = formatScheduleCadence(schedule, translateFn);
   const nextRel =
@@ -601,10 +884,22 @@ export function AutomationDetailView({
 
           {/* Run History Timeline */}
           <section className="nara-auto-section">
-            <div className="nara-auto-section-head">
-              <span className="nara-auto-section-title">{t('automations.field.runs')}</span>
-              {loadingRuns && (
-                <Spinner size={12} style={{ color: 'var(--nara-fg-muted)' }} />
+            <div className="nara-auto-section-head nara-auto-runs-head">
+              <span className="nara-auto-section-title-group">
+                <span className="nara-auto-section-title">{t('automations.field.runs')}</span>
+                {loadingRuns && (
+                  <Spinner size={12} style={{ color: 'var(--nara-fg-muted)' }} />
+                )}
+              </span>
+              {hasRunSummary && (
+                <div className="nara-auto-runs-summary">
+                  {runSummaryParts.length > 0 && <span>{runSummaryParts.join(' · ')}</span>}
+                  {runsSummary.highRounds && (
+                    <span className="nara-auto-runs-high-rounds">
+                      {t('automations.runs.summary.highRounds', { count: runsSummary.executed })}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
 
@@ -623,7 +918,11 @@ export function AutomationDetailView({
                       : null;
                   const statusLabel = t(`automations.runs.status.${run.status}`);
                   const failureReason = describeScheduleRunFailure(run, t, locale);
-                  const preview = failureReason ?? run.errorMsg ?? run.resultText;
+                  const skipGuidance = !failureReason && !run.errorMsg ? describeScheduleRunSkip(run, t) : null;
+                  const preview = failureReason ?? run.errorMsg ?? skipGuidance?.summary ?? run.resultText;
+                  const previewHint = skipGuidance?.hint ?? null;
+                  const previewDetail = failureReason ? run.errorMsg : skipGuidance?.detail ?? null;
+                  const isErrorPreview = Boolean(failureReason || run.errorMsg);
                   const targetThreadId = run.threadId ?? schedule.targetThreadId;
 
                   return (
@@ -658,17 +957,18 @@ export function AutomationDetailView({
                             {rel ?? abs ?? '—'}
                           </span>
                         </div>
-                        {failureReason && run.errorMsg ? (
+                        {preview && (previewHint || previewDetail) ? (
                           <details className="nara-auto-run-failure">
-                            <summary className="nara-auto-run-preview is-error">
+                            <summary className={`nara-auto-run-preview ${isErrorPreview ? 'is-error' : ''}`}>
                               <ChevronRight size={12} className="nara-auto-run-failure-chevron" aria-hidden="true" />
-                              {failureReason}
+                              {preview}
                             </summary>
-                            <div className="nara-auto-run-failure-detail mono">{run.errorMsg}</div>
+                            {previewHint && <div className="nara-auto-run-skip-hint">{previewHint}</div>}
+                            {previewDetail && <div className="nara-auto-run-failure-detail mono">{previewDetail}</div>}
                           </details>
                         ) : (
                           preview && (
-                            <div className={`nara-auto-run-preview ${failureReason || run.errorMsg ? 'is-error' : ''}`}>
+                            <div className={`nara-auto-run-preview ${isErrorPreview ? 'is-error' : ''}`}>
                               {preview}
                             </div>
                           )
