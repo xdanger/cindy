@@ -466,7 +466,7 @@ describe('getThreadMessagesForCaller session authority', () => {
     expect(putRunnerMeta).toHaveBeenCalledWith('global:u1', 'dev-1', { buddies: [] });
     expect(emit).toHaveBeenCalledWith({
       type: 'threads-changed',
-      data: { reason: 'delete', threadId: 'dev-1::s-gone' },
+      data: { reason: 'missing', threadId: 'dev-1::s-gone' },
     });
   });
 
@@ -1130,8 +1130,146 @@ describe('useRouteThreadReconciliation deep-link hydration', () => {
         type: 'threads-changed',
         data: { reason: 'delete', threadId: 'dev-1::s-other-tab' },
       });
+      listener?.({
+        type: 'threads-changed',
+        data: { reason: 'missing', threadId: 'dev-1::s-other-tab' },
+      });
     });
+    expect(leaveDeletedThread).toHaveBeenCalledTimes(2);
     expect(leaveDeletedThread).toHaveBeenCalledWith('dev-1::s-other-tab', null);
+  });
+
+  it('keeps initial unlisted deep link on route to show unavailable state when getThreadMessages emits threads-changed missing synchronously', async () => {
+    let listener: ((event: NaraRuntimeEvent) => void) | null = null;
+    apiMocks.subscribeEvents.mockImplementation((cb: (event: NaraRuntimeEvent) => void) => {
+      listener = cb;
+      return () => {
+        listener = null;
+      };
+    });
+    apiMocks.getLastScopePrefs.mockReturnValue({
+      lastViewedRoute: { kind: 'threads', statusMode: 'active', threadId: 'dev-1::s-gone' },
+    });
+    apiMocks.getThreadMessages.mockImplementationOnce(async () => {
+      listener?.({
+        type: 'threads-changed',
+        data: { reason: 'missing', threadId: 'dev-1::s-gone' },
+      });
+      return {
+        threadId: 'dev-1::s-gone',
+        executorId: 'dev-1',
+        sessionId: 's-gone',
+        session: null,
+        sessionKnown: true,
+        messages: [],
+        pendingInteractions: [],
+        inTurn: false,
+      };
+    });
+    window.history.replaceState(null, '', '/threads/dev-1/s-gone');
+    const { shared } = makeRoutingSharedState();
+    shared.authRef = { current: { authenticated: true } } as AppSharedState['authRef'];
+    shared.controllerStatusRef = { current: 'online' };
+    const setLoadingMessages = vi.fn();
+    let activeThreadId: string | null = null;
+    let unavailableId: string | null = null;
+
+    function Harness() {
+      const [deepLinkUnavailableId, setUnavailable] = useState<string | null>(null);
+      const [deepLinkThread, setDeepLink] = useState<UnifiedThread | null>(null);
+      unavailableId = deepLinkUnavailableId;
+      shared.setDeepLinkUnavailableId = setUnavailable;
+      shared.setDeepLinkThread = setDeepLink;
+      shared.deepLinkThreadRef.current = deepLinkThread;
+      const routing = useAppRouting({
+        authScopeKey: 'global:u1',
+        authScopeKeyRef: shared.authScopeKeyRef,
+        deepLinkFailedKeyRef: shared.deepLinkFailedKeyRef,
+        deepLinkCacheCheckedRef: shared.deepLinkCacheCheckedRef,
+        setActiveThreadIdDirect: (id) => {
+          activeThreadId = id;
+        },
+        setDeepLinkUnavailableId: setUnavailable,
+        setStatusMode: shared.setStatusMode,
+        setActiveBuddyId: shared.setActiveBuddyId,
+      });
+      const session = {
+        clearActiveThreadView: () => {
+          activeThreadId = null;
+        },
+        getSessionModelPatchRev: () => 0,
+        applySessionModelFieldsToThread: vi.fn(),
+        modelSwitchIntentsByThreadRef: { current: new Map() },
+        subscribedThreadIdRef: { current: null },
+        pendingSubscribeThreadIdRef: { current: null },
+        openThread: vi.fn(),
+      } as unknown as ReturnType<typeof useActiveThreadSession>;
+      const routeActions = useRouteThreadReconciliation({
+        shared,
+        routing,
+        prefs: { isMobile: false, setMobileDrawerOpen: vi.fn() } as unknown as ReturnType<
+          typeof useAppPreferences
+        >,
+        session,
+        authenticated: true,
+        effectiveBackgroundRoute: resolveBackgroundWorkspaceRoute(
+          routing.route,
+          routing.backgroundRoute,
+          'active',
+        ),
+        buddies: [],
+        threads: [],
+        runners: [makeRunner('dev-1')],
+        onlineRunnerSignature: 'dev-1',
+        threadById: new Map(),
+        activeBuddyId: null,
+        statusMode: 'active',
+        lastThreadsSyncAt: 100,
+        getActiveThreadId: () => activeThreadId,
+        setActiveThreadIdDirect: (id) => {
+          activeThreadId = id;
+        },
+        setLoadingMessages,
+      });
+      const leaveDeletedThreadRef = useRef(
+        (targetId: string, buddyFallback?: UnifiedThread | null) => {
+          routeActions.leaveActiveThread(targetId, buddyFallback, { replace: true });
+        },
+      );
+      leaveDeletedThreadRef.current = (targetId, buddyFallback) => {
+        routeActions.leaveActiveThread(targetId, buddyFallback, { replace: true });
+      };
+      useRuntimeEvents({
+        shared,
+        store: {
+          getTargetThreadId: () => activeThreadId,
+          applyRemotePush: vi.fn(),
+        } as unknown as ThreadSessionStore,
+        liveInteractionIds: { clear: vi.fn() } as never,
+        unsentRetryTracker: {} as never,
+        tRef: { current: (key) => key },
+        threadTabsRef: routing.threadTabsRef,
+        setThreadTabsByThread: routing.setThreadTabsByThread,
+        session: session as never,
+        sync: { scheduleThreadsSync: vi.fn() } as never,
+        notifications: {
+          setThreadActiveAttention: vi.fn(),
+        } as never,
+        pending: {} as never,
+        leaveDeletedThreadRef,
+      });
+      return null;
+    }
+
+    act(() => {
+      root!.render(<Harness />);
+    });
+    await flushMicrotasks();
+
+    expect(window.location.pathname).toBe('/threads/dev-1/s-gone');
+    expect(unavailableId).toBe('dev-1::s-gone');
+    expect(setLoadingMessages).toHaveBeenLastCalledWith(false);
+    expect(apiMocks.saveScopePrefs).toHaveBeenCalledWith({ lastViewedRoute: null });
   });
 
   it('persists replacement buddy lastViewedRoute when leaving a buddy thread behind an overlay', () => {

@@ -144,7 +144,7 @@ function evictUnavailableThread(
       }
     }
   }
-  runtime.emit({ type: 'threads-changed', data: { reason: 'delete', threadId } });
+  runtime.emit({ type: 'threads-changed', data: { reason: 'missing', threadId } });
 }
 
 export async function getThreadMessages(runtime: BrowserRuntimeContext, threadId: string, limit = 80): Promise<ThreadMessagesResponse> {

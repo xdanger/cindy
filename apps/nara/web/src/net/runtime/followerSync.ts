@@ -1004,7 +1004,7 @@ export function handleRemoteHubEvent(
     }
   } else if (
     ev.type === 'threads-changed' &&
-    ev.data?.reason === 'delete' &&
+    (ev.data?.reason === 'delete' || ev.data?.reason === 'missing') &&
     typeof ev.data.threadId === 'string'
   ) {
     runtime.aggregator.applyLocalThreadPatch(ev.data.threadId, { status: 'deleted' });

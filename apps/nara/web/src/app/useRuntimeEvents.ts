@@ -337,7 +337,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         return;
       }
 
-      const applyDeletedThreadRemoval = (threadKey: string) => {
+      const applyDeletedThreadRemoval = (
+        threadKey: string,
+        opts?: { preserveInFlightDeepLink?: boolean },
+      ) => {
         const filtered = shared.threadsRef.current.filter((t) => t.id !== threadKey);
         if (filtered.length !== shared.threadsRef.current.length) {
           shared.threadsRef.current = filtered;
@@ -386,6 +389,13 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             : null;
           latest.leaveDeletedThreadRef.current(threadKey, buddyFallback);
         };
+        if (
+          opts?.preserveInFlightDeepLink &&
+          shared.deepLinkInFlightRef.current.has(threadKey) &&
+          store.getTargetThreadId() !== threadKey
+        ) {
+          return;
+        }
         const pendingDelete = api.getInFlightLocalThreadDelete(threadKey);
         if (pendingDelete) {
           const startScope = shared.authScopeKeyRef.current;
@@ -409,8 +419,13 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
       };
 
       if (event.type === 'threads-changed') {
-        if (event.data.reason === 'delete' && typeof event.data.threadId === 'string') {
-          applyDeletedThreadRemoval(event.data.threadId);
+        if (
+          (event.data.reason === 'delete' || event.data.reason === 'missing') &&
+          typeof event.data.threadId === 'string'
+        ) {
+          applyDeletedThreadRemoval(event.data.threadId, {
+            preserveInFlightDeepLink: event.data.reason === 'missing',
+          });
         }
         if (shared.authRef.current?.authenticated && shared.controllerStatusRef.current === 'online') {
           sync.scheduleThreadsSync(`hub:${event.data.reason}`, true);
