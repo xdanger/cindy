@@ -1,4 +1,5 @@
 import { api } from '../../api';
+import { isMaintenanceRetryError, toMaintenanceRetryWireMessage } from '../../codedError';
 import {
   recordResolvedModelDisplay,
   type ModelNameInvalidationGenerations,
@@ -309,7 +310,7 @@ export function createNewThreadSubmitHandler({
       if (createdThread) {
         refs.pendingCreatedThread = { ...createdThread, configKey };
       }
-      setError(msg);
+      setError(isMaintenanceRetryError(err) ? toMaintenanceRetryWireMessage(err) : msg);
     } finally {
       setSubmitting(false);
     }

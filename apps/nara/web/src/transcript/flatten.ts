@@ -382,11 +382,12 @@ function flattenPlanReviewMessage(
 
 function flattenErrorMessage(key: string, parsed: unknown): FlatEvent[] {
   const obj = asRecord(parsed);
+  const reason = readString(obj?.reason) ?? undefined;
   const text =
     typeof parsed === 'string'
       ? parsed.trim()
       : (readString(obj?.message) ?? readString(obj?.text) ?? formatJsonOrText(parsed) ?? '');
-  return text ? [{ kind: 'error', key, text }] : [];
+  return text ? [{ kind: 'error', key, text, ...(reason ? { reason } : {}) }] : [];
 }
 
 function flattenAssistantArray(key: string, items: readonly unknown[]): FlatEvent[] {

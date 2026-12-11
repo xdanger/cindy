@@ -528,7 +528,7 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
       break;
     case 'error':
       closeGroupAtEvent(state, ev);
-      state.items.push({ kind: 'error', key: ev.key, text: ev.text });
+      state.items.push({ kind: 'error', key: ev.key, text: ev.text, ...(ev.reason ? { reason: ev.reason } : {}) });
       break;
     case 'task_move':
       closeGroupAtEvent(state, ev);
