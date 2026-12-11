@@ -1,5 +1,6 @@
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import { parseMcpAppHistory, parseMcpAppRecord } from '@cindy/maker-shared/mcp-apps';
+import { readToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 import { stringifyPersistedUserContent, type NaraSerializedAttachment } from './attachments';
 import type { ModelSelectionState } from './modelPicker';
 import type { SharedPermissionMode } from './permissionMode';
@@ -294,12 +295,47 @@ function replaceWithAgentSwitchRow(prev: readonly RawMessage[], incoming: RawMes
   return next;
 }
 
+export function toolProcessMediaCount(content: unknown): number {
+  if (typeof content === 'string') {
+    return readToolProcessMedia(content).length;
+  }
+  if (content && typeof content === 'object' && !Array.isArray(content)) {
+    const record = content as Record<string, unknown>;
+    if (!Array.isArray(record.cindy_process_media)) return 0;
+    try {
+      return readToolProcessMedia(JSON.stringify(record)).length;
+    } catch {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+function replaceWithToolProcessMediaRow(prev: readonly RawMessage[], incoming: RawMessage): RawMessage[] | null {
+  if (!incoming.id || incoming.role !== 'tool_result') return null;
+  const incomingCount = toolProcessMediaCount(incoming.content);
+  if (incomingCount === 0) return null;
+  const heldIdx = prev.findIndex((m) => m.id === incoming.id);
+  const held = prev[heldIdx];
+  if (held?.role !== 'tool_result') return null;
+  if (incomingCount <= toolProcessMediaCount(held.content)) return null;
+  try {
+    if (JSON.stringify(held.content) === JSON.stringify(incoming.content)) return null;
+  } catch {
+    return null;
+  }
+  const next = [...prev];
+  next[heldIdx] = { ...held, ...incoming };
+  return next;
+}
+
 export function replaceWithSettledRow(prev: readonly RawMessage[], incoming: RawMessage): RawMessage[] | null {
   return (
     replaceWithClosingPlanRow(prev, incoming) ??
     replaceWithFailedAttemptRow(prev, incoming) ??
     replaceWithMcpAppResultRow(prev, incoming) ??
-    replaceWithAgentSwitchRow(prev, incoming)
+    replaceWithAgentSwitchRow(prev, incoming) ??
+    replaceWithToolProcessMediaRow(prev, incoming)
   );
 }
 

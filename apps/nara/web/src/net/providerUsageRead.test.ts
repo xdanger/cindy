@@ -468,7 +468,7 @@ describe('parseUsageOverview', () => {
       { day: '2026-12-02', value: { 'claude-code': 3, codex: 2, pi: 0, acp: 0 }, paid: 1, tokens: 157 },
       // Plugin-engine value arrives beside the built-in three and counts toward the day; a day
       // with unpriced plugin usage is flagged so its amount reads as a lower bound.
-      { day: '2026-12-03', value: { 'claude-code': 1, codex: 0, pi: 4, acp: 2.5 }, paid: 0, tokens: 50, unpriced: true },
+      { day: '2026-12-03', value: { 'claude-code': 1, codex: 0, pi: 4, acp: 2.5 }, paid: 0, tokens: 50, hasAcpQuote: true, unpriced: true },
     ]);
     expect(overview.days.map(dayValue)).toEqual([5, 7.5]);
     expect(overview.models).toEqual([
@@ -485,6 +485,44 @@ describe('parseUsageOverview', () => {
     ['a malformed answer', 'nope'],
   ])('reads %s as no overview', (_name, raw) => {
     expect(parseUsageOverview(raw)).toBeNull();
+  });
+
+  it('distinguishes genuine zero ACP quotes from missing prices and legacy snapshots without acpMissingPrice', () => {
+    const overview = parseUsageOverview({
+      ok: true,
+      snapshot: {
+        ...snapshot.snapshot,
+        usage: {
+          scope: 'local',
+          days: [
+            '2026-12-01',
+            '2026-12-02',
+            '2026-12-03',
+            '2026-12-04',
+            '2026-12-05',
+            '2026-12-06',
+          ],
+          daily: [
+            { money: [0, 0, 0], paid: 0, tokens: [0, 0, 0, 0, 1200], acpEstimate: 0, acpMissingPrice: false },
+            { money: [0, 0, 0], paid: 0, tokens: [0, 0, 0, 0, 1200], acpEstimate: 0, acpMissingPrice: true },
+            { money: [0, 0, 0], paid: 0, tokens: [0, 0, 0, 0, 1200] },
+            { money: [0, 0, 0], paid: 0, tokens: [0, 0, 0], acpMissingPrice: true },
+            { money: [0, 0, 0], paid: 0, tokens: [0, 0, 0, 0, 500], acpEstimate: -1 },
+            { money: [0, 0, 0], paid: 0, tokens: [0, 0, 0, 0, 500], acpMissingPrice: false },
+          ],
+        },
+      },
+    })!;
+
+    expect(overview.days).toEqual([
+      { day: '2026-12-01', value: { 'claude-code': 0, codex: 0, pi: 0, acp: 0 }, paid: 0, tokens: 1200, hasAcpQuote: true, hasAcpTokens: true },
+      { day: '2026-12-02', value: { 'claude-code': 0, codex: 0, pi: 0, acp: 0 }, paid: 0, tokens: 1200, hasAcpQuote: true, hasAcpTokens: true, unpriced: true },
+      { day: '2026-12-03', value: { 'claude-code': 0, codex: 0, pi: 0, acp: 0 }, paid: 0, tokens: 1200, hasAcpTokens: true, unpriced: true },
+      { day: '2026-12-04', value: { 'claude-code': 0, codex: 0, pi: 0, acp: 0 }, paid: 0, tokens: 0, unpriced: true },
+      { day: '2026-12-05', value: { 'claude-code': 0, codex: 0, pi: 0, acp: 0 }, paid: 0, tokens: 500, hasAcpTokens: true, unpriced: true },
+      { day: '2026-12-06', value: { 'claude-code': 0, codex: 0, pi: 0, acp: 0 }, paid: 0, tokens: 500, hasAcpTokens: true },
+    ]);
+    expect(Object.is(overview.days[0]!.value.acp, 0)).toBe(true);
   });
 });
 
@@ -781,5 +819,59 @@ describe('plugin engine accounts (Antigravity and the like)', () => {
 
     expect(result.failedProviderIds).toEqual([]);
     expect(result.accounts[0]!.windows).toMatchObject([{ kind: 'scoped', label: null, windowMinutes: 1440, group: 'Gemini Models' }]);
+  });
+
+  it('carries usageRefreshTimedOut with and without fallback windows and ignores blocked or signed-out accounts', async () => {
+    const updatedAt = NOW - 12 * 60_000;
+    const result = await read(
+      recorder((channel) => {
+        if (channel === 'maker:list-plugin-engines') return [engine()];
+        if (channel === 'maker:subscription-accounts') {
+          return agyPool([
+            member('cached', 'cached@example.com', {
+              usageRefreshTimedOut: true,
+              usage: { plugin: { updatedAt, windows: windows(65) } },
+            }),
+            member('empty', 'empty@example.com', { usageRefreshTimedOut: true, usage: undefined }),
+            member('signed-out', 'out@example.com', { status: 'signed-out', usageRefreshTimedOut: true, usage: undefined }),
+            member('auth-issue', 'verify@example.com', { authIssue: 'verification-required', usageRefreshTimedOut: true, usage: undefined }),
+            member('healthy', 'ok@example.com'),
+          ]);
+        }
+        throw notAllowed(channel);
+      }, { plugins: true }).invoke,
+      [],
+    );
+
+    expect(result.accounts.map((item) => ({
+      identity: item.identity,
+      hasWindows: item.windows.length > 0,
+      updatedAtMs: item.updatedAtMs,
+      usageRefreshTimedOut: item.usageRefreshTimedOut,
+    }))).toEqual([
+      { identity: 'cached@example.com', hasWindows: true, updatedAtMs: updatedAt, usageRefreshTimedOut: true },
+      { identity: 'empty@example.com', hasWindows: false, updatedAtMs: null, usageRefreshTimedOut: true },
+      { identity: 'out@example.com', hasWindows: false, updatedAtMs: null, usageRefreshTimedOut: undefined },
+      { identity: 'verify@example.com', hasWindows: false, updatedAtMs: null, usageRefreshTimedOut: undefined },
+      { identity: 'ok@example.com', hasWindows: true, updatedAtMs: NOW - 60_000, usageRefreshTimedOut: undefined },
+    ]);
+  });
+
+  it('breaks mergeUsageAccounts ties deterministically when runners disagree on usageRefreshTimedOut', () => {
+    const base = {
+      family: 'plugin' as const,
+      providerId: AGY.providerId,
+      brand: 'Google Gemini',
+      accountKeys: ['plugin-verified:fp-1'],
+    };
+    const timedOutWithReading = account({ ...base, id: 'a', updatedAtMs: NOW - 60_000, usageRefreshTimedOut: true, devices: [{ id: 'a', name: 'A' }] });
+    const cleanWithReading = account({ ...base, id: 'b', updatedAtMs: NOW - 60_000, devices: [{ id: 'b', name: 'B' }] });
+    expect(mergeUsageAccounts([timedOutWithReading, cleanWithReading])[0]!.usageRefreshTimedOut).toBeUndefined();
+    expect(mergeUsageAccounts([cleanWithReading, timedOutWithReading])[0]!.usageRefreshTimedOut).toBeUndefined();
+
+    const timedOutEmpty = account({ ...base, id: 'c', windows: [], updatedAtMs: null, usageRefreshTimedOut: true, devices: [{ id: 'c', name: 'C' }] });
+    const idleEmpty = account({ ...base, id: 'd', windows: [], updatedAtMs: null, devices: [{ id: 'd', name: 'D' }] });
+    expect(mergeUsageAccounts([idleEmpty, timedOutEmpty])[0]!.usageRefreshTimedOut).toBe(true);
+    expect(mergeUsageAccounts([timedOutEmpty, idleEmpty])[0]!.usageRefreshTimedOut).toBe(true);
   });
 });

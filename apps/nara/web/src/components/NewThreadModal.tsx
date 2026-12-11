@@ -557,6 +557,7 @@ export function NewThreadModal({
           </div>
         )}
         <NewThreadModalBody
+          key={attachmentScopeKey}
           t={t}
           executorId={executorId}
           prompt={prompt}
@@ -576,6 +577,8 @@ export function NewThreadModal({
             attachments.addFiles(files);
           }}
           onPromptChange={pickerHandlers.handlePromptChange}
+          onPromptCompositionStart={pickerHandlers.handlePromptCompositionStart}
+          onPromptCompositionEnd={pickerHandlers.handlePromptCompositionEnd}
           onPlainEnterSendChange={setPlainEnterSends}
           onRemoveAttachment={(id) => {
             invalidatePendingSend();

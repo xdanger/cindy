@@ -269,6 +269,17 @@ describe('ThreadView auto-continue wait', () => {
     expect(bar.textContent).not.toContain('PRECONDITION_FAILED');
   });
 
+  it('localizes queue-head Pi restore timeout in the input error bar using recoveryKind', () => {
+    renderView({
+      ...base,
+      pendingQueue: [{ clientId: 'cid-head', text: 'queued prompt' }],
+      recoveryKind: 'queue-head',
+      recoveryClientId: 'cid-head',
+      error: 'LAZY_CREATE_FAILED: pi rpc timeout after 30000ms: switch_session',
+    });
+    expect(errorBar().textContent).toContain(en['thread.error.piRestoreTimeoutQueued']);
+  });
+
   it('lets an active wait take over a buddy-model refusal and reveals only localized detail', () => {
     renderView({
       ...base,

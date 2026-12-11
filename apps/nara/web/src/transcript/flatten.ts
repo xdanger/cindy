@@ -2,6 +2,7 @@ import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette
 import {
   answeredAsyncQuestionRequestId,
   classifyAskUserCard,
+  codexImportUserContentForDisplay,
   normalizeAskQuestionResponder,
   normalizeAskQuestions,
   normalizeAskSkippedKeys,
@@ -179,6 +180,20 @@ function flattenUserObject(
     readString(obj.content) ??
     formatJsonOrText(obj);
   return text ? [{ kind: 'user', key, text, ...originField }] : [];
+}
+
+function normalizeUserDisplayContent(
+  clientId: string | undefined,
+  rawContent: unknown,
+  parsed: unknown,
+): unknown {
+  const normalized = codexImportUserContentForDisplay(clientId ?? '', rawContent);
+  if (normalized === rawContent) return parsed;
+  if (typeof rawContent === 'string') {
+    const record = asRecord(normalized);
+    if (record && typeof record.text === 'string') return record.text;
+  }
+  return parseContent(normalized);
 }
 
 function flattenUserMessage(key: string, parsed: unknown, msg: RawMessage): FlatEvent[] {
@@ -367,11 +382,12 @@ function flattenPlanReviewMessage(
 
 function flattenErrorMessage(key: string, parsed: unknown): FlatEvent[] {
   const obj = asRecord(parsed);
+  const reason = readString(obj?.reason) ?? undefined;
   const text =
     typeof parsed === 'string'
       ? parsed.trim()
       : (readString(obj?.message) ?? readString(obj?.text) ?? formatJsonOrText(parsed) ?? '');
-  return text ? [{ kind: 'error', key, text }] : [];
+  return text ? [{ kind: 'error', key, text, ...(reason ? { reason } : {}) }] : [];
 }
 
 function flattenAssistantArray(key: string, items: readonly unknown[]): FlatEvent[] {
@@ -404,12 +420,14 @@ function flattenAssistantArray(key: string, items: readonly unknown[]): FlatEven
       const toolUseId = readString(obj.id) ?? readString(obj.toolUseId) ?? undefined;
       const toolName = readString(obj.name) ?? readString(obj.toolName) ?? 'Tool';
       const acpKind = readString(obj.acpKind) ?? undefined;
+      const mcpToolName = readString(obj.mcpToolName) ?? undefined;
       events.push({
         kind: 'tool_use',
         key: bKey,
-        step: describeToolCall({ id: bKey, toolName, input: obj.input ?? null, acpKind, toolUseId }),
+        step: describeToolCall({ id: bKey, toolName, input: obj.input ?? null, acpKind, toolUseId, mcpToolName }),
         rawToolName: toolName,
         rawInput: obj.input ?? null,
+        ...(mcpToolName ? { mcpToolName } : {}),
       });
     } else if (obj.type === 'tool_result') {
       const toolUseId = readString(obj.tool_use_id) ?? readString(obj.toolUseId) ?? undefined;
@@ -452,13 +470,15 @@ function flattenAssistantObject(
     const toolUseId = msgToolUseId ?? readString(obj.toolUseId) ?? readString(obj.id) ?? undefined;
     const toolName = readString(obj.toolName) ?? readString(obj.name) ?? 'Tool';
     const acpKind = readString(obj.acpKind) ?? undefined;
+    const mcpToolName = readString(obj.mcpToolName) ?? undefined;
     return [
       {
         kind: 'tool_use',
         key,
-        step: describeToolCall({ id: key, toolName, input: obj.input ?? null, acpKind, toolUseId }),
+        step: describeToolCall({ id: key, toolName, input: obj.input ?? null, acpKind, toolUseId, mcpToolName }),
         rawToolName: toolName,
         rawInput: obj.input ?? null,
+        ...(mcpToolName ? { mcpToolName } : {}),
       },
     ];
   }
@@ -516,7 +536,7 @@ function flattenMessageUncached(
 
   switch (role) {
     case 'user':
-      return flattenUserMessage(key, parsed, msg);
+      return flattenUserMessage(key, normalizeUserDisplayContent(msg.clientId, msg.content, parsed), msg);
     case 'thinking':
       return flattenThinkingMessage(key, parsed, msg.clientId);
     case 'tool_use':

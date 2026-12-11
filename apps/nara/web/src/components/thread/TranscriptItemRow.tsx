@@ -1,8 +1,8 @@
-import { memo, useMemo } from 'react';
-import { CircleSlash, Clock } from 'lucide-react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ArrowUpRight, ChevronRight, CircleSlash, Clock } from 'lucide-react';
 import { sameMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
-import { isCompanionModelRequiredError } from '../../companionModelRequired';
+import { localizeCodedError } from '../../codedError';
 import { resolveFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
 import type { HistoryWorkReference } from '../../historyView';
 import { useI18n } from '../../i18n';
@@ -169,7 +169,7 @@ function areTranscriptItemRowPropsEqual(
       a.usage?.rawDetails === b.usage?.rawDetails
     );
   }
-  if (a.kind === 'error' && b.kind === 'error') return a.text === b.text;
+  if (a.kind === 'error' && b.kind === 'error') return a.text === b.text && a.reason === b.reason;
   if (a.kind === 'mcp_app' && b.kind === 'mcp_app') {
     return a.clientId === b.clientId && JSON.stringify(a.app) === JSON.stringify(b.app);
   }
@@ -232,6 +232,7 @@ function areTranscriptItemRowPropsEqual(
       return false;
     }
     if (
+      Boolean(a.automationOrigin) !== Boolean(b.automationOrigin) ||
       a.automationOrigin?.scheduleId !== b.automationOrigin?.scheduleId ||
       a.automationOrigin?.scheduleName !== b.automationOrigin?.scheduleName
     ) {
@@ -304,6 +305,116 @@ function areTranscriptItemRowPropsEqual(
   return false;
 }
 
+function ScheduledAutomationRow({
+  itemKey,
+  clientId,
+  label,
+  title,
+  text,
+  fallbackNotice,
+  attachments,
+  actionBar,
+  openLabel,
+  onOpenAutomation,
+}: {
+  itemKey: string;
+  clientId?: string;
+  label: string;
+  title: string;
+  text: string;
+  fallbackNotice: ReactNode;
+  attachments: ReactNode;
+  actionBar: ReactNode;
+  openLabel: string;
+  onOpenAutomation?: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const bodyId = useId();
+  const railRef = useRef<HTMLDivElement>(null);
+  const hasText = Boolean(text.trim());
+  const canExpand = hasText || Boolean(actionBar);
+  const hasExtras = Boolean(fallbackNotice || attachments);
+
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    if (expanded) {
+      rail.removeAttribute('hidden');
+    } else {
+      rail.setAttribute('hidden', 'until-found');
+    }
+  }, [expanded, hasText]);
+
+  useEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const onBeforeMatch = () => setExpanded(true);
+    rail.addEventListener('beforematch', onBeforeMatch);
+    return () => rail.removeEventListener('beforematch', onBeforeMatch);
+  }, [hasText]);
+
+  return (
+    <div
+      className="nara-msg-automation"
+      data-transcript-key={itemKey}
+      data-message-client-id={clientId}
+      data-message-origin="scheduler"
+    >
+      <div className="nara-msg-automation-head">
+        {canExpand ? (
+          <button
+            type="button"
+            className="nara-msg-automation-toggle"
+            aria-expanded={expanded}
+            aria-controls={hasText ? bodyId : undefined}
+            title={title}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <Clock size={12} strokeWidth={1.85} className="nara-msg-automation-icon" aria-hidden="true" />
+            <span className="nara-msg-automation-label">{label}</span>
+            <ChevronRight
+              size={12}
+              strokeWidth={1.9}
+              className={`nara-msg-automation-chevron ${expanded ? 'is-open' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+        ) : (
+          <span className="nara-msg-automation-toggle is-static" title={title}>
+            <Clock size={12} strokeWidth={1.85} className="nara-msg-automation-icon" aria-hidden="true" />
+            <span className="nara-msg-automation-label">{label}</span>
+          </span>
+        )}
+        {onOpenAutomation && (
+          <button
+            type="button"
+            className="nara-msg-automation-open"
+            title={openLabel}
+            aria-label={openLabel}
+            onClick={onOpenAutomation}
+          >
+            <ArrowUpRight size={13} strokeWidth={1.9} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      {hasText && (
+        <div ref={railRef} id={bodyId} className="nara-msg-automation-rail" hidden={!expanded}>
+          <div className="nara-msg-automation-body nara-msg-user-text">
+            <UserMessageMarkdown text={text} />
+          </div>
+        </div>
+      )}
+      {hasExtras && (
+        <div className="nara-msg-automation-extras">
+          {fallbackNotice}
+          {attachments}
+        </div>
+      )}
+      {expanded && actionBar}
+    </div>
+  );
+}
+
 export const TranscriptItemRow = memo(function TranscriptItemRow({
   item,
   executorId,
@@ -337,7 +448,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
   onLoadWorkDetails,
   workDetailsInvalidationRev,
 }: TranscriptItemRowProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const fileLinks = useMemo<ActivityFileLinks | undefined>(
     () =>
       onOpenFile && executorId
@@ -360,11 +471,6 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
   if (item.kind === 'user') {
     const hasAttachments = Boolean(item.images?.length || item.files?.length);
     const origin = item.automationOrigin;
-    const originLabel = origin
-      ? origin.scheduleName
-        ? t('automations.thread.originNamed', { name: origin.scheduleName })
-        : t('automations.thread.originLabel')
-      : null;
     const clientId = item.clientId;
     const attachments = hasAttachments ? (
       <UserMessageAttachments
@@ -387,7 +493,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
     ) : null;
     const actionBar = showActionBar ? (
       <MessageActionBar
-        align={sender ? 'left' : 'right'}
+        align={sender || origin ? 'left' : 'right'}
         copyText={item.text}
         copyLinkText={copyLinkText}
         createdAtMs={item.createdAtMs}
@@ -443,32 +549,39 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
         </AgentMessage>
       );
     }
+    if (origin) {
+      const scheduleId = origin.scheduleId?.trim() || undefined;
+      const scheduleName = origin.scheduleName?.trim() || undefined;
+      const originLabel = scheduleName
+        ? t('automations.thread.originNamed', { name: scheduleName })
+        : t('automations.thread.originLabel');
+      const originTitle = scheduleId ? `${originLabel} · ${scheduleId}` : originLabel;
+      return (
+        <ScheduledAutomationRow
+          key={item.key}
+          itemKey={item.key}
+          clientId={clientId}
+          label={originLabel}
+          title={originTitle}
+          text={item.text}
+          fallbackNotice={fallbackNotice}
+          attachments={attachments}
+          actionBar={actionBar}
+          openLabel={t('automations.action.openDetail')}
+          onOpenAutomation={
+            scheduleId && onOpenAutomationById
+              ? () => onOpenAutomationById(executorId, scheduleId)
+              : undefined
+          }
+        />
+      );
+    }
     return (
       <div
-        className={`nara-msg-user-row ${origin && originLabel ? 'has-origin' : ''}`}
+        className="nara-msg-user-row"
         data-transcript-key={item.key}
         data-message-client-id={clientId}
       >
-        {origin && originLabel && (
-          <div className="nara-msg-origin-row">
-            {origin.scheduleId && onOpenAutomationById ? (
-              <button
-                type="button"
-                className="nara-msg-origin-chip is-interactive"
-                onClick={() => onOpenAutomationById(executorId, origin.scheduleId!)}
-                title={t('automations.action.openDetail')}
-              >
-                <Clock size={11} strokeWidth={1.9} />
-                <span>{originLabel}</span>
-              </button>
-            ) : (
-              <span className="nara-msg-origin-chip">
-                <Clock size={11} strokeWidth={1.9} />
-                <span>{originLabel}</span>
-              </span>
-            )}
-          </div>
-        )}
         {fallbackNotice}
         <div className={`nara-msg-user-bubble ${hasAttachments ? 'has-attachments' : ''}`}>
           {attachments}
@@ -531,7 +644,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
   if (item.kind === 'error') {
     return (
       <div className="nara-msg-error" data-transcript-key={item.key}>
-        {isCompanionModelRequiredError(item.text) ? t('thread.companionModelRequired') : item.text}
+        {localizeCodedError(item.text, t, { locale, reason: item.reason })}
       </div>
     );
   }

@@ -488,8 +488,14 @@ describe('buildUsageVerdict', () => {
 describe('buildUsageRows', () => {
   const claude = (left: number, extra: Partial<UsageAccount> = {}) => account('Claude', [win('week', left)], extra);
 
-  it('keeps six readings flat and folds a provider at seven', () => {
-    const six = [claude(90), claude(80), claude(70), claude(60), account('Codex', [win('week', 50)])];
+  it('keeps six readings flat and folds providers with two or more accounts at seven', () => {
+    const six = [
+      claude(90),
+      claude(80),
+      claude(70),
+      account('Codex', [win('week', 50)]),
+      account('Grok', [win('week', 30)], { family: 'grok' }),
+    ];
     expect(buildUsageRows(six, balance(0.5), NOW).map((row) => row.kind)).toEqual([
       'account',
       'account',
@@ -500,11 +506,72 @@ describe('buildUsageRows', () => {
     ]);
     const seven = [...six, account('Codex', [win('week', 40)])];
     const rows = buildUsageRows(seven, balance(0.5), NOW);
-    // Two Codex accounts are too few to fold.
-    expect(rows.map((row) => row.kind)).toEqual(['pool', 'account', 'account', 'balance']);
-    const pool = rows[0]!.kind === 'pool' ? rows[0]!.pool : null;
-    expect(pool).toMatchObject({ brand: 'Claude', average: 75, level: 'normal', summary: null });
-    expect(pool!.members.map((line) => line.remaining)).toEqual([90, 80, 70, 60]);
+    expect(rows.map((row) => row.kind)).toEqual(['pool', 'pool', 'account', 'balance']);
+    const claudePool = rows[0]!.kind === 'pool' ? rows[0]!.pool : null;
+    expect(claudePool).toMatchObject({ brand: 'Claude', average: 80, level: 'normal', summary: null });
+    expect(claudePool!.members.map((line) => line.remaining)).toEqual([90, 80, 70]);
+    const codexPool = rows[1]!.kind === 'pool' ? rows[1]!.pool : null;
+    expect(codexPool).toMatchObject({ brand: 'Codex', average: 45, level: 'normal', summary: null });
+    expect(codexPool!.members.map((line) => line.remaining)).toEqual([50, 40]);
+    expect(rows[2]!.kind === 'account' && rows[2]!.line.account.brand).toBe('Grok');
+  });
+
+  it('folds two Antigravity accounts together once the list exceeds six', () => {
+    const gemini = (left: number) =>
+      account('Gemini', [win('week', left)], {
+        family: 'plugin',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        harnessBrand: 'antigravity',
+      });
+    const rows = buildUsageRows(
+      [
+        claude(20),
+        claude(0),
+        claude(0),
+        account('Codex', [win('week', 60)]),
+        account('Codex', [win('week', 40)]),
+        account('Grok', [win('week', 98)], { family: 'grok' }),
+        gemini(63),
+        gemini(13),
+      ],
+      null,
+      NOW,
+    );
+    expect(rows.map((row) => row.kind)).toEqual(['pool', 'pool', 'account', 'pool']);
+    const pool = rows[3]!.kind === 'pool' ? rows[3]!.pool : null;
+    expect(pool).toMatchObject({ brand: 'Gemini', harnessBrand: 'antigravity', summary: null });
+    expect(pool!.members.map((line) => line.remaining)).toEqual([63, 13]);
+    expect(pool!.low.map((line) => line.remaining)).toEqual([13]);
+
+    const bothLowRows = buildUsageRows(
+      [
+        claude(80),
+        claude(70),
+        claude(60),
+        account('Codex', [win('week', 60)]),
+        account('Codex', [win('week', 40)]),
+        account('Gemini', [win('week', 20, 30)], {
+          family: 'plugin',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          harnessBrand: 'antigravity',
+        }),
+        account('Gemini', [win('week', 13, 12)], {
+          family: 'plugin',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          harnessBrand: 'antigravity',
+        }),
+      ],
+      null,
+      NOW,
+    );
+    const bothLowPool = bothLowRows[2]!.kind === 'pool' ? bothLowRows[2]!.pool : null;
+    expect(bothLowPool?.summary).toEqual({
+      n: 2,
+      all: true,
+      used: false,
+      level: 'warn',
+      firstResetMs: NOW + 12 * HOUR,
+    });
   });
 
   it('keeps the Antigravity identity on a folded Google Gemini pool', () => {

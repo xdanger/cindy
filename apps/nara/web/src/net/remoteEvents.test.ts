@@ -111,8 +111,37 @@ describe('remoteEvents', () => {
       attention: true,
       compactDetail: 'Approve',
       completionToken: 'tok',
+      lastActivityAtMs: undefined,
       orcaWorkerActivityHost: true,
     });
+
+    expect(
+      decodeRemotePush('dev-1', 'local-db:sessions:activity', {
+        sessionId: 's-1',
+        phase: 'error',
+        attention: true,
+        lastActivityAtMs: 1_700_000_000_000,
+      }),
+    ).toMatchObject({
+      kind: 'session-activity',
+      classified: 'error',
+      attention: true,
+      lastActivityAtMs: 1_700_000_000_000,
+    });
+
+    for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '123', null]) {
+      expect(
+        decodeRemotePush('dev-1', 'local-db:sessions:activity', {
+          sessionId: 's-1',
+          phase: 'error',
+          attention: true,
+          lastActivityAtMs: invalid,
+        }),
+      ).toMatchObject({
+        kind: 'session-activity',
+        lastActivityAtMs: undefined,
+      });
+    }
 
     const sync = decodeRemotePush('dev-1', SESSION_SYNC_CHANNEL, {
       session: { id: 's-3' },

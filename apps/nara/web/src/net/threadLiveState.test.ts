@@ -576,6 +576,48 @@ describe('ThreadLiveStateStore live generation', () => {
     expect(repaired?.generation).toBeUndefined();
     expect(repaired?.inTurn).toBe(true);
   });
+
+  it('only advances turnVersion from applyMessagesResponse when the host reports an active turn', () => {
+    const threadId = 'device-1::session-1';
+    const busyProjection = {
+      pendingQueue: [{ clientId: 'b', text: 'b' }],
+      queuePaused: false,
+      turnInProgress: true,
+      error: null,
+      errorRetryText: null,
+    };
+
+    const idleRead = new ThreadLiveStateStore();
+    idleRead.applyRemotePush({ kind: 'running-status-changed', threadId, running: true });
+    const baseIdle = idleRead.getTurnVersion(threadId);
+    idleRead.applyMessagesResponse(threadId, { messages: [], inTurn: false, pendingInteractions: [] } as never);
+    expect(idleRead.getTurnVersion(threadId)).toBe(baseIdle);
+    const preservedBusy = idleRead.applyInputProjection(threadId, busyProjection, { preserveTurnState: false });
+    expect(preservedBusy?.inputProjection?.turnInProgress).toBe(true);
+
+    const explicitlySettled = new ThreadLiveStateStore();
+    explicitlySettled.applyRemotePush({ kind: 'running-status-changed', threadId, running: true });
+    explicitlySettled.applyRemotePush({ kind: 'running-status-changed', threadId, running: false });
+    const clearedWithStaleSteer = explicitlySettled.applyInputProjection(
+      threadId,
+      { ...busyProjection, steeringQueueClientIds: ['s-1'] },
+      { preserveTurnState: true },
+    );
+    expect(clearedWithStaleSteer?.inputProjection?.turnInProgress).toBe(false);
+
+    const restarted = new ThreadLiveStateStore();
+    restarted.applyRemotePush({ kind: 'running-status-changed', threadId, running: false });
+    const baseRestarted = restarted.getTurnVersion(threadId);
+    restarted.applyMessagesResponse(threadId, { messages: [], inTurn: true, pendingInteractions: [] } as never);
+    expect(restarted.getTurnVersion(threadId)).toBeGreaterThan(baseRestarted);
+    const keptActive = restarted.applyInputProjection(
+      threadId,
+      { ...busyProjection, turnInProgress: false },
+      { preserveTurnState: true },
+    );
+    expect(keptActive?.inputProjection?.turnInProgress).toBe(true);
+    expect(keptActive?.inTurn).toBe(true);
+  });
 });
 
 describe('ThreadLiveStateStore host turn identity', () => {

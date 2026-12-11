@@ -5,7 +5,7 @@ import {
   type RemoteModelFavorite,
 } from '@cindy/device-link';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
-import { resolveStoredModelEntry, type UnifiedModelEntry } from '@cindy/model-providers';
+import { resolveStoredModelEntry, type ProviderView, type UnifiedModelEntry } from '@cindy/model-providers';
 import {
   isGeminiModel,
   isPluginEngineProviderId,
@@ -29,6 +29,7 @@ type RawFavorite = NaraModelFavorite | RemoteModelFavorite;
 interface FavoriteLookupScope {
   unifiedEntries: readonly UnifiedModelEntry[];
   providerNameById: ReadonlyMap<string, string>;
+  providerSourceById: ReadonlyMap<string, ProviderView['source']>;
   pluginEngines: readonly NaraPluginEngine[];
   agentFastModeCaps?: RunnerMetaResponse['agentFastModeCaps'];
   remoteDevice?: { deviceId: string; deviceName: string };
@@ -66,6 +67,7 @@ function resolveBuiltinFavorite(
   const harnesses = buildBuiltinHarnesses(
     entry,
     scope.remoteDevice ? undefined : scope.agentFastModeCaps,
+    scope.providerSourceById.get(entry.providerId),
   );
   if (harnesses.length === 0) return null;
   const favAgent = favoriteAgentToBuiltin(fav.agent);
@@ -132,6 +134,7 @@ function remoteLookupScope(remote: CompiledRemoteCatalog): FavoriteLookupScope {
   return {
     unifiedEntries: remote.unifiedEntries,
     providerNameById: remote.providerNameById,
+    providerSourceById: remote.providerSourceById,
     pluginEngines: remote.pluginEngines,
     remoteDevice: { deviceId: remote.deviceId, deviceName: remote.deviceName },
   };
@@ -152,6 +155,7 @@ export function resolveFavoriteItems(opts: {
   const localScope: FavoriteLookupScope = {
     unifiedEntries: opts.local.unifiedEntries,
     providerNameById: opts.local.providerNameById,
+    providerSourceById: opts.local.providerSourceById,
     pluginEngines: opts.local.listedPluginEngines,
     agentFastModeCaps: opts.agentFastModeCaps,
   };

@@ -93,6 +93,7 @@ export interface UsageAccount {
   /** xAI prepaid balance in USD. */
   prepaidUsd: number | null;
   updatedAtMs: number | null;
+  usageRefreshTimedOut?: boolean;
   /** Tasks drawing on this account right now, summed over the computers it is signed in on. */
   running: number;
   pooled: boolean;
@@ -793,6 +794,8 @@ export function pluginPoolUsage(
     const status = account.status as UsageAccountStatus;
     const signedIn = status === 'ready' || status === 'limited';
     const usage = signedIn && isRecord(account.usage) ? account.usage.plugin : null;
+    const usageRefreshTimedOut =
+      status !== 'signed-out' && !account.authIssue && account.usageRefreshTimedOut === true;
     const identity = text(account.identity);
     const verified = text(account.accountKey);
     const scope = pluginKeyScope(engine);
@@ -800,6 +803,7 @@ export function pluginPoolUsage(
     const capacityPlan = capacityPlanLabel(engine.providerId, account);
     return {
       ...pluginCore(engine, usage, nowMs),
+      ...(usageRefreshTimedOut ? { usageRefreshTimedOut: true } : {}),
       accountId: account.id as string,
       label: text(account.label),
       identity,
@@ -942,7 +946,10 @@ export function mergeUsageAccounts(accounts: readonly UsageAccount[]): UsageAcco
     (a, b) =>
       Number(hasReading(b)) - Number(hasReading(a)) ||
       Number(b.lastSeenAtMs == null) - Number(a.lastSeenAtMs == null) ||
-      (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0),
+      (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0) ||
+      (hasReading(a)
+        ? Number(!b.usageRefreshTimedOut) - Number(!a.usageRefreshTimedOut)
+        : Number(Boolean(b.usageRefreshTimedOut)) - Number(Boolean(a.usageRefreshTimedOut))),
   );
   const kept: UsageAccount[] = [];
   for (const account of ordered) {
@@ -1123,6 +1130,8 @@ export interface UsageHistoryDay {
   /** The part of the value that was actually billed (API keys, credits). */
   paid: number;
   tokens: number;
+  hasAcpQuote?: true;
+  hasAcpTokens?: true;
   /** Some plugin-engine usage that day has no known price, so the value is a lower bound. */
   unpriced?: true;
 }
@@ -1177,17 +1186,24 @@ export function parseUsageOverview(raw: unknown): UsageOverview | null {
     if (typeof day !== 'string' || !ISO_DAY_RE.test(day) || !isRecord(row)) continue;
     const money = Array.isArray(row.money) ? row.money : [];
     const tokens = Array.isArray(row.tokens) ? row.tokens : [];
+    const rawAcpEstimate = finite(row.acpEstimate);
+    const hasAcpQuote = rawAcpEstimate !== null && rawAcpEstimate >= 0;
+    const acpTokens = nonNegative(tokens[4]);
+    const unpriced =
+      typeof row.acpMissingPrice === 'boolean' ? row.acpMissingPrice : !hasAcpQuote && acpTokens > 0;
     days.push({
       day,
       value: {
         'claude-code': nonNegative(money[0]),
         codex: nonNegative(money[1]),
         pi: nonNegative(money[2]),
-        acp: nonNegative(row.acpEstimate),
+        acp: hasAcpQuote ? rawAcpEstimate || 0 : 0,
       },
       paid: nonNegative(row.paid),
       tokens: tokens.reduce((sum: number, value) => sum + nonNegative(value), 0),
-      ...(row.acpMissingPrice === true ? { unpriced: true as const } : {}),
+      ...(hasAcpQuote ? { hasAcpQuote: true as const } : {}),
+      ...(acpTokens > 0 ? { hasAcpTokens: true as const } : {}),
+      ...(unpriced ? { unpriced: true as const } : {}),
     });
     const rowModels = Array.isArray(row.models) ? row.models : [];
     const rowModelTokens = Array.isArray(row.modelTokens) ? row.modelTokens : [];

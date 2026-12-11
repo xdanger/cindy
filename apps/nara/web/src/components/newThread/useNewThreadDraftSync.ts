@@ -485,8 +485,10 @@ export function useNewThreadDraftSync({
     newThreadDraftStore.updateDraft(
       accountScope,
       {
-        prompt: refs.prompt,
-        ...readGlobalDraftTargetFields(refs),
+        ...(newThreadDraftStore.isImeComposing(accountScope) ? {} : { prompt: refs.prompt }),
+        ...(newThreadDraftStore.hasDeferredImeRemote(accountScope)
+          ? {}
+          : readGlobalDraftTargetFields(refs)),
         attachments: nextDraftAtts,
       },
       { immediatePersist: true, immediateCloudPush: true },
