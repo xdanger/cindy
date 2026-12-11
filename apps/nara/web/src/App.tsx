@@ -1299,6 +1299,7 @@ export function App() {
   const internalLinkCatalog = useMemo(
     () =>
       createInternalLinkCatalog({
+        statusMode,
         lookupLiveThread: actions.lookupKnownThread,
         threadById,
         getCachedThreads: (status) => api.getCachedThreads(status)?.threads ?? [],
@@ -1311,6 +1312,7 @@ export function App() {
         threadTabsByThread: routing.threadTabsByThread,
       }),
     [
+      statusMode,
       actions.lookupKnownThread,
       threadById,
       threads,

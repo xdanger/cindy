@@ -182,6 +182,7 @@ describe('InlineNaraLink / InternalLinkChip', () => {
     ];
     const projectId = makeProjectId('dev-1', '/Users/dev/cindy', 'darwin')!;
     const catalog = createInternalLinkCatalog({
+      statusMode: 'active',
       lookupLiveThread: (id) => threads.find((thread) => thread.id === id),
       threadById: new Map([[runningThread.id, runningThread]]),
       getCachedThreads: (status) => (status === 'archived' ? [archivedThread, buddyThread] : []),
@@ -228,6 +229,7 @@ describe('InlineNaraLink / InternalLinkChip', () => {
       anchors;
 
     expect(runLink!.classList.contains('nara-internal-link')).toBe(true);
+    expect(runLink!.classList.contains('is-custom-label')).toBe(false);
     expect(runLink!.getAttribute('href')).toBe(runUrl);
     expect(runLink!.querySelector('.nara-internal-link-label')?.textContent).toBe(
       'Fix cross-region session retry',
@@ -261,6 +263,7 @@ describe('InlineNaraLink / InternalLinkChip', () => {
     );
 
     expect(customLink!.classList.contains('nara-internal-link')).toBe(true);
+    expect(customLink!.classList.contains('is-custom-label')).toBe(true);
     expect(customLink!.querySelector('.nara-internal-link-label')?.textContent).toBe('that task');
     expect(customLink!.querySelector('.nara-internal-link-meta')).toBeNull();
     expect(customLink!.querySelector('.nara-internal-link-icon')?.getAttribute('data-status')).toBe('running');
@@ -329,8 +332,118 @@ describe('InlineNaraLink / InternalLinkChip', () => {
       'Fix cross-region session retry',
     ]);
     expect(chips[5]!.querySelector('.nara-buddy-avatar')).not.toBeNull();
-    expect(chips[8]!.querySelector('.nara-internal-link-icon')?.classList.contains('is-running')).toBe(true);
+    const automationIcon = chips[8]!.querySelector('.nara-internal-link-icon');
+    expect(automationIcon?.classList.contains('is-running')).toBe(true);
+    expect(automationIcon?.classList.contains('is-automation-running')).toBe(true);
+    expect(automationIcon?.getAttribute('role')).toBe('img');
+    expect(automationIcon?.getAttribute('aria-label')).toBe('Running');
     expect(chips[10]!.querySelector('.nara-project-icon')).not.toBeNull();
+  });
+
+  it('scopes workers to the owning lead (including remote workers), uses statusMode and thread projectIcon in lazy lookup, and formats untitled automations', () => {
+    const lead = makeThread({
+      id: 'dev-lead::lead-1',
+      executorId: 'dev-lead',
+      sessionId: 'lead-1',
+      title: 'Release train',
+    });
+    const remoteWorker = makeThread({
+      id: 'dev-remote::worker-r1',
+      executorId: 'dev-remote',
+      sessionId: 'worker-r1',
+      title: 'Linux builder',
+      orcaRole: 'worker',
+      orcaRemoteLead: { leadDeviceId: 'dev-lead', leadSessionId: 'lead-1' },
+    } as Partial<UnifiedThread> & Pick<UnifiedThread, 'id' | 'executorId' | 'sessionId' | 'title'>);
+    const unrelatedLocal = makeThread({
+      id: 'dev-lead::other-sess-1234',
+      executorId: 'dev-lead',
+      sessionId: 'other-sess-1234',
+      title: 'Unrelated private thread',
+    });
+    const activeBuddyInArchivedList = makeThread({
+      id: 'dev-lead::buddy-home',
+      executorId: 'dev-lead',
+      sessionId: 'buddy-home',
+      title: 'Cindy',
+      status: 'active',
+      isBuddyThread: true,
+    });
+    const cachedActiveProjectThread = makeThread({
+      id: 'dev-lead::proj-sess',
+      executorId: 'dev-lead',
+      sessionId: 'proj-sess',
+      title: 'Shader work',
+      status: 'active',
+      workingDir: '/Users/dev/engine',
+      projectDir: '/Users/dev/engine',
+      projectName: 'engine',
+      projectIcon: '🚀',
+    });
+    const untitledSchedule: UnifiedSchedule = {
+      id: 'dev-lead::sched-blank',
+      scheduleId: 'sched-blank',
+      executorId: 'dev-lead',
+      executorName: 'Mac Studio',
+      executorOnline: true,
+      name: '',
+      prompt: 'ping',
+      status: 'active',
+      source: 'user',
+      projectConfigId: null,
+      cronExpr: '0 * * * *',
+      timezone: 'UTC',
+      recurring: true,
+      manual: false,
+      intervalMs: null,
+      targetSessionId: null,
+      targetThreadId: null,
+      persistentSession: false,
+      running: false,
+    } as UnifiedSchedule;
+    const projectId = makeProjectId('dev-lead', '/Users/dev/engine', 'darwin')!;
+    const projectSlug = projectId.split('::')[1]!;
+    const catalog = createInternalLinkCatalog({
+      statusMode: 'archived',
+      lookupLiveThread: () => undefined,
+      threadById: new Map(),
+      getCachedThreads: (status) =>
+        status === 'active'
+          ? [lead, remoteWorker, unrelatedLocal, cachedActiveProjectThread]
+          : [activeBuddyInArchivedList],
+      threads: [activeBuddyInArchivedList],
+      buddies: [],
+      schedules: [untitledSchedule],
+      projects: [],
+      projectCatalogs: new Map(),
+      runners: [
+        {
+          deviceId: 'dev-lead',
+          name: 'Mac Studio',
+          online: true,
+          remoteControlEnabled: true,
+          platform: 'darwin',
+        } as RunnerDevice,
+      ],
+      threadTabsByThread: {},
+    });
+
+    const urls = [
+      '/threads/dev-lead/lead-1?worker=worker-r1',
+      '/threads/dev-lead/lead-1?worker=other-sess-1234',
+      `/projects/dev-lead/${projectSlug}`,
+      '/automations/dev-lead/sched-blank',
+    ];
+    renderNode(<MarkdownProse text={urls.map((u) => `[${u}](${u})`).join(' ')} />, { catalog });
+
+    const chips = Array.from(host.querySelectorAll<HTMLAnchorElement>('a.nara-internal-link'));
+    expect(chips[0]!.querySelector('.nara-internal-link-meta')?.textContent).toBe('Linux builder');
+    expect(chips[1]!.querySelector('.nara-internal-link-meta')?.textContent).toBe('other-se');
+    expect(chips[2]!.querySelector('.nara-internal-link-label')?.textContent).toBe('engine');
+    expect(chips[2]!.querySelector('.nara-project-icon')?.textContent).toBe('🚀');
+    expect(chips[3]!.querySelector('.nara-internal-link-label')?.textContent).toBe('Untitled automation');
+    expect(chips[3]!.querySelector('.nara-internal-link-label')?.classList.contains('is-fallback')).toBe(false);
+    expect(chips[3]!.querySelector('.nara-internal-link-icon')?.getAttribute('role')).toBeNull();
   });
 
   it('keeps linked images as plain anchors and preserves SPA navigation plus clean selection markdown', () => {

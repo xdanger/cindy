@@ -16,9 +16,15 @@ import {
   MessageSquare,
   Settings,
 } from 'lucide-react';
-import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
+import {
+  formatAutomationDisplayName,
+  formatThreadDisplayTitle,
+  useI18n,
+  type MessageKey,
+} from '../i18n';
 import { ArchivedThreadLookupContext, KnownThreadLookupContext } from '../messageLinks';
 import { BUILTIN_CINDY_BUDDY_ID } from '../net/buddies';
+import { resolveOrcaLeadThreadKeyForWorker } from '../orca';
 import { buildProjects, type ProjectSummary } from '../projects';
 import {
   isHashOnlyHref,
@@ -29,7 +35,7 @@ import {
   type StatusTab,
 } from '../router';
 import { linkedTaskStatus, type LinkedTaskStatus } from '../startedTasks';
-import { makeThreadKey, parseThreadKey } from '../threadKey';
+import { parseThreadKey } from '../threadKey';
 import {
   parseFeatureTabFromId,
   type ThreadFeatureTab,
@@ -62,6 +68,7 @@ export interface ResolvedInternalProject {
 
 export interface InternalLinkCatalog {
   lookupThread: (threadId: string) => ResolvedInternalThread | undefined;
+  lookupWorkerThread: (leadThreadId: string, workerSessionId: string) => UnifiedThread | undefined;
   lookupBuddy: (buddyId: string) => BuddyProfile | undefined;
   lookupSchedule: (scheduleId: string) => UnifiedSchedule | undefined;
   lookupProject: (projectId: string) => ResolvedInternalProject | undefined;
@@ -70,6 +77,7 @@ export interface InternalLinkCatalog {
 }
 
 export interface InternalLinkCatalogSource {
+  statusMode: 'active' | 'archived';
   lookupLiveThread: (threadId: string) => UnifiedThread | undefined;
   threadById: ReadonlyMap<string, UnifiedThread>;
   getCachedThreads: (status: 'active' | 'archived') => readonly UnifiedThread[];
@@ -100,9 +108,10 @@ export function InternalLinkCatalogProvider({
 
 export function createInternalLinkCatalog(source: InternalLinkCatalogSource): InternalLinkCatalog {
   let cachedThreadsById: Map<string, UnifiedThread> | null = null;
+  let workersByLeadId: Map<string, Map<string, UnifiedThread>> | null = null;
   let scheduleById: Map<string, UnifiedSchedule> | null = null;
   let projectById: Map<string, ResolvedInternalProject> | null = null;
-  let builtProjectsByDevice: Map<string, Map<string, ProjectSummary>> | null = null;
+  let builtProjectsByDevice: Map<string, Map<string, ResolvedInternalProject>> | null = null;
   let runnerNameById: Map<string, string> | null = null;
 
   const ensureCachedThreads = () => {
@@ -119,12 +128,50 @@ export function createInternalLinkCatalog(source: InternalLinkCatalogSource): In
     return cachedThreadsById;
   };
 
+  const ensureWorkersByLead = () => {
+    if (!workersByLeadId) {
+      workersByLeadId = new Map();
+      const record = (leadThreadId: string, worker: UnifiedThread) => {
+        let bucket = workersByLeadId!.get(leadThreadId);
+        if (!bucket) {
+          bucket = new Map();
+          workersByLeadId!.set(leadThreadId, bucket);
+        }
+        if (!bucket.has(worker.sessionId)) {
+          bucket.set(worker.sessionId, worker);
+        }
+      };
+      const pools: Iterable<UnifiedThread>[] = [
+        source.threads,
+        source.threadById.values(),
+        ensureCachedThreads().values(),
+      ];
+      for (const pool of pools) {
+        for (const thread of pool) {
+          if (thread.orcaWorkers) {
+            for (const worker of thread.orcaWorkers) {
+              record(thread.id, worker);
+            }
+          }
+          const leadKey = resolveOrcaLeadThreadKeyForWorker(thread);
+          if (leadKey) {
+            record(leadKey, thread);
+          }
+        }
+      }
+    }
+    return workersByLeadId;
+  };
+
   return {
     lookupThread(threadId) {
       const liveThread = source.lookupLiveThread(threadId);
       if (liveThread) return { thread: liveThread, live: true };
       const known = source.threadById.get(threadId) ?? ensureCachedThreads().get(threadId);
       return known ? { thread: known, live: false } : undefined;
+    },
+    lookupWorkerThread(leadThreadId, workerSessionId) {
+      return ensureWorkersByLead().get(leadThreadId)?.get(workerSessionId);
     },
     lookupBuddy(buddyId) {
       return resolveBuddyFromRoute(buddyId, source.buddies) ?? undefined;
@@ -143,9 +190,8 @@ export function createInternalLinkCatalog(source: InternalLinkCatalogSource): In
       let deviceProjects = builtProjectsByDevice.get(parsed.executorId);
       if (!deviceProjects) {
         const runner = source.runners.find((entry) => entry.deviceId === parsed.executorId);
-        const activeThreads = source.threads.some((thread) => thread.status === 'active')
-          ? source.threads
-          : source.getCachedThreads('active');
+        const activeThreads =
+          source.statusMode === 'active' ? source.threads : source.getCachedThreads('active');
         const deviceThreads = activeThreads.filter((thread) => thread.executorId === parsed.executorId);
         const built = buildProjects({
           runners: runner ? [runner] : [],
@@ -153,7 +199,17 @@ export function createInternalLinkCatalog(source: InternalLinkCatalogSource): In
           catalogs: source.projectCatalogs,
           now: 0,
         });
-        deviceProjects = new Map(built.map((project) => [project.id, project]));
+        deviceProjects = new Map(
+          built.map((project) => [
+            project.id,
+            {
+              name: project.name,
+              icon: project.icon ?? project.threads.find((entry) => entry.projectIcon)?.projectIcon ?? null,
+              deviceId: project.deviceId,
+              dir: project.dir,
+            },
+          ]),
+        );
         builtProjectsByDevice.set(parsed.executorId, deviceProjects);
       }
       return deviceProjects.get(projectId);
@@ -287,16 +343,14 @@ function renderCrystalIcon(
 function formatThreadMeta(
   route: { threadId: string; tabId?: string; line?: number; workerId?: string },
   thread: UnifiedThread | undefined,
-  resolveThread: (threadId: string) => ResolvedInternalThread | undefined,
   catalog: InternalLinkCatalog | null,
   t: (key: MessageKey) => string,
 ): string | null {
   const parts: string[] = [];
-  const parsed = parseThreadKey(route.threadId);
   if (route.workerId) {
     const worker =
       thread?.orcaWorkers?.find((entry) => entry.sessionId === route.workerId) ??
-      (parsed ? resolveThread(makeThreadKey(parsed.executorId, route.workerId))?.thread : undefined);
+      catalog?.lookupWorkerThread(route.threadId, route.workerId);
     parts.push(worker?.title.trim() || shortEntityId(route.workerId));
   }
   if (route.tabId) {
@@ -367,7 +421,6 @@ function describeInternalLink(
       const meta = formatThreadMeta(
         { threadId: route.threadId, tabId: route.tabId, line: route.line, workerId: route.workerId },
         entry?.thread,
-        resolveThread,
         catalog,
         t,
       );
@@ -398,7 +451,6 @@ function describeInternalLink(
         const meta = formatThreadMeta(
           { threadId: route.threadId, tabId: route.tabId, line: route.line, workerId: route.workerId },
           entry?.thread,
-          resolveThread,
           catalog,
           t,
         );
@@ -448,13 +500,26 @@ function describeInternalLink(
       }
       const parsed = parseThreadKey(route.scheduleId);
       const schedule = catalog?.lookupSchedule(route.scheduleId);
-      const name = schedule?.name.trim() ?? '';
-      const label = name || shortEntityId(parsed?.sessionId ?? route.scheduleId);
-      const fallback = !name;
+      const label = schedule
+        ? formatAutomationDisplayName(schedule.name, t)
+        : shortEntityId(parsed?.sessionId ?? route.scheduleId);
+      const fallback = !schedule;
+      const runningLabel = schedule?.running ? t('thread.runningLabel') : undefined;
       return {
-        icon: renderGlyph(
-          <Clock size={13} strokeWidth={1.85} />,
-          schedule?.running ? 'is-running' : undefined,
+        icon: (
+          <span
+            className={
+              runningLabel
+                ? 'nara-internal-link-icon is-running is-automation-running'
+                : 'nara-internal-link-icon'
+            }
+            data-status={runningLabel ? 'running' : undefined}
+            role={runningLabel ? 'img' : undefined}
+            aria-label={runningLabel}
+            aria-hidden={runningLabel ? undefined : true}
+          >
+            <Clock size={13} strokeWidth={1.85} />
+          </span>
         ),
         label,
         meta: null,
@@ -573,7 +638,7 @@ function InternalLinkChip({
   return (
     <NaraLink
       href={href}
-      className="nara-internal-link"
+      className={useResolvedLabel ? 'nara-internal-link' : 'nara-internal-link is-custom-label'}
       data-route-kind={target.route.kind}
       title={presentation.tooltip}
     >

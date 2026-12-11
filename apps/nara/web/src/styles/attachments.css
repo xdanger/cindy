@@ -706,6 +706,10 @@ a.nara-internal-link:focus-visible {
   color: var(--nara-green);
 }
 
+.nara-internal-link-icon.is-automation-running {
+  animation: nara-settings-link-breathe 1.4s ease-in-out infinite;
+}
+
 .nara-internal-link-icon.is-needs-you {
   color: var(--nara-blue);
 }
@@ -743,8 +747,34 @@ a.nara-internal-link:focus-visible {
   font-weight: 400;
 }
 
+a.nara-internal-link.is-custom-label,
+.nara-prose a.nara-internal-link.is-custom-label {
+  max-width: 100%;
+  white-space: normal;
+  vertical-align: baseline;
+}
+
+.nara-internal-link.is-custom-label .nara-internal-link-label {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  a.nara-internal-link,
+  .nara-prose a.nara-internal-link,
+  .nara-internal-link-icon {
+    transition: none;
+  }
+
+  .nara-internal-link-icon.is-automation-running {
+    animation: none;
+  }
+}
+
 @media (forced-colors: active) {
-  .nara-internal-link-icon.is-crystal.is-running {
+  .nara-internal-link-icon.is-running {
     outline: 1px solid CanvasText;
     outline-offset: 1px;
     border-radius: 999px;
