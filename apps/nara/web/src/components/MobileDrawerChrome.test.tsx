@@ -115,7 +115,9 @@ describe('MobileDrawerDock', () => {
     const nav = container.querySelector('[role="navigation"]');
     expect(nav).not.toBeNull();
     const tabs = [...container.querySelectorAll<HTMLButtonElement>('.nara-mobile-dock-tab')];
-    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
+    expect(
+      tabs.map((tab) => tab.querySelector('.nara-mobile-dock-tab-label')?.textContent?.trim()),
+    ).toEqual([
       'Threads',
       'Buddies',
       'Automations',

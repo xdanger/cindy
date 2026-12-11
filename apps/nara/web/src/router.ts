@@ -12,9 +12,17 @@ import type { BuddyProfile } from './types';
 
 export type StatusTab = 'devices' | 'sync' | 'push' | 'logs';
 export type SettingsSection = 'general' | 'appearance' | 'mcp' | 'shortcuts';
+export type BuddySettingsSection = 'profile' | 'model' | 'memory' | 'permissions' | 'lifecycle';
 
 export const STATUS_TABS: readonly StatusTab[] = ['devices', 'sync', 'push', 'logs'];
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'appearance', 'mcp', 'shortcuts'];
+export const BUDDY_SETTINGS_SECTIONS: readonly BuddySettingsSection[] = [
+  'profile',
+  'model',
+  'memory',
+  'permissions',
+  'lifecycle',
+];
 
 export const NARA_HASH_ANCHOR_JUMP_EVENT = 'nara:hash-anchor-jump';
 
@@ -177,9 +185,25 @@ function isValidInternalNaraPathSegments(segments: readonly string[]): boolean {
   if (head === 'buddies' || head === 'buddy') {
     if (segments.length === 1) return true;
     if (segments[1] === 'cindy' || segments[1] === BUILTIN_CINDY_BUDDY_ID) {
-      return segments.length === 2 || (segments.length === 5 && segments[2] === 'threads');
+      if (segments.length === 2) return true;
+      if (segments.length === 5 && segments[2] === 'threads') return true;
+      if (segments[2] === 'settings') {
+        return (
+          segments.length === 3 ||
+          (segments.length === 4 && isBuddySettingsSection(segments[3]!.toLowerCase()))
+        );
+      }
+      return false;
     }
-    return segments.length === 3 || (segments.length === 6 && segments[3] === 'threads');
+    if (segments.length === 3) return true;
+    if (segments.length === 6 && segments[3] === 'threads') return true;
+    if (segments[3] === 'settings') {
+      return (
+        segments.length === 4 ||
+        (segments.length === 5 && isBuddySettingsSection(segments[4]!.toLowerCase()))
+      );
+    }
+    return false;
   }
   return false;
 }
@@ -307,7 +331,21 @@ export function resolveInternalNaraLink(
 
 export type NaraRoute =
   | { kind: 'root' }
-  | { kind: 'buddy'; buddyId: string; threadId?: string; tabId?: string; line?: number; workerId?: string }
+  | {
+      kind: 'buddy';
+      buddyId: string;
+      implicit?: boolean;
+      threadId?: string;
+      tabId?: string;
+      line?: number;
+      workerId?: string;
+    }
+  | {
+      kind: 'buddy-settings';
+      buddyId: string;
+      section: BuddySettingsSection;
+      deviceId?: string;
+    }
   | {
       kind: 'threads';
       statusMode: 'active' | 'archived';
@@ -317,7 +355,6 @@ export type NaraRoute =
       workerId?: string;
     }
   | { kind: 'automations'; scheduleId?: string }
-  /** `projectId` is `<executorId>::<project slug>`; see `projectSlug` in `projects.ts`. */
   | { kind: 'projects'; projectId?: string }
   | { kind: 'status'; tab: StatusTab }
   | { kind: 'settings'; section: SettingsSection }
@@ -327,10 +364,18 @@ export type WorkspaceRoute = Extract<
   NaraRoute,
   { kind: 'buddy' | 'threads' | 'automations' | 'projects' }
 >;
-export type OverlayRoute = Extract<NaraRoute, { kind: 'status' | 'settings' | 'usage' }>;
+export type OverlayRoute = Extract<
+  NaraRoute,
+  { kind: 'status' | 'settings' | 'usage' | 'buddy-settings' }
+>;
 
 export function isOverlayRoute(route: NaraRoute): route is OverlayRoute {
-  return route.kind === 'status' || route.kind === 'settings' || route.kind === 'usage';
+  return (
+    route.kind === 'status' ||
+    route.kind === 'settings' ||
+    route.kind === 'usage' ||
+    route.kind === 'buddy-settings'
+  );
 }
 
 export function isWorkspaceRoute(route: NaraRoute): route is WorkspaceRoute {
@@ -353,7 +398,11 @@ export function resolveBackgroundWorkspaceRoute(
   statusMode: 'active' | 'archived' = 'active',
 ): WorkspaceRoute {
   if (isWorkspaceRoute(route)) return route;
-  return lastWorkspace ?? resolveDefaultHomeRoute(statusMode);
+  if (lastWorkspace) return lastWorkspace;
+  if (route.kind === 'buddy-settings') {
+    return { kind: 'buddy', buddyId: route.buddyId };
+  }
+  return resolveDefaultHomeRoute(statusMode);
 }
 
 /**
@@ -411,6 +460,26 @@ function isSettingsSection(value: string): value is SettingsSection {
   return (SETTINGS_SECTIONS as readonly string[]).includes(value);
 }
 
+function isBuddySettingsSection(value: string): value is BuddySettingsSection {
+  return (BUDDY_SETTINGS_SECTIONS as readonly string[]).includes(value);
+}
+
+function parseDeviceQuery(params: URLSearchParams): string | undefined {
+  const raw = params.get('device')?.trim();
+  return raw || undefined;
+}
+
+function formatBuddyBasePath(buddyId: string): string {
+  if (buddyId === BUILTIN_CINDY_BUDDY_ID || buddyId === 'cindy') {
+    return '/buddies/cindy';
+  }
+  const parsed = parseThreadKey(buddyId);
+  if (parsed) {
+    return `/buddies/${encodeSeg(parsed.executorId)}/${encodeSeg(parsed.sessionId)}`;
+  }
+  return `/buddies/${encodeSeg(buddyId)}`;
+}
+
 /**
  * Parses a URL pathname (+ optional search string) into a typed `NaraRoute`.
  */
@@ -427,20 +496,26 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
 
   const head = segments[0]!.toLowerCase();
 
-  // /buddies/cindy
-  // /buddies/cindy/threads/:executorId/:sessionId
-  // /buddies/:buddyExecutorId/:botId
-  // /buddies/:buddyExecutorId/:botId/threads/:executorId/:sessionId
   if (head === 'buddies' || head === 'buddy') {
     const params = new URLSearchParams(search);
     const tabId = parseTabQuery(params);
     const line = parseFileLineQuery(params, tabId);
     const workerId = parseWorkerQuery(params);
+    const deviceId = parseDeviceQuery(params);
     const rest = segments.slice(1);
     if (rest.length === 0) {
-      return { kind: 'buddy', buddyId: BUILTIN_CINDY_BUDDY_ID };
+      return { kind: 'buddy', buddyId: BUILTIN_CINDY_BUDDY_ID, implicit: true };
     }
     if (rest[0] === 'cindy' || rest[0] === BUILTIN_CINDY_BUDDY_ID) {
+      if (rest[1] === 'settings') {
+        const rawSection = (rest[2] ?? '').toLowerCase();
+        return {
+          kind: 'buddy-settings',
+          buddyId: BUILTIN_CINDY_BUDDY_ID,
+          section: isBuddySettingsSection(rawSection) ? rawSection : 'profile',
+          ...(deviceId ? { deviceId } : {}),
+        };
+      }
       if (rest[1] === 'threads' && rest[2] && rest[3]) {
         return {
           kind: 'buddy',
@@ -455,6 +530,15 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     }
     if (rest.length >= 2) {
       const buddyId = `${rest[0]}::${rest[1]}`;
+      if (rest[2] === 'settings') {
+        const rawSection = (rest[3] ?? '').toLowerCase();
+        return {
+          kind: 'buddy-settings',
+          buddyId,
+          section: isBuddySettingsSection(rawSection) ? rawSection : 'profile',
+          ...(deviceId ? { deviceId } : {}),
+        };
+      }
       if (rest[2] === 'threads' && rest[3] && rest[4]) {
         return {
           kind: 'buddy',
@@ -565,15 +649,7 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
       pathname = '/';
       break;
     case 'buddy': {
-      let base = '/buddies/cindy';
-      if (route.buddyId !== BUILTIN_CINDY_BUDDY_ID && route.buddyId !== 'cindy') {
-        const parsed = parseThreadKey(route.buddyId);
-        if (parsed) {
-          base = `/buddies/${encodeSeg(parsed.executorId)}/${encodeSeg(parsed.sessionId)}`;
-        } else {
-          base = `/buddies/${encodeSeg(route.buddyId)}`;
-        }
-      }
+      const base = formatBuddyBasePath(route.buddyId);
       if (route.threadId) {
         const parsedThread = parseThreadKey(route.threadId);
         if (parsedThread) {
@@ -594,6 +670,14 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
         }
       } else {
         pathname = base;
+      }
+      break;
+    }
+    case 'buddy-settings': {
+      pathname = `${formatBuddyBasePath(route.buddyId)}/settings/${route.section}`;
+      const normalizedDevice = route.deviceId?.trim();
+      if (normalizedDevice) {
+        outParams.set('device', normalizedDevice);
       }
       break;
     }
@@ -672,6 +756,13 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
         (a.tabId ?? null) === (b.tabId ?? null) &&
         (a.line ?? null) === (b.line ?? null) &&
         (a.workerId ?? null) === (b.workerId ?? null)
+      );
+    case 'buddy-settings':
+      return (
+        b.kind === 'buddy-settings' &&
+        a.buddyId === b.buddyId &&
+        a.section === b.section &&
+        (a.deviceId ?? null) === (b.deviceId ?? null)
       );
     case 'threads':
       return (

@@ -9,7 +9,12 @@ import {
 } from 'react';
 import { api } from '../api';
 import { fileTabLine, withFileTabLine, withRememberedFileLine } from '../filePreview';
-import { LAST_BUDDY_STORAGE_KEY, pickPrimaryThreadForBuddy } from '../net/buddies';
+import {
+  BUILTIN_CINDY_BUDDY_ID,
+  LAST_BUDDY_STORAGE_KEY,
+  pickDefaultBuddy,
+  pickPrimaryThreadForBuddy,
+} from '../net/buddies';
 import {
   formatNaraUrl,
   isOverlayRoute,
@@ -89,7 +94,7 @@ export function useAppRouting({
 
   const isOverlayOpen = isOverlayRoute(route);
   const navSection: NavSection =
-    route.kind === 'buddy'
+    route.kind === 'buddy' || route.kind === 'buddy-settings'
       ? 'buddy'
       : route.kind === 'automations'
         ? 'automations'
@@ -619,7 +624,11 @@ export function useRouteThreadReconciliation({
     const workspace = effectiveBackgroundRoute;
 
     if (workspace.kind === 'buddy') {
-      const targetBuddy = resolveBuddyFromRoute(workspace.buddyId, buddies);
+      const targetBuddy =
+        resolveBuddyFromRoute(workspace.buddyId, buddies) ??
+        (workspace.implicit && !workspace.threadId && buddies.length > 0
+          ? pickDefaultBuddy(buddies, activeBuddyId)
+          : null);
       if (targetBuddy && activeBuddyId !== targetBuddy.id) {
         setActiveBuddyId(targetBuddy.id);
         try {
@@ -647,6 +656,18 @@ export function useRouteThreadReconciliation({
       } else if (targetBuddy) {
         const primary =
           pickPrimaryThreadForBuddy(threads, targetBuddy) ?? buildBuddyCanonicalStub(targetBuddy);
+        if (targetBuddy.id !== workspace.buddyId) {
+          const canonicalRoute: WorkspaceRoute = {
+            kind: 'buddy',
+            buddyId: targetBuddy.id,
+            ...(primary ? { threadId: primary.id } : {}),
+          };
+          if (routeRef.current.kind === 'buddy') {
+            navigate(canonicalRoute, true);
+          } else {
+            backgroundRouteRef.current = canonicalRoute;
+          }
+        }
         if (primary) {
           if (getActiveThreadId() !== primary.id) {
             void openThread(primary, 'buddy', { syncUrl: false });
