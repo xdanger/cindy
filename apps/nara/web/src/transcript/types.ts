@@ -76,7 +76,7 @@ export type TranscriptItem =
       failedAttempt?: boolean;
       turnCompleted?: boolean;
     }
-  | { kind: 'error'; key: string; text: string }
+  | { kind: 'error'; key: string; text: string; reason?: string }
   | { kind: 'task_move'; key: string; divider: TaskMoveDivider }
   | {
       kind: 'route_divider';
@@ -214,7 +214,7 @@ export type FlatEvent =
       timestampMs?: number;
       clock?: TimestampClock;
     }
-  | { kind: 'error'; key: string; text: string; timestampMs?: number; clock?: TimestampClock }
+  | { kind: 'error'; key: string; text: string; reason?: string; timestampMs?: number; clock?: TimestampClock }
   | {
       kind: 'mcp_app';
       key: string;

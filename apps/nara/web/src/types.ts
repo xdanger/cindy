@@ -545,6 +545,8 @@ export interface UnsentQueuedInput {
   receivedAt?: number;
 }
 
+export type ThreadInputRecoveryKind = 'active-turn' | 'queue-head';
+
 export interface ThreadInputProjection {
   pendingQueue: QueuedInputItem[];
   unsentInputs?: UnsentQueuedInput[];
@@ -556,6 +558,7 @@ export interface ThreadInputProjection {
   queueEditLocks?: string[];
   queueInteractionLocks?: string[];
   error: string | null;
+  errorReason?: string | null;
   errorRetryText: string | null;
   errorPersistId?: string | null;
   tailRecovery?: AgentInputTailRecovery | null;
@@ -564,6 +567,7 @@ export interface ThreadInputProjection {
   usageLimitWait?: UsageLimitWait;
   networkRecoveryWait?: NetworkRecoveryWait;
   recoveryClientId?: string;
+  recoveryKind?: ThreadInputRecoveryKind;
 }
 
 export interface ThreadMessagesResponse {

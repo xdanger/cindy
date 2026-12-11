@@ -26,6 +26,7 @@ export interface CompiledLocalCatalog {
   availableBuiltinAgents: BuiltinAgentKind[];
   orderedProviders: ProviderView[];
   providerNameById: Map<string, string>;
+  providerSourceById: Map<string, ProviderView['source']>;
   hiddenProviderIds: Set<string>;
   unifiedEntries: UnifiedModelEntry[];
   listedPluginEngines: NaraPluginEngine[];
@@ -39,6 +40,7 @@ export interface CompiledRemoteCatalog {
   providerLabel?: string;
   favoriteSourceWireKey?: string;
   providerNameById: Map<string, string>;
+  providerSourceById: Map<string, ProviderView['source']>;
   providers: ProviderView[];
   unifiedEntries: UnifiedModelEntry[];
   pluginEngines: NaraPluginEngine[];
@@ -77,6 +79,24 @@ function indexProviderNames(providers: readonly ProviderView[]): Map<string, str
   return providerNameById;
 }
 
+function indexProviderSources(
+  providers: readonly ProviderView[],
+): Map<string, ProviderView['source']> {
+  const providerSourceById = new Map<string, ProviderView['source']>();
+  for (const provider of providers) {
+    providerSourceById.set(provider.id, provider.source);
+  }
+  return providerSourceById;
+}
+
+function isSyntheticStandbyShareProvider(provider: ProviderView): boolean {
+  return (
+    provider.source === 'user' &&
+    provider.auth?.method === 'none' &&
+    Object.keys(provider.routing ?? {}).length === 0
+  );
+}
+
 function compileUnifiedEntries(
   providers: readonly ProviderView[],
   agents: readonly BuiltinAgentKind[],
@@ -100,6 +120,7 @@ export function compileLocalCatalog(meta: RunnerMetaResponse): CompiledLocalCata
   );
   const { orderedProviders, visibilityOverrides } = unpackOrderedProviders(meta);
   const providerNameById = indexProviderNames(orderedProviders);
+  const providerSourceById = indexProviderSources(orderedProviders);
   const hiddenProviderIds = new Set<string>();
   for (const provider of orderedProviders) {
     if (provider.hidden === true) hiddenProviderIds.add(provider.id);
@@ -120,6 +141,7 @@ export function compileLocalCatalog(meta: RunnerMetaResponse): CompiledLocalCata
     availableBuiltinAgents,
     orderedProviders,
     providerNameById,
+    providerSourceById,
     hiddenProviderIds,
     unifiedEntries,
     listedPluginEngines,
@@ -133,6 +155,11 @@ function compileSingleRemoteCatalog(remote: NaraRemoteRunnerCatalog): CompiledRe
     ? orderedProviders.map(remoteInvocationModels)
     : filterRemoteEnabledProviders(orderedProviders);
   const providerNameById = indexProviderNames(providers);
+  const providerSourceById = indexProviderSources(
+    isShare
+      ? providers.filter((provider) => !isSyntheticStandbyShareProvider(provider))
+      : providers,
+  );
   const unifiedEntries = compileUnifiedEntries(providers, UNIFIED_AGENT_PRIORITY, visibilityOverrides);
   const pluginEngines = normalizePluginEngines(remote.pluginEngines ?? [])
     .filter(
@@ -156,6 +183,7 @@ function compileSingleRemoteCatalog(remote: NaraRemoteRunnerCatalog): CompiledRe
     ...(remote.providerLabel ? { providerLabel: remote.providerLabel } : {}),
     ...(favoriteSourceWireKey ? { favoriteSourceWireKey } : {}),
     providerNameById,
+    providerSourceById,
     providers,
     unifiedEntries,
     pluginEngines,

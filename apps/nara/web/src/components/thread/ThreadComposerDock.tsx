@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { ThreadPlan } from '../../agentPlan';
-import { isCompanionModelRequiredError } from '../../companionModelRequired';
+import { isCompanionModelRefusal, localizeCodedError } from '../../codedError';
 import type { ComposerActionButtonState } from '../../composerState';
 import { useI18n } from '../../i18n';
 import type { LiveGeneration } from '../../liveGeneration';
@@ -258,7 +258,7 @@ export function ThreadComposerDock({
     setModelPickerOpen,
     handleSelectModel: onSelectModel,
   } = modelQueue;
-  const { t, tp } = useI18n();
+  const { locale, t, tp } = useI18n();
 
   const renderCompanionModelChooser = () =>
     canSwitchModel && modelCatalog.allItems.length > 0 && !hideComposerForInteraction ? (
@@ -363,7 +363,7 @@ export function ThreadComposerDock({
           <div className="nara-msg-error nara-input-error-bar" role="alert">
             <span className="nara-input-error-text">
               <AlertCircle size={14} className="nara-input-error-icon" />
-              <span>{pendingCreation.error}</span>
+              <span>{localizeCodedError(pendingCreation.error, t, { locale })}</span>
             </span>
             <span className="nara-input-error-actions">
               {onEditPendingCreation && (
@@ -422,7 +422,7 @@ export function ThreadComposerDock({
             )}
             <span className="nara-input-error-actions">
               {!autoContinueWait &&
-                isCompanionModelRequiredError(inputProjection.error) &&
+                isCompanionModelRefusal(inputProjection.error) &&
                 renderCompanionModelChooser()}
               {autoContinueWait && onCancelAutoContinue && activeThread.executorOnline && (
                 <button
@@ -549,16 +549,16 @@ export function ThreadComposerDock({
         )}
         {(sendError || attachments.notice) && (
           <div
-            className={`nara-msg-error ${isCompanionModelRequiredError(sendError) ? 'nara-input-error-bar' : ''}`}
+            className={`nara-msg-error ${isCompanionModelRefusal(sendError) ? 'nara-input-error-bar' : ''}`}
             style={{ marginBottom: hideComposerForInteraction ? 0 : 8 }}
           >
-            {isCompanionModelRequiredError(sendError) ? (
+            {isCompanionModelRefusal(sendError) ? (
               <>
                 <span className="nara-input-error-text">{t('thread.companionModelRequired')}</span>
                 <span className="nara-input-error-actions">{renderCompanionModelChooser()}</span>
               </>
             ) : (
-              sendError || attachments.notice
+              (sendError ? localizeCodedError(sendError, t, { locale }) : null) || attachments.notice
             )}
           </div>
         )}
