@@ -1457,7 +1457,12 @@ function createDemoController(
         await new Promise((resolve) => setTimeout(resolve, 700));
         const rec = recOf(args[0]);
         if (!rec?.inputProjection) return null;
-        rec.inputProjection = applyDemoQueueMove(rec.inputProjection, String(args[1] ?? ''), Number(args[2] ?? 0));
+        rec.inputProjection = applyDemoQueueMove(
+          rec.inputProjection,
+          String(args[1] ?? ''),
+          Number(args[2] ?? 0),
+          args[3],
+        );
         return rec.inputProjection;
       }
       case 'maker:input:remove': {
