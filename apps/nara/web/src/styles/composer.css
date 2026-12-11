@@ -363,11 +363,13 @@
   border-radius: 10px;
 }
 
-.nara-msg-agent .nara-dispatch-notice {
+.nara-msg-agent .nara-dispatch-notice,
+.nara-msg-automation .nara-dispatch-notice {
   align-items: flex-start;
 }
 
-.nara-msg-agent .nara-dispatch-notice-head {
+.nara-msg-agent .nara-dispatch-notice-head,
+.nara-msg-automation .nara-dispatch-notice-head {
   text-align: left;
 }
 

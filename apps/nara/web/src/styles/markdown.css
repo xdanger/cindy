@@ -40,6 +40,8 @@
 .nara-msg-user-row:focus-within > .nara-msg-action-bar,
 .nara-msg-agent:hover > .nara-msg-action-bar,
 .nara-msg-agent:focus-within > .nara-msg-action-bar,
+.nara-msg-automation:hover > .nara-msg-action-bar,
+.nara-msg-automation:focus-within > .nara-msg-action-bar,
 .nara-msg-assistant:hover > .nara-msg-action-bar,
 .nara-msg-assistant:focus-within > .nara-msg-action-bar,
 .nara-msg-action-bar:hover,
@@ -235,6 +237,7 @@
 
 .nara-msg-user-row.is-hash-target,
 .nara-msg-agent.is-hash-target,
+.nara-msg-automation.is-hash-target,
 .nara-msg-assistant.is-hash-target {
   border-radius: 12px;
   animation: nara-hash-target-flash 1.6s ease-out;
