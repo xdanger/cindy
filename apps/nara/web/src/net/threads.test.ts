@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RunnerDevice } from '../types';
 import { attachDeviceListSnapshotMeta } from './browserController';
+import { resolveRemotePush } from './remoteEvents';
+import { applyLocalThreadPatch, markExecutorOnline, removeRunner } from './threadAggregator/hydration';
+import { applyRemotePush } from './threadAggregator/remotePush';
+import { cancelInFlightSyncs, clearThreadAggregatorContext, createThreadAggregatorContext } from './threadAggregator/state';
+import { syncAllDetailed } from './threadAggregator/syncAll';
 import { BrowserThreadAggregator, type ThreadControllerPort } from './threads';
 
 function makeRunner(id: string, name: string, online = true): RunnerDevice {
@@ -3336,5 +3341,1486 @@ describe('BrowserThreadAggregator per-runner failure backoff', () => {
       invokeMock.mock.calls.some(([, channel]) => channel === 'local-db:bots:list'),
     ).toBe(true);
     expect(followUp.response.buddies.map((b) => b.botId)).toEqual(['bot-1']);
+  });
+});
+
+describe('BrowserThreadAggregator in-flight maker:list-active activity race', () => {
+  function createDeferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((done, fail) => {
+      resolve = done;
+      reject = fail;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function createHarness(initialSessions: Record<string, unknown>[], initialActive: Record<string, unknown>[]) {
+    let sessions = initialSessions;
+    let active = initialActive;
+    let runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    const pendingActive: Array<ReturnType<typeof createDeferred<Record<string, unknown>[]>>> = [];
+    let holdActive = false;
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return sessions;
+        }
+        if (channel === 'maker:list-active') {
+          if (holdActive) {
+            const deferred = createDeferred<Record<string, unknown>[]>();
+            pendingActive.push(deferred);
+            return deferred.promise;
+          }
+          return active;
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => 10_000);
+    return {
+      agg,
+      controller,
+      pendingActive,
+      setSessions: (next: Record<string, unknown>[]) => {
+        sessions = next;
+      },
+      setActive: (next: Record<string, unknown>[]) => {
+        active = next;
+      },
+      setRunners: (next: RunnerDevice[]) => {
+        runners = next;
+      },
+      setHoldActive: (next: boolean) => {
+        holdActive = next;
+      },
+    };
+  }
+
+  it('preserves mid-flight completion while applying fresh non-activity session metadata', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Old Title', model: 'model-a', updatedAt: 1000, createdAt: 500 }],
+      [{ sessionId: 's1', isTurnRunning: true, activityPhase: 'running' }],
+    );
+    const seeded = await h.agg.syncAll({ status: 'active' });
+    expect(seeded.threads[0]).toMatchObject({
+      title: 'Old Title',
+      model: 'model-a',
+      running: true,
+      needsYou: false,
+      pendingInteractionCount: 0,
+      waitingOn: 'none',
+    });
+
+    h.setSessions([
+      { id: 's1', title: 'Updated Title', model: 'model-b', updatedAt: 2500, createdAt: 500 },
+    ]);
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's1',
+      phase: 'completed',
+      attention: false,
+    });
+
+    h.pendingActive.shift()!
+      .resolve([{ sessionId: 's1', isTurnRunning: true, activityPhase: 'running', pendingInteractionCount: 1 }]);
+    const res = await inFlight;
+    expect(res.threads[0]).toMatchObject({
+      title: 'Updated Title',
+      model: 'model-b',
+      updatedAt: 2500,
+      running: false,
+      needsYou: false,
+      pendingInteractionCount: 0,
+      unreadAttention: false,
+      waitingOn: 'none',
+    });
+  });
+
+  it('preserves mid-flight error push and attention clear against stale maker:list-active', async () => {
+    const h = createHarness(
+      [
+        { id: 's-err', title: 'Error Task', updatedAt: 1000, createdAt: 500 },
+        { id: 's-clear-done', title: 'Done Task', updatedAt: 900, createdAt: 500 },
+        { id: 's-clear-idle', title: 'Idle Task', updatedAt: 800, createdAt: 500 },
+      ],
+      [
+        { sessionId: 's-err', isTurnRunning: true, activityPhase: 'running' },
+        { sessionId: 's-clear-done', isTurnRunning: false, activityPhase: 'completed', activityAttention: true },
+        { sessionId: 's-clear-idle', isTurnRunning: false, activityPhase: 'completed', activityAttention: true },
+      ],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-err',
+      phase: 'error',
+      attention: true,
+    });
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-clear-done',
+      phase: 'completed',
+      attention: false,
+    });
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-clear-idle',
+      phase: 'idle',
+      attention: false,
+    });
+
+    h.pendingActive.shift()!.resolve([
+      { sessionId: 's-err', isTurnRunning: true, activityPhase: 'running' },
+      { sessionId: 's-clear-done', isTurnRunning: false, activityPhase: 'completed', activityAttention: true },
+      { sessionId: 's-clear-idle', isTurnRunning: false, activityPhase: 'completed', activityAttention: true },
+    ]);
+    await inFlight;
+
+    expect(h.agg.getCachedThread('dev-1::s-err')).toMatchObject({
+      running: false,
+      needsYou: true,
+      pendingInteractionCount: 1,
+      unreadAttention: true,
+      waitingOn: 'user',
+    });
+    expect(h.agg.getCachedThread('dev-1::s-clear-done')).toMatchObject({
+      running: false,
+      needsYou: false,
+      pendingInteractionCount: 0,
+      unreadAttention: false,
+      waitingOn: 'none',
+    });
+    expect(h.agg.getCachedThread('dev-1::s-clear-idle')).toMatchObject({
+      running: false,
+      needsYou: false,
+      pendingInteractionCount: 0,
+      unreadAttention: false,
+      waitingOn: 'none',
+    });
+  });
+
+  it('retains a tracked live interaction when an idle push clears attention mid-flight', async () => {
+    const h = createHarness(
+      [{ id: 's-idle-live', title: 'Idle With Live Req', updatedAt: 1000, createdAt: 500 }],
+      [],
+    );
+    await h.agg.syncAll({ status: 'active' });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's-idle-live',
+      request: { requestId: 'req-live' },
+    });
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-idle-live',
+      phase: 'idle',
+      attention: false,
+    });
+    h.pendingActive.shift()!.resolve([
+      {
+        sessionId: 's-idle-live',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 1,
+      },
+    ]);
+    await inFlight;
+
+    expect(h.agg.getCachedThread('dev-1::s-idle-live')).toMatchObject({
+      running: false,
+      needsYou: true,
+      pendingInteractionCount: 1,
+      unreadAttention: false,
+      waitingOn: 'user',
+    });
+  });
+
+  it('does not double-count a single approval when needs-interaction activity precedes interaction-request', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Single Approval', updatedAt: 1000, createdAt: 500 }],
+      [],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's1',
+      phase: 'needs-interaction',
+      attention: true,
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's1',
+      request: { requestId: 'req-single' },
+    });
+    expect(h.agg.getCachedThread('dev-1::s1')?.pendingInteractionCount).toBe(1);
+
+    h.pendingActive.shift()!.resolve([]);
+    await inFlight;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      unreadAttention: false,
+      waitingOn: 'user',
+    });
+  });
+
+  it('preserves an unobserved pre-existing pending approval when a push-tracked approval is dismissed mid-flight', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Two Approvals', updatedAt: 1000, createdAt: 500 }],
+      [
+        {
+          sessionId: 's1',
+          isTurnRunning: false,
+          activityPhase: 'needs-interaction',
+          hasPendingInteraction: true,
+          pendingInteractionCount: 1,
+        },
+      ],
+    );
+    await h.agg.syncAll({ status: 'active' });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's1',
+      request: { requestId: 'req-second' },
+    });
+    expect(h.agg.getCachedThread('dev-1::s1')?.pendingInteractionCount).toBe(2);
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'req-second',
+    });
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+
+    h.pendingActive.shift()!.resolve([
+      {
+        sessionId: 's1',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 2,
+      },
+    ]);
+    await inFlight;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+  });
+
+  it('handles session-scoped interaction dismissals after reconnect without double-decrementing duplicates', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Reconnect Approvals', updatedAt: 1000, createdAt: 500 }],
+      [],
+    );
+    await h.agg.syncAll({ status: 'active' });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's1',
+      request: { requestId: 'req-a' },
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's1',
+      request: { requestId: 'req-b' },
+    });
+
+    h.agg.markExecutorOnline('dev-1', false);
+    h.agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
+
+    h.setHoldActive(true);
+    const firstReconnectSync = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'req-a',
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'req-a',
+    });
+    h.pendingActive.shift()!.resolve([
+      {
+        sessionId: 's1',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 2,
+      },
+    ]);
+    await firstReconnectSync;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+
+    const secondReconnectSync = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'req-b',
+    });
+    h.pendingActive.shift()!.resolve([
+      {
+        sessionId: 's1',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 1,
+      },
+    ]);
+    await secondReconnectSync;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: false,
+      pendingInteractionCount: 0,
+      unreadAttention: false,
+      waitingOn: 'none',
+    });
+  });
+
+  it('discards pre-disconnect in-flight interaction overlay when runner goes offline before reconciliation', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Disconnect Race', updatedAt: 1000, createdAt: 500 }],
+      [],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's1',
+      request: { requestId: 'req-stale' },
+    });
+    h.agg.markExecutorOnline('dev-1', false);
+
+    h.pendingActive.shift()!.resolve([]);
+    await inFlight;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: false,
+      pendingInteractionCount: 0,
+      waitingOn: 'none',
+    });
+  });
+
+  it('does not double-count an in-flight interaction request or under-count a dismissal already reflected in the snapshot', async () => {
+    const h = createHarness(
+      [
+        { id: 's-req', title: 'Request Already Reflected', updatedAt: 1000, createdAt: 500 },
+        { id: 's-dis', title: 'Dismissal Already Reflected', updatedAt: 900, createdAt: 500 },
+      ],
+      [
+        {
+          sessionId: 's-dis',
+          isTurnRunning: false,
+          activityPhase: 'needs-interaction',
+          hasPendingInteraction: true,
+          pendingInteractionCount: 2,
+        },
+      ],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's-req',
+      request: { requestId: 'req-1' },
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's-dis',
+      requestId: 'req-untracked-1',
+    });
+
+    h.pendingActive.shift()!.resolve([
+      {
+        sessionId: 's-req',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 1,
+      },
+      {
+        sessionId: 's-dis',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 1,
+      },
+    ]);
+    await inFlight;
+
+    expect(h.agg.getCachedThread('dev-1::s-req')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+    expect(h.agg.getCachedThread('dev-1::s-dis')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+  });
+
+  it('keeps phase-only needs-interaction rows as synthesized bounds across an intermediate sync', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Phase Only', updatedAt: 1000, createdAt: 500 }],
+      [],
+    );
+    await h.agg.syncAll({ status: 'active' });
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's1',
+      phase: 'needs-interaction',
+      attention: true,
+    });
+
+    h.setActive([{ sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction' }]);
+    await h.agg.syncAll({ status: 'active' });
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's1',
+      request: { requestId: 'req-phase' },
+    });
+    expect(h.agg.getCachedThread('dev-1::s1')?.pendingInteractionCount).toBe(1);
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'req-phase',
+    });
+    h.pendingActive.shift()!.resolve([
+      { sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction' },
+    ]);
+    await inFlight;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: false,
+      pendingInteractionCount: 0,
+      waitingOn: 'none',
+    });
+  });
+
+  it('ignores an unrelated untracked dismissal when a thread holds an unread completion badge', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Unread Done', updatedAt: 1000, createdAt: 500 }],
+      [],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's1',
+      phase: 'completed',
+      attention: true,
+    });
+    const dismissed = h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'req-stale-prior',
+    });
+    expect(dismissed).toBe(false);
+
+    h.pendingActive.shift()!.resolve([
+      { sessionId: 's1', isTurnRunning: false, activityPhase: 'completed', activityAttention: true },
+    ]);
+    await inFlight;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      running: false,
+      needsYou: true,
+      pendingInteractionCount: 1,
+      unreadAttention: true,
+      waitingOn: 'user',
+    });
+  });
+
+  it('does not clear live interactions or in-flight overlays when a superseded directory read reports a runner offline', async () => {
+    const dirCalls: Array<ReturnType<typeof createDeferred<RunnerDevice[]>>> = [];
+    const activeCalls: Array<ReturnType<typeof createDeferred<Record<string, unknown>[]>>> = [];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(() => {
+        const deferred = createDeferred<RunnerDevice[]>();
+        dirCalls.push(deferred);
+        return deferred.promise;
+      }),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [{ id: 's1', title: 'Task 1', updatedAt: 1000, createdAt: 500 }];
+        }
+        if (channel === 'maker:list-active') {
+          const deferred = createDeferred<Record<string, unknown>[]>();
+          activeCalls.push(deferred);
+          return deferred.promise;
+        }
+        return [];
+      }),
+    };
+    const ctx = createThreadAggregatorContext(controller, () => 10_000);
+
+    const staleDirSync = syncAllDetailed(ctx, { status: 'active' });
+    const freshDirSync = syncAllDetailed(ctx, { status: 'active' });
+    await vi.waitFor(() => {
+      expect(dirCalls).toHaveLength(2);
+    });
+
+    dirCalls[1]!.resolve([makeRunner('dev-1', 'Mac Studio', true)]);
+    await vi.waitFor(() => {
+      expect(activeCalls).toHaveLength(1);
+    });
+    applyRemotePush(
+      ctx,
+      resolveRemotePush('dev-1', 'maker:interaction-request', {
+        sessionId: 's1',
+        request: { requestId: 'req-live' },
+      }),
+    );
+
+    dirCalls[0]!.resolve([makeRunner('dev-1', 'Mac Studio', false)]);
+    await vi.waitFor(() => {
+      expect(activeCalls).toHaveLength(2);
+    });
+    expect(ctx.liveInteractions.has('dev-1::s1')).toBe(true);
+    expect(ctx.inFlightThreadActivity.has('dev-1::s1')).toBe(true);
+
+    activeCalls[0]!.resolve([]);
+    activeCalls[1]!.resolve([]);
+    const staleDirResult = await staleDirSync;
+    await freshDirSync;
+    expect(staleDirResult.response.cancelled).toBeUndefined();
+    expect(staleDirResult.authoritativeRunnerIds).toEqual(['dev-1']);
+    expect(ctx.cache.get('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+  });
+
+  it('evicts pendingCountKind markers when cached threads are pruned', async () => {
+    let sessions: Record<string, unknown>[] = [
+      { id: 's1', title: 'Completed Task', updatedAt: 1000, createdAt: 500 },
+    ];
+    let active: Record<string, unknown>[] = [
+      { sessionId: 's1', isTurnRunning: false, activityPhase: 'completed', activityAttention: true },
+    ];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => [makeRunner('dev-1', 'Mac Studio', true)]),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') return sessions;
+        if (channel === 'maker:list-active') return active;
+        return [];
+      }),
+    };
+    const ctx = createThreadAggregatorContext(controller, () => 10_000);
+
+    await syncAllDetailed(ctx, { status: 'active' });
+    expect(ctx.pendingCountKind.get('dev-1::s1')).toBe('attention');
+
+    sessions = [];
+    active = [];
+    await syncAllDetailed(ctx, { status: 'active' });
+    expect(ctx.cache.has('dev-1::s1')).toBe(false);
+    expect(ctx.pendingCountKind.has('dev-1::s1')).toBe(false);
+  });
+
+  it('retires a tracked interaction dismissed during cold sync without dropping snapshot-reported approvals', async () => {
+    const hEmpty = createHarness(
+      [{ id: 's-empty', title: 'Cold Resolved', updatedAt: 1000, createdAt: 500 }],
+      [],
+    );
+    hEmpty.setHoldActive(true);
+    const coldEmpty = hEmpty.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(hEmpty.pendingActive).toHaveLength(1);
+    });
+    hEmpty.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's-empty',
+      request: { requestId: 'req-cold' },
+    });
+    hEmpty.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's-empty',
+      requestId: 'req-cold',
+    });
+    hEmpty.pendingActive.shift()!.resolve([]);
+    await coldEmpty;
+    expect(hEmpty.agg.getCachedThread('dev-1::s-empty')).toMatchObject({
+      needsYou: false,
+      pendingInteractionCount: 0,
+      waitingOn: 'none',
+    });
+
+    const hOther = createHarness(
+      [{ id: 's-other', title: 'Cold Remaining', updatedAt: 1000, createdAt: 500 }],
+      [],
+    );
+    hOther.setHoldActive(true);
+    const coldOther = hOther.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(hOther.pendingActive).toHaveLength(1);
+    });
+    hOther.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's-other',
+      request: { requestId: 'req-cold-2' },
+    });
+    hOther.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's-other',
+      requestId: 'req-cold-2',
+    });
+    hOther.pendingActive.shift()!.resolve([
+      {
+        sessionId: 's-other',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 1,
+      },
+    ]);
+    await coldOther;
+    expect(hOther.agg.getCachedThread('dev-1::s-other')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+  });
+
+  it('preserves a phase-only synthesized approval badge on an unmatched session-scoped dismissal', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Phase Multi Approval', updatedAt: 1000, createdAt: 500 }],
+      [{ sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction' }],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+    const changed = h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'req-untracked-one-of-two',
+    });
+    expect(changed).toBe(false);
+    h.pendingActive.shift()!.resolve([
+      { sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction' },
+    ]);
+    await inFlight;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+  });
+
+  it('ignores an aggregator directory read superseded by a newer confirmed controller snapshot', async () => {
+    const staleDir = createDeferred<RunnerDevice[]>();
+    const activeCall = createDeferred<Record<string, unknown>[]>();
+    const onlineRunner = makeRunner('dev-1', 'Mac Studio', true);
+    const offlineRunner = makeRunner('dev-1', 'Mac Studio', false);
+    const latestSnapshot = {
+      seq: 2,
+      runners: [onlineRunner],
+      directoryConfirmed: true,
+      directoryComplete: true,
+      presenceEpoch: 2,
+    };
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(() => staleDir.promise),
+      getLatestDirectorySnapshot: vi.fn(() => latestSnapshot),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [{ id: 's1', title: 'Task 1', updatedAt: 1000, createdAt: 500 }];
+        }
+        if (channel === 'maker:list-active') {
+          return activeCall.promise;
+        }
+        return [];
+      }),
+    };
+    const ctx = createThreadAggregatorContext(controller, () => 10_000);
+
+    const activeSync = syncAllDetailed(ctx, { status: 'active', onlyRunnerIds: ['dev-1'] });
+    await vi.waitFor(() => {
+      expect(ctx.inFlightRunnerSyncCounts.get('dev-1')).toBe(1);
+    });
+    applyRemotePush(
+      ctx,
+      resolveRemotePush('dev-1', 'maker:interaction-request', {
+        sessionId: 's1',
+        request: { requestId: 'req-ctrl' },
+      }),
+    );
+
+    const staleSync = syncAllDetailed(ctx, { status: 'active' });
+    const staleList = [offlineRunner];
+    attachDeviceListSnapshotMeta(staleList, {
+      seq: 1,
+      directoryConfirmed: true,
+      allDirectoriesConfirmed: true,
+      presenceEpoch: 1,
+    });
+    staleDir.resolve(staleList);
+    activeCall.resolve([]);
+    const staleCtrlResult = await staleSync;
+    await activeSync;
+    expect(staleCtrlResult.response.cancelled).toBeUndefined();
+    expect(staleCtrlResult.authoritativeRunnerIds).toEqual(['dev-1']);
+    expect(ctx.liveInteractions.has('dev-1::s1')).toBe(true);
+    expect(ctx.cache.get('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+  });
+
+  it('does not erase an unrelated snapshot approval when a request added mid-flight is dismissed before the read finishes', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Concurrent Approvals', updatedAt: 1000, createdAt: 500 }],
+      [],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.setHoldActive(true);
+    const firstSync = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's1',
+      request: { requestId: 'req-b' },
+    });
+    const secondSync = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(2);
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'req-b',
+    });
+
+    h.pendingActive[0]!.resolve([
+      {
+        sessionId: 's1',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 1,
+      },
+    ]);
+    await firstSync;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+
+    h.pendingActive[1]!.resolve([
+      {
+        sessionId: 's1',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 1,
+      },
+    ]);
+    await secondSync;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: false,
+      pendingInteractionCount: 0,
+      waitingOn: 'none',
+    });
+  });
+
+  it('keeps synthesized pending-count kind across disconnect and reconnect until the cached count updates', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Reconnect Phase Only', updatedAt: 1000, createdAt: 500 }],
+      [{ sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction' }],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.agg.markExecutorOnline('dev-1', false);
+    h.agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's1',
+      request: { requestId: 'req-after-reconnect' },
+    });
+    expect(h.agg.getCachedThread('dev-1::s1')?.pendingInteractionCount).toBe(1);
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'req-after-reconnect',
+    });
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: false,
+      pendingInteractionCount: 0,
+      waitingOn: 'none',
+    });
+  });
+
+  it('preserves untracked pending approvals when a nonterminal idle push clears unread attention', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Untracked Approvals', updatedAt: 1000, createdAt: 500 }],
+      [
+        {
+          sessionId: 's1',
+          isTurnRunning: false,
+          activityPhase: 'needs-interaction',
+          hasPendingInteraction: true,
+          pendingInteractionCount: 2,
+        },
+      ],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's1',
+      phase: 'idle',
+      attention: false,
+    });
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 2,
+      unreadAttention: false,
+      waitingOn: 'user',
+    });
+
+    h.pendingActive.shift()!.resolve([
+      {
+        sessionId: 's1',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 2,
+      },
+    ]);
+    await inFlight;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 2,
+      unreadAttention: false,
+      waitingOn: 'user',
+    });
+  });
+
+  it('restores schedule waitingOn immediately when dismissing the last approval on a snoozed thread', async () => {
+    const futureIso = new Date(Date.now() + 3_600_000).toISOString();
+    const nowIso = new Date().toISOString();
+    const h = createHarness(
+      [
+        {
+          id: 's-snoozed',
+          title: 'Snoozed Approval',
+          snoozedUntil: futureIso,
+          snoozedAt: nowIso,
+          updatedAt: 1000,
+          createdAt: 500,
+        },
+      ],
+      [
+        {
+          sessionId: 's-snoozed',
+          isTurnRunning: false,
+          activityPhase: 'needs-interaction',
+          hasPendingInteraction: true,
+          pendingInteractionCount: 1,
+        },
+      ],
+    );
+    await h.agg.syncAll({ status: 'active' });
+    expect(h.agg.getCachedThread('dev-1::s-snoozed')?.waitingOn).toBe('user');
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's-snoozed',
+      requestId: 'req-last',
+    });
+    expect(h.agg.getCachedThread('dev-1::s-snoozed')).toMatchObject({
+      needsYou: false,
+      pendingInteractionCount: 0,
+      waitingOn: 'schedule',
+    });
+  });
+
+  it('subtracts at most one snapshot approval per pre-existing dismissal during an in-flight sync', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Hidden Second Approval', updatedAt: 1000, createdAt: 500 }],
+      [],
+    );
+    await h.agg.syncAll({ status: 'active' });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's1',
+      request: { requestId: 'req-a' },
+    });
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'req-a',
+    });
+    h.pendingActive.shift()!.resolve([
+      {
+        sessionId: 's1',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 2,
+      },
+    ]);
+    await inFlight;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+  });
+
+  it('does not let an idle attention clear on a cached completion hide a real approval returned by the fetch', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Completion To Approval', updatedAt: 1000, createdAt: 500 }],
+      [{ sessionId: 's1', isTurnRunning: false, activityPhase: 'completed', activityAttention: true }],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's1',
+      phase: 'idle',
+      attention: false,
+    });
+    expect(h.agg.getCachedThread('dev-1::s1')?.needsYou).toBe(false);
+
+    h.pendingActive.shift()!.resolve([
+      {
+        sessionId: 's1',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 1,
+      },
+    ]);
+    await inFlight;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+  });
+
+  it('deduplicates replayed requests and duplicate session-scoped dismissals across reconnect', async () => {
+    const h = createHarness(
+      [
+        { id: 's-replay', title: 'Replayed Request', updatedAt: 1000, createdAt: 500 },
+        { id: 's-dup-dismiss', title: 'Duplicate Dismiss', updatedAt: 900, createdAt: 500 },
+      ],
+      [],
+    );
+    await h.agg.syncAll({ status: 'active' });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's-replay',
+      request: { requestId: 'req-same' },
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's-dup-dismiss',
+      request: { requestId: 'req-1' },
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's-dup-dismiss',
+      request: { requestId: 'req-2' },
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's-dup-dismiss',
+      requestId: 'req-1',
+    });
+
+    h.agg.markExecutorOnline('dev-1', false);
+    h.agg.markExecutorOnline('dev-1', true, { becameConnectable: true });
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's-replay',
+      request: { requestId: 'req-same' },
+    });
+    expect(h.agg.getCachedThread('dev-1::s-replay')?.pendingInteractionCount).toBe(1);
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's-dup-dismiss',
+      requestId: 'req-1',
+    });
+    expect(h.agg.getCachedThread('dev-1::s-dup-dismiss')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+  });
+
+  it('preserves mid-flight interaction requests with and without requestId while keeping snapshot running flag', async () => {
+    const h = createHarness(
+      [
+        { id: 's-id', title: 'With ID', updatedAt: 1000, createdAt: 500 },
+        { id: 's-null', title: 'Without ID', updatedAt: 900, createdAt: 500 },
+      ],
+      [],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's-id',
+      request: { requestId: 'req-1' },
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's-null',
+      request: {},
+    });
+
+    h.pendingActive.shift()!.resolve([
+      { sessionId: 's-id', isTurnRunning: true, activityPhase: 'completed', activityAttention: true },
+      { sessionId: 's-null', isTurnRunning: false, activityPhase: 'completed', activityAttention: true },
+    ]);
+    await inFlight;
+
+    expect(h.agg.getCachedThread('dev-1::s-id')).toMatchObject({
+      running: true,
+      needsYou: true,
+      pendingInteractionCount: 1,
+      unreadAttention: false,
+      waitingOn: 'user',
+    });
+    expect(h.agg.getCachedThread('dev-1::s-null')).toMatchObject({
+      running: false,
+      needsYou: true,
+      pendingInteractionCount: 1,
+      unreadAttention: false,
+      waitingOn: 'user',
+    });
+  });
+
+  it('preserves decremented and cleared pending interaction counts when dismissed mid-flight', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Approval Task', updatedAt: 1000, createdAt: 500 }],
+      [],
+    );
+    await h.agg.syncAll({ status: 'active' });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's1',
+      request: { requestId: 'req-1' },
+    });
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-request', {
+      sessionId: 's1',
+      request: { requestId: 'req-2' },
+    });
+
+    h.setHoldActive(true);
+    const firstSync = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', { requestId: 'req-1' });
+    h.pendingActive.shift()!.resolve([
+      {
+        sessionId: 's1',
+        isTurnRunning: false,
+        activityPhase: 'needs-interaction',
+        hasPendingInteraction: true,
+        pendingInteractionCount: 2,
+      },
+    ]);
+    await firstSync;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: true,
+      pendingInteractionCount: 1,
+      waitingOn: 'user',
+    });
+
+    const secondSync = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'maker:interaction-dismissed', { requestId: 'req-2' });
+    h.pendingActive.shift()!.resolve([
+      {
+        sessionId: 's1',
+        isTurnRunning: false,
+        activityPhase: 'completed',
+        activityAttention: true,
+        hasPendingInteraction: false,
+        pendingInteractionCount: 1,
+      },
+    ]);
+    await secondSync;
+    expect(h.agg.getCachedThread('dev-1::s1')).toMatchObject({
+      needsYou: false,
+      pendingInteractionCount: 0,
+      unreadAttention: false,
+      waitingOn: 'none',
+    });
+  });
+
+  it('preserves mid-flight completion pushed before an uncached thread enters the cache', async () => {
+    const h = createHarness(
+      [{ id: 's-new', title: 'Fresh Task', updatedAt: 1000, createdAt: 500 }],
+      [],
+    );
+    h.setHoldActive(true);
+    const coldSync = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    expect(
+      h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+        sessionId: 's-new',
+        phase: 'completed',
+        attention: false,
+      }),
+    ).toBe(false);
+
+    h.pendingActive.shift()!.resolve([
+      { sessionId: 's-new', isTurnRunning: true, activityPhase: 'running' },
+    ]);
+    const res = await coldSync;
+    expect(res.threads[0]).toMatchObject({
+      sessionId: 's-new',
+      running: false,
+      needsYou: false,
+      pendingInteractionCount: 0,
+      unreadAttention: false,
+      waitingOn: 'none',
+    });
+  });
+
+  it('retains schedule waitingOn for snoozed threads and preserves failed worktree unread suppression', async () => {
+    const futureIso = new Date(Date.now() + 3_600_000).toISOString();
+    const nowIso = new Date().toISOString();
+    const h = createHarness(
+      [
+        { id: 's-snooze', title: 'Snoozed', updatedAt: 1000, createdAt: 500 },
+        { id: 's-wt', title: 'Worktree Failed', updatedAt: 900, createdAt: 500 },
+      ],
+      [
+        { sessionId: 's-snooze', isTurnRunning: true, activityPhase: 'needs-interaction', pendingInteractionCount: 1 },
+        { sessionId: 's-wt', isTurnRunning: false, activityPhase: 'error', activityAttention: true, worktreeProvisioningStatus: 'failed' },
+      ],
+    );
+    await h.agg.syncAll({ status: 'active' });
+    expect(h.agg.getCachedThread('dev-1::s-wt')?.unreadAttention).toBeUndefined();
+
+    h.setSessions([
+      { id: 's-snooze', title: 'Snoozed', snoozedUntil: futureIso, snoozedAt: nowIso, updatedAt: 2000, createdAt: 500 },
+      { id: 's-wt', title: 'Worktree Failed', updatedAt: 900, createdAt: 500 },
+    ]);
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-snooze',
+      phase: 'completed',
+      attention: false,
+    });
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-wt',
+      phase: 'error',
+      attention: true,
+    });
+    h.pendingActive.shift()!.resolve([
+      { sessionId: 's-snooze', isTurnRunning: true, activityPhase: 'needs-interaction', pendingInteractionCount: 1 },
+      { sessionId: 's-wt', isTurnRunning: false, activityPhase: 'error', activityAttention: true, worktreeProvisioningStatus: 'failed' },
+    ]);
+    await inFlight;
+
+    expect(h.agg.getCachedThread('dev-1::s-snooze')).toMatchObject({
+      running: false,
+      needsYou: false,
+      pendingInteractionCount: 0,
+      waitingOn: 'schedule',
+    });
+    expect(h.agg.getCachedThread('dev-1::s-wt')).toMatchObject({
+      running: false,
+      needsYou: true,
+      waitingOn: 'user',
+    });
+    expect(h.agg.getCachedThread('dev-1::s-wt')?.unreadAttention).toBeUndefined();
+  });
+
+  it('allows a subsequent or overlapping newer sync started after the push to reconcile normally', async () => {
+    const h = createHarness(
+      [{ id: 's1', title: 'Task 1', updatedAt: 1000, createdAt: 500 }],
+      [{ sessionId: 's1', isTurnRunning: true, activityPhase: 'running' }],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.setHoldActive(true);
+    const earlierSync = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's1',
+      phase: 'completed',
+      attention: false,
+    });
+
+    const newerSync = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(2);
+    });
+
+    h.pendingActive[0]!.resolve([{ sessionId: 's1', isTurnRunning: true, activityPhase: 'running' }]);
+    await earlierSync;
+    expect(h.agg.getCachedThread('dev-1::s1')?.running).toBe(false);
+
+    h.pendingActive[1]!.resolve([{ sessionId: 's1', isTurnRunning: true, activityPhase: 'running' }]);
+    await newerSync;
+    expect(h.agg.getCachedThread('dev-1::s1')?.running).toBe(true);
+  });
+
+  it('clears tracked in-flight activity and live interactions on completion, offline directory sync, delete, removeRunner, cancel, and reset', async () => {
+    const pendingActive: Array<{
+      deviceId: string;
+      deferred: ReturnType<typeof createDeferred<Record<string, unknown>[]>>;
+    }> = [];
+    let runners = [makeRunner('dev-1', 'Mac Studio', true), makeRunner('dev-2', 'Mac Mini', true)];
+    let activeSnapshot: Record<string, unknown>[] = [];
+    let holdActive = true;
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [{ id: 's1', title: `Task ${deviceId}`, updatedAt: 1000, createdAt: 500 }];
+        }
+        if (channel === 'maker:list-active') {
+          if (holdActive) {
+            const deferred = createDeferred<Record<string, unknown>[]>();
+            pendingActive.push({ deviceId, deferred });
+            return deferred.promise;
+          }
+          return activeSnapshot;
+        }
+        return [];
+      }),
+    };
+    const ctx = createThreadAggregatorContext(controller, () => 10_000);
+
+    const firstSync = syncAllDetailed(ctx, { status: 'active' });
+    await vi.waitFor(() => {
+      expect(pendingActive).toHaveLength(2);
+    });
+    applyRemotePush(
+      ctx,
+      resolveRemotePush('dev-1', 'maker:interaction-request', {
+        sessionId: 's1',
+        request: { requestId: 'req-offline' },
+      }),
+    );
+    expect(ctx.inFlightThreadActivity.has('dev-1::s1')).toBe(true);
+    while (pendingActive.length > 0) {
+      pendingActive.shift()!.deferred.resolve([]);
+    }
+    await firstSync;
+    expect(ctx.inFlightThreadActivity.size).toBe(0);
+    expect(ctx.cache.get('dev-1::s1')?.needsYou).toBe(true);
+
+    markExecutorOnline(ctx, 'dev-1', false);
+    markExecutorOnline(ctx, 'dev-1', true, { becameConnectable: true });
+    expect(ctx.liveInteractions.size).toBe(0);
+    holdActive = false;
+    activeSnapshot = [];
+    await syncAllDetailed(ctx, { status: 'active', onlyRunnerIds: ['dev-1'] });
+    expect(ctx.cache.get('dev-1::s1')).toMatchObject({
+      needsYou: false,
+      pendingInteractionCount: 0,
+    });
+
+    holdActive = true;
+    const offlineDirSync = syncAllDetailed(ctx, { status: 'active' });
+    await vi.waitFor(() => {
+      expect(pendingActive).toHaveLength(2);
+    });
+    applyRemotePush(
+      ctx,
+      resolveRemotePush('dev-1', 'maker:interaction-request', {
+        sessionId: 's1',
+        request: { requestId: 'req-dir-offline' },
+      }),
+    );
+    expect(ctx.inFlightThreadActivity.has('dev-1::s1')).toBe(true);
+    expect(ctx.liveInteractions.has('dev-1::s1')).toBe(true);
+    runners = [makeRunner('dev-1', 'Mac Studio', false), makeRunner('dev-2', 'Mac Mini', true)];
+    holdActive = false;
+    await syncAllDetailed(ctx, { status: 'active' });
+    expect(ctx.inFlightThreadActivity.has('dev-1::s1')).toBe(false);
+    expect(ctx.liveInteractions.has('dev-1::s1')).toBe(false);
+    while (pendingActive.length > 0) {
+      pendingActive.shift()!.deferred.resolve([]);
+    }
+    await offlineDirSync;
+
+    runners = [makeRunner('dev-1', 'Mac Studio', true), makeRunner('dev-2', 'Mac Mini', true)];
+    holdActive = true;
+    const cancelledSync = syncAllDetailed(ctx, { status: 'active' });
+    await vi.waitFor(() => {
+      expect(pendingActive).toHaveLength(2);
+    });
+    applyRemotePush(
+      ctx,
+      resolveRemotePush('dev-1', 'local-db:sessions:activity', {
+        sessionId: 's1',
+        phase: 'running',
+      }),
+    );
+    expect(ctx.inFlightThreadActivity.has('dev-1::s1')).toBe(true);
+    cancelInFlightSyncs(ctx);
+    await cancelledSync;
+    expect(ctx.inFlightThreadActivity.size).toBe(0);
+    pendingActive.length = 0;
+
+    const scopedSync = syncAllDetailed(ctx, { status: 'active' });
+    await vi.waitFor(() => {
+      expect(pendingActive).toHaveLength(2);
+    });
+    applyRemotePush(
+      ctx,
+      resolveRemotePush('dev-1', 'maker:interaction-request', {
+        sessionId: 's1',
+        request: { requestId: 'req-del' },
+      }),
+    );
+    expect(ctx.inFlightThreadActivity.has('dev-1::s1')).toBe(true);
+    expect(ctx.liveInteractions.has('dev-1::s1')).toBe(true);
+    applyLocalThreadPatch(ctx, 'dev-1::s1', { status: 'deleted' });
+    expect(ctx.inFlightThreadActivity.has('dev-1::s1')).toBe(false);
+    expect(ctx.liveInteractions.has('dev-1::s1')).toBe(false);
+
+    applyRemotePush(
+      ctx,
+      resolveRemotePush('dev-1', 'maker:interaction-request', {
+        sessionId: 's2',
+        request: { requestId: 'req-rm-1' },
+      }),
+    );
+    applyRemotePush(
+      ctx,
+      resolveRemotePush('dev-2', 'maker:interaction-request', {
+        sessionId: 's2',
+        request: { requestId: 'req-rm-2' },
+      }),
+    );
+    expect(ctx.inFlightThreadActivity.has('dev-1::s2')).toBe(true);
+    expect(ctx.inFlightThreadActivity.has('dev-2::s2')).toBe(true);
+    expect(ctx.liveInteractions.has('dev-1::s2')).toBe(true);
+    expect(ctx.liveInteractions.has('dev-2::s2')).toBe(true);
+    removeRunner(ctx, 'dev-1');
+    expect(ctx.inFlightThreadActivity.has('dev-1::s2')).toBe(false);
+    expect(ctx.liveInteractions.has('dev-1::s2')).toBe(false);
+    expect(ctx.inFlightThreadActivity.has('dev-2::s2')).toBe(true);
+    expect(ctx.liveInteractions.has('dev-2::s2')).toBe(true);
+
+    applyRemotePush(
+      ctx,
+      resolveRemotePush('dev-2', 'maker:interaction-dismissed', {
+        sessionId: 's2',
+        requestId: 'req-rm-2',
+      }),
+    );
+    applyRemotePush(
+      ctx,
+      resolveRemotePush('dev-2', 'local-db:sessions:activity', {
+        sessionId: 's1',
+        phase: 'needs-interaction',
+        attention: true,
+      }),
+    );
+    expect(ctx.inFlightThreadActivity.has('dev-2::s2')).toBe(true);
+    expect(ctx.recentDismissedInteractions.size).toBeGreaterThan(0);
+    expect(ctx.pendingCountKind.get('dev-2::s1')).toBe('synthesized');
+    expect(ctx.activityPushSeq).toBeGreaterThan(0);
+    clearThreadAggregatorContext(ctx);
+    await scopedSync;
+    expect(ctx.inFlightThreadActivity.size).toBe(0);
+    expect(ctx.liveInteractions.size).toBe(0);
+    expect(ctx.recentDismissedInteractions.size).toBe(0);
+    expect(ctx.pendingCountKind.size).toBe(0);
+    expect(ctx.activityPushSeq).toBe(0);
   });
 });

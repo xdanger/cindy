@@ -257,12 +257,12 @@ export function recordDirectorySnapshot(
     listPresenceEpoch: number;
     suspendEpochAfterList: number;
   },
-): void {
+): boolean {
   if (
     ctx.generation !== params.startGen ||
     (ctx.lastDirectorySnapshot !== null && params.directorySeq < ctx.lastDirectorySnapshot.seq)
   ) {
-    return;
+    return false;
   }
   if (params.directoryConfirmed) {
     ctx.lastDirectorySnapshot = {
@@ -281,6 +281,7 @@ export function recordDirectorySnapshot(
       directoryComplete: false,
     };
   }
+  return true;
 }
 
 export function applyDirectoryToCache(
