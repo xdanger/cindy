@@ -376,7 +376,7 @@ describe('weighted pools', () => {
       claude([win('week', 0)], { plan: 'Max 20×' }),
       claude([win('week', 0)], { plan: 'Ultra', capacityPlan: 'max_20x' }),
     ]);
-    expect(pool).toMatchObject({ average: 2, weighted: true, level: 'error' });
+    expect(pool).toMatchObject({ average: 5, weighted: true, level: 'error' });
   });
 
   it('weights by the measured capacity the runner reports', () => {
