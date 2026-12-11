@@ -125,17 +125,52 @@ export function isAutomationRow(row: Record<string, unknown>): boolean {
   );
 }
 
-export function resolveWaitingOn(row: Record<string, unknown>, needsYou: boolean): ThreadWaitingOn {
+export function readPositiveTimeMs(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+export function isExemptErrorAttentionThread(
+  thread: Pick<UnifiedThread, 'isBuddyThread' | 'companionId' | 'source'>,
+): boolean {
+  return (
+    Boolean(thread.isBuddyThread) ||
+    Boolean(thread.companionId) ||
+    (typeof thread.source === 'string' && thread.source.trim().toLowerCase() === 'bot')
+  );
+}
+
+export function resolveWaitingOn(
+  row: Record<string, unknown>,
+  needsYou: boolean,
+  nowMs: number = Date.now(),
+): ThreadWaitingOn {
   if (needsYou) return 'user';
   const snoozedUntilMs = taskSnoozeUntil({
     snoozedUntil: typeof row.snoozedUntil === 'string' ? row.snoozedUntil : null,
     snoozedAt: typeof row.snoozedAt === 'string' ? row.snoozedAt : null,
     userSendAt: typeof row.userSendAt === 'string' ? row.userSendAt : null,
   });
-  if (isAutomationRow(row) || snoozedUntilMs > Date.now()) {
+  if (isAutomationRow(row) || snoozedUntilMs > nowMs) {
     return 'schedule';
   }
   return 'none';
+}
+
+export function resolveThreadWaitingOn(
+  thread: Pick<UnifiedThread, 'isAutomationThread' | 'source' | 'snoozedUntil' | 'snoozedAt' | 'userSendAt'>,
+  needsYou: boolean,
+  nowMs: number = Date.now(),
+): ThreadWaitingOn {
+  return resolveWaitingOn(
+    {
+      source: thread.isAutomationThread ? 'schedule' : thread.source,
+      snoozedUntil: thread.snoozedUntil ?? null,
+      snoozedAt: thread.snoozedAt ?? null,
+      userSendAt: thread.userSendAt ?? null,
+    },
+    needsYou,
+    nowMs,
+  );
 }
 
 export function unwrapArray(value: unknown): Record<string, unknown>[] {

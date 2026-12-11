@@ -1,5 +1,6 @@
 import type { Topic } from '@cindy/device-link';
 import type { TaskTag } from '@cindy/maker-shared';
+import type { SessionErrorAttentionDeadline, SessionInterruptionState } from '@cindy/maker-shared/session-activity';
 import type {
   BuddyProfile,
   OrcaRemoteLeadInfo,
@@ -76,6 +77,7 @@ export interface BrowserThreadAggregatorOptions {
     opts: { force: boolean; platform?: string },
   ) => Promise<{ ok: boolean; snapshot: CachedRunnerAliases | null }>;
   peekProjectAliases?: (deviceId: string) => CachedRunnerAliases | null;
+  onErrorAttentionExpired?: (threadIds: string[]) => void;
 }
 
 export interface SyncAllOptions {
@@ -112,6 +114,8 @@ export interface LiveSessionFieldPatch {
   orcaLeadSessionId?: string | null;
   orcaRemoteLead?: OrcaRemoteLeadInfo | null;
   taskMove?: ThreadTaskMove | null;
+  activeTurnStartedAt?: number | null;
+  lastTurnEndedAt?: number | null;
 }
 
 export interface LiveSessionPatch {
@@ -156,6 +160,9 @@ export interface ActiveSessionMeta {
   pendingCount: number;
   pendingCountKind: PendingCountKind | null;
   worktreeProvisioningFailed: boolean;
+  isOrdinaryErrorAttention: boolean;
+  activityLastActivityAtMs?: number;
+  activityStartedAtMs?: number;
 }
 
 export interface InFlightInteractionLowerWindow {
@@ -179,6 +186,9 @@ export interface InFlightThreadActivity {
   unreadAttention?: boolean;
   unreadAttentionSeq: number;
   lastUnreadPhase?: string;
+  ordinaryErrorSeq: number;
+  hasOrdinaryErrorAttention: boolean;
+  ordinaryErrorDeadline?: SessionErrorAttentionDeadline;
 }
 
 export interface PreparedSessionRow {
@@ -222,6 +232,11 @@ export interface ThreadAggregatorContext {
   readonly recentDismissedInteractions: Set<string>;
   readonly pendingCountKind: Map<string, PendingCountKind>;
   readonly failedWorktreeThreads: Set<string>;
+  readonly errorAttentionDeadlines: Map<string, SessionErrorAttentionDeadline>;
+  readonly pendingErrorExpiryKeys: Set<string>;
+  readonly threadTurnTimes: Map<string, Pick<SessionInterruptionState, 'activeTurnStartedAt' | 'lastTurnEndedAt'>>;
+  errorAttentionExpiryTimer: ReturnType<typeof setTimeout> | null;
+  disposed: boolean;
   readonly runnerBackoff: Map<string, RunnerBackoffEntry>;
   readonly runnerMetaBackoff: Map<string, RunnerMetaBackoffEntry>;
   readonly runnerMetaFreshUntil: Map<string, number>;
