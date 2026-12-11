@@ -1530,6 +1530,32 @@ a.nara-started-task-link:focus-visible {
   letter-spacing: 0.01em;
 }
 
+.nara-auto-runs-head {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+
+.nara-auto-section-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nara-auto-runs-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-auto-runs-high-rounds {
+  font-weight: 500;
+  color: var(--nara-amber);
+}
+
 .nara-auto-tags {
   display: inline-flex;
   align-items: center;
@@ -1681,6 +1707,13 @@ a.nara-started-task-link:focus-visible {
   .nara-auto-run-failure-chevron {
     transition: none;
   }
+}
+
+.nara-auto-run-skip-hint {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--nara-fg-secondary);
 }
 
 .nara-auto-run-failure-detail {
