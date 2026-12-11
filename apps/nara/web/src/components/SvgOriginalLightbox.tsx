@@ -21,6 +21,8 @@ const ZOOM_STEP = 1.2;
 const WHEEL_SENSITIVITY = 0.01;
 const WHEEL_DELTA_CLAMP = 40;
 const WHEEL_IDLE_MS = 120;
+const KEYBOARD_PAN_STEP = 48;
+const KEYBOARD_PAN_FAST_STEP = 160;
 const STAGE_INSET = { x: 32, y: 32 };
 const INITIAL_VIEWPORT: Viewport = { scale: 1, tx: 0, ty: 0 };
 
@@ -258,6 +260,7 @@ export function SvgOriginalLightbox({
   const detail = [dimensions, byteLabel].filter(Boolean).join(' · ');
   const copyLabel = copied ? t('codeBlock.copied') : t('codeBlock.copy');
   const displayTitle = title || 'SVG';
+  const canPan = Boolean(src) && !failed;
 
   const closeOnBackdrop = (event: React.MouseEvent<HTMLDivElement>) => {
     if (event.target === event.currentTarget) onClose();
@@ -301,7 +304,7 @@ export function SvgOriginalLightbox({
           <button
             type="button"
             className="nara-svg-lightbox-btn"
-            disabled={!src || failed}
+            disabled={!canPan}
             onClick={handleDownload}
             title={t('svgBlock.download')}
             aria-label={t('svgBlock.download')}
@@ -326,9 +329,46 @@ export function SvgOriginalLightbox({
           ref={stageRef}
           data-svg-original-stage
           data-backdrop={backdrop}
+          role={canPan ? 'region' : undefined}
+          aria-label={canPan ? displayTitle : undefined}
+          tabIndex={canPan ? 0 : undefined}
           className={`nara-svg-lightbox-stage ${dragging ? 'is-dragging' : ''}`}
+          onKeyDown={(event) => {
+            if (
+              !canPan ||
+              event.target !== event.currentTarget ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.altKey ||
+              event.nativeEvent.isComposing
+            ) {
+              return;
+            }
+            const step = event.shiftKey ? KEYBOARD_PAN_FAST_STEP : KEYBOARD_PAN_STEP;
+            const current = viewportRef.current;
+            switch (event.key) {
+              case 'ArrowLeft':
+                event.preventDefault();
+                applyViewport({ ...current, tx: current.tx + step });
+                return;
+              case 'ArrowRight':
+                event.preventDefault();
+                applyViewport({ ...current, tx: current.tx - step });
+                return;
+              case 'ArrowUp':
+                event.preventDefault();
+                applyViewport({ ...current, ty: current.ty + step });
+                return;
+              case 'ArrowDown':
+                event.preventDefault();
+                applyViewport({ ...current, ty: current.ty - step });
+                return;
+              default:
+                return;
+            }
+          }}
           onPointerDown={(event) => {
-            if (event.button !== 0 || !src || failed) return;
+            if (event.button !== 0 || !canPan) return;
             event.preventDefault();
             const current = viewportRef.current;
             dragRef.current = {

@@ -517,4 +517,67 @@ describe('Markdown SVG preview and RichVectorSvg', () => {
     await renderWithI18n(root, <MarkdownProse text={`\`\`\`svg\n${wide}\n\`\`\``} />);
     expect((drawing(container) as SVGElement).style.aspectRatio).toBe('400 / 100');
   });
+
+  it('focuses the lightbox stage and pans with arrow keys and Shift without blocking Escape', async () => {
+    await loadSvgTools();
+    await renderWithI18n(root, <MarkdownProse text={`\`\`\`svg\n${FLOWCHART}\n\`\`\``} />);
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-chat-svg-drawing]')?.click();
+    });
+    const viewer = document.querySelector<HTMLElement>('[data-svg-original-lightbox]')!;
+    const stage = viewer.querySelector<HTMLElement>('[data-svg-original-stage]')!;
+    const img = stage.querySelector('img')!;
+    expect(stage.getAttribute('tabindex')).toBe('0');
+    expect(stage.getAttribute('role')).toBe('region');
+    expect(stage.getAttribute('aria-label')).toBe('Two steps');
+
+    await act(async () => {
+      byAriaLabel(viewer, '1:1')?.click();
+      stage.focus();
+    });
+    expect(document.activeElement).toBe(stage);
+
+    const dispatchKey = (key: string, init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+      stage.dispatchEvent(event);
+      return event;
+    };
+
+    let event!: KeyboardEvent;
+    await act(async () => {
+      event = dispatchKey('ArrowRight');
+    });
+    expect(event.defaultPrevented).toBe(true);
+    expect(img.style.transform).toBe('translate(-48px, 0px) scale(1)');
+
+    await act(async () => {
+      event = dispatchKey('ArrowDown', { shiftKey: true });
+    });
+    expect(event.defaultPrevented).toBe(true);
+    expect(img.style.transform).toBe('translate(-48px, -160px) scale(1)');
+
+    await act(async () => {
+      dispatchKey('ArrowLeft');
+      dispatchKey('ArrowUp');
+    });
+    expect(img.style.transform).toBe('translate(0px, -112px) scale(1)');
+
+    await act(async () => {
+      event = dispatchKey('ArrowRight', { ctrlKey: true });
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(img.style.transform).toBe('translate(0px, -112px) scale(1)');
+
+    await act(async () => {
+      dispatchKey('Escape');
+    });
+    expect(document.querySelector('[data-svg-original-lightbox]')).toBeNull();
+
+    const malformed = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><desc>\uD800</desc><rect width="5" height="5"/></svg>';
+    await renderWithI18n(root, <MarkdownProse text={`\`\`\`svg\n${malformed}\n\`\`\``} />);
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-chat-svg-drawing]')?.click();
+    });
+    expect(document.querySelector('[data-svg-original-stage]')?.getAttribute('tabindex')).toBeNull();
+  });
 });
