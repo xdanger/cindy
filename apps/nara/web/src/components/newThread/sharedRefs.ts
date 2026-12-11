@@ -175,19 +175,19 @@ export function readGlobalDraftTargetFields(refs: NewThreadSharedRefs): {
   const retainOfflineTarget =
     Boolean(refs.draftExecutorId) && refs.draftExecutorId !== refs.activeExecutorId;
   const hasDeferredSyncedModel =
-    refs.deferredSyncedModelDraft !== null &&
+    refs.deferredSyncedModelDraft != null &&
     refs.deferredSyncedModelDraft.targetExec === refs.activeExecutorId;
   return {
     executorId: retainOfflineTarget ? refs.draftExecutorId : refs.activeExecutorId,
     workingDir: retainOfflineTarget ? (refs.draftWorkingDir ?? '') : refs.workingDir,
     modelSelection:
       retainOfflineTarget || hasDeferredSyncedModel
-        ? refs.draftModelSelection
+        ? (refs.draftModelSelection ?? null)
         : refs.selectionSource === 'explicit'
           ? refs.modelSelection
           : null,
     permissionMode: retainOfflineTarget
-      ? refs.draftPermissionMode
+      ? (refs.draftPermissionMode ?? null)
       : refs.permissionSource === 'explicit'
         ? refs.permissionMode
         : null,
