@@ -15,6 +15,10 @@ import {
   type RecentPresenceSnapshot,
 } from './components/AccountAvatarButton';
 import { HomeView } from './components/HomeView';
+import {
+  InternalLinkCatalogProvider,
+  createInternalLinkCatalog,
+} from './components/InternalLinkChip';
 import { SidebarToggleButton } from './components/MobileDrawerChrome';
 import { NaraLinkNavigationProvider } from './components/NaraLink';
 import { NewsButton } from './components/NewsButton';
@@ -1292,6 +1296,33 @@ export function App() {
     t,
   ]);
 
+  const internalLinkCatalog = useMemo(
+    () =>
+      createInternalLinkCatalog({
+        lookupLiveThread: actions.lookupKnownThread,
+        threadById,
+        getCachedThreads: (status) => api.getCachedThreads(status)?.threads ?? [],
+        threads,
+        buddies,
+        schedules,
+        projects: projectsPage.projects,
+        projectCatalogs: projectsPage.catalogs,
+        runners,
+        threadTabsByThread: routing.threadTabsByThread,
+      }),
+    [
+      actions.lookupKnownThread,
+      threadById,
+      threads,
+      buddies,
+      schedules,
+      projectsPage.projects,
+      projectsPage.catalogs,
+      runners,
+      routing.threadTabsByThread,
+    ],
+  );
+
   if (!bootstrapped) {
     return <AppLoadingShell />;
   }
@@ -1521,7 +1552,8 @@ export function App() {
     <NaraLinkNavigationProvider onNavigate={actions.handleNavigateInternalLink}>
       <ArchivedThreadLookupContext.Provider value={actions.isKnownArchivedThread}>
         <KnownThreadLookupContext.Provider value={actions.lookupKnownThread}>
-          <ExecutorPresenceContext.Provider value={resolvePresence}>
+          <InternalLinkCatalogProvider catalog={internalLinkCatalog}>
+            <ExecutorPresenceContext.Provider value={resolvePresence}>
             <ProviderUsageScopeContext.Provider value={providerUsageScope}>
               <div
                 className={`nara-shell ${prefs.isMobile ? 'is-mobile' : 'is-desktop'} ${prefs.resizingSidebar ? 'is-resizing' : ''}`}
@@ -1968,7 +2000,8 @@ export function App() {
                 />
               </div>
             </ProviderUsageScopeContext.Provider>
-          </ExecutorPresenceContext.Provider>
+            </ExecutorPresenceContext.Provider>
+          </InternalLinkCatalogProvider>
         </KnownThreadLookupContext.Provider>
       </ArchivedThreadLookupContext.Provider>
     </NaraLinkNavigationProvider>

@@ -65,6 +65,7 @@ import {
   MediaCategoryIcon,
   type LightboxImageTarget,
 } from './DesktopMediaViews';
+import { InlineNaraLink, isBareInternalLinkLabel } from './InternalLinkChip';
 import { NaraLink } from './NaraLink';
 import { sourceTokenNodes, useSourceColors, type ColoredLine } from './SourceTokens';
 
@@ -79,10 +80,37 @@ export interface MarkdownMediaContext extends DesktopMediaContext {
 const InsideMarkdownLinkContext = createContext(false);
 const MarkdownVisibleContext = createContext(true);
 
-function TaskLink({ link, deviceId, children }: { link: SessionDeepLink; deviceId: string; children: ReactNode }) {
+function hasEmbeddedImage(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  const el = node as { tagName?: unknown; children?: unknown };
+  if (el.tagName === 'img') return true;
+  return Array.isArray(el.children) && el.children.some(hasEmbeddedImage);
+}
+
+function TaskLink({
+  link,
+  rawHref,
+  deviceId,
+  bare,
+  plain,
+  children,
+}: {
+  link: SessionDeepLink;
+  rawHref: string;
+  deviceId: string;
+  bare: boolean;
+  plain: boolean;
+  children: ReactNode;
+}) {
   const isArchived = useContext(ArchivedThreadLookupContext);
   const href = sessionDeepLinkHref(link, deviceId, isArchived);
-  return href ? <NaraLink href={href}>{children}</NaraLink> : <>{children}</>;
+  if (!href) return <>{children}</>;
+  if (plain) return <NaraLink href={href}>{children}</NaraLink>;
+  return (
+    <InlineNaraLink href={href} rawHref={rawHref} bare={bare}>
+      {children}
+    </InlineNaraLink>
+  );
 }
 
 function SettingsLinkButton({
@@ -455,8 +483,12 @@ const BASE_MARKDOWN_COMPONENTS: Components = {
       </div>
     );
   },
-  a({ href, children }) {
-    return <NaraLink href={href}>{children}</NaraLink>;
+  a({ href, children, node }) {
+    return hasEmbeddedImage(node) ? (
+      <NaraLink href={href}>{children}</NaraLink>
+    ) : (
+      <InlineNaraLink href={href}>{children}</InlineNaraLink>
+    );
   },
   img({ src, alt }) {
     if (!src) {
@@ -535,9 +567,24 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
           />
         );
       },
-      a({ href, children, node: _node, ...rest }) {
+      a({ href, children, node, ...rest }) {
         const rawHrefProp = (rest as Record<string, unknown>)[RAW_NARA_LINK_HREF_PROP];
         const rawHref = typeof rawHrefProp === 'string' && rawHrefProp ? rawHrefProp : href;
+        const containsImage = hasEmbeddedImage(node);
+        const renderInlineLink = (targetHref: string | undefined) => {
+          if (containsImage) {
+            return <NaraLink href={targetHref}>{linkChildren}</NaraLink>;
+          }
+          const canonicalHref = targetHref ? resolveInternalNaraLink(targetHref)?.href : undefined;
+          const bare = targetHref
+            ? isBareInternalLinkLabel(children, targetHref, rawHref, canonicalHref)
+            : false;
+          return (
+            <InlineNaraLink href={targetHref} rawHref={rawHref} bare={bare}>
+              {linkChildren}
+            </InlineNaraLink>
+          );
+        };
         const linkChildren = (
           <InsideMarkdownLinkContext.Provider value={true}>
             {children}
@@ -558,9 +605,10 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
           );
         }
         const sessionLink = rawHref ? parseSessionDeepLink(rawHref) : null;
-        if (sessionLink) {
+        if (rawHref && sessionLink) {
+          const bare = !containsImage && isBareInternalLinkLabel(children, rawHref, href);
           return (
-            <TaskLink link={sessionLink} deviceId={executorId}>
+            <TaskLink link={sessionLink} rawHref={rawHref} deviceId={executorId} bare={bare} plain={containsImage}>
               {linkChildren}
             </TaskLink>
           );
@@ -580,13 +628,13 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
           return /\.[a-z0-9]{1,10}$/i.test(lastSeg);
         })();
         if (rawHref && !looksLikeRootFilePath && resolveInternalNaraLink(rawHref)) {
-          return <NaraLink href={rawHref}>{linkChildren}</NaraLink>;
+          return renderInlineLink(rawHref);
         }
 
         const resolved = resolveDesktopMediaTarget(rawHref, ctx, { kindHint: 'file', fromMarkdown: true });
 
         if (resolved.kind === 'external-link') {
-          return <NaraLink href={resolved.url}>{linkChildren}</NaraLink>;
+          return renderInlineLink(resolved.url);
         }
 
         if (resolved.kind === 'desktop-image') {
@@ -664,7 +712,7 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
         }
 
         if (href && /^(?:https?:|mailto:|tel:|#|\/\/[^/\\])/i.test(href)) {
-          return <NaraLink href={href}>{linkChildren}</NaraLink>;
+          return renderInlineLink(href);
         }
         return <>{children}</>;
       },
@@ -757,16 +805,16 @@ function questionLinkNode(
 ): ReactNode {
   if (QUESTION_WEB_LINK_RE.test(href)) {
     return (
-      <NaraLink key={key} href={href}>
+      <InlineNaraLink key={key} href={href}>
         {label}
-      </NaraLink>
+      </InlineNaraLink>
     );
   }
   if (encoded && isInternalQuestionRoute(href)) {
     return (
-      <NaraLink key={key} href={href}>
+      <InlineNaraLink key={key} href={href}>
         {label}
-      </NaraLink>
+      </InlineNaraLink>
     );
   }
   if (!mediaContext?.executorId) return <Fragment key={key}>{fallback}</Fragment>;
@@ -828,9 +876,9 @@ function urlAndFileReferenceNodes(
     if (!url) continue;
     nodes.push(...fileReferenceNodes(text.slice(from, start), mediaContext, `${keyPrefix}-${offset + from}`));
     nodes.push(
-      <NaraLink key={`${keyPrefix}-u${offset + start}`} href={url}>
+      <InlineNaraLink key={`${keyPrefix}-u${offset + start}`} href={url} bare>
         {url}
-      </NaraLink>,
+      </InlineNaraLink>,
     );
     from = start + url.length;
     bareUrl.lastIndex = from;
@@ -1033,9 +1081,9 @@ function linkifyBareUrls(text: string, keyPrefix: string): ReactNode {
     }
     if (url) {
       parts.push(
-        <NaraLink key={`${keyPrefix}-u${partIdx++}`} href={url}>
+        <InlineNaraLink key={`${keyPrefix}-u${partIdx++}`} href={url} bare>
           {url}
-        </NaraLink>,
+        </InlineNaraLink>,
       );
     }
     if (trailing) {
@@ -1269,9 +1317,9 @@ function renderInlineChildren(parent: PMNode, keyPrefix: string, acceptLocalLink
           {label}
         </QuestionMarkdownLink>
       ) : (
-        <NaraLink key={linkKey} href={span.url}>
+        <InlineNaraLink key={linkKey} href={span.url}>
           {label}
-        </NaraLink>
+        </InlineNaraLink>
       ),
     );
     curPart = span.endPart;

@@ -364,16 +364,16 @@ describe('links in a reply', () => {
     );
     const links = Array.from(container.querySelectorAll('a')).map((a) => [a.textContent, a.getAttribute('href')]);
     expect(links).toEqual([
-      ['cindy://session/s1?device=pc&message=m1', '/threads/pc/s1#msg=m1'],
+      ['s1', '/threads/pc/s1#msg=m1'],
       ['x', 'https://e.com/cindy://session/s3'],
-      ['cindy://session/s4', '/threads/dev-mac/s4'],
-      ['cindy://session/s5', '/threads/dev-mac/s5'],
-      ['cindy://session/task.v2?message=m6', '/threads/dev-mac/task.v2#msg=m6'],
-      ['cindy://session/s7/?device=pc', '/threads/pc/s7'],
-      ['cindy://session/s8?message=m!1&device=pc', '/threads/pc/s8#msg=m!1'],
+      ['s4', '/threads/dev-mac/s4'],
+      ['s5', '/threads/dev-mac/s5'],
+      ['task.v2', '/threads/dev-mac/task.v2#msg=m6'],
+      ['s7', '/threads/pc/s7'],
+      ['s8', '/threads/pc/s8#msg=m!1'],
     ]);
     expect(container.querySelector('code')?.textContent).toBe('cindy://session/s2');
-    expect(container.textContent).toContain('m1. Also');
+    expect(container.textContent).toContain('s1. Also');
   });
 
   it('points a task link at the archive when that task is archived', () => {
