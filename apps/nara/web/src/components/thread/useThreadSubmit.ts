@@ -122,6 +122,25 @@ export function useThreadSubmit({
     const targetThreadId = activeThread.id;
     const targetExecutorId = activeThread.executorId;
     const submittedScope = accountScopeRef.current;
+    if (submittedScope && threadDraftSync.isImeComposing(submittedScope, targetThreadId)) {
+      const sentAttachmentsKey = ready.map((a) => a.path).join('\u0000');
+      const committed = threadDraftSync.commitImeDraftText(submittedScope, targetThreadId, draft, {
+        onlyIfStaged: true,
+      });
+      if (committed) {
+        pendingSend.invalidate();
+        if (attachments.hasNonReadyItems()) {
+          return;
+        }
+      }
+      const afterReconcile = threadDraftSync.getDraft(submittedScope, targetThreadId);
+      if (
+        afterReconcile.text !== draft ||
+        afterReconcile.attachments.map((a) => a.path).join('\u0000') !== sentAttachmentsKey
+      ) {
+        return;
+      }
+    }
     const submittedDraftRev = submittedScope
       ? threadDraftSync.getDraft(submittedScope, targetThreadId).rev
       : null;

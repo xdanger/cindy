@@ -20,13 +20,19 @@ import {
 } from './prefs';
 import {readGlobalDraftTargetFields, type NewThreadSharedRefs } from './sharedRefs';
 import type {
+  MarkdownComposerChangeMeta,
+  MarkdownComposerCompositionEnd,
+} from '../MarkdownComposer';
+import type {
   ComposerAttachmentsController,
   ShownModelSnapshot,
   NewThreadSetters,
 } from './types';
 
 export interface NewThreadPickerHandlers {
-  handlePromptChange: (nextValue: string) => void;
+  handlePromptChange: (nextValue: string, meta?: MarkdownComposerChangeMeta) => void;
+  handlePromptCompositionStart: () => void;
+  handlePromptCompositionEnd: (result: MarkdownComposerCompositionEnd) => boolean;
   handleRetryAttachment: (id: string) => void;
   handleSelectDevice: (nextId: string) => void;
   handleSelectWorkdir: (nextDir: string) => void;
@@ -60,12 +66,17 @@ export function createNewThreadPickerHandlers({
   setters: NewThreadSetters;
 }): NewThreadPickerHandlers {
   const { setPrompt, setExecutorId, setWorkingDir, setModelSelection, setPermissionMode, setHasExplicitDraftPermission } = setters;
+  const renderedAsProjectLaunch = refs.isProjectLaunch;
+  const renderedPreserveGlobal = refs.preserveGlobalDraftDuringRestore;
+  const renderedTargetFields = readGlobalDraftTargetFields(refs);
   const canPersistGlobalDraft = () =>
     Boolean(
       accountScope &&
         !refs.suppressDraftSync &&
         !refs.isProjectLaunch &&
-        !refs.preserveGlobalDraftDuringRestore,
+        !renderedAsProjectLaunch &&
+        !refs.preserveGlobalDraftDuringRestore &&
+        !renderedPreserveGlobal,
     );
 
   const hasNonEmptyDraftContent = () =>
@@ -124,10 +135,67 @@ export function createNewThreadPickerHandlers({
     }
   };
 
-  const handlePromptChange = (nextValue: string) => {
+  const handlePromptCompositionStart = () => {
+    if (submitting || !canPersistGlobalDraft()) return;
+    newThreadDraftStore.setImeComposing(accountScope, true);
+  };
+
+  const handlePromptCompositionEnd = (result: MarkdownComposerCompositionEnd): boolean => {
+    if (!accountScope || renderedAsProjectLaunch || renderedPreserveGlobal) {
+      if (result.committed && refs.open && refs.accountScope === accountScope) {
+        invalidatePendingSend();
+      }
+      return true;
+    }
+    if (!result.committed) {
+      newThreadDraftStore.cancelImeDraft(accountScope);
+      if (
+        !refs.isProjectLaunch &&
+        !refs.preserveGlobalDraftDuringRestore &&
+        (!refs.open || refs.accountScope === accountScope)
+      ) {
+        const authoritative = newThreadDraftStore.getDraft(accountScope);
+        const restoredPrompt = authoritative.cleared ? '' : authoritative.prompt;
+        refs.prompt = restoredPrompt;
+        setPrompt(restoredPrompt);
+      }
+      return true;
+    }
+    const committed = newThreadDraftStore.commitImeDraft(accountScope, {
+      prompt: result.value,
+      ...renderedTargetFields,
+    });
+    if (
+      committed &&
+      refs.open &&
+      refs.accountScope === accountScope &&
+      !refs.isProjectLaunch &&
+      !refs.preserveGlobalDraftDuringRestore
+    ) {
+      invalidatePendingSend();
+    }
+    return committed;
+  };
+
+  const handlePromptChange = (nextValue: string, meta?: MarkdownComposerChangeMeta) => {
     if (submitting) return;
-    invalidatePendingSend();
+    if (meta?.composing) {
+      if (canPersistGlobalDraft()) {
+        const stillHeld = meta.dirty
+          ? newThreadDraftStore.stageImeDraft(accountScope, {
+              prompt: nextValue,
+              ...readGlobalDraftTargetFields(refs),
+            })
+          : newThreadDraftStore.clearStagedImeDraft(accountScope);
+        if (!stillHeld) return;
+      }
+      refs.prompt = nextValue;
+      setPrompt(nextValue);
+      return;
+    }
+    refs.prompt = nextValue;
     setPrompt(nextValue);
+    invalidatePendingSend();
     if (canPersistGlobalDraft()) {
       newThreadDraftStore.updateDraft(accountScope, {
         prompt: nextValue,
@@ -290,6 +358,8 @@ export function createNewThreadPickerHandlers({
 
   return {
     handlePromptChange,
+    handlePromptCompositionStart,
+    handlePromptCompositionEnd,
     handleRetryAttachment,
     handleSelectDevice,
     handleSelectWorkdir,
