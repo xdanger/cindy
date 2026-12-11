@@ -7,7 +7,7 @@ import {
   type CachedComposerModelPref,
 } from '../localCache';
 import type { FullSyncStatePayload, NaraRuntimeEvent } from '../runtimeContract';
-import { readRemotePush } from '../remoteEvents';
+import { markHostTurnPushAccepted, readRemotePush } from '../remoteEvents';
 import { threadDraftSync } from '../../draftSync';
 import { newThreadDraftStore } from '../../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../../richAnswerStore';
@@ -461,7 +461,10 @@ function applyFullSyncState(
   if (issueSync) {
     runtime.mirroredAppStateLeaderTabId = issueSync.startLeaderId;
   }
-  runtime.liveThreads.hydrateAll(full.liveSnapshots ?? [], { baselineSeqs });
+  runtime.liveThreads.hydrateAll(full.liveSnapshots ?? [], {
+    baselineSeqs,
+    hostTurns: full.hostTurns,
+  });
   runtime.mirroredDeviceConfigs.clear();
   for (const [deviceId, snap] of full.deviceConfigs ?? []) {
     runtime.mirroredDeviceConfigs.set(deviceId, snap);
@@ -867,7 +870,12 @@ export function handleRemoteHubEvent(
       runtime.runnerMetaMemCache.set(ev.data.deviceId, ev.data.snapshot.meta);
     }
   } else if (ev.type === 'thread-live-state') {
-    runtime.liveThreads.applySnapshot(ev.data);
+    if (!runtime.liveThreads.applySnapshot(ev.data)) return;
+    const reconciled = runtime.liveThreads.getSnapshot(ev.data.threadId);
+    if (reconciled) {
+      runtime.emitLocal({ type: 'thread-live-state', data: reconciled });
+      return;
+    }
   } else if (ev.type === 'thread-live-generation-cleared') {
     for (const threadId of ev.data.threadIds) runtime.liveThreads.dropGeneration(threadId);
   } else if (ev.type === 'pending-creations') {
@@ -969,7 +977,11 @@ export function handleRemoteHubEvent(
   } else if (ev.type === 'remote-push') {
     const push = readRemotePush(ev.data);
     if (push) {
-      const liveSnap = runtime.liveThreads.applyRemotePush(push);
+      const { snapshot: liveSnap, stale } = runtime.liveThreads.applyRemotePushResult(push);
+      if (stale) return;
+      if (push.kind === 'maker-event') {
+        markHostTurnPushAccepted(push);
+      }
       if (liveSnap) {
         runtime.emitLocal({ type: 'thread-live-state', data: liveSnap });
       }
@@ -1008,7 +1020,7 @@ export function handleRemoteHubEvent(
     }
   } else if (
     ev.type === 'threads-changed' &&
-    ev.data?.reason === 'delete' &&
+    (ev.data?.reason === 'delete' || ev.data?.reason === 'missing') &&
     typeof ev.data.threadId === 'string'
   ) {
     runtime.aggregator.applyLocalThreadPatch(ev.data.threadId, { status: 'deleted' });

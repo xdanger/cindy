@@ -9,7 +9,9 @@ import {
 } from 'react';
 import { api } from '../api';
 import { fileTabLine, withFileTabLine, withRememberedFileLine } from '../filePreview';
+import { unwrapMessages } from '../messageOrder';
 import { LAST_BUDDY_STORAGE_KEY, pickPrimaryThreadForBuddy } from '../net/buddies';
+import { AUTHORITATIVE_DEEP_LINK_MISSING_KEY } from '../net/channelErrors';
 import {
   formatNaraUrl,
   isOverlayRoute,
@@ -43,11 +45,21 @@ import {
   type ThreadFeatureTab,
   type ThreadTabsMap,
 } from '../threadTabs';
-import type { BuddyProfile, RunnerDevice, UnifiedThread } from '../types';
+import type { BuddyProfile, RunnerDevice, ThreadMessagesResponse, UnifiedThread } from '../types';
 import { buildBuddyCanonicalStub, synthesizeDeepLinkThread } from './lazyViews';
 import type { AppSharedState, NavSection } from './types';
 import type { useActiveThreadSession } from './useActiveThreadSession';
 import type { useAppPreferences } from './useAppPreferences';
+
+function resolveDeepLinkSession(
+  data: Pick<ThreadMessagesResponse, 'session' | 'sessionKnown' | 'messages'>,
+): { session: Record<string, unknown> | null; authoritative: boolean } {
+  const authoritative = data.sessionKnown === true;
+  if (!authoritative && !data.session && unwrapMessages(data.messages).length > 0) {
+    return { session: { status: 'active' }, authoritative: false };
+  }
+  return { session: data.session, authoritative };
+}
 
 export interface UseAppRoutingParams {
   authScopeKey: string;
@@ -168,11 +180,36 @@ export function useAppRouting({
     [deepLinkCacheCheckedRef, deepLinkFailedKeyRef],
   );
 
+  const updateOverlayBackgroundRoute = useCallback((nextBackground: WorkspaceRoute) => {
+    backgroundRouteRef.current = nextBackground;
+    setBackgroundRoute((prev) => (routesEqual(prev, nextBackground) ? prev : nextBackground));
+    if (typeof window !== 'undefined' && isOverlayRoute(routeRef.current)) {
+      const prevState =
+        window.history.state && typeof window.history.state === 'object'
+          ? (window.history.state as Record<string, unknown>)
+          : {};
+      const nextState: Record<string, unknown> & NaraHistoryState = {
+        ...prevState,
+        naraOverlay: {
+          openedInApp: false,
+          backgroundUrl: formatNaraUrl(nextBackground, window.location.search),
+        },
+      };
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      window.history.replaceState(nextState, '', currentUrl);
+    }
+  }, []);
+
   const closeOverlayPanel = useCallback(() => {
     if (!isOverlayRoute(routeRef.current)) return;
     const meta =
       typeof window !== 'undefined' ? readOverlayHistoryMeta(window.history.state) : null;
-    if (meta?.openedInApp && typeof window !== 'undefined' && window.history.length > 1) {
+    if (
+      meta?.openedInApp &&
+      typeof window !== 'undefined' &&
+      meta.backgroundUrl === formatNaraUrl(backgroundRouteRef.current, window.location.search) &&
+      window.history.length > 1
+    ) {
       window.history.back();
       return;
     }
@@ -329,6 +366,7 @@ export function useAppRouting({
     threadTabsRef,
     updateThreadTabs,
     navigate,
+    updateOverlayBackgroundRoute,
     closeOverlayPanel,
     syncActiveThreadTabInUrl,
     syncActiveThreadWorkerInUrl,
@@ -394,6 +432,7 @@ export function useRouteThreadReconciliation({
     threadTabsRef,
     updateThreadTabs,
     navigate,
+    updateOverlayBackgroundRoute,
     syncActiveThreadTabInUrl,
   } = routing;
   const { isMobile, setMobileDrawerOpen } = prefs;
@@ -501,6 +540,10 @@ export function useRouteThreadReconciliation({
 
     const tryHydrateDeepLink = (targetId: string, navKind: 'buddy' | 'threads') => {
       if (deepLinkInFlightRef.current.has(targetId)) return;
+      const failedKey = deepLinkFailedKeyRef.current.get(targetId);
+      if (failedKey === attemptEpochKey || failedKey === AUTHORITATIVE_DEEP_LINK_MISSING_KEY) {
+        return;
+      }
 
       const otherStatus: 'active' | 'archived' =
         statusModeRef.current === 'archived' ? 'active' : 'archived';
@@ -531,7 +574,8 @@ export function useRouteThreadReconciliation({
             const cur = routeRef.current;
             if (cur.kind !== navKind || cur.threadId !== targetId) return;
             if (cached) {
-              const synth = synthesizeDeepLinkThread(targetId, cached.session, runners);
+              const resolvedCached = resolveDeepLinkSession(cached);
+              const synth = synthesizeDeepLinkThread(targetId, resolvedCached.session, runners);
               if (synth) {
                 deepLinkFailedKeyRef.current.delete(targetId);
                 if (navKind === 'buddy') synth.isBuddyThread = true;
@@ -583,9 +627,27 @@ export function useRouteThreadReconciliation({
             statusModeRef.current,
           );
           if (cur.kind !== navKind || cur.threadId !== targetId) return;
-          const synth = synthesizeDeepLinkThread(targetId, data.session, runners);
+          const resolved = resolveDeepLinkSession(data);
+          const synth = synthesizeDeepLinkThread(targetId, resolved.session, runners);
           if (!synth) {
-            deepLinkFailedKeyRef.current.set(targetId, attemptEpochKey);
+            if (deepLinkThreadRef.current?.id === targetId) {
+              deepLinkThreadRef.current = null;
+            }
+            setDeepLinkThread((prev) => (prev?.id === targetId ? null : prev));
+            const permanentlyMissing = resolved.authoritative || data.session?.status === 'deleted';
+            if (permanentlyMissing) {
+              const savedRoute = api.getLastScopePrefs()?.lastViewedRoute;
+              if (
+                (savedRoute?.kind === 'threads' || savedRoute?.kind === 'buddy') &&
+                savedRoute.threadId === targetId
+              ) {
+                void api.saveScopePrefs({ lastViewedRoute: null });
+              }
+            }
+            deepLinkFailedKeyRef.current.set(
+              targetId,
+              permanentlyMissing ? AUTHORITATIVE_DEEP_LINK_MISSING_KEY : attemptEpochKey,
+            );
             setDeepLinkUnavailableId(targetId);
             setLoadingMessages(false);
             return;
@@ -765,11 +827,28 @@ export function useRouteThreadReconciliation({
   );
 
   const leaveActiveThread = useCallback(
-    (targetThreadId: string, buddyFallback?: UnifiedThread | null) => {
-      if (getActiveThreadId() !== targetThreadId) return;
+    (
+      targetThreadId: string,
+      buddyFallback?: UnifiedThread | null,
+      opts?: { replace?: boolean },
+    ) => {
       const cur = routeRef.current;
-      if (cur.kind === 'buddy' && buddyFallback) {
-        void openThread(buddyFallback, 'buddy', { buddyId: cur.buddyId });
+      const bg = backgroundRouteRef.current;
+      const isActive = getActiveThreadId() === targetThreadId;
+      const isMatchingDirectRoute =
+        (cur.kind === 'threads' || cur.kind === 'buddy') && cur.threadId === targetThreadId;
+      const isMatchingBuddyRoot = isActive && cur.kind === 'buddy' && !cur.threadId;
+      const isMatchingOverlayBg =
+        isOverlayRoute(cur) &&
+        (bg.kind === 'threads' || bg.kind === 'buddy') &&
+        bg.threadId === targetThreadId;
+      const replace = opts?.replace ?? false;
+      if (!isActive && !isMatchingOverlayBg && !(replace && isMatchingDirectRoute)) return;
+      if ((isMatchingDirectRoute || isMatchingBuddyRoot) && cur.kind === 'buddy' && buddyFallback) {
+        void openThread(buddyFallback, 'buddy', {
+          buddyId: cur.buddyId,
+          replaceHistory: replace,
+        });
         return;
       }
       if (subscribedThreadIdRef.current === targetThreadId) {
@@ -779,21 +858,43 @@ export function useRouteThreadReconciliation({
       if (pendingSubscribeThreadIdRef.current === targetThreadId) {
         pendingSubscribeThreadIdRef.current = null;
       }
-      clearActiveThreadView();
-      if (cur.kind === 'buddy' || cur.kind === 'threads') {
+      if (isActive) {
+        clearActiveThreadView();
+      }
+      setDeepLinkUnavailableId((prev) => (prev === targetThreadId ? null : prev));
+      if (isMatchingDirectRoute || isMatchingBuddyRoot) {
         void api.saveScopePrefs({ lastViewedRoute: null });
-        navigate({ kind: 'threads', statusMode: statusModeRef.current });
+        navigate({ kind: 'threads', statusMode: statusModeRef.current }, replace);
+      } else if (isMatchingOverlayBg) {
+        const nextBackground: WorkspaceRoute =
+          bg.kind === 'buddy' && buddyFallback
+            ? { kind: 'buddy', buddyId: bg.buddyId, threadId: buddyFallback.id }
+            : { kind: 'threads', statusMode: statusModeRef.current };
+        void api.saveScopePrefs({
+          lastViewedRoute:
+            nextBackground.kind === 'buddy'
+              ? {
+                  kind: 'buddy',
+                  buddyId: nextBackground.buddyId,
+                  ...(nextBackground.threadId ? { threadId: nextBackground.threadId } : {}),
+                }
+              : null,
+        });
+        updateOverlayBackgroundRoute(nextBackground);
       }
     },
     [
+      backgroundRouteRef,
       clearActiveThreadView,
       getActiveThreadId,
       navigate,
       openThread,
       pendingSubscribeThreadIdRef,
       routeRef,
+      setDeepLinkUnavailableId,
       statusModeRef,
       subscribedThreadIdRef,
+      updateOverlayBackgroundRoute,
     ],
   );
 

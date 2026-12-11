@@ -1,6 +1,6 @@
 import type { BrowserRuntimeContext } from './context';
 import type { BrowserNaraRuntimeOptions } from './helpers';
-import { readRemotePush } from '../remoteEvents';
+import { markHostTurnPushAccepted, readRemotePush } from '../remoteEvents';
 import type { Topic } from '@cindy/device-link';
 import { invalidateAccountStores, invalidateAllAccountStores } from '../../scopedStorage';
 import { resolveAuthCacheScope } from '../localCache';
@@ -347,7 +347,11 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
         if (push.kind === 'providers-changed' || push.kind === 'subscription-accounts-changed') {
           runtime.invalidateUsageProviderList(push.deviceId);
         }
-        const liveSnap = runtime.liveThreads.applyRemotePush(push);
+        const { snapshot: liveSnap, stale } = runtime.liveThreads.applyRemotePushResult(push);
+        if (stale) return;
+        if (push.kind === 'maker-event') {
+          markHostTurnPushAccepted(push);
+        }
         if (liveSnap) {
           runtime.emitLocal({ type: 'thread-live-state', data: liveSnap });
         }
