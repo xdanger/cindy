@@ -18,6 +18,7 @@ import {
   type NaraSerializedAttachment,
 } from './attachments';
 import { readNetworkRecoveryWait, readUsageLimitWait } from './autoContinueWait';
+import { readPendingAutoResume } from './autoResume';
 import { readAutoResumeRecovery } from './modelRetry';
 import { asRecord } from './record';
 import type { SlashCommandRange } from './slashCommandTypes';
@@ -250,6 +251,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
       ? { host: rawSnapshot.host.trim(), sequence: rawSnapshot.sequence }
       : null;
   const autoResumeRecovery = readAutoResumeRecovery(rec.autoResumePending);
+  const autoResumePending = readPendingAutoResume(rec.autoResumePending);
   const usageLimitWait = readUsageLimitWait(rec.usageLimitWait);
   const networkRecoveryWait = readNetworkRecoveryWait(rec.networkRecoveryWait);
   const recoveryClientId = readRecoveryClientId(rec.recovery);
@@ -269,6 +271,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(errorPersistId ? { errorPersistId } : {}),
     ...(queueSnapshot ? { queueSnapshot } : {}),
     ...(autoResumeRecovery ? { autoResumeRecovery } : {}),
+    ...(autoResumePending ? { autoResumePending } : {}),
     ...(usageLimitWait ? { usageLimitWait } : {}),
     ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
     ...(recoveryClientId ? { recoveryClientId } : {}),

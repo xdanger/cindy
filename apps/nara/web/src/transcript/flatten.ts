@@ -11,6 +11,10 @@ import {
 import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
 import { messageContentToPreview } from '@cindy/maker-shared/message-normalize';
 import { readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
+import {
+  cloneAutoResumeInfo,
+  readAutoResumeFromAgentMeta,
+} from '../autoResume';
 import { parseHistoryWorkMessage } from '../historyView';
 import { parseMessageTimestamp } from '../messageOrder';
 import {
@@ -182,6 +186,10 @@ function flattenUserObject(
 }
 
 function flattenUserMessage(key: string, parsed: unknown, msg: RawMessage): FlatEvent[] {
+  const autoResumeInfo = readAutoResumeFromAgentMeta(msg.agentMeta);
+  if (autoResumeInfo) {
+    return [{ kind: 'auto_resume', key, info: autoResumeInfo }];
+  }
   const automationOrigin = extractMessageAutomationOrigin(msg.agentMeta);
   const sender = readMessageSender(parsed, msg.agentMeta);
   const fallbackRoute = readFallbackDispatchRoute(msg.agentMeta);
@@ -371,7 +379,18 @@ function flattenErrorMessage(key: string, parsed: unknown): FlatEvent[] {
     typeof parsed === 'string'
       ? parsed.trim()
       : (readString(obj?.message) ?? readString(obj?.text) ?? formatJsonOrText(parsed) ?? '');
-  return text ? [{ kind: 'error', key, text }] : [];
+  if (!text) return [];
+  const reason = readString(obj?.reason) ?? undefined;
+  const diagnosticOnly = obj?.diagnosticOnly === true;
+  return [
+    {
+      kind: 'error',
+      key,
+      text,
+      ...(reason ? { reason } : {}),
+      ...(diagnosticOnly ? { diagnosticOnly: true } : {}),
+    },
+  ];
 }
 
 function flattenAssistantArray(key: string, items: readonly unknown[]): FlatEvent[] {
@@ -487,7 +506,13 @@ interface CachedFlattenEntry {
 const flattenMessageCache = new WeakMap<RawMessage, CachedFlattenEntry>();
 
 function cloneFlatEvents(events: readonly FlatEvent[]): FlatEvent[] {
-  return events.map((ev) => (ev.kind === 'tool_use' ? { ...ev, step: { ...ev.step } } : { ...ev }));
+  return events.map((ev) =>
+    ev.kind === 'tool_use'
+      ? { ...ev, step: { ...ev.step } }
+      : ev.kind === 'auto_resume'
+        ? { ...ev, info: cloneAutoResumeInfo(ev.info) }
+        : { ...ev },
+  );
 }
 
 function flattenMessageUncached(

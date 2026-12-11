@@ -923,6 +923,44 @@
   margin-left: 18px;
 }
 
+.nara-msg-auto-resume-label {
+  font-variant-numeric: tabular-nums;
+}
+
+.nara-msg-auto-resume-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  user-select: text;
+  cursor: text;
+}
+
+.nara-msg-auto-resume-error {
+  margin: 0;
+  color: var(--nara-fg-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nara-msg-auto-resume-error a {
+  color: var(--nara-blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.nara-msg-auto-resume-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--nara-fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
 /* A message another agent sent into the thread. It sits on the reply side under the sender's
    name; a hairline rail runs from the sender's glyph down the message, as it does for a work
    group's steps. Only what the person wrote gets the bubble on the right. */

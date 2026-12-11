@@ -20,6 +20,7 @@ import {
   reconcileStreamingWithMessages,
   type StreamingState,
 } from '../streamingReconcile';
+import { cloneAutoResumeInfo } from '../autoResume';
 import { unwrapMessages } from '../messageOrder';
 import { asRecord } from '../record';
 import {
@@ -93,6 +94,7 @@ function cloneProjection(p: ThreadInputProjection): ThreadInputProjection {
     ...(p.queueInteractionLocks ? { queueInteractionLocks: [...p.queueInteractionLocks] } : {}),
     ...(p.queueSnapshot ? { queueSnapshot: { ...p.queueSnapshot } } : {}),
     ...(p.autoResumeRecovery ? { autoResumeRecovery: { ...p.autoResumeRecovery } } : {}),
+    ...(p.autoResumePending ? { autoResumePending: cloneAutoResumeInfo(p.autoResumePending) } : {}),
     ...(p.usageLimitWait ? { usageLimitWait: { ...p.usageLimitWait } } : {}),
     ...(p.networkRecoveryWait ? { networkRecoveryWait: { ...p.networkRecoveryWait } } : {}),
     ...(p.tailRecovery ? { tailRecovery: { ...p.tailRecovery } } : {}),

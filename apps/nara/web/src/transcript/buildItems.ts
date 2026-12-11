@@ -1,4 +1,11 @@
 import { answeredAsyncQuestionRequestId } from '@cindy/maker-shared/interaction';
+import {
+  cloneAutoResumeInfo,
+  foldAutoResumedErrors,
+  isSamePendingAutoResumeAttempt,
+  sameOptionalAutoResumeInfo,
+  type AutoResumeCardInfo,
+} from '../autoResume';
 import { historyWorkLinesToActivitySteps, type HistoryWorkSummary } from '../historyView';
 import { parseMessageTimestamp } from '../messageOrder';
 import type { PluginNames } from '../pluginCalls';
@@ -145,6 +152,9 @@ function flattenPersistedMessages(
           if (delivery) ev.delivery = delivery;
         }
         clearPersistedTurnSinceUser(index);
+      } else if (ev.kind === 'auto_resume') {
+        if (msgClientId) ev.clientId = msgClientId;
+        if (!ev.pending) clearPersistedTurnSinceUser(index);
       } else if (ev.kind === 'mcp_app' || ev.kind === 'route_divider') {
         if (msgClientId) ev.clientId = msgClientId;
       } else if (ev.kind === 'assistant') {
@@ -489,6 +499,22 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
       closeGroupAtEvent(state, ev);
       state.items.push({ kind: 'mcp_app', key: ev.key, ...(ev.clientId ? { clientId: ev.clientId } : {}), app: ev.app });
       break;
+    case 'auto_resume':
+      flushGroup(state, {
+        settle: true,
+        closingTimestampMs: ev.closingTimestampMs,
+        closingClock: ev.closingClock,
+      });
+      state.lastToolStep = null;
+      state.items.push({
+        kind: 'auto_resume',
+        key: ev.key,
+        ...(ev.clientId ? { clientId: ev.clientId } : {}),
+        ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
+        ...(ev.pending ? { pending: true } : {}),
+        info: ev.info,
+      });
+      break;
     case 'error':
       closeGroupAtEvent(state, ev);
       state.items.push({ kind: 'error', key: ev.key, text: ev.text });
@@ -580,6 +606,7 @@ interface PersistedTranscriptCache {
   inTurn: boolean;
   pendingInteractionIds: ReadonlySet<string> | undefined;
   pluginNames: PluginNames | undefined;
+  autoResumePending: AutoResumeCardInfo | null | undefined;
   assistantIds: ReadonlySet<string>;
   openGroup: boolean;
   trailingActivityHasMedia: boolean;
@@ -587,6 +614,31 @@ interface PersistedTranscriptCache {
 }
 
 const persistedTranscriptCache = new WeakMap<readonly RawMessage[], PersistedTranscriptCache>();
+
+function appendPendingAutoResume(
+  flat: FlatEvent[],
+  autoResumePending: AutoResumeCardInfo | null | undefined,
+): void {
+  if (!autoResumePending) return;
+  const last = flat[flat.length - 1];
+  if (last?.kind === 'auto_resume' && !last.pending && isSamePendingAutoResumeAttempt(last.info, autoResumePending)) {
+    flat[flat.length - 1] = {
+      ...last,
+      pending: true,
+      info: {
+        ...cloneAutoResumeInfo(autoResumePending),
+        ...cloneAutoResumeInfo(last.info),
+      },
+    };
+    return;
+  }
+  flat.push({
+    kind: 'auto_resume',
+    key: 'auto-resume-pending',
+    pending: true,
+    info: cloneAutoResumeInfo(autoResumePending),
+  });
+}
 
 function buildItemsFromFlat(
   flat: readonly FlatEvent[],
@@ -605,7 +657,8 @@ function buildItemsFromFlat(
     pluginNames,
     pluginNamesByWork,
   };
-  for (const ev of flat) {
+  const foldedFlat = foldAutoResumedErrors(flat);
+  for (const ev of foldedFlat) {
     applyFlatEvent(state, ev);
   }
   const openGroup = state.currentGroup !== null;
@@ -624,6 +677,7 @@ function getPersistedTranscript(
   inTurn: boolean,
   pendingInteractionIds: ReadonlySet<string> | undefined,
   pluginNames: PluginNames | undefined,
+  autoResumePending: AutoResumeCardInfo | null | undefined,
 ): PersistedTranscriptCache {
   const cached = persistedTranscriptCache.get(messages);
   if (
@@ -633,11 +687,13 @@ function getPersistedTranscript(
     cached.last === messages[messages.length - 1] &&
     cached.inTurn === inTurn &&
     cached.pendingInteractionIds === pendingInteractionIds &&
-    cached.pluginNames === pluginNames
+    cached.pluginNames === pluginNames &&
+    sameOptionalAutoResumeInfo(cached.autoResumePending, autoResumePending)
   ) {
     return cached;
   }
   const { flat, index } = flattenPersistedMessages(messages, pendingInteractionIds);
+  appendPendingAutoResume(flat, autoResumePending);
   const built = buildItemsFromFlat(flat, inTurn, pluginNames);
   const entry: PersistedTranscriptCache = {
     length: messages.length,
@@ -646,6 +702,7 @@ function getPersistedTranscript(
     inTurn,
     pendingInteractionIds,
     pluginNames,
+    autoResumePending: autoResumePending ? cloneAutoResumeInfo(autoResumePending) : autoResumePending,
     assistantIds: new Set(index.assistantById.keys()),
     openGroup: built.openGroup,
     trailingActivityHasMedia: built.trailingActivityHasMedia,
@@ -713,15 +770,17 @@ export function buildTranscriptItems(
       inTurn,
       options?.pendingInteractionIds,
       options?.pluginNames,
+      options?.autoResumePending,
     ).items.slice();
   }
   const tail = resolveSingleTailLiveAssistant(streaming);
-  if (tail.ok) {
+  if (tail.ok && (!options?.autoResumePending || !tail.item)) {
     const persisted = getPersistedTranscript(
       messages,
       inTurn,
       options?.pendingInteractionIds,
       options?.pluginNames,
+      options?.autoResumePending,
     );
     if (!persisted.openGroup && (!tail.persistId || !persisted.assistantIds.has(tail.persistId))) {
       if (!tail.item) return persisted.items.slice();
@@ -730,6 +789,7 @@ export function buildTranscriptItems(
   }
   const { flat, index } = flattenPersistedMessages(messages, options?.pendingInteractionIds);
   mergeStreamingIntoFlat(flat, index, streaming, inTurn);
+  appendPendingAutoResume(flat, options?.autoResumePending);
   return buildItemsFromFlat(flat, inTurn, options?.pluginNames).items;
 }
 
