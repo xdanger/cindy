@@ -48,6 +48,11 @@ import type {
   ThreadModelSwitchIntent,
   WorktreeRemovalPreflight,
 } from '../types';
+import {
+  classifyThreadSessionLookup,
+  isAuthoritativeSessionNotFoundError,
+  type ThreadSessionLookupResult,
+} from './channelErrors';
 import type { RpcEndpoint } from './tabSyncHub';
 import type { ThreadLiveSnapshot } from './threadLiveState';
 
@@ -565,6 +570,16 @@ export const HOST_ENDPOINTS = {
     retryOnFailover: true,
     timeout: 'listSchedules',
     parse: (raw) => parseOrcaTeamWorkers(raw),
+  }),
+  getThreadSession: threadEndpoint<[threadId: string], ThreadSessionLookupResult, unknown>({
+    channel: 'local-db:sessions:get',
+    invalidKey: () => ({ status: 'missing' }),
+    retryOnFailover: true,
+    timeout: 'listSchedules',
+    parse: (raw) => classifyThreadSessionLookup(raw),
+    onError: (err) => ({
+      status: isAuthoritativeSessionNotFoundError(err) ? 'missing' : 'unknown',
+    }),
   }),
   getOrcaLeadByWorkerThread: threadEndpoint<[workerThreadId: string], string | null, unknown>({
     channel: 'local-db:orca-workflows:get-by-worker-session',

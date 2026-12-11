@@ -341,6 +341,23 @@ export function applyLocalThreadPatch(
   if (patch.status === 'deleted') {
     ctx.cache.delete(threadId);
     ctx.liveTouchedThreads.add(threadId);
+    for (const [bKey, buddy] of ctx.buddyCache) {
+      const touchesCanonical = buddy.canonicalThreadId === threadId;
+      const touchesMember = buddy.memberThreadIds?.includes(threadId) ?? false;
+      const touchesSession =
+        buddy.executorId === parsed.executorId && buddy.sessionIds.includes(parsed.sessionId);
+      if (!touchesCanonical && !touchesMember && !touchesSession) continue;
+      ctx.buddyCache.set(bKey, {
+        ...buddy,
+        ...(touchesCanonical ? { canonicalThreadId: null, canonicalSessionId: null } : {}),
+        ...(touchesMember && buddy.memberThreadIds
+          ? { memberThreadIds: buddy.memberThreadIds.filter((id) => id !== threadId) }
+          : {}),
+        ...(touchesSession
+          ? { sessionIds: buddy.sessionIds.filter((sid) => sid !== parsed.sessionId) }
+          : {}),
+      });
+    }
     return null;
   }
   if (!thread) return null;

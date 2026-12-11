@@ -218,6 +218,9 @@ export interface UseRuntimeEventsParams {
     ) => void;
     settleRetainedCreation: (threadId: string, pending: PendingThreadCreation) => void;
   };
+  leaveDeletedThreadRef: MutableRefObject<
+    (targetThreadId: string, buddyFallback?: UnifiedThread | null) => void
+  >;
 }
 
 export function useRuntimeEvents(params: UseRuntimeEventsParams) {
@@ -225,7 +228,8 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
   paramsRef.current = params;
 
   useEffect(() => {
-    return api.subscribeEvents((event) => {
+    let disposed = false;
+    const unsubscribe = api.subscribeEvents((event) => {
       const {
         shared,
         store,
@@ -238,6 +242,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         sync,
         notifications,
         pending,
+        leaveDeletedThreadRef,
       } = paramsRef.current;
 
       const pushCallbacks: ThreadSessionRemotePushCallbacks = {
@@ -332,7 +337,81 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         return;
       }
 
+      const applyDeletedThreadRemoval = (threadKey: string) => {
+        const filtered = shared.threadsRef.current.filter((t) => t.id !== threadKey);
+        if (filtered.length !== shared.threadsRef.current.length) {
+          shared.threadsRef.current = filtered;
+          shared.setThreads(filtered);
+        }
+        notifications.setThreadActiveAttention(threadKey, false);
+        void closeThreadNotifications(threadKey);
+        const activeThreadsById = new Map<string, UnifiedThread>(
+          (api.getCachedThreads('active')?.threads ?? []).map((t) => [t.id, t]),
+        );
+        if (shared.statusModeRef.current === 'active') {
+          for (const t of shared.threadsRef.current) {
+            activeThreadsById.set(t.id, t);
+          }
+        }
+        const reconciled = reconcileBuddyAttentionAfterTerminalThreadPatch(
+          shared.buddiesRef.current,
+          [...activeThreadsById.values()],
+          threadKey,
+        );
+        if (reconciled.changed) {
+          for (const upd of reconciled.badgeUpdates) {
+            notifications.setThreadActiveAttention(upd.key, upd.needsAttention);
+          }
+          shared.buddiesRef.current = reconciled.buddies;
+          shared.setBuddies(reconciled.buddies);
+        }
+        if (shared.deepLinkThreadRef.current?.id === threadKey) {
+          shared.deepLinkThreadRef.current = null;
+        }
+        shared.setDeepLinkThread((prev) => (prev?.id === threadKey ? null : prev));
+        const exitDeletedThread = () => {
+          const latest = paramsRef.current;
+          const activeBuddy = latest.shared.activeBuddyIdRef.current
+            ? (latest.shared.buddiesRef.current.find(
+                (b) => b.id === latest.shared.activeBuddyIdRef.current,
+              ) ?? null)
+            : null;
+          const buddyFallback = activeBuddy
+            ? (listThreadsForBuddy(
+                latest.shared.threadsRef.current.filter(
+                  (item) => item.id !== threadKey && item.status !== 'archived',
+                ),
+                activeBuddy,
+              )[0] ?? null)
+            : null;
+          latest.leaveDeletedThreadRef.current(threadKey, buddyFallback);
+        };
+        const pendingDelete = api.getInFlightLocalThreadDelete(threadKey);
+        if (pendingDelete) {
+          const startScope = shared.authScopeKeyRef.current;
+          const startSessionGen = shared.authSessionGenRef.current;
+          void pendingDelete.finally(() => {
+            queueMicrotask(() => {
+              if (disposed) return;
+              const latest = paramsRef.current;
+              if (
+                latest.shared.authScopeKeyRef.current !== startScope ||
+                latest.shared.authSessionGenRef.current !== startSessionGen
+              ) {
+                return;
+              }
+              exitDeletedThread();
+            });
+          });
+        } else {
+          exitDeletedThread();
+        }
+      };
+
       if (event.type === 'threads-changed') {
+        if (event.data.reason === 'delete' && typeof event.data.threadId === 'string') {
+          applyDeletedThreadRemoval(event.data.threadId);
+        }
         if (shared.authRef.current?.authenticated && shared.controllerStatusRef.current === 'online') {
           sync.scheduleThreadsSync(`hub:${event.data.reason}`, true);
           if (event.data.reason === 'leader-buffer-overflow') {
@@ -930,11 +1009,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               ),
             );
           }
-          if (push.status === 'archived' || push.status === 'deleted') {
-            if (
-              push.status === 'deleted' ||
-              (push.status === 'archived' && shared.statusModeRef.current === 'active')
-            ) {
+          if (push.status === 'deleted') {
+            applyDeletedThreadRemoval(threadKey);
+          } else if (push.status === 'archived') {
+            if (shared.statusModeRef.current === 'active') {
               const filtered = shared.threadsRef.current.filter((t) => t.id !== threadKey);
               if (filtered.length !== shared.threadsRef.current.length) {
                 shared.threadsRef.current = filtered;
@@ -1204,5 +1282,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
 
       store.applyRemotePush(push, pushCallbacks);
     });
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
   }, []);
 }

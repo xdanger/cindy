@@ -562,6 +562,7 @@ export interface ThreadMessagesResponse {
   executorId: string;
   sessionId: string;
   session: Record<string, unknown> | null;
+  sessionKnown?: boolean;
   messages: unknown;
   pendingInteractions: PendingInteractionEntry[];
   /** False when `maker:get-pending-interactions` failed during hydration so callers keep pending rows hidden. */
