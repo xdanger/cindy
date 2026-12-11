@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { decodeRemotePush } from './remoteEvents';
 import { ThreadLiveStateStore } from './threadLiveState';
 
 function pushText(store: ThreadLiveStateStore, data: Record<string, unknown>, persistId = 'reply-1') {
@@ -616,5 +617,1018 @@ describe('ThreadLiveStateStore live generation', () => {
     );
     expect(keptActive?.inputProjection?.turnInProgress).toBe(true);
     expect(keptActive?.inTurn).toBe(true);
+  });
+});
+
+describe('ThreadLiveStateStore host turn identity', () => {
+  function pushTurnResult(
+    store: ThreadLiveStateStore,
+    event: Record<string, unknown>,
+    sessionId = 'session-1',
+  ) {
+    return store.applyRemotePushResult(
+      decodeRemotePush('device-1', 'maker:event', { sessionId, event }),
+    );
+  }
+
+  it('ignores stale status, done, and error events from an earlier host turn', () => {
+    const store = new ThreadLiveStateStore();
+    pushTurnResult(store, {
+      type: 'status',
+      data: { isRunning: true, outputTokens: 7, generationDurationMs: 300 },
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    });
+    pushText(store, { text: 'Current reply', isFinal: false });
+    const seqBefore = store.getEventSeq('device-1::session-1');
+
+    expect(
+      pushTurnResult(store, {
+        type: 'status',
+        data: { isRunning: true, outputTokens: 120, generationDurationMs: 6_000 },
+        hostTurn: { runtime: 'rt-1', seq: 1 },
+      }),
+    ).toEqual({ snapshot: null, stale: true });
+    expect(
+      pushTurnResult(store, {
+        type: 'status',
+        data: { isRunning: false },
+        hostTurn: { runtime: 'rt-1', seq: 1 },
+      }),
+    ).toEqual({ snapshot: null, stale: true });
+    expect(
+      pushTurnResult(store, {
+        type: 'done',
+        data: {},
+        hostTurn: { runtime: 'rt-1', seq: 1 },
+      }),
+    ).toEqual({ snapshot: null, stale: true });
+    expect(
+      pushTurnResult(store, {
+        type: 'error',
+        data: { message: 'old failure', isTerminal: true },
+        hostTurn: { runtime: 'rt-1', seq: 1 },
+      }),
+    ).toEqual({ snapshot: null, stale: true });
+    expect(
+      pushTurnResult(store, {
+        type: 'error',
+        data: { message: 'old retry', isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 3 },
+        hostTurn: { runtime: 'rt-1', seq: 1 },
+      }),
+    ).toEqual({ snapshot: null, stale: true });
+
+    expect(store.getEventSeq('device-1::session-1')).toBe(seqBefore);
+    expect(store.getSnapshot('device-1::session-1')).toMatchObject({
+      inTurn: true,
+      modelRetry: null,
+      streaming: { text: 'Current reply' },
+      generation: { outputTokens: 7, generationDurationMs: 300 },
+    });
+
+    const updated = pushTurnResult(store, {
+      type: 'status',
+      data: { isRunning: true, outputTokens: 30, generationDurationMs: 900 },
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    });
+    expect(updated.stale).toBe(false);
+    expect(updated.snapshot?.generation).toMatchObject({ outputTokens: 30, generationDurationMs: 900 });
+
+    const done = pushTurnResult(store, {
+      type: 'done',
+      data: {},
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    });
+    expect(done.stale).toBe(false);
+    expect(done.snapshot?.inTurn).toBe(false);
+  });
+
+  it('switches runtime on a running status and discards events from the retired runtime', () => {
+    const store = new ThreadLiveStateStore();
+    pushTurnResult(store, {
+      type: 'status',
+      data: { isRunning: true, outputTokens: 50 },
+      hostTurn: { runtime: 'rt-old', seq: 5 },
+    });
+
+    const unordered = pushTurnResult(store, {
+      type: 'status',
+      data: { isRunning: false },
+      turnContinuationId: 1,
+      hostTurn: { runtime: 'rt-new', seq: 1 },
+    });
+    expect(unordered.stale).toBe(false);
+
+    const switched = pushTurnResult(store, {
+      type: 'status',
+      data: { isRunning: true, outputTokens: 2 },
+      hostTurn: { runtime: 'rt-new', seq: 1 },
+    });
+    expect(switched.stale).toBe(false);
+    expect(switched.snapshot).toMatchObject({ inTurn: true, generation: { outputTokens: 2 } });
+
+    expect(
+      pushTurnResult(store, {
+        type: 'done',
+        data: {},
+        hostTurn: { runtime: 'rt-old', seq: 5 },
+      }),
+    ).toEqual({ snapshot: null, stale: true });
+    expect(
+      pushTurnResult(store, {
+        type: 'status',
+        data: { isRunning: true, outputTokens: 99 },
+        hostTurn: { runtime: 'rt-old', seq: 9 },
+      }),
+    ).toEqual({ snapshot: null, stale: true });
+    expect(store.getSnapshot('device-1::session-1')).toMatchObject({
+      inTurn: true,
+      generation: { outputTokens: 2 },
+    });
+  });
+
+  it('resets generation and prior retry when a newer turn replaces one whose end was missed', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const store = new ThreadLiveStateStore();
+      pushTurnResult(store, {
+        type: 'status',
+        data: {
+          isRunning: true,
+          tokenUsage: 900,
+          outputTokens: 99,
+          generationDurationMs: 5_000,
+          generationActive: true,
+          generationReliable: false,
+          tokenSpeed: { rate: 42, tokens: 99, elapsedMs: 5_000, streaming: true },
+        },
+        hostTurn: { runtime: 'rt-1', seq: 1 },
+      });
+      pushTurnResult(store, {
+        type: 'error',
+        data: { message: 'overloaded', isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 3 },
+        hostTurn: { runtime: 'rt-1', seq: 1 },
+      });
+      pushText(store, { text: 'New turn text', isFinal: false });
+      pushEvent(store, { type: 'tool_use', data: { name: 'Read', toolUseId: 'tool-new' } });
+
+      vi.setSystemTime(new Date('2026-01-01T00:05:00.000Z'));
+      const replaced = pushTurnResult(store, {
+        type: 'status',
+        data: { isRunning: true, status: 'Thinking' },
+        hostTurn: { runtime: 'rt-1', seq: 2 },
+      });
+      expect(replaced.stale).toBe(false);
+      expect(replaced.snapshot?.inTurn).toBe(true);
+      expect(replaced.snapshot?.modelRetry).toBeNull();
+      expect(replaced.snapshot?.streaming.text).toBe('New turn text');
+      expect(replaced.snapshot?.streaming.tools.map((tool) => tool.toolUseId)).toEqual(['tool-new']);
+      expect(replaced.snapshot?.generation).toEqual({
+        startedAt: Date.parse('2026-01-01T00:05:00.000Z'),
+        receivedAt: Date.parse('2026-01-01T00:05:00.000Z'),
+        tokenUsage: 0,
+        outputTokens: 0,
+        generationDurationMs: 0,
+        generationReliable: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['status', { isRunning: false }],
+    ['done', {}],
+  ] as const)('clears prior generation and keeps the turn open when a continuation %s replaces it', (type, data) => {
+    const store = new ThreadLiveStateStore();
+    pushTurnResult(store, {
+      type: 'status',
+      data: { isRunning: true, tokenUsage: 800, outputTokens: 80 },
+      hostTurn: { runtime: 'rt-1', seq: 1 },
+    });
+    const replaced = pushTurnResult(store, {
+      type,
+      data,
+      turnContinuationId: 1,
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    });
+    expect(replaced.stale).toBe(false);
+    expect(replaced.snapshot?.inTurn).toBe(true);
+    expect(replaced.snapshot?.generation).toBeUndefined();
+  });
+
+  it('handles retryable and non-retryable errors carrying a newer hostTurn', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const store = new ThreadLiveStateStore();
+      pushTurnResult(store, {
+        type: 'status',
+        data: { isRunning: true, tokenUsage: 900, outputTokens: 99 },
+        hostTurn: { runtime: 'rt-1', seq: 1 },
+      });
+      pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } });
+
+      expect(
+        pushTurnResult(store, {
+          type: 'error',
+          data: { message: 'late retry', isTerminal: false, willRetry: true },
+          hostTurn: { runtime: 'rt-1', seq: 1 },
+        }),
+      ).toEqual({ snapshot: null, stale: false });
+
+      const reopened = pushTurnResult(store, {
+        type: 'error',
+        data: { message: 'overloaded', isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 4 },
+        hostTurn: { runtime: 'rt-1', seq: 2 },
+      });
+      expect(reopened.snapshot).toMatchObject({
+        inTurn: true,
+        modelRetry: { recoveryAction: 'retry', attempt: 1, maxAttempts: 4 },
+      });
+
+      pushTurnResult(store, {
+        type: 'status',
+        data: { isRunning: true, tokenUsage: 500, outputTokens: 50 },
+        hostTurn: { runtime: 'rt-1', seq: 2 },
+      });
+      vi.setSystemTime(new Date('2026-01-01T00:03:00.000Z'));
+      const replacedByRetry = pushTurnResult(store, {
+        type: 'error',
+        data: { message: 'overloaded', isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 2 },
+        hostTurn: { runtime: 'rt-1', seq: 3 },
+      });
+      expect(replacedByRetry.snapshot?.inTurn).toBe(true);
+      expect(replacedByRetry.snapshot?.generation).toBeUndefined();
+      const nextStatus = pushTurnResult(store, {
+        type: 'status',
+        data: { isRunning: true },
+        hostTurn: { runtime: 'rt-1', seq: 3 },
+      });
+      expect(nextStatus.snapshot?.generation).toMatchObject({
+        tokenUsage: 0,
+        outputTokens: 0,
+        startedAt: Date.parse('2026-01-01T00:03:00.000Z'),
+      });
+
+      pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 3 } });
+      expect(
+        pushTurnResult(store, {
+          type: 'error',
+          data: { message: 'note', isTerminal: false },
+          hostTurn: { runtime: 'rt-1', seq: 4 },
+        }),
+      ).toEqual({ snapshot: null, stale: false });
+      expect(store.getSnapshot('device-1::session-1')?.inTurn).toBe(false);
+
+      const retryAfterNote = pushTurnResult(store, {
+        type: 'error',
+        data: { message: 'overloaded', isTerminal: false, willRetry: true },
+        hostTurn: { runtime: 'rt-1', seq: 4 },
+      });
+      expect(retryAfterNote.snapshot?.inTurn).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps unstamped legacy events unchanged and ignores hostTurn on background events', () => {
+    const store = new ThreadLiveStateStore();
+    pushTurnResult(store, {
+      type: 'status',
+      data: { isRunning: true, tokenUsage: 900, outputTokens: 99 },
+    });
+    const next = pushTurnResult(store, {
+      type: 'status',
+      data: { isRunning: true, status: 'Thinking' },
+    });
+    expect(next.snapshot?.generation).toMatchObject({ tokenUsage: 900, outputTokens: 99 });
+
+    pushTurnResult(store, {
+      type: 'status',
+      turnScope: 'background',
+      data: { isRunning: true, tokenUsage: 10 },
+      hostTurn: { runtime: 'rt-1', seq: 9 },
+    });
+    const stamped = pushTurnResult(store, {
+      type: 'status',
+      data: { isRunning: true, tokenUsage: 1200 },
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    });
+    expect(stamped.stale).toBe(false);
+    expect(stamped.snapshot?.generation?.tokenUsage).toBe(1200);
+    expect(pushTurnResult(store, { type: 'done', data: {} }).snapshot?.inTurn).toBe(false);
+  });
+
+  it('forgets host turn state in clearThread and clear', () => {
+    const store = new ThreadLiveStateStore();
+    pushTurnResult(store, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 3 } }, 'session-1');
+    pushTurnResult(store, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 3 } }, 'session-2');
+
+    store.clearThread('device-1::session-1');
+    expect(
+      pushTurnResult(store, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } }, 'session-1').stale,
+    ).toBe(false);
+    expect(
+      pushTurnResult(store, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } }, 'session-2').stale,
+    ).toBe(true);
+
+    store.clear();
+    expect(
+      pushTurnResult(store, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } }, 'session-2').stale,
+    ).toBe(false);
+  });
+
+  it('synchronizes active host turn and retired runtimes across hydrateAll and applySnapshot', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const leader = new ThreadLiveStateStore();
+      pushTurnResult(leader, {
+        type: 'status',
+        data: { isRunning: true, tokenUsage: 100 },
+        hostTurn: { runtime: 'rt-old', seq: 4 },
+      });
+      pushTurnResult(leader, {
+        type: 'status',
+        data: { isRunning: true, tokenUsage: 900, outputTokens: 99, generationDurationMs: 4_000 },
+        hostTurn: { runtime: 'rt-1', seq: 2 },
+      });
+      pushText(leader, { text: 'In flight', isFinal: false });
+
+      const hydratedFollower = new ThreadLiveStateStore();
+      hydratedFollower.hydrateAll(leader.exportAll());
+      expect(
+        pushTurnResult(hydratedFollower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } }),
+      ).toEqual({ snapshot: null, stale: true });
+      expect(
+        pushTurnResult(hydratedFollower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-old', seq: 4 } }),
+      ).toEqual({ snapshot: null, stale: true });
+      expect(hydratedFollower.getSnapshot('device-1::session-1')).toMatchObject({
+        inTurn: true,
+        streaming: { text: 'In flight' },
+      });
+
+      const snapshotFollower = new ThreadLiveStateStore();
+      snapshotFollower.applySnapshot(leader.getSnapshot('device-1::session-1')!);
+
+      vi.setSystemTime(new Date('2026-01-01T00:04:00.000Z'));
+      const nextTurnEvent = {
+        type: 'status',
+        data: { isRunning: true, status: 'Thinking' },
+        hostTurn: { runtime: 'rt-1', seq: 3 },
+      };
+      const leaderNext = pushTurnResult(leader, nextTurnEvent).snapshot;
+      const hydratedNext = pushTurnResult(hydratedFollower, nextTurnEvent).snapshot;
+      const snapshotNext = pushTurnResult(snapshotFollower, nextTurnEvent).snapshot;
+      expect(hydratedNext?.generation).toEqual(leaderNext?.generation);
+      expect(snapshotNext?.generation).toEqual(leaderNext?.generation);
+      expect(hydratedNext?.generation).toMatchObject({
+        tokenUsage: 0,
+        outputTokens: 0,
+        startedAt: Date.parse('2026-01-01T00:04:00.000Z'),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bumps eventSeq when a newer non-retry diagnostic clears turnSettled during an overlapping hydrateAll', () => {
+    const store = new ThreadLiveStateStore();
+    pushTurnResult(store, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } });
+    pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } });
+    const staleFullSync = store.exportAll();
+    const baselineSeqs = store.snapshotEventSeqs();
+
+    expect(
+      pushTurnResult(store, {
+        type: 'error',
+        data: { message: 'note', isTerminal: false },
+        hostTurn: { runtime: 'rt-1', seq: 2 },
+      }),
+    ).toEqual({ snapshot: null, stale: false });
+
+    store.hydrateAll(staleFullSync, { baselineSeqs });
+    const retry = pushTurnResult(store, {
+      type: 'error',
+      data: { message: 'overloaded', isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 3 },
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    });
+    expect(retry.snapshot).toMatchObject({
+      inTurn: true,
+      modelRetry: { recoveryAction: 'retry', attempt: 1, maxAttempts: 3 },
+    });
+  });
+
+  it('evicts host turn state created by stamped non-retry diagnostics past the tracked thread limit', () => {
+    const store = new ThreadLiveStateStore();
+    for (let i = 0; i <= 80; i += 1) {
+      pushTurnResult(
+        store,
+        { type: 'error', data: { message: 'note', isTerminal: false }, hostTurn: { runtime: 'rt-1', seq: 5 } },
+        `session-${i}`,
+      );
+    }
+    expect(
+      pushTurnResult(store, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } }, 'session-0').stale,
+    ).toBe(false);
+    expect(
+      pushTurnResult(store, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } }, 'session-80').stale,
+    ).toBe(true);
+  });
+
+  it('does not block an in-flight messages response after an identity-only non-retry diagnostic', () => {
+    const store = new ThreadLiveStateStore();
+    const startedAtSeq = store.getEventSeq('device-1::session-1');
+    expect(
+      pushTurnResult(store, {
+        type: 'error',
+        data: { message: 'note', isTerminal: false },
+        hostTurn: { runtime: 'rt-1', seq: 2 },
+      }),
+    ).toEqual({ snapshot: null, stale: false });
+
+    const hydrated = store.applyMessagesResponse(
+      'device-1::session-1',
+      {
+        messages: [],
+        inTurn: true,
+        pendingInteractions: [{ requestId: 'req-1' }],
+      } as never,
+      { startedAtSeq },
+    );
+    expect(hydrated.inTurn).toBe(true);
+    expect(hydrated.pendingInteractions).toEqual([{ requestId: 'req-1' }]);
+    expect(
+      pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } }),
+    ).toEqual({ snapshot: null, stale: true });
+  });
+
+  it('preserves observed host turn state across legacy snapshots without hostTurn', () => {
+    const store = new ThreadLiveStateStore();
+    const current = pushTurnResult(store, {
+      type: 'status',
+      data: { isRunning: true, outputTokens: 12 },
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    }).snapshot!;
+    const { hostTurn: _omitted, ...legacySnapshot } = current;
+
+    store.applySnapshot(legacySnapshot);
+    expect(
+      pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } }),
+    ).toEqual({ snapshot: null, stale: true });
+
+    store.hydrateAll([legacySnapshot]);
+    expect(
+      pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } }),
+    ).toEqual({ snapshot: null, stale: true });
+  });
+
+  it('protects a host turn installed via applySnapshot from an overlapping hydrateAll', () => {
+    const leader = new ThreadLiveStateStore();
+    const snap = pushTurnResult(leader, {
+      type: 'status',
+      data: { isRunning: true, outputTokens: 20 },
+      hostTurn: { runtime: 'rt-1', seq: 3 },
+    }).snapshot!;
+
+    const follower = new ThreadLiveStateStore();
+    const baselineSeqs = follower.snapshotEventSeqs();
+    follower.applySnapshot(snap);
+    follower.hydrateAll([], { baselineSeqs });
+
+    expect(
+      pushTurnResult(follower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 2 } }),
+    ).toEqual({ snapshot: null, stale: true });
+    expect(follower.getSnapshot('device-1::session-1')?.inTurn).toBe(true);
+  });
+
+  it('retains the host turn mark when the 81st thread starts running while 80 active threads exist', () => {
+    const store = new ThreadLiveStateStore();
+    for (let i = 0; i < 80; i += 1) {
+      pushTurnResult(
+        store,
+        { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } },
+        `active-${i}`,
+      );
+    }
+    const overflow = pushTurnResult(
+      store,
+      { type: 'status', data: { isRunning: true, outputTokens: 9 }, hostTurn: { runtime: 'rt-1', seq: 3 } },
+      'active-80',
+    );
+    expect(overflow.snapshot?.inTurn).toBe(true);
+    expect(overflow.snapshot?.hostTurn).toEqual({ runtime: 'rt-1', seq: 3, ended: false });
+    expect(
+      pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 2 } }, 'active-80'),
+    ).toEqual({ snapshot: null, stale: true });
+  });
+
+  it('rejects snapshots in applySnapshot and hydrateAll that rewind host turn or use a retired runtime', () => {
+    const leader = new ThreadLiveStateStore();
+    const oldRuntimeSnap = pushTurnResult(leader, {
+      type: 'status',
+      data: { isRunning: true, outputTokens: 5 },
+      hostTurn: { runtime: 'rt-old', seq: 9 },
+    }).snapshot!;
+    const seq2Snap = pushTurnResult(leader, {
+      type: 'status',
+      data: { isRunning: true, outputTokens: 10 },
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    }).snapshot!;
+    pushTurnResult(leader, {
+      type: 'status',
+      data: { isRunning: true, outputTokens: 30 },
+      hostTurn: { runtime: 'rt-1', seq: 3 },
+    });
+
+    expect(leader.applySnapshot(seq2Snap)).toBe(false);
+    expect(leader.applySnapshot(oldRuntimeSnap)).toBe(false);
+    leader.hydrateAll([seq2Snap]);
+    leader.hydrateAll([oldRuntimeSnap]);
+    expect(leader.getSnapshot('device-1::session-1')).toMatchObject({
+      inTurn: true,
+      generation: { outputTokens: 30 },
+      hostTurn: { runtime: 'rt-1', seq: 3, ended: false },
+    });
+    expect(
+      pushTurnResult(leader, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 2 } }),
+    ).toEqual({ snapshot: null, stale: true });
+  });
+
+  it('does not expose an idle snapshot on a first identity-only diagnostic and merges same-turn full sync state', () => {
+    const leader = new ThreadLiveStateStore();
+    pushTurnResult(leader, {
+      type: 'status',
+      data: { isRunning: true, tokenUsage: 420, outputTokens: 40 },
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    });
+    pushText(leader, { text: 'Streaming reply', isFinal: false });
+    const fullSync = leader.exportAll();
+
+    const follower = new ThreadLiveStateStore();
+    const baselineSeqs = follower.snapshotEventSeqs();
+    expect(
+      pushTurnResult(follower, {
+        type: 'error',
+        data: { message: 'note', isTerminal: false },
+        hostTurn: { runtime: 'rt-1', seq: 2 },
+      }),
+    ).toEqual({ snapshot: null, stale: false });
+    expect(follower.getSnapshot('device-1::session-1')).toBeNull();
+
+    follower.hydrateAll(fullSync, { baselineSeqs });
+    expect(follower.getSnapshot('device-1::session-1')).toMatchObject({
+      inTurn: true,
+      streaming: { text: 'Streaming reply' },
+      generation: { tokenUsage: 420, outputTokens: 40 },
+      hostTurn: { runtime: 'rt-1', seq: 2, ended: false },
+    });
+    expect(
+      pushTurnResult(follower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } }),
+    ).toEqual({ snapshot: null, stale: true });
+  });
+
+  it('preserves cleared turnSettled across an overlapping legacy full sync without hostTurn', () => {
+    const store = new ThreadLiveStateStore();
+    pushTurnResult(store, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } });
+    const settled = pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } }).snapshot!;
+    const { hostTurn: _omitted, ...legacySettled } = settled;
+    const baselineSeqs = store.snapshotEventSeqs();
+
+    expect(
+      pushTurnResult(store, {
+        type: 'error',
+        data: { message: 'note', isTerminal: false },
+        hostTurn: { runtime: 'rt-1', seq: 2 },
+      }),
+    ).toEqual({ snapshot: null, stale: false });
+    store.hydrateAll([legacySettled], { baselineSeqs });
+
+    const retry = pushTurnResult(store, {
+      type: 'error',
+      data: { message: 'overloaded', isTerminal: false, willRetry: true },
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    });
+    expect(retry.snapshot?.inTurn).toBe(true);
+
+    const subStore = new ThreadLiveStateStore();
+    pushTurnResult(subStore, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } });
+    pushTurnResult(subStore, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } });
+    pushTurnResult(subStore, {
+      type: 'error',
+      data: { message: 'note', isTerminal: false },
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    });
+    expect(subStore.applySnapshot(legacySettled)).toBe(true);
+    expect(
+      pushTurnResult(subStore, {
+        type: 'error',
+        data: { message: 'overloaded', isTerminal: false, willRetry: true },
+        hostTurn: { runtime: 'rt-1', seq: 2 },
+      }).snapshot?.inTurn,
+    ).toBe(true);
+  });
+
+  it('merges locally known retired runtimes when hydrating a snapshot from a leader with partial history', () => {
+    const follower = new ThreadLiveStateStore();
+    pushTurnResult(follower, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-a', seq: 1 } });
+    pushTurnResult(follower, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-b', seq: 1 } });
+
+    const newLeader = new ThreadLiveStateStore();
+    const snap = pushTurnResult(newLeader, {
+      type: 'status',
+      data: { isRunning: true, outputTokens: 15 },
+      hostTurn: { runtime: 'rt-b', seq: 2 },
+    }).snapshot!;
+
+    expect(follower.applySnapshot(snap)).toBe(true);
+    expect(
+      pushTurnResult(follower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-a', seq: 1 } }),
+    ).toEqual({ snapshot: null, stale: true });
+    expect(follower.getSnapshot('device-1::session-1')?.inTurn).toBe(true);
+  });
+
+  it('replicates identity-only watermarks via exportHostTurns without exposing idle snapshots', () => {
+    const leader = new ThreadLiveStateStore();
+    pushTurnResult(leader, {
+      type: 'error',
+      data: { message: 'note', isTerminal: false },
+      hostTurn: { runtime: 'rt-1', seq: 4 },
+    });
+    expect(leader.exportAll()).toEqual([]);
+
+    const follower = new ThreadLiveStateStore();
+    follower.hydrateAll(leader.exportAll(), { hostTurns: leader.exportHostTurns() });
+    expect(follower.getSnapshot('device-1::session-1')).toBeNull();
+    expect(
+      pushTurnResult(follower, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } }),
+    ).toEqual({ snapshot: null, stale: true });
+  });
+
+  it('preserves an established start time while resetting readings on next after a confirmed end', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const store = new ThreadLiveStateStore();
+      pushTurnResult(store, { type: 'status', data: { isRunning: true, outputTokens: 99 }, hostTurn: { runtime: 'rt-1', seq: 1 } });
+      pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } });
+
+      vi.setSystemTime(new Date('2026-01-01T00:01:00.000Z'));
+      pushTurnResult(store, { type: 'status', data: { isRunning: true, tokenUsage: 77, outputTokens: 12 } });
+
+      vi.setSystemTime(new Date('2026-01-01T00:01:30.000Z'));
+      const next = pushTurnResult(store, {
+        type: 'status',
+        data: { isRunning: true, outputTokens: 3 },
+        hostTurn: { runtime: 'rt-1', seq: 2 },
+      }).snapshot;
+      expect(next?.generation).toMatchObject({
+        tokenUsage: 0,
+        outputTokens: 3,
+        startedAt: Date.parse('2026-01-01T00:01:00.000Z'),
+      });
+
+      pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 2 } });
+      vi.setSystemTime(new Date('2026-01-01T00:02:00.000Z'));
+      pushTurnResult(store, { type: 'status', data: { isRunning: true, tokenUsage: 88, outputTokens: 20 } });
+      vi.setSystemTime(new Date('2026-01-01T00:02:20.000Z'));
+      pushTurnResult(store, {
+        type: 'error',
+        data: { message: 'overloaded', isTerminal: false, willRetry: true },
+        hostTurn: { runtime: 'rt-1', seq: 3 },
+      });
+      vi.setSystemTime(new Date('2026-01-01T00:02:40.000Z'));
+      const afterRetry = pushTurnResult(store, {
+        type: 'status',
+        data: { isRunning: true, outputTokens: 4 },
+        hostTurn: { runtime: 'rt-1', seq: 3 },
+      }).snapshot;
+      expect(afterRetry?.generation).toMatchObject({
+        tokenUsage: 0,
+        outputTokens: 4,
+        startedAt: Date.parse('2026-01-01T00:02:00.000Z'),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retire the active runtime when hydrating an unordered snapshot from another runtime', () => {
+    const follower = new ThreadLiveStateStore();
+    pushTurnResult(follower, {
+      type: 'status',
+      data: { isRunning: true, outputTokens: 11 },
+      hostTurn: { runtime: 'rt-b', seq: 1 },
+    });
+
+    const staleLeader = new ThreadLiveStateStore();
+    const unorderedSnap = pushTurnResult(staleLeader, {
+      type: 'done',
+      data: {},
+      hostTurn: { runtime: 'rt-a', seq: 5 },
+    }).snapshot!;
+
+    expect(follower.applySnapshot(unorderedSnap)).toBe(false);
+    const continued = pushTurnResult(follower, {
+      type: 'status',
+      data: { isRunning: true, outputTokens: 22 },
+      hostTurn: { runtime: 'rt-b', seq: 2 },
+    });
+    expect(continued.stale).toBe(false);
+    expect(continued.snapshot).toMatchObject({
+      inTurn: true,
+      generation: { outputTokens: 22 },
+    });
+  });
+
+  it('keeps an open stamped turn when a legacy leader snapshot turns idle after a rejected stale end', () => {
+    const follower = new ThreadLiveStateStore();
+    pushTurnResult(follower, {
+      type: 'status',
+      data: { isRunning: true, tokenUsage: 300, outputTokens: 25 },
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    });
+    pushText(follower, { text: 'Active reply', isFinal: false });
+    const overlappingBaseline = follower.snapshotEventSeqs();
+    expect(
+      pushTurnResult(follower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } }),
+    ).toEqual({ snapshot: null, stale: true });
+
+    const legacyLeader = new ThreadLiveStateStore();
+    const legacyIdle = pushTurnResult(legacyLeader, { type: 'done', data: {} }).snapshot!;
+    expect(follower.applySnapshot(legacyIdle)).toBe(true);
+    expect(follower.getSnapshot('device-1::session-1')).toMatchObject({
+      inTurn: true,
+      streaming: { text: 'Active reply' },
+      generation: { tokenUsage: 300, outputTokens: 25 },
+      hostTurn: { runtime: 'rt-1', seq: 2, ended: false },
+    });
+
+    follower.hydrateAll([legacyIdle], { baselineSeqs: overlappingBaseline });
+    expect(follower.getSnapshot('device-1::session-1')?.inTurn).toBe(true);
+
+    const freshBaseline = follower.snapshotEventSeqs();
+    follower.hydrateAll([legacyIdle], { baselineSeqs: freshBaseline });
+    expect(follower.getSnapshot('device-1::session-1')?.inTurn).toBe(false);
+  });
+
+  it('retains a higher local watermark when hydrateAll drops the visible entry alongside a lower hostTurns entry', () => {
+    const follower = new ThreadLiveStateStore();
+    pushTurnResult(follower, {
+      type: 'done',
+      data: {},
+      hostTurn: { runtime: 'rt-1', seq: 5 },
+    });
+
+    follower.hydrateAll([], {
+      hostTurns: [['device-1::session-1', { runtime: 'rt-1', seq: 4, ended: false }]],
+    });
+    expect(follower.getSnapshot('device-1::session-1')).toBeNull();
+    expect(
+      pushTurnResult(follower, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 4 } }),
+    ).toEqual({ snapshot: null, stale: true });
+  });
+
+  it('adopts the leader hostTurn watermark when an overlapping full sync loses only to an unstamped push', () => {
+    const leader = new ThreadLiveStateStore();
+    pushTurnResult(leader, {
+      type: 'status',
+      data: { isRunning: true, tokenUsage: 500, outputTokens: 50 },
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    });
+    const fullSync = leader.exportAll();
+
+    const follower = new ThreadLiveStateStore();
+    const baselineSeqs = follower.snapshotEventSeqs();
+    pushTurnResult(follower, {
+      type: 'status',
+      data: { isRunning: true, tokenUsage: 600, outputTokens: 60 },
+    });
+    follower.hydrateAll(fullSync, { baselineSeqs, hostTurns: leader.exportHostTurns() });
+    expect(follower.getSnapshot('device-1::session-1')?.generation).toMatchObject({
+      tokenUsage: 600,
+      outputTokens: 60,
+    });
+
+    const replaced = pushTurnResult(follower, {
+      type: 'status',
+      data: { isRunning: true, status: 'Thinking' },
+      hostTurn: { runtime: 'rt-1', seq: 3 },
+    }).snapshot;
+    expect(replaced?.generation).toMatchObject({ tokenUsage: 0, outputTokens: 0 });
+  });
+
+  it('adopts an unfamiliar runtime on authoritative hydrateAll without retiring the prior runtime', () => {
+    const follower = new ThreadLiveStateStore();
+    pushTurnResult(follower, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-a', seq: 2 } });
+
+    const currentLeader = new ThreadLiveStateStore();
+    pushTurnResult(currentLeader, { type: 'done', data: {}, hostTurn: { runtime: 'rt-b', seq: 1 } });
+
+    follower.hydrateAll(currentLeader.exportAll(), { hostTurns: currentLeader.exportHostTurns() });
+    expect(follower.getSnapshot('device-1::session-1')).toMatchObject({
+      inTurn: false,
+      hostTurn: { runtime: 'rt-b', seq: 1, ended: true },
+    });
+    expect(
+      pushTurnResult(follower, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-a', seq: 3 } }).stale,
+    ).toBe(false);
+  });
+
+  it('merges a strictly newer same-runtime watermark when an overlapping full sync loses to an unstamped chunk', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const follower = new ThreadLiveStateStore();
+      pushTurnResult(follower, {
+        type: 'status',
+        data: { isRunning: true, tokenUsage: 900, outputTokens: 99, generationDurationMs: 4_000 },
+        hostTurn: { runtime: 'rt-1', seq: 1 },
+      });
+      pushTurnResult(follower, {
+        type: 'error',
+        data: { message: 'overloaded', isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 3 },
+        hostTurn: { runtime: 'rt-1', seq: 1 },
+      });
+      const baselineSeqs = follower.snapshotEventSeqs();
+
+      const leader = new ThreadLiveStateStore();
+      pushTurnResult(leader, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } });
+
+      pushText(follower, { text: 'Turn 2 chunk', isFinal: false });
+      pushTurnResult(
+        follower,
+        {
+          type: 'status',
+          data: { isRunning: true, tokenUsage: 400 },
+          hostTurn: { runtime: 'rt-1', seq: 1 },
+        },
+        'session-2',
+      );
+      pushTurnResult(
+        follower,
+        {
+          type: 'error',
+          data: { message: 'overloaded', isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 3 },
+          hostTurn: { runtime: 'rt-1', seq: 1 },
+        },
+        'session-2',
+      );
+      pushTurnResult(leader, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } }, 'session-2');
+      const combinedBaseline = follower.snapshotEventSeqs();
+      combinedBaseline.set('device-1::session-1', baselineSeqs.get('device-1::session-1') ?? 0);
+      follower.applyRemotePush('device-1', 'maker:interaction-request', {
+        sessionId: 'session-2',
+        request: { requestId: 'req-1' },
+      });
+      expect(follower.getSnapshot('device-1::session-2')?.modelRetry).toEqual({
+        recoveryAction: 'retry',
+        attempt: 1,
+        maxAttempts: 3,
+      });
+
+      follower.hydrateAll(leader.exportAll(), { baselineSeqs: combinedBaseline, hostTurns: leader.exportHostTurns() });
+      const merged = follower.getSnapshot('device-1::session-1');
+      expect(merged).toMatchObject({
+        streaming: { text: 'Turn 2 chunk' },
+        modelRetry: null,
+        hostTurn: { runtime: 'rt-1', seq: 2, ended: false },
+      });
+      expect(merged?.generation).toBeUndefined();
+      expect(follower.getSnapshot('device-1::session-2')).toMatchObject({
+        modelRetry: null,
+        pendingInteractions: [{ request: { requestId: 'req-1' } }],
+        hostTurn: { runtime: 'rt-1', seq: 2, ended: false },
+      });
+      expect(follower.getSnapshot('device-1::session-2')?.generation).toBeUndefined();
+      expect(
+        pushTurnResult(follower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } }),
+      ).toEqual({ snapshot: null, stale: true });
+
+      vi.setSystemTime(new Date('2026-01-01T00:02:00.000Z'));
+      expect(
+        pushTurnResult(follower, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } }).snapshot?.generation,
+      ).toMatchObject({
+        tokenUsage: 0,
+        outputTokens: 0,
+        startedAt: Date.parse('2026-01-01T00:02:00.000Z'),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves an unstamped start time while clearing counters when mergeWatermark advances past an ended turn', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const follower = new ThreadLiveStateStore();
+      pushTurnResult(follower, { type: 'status', data: { isRunning: true, outputTokens: 50 }, hostTurn: { runtime: 'rt-1', seq: 1 } });
+      pushTurnResult(follower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } });
+      const baselineSeqs = follower.snapshotEventSeqs();
+
+      const leader = new ThreadLiveStateStore();
+      pushTurnResult(leader, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } });
+
+      vi.setSystemTime(new Date('2026-01-01T00:01:00.000Z'));
+      pushTurnResult(follower, { type: 'status', data: { isRunning: true, tokenUsage: 77, outputTokens: 12 } });
+      follower.hydrateAll(leader.exportAll(), { baselineSeqs, hostTurns: leader.exportHostTurns() });
+      expect(follower.getSnapshot('device-1::session-1')?.generation).toBeUndefined();
+
+      vi.setSystemTime(new Date('2026-01-01T00:01:30.000Z'));
+      expect(
+        pushTurnResult(follower, { type: 'status', data: { isRunning: true, outputTokens: 4 }, hostTurn: { runtime: 'rt-1', seq: 2 } }).snapshot?.generation,
+      ).toMatchObject({
+        tokenUsage: 0,
+        outputTokens: 4,
+        startedAt: Date.parse('2026-01-01T00:01:00.000Z'),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts syncSeqs when idle entries and orphan hostTurn watermarks are pruned', () => {
+    const store = new ThreadLiveStateStore();
+    for (let i = 0; i <= 80; i += 1) {
+      pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } }, `idle-${i}`);
+    }
+    const seqs = store.snapshotEventSeqs();
+    expect(seqs.has('device-1::idle-0')).toBe(false);
+    expect(seqs.has('device-1::idle-80')).toBe(true);
+    expect(seqs.size).toBe(80);
+
+    const priorBaseline = new Map(seqs);
+    priorBaseline.set('device-1::idle-0', 5);
+    pushTurnResult(store, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } }, 'idle-0');
+    expect(store.snapshotEventSeqs().get('device-1::idle-0') ?? 0).toBeGreaterThan(5);
+    store.hydrateAll([], { baselineSeqs: priorBaseline });
+    expect(store.getSnapshot('device-1::idle-0')?.inTurn).toBe(true);
+  });
+
+  it('keeps turnSettled when mergeWatermark advances an idle thread to an ended turn', () => {
+    const follower = new ThreadLiveStateStore();
+    pushTurnResult(follower, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } });
+    pushTurnResult(follower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } });
+    const baselineSeqs = follower.snapshotEventSeqs();
+
+    const leader = new ThreadLiveStateStore();
+    pushTurnResult(leader, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 2 } });
+
+    follower.applyRemotePush('device-1', 'maker:interaction-request', {
+      sessionId: 'session-1',
+      request: { requestId: 'req-idle' },
+    });
+    follower.hydrateAll(leader.exportAll(), { baselineSeqs, hostTurns: leader.exportHostTurns() });
+    expect(
+      pushTurnResult(follower, {
+        type: 'error',
+        data: { message: 'late retry', isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 3 },
+        hostTurn: { runtime: 'rt-1', seq: 2 },
+      }),
+    ).toEqual({ snapshot: null, stale: false });
+    expect(follower.getSnapshot('device-1::session-1')?.inTurn).toBe(false);
+  });
+
+  it('keeps an identity-only watermark advance when an older empty full sync removes the idle entry', () => {
+    const follower = new ThreadLiveStateStore();
+    pushTurnResult(follower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } });
+    const baselineSeqs = follower.snapshotEventSeqs();
+    pushTurnResult(follower, {
+      type: 'error',
+      data: { message: 'note', isTerminal: false },
+      hostTurn: { runtime: 'rt-1', seq: 3 },
+    });
+
+    follower.hydrateAll([], { baselineSeqs });
+    expect(
+      pushTurnResult(follower, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } }),
+    ).toEqual({ snapshot: null, stale: true });
+  });
+
+  it('reports deferred generation start times when dropGeneration or dropGenerations clears them', () => {
+    const store = new ThreadLiveStateStore();
+    pushTurnResult(store, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } });
+    pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } });
+    pushTurnResult(store, { type: 'status', data: { isRunning: true } });
+    pushTurnResult(store, {
+      type: 'error',
+      data: { message: 'overloaded', isTerminal: false, willRetry: true },
+      hostTurn: { runtime: 'rt-1', seq: 2 },
+    });
+    expect(store.getSnapshot('device-1::session-1')?.generation).toBeUndefined();
+    expect(store.dropGenerations('device-1')).toEqual(['device-1::session-1']);
+    expect(store.dropGeneration('device-1::session-1')).toBe(false);
+
+    pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 2 } });
+    pushTurnResult(store, { type: 'status', data: { isRunning: true } });
+    pushTurnResult(store, {
+      type: 'error',
+      data: { message: 'overloaded', isTerminal: false, willRetry: true },
+      hostTurn: { runtime: 'rt-1', seq: 3 },
+    });
+    expect(store.dropGeneration('device-1::session-1')).toBe(true);
+    expect(store.dropGeneration('device-1::session-1')).toBe(false);
   });
 });

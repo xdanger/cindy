@@ -400,6 +400,44 @@ describe('BrowserNaraRuntime & review regressions', () => {
     expect(cleared).toEqual([['dev-1::s-1'], ['dev-2::s-2']]);
   });
 
+  it('suppresses stale hostTurn maker:event pushes before emitting to listeners', () => {
+    const runtime = new BrowserNaraRuntime();
+    const emitCtrlEvent = (runtime.controller.state as unknown as { emit: (ev: unknown) => void }).emit.bind(
+      runtime.controller,
+    );
+    const seenTypes: string[] = [];
+    runtime.onEvent((ev) => {
+      if (ev.type === 'remote-push' || ev.type === 'thread-live-state') {
+        seenTypes.push(ev.type);
+      }
+    });
+
+    emitCtrlEvent({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: 'maker:event',
+        payload: { sessionId: 's-1', event: { type: 'status', data: { isRunning: true, outputTokens: 12 }, hostTurn: { runtime: 'rt-1', seq: 2 } } },
+      },
+    });
+    expect(seenTypes).toEqual(['thread-live-state', 'remote-push']);
+
+    seenTypes.length = 0;
+    emitCtrlEvent({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: 'maker:event',
+        payload: { sessionId: 's-1', event: { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } } },
+      },
+    });
+    expect(seenTypes).toEqual([]);
+    expect(runtime.peekThreadLiveState('dev-1::s-1')).toMatchObject({
+      inTurn: true,
+      generation: { outputTokens: 12 },
+    });
+  });
+
   it('drops a live token reading once nothing watches the thread any more', async () => {
     const runtime = new BrowserNaraRuntime();
     vi.spyOn(runtime.controller, 'unsubscribe').mockResolvedValue(undefined);
@@ -1011,6 +1049,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         if (channel === 'maker:get-pending-interactions') {
           return [{ requestId: 'req-live-only', kind: 'permission' }];
         }
+        if (channel === 'local-db:sessions:get') return { id: 's1', status: 'active' };
         if (channel === 'maker:session-in-turn') return true;
         return null;
       });
@@ -1040,6 +1079,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           });
         }
         if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'local-db:sessions:get') return { id: 'busy-first-open', status: 'active' };
         if (channel === 'maker:session-in-turn') return true;
         return null;
       });
@@ -1089,6 +1129,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           return [{ id: 'm-v2', role: 'assistant', content: 'Newer fetch 2', createdAt: 2000 }];
         }
         if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'local-db:sessions:get') return { id: 's1', status: 'active' };
         if (channel === 'maker:session-in-turn') return false;
         return null;
       });
@@ -1165,6 +1206,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           return [planRow()];
         }
         if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'local-db:sessions:get') return { id: 's-cached', status: 'active' };
         if (channel === 'maker:session-in-turn') return false;
         return null;
       });
@@ -1201,6 +1243,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           return [{ id: 'm-fresh', role: 'assistant', content: 'Fresh live answer', createdAt: 9000 }];
         }
         if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'local-db:sessions:get') return { id: 's1', status: 'active' };
         if (channel === 'maker:session-in-turn') return false;
         return null;
       });
@@ -5770,6 +5813,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           if (channel === 'local-db:messages:list') {
             return [{ id: 'leg-1', clientId: 'c-leg-1', role: 'user', content: 'legacy', createdAt: new Date(1_700_000_001_000).toISOString() }];
           }
+          if (channel === 'local-db:sessions:get') return { id: 's-leg', status: 'active' };
           if (channel === 'maker:get-pending-interactions') return [];
           if (channel === 'maker:session-in-turn') return false;
           return null;
@@ -5843,6 +5887,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
             ],
           };
         }
+        if (channel === 'local-db:sessions:get') return { id: 's-1', status: 'active' };
         if (channel === 'maker:get-pending-interactions') return [];
         if (channel === 'maker:session-in-turn') return true;
         return null;
@@ -6028,6 +6073,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
             });
           }
         }
+        if (channel === 'local-db:sessions:get') return { id: 's-1', status: 'active' };
         if (channel === 'maker:get-pending-interactions') return [];
         if (channel === 'maker:session-in-turn') return true;
         return null;
@@ -6457,6 +6503,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           if (channel === 'local-db:messages:list') {
             return [{ id: 'm-fresh', role: 'assistant', content: 'Fresh live answer', createdAt: 9_000 }];
           }
+          if (channel === 'local-db:sessions:get') return { id: 's1', status: 'active' };
           if (channel === 'maker:get-pending-interactions') return [];
           if (channel === 'maker:session-in-turn') return false;
           return null;
