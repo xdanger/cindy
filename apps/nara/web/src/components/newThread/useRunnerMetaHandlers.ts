@@ -17,13 +17,11 @@ import {
   clearSavedWorkingDirIfMatch,
   clearStaleDraftWorkingDir,
   hasAuthoritativeWorkdirsSnapshot,
-  isCustomWorkdir,
   isKnownRemovedOrListedWorkdir,
   isWorkdirUnavailable,
   noteKnownListedWorkdirs,
   readSavedDirModelSelection,
   readSavedExecutorFallbackModelSelection,
-  reconcileCustomWorkdirsWithLiveList,
   resolveDirPermissionPreference,
 } from './prefs';
 import type {
@@ -72,8 +70,7 @@ export function useRunnerMetaHandlers({
       }
 
       if (authoritativeWorkdirs) {
-        reconcileCustomWorkdirsWithLiveList(accountScope, targetExecutorId, authoritativeWorkdirs);
-        noteKnownListedWorkdirs(targetExecutorId, authoritativeWorkdirs);
+        noteKnownListedWorkdirs(accountScope, targetExecutorId, authoritativeWorkdirs);
       }
       if (
         authoritativeWorkdirs &&
@@ -82,16 +79,14 @@ export function useRunnerMetaHandlers({
         isWorkdirUnavailable(
           refs.workingDir,
           authoritativeWorkdirs,
-          refs.workingDirSource === 'saved'
-            ? !isCustomWorkdir(accountScope, targetExecutorId, refs.workingDir)
-            : isKnownRemovedOrListedWorkdir(targetExecutorId, refs.workingDir),
+          isKnownRemovedOrListedWorkdir(accountScope, targetExecutorId, refs.workingDir),
         )
       ) {
         const staleDir = refs.workingDir;
         refs.workingDir = '';
         refs.workingDirSource = null;
         setWorkingDir('');
-        clearSavedWorkingDirIfMatch(targetExecutorId, staleDir);
+        clearSavedWorkingDirIfMatch(accountScope, targetExecutorId, staleDir);
         clearStaleDraftWorkingDir(refs, accountScope, targetExecutorId, staleDir);
         if (refs.selectionSource === 'dir-saved' || refs.selectionSource === 'dir-thread') {
           refs.desiredSelection = null;

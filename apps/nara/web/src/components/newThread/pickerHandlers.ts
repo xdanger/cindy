@@ -11,11 +11,10 @@ import { newThreadDraftStore } from '../../newThreadDraftStore';
 import type { SharedPermissionMode } from '../../permissionMode';
 import type { UnifiedThread } from '../../types';
 import {
-  markCustomWorkdir,
   readRestorableWorkingDir,
   readSavedDirModelSelection,
   resolveDirPermissionPreference,
-  unmarkCustomWorkdir,
+  unmarkTrackedWorkdir,
   writeSavedExecutorId,
   writeSavedModelSelection,
   writeSavedWorkingDir,
@@ -279,10 +278,8 @@ export function createNewThreadPickerHandlers({
     if (executorId && nextDir.trim()) {
       const nextKey = normalizeWorkingDirPrefKey(nextDir);
       const knownDirs = api.peekCachedRunnerWorkdirs(executorId) ?? [];
-      if (knownDirs.some((dir) => normalizeWorkingDirPrefKey(dir) === nextKey)) {
-        unmarkCustomWorkdir(accountScope, executorId, nextDir);
-      } else {
-        markCustomWorkdir(accountScope, executorId, nextDir);
+      if (!knownDirs.some((dir) => normalizeWorkingDirPrefKey(dir) === nextKey)) {
+        unmarkTrackedWorkdir(accountScope, executorId, nextDir);
       }
     }
     setWorkingDir(nextDir);

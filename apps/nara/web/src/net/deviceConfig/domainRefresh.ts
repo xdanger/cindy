@@ -289,7 +289,7 @@ export async function loadPrimaryMeta(
   const now = Date.now();
   const tasks: Promise<unknown>[] = [];
   if (!onlyStale || !state.workdirsLive || state.staleDomains.has('workdirs')) {
-    tasks.push(refreshWorkdirs(ctx, deviceId, mode).then(() => true, () => false));
+    tasks.push(refreshWorkdirs(ctx, deviceId, mode, { paced: onlyStale }).then(() => true, () => false));
   }
   if (!onlyStale || !state.projectAliasesLive || state.staleDomains.has('projectAliases')) {
     tasks.push(refreshProjectAliases(ctx, deviceId, mode).catch(() => undefined));

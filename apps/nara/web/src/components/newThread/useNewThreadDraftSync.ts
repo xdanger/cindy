@@ -20,7 +20,6 @@ import {
   clearSavedWorkingDirIfMatch,
   clearStaleDraftWorkingDir,
   hasAuthoritativeWorkdirsSnapshot,
-  isCustomWorkdir,
   isKnownRemovedOrListedWorkdir,
   isWorkdirUnavailable,
   noteKnownListedWorkdirs,
@@ -193,16 +192,13 @@ export function useNewThreadDraftSync({
         hasAuthoritativeWorkdirsSnapshot(currentSnap) &&
         currentSnap
       ) {
-        noteKnownListedWorkdirs(targetExec, currentSnap.meta.workdirs);
-        const dropIfAbsent =
-          resolvedDirSource === 'saved'
-            ? !isCustomWorkdir(targetScope, targetExec, resolvedDir)
-            : isKnownRemovedOrListedWorkdir(targetExec, resolvedDir);
+        noteKnownListedWorkdirs(targetScope, targetExec, currentSnap.meta.workdirs);
+        const dropIfAbsent = isKnownRemovedOrListedWorkdir(targetScope, targetExec, resolvedDir);
         if (isWorkdirUnavailable(resolvedDir, currentSnap.meta.workdirs, dropIfAbsent)) {
           droppedIncomingDir = true;
           const staleDir = resolvedDir;
           resolvedDir = '';
-          clearSavedWorkingDirIfMatch(targetExec, staleDir);
+          clearSavedWorkingDirIfMatch(targetScope, targetExec, staleDir);
           clearStaleDraftWorkingDir(refs, targetScope, targetExec, staleDir);
         }
       }
@@ -227,6 +223,10 @@ export function useNewThreadDraftSync({
         setHasExplicitDraftPermission(true);
         refs.permissionMode = syncedPerm;
         setPermissionMode(syncedPerm);
+      } else if (targetUnchanged && refs.permissionSource === 'retry') {
+        setHasExplicitDraftPermission(
+          refs.permissionMode !== null && refs.permissionMode !== 'auto',
+        );
       } else if (targetUnchanged && refs.permissionSource !== 'explicit') {
         setHasExplicitDraftPermission(false);
       } else if (targetExec) {

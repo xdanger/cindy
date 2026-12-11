@@ -1548,4 +1548,58 @@ describe('DeviceConfigSyncStore', () => {
     expect(await store.refreshWorkdirs('dev-1')).toEqual([]);
     expect(store.getSnapshot('dev-1')?.workdirsIncomplete).toBe(false);
   });
+
+  it('paces workdir refreshes during onlyStale loadPrimaryMeta while allowing forced and post-success invalidated reads', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-11T00:00:00Z'));
+      let workdirCalls = 0;
+      let pluginCalls = 0;
+      let failWorkdirs = true;
+      const store = new DeviceConfigSyncStore({
+        invoke: async <T,>(_deviceId: string, channel: string) => {
+          if (channel === 'local-db:recent-workdirs:list') {
+            workdirCalls += 1;
+            if (failWorkdirs) throw new Error('Request timed out');
+            return [{ path: '/work/a', exists: true }] as T;
+          }
+          if (channel === 'maker:list-available-agents') return [{ id: 'claude-code' }] as T;
+          if (channel === 'maker:provider:list') return { providers: [] } as T;
+          if (channel === 'maker:model-favorites:get') return [] as T;
+          if (channel === 'maker:list-plugin-engines') {
+            pluginCalls += 1;
+            return [] as T;
+          }
+          return null as T;
+        },
+        listRunners: async () => [makeRunner('dev-1', 'mac')],
+        getCachedRunners: () => [makeRunner('dev-1', 'mac')],
+        getScopeGeneration: () => 1,
+        recordLog: () => undefined,
+        onMetaUpdated: () => undefined,
+        onChanged: () => undefined,
+      });
+
+      await store.loadPrimaryMeta('dev-1', { onlyStale: true });
+      expect(workdirCalls).toBe(1);
+      expect(pluginCalls).toBe(1);
+      expect(store.getSnapshot('dev-1')?.workdirsIncomplete).toBe(true);
+
+      vi.advanceTimersByTime(15_000);
+      await store.loadPrimaryMeta('dev-1', { onlyStale: true });
+      expect(pluginCalls).toBe(2);
+      expect(workdirCalls).toBe(1);
+
+      failWorkdirs = false;
+      await store.loadPrimaryMeta('dev-1', { onlyStale: false });
+      expect(workdirCalls).toBe(2);
+      expect(store.getSnapshot('dev-1')?.workdirsIncomplete).toBe(false);
+
+      store.handleRemotePush('dev-1', 'local-db:recent-workdirs:changed', {});
+      await store.loadPrimaryMeta('dev-1', { onlyStale: true });
+      expect(workdirCalls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

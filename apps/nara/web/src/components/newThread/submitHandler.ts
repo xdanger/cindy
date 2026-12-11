@@ -202,9 +202,7 @@ export function createNewThreadSubmitHandler({
     };
     const trimmedWorkingDir = workingDir.trim();
     const rememberPermissionMode =
-      showPermissionMenu && refs.permissionSource === 'explicit'
-        ? effectivePermissionMode
-        : undefined;
+      refs.permissionSource === 'explicit' ? effectivePermissionMode : undefined;
     void api.saveExecutorComposerPrefs(executorId, {
       lastModel: effectiveModelSelection,
       lastModelForDir: {

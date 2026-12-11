@@ -127,10 +127,7 @@ export function useRestoreNewThreadDraft({
         if (!refs.preserveGlobalDraftDuringRestore) {
           refs.draftPermissionMode = null;
         }
-        const dirSavedPerm = executorId
-          ? readSavedDirPermissionMode(executorId, restoredDir)
-          : null;
-        refs.permissionSource = dirSavedPerm === appliedRestoredPerm ? 'dir-saved' : 'dir-thread';
+        refs.permissionSource = 'retry';
         refs.permissionMode = appliedRestoredPerm;
         setPermissionMode(appliedRestoredPerm);
       } else {

@@ -1,17 +1,16 @@
 import { useEffect } from 'react';
 import { api } from '../../api';
+import { normalizeWorkingDirPrefKey } from '../../net/localCache';
 import {
   clearSavedWorkingDirIfMatch,
   clearStaleDraftWorkingDir,
   hasAuthoritativeWorkdirsSnapshot,
-  isCustomWorkdir,
   isKnownRemovedOrListedWorkdir,
   isWorkdirUnavailable,
   noteKnownListedWorkdirs,
   readSavedDirModelSelection,
   readSavedExecutorFallbackModelSelection,
   readSavedWorkingDir,
-  reconcileCustomWorkdirsWithLiveList,
   resolveDirPermissionPreference,
 } from './prefs';
 import type {
@@ -51,6 +50,8 @@ export function useRunnerMetaHydration({
 
     refs.prevExecutorId = executorId;
     const workdirKey = `${accountScope}::${executorId}`;
+    const prevWorkdirKey = refs.appliedSavedWorkdirKey;
+    const prevWorkingDir = refs.workingDir;
     const currentRestoreDraft = refs.restoreDraft;
     const hasPendingRestoreDraft = Boolean(
       currentRestoreDraft && refs.appliedRestoreNonce !== currentRestoreDraft.nonce,
@@ -74,21 +75,17 @@ export function useRunnerMetaHydration({
     const existingSnap = api.getDeviceConfigSnapshot(executorId);
     const workdirsAuthoritative = hasAuthoritativeWorkdirsSnapshot(existingSnap);
     if (workdirsAuthoritative && existingSnap) {
-      reconcileCustomWorkdirsWithLiveList(accountScope, executorId, existingSnap.meta.workdirs);
-      noteKnownListedWorkdirs(executorId, existingSnap.meta.workdirs);
+      noteKnownListedWorkdirs(accountScope, executorId, existingSnap.meta.workdirs);
     }
     let clearedRestoredWorkdir = false;
-    const filterRestoredWorkdir = (candidate: string, source: 'saved' | 'draft'): string => {
+    const filterRestoredWorkdir = (candidate: string): string => {
       if (!candidate.trim() || !workdirsAuthoritative || !existingSnap) return candidate;
-      const dropIfAbsent =
-        source === 'saved'
-          ? !isCustomWorkdir(accountScope, executorId, candidate)
-          : isKnownRemovedOrListedWorkdir(executorId, candidate);
+      const dropIfAbsent = isKnownRemovedOrListedWorkdir(accountScope, executorId, candidate);
       if (!isWorkdirUnavailable(candidate, existingSnap.meta.workdirs, dropIfAbsent)) {
         return candidate;
       }
       clearedRestoredWorkdir = true;
-      clearSavedWorkingDirIfMatch(executorId, candidate);
+      clearSavedWorkingDirIfMatch(accountScope, executorId, candidate);
       clearStaleDraftWorkingDir(refs, accountScope, executorId, candidate);
       return '';
     };
@@ -123,7 +120,7 @@ export function useRunnerMetaHydration({
       refs.draftWorkingDir !== null
     ) {
       refs.appliedSavedWorkdirKey = workdirKey;
-      resolvedWorkingDir = filterRestoredWorkdir(refs.draftWorkingDir, 'draft');
+      resolvedWorkingDir = filterRestoredWorkdir(refs.draftWorkingDir);
       refs.workingDirSource = resolvedWorkingDir.trim() ? 'draft' : null;
       if (refs.workingDir !== resolvedWorkingDir) {
         refs.workingDir = resolvedWorkingDir;
@@ -131,7 +128,7 @@ export function useRunnerMetaHydration({
       }
     } else if (refs.appliedSavedWorkdirKey !== workdirKey) {
       refs.appliedSavedWorkdirKey = workdirKey;
-      resolvedWorkingDir = filterRestoredWorkdir(readSavedWorkingDir(executorId), 'saved');
+      resolvedWorkingDir = filterRestoredWorkdir(readSavedWorkingDir(executorId));
       refs.workingDirSource = resolvedWorkingDir.trim() ? 'saved' : null;
       refs.workingDir = resolvedWorkingDir;
       setWorkingDir(resolvedWorkingDir);
@@ -191,6 +188,15 @@ export function useRunnerMetaHydration({
       setHasExplicitDraftPermission(true);
       refs.permissionMode = draftPerm;
       setPermissionMode(draftPerm);
+    } else if (
+      !clearedRestoredWorkdir &&
+      refs.permissionSource === 'retry' &&
+      prevWorkdirKey === workdirKey &&
+      normalizeWorkingDirPrefKey(prevWorkingDir) === normalizeWorkingDirPrefKey(resolvedWorkingDir)
+    ) {
+      setHasExplicitDraftPermission(
+        refs.permissionMode !== null && refs.permissionMode !== 'auto',
+      );
     } else {
       setHasExplicitDraftPermission(false);
       const resolvedPerm = resolveDirPermissionPreference(

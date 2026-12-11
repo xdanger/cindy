@@ -25,7 +25,7 @@ export type OpenComposerPicker = 'device' | 'workdir' | 'model' | 'permission' |
 
 export type ModelSelectionSource = 'explicit' | 'dir-saved' | 'dir-thread' | 'fallback' | null;
 
-export type PermissionSelectionSource = 'explicit' | 'dir-saved' | 'dir-thread' | null;
+export type PermissionSelectionSource = 'explicit' | 'retry' | 'dir-saved' | 'dir-thread' | null;
 
 export type WorkingDirSource = 'saved' | 'draft' | 'user' | null;
 

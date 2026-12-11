@@ -21,7 +21,10 @@ import { isImeComposing } from '../ime';
 import { ActionModal } from './ActionModal';
 import { ProjectError } from './ProjectError';
 import { ProjectIcon } from './ProjectIcon';
-import { clearSavedWorkingDirIfMatch } from './newThread/prefs';
+import {
+  clearPersistedDraftWorkingDirIfMatch,
+  clearSavedWorkingDirIfMatch,
+} from './newThread/prefs';
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
@@ -48,10 +51,12 @@ function ProjectStatus({ project }: { project: ProjectSummary }) {
 }
 
 function RemoveProjectModal({
+  accountScope,
   project,
   onClose,
   onRemoved,
 }: {
+  accountScope: string;
   project: ProjectSummary;
   onClose: () => void;
   onRemoved: () => void;
@@ -67,7 +72,8 @@ function RemoveProjectModal({
     setError(null);
     try {
       await api.removeRunnerProject(project.deviceId, project.dir);
-      clearSavedWorkingDirIfMatch(project.deviceId, project.dir);
+      clearSavedWorkingDirIfMatch(accountScope, project.deviceId, project.dir);
+      clearPersistedDraftWorkingDirIfMatch(accountScope, project.deviceId, project.dir);
       onRemoved();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -104,6 +110,7 @@ function RemoveProjectModal({
 }
 
 function ProjectDetail({
+  accountScope,
   project,
   now,
   onOpenThread,
@@ -112,6 +119,7 @@ function ProjectDetail({
   onRemoved,
   renderHeader,
 }: {
+  accountScope: string;
   project: ProjectSummary;
   now: number;
   onOpenThread: (threadId: string) => void;
@@ -378,6 +386,7 @@ function ProjectDetail({
 
       {removing && (
         <RemoveProjectModal
+          accountScope={accountScope}
           project={project}
           onClose={() => setRemoving(false)}
           onRemoved={() => {
@@ -391,6 +400,7 @@ function ProjectDetail({
 }
 
 export function ProjectsView({
+  accountScope = '',
   projects,
   selectedProjectId,
   selectedDevice = 'answered',
@@ -405,6 +415,7 @@ export function ProjectsView({
   onNewThread,
   onChanged,
 }: {
+  accountScope?: string;
   projects: readonly ProjectSummary[];
   selectedProjectId: string | null;
   /**
@@ -464,6 +475,7 @@ export function ProjectsView({
         <ProjectDetail
           // A save still on its way belongs to the project it was started for.
           key={selected.id}
+          accountScope={accountScope}
           project={selected}
           now={now}
           onOpenThread={onOpenThread}

@@ -33,6 +33,7 @@ vi.hoisted(() => {
 
 import { api } from '../api';
 import { I18nProvider } from '../i18n';
+import { newThreadDraftStore } from '../newThreadDraftStore';
 import { buildProjects, makeProjectId, type ProjectSummary } from '../projects';
 import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from '../types';
 import { NewProjectModal, splitTypedPath } from './NewProjectModal';
@@ -269,7 +270,8 @@ describe('Projects page', () => {
     expect(onShowOverview).toHaveBeenCalledTimes(1);
   });
 
-  it('clears saved lastWorkingDir only when removing the matching project succeeds', async () => {
+  it('clears saved lastWorkingDir and matching persisted draft target only when removing the project succeeds', async () => {
+    const scope = 'cn:u-proj-remove';
     const getPrefs = vi
       .spyOn(api, 'getLastExecutorComposerPrefs')
       .mockReturnValue({ lastWorkingDir: '/work/idle/', updatedAt: 1 });
@@ -278,23 +280,68 @@ describe('Projects page', () => {
       .spyOn(api, 'removeRunnerProject')
       .mockRejectedValueOnce(new Error('failed'))
       .mockResolvedValueOnce(undefined);
+    newThreadDraftStore.updateDraft(
+      scope,
+      {
+        prompt: 'keep prompt',
+        executorId: 'dev-mac',
+        workingDir: '/work/idle/',
+        modelSelection: { itemId: 'm1', harness: 'claude-code', effort: 'high', speed: false },
+        permissionMode: 'bypassPermissions',
+      },
+      { immediatePersist: true, skipCloudPush: true },
+    );
 
-    renderView(idOf('/work/idle'));
-    await click(byLabel('Remove project'));
-    await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
-    expect(savePrefs).not.toHaveBeenCalled();
+    try {
+      renderView(idOf('/work/idle'), { accountScope: scope });
+      await click(byLabel('Remove project'));
+      await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
+      expect(savePrefs).not.toHaveBeenCalled();
+      expect(newThreadDraftStore.getDraft(scope)).toMatchObject({
+        prompt: 'keep prompt',
+        workingDir: '/work/idle/',
+        permissionMode: 'bypassPermissions',
+      });
 
-    await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
-    expect(remove).toHaveBeenCalledTimes(2);
-    expect(savePrefs).toHaveBeenCalledWith('dev-mac', { lastWorkingDir: '' });
+      await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(savePrefs).toHaveBeenCalledWith('dev-mac', { lastWorkingDir: '' });
+      const clearedDraft = newThreadDraftStore.getDraft(scope);
+      expect(clearedDraft.prompt).toBe('keep prompt');
+      expect(clearedDraft.modelSelection).toEqual({
+        itemId: 'm1',
+        harness: 'claude-code',
+        effort: 'high',
+        speed: false,
+      });
+      expect(clearedDraft.workingDir).toBe('');
+      expect(clearedDraft.permissionMode ?? null).toBeNull();
 
-    savePrefs.mockClear();
-    getPrefs.mockReturnValue({ lastWorkingDir: '/work/app', updatedAt: 2 });
-    remove.mockResolvedValueOnce(undefined);
-    renderView(idOf('/work/idle'));
-    await click(byLabel('Remove project'));
-    await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
-    expect(savePrefs).not.toHaveBeenCalled();
+      savePrefs.mockClear();
+      getPrefs.mockReturnValue({ lastWorkingDir: '/work/app', updatedAt: 2 });
+      newThreadDraftStore.updateDraft(
+        scope,
+        {
+          prompt: 'other project draft',
+          executorId: 'dev-mac',
+          workingDir: '/work/app',
+          permissionMode: 'bypassPermissions',
+        },
+        { immediatePersist: true, skipCloudPush: true },
+      );
+      remove.mockResolvedValueOnce(undefined);
+      renderView(idOf('/work/idle'), { accountScope: scope });
+      await click(byLabel('Remove project'));
+      await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
+      expect(savePrefs).not.toHaveBeenCalled();
+      expect(newThreadDraftStore.getDraft(scope)).toMatchObject({
+        prompt: 'other project draft',
+        workingDir: '/work/app',
+        permissionMode: 'bypassPermissions',
+      });
+    } finally {
+      newThreadDraftStore.clearScope(scope);
+    }
   });
 
   it('says a linked project is gone only once its device has answered', () => {

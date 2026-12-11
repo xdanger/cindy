@@ -39,8 +39,15 @@ import {
   type ExecutorComposerPrefsPatch,
 } from '../net/localCache';
 import { newThreadDraftStore } from '../newThreadDraftStore';
+import { invalidateAccountStores } from '../scopedStorage';
 import type { RunnerMetaResponse, UnifiedThread } from '../types';
 import { NewThreadModal } from './NewThreadModal';
+import {
+  clearWorkdirTracking,
+  isKnownRemovedOrListedWorkdir,
+  markRemovedWorkdir,
+  noteKnownListedWorkdirs,
+} from './newThread/prefs';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -177,6 +184,7 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
   beforeEach(() => {
     installJsdomPolyfills();
     localStorage.clear();
+    clearWorkdirTracking();
     newThreadDraftStore.clearDraft('acct-dir-mem');
     executorPrefsStore = new Map();
     metaByDevice = new Map([
@@ -2051,16 +2059,27 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     expect(container.querySelector('.nara-workdir-popover .nara-popover-hint')).toBeNull();
   });
 
-  it('skips removed saved workingDir on hydration and clears restored removed dir on live meta without wiping user custom paths', async () => {
+  it('skips removed or missing saved workingDir while preserving pre-upgrade custom paths and never wiping user custom paths', async () => {
     executorPrefsStore.set('dev-mac', {
-      lastWorkingDir: '/workspace/removed',
-      updatedAt: 1000,
+      lastWorkingDir: '/workspace/legacy-custom',
+      updatedAt: 900,
     });
     renderModal({ open: true });
     await flushMicrotasks();
     const workdirPill = () =>
       container.querySelector<HTMLElement>('button[aria-label="Project directory"]')?.textContent ??
       '';
+    expect(workdirPill()).toContain('legacy-custom');
+    expect(executorPrefsStore.get('dev-mac')?.lastWorkingDir).toBe('/workspace/legacy-custom');
+
+    renderModal({ open: false });
+    markRemovedWorkdir('acct-dir-mem', 'dev-mac', '/workspace/removed');
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/removed',
+      updatedAt: 1000,
+    });
+    renderModal({ open: true });
+    await flushMicrotasks();
     expect(workdirPill()).toBe('Directory');
     expect(executorPrefsStore.get('dev-mac')?.lastWorkingDir).toBe('');
 
@@ -2111,6 +2130,7 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
         meta,
       } as ReturnType<typeof api.getDeviceConfigSnapshot>;
     });
+    noteKnownListedWorkdirs('acct-dir-mem', 'dev-mac', ['/workspace/removed-late']);
     executorPrefsStore.set('dev-mac', {
       lastWorkingDir: '/workspace/removed-late',
       updatedAt: 2000,
@@ -2388,7 +2408,7 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     expect(workdirPill()).toContain('remounted');
   });
 
-  it('restores inherited permission mode on failed edit even under auto default without marking it explicit to remember', async () => {
+  it('restores inherited permission mode on failed edit under auto default, keeps it across prompt-only syncs, and does not remember it', async () => {
     const onSubmitDraft = vi.fn();
     renderModal({
       open: true,
@@ -2409,6 +2429,29 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
         .querySelector<HTMLButtonElement>('[data-testid="nara-permission-trigger"]')
         ?.getAttribute('aria-label'),
     ).toContain('Default permissions');
+
+    const prevDraft = newThreadDraftStore.getDraft('acct-dir-mem');
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-dir-mem', {
+        schemaVersion: 1,
+        prompt: 'retry me edited elsewhere',
+        executorId: 'dev-mac',
+        workingDir: '/workspace/repo-a',
+        modelSelection: null,
+        permissionMode: null,
+        attachments: [],
+        serverRev: prevDraft.serverRev + 1,
+        updatedAt: Math.max(Date.now(), prevDraft.updatedAt) + 1000,
+        cleared: false,
+      });
+    });
+    await flushMicrotasks();
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="nara-permission-trigger"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('Default permissions');
+
     clickButton('.nara-send-circle');
     await flushMicrotasks();
     await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
@@ -2417,5 +2460,74 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
       permissionMode: 'ask',
     });
     expect(onSubmitDraft.mock.calls[0]![0].rememberPermissionMode).toBeUndefined();
+  });
+
+  it('remembers explicit auto permission choice even after switching back to auto hides the permission menu', async () => {
+    const createThreadSpy = vi.spyOn(api, 'createThread').mockResolvedValue({
+      threadId: 'dev-mac::t-auto',
+      executorId: 'dev-mac',
+      sessionId: 't-auto',
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/repo-a',
+      lastPermissionMode: 'ask',
+      lastPermissionModeByDir: { '/workspace/repo-a': 'ask' },
+      updatedAt: 1000,
+    });
+    renderModal({
+      open: true,
+      onSubmitDraft: undefined,
+      defaultPermissionMode: 'auto',
+    });
+    await flushMicrotasks();
+    const prevDraft = newThreadDraftStore.getDraft('acct-dir-mem');
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-dir-mem', {
+        schemaVersion: 1,
+        prompt: 'revert to auto',
+        executorId: 'dev-mac',
+        workingDir: '/workspace/repo-a',
+        modelSelection: null,
+        permissionMode: 'ask',
+        attachments: [],
+        serverRev: prevDraft.serverRev + 1,
+        updatedAt: Math.max(Date.now(), prevDraft.updatedAt) + 1000,
+        cleared: false,
+      });
+    });
+    await flushMicrotasks();
+    clickButton('[data-testid="nara-permission-trigger"]');
+    await flushMicrotasks();
+    clickButton('[data-permission-mode="auto"]');
+    await flushMicrotasks();
+    expect(container.querySelector('[data-testid="nara-permission-trigger"]')).toBeNull();
+
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(createThreadSpy).toHaveBeenCalledTimes(1));
+    expect(executorPrefsStore.get('dev-mac')?.lastPermissionMode).toBe('auto');
+    expect(executorPrefsStore.get('dev-mac')?.lastPermissionModeByDir?.['/workspace/repo-a']).toBe(
+      'auto',
+    );
+  });
+
+  it('scopes workdir tracking per account, clears it on account invalidation, and bounds LRU entries', () => {
+    noteKnownListedWorkdirs('cn:u1:org-a', 'dev-mac', ['/workspace/a']);
+    markRemovedWorkdir('cn:u2:org-b', 'dev-mac', '/workspace/b');
+    expect(isKnownRemovedOrListedWorkdir('cn:u1:org-a', 'dev-mac', '/workspace/a')).toBe(true);
+    expect(isKnownRemovedOrListedWorkdir('cn:u2:org-b', 'dev-mac', '/workspace/a')).toBe(false);
+    expect(isKnownRemovedOrListedWorkdir('cn:u2:org-b', 'dev-mac', '/workspace/b')).toBe(true);
+
+    invalidateAccountStores('cn:u1:org-a');
+    expect(isKnownRemovedOrListedWorkdir('cn:u1:org-a', 'dev-mac', '/workspace/a')).toBe(false);
+    expect(isKnownRemovedOrListedWorkdir('cn:u2:org-b', 'dev-mac', '/workspace/b')).toBe(true);
+
+    for (let i = 0; i < 140; i += 1) {
+      noteKnownListedWorkdirs('cn:u2:org-b', 'dev-mac', [`/workspace/dir-${i}`]);
+    }
+    expect(isKnownRemovedOrListedWorkdir('cn:u2:org-b', 'dev-mac', '/workspace/dir-0')).toBe(false);
+    expect(isKnownRemovedOrListedWorkdir('cn:u2:org-b', 'dev-mac', '/workspace/dir-139')).toBe(
+      true,
+    );
   });
 });
