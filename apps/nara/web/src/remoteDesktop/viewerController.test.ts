@@ -122,6 +122,7 @@ describe('directOfferResendable', () => {
   });
   it('leaves refusals that will not pass, a pending capture and a timeout alone', () => {
     expect(directOfferResendable('direct', deviceError('DESKTOP_SCREEN_PERMISSION_REQUIRED'), 300)).toBe(false);
+    expect(directOfferResendable('direct', deviceError('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED'), 300)).toBe(false);
     expect(directOfferResendable('direct', deviceError('DESKTOP_LEASE_EXPIRED'), 300)).toBe(false);
     expect(directOfferResendable('direct', deviceError('DESKTOP_STOPPED'), 300)).toBe(false);
     expect(directOfferResendable('direct', deviceError('DESKTOP_CAPTURE_PENDING'), 300)).toBe(false);
@@ -350,6 +351,74 @@ describe('NaraDesktopViewer', () => {
     viewer.dispose();
   });
 
+  it('fails immediately on DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED from offer without resending, polling frames, or auto-reconnecting', async () => {
+    let starts = 0;
+    let locked = true;
+    const { viewer, sent, last } = mountViewer(
+      (request) => {
+        if (request.op === 'capabilities')
+          return { ...CAPS, iceTransportPolicy: true, automaticReconnect: true, idleLock: true, lockOnExit: true };
+        if (request.op === 'start')
+          return { lease: `lease-${++starts}`, display: CAPS.displays[0], controlling: true };
+        if (request.op === 'offer' && locked) throw deviceError('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+        return { ok: true };
+      },
+      true,
+    );
+    const receive = (message: Record<string, unknown>) =>
+      (viewer as unknown as { message(message: Record<string, unknown>): void }).message(message);
+    vi.spyOn(
+      (viewer as unknown as { runtime: { receive(message: Record<string, unknown>): void } }).runtime,
+      'receive',
+    ).mockImplementation((message) => {
+      if (message.type === 'fallback')
+        receive({ type: 'fallback', epoch: message.epoch, attemptId: message.attemptId, reason: 'host' });
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    receive({ type: 'iceConfig', epoch: 'lease-1', attemptId: 'a1' });
+    await vi.advanceTimersByTimeAsync(0);
+    receive({ type: 'offer', epoch: 'lease-1', attemptId: 'a1', sdp: 'offer' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(last()).toMatchObject({ error: 'lockScreenServiceRequired', transport: '' });
+    expect(sent.filter((request) => request.op === 'offer')).toHaveLength(1);
+    expect(sent.filter((request) => request.op === 'stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
+    expect(console.info).toHaveBeenCalledWith('[nara:remote-desktop] offer refused', {
+      route: 'direct',
+      code: 'DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED',
+      resend: false,
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(last().error).toBe('lockScreenServiceRequired');
+    expect(sent.filter((request) => request.op === 'offer')).toHaveLength(1);
+    expect(sent.filter((request) => request.op === 'start')).toHaveLength(1);
+    expect(sent.filter((request) => request.op === 'frame')).toHaveLength(0);
+    locked = false;
+    viewer.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(last().error).toBeNull();
+    expect(sent.filter((request) => request.op === 'start')[1]).not.toHaveProperty('takeover');
+    expect(sent.filter((request) => request.op === 'start')[1]).not.toHaveProperty('resume');
+    viewer.dispose();
+  });
+
+  it('fails immediately on DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED from frame without keeping the lease or auto-reconnecting', async () => {
+    const { viewer, sent, last } = mountViewer((request) => {
+      if (request.op === 'capabilities')
+        return { ...CAPS, automaticReconnect: true, idleLock: true, lockOnExit: true };
+      if (request.op === 'start') return { lease: 'lease-1', display: CAPS.displays[0], controlling: true };
+      if (request.op === 'frame') throw deviceError('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+      return { ok: true };
+    });
+    await vi.advanceTimersByTimeAsync(350);
+    expect(last()).toMatchObject({ error: 'lockScreenServiceRequired', transport: '' });
+    expect(sent.filter((request) => request.op === 'stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(last().error).toBe('lockScreenServiceRequired');
+    expect(sent.filter((request) => request.op === 'start')).toHaveLength(1);
+    expect(sent.filter((request) => request.op === 'frame')).toHaveLength(1);
+    expect(viewer.dispose(false)).toBeNull();
+  });
+
   it('does not win a taken-over connection back by itself', async () => {
     let taken = false;
     const { viewer, sent, last } = mountViewer((request) => {
@@ -416,24 +485,24 @@ describe('NaraDesktopViewer', () => {
       return { ...mounted, present, ops };
     }
 
-    it('asks the computer to lock on exit and to lock when idle, on start and on every heartbeat', async () => {
+    it('does not ask the computer to lock on exit, while still asking to lock when idle, on start and on every heartbeat', async () => {
       const { viewer, ops } = mountSafe();
       await vi.advanceTimersByTimeAsync(3_000);
-      expect(ops('start')[0]).toMatchObject({ lockOnExit: true, idleTimeoutMinutes: 5 });
-      expect(ops('heartbeat')[0]).toMatchObject({ lockOnExit: true, idleTimeoutMinutes: 5 });
+      expect(ops('start')[0]).toMatchObject({ lockOnExit: false, idleTimeoutMinutes: 5 });
+      expect(ops('heartbeat')[0]).toMatchObject({ lockOnExit: false, idleTimeoutMinutes: 5 });
       viewer.dispose();
     });
 
     it('leaves the idle timeout out for a computer that cannot lock when idle', async () => {
       const { viewer, ops } = mountSafe({ caps: { ...SAFE_CAPS, idleLock: false } });
       await vi.advanceTimersByTimeAsync(3_000);
-      expect(ops('start')[0]).toMatchObject({ lockOnExit: true });
+      expect(ops('start')[0]).toMatchObject({ lockOnExit: false });
       expect(ops('start')[0]).not.toHaveProperty('idleTimeoutMinutes');
       expect(ops('heartbeat')[0]).not.toHaveProperty('idleTimeoutMinutes');
       viewer.dispose();
     });
 
-    it('keeps the lease of a dropped connection so an idle-locking computer locks itself, and resumes with the same safety', async () => {
+    it('keeps the lease of a dropped connection for resume when idle lock and automatic reconnect are supported', async () => {
       let dropped = false;
       const { viewer, ops, present } = mountSafe({
         heartbeat: () => {
@@ -448,7 +517,7 @@ describe('NaraDesktopViewer', () => {
       expect(ops('stop')).toEqual([]);
       dropped = false;
       await vi.advanceTimersByTimeAsync(3_000);
-      expect(ops('start')[1]).toMatchObject({ resume: true, lockOnExit: true, idleTimeoutMinutes: 5 });
+      expect(ops('start')[1]).toMatchObject({ resume: true, lockOnExit: false, idleTimeoutMinutes: 5 });
       viewer.dispose();
     });
 
@@ -469,15 +538,15 @@ describe('NaraDesktopViewer', () => {
       viewer.dispose();
     });
 
-    it('locks the computer when the user leaves', async () => {
+    it('stops the lease without locking the computer when the user leaves', async () => {
       const { viewer, ops } = mountSafe();
       await vi.advanceTimersByTimeAsync(0);
       expect(viewer.dispose()).toBeNull();
       await vi.advanceTimersByTimeAsync(0);
-      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1', lockScreen: true }]);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
     });
 
-    it('leaves the lease of a device that dropped out to lock itself, and hands the next viewer a resume', async () => {
+    it('keeps the lease of a device that dropped out and hands the next viewer a resume', async () => {
       const dropped = mountSafe();
       await vi.advanceTimersByTimeAsync(0);
       const resume = dropped.viewer.dispose(false);
@@ -488,7 +557,7 @@ describe('NaraDesktopViewer', () => {
 
       const back = mountSafe({ resume: resume! });
       await vi.advanceTimersByTimeAsync(0);
-      expect(back.ops('start')[0]).toMatchObject({ displayId: 'd1', resume: true, lockOnExit: true });
+      expect(back.ops('start')[0]).toMatchObject({ displayId: 'd1', resume: true, lockOnExit: false });
       back.viewer.dispose();
       document.body.innerHTML = '';
 
@@ -499,7 +568,7 @@ describe('NaraDesktopViewer', () => {
       expect(plain.ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
     });
 
-    it('locks a lease granted after the device dropped out mid-start, and does not offer to resume it', async () => {
+    it('stops a lease granted after the device dropped out mid-start without locking it, and does not offer to resume it', async () => {
       let grant!: (lease: unknown) => void;
       const { viewer, ops } = mountSafe({
         start: () => new Promise((resolve) => (grant = resolve)),
@@ -508,7 +577,7 @@ describe('NaraDesktopViewer', () => {
       expect(viewer.dispose(false)).toBeNull();
       grant({ lease: 'lease-late', display: CAPS.displays[0], controlling: true });
       await vi.advanceTimersByTimeAsync(0);
-      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-late', lockScreen: true }]);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-late' }]);
     });
 
     it('offers no resume after the computer refused the lease', async () => {
@@ -522,7 +591,7 @@ describe('NaraDesktopViewer', () => {
       expect(viewer.dispose(false)).toBeNull();
     });
 
-    it('keeps the lease when the input path breaks, so the computer still locks while the error shows', async () => {
+    it('keeps the lease when the input path breaks so retry can resume it', async () => {
       const { viewer, ops, present, last } = mountSafe();
       await vi.advanceTimersByTimeAsync(0);
       present('lease-1');
@@ -555,7 +624,7 @@ describe('NaraDesktopViewer', () => {
       viewer.dispose();
     });
 
-    it('locks the kept lease when the user leaves a resumed pane before it reconnects', async () => {
+    it('stops the kept lease without locking when the user leaves a resumed pane before it reconnects', async () => {
       const { viewer, ops } = mountSafe({
         resume: { displayId: 'd1', lease: 'lease-old' },
         caps: new Promise(() => {}),
@@ -563,10 +632,10 @@ describe('NaraDesktopViewer', () => {
       await vi.advanceTimersByTimeAsync(0);
       viewer.dispose();
       await vi.advanceTimersByTimeAsync(0);
-      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-old', lockScreen: true }]);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-old' }]);
     });
 
-    it('locks a lease granted after the connection budget ran out', async () => {
+    it('stops a lease granted after the connection budget ran out without locking it', async () => {
       let grant!: (lease: unknown) => void;
       const { viewer, ops, last } = mountSafe({
         start: () => new Promise((resolve) => (grant = resolve)),
@@ -575,7 +644,7 @@ describe('NaraDesktopViewer', () => {
       expect(last().error).toBe('connectionTimeout');
       grant({ lease: 'lease-late', display: CAPS.displays[0], controlling: true });
       await vi.advanceTimersByTimeAsync(0);
-      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-late', lockScreen: true }]);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-late' }]);
       viewer.dispose();
     });
 
@@ -655,7 +724,7 @@ describe('NaraDesktopViewer', () => {
       await vi.advanceTimersByTimeAsync(0);
       viewer.dispose();
       await vi.advanceTimersByTimeAsync(0);
-      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1', lockScreen: true }]);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
     });
 
     it('starts afresh on retry once the computer no longer resumes', async () => {
@@ -671,7 +740,7 @@ describe('NaraDesktopViewer', () => {
       viewer.dispose();
     });
 
-    it('still locks with the kept lease when the user leaves while reconnecting', async () => {
+    it('still stops the kept lease without locking when the user leaves while reconnecting', async () => {
       let dropped = false;
       const { viewer, ops, present } = mountSafe({
         heartbeat: () => {
@@ -688,10 +757,10 @@ describe('NaraDesktopViewer', () => {
       expect(ops('stop')).toEqual([]);
       viewer.dispose();
       await vi.advanceTimersByTimeAsync(0);
-      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1', lockScreen: true }]);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-1' }]);
     });
 
-    it('locks on leaving even while the lease is still being granted', async () => {
+    it('stops without locking on leaving even while the lease is still being granted', async () => {
       let grant!: (lease: unknown) => void;
       const { viewer, ops } = mountSafe({
         start: () => new Promise((resolve) => (grant = resolve)),
@@ -700,7 +769,7 @@ describe('NaraDesktopViewer', () => {
       viewer.dispose();
       grant({ lease: 'lease-late', display: CAPS.displays[0], controlling: true });
       await vi.advanceTimersByTimeAsync(0);
-      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-late', lockScreen: true }]);
+      expect(ops('stop')).toEqual([{ op: 'stop', lease: 'lease-late' }]);
     });
 
     it('turns the privacy screen on as soon as the lease comes with control, and again for each new lease', async () => {
@@ -712,7 +781,7 @@ describe('NaraDesktopViewer', () => {
         },
       });
       await vi.advanceTimersByTimeAsync(0);
-      expect(ops('privacyScreen')).toEqual([{ op: 'privacyScreen', lease: 'lease-1', enabled: true, lockOnExit: true }]);
+      expect(ops('privacyScreen')).toEqual([{ op: 'privacyScreen', lease: 'lease-1', enabled: true, lockOnExit: false }]);
       present('lease-1');
       expect(last()).toMatchObject({ privacyScreen: true, privacy: 'applied' });
       await vi.advanceTimersByTimeAsync(3_000);

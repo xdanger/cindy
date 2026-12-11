@@ -144,6 +144,8 @@ const ptPT: MessageCatalog = {
   'remoteDesktop.key.space': 'Espaço',
   'remoteDesktop.key.backtick': 'Acento grave',
   'remoteDesktop.pasteDenied': 'Permita o acesso à área de transferência para colar',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    'Desbloqueie o computador Windows e tente novamente. Para ligar enquanto está bloqueado, pode autorizar «Controlo do ecrã de bloqueio» no Cindy em «Definições → Ligação remota → Ambiente de trabalho remoto» (é necessário voltar a autorizar após atualizar ou reiniciar o Cindy).',
   'remoteDesktop.error.inputUnsupported': 'Este computador não pode ser controlado',
   'remoteDesktop.error.idleDisconnected': 'Desligado por inatividade',
   'remoteDesktop.error.connectionTimeout': 'Não foi possível ligar',

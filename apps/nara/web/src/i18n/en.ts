@@ -142,6 +142,8 @@ export const en = {
   'remoteDesktop.key.space': 'Space',
   'remoteDesktop.key.backtick': 'Backtick',
   'remoteDesktop.pasteDenied': 'Allow clipboard access to paste',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    'Unlock the Windows computer and retry. To connect while locked, authorize Lock screen control in Cindy under Settings → Remote Connection → Remote desktop (authorization resets after Cindy updates or restarts).',
   'remoteDesktop.error.inputUnsupported': "This computer can't be controlled",
   'remoteDesktop.error.idleDisconnected': 'Disconnected after inactivity',
   'remoteDesktop.error.connectionTimeout': "Couldn't connect",

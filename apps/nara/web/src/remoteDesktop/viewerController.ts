@@ -36,6 +36,7 @@ export interface RemoteDesktopTransport {
 
 /** Why the picture is not there, in terms the pane has wording for; `null` while still trying. */
 export type ViewerFailure =
+  | 'lockScreenServiceRequired'
   | 'inputUnsupported'
   | 'idleDisconnected'
   | 'connectionTimeout'
@@ -62,7 +63,7 @@ export interface ViewerSnapshot {
   privacy: 'pending' | 'applied' | 'failed';
 }
 
-const LOCK_ON_EXIT = true;
+const LOCK_ON_EXIT = false;
 
 export interface ViewerResume {
   displayId: string;
@@ -70,10 +71,11 @@ export interface ViewerResume {
 }
 
 export function leavingStop(resume: ViewerResume): RemoteDesktopRequest {
-  return { op: 'stop', lease: resume.lease, lockScreen: LOCK_ON_EXIT };
+  return { op: 'stop', lease: resume.lease, ...(LOCK_ON_EXIT ? { lockScreen: true } : {}) };
 }
 
 const VIEWER_FAILURES: ReadonlySet<string> = new Set<ViewerFailure>([
+  'lockScreenServiceRequired',
   'inputUnsupported',
   'idleDisconnected',
   'connectionTimeout',
@@ -108,6 +110,7 @@ const LOGGED_OFFER_CODES = new Set([
   'DESKTOP_CAPTURE_PENDING',
   'DESKTOP_AUDIO_UNAVAILABLE',
   'DESKTOP_SCREEN_PERMISSION_REQUIRED',
+  'DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED',
   'DESKTOP_DISPLAY_MISSING',
   'DESKTOP_LEASE_EXPIRED',
   'DESKTOP_DISABLED',

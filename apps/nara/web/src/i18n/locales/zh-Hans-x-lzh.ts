@@ -144,6 +144,8 @@ const zhHansLzh: MessageCatalog = {
   'remoteDesktop.key.space': '空格',
   'remoteDesktop.key.backtick': '反引号',
   'remoteDesktop.pasteDenied': '请许读剪贴簿，而后贴入',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    '请先解锁彼 Windows 机并重试。若欲于锁屏时相连，可于 Cindy「规制 → 远程连接 → 远程桌面 → 锁屏操控」中授权（Cindy 更新或重启后须重授权）。',
   'remoteDesktop.error.inputUnsupported': '此机不可控',
   'remoteDesktop.error.idleDisconnected': '久无操作，已断',
   'remoteDesktop.error.connectionTimeout': '连接未成',

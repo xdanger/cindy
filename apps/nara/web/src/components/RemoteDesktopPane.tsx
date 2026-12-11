@@ -36,6 +36,7 @@ import { LatencyBars } from './deviceVisuals';
 import { RemoteDesktopExtraKeys } from './RemoteDesktopExtraKeys';
 
 const FAILURE_KEYS: Record<ViewerFailure, MessageKey> = {
+  lockScreenServiceRequired: 'remoteDesktop.error.lockScreenServiceRequired',
   inputUnsupported: 'remoteDesktop.error.inputUnsupported',
   idleDisconnected: 'remoteDesktop.error.idleDisconnected',
   connectionTimeout: 'remoteDesktop.error.connectionTimeout',

@@ -25,6 +25,7 @@ const viewers = vi.hoisted(() => {
     setHidden: ReturnType<typeof vi.fn>;
     changed: (state: unknown) => void;
     dispose: ReturnType<typeof vi.fn>;
+    retry: ReturnType<typeof vi.fn>;
     setPrivacyScreen: ReturnType<typeof vi.fn>;
   }>;
 });
@@ -41,28 +42,32 @@ vi.mock('../remoteDesktop/touchSurface', () => ({
   },
 }));
 
-vi.mock('../remoteDesktop/viewerController', () => ({
-  leavingStop: (resume: { lease: string }) => ({ op: 'stop', lease: resume.lease, lockScreen: true }),
-  NaraDesktopViewer: class {
-    constructor(
-      _transport: unknown,
-      _root: HTMLElement,
-      changed: (state: unknown) => void,
-      options: { privacyScreen?: boolean; resume?: { displayId: string; lease: string } },
-    ) {
-      viewers.push({
-        privacyScreen: options.privacyScreen,
-        resume: options.resume,
-        setHidden: vi.fn(),
-        changed,
-        dispose: vi.fn((leaving?: boolean) => (leaving === false ? { displayId: 'd2', lease: 'l1' } : null)),
-        setPrivacyScreen: vi.fn(),
-      });
-      Object.assign(this, viewers[viewers.length - 1]);
-    }
-    setLinkDirect() {}
-  },
-}));
+vi.mock('../remoteDesktop/viewerController', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../remoteDesktop/viewerController')>();
+  return {
+    leavingStop: actual.leavingStop,
+    NaraDesktopViewer: class {
+      constructor(
+        _transport: unknown,
+        _root: HTMLElement,
+        changed: (state: unknown) => void,
+        options: { privacyScreen?: boolean; resume?: { displayId: string; lease: string } },
+      ) {
+        viewers.push({
+          privacyScreen: options.privacyScreen,
+          resume: options.resume,
+          setHidden: vi.fn(),
+          changed,
+          dispose: vi.fn((leaving?: boolean) => (leaving === false ? { displayId: 'd2', lease: 'l1' } : null)),
+          retry: vi.fn(),
+          setPrivacyScreen: vi.fn(),
+        });
+        Object.assign(this, viewers[viewers.length - 1]);
+      }
+      setLinkDirect() {}
+    },
+  };
+});
 
 import { api } from '../api';
 import { RemoteDesktopPane } from './RemoteDesktopPane';
@@ -130,29 +135,29 @@ describe('RemoteDesktopPane safety', () => {
     expect(viewers[0]!.dispose).toHaveBeenCalledWith(true);
   });
 
-  it('does not resume another computer after a dropped connection, and locks the first on the way', () => {
+  it('does not resume another computer after a dropped connection, and stops the first without locking on the way', () => {
     render();
     render({ online: false });
     render({ deviceId: 'mac-2', online: true });
     expect(viewers[1]!.resume).toBeUndefined();
-    expect(api.remoteDesktopRequest).toHaveBeenCalledWith('mac-1', { op: 'stop', lease: 'l1', lockScreen: true });
+    expect(api.remoteDesktopRequest).toHaveBeenCalledWith('mac-1', { op: 'stop', lease: 'l1' });
   });
 
-  it('locks the lease a dropped connection kept when the pane moves to another offline computer', () => {
+  it('stops the lease a dropped connection kept without locking when the pane moves to another offline computer', () => {
     render();
     render({ online: false });
     render({ deviceId: 'mac-2', online: false });
-    expect(api.remoteDesktopRequest).toHaveBeenCalledWith('mac-1', { op: 'stop', lease: 'l1', lockScreen: true });
+    expect(api.remoteDesktopRequest).toHaveBeenCalledWith('mac-1', { op: 'stop', lease: 'l1' });
     render({ deviceId: 'mac-1', online: true });
     expect(viewers[1]!.resume).toBeUndefined();
   });
 
-  it('locks the lease a dropped connection kept when the pane is closed while offline', () => {
+  it('stops the lease a dropped connection kept without locking when the pane is closed while offline', () => {
     render();
     render({ online: false });
     expect(api.remoteDesktopRequest).not.toHaveBeenCalled();
     act(() => root.unmount());
-    expect(api.remoteDesktopRequest).toHaveBeenCalledWith('mac-1', { op: 'stop', lease: 'l1', lockScreen: true });
+    expect(api.remoteDesktopRequest).toHaveBeenCalledWith('mac-1', { op: 'stop', lease: 'l1' });
     root = createRoot(container);
   });
 
@@ -240,5 +245,18 @@ describe('RemoteDesktopPane safety', () => {
     expect(privacyButton()!.className).toContain('is-failed');
     expect(privacyButton()!.querySelector('svg')!.getAttribute('class')).toMatch(/triangle-alert|alert-triangle/);
     expect(privacyButton()!.title).toBe("Couldn't change the privacy screen");
+  });
+
+  it('shows lockScreenServiceRequired guidance with manual retry', () => {
+    render();
+    act(() =>
+      viewers[0]!.changed({ ...SNAPSHOT, status: 'reconnecting', ready: false, error: 'lockScreenServiceRequired' }),
+    );
+    const notice = container.querySelector('.nara-rd-notice');
+    expect(notice?.textContent).toContain('Unlock the Windows computer and retry.');
+    const retry = notice?.querySelector<HTMLButtonElement>('button');
+    expect(retry).not.toBeNull();
+    act(() => retry!.click());
+    expect(viewers[0]!.retry).toHaveBeenCalledTimes(1);
   });
 });

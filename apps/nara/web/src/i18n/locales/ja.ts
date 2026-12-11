@@ -144,6 +144,8 @@ const ja: MessageCatalog = {
   'remoteDesktop.key.space': 'スペース',
   'remoteDesktop.key.backtick': 'バッククォート',
   'remoteDesktop.pasteDenied': 'ペーストするにはクリップボードへのアクセスを許可してください',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    'Windows コンピューターのロックを解除して再試行してください。ロック中に接続するには、Cindy の「設定 → リモート接続 → リモートデスクトップ → ロック画面の操作」で承認できます（Cindy のアップデートや再起動後は再承認が必要です）。',
   'remoteDesktop.error.inputUnsupported': 'このコンピュータは操作できません',
   'remoteDesktop.error.idleDisconnected': '操作がなかったため切断されました',
   'remoteDesktop.error.connectionTimeout': '接続できませんでした',
