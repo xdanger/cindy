@@ -28,7 +28,6 @@ import {
   Fragment,
   cloneElement,
   createContext,
-  createElement,
   isValidElement,
   useContext,
   useEffect,
@@ -78,7 +77,6 @@ import {
   richString,
   richTableColumns,
   richTableRows,
-  richVector,
   richVisualStyle,
   richWithWidth,
   youtubeVideo,
@@ -86,7 +84,6 @@ import {
   type RichCallRequest,
   type RichData,
   type RichNode,
-  type RichPalette,
   type RichSendIssue,
   type RichStepStatus,
   type RichValues,
@@ -111,6 +108,7 @@ import {
 import { MarkdownProse, type MarkdownMediaContext } from './MarkdownProse';
 import { RichAnnotate } from './RichAnnotate';
 import { RichDeviceMedia, RichDiagram, RichExpandable, RichMath } from './RichAnswerParts';
+import { RICH_ANSWER_PALETTE, RichVectorSvg } from './RichVectorSvg';
 import '../rich-answer.css';
 
 /**
@@ -124,15 +122,7 @@ export function isInvalidRichImageSource(source: string): boolean {
 }
 
 /** Answer colors are Nara theme tokens, so they follow the mode without re-rendering. */
-const palette: RichPalette = {
-  primary: 'var(--nara-fg)',
-  secondary: 'var(--nara-fg-secondary)',
-  tertiary: 'var(--nara-fg-muted)',
-  success: 'var(--nara-green)',
-  warning: 'var(--nara-amber)',
-  danger: 'var(--nara-red)',
-  border: 'var(--nara-border)',
-};
+const palette = RICH_ANSWER_PALETTE;
 
 const answerIcons = {
   mail: Mail,
@@ -568,7 +558,7 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
   const awaited = richAwaitedResults(doc, rootValues);
   const apply = (node: RichNode, values: RichValues) => richAnswerMemory.set(stateKey, richAction(node, values));
   const ready = complete && !doc.issues;
-  const markdown = (text: string) => <MarkdownProse text={text} mediaContext={mediaContext} />;
+  const markdown = (text: string) => <MarkdownProse text={text} mediaContext={mediaContext} svgPreview={false} />;
   // `values` carries a repeat item's scope; `path` keeps per-item click receipts apart.
   const render = (id: string, values: RichValues = rootValues, path = ''): ReactNode => {
     const node = nodeAt(id, values);
@@ -670,23 +660,8 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
         </div>
       );
     switch (node.kind) {
-      case 'svg': {
-        const vector = richVector(node, palette);
-        return (
-          <svg
-            role="img"
-            aria-label={label || richString(node, 'alt')}
-            viewBox={vector.viewBox}
-            // Unpainted shapes take the host text color instead of SVG's default black.
-            style={{ width: '100%', height: 'auto', display: 'block', fill: 'currentColor' }}
-          >
-            {vector.shapes.map(({ type, props: { fill, stroke, ...props }, text }, index) =>
-              // Theme tokens only resolve as CSS, not as SVG presentation attributes.
-              createElement(type, { ...props, style: { fill, stroke }, key: index }, text),
-            )}
-          </svg>
-        );
-      }
+      case 'svg':
+        return <RichVectorSvg node={node} label={label || richString(node, 'alt')} />;
       case 'heading':
         return <h3 className="rich-answer-heading">{richLabel(node, values)}</h3>;
       case 'text':

@@ -3,7 +3,12 @@ import { Paperclip, X } from 'lucide-react';
 import type { ComposerSendMode } from '../../shortcuts';
 import type { UseSlashCommandsResult } from '../../useSlashCommands';
 import { ComposerAttachmentTray, type LightboxImageTarget } from '../ComposerAttachments';
-import { MarkdownComposer, type MarkdownComposerHandle } from '../MarkdownComposer';
+import {
+  MarkdownComposer,
+  type MarkdownComposerChangeMeta,
+  type MarkdownComposerCompositionEnd,
+  type MarkdownComposerHandle,
+} from '../MarkdownComposer';
 import type { ComposerAttachmentsController, TranslateFn } from './types';
 
 export function NewThreadModalBody({
@@ -23,6 +28,8 @@ export function NewThreadModalBody({
   onClose,
   onAddFiles,
   onPromptChange,
+  onPromptCompositionStart,
+  onPromptCompositionEnd,
   onPlainEnterSendChange,
   onRemoveAttachment,
   onRetryAttachment,
@@ -45,7 +52,9 @@ export function NewThreadModalBody({
   composerRef: RefObject<MarkdownComposerHandle | null>;
   onClose: () => void;
   onAddFiles: (files: FileList | File[]) => void;
-  onPromptChange: (nextValue: string) => void;
+  onPromptChange: (nextValue: string, meta?: MarkdownComposerChangeMeta) => void;
+  onPromptCompositionStart?: () => void;
+  onPromptCompositionEnd?: (result: MarkdownComposerCompositionEnd) => boolean | void;
   onPlainEnterSendChange: (plainEnter: boolean) => void;
   onRemoveAttachment: (id: string) => void;
   onRetryAttachment: (id: string) => void;
@@ -100,6 +109,8 @@ export function NewThreadModalBody({
         onSlashTriggerChange={slash.onTriggerChange}
         onKeyDownIntercept={slash.onKeyDownIntercept}
         onChange={onPromptChange}
+        onCompositionStart={onPromptCompositionStart}
+        onCompositionEnd={onPromptCompositionEnd}
         onPlainEnterSendChange={onPlainEnterSendChange}
         onPasteFiles={(files) => {
           if (submitting) return;

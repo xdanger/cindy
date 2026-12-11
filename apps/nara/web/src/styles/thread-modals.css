@@ -603,6 +603,7 @@
   .nara-toast.pending,
   .nara-msg-user-row.is-hash-target,
   .nara-msg-agent.is-hash-target,
+  .nara-msg-automation.is-hash-target,
   .nara-msg-assistant.is-hash-target,
   .nara-tcard-anchor.is-hash-target > .nara-tcard {
     animation: none;

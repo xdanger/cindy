@@ -8,12 +8,13 @@ import {
 } from './helpers';
 import { readRuntimeLocale, translateRuntime } from '../../i18n/runtimeBridge';
 import { projectionContainsInput, type UnsentInputMutation } from '@cindy/device-link';
+import { isQueueMoveAnchorStaleError } from '@cindy/maker-shared/queue';
 import type { NaraSerializedAttachment } from '../../attachments';
 import {
   QUEUE_MOVE_UNSUPPORTED_ERROR_CODE,
   normalizeInputProjection,
   readQueueMoveView,
-  resolveQueuedInputMoveTarget,
+  resolveQueuedInputMove,
   type QueuedInputMoveDirection,
 } from '../../inputProjection';
 import { INPUT_RETAINED_UNSENT_ERROR_CODE } from '../../runtimeErrorCodes';
@@ -476,6 +477,70 @@ export async function abortThread(runtime: BrowserRuntimeContext, threadId: stri
   });
 }
 
+interface QueueMoveRefreshCursor {
+  seq: number;
+  baseVersion: number;
+  baseTurnVersion: number;
+  baseHost: string | null;
+}
+
+const threadQueueMoveRefreshState = new WeakMap<
+  BrowserRuntimeContext,
+  Map<string, { nextSeq: number; lastAppliedSeq: number; inFlight: number }>
+>();
+
+function beginQueueMoveRefresh(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  fallbackHost: string | null,
+): QueueMoveRefreshCursor {
+  let byThread = threadQueueMoveRefreshState.get(runtime);
+  if (!byThread) {
+    byThread = new Map();
+    threadQueueMoveRefreshState.set(runtime, byThread);
+  }
+  let state = byThread.get(threadId);
+  if (!state) {
+    state = { nextSeq: 0, lastAppliedSeq: 0, inFlight: 0 };
+    byThread.set(threadId, state);
+  }
+  state.nextSeq += 1;
+  state.inFlight += 1;
+  return {
+    seq: state.nextSeq,
+    baseVersion: runtime.liveThreads.getProjectionVersion(threadId),
+    baseTurnVersion: runtime.liveThreads.getTurnVersion(threadId),
+    baseHost: fallbackHost ?? runtime.liveThreads.getSnapshot(threadId)?.inputProjection?.queueSnapshot?.host ?? null,
+  };
+}
+
+function endQueueMoveRefresh(runtime: BrowserRuntimeContext, threadId: string): void {
+  const byThread = threadQueueMoveRefreshState.get(runtime);
+  const state = byThread?.get(threadId);
+  if (!state) return;
+  state.inFlight -= 1;
+  if (state.inFlight <= 0) byThread?.delete(threadId);
+}
+
+function shouldDiscardUnsequencedRefresh(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  refresh: QueueMoveRefreshCursor,
+): boolean {
+  if (runtime.liveThreads.getProjectionVersion(threadId) !== refresh.baseVersion) return true;
+  const lastApplied = threadQueueMoveRefreshState.get(runtime)?.get(threadId)?.lastAppliedSeq ?? 0;
+  return refresh.seq < lastApplied;
+}
+
+function markQueueMoveRefreshApplied(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  seq: number,
+): void {
+  const state = threadQueueMoveRefreshState.get(runtime)?.get(threadId);
+  if (state && seq > state.lastAppliedSeq) state.lastAppliedSeq = seq;
+}
+
 export async function moveQueuedInput(
   runtime: BrowserRuntimeContext,
   threadId: string,
@@ -486,33 +551,97 @@ export async function moveQueuedInput(
   return runtime.runOrProxy('moveQueuedInput', [threadId, clientId, anchorId, direction], async () => {
     const parsed = runtime.requireThreadKey(threadId);
     const startScopeGen = runtime.scopeGeneration;
-    const current = await runtime.controller.invoke<unknown>(
-      parsed.executorId,
-      'maker:input:get-projection',
-      [parsed.sessionId],
-    );
-    if (runtime.scopeGeneration !== startScopeGen) return null;
-    const order = (raw: unknown) =>
-      readQueueMoveView(raw)
-        .full.map((item) => item.clientId)
-        .join('\u0000');
-    let raw = current;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const targetIndex = resolveQueuedInputMoveTarget(raw, clientId, anchorId, direction);
-      if (targetIndex === null) break;
-      const before = order(raw);
-      raw = await runtime.controller
-        .invoke<unknown>(parsed.executorId, 'maker:input:move', [parsed.sessionId, clientId, targetIndex])
-        .catch((err: unknown) => {
-          if (!deviceLacksChannel(err)) throw err;
-          throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
-            code: QUEUE_MOVE_UNSUPPORTED_ERROR_CODE,
-          });
-        });
-      if (runtime.scopeGeneration !== startScopeGen) return null;
-      if (order(raw) === before) break;
+    const startDeleteEpoch = runtime.deleteEpoch;
+    let threadCleared = false;
+    const stopClearWatch = runtime.liveThreads.onThreadCleared(threadId, () => {
+      threadCleared = true;
+    });
+    const isCurrentContext = () =>
+      !threadCleared &&
+      runtime.scopeGeneration === startScopeGen &&
+      (runtime.recentDeletes.get(parsed.executorId) ?? 0) <= startDeleteEpoch;
+    const readProjection = () =>
+      runtime.controller.invoke<unknown>(
+        parsed.executorId,
+        'maker:input:get-projection',
+        [parsed.sessionId],
+      );
+    let staleRefresh: QueueMoveRefreshCursor | null = null;
+    try {
+      const current = await readProjection();
+      if (!isCurrentContext()) return null;
+      const order = (raw: unknown) =>
+        readQueueMoveView(raw)
+          .full.map((item) => item.clientId)
+          .join('\u0000');
+      let raw = current;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const planned = resolveQueuedInputMove(raw, clientId, anchorId, direction);
+        if (!planned) break;
+        const before = order(raw);
+        const args = planned.anchor
+          ? [parsed.sessionId, clientId, planned.targetIndex, planned.anchor]
+          : [parsed.sessionId, clientId, planned.targetIndex];
+        try {
+          raw = await runtime.controller.invoke<unknown>(parsed.executorId, 'maker:input:move', args);
+        } catch (err: unknown) {
+          if (deviceLacksChannel(err)) {
+            throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
+              code: QUEUE_MOVE_UNSUPPORTED_ERROR_CODE,
+            });
+          }
+          if (planned.anchor && isQueueMoveAnchorStaleError(err)) {
+            if (!isCurrentContext()) return null;
+            const priorHost = normalizeInputProjection(raw)?.queueSnapshot?.host ?? null;
+            staleRefresh = beginQueueMoveRefresh(runtime, threadId, priorHost);
+            try {
+              raw = await readProjection();
+            } catch (refreshErr: unknown) {
+              if (!isCurrentContext()) return null;
+              throw refreshErr;
+            }
+            if (!isCurrentContext()) return null;
+            break;
+          }
+          throw err;
+        }
+        if (!isCurrentContext()) return null;
+        if (order(raw) === before) break;
+      }
+      const normalized = normalizeInputProjection(raw);
+      if (!normalized) return null;
+      const currentSnapshot = runtime.liveThreads.getSnapshot(threadId)?.inputProjection ?? null;
+      const currentHost = currentSnapshot?.queueSnapshot?.host ?? null;
+      if (
+        staleRefresh !== null &&
+        staleRefresh.baseHost !== null &&
+        currentHost !== null &&
+        currentHost !== staleRefresh.baseHost &&
+        normalized.queueSnapshot?.host === staleRefresh.baseHost
+      ) {
+        return currentSnapshot;
+      }
+      const unsequencedRefresh = normalized.queueSnapshot ? null : staleRefresh;
+      if (unsequencedRefresh && shouldDiscardUnsequencedRefresh(runtime, threadId, unsequencedRefresh)) {
+        return currentSnapshot;
+      }
+      const applyOpts = staleRefresh
+        ? {
+            bumpVersion: !unsequencedRefresh,
+            preserveTurnState: runtime.liveThreads.getTurnVersion(threadId) !== staleRefresh.baseTurnVersion,
+          }
+        : undefined;
+      const snap = runtime.liveThreads.applyInputProjection(threadId, normalized, applyOpts);
+      if (snap) {
+        if (unsequencedRefresh) markQueueMoveRefreshApplied(runtime, threadId, unsequencedRefresh.seq);
+        runtime.emit({ type: 'thread-live-state', data: snap });
+        return snap.inputProjection ?? normalized;
+      }
+      return runtime.liveThreads.getSnapshot(threadId)?.inputProjection ?? normalized;
+    } finally {
+      stopClearWatch();
+      if (staleRefresh) endQueueMoveRefresh(runtime, threadId);
     }
-    return commitInputProjection(runtime, threadId, raw);
   }, { timeoutMs: QUEUE_MOVE_RPC_TIMEOUT_MS });
 }
 

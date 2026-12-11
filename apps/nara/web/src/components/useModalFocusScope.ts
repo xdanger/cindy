@@ -46,6 +46,8 @@ export interface UseModalFocusScopeOptions {
   selector?: string;
 }
 
+const activeModalScopes: symbol[] = [];
+
 export function useModalFocusScope(
   modalRef: RefObject<HTMLElement | null>,
   onEscape: () => void,
@@ -70,10 +72,14 @@ export function useModalFocusScope(
 
   useEffect(() => {
     if (!enabled) return;
+    const scopeId = Symbol();
+    activeModalScopes.push(scopeId);
+    const isTopmost = () => activeModalScopes[activeModalScopes.length - 1] === scopeId;
     const prevFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
     const focusInitial = () => {
+      if (!isTopmost()) return;
       const modal = modalRef.current;
       if (!modal || initialFocus === 'none') return;
       if (initialFocusRef?.current && !initialFocusRef.current.hasAttribute('disabled')) {
@@ -100,7 +106,7 @@ export function useModalFocusScope(
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((ignoreDefaultPrevented && e.defaultPrevented) || isImeComposing(e)) return;
+      if (!isTopmost() || (ignoreDefaultPrevented && e.defaultPrevented) || isImeComposing(e)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         if (stopEscapePropagation) {
@@ -138,6 +144,7 @@ export function useModalFocusScope(
 
     const onFocusIn = containFocus
       ? () => {
+          if (!isTopmost()) return;
           const modal = modalRef.current;
           if (!modal) return;
           const active = document.activeElement;
@@ -152,6 +159,10 @@ export function useModalFocusScope(
       window.addEventListener('focusin', onFocusIn);
     }
     return () => {
+      const scopeIndex = activeModalScopes.lastIndexOf(scopeId);
+      if (scopeIndex >= 0) {
+        activeModalScopes.splice(scopeIndex, 1);
+      }
       if (raf !== null) {
         window.cancelAnimationFrame(raf);
       }
