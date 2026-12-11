@@ -159,7 +159,7 @@ export interface ActiveSessionMeta {
 }
 
 export interface InFlightInteractionLowerWindow {
-  kind: 'phase-clear' | 'dismiss';
+  kind: 'phase-clear' | 'completed-clear' | 'dismiss';
   minStartSeq: number;
   seq: number;
 }
@@ -221,6 +221,7 @@ export interface ThreadAggregatorContext {
   readonly lastKnownInteractionIds: Map<string, Set<string>>;
   readonly recentDismissedInteractions: Set<string>;
   readonly pendingCountKind: Map<string, PendingCountKind>;
+  readonly failedWorktreeThreads: Set<string>;
   readonly runnerBackoff: Map<string, RunnerBackoffEntry>;
   readonly runnerMetaBackoff: Map<string, RunnerMetaBackoffEntry>;
   readonly runnerMetaFreshUntil: Map<string, number>;

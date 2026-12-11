@@ -48,10 +48,17 @@ function reconcileInteractionState(
   liveCount: number,
   inFlight: InFlightThreadActivity | undefined,
   activitySeqBeforeFetch: number,
-): { pendingInteractionCount: number; needsYou: boolean; pendingCountKind: PendingCountKind | null } {
+): {
+  pendingInteractionCount: number;
+  needsYou: boolean;
+  pendingCountKind: PendingCountKind | null;
+  worktreeProvisioningFailed: boolean;
+} {
+  const preservesWorktreeFailure = Boolean(activeMeta?.worktreeProvisioningFailed);
   const clearsAttentionOnly =
     inFlight !== undefined && inFlight.clearAttentionOnlySeq > activitySeqBeforeFetch;
-  const activeAttentionCleared = clearsAttentionOnly && activeMeta?.pendingCountKind === 'attention';
+  const activeAttentionCleared =
+    clearsAttentionOnly && activeMeta?.pendingCountKind === 'attention' && !preservesWorktreeFailure;
   const activeCount = activeAttentionCleared ? 0 : (activeMeta?.pendingCount ?? 0);
   const activeKind = activeAttentionCleared ? null : (activeMeta?.pendingCountKind ?? null);
   const activeNeedsYou = activeAttentionCleared ? false : Boolean(activeMeta?.needsYou);
@@ -65,6 +72,7 @@ function reconcileInteractionState(
       pendingInteractionCount,
       needsYou: pendingInteractionCount > 0 || activeNeedsYou,
       pendingCountKind: liveCount > 0 ? null : activeKind,
+      worktreeProvisioningFailed: preservesWorktreeFailure,
     };
   }
   const matchingLowers = inFlight.interactionLowerWindows.filter(
@@ -72,9 +80,13 @@ function reconcileInteractionState(
   );
   if (matchingLowers.length > 0) {
     const hasPhaseClear = matchingLowers.some((window) => window.kind === 'phase-clear');
+    const hasCompletedClear = matchingLowers.some((window) => window.kind === 'completed-clear');
+    const worktreeFloor = preservesWorktreeFailure && activeNeedsYou ? 1 : 0;
     const snapshotMinRemaining = hasPhaseClear
       ? 0
-      : Math.max(0, activeCount - matchingLowers.length);
+      : hasCompletedClear
+        ? worktreeFloor
+        : Math.max(worktreeFloor, activeCount - matchingLowers.length);
     const pendingInteractionCount = Math.max(
       inFlight.pendingInteractionCount,
       snapshotMinRemaining,
@@ -87,8 +99,11 @@ function reconcileInteractionState(
         liveCount > 0
           ? null
           : snapshotMinRemaining > inFlight.pendingInteractionCount
-            ? activeKind
+            ? hasCompletedClear && preservesWorktreeFailure
+              ? 'attention'
+              : activeKind
             : inFlight.pendingCountKind,
+      worktreeProvisioningFailed: preservesWorktreeFailure && !hasPhaseClear,
     };
   }
   const pendingInteractionCount = Math.max(inFlight.pendingInteractionCount, activeCount, liveCount);
@@ -107,6 +122,7 @@ function reconcileInteractionState(
     pendingInteractionCount,
     needsYou: inFlight.needsYou || pendingInteractionCount > 0 || activeNeedsYou,
     pendingCountKind,
+    worktreeProvisioningFailed: preservesWorktreeFailure,
   };
 }
 
@@ -248,7 +264,7 @@ function buildUnifiedThread(
     parsedAliases: ParsedProjectAliases;
     projectNames: ReadonlyMap<string, string>;
   },
-): { thread: UnifiedThread; pendingCountKind: PendingCountKind | null } {
+): { thread: UnifiedThread; pendingCountKind: PendingCountKind | null; worktreeProvisioningFailed: boolean } {
   const {
     row,
     sid,
@@ -273,12 +289,8 @@ function buildUnifiedThread(
   const hasNewerUnread =
     inFlight !== undefined && inFlight.unreadAttentionSeq > params.activitySeqBeforeFetch;
   const running = hasNewerRunning ? Boolean(inFlight.running) : (activeMeta?.running ?? false);
-  const { pendingInteractionCount, needsYou, pendingCountKind } = reconcileInteractionState(
-    activeMeta,
-    liveCount,
-    inFlight,
-    params.activitySeqBeforeFetch,
-  );
+  const { pendingInteractionCount, needsYou, pendingCountKind, worktreeProvisioningFailed } =
+    reconcileInteractionState(activeMeta, liveCount, inFlight, params.activitySeqBeforeFetch);
   const compKey = projectDir
     ? projectComparisonKey(buildHostProjectKey(projectDir, remoteHostId), params.parsedAliases.platform)
     : null;
@@ -405,7 +417,7 @@ function buildUnifiedThread(
     createdAt,
     updatedAt,
   };
-  return { thread, pendingCountKind };
+  return { thread, pendingCountKind, worktreeProvisioningFailed };
 }
 
 function pruneRunnerCachedThreads(
@@ -528,7 +540,7 @@ export function reconcileRunnerThreads(
   const seenIds = new Set<string>();
   for (const item of preparedSessions) {
     seenIds.add(item.key);
-    const { thread, pendingCountKind } = buildUnifiedThread(ctx, {
+    const { thread, pendingCountKind, worktreeProvisioningFailed } = buildUnifiedThread(ctx, {
       runner: params.runner,
       status: params.status,
       item,
@@ -545,6 +557,11 @@ export function reconcileRunnerThreads(
         ctx.pendingCountKind.set(item.key, pendingCountKind);
       } else {
         ctx.pendingCountKind.delete(item.key);
+      }
+      if (worktreeProvisioningFailed) {
+        ctx.failedWorktreeThreads.add(item.key);
+      } else {
+        ctx.failedWorktreeThreads.delete(item.key);
       }
       if (thread.pendingInteractionCount === 0) {
         ctx.lastKnownInteractionIds.delete(item.key);

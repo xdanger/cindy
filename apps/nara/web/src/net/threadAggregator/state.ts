@@ -24,6 +24,7 @@ export function createThreadAggregatorContext(
     lastKnownInteractionIds: new Map(),
     recentDismissedInteractions: new Set(),
     pendingCountKind: new Map(),
+    failedWorktreeThreads: new Set(),
     runnerBackoff: new Map(),
     runnerMetaBackoff: new Map(),
     runnerMetaFreshUntil: new Map(),
@@ -88,6 +89,7 @@ export function clearInFlightThreadActivityForRunner(
 
 export function clearThreadCachedInteractionMeta(ctx: ThreadAggregatorContext, key: string): void {
   ctx.pendingCountKind.delete(key);
+  ctx.failedWorktreeThreads.delete(key);
   ctx.lastKnownInteractionIds.delete(key);
   const dismissPrefix = `${key}\0`;
   for (const entry of ctx.recentDismissedInteractions) {
@@ -110,6 +112,11 @@ export function clearRunnerCachedInteractionMeta(
   for (const key of ctx.pendingCountKind.keys()) {
     if (key.startsWith(keyPrefix)) {
       ctx.pendingCountKind.delete(key);
+    }
+  }
+  for (const key of ctx.failedWorktreeThreads) {
+    if (key.startsWith(keyPrefix)) {
+      ctx.failedWorktreeThreads.delete(key);
     }
   }
   for (const key of ctx.lastKnownInteractionIds.keys()) {
@@ -153,6 +160,7 @@ export function clearThreadAggregatorContext(ctx: ThreadAggregatorContext): void
   ctx.lastKnownInteractionIds.clear();
   ctx.recentDismissedInteractions.clear();
   ctx.pendingCountKind.clear();
+  ctx.failedWorktreeThreads.clear();
   ctx.runnerBackoff.clear();
   ctx.runnerMetaBackoff.clear();
   ctx.runnerMetaFreshUntil.clear();

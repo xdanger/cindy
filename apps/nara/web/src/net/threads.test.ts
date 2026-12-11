@@ -4620,6 +4620,101 @@ describe('BrowserThreadAggregator in-flight maker:list-active activity race', ()
     expect(h.agg.getCachedThread('dev-1::s-wt')?.unreadAttention).toBeUndefined();
   });
 
+  it('preserves failed worktree waiting state across mid-flight completed and idle attention clears while allowing retry to clear it', async () => {
+    const failedRow = (sessionId: string) => ({
+      sessionId,
+      isTurnRunning: false,
+      activityPhase: 'error',
+      activityAttention: true,
+      worktreeProvisioningStatus: 'failed',
+    });
+    const h = createHarness(
+      [
+        { id: 's-wt-done', title: 'Failed Done Clear', updatedAt: 1000, createdAt: 500 },
+        { id: 's-wt-idle', title: 'Failed Idle Clear', updatedAt: 900, createdAt: 500 },
+        { id: 's-wt-retry', title: 'Failed Retried', updatedAt: 800, createdAt: 500 },
+      ],
+      [
+        { ...failedRow('s-wt-done'), pendingInteractionCount: 3 },
+        failedRow('s-wt-idle'),
+        failedRow('s-wt-retry'),
+      ],
+    );
+    await h.agg.syncAll({ status: 'active' });
+
+    h.setHoldActive(true);
+    const inFlight = h.agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(h.pendingActive).toHaveLength(1);
+    });
+
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-wt-done',
+      phase: 'completed',
+      attention: false,
+    });
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-wt-idle',
+      phase: 'idle',
+      attention: false,
+    });
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-wt-retry',
+      phase: 'running',
+    });
+
+    expect(h.agg.getCachedThread('dev-1::s-wt-done')).toMatchObject({
+      running: false,
+      needsYou: true,
+      pendingInteractionCount: 1,
+      unreadAttention: false,
+      waitingOn: 'user',
+    });
+    expect(h.agg.getCachedThread('dev-1::s-wt-idle')).toMatchObject({
+      running: false,
+      needsYou: true,
+      pendingInteractionCount: 1,
+      unreadAttention: false,
+      waitingOn: 'user',
+    });
+    expect(h.agg.getCachedThread('dev-1::s-wt-retry')).toMatchObject({
+      running: true,
+      needsYou: false,
+      pendingInteractionCount: 0,
+      unreadAttention: false,
+      waitingOn: 'none',
+    });
+
+    h.pendingActive.shift()!.resolve([
+      { ...failedRow('s-wt-done'), pendingInteractionCount: 3 },
+      failedRow('s-wt-idle'),
+      failedRow('s-wt-retry'),
+    ]);
+    await inFlight;
+
+    expect(h.agg.getCachedThread('dev-1::s-wt-done')).toMatchObject({
+      running: false,
+      needsYou: true,
+      pendingInteractionCount: 1,
+      unreadAttention: false,
+      waitingOn: 'user',
+    });
+    expect(h.agg.getCachedThread('dev-1::s-wt-idle')).toMatchObject({
+      running: false,
+      needsYou: true,
+      pendingInteractionCount: 1,
+      unreadAttention: false,
+      waitingOn: 'user',
+    });
+    expect(h.agg.getCachedThread('dev-1::s-wt-retry')).toMatchObject({
+      running: true,
+      needsYou: false,
+      pendingInteractionCount: 0,
+      unreadAttention: false,
+      waitingOn: 'none',
+    });
+  });
+
   it('allows a subsequent or overlapping newer sync started after the push to reconcile normally', async () => {
     const h = createHarness(
       [{ id: 's1', title: 'Task 1', updatedAt: 1000, createdAt: 500 }],

@@ -148,6 +148,7 @@ function applySessionActivityPush(
     push.classified === 'completed' ||
     push.classified === 'error';
   const clearsAttentionOnly = !needsInteraction && !clearsPhase && push.attention === false;
+  const isCompletedClear = !needsInteraction && push.classified === 'completed' && push.attention === false;
   const running = push.classified === 'running';
   const inFlight = getOrCreateInFlightActivity(ctx, push.deviceId, key);
   const currentPending = thread
@@ -203,7 +204,11 @@ function applySessionActivityPush(
       inFlight.pendingCountKind = nextKind;
       inFlight.interactionSeq = seq;
       if (clearsPhase && !needsInteraction) {
-        inFlight.interactionLowerWindows.push({ kind: 'phase-clear', minStartSeq: 0, seq });
+        inFlight.interactionLowerWindows.push({
+          kind: isCompletedClear ? 'completed-clear' : 'phase-clear',
+          minStartSeq: 0,
+          seq,
+        });
       }
     }
   }
@@ -217,14 +222,24 @@ function applySessionActivityPush(
     thread.waitingOn = 'user';
     thread.pendingInteractionCount = nextPending;
   } else if (clearsTrackedWaiting) {
-    ctx.pendingCountKind.delete(key);
+    if (clearsPhase && !isCompletedClear) {
+      ctx.failedWorktreeThreads.delete(key);
+    }
     if (liveCount === 0) {
       ctx.lastKnownInteractionIds.delete(key);
     }
-    thread.pendingInteractionCount = liveCount;
-    thread.needsYou = liveCount > 0;
-    if (!thread.needsYou && thread.waitingOn === 'user') {
-      thread.waitingOn = resolveThreadWaitingOn(thread, false);
+    if ((isCompletedClear || clearsAttentionOnly) && ctx.failedWorktreeThreads.has(key)) {
+      setPendingCountKind(ctx, key, liveCount > 0 ? null : 'attention');
+      thread.pendingInteractionCount = Math.max(1, liveCount);
+      thread.needsYou = true;
+      thread.waitingOn = 'user';
+    } else {
+      ctx.pendingCountKind.delete(key);
+      thread.pendingInteractionCount = liveCount;
+      thread.needsYou = liveCount > 0;
+      if (!thread.needsYou && thread.waitingOn === 'user') {
+        thread.waitingOn = resolveThreadWaitingOn(thread, false);
+      }
     }
   }
   ctx.liveTouchedThreads.add(key);
