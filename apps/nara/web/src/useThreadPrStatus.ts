@@ -5,6 +5,7 @@ import { isLivePrEntry, mergePrEntries, mergedPrKeys, sortPrEntries, type Thread
 import {
   arePrReadsUnsupported,
   notePrReadFailure,
+  notePrStatusUnsupportedResult,
   onPrReadSupportReset,
   prReadLinkEpoch,
 } from './prReadSupport';
@@ -56,6 +57,11 @@ function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean
       )
       .then((next) => {
         if (!token.isCurrent()) return false;
+        notePrStatusUnsupportedResult(
+          threadId,
+          next.some((entry) => entry.status !== null && !entry.status.ok && entry.status.reason === 'unsupported'),
+          linkEpoch,
+        );
         const entries = sortPrEntries(mergePrEntries(cache.get(threadId)?.entries ?? EMPTY, next));
         cache.delete(threadId);
         cache.set(threadId, { entries, fetchedAt: Date.now() });

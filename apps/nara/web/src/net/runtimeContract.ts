@@ -72,6 +72,7 @@ export interface BrowserControllerEvent {
     | 'presence'
     | 'devices'
     | 'remote-push'
+    | 'link-accept'
     | 'link-closed'
     | 'log'
     | 'compat-legacy-online';

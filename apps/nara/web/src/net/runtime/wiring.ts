@@ -11,7 +11,12 @@ import { parseThreadKey } from '../../threadKey';
 import { threadDraftSync } from '../../draftSync';
 import { newThreadDraftStore } from '../../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../../richAnswerStore';
-import { clearThreadPrStatusCache } from '../../threadPrStatusCache';
+import {
+  clearThreadPrStatusCache,
+  observePrReadRuntimeEvent,
+  runWhileSuppressingPrReadEvent,
+} from '../../threadPrStatusCache';
+import { clearDevicePrRefsPrewarm } from './projects';
 import { draftCloudSocket } from '../../draftCloudSocket';
 
 export function createRuntimeTabHub(
@@ -232,6 +237,8 @@ export function bindTabLeadershipEvents(runtime: BrowserRuntimeContext): void {
       runtime.inFlightThreadSubscribes.clear();
       runtime.releaseAllLeaderConfigRetainers();
       runtime.inFlightListThreads.clear();
+      runtime.prewarmedPrRefs.clear();
+      runtime.inFlightPrRefsPrewarm.clear();
       runtime.aggregator.cancelInFlightSyncs();
       draftCloudSocket.setSession(null);
       void runtime.controller.stop({ preserveMediaCache: true });
@@ -295,6 +302,8 @@ export function bindAuthEvents(runtime: BrowserRuntimeContext): void {
       runtime.confirmedThreadSubscriptions.clear();
       runtime.releaseAllLeaderConfigRetainers();
       runtime.inFlightListThreads.clear();
+      runtime.prewarmedPrRefs.clear();
+      runtime.inFlightPrRefsPrewarm.clear();
       if (definitiveLogout) {
         runtime.scopeGeneration += 1;
         runtime.activeScope = null;
@@ -408,6 +417,14 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
       } else if (runtime.tabLeader.getState() === 'leader') {
         runtime.resubscribeAllHubPeers();
       }
+    }
+    if (ev.type === 'link-accept' || ev.type === 'link-closed' || ev.type === 'presence') {
+      const deviceId = (ev.data as { deviceId?: unknown } | null)?.deviceId;
+      if (observePrReadRuntimeEvent(ev) && typeof deviceId === 'string' && deviceId) {
+        clearDevicePrRefsPrewarm(runtime, deviceId);
+      }
+      runWhileSuppressingPrReadEvent(ev, () => runtime.emit(ev));
+      return;
     }
     runtime.emit(ev);
   });

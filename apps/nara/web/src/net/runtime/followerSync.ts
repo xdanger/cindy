@@ -11,7 +11,11 @@ import { readRemotePush } from '../remoteEvents';
 import { threadDraftSync } from '../../draftSync';
 import { newThreadDraftStore } from '../../newThreadDraftStore';
 import { clearRichAnswerViewState } from '../../richAnswerStore';
-import { clearThreadPrStatusCache } from '../../threadPrStatusCache';
+import {
+  clearThreadPrStatusCache,
+  observePrReadRuntimeEvent,
+  runWhileSuppressingPrReadEvent,
+} from '../../threadPrStatusCache';
 import { draftCloudSocket } from '../../draftCloudSocket';
 import { applyTurnCostPatchToMessages } from '../../transcriptModel';
 import { unwrapMessages } from '../../messageOrder';
@@ -1009,6 +1013,11 @@ export function handleRemoteHubEvent(
   ) {
     runtime.aggregator.applyLocalThreadPatch(ev.data.threadId, { status: 'deleted' });
     runtime.purgeDeletedThreadCache(ev.data.threadId);
+  }
+  if (ev.type === 'link-accept' || ev.type === 'link-closed' || ev.type === 'presence') {
+    observePrReadRuntimeEvent(ev);
+    runWhileSuppressingPrReadEvent(ev, () => runtime.emitLocal(ev));
+    return;
   }
   runtime.emitLocal(ev);
 }

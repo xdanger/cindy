@@ -4332,7 +4332,31 @@ describe('BrowserNaraRuntime & review regressions', () => {
       vi.mocked(rt.controller.invoke).mockRejectedValue(
         new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'),
       );
-      await expect(rt.getPrDetails('dev-1::s1', ref, ['checks', 'reviews'])).rejects.toThrow('GITHUB_READ_UNSUPPORTED');
+      await expect(rt.getPrDetails('dev-1::s1', ref, ['checks', 'reviews'])).resolves.toEqual({
+        checks: null,
+        reviewers: null,
+      });
+
+      vi.mocked(rt.controller.invoke).mockRejectedValue({
+        code: 'CHANNEL_NOT_ALLOWED',
+        message: "channel 'git-context:github-read' not allowed remotely",
+      });
+      await expect(rt.getPrDetails('dev-1::s1', ref, ['checks', 'reviews'])).rejects.toMatchObject({
+        code: 'CHANNEL_NOT_ALLOWED',
+      });
+      const emitCtrlEvent = (rt.controller.state as unknown as { emit: (ev: unknown) => void }).emit.bind(rt.controller);
+      emitCtrlEvent({
+        type: 'link-accept',
+        data: { deviceId: 'dev-1', appVersion: '0.2.0', allowlistHash: 'h-next', capabilities: [] },
+      });
+      vi.mocked(rt.controller.invoke).mockResolvedValue({
+        ok: true,
+        items: [{ id: 'r2', state: 'APPROVED', submittedAt: '2026-12-04T12:00:00Z', author: { login: 'mia' } }],
+      });
+      await expect(rt.getPrDetails('dev-1::s1', ref, ['reviews'])).resolves.toEqual({
+        checks: null,
+        reviewers: [{ login: 'mia', verdict: 'approved' }],
+      });
 
       rt.dispose();
     });
