@@ -4,11 +4,20 @@
  * "All models" page (`apps/desktop/src/main/menubar/snapshot.ts`: `quotaVerdict`, `pool`), so
  * both surfaces call the same accounts low and fold the same ones together.
  */
+import {
+  selectPluginWindowsForModel,
+  type PluginQuotaModelRef,
+  type PluginQuotaWindow,
+} from '@cindy/maker-shared/plugin-engine-quota';
 import { computeWeightedQuotaPool, type QuotaPoolMemberInput } from '@cindy/maker-shared/quota-pool-math';
 import { capacityIsOnePool } from '@cindy/maker-shared/subscription-capacity';
+import { modelBrand } from '@cindy/model-providers/model-brand';
 import {
   USAGE_FAMILY_ORDER,
+  isAntigravityAccount,
+  quotaWindowLabel,
   remainingPercent,
+  toPluginQuotaWindow,
   usageLevel,
   type UsageAccount,
   type UsageBalance,
@@ -119,6 +128,42 @@ function outranks(a: Reading, b: Reading): boolean {
   return (a.recoversTo ?? 0) > (b.recoversTo ?? 0);
 }
 
+function isGoogleGeminiModelId(id: string): boolean {
+  const normalized = id.trim();
+  if (!normalized) return false;
+  return (
+    normalized.toLowerCase() === 'gemini' ||
+    /^gemini(?:-|$)/i.test(normalized) ||
+    modelBrand({ id: normalized })?.key === 'google'
+  );
+}
+
+function antigravityScopedLimitSets(windows: readonly UsageWindow[]): UsageWindow[][] {
+  const eligible = windows.filter(
+    (window) => Array.isArray(window.models) || !window.group || /gemini/i.test(window.group),
+  );
+  const rows = new Map<PluginQuotaWindow, UsageWindow>(
+    eligible.map((window) => [toPluginQuotaWindow(window), window]),
+  );
+  const modelIds = new Set<string>();
+  for (const window of eligible) {
+    const geminiGroup = /gemini/i.test(window.group ?? '');
+    for (const id of window.models ?? []) {
+      if (id.trim() && (isGoogleGeminiModelId(id) || geminiGroup)) modelIds.add(id);
+    }
+  }
+  const refs: PluginQuotaModelRef[] =
+    modelIds.size > 0 ? [...modelIds].map((id) => ({ id })) : [{ id: 'gemini', displayName: 'Gemini' }];
+  return refs.flatMap((model) => {
+    const picked = selectPluginWindowsForModel([...rows.keys()], model, 0, {
+      strictModelMatch: true,
+      includeExpired: true,
+      knownMultiPool: true,
+    }).windows;
+    return picked.length > 0 ? [picked.map((row) => rows.get(row)!)] : [];
+  });
+}
+
 /**
  * The sets of limits an account can work under. Each named model group is one alternative,
  * bound by its own windows together with the account-wide ones that carry no group; an account
@@ -130,16 +175,21 @@ function limitSets(account: UsageAccount): UsageWindow[][] {
   const wide =
     account.family === 'plugin' ? account.windows : account.windows.filter((window) => window.kind !== 'scoped');
   const windows = wide.length > 0 ? wide : account.windows;
+  const antigravity = isAntigravityAccount(account);
+  if (antigravity && windows.some((window) => Array.isArray(window.models))) {
+    return antigravityScopedLimitSets(windows);
+  }
   const shared = windows.filter((window) => !window.group);
   const named = new Map<string, UsageWindow[]>();
   for (const window of windows) {
     if (window.group) named.set(window.group, [...(named.get(window.group) ?? []), window]);
   }
   if (named.size === 0) return shared.length > 0 ? [shared] : [];
-  // Antigravity's Gemini group is the one every Cindy surface shows.
-  if (account.harnessBrand === 'antigravity') {
-    const gemini = [...named.keys()].find((name) => /gemini/i.test(name));
-    if (gemini !== undefined) return [[...shared, ...named.get(gemini)!]];
+  if (antigravity) {
+    const gemini = [...named.entries()]
+      .filter(([name]) => /gemini/i.test(name))
+      .map(([, members]) => [...shared, ...members]);
+    return gemini.length > 0 ? gemini : shared.length > 0 ? [shared] : [];
   }
   return [...named.values()].map((members) => [...shared, ...members]);
 }
@@ -211,8 +261,10 @@ export type UsageRow =
 
 function poolMember(line: UsageLine, nowMs: number): QuotaPoolMemberInput {
   const { account } = line;
-  const limits = readAccount(account)?.limits ?? [];
-  const group = limits.find((window) => window.group)?.group ?? null;
+  const reading = readAccount(account);
+  const limits = reading?.limits ?? [];
+  const cycle = least(limits.filter((window) => !isShort(window)));
+  const group = cycle?.group ?? reading?.window.group ?? limits.find((window) => window.group)?.group ?? null;
   return {
     id: account.id,
     name: account.brand,
@@ -223,6 +275,7 @@ function poolMember(line: UsageLine, nowMs: number): QuotaPoolMemberInput {
       resetsAtMs: window.resetsAtMs !== null && window.resetsAtMs > nowMs ? window.resetsAtMs : null,
       windowMinutes: window.windowMinutes > 0 ? window.windowMinutes : WEEK_MINUTES,
       kind: isShort(window) ? 'session' : window.kind === 'month' ? 'period' : window.kind,
+      label: quotaWindowLabel(window, account.family === 'plugin'),
       groupKey: '',
     })),
     capacity: account.capacity ?? null,
