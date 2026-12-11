@@ -523,6 +523,7 @@ const zhCN: MessageCatalog = {
   'modelPicker.permission.fullAccess': '完全访问',
   'modelPicker.quotaLeft': '剩余 {percent}',
   'modelPicker.unavailableOn': '「{device}」上的 {provider} 现在用不了。',
+  'modelPicker.windowUnverified': '上下文窗口未核实',
 
   // Status Page
   'status.kicker': '状态',

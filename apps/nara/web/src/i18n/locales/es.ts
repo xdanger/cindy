@@ -604,6 +604,7 @@ const es: MessageCatalog = {
   'modelPicker.permission.fullAccess': 'Acceso total',
   'modelPicker.quotaLeft': 'Queda {percent}',
   'modelPicker.unavailableOn': '{provider} en “{device}” no está disponible ahora.',
+  'modelPicker.windowUnverified': 'Ventana de contexto sin verificar',
 
   // Status Page
   'status.kicker': 'Estado',

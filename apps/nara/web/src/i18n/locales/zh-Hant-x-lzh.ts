@@ -604,6 +604,7 @@ const zhHantLzh: MessageCatalog = {
   'modelPicker.permission.fullAccess': '完全存取',
   'modelPicker.quotaLeft': '餘 {percent}',
   'modelPicker.unavailableOn': '「{device}」之 {provider} 今不可用。',
+  'modelPicker.windowUnverified': '上下文視窗未驗',
 
   // Status Page
   'status.kicker': '機況',

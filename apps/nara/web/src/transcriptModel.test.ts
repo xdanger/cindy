@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { formatAsyncQuestionSupplement } from '@cindy/maker-shared/interaction';
 import { ActivityGroup } from './components/ActivityGroup';
 import { I18nProvider, loadLocaleCatalog } from './i18n';
 import {
@@ -2222,6 +2223,47 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(matched[2]).toMatchObject({ kind: 'assistant', key: 'a1', text: 'Overridden' });
       const afterMatched = buildTranscriptItems(messages, null, false);
       expect(afterMatched[2]).toMatchObject({ kind: 'assistant', key: 'a1', text: 'Done first pass.' });
+    });
+
+    it('normalizes imported Codex async question replies while keeping authored JSON literal and leaving other imports untouched', () => {
+      const questions = ['Format?', 'Delimiter?'].map((question, index) => ({
+        id: JSON.stringify(['request_user_input_async', 'item', index]),
+        question,
+      }));
+      const wire = formatAsyncQuestionSupplement(
+        questions,
+        { [questions[0]!.id]: 'CSV', [questions[1]!.id]: '[";", ","]' },
+        { late: true },
+      );
+      const imageOnlyWire = formatAsyncQuestionSupplement(questions, {}, { hasAttachments: true });
+      const items = buildTranscriptItems([
+        { id: 'u1', clientId: 'import:imp-codex-session:1', role: 'user', content: wire },
+        { id: 'u2', clientId: 'codex-import:thread:2', role: 'user', content: wire },
+        {
+          id: 'u3',
+          clientId: 'import:imp-codex-session:3',
+          role: 'user',
+          content: { text: imageOnlyWire, images: [{ url: 'https://example.com/a.png', name: 'a.png' }] },
+        },
+        { id: 'u4', clientId: 'import:imp-codex-session:4', role: 'user', content: '["raw", "JSON"]' },
+        { id: 'u5', clientId: 'codex-import:thread:5', role: 'user', content: '{"text":"literal"}' },
+        { id: 'u6', clientId: 'import:imp-codex-session:6', role: 'user', content: '   ' },
+        { id: 'u7', clientId: 'import:imp-claude-session:7', role: 'user', content: wire },
+        { id: 'u8', clientId: 'ordinary:8', role: 'user', content: wire },
+      ]);
+
+      expect(items).toHaveLength(7);
+      expect(items[0]).toMatchObject({ kind: 'user', text: '> Format?\n\nCSV\n\n> Delimiter?\n\n[";", ","]' });
+      expect(items[1]).toMatchObject({ kind: 'user', text: '> Format?\n\nCSV\n\n> Delimiter?\n\n[";", ","]' });
+      expect(items[2]).toMatchObject({
+        kind: 'user',
+        text: '> Format?\n\n> Delimiter?',
+        images: [{ url: 'https://example.com/a.png', name: 'a.png' }],
+      });
+      expect(items[3]).toMatchObject({ kind: 'user', text: '["raw", "JSON"]' });
+      expect(items[4]).toMatchObject({ kind: 'user', text: '{"text":"literal"}' });
+      expect(items[5]).toMatchObject({ kind: 'user', text: wire });
+      expect(items[6]).toMatchObject({ kind: 'user', text: wire });
     });
   });
 

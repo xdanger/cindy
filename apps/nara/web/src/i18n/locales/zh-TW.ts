@@ -604,6 +604,7 @@ const zhTW: MessageCatalog = {
   'modelPicker.permission.fullAccess': '完整存取',
   'modelPicker.quotaLeft': '剩餘 {percent}',
   'modelPicker.unavailableOn': '「{device}」上的 {provider} 現在無法使用。',
+  'modelPicker.windowUnverified': '上下文視窗尚未確認',
 
   // Status Page
   'status.kicker': '狀態',
