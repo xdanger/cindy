@@ -241,6 +241,15 @@ function demoWorkerPlacement(
   return { workingDir: options.workingDir, projectDir, projectName: basenameOf(projectDir) };
 }
 
+const DEMO_CLARA_AVATAR_URL = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+const DEMO_CLARA_AVATAR_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1d6f72"/><stop offset="100%" stop-color="#38a3a5"/></linearGradient></defs><rect width="64" height="64" fill="url(#g)"/><circle cx="32" cy="26" r="11" fill="#ecfeff" fill-opacity="0.92"/><path d="M16 54c2.8-10 9.6-15 16-15s13.2 5 16 15" fill="#ecfeff" fill-opacity="0.92"/></svg>';
+const DEMO_USER_AVATAR_URL =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="u" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#334e68"/><stop offset="100%" stop-color="#627d98"/></linearGradient></defs><rect width="64" height="64" fill="url(#u)"/><circle cx="32" cy="25" r="11" fill="#f0f4f8"/><path d="M15 55c3-10.5 10-15.5 17-15.5S46 44.5 49 55" fill="#f0f4f8"/></svg>',
+  );
+
 function demoRawBots(scenario: DemoScenario): Record<string, unknown>[] {
   if (scenario === 'empty' || scenario === 'login') return [];
   return [
@@ -248,8 +257,8 @@ function demoRawBots(scenario: DemoScenario): Record<string, unknown>[] {
       id: 'bot-cindy',
       name: 'Cindy',
       description: 'Personal AI Buddy',
-      avatar: '✨',
-      avatarColor: '#6366f1',
+      avatar: 'cindy://avatar/preset/cindy',
+      avatarColor: 'violet',
       status: 'active',
       canonicalSessionId: 'sess-buddy-cindy-main',
       sessions: [{ id: 'sess-buddy-cindy-main' }, { id: 'sess-buddy-cindy-routine' }],
@@ -258,8 +267,8 @@ function demoRawBots(scenario: DemoScenario): Record<string, unknown>[] {
       id: 'bot-clara',
       name: 'Clara',
       description: 'Finance & Ops Buddy',
-      avatar: '🦉',
-      avatarColor: '#0f766e',
+      avatar: DEMO_CLARA_AVATAR_URL,
+      avatarColor: 'teal',
       status: 'active',
       canonicalSessionId: 'sess-buddy-clara-main',
       sessions: [{ id: 'sess-buddy-clara-main' }],
@@ -315,6 +324,7 @@ function createDemoAuth(scenario: DemoScenario): BrowserAuthPort {
       ? {
           id: DEMO_USER_ID,
           displayName: 'Alex Chen',
+          avatarUrl: DEMO_USER_AVATAR_URL,
           email: 'alex@example.com',
           kind: 'personal',
           orgId: null,
@@ -2319,6 +2329,11 @@ function createDemoController(
     fetchRemoteMedia: async (_deviceId, url, opts) => {
       const localHit = sentMediaPreviewCache.lookup(url, opts?.sha256);
       if (localHit) return { url: localHit.url, mimeType: localHit.mimeType, size: localHit.size };
+      if (url === DEMO_CLARA_AVATAR_URL) {
+        const blob = new Blob([DEMO_CLARA_AVATAR_SVG], { type: 'image/svg+xml' });
+        const objectUrl = URL.createObjectURL(blob);
+        return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
+      }
       const text = demoFileText(url);
       if (text !== null) {
         const blob = new Blob([text], { type: 'text/plain' });

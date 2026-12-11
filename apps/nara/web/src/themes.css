@@ -25,6 +25,15 @@
   --nara-ring: #462b7e;
   --nara-diff-add-filtered: #3a72b8;
   --nara-diff-remove-filtered: #a65514;
+  --nara-buddy-hue-red: #f7ded9;
+  --nara-buddy-hue-orange: #f9e3d2;
+  --nara-buddy-hue-amber: #f6ebcd;
+  --nara-buddy-hue-green: #dceedd;
+  --nara-buddy-hue-teal: #d6ebea;
+  --nara-buddy-hue-blue: #dce6f5;
+  --nara-buddy-hue-violet: #e3ddf3;
+  --nara-buddy-hue-pink: #f6deea;
+  --nara-buddy-hue-graphite: #e5e5e5;
 }
 
 :root[data-theme="dark"] {
@@ -32,6 +41,15 @@
   --nara-ring: #a28fe1;
   --nara-diff-add-filtered: #5b9be0;
   --nara-diff-remove-filtered: #d98a4a;
+  --nara-buddy-hue-red: #4a2e2a;
+  --nara-buddy-hue-orange: #4a3527;
+  --nara-buddy-hue-amber: #473a22;
+  --nara-buddy-hue-green: #26402a;
+  --nara-buddy-hue-teal: #21403e;
+  --nara-buddy-hue-blue: #263449;
+  --nara-buddy-hue-violet: #322b48;
+  --nara-buddy-hue-pink: #452b39;
+  --nara-buddy-hue-graphite: #3c3c3a;
 }
 
 :root[data-text-size="small"] {

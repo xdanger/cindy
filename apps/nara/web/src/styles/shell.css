@@ -302,6 +302,23 @@
   }
 }
 
+.nara-avatar-btn .nara-avatar-initials.has-image,
+.nara-avatar-btn:hover .nara-avatar-initials.has-image {
+  overflow: hidden;
+  padding: 0;
+  background: transparent;
+}
+
+.nara-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+}
+
 .nara-avatar-status-svg {
   position: absolute;
   inset: 0;
@@ -633,21 +650,61 @@
   margin: 4px 0;
 }
 
-.nara-buddy-avatar-img {
+.nara-buddy-avatar {
   border-radius: 999px;
-  object-fit: cover;
-  display: block;
-}
-
-.nara-buddy-avatar-fallback {
-  border-radius: 999px;
+  overflow: hidden;
+  flex-shrink: 0;
   background: var(--nara-secondary-bg);
   color: var(--nara-secondary-fg);
-  font-size: 0.75rem;
-  font-weight: 600;
+  font-weight: 500;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  user-select: none;
+}
+
+.nara-buddy-avatar.has-image {
+  background: transparent;
+}
+
+.nara-buddy-avatar[data-hue] {
+  color: var(--nara-fg);
+}
+
+.nara-buddy-avatar.is-loading {
+  animation: nara-buddy-avatar-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes nara-buddy-avatar-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.62; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-buddy-avatar.is-loading {
+    animation: none;
+    opacity: 0.78;
+  }
+}
+
+.nara-buddy-avatar[data-hue='red'] { background: var(--nara-buddy-hue-red); }
+.nara-buddy-avatar[data-hue='orange'] { background: var(--nara-buddy-hue-orange); }
+.nara-buddy-avatar[data-hue='amber'] { background: var(--nara-buddy-hue-amber); }
+.nara-buddy-avatar[data-hue='green'] { background: var(--nara-buddy-hue-green); }
+.nara-buddy-avatar[data-hue='teal'] { background: var(--nara-buddy-hue-teal); }
+.nara-buddy-avatar[data-hue='blue'] { background: var(--nara-buddy-hue-blue); }
+.nara-buddy-avatar[data-hue='violet'] { background: var(--nara-buddy-hue-violet); }
+.nara-buddy-avatar[data-hue='pink'] { background: var(--nara-buddy-hue-pink); }
+.nara-buddy-avatar[data-hue='graphite'] { background: var(--nara-buddy-hue-graphite); }
+
+.nara-buddy-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
   user-select: none;
 }
 

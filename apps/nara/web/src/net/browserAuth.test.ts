@@ -893,4 +893,123 @@ describe('BrowserAuth social login & multi-region flows', () => {
       vi.useRealTimers();
     }
   });
+
+  it('projects, persists, rehydrates, preserves omitted, clears explicit null, and sanitizes membership avatarUrl', async () => {
+    const auth = new BrowserAuth();
+    const storageKey = 'nara_auth_session_v1_global';
+    const baseMembership = {
+      id: 'user-1',
+      displayName: 'Yunjie',
+      email: 'yunjie@example.com',
+      kind: 'personal' as const,
+      orgId: null,
+      orgName: null,
+      role: 'owner' as const,
+    };
+    localStorage.setItem('nara_region_v1', 'global');
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({ version: 1, region: 'global', deviceId: auth.deviceId, refreshToken: 'rt-1' }),
+    );
+
+    const client = (auth as unknown as { client: { refresh: (tok: string) => Promise<unknown> } }).client;
+    const refreshSpy = vi
+      .spyOn(client, 'refresh')
+      .mockResolvedValueOnce({
+        accessToken: 'at-1',
+        refreshToken: 'rt-2',
+        membership: { ...baseMembership, avatarUrl: 'https://cdn.example.com/u1.png' },
+      })
+      .mockResolvedValueOnce({
+        accessToken: 'at-2',
+        refreshToken: 'rt-3',
+        membership: { ...baseMembership },
+      })
+      .mockResolvedValueOnce({
+        accessToken: 'at-3',
+        refreshToken: 'rt-4',
+        membership: { ...baseMembership, avatarUrl: null },
+      })
+      .mockResolvedValueOnce({
+        accessToken: 'at-4',
+        refreshToken: 'rt-5',
+        membership: { ...baseMembership, avatarUrl: 'http://insecure.example.com/u1.png' },
+      })
+      .mockResolvedValueOnce({
+        accessToken: 'at-5',
+        refreshToken: 'rt-6',
+        membership: { ...baseMembership, avatarUrl: 'https://cdn.example.com/u1-new.png' },
+      })
+      .mockResolvedValueOnce({
+        accessToken: 'at-6',
+        refreshToken: 'rt-7',
+        membership: { ...baseMembership, id: 'user-2' },
+      });
+
+    await auth.refreshAccessToken();
+    expect(auth.getState().user?.avatarUrl).toBe('https://cdn.example.com/u1.png');
+
+    const rehydrated = new BrowserAuth();
+    expect(rehydrated.hydratePersistedSession()?.user?.avatarUrl).toBe(
+      'https://cdn.example.com/u1.png',
+    );
+
+    await auth.refreshAccessToken();
+    expect(auth.getState().user?.avatarUrl).toBe('https://cdn.example.com/u1.png');
+
+    await auth.refreshAccessToken();
+    expect(auth.getState().user?.avatarUrl).toBeNull();
+
+    await auth.refreshAccessToken();
+    expect(auth.getState().user?.avatarUrl).toBeNull();
+
+    await auth.refreshAccessToken();
+    expect(auth.getState().user?.avatarUrl).toBe('https://cdn.example.com/u1-new.png');
+
+    await auth.refreshAccessToken();
+    expect(auth.getState().user?.avatarUrl).toBeNull();
+    expect(refreshSpy).toHaveBeenCalledTimes(6);
+
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        version: 1,
+        region: 'global',
+        deviceId: auth.deviceId,
+        refreshToken: 'rt-saved',
+        membership: { ...baseMembership, avatarUrl: 'https://cdn.example.com/persisted.png' },
+      }),
+    );
+    const restored = new BrowserAuth();
+    const restoredClient = (restored as unknown as { client: { refresh: (tok: string) => Promise<unknown> } }).client;
+    vi.spyOn(restoredClient, 'refresh').mockResolvedValueOnce({
+      accessToken: 'at-restored',
+      refreshToken: 'rt-restored',
+      membership: { ...baseMembership },
+    });
+    const restoredState = await restored.restoreSession();
+    expect(restoredState.user?.avatarUrl).toBe('https://cdn.example.com/persisted.png');
+    expect(JSON.parse(localStorage.getItem(storageKey) ?? '{}').membership?.avatarUrl).toBe(
+      'https://cdn.example.com/persisted.png',
+    );
+
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        version: 1,
+        region: 'global',
+        deviceId: auth.deviceId,
+        refreshToken: 'rt-rotated-by-peer',
+        membership: { ...baseMembership, avatarUrl: null },
+      }),
+    );
+    vi.spyOn(restoredClient, 'refresh').mockResolvedValueOnce({
+      accessToken: 'at-peer',
+      refreshToken: 'rt-peer-next',
+      membership: { ...baseMembership },
+    });
+    await restored.restoreSession();
+    expect(restored.getState().user?.avatarUrl).toBeNull();
+    expect(JSON.parse(localStorage.getItem(storageKey) ?? '{}').membership?.avatarUrl).toBeNull();
+  });
 });

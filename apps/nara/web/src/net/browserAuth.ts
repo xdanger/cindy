@@ -77,6 +77,12 @@ interface StoredBrowserSession {
   membership?: AuthMembership;
 }
 
+function normalizeAvatarUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return /^https:\/\//i.test(trimmed) ? trimmed : null;
+}
+
 function parseStoredMembership(raw: unknown): AuthMembership | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
@@ -87,6 +93,8 @@ function parseStoredMembership(raw: unknown): AuthMembership | null {
   const role =
     rec.role === 'owner' || rec.role === 'admin' || rec.role === 'member' ? rec.role : null;
   if (!kind || !role) return null;
+  const hasAvatarUrl =
+    'avatarUrl' in rec && (typeof rec.avatarUrl === 'string' || rec.avatarUrl === null);
   return {
     id,
     displayName,
@@ -95,6 +103,7 @@ function parseStoredMembership(raw: unknown): AuthMembership | null {
     email: typeof rec.email === 'string' ? rec.email : null,
     orgId: typeof rec.orgId === 'string' ? rec.orgId : null,
     orgName: typeof rec.orgName === 'string' ? rec.orgName : null,
+    ...(hasAvatarUrl ? { avatarUrl: normalizeAvatarUrl(rec.avatarUrl) } : {}),
   };
 }
 
@@ -148,6 +157,7 @@ function projectUser(membership: AuthMembership | null): AuthState['user'] {
   return {
     id: membership.id,
     displayName: membership.displayName,
+    avatarUrl: normalizeAvatarUrl(membership.avatarUrl),
     email: membership.email,
     kind: membership.kind,
     orgId: membership.orgId,
@@ -417,7 +427,9 @@ export class BrowserAuth {
     const startSessionGen = this.sessionGeneration;
     const hadExplicitRegion = hasExplicitStoredRegion();
     try {
-      this.refreshToken = stored.refreshToken;
+      if (!this.refreshToken) {
+        this.refreshToken = stored.refreshToken;
+      }
       await this.refreshAccessToken();
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error);
@@ -452,12 +464,15 @@ export class BrowserAuth {
       return Promise.resolve(null);
     }
     const targetRegion = this.region;
-    const latestStored = this.readPersistedRefreshToken(targetRegion);
+    const storedSession = readStoredSession(targetRegion, this.deviceId);
+    const latestStored = storedSession?.refreshToken ?? null;
+    const adoptedRotatedSession = Boolean(latestStored && latestStored !== this.refreshToken);
     if (latestStored) {
       this.refreshToken = latestStored;
     }
     if (!this.refreshToken) return Promise.resolve(null);
     const tokenToRefresh = this.refreshToken;
+    const storedMembership = storedSession?.membership ?? null;
     const startSessionGen = this.sessionGeneration;
     return this.refreshFlight.run('refresh', async () => {
       try {
@@ -467,7 +482,7 @@ export class BrowserAuth {
         }
         this.accessToken = pair.accessToken;
         this.refreshToken = pair.refreshToken || tokenToRefresh;
-        this.membership = pair.membership;
+        this.adoptMembership(pair.membership, storedMembership, adoptedRotatedSession);
         this.hydratedFromCacheOnly = false;
         this.refreshRetryAfterAt = 0;
         this.lastError = null;
@@ -488,7 +503,8 @@ export class BrowserAuth {
         if (error instanceof AuthApiError && (error.statusCode === 401 || error.statusCode === 403)) {
           // If another tab rotated the refresh token concurrently, do not wipe the newer token
           // from `localStorage`; adopt it and retry once.
-          const newerStored = this.readPersistedRefreshToken(targetRegion);
+          const newerSession = readStoredSession(targetRegion, this.deviceId);
+          const newerStored = newerSession?.refreshToken ?? null;
           if (newerStored && newerStored !== tokenToRefresh) {
             this.refreshToken = newerStored;
             try {
@@ -498,7 +514,7 @@ export class BrowserAuth {
               }
               this.accessToken = pair.accessToken;
               this.refreshToken = pair.refreshToken || newerStored;
-              this.membership = pair.membership;
+              this.adoptMembership(pair.membership, newerSession?.membership ?? null, true);
               this.hydratedFromCacheOnly = false;
               this.refreshRetryAfterAt = 0;
               this.lastError = null;
@@ -872,7 +888,7 @@ export class BrowserAuth {
       }
       this.accessToken = outcome.accessToken;
       this.refreshToken = outcome.refreshToken;
-      this.membership = outcome.membership;
+      this.adoptMembership(outcome.membership);
       this.hydratedFromCacheOnly = false;
       this.refreshRetryAfterAt = 0;
       this.lastError = null;
@@ -962,6 +978,20 @@ export class BrowserAuth {
     this.emit();
   }
 
+  private adoptMembership(
+    incoming: AuthMembership,
+    fallback: AuthMembership | null = null,
+    preferFallback = false,
+  ): void {
+    const candidates = preferFallback ? [fallback, this.membership] : [this.membership, fallback];
+    const previousAvatar = candidates.find(
+      (candidate) => candidate?.id === incoming.id && candidate.avatarUrl !== undefined,
+    )?.avatarUrl;
+    const avatarUrl =
+      incoming.avatarUrl !== undefined ? normalizeAvatarUrl(incoming.avatarUrl) : previousAvatar;
+    this.membership = avatarUrl !== undefined ? { ...incoming, avatarUrl } : { ...incoming };
+  }
+
   private persistRefreshToken(refreshToken: string): void {
     const membership = this.membership
       ? {
@@ -972,6 +1002,9 @@ export class BrowserAuth {
           email: this.membership.email,
           orgId: this.membership.orgId,
           orgName: this.membership.orgName,
+          ...(this.membership.avatarUrl !== undefined
+            ? { avatarUrl: normalizeAvatarUrl(this.membership.avatarUrl) }
+            : {}),
         }
       : undefined;
     const record: StoredBrowserSession = {
