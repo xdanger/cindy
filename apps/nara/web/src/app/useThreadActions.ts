@@ -54,6 +54,7 @@ import {
 } from '../runningTaskMove';
 import type { buildThreadScheduleIndex } from '../schedules';
 import {
+  archivesWithoutWorktreeNotice,
   buildThreadShareUrl,
   copyTextToClipboard,
   isDirtyWorktreePreflight,
@@ -1154,7 +1155,7 @@ export function useThreadActions({
         bindings.index,
         bindings.roster,
       );
-      if (preflight !== 'clean' || boundSchedules.length > 0) {
+      if (!archivesWithoutWorktreeNotice(preflight) || boundSchedules.length > 0) {
         setThreadModal(
           (prev) =>
             prev ?? {

@@ -411,10 +411,10 @@ export function createSharedThreadInputActions(
   applyInputProjection: (threadId: string, next: ThreadInputProjection | null) => boolean,
 ) {
   return {
-    onClearInputError: async () => {
+    onClearInputError: async (expectedTailRecoveryId?: string) => {
       const targetId = getActiveThreadId();
       if (!targetId) return;
-      const proj = await api.clearThreadInputError(targetId);
+      const proj = await api.clearThreadInputError(targetId, expectedTailRecoveryId);
       if (proj) applyInputProjection(targetId, proj);
     },
     onCancelAutoContinue: async () => {

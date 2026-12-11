@@ -21,7 +21,11 @@ vi.hoisted(() => {
 import { I18nProvider } from '../i18n';
 import type { ArchiveBoundSchedule } from '../archiveBoundSchedules';
 import type { UnifiedThread, WorktreeRemovalPreflight } from '../types';
-import { ThreadArchiveConfirmModal, type ThreadArchiveConfirmOptions } from './ThreadActionModals';
+import {
+  ThreadArchiveConfirmModal,
+  ThreadDeleteConfirmModal,
+  type ThreadArchiveConfirmOptions,
+} from './ThreadActionModals';
 
 const THREAD: UnifiedThread = {
   id: 'dev-1::s1',
@@ -185,5 +189,70 @@ describe('ThreadArchiveConfirmModal', () => {
   it('names an unnamed automation instead of quoting an empty string', () => {
     render([bound('  ')]);
     expect(body()).toContain('“Untitled automation”');
+  });
+
+  it('omits the worktree warning and discard button when archive preflight timed out with bound automations', () => {
+    render([bound('Daily digest')], 'timed-out');
+    expect(body()).toContain('“Daily digest”');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).not.toContain('Discard changes & archive');
+  });
+
+  it.each<[WorktreeRemovalPreflight, string, boolean]>([
+    ['unknown', 'Could not check worktree status before archiving.', false],
+    [
+      'git-operation',
+      'This thread’s worktree has an in-progress Git operation or unresolved conflicts.',
+      false,
+    ],
+    [
+      'git-operation-discardable',
+      'This thread’s worktree has an in-progress Git operation or unresolved conflicts.',
+      true,
+    ],
+    [
+      'unmerged',
+      'This thread’s worktree has unmerged commits or uncommitted changes.',
+      false,
+    ],
+  ])('renders archive warning for %s preflight', (preflight, expectedWarning, expectDiscard) => {
+    render([], preflight);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(expectedWarning);
+    expect(container.textContent?.includes('Discard changes & archive')).toBe(expectDiscard);
+  });
+
+  it.each<[WorktreeRemovalPreflight, string | null]>([
+    ['clean', null],
+    ['timed-out', 'Could not check worktree status before deleting.'],
+    ['unknown', 'Could not check worktree status before deleting.'],
+    [
+      'git-operation',
+      'This thread’s worktree has an in-progress Git operation or unresolved conflicts.',
+    ],
+    [
+      'git-operation-discardable',
+      'This thread’s worktree has an in-progress Git operation or unresolved conflicts.',
+    ],
+    ['unmerged', 'This thread’s worktree has unmerged commits or uncommitted changes.'],
+    ['dirty', 'This thread’s worktree has uncommitted changes.'],
+  ])('renders honest delete confirmation warning for %s preflight', (preflight, expectedWarning) => {
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <ThreadDeleteConfirmModal
+            thread={THREAD}
+            preflight={preflight}
+            onClose={() => undefined}
+            onConfirm={async () => undefined}
+          />
+        </I18nProvider>,
+      );
+    });
+    const alert = container.querySelector('[role="alert"]');
+    if (expectedWarning === null) {
+      expect(alert).toBeNull();
+    } else {
+      expect(alert?.textContent).toBe(expectedWarning);
+    }
   });
 });

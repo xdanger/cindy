@@ -1,4 +1,5 @@
 import type { SessionDeleteTarget, TaskTag } from '@cindy/maker-shared';
+import type { AgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
 import type {
   PrCheckDiagnosis,
   ScheduleFailureKind,
@@ -295,8 +296,11 @@ export type WorktreeRemovalPreflight =
   | 'clean'
   | 'dirty'
   | 'dirty-discardable'
+  | 'git-operation'
+  | 'git-operation-discardable'
   | 'unmerged'
   | 'unmerged-discardable'
+  | 'timed-out'
   | 'unknown';
 
 export interface ThreadMetaPatch {
@@ -550,6 +554,7 @@ export interface ThreadInputProjection {
   error: string | null;
   errorRetryText: string | null;
   errorPersistId?: string | null;
+  tailRecovery?: AgentInputTailRecovery | null;
   queueSnapshot?: { host: string; sequence: number } | null;
   autoResumeRecovery?: ModelRetryProgress;
   usageLimitWait?: UsageLimitWait;

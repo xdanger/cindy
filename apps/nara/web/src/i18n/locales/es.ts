@@ -144,6 +144,8 @@ const es: MessageCatalog = {
   'remoteDesktop.key.space': 'Espacio',
   'remoteDesktop.key.backtick': 'Acento grave',
   'remoteDesktop.pasteDenied': 'Permite el acceso al portapapeles para pegar',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    'Desbloquea el ordenador Windows y reintenta, o autoriza «Control de pantalla de bloqueo» en Cindy',
   'remoteDesktop.error.inputUnsupported': 'Este ordenador no se puede controlar',
   'remoteDesktop.error.idleDisconnected': 'Desconectado por inactividad',
   'remoteDesktop.error.connectionTimeout': 'No se pudo conectar',
@@ -1127,7 +1129,9 @@ const es: MessageCatalog = {
   'threadMenu.archiveModal.discardDeleteAndArchive': 'Descartar, eliminar y archivar',
   'threadMenu.worktree.dirtyWarning': 'El worktree de este hilo tiene cambios sin confirmar.',
   'threadMenu.worktree.unmergedWarning': 'El worktree de este hilo tiene commits sin fusionar o cambios sin confirmar.',
+  'threadMenu.worktree.gitOperationWarning': 'El worktree de este hilo tiene una operación de Git en curso o conflictos sin resolver.',
   'threadMenu.worktree.unknownWarning': 'No se pudo comprobar el estado del worktree antes de archivar.',
+  'threadMenu.worktree.deleteUnknownWarning': 'No se pudo comprobar el estado del worktree antes de eliminar.',
   'threadMenu.toast.markReadFailed': 'No se pudo marcar como leído',
   'threadMenu.toast.markReadUnsupported': 'Actualiza Cindy en ese dispositivo para marcar hilos como leídos.',
   'threadMenu.toast.linkCopied': 'Enlace copiado',

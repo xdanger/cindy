@@ -131,7 +131,11 @@ describe('ThreadView auto-continue wait', () => {
   function renderView(
     inputProjection: ThreadInputProjection,
     onCancelAutoContinue = vi.fn(async () => undefined),
-    onRetryInputError?: (confirmedRecoveryClientId: string | null) => Promise<void>,
+    onRetryInputError?: (
+      confirmedRecoveryClientId: string | null,
+      expectedTailRecoveryId?: string,
+    ) => Promise<void>,
+    onClearInputError: (expectedTailRecoveryId?: string) => Promise<void> = async () => undefined,
   ) {
     act(() => {
       root.render(
@@ -152,7 +156,7 @@ describe('ThreadView auto-continue wait', () => {
             onCloseTab={() => undefined}
             onSend={async () => undefined}
             onAbort={async () => undefined}
-            onClearInputError={async () => undefined}
+            onClearInputError={onClearInputError}
             onRetryInputError={onRetryInputError}
             onCancelAutoContinue={onCancelAutoContinue}
             onArchiveToggle={async () => undefined}
@@ -283,22 +287,100 @@ describe('ThreadView auto-continue wait', () => {
   });
 
   it('confirms the recovery item shown when the user clicks retry', async () => {
-    const onRetry = vi.fn(async (_confirmed: string | null) => undefined);
+    const onRetry = vi.fn(async (_confirmed: string | null, _tailRecoveryId?: string) => undefined);
     renderView({ ...base, errorRetryText: 'Try again', recoveryClientId: 'cid-recovery' }, undefined, onRetry);
     const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${en['thread.inputRetry']}"]`);
     expect(button).not.toBeNull();
     await act(async () => {
       button!.click();
     });
-    expect(onRetry).toHaveBeenCalledWith('cid-recovery');
+    expect(onRetry).toHaveBeenCalledWith('cid-recovery', undefined);
   });
 
   it('retries without confirming ownership when no recovery item is known', async () => {
-    const onRetry = vi.fn(async (_confirmed: string | null) => undefined);
-    renderView({ ...base, errorRetryText: 'Try again' }, undefined, onRetry);
+    const onRetry = vi.fn(async (_confirmed: string | null, _tailRecoveryId?: string) => undefined);
+    const onClear = vi.fn(async (_tailRecoveryId?: string) => undefined);
+    renderView({ ...base, errorRetryText: 'Try again' }, undefined, onRetry, onClear);
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${en['thread.inputRetry']}"]`)!.click();
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${en['thread.inputDismiss']}"]`)!.click();
+    });
+    expect(onRetry).toHaveBeenCalledWith(null, undefined);
+    expect(onClear).toHaveBeenCalledWith(undefined);
+  });
+
+  it('captures tailRecovery.id at click time even when a newer projection arrives immediately', async () => {
+    let releaseRetry!: () => void;
+    let releaseClear!: () => void;
+    const dispatched: Array<{ kind: 'retry' | 'clear'; confirmed?: string | null; tailId?: string }> = [];
+    const onRetry = vi.fn(
+      (confirmed: string | null, tailId?: string) =>
+        new Promise<void>((resolve) => {
+          releaseRetry = () => {
+            dispatched.push({ kind: 'retry', confirmed, tailId });
+            resolve();
+          };
+        }),
+    );
+    const onClear = vi.fn(
+      (tailId?: string) =>
+        new Promise<void>((resolve) => {
+          releaseClear = () => {
+            dispatched.push({ kind: 'clear', tailId });
+            resolve();
+          };
+        }),
+    );
+    const first: ThreadInputProjection = {
+      ...base,
+      errorRetryText: 'First attempt',
+      recoveryClientId: 'cid-1',
+      tailRecovery: { id: 'tr-1', action: 'retry', targetClientId: 'cid-1' },
+    };
+    const second: ThreadInputProjection = {
+      ...base,
+      error: 'Newer failure',
+      errorRetryText: 'Second attempt',
+      recoveryClientId: 'cid-2',
+      tailRecovery: { id: 'tr-2', action: 'retry', targetClientId: 'cid-2' },
+    };
+    renderView(first, undefined, onRetry, onClear);
+    act(() => {
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${en['thread.inputRetry']}"]`)!.click();
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${en['thread.inputDismiss']}"]`)!.click();
+    });
+    renderView(second, undefined, onRetry, onClear);
+    await act(async () => {
+      releaseRetry();
+      releaseClear();
+    });
+    expect(dispatched).toEqual([
+      { kind: 'retry', confirmed: 'cid-1', tailId: 'tr-1' },
+      { kind: 'clear', tailId: 'tr-1' },
+    ]);
+  });
+
+  it('shows a localized reload hint when mixed-version cross-tab RPC rejects retry or dismiss', async () => {
+    const rpcErr = () =>
+      Promise.reject(
+        Object.assign(new Error('Unknown cross-tab RPC method: retryThreadInputErrorGuarded'), {
+          code: 'UNKNOWN_RPC',
+        }),
+      );
+    renderView(
+      {
+        ...base,
+        errorRetryText: 'Try again',
+        tailRecovery: { id: 'tr-1', action: 'retry', targetClientId: 'cid-1' },
+      },
+      undefined,
+      rpcErr,
+      rpcErr,
+    );
     await act(async () => {
       container.querySelector<HTMLButtonElement>(`button[aria-label="${en['thread.inputRetry']}"]`)!.click();
     });
-    expect(onRetry).toHaveBeenCalledWith(null);
+    expect(container.textContent).toContain(en['account.signOutReloadOtherTabs']);
+    expect(container.textContent).not.toContain('retryThreadInputErrorGuarded');
   });
 });

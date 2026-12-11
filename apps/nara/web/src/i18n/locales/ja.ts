@@ -144,6 +144,8 @@ const ja: MessageCatalog = {
   'remoteDesktop.key.space': 'スペース',
   'remoteDesktop.key.backtick': 'バッククォート',
   'remoteDesktop.pasteDenied': 'ペーストするにはクリップボードへのアクセスを許可してください',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    'Windows コンピューターのロックを解除して再試行するか、Cindy で「ロック画面の操作」を承認してください',
   'remoteDesktop.error.inputUnsupported': 'このコンピュータは操作できません',
   'remoteDesktop.error.idleDisconnected': '操作がなかったため切断されました',
   'remoteDesktop.error.connectionTimeout': '接続できませんでした',
@@ -1127,7 +1129,9 @@ const ja: MessageCatalog = {
   'threadMenu.archiveModal.discardDeleteAndArchive': '破棄・削除してアーカイブ',
   'threadMenu.worktree.dirtyWarning': 'このスレッドの worktree には未コミットの変更があります。',
   'threadMenu.worktree.unmergedWarning': 'このスレッドの worktree には未マージのコミットまたは未コミットの変更があります。',
+  'threadMenu.worktree.gitOperationWarning': 'このスレッドの worktree には進行中の Git 操作または未解決の競合があります。',
   'threadMenu.worktree.unknownWarning': 'アーカイブ前に worktree の状態を確認できませんでした。',
+  'threadMenu.worktree.deleteUnknownWarning': '削除前に worktree の状態を確認できませんでした。',
   'threadMenu.toast.markReadFailed': '既読にできませんでした',
   'threadMenu.toast.markReadUnsupported': '既読にするには、そのデバイスの Cindy をアップデートしてください。',
   'threadMenu.toast.linkCopied': 'リンクをコピーしました',

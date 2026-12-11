@@ -144,6 +144,8 @@ const ptBR: MessageCatalog = {
   'remoteDesktop.key.space': 'Espaço',
   'remoteDesktop.key.backtick': 'Acento grave',
   'remoteDesktop.pasteDenied': 'Permita o acesso à área de transferência para colar',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    'Desbloqueie o computador Windows e tente novamente, ou autorize “Controle da tela de bloqueio” no Cindy',
   'remoteDesktop.error.inputUnsupported': 'Este computador não pode ser controlado',
   'remoteDesktop.error.idleDisconnected': 'Desconectado por inatividade',
   'remoteDesktop.error.connectionTimeout': 'Não foi possível conectar',
@@ -1127,7 +1129,9 @@ const ptBR: MessageCatalog = {
   'threadMenu.archiveModal.discardDeleteAndArchive': 'Descartar, excluir e arquivar',
   'threadMenu.worktree.dirtyWarning': 'O worktree deste tópico tem alterações não confirmadas.',
   'threadMenu.worktree.unmergedWarning': 'O worktree deste tópico tem commits não mesclados ou alterações não confirmadas.',
+  'threadMenu.worktree.gitOperationWarning': 'O worktree deste tópico tem uma operação do Git em andamento ou conflitos não resolvidos.',
   'threadMenu.worktree.unknownWarning': 'Não foi possível verificar o status do worktree antes de arquivar.',
+  'threadMenu.worktree.deleteUnknownWarning': 'Não foi possível verificar o status do worktree antes de excluir.',
   'threadMenu.toast.markReadFailed': 'Não foi possível marcar como lido',
   'threadMenu.toast.markReadUnsupported': 'Atualize o Cindy nesse dispositivo para marcar tópicos como lidos.',
   'threadMenu.toast.linkCopied': 'Link copiado',

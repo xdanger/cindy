@@ -144,6 +144,8 @@ const de: MessageCatalog = {
   'remoteDesktop.key.space': 'Leertaste',
   'remoteDesktop.key.backtick': 'Gravis',
   'remoteDesktop.pasteDenied': 'Zum Einfügen Zugriff auf die Zwischenablage erlauben',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    'Entsperre den Windows-Computer und versuche es erneut, oder autorisiere „Steuerung des Sperrbildschirms“ in Cindy',
   'remoteDesktop.error.inputUnsupported': 'Dieser Computer kann nicht gesteuert werden',
   'remoteDesktop.error.idleDisconnected': 'Wegen Inaktivität getrennt',
   'remoteDesktop.error.connectionTimeout': 'Verbindung fehlgeschlagen',
@@ -1127,7 +1129,9 @@ const de: MessageCatalog = {
   'threadMenu.archiveModal.discardDeleteAndArchive': 'Verwerfen, löschen und archivieren',
   'threadMenu.worktree.dirtyWarning': 'Der Worktree dieses Threads enthält nicht committete Änderungen.',
   'threadMenu.worktree.unmergedWarning': 'Der Worktree dieses Threads enthält nicht gemergte Commits oder nicht committete Änderungen.',
+  'threadMenu.worktree.gitOperationWarning': 'Der Worktree dieses Threads enthält eine laufende Git-Operation oder ungelöste Konflikte.',
   'threadMenu.worktree.unknownWarning': 'Der Worktree-Status konnte vor dem Archivieren nicht geprüft werden.',
+  'threadMenu.worktree.deleteUnknownWarning': 'Der Worktree-Status konnte vor dem Löschen nicht geprüft werden.',
   'threadMenu.toast.markReadFailed': 'Konnte nicht als gelesen markiert werden',
   'threadMenu.toast.markReadUnsupported': 'Aktualisiere Cindy auf dem Gerät, um Threads als gelesen zu markieren.',
   'threadMenu.toast.linkCopied': 'Link kopiert',

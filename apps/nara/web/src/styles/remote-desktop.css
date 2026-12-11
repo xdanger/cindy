@@ -296,13 +296,17 @@
 
 .nara-rd-notice {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  inset: 0;
+  margin: auto;
   z-index: var(--nara-z-local-badge);
-  max-width: 90%;
+  width: fit-content;
+  height: fit-content;
+  max-width: min(460px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
   display: flex;
   align-items: center;
+  align-items: safe center;
   gap: 10px;
   padding: 8px 14px;
   border: 1px solid var(--nara-border);
@@ -310,6 +314,11 @@
   background: var(--nara-surface);
   color: var(--nara-fg-secondary);
   font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.nara-rd-notice .nara-icon-btn {
+  flex-shrink: 0;
 }
 
 .nara-tab-title {

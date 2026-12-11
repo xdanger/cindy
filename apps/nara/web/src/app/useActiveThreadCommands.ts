@@ -301,17 +301,28 @@ export function useActiveThreadCommands({
   }, [activeThread, armAwaitingTurnStart, loadMessagesForThread, store]);
 
   const handleRetryInputError = useCallback(
-    async (confirmedRecoveryClientId: string | null) => {
+    async (confirmedRecoveryClientId: string | null, expectedTailRecoveryId?: string) => {
       const thread = activeThread;
       if (!thread) return;
       const targetId = thread.id;
       const revBefore = store.liveRevision;
-      const proj = await api.retryThreadInputError(targetId, confirmedRecoveryClientId);
+      const proj = await api.retryThreadInputError(
+        targetId,
+        confirmedRecoveryClientId,
+        expectedTailRecoveryId,
+      );
       const liveEventArrived = store.liveRevision !== revBefore;
       const accepted = proj ? store.applyInputProjection(targetId, proj) : false;
+      const supersededWhileIdle =
+        expectedTailRecoveryId !== undefined &&
+        proj !== null &&
+        proj.turnInProgress === false &&
+        proj.pendingQueue.length === 0 &&
+        !proj.hasHiddenQueuedInput;
       if (
         accepted &&
         proj &&
+        !supersededWhileIdle &&
         !isQueueEffectivelyPaused(proj) &&
         !proj.error &&
         !store.getSnapshot().inTurn &&

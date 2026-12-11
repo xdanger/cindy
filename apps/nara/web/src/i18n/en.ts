@@ -142,6 +142,8 @@ export const en = {
   'remoteDesktop.key.space': 'Space',
   'remoteDesktop.key.backtick': 'Backtick',
   'remoteDesktop.pasteDenied': 'Allow clipboard access to paste',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    'Unlock the Windows computer and retry, or authorize Lock screen control in Cindy',
   'remoteDesktop.error.inputUnsupported': "This computer can't be controlled",
   'remoteDesktop.error.idleDisconnected': 'Disconnected after inactivity',
   'remoteDesktop.error.connectionTimeout': "Couldn't connect",
@@ -1058,7 +1060,9 @@ export const en = {
   'threadMenu.archiveModal.discardDeleteAndArchive': 'Discard, delete & archive',
   'threadMenu.worktree.dirtyWarning': 'This thread’s worktree has uncommitted changes.',
   'threadMenu.worktree.unmergedWarning': 'This thread’s worktree has unmerged commits or uncommitted changes.',
+  'threadMenu.worktree.gitOperationWarning': 'This thread’s worktree has an in-progress Git operation or unresolved conflicts.',
   'threadMenu.worktree.unknownWarning': 'Could not check worktree status before archiving.',
+  'threadMenu.worktree.deleteUnknownWarning': 'Could not check worktree status before deleting.',
   'threadMenu.toast.markReadFailed': 'Couldn\'t mark as read',
   'threadMenu.toast.markReadUnsupported': 'Update Cindy on that device to mark threads as read.',
   'threadMenu.toast.linkCopied': 'Link copied',

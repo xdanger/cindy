@@ -1,5 +1,10 @@
 import type { BalanceAccountUsage } from '@cindy/maker-shared/mixed-balance';
-import { selectPluginWindowsForModel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
+import {
+  selectPluginWindowsForModel,
+  type PluginQuotaModelRef,
+  type PluginQuotaWindow,
+} from '@cindy/maker-shared/plugin-engine-quota';
+import { capacityIsOnePool } from '@cindy/maker-shared/subscription-capacity';
 import {
   claudeModelFamily,
   matchScopedWindowForModel,
@@ -11,7 +16,15 @@ import {
   type QuotaPoolWindow,
   type WeightedQuotaMemberResult,
 } from '@cindy/maker-shared/quota-pool-math';
-import { usageLevel, type UsageAccount, type UsageLevel, type UsageWindow } from './providerUsage';
+import {
+  isAntigravityAccount,
+  quotaWindowLabel,
+  toPluginQuotaWindow,
+  usageLevel,
+  type UsageAccount,
+  type UsageLevel,
+  type UsageWindow,
+} from './providerUsage';
 
 export interface ModelQuotaTarget {
   providerId: string;
@@ -42,13 +55,36 @@ const POOL_WINDOW_KIND: Readonly<Record<UsageWindow['kind'], QuotaPoolWindow['ki
   scoped: 'scoped',
 };
 
-function poolWindow(window: UsageWindow): QuotaPoolWindow {
+function poolWindow(window: UsageWindow, pluginFamily: boolean): QuotaPoolWindow {
   return {
     remainingPercent: 100 - window.usedPercent,
     resetsAtMs: window.resetsAtMs,
     windowMinutes: window.windowMinutes,
     kind: POOL_WINDOW_KIND[window.kind],
-    label: window.group ?? null,
+    label: quotaWindowLabel(window, pluginFamily),
+    ...(pluginFamily ? { groupKey: '' } : {}),
+  };
+}
+
+function fallbackPluginSelection(
+  account: UsageAccount,
+  model: PluginQuotaModelRef,
+  nowMs: number,
+): Pick<QuotaPoolMemberInput, 'windows' | 'capacityGroupName'> {
+  const rows = new Map<PluginQuotaWindow, UsageWindow>(
+    account.windows.map((window) => [toPluginQuotaWindow(window), window]),
+  );
+  const selected = selectPluginWindowsForModel([...rows.keys()], model, nowMs, {
+    strictModelMatch: true,
+    includeExpired: false,
+    knownMultiPool: isAntigravityAccount(account),
+  });
+  const liveGroups = account.windows
+    .filter((window) => window.resetsAtMs === null || window.resetsAtMs > nowMs)
+    .map((window) => window.group);
+  return {
+    windows: selected.windows.map((row) => poolWindow(rows.get(row)!, true)),
+    capacityGroupName: capacityIsOnePool(liveGroups) ? null : selected.groupName,
   };
 }
 
@@ -114,7 +150,7 @@ function usageForModel(
     const applicable = selectPluginWindowsForModel(usage.plugin.windows, model, nowMs, {
       strictModelMatch: true,
       includeExpired: false,
-      knownMultiPool: account.harnessBrand === 'antigravity',
+      knownMultiPool: isAntigravityAccount(account),
     }).windows;
     return applicable.length > 0 ? { plugin: { windows: applicable } } : null;
   }
@@ -176,11 +212,13 @@ export function modelQuota(
       hasCreditsBackup: isBacked(account),
       ...(usage !== undefined
         ? { usage, model }
-        : {
-            windows: account.windows
-              .filter((window) => window.resetsAtMs === null || window.resetsAtMs > nowMs)
-              .map(poolWindow),
-          }),
+        : account.family === 'plugin'
+          ? fallbackPluginSelection(account, model, nowMs)
+          : {
+              windows: account.windows
+                .filter((window) => window.resetsAtMs === null || window.resetsAtMs > nowMs)
+                .map((window) => poolWindow(window, false)),
+            }),
     };
   });
   const pool = computeWeightedQuotaPool(inputs, nowMs);

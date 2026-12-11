@@ -144,6 +144,8 @@ const zhCN: MessageCatalog = {
   'remoteDesktop.key.space': '空格',
   'remoteDesktop.key.backtick': '反引号',
   'remoteDesktop.pasteDenied': '请允许读取剪贴板后再粘贴',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    '请解锁 Windows 电脑后重试，或在 Cindy 中授权「锁屏控制」',
   'remoteDesktop.error.inputUnsupported': '这台电脑无法被控制',
   'remoteDesktop.error.idleDisconnected': '长时间未操作，已断开',
   'remoteDesktop.error.connectionTimeout': '连接失败',
@@ -1060,7 +1062,9 @@ const zhCN: MessageCatalog = {
   'threadMenu.archiveModal.discardDeleteAndArchive': '丢弃、删除并归档',
   'threadMenu.worktree.dirtyWarning': '此任务关联的 worktree 存在未提交的改动。',
   'threadMenu.worktree.unmergedWarning': '此任务关联的 worktree 存在未合并的提交或未提交改动。',
+  'threadMenu.worktree.gitOperationWarning': '此任务关联的 worktree 有进行中的 Git 操作或未解决的冲突。',
   'threadMenu.worktree.unknownWarning': '归档前无法检查 worktree 状态。',
+  'threadMenu.worktree.deleteUnknownWarning': '删除前无法检查 worktree 状态。',
   'threadMenu.toast.markReadFailed': '未能标为已读',
   'threadMenu.toast.markReadUnsupported': '请先更新那台设备上的 Cindy，才能标为已读。',
   'threadMenu.toast.linkCopied': '已复制链接',

@@ -144,6 +144,8 @@ const ko: MessageCatalog = {
   'remoteDesktop.key.space': '스페이스',
   'remoteDesktop.key.backtick': '백틱',
   'remoteDesktop.pasteDenied': '붙여넣으려면 클립보드 접근을 허용하세요',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    'Windows 컴퓨터의 잠금을 해제하고 다시 시도하거나 Cindy에서 ‘잠금 화면 제어’를 승인하세요',
   'remoteDesktop.error.inputUnsupported': '이 컴퓨터는 제어할 수 없습니다',
   'remoteDesktop.error.idleDisconnected': '오랫동안 조작이 없어 연결이 끊겼습니다',
   'remoteDesktop.error.connectionTimeout': '연결하지 못했습니다',
@@ -1127,7 +1129,9 @@ const ko: MessageCatalog = {
   'threadMenu.archiveModal.discardDeleteAndArchive': '변경 사항·자동화 삭제 후 보관',
   'threadMenu.worktree.dirtyWarning': '이 스레드의 worktree에 커밋되지 않은 변경 사항이 있습니다.',
   'threadMenu.worktree.unmergedWarning': '이 스레드의 worktree에 병합되지 않은 커밋 또는 커밋되지 않은 변경 사항이 있습니다.',
+  'threadMenu.worktree.gitOperationWarning': '이 스레드의 worktree에 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다.',
   'threadMenu.worktree.unknownWarning': '보관하기 전에 worktree 상태를 확인하지 못했습니다.',
+  'threadMenu.worktree.deleteUnknownWarning': '삭제하기 전에 worktree 상태를 확인하지 못했습니다.',
   'threadMenu.toast.markReadFailed': '읽음으로 표시하지 못했습니다',
   'threadMenu.toast.markReadUnsupported': '읽음으로 표시하려면 해당 기기의 Cindy를 업데이트하세요.',
   'threadMenu.toast.linkCopied': '링크를 복사했습니다',

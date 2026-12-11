@@ -134,6 +134,7 @@ export interface EndpointHost {
     refreshRemoteCatalogs(deviceId: string): Promise<RunnerRemoteCatalogsResult>;
   };
   readonly liveThreads: {
+    getSnapshot(threadId: string): ThreadLiveSnapshot | null;
     applyInputProjection(threadId: string, projection: ThreadInputProjection): ThreadLiveSnapshot | null;
   };
   emit(event: EndpointEmittedEvent): void;
@@ -170,6 +171,7 @@ export interface DeviceCallContext<TArgs extends readonly [string, ...unknown[]]
 
 interface BaseEndpointSpec<TArgs extends readonly unknown[]> {
   readonly normalizeArgs?: (...args: TArgs) => TArgs;
+  readonly proxyMethod?: string;
   readonly timeout?: TimeoutSpec<TArgs>;
   readonly retryOnFailover?: true;
   readonly unscoped?: true;
@@ -184,6 +186,7 @@ export interface ThreadEndpointSpec<
   readonly channel: string;
   readonly invalidKey?: () => TResult;
   readonly skip?: (...args: TArgs) => { readonly value: TResult } | null;
+  readonly guardLocal?: (ctx: ThreadCallContext<TArgs>) => { readonly value: TResult } | null;
   readonly ensureLink?: true;
   readonly payload?: (sessionId: string, ...rest: Tail<TArgs>) => unknown[];
   readonly invokeTimeout?: EndpointTimeoutKey;
@@ -282,6 +285,15 @@ const applyProjection = (
   ctx: { host: EndpointHost; threadId: string },
 ): ThreadInputProjection | null => commitInputProjection(ctx.host, ctx.threadId, raw);
 
+function guardMissingTailRecovery(
+  ctx: { host: EndpointHost; threadId: string },
+  expectedTailRecoveryId: string | undefined,
+): { readonly value: ThreadInputProjection | null } | null {
+  if (expectedTailRecoveryId !== undefined) return null;
+  const current = ctx.host.liveThreads.getSnapshot(ctx.threadId)?.inputProjection ?? null;
+  return current?.tailRecovery ? { value: current } : null;
+}
+
 function emitOrcaWorkersChanged(ctx: {
   host: EndpointHost;
   executorId: string;
@@ -348,19 +360,32 @@ function parseRunnerDirectoryListing(res: Record<string, unknown> | null): Runne
   };
 }
 
-function parseWorktreeRemovalPreview(
-  preview: {
-    hasWorktree?: boolean;
-    dirty?: boolean;
-    unmerged?: boolean;
-    canDiscardChanges?: boolean;
-  } | null,
-): WorktreeRemovalPreflight {
-  if (!preview || !preview.hasWorktree || !preview.dirty) return 'clean';
-  if (preview.unmerged === true) {
-    return preview.canDiscardChanges === true ? 'unmerged-discardable' : 'unmerged';
+export function parseWorktreeRemovalPreview(preview: unknown): WorktreeRemovalPreflight {
+  if (!preview || typeof preview !== 'object' || Array.isArray(preview)) return 'unknown';
+  const raw = preview as {
+    hasWorktree?: unknown;
+    dirty?: unknown;
+    state?: unknown;
+    unmerged?: unknown;
+    canDiscardChanges?: unknown;
+  };
+  if (raw.hasWorktree === false) return 'clean';
+  if (raw.hasWorktree !== true || typeof raw.dirty !== 'boolean') return 'unknown';
+  if (raw.state === 'clean') return raw.dirty === false ? 'clean' : 'unknown';
+  if (raw.state === 'timed-out') return 'timed-out';
+  if (raw.state === 'check-failed') return 'unknown';
+  if (raw.state === 'git-operation') {
+    return raw.canDiscardChanges === true ? 'git-operation-discardable' : 'git-operation';
   }
-  return preview.canDiscardChanges === true ? 'dirty-discardable' : 'dirty';
+  if (raw.state === 'dirty') {
+    return raw.canDiscardChanges === true ? 'dirty-discardable' : 'dirty';
+  }
+  if (raw.state !== undefined) return 'unknown';
+  if (raw.dirty === false) return 'clean';
+  if (raw.unmerged === true) {
+    return raw.canDiscardChanges === true ? 'unmerged-discardable' : 'unmerged';
+  }
+  return raw.canDiscardChanges === true ? 'dirty-discardable' : 'dirty';
 }
 
 export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitchIntent | null {
@@ -478,20 +503,38 @@ export const HOST_ENDPOINTS = {
     parse: applyProjection,
   }),
   retryThreadInputError: threadEndpoint<
-    [threadId: string, confirmedRecoveryClientId?: string | null],
+    [threadId: string, confirmedRecoveryClientId?: string | null, expectedTailRecoveryId?: string],
     ThreadInputProjection | null,
     unknown
   >({
     channel: 'maker:input:retry-last-error',
-    normalizeArgs: (threadId, confirmed) => [threadId, confirmed?.trim() || null],
-    payload: (sessionId, confirmed) =>
-      confirmed
-        ? [sessionId, { ownerConfirmed: true, confirmedRecoveryClientId: confirmed }]
-        : [sessionId],
+    normalizeArgs: (threadId, confirmed, expectedTailRecoveryId) =>
+      expectedTailRecoveryId !== undefined
+        ? [threadId, confirmed?.trim() || null, expectedTailRecoveryId]
+        : [threadId, confirmed?.trim() || null],
+    proxyMethod: 'retryThreadInputErrorGuarded',
+    guardLocal: (ctx) => guardMissingTailRecovery(ctx, ctx.args[2]),
+    payload: (sessionId, confirmed, expectedTailRecoveryId) => {
+      const opts = {
+        ...(confirmed ? { ownerConfirmed: true, confirmedRecoveryClientId: confirmed } : {}),
+        ...(expectedTailRecoveryId !== undefined ? { expectedTailRecoveryId } : {}),
+      };
+      return Object.keys(opts).length > 0 ? [sessionId, opts] : [sessionId];
+    },
     parse: applyProjection,
   }),
-  clearThreadInputError: threadEndpoint<[threadId: string], ThreadInputProjection | null, unknown>({
+  clearThreadInputError: threadEndpoint<
+    [threadId: string, expectedTailRecoveryId?: string],
+    ThreadInputProjection | null,
+    unknown
+  >({
     channel: 'maker:input:clear-error',
+    normalizeArgs: (threadId, expectedTailRecoveryId) =>
+      expectedTailRecoveryId !== undefined ? [threadId, expectedTailRecoveryId] : [threadId],
+    proxyMethod: 'clearThreadInputErrorGuarded',
+    guardLocal: (ctx) => guardMissingTailRecovery(ctx, ctx.args[1]),
+    payload: (sessionId, expectedTailRecoveryId) =>
+      expectedTailRecoveryId !== undefined ? [sessionId, { expectedTailRecoveryId }] : [sessionId],
     parse: applyProjection,
   }),
   cancelThreadAutoContinue: threadEndpoint<[threadId: string], ThreadInputProjection | null, unknown>({
@@ -541,11 +584,7 @@ export const HOST_ENDPOINTS = {
       title: typeof res?.title === 'string' && res.title.trim() ? res.title.trim() : null,
     }),
   }),
-  getWorktreeRemovalPreview: threadEndpoint<
-    [threadId: string],
-    WorktreeRemovalPreflight,
-    Parameters<typeof parseWorktreeRemovalPreview>[0]
-  >({
+  getWorktreeRemovalPreview: threadEndpoint<[threadId: string], WorktreeRemovalPreflight, unknown>({
     channel: 'worktree:removal-preview',
     invalidKey: () => 'unknown',
     parse: (raw) => parseWorktreeRemovalPreview(raw ?? null),
@@ -885,6 +924,13 @@ function dispatchWithProxy(
     : host.runOrProxy(name, args, localFn);
 }
 
+function resolveProxyMethod<TArgs extends readonly unknown[]>(
+  name: string,
+  spec: BaseEndpointSpec<TArgs>,
+): string {
+  return spec.proxyMethod ?? name;
+}
+
 export function createEndpointInvoker(
   name: string,
   spec: EndpointSpec,
@@ -895,7 +941,7 @@ export function createEndpointInvoker(
       const args = spec.normalizeArgs ? spec.normalizeArgs(...rawArgs) : rawArgs;
       return dispatchWithProxy(
         host,
-        name,
+        resolveProxyMethod(name, spec),
         args,
         () => spec.local(host, ...args),
         resolveProxyOptions(spec, args, timeouts),
@@ -913,7 +959,7 @@ export function createEndpointInvoker(
       const ctx: DeviceCallContext<[string, ...unknown[]]> = { host, deviceId, args };
       return dispatchWithProxy(
         host,
-        name,
+        resolveProxyMethod(name, spec),
         args,
         () => invokeHostChannel(spec, deviceId, payload, invokeOpts, ctx),
         resolveProxyOptions(spec as BaseEndpointSpec<unknown[]>, args, timeouts),
@@ -944,9 +990,14 @@ export function createEndpointInvoker(
     };
     return dispatchWithProxy(
       host,
-      name,
+      resolveProxyMethod(name, spec),
       args,
-      () => invokeHostChannel(spec, parsed.executorId, payload, invokeOpts, ctx),
+      () => {
+        const guarded = spec.guardLocal?.(ctx);
+        return guarded
+          ? Promise.resolve(guarded.value)
+          : invokeHostChannel(spec, parsed.executorId, payload, invokeOpts, ctx);
+      },
       resolveProxyOptions(spec as BaseEndpointSpec<unknown[]>, args, timeouts),
     );
   };
