@@ -16,7 +16,11 @@ import {
   resolveQueuedInputMoveTarget,
   type QueuedInputMoveDirection,
 } from '../../inputProjection';
-import { INPUT_RETAINED_UNSENT_ERROR_CODE } from '../../runtimeErrorCodes';
+import { isMaintenanceRetryError, toMaintenanceRetryWireMessage } from '../../codedError';
+import {
+  INPUT_RETAINED_UNSENT_ERROR_CODE,
+  MAINTENANCE_RETRY_ERROR_CODE,
+} from '../../runtimeErrorCodes';
 import { randomUuid } from '../browserCrypto';
 import { isDeviceMissingChannelError as deviceLacksChannel } from '../channelErrors';
 import { commitInputProjection } from '../endpoints';
@@ -25,6 +29,14 @@ import { makeThreadKey } from '../../threadKey';
 import { unwrapMessages } from '../../messageOrder';
 import type { SlashCommandRange } from '../../slashCommands';
 import type { ThreadInputProjection } from '../../types';
+
+function mapMaintenanceRetryError(err: unknown): unknown {
+  if (!isMaintenanceRetryError(err)) return err;
+  return createRuntimeError(toMaintenanceRetryWireMessage(err), {
+    code: MAINTENANCE_RETRY_ERROR_CODE,
+    uncertainDelivery: false,
+  });
+}
 
 export function trackPendingEnqueue(runtime: BrowserRuntimeContext, threadId: string, clientId: string): () => void {
   let set = runtime.pendingEnqueueClientIds.get(threadId);
@@ -360,7 +372,7 @@ async function sendMessageLocal(
         }
         runtime.pendingTimedOutSteers.add(steerKey);
       }
-      throw err;
+      throw mapMaintenanceRetryError(err);
     }
   }
 
@@ -436,7 +448,7 @@ async function sendMessageLocal(
       }
       if (delivery) return null;
     }
-    throw err;
+    throw mapMaintenanceRetryError(err);
   } finally {
     untrackPending();
   }
@@ -551,7 +563,7 @@ export async function mutateUnsentInput(runtime: BrowserRuntimeContext, threadId
         if (err && typeof err === 'object' && (err as { inFlight?: unknown }).inFlight === true) {
           throw Object.assign(err, { uncertainDelivery: true });
         }
-        throw err;
+        throw mapMaintenanceRetryError(err);
       });
     if (runtime.scopeGeneration !== startScopeGen) return null;
     return commitInputProjection(runtime, threadId, raw);
@@ -711,12 +723,16 @@ export async function steerQueuedInput(
       uiLanguage: located.uiLanguage ?? readRuntimeLocale(),
       ...ctx,
     });
-    const steered = await runtime.controller.invoke<boolean | undefined>(
-      parsed.executorId,
-      'maker:input:steer',
-      [parsed.sessionId, queued, { removeFromQueue: true, touchUserSend: true }],
-      { beforeDispatch: assertNotStopped },
-    );
+    const steered = await runtime.controller
+      .invoke<boolean | undefined>(
+        parsed.executorId,
+        'maker:input:steer',
+        [parsed.sessionId, queued, { removeFromQueue: true, touchUserSend: true }],
+        { beforeDispatch: assertNotStopped },
+      )
+      .catch((err: unknown) => {
+        throw mapMaintenanceRetryError(err);
+      });
     const inputProjection = await runtime.facade.getThreadInputProjection(threadId).catch(() => null);
     return { steered: steered !== false, inputProjection };
   });

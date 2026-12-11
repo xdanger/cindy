@@ -1,5 +1,7 @@
 import type { RefObject } from 'react';
 import { Paperclip, X } from 'lucide-react';
+import { localizeCodedError } from '../../codedError';
+import { useI18n } from '../../i18n';
 import type { ComposerSendMode } from '../../shortcuts';
 import type { UseSlashCommandsResult } from '../../useSlashCommands';
 import { ComposerAttachmentTray, type LightboxImageTarget } from '../ComposerAttachments';
@@ -53,6 +55,7 @@ export function NewThreadModalBody({
   onRetryRoster: () => void;
   onSubmit: () => void;
 }) {
+  const { locale } = useI18n();
   return (
     <div className="nara-command-body">
       <div className="nara-command-head">
@@ -148,7 +151,9 @@ export function NewThreadModalBody({
       )}
 
       {(error || attachments.notice) && (
-        <div className="nara-msg-error">{error || attachments.notice}</div>
+        <div className="nara-msg-error">
+          {(error ? localizeCodedError(error, t, { locale }) : null) || attachments.notice}
+        </div>
       )}
     </div>
   );

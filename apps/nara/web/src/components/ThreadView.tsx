@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { deriveThreadPlan } from '../agentPlan';
-import { isCompanionModelRequiredError } from '../companionModelRequired';
+import { localizeCodedError } from '../codedError';
 import { isConfirmedStreamingState, resolveComposerActionButton } from '../composerState';
 import { threadDraftSync } from '../draftSync';
 import { useExecutorPresence } from '../executorPresence';
@@ -244,7 +244,7 @@ export function ThreadView({
   onLoadMessageAroundClientId,
   onToast,
 }: ThreadViewProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const tRef = useRef(t);
   tRef.current = t;
   const mountedRef = useRef(true);
@@ -699,9 +699,13 @@ export function ThreadView({
   const recoveryProgress = inputProjection?.autoResumeRecovery ?? (inTurn ? modelRetry : null);
   const recoveryLabel = recoveryProgress ? formatModelRetryProgress(recoveryProgress, t) : null;
   const autoContinueWait = useAutoContinueWait(inputProjection);
-  const inputErrorText = isCompanionModelRequiredError(inputProjection?.error)
-    ? t('thread.companionModelRequired')
-    : (inputProjection?.error ?? '');
+  const inputErrorText = inputProjection?.error
+    ? localizeCodedError(inputProjection.error, t, {
+        locale,
+        reason: inputProjection.errorReason,
+        projection: inputProjection,
+      })
+    : '';
 
   const transcriptRows = useMemo(
     () => buildTranscriptRows(transcriptItems, inTurn),

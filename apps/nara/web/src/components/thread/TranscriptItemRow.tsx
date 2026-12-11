@@ -2,7 +2,7 @@ import { memo, useMemo } from 'react';
 import { CircleSlash, Clock } from 'lucide-react';
 import { sameMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
-import { isCompanionModelRequiredError } from '../../companionModelRequired';
+import { localizeCodedError } from '../../codedError';
 import { resolveFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
 import type { HistoryWorkReference } from '../../historyView';
 import { useI18n } from '../../i18n';
@@ -169,7 +169,7 @@ function areTranscriptItemRowPropsEqual(
       a.usage?.rawDetails === b.usage?.rawDetails
     );
   }
-  if (a.kind === 'error' && b.kind === 'error') return a.text === b.text;
+  if (a.kind === 'error' && b.kind === 'error') return a.text === b.text && a.reason === b.reason;
   if (a.kind === 'mcp_app' && b.kind === 'mcp_app') {
     return a.clientId === b.clientId && JSON.stringify(a.app) === JSON.stringify(b.app);
   }
@@ -337,7 +337,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
   onLoadWorkDetails,
   workDetailsInvalidationRev,
 }: TranscriptItemRowProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const fileLinks = useMemo<ActivityFileLinks | undefined>(
     () =>
       onOpenFile && executorId
@@ -531,7 +531,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
   if (item.kind === 'error') {
     return (
       <div className="nara-msg-error" data-transcript-key={item.key}>
-        {isCompanionModelRequiredError(item.text) ? t('thread.companionModelRequired') : item.text}
+        {localizeCodedError(item.text, t, { locale, reason: item.reason })}
       </div>
     );
   }

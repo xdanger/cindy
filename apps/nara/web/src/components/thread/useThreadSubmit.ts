@@ -1,4 +1,5 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+import { isMaintenanceRetryError, toMaintenanceRetryWireMessage } from '../../codedError';
 import {
   hasDraftContent,
   pushStashedDraft,
@@ -341,7 +342,7 @@ export function useThreadSubmit({
           setSendError(t('thread.unsentLabel'));
         }
       } else if (!isCancelledByStop(err) && viewing) {
-        setSendError(msg);
+        setSendError(isMaintenanceRetryError(err) ? toMaintenanceRetryWireMessage(err) : msg);
       }
     } finally {
       if (inFlightSubmissionRef.current?.threadId === targetThreadId) {
