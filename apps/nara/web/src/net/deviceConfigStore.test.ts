@@ -1602,4 +1602,65 @@ describe('DeviceConfigSyncStore', () => {
       vi.useRealTimers();
     }
   });
+
+  it('clears workdirsUnsupported across link-closed and reconnect presence so upgraded runners are probed again', async () => {
+    let unsupported = true;
+    let currentDir = '/upgraded/project-v1';
+    let workdirCalls = 0;
+    const store = new DeviceConfigSyncStore({
+      invoke: async <T,>(_deviceId: string, channel: string) => {
+        if (channel === 'local-db:recent-workdirs:list') {
+          workdirCalls += 1;
+          if (unsupported) {
+            throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel denied');
+          }
+          return [{ path: currentDir, exists: true }] as T;
+        }
+        if (channel === 'maker:list-available-agents') return [{ id: 'claude-code' }] as T;
+        if (channel === 'maker:provider:list') return { providers: [] } as T;
+        if (channel === 'maker:model-favorites:get') return [] as T;
+        if (channel === 'maker:list-plugin-engines') return [] as T;
+        return null as T;
+      },
+      listRunners: async () => [makeRunner('dev-1', 'mac')],
+      getCachedRunners: () => [makeRunner('dev-1', 'mac')],
+      getScopeGeneration: () => 1,
+      recordLog: () => undefined,
+      onMetaUpdated: () => undefined,
+      onChanged: () => undefined,
+    });
+
+    await store.loadPrimaryMeta('dev-1', { onlyStale: true });
+    expect(workdirCalls).toBe(1);
+    expect(store.peekWorkdirs('dev-1')).toEqual([]);
+
+    expect(await store.refreshWorkdirs('dev-1', 'join', { paced: true })).toEqual([]);
+    await store.loadPrimaryMeta('dev-1', { onlyStale: true });
+    expect(workdirCalls).toBe(1);
+
+    unsupported = false;
+    store.handleLinkClosed('dev-1');
+    expect(await store.refreshWorkdirs('dev-1', 'join', { paced: true })).toEqual([
+      '/upgraded/project-v1',
+    ]);
+    expect(workdirCalls).toBe(2);
+
+    unsupported = true;
+    await expect(store.refreshWorkdirs('dev-1')).rejects.toThrow();
+    expect(workdirCalls).toBe(3);
+    expect(await store.refreshWorkdirs('dev-1', 'join', { paced: true })).toEqual([
+      '/upgraded/project-v1',
+    ]);
+    expect(workdirCalls).toBe(3);
+
+    unsupported = false;
+    currentDir = '/upgraded/project-v2';
+    const release = store.retainDevice('dev-1');
+    store.handleDevicePresence('dev-1', true, true);
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    expect(workdirCalls).toBe(4);
+    expect(store.peekWorkdirs('dev-1')).toEqual(['/upgraded/project-v2']);
+    expect(store.getSnapshot('dev-1')?.workdirsIncomplete).toBe(false);
+    release();
+  });
 });
