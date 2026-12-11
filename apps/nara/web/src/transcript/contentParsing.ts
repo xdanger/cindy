@@ -157,9 +157,17 @@ function unwrapToolProcessMediaArray(
         if (body) textParts.push(body);
         return body;
       }
-      const field = readString(body.text) ?? readString(body.content) ?? readString(body.output);
-      if (field !== null) textParts.push(field);
-      else onlyUnwrappedText = false;
+      const bodyText = body.type === 'text' && typeof body.text === 'string' && Object.keys(body).length === 2
+        ? body.text
+        : null;
+      const field =
+        bodyText !== null
+          ? bodyText.trim()
+          : preferText
+            ? (readString(body.text) ?? readString(body.content) ?? readString(body.output))
+            : null;
+      if (field) textParts.push(field);
+      if (bodyText === null) onlyUnwrappedText = false;
       return body;
     }
     if (obj.type === 'text' && typeof obj.text === 'string') {

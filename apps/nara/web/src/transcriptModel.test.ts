@@ -2675,6 +2675,33 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
         text: JSON.stringify({ output: 'Generated', seed: 7 }, null, 2),
         isError: false,
       });
+      expect(
+        extractToolOutputText({
+          type: 'tool_result',
+          content: [{ output: 'Generated', seed: 7, cindy_process_media: [{ kind: 'image', url: poster }] }],
+        }),
+      ).toEqual({
+        text: JSON.stringify([{ output: 'Generated', seed: 7 }], null, 2),
+        isError: false,
+      });
+      expect(
+        extractToolOutputText({
+          type: 'tool_result',
+          content: [{ text: 'Generated', seed: 7, cindy_process_media: [{ kind: 'image', url: poster }] }],
+        }),
+      ).toEqual({
+        text: JSON.stringify([{ text: 'Generated', seed: 7 }], null, 2),
+        isError: false,
+      });
+      expect(
+        extractToolOutputText({
+          type: 'tool_result',
+          content: [{ type: 'text', text: 'Generated', cindy_process_media: [{ kind: 'image', url: poster }] }],
+        }),
+      ).toEqual({
+        text: 'Generated',
+        isError: false,
+      });
     });
   });
 });
