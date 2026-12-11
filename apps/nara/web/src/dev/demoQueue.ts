@@ -1,4 +1,5 @@
 import type { UnsentInputMutation } from '@cindy/device-link';
+import { QUEUE_MOVE_ANCHOR_STALE, readQueueMoveAnchor } from '@cindy/maker-shared/queue';
 import type { RawMessage } from '../types';
 
 export const DEMO_QUEUE_SESSION_ID = 'sess-queue';
@@ -104,16 +105,61 @@ export function applyDemoQueueMove(
   projection: Record<string, unknown>,
   clientId: string,
   targetIndex: number,
+  opts?: unknown,
 ): Record<string, unknown> {
+  const anchor = readQueueMoveAnchor(opts);
+  if (anchor === 'invalid') {
+    throw new Error('[IPC_ERROR] [INVALID_PARAMS] beforeClientId or afterClientId must be a single clientId');
+  }
+  const steering = Array.isArray(projection.steeringQueueClientIds)
+    ? (projection.steeringQueueClientIds as unknown[])
+    : [];
+  if (steering.includes(clientId)) return projection;
   const queue = Array.isArray(projection.pendingQueue)
-    ? (projection.pendingQueue as Array<{ clientId: string }>)
+    ? (projection.pendingQueue as Array<{ clientId: string; held?: boolean }>)
     : [];
   const from = queue.findIndex((item) => item.clientId === clientId);
   if (from < 0) return projection;
+  let resolvedTarget = targetIndex;
+  if (anchor) {
+    const before = 'beforeClientId' in anchor;
+    const anchorId = before ? anchor.beforeClientId : anchor.afterClientId;
+    const anchorIndex = queue.findIndex((item) => item.clientId === anchorId);
+    if (anchorIndex === from) {
+      throw new Error('[IPC_ERROR] [INVALID_PARAMS] a queued input cannot be anchored to itself');
+    }
+    if (anchorIndex < 0) {
+      throw new Error(
+        `[IPC_ERROR] [PRECONDITION_FAILED] ${QUEUE_MOVE_ANCHOR_STALE}: ${anchorId} is no longer queued`,
+      );
+    }
+    resolvedTarget = before ? anchorIndex : anchorIndex + 1;
+  }
+  const stopIndex = queue.findIndex((item) => item.held === true);
+  if (stopIndex >= 0) {
+    const crossesHold =
+      from < stopIndex
+        ? resolvedTarget > stopIndex
+        : from > stopIndex && resolvedTarget <= stopIndex;
+    if (anchor && crossesHold) {
+      throw new Error(
+        `[IPC_ERROR] [PRECONDITION_FAILED] ${QUEUE_MOVE_ANCHOR_STALE}: a held input now sits between`,
+      );
+    }
+    if (from < stopIndex) {
+      resolvedTarget = Math.min(resolvedTarget, stopIndex);
+    } else if (from > stopIndex) {
+      let probe = Math.max(0, Math.min(resolvedTarget, queue.length));
+      if (from < probe) probe -= 1;
+      if (probe <= stopIndex) return projection;
+    }
+  }
   const next = [...queue];
   const [entry] = next.splice(from, 1);
-  const insertAt = Math.max(0, Math.min(targetIndex, queue.length)) - (from < targetIndex ? 1 : 0);
-  if (!entry || insertAt === from) return projection;
+  if (!entry) return projection;
+  let insertAt = Math.max(0, Math.min(resolvedTarget, queue.length));
+  if (from < insertAt) insertAt -= 1;
+  if (insertAt === from) return projection;
   next.splice(insertAt, 0, entry);
   const snapshot = projection.queueSnapshot as { host: string; sequence: number } | undefined;
   return {

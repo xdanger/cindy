@@ -9,6 +9,7 @@ import {
   mapVisibleQueueTargetIndex,
   queueItemVisibleText,
 } from '@cindy/maker-shared';
+import { readQueueMoveAnchor, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
 import {
   categorizeAttachment,
   getManagedDesktopAttachmentUrl,
@@ -303,18 +304,44 @@ function movableQueueIndex(view: ReturnType<typeof readQueueMoveView>, clientId:
   return view.stop >= 0 && index >= view.stop ? -1 : index;
 }
 
+export interface ResolvedQueuedInputMove {
+  targetIndex: number;
+  anchor?: QueueMoveAnchor;
+}
+
+export function resolveQueuedInputMove(
+  rawProjection: unknown,
+  clientId: string,
+  anchorId: string,
+  direction: QueuedInputMoveDirection,
+): ResolvedQueuedInputMove | null {
+  const view = readQueueMoveView(rawProjection);
+  const from = movableQueueIndex(view, clientId);
+  const anchorIndex = view.visible.findIndex((item) => item.clientId === anchorId);
+  if (from < 0 || anchorIndex < 0 || from === anchorIndex) return null;
+  if (from === (direction === 'up' ? anchorIndex - 1 : anchorIndex + 1)) return null;
+  const target = direction === 'up' ? anchorIndex : anchorIndex + 1;
+  if (view.stop >= 0 && target > view.stop) return null;
+  const targetIndex = mapVisibleQueueTargetIndex(view.full, view.visible, target);
+  const rawQueue = asRecord(rawProjection)?.pendingQueue;
+  const rawAnchorIndex = view.full.findIndex((item) => item.clientId === anchorId);
+  const rawAnchorId =
+    Array.isArray(rawQueue) && rawAnchorIndex >= 0
+      ? asRecord(rawQueue[rawAnchorIndex])?.clientId
+      : undefined;
+  if (rawAnchorId !== anchorId) return { targetIndex };
+  const anchor = readQueueMoveAnchor(
+    direction === 'up' ? { beforeClientId: anchorId } : { afterClientId: anchorId },
+  );
+  if (!anchor || anchor === 'invalid') return { targetIndex };
+  return { targetIndex, anchor };
+}
+
 export function resolveQueuedInputMoveTarget(
   rawProjection: unknown,
   clientId: string,
   anchorId: string,
   direction: QueuedInputMoveDirection,
 ): number | null {
-  const view = readQueueMoveView(rawProjection);
-  const from = movableQueueIndex(view, clientId);
-  const anchor = view.visible.findIndex((item) => item.clientId === anchorId);
-  if (from < 0 || anchor < 0) return null;
-  if (from === (direction === 'up' ? anchor - 1 : anchor + 1)) return null;
-  const target = direction === 'up' ? anchor : anchor + 1;
-  if (view.stop >= 0 && target > view.stop) return null;
-  return mapVisibleQueueTargetIndex(view.full, view.visible, target);
+  return resolveQueuedInputMove(rawProjection, clientId, anchorId, direction)?.targetIndex ?? null;
 }

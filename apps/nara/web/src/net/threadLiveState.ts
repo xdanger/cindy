@@ -97,9 +97,59 @@ const MAX_TRACKED_THREADS = 80;
 export class ThreadLiveStateStore {
   private readonly entries = new Map<string, ThreadLiveSnapshot>();
   private readonly eventSeqs = new Map<string, number>();
+  private readonly projectionVersions = new Map<string, number>();
+  private readonly turnVersions = new Map<string, number>();
+  private readonly clearListeners = new Map<string, Set<() => void>>();
+  private nextProjectionVersion = 0;
+  private nextTurnVersion = 0;
 
   getEventSeq(threadId: string): number {
     return this.eventSeqs.get(threadId) ?? 0;
+  }
+
+  getProjectionVersion(threadId: string): number {
+    return this.projectionVersions.get(threadId) ?? 0;
+  }
+
+  getTurnVersion(threadId: string): number {
+    return this.turnVersions.get(threadId) ?? 0;
+  }
+
+  onThreadCleared(threadId: string, listener: () => void): () => void {
+    let listeners = this.clearListeners.get(threadId);
+    if (!listeners) {
+      listeners = new Set();
+      this.clearListeners.set(threadId, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.clearListeners.get(threadId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) this.clearListeners.delete(threadId);
+    };
+  }
+
+  private bumpProjectionVersion(threadId: string): void {
+    this.nextProjectionVersion += 1;
+    this.projectionVersions.set(threadId, this.nextProjectionVersion);
+  }
+
+  private bumpTurnVersion(threadId: string): void {
+    this.nextTurnVersion += 1;
+    this.turnVersions.set(threadId, this.nextTurnVersion);
+  }
+
+  private notifyThreadCleared(threadId?: string): void {
+    if (threadId !== undefined) {
+      const listeners = this.clearListeners.get(threadId);
+      if (!listeners) return;
+      for (const listener of [...listeners]) listener();
+      return;
+    }
+    for (const listeners of [...this.clearListeners.values()]) {
+      for (const listener of [...listeners]) listener();
+    }
   }
 
   private bumpEventSeq(threadId: string): number {
@@ -117,6 +167,7 @@ export class ThreadLiveStateStore {
     if (entry.inputProjection?.turnInProgress) {
       entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
     }
+    this.bumpTurnVersion(entry.threadId);
   }
 
   private clearIdleBackgroundStream(entry: ThreadLiveSnapshot, ev: { turnScope?: unknown }): boolean {
@@ -151,6 +202,8 @@ export class ThreadLiveStateStore {
     for (const item of candidates) {
       if (this.entries.size <= MAX_TRACKED_THREADS) break;
       this.entries.delete(item.threadId);
+      this.projectionVersions.delete(item.threadId);
+      this.turnVersions.delete(item.threadId);
     }
   }
 
@@ -183,6 +236,8 @@ export class ThreadLiveStateStore {
         continue;
       }
       this.entries.set(snap.threadId, cloneSnapshot(snap));
+      this.bumpProjectionVersion(snap.threadId);
+      this.bumpTurnVersion(snap.threadId);
     }
     for (const existingId of [...this.entries.keys()]) {
       if (incomingIds.has(existingId)) continue;
@@ -190,6 +245,8 @@ export class ThreadLiveStateStore {
       const baseSeq = baseline ? (baseline.get(existingId) ?? 0) : currentSeq;
       if (!baseline || currentSeq <= baseSeq) {
         this.entries.delete(existingId);
+        this.projectionVersions.delete(existingId);
+        this.turnVersions.delete(existingId);
       }
     }
     this.pruneIfNeeded();
@@ -198,6 +255,8 @@ export class ThreadLiveStateStore {
   applySnapshot(snapshot: ThreadLiveSnapshot): void {
     if (!snapshot?.threadId) return;
     this.entries.set(snapshot.threadId, cloneSnapshot(snapshot));
+    this.bumpProjectionVersion(snapshot.threadId);
+    this.bumpTurnVersion(snapshot.threadId);
     this.pruneIfNeeded();
   }
 
@@ -222,11 +281,17 @@ export class ThreadLiveStateStore {
   clear(): void {
     this.entries.clear();
     this.eventSeqs.clear();
+    this.projectionVersions.clear();
+    this.turnVersions.clear();
+    this.notifyThreadCleared();
   }
 
   clearThread(threadId: string): void {
     this.entries.delete(threadId);
     this.eventSeqs.delete(threadId);
+    this.projectionVersions.delete(threadId);
+    this.turnVersions.delete(threadId);
+    this.notifyThreadCleared(threadId);
   }
 
   applyMessagesResponse(
@@ -245,6 +310,7 @@ export class ThreadLiveStateStore {
       entry.generation = null;
     }
     if (!hasNewerLiveEvents) {
+      this.bumpTurnVersion(threadId);
       entry.pendingInteractions = Array.isArray(data.pendingInteractions)
         ? data.pendingInteractions.map((p) => ({ ...p }))
         : [];
@@ -254,11 +320,22 @@ export class ThreadLiveStateStore {
     return cloneSnapshot(entry);
   }
 
-  applyInputProjection(threadId: string, projection: ThreadInputProjection | null): ThreadLiveSnapshot | null {
+  applyInputProjection(
+    threadId: string,
+    projection: ThreadInputProjection | null,
+    opts?: { bumpVersion?: boolean; preserveTurnState?: boolean },
+  ): ThreadLiveSnapshot | null {
     if (!projection) return null;
     const entry = this.getOrCreate(threadId);
     if (!this.mergeProjection(entry, projection)) return null;
-    if (projection.turnInProgress === false) {
+    if (opts?.bumpVersion !== false) this.bumpProjectionVersion(threadId);
+    if (opts?.preserveTurnState) {
+      if (entry.inTurn && entry.inputProjection?.turnInProgress === false) {
+        entry.inputProjection = { ...entry.inputProjection, turnInProgress: true };
+      } else if (!entry.inTurn && entry.turnSettled && entry.inputProjection?.turnInProgress === true) {
+        entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
+      }
+    } else if (projection.turnInProgress === false) {
       entry.inTurn = false;
       entry.modelRetry = null;
       entry.generation = null;
@@ -358,6 +435,7 @@ export class ThreadLiveStateStore {
           }
           running.inTurn = true;
           running.turnSettled = false;
+          this.bumpTurnVersion(threadId);
           running.modelRetry = progress;
           running.updatedAt = Date.now();
           this.bumpEventSeq(threadId);
@@ -379,7 +457,10 @@ export class ThreadLiveStateStore {
             final: ev.data.isFinal === true,
             persistId,
           });
-          if (!isBackgroundMakerEvent(ev)) entry.inTurn = true;
+          if (!isBackgroundMakerEvent(ev)) {
+            entry.inTurn = true;
+            this.bumpTurnVersion(threadId);
+          }
         } else if (
           ev.type === 'thinking' &&
           (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')
@@ -390,7 +471,10 @@ export class ThreadLiveStateStore {
             full: Boolean(ev.data.isFullText) || ev.data.stage === 'final',
             blockId: typeof rawBlockId === 'string' && rawBlockId.trim() ? rawBlockId.trim() : null,
           });
-          if (!isBackgroundMakerEvent(ev)) entry.inTurn = true;
+          if (!isBackgroundMakerEvent(ev)) {
+            entry.inTurn = true;
+            this.bumpTurnVersion(threadId);
+          }
         } else if (ev.type === 'tool_use') {
           const input = ev.data?.input ?? ev.data?.arguments ?? ev.data;
           const mcpToolName =
@@ -412,12 +496,16 @@ export class ThreadLiveStateStore {
               ...(agentMeta ? { agentMeta } : {}),
             },
           });
-          if (!isBackgroundMakerEvent(ev)) entry.inTurn = true;
+          if (!isBackgroundMakerEvent(ev)) {
+            entry.inTurn = true;
+            this.bumpTurnVersion(threadId);
+          }
         } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
           if (ev.data.isRunning) {
             if (isBackgroundMakerEvent(ev)) return null;
             entry.generation = applyLiveGenerationStatus(entry.inTurn ? (entry.generation ?? null) : null, ev.data);
             entry.inTurn = true;
+            this.bumpTurnVersion(threadId);
           } else if (settlesMakerTurn(ev)) {
             this.markSettled(entry);
           } else if (!this.clearIdleBackgroundStream(entry, ev)) {
@@ -454,6 +542,7 @@ export class ThreadLiveStateStore {
           });
           const stillRunning = !push.textEvent.isFinal;
           entry.inTurn = stillRunning;
+          this.bumpTurnVersion(push.threadId);
           const hadBaseline = Boolean(before.persistId) || before.text.length > 0;
           const showsNewOutput =
             hadBaseline &&
@@ -521,6 +610,7 @@ export class ThreadLiveStateStore {
       case 'running-status-changed': {
         const entry = this.getOrCreate(push.threadId);
         entry.inTurn = push.running;
+        this.bumpTurnVersion(push.threadId);
         if (!push.running) {
           entry.modelRetry = null;
           entry.generation = null;
