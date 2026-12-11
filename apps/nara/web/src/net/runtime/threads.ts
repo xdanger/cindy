@@ -860,8 +860,12 @@ export async function subscribeThread(runtime: BrowserRuntimeContext, threadId: 
         (liveSeqBeforeVerify === null ||
           (runtime.liveThreads.snapshotEventSeqs().get(threadId) ?? 0) === liveSeqBeforeVerify)
       ) {
-        runtime.liveThreads.applySnapshot(res.liveSnapshot);
-        runtime.emitLocal({ type: 'thread-live-state', data: res.liveSnapshot });
+        if (runtime.liveThreads.applySnapshot(res.liveSnapshot)) {
+          runtime.emitLocal({
+            type: 'thread-live-state',
+            data: runtime.liveThreads.getSnapshot(res.liveSnapshot.threadId) ?? res.liveSnapshot,
+          });
+        }
       }
       return;
     } finally {

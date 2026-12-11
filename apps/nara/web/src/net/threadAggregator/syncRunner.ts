@@ -23,6 +23,7 @@ import {
   updateRunnerMetaFreshness,
 } from './runnerMetaFetch';
 import { indexActiveSessions, reconcileRunnerThreads } from './runnerProjection';
+import { clearInFlightThreadActivityForRunner } from './state';
 import type { RunnerSyncBatchContext, ThreadAggregatorContext } from './types';
 
 function registerRunnerInFlightLimit(
@@ -172,6 +173,7 @@ function releaseRunnerInFlightTracking(
     const nextCount = (ctx.inFlightRunnerSyncCounts.get(params.deviceId) ?? 1) - 1;
     if (nextCount <= 0) {
       ctx.inFlightRunnerSyncCounts.delete(params.deviceId);
+      clearInFlightThreadActivityForRunner(ctx, params.deviceId);
     } else {
       ctx.inFlightRunnerSyncCounts.set(params.deviceId, nextCount);
     }
@@ -225,6 +227,7 @@ export async function syncSingleRunner(
     const priorInFlight = ctx.inFlightRunnerSyncCounts.get(runner.deviceId) ?? 0;
     hadPriorInFlightSync = priorInFlight > 0;
     patchSeqBeforeFetch = ctx.patchPushSeq;
+    const activitySeqBeforeFetch = ctx.activityPushSeq;
     const needsFreshList = effectiveForce || hasPendingPatchForRunner(ctx, runner.deviceId, now);
     ctx.inFlightRunnerSyncCounts.set(runner.deviceId, priorInFlight + 1);
     syncRegistered = true;
@@ -340,6 +343,7 @@ export async function syncSingleRunner(
       effectiveLimit,
       hasWiderConcurrentRead: hasWiderConcurrentRead(),
       patchSeqBeforeFetch,
+      activitySeqBeforeFetch,
       hadPriorInFlightSync,
       reconcileNow,
       isSoleRunnerSync,

@@ -39,7 +39,7 @@ import {
   setThreadArchiveStatus,
 } from '../orcaWorkerArchive';
 import { shouldAutoOpenMobileDrawer } from '../responsive';
-import { scrollToDomFragment, type InternalNaraLink } from '../router';
+import { routesEqual, scrollToDomFragment, type InternalNaraLink } from '../router';
 import {
   TaskMoveMembers,
   cancelAllTaskMoves,
@@ -166,7 +166,15 @@ export function useThreadActions({
   tp,
 }: UseThreadActionsParams) {
   const { isMobile, setMobileDrawerOpen } = prefs;
-  const { routeRef, threadTabsRef, fragmentScrollCleanupRef, updateThreadTabs, navigate } = routing;
+  const {
+    route,
+    routeRef,
+    backgroundRouteRef,
+    threadTabsRef,
+    fragmentScrollCleanupRef,
+    updateThreadTabs,
+    navigate,
+  } = routing;
   const { leaveActiveThread } = routeActions;
   const { openThread, handleLoadOlderMessages } = session;
   const { scheduleThreadsSync, scheduleSchedulesSync } = sync;
@@ -611,7 +619,20 @@ export function useThreadActions({
     [listedThreadById],
   );
 
-  const handleNavigateInternalLink = useCallback(
+  const [verifyingInternalLink, setVerifyingInternalLink] = useState(false);
+  const internalLinkNavSeqRef = useRef(0);
+  useEffect(() => {
+    internalLinkNavSeqRef.current += 1;
+    setVerifyingInternalLink(false);
+  }, [route, authScopeKey]);
+  useEffect(
+    () => () => {
+      internalLinkNavSeqRef.current += 1;
+    },
+    [],
+  );
+
+  const commitNavigateInternalLink = useCallback(
     (target: InternalNaraLink) => {
       fragmentScrollCleanupRef.current?.();
       fragmentScrollCleanupRef.current = null;
@@ -658,6 +679,63 @@ export function useThreadActions({
       shared,
       threadTabsRef,
       updateThreadTabs,
+    ],
+  );
+
+  const handleNavigateInternalLink = useCallback(
+    (target: InternalNaraLink) => {
+      const navSeq = ++internalLinkNavSeqRef.current;
+      const routed = target.route;
+      const targetThreadId =
+        routed.kind === 'threads' || routed.kind === 'buddy' ? routed.threadId : undefined;
+      if (
+        !targetThreadId ||
+        listedThreadById.has(targetThreadId) ||
+        Boolean(pendingCreationsRef.current[targetThreadId])
+      ) {
+        setVerifyingInternalLink(false);
+        commitNavigateInternalLink(target);
+        return;
+      }
+      setVerifyingInternalLink(true);
+      const startRoute = routeRef.current;
+      const startBackgroundRoute = backgroundRouteRef.current;
+      const startAuthScope = shared.authScopeKeyRef.current;
+      const startAuthSessionGen = shared.authSessionGenRef.current;
+      const startHistoryHref = typeof window !== 'undefined' ? window.location.href : '';
+      void api
+        .getThreadSession(targetThreadId)
+        .catch(() => ({ status: 'unknown' as const }))
+        .then((result) => {
+          if (internalLinkNavSeqRef.current !== navSeq) {
+            return;
+          }
+          setVerifyingInternalLink(false);
+          if (
+            shared.authScopeKeyRef.current !== startAuthScope ||
+            shared.authSessionGenRef.current !== startAuthSessionGen ||
+            !routesEqual(routeRef.current, startRoute) ||
+            !routesEqual(backgroundRouteRef.current, startBackgroundRoute) ||
+            (typeof window !== 'undefined' && window.location.href !== startHistoryHref)
+          ) {
+            return;
+          }
+          if (result.status === 'missing' || result.status === 'deleted') {
+            showToast(t('route.threadUnavailableTitle'), 'error');
+            return;
+          }
+          commitNavigateInternalLink(target);
+        });
+    },
+    [
+      backgroundRouteRef,
+      commitNavigateInternalLink,
+      listedThreadById,
+      pendingCreationsRef,
+      routeRef,
+      shared,
+      showToast,
+      t,
     ],
   );
 
@@ -1288,6 +1366,7 @@ export function useThreadActions({
     threadModal,
     setThreadModal,
     forkingMessageClientId,
+    verifyingInternalLink,
     toastNotice,
     showToast,
     handleToggleSchedulePause,

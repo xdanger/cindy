@@ -329,6 +329,7 @@ describe('Multi-window Leader-Hub sync (BrowserNaraRuntime + TabSyncHub + Thread
           resolveList = resolve;
         });
       }
+      if (channel === 'local-db:sessions:get') return { id: 's1', status: 'active' };
       if (channel === 'maker:get-pending-interactions') return [];
       if (channel === 'maker:session-in-turn') return false;
       return null;

@@ -1,6 +1,11 @@
 import type { BrowserRuntimeContext } from './context';
-import type { OlderAnchorRevalidationEntry } from './helpers';
+import { computeThreadsSnapshotFingerprint, type OlderAnchorRevalidationEntry } from './helpers';
 import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from '@cindy/device-link';
+import {
+  classifyThreadSessionLookup,
+  isAuthoritativeSessionNotFoundError,
+  isAuthoritativelyUnavailableResponse,
+} from '../channelErrors';
 import { DEFAULT_MAX_MESSAGES_PER_THREAD, boundThreadMessagesResponse } from '../localCache';
 import { applyTurnCostPatchToMessages } from '../../transcriptModel';
 import {
@@ -96,6 +101,52 @@ export function flushPendingOfflineRevalidationsForDevice(runtime: BrowserRuntim
   }
 }
 
+function evictUnavailableThread(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  executorId: string,
+  startScope: string | null,
+  startGen: number,
+  isLeader: boolean,
+): void {
+  runtime.speculativeThreadKeys.delete(threadId);
+  runtime.aggregator.applyLocalThreadPatch(threadId, { status: 'deleted' });
+  runtime.purgeDeletedThreadCache(threadId, startScope);
+  if (!isLeader) return;
+  if (startScope && runtime.activeScope === startScope) {
+    for (const status of ['active', 'archived'] as const) {
+      const snap = runtime.buildCachedThreadsSnapshot(status);
+      if (!snap) continue;
+      const fpKey = `${startScope}::${status}`;
+      const nextFp = computeThreadsSnapshotFingerprint(snap);
+      if (runtime.lastPersistedSnapshotFp.get(fpKey) !== nextFp) {
+        void runtime.localCache.putThreadsSnapshot(startScope, status, snap).then((ok) => {
+          if (ok && runtime.scopeGeneration === startGen && runtime.activeScope === startScope) {
+            runtime.lastPersistedSnapshotFp.set(fpKey, nextFp);
+          }
+        });
+      }
+    }
+    const exported = runtime.aggregator.exportRunnerMeta(executorId);
+    if (exported.buddies !== undefined) {
+      const metaFpKey = `${startScope}::${executorId}::agg`;
+      const metaFp = JSON.stringify({
+        projectAliases: exported.projectAliases ?? null,
+        recentWorkdirs: exported.recentWorkdirs ?? null,
+        buddies: exported.buddies ?? null,
+      });
+      if (runtime.lastPersistedRunnerMetaFp.get(metaFpKey) !== metaFp) {
+        void runtime.localCache.putRunnerMeta(startScope, executorId, exported).then((ok) => {
+          if (ok && runtime.scopeGeneration === startGen && runtime.activeScope === startScope) {
+            runtime.lastPersistedRunnerMetaFp.set(metaFpKey, metaFp);
+          }
+        });
+      }
+    }
+  }
+  runtime.emit({ type: 'threads-changed', data: { reason: 'missing', threadId } });
+}
+
 export async function getThreadMessages(runtime: BrowserRuntimeContext, threadId: string, limit = 80): Promise<ThreadMessagesResponse> {
   if (runtime.isFollowerProxy()) {
     const startGen = runtime.scopeGeneration;
@@ -114,11 +165,22 @@ export async function getThreadMessages(runtime: BrowserRuntimeContext, threadId
         (runtime.threadHistoryGeneration.get(threadId) ?? 0) === startHistoryGen
       ) {
         runtime.speculativeThreadKeys.delete(threadId);
-        runtime.setMemThreadMessages(
-          threadId,
-          boundThreadMessagesResponse(liveResult, DEFAULT_MAX_MESSAGES_PER_THREAD),
-        );
-        runtime.liveThreads.applyMessagesResponse(threadId, liveResult, { startedAtSeq });
+        if (isAuthoritativelyUnavailableResponse(liveResult)) {
+          evictUnavailableThread(
+            runtime,
+            threadId,
+            liveResult.executorId,
+            runtime.activeScope,
+            startGen,
+            false,
+          );
+        } else {
+          runtime.setMemThreadMessages(
+            threadId,
+            boundThreadMessagesResponse(liveResult, DEFAULT_MAX_MESSAGES_PER_THREAD),
+          );
+          runtime.liveThreads.applyMessagesResponse(threadId, liveResult, { startedAtSeq });
+        }
       }
       return liveResult;
     } finally {
@@ -166,13 +228,38 @@ export async function getThreadMessagesForCaller(runtime: BrowserRuntimeContext,
   work = (async () => {
     try {
       let sessionFetchFailed = false;
+      let sessionUnavailable = false;
       let pendingFetchFailed = false;
+      let hasPageError = false;
+      let pageError: unknown;
       const [pageResult, rawSession, pendingInteractions, inTurn] = await Promise.all([
-        fetchLatestHistoryPage(runtime, executorId, sessionId, pageSize, fetchLimit),
+        fetchLatestHistoryPage(runtime, executorId, sessionId, pageSize, fetchLimit).catch((err) => {
+          hasPageError = true;
+          pageError = err;
+          return { messages: [] as RawMessage[], hasMoreOlder: false };
+        }),
         runtime.controller
           .invoke<Record<string, unknown> | null>(executorId, 'local-db:sessions:get', [sessionId])
-          .catch(() => {
+          .then((value) => {
+            const lookup = classifyThreadSessionLookup(value);
+            if (lookup.status === 'found') return lookup.session;
+            if (lookup.status === 'deleted') {
+              sessionUnavailable = true;
+              return lookup.session;
+            }
+            if (lookup.status === 'missing') {
+              sessionUnavailable = true;
+              return null;
+            }
             sessionFetchFailed = true;
+            return null;
+          })
+          .catch((err) => {
+            if (isAuthoritativeSessionNotFoundError(err)) {
+              sessionUnavailable = true;
+            } else {
+              sessionFetchFailed = true;
+            }
             return null;
           }),
         runtime.controller
@@ -194,6 +281,30 @@ export async function getThreadMessagesForCaller(runtime: BrowserRuntimeContext,
         effectiveRawSession,
         startModelMutationSeq,
       );
+      if (sessionUnavailable) {
+        const unavailableResult: ThreadMessagesResponse = {
+          threadId,
+          executorId,
+          sessionId,
+          session,
+          sessionKnown: true,
+          messages: [],
+          pendingInteractions: [],
+          pendingInteractionsKnown: !pendingFetchFailed,
+          inTurn: false,
+          hasMoreOlder: false,
+        };
+        if (
+          runtime.scopeGeneration === startGen &&
+          runtime.threadMessagesFetchSeq.get(threadId) === fetchSeq
+        ) {
+          evictUnavailableThread(runtime, threadId, executorId, startScope, startGen, true);
+        }
+        return unavailableResult;
+      }
+      if (hasPageError) {
+        throw pageError;
+      }
       const { messages: baseList, hasMoreOlder } = pageResult;
       const midFlightPushes = runtime.inFlightPushedMessages.get(threadId) ?? [];
       let mergedList = [...baseList];
@@ -227,6 +338,7 @@ export async function getThreadMessagesForCaller(runtime: BrowserRuntimeContext,
         executorId,
         sessionId,
         session,
+        sessionKnown: !sessionFetchFailed,
         messages: mergedList,
         pendingInteractions,
         pendingInteractionsKnown: !pendingFetchFailed,
