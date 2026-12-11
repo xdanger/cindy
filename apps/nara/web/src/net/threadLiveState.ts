@@ -309,9 +309,11 @@ export class ThreadLiveStateStore {
     if (!nextInTurn) {
       entry.modelRetry = null;
       entry.generation = null;
+    } else if (!hasNewerLiveEvents) {
+      entry.turnSettled = false;
     }
     if (!hasNewerLiveEvents) {
-      this.bumpTurnVersion(threadId);
+      if (nextInTurn) this.bumpTurnVersion(threadId);
       entry.pendingInteractions = Array.isArray(data.pendingInteractions)
         ? data.pendingInteractions.map((p) => ({ ...p }))
         : [];

@@ -8731,6 +8731,44 @@ describe('moveQueuedInput', () => {
     } finally {
       hostSwitchRuntime.dispose();
     }
+
+    const msgSettledRuntime = new BrowserNaraRuntime();
+    let resolveMsgSettled!: (value: unknown) => void;
+    let msgSettledStarted!: () => void;
+    const msgSettledReady = new Promise<void>((resolve) => {
+      msgSettledStarted = resolve;
+    });
+    msgSettledRuntime.liveThreads.applyRemotePush({
+      kind: 'running-status-changed',
+      threadId: 'dev-1::s-1',
+      running: true,
+    });
+    vi.spyOn(msgSettledRuntime.controller, 'invoke')
+      .mockResolvedValueOnce({ ...hostQueue('a', 'b'), turnInProgress: true })
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveMsgSettled = resolve;
+            msgSettledStarted();
+          }),
+      );
+    try {
+      const pending = msgSettledRuntime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      await msgSettledReady;
+      msgSettledRuntime.liveThreads.applyMessagesResponse('dev-1::s-1', {
+        messages: [],
+        inTurn: false,
+        pendingInteractions: [],
+      } as never);
+      resolveMsgSettled({ ...hostQueue('b'), turnInProgress: true });
+      const updated = await pending;
+      expect(updated?.pendingQueue.map((item) => item.clientId)).toEqual(['b']);
+      expect(updated?.turnInProgress).toBe(true);
+      expect(msgSettledRuntime.liveThreads.getSnapshot('dev-1::s-1')?.inTurn).toBe(false);
+    } finally {
+      msgSettledRuntime.dispose();
+    }
   });
 
   it('routes follower tabs through the leader and dispatches the move on the leader', async () => {
