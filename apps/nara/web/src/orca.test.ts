@@ -7,6 +7,7 @@ import {
   formatOrcaWorkerPillLabel,
   formatOrcaWorkerRowTitle,
   listSyncedWorkerThreads,
+  parseNaraOrcaTeamWorkers,
   parseOrcaRemoteLead,
   projectSidebarThreadsWithOrca,
   resolveOrcaLeadThreadKeyForWorker,
@@ -172,9 +173,19 @@ describe('Orca collaboration projection and routing helpers', () => {
       pendingInteractionCount: 1,
     });
 
-    // Archived mode retains archived Worker history rows so they remain discoverable.
     const archivedProjected = projectSidebarThreadsWithOrca([archivedLocalWorker], 'archived');
-    expect(archivedProjected.map((t) => t.id)).toEqual(['dev-a::worker-archived']);
+    expect(archivedProjected).toEqual([]);
+    const activeLocalWorker = makeThread({
+      id: 'dev-a::worker-active',
+      orcaRole: 'worker',
+      status: 'active',
+    });
+    const archivedSearchProjected = projectSidebarThreadsWithOrca(
+      [archivedLocalWorker, activeLocalWorker],
+      'archived',
+      { includeArchivedWorkers: true },
+    );
+    expect(archivedSearchProjected.map((t) => t.id)).toEqual(['dev-a::worker-archived']);
 
     // When a cached active Lead is offline, keep online cross-device Workers visible in the sidebar.
     const offlineLead = makeThread({
@@ -448,5 +459,192 @@ describe('Orca collaboration projection and routing helpers', () => {
     expect(resolveWorkerViewThread(lead, synced, null, 's-proxy', true)).toBeNull();
     expect(resolveWorkerViewThread(lead, synced, null, 's-real-b', false)).toBeNull();
     expect(resolveWorkerViewThread(lead, synced, null, 's-real-b', true)?.id).toBe('dev-b::s-real-b');
+  });
+
+  it('propagates worker modelIdentity atomically and does not copy the lead folder when unsynced', () => {
+    const lead = makeThread({
+      id: 'dev-a::lead-1',
+      orcaRole: 'lead',
+      workingDir: '/work/lead-repo',
+      projectDir: '/work/lead-repo',
+      projectName: 'lead-repo',
+      workspaceKind: 'project',
+    });
+    const synced = makeThread({
+      id: 'dev-a::s-w1',
+      sessionId: 's-w1',
+      agentKind: 'acp',
+      model: 'old/model',
+      providerId: 'old-provider',
+      modelGroupRouteName: 'old-route',
+      agentDeviceId: 'old-device',
+      effort: 'high',
+      workingDir: '/work/worker-repo',
+      projectDir: '/work/worker-repo',
+      projectName: 'worker-repo',
+    });
+    const updatedPlugin = buildSyntheticWorkerThread(
+      lead,
+      makeWorker({
+        workerId: 'w1',
+        sessionId: 's-w1',
+        agentKind: 'acp',
+        model: 'anthropic/claude-sonnet-4',
+        providerId: 'new-provider',
+        pluginEngineProviderId: 'new-provider',
+        modelGroupRouteName: 'fast-route',
+        agentDeviceId: 'new-device',
+        effort: 'low',
+      }),
+      synced,
+      [],
+    );
+    expect(updatedPlugin).toMatchObject({
+      agentKind: 'acp',
+      model: 'anthropic/claude-sonnet-4',
+      providerId: 'new-provider',
+      modelGroupRouteName: 'fast-route',
+      agentDeviceId: 'new-device',
+      effort: 'low',
+      workingDir: '/work/worker-repo',
+      projectName: 'worker-repo',
+    });
+
+    const switchedBuiltIn = buildSyntheticWorkerThread(
+      lead,
+      makeWorker({
+        workerId: 'w1',
+        sessionId: 's-w1',
+        agentKind: 'pi',
+        model: 'live-model',
+        effort: null,
+      }),
+      synced,
+      [],
+    );
+    expect(switchedBuiltIn).toMatchObject({
+      agentKind: 'pi',
+      model: 'live-model',
+      providerId: null,
+      modelGroupRouteName: null,
+      agentDeviceId: null,
+      effort: null,
+    });
+
+    const emptyRosterIdentity = buildSyntheticWorkerThread(
+      lead,
+      makeWorker({ workerId: 'w1', sessionId: 's-w1', agentKind: 'claude-code', model: null, effort: null }),
+      synced,
+      [],
+    );
+    expect(emptyRosterIdentity).toMatchObject({
+      agentKind: 'acp',
+      model: 'old/model',
+      providerId: 'old-provider',
+      modelGroupRouteName: 'old-route',
+      agentDeviceId: 'old-device',
+      effort: 'high',
+    });
+
+    const unsyncedLocal = buildSyntheticWorkerThread(
+      lead,
+      makeWorker({ workerId: 'w2', sessionId: 's-w2', model: 'gpt-5', providerId: 'openai', effort: 'medium' }),
+      null,
+      [],
+    );
+    expect(unsyncedLocal).toMatchObject({
+      workingDir: null,
+      projectDir: null,
+      projectName: null,
+      workspaceKind: null,
+      providerId: 'openai',
+      model: 'gpt-5',
+      effort: 'medium',
+    });
+
+    const unsyncedRemoteWithDir = buildSyntheticWorkerThread(
+      lead,
+      makeWorker({
+        workerId: 'w3',
+        sessionId: 's-proxy-3',
+        executionDevice: {
+          deviceId: 'dev-b',
+          remoteSessionId: 's-real-3',
+          deviceName: 'Linux Box',
+          reachable: true,
+          workingDir: '/srv/service-api',
+        },
+      }),
+      null,
+      [],
+    );
+    expect(unsyncedRemoteWithDir).toMatchObject({
+      workingDir: '/srv/service-api',
+      projectDir: '/srv/service-api',
+      projectName: 'service-api',
+    });
+
+    const unsyncedRemoteUnreachable = buildSyntheticWorkerThread(
+      lead,
+      makeWorker({
+        workerId: 'w4',
+        sessionId: 's-proxy-4',
+        executionDevice: {
+          deviceId: 'dev-b',
+          remoteSessionId: 's-real-4',
+          deviceName: 'Linux Box',
+          reachable: false,
+          workingDir: '/srv/service-api',
+        },
+      }),
+      null,
+      [],
+    );
+    expect(unsyncedRemoteUnreachable).toMatchObject({
+      workingDir: null,
+      projectDir: null,
+      projectName: null,
+    });
+
+    const [proxyFallbackRemote, liveIdentityRemote] = parseNaraOrcaTeamWorkers([
+      {
+        id: 'w-r1',
+        sessionId: 's-proxy-r1',
+        session: { agentKind: 'claude-code', model: 'stale-proxy-model', effort: 'low' },
+        executionDevice: { deviceId: 'dev-b', remoteSessionId: 's-real-r1', reachable: true },
+      },
+      {
+        id: 'w-r2',
+        sessionId: 's-proxy-r2',
+        session: { agentKind: 'claude-code', model: 'stale-proxy-model', effort: 'low' },
+        modelIdentity: { agentKind: 'codex', model: 'gpt-5', effort: 'high' },
+        executionDevice: { deviceId: 'dev-b', remoteSessionId: 's-real-r2', reachable: true },
+      },
+    ]);
+    const syncedExec = makeThread({
+      id: 'dev-b::s-real-r1',
+      sessionId: 's-real-r1',
+      executorId: 'dev-b',
+      agentKind: 'codex',
+      model: 'synced-exec-model',
+      effort: 'medium',
+    });
+    expect(buildSyntheticWorkerThread(lead, proxyFallbackRemote!, syncedExec, [])).toMatchObject({
+      agentKind: 'codex',
+      model: 'synced-exec-model',
+      effort: 'medium',
+    });
+    expect(
+      buildSyntheticWorkerThread(
+        lead,
+        liveIdentityRemote!,
+        { ...syncedExec, id: 'dev-b::s-real-r2', sessionId: 's-real-r2' },
+        [],
+      ),
+    ).toMatchObject({
+      agentKind: 'codex',
+      model: 'gpt-5',
+      effort: 'high',
+    });
   });
 });

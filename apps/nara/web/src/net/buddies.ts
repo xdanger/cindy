@@ -2,6 +2,11 @@
  * Buddy (Cindy Companion / Teammate) parsing, multi-device built-in Cindy collapsing,
  * session association, and default landing selection helpers.
  */
+import {
+  comparePartnerActiveTasks,
+  type PartnerTaskStatus,
+} from '@cindy/maker-shared/partner-workspace-tasks';
+import { makeThreadKey, parseThreadKey } from '../threadKey';
 import type { BuddyProfile, UnifiedThread } from '../types';
 
 export const LAST_BUDDY_STORAGE_KEY = 'nara_last_buddy_id';
@@ -94,6 +99,144 @@ export function parseRemoteBots(raw: unknown): ParsedRemoteBot[] {
  * multiple runners into a single `buddy:cindy` rail entry, picking the most
  * recently active online instance as primary while keeping all devices' threads accessible.
  */
+export function isBuddyMainThread(
+  buddy: Pick<BuddyProfile, 'canonicalThreadId' | 'canonicalThreadIds'>,
+  threadId: string,
+): boolean {
+  return (
+    threadId === buddy.canonicalThreadId ||
+    (buddy.canonicalThreadIds?.includes(threadId) ?? false)
+  );
+}
+
+export function comparePreferredBuddy(a: BuddyProfile, b: BuddyProfile): number {
+  return (
+    Number(b.executorOnline) - Number(a.executorOnline) ||
+    b.lastActivityAt - a.lastActivityAt ||
+    a.executorName.localeCompare(b.executorName, undefined, { sensitivity: 'base' }) ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+function migratedBuddyDedupKey(bot: Pick<BuddyProfile, 'botId' | 'canonicalSessionId'>): string | null {
+  return bot.canonicalSessionId ? `${bot.botId}\u0000${bot.canonicalSessionId}` : null;
+}
+
+export function dedupeMigratedCustomBuddies(buddies: readonly BuddyProfile[]): BuddyProfile[] {
+  const onlineByKey = new Map<string, BuddyProfile[]>();
+  for (const bot of buddies) {
+    const key = migratedBuddyDedupKey(bot);
+    if (!bot.executorOnline || !key) continue;
+    const list = onlineByKey.get(key) ?? [];
+    list.push(bot);
+    onlineByKey.set(key, list);
+  }
+  if (onlineByKey.size === 0) return [...buddies];
+
+  const droppedKeysByWinnerId = new Map<string, Map<string, { executorId: string; botId: string }>>();
+  const droppedThreadsByWinnerId = new Map<string, Set<string>>();
+  const droppedNeedsYouWinnerIds = new Set<string>();
+  const activeKeySetByDedupKey = new Map<string, Set<string>>();
+  const activeSessionIdsByDedupKey = new Map<string, Set<string>>();
+  for (const [key, list] of onlineByKey) {
+    activeKeySetByDedupKey.set(key, new Set(list.map((b) => makeBuddyKey(b.executorId, b.botId))));
+    const sessionSet = new Set<string>();
+    for (const b of list) {
+      if (b.canonicalSessionId) sessionSet.add(b.canonicalSessionId);
+      for (const sid of b.sessionIds) sessionSet.add(sid);
+    }
+    activeSessionIdsByDedupKey.set(key, sessionSet);
+  }
+
+  const kept: BuddyProfile[] = [];
+  for (const bot of buddies) {
+    const key = migratedBuddyDedupKey(bot);
+    const onlinePeers = key ? onlineByKey.get(key) : undefined;
+    if (bot.executorOnline || !key || !onlinePeers) {
+      kept.push(bot);
+      continue;
+    }
+    const winner = [...onlinePeers].sort(comparePreferredBuddy)[0]!;
+    const activeKeys = activeKeySetByDedupKey.get(key)!;
+    const activeSessions = activeSessionIdsByDedupKey.get(key)!;
+    const collected = droppedKeysByWinnerId.get(winner.id) ?? new Map<string, { executorId: string; botId: string }>();
+    for (const member of [
+      ...(bot.memberKeys ?? [{ executorId: bot.executorId, botId: bot.botId }]),
+      ...(bot.migratedMemberKeys ?? []),
+    ]) {
+      const mKey = makeBuddyKey(member.executorId, member.botId);
+      if (!activeKeys.has(mKey)) collected.set(mKey, member);
+    }
+    droppedKeysByWinnerId.set(winner.id, collected);
+
+    const preservedThreads = droppedThreadsByWinnerId.get(winner.id) ?? new Set<string>();
+    const candidateThreadIds = new Set<string>(bot.memberThreadIds ?? []);
+    for (const sid of bot.sessionIds) candidateThreadIds.add(makeThreadKey(bot.executorId, sid));
+    if (bot.canonicalThreadId) candidateThreadIds.add(bot.canonicalThreadId);
+    let addedOldHostOnly = false;
+    for (const threadId of candidateThreadIds) {
+      const parsed = parseThreadKey(threadId);
+      const sid = parsed?.sessionId;
+      if (sid && !activeSessions.has(sid)) {
+        preservedThreads.add(threadId);
+        addedOldHostOnly = true;
+      }
+    }
+    if (preservedThreads.size > 0) {
+      droppedThreadsByWinnerId.set(winner.id, preservedThreads);
+    }
+    if (addedOldHostOnly && bot.needsYou) {
+      droppedNeedsYouWinnerIds.add(winner.id);
+    }
+  }
+
+  return kept.map((bot) => {
+    const extra = droppedKeysByWinnerId.get(bot.id);
+    const extraThreads = droppedThreadsByWinnerId.get(bot.id);
+    const inheritsNeedsYou = droppedNeedsYouWinnerIds.has(bot.id) && !bot.needsYou;
+    if ((!extra || extra.size === 0) && (!extraThreads || extraThreads.size === 0) && !inheritsNeedsYou) {
+      return bot;
+    }
+    const merged = new Map<string, { executorId: string; botId: string }>();
+    const ownKey = makeBuddyKey(bot.executorId, bot.botId);
+    for (const member of [...(bot.migratedMemberKeys ?? []), ...(extra?.values() ?? [])]) {
+      const mKey = makeBuddyKey(member.executorId, member.botId);
+      if (mKey !== ownKey) merged.set(mKey, member);
+    }
+    const nextMemberThreadIds =
+      extraThreads && extraThreads.size > 0
+        ? [
+            ...new Set([
+              ...(bot.memberThreadIds ?? bot.sessionIds.map((sid) => makeThreadKey(bot.executorId, sid))),
+              ...extraThreads,
+            ]),
+          ]
+        : bot.memberThreadIds;
+    return {
+      ...bot,
+      ...(merged.size > 0 ? { migratedMemberKeys: [...merged.values()] } : {}),
+      ...(nextMemberThreadIds ? { memberThreadIds: nextMemberThreadIds } : {}),
+      ...(inheritsNeedsYou ? { needsYou: true } : {}),
+    };
+  });
+}
+
+export function pickBuddyForCanonicalSession(
+  buddies: readonly BuddyProfile[],
+  sessionId: string,
+  preferredExecutorId?: string | null,
+): BuddyProfile | undefined {
+  const matching = buddies.filter((b) => b.canonicalSessionId === sessionId);
+  if (matching.length === 0) return undefined;
+  if (preferredExecutorId) {
+    const preferredOnline = matching.find(
+      (b) => b.executorId === preferredExecutorId && b.executorOnline,
+    );
+    if (preferredOnline) return preferredOnline;
+  }
+  return [...matching].sort(comparePreferredBuddy)[0];
+}
+
 export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): BuddyProfile[] {
   const builtinCindys: BuddyProfile[] = [];
   const customBuddies: BuddyProfile[] = [];
@@ -111,22 +254,18 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
     }
   }
 
+  const dedupedCustomBuddies = dedupeMigratedCustomBuddies(customBuddies);
+
   if (builtinCindys.length === 0) {
-    return sortBuddiesByActivity(customBuddies);
+    return sortBuddiesByActivity(dedupedCustomBuddies);
   }
 
-  // Pick the most recently active (preferring online) Cindy instance as primary
-  const ordered = [...builtinCindys].sort(
-    (a, b) =>
-      Number(b.executorOnline) - Number(a.executorOnline) ||
-      b.lastActivityAt - a.lastActivityAt ||
-      a.executorName.localeCompare(b.executorName, undefined, { sensitivity: 'base' }) ||
-      a.id.localeCompare(b.id),
-  );
+  const ordered = [...builtinCindys].sort(comparePreferredBuddy);
   const primary = ordered[0]!;
 
   const memberKeys: Array<{ executorId: string; botId: string }> = [];
   const memberThreadIds = new Set<string>();
+  const canonicalThreadIds = new Set<string>();
   const sessionIds = new Set<string>();
   let lastActivityAt = primary.lastActivityAt;
   let running = false;
@@ -139,7 +278,13 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
       sessionIds.add(sid);
       memberThreadIds.add(`${item.executorId}::${sid}`);
     }
-    if (item.canonicalThreadId) memberThreadIds.add(item.canonicalThreadId);
+    if (item.canonicalThreadId) {
+      memberThreadIds.add(item.canonicalThreadId);
+      canonicalThreadIds.add(item.canonicalThreadId);
+    }
+    for (const cid of item.canonicalThreadIds ?? []) {
+      canonicalThreadIds.add(cid);
+    }
     if (item.lastActivityAt > lastActivityAt) lastActivityAt = item.lastActivityAt;
     if (item.running) running = true;
     if (item.needsYou) needsYou = true;
@@ -155,6 +300,7 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
         ? `${primary.executorName} (+${ordered.length - 1})`
         : primary.executorName,
     memberKeys,
+    ...(canonicalThreadIds.size > 0 ? { canonicalThreadIds: [...canonicalThreadIds] } : {}),
     sessionIds: [...sessionIds],
     memberThreadIds: [...memberThreadIds],
     lastActivityAt,
@@ -162,7 +308,7 @@ export function mergeBuddiesAcrossRunners(buddies: readonly BuddyProfile[]): Bud
     needsYou,
   };
 
-  return sortBuddiesByActivity([mergedCindy, ...customBuddies]);
+  return sortBuddiesByActivity([mergedCindy, ...dedupedCustomBuddies]);
 }
 
 /**
@@ -210,6 +356,41 @@ export function pickDefaultBuddy(
  * for built-in Cindy, or the single runner for custom Buddies), ordered with the
  * primary canonical thread first, then most recent activity descending.
  */
+function toPartnerActiveTaskSortItem(thread: UnifiedThread) {
+  const status: PartnerTaskStatus = thread.needsYou
+    ? 'awaiting'
+    : thread.running
+      ? 'running'
+      : null;
+  return {
+    status,
+    unreadDone: Boolean(thread.unreadAttention && !thread.running && !thread.needsYou),
+    activityAtMs: thread.updatedAt || thread.createdAt || 0,
+  };
+}
+
+export function sortBuddyThreads(
+  threads: readonly UnifiedThread[],
+  canonicalThreadId: string | null,
+): UnifiedThread[] {
+  return [...threads].sort((a, b) => {
+    const aCanonical = a.id === canonicalThreadId ? 1 : 0;
+    const bCanonical = b.id === canonicalThreadId ? 1 : 0;
+    if (aCanonical !== bCanonical) return bCanonical - aCanonical;
+    const aActive = a.status === 'active' ? 1 : 0;
+    const bActive = b.status === 'active' ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+    if (aActive === 1) {
+      const rankDiff = comparePartnerActiveTasks(
+        toPartnerActiveTaskSortItem(a),
+        toPartnerActiveTaskSortItem(b),
+      );
+      if (rankDiff !== 0) return rankDiff;
+    }
+    return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id);
+  });
+}
+
 export function listThreadsForBuddy(
   threads: readonly UnifiedThread[],
   buddy: BuddyProfile,
@@ -221,18 +402,15 @@ export function listThreadsForBuddy(
     memberThreadSet.add(`${buddy.executorId}::${sid}`);
   }
 
-  return threads
-    .filter((t) => {
+  return sortBuddyThreads(
+    threads.filter((t) => {
       if (memberThreadSet.has(t.id)) return true;
       return memberPairs.some(
         (m) => t.executorId === m.executorId && t.companionId === m.botId,
       );
-    })
-    .sort((a, b) => {
-      const aCanonical = a.id === buddy.canonicalThreadId ? 1 : 0;
-      const bCanonical = b.id === buddy.canonicalThreadId ? 1 : 0;
-      return bCanonical - aCanonical || b.updatedAt - a.updatedAt || b.createdAt - a.createdAt;
-    });
+    }),
+    buddy.canonicalThreadId,
+  );
 }
 
 /**

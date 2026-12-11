@@ -482,6 +482,7 @@ export function AppSidebarSwitch({
         }}
         onCancelRenameThread={() => onSetRenamingThreadId(null)}
         onRenameError={(msg) => onShowToast(msg, 'error')}
+        onArchiveToggleThread={(thread) => void onQuickArchiveToggle(thread)}
       />
     );
   }
@@ -548,7 +549,10 @@ export function AppSidebarSwitch({
       }
       canCreateThread={onlineRunnerCount > 0}
       onlineRunnerIds={onlineRunnerIds}
-      hasMoreOlder={limitPerRunner < MAX_THREADS_PER_RUNNER && nonBuddyThreads.length >= 20}
+      hasMoreOlder={
+        limitPerRunner < MAX_THREADS_PER_RUNNER &&
+        (nonBuddyThreads.length >= 20 || threads.filter((item) => !item.isBuddyThread).length >= 20)
+      }
       shortcuts={{
         toggleSidebar: displayShortcuts.toggleSidebar,
         searchThreads: displayShortcuts.searchThreads,

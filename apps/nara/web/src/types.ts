@@ -123,6 +123,7 @@ export interface BuddyProfile {
   executorOnline: boolean;
   /** All `(executorId, botId)` instances merged into this rail entry (e.g. built-in Cindy on 2 Macs) */
   memberKeys?: Array<{ executorId: string; botId: string }>;
+  migratedMemberKeys?: Array<{ executorId: string; botId: string }>;
   name: string;
   description: string | null;
   avatar: string | null;
@@ -130,6 +131,7 @@ export interface BuddyProfile {
   status: string;
   canonicalSessionId: string | null;
   canonicalThreadId: string | null;
+  canonicalThreadIds?: string[];
   sessionIds: string[];
   /** Composite thread IDs (`${executorId}::${sessionId}`) belonging to this Buddy across runners */
   memberThreadIds?: string[];
@@ -253,6 +255,7 @@ export interface UnifiedThread {
   agentKind: string | null;
   model: string | null;
   providerId?: string | null;
+  modelGroupRouteName?: string | null;
   agentDeviceId?: string | null;
   effort?: string | null;
   fastMode?: ModelSpeed;
@@ -276,6 +279,7 @@ export interface UnifiedThread {
   sideChatPromoted?: boolean;
   sideChatCreatedAt?: number;
   isAutomationThread?: boolean;
+  hasActiveBoundSchedule?: boolean;
   status: 'active' | 'archived';
   pinned: boolean;
   pinnedAt?: string | null;

@@ -1414,4 +1414,99 @@ describe('Thread list keyboard navigation', () => {
       vi.useRealTimers();
     }
   });
+
+  it('clears an expired snooze badge and schedule filter row when the snooze deadline fires', () => {
+    vi.useFakeTimers();
+    try {
+      const baseNow = Date.UTC(2026, 11, 12, 12, 0, 0);
+      vi.setSystemTime(baseNow);
+      const snoozed = makeThread({
+        id: 'dev-a::snoozed-1',
+        title: 'Follow up later',
+        waitingOn: 'schedule',
+        snoozedUntil: new Date(baseNow + 5_000).toISOString(),
+        updatedAt: baseNow,
+      });
+      renderThreadSidebar({
+        threads: [snoozed],
+        filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+      });
+      expect(container.querySelector('.nara-thread-meta-icon')).not.toBeNull();
+      expect(container.querySelector('.nara-thread-icon-wrap.scheduled-active')).not.toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(container.querySelector('.nara-thread-meta-icon')).toBeNull();
+      expect(container.querySelector('.nara-thread-icon-wrap.scheduled-active')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows simplified worker model and effort on hover only when reachable and omits null folders', () => {
+    vi.useFakeTimers();
+    try {
+      const onlineWorker = makeThread({
+        id: 'dev-a::worker-1',
+        sessionId: 'worker-1',
+        title: 'Worker · reviewer',
+        orcaRole: 'worker',
+        model: 'anthropic/claude-sonnet-4',
+        effort: 'high',
+        workingDir: null,
+        projectDir: null,
+        projectName: null,
+      });
+      const offlineWorker = makeThread({
+        id: 'dev-b::worker-2',
+        sessionId: 'worker-2',
+        executorId: 'dev-b',
+        executorName: 'mini',
+        executorOnline: false,
+        orcaWorkerState: 'unreachable',
+        title: 'Worker · tester',
+        orcaRole: 'worker',
+        model: 'openai/gpt-5',
+        effort: 'medium',
+        workingDir: null,
+        projectDir: null,
+        projectName: null,
+      });
+      const lead = makeThread({
+        id: 'dev-a::lead-1',
+        sessionId: 'lead-1',
+        orcaRole: 'lead',
+        orcaWorkerCount: 2,
+        orcaWorkers: [onlineWorker, offlineWorker],
+      });
+      renderThreadSidebar({
+        threads: [lead],
+        filters: { ...DEFAULT_THREAD_FILTERS, groupByProject: false },
+        onSelectWorker: vi.fn(),
+      });
+      const workerWraps = [...container.querySelectorAll<HTMLElement>('.nara-thread-child-wrap')];
+      act(() => {
+        workerWraps[0]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      const onlineCardText = document.body.querySelector('.nara-thread-hover-card')?.textContent ?? '';
+      expect(onlineCardText).toContain('claude-sonnet-4\u00a0·\u00a0High');
+      expect(onlineCardText).not.toContain('Project');
+      expect(onlineCardText).not.toContain('Folder');
+
+      act(() => {
+        workerWraps[1]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      });
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      const offlineCardText = document.body.querySelector('.nara-thread-hover-card')?.textContent ?? '';
+      expect(offlineCardText).not.toContain('gpt-5');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

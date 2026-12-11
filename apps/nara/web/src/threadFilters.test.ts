@@ -3,6 +3,7 @@
 // Minimal failing input: unsorted threads across runners sharing a project name plus an older pinned thread, a projectless thread, and stale/scheduled threads.
 // Tier: unit
 import { describe, expect, it } from 'vitest';
+import { resolveWaitingOn } from './net/threadAggregator/normalize';
 import type { UnifiedThread } from './types';
 import {
   applyThreadFilterStorageEvent,
@@ -18,7 +19,9 @@ import {
   groupThreadsByProject,
   listProjectFacets,
   loadThreadFilters,
+  matchesWaitingOn,
   NO_PROJECT_KEY,
+  resolveEffectiveWaitingOn,
   saveThreadFilters,
   saveThreadFiltersPatch,
   threadProjectFilterStorageKey,
@@ -561,5 +564,79 @@ describe('groupThreadsByProject with a hand-set project order', () => {
       ['y', 2],
       ['z', 1],
     ]);
+  });
+
+  it('hides archived orca workers when browsing or grouping while keeping them searchable', () => {
+    const regular = inProject('dev-a::t-1', '/w/app', NOW, { status: 'archived', title: 'Release fix' });
+    const archivedWorker = inProject('dev-a::w-1', '/w/ghost', NOW + 100, {
+      status: 'archived',
+      orcaRole: 'worker',
+      title: 'Audit worker secret',
+    });
+    const activeWorker = inProject('dev-a::w-2', '/w/ghost-active', NOW + 200, {
+      status: 'active',
+      orcaRole: 'worker',
+      title: 'Active worker secret',
+    });
+    const all = [regular, archivedWorker, activeWorker];
+
+    expect(
+      filterThreads(all, { statusFilter: 'all', filters: DEFAULT_THREAD_FILTERS, searchQuery: '', now: NOW }).map(
+        (t) => t.id,
+      ),
+    ).toEqual(['dev-a::t-1']);
+    expect(
+      filterThreads(all, { statusFilter: 'all', filters: DEFAULT_THREAD_FILTERS, searchQuery: 'secret', now: NOW }).map(
+        (t) => t.id,
+      ),
+    ).toEqual(['dev-a::w-1']);
+    expect(listProjectFacets(all).map((f) => f.key)).toEqual(['app']);
+    expect(listProjectFacets(all, { includeArchivedWorkers: true }).map((f) => f.key)).toEqual([
+      'app',
+      'ghost',
+    ]);
+    expect(groupThreadsByProject(all).map((g) => g.key)).toEqual(['app']);
+    expect(groupThreadsByProject(all, new Map(), { includeArchivedWorkers: true }).map((g) => g.key)).toEqual([
+      'ghost',
+      'app',
+    ]);
+  });
+
+  it('evaluates snoozed waitingOn schedule status against now', () => {
+    const snoozedUntil = new Date(NOW + 60_000).toISOString();
+    const snoozed = inProject('dev-a::s-1', '/w/app', NOW, {
+      waitingOn: 'schedule',
+      snoozedUntil,
+    });
+    const automation = inProject('dev-a::s-2', '/w/app', NOW, {
+      waitingOn: 'schedule',
+      isAutomationThread: true,
+      snoozedUntil,
+    });
+
+    expect(resolveWaitingOn({ snoozedUntil }, false, NOW)).toBe('schedule');
+    expect(resolveWaitingOn({ snoozedUntil }, false, NOW + 60_000)).toBe('none');
+    expect(resolveEffectiveWaitingOn(snoozed, NOW)).toBe('schedule');
+    expect(resolveEffectiveWaitingOn(snoozed, NOW + 60_000)).toBe('none');
+    expect(matchesWaitingOn(snoozed, 'schedule', NOW)).toBe(true);
+    expect(matchesWaitingOn(snoozed, 'schedule', NOW + 60_000)).toBe(false);
+    expect(matchesWaitingOn(automation, 'schedule', NOW + 60_000)).toBe(true);
+    expect(countWaitingOnFacets([snoozed, automation], NOW)).toEqual({ anything: 2, user: 0, schedule: 2 });
+    expect(countWaitingOnFacets([snoozed, automation], NOW + 60_000)).toEqual({ anything: 1, user: 0, schedule: 1 });
+    const boundSchedule = inProject('dev-a::s-3', '/w/app', NOW, {
+      waitingOn: 'schedule',
+      hasActiveBoundSchedule: true,
+      snoozedUntil,
+    });
+    expect(resolveEffectiveWaitingOn(boundSchedule, NOW + 60_000)).toBe('schedule');
+    expect(matchesWaitingOn(boundSchedule, 'schedule', NOW + 60_000)).toBe(true);
+    expect(
+      filterThreads([snoozed, automation, boundSchedule], {
+        statusFilter: 'all',
+        filters: { ...DEFAULT_THREAD_FILTERS, waitingOn: 'schedule' },
+        searchQuery: '',
+        now: NOW + 60_000,
+      }).map((t) => t.id),
+    ).toEqual(['dev-a::s-2', 'dev-a::s-3']);
   });
 });

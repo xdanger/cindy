@@ -3,7 +3,9 @@ import { ChevronRight, CornerDownRight } from 'lucide-react';
 import { formatThreadDisplayTitle, useI18n, type MessageKey } from '../i18n';
 import {
   ArchivedThreadLookupContext,
+  BuddyLookupContext,
   KnownThreadLookupContext,
+  resolveSessionDeepLinkDeviceId,
   sessionDeepLinkHref,
 } from '../messageLinks';
 import { makeThreadKey } from '../threadKey';
@@ -21,14 +23,15 @@ const STATUS_LABEL: Record<LinkedTaskStatus, MessageKey> = {
 function StartedTaskLink({ task, executorId }: { task: StartedTask; executorId: string }) {
   const { t } = useI18n();
   const isArchived = useContext(ArchivedThreadLookupContext);
+  const buddies = useContext(BuddyLookupContext);
   const lookupThread = useContext(KnownThreadLookupContext);
   const link = startedTaskLink(task);
-  const deviceId = link?.deviceId ?? executorId;
+  const deviceId = link ? resolveSessionDeepLinkDeviceId(link, executorId, buddies) : null;
   const threadId = link && deviceId ? makeThreadKey(deviceId, link.sessionId) : null;
   const thread = threadId ? lookupThread(threadId) : undefined;
   const status = threadId && isArchived(threadId) ? null : linkedTaskStatus(thread);
   const title = formatThreadDisplayTitle(thread?.title || task.title, t);
-  const href = link ? sessionDeepLinkHref(link, executorId, isArchived) : null;
+  const href = link ? sessionDeepLinkHref(link, executorId, isArchived, undefined, buddies) : null;
   const statusLabel = status ? t(STATUS_LABEL[status]) : undefined;
   const body = (
     <>

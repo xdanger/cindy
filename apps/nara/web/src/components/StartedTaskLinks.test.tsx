@@ -19,10 +19,10 @@ vi.hoisted(() => {
 });
 
 import { I18nProvider } from '../i18n';
-import { ArchivedThreadLookupContext, KnownThreadLookupContext } from '../messageLinks';
+import { ArchivedThreadLookupContext, BuddyLookupContext, KnownThreadLookupContext } from '../messageLinks';
 import type { StartedTask } from '../startedTaskReceipt';
 import { buildTranscriptItems, type TranscriptItem } from '../transcriptModel';
-import type { UnifiedThread } from '../types';
+import type { BuddyProfile, UnifiedThread } from '../types';
 import { StartedTaskLinks } from './StartedTaskLinks';
 import { TranscriptItemRow } from './ThreadView';
 
@@ -69,15 +69,18 @@ describe('Threads a reply handed work to', () => {
     known: UnifiedThread[] = [],
     archived: string[] = [],
     executorId = 'dev-mac',
+    buddies: BuddyProfile[] = [],
   ) {
     const byId = new Map(known.map((entry) => [entry.id, entry]));
     act(() => {
       root.render(
         <I18nProvider>
           <ArchivedThreadLookupContext.Provider value={(id) => archived.includes(id)}>
-            <KnownThreadLookupContext.Provider value={(id) => byId.get(id)}>
-              <StartedTaskLinks tasks={tasks} executorId={executorId} />
-            </KnownThreadLookupContext.Provider>
+            <BuddyLookupContext.Provider value={buddies}>
+              <KnownThreadLookupContext.Provider value={(id) => byId.get(id)}>
+                <StartedTaskLinks tasks={tasks} executorId={executorId} />
+              </KnownThreadLookupContext.Provider>
+            </BuddyLookupContext.Provider>
           </ArchivedThreadLookupContext.Provider>
         </I18nProvider>,
       );
@@ -94,6 +97,60 @@ describe('Threads a reply handed work to', () => {
   it('links a loaded thread by its live title and state', () => {
     render([task()], [thread({ running: true })]);
     expect(rows()).toEqual([{ text: 'Handed toLive title', href: '/threads/dev-mac/sess-b', status: 'Running' }]);
+  });
+
+  it('prefers the active online buddy host for migrated canonical session links', () => {
+    const buddies: BuddyProfile[] = [
+      {
+        id: 'old-mac::tap',
+        botId: 'tap',
+        executorId: 'old-mac',
+        executorName: 'Old Mac',
+        executorOnline: false,
+        name: 'Tap',
+        description: null,
+        avatar: null,
+        avatarColor: null,
+        status: 'active',
+        canonicalSessionId: 'sess-b',
+        canonicalThreadId: 'old-mac::sess-b',
+        sessionIds: ['sess-b'],
+        lastActivityAt: 100,
+        running: false,
+        needsYou: false,
+      },
+      {
+        id: 'new-mini::tap',
+        botId: 'tap',
+        executorId: 'new-mini',
+        executorName: 'New Mini',
+        executorOnline: true,
+        name: 'Tap',
+        description: null,
+        avatar: null,
+        avatarColor: null,
+        status: 'active',
+        canonicalSessionId: 'sess-b',
+        canonicalThreadId: 'new-mini::sess-b',
+        sessionIds: ['sess-b'],
+        lastActivityAt: 200,
+        running: false,
+        needsYou: false,
+      },
+    ];
+    render(
+      [task({ deviceId: 'old-mac', taskLink: 'cindy://session/sess-b?device=old-mac' })],
+      [
+        thread({ id: 'old-mac::sess-b', executorId: 'old-mac', executorOnline: false, title: 'Stale title' }),
+        thread({ id: 'new-mini::sess-b', executorId: 'new-mini', executorOnline: true, running: true, title: 'Active title' }),
+      ],
+      [],
+      'old-mac',
+      buddies,
+    );
+    expect(rows()).toEqual([
+      { text: 'Handed toActive title', href: '/threads/new-mini/sess-b', status: 'Running' },
+    ]);
   });
 
   it('keeps following the thread as its state and its device come and go', () => {

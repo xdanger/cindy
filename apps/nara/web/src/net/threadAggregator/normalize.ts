@@ -125,14 +125,18 @@ export function isAutomationRow(row: Record<string, unknown>): boolean {
   );
 }
 
-export function resolveWaitingOn(row: Record<string, unknown>, needsYou: boolean): ThreadWaitingOn {
+export function resolveWaitingOn(
+  row: Record<string, unknown>,
+  needsYou: boolean,
+  now = Date.now(),
+): ThreadWaitingOn {
   if (needsYou) return 'user';
   const snoozedUntilMs = taskSnoozeUntil({
     snoozedUntil: typeof row.snoozedUntil === 'string' ? row.snoozedUntil : null,
     snoozedAt: typeof row.snoozedAt === 'string' ? row.snoozedAt : null,
     userSendAt: typeof row.userSendAt === 'string' ? row.userSendAt : null,
   });
-  if (isAutomationRow(row) || snoozedUntilMs > Date.now()) {
+  if (isAutomationRow(row) || snoozedUntilMs > now) {
     return 'schedule';
   }
   return 'none';

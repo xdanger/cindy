@@ -48,6 +48,7 @@ import {
   hasActiveFilters,
   listProjectFacets,
   NO_PROJECT_KEY,
+  resolveEffectiveWaitingOn,
   resolveProjectGroupNewThreadTarget,
   TIME_RANGE_OPTIONS,
   type SidebarStatusFilter,
@@ -388,6 +389,29 @@ export function ThreadSidebar({
     return () => window.clearTimeout(timer);
   }, [threads, filters.timeRange, filterNow]);
 
+  useEffect(() => {
+    let earliestSnoozeMs = Number.POSITIVE_INFINITY;
+    for (const th of threads) {
+      const untilMs = taskSnoozeUntil({
+        snoozedUntil: th.snoozedUntil,
+        snoozedAt: th.snoozedAt,
+        userSendAt: th.userSendAt,
+      });
+      if (untilMs > filterNow && untilMs < earliestSnoozeMs) {
+        earliestSnoozeMs = untilMs;
+      }
+    }
+    if (!Number.isFinite(earliestSnoozeMs)) return;
+    const delayMs = Math.min(Math.max(1, earliestSnoozeMs - Date.now()), 2_147_483_647);
+    const refresh = () => setTimeCutoffTick((n) => n + 1);
+    const timer = window.setTimeout(refresh, delayMs);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [threads, filterNow]);
+
   // Scope status pill counts (`Need you`, `Running`) to the same active filter/search slice
   // that `visibleThreads` filters from, so a pill's count always matches what clicking it shows.
   const baseFilteredThreads = useMemo(
@@ -417,6 +441,7 @@ export function ThreadSidebar({
     return baseFilteredThreads;
   }, [baseFilteredThreads, filter]);
 
+  const hasSearchQuery = effectiveSearchQuery.trim().length > 0;
   const projectFacets = useMemo(() => {
     if (!menuOpen || openSubmenu !== 'project') return [];
     const matching = filterThreads(threads, {
@@ -426,7 +451,10 @@ export function ThreadSidebar({
       now: filterNow,
       resolveTitle: resolveThreadTitle,
     });
-    const facets = listProjectFacets(matching);
+    const facets = listProjectFacets(
+      matching,
+      hasSearchQuery ? { includeArchivedWorkers: true } : undefined,
+    );
     if (filters.project !== 'all' && !facets.some((proj) => proj.key === filters.project)) {
       const selected = listProjectFacets(threads).find((proj) => proj.key === filters.project);
       const zeroEntry = {
@@ -447,7 +475,7 @@ export function ThreadSidebar({
       }
     }
     return facets;
-  }, [menuOpen, openSubmenu, threads, filter, filters, effectiveSearchQuery, filterNow, resolveThreadTitle]);
+  }, [menuOpen, openSubmenu, threads, filter, filters, effectiveSearchQuery, hasSearchQuery, filterNow, resolveThreadTitle]);
 
   const waitingCounts = useMemo(() => {
     if (!menuOpen || openSubmenu !== 'waiting') {
@@ -461,6 +489,7 @@ export function ThreadSidebar({
         now: filterNow,
         resolveTitle: resolveThreadTitle,
       }),
+      filterNow,
     );
   }, [menuOpen, openSubmenu, threads, filter, filters, effectiveSearchQuery, filterNow, resolveThreadTitle]);
 
@@ -478,8 +507,15 @@ export function ThreadSidebar({
   );
 
   const groupedThreads = useMemo(
-    () => (filters.groupByProject ? groupThreadsByProject(unpinnedThreads, projectOrders) : []),
-    [unpinnedThreads, filters.groupByProject, projectOrders],
+    () =>
+      filters.groupByProject
+        ? groupThreadsByProject(
+            unpinnedThreads,
+            projectOrders,
+            hasSearchQuery ? { includeArchivedWorkers: true } : undefined,
+          )
+        : [],
+    [unpinnedThreads, filters.groupByProject, projectOrders, hasSearchQuery],
   );
 
   const scrollLayoutKey = useMemo(() => {
@@ -717,23 +753,24 @@ export function ThreadSidebar({
       );
     const isRenaming = renamingThreadId === thread.id;
     const isContextOpen = contextMenuThreadId === thread.id;
+    const effectiveWaitingOn = resolveEffectiveWaitingOn(thread, filterNow);
     const isSnoozed =
       taskSnoozeUntil({
         snoozedUntil: thread.snoozedUntil,
         snoozedAt: thread.snoozedAt,
         userSendAt: thread.userSendAt,
-      }) > Date.now();
+      }) > filterNow;
     const associatedSchedules = scheduleIndex ? getSchedulesForThread(thread, scheduleIndex) : [];
     const boundSchedules = scheduleIndex?.byTargetThreadId.get(thread.id) ?? [];
     const primarySchedule = boundSchedules[0] ?? associatedSchedules[0] ?? null;
     const hasActiveSchedule =
       boundSchedules.some((s) => s.status === 'active') ||
-      (thread.waitingOn === 'schedule' && boundSchedules.length === 0);
+      (effectiveWaitingOn === 'schedule' && boundSchedules.length === 0);
     const hasPausedOnlySchedule =
       boundSchedules.length > 0 && boundSchedules.every((s) => s.status !== 'active');
     const hasScheduleFailed = associatedSchedules.some((s) => s.unreadFailedCount > 0);
     const isScheduledRow =
-      boundSchedules.length > 0 || Boolean(thread.isAutomationThread) || thread.waitingOn === 'schedule';
+      boundSchedules.length > 0 || Boolean(thread.isAutomationThread) || effectiveWaitingOn === 'schedule';
     const iconClass = [
       'nara-thread-icon-wrap',
       rowRunning ? 'running' : '',
