@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ActivityGroup } from './components/ActivityGroup';
@@ -18,12 +19,14 @@ import {
   buildTranscriptItems,
   buildTurnCostAgentMetaPatch,
   describeToolCall,
+  extractToolResultMedia,
   formatActivityDuration,
   formatActivityVerb,
   MAX_LIVE_ACTIVITY_STEPS,
   resolveActivityGroupView,
 } from './transcriptModel';
-import { buildTranscriptRows } from './turnFold';
+import { extractToolOutputText } from './transcript/contentParsing';
+import { buildTranscriptRows, collectWorkMedia } from './turnFold';
 
 describe('transcriptModel (Amp-style tool activity grouping)', () => {
   beforeAll(async () => {
@@ -2219,6 +2222,459 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(matched[2]).toMatchObject({ kind: 'assistant', key: 'a1', text: 'Overridden' });
       const afterMatched = buildTranscriptItems(messages, null, false);
       expect(afterMatched[2]).toMatchObject({ kind: 'assistant', key: 'a1', text: 'Done first pass.' });
+    });
+  });
+
+  describe('generate_image cindy_process_media surfacing', () => {
+    const poster = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const variant = 'xdt-image://generated/variant.png';
+    const remote = 'https://cdn.example.com/poster.webp';
+    const clip = `cindy-media://blobs/${'b'.repeat(64)}.mp4`;
+
+    it('surfaces persisted generate_image images outside the fold with clean output text', () => {
+      const envelope = withToolProcessMedia('Generated poster', [
+        { kind: 'image', url: poster },
+        { kind: 'image', url: variant },
+        { kind: 'image', url: remote },
+        { kind: 'video', url: clip },
+      ]);
+      const items = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Draw a poster', createdAt: 1000 },
+        { id: 'a0', role: 'assistant', content: 'Sketching the poster.', createdAt: 2000 },
+        {
+          id: 'tu1',
+          role: 'tool_use',
+          toolUseId: 'gen-1',
+          content: JSON.stringify({ toolName: 'generate_image', acpKind: 'other', input: { prompt: 'poster' } }),
+          createdAt: 3000,
+        },
+        { id: 'tr1', role: 'tool_result', toolUseId: 'gen-1', content: envelope, createdAt: 4000 },
+        { id: 'a1', role: 'assistant', content: 'Here you go.', createdAt: 5000 },
+      ]);
+      const activity = items.find((item) => item.kind === 'activity');
+      expect(activity?.media).toEqual([
+        { kind: 'image', url: poster },
+        { kind: 'image', url: variant },
+        { kind: 'image', url: remote },
+      ]);
+      expect(activity?.steps[0]?.outputText).toBe('Generated poster');
+
+      const rows = buildTranscriptRows(items, false);
+      const workRow = rows.find((row) => row.kind === 'work');
+      expect(workRow && workRow.kind === 'work' ? workRow.running : undefined).toBe(false);
+      expect(workRow && workRow.kind === 'work' ? collectWorkMedia(workRow.children) : []).toEqual([
+        {
+          key: activity?.key,
+          media: [
+            { kind: 'image', url: poster },
+            { kind: 'image', url: variant },
+            { kind: 'image', url: remote },
+          ],
+        },
+      ]);
+    });
+
+    it('surfaces live folded-push generate_image tool_result paired with a streaming tool_use', () => {
+      const envelope = withToolProcessMedia('Generated live poster', [{ kind: 'image', url: poster }]);
+      const items = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Draw live' },
+          {
+            id: 'tu-read',
+            role: 'tool_use',
+            toolUseId: 'read-1',
+            content: { toolName: 'Read', input: { file_path: '/tmp/ref.txt' } },
+          },
+          { id: 'tr-gen', role: 'tool_result', toolUseId: 'gen-live', content: envelope },
+        ],
+        {
+          text: '',
+          thinking: '',
+          tools: [],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-gen',
+              tool: { name: 'generate_image', toolUseId: 'gen-live', input: null },
+            },
+          ],
+        },
+        true,
+      );
+      const activity = items.find((item) => item.kind === 'activity');
+      expect(activity?.media).toEqual([{ kind: 'image', url: poster }]);
+      const readStep = activity?.steps.find((step) => step.toolUseId === 'read-1');
+      const genStep = activity?.steps.find((step) => step.toolUseId === 'gen-live');
+      expect(readStep?.outputText).toBeUndefined();
+      expect(readStep?.running).toBe(true);
+      expect(genStep?.outputText).toBe('Generated live poster');
+      expect(genStep?.running).toBe(false);
+
+      const deferredRead = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'Read fixture' },
+          {
+            id: 'tr-read',
+            role: 'tool_result',
+            toolUseId: 'read-live',
+            content: JSON.stringify({ xdt_image_url: poster }),
+          },
+        ],
+        {
+          text: '',
+          thinking: '',
+          tools: [],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-read',
+              tool: { name: 'Read', toolUseId: 'read-live', input: { file_path: '/tmp/fixture.json' } },
+            },
+          ],
+        },
+        true,
+      );
+      expect(deferredRead.find((item) => item.kind === 'activity')?.media).toBeUndefined();
+
+      const crossTurn = buildTranscriptItems([
+        { id: 'tr-old', role: 'tool_result', toolUseId: 'reused-id', content: 'older turn output' },
+        { id: 'u2', role: 'user', content: 'Next turn' },
+        { id: 'tu-new', role: 'tool_use', toolUseId: 'reused-id', content: { toolName: 'generate_image', input: {} } },
+      ]);
+      expect(crossTurn[0]).toMatchObject({
+        kind: 'activity',
+        steps: [expect.objectContaining({ outputText: 'older turn output' })],
+      });
+      const nextTurnActivity = crossTurn[2];
+      expect(nextTurnActivity?.kind).toBe('activity');
+      const nextTurnStep = nextTurnActivity?.kind === 'activity' ? nextTurnActivity.steps[0] : undefined;
+      expect(nextTurnStep?.toolUseId).toBe('reused-id');
+      expect(nextTurnStep?.outputText).toBeUndefined();
+
+      const sameTurnReuse = buildTranscriptItems(
+        [
+          { id: 'u1', role: 'user', content: 'First turn' },
+          { id: 'tu1', role: 'tool_use', toolUseId: 'shared-id', content: { toolName: 'Read', input: {} } },
+          { id: 'tr1', role: 'tool_result', toolUseId: 'shared-id', content: 'first output' },
+          { id: 'u2', role: 'user', content: 'Second turn' },
+          { id: 'tr2', role: 'tool_result', toolUseId: 'shared-id', content: envelope },
+        ],
+        {
+          text: '',
+          thinking: '',
+          tools: [],
+          timeline: [
+            {
+              kind: 'tool_use',
+              key: 'live-shared',
+              tool: { name: 'generate_image', toolUseId: 'shared-id', input: null },
+            },
+          ],
+        },
+        true,
+      );
+      expect(sameTurnReuse[1]).toMatchObject({
+        kind: 'activity',
+        steps: [expect.objectContaining({ outputText: 'first output' })],
+      });
+      expect(sameTurnReuse[1]?.kind === 'activity' ? sameTurnReuse[1].media : undefined).toBeUndefined();
+      expect(sameTurnReuse[3]).toMatchObject({
+        kind: 'activity',
+        media: [{ kind: 'image', url: poster }],
+        steps: [expect.objectContaining({ toolUseId: 'shared-id', outputText: 'Generated live poster' })],
+      });
+
+      const executeStructuredAndProcess = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Draw' },
+        {
+          id: 'tu-exec-both',
+          role: 'tool_use',
+          toolUseId: 'gen-exec-both',
+          content: { toolName: 'generate_image', acpKind: 'execute', input: { prompt: 'poster' } },
+        },
+        {
+          id: 'tr-exec-both',
+          role: 'tool_result',
+          toolUseId: 'gen-exec-both',
+          content: withToolProcessMedia(JSON.stringify({ text: 'Delivered', xdt_image_url: poster }), [
+            { kind: 'image', url: variant },
+          ]),
+        },
+      ]);
+      expect(executeStructuredAndProcess.find((item) => item.kind === 'activity')?.media).toEqual([
+        { kind: 'image', url: poster },
+      ]);
+
+      const executeTaggedGenerate = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Draw' },
+        {
+          id: 'tu-exec-gen',
+          role: 'tool_use',
+          toolUseId: 'gen-exec',
+          content: { toolName: 'generate_image', acpKind: 'execute', input: { prompt: 'poster' } },
+        },
+        { id: 'tr-exec-gen', role: 'tool_result', toolUseId: 'gen-exec', content: envelope },
+      ]);
+      expect(executeTaggedGenerate.find((item) => item.kind === 'activity')?.media).toEqual([
+        { kind: 'image', url: poster },
+      ]);
+    });
+
+    it('unwraps inline assistant content-array tool_result envelopes', () => {
+      const stringEnvelope = withToolProcessMedia('Inline poster', [{ kind: 'image', url: poster }]);
+      const arrayEnvelope = withToolProcessMedia(JSON.stringify({ ok: true, seed: 7 }), [
+        { kind: 'image', url: variant },
+      ]);
+      const items = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Generate inline' },
+        {
+          id: 'a-tools',
+          role: 'assistant',
+          content: [
+            { type: 'tool_use', id: 'g1', name: 'generate_image', input: {} },
+            { type: 'tool_result', tool_use_id: 'g1', content: stringEnvelope },
+            { type: 'tool_use', id: 'g2', name: 'generate_image', input: {} },
+            { type: 'tool_result', tool_use_id: 'g2', content: [{ type: 'text', text: arrayEnvelope }] },
+          ],
+        },
+      ]);
+      const activity = items.find((item) => item.kind === 'activity');
+      expect(activity?.media).toEqual([
+        { kind: 'image', url: poster },
+        { kind: 'image', url: variant },
+      ]);
+      expect(activity?.steps[0]?.outputText).toBe('Inline poster');
+      expect(activity?.steps[1]?.outputText).toBe(JSON.stringify({ ok: true, seed: 7 }, null, 2));
+    });
+
+    it('keeps non-generate_image tools and mismatched toolUseIds gated', () => {
+      const envelope = withToolProcessMedia('Captured', [{ kind: 'image', url: poster }]);
+      for (const toolContent of [
+        { toolName: 'Read', input: {} },
+        { toolName: 'imagegen', input: {} },
+        { toolName: 'mcp__mivo__generate_image', input: {} },
+        { toolName: 'mcp:mivo:generate_image', input: {} },
+        { toolName: 'generate_image', mcpToolName: 'mcp__mivo__generate_image', input: {} },
+      ]) {
+        const items = buildTranscriptItems([
+          { id: 'u1', role: 'user', content: 'Run tool' },
+          { id: 'tu1', role: 'tool_use', toolUseId: 't1', content: toolContent },
+          { id: 'tr1', role: 'tool_result', toolUseId: 't1', content: envelope },
+        ]);
+        const activity = items.find((item) => item.kind === 'activity');
+        expect(activity?.media).toBeUndefined();
+      }
+
+      const mismatched = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Run tool' },
+        { id: 'tu1', role: 'tool_use', toolUseId: 'gen-1', content: { toolName: 'generate_image', input: {} } },
+        { id: 'tr1', role: 'tool_result', toolUseId: 'other-2', content: envelope },
+      ]);
+      expect(mismatched.find((item) => item.kind === 'activity')?.media).toBeUndefined();
+
+      const inlineMcpArray = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Run inline MCP tool' },
+        {
+          id: 'a-mcp',
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'm1',
+              name: 'generate_image',
+              mcpToolName: 'mcp__mivo__generate_image',
+              input: {},
+            },
+            { type: 'tool_result', tool_use_id: 'm1', content: envelope },
+          ],
+        },
+      ]);
+      expect(inlineMcpArray.find((item) => item.kind === 'activity')?.media).toBeUndefined();
+
+      const inlineMcpObject = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Run assistant object MCP tool' },
+        {
+          id: 'a-mcp-obj',
+          role: 'assistant',
+          content: {
+            id: 'm2',
+            toolName: 'generate_image',
+            mcpToolName: 'mcp__mivo__generate_image',
+            input: {},
+          },
+        },
+        { id: 'tr-mcp-obj', role: 'tool_result', toolUseId: 'm2', content: envelope },
+      ]);
+      expect(inlineMcpObject.find((item) => item.kind === 'activity')?.media).toBeUndefined();
+    });
+
+    it('deduplicates repeated URLs, structured media, and inline assistant markdown images', () => {
+      const duplicateEnvelope = withToolProcessMedia('Two refs', [
+        { kind: 'image', url: poster },
+        { kind: 'image', url: poster },
+      ]);
+      const repeatedItems = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Draw' },
+        { id: 'tu1', role: 'tool_use', toolUseId: 'g1', content: { toolName: 'generate_image', input: {} } },
+        { id: 'tr1', role: 'tool_result', toolUseId: 'g1', content: duplicateEnvelope },
+        { id: 'tu2', role: 'tool_use', toolUseId: 'g2', content: { toolName: 'generate_image', input: {} } },
+        { id: 'tr2', role: 'tool_result', toolUseId: 'g2', content: duplicateEnvelope },
+      ]);
+      expect(repeatedItems.find((item) => item.kind === 'activity')?.media).toEqual([{ kind: 'image', url: poster }]);
+
+      const structuredAndProcess = withToolProcessMedia(JSON.stringify({ text: 'Delivered', xdt_image_url: poster }), [
+        { kind: 'image', url: poster },
+        { kind: 'image', url: variant },
+      ]);
+      expect(extractToolResultMedia(structuredAndProcess, { toolName: 'generate_image' })).toEqual([
+        { kind: 'image', url: poster },
+      ]);
+
+      const inlineInReply = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Draw' },
+        { id: 'tu1', role: 'tool_use', toolUseId: 'g1', content: { toolName: 'generate_image', input: {} } },
+        { id: 'tr1', role: 'tool_result', toolUseId: 'g1', content: duplicateEnvelope },
+        { id: 'a1', role: 'assistant', content: `Here:\n\n![poster](${poster})` },
+      ]);
+      expect(inlineInReply.find((item) => item.kind === 'activity')?.media).toBeUndefined();
+    });
+
+    it('handles both JSON string and unparsed object rawResult without reading nested text spoofs', () => {
+      const obj = {
+        ok: true,
+        seed: 9,
+        cindy_process_media: [
+          { kind: 'image', url: poster },
+          { kind: 'image', url: 'javascript:alert(1)' },
+          { kind: 'image', url: 'file:///etc/passwd' },
+        ],
+      };
+      const json = JSON.stringify(obj);
+      expect(extractToolResultMedia(json, { allowLegacyTextFiles: false, toolName: 'generate_image' })).toEqual([
+        { kind: 'image', url: poster },
+      ]);
+      expect(extractToolResultMedia(obj, { allowLegacyTextFiles: false, toolName: 'generate_image' })).toEqual([
+        { kind: 'image', url: poster },
+      ]);
+      expect(
+        extractToolResultMedia(
+          { text: withToolProcessMedia('spoofed', [{ kind: 'image', url: poster }]) },
+          { toolName: 'generate_image' },
+        ),
+      ).toEqual([]);
+
+      const objectItems = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Draw' },
+        { id: 'tu1', role: 'tool_use', toolUseId: 'g1', content: { toolName: 'generate_image', input: {} } },
+        { id: 'tr1', role: 'tool_result', toolUseId: 'g1', content: obj },
+      ]);
+      const activity = objectItems.find((item) => item.kind === 'activity');
+      expect(activity?.media).toEqual([{ kind: 'image', url: poster }]);
+      expect(activity?.steps[0]?.outputText).toBe(JSON.stringify({ ok: true, seed: 9 }, null, 2));
+    });
+
+    it('cleans cindy_process_media envelopes in extractToolOutputText while preserving non-envelope text', () => {
+      const emptyEnvelope = withToolProcessMedia('', [{ kind: 'image', url: poster }]);
+      expect(extractToolOutputText(emptyEnvelope)).toEqual({ text: '', isError: false });
+      expect(extractToolOutputText([{ type: 'text', text: emptyEnvelope }])).toEqual({ text: '', isError: false });
+      expect(extractToolOutputText('plain note mentioning cindy_process_media')).toEqual({
+        text: 'plain note mentioning cindy_process_media',
+        isError: false,
+      });
+      expect(extractToolOutputText(JSON.stringify({ note: 'cindy_process_media', ok: true }))).toEqual({
+        text: JSON.stringify({ note: 'cindy_process_media', ok: true }, null, 2),
+        isError: false,
+      });
+
+      const plainMixed = [
+        { type: 'text', text: 'Summary' },
+        { type: 'resource', uri: 'file:///tmp/spec.json' },
+      ];
+      expect(extractToolOutputText({ type: 'tool_result', content: plainMixed })).toEqual({
+        text: JSON.stringify(plainMixed, null, 2),
+        isError: false,
+      });
+      const envelopeMixed = [
+        { type: 'text', text: withToolProcessMedia('Summary', [{ kind: 'image', url: poster }]) },
+        { type: 'resource', uri: 'file:///tmp/spec.json' },
+      ];
+      expect(extractToolOutputText({ type: 'tool_result', content: envelopeMixed })).toEqual({
+        text: JSON.stringify(plainMixed, null, 2),
+        isError: false,
+      });
+      expect(extractToolOutputText({ toolUseId: 'gen-id', content: envelopeMixed })).toEqual({
+        text: JSON.stringify(plainMixed, null, 2),
+        isError: false,
+      });
+
+      const emptyWithResource = [
+        { text: '', cindy_process_media: [{ kind: 'image', url: poster }] },
+        { type: 'resource', uri: 'file:///tmp/spec.json' },
+      ];
+      expect(extractToolOutputText(emptyWithResource)).toEqual({
+        text: JSON.stringify(['', { type: 'resource', uri: 'file:///tmp/spec.json' }], null, 2),
+        isError: false,
+      });
+      expect(
+        extractToolOutputText([
+          { type: 'text', text: withToolProcessMedia('Caption', [{ kind: 'image', url: poster }]) },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUFB' } },
+        ]),
+      ).toEqual({
+        text: 'Caption',
+        isError: false,
+      });
+      expect(
+        extractToolOutputText([
+          { type: 'text', text: withToolProcessMedia('Caption', [{ kind: 'image', url: poster }]) },
+          { output: 'additional detail' },
+        ]),
+      ).toEqual({
+        text: 'Caption\nadditional detail',
+        isError: false,
+      });
+
+      const failedBash = buildTranscriptItems([
+        { id: 'u1', role: 'user', content: 'Run check' },
+        { id: 'tu-bash', role: 'tool_use', toolUseId: 'b1', content: { toolName: 'Bash', input: { command: 'false' } } },
+        {
+          id: 'tr-bash',
+          role: 'tool_result',
+          toolUseId: 'b1',
+          content: JSON.stringify({
+            output: 'Command exited with code 2',
+            exitCode: 2,
+            cindy_process_media: [{ kind: 'image', url: poster }],
+          }),
+        },
+      ]);
+      const bashStep = failedBash.find((item) => item.kind === 'activity')?.steps[0];
+      expect(bashStep?.outputText).toBe('Command exited with code 2');
+      expect(bashStep?.isError).toBe(true);
+
+      const literalStdout = JSON.stringify({ text: 'fixture', cindy_process_media: [] });
+      expect(extractToolOutputText({ stdout: literalStdout })).toEqual({
+        text: literalStdout,
+        isError: false,
+      });
+      expect(
+        extractToolOutputText({
+          type: 'text',
+          text: withToolProcessMedia('Standalone text', [{ kind: 'image', url: poster }]),
+        }),
+      ).toEqual({
+        text: 'Standalone text',
+        isError: false,
+      });
+      expect(
+        extractToolOutputText({
+          type: 'tool_result',
+          content: { output: 'Generated', seed: 7, cindy_process_media: [{ kind: 'image', url: poster }] },
+        }),
+      ).toEqual({
+        text: JSON.stringify({ output: 'Generated', seed: 7 }, null, 2),
+        isError: false,
+      });
     });
   });
 });

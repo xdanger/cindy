@@ -4,6 +4,7 @@ import { api } from './api';
 import {
   applyHistoryWorkPatchToMessages,
   HISTORY_WORK_ROLE,
+  isBufferedPushCoveredByHistoryWork,
   isMessageCoveredByHistoryWork,
 } from './historyView';
 import type { LiveGeneration } from './liveGeneration';
@@ -19,7 +20,7 @@ import {
 } from './net/browserRuntime';
 import { readRemotePush, type RemotePushInput } from './net/remoteEvents';
 import type { ThreadLiveSnapshot } from './net/threadLiveState';
-import { upsertPushedMessage } from './pendingThreadCreation';
+import { toolProcessMediaCount, upsertPushedMessage } from './pendingThreadCreation';
 import { classifyActivityPhase, type ClassifiedActivityPhase } from './pwa';
 import type { ReadReceiptGate } from './readReceipt';
 import {
@@ -913,14 +914,46 @@ export class ThreadSessionStore {
       case 'message-created': {
         const msg = push.message;
         this.freshRevision += 1;
+        let needsMediaRefresh = false;
         this.batch(() => {
-          this.updateMessages((prev) =>
-            isMessageCoveredByHistoryWork(msg, prev) ? prev : upsertPushedMessage(prev, msg),
-          );
+          this.updateMessages((prev) => {
+            const hasProcessMedia = msg.role === 'tool_result' && toolProcessMediaCount(msg.content) > 0;
+            const heldOrPaired =
+              hasProcessMedia &&
+              prev.some(
+                (m) =>
+                  (Boolean(msg.id) && m.id === msg.id) ||
+                  (Boolean(msg.toolUseId) && m.role === 'tool_use' && m.toolUseId === msg.toolUseId),
+              );
+            if (
+              isMessageCoveredByHistoryWork(msg, prev) ||
+              (hasProcessMedia && !heldOrPaired && isBufferedPushCoveredByHistoryWork(msg, prev))
+            ) {
+              if (hasProcessMedia) {
+                needsMediaRefresh = true;
+              }
+              return prev;
+            }
+            if (hasProcessMedia && !heldOrPaired && prev.some((m) => m.role === HISTORY_WORK_ROLE)) {
+              const hasLiveToolUse =
+                Boolean(msg.toolUseId) &&
+                (this.snapshot.streaming.timeline?.some(
+                  (entry) => entry.kind === 'tool_use' && entry.tool.toolUseId === msg.toolUseId,
+                ) ||
+                  this.snapshot.streaming.tools.some((tool) => tool.toolUseId === msg.toolUseId));
+              if (!hasLiveToolUse) {
+                needsMediaRefresh = true;
+              }
+            }
+            return upsertPushedMessage(prev, msg);
+          });
           if (msg.role === 'assistant') {
             this.updateStreaming((prev) => reconcileStreamingOnAssistantMessage(prev, msg));
           }
         });
+        if (needsMediaRefresh) {
+          callbacks.onScheduleCoalescedRefresh(activeId, 'tool-process-media');
+        }
         return true;
       }
       case 'maker-event': {

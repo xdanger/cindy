@@ -3,8 +3,9 @@ import {
   extractPayloadToolResultMedia,
   parseToolResultPayload,
 } from '@cindy/maker-shared/payload-summary';
+import { generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
 import { asRecord } from '../record';
-import { basenameOf, readPositiveNumber, readString } from './contentParsing';
+import { basenameOf, isToolResultWrapper, readPositiveNumber, readString } from './contentParsing';
 import type {
   ActivityStep,
   TranscriptToolMedia,
@@ -138,11 +139,14 @@ function trySerializeRecord(obj: Record<string, unknown>): string | null {
 
 export function extractToolResultMedia(
   raw: unknown,
-  opts?: { allowLegacyTextFiles?: boolean },
+  opts?: { allowLegacyTextFiles?: boolean; toolName?: string },
 ): TranscriptToolMedia[] {
   const allowLegacyTextFiles = opts?.allowLegacyTextFiles !== false;
+  const toolName = opts?.toolName;
   const out: TranscriptToolMedia[] = [];
+  const generated: TranscriptToolMedia[] = [];
   const seenUrls = new Set<string>();
+  let hasPayloadMedia = false;
 
   const push = (item: TranscriptToolMedia) => {
     if (seenUrls.has(item.url)) return;
@@ -165,9 +169,11 @@ export function extractToolResultMedia(
     push({ kind: 'file', url, ...(title ? { name: title } : {}) });
   };
 
-  const inspectText = (text: string) => {
+  const inspectText = (text: string, allowGeneratedImage: boolean) => {
     if (!text) return;
-    for (const entry of extractPayloadToolResultMedia(text)) {
+    const payloadMedia = extractPayloadToolResultMedia(text);
+    if (payloadMedia.length > 0) hasPayloadMedia = true;
+    for (const entry of payloadMedia) {
       push({
         kind: entry.kind,
         url: entry.url,
@@ -176,6 +182,11 @@ export function extractToolResultMedia(
     }
     const parsed = parseToolResultPayload(text);
     if (parsed?._xdt_render_image === false) return;
+    if (allowGeneratedImage && toolName) {
+      for (const entry of generatedImageStepImages(toolName, text)) {
+        generated.push({ kind: entry.kind, url: entry.url });
+      }
+    }
     if (parsed) {
       if (Array.isArray(parsed._xdt_model_files)) {
         for (const rawFile of parsed._xdt_model_files) {
@@ -200,41 +211,55 @@ export function extractToolResultMedia(
     }
   };
 
-  const inspect = (candidate: unknown, depth: number) => {
+  const inspect = (candidate: unknown, depth: number, allowGeneratedImage: boolean) => {
     if (depth > 3 || candidate == null) return;
     if (typeof candidate === 'string') {
-      inspectText(candidate);
+      inspectText(candidate, allowGeneratedImage);
       return;
     }
     if (Array.isArray(candidate)) {
       for (const item of candidate) {
-        inspect(item, depth + 1);
+        inspect(item, depth + 1, allowGeneratedImage);
       }
       return;
     }
     const obj = asRecord(candidate);
     if (!obj) return;
     if (obj._xdt_render_image === false) return;
+    const isProcessMediaEnvelope = Array.isArray(obj.cindy_process_media);
     const isGhostEnvelope = obj.ok === true && asRecord(obj.result) !== null;
-    const hasStructuredKey = isGhostEnvelope || STRUCTURED_TOOL_MEDIA_KEYS.some((key) => key in obj);
+    const hasStructuredKey =
+      isGhostEnvelope ||
+      (allowGeneratedImage && Boolean(toolName) && isProcessMediaEnvelope) ||
+      STRUCTURED_TOOL_MEDIA_KEYS.some((key) => key in obj);
     if (hasStructuredKey || allowLegacyTextFiles) {
       const serialized = trySerializeRecord(obj);
       if (serialized !== null) {
-        inspectText(serialized);
+        inspectText(serialized, allowGeneratedImage);
       }
       if (isGhostEnvelope) {
         return;
       }
     }
+    const canRecurseGenerated = allowGeneratedImage && !isProcessMediaEnvelope;
     for (const nestedKey of ['content', 'output', 'result', 'text']) {
       const nested = obj[nestedKey];
       if (nested !== undefined && nested !== candidate) {
-        inspect(nested, depth + 1);
+        const nextAllowGenerated =
+          canRecurseGenerated &&
+          ((nestedKey === 'content' && isToolResultWrapper(obj)) ||
+            (nestedKey === 'text' && obj.type === 'text'));
+        inspect(nested, depth + 1, nextAllowGenerated);
       }
     }
   };
 
-  inspect(raw, 0);
+  inspect(raw, 0, true);
+  if (!hasPayloadMedia) {
+    for (const item of generated) {
+      push(item);
+    }
+  }
   return out;
 }
 
