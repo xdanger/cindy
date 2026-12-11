@@ -2273,7 +2273,7 @@ SECTION 2: npm packages (948 packages)
 - @mermaid-js/parser@1.2.0 — MIT — https://github.com/mermaid-js/mermaid
 - @mixmark-io/domino@2.2.0 — BSD-2-Clause — https://github.com/mixmark-io/domino
 - @modelcontextprotocol/ext-apps@1.7.5 — MIT — https://github.com/modelcontextprotocol/ext-apps
-- @modelcontextprotocol/sdk@1.29.0 — MIT — https://github.com/modelcontextprotocol/typescript-sdk
+- @modelcontextprotocol/sdk@1.32.2 — MIT — https://github.com/modelcontextprotocol/typescript-sdk
 - @monogrid/gainmap-js@3.4.0 — MIT — https://github.com/MONOGRID/gainmap-js
 - @mozilla/readability@0.6.0 — Apache-2.0 — https://github.com/mozilla/readability
 - @napi-rs/canvas@0.1.100 — MIT — https://github.com/Brooooooklyn/canvas
@@ -3074,8 +3074,8 @@ SECTION 2: npm packages (948 packages)
 - use-sidecar@1.1.3 — MIT — https://github.com/theKashey/use-sidecar
 - use-sync-external-store@1.6.0 — MIT — https://github.com/facebook/react
 - util-deprecate@1.0.2 — MIT — https://github.com/TooTallNate/util-deprecate
+- uuid@11.1.1 — MIT — https://github.com/uuidjs/uuid
 - uuid@14.0.1 — MIT — https://github.com/uuidjs/uuid
-- uuid@8.3.2 — MIT — https://github.com/uuidjs/uuid
 - vary@1.1.2 — MIT — https://github.com/jshttp/vary
 - vfile@6.0.3 — MIT — https://github.com/vfile/vfile
 - vfile-location@5.0.3 — MIT — https://github.com/vfile/vfile-location
@@ -6839,7 +6839,7 @@ CC-BY-4.0. See https://creativecommons.org/licenses/by/4.0/legalcode for
 the full license text.
 
 ------------------------------------------------------------------------------
-[45] Applies to: npm:@modelcontextprotocol/sdk@1.29.0
+[45] Applies to: npm:@modelcontextprotocol/sdk@1.32.2
 ------------------------------------------------------------------------------
 MIT License
 
@@ -19645,7 +19645,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[420] Applies to: npm:uuid@14.0.1, npm:uuid@8.3.2
+[420] Applies to: npm:uuid@11.1.1, npm:uuid@14.0.1
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
