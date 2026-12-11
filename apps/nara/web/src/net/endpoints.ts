@@ -348,19 +348,32 @@ function parseRunnerDirectoryListing(res: Record<string, unknown> | null): Runne
   };
 }
 
-function parseWorktreeRemovalPreview(
-  preview: {
-    hasWorktree?: boolean;
-    dirty?: boolean;
-    unmerged?: boolean;
-    canDiscardChanges?: boolean;
-  } | null,
-): WorktreeRemovalPreflight {
-  if (!preview || !preview.hasWorktree || !preview.dirty) return 'clean';
-  if (preview.unmerged === true) {
-    return preview.canDiscardChanges === true ? 'unmerged-discardable' : 'unmerged';
+export function parseWorktreeRemovalPreview(preview: unknown): WorktreeRemovalPreflight {
+  if (!preview || typeof preview !== 'object' || Array.isArray(preview)) return 'unknown';
+  const raw = preview as {
+    hasWorktree?: unknown;
+    dirty?: unknown;
+    state?: unknown;
+    unmerged?: unknown;
+    canDiscardChanges?: unknown;
+  };
+  if (raw.hasWorktree === false) return 'clean';
+  if (raw.hasWorktree !== true || typeof raw.dirty !== 'boolean') return 'unknown';
+  if (raw.state === 'clean') return raw.dirty === false ? 'clean' : 'unknown';
+  if (raw.state === 'timed-out') return 'timed-out';
+  if (raw.state === 'check-failed') return 'unknown';
+  if (raw.state === 'git-operation') {
+    return raw.canDiscardChanges === true ? 'git-operation-discardable' : 'git-operation';
   }
-  return preview.canDiscardChanges === true ? 'dirty-discardable' : 'dirty';
+  if (raw.state === 'dirty') {
+    return raw.canDiscardChanges === true ? 'dirty-discardable' : 'dirty';
+  }
+  if (raw.state !== undefined) return 'unknown';
+  if (raw.dirty === false) return 'clean';
+  if (raw.unmerged === true) {
+    return raw.canDiscardChanges === true ? 'unmerged-discardable' : 'unmerged';
+  }
+  return raw.canDiscardChanges === true ? 'dirty-discardable' : 'dirty';
 }
 
 export function normalizeThreadModelSwitchIntent(raw: unknown): ThreadModelSwitchIntent | null {
@@ -541,11 +554,7 @@ export const HOST_ENDPOINTS = {
       title: typeof res?.title === 'string' && res.title.trim() ? res.title.trim() : null,
     }),
   }),
-  getWorktreeRemovalPreview: threadEndpoint<
-    [threadId: string],
-    WorktreeRemovalPreflight,
-    Parameters<typeof parseWorktreeRemovalPreview>[0]
-  >({
+  getWorktreeRemovalPreview: threadEndpoint<[threadId: string], WorktreeRemovalPreflight, unknown>({
     channel: 'worktree:removal-preview',
     invalidKey: () => 'unknown',
     parse: (raw) => parseWorktreeRemovalPreview(raw ?? null),
