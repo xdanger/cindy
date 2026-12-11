@@ -337,7 +337,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions): UseSlashComm
   const filteredCommands = useMemo(
     () =>
       trigger.kind === 'slash'
-        ? filterSlashCommands(commands, trigger.query)
+        ? filterSlashCommands(commands, trigger.query, 'all')
         : EMPTY_SLASH_COMMANDS,
     [commands, trigger],
   );
