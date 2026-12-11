@@ -21,6 +21,10 @@ export function createThreadAggregatorContext(
     cache: new Map(),
     buddyCache: new Map(),
     liveInteractions: new Map(),
+    lastKnownInteractionIds: new Map(),
+    recentDismissedInteractions: new Set(),
+    pendingCountKind: new Map(),
+    failedWorktreeThreads: new Set(),
     runnerBackoff: new Map(),
     runnerMetaBackoff: new Map(),
     runnerMetaFreshUntil: new Map(),
@@ -34,6 +38,7 @@ export function createThreadAggregatorContext(
     liveSyncedBuddyRunners: new Set(),
     liveTouchedThreads: new Set(),
     liveSessionPatches: new Map(),
+    inFlightThreadActivity: new Map(),
     inFlightRunnerSyncCounts: new Map(),
     runnerAppliedSeqByLimit: new Map(),
     inFlightRunnerLimits: new Map(),
@@ -48,6 +53,7 @@ export function createThreadAggregatorContext(
     directorySnapshotSeq: 0,
     lastDirectorySnapshot: null,
     patchPushSeq: 0,
+    activityPushSeq: 0,
     generation: 0,
     scopeGeneration: 0,
   };
@@ -65,8 +71,81 @@ export function notifyGenerationChanged(ctx: ThreadAggregatorContext): void {
   }
 }
 
+function executorIdOfThreadKey(key: string): string | null {
+  const sep = key.indexOf('::');
+  return sep > 0 ? key.slice(0, sep) : null;
+}
+
+export function clearInFlightThreadActivityForRunner(
+  ctx: ThreadAggregatorContext,
+  deviceId: string,
+): void {
+  for (const [key, entry] of ctx.inFlightThreadActivity.entries()) {
+    if (entry.deviceId === deviceId) {
+      ctx.inFlightThreadActivity.delete(key);
+    }
+  }
+}
+
+export function clearThreadCachedInteractionMeta(ctx: ThreadAggregatorContext, key: string): void {
+  ctx.pendingCountKind.delete(key);
+  ctx.failedWorktreeThreads.delete(key);
+  ctx.lastKnownInteractionIds.delete(key);
+  const dismissPrefix = `${key}\0`;
+  for (const entry of ctx.recentDismissedInteractions) {
+    if (entry.startsWith(dismissPrefix)) {
+      ctx.recentDismissedInteractions.delete(entry);
+    }
+  }
+}
+
+export function clearThreadInteractionTracking(ctx: ThreadAggregatorContext, key: string): void {
+  ctx.liveInteractions.delete(key);
+  clearThreadCachedInteractionMeta(ctx, key);
+}
+
+export function clearRunnerCachedInteractionMeta(
+  ctx: ThreadAggregatorContext,
+  deviceId: string,
+): void {
+  const keyPrefix = `${deviceId}::`;
+  for (const key of ctx.pendingCountKind.keys()) {
+    if (key.startsWith(keyPrefix)) {
+      ctx.pendingCountKind.delete(key);
+    }
+  }
+  for (const key of ctx.failedWorktreeThreads) {
+    if (key.startsWith(keyPrefix)) {
+      ctx.failedWorktreeThreads.delete(key);
+    }
+  }
+  for (const key of ctx.lastKnownInteractionIds.keys()) {
+    if (key.startsWith(keyPrefix)) {
+      ctx.lastKnownInteractionIds.delete(key);
+    }
+  }
+  for (const entry of ctx.recentDismissedInteractions) {
+    if (entry.startsWith(keyPrefix)) {
+      ctx.recentDismissedInteractions.delete(entry);
+    }
+  }
+}
+
+export function clearLiveInteractionsForRunner(
+  ctx: ThreadAggregatorContext,
+  deviceId: string,
+): void {
+  const keyPrefix = `${deviceId}::`;
+  for (const key of ctx.liveInteractions.keys()) {
+    if (key.startsWith(keyPrefix)) {
+      ctx.liveInteractions.delete(key);
+    }
+  }
+}
+
 export function cancelInFlightSyncs(ctx: ThreadAggregatorContext): void {
   ctx.generation += 1;
+  ctx.inFlightThreadActivity.clear();
   ctx.inFlightRunnerSyncCounts.clear();
   ctx.inFlightRunnerLimits.clear();
   notifyGenerationChanged(ctx);
@@ -78,6 +157,10 @@ export function clearThreadAggregatorContext(ctx: ThreadAggregatorContext): void
   ctx.cache.clear();
   ctx.buddyCache.clear();
   ctx.liveInteractions.clear();
+  ctx.lastKnownInteractionIds.clear();
+  ctx.recentDismissedInteractions.clear();
+  ctx.pendingCountKind.clear();
+  ctx.failedWorktreeThreads.clear();
   ctx.runnerBackoff.clear();
   ctx.runnerMetaBackoff.clear();
   ctx.runnerMetaFreshUntil.clear();
@@ -91,6 +174,7 @@ export function clearThreadAggregatorContext(ctx: ThreadAggregatorContext): void
   ctx.liveSyncedBuddyRunners.clear();
   ctx.liveTouchedThreads.clear();
   ctx.liveSessionPatches.clear();
+  ctx.inFlightThreadActivity.clear();
   ctx.inFlightRunnerSyncCounts.clear();
   ctx.nextRunnerSyncSeq = 0;
   ctx.runnerCooldownOverrideEpoch = 0;
@@ -104,6 +188,7 @@ export function clearThreadAggregatorContext(ctx: ThreadAggregatorContext): void
   ctx.directorySnapshotSeq = 0;
   ctx.lastDirectorySnapshot = null;
   ctx.patchPushSeq = 0;
+  ctx.activityPushSeq = 0;
   notifyGenerationChanged(ctx);
 }
 
@@ -190,6 +275,17 @@ export function clearOfflineRunnerState(
     const id = sep > 0 ? key.slice(0, sep) : key;
     if (isOfflineOrRemoved(id)) {
       ctx.pendingForceRefreshKeys.delete(key);
+    }
+  }
+  for (const key of [...ctx.liveInteractions.keys()]) {
+    const id = executorIdOfThreadKey(key);
+    if (id && isOfflineOrRemoved(id)) {
+      ctx.liveInteractions.delete(key);
+    }
+  }
+  for (const [key, entry] of [...ctx.inFlightThreadActivity.entries()]) {
+    if (isOfflineOrRemoved(entry.deviceId)) {
+      ctx.inFlightThreadActivity.delete(key);
     }
   }
 }

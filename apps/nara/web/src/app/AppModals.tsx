@@ -116,6 +116,7 @@ export function AppModals(props: AppModalsProps) {
     findThreadById,
     runningMovePrompt,
     taskMoveNotices,
+    verifyingInternalLink,
     toastNotice,
     showToast,
   } = actions;
@@ -490,16 +491,19 @@ export function AppModals(props: AppModalsProps) {
         </div>
       )}
 
-      {toastNotice && (
-        <div
-          key={toastNotice.id}
-          className={`nara-toast ${toastNotice.kind === 'error' ? 'error' : ''}`}
-          role="status"
-          aria-live="polite"
-        >
+      {toastNotice?.kind === 'error' ? (
+        <div key={toastNotice.id} className="nara-toast error" role="status" aria-live="polite">
           {toastNotice.message}
         </div>
-      )}
+      ) : verifyingInternalLink ? (
+        <div className="nara-toast pending" role="status" aria-live="polite">
+          {t('route.loadingTarget')}
+        </div>
+      ) : toastNotice ? (
+        <div key={toastNotice.id} className="nara-toast" role="status" aria-live="polite">
+          {toastNotice.message}
+        </div>
+      ) : null}
     </>
   );
 }
