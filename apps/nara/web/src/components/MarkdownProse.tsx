@@ -1043,7 +1043,7 @@ function isInertMarkdownImageUrl(
   return false;
 }
 
-function linkifyBareUrls(text: string, keyPrefix: string): ReactNode {
+export function linkifyBareUrls(text: string, keyPrefix: string): ReactNode {
   if (!text.includes('http://') && !text.includes('https://')) {
     return text;
   }

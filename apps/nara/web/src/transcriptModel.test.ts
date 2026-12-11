@@ -2393,6 +2393,30 @@ describe('transcriptModel (Amp-style tool activity grouping)', () => {
       expect(nextTurnStep?.toolUseId).toBe('reused-id');
       expect(nextTurnStep?.outputText).toBeUndefined();
 
+      const crossAutoResume = buildTranscriptItems([
+        { id: 'tr-pre', role: 'tool_result', toolUseId: 'reused-id', content: 'pre-resume output' },
+        {
+          id: 'ar-1',
+          role: 'user',
+          content: '[UI_ACTION_TRIGGER] continue',
+          agentMeta: {
+            autoResume: true,
+            autoResumeInfo: { reason: 'network-recovery', attempt: 1, maxAttempts: 3 },
+          },
+        },
+        { id: 'tu-post', role: 'tool_use', toolUseId: 'reused-id', content: { toolName: 'generate_image', input: {} } },
+      ]);
+      expect(crossAutoResume[0]).toMatchObject({
+        kind: 'activity',
+        steps: [expect.objectContaining({ outputText: 'pre-resume output' })],
+      });
+      expect(crossAutoResume[1]?.kind).toBe('auto_resume');
+      const postResumeActivity = crossAutoResume[2];
+      expect(postResumeActivity?.kind).toBe('activity');
+      const postResumeStep = postResumeActivity?.kind === 'activity' ? postResumeActivity.steps[0] : undefined;
+      expect(postResumeStep?.toolUseId).toBe('reused-id');
+      expect(postResumeStep?.outputText).toBeUndefined();
+
       const sameTurnReuse = buildTranscriptItems(
         [
           { id: 'u1', role: 'user', content: 'First turn' },

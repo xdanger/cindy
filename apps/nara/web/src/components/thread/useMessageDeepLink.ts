@@ -212,7 +212,7 @@ export function useMessageDeepLink({
           }, 1800);
           hashHighlightTimerRef.current = { timer, node };
         };
-        const revealToggle = node.matches('[data-message-origin="scheduler"]')
+        const revealToggle = node.matches('[data-message-origin="scheduler"], [data-message-origin="auto-resume"]')
           ? node.querySelector<HTMLButtonElement>('.nara-msg-automation-toggle[aria-expanded="false"]')
           : null;
         if (revealToggle) {

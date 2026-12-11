@@ -1,7 +1,13 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpRight, ChevronRight, CircleSlash, Clock } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronRight, CircleSlash, Clock, RefreshCw, X } from 'lucide-react';
 import { sameMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import type { SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
+import {
+  collectAutoResumeErrorDetails,
+  formatAutoResumeLabel,
+  sameAutoResumeInfo,
+  type AutoResumeCardInfo,
+} from '../../autoResume';
 import { localizeCodedError } from '../../codedError';
 import { resolveFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
 import type { HistoryWorkReference } from '../../historyView';
@@ -21,10 +27,11 @@ import { AssistantBody, assistantPlainText } from '../AssistantBody';
 import { UserMessageAttachments, type LightboxImageTarget } from '../ComposerAttachments';
 import { ToolMediaStrip } from '../DesktopMediaViews';
 import { TranscriptAskUserCard, TranscriptPlanReviewCard } from '../InteractionCard';
-import { UserMessageMarkdown } from '../MarkdownProse';
+import { UserMessageMarkdown, linkifyBareUrls } from '../MarkdownProse';
 import { McpAppCard } from '../McpAppCard';
 import { MessageActionBar } from '../MessageActionBar';
 import { FallbackRouteNotice, RouteDividerRow } from '../RouteDivider';
+import { Spinner } from '../Spinner';
 import { StartedTaskLinks } from '../StartedTaskLinks';
 import type { WorkReveal } from '../TurnFold';
 import { TaskMoveDividerRow } from './TaskMoveDividerRow';
@@ -167,6 +174,14 @@ function areTranscriptItemRowPropsEqual(
       a.usage?.cacheReadTokens === b.usage?.cacheReadTokens &&
       a.usage?.cacheCreateTokens === b.usage?.cacheCreateTokens &&
       a.usage?.rawDetails === b.usage?.rawDetails
+    );
+  }
+  if (a.kind === 'auto_resume' && b.kind === 'auto_resume') {
+    return (
+      a.clientId === b.clientId &&
+      a.createdAtMs === b.createdAtMs &&
+      a.pending === b.pending &&
+      sameAutoResumeInfo(a.info, b.info)
     );
   }
   if (a.kind === 'error' && b.kind === 'error') return a.text === b.text && a.reason === b.reason;
@@ -415,6 +430,134 @@ function ScheduledAutomationRow({
   );
 }
 
+function AutoResumeRow({
+  itemKey,
+  clientId,
+  pending,
+  info,
+}: {
+  itemKey: string;
+  clientId?: string;
+  pending: boolean;
+  info: AutoResumeCardInfo;
+}) {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const bodyId = useId();
+  const railRef = useRef<HTMLDivElement>(null);
+  const details = useMemo(() => collectAutoResumeErrorDetails(info), [info]);
+  const { label, accessibleLabel, showAttemptDetail, showSessionTotal } = formatAutoResumeLabel(info, pending, t);
+  const hasMeta = showAttemptDetail || showSessionTotal;
+  const canExpand = details.length > 0 || hasMeta;
+  const icon = pending ? (
+    <Spinner size={12} strokeWidth={1.9} className="nara-msg-automation-icon" />
+  ) : info.outcome === 'succeeded' ? (
+    <Check size={12} strokeWidth={1.9} className="nara-msg-automation-icon" aria-hidden="true" />
+  ) : info.outcome === 'failed' ? (
+    <X size={12} strokeWidth={1.9} className="nara-msg-automation-icon" aria-hidden="true" />
+  ) : (
+    <RefreshCw size={12} strokeWidth={1.85} className="nara-msg-automation-icon" aria-hidden="true" />
+  );
+
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    if (expanded) {
+      rail.removeAttribute('hidden');
+    } else {
+      rail.setAttribute('hidden', 'until-found');
+    }
+  }, [expanded, canExpand]);
+
+  useEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const onBeforeMatch = () => setExpanded(true);
+    rail.addEventListener('beforematch', onBeforeMatch);
+    return () => rail.removeEventListener('beforematch', onBeforeMatch);
+  }, [canExpand]);
+
+  return (
+    <div
+      className="nara-msg-automation nara-msg-auto-resume"
+      data-transcript-key={itemKey}
+      data-message-client-id={clientId}
+      data-message-origin="auto-resume"
+    >
+      <div className="nara-msg-automation-head">
+        {canExpand ? (
+          <button
+            type="button"
+            className="nara-msg-automation-toggle"
+            aria-expanded={expanded}
+            aria-controls={bodyId}
+            aria-label={accessibleLabel !== label ? accessibleLabel : undefined}
+            title={accessibleLabel}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {icon}
+            <span
+              className="nara-msg-automation-label nara-msg-auto-resume-label"
+              aria-live={pending ? 'polite' : undefined}
+              aria-atomic={pending ? 'true' : undefined}
+            >
+              {label}
+            </span>
+            <ChevronRight
+              size={12}
+              strokeWidth={1.9}
+              className={`nara-msg-automation-chevron ${expanded ? 'is-open' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+        ) : (
+          <span
+            className="nara-msg-automation-toggle is-static"
+            role={pending || accessibleLabel !== label ? 'status' : undefined}
+            aria-live={pending ? 'polite' : undefined}
+            aria-atomic={pending ? 'true' : undefined}
+            aria-label={accessibleLabel !== label ? accessibleLabel : undefined}
+            title={accessibleLabel}
+          >
+            {icon}
+            <span className="nara-msg-automation-label nara-msg-auto-resume-label">{label}</span>
+          </span>
+        )}
+      </div>
+      {canExpand && (
+        <div ref={railRef} id={bodyId} className="nara-msg-automation-rail" hidden={!expanded}>
+          <div className="nara-msg-auto-resume-details">
+            {details.map((entry, idx) => (
+              <pre key={idx} className="nara-msg-auto-resume-error">
+                {linkifyBareUrls(entry, `${bodyId}-${idx}`)}
+              </pre>
+            ))}
+            {hasMeta && (
+              <div className="nara-msg-auto-resume-meta">
+                {showAttemptDetail && (
+                  <span>
+                    {t('thread.autoResume.detailAttempt', {
+                      attempt: info.attempt!,
+                      total: info.maxAttempts!,
+                    })}
+                  </span>
+                )}
+                {showSessionTotal && (
+                  <span>
+                    {t('thread.autoResume.detailSessionTotal', {
+                      count: info.sessionTotal!,
+                    })}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const TranscriptItemRow = memo(function TranscriptItemRow({
   item,
   executorId,
@@ -639,6 +782,16 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
           />
         )}
       </div>
+    );
+  }
+  if (item.kind === 'auto_resume') {
+    return (
+      <AutoResumeRow
+        itemKey={item.key}
+        clientId={item.clientId}
+        pending={item.pending === true}
+        info={item.info}
+      />
     );
   }
   if (item.kind === 'error') {

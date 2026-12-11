@@ -1,5 +1,6 @@
 import type { SessionDeleteTarget, TaskTag } from '@cindy/maker-shared';
 import type { AgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
+import type { AutoResumeCardInfo } from './autoResume';
 import type {
   PrCheckDiagnosis,
   ScheduleFailureKind,
@@ -564,6 +565,7 @@ export interface ThreadInputProjection {
   tailRecovery?: AgentInputTailRecovery | null;
   queueSnapshot?: { host: string; sequence: number } | null;
   autoResumeRecovery?: ModelRetryProgress;
+  autoResumePending?: AutoResumeCardInfo;
   usageLimitWait?: UsageLimitWait;
   networkRecoveryWait?: NetworkRecoveryWait;
   recoveryClientId?: string;
