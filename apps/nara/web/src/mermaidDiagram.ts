@@ -38,7 +38,7 @@ function isDark(): boolean {
 }
 
 /** Follows the light / dark switch, whether the viewer flips it in Nara or in the system. */
-function useDarkTheme(): boolean {
+export function useDarkTheme(): boolean {
   const [dark, setDark] = useState(isDark);
   useEffect(() => {
     const update = () => setDark(isDark());
