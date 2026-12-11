@@ -400,6 +400,44 @@ describe('BrowserNaraRuntime & review regressions', () => {
     expect(cleared).toEqual([['dev-1::s-1'], ['dev-2::s-2']]);
   });
 
+  it('suppresses stale hostTurn maker:event pushes before emitting to listeners', () => {
+    const runtime = new BrowserNaraRuntime();
+    const emitCtrlEvent = (runtime.controller.state as unknown as { emit: (ev: unknown) => void }).emit.bind(
+      runtime.controller,
+    );
+    const seenTypes: string[] = [];
+    runtime.onEvent((ev) => {
+      if (ev.type === 'remote-push' || ev.type === 'thread-live-state') {
+        seenTypes.push(ev.type);
+      }
+    });
+
+    emitCtrlEvent({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: 'maker:event',
+        payload: { sessionId: 's-1', event: { type: 'status', data: { isRunning: true, outputTokens: 12 }, hostTurn: { runtime: 'rt-1', seq: 2 } } },
+      },
+    });
+    expect(seenTypes).toEqual(['thread-live-state', 'remote-push']);
+
+    seenTypes.length = 0;
+    emitCtrlEvent({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: 'maker:event',
+        payload: { sessionId: 's-1', event: { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } } },
+      },
+    });
+    expect(seenTypes).toEqual([]);
+    expect(runtime.peekThreadLiveState('dev-1::s-1')).toMatchObject({
+      inTurn: true,
+      generation: { outputTokens: 12 },
+    });
+  });
+
   it('drops a live token reading once nothing watches the thread any more', async () => {
     const runtime = new BrowserNaraRuntime();
     vi.spyOn(runtime.controller, 'unsubscribe').mockResolvedValue(undefined);
