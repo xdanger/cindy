@@ -144,6 +144,8 @@ const fr: MessageCatalog = {
   'remoteDesktop.key.space': 'Espace',
   'remoteDesktop.key.backtick': 'Accent grave',
   'remoteDesktop.pasteDenied': 'Autorisez l’accès au presse-papiers pour coller',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    'Déverrouillez l’ordinateur Windows et réessayez, ou autorisez « Contrôle de l’écran de verrouillage » dans Cindy',
   'remoteDesktop.error.inputUnsupported': 'Cet ordinateur ne peut pas être contrôlé',
   'remoteDesktop.error.idleDisconnected': 'Déconnecté après inactivité',
   'remoteDesktop.error.connectionTimeout': 'Connexion impossible',

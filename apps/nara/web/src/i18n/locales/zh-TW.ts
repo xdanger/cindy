@@ -144,6 +144,8 @@ const zhTW: MessageCatalog = {
   'remoteDesktop.key.space': '空白鍵',
   'remoteDesktop.key.backtick': '反引號',
   'remoteDesktop.pasteDenied': '請允許讀取剪貼簿後再貼上',
+  'remoteDesktop.error.lockScreenServiceRequired':
+    '請解鎖 Windows 電腦後重試，或在 Cindy 中授權「鎖定畫面控制」',
   'remoteDesktop.error.inputUnsupported': '這台電腦無法被控制',
   'remoteDesktop.error.idleDisconnected': '長時間未操作，已中斷',
   'remoteDesktop.error.connectionTimeout': '連線失敗',
