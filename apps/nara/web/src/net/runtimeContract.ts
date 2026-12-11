@@ -63,7 +63,7 @@ import type {
 } from './localCache';
 import type { ProviderUsageDeviceRead } from './providerUsageRead';
 import type { TabLeadershipState } from './tabLeader';
-import type { ThreadLiveSnapshot } from './threadLiveState';
+import type { ThreadHostTurnState, ThreadLiveSnapshot } from './threadLiveState';
 
 export interface BrowserControllerEvent {
   type:
@@ -163,6 +163,7 @@ export function isAccountScopeTarget(value: unknown): value is AccountScopeTarge
 export interface FullSyncStatePayload {
   state: AppStateResponse;
   liveSnapshots: ThreadLiveSnapshot[];
+  hostTurns?: Array<[string, ThreadHostTurnState]>;
   deviceConfigs: Array<[string, DeviceConfigSnapshot]>;
   pendingCreations: Record<string, PendingThreadCreation>;
   cachedRunners: RunnerDevice[];

@@ -16,6 +16,7 @@ import {
   sideChatHistoryBoundary,
 } from '../sideChatHistory';
 import type { HistoryWorkReference } from '../historyView';
+import type { MessageKey } from '../i18n';
 import {
   extractSessionClearedAt,
   findOldestMessageCursor,
@@ -23,12 +24,21 @@ import {
   mergeOlderMessages,
   unwrapMessages,
 } from '../messageOrder';
-import { LAST_BUDDY_STORAGE_KEY, pickPrimaryThreadForBuddy } from '../net/buddies';
+import {
+  LAST_BUDDY_STORAGE_KEY,
+  pickPrimaryThreadForBuddy,
+  reconcileBuddyAttentionAfterTerminalThreadPatch,
+} from '../net/buddies';
+import {
+  AUTHORITATIVE_DEEP_LINK_MISSING_KEY,
+  isAuthoritativelyUnavailableResponse,
+} from '../net/channelErrors';
 import {
   isPendingCreationConfirmedByMessage,
   mergeMessagesWithPendingCreation,
   type PendingThreadCreation,
 } from '../pendingThreadCreation';
+import { closeThreadNotifications } from '../pwa';
 import type { ReadReceiptGate } from '../readReceipt';
 import { TRANSCRIPT_TRIM_KEEP_MESSAGES, TRANSCRIPT_TRIM_MIN_MESSAGES } from '../responsive';
 import type { NaraRoute } from '../router';
@@ -69,6 +79,8 @@ export interface UseActiveThreadSessionParams {
     opts?: { preserveHash?: boolean; hash?: string; exactLine?: boolean },
   ) => void;
   getViewedThreadId: () => string | null;
+  setThreadActiveAttention: (threadKey: string, needsAttention: boolean) => void;
+  tRef: MutableRefObject<(key: MessageKey, params?: Record<string, string | number>) => string>;
   readReceiptGateRef: MutableRefObject<ReadReceiptGate>;
   pendingCreationsRef: MutableRefObject<Record<string, PendingThreadCreation>>;
   updatePendingCreations: (
@@ -89,6 +101,8 @@ export function useActiveThreadSession({
   threadTabsRef,
   navigate,
   getViewedThreadId,
+  setThreadActiveAttention,
+  tRef,
   readReceiptGateRef,
   pendingCreationsRef,
   updatePendingCreations,
@@ -403,6 +417,71 @@ export function useActiveThreadSession({
           );
           return;
         }
+        if (isAuthoritativelyUnavailableResponse(data) && !pendingCreationsRef.current[threadId]) {
+          if (subscribedThreadIdRef.current === threadId) {
+            subscribedThreadIdRef.current = null;
+            void api.unsubscribeThread(threadId).catch(() => undefined);
+          }
+          if (pendingSubscribeThreadIdRef.current === threadId) {
+            pendingSubscribeThreadIdRef.current = null;
+          }
+          const remaining = shared.threadsRef.current.filter((item) => item.id !== threadId);
+          if (remaining.length !== shared.threadsRef.current.length) {
+            shared.threadsRef.current = remaining;
+            shared.setThreads(remaining);
+          }
+          if (shared.deepLinkThreadRef.current?.id === threadId) {
+            shared.deepLinkThreadRef.current = null;
+          }
+          shared.setDeepLinkThread((prev) => (prev?.id === threadId ? null : prev));
+          const activeThreadsById = new Map<string, UnifiedThread>(
+            (api.getCachedThreads('active')?.threads ?? [])
+              .filter((item) => item.id !== threadId)
+              .map((item) => [item.id, item]),
+          );
+          if (shared.statusModeRef.current === 'active') {
+            for (const item of shared.threadsRef.current) {
+              activeThreadsById.set(item.id, item);
+            }
+          }
+          setThreadActiveAttention(threadId, false);
+          void closeThreadNotifications(threadId);
+          const reconciled = reconcileBuddyAttentionAfterTerminalThreadPatch(
+            shared.buddiesRef.current,
+            [...activeThreadsById.values()],
+            threadId,
+          );
+          if (reconciled.changed) {
+            for (const upd of reconciled.badgeUpdates) {
+              setThreadActiveAttention(upd.key, upd.needsAttention);
+            }
+            shared.buddiesRef.current = reconciled.buddies;
+            shared.setBuddies(reconciled.buddies);
+          }
+          const savedRoute = api.getLastScopePrefs()?.lastViewedRoute;
+          if (
+            (savedRoute?.kind === 'threads' || savedRoute?.kind === 'buddy') &&
+            savedRoute.threadId === threadId
+          ) {
+            void api.saveScopePrefs({ lastViewedRoute: null });
+          }
+          shared.deepLinkFailedKeyRef.current.set(threadId, AUTHORITATIVE_DEEP_LINK_MISSING_KEY);
+          shared.setDeepLinkUnavailableId(threadId);
+          clearActiveThreadView();
+          shared.setSyncDiag((prev) =>
+            pushSyncRun(prev, {
+              id: runId,
+              target: 'messages',
+              reason: diagReason,
+              startedAt,
+              finishedAt,
+              durationMs: finishedAt - startedAt,
+              outcome: 'error',
+              error: tRef.current('route.threadUnavailableTitle'),
+            }),
+          );
+          return;
+        }
         const rawList = unwrapMessages(data.messages);
         let pendingNow: PendingThreadCreation | undefined = pendingCreationsRef.current[threadId];
         if (pendingNow && rawList.some((m) => isPendingCreationConfirmedByMessage(pendingNow!, m))) {
@@ -574,12 +653,15 @@ export function useActiveThreadSession({
       applySessionModelFieldsToThread,
       cancelInFlightOlderLoad,
       clearAwaitingTurnStart,
+      clearActiveThreadView,
       getViewedThreadId,
       modelFieldRevisions,
       pendingCreationsRef,
       readReceiptGateRef,
+      setThreadActiveAttention,
       shared,
       store,
+      tRef,
       updatePendingCreations,
     ],
   );

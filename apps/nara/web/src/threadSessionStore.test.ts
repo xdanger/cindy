@@ -24,6 +24,7 @@ import {
   HISTORY_WORK_ROLE,
 } from './historyView';
 import { ReadReceiptGate } from './readReceipt';
+import { decodeRemotePush, markHostTurnPushAccepted } from './net/remoteEvents';
 import { EMPTY_STREAMING } from './streamingReconcile';
 import {
   SessionModelFieldRevisions,
@@ -723,5 +724,83 @@ describe('ThreadSessionStore', () => {
       rafSpy.mockRestore();
       cancelSpy.mockRestore();
     }
+  });
+
+  it('ignores stale maker:event turn transitions without clearing plan rewrites or settling', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const onTurnSettled = vi.fn();
+    const cb = makeCallbacks({ markIdleOnTurnStop: true, onTurnSettled });
+    const send = (event: Record<string, unknown>) =>
+      store.applyRemotePush({ deviceId: 'dev-1', channel: 'maker:event', payload: { sessionId: 's-1', event } }, cb);
+
+    expect(send({ type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } })).toBe(true);
+    expect(send({ type: 'tool_use', data: { name: 'update_plan', toolUseId: 'plan-1', input: { plan: [] } } })).toBe(true);
+    store.applyInputProjection('dev-1::s-1', {
+      pendingQueue: [],
+      queuePaused: false,
+      turnInProgress: true,
+      error: null,
+      errorRetryText: null,
+      queueSnapshot: { host: 'h1', sequence: 1 },
+    });
+    const liveRev = store.liveRevision;
+    const freshRev = store.freshRevision;
+
+    expect(send({ type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(false);
+    expect(send({ type: 'status', data: { isRunning: false }, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(false);
+    expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(false);
+    expect(send({ type: 'error', data: { message: 'old', isTerminal: true }, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(false);
+    expect(store.liveRevision).toBe(liveRev);
+    expect(store.freshRevision).toBe(freshRev);
+    expect(store.livePlanRewrites).toHaveLength(1);
+    expect(store.getSnapshot().inputProjection?.turnInProgress).toBe(true);
+    expect(cb.onClearAwaitingTurnStart).not.toHaveBeenCalled();
+    expect(onTurnSettled).not.toHaveBeenCalled();
+    expect(cb.onReloadMessages).not.toHaveBeenCalled();
+
+    expect(send({ type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-2', seq: 1 } })).toBe(true);
+    expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 2 } })).toBe(false);
+    expect(onTurnSettled).not.toHaveBeenCalled();
+
+    expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-2', seq: 1 } })).toBe(true);
+    expect(store.livePlanRewrites).toHaveLength(0);
+    expect(store.getSnapshot().inputProjection?.turnInProgress).toBe(false);
+    expect(cb.onClearAwaitingTurnStart).toHaveBeenCalledTimes(1);
+    expect(onTurnSettled).toHaveBeenCalledWith('dev-1::s-1', 'maker:done');
+  });
+
+  it('forgets host turn state on thread change or deletion and honors runtime-accepted pushes', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const onTurnSettled = vi.fn();
+    const cb = makeCallbacks({ onTurnSettled });
+    const send = (event: Record<string, unknown>) =>
+      store.applyRemotePush({ deviceId: 'dev-1', channel: 'maker:event', payload: { sessionId: 's-1', event } }, cb);
+
+    send({ type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 3 } });
+    store.setTargetThreadIdSilently('dev-1::s-1');
+    expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(false);
+
+    const acceptedPush = decodeRemotePush('dev-1', 'maker:event', {
+      sessionId: 's-1',
+      event: { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } },
+    });
+    markHostTurnPushAccepted(acceptedPush);
+    expect(store.applyRemotePush(acceptedPush, cb)).toBe(true);
+    expect(onTurnSettled).toHaveBeenCalledTimes(1);
+
+    store.setThreadId('dev-1::s-2');
+    store.setThreadId('dev-1::s-1');
+    expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(true);
+    expect(onTurnSettled).toHaveBeenCalledTimes(2);
+
+    send({ type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 4 } });
+    store.applyRemotePush(
+      { deviceId: 'dev-1', channel: 'local-db:sessions:patched', payload: { sessionId: 's-1', patch: { status: 'deleted' } } },
+      cb,
+    );
+    expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(true);
+    expect(onTurnSettled).toHaveBeenCalledTimes(3);
   });
 });
