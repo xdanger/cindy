@@ -54,6 +54,7 @@ export interface AppIconRailProps {
   newsNode: ReactNode;
   accountTriggerRef: RefObject<HTMLButtonElement | null>;
   initials: string;
+  accountAvatarUrl?: string | null;
   accountDisplayName: string;
   accountOpen: boolean;
   serverConnectionState: ServerConnectionState;
@@ -82,6 +83,7 @@ export function AppIconRail({
   newsNode,
   accountTriggerRef,
   initials,
+  accountAvatarUrl,
   accountDisplayName,
   accountOpen,
   serverConnectionState,
@@ -193,6 +195,7 @@ export function AppIconRail({
         <AccountAvatarButton
           buttonRef={accountTriggerRef}
           initials={initials}
+          avatarUrl={accountAvatarUrl}
           displayName={accountDisplayName}
           accountOpen={accountOpen}
           connectionState={serverConnectionState}
@@ -242,6 +245,7 @@ export interface AppSidebarSwitchProps {
   onlineRunnerIds: Set<string>;
   limitPerRunner: number;
   initials: string;
+  accountAvatarUrl?: string | null;
   accountTitle: string;
   accountOpen: boolean;
   mobileAccountTriggerRef: RefObject<HTMLButtonElement | null>;
@@ -294,6 +298,7 @@ export function AppSidebarSwitch({
   onlineRunnerIds,
   limitPerRunner,
   initials,
+  accountAvatarUrl,
   accountTitle,
   accountOpen,
   mobileAccountTriggerRef,
@@ -361,6 +366,7 @@ export function AppSidebarSwitch({
     buddies,
     activeBuddyId: activeBuddy?.id ?? null,
     initials,
+    accountAvatarUrl,
     accountTitle,
     accountOpen,
     accountTriggerRef: mobileAccountTriggerRef,

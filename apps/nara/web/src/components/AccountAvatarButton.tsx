@@ -68,10 +68,13 @@ export function resolveServerConnectionState(
   return onlineRunnerCount > 0 ? 'connected' : 'no-devices';
 }
 
+const SAFE_ACCOUNT_AVATAR_RE = /^(?:https:\/\/|data:image\/)/i;
+
 export interface AccountAvatarButtonProps {
   buttonRef?: React.Ref<HTMLButtonElement>;
   className?: string;
   initials: string;
+  avatarUrl?: string | null;
   displayName: string;
   accountOpen: boolean;
   connectionState: ServerConnectionState;
@@ -84,6 +87,7 @@ export function AccountAvatarButton({
   buttonRef,
   className,
   initials,
+  avatarUrl,
   displayName,
   accountOpen,
   connectionState,
@@ -100,6 +104,34 @@ export function AccountAvatarButton({
     connected ? 'connected' : 'connecting',
   );
   const prevConnectedRef = useRef(connected);
+  const trimmedAvatarUrl = avatarUrl?.trim() ?? '';
+  const safeAvatarUrl =
+    trimmedAvatarUrl && SAFE_ACCOUNT_AVATAR_RE.test(trimmedAvatarUrl) ? trimmedAvatarUrl : null;
+  const serverReachable = connectionState !== 'connecting';
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
+  const prevReachableRef = useRef(serverReachable);
+  const safeAvatarUrlRef = useRef(safeAvatarUrl);
+  safeAvatarUrlRef.current = safeAvatarUrl;
+  const failedAvatarUrlRef = useRef(failedAvatarUrl);
+  failedAvatarUrlRef.current = failedAvatarUrl;
+  const retriedAvatarUrlRef = useRef<string | null>(null);
+  const showAvatarImage = Boolean(safeAvatarUrl && failedAvatarUrl !== safeAvatarUrl);
+
+  useEffect(() => {
+    const wasReachable = prevReachableRef.current;
+    prevReachableRef.current = serverReachable;
+    const currentUrl = safeAvatarUrlRef.current;
+    if (
+      serverReachable &&
+      !wasReachable &&
+      currentUrl &&
+      failedAvatarUrlRef.current === currentUrl &&
+      retriedAvatarUrlRef.current !== currentUrl
+    ) {
+      retriedAvatarUrlRef.current = currentUrl;
+      setFailedAvatarUrl(null);
+    }
+  }, [serverReachable]);
 
   useEffect(() => {
     const wasConnected = prevConnectedRef.current;
@@ -223,7 +255,20 @@ export function AccountAvatarButton({
         <span className="nara-avatar-punch-flash" aria-hidden="true" />
       )}
 
-      <span className="nara-avatar-initials">{initials}</span>
+      <span className={`nara-avatar-initials${showAvatarImage ? ' has-image' : ''}`}>
+        {showAvatarImage ? (
+          <img
+            src={safeAvatarUrl!}
+            alt=""
+            className="nara-avatar-img"
+            draggable={false}
+            referrerPolicy="no-referrer"
+            onError={() => setFailedAvatarUrl(safeAvatarUrl)}
+          />
+        ) : (
+          initials
+        )}
+      </span>
 
       {connected && partialSyncWarning && (
         <span className="nara-avatar-alert-dot warn" aria-hidden="true" />

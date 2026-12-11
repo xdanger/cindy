@@ -351,4 +351,90 @@ describe('AccountAvatarButton connection ring lifecycle', () => {
 
     expect(gradientIds.size).toBe(4);
   });
+
+  it('renders a safe avatar image with no-referrer, falls back to initials on error, and rejects unsafe schemes', () => {
+    const renderAvatar = (avatarUrl: string | null | undefined) => {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <AccountAvatarButton
+              initials="YJ"
+              avatarUrl={avatarUrl}
+              displayName="Yunjie"
+              accountOpen={false}
+              connectionState="connected"
+              onlineRunnerCount={1}
+              onClick={() => undefined}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderAvatar('https://cdn.example.com/me.png');
+    const img = container.querySelector('img.nara-avatar-img');
+    expect(img?.getAttribute('src')).toBe('https://cdn.example.com/me.png');
+    expect(img?.getAttribute('referrerpolicy')).toBe('no-referrer');
+    expect(container.querySelector('.nara-avatar-initials')?.classList.contains('has-image')).toBe(true);
+
+    act(() => {
+      img?.dispatchEvent(new Event('error'));
+    });
+    expect(container.querySelector('img.nara-avatar-img')).toBeNull();
+    expect(container.querySelector('.nara-avatar-initials')?.textContent).toBe('YJ');
+
+    renderAvatar('https://cdn.example.com/me-v2.png');
+    expect(container.querySelector('img.nara-avatar-img')?.getAttribute('src')).toBe(
+      'https://cdn.example.com/me-v2.png',
+    );
+
+    renderAvatar('data:image/png;base64,AAAA');
+    expect(container.querySelector('img.nara-avatar-img')?.getAttribute('src')).toBe(
+      'data:image/png;base64,AAAA',
+    );
+
+    for (const unsafe of ['http://cdn.example.com/me.png', 'javascript:alert(1)', 'data:text/html,x']) {
+      renderAvatar(unsafe);
+      expect(container.querySelector('img.nara-avatar-img')).toBeNull();
+      expect(container.querySelector('.nara-avatar-initials')?.textContent).toBe('YJ');
+    }
+  });
+
+  it('silently retries a failed account avatar once when server connectivity leaves connecting', () => {
+    const renderState = (connectionState: ServerConnectionState) => {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <AccountAvatarButton
+              initials="YJ"
+              avatarUrl="https://cdn.example.com/me.png"
+              displayName="Yunjie"
+              accountOpen={false}
+              connectionState={connectionState}
+              onlineRunnerCount={0}
+              onClick={() => undefined}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderState('connecting');
+    act(() => {
+      container.querySelector('img.nara-avatar-img')?.dispatchEvent(new Event('error'));
+    });
+    expect(container.querySelector('img.nara-avatar-img')).toBeNull();
+
+    renderState('no-devices');
+    expect(container.querySelector('img.nara-avatar-img')?.getAttribute('src')).toBe(
+      'https://cdn.example.com/me.png',
+    );
+
+    act(() => {
+      container.querySelector('img.nara-avatar-img')?.dispatchEvent(new Event('error'));
+    });
+    renderState('connecting');
+    renderState('connected');
+    expect(container.querySelector('img.nara-avatar-img')).toBeNull();
+  });
 });

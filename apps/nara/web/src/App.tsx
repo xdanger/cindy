@@ -1455,6 +1455,7 @@ export function App() {
       onlineRunnerIds={onlineRunnerIds}
       limitPerRunner={limitPerRunner}
       initials={initials}
+      accountAvatarUrl={auth.user?.avatarUrl ?? null}
       accountTitle={auth.user?.displayName || t('account.menu')}
       accountOpen={accountOpen}
       mobileAccountTriggerRef={mobileAccountTriggerRef}
@@ -1545,6 +1546,7 @@ export function App() {
                     newsNode={renderNewsButton('rail')}
                     accountTriggerRef={accountTriggerRef}
                     initials={initials}
+                    accountAvatarUrl={auth.user?.avatarUrl ?? null}
                     accountDisplayName={auth.user?.displayName || t('account.menu')}
                     accountOpen={accountOpen}
                     serverConnectionState={serverConnectionState}

@@ -21,6 +21,7 @@ export interface NetworkRecoveryWait {
 export interface AuthUser {
   id: string;
   displayName: string;
+  avatarUrl?: string | null;
   email: string | null;
   kind: 'personal' | 'org';
   orgId: string | null;

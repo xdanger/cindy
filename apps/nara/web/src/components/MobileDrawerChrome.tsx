@@ -43,6 +43,7 @@ export interface MobileDrawerChromeProps {
   buddies: BuddyProfile[];
   activeBuddyId: string | null;
   initials: string;
+  accountAvatarUrl?: string | null;
   accountTitle: string;
   accountOpen: boolean;
   accountTriggerRef: RefObject<HTMLButtonElement | null>;
@@ -75,6 +76,7 @@ export function MobileDrawerHeader({
   buddies,
   activeBuddyId,
   initials,
+  accountAvatarUrl,
   accountTitle,
   accountOpen,
   accountTriggerRef,
@@ -92,6 +94,7 @@ export function MobileDrawerHeader({
   | 'buddies'
   | 'activeBuddyId'
   | 'initials'
+  | 'accountAvatarUrl'
   | 'accountTitle'
   | 'accountOpen'
   | 'accountTriggerRef'
@@ -146,6 +149,7 @@ export function MobileDrawerHeader({
           buttonRef={accountTriggerRef}
           className="nara-mobile-avatar-btn"
           initials={initials}
+          avatarUrl={accountAvatarUrl}
           displayName={accountTitle}
           accountOpen={accountOpen}
           connectionState={serverConnectionState}
