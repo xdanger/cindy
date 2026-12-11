@@ -151,6 +151,9 @@ export function createNewThreadSubmitHandler({
       );
       if (committed) {
         pendingSend.invalidate();
+        if (attachments.hasNonReadyItems()) {
+          return;
+        }
       }
       const after = newThreadDraftStore.getDraft(accountScope);
       const afterPrompt = after.cleared ? '' : after.prompt;

@@ -10,7 +10,6 @@ import {
   listLocalStorageKeys,
   makeCompositeKey,
   matchesAccountScopePrefix,
-  mergeDeferredAttachments,
   readJsonFromLocalStorage,
   removeLocalStorageKeys,
   splitCompositeKey,
@@ -264,16 +263,12 @@ export class ThreadDraftSyncStore {
     }
     const cachedPrev = this.cache.get(key);
     const prev = cachedPrev ?? this.readFromStorage(scope, threadId) ?? EMPTY_SYNCED_DRAFT;
-    const baselineAttachmentKeys =
-      !preserveImeHold && patch.text === undefined && patch.attachments !== undefined
-        ? this.imeHolds.getBaselineAttachmentKeys(key)
-        : undefined;
     const effectivePatch =
-      baselineAttachmentKeys && patch.attachments !== undefined
+      !preserveImeHold && patch.text === undefined && patch.attachments !== undefined
         ? {
             ...patch,
-            attachments: mergeDeferredAttachments(
-              baselineAttachmentKeys,
+            attachments: this.imeHolds.mergeLocalAttachments(
+              key,
               prev.attachments,
               patch.attachments,
               (att) => att.path,

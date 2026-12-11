@@ -36,6 +36,7 @@ import {
 import { NewThreadModal } from './NewThreadModal';
 import { createNewThreadPickerHandlers } from './newThread/pickerHandlers';
 import type { NewThreadSharedRefs } from './newThread/sharedRefs';
+import { createNewThreadSubmitHandler } from './newThread/submitHandler';
 
 function installProseMirrorJsdomPolyfills(): void {
   if (!Range.prototype.getClientRects) {
@@ -1648,6 +1649,15 @@ describe('MarkdownComposer IME draft sync guard', () => {
         '/remote-b',
         '/local-a',
       ]);
+      threadStore.updateDraft(scope, threadId, { attachments: [] });
+      expect(threadStore.getDraft(scope, threadId).attachments.map((att) => att.path)).toEqual([
+        '/remote-b',
+      ]);
+      threadStore.updateDraft(scope, threadId, { attachments: [makeThreadAtt('/local-a')] });
+      expect(threadStore.getDraft(scope, threadId).attachments.map((att) => att.path)).toEqual([
+        '/remote-b',
+        '/local-a',
+      ]);
 
       window.dispatchEvent(new Event('pagehide'));
       expect(threadStore.getDraft(scope, threadId).text).toBe('flushed preedit');
@@ -1668,6 +1678,23 @@ describe('MarkdownComposer IME draft sync guard', () => {
         updatedAt: Date.now() + 5000,
         cleared: false,
       });
+      newStore.updateDraft(
+        scope,
+        { attachments: [makeNewAtt('blob-local')] },
+        { immediatePersist: true, skipCloudPush: true },
+      );
+      expect(newStore.getDraft(scope).attachments.map((att) => att.blobId)).toEqual([
+        'blob-remote',
+        'blob-local',
+      ]);
+      newStore.updateDraft(
+        scope,
+        { attachments: [] },
+        { immediatePersist: true, skipCloudPush: true },
+      );
+      expect(newStore.getDraft(scope).attachments.map((att) => att.blobId)).toEqual([
+        'blob-remote',
+      ]);
       newStore.updateDraft(
         scope,
         { attachments: [makeNewAtt('blob-local')] },
@@ -1748,6 +1775,91 @@ describe('MarkdownComposer IME draft sync guard', () => {
       await act(async () => {
         newThreadDraftStore.clearScope(scope);
       });
+    }
+  });
+
+  it('aborts new-thread submission during IME settlement when invalidating pendingSend queues protected attachment reuploads', async () => {
+    const scope = 'global:acct-ime-reupload';
+    const createThreadSpy = vi.spyOn(api, 'createThread');
+    const setSubmitting = vi.fn();
+    let hasNonReady = false;
+    const refs = {
+      open: true,
+      accountScope: scope,
+      isProjectLaunch: false,
+      preserveGlobalDraftDuringRestore: false,
+      activeExecutorId: 'dev-1',
+      workingDir: '/workspace/cindy',
+      modelSelection: null,
+      permissionMode: null,
+      prompt: 'edited 你好',
+      composerRef: { current: null },
+    } as unknown as NewThreadSharedRefs;
+
+    try {
+      newThreadDraftStore.setImeComposing(scope, true);
+      newThreadDraftStore.stageImeDraft(scope, {
+        prompt: 'edited 你好',
+        executorId: 'dev-1',
+        workingDir: '/workspace/cindy',
+      });
+      const submit = createNewThreadSubmitHandler({
+        accountScope: scope,
+        executorId: 'dev-1',
+        submitting: false,
+        loadingRoster: false,
+        rosterLoadError: null,
+        resolvedModel: {
+          item: { id: 'claude-sonnet-4-5', name: 'Sonnet 4.5', group: 'anthropic' },
+          harness: { id: 'claude-code', name: 'Claude Code' },
+          effort: 'medium',
+          speed: 'default',
+        } as any,
+        modelNameGenerations: new Map(),
+        prompt: 'edited 你好',
+        workingDir: '/workspace/cindy',
+        showPermissionMenu: false,
+        effectivePermissionMode: 'default',
+        selectedRunner: null,
+        resolveDirName: () => 'cindy',
+        attachments: {
+          items: [{ localId: 'blob-1', status: 'ready' }],
+          hasUploading: false,
+          hasFailed: false,
+          hasNonReadyItems: () => hasNonReady,
+          readyAttachments: [{ path: '/stale/path' }],
+          revalidateExpiredAttachments: () => false,
+        } as any,
+        pendingSend: {
+          clientIdRef: { current: 'old-client-id' },
+          acquire: vi.fn(() => 'new-client-id'),
+          invalidate: vi.fn(() => {
+            hasNonReady = true;
+          }),
+          clear: vi.fn(),
+          clearIfMatches: vi.fn(),
+        },
+        slash: { resolveSendPayload: vi.fn() } as any,
+        isRetainedAttachmentExpired: () => false,
+        t: (key) => key,
+        refs,
+        onClose: vi.fn(),
+        setters: {
+          setSubmitting,
+          setError: vi.fn(),
+          setParkedProjectDraftCount: vi.fn(),
+          setHasExplicitDraftPermission: vi.fn(),
+          setPrompt: vi.fn(),
+        },
+      });
+
+      await submit();
+
+      expect(setSubmitting).not.toHaveBeenCalled();
+      expect(createThreadSpy).not.toHaveBeenCalled();
+      expect(newThreadDraftStore.getDraft(scope).prompt).toBe('edited 你好');
+    } finally {
+      newThreadDraftStore.clearScope(scope);
     }
   });
 });

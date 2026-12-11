@@ -341,8 +341,22 @@ export class ImeDraftHoldMap<TPayload> {
     return this.entries.get(key)?.hasDeferredRemote === true;
   }
 
-  getBaselineAttachmentKeys(key: string): ReadonlySet<string> | undefined {
-    return this.entries.get(key)?.baselineAttachmentKeys;
+  mergeLocalAttachments<T>(
+    key: string,
+    currentStored: readonly T[],
+    incomingLocal: readonly T[],
+    getKey: (item: T) => string,
+  ): T[] {
+    const existing = this.entries.get(key);
+    if (!existing?.baselineAttachmentKeys) return [...incomingLocal];
+    const merged = mergeDeferredAttachments(
+      existing.baselineAttachmentKeys,
+      currentStored,
+      incomingLocal,
+      getKey,
+    );
+    existing.baselineAttachmentKeys = new Set(incomingLocal.map(getKey));
+    return merged;
   }
 
   begin(key: string): void {

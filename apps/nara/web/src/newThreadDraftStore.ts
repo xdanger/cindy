@@ -10,7 +10,6 @@ import {
   encodeScopedStorageKey,
   makeCompositeKey,
   matchesAccountScopePrefix,
-  mergeDeferredAttachments,
   readJsonFromLocalStorage,
   removeLocalStorageKeys,
   splitCompositeKey,
@@ -405,14 +404,10 @@ export class NewThreadDraftStore {
     const preserveMonotonicFloor = prev.updatedAt > 0 && (cachedPrev !== undefined || !prev.dirty);
     const now = Math.max(rawNow, preserveMonotonicFloor ? prev.updatedAt + 1 : 0);
     const prevByBlobId = new Map(prev.attachments.map((att) => [att.blobId, att]));
-    const baselineAttachmentKeys =
-      !preserveImeHold && patch.prompt === undefined && patch.attachments !== undefined
-        ? this.imeHolds.getBaselineAttachmentKeys(scope)
-        : undefined;
     const mergedIncomingAttachments =
-      baselineAttachmentKeys && patch.attachments !== undefined
-        ? mergeDeferredAttachments(
-            baselineAttachmentKeys,
+      !preserveImeHold && patch.prompt === undefined && patch.attachments !== undefined
+        ? this.imeHolds.mergeLocalAttachments(
+            scope,
             prev.attachments,
             patch.attachments,
             (att) => att.blobId,
