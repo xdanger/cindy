@@ -559,6 +559,7 @@ const ptBR: MessageCatalog = {
   'newThread.workdirUseCustom': 'Usar “{path}”',
   'newThread.workdirGroupRecent': 'Recentes',
   'newThread.noMatchingWorkdirs': 'Nenhum diretório correspondente',
+  'newThread.workdirsIncomplete': 'Lista pode estar incompleta',
   'newThread.modelLabel': 'Modelo',
   'newThread.modelTitle': 'Escolher um modelo',
   'newThread.noAvailableModel': 'Nenhum modelo disponível',

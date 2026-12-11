@@ -269,6 +269,34 @@ describe('Projects page', () => {
     expect(onShowOverview).toHaveBeenCalledTimes(1);
   });
 
+  it('clears saved lastWorkingDir only when removing the matching project succeeds', async () => {
+    const getPrefs = vi
+      .spyOn(api, 'getLastExecutorComposerPrefs')
+      .mockReturnValue({ lastWorkingDir: '/work/idle/', updatedAt: 1 });
+    const savePrefs = vi.spyOn(api, 'saveExecutorComposerPrefs').mockResolvedValue(undefined);
+    const remove = vi
+      .spyOn(api, 'removeRunnerProject')
+      .mockRejectedValueOnce(new Error('failed'))
+      .mockResolvedValueOnce(undefined);
+
+    renderView(idOf('/work/idle'));
+    await click(byLabel('Remove project'));
+    await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
+    expect(savePrefs).not.toHaveBeenCalled();
+
+    await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(savePrefs).toHaveBeenCalledWith('dev-mac', { lastWorkingDir: '' });
+
+    savePrefs.mockClear();
+    getPrefs.mockReturnValue({ lastWorkingDir: '/work/app', updatedAt: 2 });
+    remove.mockResolvedValueOnce(undefined);
+    renderView(idOf('/work/idle'));
+    await click(byLabel('Remove project'));
+    await click(container.querySelector('.nara-action-modal .nara-btn-danger'));
+    expect(savePrefs).not.toHaveBeenCalled();
+  });
+
   it('says a linked project is gone only once its device has answered', () => {
     const title = () => container.querySelector('.nara-route-fallback-title')?.textContent;
     renderView(idOf('/work/gone'), { selectedDevice: 'pending' });

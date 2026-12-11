@@ -8,10 +8,23 @@ import {
   type ModelSelectionState,
 } from '../../modelPicker';
 import { extractVisibleWorkdirs } from '../../net/browserRuntime';
+import {
+  isDeviceMissingChannelError,
+  isExplicitUnsupportedChannelError,
+} from '../../net/channelErrors';
 import { newThreadDraftStore } from '../../newThreadDraftStore';
 import {
+  clearSavedWorkingDirIfMatch,
+  clearStaleDraftWorkingDir,
+  hasAuthoritativeWorkdirsSnapshot,
+  isCustomWorkdir,
+  isKnownRemovedOrListedWorkdir,
+  isWorkdirUnavailable,
+  noteKnownListedWorkdirs,
   readSavedDirModelSelection,
   readSavedExecutorFallbackModelSelection,
+  reconcileCustomWorkdirsWithLiveList,
+  resolveDirPermissionPreference,
 } from './prefs';
 import type {
   ApplyMetaStateFn,
@@ -35,19 +48,63 @@ export function useRunnerMetaHandlers({
   triggerWorkdirRefresh: (targetExecutorId: string) => void;
 } {
   const {
+    setWorkingDir,
     setRecentDirs,
     setProjectAliases,
     setLoadingWorkdirs,
+    setWorkdirsIncomplete,
     setRunnerMeta,
     setModelSelection,
+    setPermissionMode,
+    setHasExplicitDraftPermission,
     setRosterLoadError,
   } = setters;
   const applyMetaState = useCallback<ApplyMetaStateFn>(
     (meta, targetExecutorId, opts) => {
       if (refs.activeExecutorId !== targetExecutorId) return;
-      setRecentDirs(extractVisibleWorkdirs(meta.workdirs));
+      const snap = api.getDeviceConfigSnapshot(targetExecutorId);
+      const workdirsAuthoritative = hasAuthoritativeWorkdirsSnapshot(snap);
+      const authoritativeWorkdirs = workdirsAuthoritative && snap ? snap.meta.workdirs : null;
+      setRecentDirs(extractVisibleWorkdirs(authoritativeWorkdirs ?? meta.workdirs));
+      setWorkdirsIncomplete(Boolean(meta.workdirsLoadError || snap?.workdirsIncomplete));
       if (meta.projectAliases !== undefined) {
         setProjectAliases(meta.projectAliases);
+      }
+
+      if (authoritativeWorkdirs) {
+        reconcileCustomWorkdirsWithLiveList(accountScope, targetExecutorId, authoritativeWorkdirs);
+        noteKnownListedWorkdirs(targetExecutorId, authoritativeWorkdirs);
+      }
+      if (
+        authoritativeWorkdirs &&
+        (refs.workingDirSource === 'saved' || refs.workingDirSource === 'draft') &&
+        refs.workingDir.trim() &&
+        isWorkdirUnavailable(
+          refs.workingDir,
+          authoritativeWorkdirs,
+          refs.workingDirSource === 'saved'
+            ? !isCustomWorkdir(accountScope, targetExecutorId, refs.workingDir)
+            : isKnownRemovedOrListedWorkdir(targetExecutorId, refs.workingDir),
+        )
+      ) {
+        const staleDir = refs.workingDir;
+        refs.workingDir = '';
+        refs.workingDirSource = null;
+        setWorkingDir('');
+        clearSavedWorkingDirIfMatch(targetExecutorId, staleDir);
+        clearStaleDraftWorkingDir(refs, accountScope, targetExecutorId, staleDir);
+        if (refs.selectionSource === 'dir-saved' || refs.selectionSource === 'dir-thread') {
+          refs.desiredSelection = null;
+          refs.selectionSource = null;
+        }
+        if ((refs.draftExecutorId || targetExecutorId) === targetExecutorId) {
+          refs.draftPermissionMode = null;
+        }
+        setHasExplicitDraftPermission(false);
+        const resolvedPerm = resolveDirPermissionPreference(refs.threads, targetExecutorId, '');
+        refs.permissionSource = resolvedPerm.source;
+        refs.permissionMode = resolvedPerm.mode;
+        setPermissionMode(resolvedPerm.mode);
       }
 
       if (meta.agentsLoadError) {
@@ -171,11 +228,15 @@ export function useRunnerMetaHandlers({
       accountScope,
       t,
       refs,
+      setWorkingDir,
       setRecentDirs,
       setProjectAliases,
+      setWorkdirsIncomplete,
       setRosterLoadError,
       setRunnerMeta,
       setModelSelection,
+      setPermissionMode,
+      setHasExplicitDraftPermission,
     ],
   );
 
@@ -194,19 +255,30 @@ export function useRunnerMetaHandlers({
           .catch(() => {});
       }
       void api
-        .getRunnerWorkdirs(targetExecutorId)
+        .getRunnerWorkdirs(targetExecutorId, { paced: true })
         .then((dirs) => {
           if (refs.activeExecutorId !== targetExecutorId) return;
+          const latestSnap = api.getDeviceConfigSnapshot(targetExecutorId);
           setRecentDirs(dirs);
+          setWorkdirsIncomplete(
+            Boolean(latestSnap?.workdirsIncomplete || latestSnap?.meta.workdirsLoadError),
+          );
         })
-        .catch(() => {})
+        .catch((err) => {
+          if (refs.activeExecutorId !== targetExecutorId) return;
+          if (isDeviceMissingChannelError(err) || isExplicitUnsupportedChannelError(err)) {
+            setWorkdirsIncomplete(false);
+            return;
+          }
+          setWorkdirsIncomplete(true);
+        })
         .finally(() => {
           if (refs.activeExecutorId === targetExecutorId) {
             setLoadingWorkdirs(false);
           }
         });
     },
-    [refs, setLoadingWorkdirs, setProjectAliases, setRecentDirs],
+    [refs, setLoadingWorkdirs, setProjectAliases, setRecentDirs, setWorkdirsIncomplete],
   );
 
   return { applyMetaState, triggerWorkdirRefresh };

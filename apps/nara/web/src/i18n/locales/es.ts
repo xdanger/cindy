@@ -559,6 +559,7 @@ const es: MessageCatalog = {
   'newThread.workdirUseCustom': 'Usar «{path}»',
   'newThread.workdirGroupRecent': 'Recientes',
   'newThread.noMatchingWorkdirs': 'No hay directorios que coincidan',
+  'newThread.workdirsIncomplete': 'Lista posiblemente incompleta',
   'newThread.modelLabel': 'Modelo',
   'newThread.modelTitle': 'Elige un modelo',
   'newThread.noAvailableModel': 'No hay modelos disponibles',

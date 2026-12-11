@@ -2,6 +2,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import type { NaraSerializedAttachment } from '../../attachments';
 import type { useI18n } from '../../i18n';
 import type { AgentOption, ModelSelectionState, resolveSelectedModel } from '../../modelPicker';
+import type { NewThreadDraft } from '../../newThreadDraftStore';
 import type { DefaultPermissionMode, SharedPermissionMode } from '../../permissionMode';
 import type {
   NewThreadDraftRestore,
@@ -25,6 +26,16 @@ export type OpenComposerPicker = 'device' | 'workdir' | 'model' | 'permission' |
 export type ModelSelectionSource = 'explicit' | 'dir-saved' | 'dir-thread' | 'fallback' | null;
 
 export type PermissionSelectionSource = 'explicit' | 'dir-saved' | 'dir-thread' | null;
+
+export type WorkingDirSource = 'saved' | 'draft' | 'user' | null;
+
+export interface DeferredSyncedModelDraft {
+  targetScope: string;
+  synced: NewThreadDraft;
+  targetExec: string;
+  resolvedDir: string;
+  dirMatchesActiveRunner: boolean;
+}
 
 export type ComposerAttachmentsController = ReturnType<typeof useComposerAttachments>;
 
@@ -133,6 +144,7 @@ export interface NewThreadSetters {
   setRecentDirs: StateSetter<string[]>;
   setProjectAliases: StateSetter<RunnerProjectAliasesSnapshot | null>;
   setLoadingWorkdirs: StateSetter<boolean>;
+  setWorkdirsIncomplete: StateSetter<boolean>;
   setRunnerMeta: StateSetter<RunnerMetaResponse | null>;
   setModelSelection: StateSetter<ModelSelectionState | null>;
   setPermissionMode: StateSetter<SharedPermissionMode | null>;

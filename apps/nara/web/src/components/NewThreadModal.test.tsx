@@ -1475,7 +1475,14 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
 
     // 2. Non-auto default (`bypassPermissions`): icon menu appears, and distinct permissions per directory are remembered.
     onSubmitDraft.mockClear();
-    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'bypassPermissions' });
+    const createThreadSpy = vi
+      .spyOn(api, 'createThread')
+      .mockImplementation(async (payload) => ({
+        threadId: `${payload.executorId}::created`,
+        executorId: payload.executorId,
+        sessionId: 'created',
+      }));
+    renderModal({ open: true, onSubmitDraft: undefined, defaultPermissionMode: 'bypassPermissions' });
     await flushMicrotasks();
 
     await selectWorkdirByText('repo-a');
@@ -1485,7 +1492,6 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     expect(permTrigger).not.toBeNull();
     expect(permTrigger!.getAttribute('aria-label')).toContain('Full access');
 
-    // Change repo-a to `ask` (Default permissions)
     clickButton(permTrigger!);
     await flushMicrotasks();
     clickButton('[data-permission-mode="ask"]');
@@ -1495,8 +1501,18 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
         .querySelector<HTMLButtonElement>('[data-testid="nara-permission-trigger"]')
         ?.getAttribute('aria-label'),
     ).toContain('Default permissions');
+    expect(executorPrefsStore.get('dev-mac')?.lastPermissionMode).toBeUndefined();
 
-    // Switch to repo-b (unseen) -> falls back to Settings default `bypassPermissions`, then pick `acceptEdits`
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(createThreadSpy).toHaveBeenCalledTimes(1));
+    expect(createThreadSpy.mock.calls[0]![0]).toMatchObject({
+      workingDir: '/workspace/repo-a',
+      permissionMode: 'ask',
+    });
+
+    renderModal({ open: true, onSubmitDraft: undefined, defaultPermissionMode: 'bypassPermissions' });
+    await flushMicrotasks();
     await selectWorkdirByText('repo-b');
     expect(
       container
@@ -1507,8 +1523,17 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     await flushMicrotasks();
     clickButton('[data-permission-mode="acceptEdits"]');
     await flushMicrotasks();
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(createThreadSpy).toHaveBeenCalledTimes(2));
+    expect(createThreadSpy.mock.calls[1]![0]).toMatchObject({
+      workingDir: '/workspace/repo-b',
+      permissionMode: 'acceptEdits',
+    });
 
-    // Switch back to repo-a -> restores `ask` and submits `ask`
+    renderModal({ open: false, onSubmitDraft, defaultPermissionMode: 'bypassPermissions' });
+    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'bypassPermissions' });
+    await flushMicrotasks();
     await selectWorkdirByText('repo-a');
     expect(
       container
@@ -1523,7 +1548,6 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
       permissionMode: 'ask',
     });
 
-    // Reopen and switch to repo-b -> restores `acceptEdits` and submits `acceptEdits`
     renderModal({ open: false, onSubmitDraft, defaultPermissionMode: 'bypassPermissions' });
     renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'bypassPermissions' });
     await flushMicrotasks();
@@ -1933,5 +1957,465 @@ describe('NewThreadModal per-directory model/harness/effort memory', () => {
     expect(
       container.querySelector<HTMLElement>('button[aria-label="Device"]')?.textContent,
     ).toContain('MacBook');
+  });
+
+  it('persists explicit permission mode only after createThread resolves and not on select or failure', async () => {
+    const createThreadSpy = vi
+      .spyOn(api, 'createThread')
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce({
+        threadId: 'dev-mac::t-ok',
+        executorId: 'dev-mac',
+        sessionId: 't-ok',
+      });
+
+    renderModal({ open: true, onSubmitDraft: undefined, defaultPermissionMode: 'bypassPermissions' });
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-a');
+    clickButton('[data-testid="nara-permission-trigger"]');
+    await flushMicrotasks();
+    clickButton('[data-permission-mode="ask"]');
+    await flushMicrotasks();
+    expect(executorPrefsStore.get('dev-mac')?.lastPermissionMode).toBeUndefined();
+    expect(executorPrefsStore.get('dev-mac')?.lastPermissionModeByDir).toBeUndefined();
+
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(createThreadSpy).toHaveBeenCalledTimes(1));
+    expect(executorPrefsStore.get('dev-mac')?.lastPermissionMode).toBeUndefined();
+    expect(executorPrefsStore.get('dev-mac')?.lastPermissionModeByDir).toBeUndefined();
+
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(createThreadSpy).toHaveBeenCalledTimes(2));
+    expect(executorPrefsStore.get('dev-mac')?.lastPermissionMode).toBe('ask');
+    expect(executorPrefsStore.get('dev-mac')?.lastPermissionModeByDir?.['/workspace/repo-a']).toBe(
+      'ask',
+    );
+  });
+
+  it('passes rememberPermissionMode through onSubmitDraft without saving permission before creation', async () => {
+    const onSubmitDraft = vi.fn();
+    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'bypassPermissions' });
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-a');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0].rememberPermissionMode).toBeUndefined();
+    expect(executorPrefsStore.get('dev-mac')?.lastPermissionMode).toBeUndefined();
+
+    onSubmitDraft.mockClear();
+    renderModal({ open: false, onSubmitDraft, defaultPermissionMode: 'bypassPermissions' });
+    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'bypassPermissions' });
+    await flushMicrotasks();
+    await selectWorkdirByText('repo-a');
+    clickButton('[data-testid="nara-permission-trigger"]');
+    await flushMicrotasks();
+    clickButton('[data-permission-mode="acceptEdits"]');
+    await flushMicrotasks();
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0].rememberPermissionMode).toBe('acceptEdits');
+    expect(executorPrefsStore.get('dev-mac')?.lastPermissionMode).toBeUndefined();
+  });
+
+  it('shows a quiet hint without retry actions when refreshing workdirs fails and hides it on unsupported or recovery', async () => {
+    const workdirSpy = vi
+      .spyOn(api, 'getRunnerWorkdirs')
+      .mockRejectedValueOnce(new Error('Request timed out'))
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] denied'))
+      .mockResolvedValueOnce(['/workspace/repo-a', '/workspace/repo-b']);
+
+    renderModal({ open: true });
+    await flushMicrotasks();
+    clickButton('button[aria-label="Project directory"]');
+    await flushMicrotasks();
+    expect(workdirSpy).toHaveBeenCalledWith('dev-mac', { paced: true });
+    const hint = container.querySelector<HTMLElement>('.nara-workdir-popover .nara-popover-hint');
+    expect(hint?.textContent).toBe('List may be incomplete');
+    expect(hint?.querySelector('button')).toBeNull();
+    expect(container.querySelector('.nara-workdir-popover')?.textContent).toContain('repo-a');
+
+    clickButton('button[aria-label="Project directory"]');
+    await flushMicrotasks();
+    clickButton('button[aria-label="Project directory"]');
+    await flushMicrotasks();
+    expect(container.querySelector('.nara-workdir-popover .nara-popover-hint')).toBeNull();
+
+    clickButton('button[aria-label="Project directory"]');
+    await flushMicrotasks();
+    clickButton('button[aria-label="Project directory"]');
+    await flushMicrotasks();
+    expect(container.querySelector('.nara-workdir-popover .nara-popover-hint')).toBeNull();
+  });
+
+  it('skips removed saved workingDir on hydration and clears restored removed dir on live meta without wiping user custom paths', async () => {
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/removed',
+      updatedAt: 1000,
+    });
+    renderModal({ open: true });
+    await flushMicrotasks();
+    const workdirPill = () =>
+      container.querySelector<HTMLElement>('button[aria-label="Project directory"]')?.textContent ??
+      '';
+    expect(workdirPill()).toBe('Directory');
+    expect(executorPrefsStore.get('dev-mac')?.lastWorkingDir).toBe('');
+
+    renderModal({ open: false });
+    metaByDevice.set(
+      'dev-mac',
+      makeRunnerMeta('dev-mac', [
+        { path: '/workspace/repo-a', exists: true },
+        { path: '/workspace/missing-disk', exists: false },
+      ] as unknown as string[]),
+    );
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/missing-disk',
+      updatedAt: 1500,
+    });
+    renderModal({ open: true });
+    await flushMicrotasks();
+    expect(workdirPill()).toBe('Directory');
+    expect(executorPrefsStore.get('dev-mac')?.lastWorkingDir).toBe('');
+
+    metaByDevice.set(
+      'dev-mac',
+      makeRunnerMeta('dev-mac', ['/workspace/repo-a', '/workspace/repo-b']),
+    );
+
+    renderModal({ open: false });
+    let eventListener: ((event: { type: string; data: { deviceId: string } }) => void) | null =
+      null;
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((cb) => {
+      eventListener = cb as typeof eventListener;
+      return () => {
+        eventListener = null;
+      };
+    });
+    let staleWorkdirs = true;
+    let workdirsIncomplete = false;
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockImplementation((deviceId) => {
+      const meta = metaByDevice.get(deviceId);
+      if (!meta) return null;
+      return {
+        primaryLoaded: true,
+        coreReady: true,
+        hasStalePrimary: false,
+        remoteCatalogsFresh: true,
+        hasStaleWorkdirs: staleWorkdirs,
+        workdirsIncomplete,
+        hasStaleProjectAliases: false,
+        meta,
+      } as ReturnType<typeof api.getDeviceConfigSnapshot>;
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/removed-late',
+      updatedAt: 2000,
+    });
+    renderModal({ open: true });
+    await flushMicrotasks();
+    expect(workdirPill()).toContain('removed-late');
+
+    staleWorkdirs = false;
+    workdirsIncomplete = true;
+    act(() => {
+      eventListener?.({ type: 'device-config', data: { deviceId: 'dev-mac' } });
+    });
+    await flushMicrotasks();
+    expect(workdirPill()).toContain('removed-late');
+
+    workdirsIncomplete = false;
+    act(() => {
+      eventListener?.({ type: 'device-config', data: { deviceId: 'dev-mac' } });
+    });
+    await flushMicrotasks();
+    expect(workdirPill()).toBe('Directory');
+    expect(executorPrefsStore.get('dev-mac')?.lastWorkingDir).toBe('');
+
+    clickButton('button[aria-label="Project directory"]');
+    await flushMicrotasks();
+    const input = container.querySelector<HTMLInputElement>(
+      '.nara-workdir-popover .nara-popover-search-input',
+    )!;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, '/workspace/custom-new');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flushMicrotasks();
+    clickButton('.nara-workdir-popover [role="option"]');
+    await flushMicrotasks();
+    expect(workdirPill()).toContain('custom-new');
+
+    act(() => {
+      eventListener?.({ type: 'device-config', data: { deviceId: 'dev-mac' } });
+    });
+    await flushMicrotasks();
+    expect(workdirPill()).toContain('custom-new');
+  });
+
+  it('defers remote draft modelSelection updates while model picker is open and reconciles only if user did not pick', async () => {
+    renderModal({ open: true });
+    await flushMicrotasks();
+    selectModelByText('Claude Opus 5.5');
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+
+    ensureModelPopoverOpen();
+    await flushMicrotasks();
+    const prevDraft = newThreadDraftStore.getDraft('acct-dir-mem');
+    const baseTs = Math.max(Date.now(), prevDraft.updatedAt);
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-dir-mem', {
+        schemaVersion: 1,
+        prompt: 'remote edit 1',
+        executorId: 'dev-mac',
+        workingDir: '',
+        modelSelection: {
+          itemId: 'model:openai:gpt-6.2-astra',
+          harness: 'codex',
+          effort: 'high',
+          speed: false,
+        },
+        permissionMode: null,
+        attachments: [],
+        serverRev: prevDraft.serverRev + 1,
+        updatedAt: baseTs + 1000,
+        cleared: false,
+      });
+    });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+
+    clickButton('button.nara-model-pill');
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+
+    ensureModelPopoverOpen();
+    await flushMicrotasks();
+    const draftBeforeSecond = newThreadDraftStore.getDraft('acct-dir-mem');
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-dir-mem', {
+        schemaVersion: 1,
+        prompt: 'remote edit 2',
+        executorId: 'dev-mac',
+        workingDir: '',
+        modelSelection: {
+          itemId: 'model:anthropic:claude-opus-5-5',
+          harness: 'pi',
+          effort: 'low',
+          speed: false,
+        },
+        permissionMode: null,
+        attachments: [],
+        serverRev: draftBeforeSecond.serverRev + 1,
+        updatedAt: Math.max(Date.now(), draftBeforeSecond.updatedAt) + 2000,
+        cleared: false,
+      });
+    });
+    await flushMicrotasks();
+    expect(modelPillText()).toContain('GPT-6.2 Astra');
+
+    selectModelByText('Claude Opus 5.5');
+    await flushMicrotasks();
+    if (container.querySelector('.nara-model-popover')) {
+      clickButton('button.nara-model-pill');
+      await flushMicrotasks();
+    }
+    expect(modelPillText()).toContain('Claude Opus 5.5');
+    expect(modelPillText()).not.toContain('Low');
+  });
+
+  it('keeps a custom directory across reopen, waits for fresh workdirs on stale cache, and clears explicit permission when a removed project drops', async () => {
+    const workdirPill = () =>
+      container.querySelector<HTMLElement>('button[aria-label="Project directory"]')?.textContent ??
+      '';
+    renderModal({ open: true });
+    await flushMicrotasks();
+    clickButton('button[aria-label="Project directory"]');
+    await flushMicrotasks();
+    const input = container.querySelector<HTMLInputElement>(
+      '.nara-workdir-popover .nara-popover-search-input',
+    )!;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, '/workspace/custom-persisted');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flushMicrotasks();
+    clickButton('.nara-workdir-popover [role="option"]');
+    await flushMicrotasks();
+    expect(workdirPill()).toContain('custom-persisted');
+
+    renderModal({ open: false });
+    renderModal({ open: true });
+    await flushMicrotasks();
+    expect(workdirPill()).toContain('custom-persisted');
+
+    renderModal({ open: false });
+    metaByDevice.set(
+      'dev-mac',
+      makeRunnerMeta('dev-mac', [
+        { path: '/workspace/repo-a', exists: true },
+        { path: '/workspace/removed-full', exists: false },
+      ] as unknown as string[]),
+    );
+    const prevDraft = newThreadDraftStore.getDraft('acct-dir-mem');
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-dir-mem', {
+        schemaVersion: 1,
+        prompt: 'dangerous dir task',
+        executorId: 'dev-mac',
+        workingDir: '/workspace/removed-full',
+        modelSelection: null,
+        permissionMode: 'bypassPermissions',
+        attachments: [],
+        serverRev: prevDraft.serverRev + 1,
+        updatedAt: Math.max(Date.now(), prevDraft.updatedAt) + 1000,
+        cleared: false,
+      });
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/removed-full',
+      updatedAt: 2000,
+    });
+
+    const onSubmitDraft = vi.fn();
+    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'ask' });
+    await flushMicrotasks();
+    expect(workdirPill()).toBe('Directory');
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="nara-permission-trigger"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('Default permissions');
+    expect(newThreadDraftStore.getDraft('acct-dir-mem').permissionMode ?? null).toBeNull();
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      workingDir: undefined,
+      permissionMode: 'ask',
+    });
+
+    const afterCleared = newThreadDraftStore.getDraft('acct-dir-mem');
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-dir-mem', {
+        schemaVersion: 1,
+        prompt: 'cross-browser custom',
+        executorId: 'dev-mac',
+        workingDir: '/workspace/custom-other-browser',
+        modelSelection: null,
+        permissionMode: null,
+        attachments: [],
+        serverRev: afterCleared.serverRev + 1,
+        updatedAt: Math.max(Date.now(), afterCleared.updatedAt) + 2000,
+        cleared: false,
+      });
+    });
+    renderModal({ open: true, onSubmitDraft, defaultPermissionMode: 'ask' });
+    await flushMicrotasks();
+    expect(workdirPill()).toContain('custom-other-browser');
+
+    act(() => {
+      newThreadDraftStore.applyCloudDraft('acct-dir-mem', {
+        schemaVersion: 1,
+        prompt: 'incoming hidden dir',
+        executorId: 'dev-mac',
+        workingDir: '/workspace/removed-full',
+        modelSelection: null,
+        permissionMode: 'bypassPermissions',
+        attachments: [],
+        serverRev: afterCleared.serverRev + 2,
+        updatedAt: Math.max(Date.now(), afterCleared.updatedAt) + 3000,
+        cleared: false,
+      });
+    });
+    await flushMicrotasks();
+    expect(workdirPill()).toBe('Directory');
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="nara-permission-trigger"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('Default permissions');
+  });
+
+  it('waits for fresh workdirs before dropping a restored directory marked missing in stale cache', async () => {
+    const workdirPill = () =>
+      container.querySelector<HTMLElement>('button[aria-label="Project directory"]')?.textContent ??
+      '';
+    let staleWorkdirs = true;
+    metaByDevice.set(
+      'dev-mac',
+      makeRunnerMeta('dev-mac', [
+        { path: '/workspace/remounted', exists: false },
+      ] as unknown as string[]),
+    );
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockImplementation((deviceId) => {
+      const meta = metaByDevice.get(deviceId);
+      if (!meta) return null;
+      return {
+        primaryLoaded: true,
+        coreReady: true,
+        hasStalePrimary: false,
+        remoteCatalogsFresh: true,
+        hasStaleWorkdirs: staleWorkdirs,
+        workdirsIncomplete: false,
+        hasStaleProjectAliases: false,
+        meta,
+      } as ReturnType<typeof api.getDeviceConfigSnapshot>;
+    });
+    executorPrefsStore.set('dev-mac', {
+      lastWorkingDir: '/workspace/remounted',
+      updatedAt: 3000,
+    });
+    renderModal({ open: true });
+    await flushMicrotasks();
+    expect(workdirPill()).toContain('remounted');
+    staleWorkdirs = false;
+    metaByDevice.set(
+      'dev-mac',
+      makeRunnerMeta('dev-mac', [
+        { path: '/workspace/remounted', exists: true },
+      ] as unknown as string[]),
+    );
+    renderModal({ open: false });
+    renderModal({ open: true });
+    await flushMicrotasks();
+    expect(workdirPill()).toContain('remounted');
+  });
+
+  it('restores inherited permission mode on failed edit even under auto default without marking it explicit to remember', async () => {
+    const onSubmitDraft = vi.fn();
+    renderModal({
+      open: true,
+      onSubmitDraft,
+      defaultPermissionMode: 'auto',
+      restoreDraft: {
+        nonce: 91,
+        executorId: 'dev-mac',
+        workingDir: '/workspace/repo-a',
+        prompt: 'retry me',
+        permissionMode: 'ask',
+        rememberPermissionMode: false,
+      },
+    });
+    await flushMicrotasks();
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="nara-permission-trigger"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('Default permissions');
+    clickButton('.nara-send-circle');
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(onSubmitDraft).toHaveBeenCalledTimes(1));
+    expect(onSubmitDraft.mock.calls[0]![0]).toMatchObject({
+      workingDir: '/workspace/repo-a',
+      permissionMode: 'ask',
+    });
+    expect(onSubmitDraft.mock.calls[0]![0].rememberPermissionMode).toBeUndefined();
   });
 });

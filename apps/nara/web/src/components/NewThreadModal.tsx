@@ -95,6 +95,7 @@ export function NewThreadModal({
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
   const [projectAliases, setProjectAliases] = useState<RunnerProjectAliasesSnapshot | null>(null);
   const [loadingWorkdirs, setLoadingWorkdirs] = useState(false);
+  const [workdirsIncomplete, setWorkdirsIncomplete] = useState(false);
   const [runnerMeta, setRunnerMeta] = useState<RunnerMetaResponse | null>(null);
   const [modelSelection, setModelSelection] = useState<ModelSelectionState | null>(null);
   const [permissionMode, setPermissionMode] = useState<SharedPermissionMode | null>(null);
@@ -137,6 +138,7 @@ export function NewThreadModal({
       setRecentDirs,
       setProjectAliases,
       setLoadingWorkdirs,
+      setWorkdirsIncomplete,
       setRunnerMeta,
       setModelSelection,
       setPermissionMode,
@@ -361,6 +363,7 @@ export function NewThreadModal({
 
   const { isRetainedAttachmentExpired, applySyncedDraft } = useNewThreadDraftSync({
     open,
+    openPicker,
     accountScope,
     isProjectLaunch,
     submitting,
@@ -594,6 +597,7 @@ export function NewThreadModal({
           recentDirs={recentDirs}
           resolveDirName={resolveDirName}
           loadingWorkdirs={loadingWorkdirs}
+          workdirsIncomplete={Boolean(selectedRunner) && workdirsIncomplete}
           catalog={catalog}
           modelSelection={modelSelection}
           modelLoading={loadingRoster || (loadingRemoteCatalogs && !resolvedModel)}

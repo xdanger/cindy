@@ -289,7 +289,7 @@ export async function loadPrimaryMeta(
   const now = Date.now();
   const tasks: Promise<unknown>[] = [];
   if (!onlyStale || !state.workdirsLive || state.staleDomains.has('workdirs')) {
-    tasks.push(refreshWorkdirs(ctx, deviceId, mode).catch(() => undefined));
+    tasks.push(refreshWorkdirs(ctx, deviceId, mode).then(() => true, () => false));
   }
   if (!onlyStale || !state.projectAliasesLive || state.staleDomains.has('projectAliases')) {
     tasks.push(refreshProjectAliases(ctx, deviceId, mode).catch(() => undefined));
@@ -329,8 +329,8 @@ export async function loadPrimaryMeta(
       state.primaryLoaded = true;
       const m = state.meta;
       ctx.deps.recordLog(
-        m.providersLoadError ? 'warn' : 'info',
-        `runnerMeta(${deviceId.slice(0, 8)}…): providers=${m.providers.length}${m.providersLoadError ? ` (err: ${m.providersLoadError})` : ''}, favorites=${m.favorites?.length ?? 0}, plugins=${m.pluginEngines?.length ?? 0}`,
+        m.providersLoadError || m.workdirsLoadError ? 'warn' : 'info',
+        `runnerMeta(${deviceId.slice(0, 8)}…): providers=${m.providers.length}${m.providersLoadError ? ` (err: ${m.providersLoadError})` : ''}, workdirs=${m.workdirs.length}${m.workdirsLoadError ? ` (err: ${m.workdirsLoadError})` : ''}, favorites=${m.favorites?.length ?? 0}, plugins=${m.pluginEngines?.length ?? 0}`,
       );
     }
     return state.meta;

@@ -93,6 +93,7 @@ export function useRestoreNewThreadDraft({
       setPrompt(nextPrompt);
       const restoredDir = restoreDraft.workingDir ?? '';
       refs.workingDir = restoredDir;
+      refs.workingDirSource = restoredDir.trim() ? 'user' : null;
       setWorkingDir(restoredDir);
       setError(restoreDraft.error ?? null);
       if (!refs.preserveGlobalDraftDuringRestore) {
@@ -111,12 +112,25 @@ export function useRestoreNewThreadDraft({
       const sameDevice = executorId === restoreDraft.executorId;
       const restoredPerm = normalizeStoredPermissionMode(restoreDraft.permissionMode);
       const appliedRestoredPerm = sameDevice ? restoredPerm : null;
-      if (appliedRestoredPerm) {
+      const isExplicitRestoredPerm =
+        appliedRestoredPerm !== null && restoreDraft.rememberPermissionMode !== false;
+      if (isExplicitRestoredPerm) {
         refs.permissionSource = 'explicit';
         setHasExplicitDraftPermission(true);
         if (!refs.preserveGlobalDraftDuringRestore) {
           refs.draftPermissionMode = appliedRestoredPerm;
         }
+        refs.permissionMode = appliedRestoredPerm;
+        setPermissionMode(appliedRestoredPerm);
+      } else if (appliedRestoredPerm) {
+        setHasExplicitDraftPermission(appliedRestoredPerm !== 'auto');
+        if (!refs.preserveGlobalDraftDuringRestore) {
+          refs.draftPermissionMode = null;
+        }
+        const dirSavedPerm = executorId
+          ? readSavedDirPermissionMode(executorId, restoredDir)
+          : null;
+        refs.permissionSource = dirSavedPerm === appliedRestoredPerm ? 'dir-saved' : 'dir-thread';
         refs.permissionMode = appliedRestoredPerm;
         setPermissionMode(appliedRestoredPerm);
       } else {
@@ -142,7 +156,7 @@ export function useRestoreNewThreadDraft({
             executorId,
             workingDir: restoreDraft.workingDir ?? '',
             modelSelection: restoreDraft.modelSelection ?? modelSelection,
-            permissionMode: appliedRestoredPerm,
+            permissionMode: isExplicitRestoredPerm ? appliedRestoredPerm : null,
           },
           { immediatePersist: true, immediateCloudPush: true },
         );
@@ -162,6 +176,7 @@ export function useRestoreNewThreadDraft({
       refs.restoreStashedOnNextOpen = false;
       setPrompt(stashed.prompt);
       refs.workingDir = stashed.workingDir;
+      refs.workingDirSource = stashed.workingDir.trim() ? 'user' : null;
       setWorkingDir(stashed.workingDir);
       refs.draftExecutorId = executorId;
       refs.draftWorkingDir = stashed.workingDir;

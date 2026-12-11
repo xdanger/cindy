@@ -2,6 +2,7 @@ import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette
 import { parseMcpAppHistory, parseMcpAppRecord } from '@cindy/maker-shared/mcp-apps';
 import { stringifyPersistedUserContent, type NaraSerializedAttachment } from './attachments';
 import type { ModelSelectionState } from './modelPicker';
+import type { SharedPermissionMode } from './permissionMode';
 import type { CreateThreadPayload, RawMessage, UnifiedThread } from './types';
 
 export interface PreservedDraftAttachment {
@@ -16,6 +17,7 @@ export interface NewThreadDraftRestore {
   prompt?: string;
   modelSelection?: ModelSelectionState | null;
   permissionMode?: string | null;
+  rememberPermissionMode?: boolean;
   attachments?: readonly PreservedDraftAttachment[];
   keepProtected?: boolean;
   error?: string | null;
@@ -28,6 +30,8 @@ export interface PendingThreadCreation {
   clientId: string;
   payload: CreateThreadPayload;
   modelSelection?: ModelSelectionState | null;
+  rememberPermissionMode?: SharedPermissionMode;
+  permissionSubmitSeq?: number;
   draftFiles?: readonly PreservedDraftAttachment[];
   optimisticThread: UnifiedThread;
   optimisticMessage: RawMessage | null;
@@ -44,6 +48,7 @@ export interface NewThreadDraftSubmission extends CreateThreadPayload {
   runnerName: string;
   projectName?: string | null;
   modelSelection?: ModelSelectionState | null;
+  rememberPermissionMode?: SharedPermissionMode;
   draftFiles?: readonly PreservedDraftAttachment[];
 }
 

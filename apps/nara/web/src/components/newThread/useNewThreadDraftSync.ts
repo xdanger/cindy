@@ -17,6 +17,13 @@ import {
 import { normalizeStoredPermissionMode } from '../../permissionMode';
 import type { HydratableDraftAttachment } from '../ComposerAttachments';
 import {
+  clearSavedWorkingDirIfMatch,
+  clearStaleDraftWorkingDir,
+  hasAuthoritativeWorkdirsSnapshot,
+  isCustomWorkdir,
+  isKnownRemovedOrListedWorkdir,
+  isWorkdirUnavailable,
+  noteKnownListedWorkdirs,
   readSavedDirModelSelection,
   readSavedWorkingDir,
   resolveDirPermissionPreference,
@@ -25,12 +32,14 @@ import {readGlobalDraftTargetFields, type NewThreadSharedRefs } from './sharedRe
 import type {
   ComposerAttachmentsController,
   DraftAttachmentMeta,
+  OpenComposerPicker,
   RetainedAttachmentExpiryCheck,
   NewThreadSetters,
 } from './types';
 
 export function useNewThreadDraftSync({
   open,
+  openPicker,
   accountScope,
   isProjectLaunch,
   submitting,
@@ -39,6 +48,7 @@ export function useNewThreadDraftSync({
   setters,
 }: {
   open: boolean;
+  openPicker: OpenComposerPicker;
   accountScope: string;
   isProjectLaunch: boolean;
   submitting: boolean;
@@ -76,87 +86,13 @@ export function useNewThreadDraftSync({
     [refs],
   );
 
-  const applySyncedDraft = useCallback(
-    (synced: NewThreadDraft, targetScope: string) => {
-      if (
-        refs.isProjectLaunch ||
-        refs.launchedAsProject ||
-        refs.preserveGlobalDraftDuringRestore
-      ) {
-        return;
-      }
-      const gen = (refs.hydrationGen += 1);
-      refs.suppressDraftSync = true;
-      refs.dirPickShownModel = null;
-
-      const meaningful = hasMeaningfulNewThreadDraft(synced);
-      const savedExec = synced.executorId || '';
-      const savedDir = synced.cleared ? '' : synced.workingDir;
-      refs.draftExecutorId = meaningful ? savedExec : '';
-      refs.draftWorkingDir = meaningful ? savedDir : null;
-      refs.draftModelSelection = meaningful ? synced.modelSelection : null;
-
-      setPrompt(synced.cleared ? '' : synced.prompt);
-
-      const prevTargetExec = refs.activeExecutorId;
-      const prevDir = refs.workingDir;
-      let targetExec = prevTargetExec;
-      if (
-        !synced.cleared &&
-        savedExec &&
-        refs.onlineRunners.some((r) => r.deviceId === savedExec)
-      ) {
-        targetExec = savedExec;
-        refs.prevExecutorId = savedExec;
-        if (refs.activeExecutorId !== savedExec) {
-          setExecutorId(savedExec);
-        }
-      }
-      const dirMatchesActiveRunner = !savedExec || !targetExec || targetExec === savedExec;
-      let resolvedDir = '';
-      if (synced.cleared || !meaningful) {
-        resolvedDir = targetExec ? readSavedWorkingDir(targetExec) : '';
-      } else if (dirMatchesActiveRunner) {
-        resolvedDir = savedDir;
-      } else if (targetExec) {
-        resolvedDir = readSavedWorkingDir(targetExec);
-      }
-      const targetUnchanged =
-        !synced.cleared &&
-        Boolean(targetExec) &&
-        targetExec === prevTargetExec &&
-        normalizeWorkingDirPrefKey(resolvedDir) === normalizeWorkingDirPrefKey(prevDir);
-      refs.workingDir = resolvedDir;
-      setWorkingDir(resolvedDir);
-      const syncedPerm = meaningful
-        ? normalizeStoredPermissionMode(synced.permissionMode)
-        : null;
-      refs.draftPermissionMode = syncedPerm;
-
-      if (!synced.cleared && syncedPerm && dirMatchesActiveRunner) {
-        refs.permissionSource = 'explicit';
-        setHasExplicitDraftPermission(true);
-        refs.permissionMode = syncedPerm;
-        setPermissionMode(syncedPerm);
-      } else if (targetUnchanged && refs.permissionSource !== 'explicit') {
-        setHasExplicitDraftPermission(false);
-      } else if (targetExec) {
-        setHasExplicitDraftPermission(false);
-        const resolvedPerm = resolveDirPermissionPreference(
-          refs.threads,
-          targetExec,
-          resolvedDir,
-        );
-        refs.permissionSource = resolvedPerm.source;
-        refs.permissionMode = resolvedPerm.mode;
-        setPermissionMode(resolvedPerm.mode);
-      } else {
-        setHasExplicitDraftPermission(false);
-        refs.permissionSource = null;
-        refs.permissionMode = null;
-        setPermissionMode(null);
-      }
-
+  const applySyncedModelSelection = useCallback(
+    (
+      synced: NewThreadDraft,
+      targetExec: string,
+      resolvedDir: string,
+      dirMatchesActiveRunner: boolean,
+    ) => {
       if (!synced.cleared && synced.modelSelection && dirMatchesActiveRunner) {
         refs.desiredSelection = synced.modelSelection;
         refs.selectionSource = 'explicit';
@@ -199,6 +135,136 @@ export function useNewThreadDraftSync({
             }
           }
         }
+      }
+    },
+    [refs, setModelSelection],
+  );
+
+  const applySyncedDraft = useCallback(
+    (synced: NewThreadDraft, targetScope: string, opts?: { deferIfModelPickerOpen?: boolean }) => {
+      if (
+        refs.isProjectLaunch ||
+        refs.launchedAsProject ||
+        refs.preserveGlobalDraftDuringRestore
+      ) {
+        return;
+      }
+      const gen = (refs.hydrationGen += 1);
+      refs.suppressDraftSync = true;
+
+      const meaningful = hasMeaningfulNewThreadDraft(synced);
+      const savedExec = synced.executorId || '';
+      const savedDir = synced.cleared ? '' : synced.workingDir;
+      refs.draftExecutorId = meaningful ? savedExec : '';
+      refs.draftWorkingDir = meaningful ? savedDir : null;
+
+      setPrompt(synced.cleared ? '' : synced.prompt);
+
+      const prevTargetExec = refs.activeExecutorId;
+      const prevDir = refs.workingDir;
+      let targetExec = prevTargetExec;
+      if (
+        !synced.cleared &&
+        savedExec &&
+        refs.onlineRunners.some((r) => r.deviceId === savedExec)
+      ) {
+        targetExec = savedExec;
+        refs.prevExecutorId = savedExec;
+        if (refs.activeExecutorId !== savedExec) {
+          setExecutorId(savedExec);
+        }
+      }
+      const dirMatchesActiveRunner = !savedExec || !targetExec || targetExec === savedExec;
+      let resolvedDir = '';
+      let resolvedDirSource: 'saved' | 'draft' = 'saved';
+      if (synced.cleared || !meaningful) {
+        resolvedDir = targetExec ? readSavedWorkingDir(targetExec) : '';
+      } else if (dirMatchesActiveRunner) {
+        resolvedDir = savedDir;
+        resolvedDirSource = 'draft';
+      } else if (targetExec) {
+        resolvedDir = readSavedWorkingDir(targetExec);
+      }
+      const currentSnap = targetExec ? api.getDeviceConfigSnapshot(targetExec) : null;
+      let droppedIncomingDir = false;
+      if (
+        targetExec &&
+        resolvedDir.trim() &&
+        hasAuthoritativeWorkdirsSnapshot(currentSnap) &&
+        currentSnap
+      ) {
+        noteKnownListedWorkdirs(targetExec, currentSnap.meta.workdirs);
+        const dropIfAbsent =
+          resolvedDirSource === 'saved'
+            ? !isCustomWorkdir(targetScope, targetExec, resolvedDir)
+            : isKnownRemovedOrListedWorkdir(targetExec, resolvedDir);
+        if (isWorkdirUnavailable(resolvedDir, currentSnap.meta.workdirs, dropIfAbsent)) {
+          droppedIncomingDir = true;
+          const staleDir = resolvedDir;
+          resolvedDir = '';
+          clearSavedWorkingDirIfMatch(targetExec, staleDir);
+          clearStaleDraftWorkingDir(refs, targetScope, targetExec, staleDir);
+        }
+      }
+      const targetUnchanged =
+        !synced.cleared &&
+        Boolean(targetExec) &&
+        targetExec === prevTargetExec &&
+        normalizeWorkingDirPrefKey(resolvedDir) === normalizeWorkingDirPrefKey(prevDir);
+      refs.workingDir = resolvedDir;
+      if (!targetUnchanged || refs.workingDirSource !== 'user') {
+        refs.workingDirSource = resolvedDir.trim() ? resolvedDirSource : null;
+      }
+      setWorkingDir(resolvedDir);
+      const syncedPerm =
+        meaningful && !droppedIncomingDir
+          ? normalizeStoredPermissionMode(synced.permissionMode)
+          : null;
+      refs.draftPermissionMode = syncedPerm;
+
+      if (!synced.cleared && syncedPerm && dirMatchesActiveRunner) {
+        refs.permissionSource = 'explicit';
+        setHasExplicitDraftPermission(true);
+        refs.permissionMode = syncedPerm;
+        setPermissionMode(syncedPerm);
+      } else if (targetUnchanged && refs.permissionSource !== 'explicit') {
+        setHasExplicitDraftPermission(false);
+      } else if (targetExec) {
+        setHasExplicitDraftPermission(false);
+        const resolvedPerm = resolveDirPermissionPreference(
+          refs.threads,
+          targetExec,
+          resolvedDir,
+        );
+        refs.permissionSource = resolvedPerm.source;
+        refs.permissionMode = resolvedPerm.mode;
+        setPermissionMode(resolvedPerm.mode);
+      } else {
+        setHasExplicitDraftPermission(false);
+        refs.permissionSource = null;
+        refs.permissionMode = null;
+        setPermissionMode(null);
+      }
+
+      const deferModel = Boolean(
+        opts?.deferIfModelPickerOpen &&
+          refs.openPicker === 'model' &&
+          targetExec === prevTargetExec,
+      );
+      if (deferModel) {
+        refs.draftModelSelection = meaningful ? synced.modelSelection : null;
+        refs.deferredSyncedModelDraft = {
+          targetScope,
+          synced,
+          targetExec,
+          resolvedDir,
+          dirMatchesActiveRunner,
+        };
+      } else {
+        refs.deferredSyncedModelDraft = null;
+        refs.dirPickShownModel = null;
+        refs.draftModelSelection = meaningful ? synced.modelSelection : null;
+        applySyncedModelSelection(synced, targetExec, resolvedDir, dirMatchesActiveRunner);
       }
 
       const metaMap = new Map<string, DraftAttachmentMeta>();
@@ -280,18 +346,47 @@ export function useNewThreadDraftSync({
       setWorkingDir,
       setHasExplicitDraftPermission,
       setPermissionMode,
-      setModelSelection,
+      applySyncedModelSelection,
     ],
   );
 
   useEffect(() => {
+    if (openPicker === 'model') return;
+    const pending = refs.deferredSyncedModelDraft;
+    if (!pending) return;
+    refs.deferredSyncedModelDraft = null;
+    if (
+      pending.targetScope !== accountScope ||
+      refs.isProjectLaunch ||
+      refs.launchedAsProject ||
+      refs.preserveGlobalDraftDuringRestore ||
+      refs.activeExecutorId !== pending.targetExec ||
+      normalizeWorkingDirPrefKey(refs.workingDir) !==
+        normalizeWorkingDirPrefKey(pending.resolvedDir)
+    ) {
+      return;
+    }
+    refs.dirPickShownModel = null;
+    refs.draftModelSelection = hasMeaningfulNewThreadDraft(pending.synced)
+      ? pending.synced.modelSelection
+      : null;
+    applySyncedModelSelection(
+      pending.synced,
+      pending.targetExec,
+      pending.resolvedDir,
+      pending.dirMatchesActiveRunner,
+    );
+  }, [openPicker, accountScope, applySyncedModelSelection, refs]);
+
+  useEffect(() => {
+    refs.deferredSyncedModelDraft = null;
     refs.savedLocalBlobs.clear();
     refs.draftAttachmentMeta.clear();
     refs.lastPersistedAttachmentsSig = '';
     if (!accountScope) return;
     applySyncedDraft(newThreadDraftStore.getDraft(accountScope), accountScope);
     const unsub = newThreadDraftStore.subscribe(accountScope, (remote) => {
-      applySyncedDraft(remote, accountScope);
+      applySyncedDraft(remote, accountScope, { deferIfModelPickerOpen: true });
     });
     return unsub;
   }, [accountScope, applySyncedDraft, refs]);

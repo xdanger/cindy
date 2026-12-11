@@ -559,6 +559,7 @@ const zhHansLzh: MessageCatalog = {
   'newThread.workdirUseCustom': '用「{path}」',
   'newThread.workdirGroupRecent': '近用',
   'newThread.noMatchingWorkdirs': '无相合之目录',
+  'newThread.workdirsIncomplete': '名录或有缺漏',
   'newThread.modelLabel': '模型',
   'newThread.modelTitle': '择模型',
   'newThread.noAvailableModel': '无可用模型',

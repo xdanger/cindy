@@ -559,6 +559,7 @@ const ko: MessageCatalog = {
   'newThread.workdirUseCustom': '“{path}” 사용',
   'newThread.workdirGroupRecent': '최근 항목',
   'newThread.noMatchingWorkdirs': '일치하는 디렉터리가 없습니다',
+  'newThread.workdirsIncomplete': '목록이 불완전할 수 있습니다',
   'newThread.modelLabel': '모델',
   'newThread.modelTitle': '모델 선택',
   'newThread.noAvailableModel': '사용 가능한 모델 없음',

@@ -21,6 +21,7 @@ import { isImeComposing } from '../ime';
 import { ActionModal } from './ActionModal';
 import { ProjectError } from './ProjectError';
 import { ProjectIcon } from './ProjectIcon';
+import { clearSavedWorkingDirIfMatch } from './newThread/prefs';
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
@@ -66,6 +67,7 @@ function RemoveProjectModal({
     setError(null);
     try {
       await api.removeRunnerProject(project.deviceId, project.dir);
+      clearSavedWorkingDirIfMatch(project.deviceId, project.dir);
       onRemoved();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

@@ -494,6 +494,7 @@ export function WorkdirPicker({
   resolveDirName,
   deviceName,
   loading,
+  incomplete,
   disabled,
   open,
   onOpenChange,
@@ -504,6 +505,7 @@ export function WorkdirPicker({
   resolveDirName?: (dir: string) => string | null | undefined;
   deviceName?: string;
   loading?: boolean;
+  incomplete?: boolean;
   disabled?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -727,6 +729,11 @@ export function WorkdirPicker({
               <div className="nara-popover-empty">{t('newThread.noMatchingWorkdirs')}</div>
             ) : null}
           </div>
+          {incomplete && !(loading && filteredDirs.length === 0) && (
+            <div className="nara-popover-hint" role="status">
+              {t('newThread.workdirsIncomplete')}
+            </div>
+          )}
         </div>
       )}
     </div>

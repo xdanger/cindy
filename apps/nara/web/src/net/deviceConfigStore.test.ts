@@ -22,6 +22,7 @@ import {
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
 } from '@cindy/device-link';
+import { diagnosticsReporter } from '../diagnosticsReporter';
 import { DeviceConfigSyncStore } from './deviceConfigStore';
 import type { RunnerDevice } from '../types';
 
@@ -1410,5 +1411,141 @@ describe('DeviceConfigSyncStore', () => {
     saved.length = 0;
     await store.readProjectOrder('dev-1');
     expect(saved).toEqual([{ projectOrder: 'custom', manualProjectOrder: ['local:/w/b'] }]);
+  });
+
+  it('tracks incomplete workdirs without clearing prior dirs, records sanitized diagnostics, and backs off paced picker refreshes', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-11T00:00:00Z'));
+      let mode: 'ok' | 'timeout' | 'malformed' | 'unsupported' = 'ok';
+      let calls = 0;
+      const logs: Array<{ level: string; message: string }> = [];
+      const diagSpy = vi.spyOn(diagnosticsReporter, 'record').mockImplementation(() => undefined);
+      const changed: Array<readonly string[]> = [];
+      const store = new DeviceConfigSyncStore({
+        invoke: async <T,>(_deviceId: string, channel: string) => {
+          if (channel !== 'local-db:recent-workdirs:list') return null as T;
+          calls += 1;
+          if (mode === 'timeout') {
+            throw Object.assign(new Error('Request timed out reading /secret/project'), {
+              code: 'INVOKE_TIMEOUT',
+            });
+          }
+          if (mode === 'malformed') return { unexpected: true } as T;
+          if (mode === 'unsupported') {
+            throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel denied');
+          }
+          return [{ path: '/secret/project', exists: true }] as T;
+        },
+        listRunners: async () => [makeRunner('dev-1', 'mac')],
+        getCachedRunners: () => [makeRunner('dev-1', 'mac')],
+        getScopeGeneration: () => 1,
+        recordLog: (level, message) => logs.push({ level, message }),
+        onMetaUpdated: () => undefined,
+        onChanged: (_id, domains) => changed.push(domains),
+      });
+
+      expect(await store.refreshWorkdirs('dev-1', 'join', { paced: true })).toEqual([
+        '/secret/project',
+      ]);
+      expect(calls).toBe(1);
+      expect(store.getSnapshot('dev-1')?.workdirsIncomplete).toBe(false);
+
+      vi.advanceTimersByTime(29_999);
+      expect(await store.refreshWorkdirs('dev-1', 'join', { paced: true })).toEqual([
+        '/secret/project',
+      ]);
+      expect(calls).toBe(1);
+
+      store.handleRemotePush('dev-1', 'local-db:recent-workdirs:changed', {});
+      expect(await store.refreshWorkdirs('dev-1', 'join', { paced: true })).toEqual([
+        '/secret/project',
+      ]);
+      expect(calls).toBe(2);
+
+      mode = 'timeout';
+      vi.advanceTimersByTime(30_000);
+      await expect(store.refreshWorkdirs('dev-1', 'join', { paced: true })).rejects.toThrow();
+      expect(calls).toBe(3);
+      expect(store.peekWorkdirs('dev-1')).toEqual(['/secret/project']);
+      expect(store.getSnapshot('dev-1')?.workdirsIncomplete).toBe(true);
+      expect(store.getSnapshot('dev-1')?.meta.workdirsLoadError).toBe('SYNC_TIMEOUT');
+      expect(changed.at(-1)).toEqual(['workdirs']);
+      expect(logs.at(-1)?.level).toBe('warn');
+      expect(logs.at(-1)?.message).not.toContain('/secret/project');
+      expect(diagSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: 'warn',
+          category: 'sync-error',
+          code: 'SYNC_TIMEOUT',
+          runnerId: 'dev-1',
+          meta: expect.objectContaining({ phase: 'workdirs', retryCount: 1 }),
+        }),
+      );
+
+      vi.advanceTimersByTime(59_999);
+      expect(await store.refreshWorkdirs('dev-1', 'join', { paced: true })).toEqual([
+        '/secret/project',
+      ]);
+      expect(calls).toBe(3);
+
+      vi.advanceTimersByTime(1);
+      await expect(store.refreshWorkdirs('dev-1', 'join', { paced: true })).rejects.toThrow();
+      expect(calls).toBe(4);
+
+      vi.advanceTimersByTime(119_999);
+      await store.refreshWorkdirs('dev-1', 'join', { paced: true });
+      expect(calls).toBe(4);
+
+      store.handleDevicePresence('dev-1', true, true);
+      mode = 'malformed';
+      expect(await store.refreshWorkdirs('dev-1', 'join', { paced: true })).toEqual([
+        '/secret/project',
+      ]);
+      expect(calls).toBe(5);
+      expect(store.getSnapshot('dev-1')?.workdirsIncomplete).toBe(true);
+
+      mode = 'unsupported';
+      await expect(store.refreshWorkdirs('dev-1')).rejects.toThrow();
+      expect(store.getSnapshot('dev-1')?.workdirsIncomplete).toBe(false);
+      expect(await store.refreshWorkdirs('dev-1', 'join', { paced: true })).toEqual([
+        '/secret/project',
+      ]);
+      expect(calls).toBe(6);
+
+      mode = 'ok';
+      expect(await store.refreshWorkdirs('dev-1')).toEqual(['/secret/project']);
+      expect(store.getSnapshot('dev-1')?.workdirsIncomplete).toBe(false);
+      expect(store.getSnapshot('dev-1')?.meta.workdirsLoadError).toBeUndefined();
+      diagSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects malformed workdir rows while accepting genuinely empty lists as authoritative', async () => {
+    let payload: unknown = [{ path: '/work/a', exists: true }];
+    const store = new DeviceConfigSyncStore({
+      invoke: async <T,>(_deviceId: string, channel: string) =>
+        (channel === 'local-db:recent-workdirs:list' ? payload : null) as T,
+      listRunners: async () => [makeRunner('dev-1', 'mac')],
+      getCachedRunners: () => [makeRunner('dev-1', 'mac')],
+      getScopeGeneration: () => 1,
+      recordLog: () => undefined,
+      onMetaUpdated: () => undefined,
+      onChanged: () => undefined,
+    });
+
+    expect(await store.refreshWorkdirs('dev-1')).toEqual(['/work/a']);
+    expect(store.getSnapshot('dev-1')?.workdirsIncomplete).toBe(false);
+
+    payload = [{}];
+    expect(await store.refreshWorkdirs('dev-1')).toEqual(['/work/a']);
+    expect(store.getSnapshot('dev-1')?.workdirsIncomplete).toBe(true);
+    expect(store.peekWorkdirs('dev-1')).toEqual(['/work/a']);
+
+    payload = [];
+    expect(await store.refreshWorkdirs('dev-1')).toEqual([]);
+    expect(store.getSnapshot('dev-1')?.workdirsIncomplete).toBe(false);
   });
 });

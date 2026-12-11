@@ -36,6 +36,23 @@ export function projectAliasesSnapshotsEqual(
   return pairsEqual(a.aliases, b.aliases) && pairsEqual(a.icons ?? [], b.icons ?? []);
 }
 
+export function isValidWorkdirsPayload(raw: unknown): raw is unknown[] {
+  if (!Array.isArray(raw)) return false;
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      if (!item.trim()) return false;
+      continue;
+    }
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const obj = item as Record<string, unknown>;
+    const candidate = obj.path ?? obj.workingDir;
+    if (typeof candidate !== 'string' || !candidate.trim()) return false;
+    if (obj.exists !== undefined && typeof obj.exists !== 'boolean') return false;
+    if (obj.hidden !== undefined && typeof obj.hidden !== 'boolean') return false;
+  }
+  return true;
+}
+
 export function extractVisibleWorkdirs(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -46,7 +63,7 @@ export function extractVisibleWorkdirs(raw: unknown): string[] {
       dirPath = item.trim();
     } else if (item && typeof item === 'object') {
       const obj = item as Record<string, unknown>;
-      if (obj.exists === false) continue;
+      if (obj.exists === false || obj.hidden === true) continue;
       const candidate = obj.path ?? obj.workingDir;
       if (typeof candidate === 'string') dirPath = candidate.trim();
     }

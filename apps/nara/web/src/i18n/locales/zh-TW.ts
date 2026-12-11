@@ -559,6 +559,7 @@ const zhTW: MessageCatalog = {
   'newThread.workdirUseCustom': '使用「{path}」',
   'newThread.workdirGroupRecent': '最近使用',
   'newThread.noMatchingWorkdirs': '沒有符合的目錄',
+  'newThread.workdirsIncomplete': '清單可能不完整',
   'newThread.modelLabel': '模型',
   'newThread.modelTitle': '選擇模型',
   'newThread.noAvailableModel': '無可用模型',

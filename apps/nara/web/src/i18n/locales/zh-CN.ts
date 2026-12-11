@@ -492,6 +492,7 @@ const zhCN: MessageCatalog = {
   'newThread.workdirUseCustom': '使用“{path}”',
   'newThread.workdirGroupRecent': '最近使用',
   'newThread.noMatchingWorkdirs': '没有匹配的目录',
+  'newThread.workdirsIncomplete': '列表可能不完整',
   'newThread.modelLabel': '模型',
   'newThread.modelTitle': '选择模型',
   'newThread.noAvailableModel': '无可用模型',

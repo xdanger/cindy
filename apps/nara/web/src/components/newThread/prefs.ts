@@ -2,7 +2,10 @@ import { api } from '../../api';
 import {
   getSavedModelForDir,
   getSavedPermissionModeForDir,
+  normalizeWorkingDirPrefKey,
 } from '../../net/localCache';
+import type { DeviceConfigSnapshot } from '../../net/deviceConfigStore';
+import { newThreadDraftStore } from '../../newThreadDraftStore';
 import type {
   AgentOption,
   ModelPickerCatalog,
@@ -23,6 +26,8 @@ import type {
 } from './types';
 
 const LAST_MODEL_STORAGE_PREFIX = 'nara_last_model_selection_v2:';
+const CUSTOM_WORKDIRS_STORAGE_PREFIX = 'nara_custom_workdirs_v1:';
+const MAX_CUSTOM_WORKDIRS = 32;
 
 export const EMPTY_CATALOG: ModelPickerCatalog = {
   primaryItems: [],
@@ -66,6 +71,149 @@ const lastExecutorIdStore = createScopedStore<string | null>({
   encode: (value) => value?.trim() || null,
 });
 
+const customWorkdirsStore = createScopedStore<
+  string[],
+  { accountScope: string; executorId: string }
+>({
+  key: ({ accountScope, executorId }) =>
+    accountScope && executorId
+      ? `${CUSTOM_WORKDIRS_STORAGE_PREFIX}${accountScope}:${executorId}`
+      : null,
+  prefix: CUSTOM_WORKDIRS_STORAGE_PREFIX,
+  scopeOf: ({ accountScope }) => extractCacheScope(accountScope),
+  accountScoped: true,
+  defaultValue: [],
+  decode: (raw) => {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+      : [];
+  },
+  encode: (entries) => (entries.length > 0 ? JSON.stringify(entries) : null),
+});
+
+const memoryCustomWorkdirs = new Map<string, string[]>();
+const knownListedWorkdirs = new Map<string, Set<string>>();
+const removedWorkdirs = new Map<string, Set<string>>();
+
+function addTrackedWorkdir(map: Map<string, Set<string>>, executorId: string, dir: string): void {
+  const key = normalizeWorkingDirPrefKey(dir);
+  if (!executorId || !key) return;
+  let set = map.get(executorId);
+  if (!set) {
+    set = new Set<string>();
+    map.set(executorId, set);
+  }
+  set.add(key);
+}
+
+export function noteKnownListedWorkdirs(executorId: string, rawWorkdirs: readonly unknown[]): void {
+  if (!executorId) return;
+  for (const item of rawWorkdirs) {
+    let candidate = '';
+    let missing = false;
+    if (typeof item === 'string') {
+      candidate = item.trim();
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const rawPath = obj.path ?? obj.workingDir;
+      if (typeof rawPath === 'string') candidate = rawPath.trim();
+      missing = obj.exists === false || obj.hidden === true;
+    }
+    const key = normalizeWorkingDirPrefKey(candidate);
+    if (!key) continue;
+    addTrackedWorkdir(knownListedWorkdirs, executorId, key);
+    if (!missing) removedWorkdirs.get(executorId)?.delete(key);
+  }
+}
+
+export function markRemovedWorkdir(executorId: string, dir: string): void {
+  addTrackedWorkdir(removedWorkdirs, executorId, dir);
+}
+
+export function isKnownRemovedOrListedWorkdir(executorId: string, dir: string): boolean {
+  const key = normalizeWorkingDirPrefKey(dir);
+  if (!executorId || !key) return false;
+  return Boolean(
+    removedWorkdirs.get(executorId)?.has(key) || knownListedWorkdirs.get(executorId)?.has(key),
+  );
+}
+
+function readCustomWorkdirKeys(accountScope: string, executorId: string): string[] {
+  if (!executorId) return [];
+  if (accountScope) return customWorkdirsStore.get({ accountScope, executorId });
+  return memoryCustomWorkdirs.get(executorId) ?? [];
+}
+
+function writeCustomWorkdirKeys(
+  accountScope: string,
+  executorId: string,
+  keys: readonly string[],
+): void {
+  if (!executorId) return;
+  const bounded = keys.slice(-MAX_CUSTOM_WORKDIRS);
+  if (accountScope) {
+    customWorkdirsStore.set({ accountScope, executorId }, bounded);
+    return;
+  }
+  if (bounded.length === 0) memoryCustomWorkdirs.delete(executorId);
+  else memoryCustomWorkdirs.set(executorId, bounded);
+}
+
+export function markCustomWorkdir(accountScope: string, executorId: string, dir: string): void {
+  const key = normalizeWorkingDirPrefKey(dir);
+  if (!executorId || !key) return;
+  const prev = readCustomWorkdirKeys(accountScope, executorId);
+  const next = prev.filter((entry) => entry !== key);
+  next.push(key);
+  writeCustomWorkdirKeys(accountScope, executorId, next);
+}
+
+export function unmarkCustomWorkdir(accountScope: string, executorId: string, dir: string): void {
+  const key = normalizeWorkingDirPrefKey(dir);
+  if (!executorId || !key) return;
+  const prev = readCustomWorkdirKeys(accountScope, executorId);
+  if (!prev.includes(key)) return;
+  writeCustomWorkdirKeys(
+    accountScope,
+    executorId,
+    prev.filter((entry) => entry !== key),
+  );
+}
+
+export function isCustomWorkdir(accountScope: string, executorId: string, dir: string): boolean {
+  const key = normalizeWorkingDirPrefKey(dir);
+  if (!executorId || !key) return false;
+  return readCustomWorkdirKeys(accountScope, executorId).includes(key);
+}
+
+export function reconcileCustomWorkdirsWithLiveList(
+  accountScope: string,
+  executorId: string,
+  rawWorkdirs: readonly unknown[],
+): void {
+  if (!executorId) return;
+  const prev = readCustomWorkdirKeys(accountScope, executorId);
+  if (prev.length === 0) return;
+  const listedKeys = new Set<string>();
+  for (const item of rawWorkdirs) {
+    let candidate = '';
+    if (typeof item === 'string') {
+      candidate = item.trim();
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const rawPath = obj.path ?? obj.workingDir;
+      if (typeof rawPath === 'string') candidate = rawPath.trim();
+    }
+    const key = normalizeWorkingDirPrefKey(candidate);
+    if (key) listedKeys.add(key);
+  }
+  const next = prev.filter((entry) => !listedKeys.has(entry));
+  if (next.length !== prev.length) {
+    writeCustomWorkdirKeys(accountScope, executorId, next);
+  }
+}
+
 export function writeModelSelectionToStorage(
   accountScope: string,
   executorId: string,
@@ -94,6 +242,108 @@ export function readSavedWorkingDir(executorId: string): string {
 export function writeSavedWorkingDir(executorId: string, workingDir: string): void {
   if (!executorId) return;
   void api.saveExecutorComposerPrefs(executorId, { lastWorkingDir: workingDir.trim() });
+}
+
+export function clearSavedWorkingDirIfMatch(executorId: string, removedDir: string): void {
+  if (!executorId || !removedDir.trim()) return;
+  markRemovedWorkdir(executorId, removedDir);
+  const saved = readSavedWorkingDir(executorId);
+  if (!saved.trim()) return;
+  if (normalizeWorkingDirPrefKey(saved) === normalizeWorkingDirPrefKey(removedDir)) {
+    writeSavedWorkingDir(executorId, '');
+  }
+}
+
+export function hasAuthoritativeWorkdirsSnapshot(
+  snap: DeviceConfigSnapshot | null,
+): boolean {
+  if (!snap) return false;
+  if (snap.hasStaleWorkdirs || snap.workdirsIncomplete) return false;
+  if (snap.meta.workdirsLoadError) return false;
+  return Array.isArray(snap.meta.workdirs);
+}
+
+export function isWorkdirUnavailable(
+  dir: string,
+  rawWorkdirs: readonly unknown[],
+  dropIfAbsent: boolean,
+): boolean {
+  const targetKey = normalizeWorkingDirPrefKey(dir);
+  if (!targetKey) return false;
+  let sawVisible = false;
+  let sawMissing = false;
+  for (const item of rawWorkdirs) {
+    let candidate = '';
+    let missing = false;
+    if (typeof item === 'string') {
+      candidate = item.trim();
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const rawPath = obj.path ?? obj.workingDir;
+      if (typeof rawPath === 'string') candidate = rawPath.trim();
+      missing = obj.exists === false || obj.hidden === true;
+    }
+    if (!candidate || normalizeWorkingDirPrefKey(candidate) !== targetKey) continue;
+    if (missing) sawMissing = true;
+    else sawVisible = true;
+  }
+  if (sawVisible) return false;
+  if (sawMissing) return true;
+  return dropIfAbsent;
+}
+
+export function readRestorableWorkingDir(accountScope: string, executorId: string): string {
+  const saved = readSavedWorkingDir(executorId);
+  if (!saved.trim()) return saved;
+  const snap = api.getDeviceConfigSnapshot(executorId);
+  if (!hasAuthoritativeWorkdirsSnapshot(snap) || !snap) return saved;
+  const dropIfAbsent = !isCustomWorkdir(accountScope, executorId, saved);
+  if (!isWorkdirUnavailable(saved, snap.meta.workdirs, dropIfAbsent)) return saved;
+  clearSavedWorkingDirIfMatch(executorId, saved);
+  return '';
+}
+
+export function clearStaleDraftWorkingDir(
+  refs: {
+    suppressDraftSync: boolean;
+    isProjectLaunch: boolean;
+    preserveGlobalDraftDuringRestore: boolean;
+    draftExecutorId: string;
+    draftWorkingDir: string | null;
+    draftPermissionMode: SharedPermissionMode | null;
+  },
+  accountScope: string,
+  targetExecutorId: string,
+  staleDir: string,
+): void {
+  const staleKey = normalizeWorkingDirPrefKey(staleDir);
+  if (!staleKey) return;
+  const draftOnTarget = (refs.draftExecutorId || targetExecutorId) === targetExecutorId;
+  if (
+    draftOnTarget &&
+    refs.draftWorkingDir !== null &&
+    normalizeWorkingDirPrefKey(refs.draftWorkingDir) === staleKey
+  ) {
+    refs.draftWorkingDir = '';
+    refs.draftPermissionMode = null;
+  }
+  if (
+    accountScope &&
+    !refs.isProjectLaunch &&
+    !refs.preserveGlobalDraftDuringRestore
+  ) {
+    const draft = newThreadDraftStore.getDraft(accountScope);
+    if (
+      draft.executorId === targetExecutorId &&
+      normalizeWorkingDirPrefKey(draft.workingDir) === staleKey
+    ) {
+      newThreadDraftStore.updateDraft(
+        accountScope,
+        { workingDir: '', permissionMode: null },
+        { immediatePersist: true },
+      );
+    }
+  }
 }
 
 export function normalizeSavedModelSelection(
