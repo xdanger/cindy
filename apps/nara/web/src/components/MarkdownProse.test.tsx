@@ -94,7 +94,7 @@ import { I18nProvider, loadLocaleCatalog } from '../i18n';
 import type { TranscriptItem } from '../transcriptModel';
 import { MarkdownProse, MarkdownResizedContext } from './MarkdownProse';
 import { NaraLinkNavigationProvider } from './NaraLink';
-import { TranscriptItemRow } from './ThreadView';
+import { TranscriptItemRow } from './thread/TranscriptItemRow';
 
 function parseHtml(html: string): HTMLDivElement {
   const container = document.createElement('div');

@@ -5,6 +5,13 @@ import { defineConfig } from 'vitest/config';
 const require = createRequire(import.meta.url);
 const reactDir = path.dirname(require.resolve('react/package.json'));
 const reactDomDir = path.dirname(require.resolve('react-dom/package.json'));
+const nodeMajor = Number.parseInt(process.versions.node, 10);
+const defaultPool =
+  (Number.isFinite(nodeMajor) && nodeMajor >= 24) ||
+  process.platform === 'win32' ||
+  'localStorage' in globalThis
+    ? 'forks'
+    : 'threads';
 
 export default defineConfig({
   resolve: {
@@ -15,12 +22,14 @@ export default defineConfig({
     },
   },
   test: {
+    pool: defaultPool,
     deps: {
       optimizer: {
         web: {
           enabled: true,
           include: [
             '@tiptap/react',
+            'lucide-react',
             'use-sync-external-store/shim/index.js',
             'use-sync-external-store/shim/with-selector.js',
           ],

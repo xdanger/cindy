@@ -14,8 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  XDT_SKIP_AGENT_BIN_INSTALL: '1'
-  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+  WRANGLER_SEND_METRICS: 'false'
 
 jobs:
   deploy:
@@ -26,38 +25,78 @@ jobs:
       name: production
       url: https://runcindy.com
     steps:
-      - name: Checkout repository
+      - name: Checkout Nara workspace closure
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
-          run_install: false
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /pnpm-lock.yaml
+            /pnpm-workspace.yaml
+            /.npmrc
+            /.github/actions/nara-setup/
+            /.github/workflows/nara-ci.yml
+            /.github/workflows/nara-deploy.yml
+            /apps/*/package.json
+            /packages/*/package.json
+            /apps/nara/
+            /packages/agent-net/
+            /packages/agent-net-core/
+            !/packages/agent-net-core/sim/
+            /packages/agent-net-protocol/
+            /packages/agent-net-relay/
+            /packages/auth-client/
+            /packages/device-link/
+            /packages/device-link-protocol/
+            /packages/device-link-relay/
+            /packages/device-link-sharing/
+            /packages/maker-shared/
+            /packages/model-compat/
+            /packages/model-providers/
+            /dependency-patches/
+            /config/
+            /i18n/glossary.json
+            /scripts/shared/glossary-rules.mjs
 
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - name: Setup Nara dependencies and Wrangler
+        uses: ./.github/actions/nara-setup
         with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
+          install-wrangler: 'true'
+          save-verified-lockfile: ${{ github.event_name == 'push' && github.ref == 'refs/heads/nara' }}
 
-      - name: Install Nara workspace dependencies
-        run: pnpm install --filter @cindy/nara... --frozen-lockfile
+      - name: Run Nara unit tests
+        run: pnpm --filter @cindy/nara test
 
-      - name: Typecheck & test before deploy
+      - name: Typecheck & build web bundle
         run: |
-          pnpm --filter @cindy/nara typecheck
-          pnpm --filter @cindy/nara test
-
-      - name: Build web bundle & core.wasm asset
-        run: pnpm --filter @cindy/nara build
+          tc_log="$(mktemp)"
+          build_log="$(mktemp)"
+          trap 'rm -f "$tc_log" "$build_log"' EXIT
+          pnpm --filter @cindy/nara typecheck >"$tc_log" 2>&1 &
+          pid_tc=$!
+          pnpm --filter @cindy/nara build >"$build_log" 2>&1 &
+          pid_build=$!
+          tc_status=0
+          build_status=0
+          wait "$pid_tc" || tc_status=$?
+          wait "$pid_build" || build_status=$?
+          echo "--- typecheck (exit=$tc_status) ---"
+          cat "$tc_log"
+          echo "--- build (exit=$build_status) ---"
+          cat "$build_log"
+          if [ "$tc_status" -ne 0 ]; then
+            exit "$tc_status"
+          fi
+          exit "$build_status"
 
       - name: Deploy to Cloudflare Workers (runcindy.com)
         working-directory: apps/nara
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx --yes wrangler@4.172.0 deploy
+        run: wrangler deploy
 
       - name: Verify live health endpoint
         run: |

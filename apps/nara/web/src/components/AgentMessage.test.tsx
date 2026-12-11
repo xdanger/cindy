@@ -32,7 +32,7 @@ import { buildTranscriptItems, type TranscriptItem } from '../transcriptModel';
 import { api } from '../api';
 import { resolveMessageSenderHome, resolveMessageSenderTarget, type MessageSenderHome } from '../orca';
 import type { RawMessage, UnifiedThread } from '../types';
-import { TranscriptItemRow } from './ThreadView';
+import { TranscriptItemRow } from './thread/TranscriptItemRow';
 
 const orcaRow = (
   source: 'lead' | 'worker',
