@@ -104,8 +104,11 @@ export interface ThreadViewProps {
   ) => Promise<void>;
   onAbort: () => Promise<void>;
   onResumeQueue?: () => Promise<void>;
-  onRetryInputError?: (confirmedRecoveryClientId: string | null) => Promise<void>;
-  onClearInputError?: () => Promise<void>;
+  onRetryInputError?: (
+    confirmedRecoveryClientId: string | null,
+    expectedTailRecoveryId?: string,
+  ) => Promise<void>;
+  onClearInputError?: (expectedTailRecoveryId?: string) => Promise<void>;
   onCancelAutoContinue?: () => Promise<void>;
   onRemoveQueuedInput?: (clientId: string) => Promise<void>;
   onMoveQueuedInput?: (
