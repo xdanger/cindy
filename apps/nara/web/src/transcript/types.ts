@@ -3,6 +3,7 @@ import type { McpAppHistory } from '@cindy/maker-shared/mcp-apps';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 import type { UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
 import type { ActivityCategory, ActivityStep, ActivityVerbKey } from '../activityTypes';
+import type { AutoResumeCardInfo } from '../autoResume';
 import type { HistoryWorkSummary } from '../historyView';
 import type { PluginNames } from '../pluginCalls';
 import type { FallbackDispatchRoute, RouteDivider } from '../routeDivider';
@@ -75,6 +76,14 @@ export type TranscriptItem =
       carriesToolMedia?: boolean;
       failedAttempt?: boolean;
       turnCompleted?: boolean;
+    }
+  | {
+      kind: 'auto_resume';
+      key: string;
+      clientId?: string;
+      createdAtMs?: number;
+      pending?: true;
+      info: AutoResumeCardInfo;
     }
   | { kind: 'error'; key: string; text: string; reason?: string }
   | { kind: 'task_move'; key: string; divider: TaskMoveDivider }
@@ -173,6 +182,7 @@ export interface ParsedTurnCostPush {
 export interface BuildTranscriptOptions {
   pendingInteractionIds?: ReadonlySet<string>;
   pluginNames?: PluginNames;
+  autoResumePending?: AutoResumeCardInfo | null;
 }
 
 export type TimestampClock = 'host' | 'local';
@@ -214,7 +224,26 @@ export type FlatEvent =
       timestampMs?: number;
       clock?: TimestampClock;
     }
-  | { kind: 'error'; key: string; text: string; reason?: string; timestampMs?: number; clock?: TimestampClock }
+  | {
+      kind: 'auto_resume';
+      key: string;
+      clientId?: string;
+      pending?: true;
+      info: AutoResumeCardInfo;
+      closingTimestampMs?: number;
+      closingClock?: TimestampClock;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | {
+      kind: 'error';
+      key: string;
+      text: string;
+      reason?: string;
+      diagnosticOnly?: true;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
   | {
       kind: 'mcp_app';
       key: string;

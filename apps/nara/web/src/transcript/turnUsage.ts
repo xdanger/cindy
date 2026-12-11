@@ -129,7 +129,7 @@ export function isUserTurnBoundaryMessage(msg: RawMessage): boolean {
   if (msg.role !== 'user') return false;
   const meta = asRecord(msg.agentMeta);
   if (readString(meta?.delivery) === 'steer') return false;
-  if (readString(meta?.systemCardType) === 'auto-resume') return false;
+  if (meta?.autoResume === true || readString(meta?.systemCardType) === 'auto-resume') return false;
   return true;
 }
 

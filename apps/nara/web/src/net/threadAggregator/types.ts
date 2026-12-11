@@ -204,6 +204,7 @@ export interface PreparedSessionRow {
   remoteHostId: string | null;
   companionId: string | null;
   isBuddyThread: boolean;
+  orcaRole: string | null;
   patchedStatus: ThreadStatus | 'deleted' | null;
   patchedFields: LiveSessionFieldPatch | null;
 }

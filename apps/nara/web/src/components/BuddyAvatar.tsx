@@ -11,13 +11,17 @@ import {
 } from '../net/browserMedia';
 import type { BuddyProfile } from '../types';
 
-const PRESET_AVATARS: Readonly<Record<string, string>> = {
-  'cindy://avatar/preset/cindy': cindyPresetAvatar,
-  'cindy://avatar/preset/dash': dashPresetAvatar,
-  'cindy://avatar/preset/lizi': liziPresetAvatar,
-};
+export const BOT_AVATAR_PRESETS = [
+  { id: 'cindy', value: 'cindy://avatar/preset/cindy', src: cindyPresetAvatar },
+  { id: 'dash', value: 'cindy://avatar/preset/dash', src: dashPresetAvatar },
+  { id: 'lizi', value: 'cindy://avatar/preset/lizi', src: liziPresetAvatar },
+] as const;
 
-const BOT_AVATAR_HUES = [
+const PRESET_AVATARS: Readonly<Record<string, string>> = Object.fromEntries(
+  BOT_AVATAR_PRESETS.map((preset) => [preset.value, preset.src]),
+);
+
+export const BOT_AVATAR_HUES = [
   'red',
   'orange',
   'amber',
@@ -29,7 +33,7 @@ const BOT_AVATAR_HUES = [
   'graphite',
 ] as const;
 
-type BotAvatarHue = (typeof BOT_AVATAR_HUES)[number];
+export type BotAvatarHue = (typeof BOT_AVATAR_HUES)[number];
 
 const MANAGED_BLOB_AVATAR_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|webp)$/;
 const DIRECT_IMAGE_AVATAR_RE = /^(?:https?:\/\/|data:image\/|\/)/i;
@@ -67,7 +71,7 @@ function isSingleEmojiGrapheme(value: string): boolean {
   return value.length <= 4;
 }
 
-function resolveInitial(name: string): string {
+export function resolveBuddyInitial(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) return 'B';
   const first =
@@ -180,6 +184,69 @@ function useManagedBuddyAvatar(
   };
 }
 
+export function selectStackedBuddies(
+  buddies: readonly BuddyProfile[],
+  activeBuddyId: string | null = null,
+  maxVisible = 3,
+): BuddyProfile[] {
+  if (buddies.length <= 1) return [...buddies];
+  const ordered: BuddyProfile[] = [];
+  if (activeBuddyId) {
+    const active = buddies.find((b) => b.id === activeBuddyId);
+    if (active) ordered.push(active);
+  }
+  for (const buddy of buddies) {
+    if (ordered.length >= maxVisible) break;
+    if (ordered.some((entry) => entry.id === buddy.id)) continue;
+    ordered.push(buddy);
+  }
+  return ordered;
+}
+
+export function BuddyAvatarStack({
+  buddies,
+  activeBuddyId = null,
+  size = 32,
+}: {
+  buddies: readonly BuddyProfile[];
+  activeBuddyId?: string | null;
+  size?: number;
+}) {
+  const visible = selectStackedBuddies(buddies, activeBuddyId, 3);
+  if (visible.length === 0) return null;
+  if (visible.length === 1) {
+    return <BuddyAvatar buddy={visible[0]!} size={size} />;
+  }
+  const count = visible.length === 2 ? 2 : 3;
+  const frontSize = Math.max(12, Math.round(size * (count === 2 ? 0.68 : 0.62)));
+  const backSize = Math.max(11, Math.round(size * (count === 2 ? 0.62 : 0.56)));
+  const stackStyle: CSSProperties = { width: size, height: size };
+
+  return (
+    <span
+      className={`nara-buddy-stack count-${count}`}
+      style={stackStyle}
+      aria-hidden="true"
+    >
+      {visible
+        .slice()
+        .reverse()
+        .map((buddy, revIdx) => {
+          const slot = count - 1 - revIdx;
+          const itemSize = slot === 0 ? frontSize : backSize;
+          return (
+            <span
+              key={buddy.id}
+              className={`nara-buddy-stack-item slot-${slot}`}
+            >
+              <BuddyAvatar buddy={buddy} size={itemSize} />
+            </span>
+          );
+        })}
+    </span>
+  );
+}
+
 export function BuddyAvatar({
   buddy,
   size = 32,
@@ -232,7 +299,7 @@ export function BuddyAvatar({
 
   const isLoading = !visibleArtwork && managed.pending;
   const isEmoji = !hasImageSource && isSingleEmojiGrapheme(rawAvatar);
-  const label = visibleArtwork ? '' : isEmoji ? rawAvatar : resolveInitial(buddy.name);
+  const label = visibleArtwork ? '' : isEmoji ? rawAvatar : resolveBuddyInitial(buddy.name);
 
   const rawColor = buddy.avatarColor?.trim() ?? '';
   const hexColor = !visibleArtwork && HEX_COLOR_RE.test(rawColor) ? rawColor : null;

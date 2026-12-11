@@ -73,6 +73,10 @@
   border-radius: 9px;
 }
 
+.nara-sidebar.is-mobile .nara-thread-row.nara-buddy-row {
+  padding-right: 40px;
+}
+
 .nara-sidebar.is-mobile .nara-thread-title {
   font-size: 0.875rem;
 }
@@ -124,44 +128,12 @@
   color: var(--nara-fg-muted);
 }
 
-.nara-mobile-buddy-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 999px;
-  background: var(--nara-surface);
-  border: 1px solid var(--nara-border);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
+.nara-mobile-dock-tab .nara-buddy-stack-item {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--nara-shell) 86%, var(--nara-surface));
 }
 
-.nara-mobile-buddy-pill::-webkit-scrollbar {
-  display: none;
-}
-
-.nara-mobile-buddy-btn {
-  position: relative;
-  width: 32px;
-  height: 32px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  transition: background 0.12s ease, box-shadow 0.12s ease;
-}
-
-.nara-mobile-buddy-btn:hover {
-  background: var(--nara-hover);
-}
-
-.nara-mobile-buddy-btn.active {
-  box-shadow: 0 0 0 2px var(--nara-fg);
+.nara-mobile-dock-tab.active .nara-buddy-stack-item {
+  box-shadow: 0 0 0 1px var(--nara-selected);
 }
 
 .nara-mobile-avatar-btn {

@@ -104,7 +104,7 @@ export function usePopoverViewportLayout(
 
       const pad = 16;
       const gap = 12;
-      const clipBoundary = anchor.closest<HTMLElement>('.nara-main-surface');
+      const clipBoundary = anchor.closest<HTMLElement>('.nara-overlay-body, .nara-main-surface');
       const clipRect = clipBoundary?.getBoundingClientRect() ?? null;
       const minX = clipRect ? Math.max(pad, clipRect.left + pad) : pad;
       const maxX = clipRect

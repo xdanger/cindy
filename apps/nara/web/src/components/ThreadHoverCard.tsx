@@ -7,9 +7,9 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Clock, Folder, FolderClosed, Monitor } from 'lucide-react';
+import { Clock, Cpu, Folder, FolderClosed, Monitor } from 'lucide-react';
 import type { UnifiedThread } from '../types';
-import { useI18n } from '../i18n';
+import { useI18n, type MessageKey } from '../i18n';
 import { useExecutorPresence } from '../executorPresence';
 import { formatRelativeMessageTime } from './MessageActionBar';
 import { useDismissableLayer } from './useDismissableLayer';
@@ -102,6 +102,39 @@ export function useThreadHoverCard(enabled: boolean) {
   return { hover, onRowPointerEnter, dismiss };
 }
 
+const WORKER_EFFORT_KEYS: Readonly<Record<string, MessageKey>> = {
+  minimal: 'newThread.effort.minimal',
+  low: 'newThread.effort.low',
+  medium: 'newThread.effort.medium',
+  high: 'newThread.effort.high',
+  xhigh: 'newThread.effort.xhigh',
+  max: 'newThread.effort.max',
+  ultra: 'newThread.effort.ultra',
+};
+
+function simplifyWorkerModelName(model: string | null | undefined): string | null {
+  const trimmed = model?.trim() ?? '';
+  if (!trimmed) return null;
+  const slash = trimmed.lastIndexOf('/');
+  const tail = slash >= 0 ? trimmed.slice(slash + 1).trim() : trimmed;
+  return tail || trimmed;
+}
+
+export function formatWorkerModelSummary(
+  thread: Pick<UnifiedThread, 'model' | 'effort' | 'orcaRole' | 'orcaRemoteLead'>,
+  offline: boolean,
+  t: (key: MessageKey) => string,
+): string | null {
+  const isWorker =
+    thread.orcaRole === 'worker' ||
+    (thread.orcaRemoteLead != null && thread.orcaRemoteLead.releasedAt == null);
+  if (!isWorker || offline) return null;
+  const modelName = simplifyWorkerModelName(thread.model);
+  if (!modelName) return null;
+  const effortKey = thread.effort ? WORKER_EFFORT_KEYS[thread.effort.trim().toLowerCase()] : undefined;
+  return effortKey ? `${modelName}\u00a0·\u00a0${t(effortKey)}` : modelName;
+}
+
 export function threadHoverCardId(threadId: string): string {
   return `nara-thread-hover-${threadId}`;
 }
@@ -135,6 +168,7 @@ export function ThreadHoverCard({
   }, [anchor.top, availableWidth, displayTitle, scheduleHint, thread]);
 
   const timestamp = thread.updatedAt || thread.createdAt;
+  const workerModelSummary = formatWorkerModelSummary(thread, offline, t);
 
   if (availableWidth < MIN_CARD_WIDTH) return null;
 
@@ -174,6 +208,15 @@ export function ThreadHoverCard({
             <dd>
               <Folder size={12} aria-hidden="true" />
               <span>{thread.workingDir}</span>
+            </dd>
+          </>
+        )}
+        {workerModelSummary && (
+          <>
+            <dt>{t('newThread.modelLabel')}</dt>
+            <dd>
+              <Cpu size={12} aria-hidden="true" />
+              <span>{workerModelSummary}</span>
             </dd>
           </>
         )}

@@ -8,6 +8,7 @@ import type {
   UnifiedThread,
 } from '../types';
 import { DEMO_ATTACHMENTS_SESSION_ID, buildDemoAttachmentMessages } from './demoAttachments';
+import { DEMO_AUTO_RESUME_SESSION_ID, buildDemoAutoResumeMessages } from './demoAutoResume';
 import {
   DEMO_QUEUE_SESSION_ID,
   buildDemoQueueMessages,
@@ -1566,6 +1567,37 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
 
   addRecord({
     thread: {
+      id: `runner-studio::${DEMO_AUTO_RESUME_SESSION_ID}`,
+      sessionId: DEMO_AUTO_RESUME_SESSION_ID,
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'PR status after auto-resume',
+      preview: 'All checks are green. Ready to merge.',
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      projectName: 'cindy',
+      agentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 8 * 60 * 1000,
+      updatedAt: now - 5 * 60 * 1000,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: buildDemoAutoResumeMessages(now),
+  });
+
+  addRecord({
+    thread: {
       id: 'runner-studio::sess-archived-1',
       sessionId: 'sess-archived-1',
       executorId: 'runner-studio',
@@ -1765,6 +1797,52 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
         role: 'assistant',
         content: '账单清单草稿已准备好，待确认金额与发送时间。',
         createdAt: now - 9 * HOUR + 10_000,
+      },
+    ],
+  });
+
+  addRecord({
+    thread: {
+      id: 'runner-studio::sess-buddy-dash-main',
+      sessionId: 'sess-buddy-dash-main',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Dash',
+      preview: 'Canary build passed all 181 suites; ready to promote.',
+      workingDir: '/workspace/Buddy Dash',
+      projectDir: '/workspace/Buddy Dash',
+      projectName: 'Buddy Dash',
+      companionId: 'bot-dash',
+      isBuddyThread: true,
+      agentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 4 * DAY,
+      updatedAt: now - 2 * HOUR,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-da-1',
+        role: 'user',
+        content: 'Check whether tonight’s canary build is green before deployment.',
+        createdAt: now - 2 * HOUR - 60_000,
+      },
+      {
+        id: 'm-da-2',
+        role: 'assistant',
+        content: 'Canary build passed all 181 suites with zero regressions; ready to promote whenever you are.',
+        createdAt: now - 2 * HOUR,
       },
     ],
   });

@@ -10,7 +10,12 @@ import {
 import { api } from '../api';
 import { fileTabLine, withFileTabLine, withRememberedFileLine } from '../filePreview';
 import { unwrapMessages } from '../messageOrder';
-import { LAST_BUDDY_STORAGE_KEY, pickPrimaryThreadForBuddy } from '../net/buddies';
+import {
+  isBuiltinCindyBot,
+  LAST_BUDDY_STORAGE_KEY,
+  pickDefaultBuddy,
+  pickPrimaryThreadForBuddy,
+} from '../net/buddies';
 import { AUTHORITATIVE_DEEP_LINK_MISSING_KEY } from '../net/channelErrors';
 import {
   formatNaraUrl,
@@ -22,6 +27,7 @@ import {
   readOverlayHistoryMeta,
   resolveBackgroundWorkspaceRoute,
   resolveBuddyFromRoute,
+  resolveBuddyRouteThreadId,
   resolveDefaultHomeRoute,
   routesEqual,
   scrollToDomFragment,
@@ -101,7 +107,7 @@ export function useAppRouting({
 
   const isOverlayOpen = isOverlayRoute(route);
   const navSection: NavSection =
-    route.kind === 'buddy'
+    route.kind === 'buddy' || route.kind === 'buddy-settings'
       ? 'buddy'
       : route.kind === 'automations'
         ? 'automations'
@@ -681,7 +687,11 @@ export function useRouteThreadReconciliation({
     const workspace = effectiveBackgroundRoute;
 
     if (workspace.kind === 'buddy') {
-      const targetBuddy = resolveBuddyFromRoute(workspace.buddyId, buddies);
+      const targetBuddy =
+        resolveBuddyFromRoute(workspace.buddyId, buddies) ??
+        (workspace.implicit && !workspace.threadId && buddies.length > 0
+          ? pickDefaultBuddy(buddies, activeBuddyId)
+          : null);
       if (targetBuddy && activeBuddyId !== targetBuddy.id) {
         setActiveBuddyId(targetBuddy.id);
         try {
@@ -691,24 +701,62 @@ export function useRouteThreadReconciliation({
         }
       }
       if (workspace.threadId) {
-        if (getActiveThreadId() !== workspace.threadId) {
-          const found = threadById.get(workspace.threadId);
+        const effectiveThreadId = targetBuddy
+          ? resolveBuddyRouteThreadId(workspace.buddyId, workspace.threadId, targetBuddy)
+          : workspace.threadId;
+        if (targetBuddy && effectiveThreadId !== workspace.threadId) {
+          const remappedRoute: WorkspaceRoute = {
+            ...workspace,
+            buddyId: targetBuddy.id,
+            threadId: effectiveThreadId,
+          };
+          if (routeRef.current.kind === 'buddy') {
+            navigate(remappedRoute, true, {
+              preserveHash: true,
+              ...(workspace.line !== undefined ? { exactLine: true } : {}),
+            });
+          } else {
+            updateOverlayBackgroundRoute(remappedRoute);
+          }
+        }
+        if (getActiveThreadId() !== effectiveThreadId) {
+          const found = threadById.get(effectiveThreadId);
           if (found) {
-            deepLinkFailedKeyRef.current.delete(workspace.threadId);
-            reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId, workspace.line);
+            deepLinkFailedKeyRef.current.delete(effectiveThreadId);
+            reconcileUrlTabForResolvedThread(effectiveThreadId, workspace.tabId, workspace.line);
             void openThread(found, 'buddy', { syncUrl: false });
           } else {
             if (getActiveThreadId() !== null) {
               setActiveThreadIdDirect(null);
             }
-            tryHydrateDeepLink(workspace.threadId, 'buddy');
+            tryHydrateDeepLink(effectiveThreadId, 'buddy');
           }
         } else {
-          reconcileUrlTabForResolvedThread(workspace.threadId, workspace.tabId, workspace.line);
+          reconcileUrlTabForResolvedThread(effectiveThreadId, workspace.tabId, workspace.line);
         }
       } else if (targetBuddy) {
         const primary =
           pickPrimaryThreadForBuddy(threads, targetBuddy) ?? buildBuddyCanonicalStub(targetBuddy);
+        if (
+          targetBuddy.id !== workspace.buddyId &&
+          (workspace.implicit || !isBuiltinCindyBot(targetBuddy))
+        ) {
+          const remappedRoute: WorkspaceRoute = workspace.implicit
+            ? {
+                kind: 'buddy',
+                buddyId: targetBuddy.id,
+                ...(primary ? { threadId: primary.id } : {}),
+              }
+            : {
+                ...workspace,
+                buddyId: targetBuddy.id,
+              };
+          if (routeRef.current.kind === 'buddy') {
+            navigate(remappedRoute, true, { preserveHash: !workspace.implicit });
+          } else {
+            updateOverlayBackgroundRoute(remappedRoute);
+          }
+        }
         if (primary) {
           if (getActiveThreadId() !== primary.id) {
             void openThread(primary, 'buddy', { syncUrl: false });
@@ -784,7 +832,10 @@ export function useRouteThreadReconciliation({
     deepLinkInFlightRef,
     deepLinkCacheCheckedRef,
     deepLinkFailedKeyRef,
+    navigate,
     openThread,
+    routeRef,
+    updateOverlayBackgroundRoute,
   ]);
 
   const handleSelectThreadTab = useCallback(

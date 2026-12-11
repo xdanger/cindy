@@ -678,12 +678,14 @@ export function ThreadView({
     return ids;
   }, [pendingInteractionsProp, pendingInteractionsKnown]);
 
+  const autoResumePending = inputProjection?.autoResumePending ?? null;
   const transcriptItems = useMemo(
     () =>
       buildTranscriptItems(visibleMessages, hasStreaming ? streaming : null, inTurn, {
         pendingInteractionIds,
+        autoResumePending,
       }),
-    [visibleMessages, hasStreaming, streaming, inTurn, pendingInteractionIds],
+    [visibleMessages, hasStreaming, streaming, inTurn, pendingInteractionIds, autoResumePending],
   );
   const threadPlan = useMemo(
     () =>
@@ -783,11 +785,13 @@ export function ThreadView({
       !loadingMessages,
     signal: `${prSignal}|${turnsEnded}`,
   });
-  const trailingTurnRow = recoveryLabel
-    ? 'retrying'
-    : inTurn && !hasTrailingRunningActivity
-      ? 'pulse'
-      : null;
+  const trailingTurnRow = autoResumePending
+    ? null
+    : recoveryLabel
+      ? 'retrying'
+      : inTurn && !hasTrailingRunningActivity
+        ? 'pulse'
+        : null;
 
   useScrollFollowTail({
     scroll,
@@ -796,7 +800,7 @@ export function ThreadView({
     isChatTabActiveRef,
     newestTailPendingSendId,
     prRowCount: prEntries.length,
-    trailingTurnRow,
+    trailingTurnRow: autoResumePending ? 'retrying' : trailingTurnRow,
   });
 
   const [expandedWorkKeys, setExpandedWorkKeys] = useState<ReadonlySet<string>>(() => new Set());

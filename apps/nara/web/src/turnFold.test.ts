@@ -280,6 +280,53 @@ describe('work fold helpers', () => {
       ['act-g2-use', 1],
     ]);
   });
+
+  it('keeps pre-resume work folds settled while an auto-resumed phase is running', () => {
+    const base: RawMessage[] = [
+      user('u1', 0),
+      say('a', 5),
+      ...tool('t1', 10),
+      say('b', 20),
+      ...tool('t2', 25),
+      {
+        id: 'err',
+        role: 'error',
+        content: { reason: 'upstream-stream-interrupted', message: 'The request failed during streaming.' },
+        createdAt: at(30),
+      },
+      {
+        id: 'resume',
+        clientId: 'resume',
+        role: 'user',
+        content: '[UI_ACTION_TRIGGER] continue',
+        createdAt: at(32),
+        agentMeta: {
+          autoResume: true,
+          autoResumeInfo: { reason: 'network-recovery', attempt: 1, maxAttempts: 3 },
+        },
+      },
+    ];
+
+    const waiting = buildTranscriptRows(buildTranscriptItems(base, null, true), true);
+    expect(shape(waiting)).toEqual([
+      'user:u1',
+      'work[a act-t1-use b act-t2-use] tail=2',
+      'auto_resume:resume',
+    ]);
+    expect(folds(waiting)[0]?.running).toBe(false);
+
+    const streamingText = buildTranscriptRows(
+      buildTranscriptItems(base, { text: 'Continuing from step 2.', thinking: '', tools: [] }, true),
+      true,
+    );
+    expect(shape(streamingText)).toEqual([
+      'user:u1',
+      'work[a act-t1-use b act-t2-use] tail=2',
+      'auto_resume:resume',
+      'assistant:live-text',
+    ]);
+    expect(folds(streamingText)[0]?.running).toBe(false);
+  });
 });
 
 describe('work phases', () => {

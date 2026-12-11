@@ -263,6 +263,10 @@ function prepareRunnerSessions(
             effectiveWorkingDir;
     const projectDir = collapseWorktreeDir(rawProjectDir);
     const remoteHostId = asTrimmedStringOrNull(row.remoteHostId);
+    const orcaRole =
+      patchedFields && patchedFields.orcaRole !== undefined
+        ? patchedFields.orcaRole
+        : asTrimmedStringOrNull(row.orcaRole);
     prepared.push({
       row,
       sid,
@@ -276,6 +280,7 @@ function prepareRunnerSessions(
       remoteHostId,
       companionId,
       isBuddyThread,
+      orcaRole,
       patchedStatus,
       patchedFields,
     });
@@ -316,6 +321,7 @@ function buildUnifiedThread(
     remoteHostId,
     companionId,
     isBuddyThread,
+    orcaRole,
     patchedStatus,
     patchedFields,
   } = params.item;
@@ -449,6 +455,8 @@ function buildUnifiedThread(
         ? normalizeTaskTags(row.tags)
         : (prev?.tags ?? []);
 
+  const modelGroupRouteName = asTrimmedStringOrNull(row.modelGroupRouteName);
+
   const thread: UnifiedThread = {
     id: key,
     sessionId: sid,
@@ -466,6 +474,7 @@ function buildUnifiedThread(
     agentKind: asNonBlankStringOrNull(row.agentKind),
     model: asNonBlankStringOrNull(row.model),
     providerId: asTrimmedStringOrNull(row.providerId),
+    ...(modelGroupRouteName ? { modelGroupRouteName } : {}),
     agentDeviceId: asTrimmedStringOrNull(row.agentDeviceId),
     effort: asTrimmedStringOrNull(row.effort),
     fastMode: asFastMode(row.fastMode),
@@ -473,10 +482,7 @@ function buildUnifiedThread(
     remoteHostId,
     source,
     workspaceKind,
-    orcaRole:
-      patchedFields && patchedFields.orcaRole !== undefined
-        ? patchedFields.orcaRole
-        : asTrimmedStringOrNull(row.orcaRole),
+    orcaRole,
     orcaLeadSessionId:
       patchedFields && patchedFields.orcaLeadSessionId !== undefined
         ? patchedFields.orcaLeadSessionId
@@ -648,11 +654,13 @@ export function reconcileRunnerThreads(
     platform: params.parsedAliases.platform,
     aliases: params.parsedAliases.aliases,
     persistentDirs: [...params.persistentDirs],
-    sessions: preparedSessions.map((s) => ({
-      projectDir: s.projectDir,
-      remoteHostId: s.remoteHostId,
-      createdAt: s.createdAt,
-    })),
+    sessions: preparedSessions
+      .filter((s) => s.orcaRole !== 'worker')
+      .map((s) => ({
+        projectDir: s.projectDir,
+        remoteHostId: s.remoteHostId,
+        createdAt: s.createdAt,
+      })),
   });
   const seenIds = new Set<string>();
   let deadlinesChanged = false;

@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
   type CSSProperties,
 } from 'react';
-import { AlertCircle, AlertTriangle, Loader2, Users } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Loader2, Settings2, Users } from 'lucide-react';
 import { canConfirmLegacyDeviceLink } from './agentNetPrompt';
 import { api } from './api';
 import {
@@ -36,11 +36,17 @@ import { useI18n } from './i18n';
 import { isImeComposing } from './ime';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
 import { preloadLazyViews } from './lazyView';
-import { ArchivedThreadLookupContext, KnownThreadLookupContext } from './messageLinks';
+import {
+  ArchivedThreadLookupContext,
+  BuddyLookupContext,
+  KnownThreadLookupContext,
+} from './messageLinks';
 import {
   BUILTIN_CINDY_BUDDY_ID,
   LAST_BUDDY_STORAGE_KEY,
   listThreadsForBuddy,
+  pickDefaultBuddy,
+  removeBuddyMemberFromList,
 } from './net/buddies';
 import { projectSidebarThreadsWithOrca } from './orca';
 import { mergeThreadsWithPendingCreations } from './pendingThreadCreation';
@@ -208,7 +214,7 @@ export function App() {
   buddiesRef.current = buddies;
   const [activeBuddyId, setActiveBuddyId] = useState<string | null>(() => {
     const initial = readCurrentRoute();
-    if (initial.kind === 'buddy') return initial.buddyId;
+    if (initial.kind === 'buddy' || initial.kind === 'buddy-settings') return initial.buddyId;
     const saved = localStorage.getItem(LAST_BUDDY_STORAGE_KEY);
     return saved && saved.trim() ? saved.trim() : null;
   });
@@ -716,6 +722,8 @@ export function App() {
   }, [threads, buddies, deepLinkThread, pendingState.pendingCreationsById, runners]);
 
   const scheduleIndex = useMemo(() => buildThreadScheduleIndex(schedules), [schedules]);
+  const includeArchivedOrcaWorkers =
+    statusMode === 'archived' && searchOpen && searchQuery.trim().length > 0;
   const nonBuddyThreads = useMemo(
     () =>
       projectSidebarThreadsWithOrca(
@@ -728,8 +736,9 @@ export function App() {
           scheduleIndex,
         ),
         statusMode,
+        includeArchivedOrcaWorkers ? { includeArchivedWorkers: true } : undefined,
       ),
-    [threads, pendingState.pendingCreationsById, statusMode, scheduleIndex],
+    [threads, pendingState.pendingCreationsById, statusMode, scheduleIndex, includeArchivedOrcaWorkers],
   );
   const effectiveBackgroundRoute = resolveBackgroundWorkspaceRoute(
     routing.route,
@@ -814,6 +823,9 @@ export function App() {
       ids.add('cindy');
     }
     for (const member of activeBuddy.memberKeys ?? []) {
+      ids.add(`${member.executorId}::${member.botId}`);
+    }
+    for (const member of activeBuddy.migratedMemberKeys ?? []) {
       ids.add(`${member.executorId}::${member.botId}`);
     }
     return { buddyRouteIds: [...ids] };
@@ -1173,6 +1185,87 @@ export function App() {
     pendingState.setNewThreadWorkingDir,
   ]);
 
+  const handleSelectBuddiesNav = useCallback(() => {
+    if (!prefs.isMobile && !prefs.desktopSidebarOpen) {
+      prefs.setSidebarOpen(true);
+    }
+    if (workspaceNavSection === 'buddy' && activeBuddy) return;
+    const target = activeBuddy ?? pickDefaultBuddy(buddies, activeBuddyId);
+    if (target) {
+      session.selectBuddy(target);
+    }
+  }, [
+    activeBuddy,
+    activeBuddyId,
+    buddies,
+    prefs.desktopSidebarOpen,
+    prefs.isMobile,
+    prefs.setSidebarOpen,
+    session.selectBuddy,
+    workspaceNavSection,
+  ]);
+
+  const handleOpenBuddySettings = useCallback(
+    (buddy: BuddyProfile, preferredDeviceId?: string) => {
+      if (prefs.isMobile) {
+        prefs.setMobileDrawerOpen(false);
+      }
+      const members =
+        buddy.memberKeys && buddy.memberKeys.length > 0
+          ? buddy.memberKeys
+          : [{ executorId: buddy.executorId, botId: buddy.botId }];
+      const matchedPreferred = preferredDeviceId
+        ? members.find((member) => member.executorId === preferredDeviceId)?.executorId
+        : undefined;
+      const shouldPinDevice =
+        buddy.id === BUILTIN_CINDY_BUDDY_ID || members.length > 1 || Boolean(matchedPreferred);
+      const pinnedDeviceId = shouldPinDevice
+        ? (matchedPreferred ?? buddy.executorId)
+        : undefined;
+      routing.navigate({
+        kind: 'buddy-settings',
+        buddyId: buddy.id,
+        section: 'profile',
+        ...(pinnedDeviceId ? { deviceId: pinnedDeviceId } : {}),
+      });
+    },
+    [prefs.isMobile, prefs.setMobileDrawerOpen, routing.navigate],
+  );
+
+  const handleBuddyDeleted = useCallback(
+    (deletedBuddyId: string, deletedDeviceId: string, deletedBotId: string) => {
+      const remaining = removeBuddyMemberFromList(
+        buddiesRef.current,
+        threadsRef.current,
+        runnersRef.current,
+        deletedBuddyId,
+        deletedDeviceId,
+        deletedBotId,
+      );
+      const remainingThreads = threadsRef.current.filter(
+        (t) => !(t.executorId === deletedDeviceId && t.companionId === deletedBotId),
+      );
+      threadsRef.current = remainingThreads;
+      setThreads(remainingThreads);
+      buddiesRef.current = remaining;
+      setBuddies(remaining);
+      sync.scheduleThreadsSync('buddy-deleted', true);
+      const survivingSameBuddy = remaining.find((entry) => entry.id === deletedBuddyId);
+      if (survivingSameBuddy) {
+        session.selectBuddy(survivingSameBuddy, remainingThreads, true);
+        return;
+      }
+      const nextBuddy = pickDefaultBuddy(remaining);
+      if (nextBuddy) {
+        session.selectBuddy(nextBuddy, remainingThreads, true);
+      } else {
+        setActiveBuddyId(null);
+        routing.navigate({ kind: 'threads', statusMode: statusModeRef.current }, true);
+      }
+    },
+    [routing.navigate, session.selectBuddy, sync.scheduleThreadsSync],
+  );
+
   const handleSelectThreadsNav = useCallback(() => {
     const currentNonBuddyId =
       activeThreadId && !threadById.get(activeThreadId)?.isBuddyThread ? activeThreadId : undefined;
@@ -1386,6 +1479,36 @@ export function App() {
   const isResolvingDeepLink =
     Boolean(routeTargetThreadId) && !activeThread && deepLinkUnavailableId !== routeTargetThreadId;
 
+  const activeThreadBuddy = activeThread
+    ? workspaceNavSection === 'buddy' && activeBuddy
+      ? activeBuddy
+      : activeThread.isBuddyThread
+        ? (buddies.find(
+            (b) =>
+              b.canonicalThreadId === activeThread.id ||
+              b.memberThreadIds?.includes(activeThread.id) ||
+              (activeThread.companionId &&
+                (b.memberKeys ?? [{ executorId: b.executorId, botId: b.botId }]).some(
+                  (m) =>
+                    m.executorId === activeThread.executorId &&
+                    m.botId === activeThread.companionId,
+                )),
+          ) ?? null)
+        : null
+    : null;
+
+  const activeThreadBuddySettingsAction = activeThreadBuddy ? (
+    <button
+      type="button"
+      className="nara-icon-btn"
+      onClick={() => handleOpenBuddySettings(activeThreadBuddy, activeThread?.executorId)}
+      title={t('buddy.settings.open')}
+      aria-label={t('buddy.settings.openFor', { name: activeThreadBuddy.name })}
+    >
+      <Settings2 size={14} strokeWidth={1.85} />
+    </button>
+  ) : undefined;
+
   const activeThreadCollabHeaderAction = activeThread?.taskMove ? undefined : orca.activeIsOrcaLead &&
     activeThread ? (
     <OrcaLeadMenu
@@ -1406,6 +1529,16 @@ export function App() {
       <Users size={14} strokeWidth={1.85} />
     </button>
   ) : undefined;
+
+  const activeThreadHeaderExtraAction =
+    activeThreadBuddySettingsAction && activeThreadCollabHeaderAction ? (
+      <>
+        {activeThreadBuddySettingsAction}
+        {activeThreadCollabHeaderAction}
+      </>
+    ) : (
+      activeThreadBuddySettingsAction ?? activeThreadCollabHeaderAction
+    );
 
   const sidebarToggleControl =
     prefs.isMobile || !prefs.sidebarOpen ? (
@@ -1477,6 +1610,7 @@ export function App() {
       automationsRunningCount={automationsRunningCount}
       drawerNewsSlot={renderNewsButton('drawer')}
       onSelectThreadsNav={handleSelectThreadsNav}
+      onOpenBuddySettings={handleOpenBuddySettings}
       onOpenNewThread={openNewThread}
       onOpenNewProject={() => setNewProjectOpen(true)}
     />
@@ -1530,7 +1664,8 @@ export function App() {
   return (
     <NaraLinkNavigationProvider onNavigate={actions.handleNavigateInternalLink}>
       <ArchivedThreadLookupContext.Provider value={actions.isKnownArchivedThread}>
-        <KnownThreadLookupContext.Provider value={actions.lookupKnownThread}>
+        <BuddyLookupContext.Provider value={buddies}>
+          <KnownThreadLookupContext.Provider value={actions.lookupKnownThread}>
           <ExecutorPresenceContext.Provider value={resolvePresence}>
             <ProviderUsageScopeContext.Provider value={providerUsageScope}>
               <div
@@ -1563,7 +1698,7 @@ export function App() {
                     avatarOnlineRunnerCount={avatarOnlineRunnerCount}
                     connectionAlert={connectionAlert}
                     resolvePresence={resolvePresence}
-                    onSelectBuddy={session.selectBuddy}
+                    onSelectBuddies={handleSelectBuddiesNav}
                     onSelectThreads={handleSelectThreadsNav}
                     onNewThread={() => openNewThread(null, null)}
                     onToggleAccount={() => setAccountOpen((v) => !v)}
@@ -1797,7 +1932,7 @@ export function App() {
                               orca.orcaEndCollabLeadId !== null
                             }
                             leadingControl={sidebarToggleControl}
-                            headerExtraAction={activeThreadCollabHeaderAction}
+                            headerExtraAction={activeThreadHeaderExtraAction}
                             executorDevice={
                               runners.find((r) => r.deviceId === activeThread.executorId) ?? null
                             }
@@ -1951,6 +2086,7 @@ export function App() {
                   auth={auth}
                   authScopeKey={authScopeKey}
                   activeThread={activeThread}
+                  buddies={buddies}
                   runners={runners}
                   threads={threads}
                   controller={controller}
@@ -1968,6 +2104,7 @@ export function App() {
                   selectedProjectId={selectedProjectId}
                   onRejoinDevice={handleRejoinDevice}
                   onRenameRunner={handleRenameRunner}
+                  onBuddyDeleted={handleBuddyDeleted}
                   onForceSync={() => {
                     const work = () =>
                       sync.runThreadsSyncNow('debug:manual', undefined, undefined, true);
@@ -1980,7 +2117,8 @@ export function App() {
               </div>
             </ProviderUsageScopeContext.Provider>
           </ExecutorPresenceContext.Provider>
-        </KnownThreadLookupContext.Provider>
+          </KnownThreadLookupContext.Provider>
+        </BuddyLookupContext.Provider>
       </ArchivedThreadLookupContext.Provider>
     </NaraLinkNavigationProvider>
   );
