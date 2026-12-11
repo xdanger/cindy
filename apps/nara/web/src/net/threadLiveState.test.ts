@@ -1395,22 +1395,158 @@ describe('ThreadLiveStateStore host turn identity', () => {
   });
 
   it('merges a strictly newer same-runtime watermark when an overlapping full sync loses to an unstamped chunk', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const follower = new ThreadLiveStateStore();
+      pushTurnResult(follower, {
+        type: 'status',
+        data: { isRunning: true, tokenUsage: 900, outputTokens: 99, generationDurationMs: 4_000 },
+        hostTurn: { runtime: 'rt-1', seq: 1 },
+      });
+      pushTurnResult(follower, {
+        type: 'error',
+        data: { message: 'overloaded', isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 3 },
+        hostTurn: { runtime: 'rt-1', seq: 1 },
+      });
+      const baselineSeqs = follower.snapshotEventSeqs();
+
+      const leader = new ThreadLiveStateStore();
+      pushTurnResult(leader, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } });
+
+      pushText(follower, { text: 'Turn 2 chunk', isFinal: false });
+      pushTurnResult(
+        follower,
+        {
+          type: 'status',
+          data: { isRunning: true, tokenUsage: 400 },
+          hostTurn: { runtime: 'rt-1', seq: 1 },
+        },
+        'session-2',
+      );
+      pushTurnResult(
+        follower,
+        {
+          type: 'error',
+          data: { message: 'overloaded', isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 3 },
+          hostTurn: { runtime: 'rt-1', seq: 1 },
+        },
+        'session-2',
+      );
+      pushTurnResult(leader, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } }, 'session-2');
+      const combinedBaseline = follower.snapshotEventSeqs();
+      combinedBaseline.set('device-1::session-1', baselineSeqs.get('device-1::session-1') ?? 0);
+      follower.applyRemotePush('device-1', 'maker:interaction-request', {
+        sessionId: 'session-2',
+        request: { requestId: 'req-1' },
+      });
+      expect(follower.getSnapshot('device-1::session-2')?.modelRetry).toEqual({
+        recoveryAction: 'retry',
+        attempt: 1,
+        maxAttempts: 3,
+      });
+
+      follower.hydrateAll(leader.exportAll(), { baselineSeqs: combinedBaseline, hostTurns: leader.exportHostTurns() });
+      const merged = follower.getSnapshot('device-1::session-1');
+      expect(merged).toMatchObject({
+        streaming: { text: 'Turn 2 chunk' },
+        modelRetry: null,
+        hostTurn: { runtime: 'rt-1', seq: 2, ended: false },
+      });
+      expect(merged?.generation).toBeUndefined();
+      expect(follower.getSnapshot('device-1::session-2')).toMatchObject({
+        modelRetry: null,
+        pendingInteractions: [{ request: { requestId: 'req-1' } }],
+        hostTurn: { runtime: 'rt-1', seq: 2, ended: false },
+      });
+      expect(follower.getSnapshot('device-1::session-2')?.generation).toBeUndefined();
+      expect(
+        pushTurnResult(follower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } }),
+      ).toEqual({ snapshot: null, stale: true });
+
+      vi.setSystemTime(new Date('2026-01-01T00:02:00.000Z'));
+      expect(
+        pushTurnResult(follower, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } }).snapshot?.generation,
+      ).toMatchObject({
+        tokenUsage: 0,
+        outputTokens: 0,
+        startedAt: Date.parse('2026-01-01T00:02:00.000Z'),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves an unstamped start time while clearing counters when mergeWatermark advances past an ended turn', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const follower = new ThreadLiveStateStore();
+      pushTurnResult(follower, { type: 'status', data: { isRunning: true, outputTokens: 50 }, hostTurn: { runtime: 'rt-1', seq: 1 } });
+      pushTurnResult(follower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } });
+      const baselineSeqs = follower.snapshotEventSeqs();
+
+      const leader = new ThreadLiveStateStore();
+      pushTurnResult(leader, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } });
+
+      vi.setSystemTime(new Date('2026-01-01T00:01:00.000Z'));
+      pushTurnResult(follower, { type: 'status', data: { isRunning: true, tokenUsage: 77, outputTokens: 12 } });
+      follower.hydrateAll(leader.exportAll(), { baselineSeqs, hostTurns: leader.exportHostTurns() });
+      expect(follower.getSnapshot('device-1::session-1')?.generation).toBeUndefined();
+
+      vi.setSystemTime(new Date('2026-01-01T00:01:30.000Z'));
+      expect(
+        pushTurnResult(follower, { type: 'status', data: { isRunning: true, outputTokens: 4 }, hostTurn: { runtime: 'rt-1', seq: 2 } }).snapshot?.generation,
+      ).toMatchObject({
+        tokenUsage: 0,
+        outputTokens: 4,
+        startedAt: Date.parse('2026-01-01T00:01:00.000Z'),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts syncSeqs when idle entries and orphan hostTurn watermarks are pruned', () => {
+    const store = new ThreadLiveStateStore();
+    for (let i = 0; i <= 80; i += 1) {
+      pushTurnResult(store, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } }, `idle-${i}`);
+    }
+    const seqs = store.snapshotEventSeqs();
+    expect(seqs.has('device-1::idle-0')).toBe(false);
+    expect(seqs.has('device-1::idle-80')).toBe(true);
+    expect(seqs.size).toBe(80);
+
+    const priorBaseline = new Map(seqs);
+    priorBaseline.set('device-1::idle-0', 5);
+    pushTurnResult(store, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } }, 'idle-0');
+    expect(store.snapshotEventSeqs().get('device-1::idle-0') ?? 0).toBeGreaterThan(5);
+    store.hydrateAll([], { baselineSeqs: priorBaseline });
+    expect(store.getSnapshot('device-1::idle-0')?.inTurn).toBe(true);
+  });
+
+  it('keeps turnSettled when mergeWatermark advances an idle thread to an ended turn', () => {
     const follower = new ThreadLiveStateStore();
     pushTurnResult(follower, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 1 } });
+    pushTurnResult(follower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } });
     const baselineSeqs = follower.snapshotEventSeqs();
 
     const leader = new ThreadLiveStateStore();
-    pushTurnResult(leader, { type: 'status', data: { isRunning: true }, hostTurn: { runtime: 'rt-1', seq: 2 } });
+    pushTurnResult(leader, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 2 } });
 
-    pushText(follower, { text: 'Turn 2 chunk', isFinal: false });
-    follower.hydrateAll(leader.exportAll(), { baselineSeqs, hostTurns: leader.exportHostTurns() });
-    expect(follower.getSnapshot('device-1::session-1')).toMatchObject({
-      streaming: { text: 'Turn 2 chunk' },
-      hostTurn: { runtime: 'rt-1', seq: 2, ended: false },
+    follower.applyRemotePush('device-1', 'maker:interaction-request', {
+      sessionId: 'session-1',
+      request: { requestId: 'req-idle' },
     });
+    follower.hydrateAll(leader.exportAll(), { baselineSeqs, hostTurns: leader.exportHostTurns() });
     expect(
-      pushTurnResult(follower, { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } }),
-    ).toEqual({ snapshot: null, stale: true });
+      pushTurnResult(follower, {
+        type: 'error',
+        data: { message: 'late retry', isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 3 },
+        hostTurn: { runtime: 'rt-1', seq: 2 },
+      }),
+    ).toEqual({ snapshot: null, stale: false });
+    expect(follower.getSnapshot('device-1::session-1')?.inTurn).toBe(false);
   });
 
   it('keeps an identity-only watermark advance when an older empty full sync removes the idle entry', () => {

@@ -260,18 +260,21 @@ export class ThreadLiveStateStore {
   private readonly rejectedStaleSeqs = new Map<string, number>();
   private readonly preservedStartTimes = new Map<string, number>();
 
+  private nextSyncSeq = 0;
+  private nextIdentitySeq = 0;
+
   getEventSeq(threadId: string): number {
     return this.eventSeqs.get(threadId) ?? 0;
   }
 
   private bumpIdentitySeq(threadId: string): number {
-    const next = (this.identitySeqs.get(threadId) ?? 0) + 1;
+    const next = ++this.nextIdentitySeq;
     this.identitySeqs.set(threadId, next);
     return next;
   }
 
   private bumpSyncSeq(threadId: string): number {
-    const next = (this.syncSeqs.get(threadId) ?? 0) + 1;
+    const next = ++this.nextSyncSeq;
     this.syncSeqs.set(threadId, next);
     return next;
   }
@@ -320,6 +323,10 @@ export class ThreadLiveStateStore {
     this.hostTurnStates.delete(threadId);
     this.hostTurns.forget(threadId);
     this.clearTurnTrackingGuards(threadId);
+    if (!this.entries.has(threadId)) {
+      this.syncSeqs.delete(threadId);
+      this.identitySeqs.delete(threadId);
+    }
   }
 
   private reconcileLegacyTurnFields(
@@ -492,6 +499,24 @@ export class ThreadLiveStateStore {
       if (!allowed) return;
       const mergedHostTurn = mergeHostTurnState(currentHostTurn, incomingHostTurn);
       if (!sameHostTurnState(currentHostTurn, mergedHostTurn)) {
+        const advancedTurn =
+          currentHostTurn !== undefined &&
+          (currentHostTurn.runtime !== mergedHostTurn.runtime || currentHostTurn.seq !== mergedHostTurn.seq);
+        if (advancedTurn) {
+          const entry = this.entries.get(threadId);
+          if (entry) {
+            if (this.resetForNewHostTurn(entry, currentHostTurn.ended ? 'next' : 'replaced')) {
+              entry.updatedAt = Date.now();
+            }
+            if (mergedHostTurn.ended && !entry.inTurn) {
+              entry.turnSettled = true;
+              this.clearTurnTrackingGuards(threadId);
+            }
+          } else if (!currentHostTurn.ended) {
+            this.preservedStartTimes.delete(threadId);
+          }
+          this.rejectedStaleSeqs.delete(threadId);
+        }
         this.setHostTurnState(threadId, mergedHostTurn, { bumpIdentity: false });
         this.hydrateHostTurn(threadId, mergedHostTurn);
       }
@@ -534,7 +559,10 @@ export class ThreadLiveStateStore {
         );
       } else {
         this.rejectedStaleSeqs.delete(snap.threadId);
-        if (cloned.turnSettled) this.clearTurnTrackingGuards(snap.threadId);
+        const turnChanged =
+          currentHostTurn !== undefined &&
+          (currentHostTurn.runtime !== incomingHostTurn.runtime || currentHostTurn.seq !== incomingHostTurn.seq);
+        if (cloned.turnSettled || turnChanged) this.clearTurnTrackingGuards(snap.threadId);
       }
       this.entries.set(snap.threadId, cloned);
       if (mergedHostTurn && !sameHostTurnState(currentHostTurn, mergedHostTurn)) {
@@ -594,7 +622,10 @@ export class ThreadLiveStateStore {
       );
     } else {
       this.rejectedStaleSeqs.delete(snapshot.threadId);
-      if (cloned.turnSettled) this.clearTurnTrackingGuards(snapshot.threadId);
+      const turnChanged =
+        currentHostTurn !== undefined &&
+        (currentHostTurn.runtime !== incomingHostTurn.runtime || currentHostTurn.seq !== incomingHostTurn.seq);
+      if (cloned.turnSettled || turnChanged) this.clearTurnTrackingGuards(snapshot.threadId);
     }
     this.entries.set(snapshot.threadId, cloned);
     if (mergedHostTurn && !sameHostTurnState(currentHostTurn, mergedHostTurn)) {
