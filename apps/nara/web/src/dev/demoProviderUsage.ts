@@ -68,6 +68,7 @@ function antigravityMember(
   now: number,
   remaining: [number, number, number, number],
   running: number,
+  extra: { updatedAgoMs?: number; usageRefreshTimedOut?: true } = {},
 ): Record<string, unknown> {
   const window = (label: string, left: number, minutes: number, resetIn: number | null) => ({
     label,
@@ -82,9 +83,10 @@ function antigravityMember(
     running,
     status: 'ready',
     plan: 'Google AI Ultra',
+    ...(extra.usageRefreshTimedOut ? { usageRefreshTimedOut: true } : {}),
     usage: {
       plugin: {
-        updatedAt: now - 3 * MIN,
+        updatedAt: now - (extra.updatedAgoMs ?? 3 * MIN),
         windows: [
           window('Gemini Models · weekly', remaining[0], 10_080, 5 * DAY + 2 * HOUR),
           window('Gemini Models · 5h', remaining[1], 300, 3 * HOUR + 10 * MIN),
@@ -163,7 +165,19 @@ function demoInvoke(now: number): UsageInvoke {
         configured: true,
         accounts: [
           antigravityMember('default', 'gemini@acme.dev', now, [96, 94, 100, 100], 2),
-          antigravityMember('cindy-demo-agy-2', 'research@acme.dev', now, [72, 41, 88, 100], 0),
+          antigravityMember('cindy-demo-agy-2', 'research@acme.dev', now, [72, 41, 88, 100], 0, {
+            updatedAgoMs: 14 * MIN,
+            usageRefreshTimedOut: true,
+          }),
+          {
+            id: 'cindy-demo-agy-3',
+            identity: 'sandbox@acme.dev',
+            paused: false,
+            running: 0,
+            status: 'ready',
+            plan: 'Google AI Pro',
+            usageRefreshTimedOut: true,
+          },
         ],
       };
     }
@@ -315,9 +329,10 @@ function demoInvoke(now: number): UsageInvoke {
         const claude = Math.round(base * 100) / 100;
         const codex = Math.round(base * 0.55 * 100) / 100;
         const pi = (29 - i) % 4 === 0 ? Math.round(base * 0.2 * 100) / 100 : 0;
-        const tokens = [claude * 1.9e6, codex * 2.4e6, pi * 1.1e6];
+        const tokens = i === 0 ? [claude * 1.9e6, codex * 2.4e6, pi * 1.1e6, 0, 420_000] : [claude * 1.9e6, codex * 2.4e6, pi * 1.1e6];
         daily.push({
           money: [claude, codex, pi],
+          ...(i === 0 ? { acpMissingPrice: true } : {}),
           paid: Math.round(pi * 100) / 100,
           tokens,
           models: [claude * 0.7, codex, claude * 0.3, pi],
