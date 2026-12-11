@@ -12,6 +12,13 @@ import type { ScheduleRunEntry } from './types';
 type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
 
 const SUBSCRIPTION_KEY_PREFIX = 'chat.subscriptionAccountError.';
+const PR_HOOK_STATUS_ONLY_PREFIX = '[PR_HOOK_STATUS_ONLY]';
+
+export interface ScheduleRunSkipSummary {
+  summary: string;
+  hint: string;
+  detail: string | null;
+}
 
 const PR_CHECK_KEYS = {
   dns: 'automations.failure.prCheck.dns',
@@ -97,6 +104,23 @@ export function describeScheduleRunFailure(
     default:
       return isScheduleModelOverloaded(run.errorMsg ?? undefined) ? t('automations.failure.modelOverloaded') : null;
   }
+}
+
+export function describeScheduleRunSkip(
+  run: ScheduleRunEntry,
+  t: Translate,
+): ScheduleRunSkipSummary | null {
+  if (run.status !== 'skipped' || !run.resultText) return null;
+  const text = run.resultText.trimStart();
+  if (!text.startsWith(PR_HOOK_STATUS_ONLY_PREFIX)) return null;
+  const afterPrefix = text.slice(PR_HOOK_STATUS_ONLY_PREFIX.length);
+  if (afterPrefix.length > 0 && !/^\s/.test(afterPrefix)) return null;
+  const detail = afterPrefix.trim();
+  return {
+    summary: t('automations.runs.prHookStatusOnly'),
+    hint: t('automations.runs.prHookStatusOnlyHint'),
+    detail: detail.length > 0 ? detail : null,
+  };
 }
 
 export function latestUnrecoveredFailedRun(runs: readonly ScheduleRunEntry[]): ScheduleRunEntry | null {

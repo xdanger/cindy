@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { translate, type MessageKey } from './i18n/core';
 import { en } from './i18n/en';
 import { parseScheduleRuns } from './schedules';
-import { describeScheduleRunFailure, latestUnrecoveredFailedRun } from './scheduleFailureReason';
+import {
+  describeScheduleRunFailure,
+  describeScheduleRunSkip,
+  latestUnrecoveredFailedRun,
+} from './scheduleFailureReason';
 
 const NOW = 1_000_000;
 const t = (key: MessageKey, params?: Record<string, string | number>) => translate('en', key, params);
@@ -188,5 +192,46 @@ describe('latestUnrecoveredFailedRun', () => {
       latestUnrecoveredFailedRun(runs([{ status: 'failed', failureRecovered: true }, { status: 'failed' }]))?.id,
     ).toBe('r1');
     expect(latestUnrecoveredFailedRun([])).toBeNull();
+  });
+});
+
+describe('describeScheduleRunSkip', () => {
+  const describeSkip = (row: Record<string, unknown>) => {
+    const [run] = parseScheduleRuns([{ id: 'r1', scheduleId: 'sch-1', firedAt: 1_000, ...row }], 'dev-1');
+    return describeScheduleRunSkip(run!, t);
+  };
+
+  it('strips [PR_HOOK_STATUS_ONLY] and preserves trailing detail for skipped runs', () => {
+    expect(
+      describeSkip({
+        status: 'skipped',
+        resultText: '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only. Set trigger to any.',
+      }),
+    ).toEqual({
+      summary: en['automations.runs.prHookStatusOnly'],
+      hint: en['automations.runs.prHookStatusOnlyHint'],
+      detail: 'Scheduled round checked PR status only. Set trigger to any.',
+    });
+  });
+
+  it('supports bare prefix and newline separation', () => {
+    expect(describeSkip({ status: 'skipped', resultText: '[PR_HOOK_STATUS_ONLY]' })).toEqual({
+      summary: en['automations.runs.prHookStatusOnly'],
+      hint: en['automations.runs.prHookStatusOnlyHint'],
+      detail: null,
+    });
+    expect(describeSkip({ status: 'skipped', resultText: '[PR_HOOK_STATUS_ONLY]\nLine two' })).toEqual({
+      summary: en['automations.runs.prHookStatusOnly'],
+      hint: en['automations.runs.prHookStatusOnlyHint'],
+      detail: 'Line two',
+    });
+  });
+
+  it('ignores non-matching prefixes and non-skipped runs', () => {
+    expect(describeSkip({ status: 'skipped', resultText: '[PR_HOOK_STATUS_ONLY_EXTRA] detail' })).toBeNull();
+    expect(describeSkip({ status: 'skipped', resultText: 'Plain skip reason' })).toBeNull();
+    expect(describeSkip({ status: 'skipped', resultText: null })).toBeNull();
+    expect(describeSkip({ status: 'failed', resultText: '[PR_HOOK_STATUS_ONLY] detail' })).toBeNull();
+    expect(describeSkip({ status: 'success', resultText: '[PR_HOOK_STATUS_ONLY] detail' })).toBeNull();
   });
 });

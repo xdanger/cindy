@@ -14,8 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  XDT_SKIP_AGENT_BIN_INSTALL: '1'
-  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+  WRANGLER_SEND_METRICS: 'false'
 
 jobs:
   nara-ci:
@@ -23,33 +22,72 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout repository
+      - name: Checkout Nara workspace closure
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
         with:
-          run_install: false
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /pnpm-lock.yaml
+            /pnpm-workspace.yaml
+            /.npmrc
+            /.github/actions/nara-setup/
+            /.github/workflows/nara-ci.yml
+            /.github/workflows/nara-deploy.yml
+            /apps/*/package.json
+            /apps/mobile/modules/*/package.json
+            /packages/*/package.json
+            /apps/nara/
+            /packages/agent-net/
+            /packages/agent-net-core/
+            !/packages/agent-net-core/sim/
+            /packages/agent-net-protocol/
+            /packages/agent-net-relay/
+            /packages/auth-client/
+            /packages/device-link/
+            /packages/device-link-protocol/
+            /packages/device-link-relay/
+            /packages/device-link-sharing/
+            /packages/maker-shared/
+            /packages/model-compat/
+            /packages/model-providers/
+            /dependency-patches/
+            /config/
+            /i18n/glossary.json
+            /scripts/shared/glossary-rules.mjs
 
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - name: Setup Nara dependencies and Wrangler
+        uses: ./.github/actions/nara-setup
         with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Install Nara workspace dependencies
-        run: pnpm install --filter @cindy/nara... --frozen-lockfile
-
-      - name: Typecheck web & worker
-        run: pnpm --filter @cindy/nara typecheck
+          install-wrangler: 'true'
 
       - name: Run Nara unit tests
         run: pnpm --filter @cindy/nara test
 
-      - name: Build web bundle & core.wasm asset
-        run: pnpm --filter @cindy/nara build
+      - name: Typecheck & build web bundle
+        run: |
+          tc_log="$(mktemp)"
+          build_log="$(mktemp)"
+          trap 'rm -f "$tc_log" "$build_log"' EXIT
+          pnpm --filter @cindy/nara typecheck >"$tc_log" 2>&1 &
+          pid_tc=$!
+          pnpm --filter @cindy/nara build >"$build_log" 2>&1 &
+          pid_build=$!
+          tc_status=0
+          build_status=0
+          wait "$pid_tc" || tc_status=$?
+          wait "$pid_build" || build_status=$?
+          echo "--- typecheck (exit=$tc_status) ---"
+          cat "$tc_log"
+          echo "--- build (exit=$build_status) ---"
+          cat "$build_log"
+          if [ "$tc_status" -ne 0 ]; then
+            exit "$tc_status"
+          fi
+          exit "$build_status"
 
       - name: Dry-run Cloudflare Worker bundle
         working-directory: apps/nara
-        run: npx --yes wrangler@4.172.0 deploy --dry-run
+        run: wrangler deploy --dry-run

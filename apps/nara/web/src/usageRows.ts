@@ -1,9 +1,3 @@
-/**
- * Layout of the Usage page's quota list: one conclusion first, then one aligned row per account,
- * pooling a provider's accounts once the list is long. The rules follow the desktop menu bar's
- * "All models" page (`apps/desktop/src/main/menubar/snapshot.ts`: `quotaVerdict`, `pool`), so
- * both surfaces call the same accounts low and fold the same ones together.
- */
 import {
   selectPluginWindowsForModel,
   type PluginQuotaModelRef,
@@ -29,8 +23,7 @@ import {
 /** Above this many measured accounts, a provider's accounts fold into one row. */
 export const POOL_ACCOUNT_LIMIT = 6;
 /** A provider needs this many accounts to fold. */
-export const POOL_MIN_MEMBERS = 3;
-/** A folded row lists up to this many low accounts beneath it; more become one summary line. */
+export const POOL_MIN_MEMBERS = 2;
 export const POOL_LISTED_LOW = 2;
 /** A folded row draws one bar per account up to this many, then a single average bar. */
 export const POOL_MAX_SEGMENTS = 10;
@@ -250,7 +243,6 @@ export interface UsagePool {
   level: UsageLevel;
   low: UsageLine[];
   recoversTo: number | null;
-  /** Replaces the low members' own rows when there are more than `POOL_LISTED_LOW`. */
   summary: UsagePoolSummary | null;
 }
 
@@ -287,7 +279,7 @@ function buildPool(id: string, members: UsageLine[], nowMs: number): UsagePool {
   const first = members[0]!.account;
   const low = members.filter((line) => line.low);
   let summary: UsagePoolSummary | null = null;
-  if (low.length > POOL_LISTED_LOW) {
+  if (low.length > POOL_LISTED_LOW || low.length === members.length) {
     const resets = low
       .map((line) => line.window?.resetsAtMs ?? null)
       .filter((at): at is number => at !== null && at > nowMs);

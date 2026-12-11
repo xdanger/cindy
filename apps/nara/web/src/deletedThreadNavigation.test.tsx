@@ -47,7 +47,8 @@ import {
   type ThreadSessionLookupResult,
 } from './net/channelErrors';
 import { applyLocalThreadPatch } from './net/threadAggregator/hydration';
-import type { ThreadAggregatorContext } from './net/threadAggregator/context';
+import { createThreadAggregatorContext } from './net/threadAggregator/state';
+import type { ThreadControllerPort } from './net/threadAggregator/types';
 import { getThreadMessagesForCaller } from './net/runtime/threadHistory';
 import type { BrowserRuntimeContext } from './net/runtime/context';
 import type { NaraRuntimeEvent } from './net/runtimeContract';
@@ -482,7 +483,9 @@ describe('getThreadMessagesForCaller session authority', () => {
           executorOnline: true,
           name: 'Cindy',
           description: null,
+          avatar: null,
           avatarColor: null,
+          status: 'active',
           canonicalThreadId: 'dev-1::s-gone',
           canonicalSessionId: 's-gone',
           memberThreadIds: ['dev-1::s-gone', 'dev-1::s-keep'],
@@ -493,20 +496,16 @@ describe('getThreadMessagesForCaller session authority', () => {
         },
       ],
     ]);
-    const ctx = {
-      cache: new Map([['dev-1::s-gone', makeThread('dev-1::s-gone')]]),
-      buddyCache,
-      liveTouchedThreads: new Set<string>(),
-      liveSessionPatches: new Map(),
-      nowFn: () => 1000,
-      syncGenerationByDevice: new Map(),
-      activeSyncsByDevice: new Map(),
-    } as unknown as ThreadAggregatorContext;
+    const ctx = createThreadAggregatorContext({} as ThreadControllerPort, () => 1000);
+    ctx.cache.set('dev-1::s-gone', makeThread('dev-1::s-gone'));
+    for (const [id, entry] of buddyCache) {
+      ctx.buddyCache.set(id, entry);
+    }
 
     applyLocalThreadPatch(ctx, 'dev-1::s-gone', { status: 'deleted' });
 
     expect(ctx.cache.has('dev-1::s-gone')).toBe(false);
-    expect(buddyCache.get('dev-1::bot-1')).toMatchObject({
+    expect(ctx.buddyCache.get('dev-1::bot-1')).toMatchObject({
       canonicalThreadId: null,
       canonicalSessionId: null,
       memberThreadIds: ['dev-1::s-keep'],

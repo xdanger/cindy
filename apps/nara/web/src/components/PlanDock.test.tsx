@@ -333,4 +333,45 @@ describe('PlanDock', () => {
     render(plan);
     expect(dock()).not.toBeNull();
   });
+
+  it('renders concentric integer-sized SVGs for in-progress and matching ring SVG for pending steps', () => {
+    const plan = planOf('completed', 'in_progress', 'pending');
+    render(plan, { running: true });
+    act(() => head().click());
+
+    const activeRow = container.querySelector<HTMLElement>('[data-plan-status="in_progress"]')!;
+    const activeIcon = activeRow.querySelector<HTMLElement>('.nara-plan-step-icon.is-current')!;
+    expect(activeIcon.classList.contains('is-running')).toBe(true);
+    const ring = activeIcon.querySelector('svg[data-plan-step-ring="true"]');
+    const dotWrapper = activeIcon.querySelector('span.nara-plan-step-light[data-plan-step-light-dot="true"]');
+    const dotSvg = dotWrapper?.querySelector('svg');
+    const ringCircle = ring?.querySelector('circle');
+    const dotCircle = dotSvg?.querySelector('circle');
+
+    expect(ring?.getAttribute('width')).toBe('16');
+    expect(ring?.getAttribute('height')).toBe('16');
+    expect(ring?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(dotSvg?.getAttribute('width')).toBe('16');
+    expect(dotSvg?.getAttribute('height')).toBe('16');
+    expect(dotSvg?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(ringCircle?.getAttribute('cx')).toBe('12');
+    expect(ringCircle?.getAttribute('cy')).toBe('12');
+    expect(ringCircle?.getAttribute('stroke')).toBe('currentColor');
+    expect(dotCircle?.getAttribute('cx')).toBe('12');
+    expect(dotCircle?.getAttribute('cy')).toBe('12');
+    expect(dotCircle?.getAttribute('fill')).toBe('currentColor');
+
+    const pendingRing = container.querySelector('[data-plan-status="pending"] .nara-plan-step-icon.is-pending svg');
+    const pendingCircle = pendingRing?.querySelector('circle');
+    expect(pendingRing?.getAttribute('width')).toBe('16');
+    expect(pendingRing?.getAttribute('height')).toBe('16');
+    expect(pendingRing?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(pendingCircle?.getAttribute('cx')).toBe('12');
+    expect(pendingCircle?.getAttribute('cy')).toBe('12');
+    expect(pendingCircle?.getAttribute('stroke')).toBe('currentColor');
+
+    render(plan, { running: false });
+    expect(activeIcon.classList.contains('is-running')).toBe(false);
+    expect(activeIcon.querySelector('[data-plan-step-light-dot="true"]')).not.toBeNull();
+  });
 });

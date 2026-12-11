@@ -24,7 +24,7 @@ import type { StartedTask } from '../startedTaskReceipt';
 import { buildTranscriptItems, type TranscriptItem } from '../transcriptModel';
 import type { UnifiedThread } from '../types';
 import { StartedTaskLinks } from './StartedTaskLinks';
-import { TranscriptItemRow } from './ThreadView';
+import { TranscriptItemRow } from './thread/TranscriptItemRow';
 
 const task = (patch: Partial<StartedTask> = {}): StartedTask => ({
   sessionId: 'sess-b',

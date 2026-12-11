@@ -27,6 +27,7 @@ export function buildDemoSchedules(
       resultText: 'Reviewed 3 open PRs; flagged 1 race condition in `browserRuntime.ts`.',
       triggerSource: null,
       readAt: now - 20 * 60 * 1000,
+      totalTokens: 12_400,
     },
     {
       id: 'run-mpr-3',
@@ -41,6 +42,7 @@ export function buildDemoSchedules(
       resultText: 'All CI checks green across 4 PRs; posted concise morning digest.',
       triggerSource: null,
       readAt: now - DAY,
+      totalTokens: 6_450,
     },
     {
       id: 'run-mpr-2',
@@ -52,8 +54,9 @@ export function buildDemoSchedules(
       finishedAt: now - 2 * DAY + 3_000,
       status: 'skipped',
       errorMsg: null,
-      resultText: null,
-      triggerSource: null,
+      resultText:
+        '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.',
+      triggerSource: 'pr-status',
       readAt: now - 2 * DAY,
     },
   ];

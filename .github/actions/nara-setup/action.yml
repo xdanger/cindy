@@ -1,0 +1,134 @@
+name: Setup Nara CI environment
+description: Configure pnpm, Node.js 22, narrowed Linux x64 Nara dependencies, lockfile verification cache, and optional cached Wrangler binary.
+
+inputs:
+  install-wrangler:
+    description: Install and cache the Wrangler version pinned in apps/nara/package.json
+    required: false
+    default: 'false'
+  save-verified-lockfile:
+    description: Save pnpm lockfile-verified.jsonl on cache miss (enable only on trusted nara push runs)
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Setup pnpm
+      uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      with:
+        run_install: false
+
+    - name: Setup Node.js
+      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: 22
+
+    - name: Select Linux x64 dependencies and pnpm paths
+      shell: bash
+      run: |
+        echo "pnpm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+        echo "pnpm_config_cache_dir=$RUNNER_TEMP/pnpm-cache" >> "$GITHUB_ENV"
+        pnpm config set --location=project --json supportedArchitectures '{"os":["linux"],"cpu":["x64"],"libc":["glibc"]}'
+
+    - name: Restore Nara pnpm store
+      id: pnpm-store
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/pnpm-store
+        key: nara-pnpm-store-${{ runner.os }}-${{ runner.arch }}-v1-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: |
+          nara-pnpm-store-${{ runner.os }}-${{ runner.arch }}-v1-
+
+    - name: Restore pnpm lockfile verification
+      id: pnpm-verification
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+        key: nara-pnpm-verified-${{ runner.os }}-${{ runner.arch }}-v1-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+
+    - name: Install Nara workspace dependencies
+      shell: bash
+      env:
+        STORE_CACHE_HIT: ${{ steps.pnpm-store.outputs.cache-hit }}
+        STORE_CACHE_MATCHED_KEY: ${{ steps.pnpm-store.outputs.cache-matched-key }}
+      run: |
+        pnpm install --filter @cindy/nara... --frozen-lockfile --ignore-scripts
+        if [ "$STORE_CACHE_HIT" != "true" ] && [ -n "$STORE_CACHE_MATCHED_KEY" ]; then
+          pnpm store prune
+        fi
+
+    - name: Save Nara pnpm store
+      if: steps.pnpm-store.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/pnpm-store
+        key: ${{ steps.pnpm-store.outputs.cache-primary-key }}
+
+    - name: Save verified lockfile
+      if: inputs.save-verified-lockfile == 'true' && steps.pnpm-verification.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+        key: ${{ steps.pnpm-verification.outputs.cache-primary-key }}
+
+    - name: Resolve pinned Wrangler version
+      if: inputs.install-wrangler == 'true'
+      id: wrangler-meta
+      shell: bash
+      run: |
+        node -e '
+          const fs = require("node:fs");
+          const pkg = JSON.parse(fs.readFileSync("apps/nara/package.json", "utf8"));
+          const scripts = pkg.scripts ?? {};
+          const versions = new Set();
+          for (const key of ["cf:dry-run", "cf:deploy"]) {
+            const match = /wrangler@([^\s"'\'']+)/.exec(String(scripts[key] ?? ""));
+            if (!match) throw new Error(`Missing pinned wrangler version in script "${key}"`);
+            versions.add(match[1]);
+          }
+          for (const value of Object.values(scripts)) {
+            for (const match of String(value).matchAll(/wrangler@([^\s"'\'']+)/g)) {
+              versions.add(match[1]);
+            }
+          }
+          if (versions.size !== 1) {
+            throw new Error(`Conflicting wrangler versions in apps/nara/package.json: ${[...versions].join(", ")}`);
+          }
+          const [version] = versions;
+          if (!/^\d+\.\d+\.\d+$/.test(version)) {
+            throw new Error(`Invalid pinned wrangler version: ${version}`);
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\nabi=${process.versions.modules}\n`);
+        '
+
+    - name: Cache pinned Wrangler CLI
+      if: inputs.install-wrangler == 'true'
+      id: wrangler-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/nara-wrangler
+        key: nara-wrangler-v1-${{ runner.os }}-${{ runner.arch }}-abi${{ steps.wrangler-meta.outputs.abi }}-${{ steps.wrangler-meta.outputs.version }}
+
+    - name: Install pinned Wrangler CLI
+      if: inputs.install-wrangler == 'true'
+      shell: bash
+      env:
+        WRANGLER_CACHE_HIT: ${{ steps.wrangler-cache.outputs.cache-hit }}
+        WRANGLER_VERSION: ${{ steps.wrangler-meta.outputs.version }}
+      run: |
+        target="$RUNNER_TEMP/nara-wrangler"
+        if [ "$WRANGLER_CACHE_HIT" != "true" ]; then
+          tmp="$RUNNER_TEMP/nara-wrangler.tmp.$$"
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp"
+          printf '{"private":true}\n' > "$tmp/package.json"
+          (
+            cd "$tmp"
+            npm install --no-save --no-audit --no-fund --omit=dev "wrangler@${WRANGLER_VERSION}"
+          )
+          "$tmp/node_modules/.bin/wrangler" --version
+          rm -rf "$target"
+          mv "$tmp" "$target"
+        fi
+        echo "$target/node_modules/.bin" >> "$GITHUB_PATH"

@@ -128,6 +128,30 @@ describe('slashCommands', () => {
     expect(filterSlashCommands(commands, 'cindy-plugin-github').map((c) => c.name)).toEqual(['pr']);
   });
 
+  it('returns every match when limit is all while preserving the default 25-item cap and ranking', () => {
+    const many: NaraSlashCommand[] = Array.from({ length: 32 }, (_, index) => ({
+      kind: 'agent-skill',
+      name: `review-${index}`,
+      source: 'skill',
+    }));
+    const commands: NaraSlashCommand[] = [
+      { kind: 'agent-skill', name: 'my-review', source: 'skill' },
+      ...many,
+      { kind: 'agent-skill', name: 'review-official', source: 'skill', cindyOfficial: true },
+      { kind: 'agent-skill', name: 'review', source: 'skill' },
+    ];
+
+    expect(filterSlashCommands(commands, '')).toHaveLength(25);
+    expect(filterSlashCommands(commands, '', 0)).toEqual([]);
+    expect(filterSlashCommands(commands, '', -3)).toEqual([]);
+
+    const all = filterSlashCommands(commands, 'review', 'all');
+    expect(all).toHaveLength(35);
+    expect(all[0]?.name).toBe('review');
+    expect(all[1]?.name).toBe('review-official');
+    expect(all[34]?.name).toBe('my-review');
+  });
+
   it('skips unavailable project skills during keyboard wraparound navigation', () => {
     const list: NaraSlashCommand[] = [unavailablePiSkill, learnOfficial, builtinCompact];
     expect(firstAvailableSlashCommandIndex(list)).toBe(1);

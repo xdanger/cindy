@@ -11,7 +11,6 @@
  *   mobile viewports where neither side fits without overlapping the panel.
  */
 import {
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -37,6 +36,9 @@ const TOOLTIP_GAP = 8;
 const VIEWPORT_PAD = 8;
 const TOOLTIP_FALLBACK_H = 100;
 const PANEL_GAP = 8;
+const ROW_HEIGHT = 36;
+const PANEL_PADDING_Y = 6;
+const VIRTUAL_OVERSCAN = 6;
 
 type TooltipMeasure = {
   key: string | null;
@@ -82,6 +84,7 @@ export function SlashCommandPalette({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const focusedRef = useRef<HTMLButtonElement | null>(null);
+  const prevFocusedIndexRef = useRef(-1);
 
   const [panelScroll, setPanelScroll] = useState(0);
   const [panelLayout, setPanelLayout] = useState<{
@@ -105,10 +108,50 @@ export function SlashCommandPalette({
     onPointerDownOutside: onClose,
   });
 
-  // Keep focused row scrolled into view on ArrowUp/ArrowDown navigation.
-  useEffect(() => {
-    focusedRef.current?.scrollIntoView?.({ block: 'nearest' });
-  }, [focusedIndex]);
+  const maxScrollTop = Math.max(
+    0,
+    commands.length * ROW_HEIGHT + PANEL_PADDING_Y * 2 - panelLayout.maxHeight,
+  );
+  const effectiveScrollTop = Math.max(0, Math.min(panelScroll, maxScrollTop));
+  const visibleRowCount = Math.max(1, Math.ceil(panelLayout.maxHeight / ROW_HEIGHT));
+  const startIndex = Math.max(
+    0,
+    Math.floor(Math.max(0, effectiveScrollTop - PANEL_PADDING_Y) / ROW_HEIGHT) - VIRTUAL_OVERSCAN,
+  );
+  const endIndex = Math.min(commands.length, startIndex + visibleRowCount + VIRTUAL_OVERSCAN * 2 + 1);
+  const topSpacerHeight = startIndex * ROW_HEIGHT;
+  const bottomSpacerHeight = (commands.length - endIndex) * ROW_HEIGHT;
+  const visibleCommands = commands.slice(startIndex, endIndex);
+  const offscreenFocusedBefore = focusedIndex >= 0 && focusedIndex < startIndex ? commands[focusedIndex] : undefined;
+  const offscreenFocusedAfter =
+    focusedIndex >= endIndex && focusedIndex < commands.length ? commands[focusedIndex] : undefined;
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    const focusMoved = prevFocusedIndexRef.current !== focusedIndex;
+    prevFocusedIndexRef.current = focusedIndex;
+    const viewportHeight = panel.clientHeight > 0 ? panel.clientHeight : panelLayout.maxHeight;
+    const contentHeight = Math.max(
+      panel.scrollHeight,
+      commands.length * ROW_HEIGHT + PANEL_PADDING_Y * 2,
+    );
+    const clampedMax = Math.max(0, contentHeight - viewportHeight);
+    let nextScroll = Math.max(0, Math.min(panel.scrollTop, clampedMax));
+    if (focusMoved && focusedIndex >= 0 && focusedIndex < commands.length) {
+      const rowTop = PANEL_PADDING_Y + focusedIndex * ROW_HEIGHT;
+      const rowBottom = rowTop + ROW_HEIGHT;
+      if (rowTop - PANEL_PADDING_Y < nextScroll) {
+        nextScroll = Math.max(0, rowTop - PANEL_PADDING_Y);
+      } else if (rowBottom + PANEL_PADDING_Y > nextScroll + viewportHeight) {
+        nextScroll = rowBottom + PANEL_PADDING_Y - viewportHeight;
+      }
+    }
+    if (panel.scrollTop !== nextScroll) {
+      panel.scrollTop = nextScroll;
+    }
+    setPanelScroll((prev) => (prev === nextScroll ? prev : nextScroll));
+  }, [focusedIndex, commands.length, panelLayout.maxHeight]);
 
   // Compute panel vertical direction (prefer upward like Desktop; flip downward if near top of viewport).
   useLayoutEffect(() => {
@@ -190,7 +233,8 @@ export function SlashCommandPalette({
         Math.min(panelLayout.maxHeight, bottomBoundary - VIEWPORT_PAD),
       );
       const measuredHeight = Math.min(tooltipHeight, tooltipMaxHeight);
-      const rawTop = (rowRect?.top ?? panelRect.top) - 6;
+      const fallbackTop = focusedIndex >= endIndex ? panelRect.bottom : panelRect.top;
+      const rawTop = (rowRect?.top ?? fallbackTop) - 6;
       const top = Math.max(VIEWPORT_PAD, Math.min(rawTop, bottomBoundary - measuredHeight));
       setTooltipPos({
         left: Math.round(left),
@@ -205,7 +249,7 @@ export function SlashCommandPalette({
       window.removeEventListener('resize', compute);
       window.removeEventListener('scroll', compute, true);
     };
-  }, [focusedCmd, focusedIndex, focusedDescription, panelScroll, commands.length, panelLayout.maxHeight, tooltipHeight]);
+  }, [focusedCmd, focusedIndex, endIndex, focusedDescription, panelScroll, commands.length, panelLayout.maxHeight, tooltipHeight]);
 
   const sideTooltipVisible = Boolean(focusedCmd && focusedDescription && tooltipPos);
 
@@ -227,6 +271,56 @@ export function SlashCommandPalette({
   }, [sideTooltipVisible, tooltipKey]);
 
   const showInlineDescription = Boolean(focusedCmd && focusedDescription && !tooltipPos);
+
+  const renderOption = (cmd: NaraSlashCommand, idx: number, offscreen = false) => {
+    const focused = idx === focusedIndex;
+    const unavailable = isSlashCommandUnavailable(cmd);
+    const official = isCindyOfficialSlashCommand(cmd);
+    const metaKey = slashCommandMetaLabelKey(cmd);
+    const meta = metaKey ? t(metaKey) : cmd.kind === 'desktop' ? (cmd.meta ?? null) : null;
+    return (
+      <button
+        key={`${cmd.kind}:${cmd.name}`}
+        id={listboxId ? slashCommandOptionId(listboxId, idx) : undefined}
+        ref={focused && !offscreen ? focusedRef : undefined}
+        type="button"
+        role="option"
+        tabIndex={offscreen ? -1 : undefined}
+        aria-selected={focused}
+        aria-setsize={commands.length}
+        aria-posinset={idx + 1}
+        aria-disabled={unavailable || undefined}
+        aria-label={
+          unavailable
+            ? `${accessibleName(cmd)}: ${t('commandPalette.projectSkillNotLoaded')}`
+            : accessibleName(cmd)
+        }
+        title={unavailable ? t('commandPalette.projectSkillNotLoaded') : undefined}
+        className={`nara-slash-palette-row${focused ? ' is-focused' : ''}${unavailable ? ' is-unavailable' : ''}`}
+        onMouseDown={(e) => {
+          if (e.button === 0) e.preventDefault();
+        }}
+        onClick={() => {
+          if (unavailable) return;
+          onSelect(cmd);
+        }}
+        onMouseEnter={() => onFocusedIndexChange(idx)}
+      >
+        <span className="nara-slash-palette-name">{slashCommandDisplayName(cmd)}</span>
+        {official ? (
+          <span
+            className="nara-slash-official-badge"
+            title={t('commandPalette.officialDetail')}
+          >
+            <BadgeCheck size={12} strokeWidth={2} aria-hidden="true" />
+            <span>{t('commandPalette.official')}</span>
+          </span>
+        ) : (
+          meta && <span className="nara-slash-palette-meta">{meta}</span>
+        )}
+      </button>
+    );
+  };
 
   return (
     <div
@@ -257,53 +351,17 @@ export function SlashCommandPalette({
             </div>
           )
         ) : (
-          commands.map((cmd, idx) => {
-            const focused = idx === focusedIndex;
-            const unavailable = isSlashCommandUnavailable(cmd);
-            const official = isCindyOfficialSlashCommand(cmd);
-            const metaKey = slashCommandMetaLabelKey(cmd);
-            const meta = metaKey ? t(metaKey) : cmd.kind === 'desktop' ? (cmd.meta ?? null) : null;
-            return (
-              <button
-                key={`${cmd.kind}:${cmd.name}`}
-                id={listboxId ? slashCommandOptionId(listboxId, idx) : undefined}
-                ref={focused ? focusedRef : undefined}
-                type="button"
-                role="option"
-                aria-selected={focused}
-                aria-disabled={unavailable || undefined}
-                aria-label={
-                  unavailable
-                    ? `${accessibleName(cmd)}: ${t('commandPalette.projectSkillNotLoaded')}`
-                    : accessibleName(cmd)
-                }
-                title={unavailable ? t('commandPalette.projectSkillNotLoaded') : undefined}
-                className={`nara-slash-palette-row${focused ? ' is-focused' : ''}${unavailable ? ' is-unavailable' : ''}`}
-                onMouseDown={(e) => {
-                  // Keep editor focus intact on primary button press without activating on right-click.
-                  if (e.button === 0) e.preventDefault();
-                }}
-                onClick={() => {
-                  if (unavailable) return;
-                  onSelect(cmd);
-                }}
-                onMouseEnter={() => onFocusedIndexChange(idx)}
-              >
-                <span className="nara-slash-palette-name">{slashCommandDisplayName(cmd)}</span>
-                {official ? (
-                  <span
-                    className="nara-slash-official-badge"
-                    title={t('commandPalette.officialDetail')}
-                  >
-                    <BadgeCheck size={12} strokeWidth={2} aria-hidden="true" />
-                    <span>{t('commandPalette.official')}</span>
-                  </span>
-                ) : (
-                  meta && <span className="nara-slash-palette-meta">{meta}</span>
-                )}
-              </button>
-            );
-          })
+          <>
+            {offscreenFocusedBefore && (
+              <div className="nara-sr-only">{renderOption(offscreenFocusedBefore, focusedIndex, true)}</div>
+            )}
+            {topSpacerHeight > 0 && <div style={{ height: topSpacerHeight }} aria-hidden="true" />}
+            {visibleCommands.map((cmd, offset) => renderOption(cmd, startIndex + offset))}
+            {bottomSpacerHeight > 0 && <div style={{ height: bottomSpacerHeight }} aria-hidden="true" />}
+            {offscreenFocusedAfter && (
+              <div className="nara-sr-only">{renderOption(offscreenFocusedAfter, focusedIndex, true)}</div>
+            )}
+          </>
         )}
 
         {showInlineDescription && focusedCmd && (

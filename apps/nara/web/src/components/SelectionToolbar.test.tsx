@@ -176,7 +176,7 @@ describe('SelectionToolbar keyboard shortcuts', () => {
     }
     document.elementFromPoint = vi.fn(() => toolbar);
 
-    return { toolbar, onReply, onCopied, render };
+    return { toolbar, transcript, onReply, onCopied, render };
   }
 
   it('matches bare letters, shifted letters, and IME Process keyCodes while rejecting modifiers', () => {
@@ -342,5 +342,138 @@ describe('SelectionToolbar keyboard shortcuts', () => {
       vi.advanceTimersByTime(10);
     });
     expect(second.onReply).not.toHaveBeenCalled();
+  });
+
+  it('dismisses on native copy inside rootRef without clearing DOM selection or reopening from queued timers', () => {
+    const dispatchPointer = (type: string, target: EventTarget) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: 120,
+        clientY: 210,
+      });
+      Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+      target.dispatchEvent(event);
+    };
+    const { transcript } = mountToolbar();
+    const paragraph = transcript.querySelector('p')!;
+    const outside = document.createElement('p');
+    outside.textContent = 'Outside transcript';
+    document.body.appendChild(outside);
+    try {
+      act(() => {
+        outside.dispatchEvent(new Event('copy', { bubbles: true }));
+      });
+      expect(document.body.querySelector('.nara-selection-toolbar')).not.toBeNull();
+
+      act(() => {
+        paragraph.dispatchEvent(new Event('copy', { bubbles: true }));
+      });
+      expect(document.body.querySelector('.nara-selection-toolbar')).toBeNull();
+      expect(window.getSelection()?.toString()).toBe('Selected transcript line');
+
+      act(() => {
+        dispatchPointer('pointerdown', paragraph);
+        dispatchPointer('pointerup', paragraph);
+        paragraph.dispatchEvent(new Event('copy', { bubbles: true }));
+        vi.advanceTimersByTime(10);
+      });
+      expect(document.body.querySelector('.nara-selection-toolbar')).toBeNull();
+      expect(window.getSelection()?.toString()).toBe('Selected transcript line');
+
+      act(() => {
+        document.dispatchEvent(new Event('selectionchange'));
+        vi.advanceTimersByTime(50);
+        paragraph.dispatchEvent(new Event('copy', { bubbles: true }));
+        vi.advanceTimersByTime(100);
+      });
+      expect(document.body.querySelector('.nara-selection-toolbar')).toBeNull();
+      expect(window.getSelection()?.toString()).toBe('Selected transcript line');
+
+      act(() => {
+        document.dispatchEvent(new Event('selectionchange'));
+        vi.advanceTimersByTime(150);
+      });
+      expect(document.body.querySelector('.nara-selection-toolbar')).toBeNull();
+
+      const initialText = paragraph.firstChild as Text;
+      window.getSelection()!.setBaseAndExtent(initialText, 0, initialText, 12);
+      act(() => {
+        document.dispatchEvent(new Event('selectionchange'));
+        vi.advanceTimersByTime(150);
+      });
+      expect(document.body.querySelector('.nara-selection-toolbar')).not.toBeNull();
+
+      const input = document.createElement('input');
+      document.body.appendChild(input);
+      try {
+        input.focus();
+        act(() => {
+          input.dispatchEvent(new Event('copy', { bubbles: true }));
+        });
+        expect(document.body.querySelector('.nara-selection-toolbar')).not.toBeNull();
+      } finally {
+        input.blur();
+        input.remove();
+      }
+
+      const above = document.createElement('p');
+      above.textContent = 'Above transcript';
+      transcript.parentElement!.insertBefore(above, transcript);
+      try {
+        const transcriptText = paragraph.firstChild as Text;
+        const aboveText = above.firstChild as Text;
+        const selection = window.getSelection()!;
+        selection.setBaseAndExtent(transcriptText, transcriptText.data.length, aboveText, 0);
+        act(() => {
+          document.dispatchEvent(new Event('selectionchange'));
+          vi.advanceTimersByTime(150);
+        });
+        expect(document.body.querySelector('.nara-selection-toolbar')).not.toBeNull();
+
+        act(() => {
+          above.dispatchEvent(new Event('copy', { bubbles: true }));
+        });
+        expect(document.body.querySelector('.nara-selection-toolbar')).toBeNull();
+        expect(selection.isCollapsed).toBe(false);
+        expect(selection.anchorNode).toBe(transcriptText);
+
+        selection.setBaseAndExtent(transcriptText, 0, transcriptText, 8);
+        act(() => {
+          dispatchPointer('pointerdown', paragraph);
+          paragraph.dispatchEvent(new Event('copy', { bubbles: true }));
+          dispatchPointer('pointerup', paragraph);
+          vi.advanceTimersByTime(10);
+        });
+        expect(document.body.querySelector('.nara-selection-toolbar')).toBeNull();
+        expect(selection.toString()).toBe('Selected');
+
+        act(() => {
+          dispatchPointer('pointerdown', paragraph);
+          paragraph.dispatchEvent(new Event('copy', { bubbles: true }));
+          selection.setBaseAndExtent(transcriptText, 0, transcriptText, transcriptText.data.length);
+          dispatchPointer('pointerup', paragraph);
+          vi.advanceTimersByTime(10);
+        });
+        expect(document.body.querySelector('.nara-selection-toolbar')).not.toBeNull();
+      } finally {
+        above.remove();
+      }
+
+      const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+      act(() => {
+        dispatchPointer('pointerdown', paragraph);
+        dispatchPointer('pointerup', paragraph);
+      });
+      clearTimeoutSpy.mockClear();
+      act(() => {
+        root.unmount();
+      });
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+      root = createRoot(host);
+    } finally {
+      outside.remove();
+    }
   });
 });
