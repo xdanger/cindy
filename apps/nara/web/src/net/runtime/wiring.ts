@@ -194,14 +194,21 @@ export function bindWindowFlushAndAuthRetry(runtime: BrowserRuntimeContext): voi
         }
       }
     };
+    const expireErrorAttentionOnWake = () => {
+      if (runtime.disposed || runtime.tabLeader.getState() !== 'leader') return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      runtime.aggregator.expireStaleErrorAttention();
+    };
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         onFlush();
       } else {
+        expireErrorAttentionOnWake();
         maybeRetryCachedAuth();
       }
     };
     window.addEventListener('blur', onFlush);
+    window.addEventListener('focus', expireErrorAttentionOnWake);
     window.addEventListener('pagehide', onFlush);
     window.addEventListener('online', maybeRetryCachedAuth);
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -209,6 +216,7 @@ export function bindWindowFlushAndAuthRetry(runtime: BrowserRuntimeContext): voi
     }
     runtime.flushListenersDispose = () => {
       window.removeEventListener('blur', onFlush);
+      window.removeEventListener('focus', expireErrorAttentionOnWake);
       window.removeEventListener('pagehide', onFlush);
       window.removeEventListener('online', maybeRetryCachedAuth);
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
@@ -240,10 +248,12 @@ export function bindTabLeadershipEvents(runtime: BrowserRuntimeContext): void {
       runtime.prewarmedPrRefs.clear();
       runtime.inFlightPrRefsPrewarm.clear();
       runtime.aggregator.cancelInFlightSyncs();
+      runtime.aggregator.suspendErrorAttentionExpiry();
       draftCloudSocket.setSession(null);
       void runtime.controller.stop({ preserveMediaCache: true });
       return;
     }
+    runtime.aggregator.resumeErrorAttentionExpiry();
     if (!runtime.hasCompletedInitialBootstrap) return;
     void runtime.handlePromotedToLeader();
   });
@@ -338,10 +348,44 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
       );
       return;
     }
+    let outboundEvent = ev;
     if (ev.type === 'remote-push') {
       const push = readRemotePush(ev.data);
       if (push) {
         const changed = runtime.aggregator.applyRemotePush(push);
+        if (
+          push.kind === 'session-activity' &&
+          push.classified === 'error' &&
+          push.attention === true
+        ) {
+          const raw =
+            ev.data && typeof ev.data === 'object' ? (ev.data as Record<string, unknown>) : null;
+          const rawPayload =
+            raw?.payload && typeof raw.payload === 'object'
+              ? (raw.payload as Record<string, unknown>)
+              : null;
+          if (raw && rawPayload) {
+            if (runtime.aggregator.isErrorAttentionExpired(push.threadId)) {
+              outboundEvent = {
+                ...ev,
+                data: {
+                  ...raw,
+                  payload: { ...rawPayload, attention: false },
+                },
+              };
+            } else if ('lastActivityAtMs' in rawPayload) {
+              const nextPayload = { ...rawPayload };
+              delete nextPayload.lastActivityAtMs;
+              outboundEvent = {
+                ...ev,
+                data: {
+                  ...raw,
+                  payload: nextPayload,
+                },
+              };
+            }
+          }
+        }
         runtime.applyRemotePushToLocalCache(push, changed);
         runtime.deviceConfigs.handleRemotePush(push);
         if (push.kind === 'providers-changed' || push.kind === 'subscription-accounts-changed') {
@@ -430,6 +474,6 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
       runWhileSuppressingPrReadEvent(ev, () => runtime.emit(ev));
       return;
     }
-    runtime.emit(ev);
+    runtime.emit(outboundEvent);
   });
 }
