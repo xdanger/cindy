@@ -1,0 +1,572 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  BOT_SETTINGS_ACTION_ID,
+  BOT_SETTINGS_PROTOCOL_VERSION,
+  TEAMMATES_COLLECTION_ID,
+  deleteBuddyMemory,
+  listBuddyMemories,
+  loadBuddySettings,
+  parseBuddySettingsError,
+  readBuddyMemory,
+  runBuddyLifecycle,
+  saveBuddyMemorySettings,
+  saveBuddyModel,
+  saveBuddyPermissions,
+  saveBuddyProfile,
+  splitProfilePatch,
+  updateBuddyMemory,
+  uploadBuddyAvatar,
+  type BuddySettingsSnapshot,
+  type BuddySettingsTransport,
+} from './buddySettings';
+
+function makeStructuredTransport(overrides: Partial<BuddySettingsTransport> = {}): BuddySettingsTransport {
+  let profile = {
+    id: 'bot-clara',
+    name: 'Clara',
+    description: 'Finance & Ops',
+    identitySource: 'Precise and calm',
+    userContextSource: 'Monthly closing on the 25th',
+    avatar: 'cindy://avatar/preset/cindy',
+    avatarColor: 'teal',
+    status: 'active',
+    currentVersion: 4,
+    capabilities: {
+      harness: 'claude',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'medium',
+      fastMode: false,
+      modelChain: [
+        {
+          harness: 'claude',
+          model: 'claude-opus-5-5',
+          providerId: 'anthropic',
+          effort: 'medium',
+          fastMode: false,
+        },
+      ],
+      modelChainOverride: null as unknown,
+      modelOverride: null as unknown,
+      memory: true,
+      permissions: 'auto',
+    },
+  };
+
+  return {
+    remoteResourceManifest: vi.fn(async () => ({
+      protocolVersion: 1,
+      collections: [
+        {
+          id: TEAMMATES_COLLECTION_ID,
+          resourceKind: 'bot',
+          title: 'Buddies',
+          actions: [{ id: BOT_SETTINGS_ACTION_ID, label: 'Settings' }],
+        },
+      ],
+    })),
+    remoteResourceGet: vi.fn(async () => ({
+      ref: { collectionId: TEAMMATES_COLLECTION_ID, kind: 'bot', id: 'bot-clara' },
+      revision: String(profile.currentVersion),
+      display: { title: profile.name },
+      links: [],
+      blocks: [
+        {
+          id: 'permissions',
+          primitive: 'form',
+          fallbackMarkdown: profile.capabilities.permissions,
+          data: {
+            actionId: 'perm-grant-1',
+            values: { permissions: profile.capabilities.permissions },
+          },
+        },
+      ],
+      actions: [{ id: 'perm-grant-1', label: 'Permissions' }],
+    })),
+    remoteResourceInvoke: vi.fn(async (_deviceId, request) => {
+      if (request.actionId === 'perm-grant-1') {
+        profile = {
+          ...profile,
+          currentVersion: profile.currentVersion + 1,
+          capabilities: {
+            ...profile.capabilities,
+            permissions: String(request.input?.permissions ?? 'ask'),
+          },
+        };
+        return { effects: [] };
+      }
+      const input = request.input ?? {};
+      const op = String(input.op ?? '');
+      const args = (input.args ?? {}) as Record<string, unknown>;
+      if (op === 'caps') {
+        return {
+          effects: [],
+          result: {
+            ok: true,
+            value: {
+              version: BOT_SETTINGS_PROTOCOL_VERSION,
+              ops: [
+                'caps',
+                'profile.get',
+                'profile.update',
+                'profile.acceptModelSelection',
+                'profile.chooseAvatar',
+                'models.default',
+                'memory.list',
+                'memory.read',
+                'memory.update',
+                'memory.delete',
+                'lifecycle.run',
+              ],
+            },
+          },
+        };
+      }
+      if (op === 'profile.get') {
+        return { effects: [], result: { ok: true, value: { profile } } };
+      }
+      if (op === 'models.default') {
+        return {
+          effects: [],
+          result: {
+            ok: true,
+            value: {
+              modelChain: [
+                {
+                  harness: 'claude',
+                  model: 'claude-opus-5-5',
+                  providerId: 'anthropic',
+                  effort: 'medium',
+                  fastMode: false,
+                },
+              ],
+            },
+          },
+        };
+      }
+      if (op === 'profile.update' || op === 'profile.acceptModelSelection') {
+        const patch = (args.patch ?? {}) as Record<string, unknown>;
+        profile = {
+          ...profile,
+          ...(typeof patch.name === 'string' ? { name: patch.name } : {}),
+          ...(typeof patch.description === 'string' ? { description: patch.description } : {}),
+          ...(typeof patch.identitySource === 'string' ? { identitySource: patch.identitySource } : {}),
+          ...(typeof patch.userContextSource === 'string'
+            ? { userContextSource: patch.userContextSource }
+            : {}),
+          ...(typeof patch.avatar === 'string' ? { avatar: patch.avatar } : {}),
+          ...(typeof patch.avatarColor === 'string' ? { avatarColor: patch.avatarColor } : {}),
+          currentVersion: profile.currentVersion + 1,
+          capabilities: {
+            ...profile.capabilities,
+            ...(patch.capabilities && typeof patch.capabilities === 'object'
+              ? (patch.capabilities as Record<string, unknown>)
+              : {}),
+          },
+        };
+        return { effects: [], result: { ok: true, value: { profile } } };
+      }
+      if (op === 'profile.chooseAvatar') {
+        profile = { ...profile, avatar: 'cindy-media://blobs/uploaded.jpg', currentVersion: profile.currentVersion + 1 };
+        return { effects: [], result: { ok: true, value: { profile } } };
+      }
+      if (op === 'memory.list') {
+        return {
+          effects: [],
+          result: {
+            ok: true,
+            value: [
+              {
+                filename: 'user_notes.md',
+                type: 'user',
+                title: 'Notes',
+                preview: 'Short preview',
+                updatedAt: '2026-12-10T10:00:00.000Z',
+              },
+            ],
+          },
+        };
+      }
+      if (op === 'memory.read') {
+        return {
+          effects: [],
+          result: {
+            ok: true,
+            value: {
+              filename: 'user_notes.md',
+              type: 'user',
+              title: 'Notes',
+              body: 'Full body',
+              updatedAt: '2026-12-10T10:00:00.000Z',
+            },
+          },
+        };
+      }
+      if (op === 'memory.update') {
+        return {
+          effects: [],
+          result: {
+            ok: true,
+            value: {
+              filename: 'user_notes.md',
+              type: 'user',
+              title: String(args.title ?? ''),
+              body: String(args.body ?? ''),
+              updatedAt: '2026-12-11T10:00:00.000Z',
+            },
+          },
+        };
+      }
+      if (op === 'memory.delete') {
+        return { effects: [], result: { ok: true, value: null } };
+      }
+      if (op === 'lifecycle.run') {
+        return {
+          effects: [],
+          result: {
+            ok: true,
+            value: { status: args.action === 'delete' ? 'deleted' : 'active', warnings: [] },
+          },
+        };
+      }
+      return { effects: [], result: { ok: false, code: 'UNSUPPORTED_CAPABILITY', message: 'No op' } };
+    }),
+    ...overrides,
+  };
+}
+
+describe('buddySettings remote client', () => {
+  it('splits oversized profile patches cleanly across text fields and rejects oversized single parts before mutating', async () => {
+    const partA = 'x'.repeat(32_000);
+    const partB = 'y'.repeat(32_000);
+    const parts = splitProfilePatch({
+      avatarColor: 'amber',
+      identitySource: partA,
+      userContextSource: partB,
+    });
+    expect(parts).toEqual([
+      { avatarColor: 'amber' },
+      { identitySource: partA },
+      { userContextSource: partB },
+    ]);
+
+    const transport = makeStructuredTransport();
+    const snap = await loadBuddySettings('dev-1', 'bot-clara', 'en', transport);
+    vi.mocked(transport.remoteResourceInvoke).mockClear();
+    await expect(
+      saveBuddyProfile(
+        'dev-1',
+        'bot-clara',
+        { name: 'Clara New', identitySource: 'z'.repeat(60_000) },
+        snap,
+        'en',
+        transport,
+      ),
+    ).rejects.toMatchObject({ code: 'PAYLOAD_TOO_LARGE' });
+    expect(transport.remoteResourceInvoke).not.toHaveBeenCalled();
+  });
+
+  it('preserves configured fallback model routes when editing the primary model', async () => {
+    const transport = makeStructuredTransport();
+    const snap = await loadBuddySettings('dev-1', 'bot-clara', 'en', transport);
+    const fallbackRoute = {
+      harness: 'codex' as const,
+      model: 'gpt-6.2-sol',
+      providerId: 'openai',
+      effort: 'medium',
+      fastMode: false,
+    };
+    const snapWithFallback: BuddySettingsSnapshot = {
+      ...snap,
+      profile: {
+        ...snap.profile,
+        modelChain: [snap.profile.modelRoute!, fallbackRoute],
+      },
+    };
+    const nextPrimary = {
+      harness: 'claude' as const,
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: true,
+    };
+    await saveBuddyModel(
+      'dev-1',
+      'bot-clara',
+      { followsDefault: false, modelRoute: nextPrimary },
+      snapWithFallback,
+      'en',
+      transport,
+    );
+    expect(transport.remoteResourceInvoke).toHaveBeenCalledWith(
+      'dev-1',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          op: 'profile.acceptModelSelection',
+          args: expect.objectContaining({
+            patch: expect.objectContaining({
+              capabilities: expect.objectContaining({
+                modelChain: [nextPrimary, fallbackRoute],
+                modelChainOverride: [nextPrimary, fallbackRoute],
+              }),
+            }),
+          }),
+        }),
+      }),
+    );
+  });
+
+  it('loads structured settings and saves profile, avatar, model, memory, permissions, and lifecycle', async () => {
+    const transport = makeStructuredTransport();
+    const snap = await loadBuddySettings('dev-1', 'bot-clara', 'en', transport);
+
+    expect(snap.capabilities.mode).toBe('structured');
+    expect(snap.capabilities.canEditPermissions).toBe(true);
+    expect(snap.profile.name).toBe('Clara');
+    expect(snap.profile.permissions).toBe('auto');
+    expect(snap.defaultModelRoute?.model).toBe('claude-opus-5-5');
+
+    const afterProfile = await saveBuddyProfile(
+      'dev-1',
+      'bot-clara',
+      { name: 'Clara Ops', avatar: 'cindy://avatar/preset/dash' },
+      snap,
+      'en',
+      transport,
+    );
+    expect(afterProfile.profile.name).toBe('Clara Ops');
+    expect(transport.remoteResourceInvoke).toHaveBeenCalledWith(
+      'dev-1',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          op: 'profile.update',
+          args: {
+            patch: {
+              name: 'Clara Ops',
+              avatar: 'cindy://avatar/preset/dash',
+              expectedAvatar: 'cindy://avatar/preset/cindy',
+            },
+          },
+        }),
+      }),
+    );
+
+    const afterAvatar = await uploadBuddyAvatar(
+      'dev-1',
+      'bot-clara',
+      'AAAA',
+      afterProfile,
+      'en',
+      transport,
+    );
+    expect(afterAvatar.profile.avatar).toBe('cindy-media://blobs/uploaded.jpg');
+
+    const afterModel = await saveBuddyModel(
+      'dev-1',
+      'bot-clara',
+      {
+        followsDefault: false,
+        modelRoute: {
+          harness: 'codex',
+          model: 'gpt-6.2-astra',
+          providerId: 'openai',
+          effort: 'high',
+          fastMode: true,
+        },
+      },
+      afterAvatar,
+      'en',
+      transport,
+    );
+    expect(afterModel.profile.followsDefaultModel).toBe(false);
+    expect(afterModel.profile.modelRoute?.model).toBe('gpt-6.2-astra');
+
+    const afterMemory = await saveBuddyMemorySettings(
+      'dev-1',
+      'bot-clara',
+      { memoryEnabled: false, userContextSource: 'Updated notes' },
+      afterModel,
+      'en',
+      transport,
+    );
+    expect(afterMemory.profile.memoryEnabled).toBe(false);
+    expect(afterMemory.profile.userContextSource).toBe('Updated notes');
+
+    const afterPerms = await saveBuddyPermissions(
+      'dev-1',
+      'bot-clara',
+      'trusted',
+      afterMemory,
+      'en',
+      transport,
+    );
+    expect(afterPerms.profile.permissions).toBe('trusted');
+    expect(afterPerms.profile.currentVersion).toBeGreaterThan(afterMemory.profile.currentVersion);
+
+    const list = await listBuddyMemories('dev-1', 'bot-clara', '', afterPerms, 'en', transport);
+    expect(list).toHaveLength(1);
+    const detail = await readBuddyMemory('dev-1', 'bot-clara', list[0]!, afterPerms, 'en', transport);
+    expect(detail.body).toBe('Full body');
+    const updated = await updateBuddyMemory(
+      'dev-1',
+      'bot-clara',
+      {
+        filename: detail.filename,
+        type: detail.type,
+        title: 'Updated Notes',
+        body: 'New content',
+        expectedUpdatedAt: detail.updatedAt,
+      },
+      afterPerms,
+      'en',
+      transport,
+    );
+    expect(updated.title).toBe('Updated Notes');
+    await deleteBuddyMemory(
+      'dev-1',
+      'bot-clara',
+      { filename: updated.filename, expectedUpdatedAt: updated.updatedAt },
+      afterPerms,
+      'en',
+      transport,
+    );
+
+    const lifecycleRes = await runBuddyLifecycle(
+      'dev-1',
+      'bot-clara',
+      { action: 'delete', confirmName: 'Clara Ops' },
+      afterPerms,
+      'en',
+      transport,
+    );
+    expect(lifecycleRes.status).toBe('deleted');
+  });
+
+  it('falls back to resource form actions on legacy hosts and degrades cleanly on headless hosts', async () => {
+    const legacyTransport: BuddySettingsTransport = {
+      remoteResourceManifest: vi.fn(async () => ({
+        protocolVersion: 1,
+        collections: [{ id: TEAMMATES_COLLECTION_ID, resourceKind: 'bot', title: 'Buddies', actions: [] }],
+      })),
+      remoteResourceGet: vi.fn(async () => ({
+        ref: { collectionId: TEAMMATES_COLLECTION_ID, kind: 'bot', id: 'bot-1' },
+        revision: '1',
+        display: { title: 'Headless Bot', status: { label: 'Needs attention', tone: 'warning' as const } },
+        links: [],
+        blocks: [
+          { id: 'delete', primitive: 'action', fallbackMarkdown: 'Delete', data: { actionId: 'del-1' } },
+        ],
+        actions: [{ id: 'del-1', label: 'Delete Buddy', tone: 'destructive' }],
+      })),
+      remoteResourceInvoke: vi.fn(async () => ({
+        effects: [{ kind: 'toast' as const, message: 'Deleted with cleanup pending' }],
+      })),
+    };
+
+    const snap = await loadBuddySettings('dev-headless', 'bot-1', 'en', legacyTransport);
+    expect(snap.capabilities.mode).toBe('resource');
+    expect(snap.capabilities.canEditProfile).toBe(false);
+    expect(snap.capabilities.canDelete).toBe(true);
+    expect(snap.capabilities.permissionsReported).toBe(false);
+    expect(snap.capabilities.modelReported).toBe(false);
+    expect(snap.capabilities.memoryReported).toBe(false);
+    expect(snap.profile.permissions).toBeNull();
+    expect(snap.profile.status).toBeNull();
+    expect(snap.profile.statusDisplayLabel).toBe('Needs attention');
+
+    const res = await runBuddyLifecycle(
+      'dev-headless',
+      'bot-1',
+      { action: 'delete', confirmName: 'Headless Bot' },
+      snap,
+      'en',
+      legacyTransport,
+    );
+    expect(res.status).toBe('deleted');
+    expect(res.hostMessage).toBe('Deleted with cleanup pending');
+    expect(legacyTransport.remoteResourceGet).toHaveBeenCalledTimes(1);
+    expect(legacyTransport.remoteResourceInvoke).toHaveBeenCalledWith(
+      'dev-headless',
+      expect.objectContaining({
+        actionId: 'del-1',
+        input: { confirmName: 'Headless Bot' },
+      }),
+    );
+  });
+
+  it('rejects resource-mode memory update when revision changed without a held grant', async () => {
+    const resourceSnap: BuddySettingsSnapshot = {
+      profile: {
+        id: 'bot-1',
+        name: 'Legacy',
+        description: '',
+        identitySource: '',
+        userContextSource: '',
+        avatar: '',
+        avatarColor: '',
+        status: null,
+        currentVersion: 1,
+        followsDefaultModel: true,
+        modelRoute: null,
+        memoryEnabled: true,
+        permissions: null,
+      },
+      defaultModelRoute: null,
+      capabilities: {
+        mode: 'resource',
+        canEditProfile: false,
+        canChooseAvatar: false,
+        canEditAvatarPreset: false,
+        canEditModel: false,
+        canEditMemory: false,
+        canManageMemories: true,
+        canEditPermissions: false,
+        canRestart: false,
+        canResume: false,
+        canDelete: false,
+        ops: new Set(),
+      },
+    };
+    const transport: BuddySettingsTransport = {
+      remoteResourceManifest: vi.fn(async () => null),
+      remoteResourceGet: vi.fn(async () => ({
+        ref: { collectionId: TEAMMATES_COLLECTION_ID, kind: 'bot', id: 'settings:bot-1/memory/a.md' },
+        revision: '2026-12-11T12:00:00.000Z',
+        display: { title: 'Note' },
+        links: [],
+        blocks: [
+          { id: 'entry', primitive: 'form', fallbackMarkdown: '', data: { actionId: 'entry-new', values: { title: 'Note', body: 'Newer' } } },
+        ],
+        actions: [{ id: 'entry-new', label: 'Save' }],
+      })),
+      remoteResourceInvoke: vi.fn(async () => ({ effects: [] })),
+    };
+
+    await expect(
+      updateBuddyMemory(
+        'dev-1',
+        'bot-1',
+        {
+          filename: 'a.md',
+          type: 'user',
+          title: 'Edited',
+          body: 'Stale edit',
+          expectedUpdatedAt: '2026-12-11T09:00:00.000Z',
+          resourceId: 'settings:bot-1/memory/a.md',
+        },
+        resourceSnap,
+        'en',
+        transport,
+      ),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(transport.remoteResourceInvoke).not.toHaveBeenCalled();
+  });
+
+  it('extracts structured error codes from IPC error messages', () => {
+    const duplicate = parseBuddySettingsError(
+      new Error('[IPC_ERROR] [ALREADY_EXISTS] Duplicate name'),
+    );
+    expect(duplicate.code).toBe('ALREADY_EXISTS');
+    expect(duplicate.message).toBe('Duplicate name');
+  });
+});

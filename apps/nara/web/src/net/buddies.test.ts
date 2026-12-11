@@ -8,6 +8,7 @@ import {
   pickDefaultBuddy,
   pickPrimaryThreadForBuddy,
   reconcileBuddyAttentionAfterTerminalThreadPatch,
+  removeBuddyMemberFromList,
 } from './buddies';
 
 function makeBuddy(overrides: Partial<BuddyProfile> & { id: string; botId: string; name: string }): BuddyProfile {
@@ -248,5 +249,75 @@ describe('buddies', () => {
     expect(afterArchiveB.badgeUpdates).toEqual([
       { key: `buddy:${merged[0]!.id}`, needsAttention: false },
     ]);
+  });
+
+  it('rebuilds merged Cindy membership and canonical pointers when deleting the primary member', () => {
+    const merged = mergeBuddiesAcrossRunners([
+      makeBuddy({
+        id: 'dev-a::bot-cindy',
+        botId: 'cindy-default',
+        name: 'Cindy',
+        executorId: 'dev-a',
+        executorName: 'Studio',
+        canonicalSessionId: 's-a',
+        canonicalThreadId: 'dev-a::s-a',
+        sessionIds: ['s-a'],
+        lastActivityAt: 9000,
+      }),
+      makeBuddy({
+        id: 'dev-b::bot-cindy',
+        botId: 'cindy-default',
+        name: 'Cindy',
+        executorId: 'dev-b',
+        executorName: 'Linux',
+        canonicalSessionId: 's-b',
+        canonicalThreadId: 'dev-b::s-b',
+        sessionIds: ['s-b'],
+        lastActivityAt: 5000,
+      }),
+    ]);
+
+    const threads = [
+      makeThread({ id: 'dev-a::s-a', sessionId: 's-a', executorId: 'dev-a', executorName: 'Studio', companionId: 'cindy-default', updatedAt: 9000 }),
+      makeThread({ id: 'dev-b::s-b', sessionId: 's-b', executorId: 'dev-b', executorName: 'Linux', companionId: 'cindy-default', updatedAt: 5000 }),
+    ];
+
+    const remaining = removeBuddyMemberFromList(
+      merged,
+      threads,
+      [
+        {
+          deviceId: 'dev-b',
+          name: 'Linux',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+          platform: 'linux',
+          appVersion: '0.19.4',
+          lastSeenAt: 1000,
+          transport: 'agent-net',
+          path: 'p2p-direct',
+          rttMs: 12,
+          linked: true,
+          isSelf: false,
+        },
+      ],
+      BUILTIN_CINDY_BUDDY_ID,
+      'dev-a',
+      'cindy-default',
+    );
+
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]).toMatchObject({
+      id: BUILTIN_CINDY_BUDDY_ID,
+      executorId: 'dev-b',
+      botId: 'cindy-default',
+      executorName: 'Linux',
+      canonicalThreadId: 'dev-b::s-b',
+      canonicalSessionId: 's-b',
+      sessionIds: ['s-b'],
+      memberThreadIds: ['dev-b::s-b'],
+      memberKeys: [{ executorId: 'dev-b', botId: 'cindy-default' }],
+    });
   });
 });

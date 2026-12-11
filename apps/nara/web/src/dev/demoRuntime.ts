@@ -5,11 +5,17 @@ import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
+  REMOTE_RESOURCE_CHANGED_CHANNEL,
+  REMOTE_RESOURCE_GET_CHANNEL,
+  REMOTE_RESOURCE_INVOKE_CHANNEL,
+  REMOTE_RESOURCE_MANIFEST_CHANNEL,
   SESSION_DELETE_STATUS_CHANNEL,
   SESSION_SYNC_CHANNEL,
   SHARED_TASK_HOST_CHANNEL,
   TASK_MIGRATION_CHANNEL,
+  type RemoteActionInvokeRequest,
   type RemoteDesktopRequest,
+  type RemoteResourceGetRequest,
   type SharedTaskHostCommand,
   type Topic,
   type UnsentInputMutation,
@@ -89,6 +95,7 @@ import type {
   UnifiedThread,
 } from '../types';
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
+import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySettings';
 import { demoFileText } from './demoFiles';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { DEMO_USAGE_PROVIDERS, createDemoUsageInvoke } from './demoProviderUsage';
@@ -241,7 +248,6 @@ function demoWorkerPlacement(
   return { workingDir: options.workingDir, projectDir, projectName: basenameOf(projectDir) };
 }
 
-const DEMO_CLARA_AVATAR_URL = `cindy-media://blobs/${'c'.repeat(64)}.png`;
 const DEMO_CLARA_AVATAR_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1d6f72"/><stop offset="100%" stop-color="#38a3a5"/></linearGradient></defs><rect width="64" height="64" fill="url(#g)"/><circle cx="32" cy="26" r="11" fill="#ecfeff" fill-opacity="0.92"/><path d="M16 54c2.8-10 9.6-15 16-15s13.2 5 16 15" fill="#ecfeff" fill-opacity="0.92"/></svg>';
 const DEMO_USER_AVATAR_URL =
@@ -249,66 +255,6 @@ const DEMO_USER_AVATAR_URL =
   encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="u" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#334e68"/><stop offset="100%" stop-color="#627d98"/></linearGradient></defs><rect width="64" height="64" fill="url(#u)"/><circle cx="32" cy="25" r="11" fill="#f0f4f8"/><path d="M15 55c3-10.5 10-15.5 17-15.5S46 44.5 49 55" fill="#f0f4f8"/></svg>',
   );
-
-function demoRawBots(scenario: DemoScenario): Record<string, unknown>[] {
-  if (scenario === 'empty' || scenario === 'login') return [];
-  return [
-    {
-      id: 'bot-cindy',
-      name: 'Cindy',
-      description: 'Personal AI Buddy',
-      avatar: 'cindy://avatar/preset/cindy',
-      avatarColor: 'violet',
-      status: 'active',
-      canonicalSessionId: 'sess-buddy-cindy-main',
-      sessions: [{ id: 'sess-buddy-cindy-main' }, { id: 'sess-buddy-cindy-routine' }],
-    },
-    {
-      id: 'bot-clara',
-      name: 'Clara',
-      description: 'Finance & Ops Buddy',
-      avatar: DEMO_CLARA_AVATAR_URL,
-      avatarColor: 'teal',
-      status: 'active',
-      canonicalSessionId: 'sess-buddy-clara-main',
-      sessions: [{ id: 'sess-buddy-clara-main' }],
-    },
-  ];
-}
-
-function demoBuddiesForSnapshot(
-  scenario: DemoScenario,
-  runners: readonly RunnerDevice[],
-  records: ReadonlyMap<string, DemoThreadRecord>,
-  now: number,
-): BuddyProfile[] {
-  const studio = runners.find((r) => r.deviceId === 'runner-studio');
-  if (!studio) return [];
-  return demoRawBots(scenario).map((bot) => {
-    const botId = String(bot.id);
-    const canonicalSessionId = String(bot.canonicalSessionId);
-    const canonicalThreadId = makeThreadKey(studio.deviceId, canonicalSessionId);
-    const sessionIds = (bot.sessions as Array<{ id: string }>).map((s) => s.id);
-    return {
-      id: makeThreadKey(studio.deviceId, botId),
-      botId,
-      executorId: studio.deviceId,
-      executorName: studio.name,
-      executorOnline: scenario !== 'offline',
-      name: String(bot.name),
-      description: String(bot.description),
-      avatar: String(bot.avatar),
-      avatarColor: String(bot.avatarColor),
-      status: 'active',
-      canonicalSessionId,
-      canonicalThreadId,
-      sessionIds,
-      lastActivityAt: records.get(canonicalThreadId)?.thread.updatedAt ?? now - 9 * HOUR,
-      running: false,
-      needsYou: false,
-    };
-  });
-}
 
 function createDemoAuth(scenario: DemoScenario): BrowserAuthPort {
   let region: AuthRegion = 'global';
@@ -540,7 +486,7 @@ function demoProvidersForHost(scenario: DemoScenario, deviceId: string): unknown
       existing.auth = row.auth;
       existing.access = row.access;
     } else {
-      base.push({ ...row });
+      base.push({ agents: [], ...row });
     }
   }
   return base;
@@ -610,6 +556,7 @@ function createDemoController(
   emit(event: BrowserControllerEvent): void;
   isEmitting(event: unknown): boolean;
   projectsOf(deviceId: string): DemoDeviceProjects;
+  buddiesForSnapshot(now: number): BuddyProfile[];
   dispose(): void;
 } {
   const { runners, records, orcaWorkersByLead, logs } = seed;
@@ -745,6 +692,27 @@ function createDemoController(
   const pushRemote = (deviceId: string, channel: string, payload: unknown) => {
     emit({ type: 'remote-push', data: { deviceId, channel, payload } });
   };
+
+  const buddySettings = createDemoBuddySettings(
+    scenario,
+    Date.now(),
+    (deviceId) => {
+      pushRemote(deviceId, REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'teammates' });
+    },
+    (deviceId, botId, sessionIds) => {
+      const idSet = new Set(sessionIds);
+      for (const rec of records.values()) {
+        if (
+          rec.thread.executorId === deviceId &&
+          (rec.thread.companionId === botId || idSet.has(rec.thread.sessionId))
+        ) {
+          rec.thread.status = 'archived';
+          rec.thread.isBuddyThread = false;
+          rec.thread.companionId = null;
+        }
+      }
+    },
+  );
 
   const clearThreadTimers = (threadId: string) => {
     const timers = activeTimers.get(threadId);
@@ -1304,7 +1272,13 @@ function createDemoController(
         return ids.map((id) => recOf(id)).filter((rec): rec is DemoThreadRecord => Boolean(rec)).map(serializeSessionRow);
       }
       case 'local-db:bots:list':
-        return deviceId === 'runner-studio' ? demoRawBots(scenario) : [];
+        return buddySettings.listRawBots(deviceId);
+      case REMOTE_RESOURCE_MANIFEST_CHANNEL:
+        return buddySettings.handleManifest(deviceId);
+      case REMOTE_RESOURCE_GET_CHANNEL:
+        return buddySettings.handleGet(deviceId, args[0] as RemoteResourceGetRequest);
+      case REMOTE_RESOURCE_INVOKE_CHANNEL:
+        return buddySettings.handleInvoke(deviceId, args[0] as RemoteActionInvokeRequest);
       case 'maker:create-session': {
         const body = (args[0] ?? {}) as Record<string, unknown>;
         const runner = runners.find((r) => r.deviceId === deviceId) ?? runners[0];
@@ -2217,6 +2191,7 @@ function createDemoController(
     emit,
     isEmitting: (event) => event === currentOutgoing,
     projectsOf,
+    buddiesForSnapshot: (at: number) => buddySettings.listBuddyProfiles(runners, records, at),
     dispose: clearAllTimers,
     start: async () => undefined,
     stop: async () => {
@@ -2350,12 +2325,13 @@ function buildSeededCache(
   scenario: DemoScenario,
   seed: ReturnType<typeof buildDemoSeed>,
   projectsOf: (deviceId: string) => DemoDeviceProjects,
+  buddiesForSnapshot: (now: number) => BuddyProfile[],
   now: number,
 ): BrowserLocalCachePort {
   if (scenario === 'login' || scenario === 'empty') {
     return createDemoLocalCache([], []);
   }
-  const buddies = demoBuddiesForSnapshot(scenario, seed.runners, seed.records, now);
+  const buddies = buddiesForSnapshot(now);
   const snapshots: CachedThreadsSnapshotEntry[] = (['active', 'archived'] as const).map((status) => {
     const threads = [...seed.records.values()]
       .map((rec) => ({
@@ -2414,7 +2390,13 @@ export function createDemoRuntime(scenario: DemoScenario): DemoNaraRuntime {
   const schedSeed = buildDemoSchedules(scenario, now);
   const auth = createDemoAuth(scenario);
   const controller = createDemoController(scenario, auth, seed, schedSeed);
-  const localCache = buildSeededCache(scenario, seed, controller.projectsOf, now);
+  const localCache = buildSeededCache(
+    scenario,
+    seed,
+    controller.projectsOf,
+    controller.buddiesForSnapshot,
+    now,
+  );
   const tabLeader = new TabConnectionLeader({
     buildVersion: getCurrentBuildVersion(),
     runtimeVersion: getCurrentRuntimeVersion(),

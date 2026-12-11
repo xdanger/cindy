@@ -2,7 +2,7 @@
  * Buddy (Cindy Companion / Teammate) parsing, multi-device built-in Cindy collapsing,
  * session association, and default landing selection helpers.
  */
-import type { BuddyProfile, UnifiedThread } from '../types';
+import type { BuddyProfile, RunnerDevice, UnifiedThread } from '../types';
 
 export const LAST_BUDDY_STORAGE_KEY = 'nara_last_buddy_id';
 export const BUILTIN_CINDY_BUDDY_ID = 'buddy:cindy';
@@ -311,4 +311,89 @@ export function reconcileBuddyAttentionAfterTerminalThreadPatch(
     };
   });
   return { changed, buddies: changed ? nextBuddies : [...buddies], badgeUpdates };
+}
+
+export function removeBuddyMemberFromList(
+  buddies: readonly BuddyProfile[],
+  threads: readonly UnifiedThread[],
+  runners: readonly RunnerDevice[],
+  deletedBuddyId: string,
+  deletedDeviceId: string,
+  deletedBotId: string,
+): BuddyProfile[] {
+  const runnerById = new Map(runners.map((runner) => [runner.deviceId, runner]));
+  const remaining: BuddyProfile[] = [];
+  for (const entry of buddies) {
+    const members = entry.memberKeys ?? [{ executorId: entry.executorId, botId: entry.botId }];
+    const filteredMembers = members.filter(
+      (member) => !(member.executorId === deletedDeviceId && member.botId === deletedBotId),
+    );
+    if (filteredMembers.length === 0) continue;
+    if (filteredMembers.length === members.length) {
+      if (entry.id !== deletedBuddyId) remaining.push(entry);
+      continue;
+    }
+    const deletedPrefix = `${deletedDeviceId}::`;
+    const survivingMemberThreadIds = (entry.memberThreadIds ?? []).filter(
+      (id) => !id.startsWith(deletedPrefix),
+    );
+    const matchingThreads = threads
+      .filter((t) => {
+        if (t.executorId === deletedDeviceId && t.companionId === deletedBotId) return false;
+        if (survivingMemberThreadIds.includes(t.id)) return true;
+        return filteredMembers.some(
+          (member) => t.executorId === member.executorId && t.companionId === member.botId,
+        );
+      })
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
+
+    const primary = filteredMembers[0]!;
+    const primaryRunner = runnerById.get(primary.executorId);
+    const primaryThread =
+      matchingThreads.find(
+        (t) => t.executorId === primary.executorId && t.companionId === primary.botId,
+      ) ??
+      matchingThreads[0] ??
+      null;
+    const preservedCanonical =
+      entry.canonicalThreadId && !entry.canonicalThreadId.startsWith(deletedPrefix)
+        ? entry.canonicalThreadId
+        : null;
+    const nextCanonicalThreadId = preservedCanonical ?? primaryThread?.id ?? null;
+    const nextCanonicalSessionId = preservedCanonical
+      ? entry.canonicalSessionId
+      : (primaryThread?.sessionId ?? null);
+    const primaryThreads = matchingThreads.filter((t) => t.executorId === primary.executorId);
+    const nextSessionIds =
+      entry.executorId === primary.executorId
+        ? entry.sessionIds
+        : Array.from(new Set(primaryThreads.map((t) => t.sessionId)));
+    const nextMemberThreadIds = Array.from(
+      new Set([
+        ...survivingMemberThreadIds,
+        ...matchingThreads.map((t) => t.id),
+      ]),
+    );
+    const primaryLabel = primaryRunner?.name || primaryThread?.executorName || primary.executorId;
+
+    remaining.push({
+      ...entry,
+      executorId: primary.executorId,
+      botId: primary.botId,
+      executorName:
+        filteredMembers.length > 1
+          ? `${primaryLabel} (+${filteredMembers.length - 1})`
+          : primaryLabel,
+      executorOnline: primaryRunner?.online ?? primaryThread?.executorOnline ?? false,
+      canonicalThreadId: nextCanonicalThreadId,
+      canonicalSessionId: nextCanonicalSessionId,
+      sessionIds: nextSessionIds,
+      memberKeys: filteredMembers,
+      memberThreadIds: nextMemberThreadIds,
+      needsYou: matchingThreads.some((t) => t.needsYou),
+      running: matchingThreads.some((t) => t.running),
+      lastActivityAt: matchingThreads[0]?.updatedAt ?? entry.lastActivityAt,
+    });
+  }
+  return remaining;
 }

@@ -1746,6 +1746,52 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
 
   addRecord({
     thread: {
+      id: 'runner-studio::sess-buddy-dash-main',
+      sessionId: 'sess-buddy-dash-main',
+      executorId: 'runner-studio',
+      executorName: 'MacBook Pro · Studio',
+      executorOnline: !allOffline,
+      title: 'Dash',
+      preview: 'Canary build passed all 181 suites; ready to promote.',
+      workingDir: '/workspace/Buddy Dash',
+      projectDir: '/workspace/Buddy Dash',
+      projectName: 'Buddy Dash',
+      companionId: 'bot-dash',
+      isBuddyThread: true,
+      agentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      status: 'active',
+      pinned: false,
+      running: false,
+      needsYou: false,
+      waitingOn: 'none',
+      pendingInteractionCount: 0,
+      createdAt: now - 4 * DAY,
+      updatedAt: now - 2 * HOUR,
+    },
+    inTurn: false,
+    pendingInteractions: [],
+    messages: [
+      {
+        id: 'm-da-1',
+        role: 'user',
+        content: 'Check whether tonight’s canary build is green before deployment.',
+        createdAt: now - 2 * HOUR - 60_000,
+      },
+      {
+        id: 'm-da-2',
+        role: 'assistant',
+        content: 'Canary build passed all 181 suites with zero regressions; ready to promote whenever you are.',
+        createdAt: now - 2 * HOUR,
+      },
+    ],
+  });
+
+  addRecord({
+    thread: {
       id: 'runner-studio::sess-weekly-notes',
       sessionId: 'sess-weekly-notes',
       executorId: 'runner-studio',
