@@ -58,7 +58,6 @@ interface MarkReadVisitState {
   inFlight: { token: symbol; attemptGen: number } | null;
   retryAfterInFlight: boolean;
   latchedUnreadCount: number | null;
-  latchedOutcome: 'fulfilled' | 'transient-error' | null;
   permanentlyBlocked: boolean;
   transientRetriesUsed: number;
   retryTimerId: ReturnType<typeof setTimeout> | null;
@@ -82,7 +81,6 @@ function scheduleMarkReadRetry(
     visit.retryTimerId = null;
     if (!visit.mounted || visit.scheduleId !== targetId || visit.attemptGen !== attemptGen) return;
     visit.latchedUnreadCount = null;
-    visit.latchedOutcome = null;
     trigger();
   }, TRANSIENT_MARK_READ_RETRY_MS);
 }
@@ -162,7 +160,6 @@ export function AutomationDetailView({
     inFlight: null,
     retryAfterInFlight: false,
     latchedUnreadCount: null,
-    latchedOutcome: null,
     permanentlyBlocked: false,
     transientRetriesUsed: 0,
     retryTimerId: null,
@@ -256,7 +253,6 @@ export function AutomationDetailView({
       visit.inFlight = null;
       visit.retryAfterInFlight = false;
       visit.latchedUnreadCount = null;
-      visit.latchedOutcome = null;
       visit.permanentlyBlocked = false;
       visit.transientRetriesUsed = 0;
     };
@@ -265,23 +261,6 @@ export function AutomationDetailView({
   useEffect(() => {
     if (!scheduleId || !executorId) return;
     return api.subscribeEvents((event) => {
-      const visit = markReadVisitRef.current;
-      if (!visit.mounted || visit.scheduleId !== scheduleId) return;
-      if (event.type === 'link-closed') {
-        const data = event.data as { deviceId?: unknown; payload?: { reason?: unknown } } | null;
-        if (!data || data.deviceId !== executorId || data.payload?.reason !== 'transport-timeout') return;
-        if (visit.permanentlyBlocked || !visit.prevExecutorOnline) return;
-        if (visit.inFlight) {
-          visit.transientRetriesUsed = 0;
-          return;
-        }
-        if (visit.latchedOutcome === 'transient-error' && visit.retryTimerId === null) {
-          scheduleMarkReadRetry(visit, scheduleId, visit.attemptGen, () =>
-            setMarkReadRetryRevision((n) => n + 1),
-          );
-        }
-        return;
-      }
       if (event.type !== 'presence') return;
       const data = event.data as {
         deviceId?: unknown;
@@ -291,12 +270,13 @@ export function AutomationDetailView({
       } | null;
       if (!data || data.deviceId !== executorId) return;
       if (!data.online || !data.remoteControlEnabled || !data.becameConnectable) return;
+      const visit = markReadVisitRef.current;
+      if (!visit.mounted || visit.scheduleId !== scheduleId) return;
       if (!visit.inFlight && visit.latchedUnreadCount === null && !visit.permanentlyBlocked) return;
       clearMarkReadRetryTimer(visit);
       visit.connectionGen += 1;
       visit.attemptGen += 1;
       visit.latchedUnreadCount = null;
-      visit.latchedOutcome = null;
       visit.permanentlyBlocked = false;
       visit.transientRetriesUsed = 0;
       if (visit.inFlight) {
@@ -321,7 +301,6 @@ export function AutomationDetailView({
       visit.inFlight = null;
       visit.retryAfterInFlight = false;
       visit.latchedUnreadCount = null;
-      visit.latchedOutcome = null;
       visit.permanentlyBlocked = false;
       visit.transientRetriesUsed = 0;
     } else {
@@ -334,7 +313,6 @@ export function AutomationDetailView({
         visit.connectionGen += 1;
         visit.attemptGen += 1;
         visit.latchedUnreadCount = null;
-        visit.latchedOutcome = null;
         visit.permanentlyBlocked = false;
         visit.transientRetriesUsed = 0;
       }
@@ -343,7 +321,6 @@ export function AutomationDetailView({
         visit.unreadCount = unreadCount;
         visit.attemptGen += 1;
         visit.latchedUnreadCount = null;
-        visit.latchedOutcome = null;
         visit.transientRetriesUsed = 0;
       }
     }
@@ -380,7 +357,6 @@ export function AutomationDetailView({
           }
         } else if (visit.attemptGen === attemptGen) {
           visit.latchedUnreadCount = attemptUnreadCount;
-          visit.latchedOutcome = outcome;
           if (
             outcome === 'transient-error' &&
             visit.prevExecutorOnline &&
@@ -471,7 +447,7 @@ export function AutomationDetailView({
     );
   }
   if (runsSummary.totalTokens > 0) {
-    const tokenDenominator = Math.max(runsSummary.executed, runsSummary.tokenRunCount);
+    const tokenDenominator = runsSummary.executed + runsSummary.skippedWithTokens;
     const formattedTokens = formatCompactTokens(runsSummary.totalTokens);
     runSummaryParts.push(
       runsSummary.tokenRunCount < tokenDenominator

@@ -285,11 +285,14 @@ describe('AutomationDetailView', () => {
     expect(onMarkRead).toHaveBeenCalledTimes(3);
   });
 
-  it('performs at most one bounded delayed retry after a transient failure while online and rearms on connectable presence recovery', async () => {
+  it('performs at most one bounded delayed retry across transport-timeout link-closed events and rearms only on connectable presence recovery', async () => {
     vi.useFakeTimers();
-    const onMarkRead = vi.fn<(schedule: UnifiedSchedule) => Promise<void>>().mockRejectedValue(
-      new Error('INVOKE_TIMEOUT'),
-    );
+    const retryAttempt = deferred<void>();
+    const onMarkRead = vi
+      .fn<(schedule: UnifiedSchedule) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('INVOKE_TIMEOUT'))
+      .mockReturnValueOnce(retryAttempt.promise)
+      .mockRejectedValue(new Error('INVOKE_TIMEOUT'));
 
     await renderView(makeSchedule({ unreadCount: 2 }), onMarkRead);
     expect(onMarkRead).toHaveBeenCalledTimes(1);
@@ -306,6 +309,18 @@ describe('AutomationDetailView', () => {
     });
     expect(onMarkRead).toHaveBeenCalledTimes(2);
 
+    const linkClosedEvent = {
+      type: 'link-closed',
+      data: { deviceId: 'dev-1', payload: { reason: 'transport-timeout' } },
+    } as unknown as NaraRuntimeEvent;
+
+    await act(async () => {
+      for (const listener of eventListeners) listener(linkClosedEvent);
+      retryAttempt.reject(new Error('INVOKE_TIMEOUT'));
+      await flushMicrotasks();
+    });
+    expect(onMarkRead).toHaveBeenCalledTimes(2);
+
     await act(async () => {
       vi.advanceTimersByTime(120_000);
       await flushMicrotasks();
@@ -313,15 +328,11 @@ describe('AutomationDetailView', () => {
     expect(onMarkRead).toHaveBeenCalledTimes(2);
 
     await act(async () => {
-      const event = {
-        type: 'link-closed',
-        data: { deviceId: 'dev-1', payload: { reason: 'transport-timeout' } },
-      } as unknown as NaraRuntimeEvent;
-      for (const listener of eventListeners) listener(event);
-      vi.advanceTimersByTime(25_000);
+      for (const listener of eventListeners) listener(linkClosedEvent);
+      vi.advanceTimersByTime(120_000);
       await flushMicrotasks();
     });
-    expect(onMarkRead).toHaveBeenCalledTimes(3);
+    expect(onMarkRead).toHaveBeenCalledTimes(2);
 
     await act(async () => {
       const event = {
@@ -331,7 +342,7 @@ describe('AutomationDetailView', () => {
       for (const listener of eventListeners) listener(event);
       await flushMicrotasks();
     });
-    expect(onMarkRead).toHaveBeenCalledTimes(4);
+    expect(onMarkRead).toHaveBeenCalledTimes(3);
   });
 
   it('sends a follow-up receipt when an earlier call fulfills after unreadCount increased and conditional clear keeps the newer count', async () => {
@@ -482,6 +493,22 @@ describe('AutomationDetailView', () => {
     expect(summary).not.toBeNull();
     expect(summary!.textContent).toContain(
       translate('en', 'automations.runs.summary.partialTokens', { count: 1, total: 3, tokens: '4.5k' }),
+    );
+  });
+
+  it('includes skipped runs with totalTokens in the reported denominator so missing executed runs stay partial', async () => {
+    const runs = [
+      makeRun(0, { totalTokens: 4_000 }),
+      makeRun(1),
+      makeRun(2, { status: 'skipped', totalTokens: 500 }),
+    ];
+    vi.spyOn(api, 'listScheduleRuns').mockResolvedValue(runs);
+
+    await renderView(makeSchedule());
+    const summary = container.querySelector('.nara-auto-runs-summary');
+    expect(summary).not.toBeNull();
+    expect(summary!.textContent).toContain(
+      translate('en', 'automations.runs.summary.partialTokens', { count: 2, total: 3, tokens: '4.5k' }),
     );
   });
 
