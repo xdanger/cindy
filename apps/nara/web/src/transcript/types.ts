@@ -85,7 +85,7 @@ export type TranscriptItem =
       pending?: true;
       info: AutoResumeCardInfo;
     }
-  | { kind: 'error'; key: string; text: string }
+  | { kind: 'error'; key: string; text: string; reason?: string }
   | { kind: 'task_move'; key: string; divider: TaskMoveDivider }
   | {
       kind: 'route_divider';

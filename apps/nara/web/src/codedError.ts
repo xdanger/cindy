@@ -1,0 +1,191 @@
+import { remoteInputRefusal } from '@cindy/device-link';
+import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
+import {
+  localizeSubscriptionAccountError,
+  parseAgentErrorCode,
+  REQUEST_BUDGET_EXCEEDED_REASON,
+} from '@cindy/maker-shared/error-redaction';
+import { isCompanionModelRequiredError } from './companionModelRequired';
+import type { MessageKey } from './i18n/en';
+import { isSupportedLocale, modernLocaleOf } from './i18n/locales';
+import { MAINTENANCE_RETRY_ERROR_CODE } from './runtimeErrorCodes';
+import type { ThreadInputProjection } from './types';
+
+export type CodedErrorTranslate = (
+  key: MessageKey,
+  params?: Record<string, string | number>,
+) => string;
+
+export interface LocalizeCodedErrorOptions {
+  locale?: string;
+  reason?: string | null;
+  projection?: Pick<ThreadInputProjection, 'pendingQueue' | 'recoveryClientId' | 'recoveryKind'> | null;
+}
+
+export const MAINTENANCE_RETRY_WIRE_MESSAGE = '[PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later';
+
+const SUBSCRIPTION_ERROR_KEYS: ReadonlyMap<string, MessageKey> = new Map([
+  ['chat.subscriptionAccountError.loginRequired', 'thread.error.subLoginRequired'],
+  ['chat.subscriptionAccountError.poolVerification', 'thread.error.subPoolVerification'],
+  ['chat.subscriptionAccountError.poolModelLimited', 'thread.error.subPoolModelLimited'],
+  ['chat.subscriptionAccountError.poolCooling', 'thread.error.subPoolCooling'],
+  ['chat.subscriptionAccountError.poolRetryUntil', 'thread.error.subPoolRetryUntil'],
+  ['chat.subscriptionAccountError.poolUnavailable', 'thread.error.subPoolUnavailable'],
+  ['chat.subscriptionAccountError.signingIn', 'thread.error.subSigningIn'],
+  ['chat.subscriptionAccountError.unreachable', 'thread.error.subUnreachable'],
+  ['chat.subscriptionAccountError.rechecking', 'thread.error.subRechecking'],
+  ['chat.subscriptionAccountError.providerGroupMemberPaused', 'thread.error.providerGroupMemberPaused'],
+  ['chat.subscriptionAccountError.providerGroupMemberRemoved', 'thread.error.providerGroupMemberRemoved'],
+  ['chat.subscriptionAccountError.providerGroupMemberUnavailable', 'thread.error.providerGroupMemberUnavailable'],
+  ['chat.subscriptionAccountError.unavailable', 'thread.error.subUnavailable'],
+  ['chat.subscriptionAccountError.limitedUntil', 'thread.error.subLimitedUntil'],
+  ['chat.subscriptionAccountError.limited', 'thread.error.subLimited'],
+  ['chat.subscriptionAccountError.poolOtherSignedOut', 'thread.error.subPoolOtherSignedOut'],
+  ['chat.subscriptionAccountError.legacy', 'thread.error.subLegacy'],
+]);
+
+const AGENT_ERROR_CODE_KEYS: ReadonlyMap<string, MessageKey> = new Map([
+  ['PLUGIN_ENGINE_RESUME_TIMEOUT', 'thread.error.pluginEngineResumeTimeout'],
+  ['PLUGIN_ENGINE_RESUME_UNAVAILABLE', 'thread.error.pluginEngineResumeUnavailable'],
+  ['PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED', 'thread.error.pluginEngineRemoteToolsUnsupported'],
+  ['SUBSCRIPTION_ACCOUNTS_FULL', 'thread.error.subscriptionAccountsFull'],
+  ['MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN', 'thread.error.modelWindowTargetContextUnknown'],
+]);
+
+const ERROR_REASON_KEYS: ReadonlyMap<string, MessageKey> = new Map([
+  [REQUEST_BUDGET_EXCEEDED_REASON, 'thread.error.requestBudgetExceeded'],
+  ['orca_worker_archived_mid_turn', 'thread.error.orcaWorkerArchivedMidTurn'],
+  ['session_closed_mid_turn', 'thread.error.sessionClosedMidTurn'],
+  ['session_event_loop_crashed', 'thread.error.sessionInterrupted'],
+]);
+
+const MODEL_IMAGE_INPUT_UNSUPPORTED_MARKER = '[MODEL_IMAGE_INPUT_UNSUPPORTED]';
+const PI_IMAGE_INPUT_UNSUPPORTED_MARKER = '[PI_IMAGE_INPUT_UNSUPPORTED]';
+
+const PI_GATEWAY_AUTH_ERRORS = new Set([
+  'LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable',
+  'REHYDRATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable',
+]);
+
+const CODEX_NO_OAUTH_LAZY_CREATE = 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
+
+const CODEX_AUTH_ERRORS = new Set([
+  CODEX_NO_OAUTH_LAZY_CREATE,
+  'REHYDRATE_FAILED: codex not authenticated: no_oauth',
+  'codex not authenticated: no_oauth',
+  'LAZY_CREATE_FAILED: codex not authenticated: user_disconnected',
+  'REHYDRATE_FAILED: codex not authenticated: user_disconnected',
+  'codex not authenticated: user_disconnected',
+]);
+
+const PI_SWITCH_SESSION_TIMEOUT_RE = /^LAZY_CREATE_FAILED: pi rpc timeout after \d+ms: switch_session$/;
+const REMOTE_INVOKE_PREFIX = 'Error invoking remote method ';
+const REMOTE_INVOKE_SEPARATOR = ': Error:';
+
+function stripTransportPrefix(raw: string): string {
+  let current = raw.trim().replace(/^\[IPC_ERROR\]\s*/, '');
+  if (current.startsWith(REMOTE_INVOKE_PREFIX)) {
+    const sepIndex = current.indexOf(REMOTE_INVOKE_SEPARATOR, REMOTE_INVOKE_PREFIX.length);
+    const lineBreak = current.indexOf('\n');
+    if (sepIndex >= 0 && (lineBreak < 0 || sepIndex < lineBreak)) {
+      current = current.slice(sepIndex + REMOTE_INVOKE_SEPARATOR.length).trimStart();
+    }
+  }
+  return current.replace(/^\[IPC_ERROR\]\s*/, '');
+}
+
+function resolveFormatLocale(locale?: string): string | undefined {
+  if (!locale) return undefined;
+  return isSupportedLocale(locale) ? modernLocaleOf(locale) : locale;
+}
+
+function isQueueHeadRecovery(projection: LocalizeCodedErrorOptions['projection']): boolean {
+  const headClientId = projection?.pendingQueue?.[0]?.clientId;
+  return Boolean(
+    headClientId &&
+      projection?.recoveryKind === 'queue-head' &&
+      projection.recoveryClientId === headClientId,
+  );
+}
+
+export function isCompanionModelRefusal(message: string | null | undefined): boolean {
+  return message ? isCompanionModelRequiredError(stripTransportPrefix(message)) : false;
+}
+
+export function isMaintenanceRetryError(error: unknown): boolean {
+  if (
+    error &&
+    typeof error === 'object' &&
+    (error as { code?: unknown }).code === MAINTENANCE_RETRY_ERROR_CODE
+  ) {
+    return true;
+  }
+  const candidate = stripTransportPrefix(typeof error === 'string' ? error : formatRemoteError(error));
+  return remoteInputRefusal(candidate) === 'maintenanceRetry';
+}
+
+export function toMaintenanceRetryWireMessage(error: unknown): string {
+  const raw = typeof error === 'string' ? error : formatRemoteError(error);
+  return remoteInputRefusal(stripTransportPrefix(raw)) === 'maintenanceRetry'
+    ? raw
+    : MAINTENANCE_RETRY_WIRE_MESSAGE;
+}
+
+export function localizeCodedError(
+  message: string | null | undefined,
+  t: CodedErrorTranslate,
+  options?: LocalizeCodedErrorOptions,
+): string {
+  const raw = message ?? '';
+  const trimmed = raw.trim();
+  if (trimmed) {
+    const unwrapped = stripTransportPrefix(trimmed);
+    if (isCompanionModelRequiredError(unwrapped)) {
+      return t('thread.companionModelRequired');
+    }
+    if (remoteInputRefusal(unwrapped) === 'maintenanceRetry') {
+      return t('thread.error.maintenanceRetry');
+    }
+    if (unwrapped.includes(PI_IMAGE_INPUT_UNSUPPORTED_MARKER)) {
+      return t('thread.error.piImageInputUnsupported');
+    }
+    if (unwrapped.includes(MODEL_IMAGE_INPUT_UNSUPPORTED_MARKER)) {
+      return t('thread.error.modelImageInputUnsupported');
+    }
+    if (PI_GATEWAY_AUTH_ERRORS.has(unwrapped)) {
+      return t('thread.error.piGatewayAuthUnavailable');
+    }
+    const queueHead = isQueueHeadRecovery(options?.projection);
+    if (queueHead && PI_SWITCH_SESSION_TIMEOUT_RE.test(unwrapped)) {
+      return t('thread.error.piRestoreTimeoutQueued');
+    }
+    if (queueHead && unwrapped === CODEX_NO_OAUTH_LAZY_CREATE) {
+      return t('thread.error.codexStartupAuthBlocked');
+    }
+    if (CODEX_AUTH_ERRORS.has(unwrapped)) {
+      return t('thread.error.codexAuthRequired');
+    }
+    const subscription = localizeSubscriptionAccountError(
+      trimmed,
+      (key, params) => {
+        const mapped = SUBSCRIPTION_ERROR_KEYS.get(key);
+        return mapped ? t(mapped, params) : key;
+      },
+      resolveFormatLocale(options?.locale),
+    );
+    if (subscription) {
+      return subscription;
+    }
+    const parsed = parseAgentErrorCode(trimmed);
+    const codeKey = parsed ? AGENT_ERROR_CODE_KEYS.get(parsed.code) : undefined;
+    if (codeKey) {
+      return t(codeKey);
+    }
+  }
+  const reason = options?.reason?.trim();
+  const reasonKey = reason ? ERROR_REASON_KEYS.get(reason) : undefined;
+  if (reasonKey) {
+    return t(reasonKey);
+  }
+  return raw;
+}

@@ -21,7 +21,7 @@ vi.hoisted(() => {
 import { I18nProvider, LOCALE_STORAGE_KEY } from '../i18n';
 import { en } from '../i18n/en';
 import type { TranscriptItem } from '../transcriptModel';
-import { TranscriptItemRow } from './ThreadView';
+import { TranscriptItemRow } from './thread/TranscriptItemRow';
 
 describe('TranscriptItemRow plugin rows', () => {
   let host: HTMLDivElement;

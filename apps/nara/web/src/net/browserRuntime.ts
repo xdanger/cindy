@@ -353,6 +353,17 @@ export class BrowserNaraRuntime implements NaraRuntime {
       readProjectAliases: (deviceId, readOpts) =>
         this.deviceConfigs.fetchProjectAliasesForSync(deviceId, readOpts),
       peekProjectAliases: (deviceId) => this.deviceConfigs.peekProjectAliases(deviceId),
+      onErrorAttentionExpired: (threadIds) => {
+        if (
+          !state ||
+          state.disposed ||
+          state.tabLeader.getState() !== 'leader' ||
+          threadIds.length === 0
+        ) {
+          return;
+        }
+        state.emit({ type: 'thread-error-attention-expired', data: { threadIds } });
+      },
     });
     const baseState = createRuntimeState({
       facade: this,
@@ -394,6 +405,7 @@ export class BrowserNaraRuntime implements NaraRuntime {
   dispose(): void {
     const s = this.state;
     s.disposed = true;
+    this.aggregator.dispose();
     cacheSync.resetThreadPrefetchState(s);
     authOps.clearBackgroundAuthRetry(s, true);
     leaderProxy.releaseAllLeaderConfigRetainers(s);

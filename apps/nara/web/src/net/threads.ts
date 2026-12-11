@@ -27,8 +27,13 @@ import {
   cancelInFlightSyncs,
   clearThreadAggregatorContext,
   createThreadAggregatorContext,
+  disposeThreadAggregatorContext,
+  expireStaleErrorAttention,
   getCachedBuddies,
   getCachedSnapshot,
+  isErrorAttentionExpired,
+  resumeErrorAttentionExpiry,
+  suspendErrorAttentionExpiry,
 } from './threadAggregator/state';
 import { syncAllDetailed } from './threadAggregator/syncAll';
 import type {
@@ -69,6 +74,26 @@ export class BrowserThreadAggregator {
 
   clear(): void {
     clearThreadAggregatorContext(this.ctx);
+  }
+
+  suspendErrorAttentionExpiry(): void {
+    suspendErrorAttentionExpiry(this.ctx);
+  }
+
+  resumeErrorAttentionExpiry(): string[] {
+    return resumeErrorAttentionExpiry(this.ctx);
+  }
+
+  dispose(): void {
+    disposeThreadAggregatorContext(this.ctx);
+  }
+
+  isErrorAttentionExpired(threadId: string): boolean {
+    return isErrorAttentionExpired(this.ctx, threadId);
+  }
+
+  expireStaleErrorAttention(): string[] {
+    return expireStaleErrorAttention(this.ctx);
   }
 
   hydrateFromCache(input: AggregatorCacheHydration): boolean {

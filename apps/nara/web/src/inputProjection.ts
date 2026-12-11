@@ -22,7 +22,12 @@ import { readPendingAutoResume } from './autoResume';
 import { readAutoResumeRecovery } from './modelRetry';
 import { asRecord } from './record';
 import type { SlashCommandRange } from './slashCommandTypes';
-import type { QueuedInputItem, ThreadInputProjection, UnsentQueuedInput } from './types';
+import type {
+  QueuedInputItem,
+  ThreadInputProjection,
+  ThreadInputRecoveryKind,
+  UnsentQueuedInput,
+} from './types';
 
 const MAX_RECAPTURE_MANAGED_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
@@ -200,17 +205,13 @@ function normalizeUnsentInputs(raw: unknown): UnsentQueuedInput[] {
   });
 }
 
-function readRecoveryClientId(raw: unknown): string | null {
+function readRecovery(raw: unknown): { kind: ThreadInputRecoveryKind; clientId: string } | null {
   const rec = asRecord(raw);
-  if (!rec) return null;
+  if (!rec || (rec.kind !== 'active-turn' && rec.kind !== 'queue-head')) return null;
   const item = asRecord(rec.item);
-  const candidate =
-    rec.kind === 'active-turn'
-      ? item?.clientId
-      : rec.kind === 'queue-head'
-        ? rec.clientId
-        : undefined;
-  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
+  const candidate = rec.kind === 'active-turn' ? item?.clientId : rec.clientId;
+  const clientId = typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
+  return clientId ? { kind: rec.kind, clientId } : null;
 }
 
 export function normalizeInputProjection(raw: unknown): ThreadInputProjection | null {
@@ -233,6 +234,8 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
   const queueEditLocks = normalizeTrimmedIdList(rec.queueEditLocks);
   const queueInteractionLocks = normalizeTrimmedIdList(rec.queueInteractionLocks);
   const error = typeof rec.error === 'string' && rec.error.trim() ? rec.error.trim() : null;
+  const errorReason =
+    typeof rec.errorReason === 'string' && rec.errorReason.trim() ? rec.errorReason.trim() : null;
   const errorRetryText =
     typeof rec.errorRetryText === 'string' && rec.errorRetryText.trim()
       ? rec.errorRetryText.trim()
@@ -254,7 +257,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
   const autoResumePending = readPendingAutoResume(rec.autoResumePending);
   const usageLimitWait = readUsageLimitWait(rec.usageLimitWait);
   const networkRecoveryWait = readNetworkRecoveryWait(rec.networkRecoveryWait);
-  const recoveryClientId = readRecoveryClientId(rec.recovery);
+  const recovery = readRecovery(rec.recovery);
   const tailRecovery = readAgentInputTailRecovery(rec.tailRecovery);
   return {
     pendingQueue,
@@ -267,6 +270,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(queueEditLocks.length > 0 ? { queueEditLocks } : {}),
     ...(queueInteractionLocks.length > 0 ? { queueInteractionLocks } : {}),
     error,
+    ...(errorReason ? { errorReason } : {}),
     errorRetryText,
     ...(errorPersistId ? { errorPersistId } : {}),
     ...(queueSnapshot ? { queueSnapshot } : {}),
@@ -274,7 +278,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(autoResumePending ? { autoResumePending } : {}),
     ...(usageLimitWait ? { usageLimitWait } : {}),
     ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
-    ...(recoveryClientId ? { recoveryClientId } : {}),
+    ...(recovery ? { recoveryClientId: recovery.clientId, recoveryKind: recovery.kind } : {}),
     ...(tailRecovery ? { tailRecovery } : {}),
   };
 }

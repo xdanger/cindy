@@ -285,7 +285,12 @@ describe('auto-resume flattening and error folding', () => {
       errorMsg('e4', 'Final failure'),
     ]);
     expect(items.map((item) => item.key)).toEqual(['ask', 'r1', 'r2', 'r3', 'e4']);
-    expect(items[4]).toEqual({ kind: 'error', key: 'e4', text: 'Final failure' });
+    expect(items[4]).toEqual({
+      kind: 'error',
+      key: 'e4',
+      text: 'Final failure',
+      reason: 'upstream-stream-interrupted',
+    });
   });
 
   it('folds preceding errors across route_divider and task_move notes and into auto-resume-pending', () => {

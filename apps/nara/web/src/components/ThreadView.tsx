@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { deriveThreadPlan } from '../agentPlan';
-import { isCompanionModelRequiredError } from '../companionModelRequired';
+import { localizeCodedError } from '../codedError';
 import { isConfirmedStreamingState, resolveComposerActionButton } from '../composerState';
 import { threadDraftSync } from '../draftSync';
 import { useExecutorPresence } from '../executorPresence';
@@ -244,7 +244,7 @@ export function ThreadView({
   onLoadMessageAroundClientId,
   onToast,
 }: ThreadViewProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const tRef = useRef(t);
   tRef.current = t;
   const mountedRef = useRef(true);
@@ -701,9 +701,13 @@ export function ThreadView({
   const recoveryProgress = inputProjection?.autoResumeRecovery ?? (inTurn ? modelRetry : null);
   const recoveryLabel = recoveryProgress ? formatModelRetryProgress(recoveryProgress, t) : null;
   const autoContinueWait = useAutoContinueWait(inputProjection);
-  const inputErrorText = isCompanionModelRequiredError(inputProjection?.error)
-    ? t('thread.companionModelRequired')
-    : (inputProjection?.error ?? '');
+  const inputErrorText = inputProjection?.error
+    ? localizeCodedError(inputProjection.error, t, {
+        locale,
+        reason: inputProjection.errorReason,
+        projection: inputProjection,
+      })
+    : '';
 
   const transcriptRows = useMemo(
     () => buildTranscriptRows(transcriptItems, inTurn),
@@ -1204,11 +1208,66 @@ export function ThreadView({
           attachments={attachments}
           invalidatePendingSend={invalidatePendingSend}
           onPreviewImage={setLightboxImage}
-          onDraftChange={(nextValue) => {
-            invalidatePendingSend();
-            draftBridge.setDraft(nextValue);
-            if (accountScopeRef.current) {
-              threadDraftSync.updateDraft(accountScopeRef.current, activeThread.id, {
+          onDraftCompositionStart={() => {
+            if (accountScope) {
+              threadDraftSync.setImeComposing(accountScope, activeThread.id, true);
+            }
+          }}
+          onDraftCompositionEnd={(result) => {
+            const targetThreadId = activeThread.id;
+            const targetScope = accountScope;
+            if (!targetScope) {
+              if (result.committed && activeThreadIdRef.current === targetThreadId) {
+                invalidatePendingSend();
+              }
+              return true;
+            }
+            if (!result.committed) {
+              threadDraftSync.cancelImeDraft(targetScope, targetThreadId);
+              return true;
+            }
+            const committed = threadDraftSync.commitImeDraftText(
+              targetScope,
+              targetThreadId,
+              result.value,
+            );
+            if (
+              committed &&
+              activeThreadIdRef.current === targetThreadId &&
+              accountScopeRef.current === targetScope
+            ) {
+              invalidatePendingSend();
+            }
+            return committed;
+          }}
+          onDraftChange={(nextValue, meta) => {
+            const targetThreadId = activeThread.id;
+            const targetScope = accountScope;
+            const isCurrent =
+              activeThreadIdRef.current === targetThreadId &&
+              accountScopeRef.current === targetScope;
+            if (meta?.composing) {
+              if (targetScope) {
+                const stillHeld = meta.dirty
+                  ? threadDraftSync.stageImeDraftText(targetScope, targetThreadId, nextValue)
+                  : threadDraftSync.clearStagedImeDraft(targetScope, targetThreadId);
+                if (!stillHeld) return;
+              }
+              if (isCurrent) {
+                draftBridge.draftRef.current = nextValue;
+                draftBridge.setDraft(nextValue);
+              }
+              return;
+            }
+            if (isCurrent) {
+              draftBridge.draftRef.current = nextValue;
+              draftBridge.setDraft(nextValue);
+            }
+            if (isCurrent) {
+              invalidatePendingSend();
+            }
+            if (targetScope) {
+              threadDraftSync.updateDraft(targetScope, targetThreadId, {
                 text: nextValue,
               });
             }

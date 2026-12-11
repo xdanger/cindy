@@ -1,4 +1,5 @@
 import { answeredAsyncQuestionRequestId } from '@cindy/maker-shared/interaction';
+import { GENERATE_IMAGE_TOOL_NAME } from '@cindy/maker-shared/tool-process-media';
 import {
   cloneAutoResumeInfo,
   foldAutoResumedErrors,
@@ -69,6 +70,7 @@ interface PendingActivityGroup {
 interface TrackedToolStep {
   step: ActivityStep;
   group: PendingActivityGroup;
+  turnIndex: number;
   rawToolName?: string;
   mcpToolName?: string;
   rawInput?: unknown;
@@ -77,6 +79,9 @@ interface TrackedToolStep {
 interface ActivityGroupBuilderState {
   items: TranscriptItem[];
   stepByToolUseId: Map<string, TrackedToolStep>;
+  deferredToolUseIdsByTurn: readonly ReadonlySet<string>[];
+  turnIndex: number;
+  pendingResultsByToolUseId: Map<string, Extract<FlatEvent, { kind: 'tool_result' }>[]>;
   currentGroup: PendingActivityGroup | null;
   lastToolStep: TrackedToolStep | null;
   inTurn: boolean;
@@ -402,6 +407,7 @@ function handleToolUseEvent(
   const entry: TrackedToolStep = {
     step: ev.step,
     group,
+    turnIndex: state.turnIndex,
     rawToolName: ev.rawToolName,
     mcpToolName: ev.mcpToolName,
     rawInput: ev.rawInput,
@@ -410,6 +416,15 @@ function handleToolUseEvent(
     state.stepByToolUseId.set(ev.step.toolUseId, entry);
   }
   state.lastToolStep = entry;
+  if (ev.step.toolUseId) {
+    const pending = state.pendingResultsByToolUseId.get(ev.step.toolUseId);
+    if (pending) {
+      state.pendingResultsByToolUseId.delete(ev.step.toolUseId);
+      for (const resultEvent of pending) {
+        handleToolResultEvent(state, resultEvent);
+      }
+    }
+  }
 }
 
 function handleToolResultEvent(
@@ -417,12 +432,33 @@ function handleToolResultEvent(
   ev: Extract<FlatEvent, { kind: 'tool_result' }>,
 ): void {
   const pairedById = ev.toolUseId ? state.stepByToolUseId.get(ev.toolUseId) : undefined;
+  if (
+    (!pairedById || pairedById.turnIndex !== state.turnIndex) &&
+    ev.toolUseId &&
+    state.deferredToolUseIdsByTurn[state.turnIndex]?.has(ev.toolUseId)
+  ) {
+    const pending = state.pendingResultsByToolUseId.get(ev.toolUseId);
+    if (pending) pending.push(ev);
+    else state.pendingResultsByToolUseId.set(ev.toolUseId, [ev]);
+    return;
+  }
   const targetEntry =
     pairedById ??
     (state.lastToolStep && state.lastToolStep.step.outputText === undefined ? state.lastToolStep : undefined);
-  const media = isCodingOrShellTool(targetEntry?.step, targetEntry?.rawToolName)
-    ? []
-    : extractToolResultMedia(ev.rawResult, { allowLegacyTextFiles: true });
+  const mismatchedToolUseId = Boolean(
+    !pairedById && ev.toolUseId && targetEntry?.step.toolUseId && ev.toolUseId !== targetEntry.step.toolUseId,
+  );
+  const mediaToolName = mismatchedToolUseId
+    ? undefined
+    : (targetEntry?.mcpToolName ?? targetEntry?.rawToolName);
+  const codingOrShell = isCodingOrShellTool(targetEntry?.step, targetEntry?.rawToolName);
+  const media =
+    codingOrShell && mediaToolName !== GENERATE_IMAGE_TOOL_NAME
+      ? []
+      : extractToolResultMedia(ev.rawResult, {
+          allowLegacyTextFiles: !codingOrShell,
+          toolName: mediaToolName,
+        });
   if (targetEntry) {
     if (state.currentGroup && targetEntry.group === state.currentGroup) {
       recordGroupTimestamp(state.currentGroup, ev.timestampMs, ev.clock ?? 'host', true);
@@ -464,6 +500,7 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
       handleHistoryWorkEvent(state, ev);
       break;
     case 'user':
+      if (ev.delivery !== 'steer') state.turnIndex += 1;
       flushGroup(state, { settle: true });
       state.lastToolStep = null;
       state.items.push({
@@ -517,7 +554,7 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
       break;
     case 'error':
       closeGroupAtEvent(state, ev);
-      state.items.push({ kind: 'error', key: ev.key, text: ev.text });
+      state.items.push({ kind: 'error', key: ev.key, text: ev.text, ...(ev.reason ? { reason: ev.reason } : {}) });
       break;
     case 'task_move':
       closeGroupAtEvent(state, ev);
@@ -527,6 +564,7 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
       handleRouteDividerEvent(state, ev);
       break;
     case 'answer_reply':
+      state.turnIndex += 1;
       flushGroup(state, { settle: true });
       state.lastToolStep = null;
       break;
@@ -648,9 +686,21 @@ function buildItemsFromFlat(
   const pluginNames = collectPluginNames(flat, knownPluginNames);
   const pluginNamesByWork = applyPluginNames(flat, pluginNames, knownPluginNames);
 
+  const deferredToolUseIdsByTurn: Set<string>[] = [new Set()];
+  for (const ev of flat) {
+    if ((ev.kind === 'user' && ev.delivery !== 'steer') || ev.kind === 'answer_reply') {
+      deferredToolUseIdsByTurn.push(new Set());
+    } else if (ev.kind === 'tool_use' && ev.step.toolUseId) {
+      deferredToolUseIdsByTurn[deferredToolUseIdsByTurn.length - 1]!.add(ev.step.toolUseId);
+    }
+  }
+
   const state: ActivityGroupBuilderState = {
     items: [],
     stepByToolUseId: new Map(),
+    deferredToolUseIdsByTurn,
+    turnIndex: 0,
+    pendingResultsByToolUseId: new Map(),
     currentGroup: null,
     lastToolStep: null,
     inTurn,

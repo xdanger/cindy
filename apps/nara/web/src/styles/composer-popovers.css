@@ -458,6 +458,15 @@
   opacity: 0.8;
 }
 
+.nara-model-window-hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nara-fg-muted);
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+
 .nara-model-plugin-mark {
   display: block;
 }
@@ -630,9 +639,23 @@
   cursor: default;
 }
 
+.nara-model-option-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .nara-model-option-label {
   font-weight: 500;
   color: var(--nara-fg);
+}
+
+.nara-model-option-sub {
+  display: none;
+  font-size: 0.71875rem;
+  line-height: 1.3;
+  color: var(--nara-fg-muted);
 }
 
 .nara-model-option-value {
@@ -715,6 +738,19 @@
   color: var(--nara-fg-secondary);
   background: var(--nara-elevated);
   border: 1px solid var(--nara-border);
+}
+
+.nara-model-detail-chip-muted {
+  color: var(--nara-fg-muted);
+  height: auto;
+  min-height: 22px;
+  max-width: 100%;
+  padding: 3px 8px;
+  line-height: 1.3;
+}
+
+.nara-model-detail-chip-muted svg {
+  flex-shrink: 0;
 }
 
 .nara-model-pill {
@@ -1130,6 +1166,14 @@
   display: flex;
 }
 
+.nara-model-popover.is-compact .nara-model-option-sub {
+  display: block;
+}
+
+.nara-model-popover.is-compact .nara-model-option-value .nara-model-window-hint {
+  display: none;
+}
+
 @media (max-width: 767px) {
   .nara-composer-picker-anchor {
     position: static;
@@ -1168,6 +1212,14 @@
 
   .nara-model-inline-submenu {
     display: flex;
+  }
+
+  .nara-model-option-sub {
+    display: block;
+  }
+
+  .nara-model-option-value .nara-model-window-hint {
+    display: none;
   }
 }
 

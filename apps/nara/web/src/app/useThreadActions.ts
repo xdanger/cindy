@@ -298,7 +298,9 @@ export function useThreadActions({
       await api.markScheduleRunsRead(schedule.id);
       shared.setSchedules((prev) =>
         prev.map((item) =>
-          item.id === schedule.id ? { ...item, unreadCount: 0, unreadFailedCount: 0 } : item,
+          item.id === schedule.id && item.unreadCount === schedule.unreadCount
+            ? { ...item, unreadCount: 0, unreadFailedCount: 0 }
+            : item,
         ),
       );
     },

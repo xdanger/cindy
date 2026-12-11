@@ -244,6 +244,7 @@ export async function syncSingleRunner(
     const listOptions = needsFreshList
       ? { includePinned: true, fresh: true }
       : { includePinned: true };
+    let activeFetchOk = status === 'active';
     const [
       ,
       rawSessions,
@@ -262,7 +263,10 @@ export async function syncSingleRunner(
       status === 'active'
         ? ctx.controller
             .invoke(runner.deviceId, 'maker:list-active', [{ summary: true, snapshotVersion: 2 }])
-            .catch(() => [])
+            .catch(() => {
+              activeFetchOk = false;
+              return [];
+            })
         : Promise.resolve([]),
       fetchRunnerAliases(ctx, runner, skipMeta, effectiveForce, startGen),
       fetchRunnerRecentWorkdirs(ctx, runner.deviceId, skipMeta, startGen),
@@ -335,6 +339,7 @@ export async function syncSingleRunner(
       sessionRows,
       rawSessionCount,
       activeBySession,
+      activeFetchOk,
       parsedAliases: aliasesResult.aliases,
       persistentDirs: workdirsResult.dirs,
       botIdBySession,

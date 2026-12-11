@@ -564,6 +564,7 @@ export function useComposerAttachments({
     },
     hasUploading,
     hasFailed,
+    hasNonReadyItems: () => itemsRef.current.some((entry) => entry.status !== 'ready'),
     readyAttachments,
     addFiles,
     removeItem,
