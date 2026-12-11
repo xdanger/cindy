@@ -20,7 +20,7 @@ vi.hoisted(() => {
 
 import { I18nProvider, LOCALE_STORAGE_KEY } from '../i18n';
 import { en } from '../i18n/en';
-import { TranscriptItemRow } from './ThreadView';
+import { TranscriptItemRow } from './thread/TranscriptItemRow';
 
 describe('TranscriptItemRow error rows', () => {
   let host: HTMLDivElement;
@@ -39,12 +39,12 @@ describe('TranscriptItemRow error rows', () => {
     host.remove();
   });
 
-  function renderError(text: string) {
+  function renderError(text: string, reason?: string) {
     act(() => {
       root.render(
         <I18nProvider>
           <TranscriptItemRow
-            item={{ kind: 'error', key: 'e1', text }}
+            item={{ kind: 'error', key: 'e1', text, ...(reason ? { reason } : {}) }}
             executorId="dev-1"
             executorOnline
             workingDir="/work"
@@ -64,5 +64,17 @@ describe('TranscriptItemRow error rows', () => {
   it('keeps other errors verbatim', () => {
     renderError('[PRECONDITION_FAILED] working_dir is missing');
     expect(host.textContent).toBe('[PRECONDITION_FAILED] working_dir is missing');
+  });
+
+  it('localizes structured reasons and updates when reason changes on equal text', () => {
+    renderError('Session closed before the current turn delivered a terminal event', 'session_closed_mid_turn');
+    expect(host.textContent).toBe(en['thread.error.sessionClosedMidTurn']);
+    renderError('Session closed before the current turn delivered a terminal event', 'orca_worker_archived_mid_turn');
+    expect(host.textContent).toBe(en['thread.error.orcaWorkerArchivedMidTurn']);
+  });
+
+  it('localizes coded agent errors in transcript rows', () => {
+    renderError('[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] unknown window');
+    expect(host.textContent).toBe(en['thread.error.modelWindowTargetContextUnknown']);
   });
 });

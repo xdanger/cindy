@@ -5,6 +5,7 @@ import {
   listThreadsForBuddy,
   mergeBuddiesAcrossRunners,
   parseRemoteBots,
+  pickBuddyForCanonicalSession,
   pickDefaultBuddy,
   pickPrimaryThreadForBuddy,
   reconcileBuddyAttentionAfterTerminalThreadPatch,
@@ -319,5 +320,100 @@ describe('buddies', () => {
       memberThreadIds: ['dev-b::s-b'],
       memberKeys: [{ executorId: 'dev-b', botId: 'cindy-default' }],
     });
+  });
+
+  it('deduplicates offline migrated custom buddies sharing botId and canonicalSessionId', () => {
+    const oldOffline = makeBuddy({
+      id: 'old-mac::tap',
+      botId: 'tap',
+      name: 'Tap',
+      executorId: 'old-mac',
+      executorName: 'Old Mac',
+      executorOnline: false,
+      canonicalSessionId: 'sess-shared',
+      canonicalThreadId: 'old-mac::sess-shared',
+      sessionIds: ['sess-shared'],
+      lastActivityAt: 100,
+    });
+    const newOnline = makeBuddy({
+      id: 'new-mini::tap',
+      botId: 'tap',
+      name: 'Tap',
+      executorId: 'new-mini',
+      executorName: 'New Mini',
+      executorOnline: true,
+      canonicalSessionId: 'sess-shared',
+      canonicalThreadId: 'new-mini::sess-shared',
+      sessionIds: ['sess-shared'],
+      lastActivityAt: 200,
+    });
+    const distinctSessionOffline = makeBuddy({
+      id: 'old-mac::other',
+      botId: 'tap',
+      name: 'Tap Legacy',
+      executorId: 'old-mac',
+      executorOnline: false,
+      canonicalSessionId: 'sess-distinct',
+      canonicalThreadId: 'old-mac::sess-distinct',
+      sessionIds: ['sess-distinct'],
+      lastActivityAt: 150,
+    });
+
+    const merged = mergeBuddiesAcrossRunners([
+      { ...oldOffline, sessionIds: ['sess-shared', 'sess-old-only'], needsYou: true },
+      newOnline,
+      distinctSessionOffline,
+    ]);
+    expect(merged.map((b) => b.id)).toEqual(['new-mini::tap', 'old-mac::other']);
+    expect(merged[0]?.migratedMemberKeys).toEqual([{ executorId: 'old-mac', botId: 'tap' }]);
+    expect(merged[0]?.memberThreadIds).toEqual(['new-mini::sess-shared', 'old-mac::sess-old-only']);
+    expect(merged[0]?.needsYou).toBe(true);
+
+    const dualOnline = mergeBuddiesAcrossRunners([
+      { ...oldOffline, executorOnline: true, lastActivityAt: 100 },
+      newOnline,
+    ]);
+    expect(dualOnline.map((b) => b.id)).toEqual(['new-mini::tap', 'old-mac::tap']);
+
+    const dualOffline = mergeBuddiesAcrossRunners([
+      oldOffline,
+      { ...newOnline, executorOnline: false, lastActivityAt: 200 },
+    ]);
+    expect(dualOffline.map((b) => b.id)).toEqual(['new-mini::tap', 'old-mac::tap']);
+
+    expect(pickBuddyForCanonicalSession([oldOffline, newOnline], 'sess-shared')?.executorId).toBe('new-mini');
+    expect(pickBuddyForCanonicalSession([oldOffline, newOnline], 'sess-shared', 'old-mac')?.executorId).toBe('new-mini');
+    expect(
+      pickBuddyForCanonicalSession([{ ...oldOffline, executorOnline: true }, newOnline], 'sess-shared', 'old-mac')?.executorId,
+    ).toBe('old-mac');
+    expect(
+      pickBuddyForCanonicalSession([oldOffline, { ...newOnline, executorOnline: false, lastActivityAt: 300 }], 'sess-shared')?.executorId,
+    ).toBe('new-mini');
+  });
+
+  it('orders active buddy tasks below the canonical chat using comparePartnerActiveTasks', () => {
+    const buddy = makeBuddy({
+      id: 'dev-a::clara',
+      botId: 'clara',
+      name: 'Clara',
+      executorId: 'dev-a',
+      canonicalSessionId: 's-main',
+      canonicalThreadId: 'dev-a::s-main',
+      sessionIds: ['s-main', 's-idle-new', 's-unread', 's-running', 's-awaiting'],
+    });
+    const threads = [
+      makeThread({ id: 'dev-a::s-idle-new', sessionId: 's-idle-new', executorId: 'dev-a', companionId: 'clara', updatedAt: 900 }),
+      makeThread({ id: 'dev-a::s-unread', sessionId: 's-unread', executorId: 'dev-a', companionId: 'clara', unreadAttention: true, updatedAt: 400 }),
+      makeThread({ id: 'dev-a::s-running', sessionId: 's-running', executorId: 'dev-a', companionId: 'clara', running: true, updatedAt: 300 }),
+      makeThread({ id: 'dev-a::s-awaiting', sessionId: 's-awaiting', executorId: 'dev-a', companionId: 'clara', needsYou: true, updatedAt: 200 }),
+      makeThread({ id: 'dev-a::s-main', sessionId: 's-main', executorId: 'dev-a', companionId: 'clara', updatedAt: 100 }),
+    ];
+    expect(listThreadsForBuddy(threads, buddy).map((t) => t.id)).toEqual([
+      'dev-a::s-main',
+      'dev-a::s-awaiting',
+      'dev-a::s-running',
+      'dev-a::s-unread',
+      'dev-a::s-idle-new',
+    ]);
   });
 });

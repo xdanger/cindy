@@ -1,8 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { MessageSquare, PanelLeftClose, Search, Settings2, X } from 'lucide-react';
-import { useI18n } from '../i18n';
+import {
+  Archive,
+  ArchiveRestore,
+  MessageSquare,
+  PanelLeftClose,
+  Search,
+  Settings2,
+  X,
+} from 'lucide-react';
+import { formatThreadDisplayTitle, useI18n } from '../i18n';
 import { isImeComposing } from '../ime';
-import { listThreadsForBuddy } from '../net/buddies';
+import { isBuddyMainThread, listThreadsForBuddy } from '../net/buddies';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import { BuddyAvatar } from './BuddyAvatar';
 import {
@@ -10,7 +18,7 @@ import {
   MobileDrawerHeader,
   type MobileDrawerChromeProps,
 } from './MobileDrawerChrome';
-import { resolveContextMenuAnchor } from '../threadContextMenuModel';
+import { resolveContextMenuAnchor, resolveThreadMenuCapabilities } from '../threadContextMenuModel';
 import { InlineThreadRename } from './ThreadContextMenu';
 import { focusFirstThreadListRow, handleThreadListKeyDown } from '../threadListNavigation';
 import { resolveBuddyPresence, useExecutorPresence } from '../executorPresence';
@@ -59,6 +67,7 @@ export function BuddySidebar({
   onCancelRenameThread,
   onRenameError,
   onThreadContextMenu,
+  onArchiveToggleThread,
 }: {
   buddies: readonly BuddyProfile[];
   threads: readonly UnifiedThread[];
@@ -82,6 +91,7 @@ export function BuddySidebar({
     position: { x: number; y: number },
     isMain: boolean,
   ) => void;
+  onArchiveToggleThread?: (thread: UnifiedThread) => void;
 }) {
   const { t } = useI18n();
   const resolvePresence = useExecutorPresence();
@@ -260,7 +270,11 @@ export function BuddySidebar({
                       if (!onThreadContextMenu || !primaryThread) return;
                       e.preventDefault();
                       e.stopPropagation();
-                      onThreadContextMenu(primaryThread, resolveContextMenuAnchor(e), true);
+                      onThreadContextMenu(
+                        primaryThread,
+                        resolveContextMenuAnchor(e),
+                        isBuddyMainThread(buddy, primaryThread.id),
+                      );
                     }}
                     title={rowTitle}
                     aria-current={rowActive ? 'page' : undefined}
@@ -303,9 +317,32 @@ export function BuddySidebar({
                   <div className="nara-buddy-subthreads">
                     {displayedSecondaries.map((thread) => {
                       const subActive = thread.id === activeThreadId;
+                      const isMain = isBuddyMainThread(buddy, thread.id);
+                      const isRenaming = !isMain && renamingThreadId === thread.id;
                       const subContextOpen = contextMenuThreadId === thread.id;
-                      const subTitle = thread.title.trim() || t('buddy.mainChat', { name: buddy.name });
-                      if (renamingThreadId === thread.id) {
+                      const subTitle =
+                        formatThreadDisplayTitle(thread.title, t) ||
+                        t('buddy.mainChat', { name: buddy.name });
+                      const caps = resolveThreadMenuCapabilities(thread, {
+                        isMainBuddyThread: isMain,
+                      });
+                      const archiveAction =
+                        !isMobile && onArchiveToggleThread && !caps.writesBlocked
+                          ? caps.canUnarchive
+                            ? 'unarchive'
+                            : caps.canArchive
+                              ? 'archive'
+                              : null
+                          : null;
+                      const archiveBlocked = archiveAction === 'archive' && thread.running;
+                      const archiveLabel = archiveBlocked
+                        ? t('threadMenu.archiveRunningBlocked')
+                        : t(
+                            archiveAction === 'unarchive'
+                              ? 'threadMenu.unarchive'
+                              : 'threadMenu.archive',
+                          );
+                      if (isRenaming) {
                         return (
                           <div
                             key={thread.id}
@@ -327,34 +364,60 @@ export function BuddySidebar({
                         );
                       }
                       return (
-                        <button
+                        <div
                           key={thread.id}
-                          type="button"
-                          className={`nara-thread-row nara-buddy-subthread-row ${subActive ? 'active' : ''} ${thread.needsYou ? 'needs-you' : ''} ${subContextOpen ? 'context-open' : ''}`}
-                          onClick={() => onSelectThread(buddy, thread)}
+                          className={`nara-thread-row-wrap nara-buddy-subthread-wrap ${archiveAction ? 'has-action' : ''}`}
                           onContextMenu={(e) => {
                             if (!onThreadContextMenu) return;
                             e.preventDefault();
                             e.stopPropagation();
-                            onThreadContextMenu(thread, resolveContextMenuAnchor(e), false);
+                            onThreadContextMenu(thread, resolveContextMenuAnchor(e), isMain);
                           }}
-                          title={subTitle}
-                          aria-current={subActive ? 'page' : undefined}
                         >
-                          <span className="nara-buddy-subthread-icon" aria-hidden="true">
-                            {thread.needsYou ? (
-                              <span className="nara-needs-dot" />
-                            ) : thread.running ? (
-                              <span className="nara-running-dot" />
-                            ) : (
-                              <MessageSquare size={12} />
-                            )}
-                          </span>
-                          <span className="nara-buddy-subthread-title">{subTitle}</span>
-                          {multiDevice && (
-                            <span className="nara-buddy-subthread-device">{thread.executorName}</span>
+                          <button
+                            type="button"
+                            className={`nara-thread-row nara-buddy-subthread-row ${subActive ? 'active' : ''} ${thread.needsYou ? 'needs-you' : ''} ${subContextOpen ? 'context-open' : ''}`}
+                            onClick={() => onSelectThread(buddy, thread)}
+                            title={subTitle}
+                            aria-current={subActive ? 'page' : undefined}
+                          >
+                            <span className="nara-buddy-subthread-icon" aria-hidden="true">
+                              {thread.needsYou ? (
+                                <span className="nara-needs-dot" />
+                              ) : thread.running ? (
+                                <span className="nara-running-dot" />
+                              ) : (
+                                <MessageSquare size={12} />
+                              )}
+                            </span>
+                            <span className="nara-thread-title-row nara-buddy-subthread-main">
+                              <span className="nara-buddy-subthread-title">{subTitle}</span>
+                              {multiDevice && (
+                                <span className="nara-buddy-subthread-device">
+                                  {thread.executorName}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                          {archiveAction && (
+                            <button
+                              type="button"
+                              className="nara-thread-row-action"
+                              disabled={archiveBlocked}
+                              title={archiveLabel}
+                              aria-label={archiveLabel}
+                              onClick={() => {
+                                onArchiveToggleThread?.(thread);
+                              }}
+                            >
+                              {archiveAction === 'unarchive' ? (
+                                <ArchiveRestore size={14} />
+                              ) : (
+                                <Archive size={14} />
+                              )}
+                            </button>
                           )}
-                        </button>
+                        </div>
                       );
                     })}
                   </div>

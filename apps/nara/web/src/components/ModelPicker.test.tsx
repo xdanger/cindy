@@ -215,3 +215,171 @@ describe('ModelPicker lists another computer copy of a signed-out login with its
     expect(remoteRow().textContent).toContain(REASON);
   });
 });
+
+describe('ModelPicker effort display order and unverified Pi context window hint', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    if (!HTMLElement.prototype.scrollTo) {
+      HTMLElement.prototype.scrollTo = () => {};
+    }
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  const renderPicker = (catalog: ModelPickerCatalog, selection: ModelSelectionState) => {
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ModelPicker
+            catalog={catalog}
+            selection={selection}
+            loading={false}
+            disabled={false}
+            open
+            onSelect={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+  };
+
+  it('orders known effort submenu options ascending and preserves lists containing unknown levels', () => {
+    const makeCatalog = (efforts: string[]): ModelPickerCatalog => {
+      const item = {
+        id: 'model:relay:m1',
+        section: 'other' as const,
+        kind: 'builtin' as const,
+        providerId: 'relay',
+        providerName: 'Relay',
+        modelId: 'm1',
+        displayName: 'Relay Model',
+        iconKind: 'other' as const,
+        harnesses: [
+          {
+            id: 'codex' as const,
+            label: 'Codex',
+            wireModelId: 'm1',
+            efforts,
+            defaultEffort: efforts[0]!,
+            supportsFastMode: false,
+            supportsUltrafastMode: false,
+          },
+        ],
+        defaultHarness: 'codex' as const,
+        defaultEffort: efforts[0]!,
+        defaultSpeed: false as const,
+      };
+      return {
+        primaryItems: [],
+        otherItems: [item],
+        allItems: [item],
+        hasPrimarySplit: false,
+        availableAgents: [{ id: 'codex', label: 'Codex' }],
+      };
+    };
+
+    const readSubmenuLabels = () => {
+      const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('.nara-model-option-row'));
+      const effortBtn = buttons.find((btn) => btn.textContent?.includes('Effort'))!;
+      act(() => {
+        effortBtn.click();
+      });
+      return Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.nara-model-detail-submenu .nara-model-subrow'),
+      ).map((btn) => btn.textContent?.trim());
+    };
+
+    renderPicker(makeCatalog(['max', 'low', 'xhigh', 'minimal']), {
+      itemId: 'model:relay:m1',
+      harness: 'codex',
+      effort: 'max',
+      speed: false,
+    });
+    expect(readSubmenuLabels()).toEqual(['Minimal', 'Low', 'Extra high', 'Max']);
+
+    renderPicker(makeCatalog(['high', 'adaptive', 'low']), {
+      itemId: 'model:relay:m1',
+      harness: 'codex',
+      effort: 'high',
+      speed: false,
+    });
+    expect(
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.nara-model-detail-submenu .nara-model-subrow'),
+      ).map((btn) => btn.textContent?.trim()),
+    ).toEqual(['High', 'Adaptive', 'Low']);
+  });
+
+  it('shows the unverified context window hint only when a user Pi harness is unverified', () => {
+    const catalog = buildModelPickerCatalog({
+      deviceId: 'studio',
+      workdirs: [],
+      agents: [
+        { id: 'codex', name: 'Codex' },
+        { id: 'pi', name: 'Pi' },
+      ],
+      providers: [
+        {
+          id: 'custom',
+          name: 'Custom Relay',
+          source: 'user',
+          connected: true,
+          agents: ['codex', 'pi'],
+          routing: { codex: {}, pi: {} },
+          models: {
+            codex: [{ id: 'relay-x', name: 'Relay X', efforts: [], contextWindow: 500_000 }],
+            pi: [
+              { id: 'relay-x', name: 'Relay X', efforts: [], contextWindow: 500_000 },
+              {
+                id: 'relay-verified',
+                name: 'Relay Verified',
+                efforts: [],
+                contextWindow: 500_000,
+                contextWindowVerified: true,
+              },
+            ],
+          },
+        },
+      ],
+      favorites: [],
+      pluginEngines: [],
+    });
+
+    const multi = catalog.allItems.find((item) => item.modelId === 'relay-x')!;
+    const verified = catalog.allItems.find((item) => item.modelId === 'relay-verified')!;
+    const optionFor = (name: string) =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]')).find((el) =>
+        el.textContent?.includes(name),
+      )!;
+
+    renderPicker(catalog, { itemId: multi.id, harness: 'codex', effort: '', speed: false });
+    expect(optionFor('Relay X').querySelector('.nara-model-window-hint')).toBeNull();
+    expect(container.querySelector('.nara-model-detail-chip-muted')).toBeNull();
+
+    renderPicker(catalog, { itemId: multi.id, harness: 'pi', effort: '', speed: false });
+    const rowHint = optionFor('Relay X').querySelector('.nara-model-window-hint');
+    expect(rowHint?.getAttribute('title')).toBe('Context window unverified');
+    expect(rowHint?.getAttribute('aria-label')).toBe('Context window unverified');
+    expect(container.querySelector('.nara-model-detail-chip-muted')?.textContent).toBe(
+      'Context window unverified',
+    );
+    expect(container.querySelector('.nara-model-option-sub')?.textContent).toBe(
+      'Context window unverified',
+    );
+    expect(optionFor('Relay Verified').querySelector('.nara-model-window-hint')).toBeNull();
+
+    renderPicker(catalog, { itemId: verified.id, harness: 'pi', effort: '', speed: false });
+    expect(container.querySelector('.nara-model-detail-chip-muted')).toBeNull();
+    expect(container.querySelector('.nara-model-option-sub')).toBeNull();
+  });
+});

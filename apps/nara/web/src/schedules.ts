@@ -557,14 +557,20 @@ export function applyScheduleBindingsToThreads(
       : hasActiveBound
         ? 'schedule'
         : thread.waitingOn;
-    if (nextWaitingOn === thread.waitingOn && nextIsAutomation === Boolean(thread.isAutomationThread)) {
+    if (
+      nextWaitingOn === thread.waitingOn &&
+      nextIsAutomation === Boolean(thread.isAutomationThread) &&
+      hasActiveBound === Boolean(thread.hasActiveBoundSchedule)
+    ) {
       return thread;
     }
     changed = true;
+    const { hasActiveBoundSchedule: _prevBound, ...rest } = thread;
     return {
-      ...thread,
+      ...rest,
       waitingOn: nextWaitingOn,
       ...(nextIsAutomation ? { isAutomationThread: true } : {}),
+      ...(hasActiveBound ? { hasActiveBoundSchedule: true } : {}),
     };
   });
   return changed ? out : (threads as UnifiedThread[]);

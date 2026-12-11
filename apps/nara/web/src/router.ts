@@ -6,7 +6,12 @@
  * all land on the exact screen and conversation.
  */
 import { makeThreadKey, parseThreadKey } from './threadKey';
-import { BUILTIN_CINDY_BUDDY_ID } from './net/buddies';
+import {
+  BUILTIN_CINDY_BUDDY_ID,
+  comparePreferredBuddy,
+  isBuiltinCindyBot,
+  makeBuddyKey,
+} from './net/buddies';
 import { THREAD_CHAT_TAB_ID } from './threadTabs';
 import type { BuddyProfile } from './types';
 
@@ -873,16 +878,83 @@ export function resolveBuddyFromRoute(
   buddies: readonly BuddyProfile[],
 ): BuddyProfile | null {
   if (buddies.length === 0) return null;
-  const exact = buddies.find((b) => b.id === buddyId);
-  if (exact) return exact;
   if (buddyId === 'cindy' || buddyId === BUILTIN_CINDY_BUDDY_ID) {
-    return (
-      buddies.find((b) => b.id === BUILTIN_CINDY_BUDDY_ID || b.templateId === 'cindy') ?? null
-    );
+    const mergedCindy = buddies.find((b) => b.id === BUILTIN_CINDY_BUDDY_ID);
+    if (mergedCindy) return mergedCindy;
+    const builtins = buddies.filter((b) => isBuiltinCindyBot(b));
+    return builtins.length > 0 ? [...builtins].sort(comparePreferredBuddy)[0]! : null;
   }
-  return (
-    buddies.find((b) =>
-      b.memberKeys?.some((m) => `${m.executorId}::${m.botId}` === buddyId),
-    ) ?? null
+  const exact = buddies.find((b) => b.id === buddyId);
+  if (exact) {
+    if (!exact.executorOnline && exact.canonicalSessionId && !isBuiltinCindyBot(exact)) {
+      const onlineSiblings = buddies.filter(
+        (b) =>
+          !isBuiltinCindyBot(b) &&
+          b.botId === exact.botId &&
+          b.canonicalSessionId === exact.canonicalSessionId &&
+          b.executorId !== exact.executorId &&
+          b.executorOnline,
+      );
+      if (onlineSiblings.length > 0) {
+        return [...onlineSiblings].sort(comparePreferredBuddy)[0]!;
+      }
+    }
+    return exact;
+  }
+  const byMember = buddies.filter((b) =>
+    b.memberKeys?.some((m) => makeBuddyKey(m.executorId, m.botId) === buddyId),
   );
+  if (byMember.length > 0) {
+    return [...byMember].sort(comparePreferredBuddy)[0]!;
+  }
+  const byMigrated = buddies.filter((b) =>
+    b.migratedMemberKeys?.some((m) => makeBuddyKey(m.executorId, m.botId) === buddyId),
+  );
+  if (byMigrated.length > 0) {
+    return [...byMigrated].sort(comparePreferredBuddy)[0]!;
+  }
+  return null;
+}
+
+export function resolveBuddyRouteThreadId(
+  routeBuddyId: string,
+  routeThreadId: string,
+  resolvedBuddy: Pick<
+    BuddyProfile,
+    | 'id'
+    | 'botId'
+    | 'templateId'
+    | 'executorId'
+    | 'canonicalSessionId'
+    | 'canonicalThreadId'
+    | 'memberKeys'
+    | 'migratedMemberKeys'
+  >,
+): string {
+  if (isBuiltinCindyBot(resolvedBuddy) || resolvedBuddy.id === BUILTIN_CINDY_BUDDY_ID) {
+    return routeThreadId;
+  }
+  if (!resolvedBuddy.canonicalSessionId || !resolvedBuddy.canonicalThreadId) return routeThreadId;
+  const parsedThread = parseThreadKey(routeThreadId);
+  if (!parsedThread || parsedThread.sessionId !== resolvedBuddy.canonicalSessionId) return routeThreadId;
+  if (parsedThread.executorId === resolvedBuddy.executorId) return routeThreadId;
+  if (
+    resolvedBuddy.memberKeys?.some(
+      (m) => m.executorId === parsedThread.executorId && m.botId === resolvedBuddy.botId,
+    )
+  ) {
+    return routeThreadId;
+  }
+  const parsedRouteBuddy = parseThreadKey(routeBuddyId);
+  const matchesRemappedBuddyHost =
+    routeBuddyId !== resolvedBuddy.id &&
+    parsedRouteBuddy?.executorId === parsedThread.executorId &&
+    parsedRouteBuddy.sessionId === resolvedBuddy.botId;
+  const matchesMigratedMember =
+    resolvedBuddy.migratedMemberKeys?.some(
+      (m) => m.executorId === parsedThread.executorId && m.botId === resolvedBuddy.botId,
+    ) ?? false;
+  return matchesRemappedBuddyHost || matchesMigratedMember
+    ? resolvedBuddy.canonicalThreadId
+    : routeThreadId;
 }

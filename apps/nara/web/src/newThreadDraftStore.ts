@@ -3,6 +3,7 @@ import { parseRetryAfterMs as parseRetryAfterHeader } from './browserUtils';
 import {
   CrossTabDraftTransport,
   DebouncedKeyedScheduler,
+  ImeDraftHoldMap,
   addKeyedListener,
   decodeScopedStorageKey,
   emitToKeyedListeners,
@@ -160,6 +161,10 @@ export class NewThreadDraftStore {
   private readonly uncommittedReboundBlobIds = new Map<string, Set<string>>();
   private readonly cloudBackoffUntil = new Map<string, number>();
   private readonly scopeGeneration = new Map<string, number>();
+  private readonly imeHolds = new ImeDraftHoldMap<{
+    scope: string;
+    patch: NewThreadDraftPatch;
+  }>();
 
   constructor(opts: NewThreadDraftStoreOptions = {}) {
     this.tabId = opts.tabId ?? randomUuid();
@@ -284,22 +289,133 @@ export class NewThreadDraftStore {
     });
   }
 
+  isImeComposing(scope: string): boolean {
+    return Boolean(scope && this.imeHolds.isHeld(scope));
+  }
+
+  hasDeferredImeRemote(scope: string): boolean {
+    return Boolean(scope && this.imeHolds.hasDeferredRemote(scope));
+  }
+
+  setImeComposing(scope: string, active: boolean): void {
+    if (!scope) return;
+    if (active) {
+      this.imeHolds.begin(scope);
+      return;
+    }
+    this.cancelImeDraft(scope);
+  }
+
+  stageImeDraft(scope: string, patch: NewThreadDraftPatch): boolean {
+    if (!scope) return false;
+    this.transport.start();
+    return this.imeHolds.stage(scope, { scope, patch });
+  }
+
+  clearStagedImeDraft(scope: string): boolean {
+    if (!scope) return false;
+    return this.imeHolds.clearStaged(scope);
+  }
+
+  commitImeDraft(
+    scope: string,
+    patch: NewThreadDraftPatch,
+    opts?: { onlyIfStaged?: boolean },
+  ): boolean {
+    if (!scope) return false;
+    const released = this.imeHolds.release(scope);
+    if (!released) return false;
+    if (opts?.onlyIfStaged && released.staged === null && !released.flushed) {
+      if (released.hasDeferredRemote) {
+        const latest = this.cache.get(scope);
+        if (latest) {
+          emitToKeyedListeners(this.listeners, scope, latest, cloneNewThreadDraft);
+        }
+      }
+      return false;
+    }
+    const effectivePatch: NewThreadDraftPatch = released.hasDeferredRemote
+      ? { prompt: patch.prompt }
+      : patch;
+    const existing = this.cache.get(scope);
+    const next =
+      existing &&
+      !existing.cleared &&
+      effectivePatch.prompt !== undefined &&
+      existing.prompt === effectivePatch.prompt
+        ? existing
+        : this.applyLocalUpdate(scope, effectivePatch, undefined, true);
+    if (released.hasDeferredRemote) {
+      emitToKeyedListeners(this.listeners, scope, next, cloneNewThreadDraft);
+    }
+    return true;
+  }
+
+  cancelImeDraft(scope: string): void {
+    if (!scope) return;
+    const released = this.imeHolds.release(scope);
+    if (!released) return;
+    if (released.flushed && released.authoritativeText !== undefined) {
+      const current = this.cache.get(scope);
+      const currentText = current && !current.cleared ? current.prompt : '';
+      if (currentText !== released.authoritativeText) {
+        const restored = this.applyLocalUpdate(
+          scope,
+          { prompt: released.authoritativeText },
+          undefined,
+          true,
+        );
+        if (released.hasDeferredRemote) {
+          emitToKeyedListeners(this.listeners, scope, restored, cloneNewThreadDraft);
+        }
+        return;
+      }
+    }
+    if (released.hasDeferredRemote) {
+      const latest = this.cache.get(scope);
+      if (latest) {
+        emitToKeyedListeners(this.listeners, scope, latest, cloneNewThreadDraft);
+      }
+    }
+  }
+
   updateDraft(
     scope: string,
     patch: NewThreadDraftPatch,
     opts?: { immediatePersist?: boolean; immediateCloudPush?: boolean; skipCloudPush?: boolean },
   ): NewThreadDraft {
+    return this.applyLocalUpdate(scope, patch, opts, false);
+  }
+
+  private applyLocalUpdate(
+    scope: string,
+    patch: NewThreadDraftPatch,
+    opts: { immediatePersist?: boolean; immediateCloudPush?: boolean; skipCloudPush?: boolean } | undefined,
+    preserveImeHold: boolean,
+  ): NewThreadDraft {
     if (!scope) return cloneNewThreadDraft(EMPTY_NEW_THREAD_DRAFT);
     this.transport.start();
+    if (!preserveImeHold && patch.prompt !== undefined) {
+      this.imeHolds.release(scope);
+    }
     const cachedPrev = this.cache.get(scope);
     const prev = cachedPrev ?? this.readFromStorage(scope) ?? EMPTY_NEW_THREAD_DRAFT;
     const rawNow = this.nowFn();
     const preserveMonotonicFloor = prev.updatedAt > 0 && (cachedPrev !== undefined || !prev.dirty);
     const now = Math.max(rawNow, preserveMonotonicFloor ? prev.updatedAt + 1 : 0);
     const prevByBlobId = new Map(prev.attachments.map((att) => [att.blobId, att]));
+    const mergedIncomingAttachments =
+      !preserveImeHold && patch.prompt === undefined && patch.attachments !== undefined
+        ? this.imeHolds.mergeLocalAttachments(
+            scope,
+            prev.attachments,
+            patch.attachments,
+            (att) => att.blobId,
+          )
+        : patch.attachments;
     const nextAttachments =
-      patch.attachments !== undefined
-        ? patch.attachments.slice(0, NEW_THREAD_DRAFT_MAX_ATTACHMENTS).map((att) => ({
+      mergedIncomingAttachments !== undefined
+        ? mergedIncomingAttachments.slice(0, NEW_THREAD_DRAFT_MAX_ATTACHMENTS).map((att) => ({
             ...att,
             cloudStored: att.cloudStored || prevByBlobId.get(att.blobId)?.cloudStored === true,
             ...(att.uploaded ? { uploaded: { ...att.uploaded } } : {}),
@@ -343,15 +459,8 @@ export class NewThreadDraftStore {
       this.scheduleLocalPersist(scope);
     }
 
-    if (!opts?.skipCloudPush) {
-      if (hasMeaningfulNewThreadDraft(next)) {
-        if (opts?.immediateCloudPush) {
-          this.cloudPushScheduler.cancel(scope);
-          void this.pushToCloud(scope);
-        } else {
-          this.scheduleCloudPush(scope);
-        }
-      } else if (prev.serverRev > 0 || hasMeaningfulNewThreadDraft(prev)) {
+    if (!hasMeaningfulNewThreadDraft(next) && (prev.serverRev > 0 || hasMeaningfulNewThreadDraft(prev))) {
+      if (!opts?.skipCloudPush || preserveImeHold) {
         const clearedDraft: NewThreadDraft = {
           ...next,
           cleared: true,
@@ -362,9 +471,18 @@ export class NewThreadDraftStore {
         this.localPersistScheduler.cancel(scope);
         this.cacheAndPersist(scope, clearedDraft);
         this.broadcastDraftUpdate(scope, clearedDraft);
+        if (!opts?.skipCloudPush) {
+          this.cloudPushScheduler.cancel(scope);
+          void this.pushToCloud(scope);
+        }
+        return cloneNewThreadDraft(clearedDraft);
+      }
+    } else if (!opts?.skipCloudPush && hasMeaningfulNewThreadDraft(next)) {
+      if (opts?.immediateCloudPush) {
         this.cloudPushScheduler.cancel(scope);
         void this.pushToCloud(scope);
-        return cloneNewThreadDraft(clearedDraft);
+      } else {
+        this.scheduleCloudPush(scope);
       }
     }
 
@@ -377,6 +495,7 @@ export class NewThreadDraftStore {
   ): NewThreadDraft {
     if (!scope) return cloneNewThreadDraft(EMPTY_NEW_THREAD_DRAFT);
     this.transport.start();
+    this.imeHolds.release(scope);
     const prev = this.readCurrentDraft(scope);
     const prevBlobIds = [
       ...new Set([
@@ -504,10 +623,22 @@ export class NewThreadDraftStore {
   }
 
   dispose(): void {
+    this.imeHolds.clear();
     this.flushPendingLocalPersists();
     this.cloudPushScheduler.clearAll();
     this.cloudPushReschedule.clear();
     this.transport.stop();
+  }
+
+  private emitListenerOrDefer(
+    scope: string,
+    draft: NewThreadDraft,
+    previousDraft: NewThreadDraft | undefined,
+  ): void {
+    const prevKeys = (previousDraft?.attachments ?? []).map((att) => att.blobId);
+    const remoteText = draft.cleared ? '' : draft.prompt;
+    if (this.imeHolds.deferRemoteIfHeld(scope, remoteText, prevKeys)) return;
+    emitToKeyedListeners(this.listeners, scope, draft, cloneNewThreadDraft);
   }
 
   private readCurrentDraft(scope: string): NewThreadDraft {
@@ -582,6 +713,7 @@ export class NewThreadDraftStore {
       this.cloudBackoffUntil.delete(key);
       this.pendingOrphanBlobIds.delete(key);
       this.uncommittedReboundBlobIds.delete(key);
+      this.imeHolds.release(key);
       this.cache.delete(key);
       if (hadCachedOrListener) {
         emitToKeyedListeners(this.listeners, key, EMPTY_NEW_THREAD_DRAFT, cloneNewThreadDraft);
@@ -609,6 +741,20 @@ export class NewThreadDraftStore {
   }
 
   private handlePageFlush(): void {
+    for (const [, drained] of this.imeHolds.drainStaged((key) => {
+      const current = this.readCurrentDraft(key);
+      return current.cleared ? '' : current.prompt;
+    })) {
+      const effectivePatch: NewThreadDraftPatch = drained.hasDeferredRemote
+        ? { prompt: drained.payload.patch.prompt }
+        : drained.payload.patch;
+      this.applyLocalUpdate(
+        drained.payload.scope,
+        effectivePatch,
+        { immediatePersist: true, skipCloudPush: true },
+        true,
+      );
+    }
     this.flushPendingLocalPersists();
     for (const [scope, draft] of this.cache.entries()) {
       if (draft.dirty && (draft.cleared || hasMeaningfulNewThreadDraft(draft))) {
@@ -636,13 +782,14 @@ export class NewThreadDraftStore {
   }
 
   private commitAdoptedDraft(scope: string, adopted: NewThreadDraft): void {
+    const previousDraft = this.cache.get(scope);
     this.localPersistScheduler.cancel(scope);
     this.cloudPushScheduler.cancel(scope);
     this.cacheAndPersist(scope, adopted);
     const keepIds = new Set(adopted.attachments.map((att) => att.blobId));
     void this.blobStore.pruneScopeExcept(scope, keepIds);
     this.broadcastDraftUpdate(scope, adopted, true);
-    emitToKeyedListeners(this.listeners, scope, adopted, cloneNewThreadDraft);
+    this.emitListenerOrDefer(scope, adopted, previousDraft);
   }
 
   private nextEligibleBlobDelayMs(
@@ -971,7 +1118,7 @@ export class NewThreadDraftStore {
             void this.blobStore.delete(scope, oldId);
           }
           this.broadcastDraftUpdate(scope, updatedLocal);
-          emitToKeyedListeners(this.listeners, scope, updatedLocal, cloneNewThreadDraft);
+          this.emitListenerOrDefer(scope, updatedLocal, curAfterRebind);
         }
       }
     }
@@ -1415,7 +1562,8 @@ export class NewThreadDraftStore {
   }
 
   private applySiblingDraft(scope: string, incoming: NewThreadDraft): boolean {
-    const decision = evaluateSiblingDraft(this.cache.get(scope), incoming);
+    const previousDraft = this.cache.get(scope);
+    const decision = evaluateSiblingDraft(previousDraft, incoming);
     if (decision.action === 'bump-server-rev') {
       this.cache.set(scope, decision.updated);
       return false;
@@ -1426,7 +1574,7 @@ export class NewThreadDraftStore {
     this.localPersistScheduler.cancel(scope);
     this.cloudPushScheduler.cancel(scope);
     this.cache.set(scope, incoming);
-    emitToKeyedListeners(this.listeners, scope, incoming, cloneNewThreadDraft);
+    this.emitListenerOrDefer(scope, incoming, previousDraft);
     return true;
   }
 

@@ -1,4 +1,9 @@
 import { normalizeTaskTags } from '@cindy/maker-shared';
+import {
+  reconcileLegacySessionErrorDeadline,
+  type SessionErrorAttentionDeadline,
+  type SessionInterruptionState,
+} from '@cindy/maker-shared/session-activity';
 import { sideChatCreatedAtOf } from '../../sideChatHistory';
 import { parseThreadTaskMove } from '../../taskMoveRecord';
 import { makeThreadKey, parseOrcaRemoteLead } from '../../threadKey';
@@ -27,12 +32,18 @@ import {
   extractSessionActivityTimestamp,
   extractSessionId,
   isAutomationRow,
+  isExemptErrorAttentionThread,
   isRecord,
+  readPositiveTimeMs,
   resolveWaitingOn,
   stripLegacySchedulePrefix,
   unwrapArray,
 } from './normalize';
-import { clearThreadCachedInteractionMeta } from './state';
+import {
+  clearThreadCachedInteractionMeta,
+  resolveMonotonicErrorAttentionDeadline,
+  scheduleErrorAttentionExpiryTimer,
+} from './state';
 import type {
   ActiveSessionMeta,
   InFlightThreadActivity,
@@ -145,6 +156,22 @@ export function indexActiveSessions(rawActive: unknown): Map<string, ActiveSessi
       hasExplicitPendingCount;
     const needsInteraction = interactionPending || Boolean(row.activityAttention);
     const worktreeProvisioningFailed = row.worktreeProvisioningStatus === 'failed';
+    const isOrdinaryErrorAttention =
+      !running &&
+      phase === 'error' &&
+      row.activityAttention === true &&
+      !worktreeProvisioningFailed &&
+      !interactionPending;
+    const activityLastActivityAtMs =
+      !worktreeProvisioningFailed &&
+      typeof row.activityLastActivityAtMs === 'number' &&
+      Number.isFinite(row.activityLastActivityAtMs)
+        ? row.activityLastActivityAtMs
+        : undefined;
+    const activityStartedAtMs =
+      typeof row.activityStartedAtMs === 'number' && Number.isFinite(row.activityStartedAtMs)
+        ? row.activityStartedAtMs
+        : undefined;
     const pendingCount = hasExplicitPendingCount
       ? Math.max(row.pendingInteractionCount as number, 1)
       : needsInteraction
@@ -169,6 +196,9 @@ export function indexActiveSessions(rawActive: unknown): Map<string, ActiveSessi
       pendingCount,
       pendingCountKind,
       worktreeProvisioningFailed,
+      isOrdinaryErrorAttention,
+      ...(activityLastActivityAtMs !== undefined ? { activityLastActivityAtMs } : {}),
+      ...(activityStartedAtMs !== undefined ? { activityStartedAtMs } : {}),
     });
   }
   return activeBySession;
@@ -233,6 +263,10 @@ function prepareRunnerSessions(
             effectiveWorkingDir;
     const projectDir = collapseWorktreeDir(rawProjectDir);
     const remoteHostId = asTrimmedStringOrNull(row.remoteHostId);
+    const orcaRole =
+      patchedFields && patchedFields.orcaRole !== undefined
+        ? patchedFields.orcaRole
+        : asTrimmedStringOrNull(row.orcaRole);
     prepared.push({
       row,
       sid,
@@ -246,6 +280,7 @@ function prepareRunnerSessions(
       remoteHostId,
       companionId,
       isBuddyThread,
+      orcaRole,
       patchedStatus,
       patchedFields,
     });
@@ -260,11 +295,19 @@ function buildUnifiedThread(
     status: ThreadStatus;
     item: PreparedSessionRow;
     activeBySession: ReadonlyMap<string, ActiveSessionMeta>;
+    activeFetchOk: boolean;
     activitySeqBeforeFetch: number;
+    reconcileNow: number;
     parsedAliases: ParsedProjectAliases;
     projectNames: ReadonlyMap<string, string>;
   },
-): { thread: UnifiedThread; pendingCountKind: PendingCountKind | null; worktreeProvisioningFailed: boolean } {
+): {
+  thread: UnifiedThread;
+  pendingCountKind: PendingCountKind | null;
+  worktreeProvisioningFailed: boolean;
+  errorAttentionDeadline: SessionErrorAttentionDeadline | null;
+  turnTimes: Pick<SessionInterruptionState, 'activeTurnStartedAt' | 'lastTurnEndedAt'>;
+} {
   const {
     row,
     sid,
@@ -278,6 +321,7 @@ function buildUnifiedThread(
     remoteHostId,
     companionId,
     isBuddyThread,
+    orcaRole,
     patchedStatus,
     patchedFields,
   } = params.item;
@@ -307,6 +351,75 @@ function buildUnifiedThread(
     rawUnreadAttention === true
       ? undefined
       : rawUnreadAttention;
+  const source = asTrimmedStringOrNull(row.source);
+  const prevTurnTimes = ctx.threadTurnTimes.get(key);
+  const turnTimes: Pick<SessionInterruptionState, 'activeTurnStartedAt' | 'lastTurnEndedAt'> = {
+    activeTurnStartedAt:
+      patchedFields && 'activeTurnStartedAt' in patchedFields
+        ? (patchedFields.activeTurnStartedAt ?? undefined)
+        : 'activeTurnStartedAt' in row
+          ? readPositiveTimeMs(row.activeTurnStartedAt)
+          : prevTurnTimes?.activeTurnStartedAt,
+    lastTurnEndedAt:
+      patchedFields && 'lastTurnEndedAt' in patchedFields
+        ? (patchedFields.lastTurnEndedAt ?? undefined)
+        : 'lastTurnEndedAt' in row
+          ? readPositiveTimeMs(row.lastTurnEndedAt)
+          : prevTurnTimes?.lastTurnEndedAt,
+  };
+  const isExemptError = isExemptErrorAttentionThread({ isBuddyThread, companionId, source });
+  const hasNewerOrdinaryError =
+    inFlight !== undefined && inFlight.ordinaryErrorSeq > params.activitySeqBeforeFetch;
+  let errorAttentionDeadline: SessionErrorAttentionDeadline | null = null;
+  let effectiveNeedsYou = needsYou;
+  let effectivePendingCount = pendingInteractionCount;
+  let effectivePendingCountKind = pendingCountKind;
+  let effectiveUnreadAttention = unreadAttention;
+  if (
+    !isExemptError &&
+    !worktreeProvisioningFailed &&
+    liveCount === 0 &&
+    pendingCountKind === 'attention' &&
+    needsYou
+  ) {
+    if (hasNewerOrdinaryError) {
+      if (inFlight.hasOrdinaryErrorAttention && inFlight.ordinaryErrorDeadline) {
+        errorAttentionDeadline =
+          reconcileLegacySessionErrorDeadline(inFlight.ordinaryErrorDeadline, turnTimes) ??
+          inFlight.ordinaryErrorDeadline;
+      }
+    } else if (activeMeta?.isOrdinaryErrorAttention) {
+      const reconciledPrev = reconcileLegacySessionErrorDeadline(
+        ctx.errorAttentionDeadlines.get(key),
+        turnTimes,
+      );
+      errorAttentionDeadline = resolveMonotonicErrorAttentionDeadline(
+        {
+          occurredAtMs: activeMeta.activityLastActivityAtMs,
+          turnStartedAtMs: activeMeta.activityStartedAtMs ?? turnTimes.activeTurnStartedAt,
+        },
+        reconciledPrev,
+        params.reconcileNow,
+      );
+    }
+    if (errorAttentionDeadline && errorAttentionDeadline.expiresAtMs <= params.reconcileNow) {
+      effectiveNeedsYou = false;
+      effectivePendingCount = 0;
+      effectivePendingCountKind = null;
+      effectiveUnreadAttention = false;
+    }
+  } else if (
+    params.status === 'active' &&
+    !params.activeFetchOk &&
+    !hasNewerOrdinaryError &&
+    !isExemptError &&
+    !worktreeProvisioningFailed
+  ) {
+    const prevDeadline = ctx.errorAttentionDeadlines.get(key);
+    errorAttentionDeadline = prevDeadline
+      ? (reconcileLegacySessionErrorDeadline(prevDeadline, turnTimes) ?? prevDeadline)
+      : null;
+  }
   const rawTitle = typeof row.title === 'string' ? row.title.trim() : '';
   const automationThread = isAutomationRow(row);
   const effectiveTitle =
@@ -342,6 +455,8 @@ function buildUnifiedThread(
         ? normalizeTaskTags(row.tags)
         : (prev?.tags ?? []);
 
+  const modelGroupRouteName = asTrimmedStringOrNull(row.modelGroupRouteName);
+
   const thread: UnifiedThread = {
     id: key,
     sessionId: sid,
@@ -359,17 +474,15 @@ function buildUnifiedThread(
     agentKind: asNonBlankStringOrNull(row.agentKind),
     model: asNonBlankStringOrNull(row.model),
     providerId: asTrimmedStringOrNull(row.providerId),
+    ...(modelGroupRouteName ? { modelGroupRouteName } : {}),
     agentDeviceId: asTrimmedStringOrNull(row.agentDeviceId),
     effort: asTrimmedStringOrNull(row.effort),
     fastMode: asFastMode(row.fastMode),
     permissionMode: asTrimmedStringOrNull(row.permissionMode),
     remoteHostId,
-    source: asTrimmedStringOrNull(row.source),
+    source,
     workspaceKind,
-    orcaRole:
-      patchedFields && patchedFields.orcaRole !== undefined
-        ? patchedFields.orcaRole
-        : asTrimmedStringOrNull(row.orcaRole),
+    orcaRole,
     orcaLeadSessionId:
       patchedFields && patchedFields.orcaLeadSessionId !== undefined
         ? patchedFields.orcaLeadSessionId
@@ -402,8 +515,8 @@ function buildUnifiedThread(
     userSendAt: effectiveUserSendAt,
     tags: effectiveTags,
     running,
-    needsYou,
-    ...(unreadAttention !== undefined ? { unreadAttention } : {}),
+    needsYou: effectiveNeedsYou,
+    ...(effectiveUnreadAttention !== undefined ? { unreadAttention: effectiveUnreadAttention } : {}),
     waitingOn: resolveWaitingOn(
       {
         ...row,
@@ -411,13 +524,20 @@ function buildUnifiedThread(
         snoozedAt: effectiveSnoozedAt,
         userSendAt: effectiveUserSendAt,
       },
-      needsYou,
+      effectiveNeedsYou,
+      params.reconcileNow,
     ),
-    pendingInteractionCount,
+    pendingInteractionCount: effectivePendingCount,
     createdAt,
     updatedAt,
   };
-  return { thread, pendingCountKind, worktreeProvisioningFailed };
+  return {
+    thread,
+    pendingCountKind: effectivePendingCountKind,
+    worktreeProvisioningFailed,
+    errorAttentionDeadline,
+    turnTimes,
+  };
 }
 
 function pruneRunnerCachedThreads(
@@ -461,7 +581,9 @@ function pruneRunnerCachedThreads(
       }
     } else if (cached.status === params.status && (canPruneOrdinaryRows || cached.pinned)) {
       ctx.cache.delete(key);
-      clearThreadCachedInteractionMeta(ctx, key);
+      clearThreadCachedInteractionMeta(ctx, key, {
+        preserveErrorReplay: !cached.pinned && params.rawSessionCount >= params.effectiveLimit,
+      });
       ctx.threadWriteSeq.set(key, params.myRunnerSyncSeq);
     }
   }
@@ -489,7 +611,7 @@ function pruneRunnerCachedThreads(
         if ((ctx.threadWriteSeq.get(evict.id) ?? 0) > params.myRunnerSyncSeq) continue;
         if (preserveRow(evict.id)) continue;
         ctx.cache.delete(evict.id);
-        clearThreadCachedInteractionMeta(ctx, evict.id);
+        clearThreadCachedInteractionMeta(ctx, evict.id, { preserveErrorReplay: true });
       }
     }
   }
@@ -504,6 +626,7 @@ export function reconcileRunnerThreads(
     sessionRows: readonly Record<string, unknown>[];
     rawSessionCount: number;
     activeBySession: ReadonlyMap<string, ActiveSessionMeta>;
+    activeFetchOk: boolean;
     parsedAliases: ParsedProjectAliases;
     persistentDirs: readonly string[];
     botIdBySession: ReadonlyMap<string, string>;
@@ -531,21 +654,33 @@ export function reconcileRunnerThreads(
     platform: params.parsedAliases.platform,
     aliases: params.parsedAliases.aliases,
     persistentDirs: [...params.persistentDirs],
-    sessions: preparedSessions.map((s) => ({
-      projectDir: s.projectDir,
-      remoteHostId: s.remoteHostId,
-      createdAt: s.createdAt,
-    })),
+    sessions: preparedSessions
+      .filter((s) => s.orcaRole !== 'worker')
+      .map((s) => ({
+        projectDir: s.projectDir,
+        remoteHostId: s.remoteHostId,
+        createdAt: s.createdAt,
+      })),
   });
   const seenIds = new Set<string>();
+  let deadlinesChanged = false;
+  const consumedExpiredIds: string[] = [];
   for (const item of preparedSessions) {
     seenIds.add(item.key);
-    const { thread, pendingCountKind, worktreeProvisioningFailed } = buildUnifiedThread(ctx, {
+    const {
+      thread,
+      pendingCountKind,
+      worktreeProvisioningFailed,
+      errorAttentionDeadline,
+      turnTimes,
+    } = buildUnifiedThread(ctx, {
       runner: params.runner,
       status: params.status,
       item,
       activeBySession: params.activeBySession,
+      activeFetchOk: params.activeFetchOk,
       activitySeqBeforeFetch: params.activitySeqBeforeFetch,
+      reconcileNow: params.reconcileNow,
       parsedAliases: params.parsedAliases,
       projectNames,
     });
@@ -563,10 +698,51 @@ export function reconcileRunnerThreads(
       } else {
         ctx.failedWorktreeThreads.delete(item.key);
       }
+      if (turnTimes.activeTurnStartedAt !== undefined || turnTimes.lastTurnEndedAt !== undefined) {
+        ctx.threadTurnTimes.set(item.key, turnTimes);
+      } else {
+        ctx.threadTurnTimes.delete(item.key);
+      }
+      const prevDeadline = ctx.errorAttentionDeadlines.get(item.key);
+      const hadPending = ctx.pendingErrorExpiryKeys.has(item.key);
+      const shouldSchedule =
+        errorAttentionDeadline !== null &&
+        errorAttentionDeadline.expiresAtMs > params.reconcileNow &&
+        thread.needsYou;
+      if (errorAttentionDeadline !== null) {
+        ctx.errorAttentionDeadlines.set(item.key, errorAttentionDeadline);
+        if (shouldSchedule) {
+          ctx.pendingErrorExpiryKeys.add(item.key);
+        } else {
+          ctx.pendingErrorExpiryKeys.delete(item.key);
+          if (hadPending && errorAttentionDeadline.expiresAtMs <= params.reconcileNow) {
+            consumedExpiredIds.push(item.key);
+          }
+        }
+        if (
+          prevDeadline?.expiresAtMs !== errorAttentionDeadline.expiresAtMs ||
+          hadPending !== shouldSchedule ||
+          (shouldSchedule && ctx.errorAttentionExpiryTimer === null)
+        ) {
+          deadlinesChanged = true;
+        }
+      } else {
+        const removedDeadline = ctx.errorAttentionDeadlines.delete(item.key);
+        const removedPending = ctx.pendingErrorExpiryKeys.delete(item.key);
+        if (removedDeadline || removedPending) {
+          deadlinesChanged = true;
+        }
+      }
       if (thread.pendingInteractionCount === 0) {
         ctx.lastKnownInteractionIds.delete(item.key);
       }
     }
+  }
+  if (deadlinesChanged) {
+    scheduleErrorAttentionExpiryTimer(ctx);
+  }
+  if (consumedExpiredIds.length > 0) {
+    ctx.options?.onErrorAttentionExpired?.(consumedExpiredIds);
   }
 
   const maxSyncedLimit = ctx.runnerMaxSyncedLimit.get(params.syncKey) ?? 0;

@@ -248,4 +248,138 @@ describe('BuddyAvatarStack and BuddySidebar', () => {
     expect(onSelectThread).toHaveBeenCalledWith(cindy, routineThread);
     expect(onSelectBuddy).not.toHaveBeenCalled();
   });
+
+  it('orders secondary active tasks by priority and exposes focusable quick-archive actions', () => {
+    const clara = makeBuddy({
+      id: 'dev-a::clara',
+      botId: 'clara',
+      executorId: 'dev-a',
+      executorName: 'Studio',
+      name: 'Clara',
+      description: 'Ops',
+      avatar: null,
+      avatarColor: null,
+      canonicalSessionId: 's-main',
+      canonicalThreadId: 'dev-a::s-main',
+      sessionIds: ['s-main', 's-idle', 's-unread', 's-running', 's-awaiting', 's-offline'],
+    });
+    const onArchiveToggleThread = vi.fn();
+    const threads = [
+      makeThread({ id: 'dev-a::s-idle', sessionId: 's-idle', executorId: 'dev-a', companionId: 'clara', title: 'Idle task', updatedAt: 900 }),
+      makeThread({ id: 'dev-a::s-offline', sessionId: 's-offline', executorId: 'dev-a', companionId: 'clara', title: 'Offline task', executorOnline: false, updatedAt: 800 }),
+      makeThread({ id: 'dev-a::s-unread', sessionId: 's-unread', executorId: 'dev-a', companionId: 'clara', title: 'Unread done', unreadAttention: true, updatedAt: 400 }),
+      makeThread({ id: 'dev-a::s-running', sessionId: 's-running', executorId: 'dev-a', companionId: 'clara', title: 'Running task', running: true, updatedAt: 300 }),
+      makeThread({ id: 'dev-a::s-awaiting', sessionId: 's-awaiting', executorId: 'dev-a', companionId: 'clara', title: 'Awaiting task', needsYou: true, updatedAt: 200 }),
+      makeThread({ id: 'dev-a::s-main', sessionId: 's-main', executorId: 'dev-a', companionId: 'clara', title: 'Main', updatedAt: 100 }),
+    ];
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[clara]}
+            threads={threads}
+            activeBuddyId="dev-a::clara"
+            activeThreadId="dev-a::s-main"
+            toggleSidebarShortcut="Cmd+B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+            onSelectThread={vi.fn()}
+            onArchiveToggleThread={onArchiveToggleThread}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const subWraps = [...container.querySelectorAll<HTMLElement>('.nara-buddy-subthread-wrap')];
+    expect(subWraps.map((w) => w.querySelector('.nara-buddy-subthread-title')?.textContent)).toEqual([
+      'Awaiting task',
+      'Running task',
+      'Unread done',
+      'Idle task',
+      'Offline task',
+    ]);
+
+    const actions = subWraps.map((w) =>
+      w.querySelector<HTMLButtonElement>('button.nara-thread-row-action'),
+    );
+    expect(actions[0]?.disabled).toBe(false);
+    expect(actions[0]?.tabIndex).toBe(0);
+    expect(actions[0]?.getAttribute('title')).toBe('Archive');
+    expect(actions[1]?.disabled).toBe(true);
+    expect(actions[3]?.disabled).toBe(false);
+    expect(actions[4]).toBeNull();
+
+    act(() => {
+      actions[3]!.click();
+    });
+    expect(onArchiveToggleThread).toHaveBeenCalledTimes(1);
+    expect(onArchiveToggleThread).toHaveBeenCalledWith(threads[0]);
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[clara]}
+            threads={threads}
+            activeBuddyId="dev-a::clara"
+            activeThreadId="dev-a::s-main"
+            toggleSidebarShortcut="Cmd+B"
+            isMobile
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+            onSelectThread={vi.fn()}
+            onArchiveToggleThread={onArchiveToggleThread}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(container.querySelector('button.nara-thread-row-action')).toBeNull();
+  });
+
+  it('omits quick-archive actions for every host main chat of a merged built-in buddy', () => {
+    const mergedCindy = makeBuddy({
+      id: 'buddy:cindy',
+      botId: 'cindy-default',
+      templateId: 'cindy',
+      executorId: 'dev-a',
+      executorName: 'Studio (+1)',
+      name: 'Cindy',
+      canonicalSessionId: 's-a',
+      canonicalThreadId: 'dev-a::s-a',
+      canonicalThreadIds: ['dev-a::s-a', 'dev-b::s-b'],
+      sessionIds: ['s-a', 's-b', 's-task'],
+      memberKeys: [
+        { executorId: 'dev-a', botId: 'cindy-default' },
+        { executorId: 'dev-b', botId: 'cindy-default' },
+      ],
+    });
+    const threads = [
+      makeThread({ id: 'dev-a::s-a', sessionId: 's-a', executorId: 'dev-a', companionId: 'cindy-default', title: 'Main A', updatedAt: 300 }),
+      makeThread({ id: 'dev-b::s-b', sessionId: 's-b', executorId: 'dev-b', companionId: 'cindy-default', title: 'Main B', updatedAt: 200 }),
+      makeThread({ id: 'dev-a::s-task', sessionId: 's-task', executorId: 'dev-a', companionId: 'cindy-default', title: 'Task', updatedAt: 100 }),
+    ];
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <BuddySidebar
+            buddies={[mergedCindy]}
+            threads={threads}
+            activeBuddyId="buddy:cindy"
+            activeThreadId="dev-a::s-a"
+            toggleSidebarShortcut="Cmd+B"
+            onToggleSidebar={vi.fn()}
+            onSelectBuddy={vi.fn()}
+            onSelectThread={vi.fn()}
+            onArchiveToggleThread={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    const subWraps = [...container.querySelectorAll<HTMLElement>('.nara-buddy-subthread-wrap')];
+    expect(subWraps).toHaveLength(2);
+    const actions = subWraps.map((w) => w.querySelector('button.nara-thread-row-action'));
+    expect(actions[0]).toBeNull();
+    expect(actions[1]).not.toBeNull();
+  });
 });

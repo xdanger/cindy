@@ -19,12 +19,11 @@ import {
 import {
   DEFAULT_ORCA_COLLABORATION_SETTINGS,
   parseOrcaCollaborationSettings,
-  parseOrcaTeamWorkers,
   readOrcaCollabPolicy,
   readOrcaTeamLeadSessionId,
   type OrcaCollaborationSettings,
-  type OrcaTeamWorker,
 } from '@cindy/maker-shared/orca-team';
+import { parseNaraOrcaTeamWorkers, type NaraOrcaTeamWorker } from '../orca';
 import {
   SETTINGS_NAVIGATE_CHANNEL,
   type SettingsNavigationTarget,
@@ -612,12 +611,12 @@ export const HOST_ENDPOINTS = {
     parse: (raw) => (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 0),
   }),
 
-  listOrcaWorkers: threadEndpoint<[leadThreadId: string], OrcaTeamWorker[], unknown>({
+  listOrcaWorkers: threadEndpoint<[leadThreadId: string], NaraOrcaTeamWorker[], unknown>({
     channel: 'local-db:orca-workflows:list-workers-by-lead',
     invalidKey: () => [],
     retryOnFailover: true,
     timeout: 'listSchedules',
-    parse: (raw) => parseOrcaTeamWorkers(raw),
+    parse: (raw) => parseNaraOrcaTeamWorkers(raw),
   }),
   getThreadSession: threadEndpoint<[threadId: string], ThreadSessionLookupResult, unknown>({
     channel: 'local-db:sessions:get',

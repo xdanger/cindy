@@ -23,10 +23,20 @@ vi.hoisted(() => {
 });
 
 import { api } from '../api';
+import { ThreadDraftSyncStore } from '../draftSync';
 import { I18nProvider } from '../i18n';
+import { NewThreadDraftStore, newThreadDraftStore } from '../newThreadDraftStore';
 import { ImageLightbox } from './ComposerAttachments';
-import { MarkdownComposer, type MarkdownComposerHandle } from './MarkdownComposer';
+import {
+  MarkdownComposer,
+  type MarkdownComposerChangeMeta,
+  type MarkdownComposerCompositionEnd,
+  type MarkdownComposerHandle,
+} from './MarkdownComposer';
 import { NewThreadModal } from './NewThreadModal';
+import { createNewThreadPickerHandlers } from './newThread/pickerHandlers';
+import type { NewThreadSharedRefs } from './newThread/sharedRefs';
+import { createNewThreadSubmitHandler } from './newThread/submitHandler';
 
 function installProseMirrorJsdomPolyfills(): void {
   if (!Range.prototype.getClientRects) {
@@ -792,6 +802,1064 @@ describe('MarkdownComposer & NewThreadModal React #185 regression', () => {
     } finally {
       vi.useRealTimers();
       (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+    }
+  });
+});
+
+describe('MarkdownComposer IME draft sync guard', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let prevActEnv: boolean | undefined;
+
+  function mockNewThreadDeviceConfig(): void {
+    vi.spyOn(api, 'retainDeviceConfig').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockReturnValue({
+      primaryLoaded: true,
+      coreReady: true,
+      hasStalePrimary: false,
+      remoteCatalogsFresh: true,
+      hasStaleWorkdirs: false,
+      meta: {
+        agents: [{ id: 'claude-code', name: 'Claude Code' }],
+        providers: [
+          {
+            id: 'anthropic',
+            name: 'Claude',
+            connected: true,
+            agents: ['claude-code'],
+            routing: {
+              'claude-code': { wireProtocol: 'anthropic-messages' },
+            },
+            models: {
+              'claude-code': [
+                {
+                  id: 'claude-sonnet-4-5',
+                  name: 'Sonnet 4.5',
+                  group: 'anthropic',
+                  efforts: ['low', 'medium', 'high'],
+                  defaultEffort: 'medium',
+                },
+              ],
+            },
+          },
+        ],
+        workdirs: ['/workspace/cindy', '/workspace/project-a'],
+      },
+    } as ReturnType<typeof api.getDeviceConfigSnapshot>);
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'peekCachedRunnerWorkdirs').mockReturnValue([]);
+  }
+
+  function makeTestRunners() {
+    return [
+      {
+        deviceId: 'dev-1',
+        name: 'MacBook',
+        platform: 'darwin',
+        online: true,
+        remoteControlEnabled: true,
+        lastSeenAt: Date.now(),
+      },
+    ] as Parameters<typeof NewThreadModal>[0]['runners'];
+  }
+
+  function mountControlledComposer(
+    initialValue = '',
+    opts?: { onCompositionEnd?: (result: MarkdownComposerCompositionEnd) => boolean | void },
+  ) {
+    const changes: Array<{ value: string; meta?: MarkdownComposerChangeMeta }> = [];
+    const compositionEnds: MarkdownComposerCompositionEnd[] = [];
+    const submitted: string[] = [];
+    const slashTriggers: string[] = [];
+    let compositionStarts = 0;
+    let latestValue = initialValue;
+    let handle: MarkdownComposerHandle | null = null;
+    let setExternalValue!: (next: string) => void;
+
+    function Harness() {
+      const ref = useRef<MarkdownComposerHandle | null>(null);
+      const [val, setVal] = useState(initialValue);
+      latestValue = val;
+      setExternalValue = setVal;
+      useLayoutEffect(() => {
+        handle = ref.current;
+      });
+      return (
+        <MarkdownComposer
+          ref={ref}
+          value={val}
+          sendMode="enter"
+          onSlashTriggerChange={(trigger) => {
+            slashTriggers.push(trigger.kind === 'slash' ? `/${trigger.query}` : 'none');
+          }}
+          onCompositionStart={() => {
+            compositionStarts += 1;
+          }}
+          onCompositionEnd={(result) => {
+            compositionEnds.push(result);
+            return opts?.onCompositionEnd?.(result);
+          }}
+          onChange={(next, meta) => {
+            changes.push({ value: next, meta });
+            setVal(next);
+          }}
+          onSubmit={() => {
+            submitted.push(val);
+          }}
+        />
+      );
+    }
+
+    return {
+      render: async () => {
+        await act(async () => {
+          root.render(<Harness />);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20);
+        });
+        const editorEl = container.querySelector('.ProseMirror') as (HTMLElement & { editor?: any }) | null;
+        if (!editorEl?.editor) {
+          throw new Error('Expected mounted ProseMirror editor');
+        }
+        return { editorEl, editor: editorEl.editor };
+      },
+      changes,
+      compositionEnds,
+      submitted,
+      slashTriggers,
+      getCompositionStarts: () => compositionStarts,
+      getLatestValue: () => latestValue,
+      getHandle: () => handle!,
+      setExternalValue: async (next: string) => {
+        await act(async () => {
+          setExternalValue(next);
+        });
+      },
+    };
+  }
+
+  function replaceEditorText(editor: any, text: string): void {
+    const content = text ? editor.schema.text(text) : undefined;
+    const paragraph = editor.schema.nodes.paragraph.create(null, content);
+    editor.view.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, paragraph));
+  }
+
+  function stubViewComposing(editor: any, initial: boolean) {
+    let value = initial;
+    const view = editor.view;
+    const ownDescriptor = Object.getOwnPropertyDescriptor(view, 'composing');
+    Object.defineProperty(view, 'composing', {
+      configurable: true,
+      get: () => value,
+    });
+    return {
+      set: (next: boolean) => {
+        value = next;
+      },
+      restore: () => {
+        if (ownDescriptor) {
+          Object.defineProperty(view, 'composing', ownDescriptor);
+        } else {
+          delete view.composing;
+        }
+      },
+    };
+  }
+
+  beforeEach(() => {
+    prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.clear();
+    installProseMirrorJsdomPolyfills();
+    vi.useFakeTimers();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    localStorage.clear();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+  });
+
+  it('flags composition and post-compositionend WebKit updates as composing while keeping local value live and committing once', async () => {
+    const harness = mountControlledComposer('');
+    const { editorEl, editor } = await harness.render();
+    harness.slashTriggers.length = 0;
+
+    await act(async () => {
+      editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+      replaceEditorText(editor, '/ni');
+      replaceEditorText(editor, "ni'hao");
+    });
+
+    expect(harness.getCompositionStarts()).toBe(1);
+    expect(harness.getLatestValue()).toBe("ni'hao");
+    expect(harness.slashTriggers).toEqual([]);
+    expect(harness.changes).toEqual([
+      { value: '/ni', meta: { composing: true, dirty: true } },
+      { value: "ni'hao", meta: { composing: true, dirty: true } },
+    ]);
+    expect(harness.compositionEnds).toEqual([]);
+
+    await act(async () => {
+      editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '你好' }));
+    });
+    await Promise.resolve();
+    expect(harness.compositionEnds).toEqual([]);
+
+    await act(async () => {
+      replaceEditorText(editor, '你好');
+    });
+    expect(harness.changes.at(-1)).toEqual({ value: '你好', meta: { composing: true, dirty: true } });
+    expect(harness.compositionEnds).toEqual([]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(harness.compositionEnds).toEqual([{ committed: true, value: '你好' }]);
+  });
+
+  it('marks updates as composing when editor.view.composing is true without compositionstart', async () => {
+    const harness = mountControlledComposer('base ');
+    const { editorEl, editor } = await harness.render();
+    const composing = stubViewComposing(editor, true);
+    try {
+      await act(async () => {
+        replaceEditorText(editor, 'base pinyin');
+      });
+      expect(harness.getCompositionStarts()).toBe(1);
+      expect(harness.changes).toEqual([
+        { value: 'base pinyin', meta: { composing: true, dirty: true } },
+      ]);
+
+      await act(async () => {
+        replaceEditorText(editor, 'base 拼音');
+        composing.set(false);
+        editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '拼音' }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(harness.compositionEnds).toEqual([{ committed: true, value: 'base 拼音' }]);
+    } finally {
+      composing.restore();
+    }
+  });
+
+  it('reports cancellation on a CRLF draft as uncommitted and replays deferred external value once ProseMirror exits composing', async () => {
+    const harness = mountControlledComposer('line1\r\nline2');
+    const { editorEl, editor } = await harness.render();
+    const initialDoc = editor.state.doc;
+    const composing = stubViewComposing(editor, true);
+    try {
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        replaceEditorText(editor, "line1\nline2 ni'hao");
+      });
+      await harness.setExternalValue('remote update');
+      expect(editor.state.doc.textContent).toBe("line1\nline2 ni'hao");
+
+      await act(async () => {
+        editor.view.dispatch(
+          editor.state.tr.replaceWith(0, editor.state.doc.content.size, initialDoc.content),
+        );
+        editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '' }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(harness.changes.at(-1)?.meta).toEqual({ composing: true, dirty: false });
+      expect(harness.compositionEnds).toEqual([{ committed: false, value: 'line1\nline2' }]);
+      expect(editor.state.doc.textContent).toBe('line1line2');
+    } finally {
+      composing.restore();
+    }
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(editor.state.doc.textContent).toBe('remote update');
+  });
+
+  it('emits an immediate non-IME edit as non-composing even while synthetic view.composing remains true after compositionend', async () => {
+    const harness = mountControlledComposer('');
+    const { editorEl, editor } = await harness.render();
+    const composing = stubViewComposing(editor, true);
+    try {
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        replaceEditorText(editor, '你好');
+        editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '你好' }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(harness.compositionEnds).toEqual([{ committed: true, value: '你好' }]);
+
+      await act(async () => {
+        replaceEditorText(editor, '你好!');
+      });
+      expect(harness.changes.at(-1)).toEqual({ value: '你好!', meta: { composing: false, dirty: true } });
+    } finally {
+      composing.restore();
+    }
+  });
+
+  it('closes the settled composition before opening a chained compositionstart', async () => {
+    const harness = mountControlledComposer('');
+    const { editorEl, editor } = await harness.render();
+
+    await act(async () => {
+      editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+      replaceEditorText(editor, '你好');
+      editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '你好' }));
+      editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+    });
+
+    expect(harness.getCompositionStarts()).toBe(2);
+    expect(harness.compositionEnds).toEqual([{ committed: true, value: '你好' }]);
+
+    await act(async () => {
+      replaceEditorText(editor, '你好shijie');
+      replaceEditorText(editor, '你好世界');
+      editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '世界' }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(harness.compositionEnds).toEqual([
+      { committed: true, value: '你好' },
+      { committed: true, value: '你好世界' },
+    ]);
+  });
+
+  it('recovers when the browser omits compositionend once ProseMirror clears view.composing', async () => {
+    const harness = mountControlledComposer('');
+    const { editorEl, editor } = await harness.render();
+    editor.commands.focus('end');
+    const composing = stubViewComposing(editor, true);
+    try {
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        replaceEditorText(editor, '你好');
+      });
+      composing.set(false);
+
+      await act(async () => {
+        editorEl.dispatchEvent(new InputEvent('input', { inputType: 'insertText', isComposing: false }));
+      });
+      expect(harness.compositionEnds).toEqual([{ committed: true, value: '你好' }]);
+
+      await act(async () => {
+        replaceEditorText(editor, '你好!');
+      });
+      expect(harness.changes.at(-1)).toEqual({ value: '你好!', meta: { composing: false, dirty: true } });
+
+      composing.set(true);
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        replaceEditorText(editor, '你好!世界');
+      });
+      composing.set(false);
+      await act(async () => {
+        editorEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      });
+      expect(harness.compositionEnds.at(-1)).toEqual({ committed: true, value: '你好!世界' });
+      expect(harness.submitted).toEqual(['你好!世界']);
+    } finally {
+      composing.restore();
+    }
+  });
+
+  it('applies an explicit local replacement when onCompositionEnd returns false even after polling expires', async () => {
+    const harness = mountControlledComposer('hello', {
+      onCompositionEnd: () => false,
+    });
+    const { editorEl, editor } = await harness.render();
+    const composing = stubViewComposing(editor, true);
+    try {
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        replaceEditorText(editor, 'hello 你好');
+      });
+      await harness.setExternalValue('restored stash');
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '你好' }));
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(editor.state.doc.textContent).toBe('hello 你好');
+
+      composing.set(false);
+      await act(async () => {
+        editorEl.dispatchEvent(new FocusEvent('focus'));
+      });
+      expect(editor.state.doc.textContent).toBe('restored stash');
+    } finally {
+      composing.restore();
+    }
+  });
+
+  it('commits a settling edit on unmount and cancels an uncommitted active composition on unmount', async () => {
+    const settledHarness = mountControlledComposer('');
+    const first = await settledHarness.render();
+    await act(async () => {
+      first.editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+      replaceEditorText(first.editor, '已选字');
+      first.editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '已选字' }));
+    });
+    await act(async () => {
+      root.unmount();
+    });
+    expect(settledHarness.compositionEnds).toEqual([{ committed: true, value: '已选字' }]);
+
+    root = createRoot(container);
+    const activeHarness = mountControlledComposer('');
+    const second = await activeHarness.render();
+    await act(async () => {
+      second.editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+      replaceEditorText(second.editor, 'weixuanzi');
+    });
+    await act(async () => {
+      root.unmount();
+    });
+    expect(activeHarness.compositionEnds).toEqual([{ committed: false, value: 'weixuanzi' }]);
+  });
+
+  it('holds ThreadDraftSyncStore outbound sync during composition, merges remote fields on commit, handles cancel/stash/pagehide', () => {
+    const store = new ThreadDraftSyncStore({ channelName: 'test_ime_thread_channel' });
+    const outbound: string[] = [];
+    const listenerTexts: string[] = [];
+    const scope = 'us:user-1';
+    const threadId = 'thread-1';
+    const unsubOut = store.onOutboundUpdate((event) => outbound.push(event.draft.text));
+    const unsubDraft = store.subscribe(scope, threadId, (draft) => listenerTexts.push(draft.text));
+    try {
+      store.setImeComposing(scope, threadId, true);
+      store.stageImeDraftText(scope, threadId, "ge'ren'hua");
+      expect(outbound).toEqual([]);
+      expect(localStorage.length).toBe(0);
+
+      store.applyRemoteDraft(scope, threadId, {
+        text: 'remote text',
+        attachments: [],
+        stashedDrafts: [],
+        rev: 5,
+        updatedAt: 1000,
+      });
+      expect(listenerTexts).toEqual([]);
+
+      expect(store.commitImeDraftText(scope, threadId, '个人化')).toBe(true);
+      expect(outbound).toEqual(['个人化']);
+      expect(listenerTexts).toEqual(['个人化']);
+      expect(store.getDraft(scope, threadId).text).toBe('个人化');
+
+      outbound.length = 0;
+      listenerTexts.length = 0;
+      store.setImeComposing(scope, threadId, true);
+      store.stageImeDraftText(scope, threadId, '个人化pinyin');
+      store.clearStagedImeDraft(scope, threadId);
+      store.applyRemoteDraft(scope, threadId, {
+        text: 'remote wins on cancel',
+        attachments: [],
+        stashedDrafts: [],
+        rev: 10,
+        updatedAt: 2000,
+      });
+      expect(listenerTexts).toEqual([]);
+      store.cancelImeDraft(scope, threadId);
+      expect(outbound).toEqual([]);
+      expect(listenerTexts).toEqual(['remote wins on cancel']);
+
+      outbound.length = 0;
+      store.setImeComposing(scope, threadId, true);
+      store.stageImeDraftText(scope, threadId, 'about to commit');
+      store.updateDraft(scope, threadId, { text: 'restored stash' }, { immediatePersist: true });
+      expect(store.stageImeDraftText(scope, threadId, 'stray post-stash preedit')).toBe(false);
+      expect(store.commitImeDraftText(scope, threadId, 'about to commit')).toBe(false);
+      expect(store.getDraft(scope, threadId).text).toBe('restored stash');
+      expect(outbound).toEqual(['restored stash']);
+
+      outbound.length = 0;
+      store.setImeComposing(scope, threadId, true);
+      store.stageImeDraftText(scope, threadId, "closing ge'ren");
+      window.dispatchEvent(new Event('beforeunload'));
+      window.dispatchEvent(new Event('pagehide'));
+      expect(outbound).toEqual(["closing ge'ren"]);
+      expect(store.getDraft(scope, threadId).text).toBe("closing ge'ren");
+
+      store.cancelImeDraft(scope, threadId);
+      expect(store.getDraft(scope, threadId).text).toBe('restored stash');
+      expect(outbound).toEqual(["closing ge'ren", 'restored stash']);
+    } finally {
+      unsubOut();
+      unsubDraft();
+      store.dispose();
+    }
+  });
+
+  it('holds NewThreadDraftStore outbound sync during composition and flushes staged text on pagehide', async () => {
+    const fetchSpy = vi.fn(async () => new Response(null, { status: 200 }));
+    const store = new NewThreadDraftStore({
+      channelName: 'test_ime_new_thread_channel',
+      disableIndexedDb: true,
+      fetchFn: fetchSpy as unknown as typeof fetch,
+      authProvider: async () => ({
+        accountScope: 'global:user-1',
+        token: 'tok',
+        region: 'global',
+      }),
+    });
+    const scope = 'global:user-1';
+    try {
+      store.setImeComposing(scope, true);
+      store.stageImeDraft(scope, { prompt: 'pinyin draft' });
+      expect(localStorage.length).toBe(0);
+
+      store.clearDraft(scope, { syncCloud: false });
+      expect(store.commitImeDraft(scope, { prompt: 'pinyin draft' })).toBe(false);
+      expect(store.getDraft(scope).prompt).toBe('');
+
+      store.setImeComposing(scope, true);
+      store.stageImeDraft(scope, { prompt: '已确认草稿' });
+      expect(store.commitImeDraft(scope, { prompt: '已确认草稿' })).toBe(true);
+      expect(store.getDraft(scope).prompt).toBe('已确认草稿');
+
+      fetchSpy.mockClear();
+      store.setImeComposing(scope, true);
+      store.stageImeDraft(scope, { prompt: '页面关闭草稿' });
+      window.dispatchEvent(new Event('pagehide'));
+      expect(store.getDraft(scope).prompt).toBe('页面关闭草稿');
+      expect(localStorage.getItem('nara_new_thread_draft_v1::global%3Auser-1')).toContain(
+        '页面关闭草稿',
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining('/proxy/drafts/new-thread'),
+        expect.objectContaining({ keepalive: true }),
+      );
+
+      store.cancelImeDraft(scope);
+      expect(store.getDraft(scope).prompt).toBe('已确认草稿');
+
+      store.setImeComposing(scope, true);
+      store.stageImeDraft(scope, {
+        prompt: '新词',
+        executorId: 'dev-old',
+        workingDir: '/old',
+      });
+      store.applyCloudDraft(scope, {
+        schemaVersion: 1,
+        prompt: 'remote prompt',
+        executorId: 'dev-new',
+        workingDir: '/new',
+        modelSelection: null,
+        attachments: [],
+        serverRev: 99,
+        updatedAt: Date.now() + 5000,
+        cleared: false,
+      });
+      expect(store.hasDeferredImeRemote(scope)).toBe(true);
+      expect(
+        store.commitImeDraft(scope, {
+          prompt: '新词',
+          executorId: 'dev-old',
+          workingDir: '/old',
+        }),
+      ).toBe(true);
+      expect(store.getDraft(scope).prompt).toBe('新词');
+      expect(store.getDraft(scope).executorId).toBe('dev-new');
+      expect(store.getDraft(scope).workingDir).toBe('/new');
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('preserves distinct project and global drafts when closing a project-launched NewThreadModal during settlement', async () => {
+    mockNewThreadDeviceConfig();
+    const scope = 'acct-project-ime';
+    const runners = makeTestRunners();
+    newThreadDraftStore.updateDraft(
+      scope,
+      { prompt: 'global draft text', executorId: 'dev-1', workingDir: '/workspace/cindy' },
+      { immediatePersist: true, skipCloudPush: true },
+    );
+
+    const renderModal = async (open: boolean, preferredWorkingDir: string | null) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <NewThreadModal
+              open={open}
+              accountScope={scope}
+              runners={runners}
+              preferredExecutorId={preferredWorkingDir ? 'dev-1' : null}
+              preferredWorkingDir={preferredWorkingDir}
+              sendShortcut="Enter"
+              onClose={() => undefined}
+            />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+    };
+
+    try {
+      await renderModal(true, '/workspace/project-a');
+      const projectEditorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+      await act(async () => {
+        projectEditorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        replaceEditorText(projectEditorEl.editor, 'project 你好');
+        projectEditorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '你好' }));
+      });
+
+      await renderModal(false, null);
+      expect(newThreadDraftStore.getDraft(scope).prompt).toBe('global draft text');
+
+      await renderModal(true, null);
+      const globalEditorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+      expect(globalEditorEl.editor.state.doc.textContent).toBe('global draft text');
+
+      await renderModal(false, null);
+      await renderModal(true, '/workspace/project-a');
+      const reopenedProjectEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+      expect(reopenedProjectEl.editor.state.doc.textContent).toBe('project 你好');
+    } finally {
+      newThreadDraftStore.clearScope(scope);
+    }
+  });
+
+  it('enables Send on the first IME word and sends the committed word when clicking Send in NewThreadModal during settlement', async () => {
+    mockNewThreadDeviceConfig();
+    const scope = 'acct-ime-send';
+    const createThreadSpy = vi.spyOn(api, 'createThread').mockResolvedValue({
+      threadId: 'thread-ime',
+      executorId: 'dev-1',
+      sessionId: 'session-ime',
+    });
+
+    try {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <NewThreadModal
+              open={true}
+              accountScope={scope}
+              runners={makeTestRunners()}
+              sendShortcut="⌘Enter"
+              onClose={() => undefined}
+            />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+
+      const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+      const submitBtn = container.querySelector('.nara-send-circle') as HTMLButtonElement;
+      expect(submitBtn.getAttribute('aria-keyshortcuts')).not.toBe('Enter');
+
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        replaceEditorText(editorEl.editor, 'nihao');
+      });
+      expect(submitBtn.getAttribute('aria-keyshortcuts')).toBe('Enter');
+      expect(newThreadDraftStore.getDraft(scope).prompt).toBe('');
+
+      await act(async () => {
+        replaceEditorText(editorEl.editor, '你好');
+        editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '你好' }));
+      });
+      await act(async () => {
+        submitBtn.click();
+        await vi.advanceTimersByTimeAsync(20);
+      });
+
+      expect(createThreadSpy).toHaveBeenCalledTimes(1);
+      expect(createThreadSpy).toHaveBeenCalledWith(expect.objectContaining({ prompt: '你好' }));
+      expect(newThreadDraftStore.getDraft(scope).prompt).toBe('');
+    } finally {
+      await act(async () => {
+        newThreadDraftStore.clearScope(scope);
+      });
+    }
+  });
+
+  it('settles view-detected compositions without compositionend and clears open slash trigger on unmount', async () => {
+    const harness = mountControlledComposer('');
+    const { editor } = await harness.render();
+    const composing = stubViewComposing(editor, true);
+    try {
+      await act(async () => {
+        replaceEditorText(editor, 'pinyin');
+      });
+      expect(harness.getCompositionStarts()).toBe(1);
+
+      composing.set(false);
+      await act(async () => {
+        replaceEditorText(editor, 'pinyin!');
+      });
+      expect(harness.compositionEnds).toEqual([{ committed: true, value: 'pinyin!' }]);
+
+      composing.set(true);
+      await act(async () => {
+        replaceEditorText(editor, 'pinyin!next');
+      });
+      expect(harness.getCompositionStarts()).toBe(2);
+
+      composing.set(false);
+      await act(async () => {
+        replaceEditorText(editor, '/help');
+      });
+      expect(harness.slashTriggers.at(-1)).toBe('/help');
+
+      await act(async () => {
+        root.unmount();
+      });
+      expect(harness.slashTriggers.at(-1)).toBe('none');
+    } finally {
+      composing.restore();
+    }
+  });
+
+  it('rejects trailing composing updates after global draft restore, resets prompt on cancel, and invalidates pending send for project IME commits', () => {
+    const scope = 'acct-picker-ime';
+    const refs = {
+      open: true,
+      accountScope: scope,
+      suppressDraftSync: false,
+      isProjectLaunch: false,
+      preserveGlobalDraftDuringRestore: false,
+      activeExecutorId: 'dev-1',
+      workingDir: '/workspace/cindy',
+      modelSelection: null,
+      permissionMode: null,
+      prompt: 'saved baseline',
+    } as unknown as NewThreadSharedRefs;
+    let promptState = 'saved baseline';
+    const invalidatePendingSend = vi.fn();
+    const makeHandlers = () =>
+      createNewThreadPickerHandlers({
+        accountScope: scope,
+        executorId: 'dev-1',
+        submitting: false,
+        catalog: { agents: [], providers: [], allItems: [] } as any,
+        threads: [],
+        currentShownModel: null,
+        attachments: { items: [], readyAttachments: [], retryItem: vi.fn() } as any,
+        invalidatePendingSend,
+        clearPendingSend: vi.fn(),
+        refs,
+        setters: {
+          setPrompt: (next) => {
+            promptState = typeof next === 'function' ? next(promptState) : next;
+          },
+          setExecutorId: vi.fn(),
+          setWorkingDir: vi.fn(),
+          setModelSelection: vi.fn(),
+          setPermissionMode: vi.fn(),
+          setHasExplicitDraftPermission: vi.fn(),
+        } as any,
+      });
+
+    try {
+      newThreadDraftStore.updateDraft(
+        scope,
+        { prompt: 'saved baseline', executorId: 'dev-1', workingDir: '/workspace/cindy' },
+        { immediatePersist: true, skipCloudPush: true },
+      );
+      const handlers = makeHandlers();
+      handlers.handlePromptCompositionStart();
+      handlers.handlePromptChange('preedit', { composing: true, dirty: true });
+      expect(promptState).toBe('preedit');
+
+      newThreadDraftStore.updateDraft(
+        scope,
+        { prompt: 'explicitly restored' },
+        { immediatePersist: true, skipCloudPush: true },
+      );
+      promptState = 'explicitly restored';
+      refs.prompt = 'explicitly restored';
+      handlers.handlePromptChange('stale trailing preedit', { composing: true, dirty: true });
+      expect(promptState).toBe('explicitly restored');
+      expect(handlers.handlePromptCompositionEnd({ committed: true, value: 'stale trailing preedit' })).toBe(
+        false,
+      );
+
+      handlers.handlePromptCompositionStart();
+      handlers.handlePromptChange('abandoned preedit', { composing: true, dirty: true });
+      refs.open = false;
+      handlers.handlePromptCompositionEnd({ committed: false, value: 'abandoned preedit' });
+      expect(promptState).toBe('explicitly restored');
+      expect(refs.prompt).toBe('explicitly restored');
+
+      refs.open = true;
+      refs.isProjectLaunch = true;
+      const projectHandlers = makeHandlers();
+      projectHandlers.handlePromptCompositionEnd({ committed: true, value: 'project edit' });
+      expect(invalidatePendingSend).toHaveBeenCalledTimes(1);
+    } finally {
+      newThreadDraftStore.clearScope(scope);
+    }
+  });
+
+  it('merges remote attachments during mid-IME local attachment updates and restores deferred remote text when canceling after pagehide', () => {
+    const scope = 'global:user-merge';
+    const threadId = 'thread-merge';
+    const threadStore = new ThreadDraftSyncStore({ channelName: 'test_ime_merge_thread' });
+    const receivedThreadTexts: string[] = [];
+    const unsub = threadStore.subscribe(scope, threadId, (draft) => receivedThreadTexts.push(draft.text));
+    const newStore = new NewThreadDraftStore({
+      channelName: 'test_ime_merge_new',
+      disableIndexedDb: true,
+    });
+    const makeThreadAtt = (path: string) => ({
+      path,
+      name: path,
+      ext: '.txt',
+      size: 1,
+      sha256: path,
+      category: 'file' as const,
+      mimeType: 'text/plain',
+      originalName: path,
+    });
+    const makeNewAtt = (blobId: string) => ({
+      blobId,
+      name: blobId,
+      size: 1,
+      mimeType: 'text/plain',
+      category: 'file' as const,
+      cloudStored: false,
+    });
+    try {
+      threadStore.setImeComposing(scope, threadId, true);
+      threadStore.stageImeDraftText(scope, threadId, 'flushed preedit');
+      threadStore.applyRemoteDraft(scope, threadId, {
+        text: 'remote authoritative',
+        attachments: [makeThreadAtt('/remote-b')],
+        stashedDrafts: [],
+        rev: 4,
+        updatedAt: 1000,
+      });
+      threadStore.updateDraft(scope, threadId, { attachments: [makeThreadAtt('/local-a')] });
+      expect(threadStore.getDraft(scope, threadId).attachments.map((att) => att.path)).toEqual([
+        '/remote-b',
+        '/local-a',
+      ]);
+      threadStore.updateDraft(scope, threadId, { attachments: [] });
+      expect(threadStore.getDraft(scope, threadId).attachments.map((att) => att.path)).toEqual([
+        '/remote-b',
+      ]);
+      threadStore.updateDraft(scope, threadId, { attachments: [makeThreadAtt('/local-a')] });
+      expect(threadStore.getDraft(scope, threadId).attachments.map((att) => att.path)).toEqual([
+        '/remote-b',
+        '/local-a',
+      ]);
+
+      window.dispatchEvent(new Event('pagehide'));
+      expect(threadStore.getDraft(scope, threadId).text).toBe('flushed preedit');
+      threadStore.cancelImeDraft(scope, threadId);
+      expect(threadStore.getDraft(scope, threadId).text).toBe('remote authoritative');
+      expect(receivedThreadTexts.at(-1)).toBe('remote authoritative');
+
+      newStore.setImeComposing(scope, true);
+      newStore.stageImeDraft(scope, { prompt: 'new flushed preedit' });
+      newStore.applyCloudDraft(scope, {
+        schemaVersion: 1,
+        prompt: 'cloud authoritative',
+        executorId: 'dev-remote',
+        workingDir: '/remote',
+        modelSelection: null,
+        attachments: [makeNewAtt('blob-remote')],
+        serverRev: 12,
+        updatedAt: Date.now() + 5000,
+        cleared: false,
+      });
+      newStore.updateDraft(
+        scope,
+        { attachments: [makeNewAtt('blob-local')] },
+        { immediatePersist: true, skipCloudPush: true },
+      );
+      expect(newStore.getDraft(scope).attachments.map((att) => att.blobId)).toEqual([
+        'blob-remote',
+        'blob-local',
+      ]);
+      newStore.updateDraft(
+        scope,
+        { attachments: [] },
+        { immediatePersist: true, skipCloudPush: true },
+      );
+      expect(newStore.getDraft(scope).attachments.map((att) => att.blobId)).toEqual([
+        'blob-remote',
+      ]);
+      newStore.updateDraft(
+        scope,
+        { attachments: [makeNewAtt('blob-local')] },
+        { immediatePersist: true, skipCloudPush: true },
+      );
+      expect(newStore.getDraft(scope).attachments.map((att) => att.blobId)).toEqual([
+        'blob-remote',
+        'blob-local',
+      ]);
+
+      window.dispatchEvent(new Event('pagehide'));
+      expect(newStore.getDraft(scope).prompt).toBe('new flushed preedit');
+      newStore.cancelImeDraft(scope);
+      expect(newStore.getDraft(scope).prompt).toBe('cloud authoritative');
+    } finally {
+      unsub();
+      threadStore.dispose();
+      newStore.dispose();
+    }
+  });
+
+  it('pauses NewThreadModal submission for review when clicking Send reconciles a deferred remote target change', async () => {
+    mockNewThreadDeviceConfig();
+    const scope = 'global:acct-ime-reconcile';
+    const createThreadSpy = vi.spyOn(api, 'createThread').mockResolvedValue({
+      threadId: 'thread-should-not-create',
+      executorId: 'dev-1',
+      sessionId: 'session-1',
+    });
+    try {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <NewThreadModal
+              open={true}
+              accountScope={scope}
+              runners={makeTestRunners()}
+              sendShortcut="⌘Enter"
+              onClose={() => undefined}
+            />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+
+      const editorEl = container.querySelector('.ProseMirror') as HTMLElement & { editor: any };
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
+        replaceEditorText(editorEl.editor, '你好');
+      });
+      newThreadDraftStore.applyCloudDraft(scope, {
+        schemaVersion: 1,
+        prompt: 'remote text',
+        executorId: 'dev-1',
+        workingDir: '/workspace/project-a',
+        modelSelection: null,
+        attachments: [],
+        serverRev: 20,
+        updatedAt: Date.now() + 5000,
+        cleared: false,
+      });
+      await act(async () => {
+        editorEl.dispatchEvent(new CompositionEvent('compositionend', { data: '你好' }));
+      });
+
+      const submitBtn = container.querySelector('.nara-send-circle') as HTMLButtonElement;
+      await act(async () => {
+        submitBtn.click();
+        await vi.advanceTimersByTimeAsync(20);
+      });
+
+      expect(createThreadSpy).not.toHaveBeenCalled();
+      expect(newThreadDraftStore.getDraft(scope).prompt).toBe('你好');
+      expect(newThreadDraftStore.getDraft(scope).workingDir).toBe('/workspace/project-a');
+    } finally {
+      await act(async () => {
+        newThreadDraftStore.clearScope(scope);
+      });
+    }
+  });
+
+  it('aborts new-thread submission during IME settlement when invalidating pendingSend queues protected attachment reuploads', async () => {
+    const scope = 'global:acct-ime-reupload';
+    const createThreadSpy = vi.spyOn(api, 'createThread');
+    const setSubmitting = vi.fn();
+    let hasNonReady = false;
+    const refs = {
+      open: true,
+      accountScope: scope,
+      isProjectLaunch: false,
+      preserveGlobalDraftDuringRestore: false,
+      activeExecutorId: 'dev-1',
+      workingDir: '/workspace/cindy',
+      modelSelection: null,
+      permissionMode: null,
+      prompt: 'edited 你好',
+      composerRef: { current: null },
+    } as unknown as NewThreadSharedRefs;
+
+    try {
+      newThreadDraftStore.setImeComposing(scope, true);
+      newThreadDraftStore.stageImeDraft(scope, {
+        prompt: 'edited 你好',
+        executorId: 'dev-1',
+        workingDir: '/workspace/cindy',
+      });
+      const submit = createNewThreadSubmitHandler({
+        accountScope: scope,
+        executorId: 'dev-1',
+        submitting: false,
+        loadingRoster: false,
+        rosterLoadError: null,
+        resolvedModel: {
+          item: { id: 'claude-sonnet-4-5', name: 'Sonnet 4.5', group: 'anthropic' },
+          harness: { id: 'claude-code', name: 'Claude Code' },
+          effort: 'medium',
+          speed: 'default',
+        } as any,
+        modelNameGenerations: new Map(),
+        prompt: 'edited 你好',
+        workingDir: '/workspace/cindy',
+        showPermissionMenu: false,
+        effectivePermissionMode: 'default',
+        selectedRunner: null,
+        resolveDirName: () => 'cindy',
+        attachments: {
+          items: [{ localId: 'blob-1', status: 'ready' }],
+          hasUploading: false,
+          hasFailed: false,
+          hasNonReadyItems: () => hasNonReady,
+          readyAttachments: [{ path: '/stale/path' }],
+          revalidateExpiredAttachments: () => false,
+        } as any,
+        pendingSend: {
+          clientIdRef: { current: 'old-client-id' },
+          acquire: vi.fn(() => 'new-client-id'),
+          invalidate: vi.fn(() => {
+            hasNonReady = true;
+          }),
+          clear: vi.fn(),
+          clearIfMatches: vi.fn(),
+        },
+        slash: { resolveSendPayload: vi.fn() } as any,
+        isRetainedAttachmentExpired: () => false,
+        t: (key) => key,
+        refs,
+        onClose: vi.fn(),
+        setters: {
+          setSubmitting,
+          setError: vi.fn(),
+          setParkedProjectDraftCount: vi.fn(),
+          setHasExplicitDraftPermission: vi.fn(),
+          setPrompt: vi.fn(),
+        },
+      });
+
+      await submit();
+
+      expect(setSubmitting).not.toHaveBeenCalled();
+      expect(createThreadSpy).not.toHaveBeenCalled();
+      expect(newThreadDraftStore.getDraft(scope).prompt).toBe('edited 你好');
+    } finally {
+      newThreadDraftStore.clearScope(scope);
     }
   });
 });

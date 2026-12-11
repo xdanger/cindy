@@ -1,5 +1,7 @@
+import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { foldProjectOrderKey, hostLocalProjectKeysOnly } from '@cindy/maker-shared/project-order-sync';
 import { collapseWorktreeDir } from './net/projectNaming';
+import { isArchivedOrcaWorkerThread, isOrcaWorkerThread } from './orca';
 import {
   beginAccountStoreSignOut,
   createScopedStore,
@@ -12,7 +14,7 @@ import {
   type StorageReader,
   type StorageWriter,
 } from './scopedStorage';
-import type { NaraProjectOrderSnapshot, UnifiedThread } from './types';
+import type { NaraProjectOrderSnapshot, ThreadWaitingOn, UnifiedThread } from './types';
 
 export type SidebarStatusFilter = 'all' | 'needs_you' | 'running';
 export type TimeRangeFilter = 'all' | '6h' | '12h' | '24h' | '72h';
@@ -373,16 +375,56 @@ export function getActiveFilterBadge(filters: ThreadFiltersState): {
   };
 }
 
-export function matchesWaitingOn(thread: UnifiedThread, waitingOn: WaitingOnFilter): boolean {
+function isAutomationSource(thread: Pick<UnifiedThread, 'source' | 'title'>): boolean {
+  const source = thread.source?.toLowerCase().trim() ?? '';
+  return (
+    source === 'scheduler' ||
+    source === 'schedule' ||
+    source === 'routine' ||
+    thread.title.startsWith('[Schedule] ')
+  );
+}
+
+export function resolveEffectiveWaitingOn(
+  thread: UnifiedThread,
+  now = Date.now(),
+): ThreadWaitingOn {
+  if (thread.needsYou) return 'user';
+  if (thread.hasActiveBoundSchedule) return 'schedule';
+  const snoozedUntilMs = taskSnoozeUntil({
+    snoozedUntil: thread.snoozedUntil,
+    snoozedAt: thread.snoozedAt,
+    userSendAt: thread.userSendAt,
+  });
+  if (snoozedUntilMs > now) return 'schedule';
+  if (
+    thread.waitingOn === 'schedule' &&
+    thread.snoozedUntil &&
+    !thread.isAutomationThread &&
+    !isAutomationSource(thread)
+  ) {
+    return 'none';
+  }
+  return thread.waitingOn ?? 'none';
+}
+
+export function matchesWaitingOn(
+  thread: UnifiedThread,
+  waitingOn: WaitingOnFilter,
+  now = Date.now(),
+): boolean {
   if (waitingOn === 'all') return true;
-  const effective = thread.needsYou ? 'user' : (thread.waitingOn ?? 'none');
+  const effective = resolveEffectiveWaitingOn(thread, now);
   if (waitingOn === 'anything') return effective !== 'none';
   if (waitingOn === 'user') return effective === 'user';
   if (waitingOn === 'schedule') return effective === 'schedule';
   return true;
 }
 
-export function countWaitingOnFacets(threads: UnifiedThread[]): {
+export function countWaitingOnFacets(
+  threads: UnifiedThread[],
+  now = Date.now(),
+): {
   anything: number;
   user: number;
   schedule: number;
@@ -391,7 +433,7 @@ export function countWaitingOnFacets(threads: UnifiedThread[]): {
   let user = 0;
   let schedule = 0;
   for (const t of threads) {
-    const effective = t.needsYou ? 'user' : (t.waitingOn ?? 'none');
+    const effective = resolveEffectiveWaitingOn(t, now);
     if (effective !== 'none') anything += 1;
     if (effective === 'user') user += 1;
     if (effective === 'schedule') schedule += 1;
@@ -404,9 +446,18 @@ export function countWaitingOnFacets(threads: UnifiedThread[]): {
  * Sorted by thread count descending, then alphabetically (matching Amp).
  * Merges threads across ALL runners sharing the same project name.
  */
-export function listProjectFacets(threads: UnifiedThread[]): ProjectFacet[] {
+export function listProjectFacets(
+  threads: UnifiedThread[],
+  opts?: { includeArchivedWorkers?: boolean },
+): ProjectFacet[] {
   const byKey = new Map<string, ProjectFacet>();
   for (const thread of threads) {
+    if (
+      isOrcaWorkerThread(thread) &&
+      !(opts?.includeArchivedWorkers && isArchivedOrcaWorkerThread(thread))
+    ) {
+      continue;
+    }
     const proj = deriveThreadProject(thread);
     const existing = byKey.get(proj.key);
     if (existing) {
@@ -464,6 +515,7 @@ export function filterThreads(
 
   return threads
     .filter((t) => {
+      if (isOrcaWorkerThread(t) && (!q || !isArchivedOrcaWorkerThread(t))) return false;
       if (opts.statusFilter === 'needs_you' && !t.needsYou) return false;
       if (opts.statusFilter === 'running' && !t.running) return false;
 
@@ -477,7 +529,7 @@ export function filterThreads(
         if (proj.key !== opts.filters.project) return false;
       }
 
-      if (!matchesWaitingOn(t, opts.filters.waitingOn)) return false;
+      if (!matchesWaitingOn(t, opts.filters.waitingOn, now)) return false;
 
       if (q) {
         const proj = deriveThreadProject(t);
@@ -526,10 +578,17 @@ function projectOrderRank(thread: UnifiedThread, orders: CustomProjectOrders): n
 export function groupThreadsByProject(
   threads: UnifiedThread[],
   orders: CustomProjectOrders = new Map(),
+  opts?: { includeArchivedWorkers?: boolean },
 ): ThreadProjectGroup[] {
   const map = new Map<string, ThreadProjectGroup>();
   const ranks = new Map<string, number>();
   for (const thread of sortThreadsByRecency(threads)) {
+    if (
+      isOrcaWorkerThread(thread) &&
+      !(opts?.includeArchivedWorkers && isArchivedOrcaWorkerThread(thread))
+    ) {
+      continue;
+    }
     const proj = deriveThreadProject(thread);
     let group = map.get(proj.key);
     if (!group) {

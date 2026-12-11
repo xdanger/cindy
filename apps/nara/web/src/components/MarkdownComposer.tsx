@@ -114,6 +114,16 @@ export interface MarkdownComposerHandle {
   ) => boolean;
 }
 
+export interface MarkdownComposerChangeMeta {
+  composing: boolean;
+  dirty: boolean;
+}
+
+export interface MarkdownComposerCompositionEnd {
+  committed: boolean;
+  value: string;
+}
+
 export interface MarkdownComposerProps {
   value: string;
   placeholder?: string;
@@ -126,7 +136,9 @@ export interface MarkdownComposerProps {
   ariaActiveDescendant?: string;
   ariaExpanded?: boolean;
   slashCommands?: SlashCommandRoster;
-  onChange: (value: string) => void;
+  onChange: (value: string, meta?: MarkdownComposerChangeMeta) => void;
+  onCompositionStart?: () => void;
+  onCompositionEnd?: (result: MarkdownComposerCompositionEnd) => boolean | void;
   onPlainEnterSendChange?: (plainEnterSends: boolean) => void;
   onSlashTriggerChange?: (trigger: SlashTriggerState) => void;
   onKeyDownIntercept?: (event: KeyboardEvent) => boolean;
@@ -154,6 +166,21 @@ function hasMountedView(editor: Editor | null): editor is Editor {
   return editor !== null && !editor.isDestroyed;
 }
 
+const VIEW_COMPOSE_END_POLL_MS = 25;
+const MAX_VIEW_COMPOSE_END_POLLS = 20;
+
+function isNonCompositionInput(event: Event): boolean {
+  const inputEvent = event as InputEvent;
+  if (inputEvent.isComposing) return false;
+  const type = inputEvent.inputType;
+  return (
+    type !== 'insertCompositionText' &&
+    type !== 'deleteCompositionText' &&
+    type !== 'insertFromComposition' &&
+    type !== 'deleteByComposition'
+  );
+}
+
 export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownComposerProps>(
   function MarkdownComposer(
     {
@@ -169,6 +196,8 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       ariaExpanded,
       slashCommands,
       onChange,
+      onCompositionStart,
+      onCompositionEnd,
       onPlainEnterSendChange,
       onSlashTriggerChange,
       onKeyDownIntercept,
@@ -187,6 +216,10 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     hasAttachmentsRef.current = hasAttachments;
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
+    const onCompositionStartRef = useRef(onCompositionStart);
+    onCompositionStartRef.current = onCompositionStart;
+    const onCompositionEndRef = useRef(onCompositionEnd);
+    onCompositionEndRef.current = onCompositionEnd;
     const onPlainEnterSendChangeRef = useRef(onPlainEnterSendChange);
     onPlainEnterSendChangeRef.current = onPlainEnterSendChange;
     const onSlashTriggerChangeRef = useRef(onSlashTriggerChange);
@@ -198,11 +231,64 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     const onPasteFilesRef = useRef(onPasteFiles);
     onPasteFilesRef.current = onPasteFiles;
 
+    const editorRef = useRef<Editor | null>(null);
     const lastEmittedRef = useRef(value);
+    const lastCanonicalMdRef = useRef(value);
+    const compositionBaselineMdRef = useRef<string | null>(null);
     const lastPlainEnterSendsRef = useRef<boolean | null>(null);
     const lastSlashTriggerRef = useRef<SlashTriggerState>({ kind: 'none' });
     const suppressUpdateRef = useRef(false);
     const pendingExternalValueRef = useRef<string | null>(null);
+    const forcePendingExternalRef = useRef(false);
+    const compositionActiveRef = useRef(false);
+    const imeComposingRef = useRef(false);
+    const compositionSettlingRef = useRef(false);
+    const awaitingViewComposeEndRef = useRef(false);
+    const pendingSettledMarkdownRef = useRef<string | null>(null);
+    const compositionEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const viewComposeEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const flushCompositionEndRef = useRef<() => void>(() => undefined);
+    const tryDrainDeferredRef = useRef<(target: Editor) => boolean>(() => false);
+
+    const clearCompositionEndTimer = () => {
+      if (compositionEndTimerRef.current !== null) {
+        clearTimeout(compositionEndTimerRef.current);
+        compositionEndTimerRef.current = null;
+      }
+    };
+
+    const clearViewComposeEndTimer = () => {
+      if (viewComposeEndTimerRef.current !== null) {
+        clearTimeout(viewComposeEndTimerRef.current);
+        viewComposeEndTimerRef.current = null;
+      }
+    };
+
+    const isViewStillComposing = (target: Editor | null): boolean => {
+      if (!hasMountedView(target) || !target.view.composing) {
+        awaitingViewComposeEndRef.current = false;
+        return false;
+      }
+      return true;
+    };
+
+    const isExternalSyncBlocked = (target: Editor): boolean =>
+      imeComposingRef.current || compositionSettlingRef.current || isViewStillComposing(target);
+
+    const isOutboundComposing = (target: Editor): boolean => {
+      if (imeComposingRef.current || compositionSettlingRef.current) return true;
+      if (!isViewStillComposing(target)) return false;
+      return !awaitingViewComposeEndRef.current;
+    };
+
+    const beginComposition = (target: Editor, captureLiveDoc: boolean) => {
+      if (compositionActiveRef.current) return;
+      compositionActiveRef.current = true;
+      compositionBaselineMdRef.current = captureLiveDoc
+        ? serializeDocToMarkdown(target.state.doc)
+        : lastCanonicalMdRef.current;
+      onCompositionStartRef.current?.();
+    };
 
     const syncPlainEnterSend = (state: Parameters<typeof canPlainEnterSendState>[0]) => {
       const next = canPlainEnterSendState(state, sendModeRef.current);
@@ -244,6 +330,13 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
         handleKeyDown(view, event) {
           if (disabledRef.current) return true;
           if (isImeComposing(event)) return false;
+          if (
+            (imeComposingRef.current || compositionActiveRef.current) &&
+            !compositionSettlingRef.current
+          ) {
+            if (isViewStillComposing(editorRef.current)) return false;
+            flushCompositionEndRef.current();
+          }
           if (onKeyDownInterceptRef.current?.(event)) {
             return true;
           }
@@ -344,25 +437,57 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
             suppressUpdateRef.current = false;
           }
         }
+        lastCanonicalMdRef.current = serializeDocToMarkdown(createdEditor.state.doc);
         syncPlainEnterSend(createdEditor.state);
         syncSlashTrigger(createdEditor.state);
       },
       onSelectionUpdate({ editor: updatedEditor }) {
+        tryDrainDeferredRef.current(updatedEditor);
         syncPlainEnterSend(updatedEditor.state);
-        syncSlashTrigger(updatedEditor.state);
+        if (!isOutboundComposing(updatedEditor)) {
+          syncSlashTrigger(updatedEditor.state);
+        }
       },
       onUpdate({ editor: updatedEditor }) {
         if (suppressUpdateRef.current) return;
+        if (tryDrainDeferredRef.current(updatedEditor)) return;
+        const md = serializeDocToMarkdown(updatedEditor.state.doc);
+        if (isOutboundComposing(updatedEditor)) {
+          beginComposition(updatedEditor, false);
+          if (compositionSettlingRef.current) {
+            pendingSettledMarkdownRef.current = md;
+          }
+          syncPlainEnterSend(updatedEditor.state);
+          if (md !== lastEmittedRef.current) {
+            const dirty = md !== (compositionBaselineMdRef.current ?? lastCanonicalMdRef.current);
+            lastEmittedRef.current = md;
+            lastCanonicalMdRef.current = md;
+            onChangeRef.current(md, { composing: true, dirty });
+          }
+          return;
+        }
+        if (compositionActiveRef.current) {
+          if (md !== lastEmittedRef.current) {
+            const dirty = md !== (compositionBaselineMdRef.current ?? lastCanonicalMdRef.current);
+            lastEmittedRef.current = md;
+            lastCanonicalMdRef.current = md;
+            onChangeRef.current(md, { composing: true, dirty });
+          }
+          flushCompositionEndRef.current();
+          return;
+        }
         syncPlainEnterSend(updatedEditor.state);
         syncSlashTrigger(updatedEditor.state);
-        const md = serializeDocToMarkdown(updatedEditor.state.doc);
         if (md !== lastEmittedRef.current) {
           lastEmittedRef.current = md;
+          lastCanonicalMdRef.current = md;
           pendingExternalValueRef.current = null;
-          onChangeRef.current(md);
+          forcePendingExternalRef.current = false;
+          onChangeRef.current(md, { composing: false, dirty: true });
         }
       },
     });
+    editorRef.current = editor;
 
     // Keep placeholder decoration synced when placeholder text changes (locale, streaming, offline).
     useEffect(() => {
@@ -421,18 +546,67 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     }, [editor, accessibleName, disabled, ariaExpanded, ariaControls, ariaActiveDescendant]);
 
     // Sync external programmatic `value` changes (draft restore, cross-window sync, thread switch, queue edit, clear).
+    const tryDrainDeferredAfterViewComposeEnd = (target: Editor): boolean => {
+      if (!hasMountedView(target)) return false;
+      if (imeComposingRef.current || compositionSettlingRef.current) return false;
+      const pending = pendingExternalValueRef.current;
+      if (pending === null) {
+        forcePendingExternalRef.current = false;
+        return false;
+      }
+      if (isViewStillComposing(target)) return false;
+      clearViewComposeEndTimer();
+      const force = forcePendingExternalRef.current;
+      forcePendingExternalRef.current = false;
+      const currentMd = serializeDocToMarkdown(target.state.doc);
+      if (!force && currentMd !== lastCanonicalMdRef.current) {
+        pendingExternalValueRef.current = null;
+        return false;
+      }
+      pendingExternalValueRef.current = null;
+      applyExternalValue.current(pending);
+      return true;
+    };
+    tryDrainDeferredRef.current = tryDrainDeferredAfterViewComposeEnd;
+
+    const schedulePendingExternalFlush = (attempt = 0) => {
+      if (viewComposeEndTimerRef.current !== null || attempt >= MAX_VIEW_COMPOSE_END_POLLS) return;
+      viewComposeEndTimerRef.current = setTimeout(() => {
+        viewComposeEndTimerRef.current = null;
+        const currentEditor = editorRef.current;
+        if (!hasMountedView(currentEditor)) return;
+        if (imeComposingRef.current || compositionSettlingRef.current) return;
+        if (isViewStillComposing(currentEditor)) {
+          schedulePendingExternalFlush(attempt + 1);
+          return;
+        }
+        tryDrainDeferredAfterViewComposeEnd(currentEditor);
+      }, VIEW_COMPOSE_END_POLL_MS);
+    };
+
     const applyExternalValue = useRef<(nextValue: string) => void>(() => undefined);
     applyExternalValue.current = (nextValue: string) => {
       if (!hasMountedView(editor)) return;
-      if (nextValue === lastEmittedRef.current) return;
-      if (editor.view.composing) {
+      if (nextValue === lastEmittedRef.current) {
+        if (!isExternalSyncBlocked(editor)) {
+          pendingExternalValueRef.current = null;
+          forcePendingExternalRef.current = false;
+        }
+        return;
+      }
+      if (isExternalSyncBlocked(editor)) {
         pendingExternalValueRef.current = nextValue;
+        if (!imeComposingRef.current && !compositionSettlingRef.current) {
+          schedulePendingExternalFlush();
+        }
         return;
       }
       pendingExternalValueRef.current = null;
+      forcePendingExternalRef.current = false;
       lastEmittedRef.current = nextValue;
       const nextDoc = parseMarkdownToDoc(nextValue, editor.schema);
       if (editor.state.doc.eq(nextDoc)) {
+        lastCanonicalMdRef.current = serializeDocToMarkdown(editor.state.doc);
         syncPlainEnterSend(editor.state);
         syncSlashTrigger(editor.state);
         return;
@@ -457,6 +631,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
       } finally {
         suppressUpdateRef.current = false;
       }
+      lastCanonicalMdRef.current = serializeDocToMarkdown(editor.state.doc);
       syncPlainEnterSend(editor.state);
       syncSlashTrigger(editor.state);
     };
@@ -469,15 +644,163 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
     useEffect(() => {
       if (!hasMountedView(editor)) return;
       const dom = editor.view.dom;
-      const onCompositionEnd = () => {
+      const flushCompositionEnd = () => {
+        clearCompositionEndTimer();
+        imeComposingRef.current = false;
+        compositionSettlingRef.current = false;
+        pendingSettledMarkdownRef.current = null;
+        if (!hasMountedView(editor)) return;
+        const viewComposing = isViewStillComposing(editor);
+        const currentMd = serializeDocToMarkdown(editor.state.doc);
+        const baselineMd = compositionBaselineMdRef.current ?? lastCanonicalMdRef.current;
+        compositionBaselineMdRef.current = null;
+        const wasActive = compositionActiveRef.current;
+        compositionActiveRef.current = false;
+        const committed = wasActive && currentMd !== baselineMd;
+        const accepted = wasActive
+          ? onCompositionEndRef.current?.({ committed, value: currentMd }) !== false
+          : false;
+        if (committed && accepted) {
+          pendingExternalValueRef.current = null;
+          forcePendingExternalRef.current = false;
+          syncPlainEnterSend(editor.state);
+          syncSlashTrigger(editor.state);
+          return;
+        }
         const pending = pendingExternalValueRef.current;
         if (pending !== null) {
-          pendingExternalValueRef.current = null;
-          queueMicrotask(() => applyExternalValue.current(pending));
+          forcePendingExternalRef.current = committed && !accepted;
+          if (viewComposing) {
+            schedulePendingExternalFlush();
+          } else {
+            pendingExternalValueRef.current = null;
+            forcePendingExternalRef.current = false;
+            applyExternalValue.current(pending);
+          }
+          return;
+        }
+        syncPlainEnterSend(editor.state);
+        syncSlashTrigger(editor.state);
+      };
+      flushCompositionEndRef.current = flushCompositionEnd;
+      const onNativeCompositionStart = () => {
+        clearViewComposeEndTimer();
+        if (compositionSettlingRef.current) {
+          clearCompositionEndTimer();
+          compositionSettlingRef.current = false;
+          pendingSettledMarkdownRef.current = null;
+          if (compositionActiveRef.current && hasMountedView(editor)) {
+            const currentMd = serializeDocToMarkdown(editor.state.doc);
+            const baselineMd = compositionBaselineMdRef.current ?? lastCanonicalMdRef.current;
+            compositionActiveRef.current = false;
+            compositionBaselineMdRef.current = null;
+            const committed = currentMd !== baselineMd;
+            const accepted =
+              onCompositionEndRef.current?.({ committed, value: currentMd }) !== false;
+            if (committed && accepted) {
+              pendingExternalValueRef.current = null;
+              forcePendingExternalRef.current = false;
+            } else if (committed && !accepted && pendingExternalValueRef.current !== null) {
+              forcePendingExternalRef.current = true;
+            }
+          }
+        }
+        imeComposingRef.current = true;
+        awaitingViewComposeEndRef.current = false;
+        if (hasMountedView(editor)) {
+          beginComposition(editor, true);
         }
       };
-      dom.addEventListener('compositionend', onCompositionEnd);
-      return () => dom.removeEventListener('compositionend', onCompositionEnd);
+      const onNativeCompositionUpdate = () => {
+        clearCompositionEndTimer();
+        clearViewComposeEndTimer();
+        compositionSettlingRef.current = false;
+        pendingSettledMarkdownRef.current = null;
+        imeComposingRef.current = true;
+        awaitingViewComposeEndRef.current = false;
+        if (hasMountedView(editor)) {
+          beginComposition(editor, false);
+        }
+      };
+      const onNativeCompositionEnd = () => {
+        imeComposingRef.current = false;
+        compositionSettlingRef.current = true;
+        awaitingViewComposeEndRef.current = isViewStillComposing(editor);
+        pendingSettledMarkdownRef.current = hasMountedView(editor)
+          ? serializeDocToMarkdown(editor.state.doc)
+          : null;
+        clearCompositionEndTimer();
+        compositionEndTimerRef.current = setTimeout(flushCompositionEnd, 0);
+      };
+      const onNativeInput = (event: Event) => {
+        if (
+          (imeComposingRef.current || compositionActiveRef.current) &&
+          !compositionSettlingRef.current &&
+          isNonCompositionInput(event) &&
+          !isViewStillComposing(editor)
+        ) {
+          flushCompositionEnd();
+          return;
+        }
+        tryDrainDeferredAfterViewComposeEnd(editor);
+      };
+      const onNativeBlur = () => {
+        if (
+          (imeComposingRef.current || compositionActiveRef.current) &&
+          !compositionSettlingRef.current &&
+          !isViewStillComposing(editor)
+        ) {
+          onNativeCompositionEnd();
+          return;
+        }
+        tryDrainDeferredAfterViewComposeEnd(editor);
+      };
+      const onRecoverDeferred = () => {
+        tryDrainDeferredAfterViewComposeEnd(editor);
+      };
+      dom.addEventListener('compositionstart', onNativeCompositionStart);
+      dom.addEventListener('compositionupdate', onNativeCompositionUpdate);
+      dom.addEventListener('compositionend', onNativeCompositionEnd);
+      dom.addEventListener('beforeinput', onNativeInput);
+      dom.addEventListener('input', onNativeInput);
+      dom.addEventListener('keydown', onRecoverDeferred);
+      dom.addEventListener('focus', onRecoverDeferred);
+      dom.addEventListener('blur', onNativeBlur);
+      return () => {
+        const wasActive = compositionActiveRef.current;
+        const wasSettling = compositionSettlingRef.current;
+        const settledMarkdown = hasMountedView(editor)
+          ? serializeDocToMarkdown(editor.state.doc)
+          : pendingSettledMarkdownRef.current;
+        const baselineMarkdown = compositionBaselineMdRef.current ?? lastCanonicalMdRef.current;
+        flushCompositionEndRef.current = () => undefined;
+        clearCompositionEndTimer();
+        clearViewComposeEndTimer();
+        compositionActiveRef.current = false;
+        imeComposingRef.current = false;
+        compositionSettlingRef.current = false;
+        awaitingViewComposeEndRef.current = false;
+        forcePendingExternalRef.current = false;
+        pendingSettledMarkdownRef.current = null;
+        compositionBaselineMdRef.current = null;
+        dom.removeEventListener('compositionstart', onNativeCompositionStart);
+        dom.removeEventListener('compositionupdate', onNativeCompositionUpdate);
+        dom.removeEventListener('compositionend', onNativeCompositionEnd);
+        dom.removeEventListener('beforeinput', onNativeInput);
+        dom.removeEventListener('input', onNativeInput);
+        dom.removeEventListener('keydown', onRecoverDeferred);
+        dom.removeEventListener('focus', onRecoverDeferred);
+        dom.removeEventListener('blur', onNativeBlur);
+        if (lastSlashTriggerRef.current.kind !== 'none') {
+          lastSlashTriggerRef.current = { kind: 'none' };
+          onSlashTriggerChangeRef.current?.({ kind: 'none' });
+        }
+        if (wasActive) {
+          const committed =
+            wasSettling && settledMarkdown !== null && settledMarkdown !== baselineMarkdown;
+          onCompositionEndRef.current?.({ committed, value: settledMarkdown ?? '' });
+        }
+      };
     }, [editor]);
 
     useImperativeHandle(
@@ -495,8 +818,19 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
         },
         clear() {
           if (!hasMountedView(editor)) return;
+          clearCompositionEndTimer();
+          clearViewComposeEndTimer();
+          compositionActiveRef.current = false;
+          imeComposingRef.current = false;
+          compositionSettlingRef.current = false;
+          awaitingViewComposeEndRef.current = isViewStillComposing(editor);
+          forcePendingExternalRef.current = false;
+          pendingSettledMarkdownRef.current = null;
+          pendingExternalValueRef.current = null;
+          compositionBaselineMdRef.current = null;
           const emptyDoc = parseMarkdownToDoc('', editor.schema);
           lastEmittedRef.current = '';
+          lastCanonicalMdRef.current = '';
           if (editor.state.doc.eq(emptyDoc)) {
             syncPlainEnterSend(editor.state);
             return;
@@ -518,7 +852,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           syncSlashTrigger(editor.state);
         },
         insertQuote(markdown) {
-          if (!hasMountedView(editor) || disabledRef.current || editor.view.composing) return false;
+          if (!hasMountedView(editor) || disabledRef.current || isExternalSyncBlocked(editor)) return false;
           const { schema, state } = editor;
           const paragraphType = schema.nodes.paragraph!;
           const blockquoteType = schema.nodes.blockquote!;
@@ -557,7 +891,7 @@ export const MarkdownComposer = forwardRef<MarkdownComposerHandle, MarkdownCompo
           if (
             !hasMountedView(editor) ||
             disabledRef.current ||
-            editor.view.composing ||
+            isExternalSyncBlocked(editor) ||
             isSlashCommandUnavailable(command)
           ) {
             return false;

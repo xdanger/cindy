@@ -168,6 +168,74 @@ describe('task links', () => {
     expect(sessionDeepLinkHref(parseSessionDeepLink('cindy://session/s1?message=m1')!, 'mac', archived, '')).toBe(
       '/threads/mac/s1?archived=1#msg=m1',
     );
+    const offlineBuddy = {
+      id: 'old-mac::tap',
+      botId: 'tap',
+      executorId: 'old-mac',
+      executorName: 'Old Mac',
+      executorOnline: false,
+      name: 'Tap',
+      description: null,
+      avatar: null,
+      avatarColor: null,
+      status: 'active',
+      canonicalSessionId: 'sess-shared',
+      canonicalThreadId: 'old-mac::sess-shared',
+      sessionIds: ['sess-shared'],
+      lastActivityAt: 100,
+      running: false,
+      needsYou: false,
+    };
+    const onlineBuddy = {
+      ...offlineBuddy,
+      id: 'new-mini::tap',
+      executorId: 'new-mini',
+      executorName: 'New Mini',
+      executorOnline: true,
+      canonicalThreadId: 'new-mini::sess-shared',
+      lastActivityAt: 200,
+    };
+    expect(
+      sessionDeepLinkHref(parseSessionDeepLink('cindy://session/sess-shared?device=old-mac')!, 'old-mac', none, '', [
+        offlineBuddy,
+        onlineBuddy,
+      ]),
+    ).toBe('/threads/new-mini/sess-shared');
+    expect(
+      sessionDeepLinkHref(parseSessionDeepLink('cindy://session/sess-shared?device=old-mac')!, 'old-mac', none, '', [
+        { ...onlineBuddy, migratedMemberKeys: [{ executorId: 'old-mac', botId: 'tap' }] },
+      ]),
+    ).toBe('/threads/new-mini/sess-shared');
+    expect(
+      sessionDeepLinkHref(parseSessionDeepLink('cindy://session/sess-shared?device=other-host')!, 'old-mac', none, '', [
+        onlineBuddy,
+      ]),
+    ).toBe('/threads/other-host/sess-shared');
+    expect(
+      sessionDeepLinkHref(parseSessionDeepLink('cindy://session/sess-shared?device=old-mac')!, 'old-mac', none, '', [
+        { ...offlineBuddy, id: 'old-mac::different-bot', botId: 'different-bot' },
+        onlineBuddy,
+      ]),
+    ).toBe('/threads/old-mac/sess-shared');
+    expect(
+      sessionDeepLinkHref(parseSessionDeepLink('cindy://session/sess-child?device=old-mac')!, 'old-mac', none, '', [
+        offlineBuddy,
+        onlineBuddy,
+      ]),
+    ).toBe('/threads/old-mac/sess-child');
+    const fresherOffline = { ...onlineBuddy, executorOnline: false, lastActivityAt: 300 };
+    expect(
+      sessionDeepLinkHref(parseSessionDeepLink('cindy://session/sess-shared')!, 'old-mac', none, '', [
+        offlineBuddy,
+        fresherOffline,
+      ]),
+    ).toBe('/threads/new-mini/sess-shared');
+    expect(
+      sessionDeepLinkHref(parseSessionDeepLink('cindy://session/sess-shared?device=old-mac')!, 'old-mac', none, '', [
+        offlineBuddy,
+        fresherOffline,
+      ]),
+    ).toBe('/threads/old-mac/sess-shared');
   });
 
   it('keeps task and settings links through the Markdown URL filter and drops other app links', () => {

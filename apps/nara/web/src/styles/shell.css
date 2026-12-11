@@ -815,6 +815,15 @@
   color: var(--nara-fg-muted);
 }
 
+.nara-buddy-subthread-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.nara-buddy-subthread-wrap > .nara-thread-row-action {
+  top: 1px;
+}
+
 .nara-buddy-subthread-title {
   flex: 1;
   min-width: 0;

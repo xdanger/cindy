@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BUILTIN_CINDY_BUDDY_ID } from './net/buddies';
+import { BUILTIN_CINDY_BUDDY_ID, mergeBuddiesAcrossRunners } from './net/buddies';
+import type { BuddyProfile } from './types';
 import { getOrcaWorkerRouteIds } from './orca';
 import {
   NARA_HASH_ANCHOR_JUMP_EVENT,
@@ -12,6 +13,8 @@ import {
   parseNaraUrl,
   readOverlayHistoryMeta,
   resolveBackgroundWorkspaceRoute,
+  resolveBuddyFromRoute,
+  resolveBuddyRouteThreadId,
   resolveDefaultHomeRoute,
   resolveInternalNaraLink,
   routesEqual,
@@ -708,5 +711,82 @@ describe('Nara URL router', () => {
       kind: 'buddy',
       buddyId: BUILTIN_CINDY_BUDDY_ID,
     });
+  });
+
+  it('resolves stale offline buddy routes to the active online host sharing botId and canonicalSessionId', () => {
+    const makeBuddy = (overrides: Partial<BuddyProfile>): BuddyProfile => ({
+      id: 'old-mac::tap',
+      botId: 'tap',
+      executorId: 'old-mac',
+      executorName: 'Old Mac',
+      executorOnline: false,
+      name: 'Tap',
+      description: null,
+      avatar: null,
+      avatarColor: null,
+      status: 'active',
+      canonicalSessionId: 'sess-shared',
+      canonicalThreadId: 'old-mac::sess-shared',
+      sessionIds: ['sess-shared'],
+      lastActivityAt: 100,
+      running: false,
+      needsYou: false,
+      ...overrides,
+    });
+    const offlineOld = makeBuddy({});
+    const onlineNew = makeBuddy({
+      id: 'new-mini::tap',
+      executorId: 'new-mini',
+      executorName: 'New Mini',
+      executorOnline: true,
+      canonicalThreadId: 'new-mini::sess-shared',
+      lastActivityAt: 200,
+    });
+    expect(resolveBuddyFromRoute('old-mac::tap', [offlineOld, onlineNew])?.id).toBe('new-mini::tap');
+    const merged = mergeBuddiesAcrossRunners([offlineOld, onlineNew]);
+    const resolvedMerged = resolveBuddyFromRoute('old-mac::tap', merged)!;
+    expect(resolvedMerged.id).toBe('new-mini::tap');
+    expect(resolveBuddyRouteThreadId('old-mac::tap', 'old-mac::sess-shared', resolvedMerged)).toBe(
+      'new-mini::sess-shared',
+    );
+    expect(resolveBuddyRouteThreadId('old-mac::tap', 'old-mac::sess-child', resolvedMerged)).toBe(
+      'old-mac::sess-child',
+    );
+    const mergedCindy = mergeBuddiesAcrossRunners([
+      makeBuddy({
+        id: 'mac-a::cindy-default',
+        botId: 'cindy-default',
+        templateId: 'cindy',
+        executorId: 'mac-a',
+        executorOnline: true,
+        canonicalSessionId: 'sess-shared',
+        canonicalThreadId: 'mac-a::sess-shared',
+        sessionIds: ['sess-shared'],
+        lastActivityAt: 300,
+      }),
+      makeBuddy({
+        id: 'mac-b::cindy-default',
+        botId: 'cindy-default',
+        templateId: 'cindy',
+        executorId: 'mac-b',
+        executorOnline: true,
+        canonicalSessionId: 'sess-shared',
+        canonicalThreadId: 'mac-b::sess-shared',
+        sessionIds: ['sess-shared'],
+        lastActivityAt: 100,
+      }),
+    ])[0]!;
+    expect(resolveBuddyRouteThreadId('mac-b::cindy-default', 'mac-b::sess-shared', mergedCindy)).toBe(
+      'mac-b::sess-shared',
+    );
+
+    const distinctOnline = makeBuddy({
+      id: 'new-mini::tap',
+      executorId: 'new-mini',
+      executorOnline: true,
+      canonicalSessionId: 'sess-other',
+      canonicalThreadId: 'new-mini::sess-other',
+    });
+    expect(resolveBuddyFromRoute('old-mac::tap', [offlineOld, distinctOnline])?.id).toBe('old-mac::tap');
   });
 });
