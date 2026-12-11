@@ -106,6 +106,7 @@ describe('InlineNaraLink / InternalLinkChip', () => {
       executorId: 'dev-1',
       sessionId: 'worker-1',
       title: 'Reviewer',
+      needsYou: true,
     });
     const runningThread = makeThread({
       id: 'dev-1::sess-run',
@@ -133,7 +134,7 @@ describe('InlineNaraLink / InternalLinkChip', () => {
       title: 'Morning triage',
       isBuddyThread: true,
     });
-    const threads = [runningThread];
+    const threads = [runningThread, workerThread];
     const buddy: BuddyProfile = {
       id: 'dev-1::bot-dash',
       botId: 'bot-dash',
@@ -266,7 +267,7 @@ describe('InlineNaraLink / InternalLinkChip', () => {
     expect(customLink!.classList.contains('is-custom-label')).toBe(true);
     expect(customLink!.querySelector('.nara-internal-link-label')?.textContent).toBe('that task');
     expect(customLink!.querySelector('.nara-internal-link-meta')).toBeNull();
-    expect(customLink!.querySelector('.nara-internal-link-icon')?.getAttribute('data-status')).toBe('running');
+    expect(customLink!.querySelector('.nara-internal-link-icon')?.getAttribute('data-status')).toBe('needs-you');
     expect(customLink!.getAttribute('title')).toBe(
       'Fix cross-region session retry · Reviewer · router.ts:42 · Mac Studio',
     );
@@ -431,19 +432,43 @@ describe('InlineNaraLink / InternalLinkChip', () => {
     const urls = [
       '/threads/dev-lead/lead-1?worker=worker-r1',
       '/threads/dev-lead/lead-1?worker=other-sess-1234',
+      '/threads/dev-lead/lead-1?tab=file:missing&line=9',
       `/projects/dev-lead/${projectSlug}`,
       '/automations/dev-lead/sched-blank',
+      '/buddies/dev-lead/bot-live/threads/dev-lead/lead-1',
     ];
-    renderNode(<MarkdownProse text={urls.map((u) => `[${u}](${u})`).join(' ')} />, { catalog });
+    renderNode(<MarkdownProse text={urls.map((u) => `[${u}](${u})`).join(' ')} />, {
+      catalog: {
+        ...catalog,
+        lookupThread: (id) =>
+          id === lead.id ? { thread: { ...lead, running: true }, live: true } : catalog.lookupThread(id),
+        lookupBuddy: (id) =>
+          id === 'dev-lead::bot-live'
+            ? ({
+                id: 'dev-lead::bot-live',
+                botId: 'bot-live',
+                executorId: 'dev-lead',
+                name: 'Dash',
+                avatar: 'cindy://avatar/preset/dash',
+                avatarColor: null,
+              } as BuddyProfile)
+            : undefined,
+      },
+    });
 
     const chips = Array.from(host.querySelectorAll<HTMLAnchorElement>('a.nara-internal-link'));
     expect(chips[0]!.querySelector('.nara-internal-link-meta')?.textContent).toBe('Linux builder');
+    expect(chips[0]!.querySelector('.nara-internal-link-icon')?.getAttribute('data-status')).toBeNull();
     expect(chips[1]!.querySelector('.nara-internal-link-meta')?.textContent).toBe('other-se');
-    expect(chips[2]!.querySelector('.nara-internal-link-label')?.textContent).toBe('engine');
-    expect(chips[2]!.querySelector('.nara-project-icon')?.textContent).toBe('🚀');
-    expect(chips[3]!.querySelector('.nara-internal-link-label')?.textContent).toBe('Untitled automation');
-    expect(chips[3]!.querySelector('.nara-internal-link-label')?.classList.contains('is-fallback')).toBe(false);
-    expect(chips[3]!.querySelector('.nara-internal-link-icon')?.getAttribute('role')).toBeNull();
+    expect(chips[1]!.querySelector('.nara-internal-link-icon')?.getAttribute('data-status')).toBeNull();
+    expect(chips[2]!.querySelector('.nara-internal-link-meta')).toBeNull();
+    expect(chips[3]!.querySelector('.nara-internal-link-label')?.textContent).toBe('engine');
+    expect(chips[3]!.querySelector('.nara-project-icon')?.textContent).toBe('🚀');
+    expect(chips[4]!.querySelector('.nara-internal-link-label')?.textContent).toBe('Untitled automation');
+    expect(chips[4]!.querySelector('.nara-internal-link-label')?.classList.contains('is-fallback')).toBe(false);
+    expect(chips[4]!.querySelector('.nara-internal-link-icon')?.getAttribute('role')).toBeNull();
+    expect(chips[5]!.querySelector('.nara-internal-link-icon')?.getAttribute('data-status')).toBe('running');
+    expect(chips[5]!.getAttribute('title')).toBe('Dash · Release train · Mac Studio');
   });
 
   it('keeps linked images as plain anchors and preserves SPA navigation plus clean selection markdown', () => {

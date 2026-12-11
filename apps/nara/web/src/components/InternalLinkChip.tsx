@@ -68,7 +68,7 @@ export interface ResolvedInternalProject {
 
 export interface InternalLinkCatalog {
   lookupThread: (threadId: string) => ResolvedInternalThread | undefined;
-  lookupWorkerThread: (leadThreadId: string, workerSessionId: string) => UnifiedThread | undefined;
+  lookupWorkerThread: (leadThreadId: string, workerSessionId: string) => ResolvedInternalThread | undefined;
   lookupBuddy: (buddyId: string) => BuddyProfile | undefined;
   lookupSchedule: (scheduleId: string) => UnifiedSchedule | undefined;
   lookupProject: (projectId: string) => ResolvedInternalProject | undefined;
@@ -171,7 +171,10 @@ export function createInternalLinkCatalog(source: InternalLinkCatalogSource): In
       return known ? { thread: known, live: false } : undefined;
     },
     lookupWorkerThread(leadThreadId, workerSessionId) {
-      return ensureWorkersByLead().get(leadThreadId)?.get(workerSessionId);
+      const worker = ensureWorkersByLead().get(leadThreadId)?.get(workerSessionId);
+      if (!worker) return undefined;
+      const liveWorker = source.lookupLiveThread(worker.id);
+      return liveWorker ? { thread: liveWorker, live: true } : { thread: worker, live: false };
     },
     lookupBuddy(buddyId) {
       return resolveBuddyFromRoute(buddyId, source.buddies) ?? undefined;
@@ -340,25 +343,47 @@ function renderCrystalIcon(
   );
 }
 
+function resolveThreadTarget(
+  route: { threadId: string; workerId?: string },
+  resolveThread: (threadId: string) => ResolvedInternalThread | undefined,
+  catalog: InternalLinkCatalog | null,
+  isArchived: (threadId: string) => boolean,
+): {
+  entry: ResolvedInternalThread | undefined;
+  workerThread: UnifiedThread | undefined;
+  status: LinkedTaskStatus | null;
+} {
+  const entry = resolveThread(route.threadId);
+  const inlineWorker = route.workerId
+    ? entry?.thread.orcaWorkers?.find((candidate) => candidate.sessionId === route.workerId)
+    : undefined;
+  const catalogWorker = route.workerId
+    ? catalog?.lookupWorkerThread(route.threadId, route.workerId)
+    : undefined;
+  const workerEntry =
+    catalogWorker ??
+    (inlineWorker ? { thread: inlineWorker, live: Boolean(entry?.live) } : undefined);
+  const statusEntry = route.workerId ? workerEntry : entry;
+  const archived = statusEntry
+    ? isArchived(statusEntry.thread.id) || statusEntry.thread.status === 'archived'
+    : true;
+  const status = statusEntry?.live && !archived ? linkedTaskStatus(statusEntry.thread) : null;
+  return { entry, workerThread: workerEntry?.thread, status };
+}
+
 function formatThreadMeta(
   route: { threadId: string; tabId?: string; line?: number; workerId?: string },
-  thread: UnifiedThread | undefined,
+  workerThread: UnifiedThread | undefined,
   catalog: InternalLinkCatalog | null,
   t: (key: MessageKey) => string,
 ): string | null {
   const parts: string[] = [];
   if (route.workerId) {
-    const worker =
-      thread?.orcaWorkers?.find((entry) => entry.sessionId === route.workerId) ??
-      catalog?.lookupWorkerThread(route.threadId, route.workerId);
-    parts.push(worker?.title.trim() || shortEntityId(route.workerId));
+    parts.push(workerThread?.title.trim() || shortEntityId(route.workerId));
   }
   if (route.tabId) {
     const savedTab = catalog?.lookupThreadTab(route.threadId, route.tabId);
-    const tab =
-      savedTab ??
-      parseFeatureTabFromId(route.tabId) ??
-      (route.tabId.startsWith('file:') ? { id: route.tabId, kind: 'file' as const } : null);
+    const tab = savedTab ?? parseFeatureTabFromId(route.tabId);
     if (tab) {
       const label = featureTabLabel(tab, t);
       parts.push(route.line !== undefined ? `${label}:${route.line}` : label);
@@ -412,15 +437,18 @@ function describeInternalLink(
         return { icon, label, meta: null, tooltip: label, fallback: false };
       }
       const parsed = parseThreadKey(route.threadId);
-      const entry = resolveThread(route.threadId);
-      const archived = isArchived(route.threadId) || entry?.thread.status === 'archived';
-      const status = entry?.live && !archived ? linkedTaskStatus(entry.thread) : null;
+      const { entry, workerThread, status } = resolveThreadTarget(
+        { threadId: route.threadId, workerId: route.workerId },
+        resolveThread,
+        catalog,
+        isArchived,
+      );
       const label = entry
         ? formatThreadDisplayTitle(entry.thread.title, t)
         : shortEntityId(parsed?.sessionId ?? route.threadId);
       const meta = formatThreadMeta(
         { threadId: route.threadId, tabId: route.tabId, line: route.line, workerId: route.workerId },
-        entry?.thread,
+        workerThread,
         catalog,
         t,
       );
@@ -435,34 +463,44 @@ function describeInternalLink(
     }
     case 'buddy': {
       const buddy = catalog?.lookupBuddy(route.buddyId);
-      const buddyIcon = buddy ? (
-        <span className="nara-internal-link-icon is-avatar" aria-hidden="true">
-          <BuddyAvatar buddy={buddy} size={15} />
-        </span>
-      ) : null;
       if (route.threadId) {
         const parsed = parseThreadKey(route.threadId);
-        const entry = resolveThread(route.threadId);
-        const archived = isArchived(route.threadId) || entry?.thread.status === 'archived';
-        const status = entry?.live && !archived ? linkedTaskStatus(entry.thread) : null;
+        const { entry, workerThread, status } = resolveThreadTarget(
+          { threadId: route.threadId, workerId: route.workerId },
+          resolveThread,
+          catalog,
+          isArchived,
+        );
         const label = entry
           ? formatThreadDisplayTitle(entry.thread.title, t)
           : shortEntityId(parsed?.sessionId ?? route.threadId);
         const meta = formatThreadMeta(
           { threadId: route.threadId, tabId: route.tabId, line: route.line, workerId: route.workerId },
-          entry?.thread,
+          workerThread,
           catalog,
           t,
         );
         const fallback = !entry;
-        return {
-          icon: buddyIcon ?? renderCrystalIcon(status, t),
+        const buddyPrefix = buddy?.name.trim();
+        const baseTooltip = buildTooltip(
           label,
           meta,
-          tooltip: buildTooltip(label, meta, fallback, entry?.thread.executorId ?? parsed?.executorId),
+          fallback,
+          entry?.thread.executorId ?? parsed?.executorId,
+        );
+        return {
+          icon: renderCrystalIcon(status, t),
+          label,
+          meta,
+          tooltip: buddyPrefix && !fallback && buddyPrefix !== label ? `${buddyPrefix} · ${baseTooltip}` : baseTooltip,
           fallback,
         };
       }
+      const buddyIcon = buddy ? (
+        <span className="nara-internal-link-icon is-avatar" aria-hidden="true">
+          <BuddyAvatar buddy={buddy} size={15} />
+        </span>
+      ) : null;
       if (segments.length <= 1) {
         const label = t('nav.buddies');
         return {
