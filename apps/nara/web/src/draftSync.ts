@@ -1,6 +1,7 @@
 import {
   CrossTabDraftTransport,
   DebouncedKeyedScheduler,
+  ImeDraftHoldMap,
   addKeyedListener,
   decodeScopedStorageKey,
   decodeScopedSubStorageKey,
@@ -63,6 +64,11 @@ export class ThreadDraftSyncStore {
   private readonly persistScheduler = new DebouncedKeyedScheduler();
   private readonly localInFlightAttachments = new Map<string, number>();
   private readonly remoteInFlightAttachments = new Map<string, Set<string>>();
+  private readonly imeHolds = new ImeDraftHoldMap<{
+    scope: string;
+    threadId: string;
+    text: string;
+  }>();
 
   constructor(opts: ThreadDraftSyncOptions = {}) {
     this.tabId = opts.tabId ?? randomUuid();
@@ -77,6 +83,19 @@ export class ThreadDraftSyncStore {
       },
       onStorageValue: (key, newValue) => this.handleStorageValue(key, newValue),
       onPageFlush: () => {
+        for (const [, drained] of this.imeHolds.drainStaged((key) => {
+          const parts = splitCompositeKey(key);
+          if (!parts) return '';
+          return (this.cache.get(key) ?? this.readFromStorage(parts.scope, parts.id))?.text ?? '';
+        })) {
+          this.applyLocalUpdate(
+            drained.payload.scope,
+            drained.payload.threadId,
+            { text: drained.payload.text },
+            undefined,
+            true,
+          );
+        }
         this.flushPendingPersists();
         if (this.localInFlightAttachments.size > 0) {
           this.localInFlightAttachments.clear();
@@ -136,21 +155,130 @@ export class ThreadDraftSyncStore {
     return unsubscribe;
   }
 
+  isImeComposing(scope: string, threadId: string): boolean {
+    return Boolean(scope && threadId && this.imeHolds.isHeld(makeCompositeKey(scope, threadId)));
+  }
+
+  setImeComposing(scope: string, threadId: string, active: boolean): void {
+    if (!scope || !threadId) return;
+    const key = makeCompositeKey(scope, threadId);
+    if (active) {
+      this.imeHolds.begin(key);
+      return;
+    }
+    this.cancelImeDraft(scope, threadId);
+  }
+
+  stageImeDraftText(scope: string, threadId: string, text: string): boolean {
+    if (!scope || !threadId) return false;
+    this.transport.start();
+    return this.imeHolds.stage(makeCompositeKey(scope, threadId), { scope, threadId, text });
+  }
+
+  clearStagedImeDraft(scope: string, threadId: string): boolean {
+    if (!scope || !threadId) return false;
+    return this.imeHolds.clearStaged(makeCompositeKey(scope, threadId));
+  }
+
+  commitImeDraftText(
+    scope: string,
+    threadId: string,
+    text: string,
+    opts?: { onlyIfStaged?: boolean },
+  ): boolean {
+    if (!scope || !threadId) return false;
+    const key = makeCompositeKey(scope, threadId);
+    const released = this.imeHolds.release(key);
+    if (!released) return false;
+    if (opts?.onlyIfStaged && released.staged === null && !released.flushed) {
+      if (released.hasDeferredRemote) {
+        const latest = this.cache.get(key);
+        if (latest) {
+          emitToKeyedListeners(this.listeners, key, latest, cloneThreadDraft);
+        }
+      }
+      return false;
+    }
+    const existing = this.cache.get(key);
+    const next =
+      existing && existing.text === text
+        ? existing
+        : this.applyLocalUpdate(scope, threadId, { text }, undefined, true);
+    if (released.hasDeferredRemote) {
+      emitToKeyedListeners(this.listeners, key, next, cloneThreadDraft);
+    }
+    return true;
+  }
+
+  cancelImeDraft(scope: string, threadId: string): void {
+    if (!scope || !threadId) return;
+    const key = makeCompositeKey(scope, threadId);
+    const released = this.imeHolds.release(key);
+    if (!released) return;
+    if (released.flushed && released.authoritativeText !== undefined) {
+      const currentText = this.cache.get(key)?.text ?? '';
+      if (currentText !== released.authoritativeText) {
+        const restored = this.applyLocalUpdate(
+          scope,
+          threadId,
+          { text: released.authoritativeText },
+          undefined,
+          true,
+        );
+        if (released.hasDeferredRemote) {
+          emitToKeyedListeners(this.listeners, key, restored, cloneThreadDraft);
+        }
+        return;
+      }
+    }
+    if (released.hasDeferredRemote) {
+      const latest = this.cache.get(key);
+      if (latest) {
+        emitToKeyedListeners(this.listeners, key, latest, cloneThreadDraft);
+      }
+    }
+  }
+
   updateDraft(
     scope: string,
     threadId: string,
     patch: ThreadDraftPatch,
     opts?: { immediatePersist?: boolean },
   ): SyncedThreadDraft {
+    return this.applyLocalUpdate(scope, threadId, patch, opts, false);
+  }
+
+  private applyLocalUpdate(
+    scope: string,
+    threadId: string,
+    patch: ThreadDraftPatch,
+    opts: { immediatePersist?: boolean } | undefined,
+    preserveImeHold: boolean,
+  ): SyncedThreadDraft {
     if (!scope || !threadId) return cloneThreadDraft(EMPTY_SYNCED_DRAFT);
     this.transport.start();
     const key = makeCompositeKey(scope, threadId);
+    if (!preserveImeHold && patch.text !== undefined) {
+      this.imeHolds.release(key);
+    }
     const cachedPrev = this.cache.get(key);
     const prev = cachedPrev ?? this.readFromStorage(scope, threadId) ?? EMPTY_SYNCED_DRAFT;
+    const effectivePatch =
+      !preserveImeHold && patch.text === undefined && patch.attachments !== undefined
+        ? {
+            ...patch,
+            attachments: this.imeHolds.mergeLocalAttachments(
+              key,
+              prev.attachments,
+              patch.attachments,
+              (att) => att.path,
+            ),
+          }
+        : patch;
     const next = buildUpdatedThreadDraft(
       prev,
       cachedPrev !== undefined,
-      patch,
+      effectivePatch,
       this.nowFn(),
       this.readScopeRevFloor(scope),
       this.tabId,
@@ -355,11 +483,26 @@ export class ThreadDraftSyncStore {
       this.localInFlightAttachments.clear();
       this.broadcastLocalInFlightAttachments();
     }
+    this.imeHolds.clear();
     this.remoteInFlightAttachments.clear();
     this.transport.stop();
   }
 
+  private emitListenerOrDefer(
+    key: string,
+    draft: SyncedThreadDraft,
+    previousDraft: SyncedThreadDraft | undefined,
+  ): void {
+    const prevKeys = (previousDraft?.attachments ?? []).map((att) => att.path);
+    if (this.imeHolds.deferRemoteIfHeld(key, draft.text, prevKeys)) return;
+    emitToKeyedListeners(this.listeners, key, draft, cloneThreadDraft);
+  }
+
   private clearInMemoryScope(scope: string): void {
+    this.imeHolds.deleteMatching((key) => {
+      const parts = splitCompositeKey(key);
+      return Boolean(parts && matchesAccountScopePrefix(scope, parts.scope));
+    });
     for (const key of [...this.cache.keys()]) {
       const parts = splitCompositeKey(key);
       if (parts && matchesAccountScopePrefix(scope, parts.scope)) {
@@ -408,7 +551,7 @@ export class ThreadDraftSyncStore {
       this.writeToStorage(scope, threadId, nextDraft);
     }
     if (contentChanged) {
-      emitToKeyedListeners(this.listeners, key, nextDraft, cloneThreadDraft);
+      this.emitListenerOrDefer(key, nextDraft, cached);
     }
   }
 
@@ -502,8 +645,9 @@ export class ThreadDraftSyncStore {
     opts?: { fromCloud?: boolean; useCloudMerge?: boolean; serverSeq?: number },
   ): SyncedThreadDraft | null {
     const key = makeCompositeKey(scope, threadId);
+    const previousDraft = this.cache.get(key);
     const rebroadcastCloud = opts?.fromCloud === true;
-    const result = mergeRemoteThreadDraft(this.cache.get(key), incoming, {
+    const result = mergeRemoteThreadDraft(previousDraft, incoming, {
       rebroadcastCloud,
       useCloudMerge: rebroadcastCloud || opts?.useCloudMerge === true,
       seqFloor: opts?.serverSeq ?? 0,
@@ -516,7 +660,7 @@ export class ThreadDraftSyncStore {
       if (rebroadcastCloud) {
         this.persistAndBroadcastCloudDraft(scope, threadId, result.draft);
       }
-      emitToKeyedListeners(this.listeners, key, result.draft, cloneThreadDraft);
+      this.emitListenerOrDefer(key, result.draft, previousDraft);
       return result.draft;
     }
 
@@ -544,7 +688,7 @@ export class ThreadDraftSyncStore {
       this.schedulePersist(scope, threadId, key);
     }
     if (result.anyFieldTaken) {
-      emitToKeyedListeners(this.listeners, key, result.draft, cloneThreadDraft);
+      this.emitListenerOrDefer(key, result.draft, previousDraft);
       return result.draft;
     }
     return null;

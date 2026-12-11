@@ -18,7 +18,7 @@ const TEXT_NODE = 3;
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 
 /** Controls drawn around the content, never part of what was written. */
-const CHROME_SELECTOR = '.nara-code-head, .nara-msg-action-bar';
+const CHROME_SELECTOR = '.nara-code-head, .nara-svg-note, .nara-msg-action-bar';
 
 /** Formatting that still applies to a selection made entirely inside it. */
 const INLINE_CONTEXT_TAGS = new Set(['STRONG', 'B', 'EM', 'I', 'DEL', 'S', 'CODE', 'A']);
@@ -31,6 +31,7 @@ const BLOCK_TAGS = new Set([
 
 /** Set on a drawn diagram, holding the source it was drawn from. */
 const DIAGRAM_SOURCE_ATTR = 'data-diagram-source';
+const SVG_SOURCE_ATTR = 'data-svg-source';
 
 const MATH_SOURCE_ATTR = 'data-math-source';
 
@@ -76,7 +77,7 @@ export function isSelectionLeftOut(range: Range, boundary: Element): boolean {
   const common = range.commonAncestorContainer;
   let el = isElement(common) ? common : common.parentElement;
   // A drawn diagram is read as its source, wherever in the drawing the selection is.
-  if (el?.closest(`[${DIAGRAM_SOURCE_ATTR}], [${MATH_SOURCE_ATTR}]`)) return false;
+  if (el?.closest(`[${DIAGRAM_SOURCE_ATTR}], [${SVG_SOURCE_ATTR}], [${MATH_SOURCE_ATTR}]`)) return false;
   while (el && el !== boundary) {
     if (isLeftOut(el)) return true;
     el = el.parentElement;
@@ -103,7 +104,8 @@ function copyWithin(node: Node, range: Range, doc: Document): Node | null {
     );
   }
   if (!isElement(node) || isLeftOut(node)) return null;
-  if (node.hasAttribute(DIAGRAM_SOURCE_ATTR)) return diagramSource(node, doc);
+  if (node.hasAttribute(DIAGRAM_SOURCE_ATTR)) return diagramSource(node, doc, DIAGRAM_SOURCE_ATTR, 'language-mermaid');
+  if (node.hasAttribute(SVG_SOURCE_ATTR)) return diagramSource(node, doc, SVG_SOURCE_ATTR, 'language-svg');
   if (node.hasAttribute(MATH_SOURCE_ATTR)) return mathSource(node, doc);
   const copy = node.cloneNode(false) as Element;
   if (node.tagName === 'A') {
@@ -159,11 +161,11 @@ function continueNumbering(copy: Element, list: Element, range: Range): void {
 }
 
 /** A drawn diagram stands for its source, whichever part of the drawing was selected. */
-function diagramSource(diagram: Element, doc: Document): Element {
+function diagramSource(diagram: Element, doc: Document, attr: string, className: string): Element {
   const pre = doc.createElement('pre');
   const code = doc.createElement('code');
-  code.className = 'language-mermaid';
-  code.textContent = diagram.getAttribute(DIAGRAM_SOURCE_ATTR) ?? '';
+  code.className = className;
+  code.textContent = diagram.getAttribute(attr) ?? '';
   pre.appendChild(code);
   return pre;
 }
@@ -575,9 +577,15 @@ export function readSelectionContent(range: Range, boundary: Element): Selection
   const clamped = clampRangeTo(range, boundary);
   const common = clamped.commonAncestorContainer;
   const commonEl = isElement(common) ? common : common.parentElement;
-  const diagram = commonEl?.closest(`[${DIAGRAM_SOURCE_ATTR}]`);
+  const diagram = commonEl?.closest(`[${DIAGRAM_SOURCE_ATTR}], [${SVG_SOURCE_ATTR}]`);
   if (diagram && boundary.contains(diagram)) {
-    const pre = diagramSource(diagram, doc);
+    const isSvg = diagram.hasAttribute(SVG_SOURCE_ATTR);
+    const pre = diagramSource(
+      diagram,
+      doc,
+      isSvg ? SVG_SOURCE_ATTR : DIAGRAM_SOURCE_ATTR,
+      isSvg ? 'language-svg' : 'language-mermaid',
+    );
     return { markdown: fencedCode(pre), html: plainHtml(pre), text: pre.textContent ?? '' };
   }
   const math = commonEl?.closest(`[${MATH_SOURCE_ATTR}]`);

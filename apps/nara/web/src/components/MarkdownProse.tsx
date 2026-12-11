@@ -58,7 +58,9 @@ import {
   type MarkdownStreamSplit,
 } from '../markdownStreamBlocks';
 import { joinBlocksAcrossDisplayMath, normalizeMarkdownMath } from '../markdownMath';
+import { RAW_NARA_SVG_OPEN_PROP, remarkMarkOpenSvgFences } from '../svgDiagram';
 import { MarkdownMath } from './MarkdownMath';
+import { MarkdownSvgBlock } from './MarkdownSvgBlock';
 import {
   DesktopFileDownloadButton,
   DesktopMarkdownImage,
@@ -247,8 +249,15 @@ export const USER_MARKDOWN_MAX_CHARS = 24_000;
 export const USER_MARKDOWN_MAX_LINES = 400;
 export const USER_MARKDOWN_MAX_QUOTE_DEPTH = 16;
 
-const BASE_REMARK_PLUGINS = MARKDOWN_SYNTAX_PLUGINS;
-const DESKTOP_REMARK_PLUGINS = [...MARKDOWN_SYNTAX_PLUGINS, remarkSessionLinks, remarkPreserveDesktopDestinations];
+const BASE_REMARK_PLUGINS = [...MARKDOWN_SYNTAX_PLUGINS, remarkMarkOpenSvgFences];
+const DESKTOP_REMARK_PLUGINS = [
+  ...MARKDOWN_SYNTAX_PLUGINS,
+  remarkMarkOpenSvgFences,
+  remarkSessionLinks,
+  remarkPreserveDesktopDestinations,
+];
+
+const SvgPreviewContext = createContext(false);
 
 /** The text is still being written: a diagram in it waits until its source stops changing. */
 const MarkdownWritingContext = createContext(false);
@@ -264,6 +273,7 @@ export const MarkdownResizedContext = createContext<((block: HTMLElement, grewBy
 const DIAGRAM_SETTLE_MS = 400;
 
 const isDiagramFence = (lang: string): boolean => /^(?:mermaid|mmd)$/i.test(lang);
+const isSvgFence = (lang: string): boolean => lang.toLowerCase() === 'svg';
 
 function CodeFrame({ lang, source, busy = false, frameRef, children }: {
   lang: string;
@@ -322,7 +332,7 @@ function sameLines(a: readonly string[], b: readonly string[]): boolean {
 /** Lines of a code block that are coloured; a longer block is plain after them, as one run of text. */
 const CODE_BLOCK_COLOR_MAX_LINES = 2_000;
 
-function SourceBlock({ className, lang, source }: { className?: string; lang: string; source: string }) {
+function SourceCodeBody({ className, lang, source }: { className?: string; lang: string; source: string }) {
   const language = useMemo(() => languageForFence(lang), [lang]);
   const split = useMemo(() => {
     const all = source.split('\n');
@@ -332,8 +342,6 @@ function SourceBlock({ className, lang, source }: { className?: string; lang: st
       rest: `\n${all.slice(CODE_BLOCK_COLOR_MAX_LINES).join('\n')}`,
     };
   }, [source]);
-  // Once a block being written is past the coloured lines, only its plain rest grows: the
-  // coloured lines stay the same list, so they are not coloured again at every step.
   const linesRef = useRef(split.lines);
   if (
     linesRef.current !== split.lines &&
@@ -345,23 +353,29 @@ function SourceBlock({ className, lang, source }: { className?: string; lang: st
   const { rest } = split;
   const colored = useSourceColors(lines, language);
   return (
+    <div className="nara-code-body">
+      <pre>
+        <code className={className}>
+          {language ? (
+            <>
+              {lines.map((line, index) => (
+                <CodeLine key={index} text={line} colored={colored[index]} first={index === 0} />
+              ))}
+              {rest}
+            </>
+          ) : (
+            source
+          )}
+        </code>
+      </pre>
+    </div>
+  );
+}
+
+function SourceBlock({ className, lang, source }: { className?: string; lang: string; source: string }) {
+  return (
     <CodeFrame lang={lang} source={source}>
-      <div className="nara-code-body">
-        <pre>
-          <code className={className}>
-            {language ? (
-              <>
-                {lines.map((line, index) => (
-                  <CodeLine key={index} text={line} colored={colored[index]} first={index === 0} />
-                ))}
-                {rest}
-              </>
-            ) : (
-              source
-            )}
-          </code>
-        </pre>
-      </div>
+      <SourceCodeBody className={className} lang={lang} source={source} />
     </CodeFrame>
   );
 }
@@ -409,13 +423,28 @@ function DiagramBlock({ className, lang, source }: { className?: string; lang: s
   );
 }
 
-function CodeBlock({ className, diagrams = true, children }: {
+function CodeBlock({ className, diagrams = true, svgOpen = false, children }: {
   className?: string;
-  /** Whether a `mermaid` block is drawn. Off for a message someone sent, which stays as inert as its images. */
   diagrams?: boolean;
+  svgOpen?: boolean;
   children: string;
 }) {
+  const svgPreview = useContext(SvgPreviewContext);
+  const visible = useContext(MarkdownVisibleContext);
+  const resized = useContext(MarkdownResizedContext);
   const lang = /language-([^\s]+)/.exec(className || '')?.[1] || 'text';
+  if (diagrams && svgPreview && isSvgFence(lang)) {
+    return (
+      <MarkdownSvgBlock
+        lang={lang}
+        source={children}
+        open={svgOpen}
+        visible={visible}
+        onResized={resized}
+        sourceBody={<SourceCodeBody className={className} lang={lang} source={children} />}
+      />
+    );
+  }
   const Block = diagrams && isDiagramFence(lang) ? DiagramBlock : SourceBlock;
   return <Block className={className} lang={lang} source={children} />;
 }
@@ -442,7 +471,12 @@ const BASE_MARKDOWN_COMPONENTS: Components = {
     if (math) return <MarkdownMathNode tex={raw.replace(/\n$/, '')} display={math === 'display'} />;
     const isBlock = Boolean(className) || raw.includes('\n');
     if (isBlock) {
-      return <CodeBlock className={className}>{raw.replace(/\n$/, '')}</CodeBlock>;
+      const svgOpen = (rest as Record<string, unknown>)[RAW_NARA_SVG_OPEN_PROP] === 'true';
+      return (
+        <CodeBlock className={className} svgOpen={svgOpen}>
+          {raw.replace(/\n$/, '')}
+        </CodeBlock>
+      );
     }
     return (
       <code className={className} {...rest}>
@@ -908,15 +942,12 @@ export function MarkdownProse({
   text,
   streaming = false,
   mediaContext,
+  svgPreview = true,
 }: {
   text: string;
-  /**
-   * The text is still growing. A long one is then read as finished blocks plus the block being
-   * written, so each update reads only that last block. Once it stops growing, the blocks stay
-   * if they read exactly as the whole text does; otherwise the text is read whole.
-   */
   streaming?: boolean;
   mediaContext?: MarkdownMediaContext;
+  svgPreview?: boolean;
 }) {
   const components = useMarkdownComponents(mediaContext);
 
@@ -932,13 +963,14 @@ export function MarkdownProse({
     <div className="nara-prose">
       <MarkdownVisibleContext.Provider value={mediaContext?.visible ?? true}>
         <MarkdownWritingContext.Provider value={streaming}>
-          {blocks.map((block, index) => (
-            <Fragment key={block.start}>
-              {/* The line break the reader puts between two blocks of one text. */}
-              {index > 0 ? '\n' : null}
-              <MarkdownBlockView text={block.text} desktop={Boolean(mediaContext?.executorId)} components={components} />
-            </Fragment>
-          ))}
+          <SvgPreviewContext.Provider value={svgPreview}>
+            {blocks.map((block, index) => (
+              <Fragment key={block.start}>
+                {index > 0 ? '\n' : null}
+                <MarkdownBlockView text={block.text} desktop={Boolean(mediaContext?.executorId)} components={components} />
+              </Fragment>
+            ))}
+          </SvgPreviewContext.Provider>
         </MarkdownWritingContext.Provider>
       </MarkdownVisibleContext.Provider>
     </div>

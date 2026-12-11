@@ -1,4 +1,5 @@
 import type { BrowserRuntimeContext } from './context';
+import { prewarmPrRefsForDevice } from './projects';
 import { RUNNER_INVOKE_BUDGET_MS, LIST_THREADS_RPC_TIMEOUT_MS } from './constants';
 import {
   createRuntimeError,
@@ -444,6 +445,12 @@ export async function listThreadsForCaller(
       }
       if (hasAuthoritativeUpdate) {
         runtime.hydratedStatuses.add(status);
+        const runnersWithThreads = new Set(effectiveRes.threads.map((thread) => thread.executorId));
+        for (const deviceId of authoritativeRunnerIds) {
+          if (runnersWithThreads.has(deviceId)) {
+            void prewarmPrRefsForDevice(runtime, deviceId);
+          }
+        }
         const persistedRes =
           onlyKey !== '*' && runtime.cachedRunners.length > 0
             ? { ...effectiveRes, runners: runtime.cachedRunners.map((r) => ({ ...r })) }

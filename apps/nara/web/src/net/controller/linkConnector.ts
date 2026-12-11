@@ -413,6 +413,15 @@ export async function ensureControllerLink(
     if (ctx.openingLinks.get(deviceId) === work) {
       ctx.openingLinks.delete(deviceId);
     }
+    ctx.emit({
+      type: 'link-accept',
+      data: {
+        deviceId,
+        appVersion: accepted.appVersion,
+        allowlistHash: accepted.allowlistHash,
+        capabilities: Array.isArray(accepted.capabilities) ? [...accepted.capabilities] : [],
+      },
+    });
     const path = ctx.agentNetSocket?.pathTo?.(deviceId) ?? 'relay';
     ctx.log(
       'info',

@@ -1200,11 +1200,66 @@ export function ThreadView({
           attachments={attachments}
           invalidatePendingSend={invalidatePendingSend}
           onPreviewImage={setLightboxImage}
-          onDraftChange={(nextValue) => {
-            invalidatePendingSend();
-            draftBridge.setDraft(nextValue);
-            if (accountScopeRef.current) {
-              threadDraftSync.updateDraft(accountScopeRef.current, activeThread.id, {
+          onDraftCompositionStart={() => {
+            if (accountScope) {
+              threadDraftSync.setImeComposing(accountScope, activeThread.id, true);
+            }
+          }}
+          onDraftCompositionEnd={(result) => {
+            const targetThreadId = activeThread.id;
+            const targetScope = accountScope;
+            if (!targetScope) {
+              if (result.committed && activeThreadIdRef.current === targetThreadId) {
+                invalidatePendingSend();
+              }
+              return true;
+            }
+            if (!result.committed) {
+              threadDraftSync.cancelImeDraft(targetScope, targetThreadId);
+              return true;
+            }
+            const committed = threadDraftSync.commitImeDraftText(
+              targetScope,
+              targetThreadId,
+              result.value,
+            );
+            if (
+              committed &&
+              activeThreadIdRef.current === targetThreadId &&
+              accountScopeRef.current === targetScope
+            ) {
+              invalidatePendingSend();
+            }
+            return committed;
+          }}
+          onDraftChange={(nextValue, meta) => {
+            const targetThreadId = activeThread.id;
+            const targetScope = accountScope;
+            const isCurrent =
+              activeThreadIdRef.current === targetThreadId &&
+              accountScopeRef.current === targetScope;
+            if (meta?.composing) {
+              if (targetScope) {
+                const stillHeld = meta.dirty
+                  ? threadDraftSync.stageImeDraftText(targetScope, targetThreadId, nextValue)
+                  : threadDraftSync.clearStagedImeDraft(targetScope, targetThreadId);
+                if (!stillHeld) return;
+              }
+              if (isCurrent) {
+                draftBridge.draftRef.current = nextValue;
+                draftBridge.setDraft(nextValue);
+              }
+              return;
+            }
+            if (isCurrent) {
+              draftBridge.draftRef.current = nextValue;
+              draftBridge.setDraft(nextValue);
+            }
+            if (isCurrent) {
+              invalidatePendingSend();
+            }
+            if (targetScope) {
+              threadDraftSync.updateDraft(targetScope, targetThreadId, {
                 text: nextValue,
               });
             }
