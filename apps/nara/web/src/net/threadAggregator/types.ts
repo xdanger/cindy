@@ -236,6 +236,7 @@ export interface ThreadAggregatorContext {
   readonly pendingErrorExpiryKeys: Set<string>;
   readonly threadTurnTimes: Map<string, Pick<SessionInterruptionState, 'activeTurnStartedAt' | 'lastTurnEndedAt'>>;
   errorAttentionExpiryTimer: ReturnType<typeof setTimeout> | null;
+  errorAttentionExpirySuspended: boolean;
   disposed: boolean;
   readonly runnerBackoff: Map<string, RunnerBackoffEntry>;
   readonly runnerMetaBackoff: Map<string, RunnerMetaBackoffEntry>;

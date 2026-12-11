@@ -5,6 +5,9 @@ import { SESSION_ERROR_ATTENTION_TTL_MS } from '@cindy/maker-shared/session-acti
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunnerDevice, UnifiedThread } from '../types';
 import { BrowserThreadAggregator, type ThreadControllerPort } from './threads';
+import { createThreadAggregatorContext } from './threadAggregator/state';
+import { applyRemotePush } from './threadAggregator/remotePush';
+import { decodeRemotePush } from './remoteEvents';
 import { bindControllerEvents, bindTabLeadershipEvents } from './runtime/wiring';
 import type { BrowserControllerEvent, NaraRuntimeEvent } from './runtimeContract';
 import { LiveInteractionIds } from '../threadMarkRead';
@@ -1248,5 +1251,240 @@ describe('ordinary task error attention 4-hour TTL', () => {
       patch: { activeTurnStartedAt: clock - 500, lastTurnEndedAt: clock },
     });
     expect(agg.isErrorAttentionExpired('dev-1::s-unlisted-legacy')).toBe(false);
+  });
+
+  it('resumes overdue and remaining pending expirations on leader re-election for offline runners while staying silent when demoted', async () => {
+    const start = Date.now();
+    const h = createHarness({
+      sessions: [
+        { id: 's-soon', title: 'Soon', status: 'active', updatedAt: new Date(start).toISOString() },
+        { id: 's-later', title: 'Later', status: 'active', updatedAt: new Date(start).toISOString() },
+      ],
+    });
+    await h.agg.syncAll();
+
+    let onLeadershipChange: ((state: 'leader' | 'standby') => void) | null = null;
+    bindTabLeadershipEvents({
+      tabLeader: {
+        onChange: (cb: (state: 'leader' | 'standby') => void) => {
+          onLeadershipChange = cb;
+        },
+      },
+      leadershipTerm: 0,
+      hasCompletedInitialBootstrap: true,
+      pendingLeaderSyncTabId: null,
+      deferredLeaderConfirm: null,
+      overflowRecoveryLeaderTabId: null,
+      clearOverflowRecoveryRetry: vi.fn(),
+      handlePromotedToLeader: vi.fn().mockResolvedValue(undefined),
+      controller: {
+        getStatusSnapshot: () => ({ status: 'online' }),
+        stop: vi.fn().mockResolvedValue(undefined),
+      },
+      emitLocal: vi.fn(),
+      clearBackgroundAuthRetry: vi.fn(),
+      confirmedThreadSubscriptions: new Set(),
+      inFlightThreadSubscribes: new Map(),
+      releaseAllLeaderConfigRetainers: vi.fn(),
+      inFlightListThreads: new Map(),
+      prewarmedPrRefs: new Map(),
+      inFlightPrRefsPrewarm: new Map(),
+      aggregator: h.agg,
+    } as never);
+
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-soon',
+      phase: 'error',
+      attention: true,
+      lastActivityAtMs: start - SESSION_ERROR_ATTENTION_TTL_MS + 60_000,
+    });
+    h.agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-later',
+      phase: 'error',
+      attention: true,
+      lastActivityAtMs: start - SESSION_ERROR_ATTENTION_TTL_MS + 180_000,
+    });
+    h.agg.markExecutorOnline('dev-1', false);
+
+    onLeadershipChange?.('standby');
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(90_000);
+    expect(h.agg.expireStaleErrorAttention()).toEqual([]);
+    expect(h.agg.getCachedThread('dev-1::s-soon')?.needsYou).toBe(true);
+    expect(h.expiredCalls).toEqual([]);
+
+    onLeadershipChange?.('leader');
+    expect(h.agg.getCachedThread('dev-1::s-soon')?.needsYou).toBe(false);
+    expect(h.agg.getCachedThread('dev-1::s-later')?.needsYou).toBe(true);
+    expect(h.expiredCalls).toEqual([['dev-1::s-soon']]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    vi.advanceTimersByTime(90_000);
+    expect(h.agg.getCachedThread('dev-1::s-later')?.needsYou).toBe(false);
+    expect(h.expiredCalls).toEqual([['dev-1::s-soon'], ['dev-1::s-later']]);
+  });
+
+  it('deletes threadTurnTimes for uncached threads when clearing their error deadline without dropping cached thread turn times', () => {
+    const now = Date.now();
+    const ctx = createThreadAggregatorContext(
+      {
+        listDevices: async () => [RUNNER],
+        ensureLink: async () => undefined,
+        subscribe: async () => undefined,
+        invoke: async <T,>(): Promise<T> => [] as T,
+      },
+      () => now,
+    );
+    ctx.cache.set('dev-1::s-cached', makeThread({ id: 'dev-1::s-cached', sessionId: 's-cached' }));
+
+    for (const sid of ['s-uncached', 's-cached']) {
+      applyRemotePush(
+        ctx,
+        decodeRemotePush('dev-1', 'local-db:sessions:activity', {
+          sessionId: sid,
+          phase: 'error',
+          attention: true,
+        }),
+      );
+      applyRemotePush(
+        ctx,
+        decodeRemotePush('dev-1', 'local-db:sessions:patched', {
+          sessionId: sid,
+          patch: { activeTurnStartedAt: now - 1_000, lastTurnEndedAt: now },
+        }),
+      );
+    }
+
+    expect(ctx.threadTurnTimes.has('dev-1::s-uncached')).toBe(true);
+    expect(ctx.threadTurnTimes.has('dev-1::s-cached')).toBe(true);
+
+    applyRemotePush(
+      ctx,
+      decodeRemotePush('dev-1', 'local-db:sessions:activity', {
+        sessionId: 's-uncached',
+        phase: 'running',
+      }),
+    );
+    applyRemotePush(
+      ctx,
+      decodeRemotePush('dev-1', 'local-db:sessions:activity', {
+        sessionId: 's-cached',
+        phase: 'running',
+      }),
+    );
+
+    expect(ctx.errorAttentionDeadlines.has('dev-1::s-uncached')).toBe(false);
+    expect(ctx.threadTurnTimes.has('dev-1::s-uncached')).toBe(false);
+    expect(ctx.errorAttentionDeadlines.has('dev-1::s-cached')).toBe(false);
+    expect(ctx.threadTurnTimes.has('dev-1::s-cached')).toBe(true);
+  });
+
+  it('retains expired legacy replay evidence across list-window eviction while wiping it on true deletion and runner removal', async () => {
+    const start = Date.now();
+    let sessions: Record<string, unknown>[] = [
+      {
+        id: 's-old',
+        title: 'Old',
+        status: 'active',
+        activeTurnStartedAt: start - 1_000,
+        lastTurnEndedAt: start,
+        updatedAt: new Date(start).toISOString(),
+      },
+    ];
+    let active: Record<string, unknown>[] = [
+      {
+        sessionId: 's-old',
+        isTurnRunning: false,
+        activityPhase: 'error',
+        activityAttention: true,
+      },
+    ];
+    const controller: ThreadControllerPort = {
+      listDevices: async () => [RUNNER],
+      ensureLink: async () => undefined,
+      subscribe: async () => undefined,
+      invoke: async <T,>(_deviceId: string, channel: string): Promise<T> => {
+        if (channel === 'local-db:sessions:list') return sessions as T;
+        if (channel === 'maker:list-active') return active as T;
+        return [] as T;
+      },
+    };
+    const agg = new BrowserThreadAggregator(controller);
+
+    await agg.syncAll({ limitPerRunner: 1 });
+    expect(agg.getCachedThread('dev-1::s-old')?.needsYou).toBe(true);
+
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS);
+    expect(agg.getCachedThread('dev-1::s-old')?.needsYou).toBe(false);
+
+    sessions = [
+      {
+        id: 's-new',
+        title: 'New',
+        status: 'active',
+        updatedAt: new Date(Date.now()).toISOString(),
+      },
+    ];
+    await agg.syncAll({ limitPerRunner: 1 });
+    expect(agg.getCachedThread('dev-1::s-old')).toBeUndefined();
+    expect(agg.isErrorAttentionExpired('dev-1::s-old')).toBe(true);
+
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-old',
+      phase: 'error',
+      attention: true,
+    });
+    expect(agg.isErrorAttentionExpired('dev-1::s-old')).toBe(true);
+
+    sessions = [
+      {
+        id: 's-new',
+        title: 'New',
+        status: 'active',
+        updatedAt: new Date(Date.now()).toISOString(),
+      },
+      {
+        id: 's-old',
+        title: 'Old',
+        status: 'active',
+        activeTurnStartedAt: start - 1_000,
+        lastTurnEndedAt: start,
+        updatedAt: new Date(start).toISOString(),
+      },
+    ];
+    await agg.syncAll({ limitPerRunner: 2 });
+    expect(agg.getCachedThread('dev-1::s-old')).toMatchObject({
+      needsYou: false,
+      unreadAttention: false,
+      pendingInteractionCount: 0,
+    });
+
+    agg.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 's-old',
+      patch: { status: 'deleted' },
+    });
+    expect(agg.isErrorAttentionExpired('dev-1::s-old')).toBe(false);
+
+    active = [
+      {
+        sessionId: 's-new',
+        isTurnRunning: false,
+        activityPhase: 'error',
+        activityAttention: true,
+      },
+    ];
+    sessions = [
+      {
+        id: 's-new',
+        title: 'New',
+        status: 'active',
+        updatedAt: new Date(Date.now()).toISOString(),
+      },
+    ];
+    await agg.syncAll({ limitPerRunner: 2 });
+    vi.advanceTimersByTime(SESSION_ERROR_ATTENTION_TTL_MS);
+    expect(agg.isErrorAttentionExpired('dev-1::s-new')).toBe(true);
+    agg.removeRunner('dev-1');
+    expect(agg.isErrorAttentionExpired('dev-1::s-new')).toBe(false);
   });
 });

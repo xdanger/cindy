@@ -253,6 +253,7 @@ export function bindTabLeadershipEvents(runtime: BrowserRuntimeContext): void {
       void runtime.controller.stop({ preserveMediaCache: true });
       return;
     }
+    runtime.aggregator.resumeErrorAttentionExpiry();
     if (!runtime.hasCompletedInitialBootstrap) return;
     void runtime.handlePromotedToLeader();
   });

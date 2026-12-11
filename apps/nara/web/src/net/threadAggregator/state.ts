@@ -40,6 +40,7 @@ export function createThreadAggregatorContext(
     pendingErrorExpiryKeys: new Set(),
     threadTurnTimes: new Map(),
     errorAttentionExpiryTimer: null,
+    errorAttentionExpirySuspended: false,
     disposed: false,
     runnerBackoff: new Map(),
     runnerMetaBackoff: new Map(),
@@ -143,8 +144,13 @@ export function clearErrorAttentionExpiryTimer(ctx: ThreadAggregatorContext): vo
 }
 
 export function suspendErrorAttentionExpiry(ctx: ThreadAggregatorContext): void {
-  ctx.pendingErrorExpiryKeys.clear();
+  ctx.errorAttentionExpirySuspended = true;
   clearErrorAttentionExpiryTimer(ctx);
+}
+
+export function resumeErrorAttentionExpiry(ctx: ThreadAggregatorContext): string[] {
+  ctx.errorAttentionExpirySuspended = false;
+  return expireStaleErrorAttention(ctx);
 }
 
 export function clearErrorAttentionState(ctx: ThreadAggregatorContext): void {
@@ -162,7 +168,9 @@ export function disposeThreadAggregatorContext(ctx: ThreadAggregatorContext): vo
 
 export function scheduleErrorAttentionExpiryTimer(ctx: ThreadAggregatorContext): void {
   clearErrorAttentionExpiryTimer(ctx);
-  if (ctx.disposed || ctx.pendingErrorExpiryKeys.size === 0) return;
+  if (ctx.disposed || ctx.errorAttentionExpirySuspended || ctx.pendingErrorExpiryKeys.size === 0) {
+    return;
+  }
   const now = ctx.nowFn();
   let earliest = Number.POSITIVE_INFINITY;
   for (const key of [...ctx.pendingErrorExpiryKeys]) {
@@ -212,6 +220,9 @@ export function setErrorAttentionDeadline(
 export function deleteErrorAttentionDeadline(ctx: ThreadAggregatorContext, key: string): void {
   const removedDeadline = ctx.errorAttentionDeadlines.delete(key);
   const removedPending = ctx.pendingErrorExpiryKeys.delete(key);
+  if (!ctx.cache.has(key)) {
+    ctx.threadTurnTimes.delete(key);
+  }
   if (removedDeadline || removedPending) {
     scheduleErrorAttentionExpiryTimer(ctx);
   }
@@ -260,7 +271,7 @@ function clearExpiredErrorAttentionOnThread(
 
 export function expireStaleErrorAttention(ctx: ThreadAggregatorContext): string[] {
   clearErrorAttentionExpiryTimer(ctx);
-  if (ctx.disposed) return [];
+  if (ctx.disposed || ctx.errorAttentionExpirySuspended) return [];
   const now = ctx.nowFn();
   const expiredIds: string[] = [];
   for (const key of [...ctx.pendingErrorExpiryKeys]) {
@@ -282,12 +293,29 @@ export function expireStaleErrorAttention(ctx: ThreadAggregatorContext): string[
   return expiredIds;
 }
 
-export function clearThreadCachedInteractionMeta(ctx: ThreadAggregatorContext, key: string): void {
+export function clearThreadCachedInteractionMeta(
+  ctx: ThreadAggregatorContext,
+  key: string,
+  options?: { preserveErrorReplay?: boolean },
+): void {
   ctx.pendingCountKind.delete(key);
   ctx.failedWorktreeThreads.delete(key);
   ctx.lastKnownInteractionIds.delete(key);
-  ctx.threadTurnTimes.delete(key);
-  deleteErrorAttentionDeadline(ctx, key);
+  const retainedDeadline = options?.preserveErrorReplay
+    ? ctx.errorAttentionDeadlines.get(key)
+    : undefined;
+  if (retainedDeadline) {
+    ctx.errorAttentionDeadlines.delete(key);
+    ctx.errorAttentionDeadlines.set(key, retainedDeadline);
+    const removedPending = ctx.pendingErrorExpiryKeys.delete(key);
+    pruneOverflowUncachedErrorDeadlines(ctx);
+    if (removedPending) {
+      scheduleErrorAttentionExpiryTimer(ctx);
+    }
+  } else {
+    ctx.threadTurnTimes.delete(key);
+    deleteErrorAttentionDeadline(ctx, key);
+  }
   const dismissPrefix = `${key}\0`;
   for (const entry of ctx.recentDismissedInteractions) {
     if (entry.startsWith(dismissPrefix)) {

@@ -575,7 +575,9 @@ function pruneRunnerCachedThreads(
       }
     } else if (cached.status === params.status && (canPruneOrdinaryRows || cached.pinned)) {
       ctx.cache.delete(key);
-      clearThreadCachedInteractionMeta(ctx, key);
+      clearThreadCachedInteractionMeta(ctx, key, {
+        preserveErrorReplay: !cached.pinned && params.rawSessionCount >= params.effectiveLimit,
+      });
       ctx.threadWriteSeq.set(key, params.myRunnerSyncSeq);
     }
   }
@@ -603,7 +605,7 @@ function pruneRunnerCachedThreads(
         if ((ctx.threadWriteSeq.get(evict.id) ?? 0) > params.myRunnerSyncSeq) continue;
         if (preserveRow(evict.id)) continue;
         ctx.cache.delete(evict.id);
-        clearThreadCachedInteractionMeta(ctx, evict.id);
+        clearThreadCachedInteractionMeta(ctx, evict.id, { preserveErrorReplay: true });
       }
     }
   }

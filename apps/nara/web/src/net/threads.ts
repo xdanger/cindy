@@ -32,6 +32,7 @@ import {
   getCachedBuddies,
   getCachedSnapshot,
   isErrorAttentionExpired,
+  resumeErrorAttentionExpiry,
   suspendErrorAttentionExpiry,
 } from './threadAggregator/state';
 import { syncAllDetailed } from './threadAggregator/syncAll';
@@ -77,6 +78,10 @@ export class BrowserThreadAggregator {
 
   suspendErrorAttentionExpiry(): void {
     suspendErrorAttentionExpiry(this.ctx);
+  }
+
+  resumeErrorAttentionExpiry(): string[] {
+    return resumeErrorAttentionExpiry(this.ctx);
   }
 
   dispose(): void {
