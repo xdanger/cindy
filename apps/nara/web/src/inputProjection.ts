@@ -9,6 +9,7 @@ import {
   mapVisibleQueueTargetIndex,
   queueItemVisibleText,
 } from '@cindy/maker-shared';
+import { readAgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
 import {
   categorizeAttachment,
   getManagedDesktopAttachmentUrl,
@@ -251,6 +252,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
   const usageLimitWait = readUsageLimitWait(rec.usageLimitWait);
   const networkRecoveryWait = readNetworkRecoveryWait(rec.networkRecoveryWait);
   const recoveryClientId = readRecoveryClientId(rec.recovery);
+  const tailRecovery = readAgentInputTailRecovery(rec.tailRecovery);
   return {
     pendingQueue,
     ...(unsentInputs.length > 0 ? { unsentInputs } : {}),
@@ -269,6 +271,7 @@ export function normalizeInputProjection(raw: unknown): ThreadInputProjection | 
     ...(usageLimitWait ? { usageLimitWait } : {}),
     ...(networkRecoveryWait ? { networkRecoveryWait } : {}),
     ...(recoveryClientId ? { recoveryClientId } : {}),
+    ...(tailRecovery ? { tailRecovery } : {}),
   };
 }
 

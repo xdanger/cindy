@@ -71,8 +71,11 @@ export interface UseWorkerThreadSessionResult {
   ) => Promise<void>;
   onAbort: () => Promise<void>;
   onResumeQueue: () => Promise<void>;
-  onRetryInputError: (confirmedRecoveryClientId: string | null) => Promise<void>;
-  onClearInputError: () => Promise<void>;
+  onRetryInputError: (
+    confirmedRecoveryClientId: string | null,
+    expectedTailRecoveryId?: string,
+  ) => Promise<void>;
+  onClearInputError: (expectedTailRecoveryId?: string) => Promise<void>;
   onCancelAutoContinue: () => Promise<void>;
   onRemoveQueuedInput: (clientId: string) => Promise<void>;
   onMoveQueuedInput: (clientId: string, anchorId: string, direction: 'up' | 'down') => Promise<void>;
@@ -675,10 +678,14 @@ export function useWorkerThreadSession({
   }, [store]);
 
   const onRetryInputError = useCallback(
-    async (confirmedRecoveryClientId: string | null) => {
+    async (confirmedRecoveryClientId: string | null, expectedTailRecoveryId?: string) => {
       const activeId = store.getTargetThreadId();
       if (!activeId) return;
-      const proj = await api.retryThreadInputError(activeId, confirmedRecoveryClientId);
+      const proj = await api.retryThreadInputError(
+        activeId,
+        confirmedRecoveryClientId,
+        expectedTailRecoveryId,
+      );
       if (proj) store.applyInputProjection(activeId, proj);
     },
     [store],

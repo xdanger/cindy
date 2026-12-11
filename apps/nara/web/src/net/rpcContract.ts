@@ -1,9 +1,10 @@
 import type { PrDetailKind, PrDetails, PrIdentity } from '@cindy/maker-shared';
 import type { NaraSerializedAttachment } from '../attachments';
+import { translateRuntime } from '../i18n/runtimeBridge';
 import type { PendingThreadCreation } from '../pendingThreadCreation';
 import type { ThreadPrEntry } from '../prStatus';
 import type { UsageOverview } from '../providerUsage';
-import type { OlderThreadMessagesResponse, ThreadsResponse } from '../types';
+import type { OlderThreadMessagesResponse, ThreadInputProjection, ThreadsResponse } from '../types';
 import {
   HOST_ENDPOINT_NAMES,
   UNSCOPED_HOST_ENDPOINT_NAMES,
@@ -144,6 +145,14 @@ type CustomWireRpcSchema<TFullSync> = {
     PrDetails
   >;
   clearThreadAttention: RpcEndpoint<[threadKey: string], boolean>;
+  retryThreadInputErrorGuarded: RpcEndpoint<
+    [threadId: string, confirmedRecoveryClientId: string | null, expectedTailRecoveryId?: string],
+    ThreadInputProjection | null
+  >;
+  clearThreadInputErrorGuarded: RpcEndpoint<
+    [threadId: string, expectedTailRecoveryId?: string],
+    ThreadInputProjection | null
+  >;
   rejoinDevice: RpcEndpoint<
     [expectedScope?: AccountScopeTarget],
     { agentNet: 'rejoined' | 'unavailable' }
@@ -241,6 +250,12 @@ export function createSharedNaraRpcHandlers(
       ctx?.signal,
     );
 
+  const rejectLegacyInputRecoveryRpc = () => {
+    throw Object.assign(new Error(translateRuntime('account.signOutReloadOtherTabs')), {
+      code: 'UNKNOWN_RPC',
+    });
+  };
+
   return {
     ...(directHandlers as unknown as Pick<
       RpcHandlerMap<NaraRpcSchema>,
@@ -282,6 +297,12 @@ export function createSharedNaraRpcHandlers(
         typeof headSha === 'string' ? headSha : null,
       ),
     clearThreadAttention: ([threadKey]) => runtime.clearThreadAttention(threadKey),
+    retryThreadInputError: rejectLegacyInputRecoveryRpc,
+    clearThreadInputError: rejectLegacyInputRecoveryRpc,
+    retryThreadInputErrorGuarded: ([threadId, confirmedRecoveryClientId, expectedTailRecoveryId]) =>
+      runtime.retryThreadInputError(threadId, confirmedRecoveryClientId, expectedTailRecoveryId),
+    clearThreadInputErrorGuarded: ([threadId, expectedTailRecoveryId]) =>
+      runtime.clearThreadInputError(threadId, expectedTailRecoveryId),
     rejoinDevice: ([expectedScope], ctx) =>
       runtime.rejoinDevice(expectedScope, { signal: ctx?.signal }),
     saveScopePrefs: async ([patch, expectedScope]) => {

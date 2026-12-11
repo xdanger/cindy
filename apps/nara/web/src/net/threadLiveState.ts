@@ -70,6 +70,7 @@ function cloneProjection(p: ThreadInputProjection): ThreadInputProjection {
     ...(p.autoResumeRecovery ? { autoResumeRecovery: { ...p.autoResumeRecovery } } : {}),
     ...(p.usageLimitWait ? { usageLimitWait: { ...p.usageLimitWait } } : {}),
     ...(p.networkRecoveryWait ? { networkRecoveryWait: { ...p.networkRecoveryWait } } : {}),
+    ...(p.tailRecovery ? { tailRecovery: { ...p.tailRecovery } } : {}),
   };
 }
 
