@@ -32,11 +32,10 @@ import {
   type PickerHarnessId,
 } from '../modelPicker';
 import {
-  BOT_MEMORY_BODY_MAX_BYTES,
   BOT_MEMORY_TITLE_MAX,
-  BOT_PROJECT_MEMORY_BODY_MAX_BYTES,
   deleteBuddyMemory,
   encodeAvatarFileToJpegBase64,
+  isBuddyMemoryUpdateWithinLimit,
   listBuddyMemories,
   loadBuddySettings,
   parseBuddySettingsError,
@@ -112,12 +111,10 @@ const EFFORT_LABEL_KEYS: Readonly<Record<string, MessageKey>> = {
   ultra: 'newThread.effort.ultra',
 };
 
-const memoryTextEncoder = new TextEncoder();
-
 function isRevisionConflictError(code: string, message: string): boolean {
   if (code === 'CONFLICT') return true;
   if (code !== 'PRECONDITION_FAILED') return false;
-  return /bot-memory-changed|buddy changed|settings changed|resource changed|already submitted|expired|refresh|version|stale/i.test(
+  return /bot-memory-changed|buddy changed|settings changed|resource changed|already submitted|expired|refresh|version|stale|已更新|已变化|请重新读取|请刷新后重试/i.test(
     message,
   );
 }
@@ -268,15 +265,6 @@ function resolveTarget(
   };
 }
 
-type DraftReconcileScope =
-  | 'all'
-  | 'profile'
-  | 'avatar'
-  | 'model'
-  | 'memory'
-  | 'permissions'
-  | 'none';
-
 export function BuddySettingsModal({
   buddy,
   buddyId,
@@ -370,6 +358,10 @@ export function BuddySettingsModal({
   const mountedRef = useRef(true);
   const snapshotRef = useRef<BuddySettingsSnapshot | null>(null);
   snapshotRef.current = snapshot;
+  const draftFollowsDefaultRef = useRef(draftFollowsDefault);
+  draftFollowsDefaultRef.current = draftFollowsDefault;
+  const draftModelRouteRef = useRef(draftModelRoute);
+  draftModelRouteRef.current = draftModelRoute;
   const loadedTargetKeyRef = useRef<string>('');
   const activeMemoryFilenameRef = useRef<string | null>(null);
   activeMemoryFilenameRef.current = activeMemory?.filename ?? null;
@@ -426,39 +418,22 @@ export function BuddySettingsModal({
     [],
   );
 
-  const applySnapshotToDrafts = useCallback(
-    (next: BuddySettingsSnapshot, scope: DraftReconcileScope = 'all') => {
-      setSnapshot(next);
-      if (scope === 'all' || scope === 'profile') {
-        setDraftName(next.profile.name);
-        setDraftDesc(next.profile.description);
-        setDraftIdentity(next.profile.identitySource);
-        setDraftAvatar(next.profile.avatar);
-        setDraftAvatarColor(next.profile.avatarColor);
-      } else if (scope === 'avatar') {
-        setDraftAvatar(next.profile.avatar);
-      }
-      if (scope === 'all' || scope === 'model') {
-        setDraftFollowsDefault(next.profile.followsDefaultModel);
-        setDraftModelRoute(next.profile.modelRoute ?? next.defaultModelRoute);
-      }
-      if (scope === 'all' || scope === 'memory') {
-        setDraftMemoryEnabled(next.profile.memoryEnabled);
-        setDraftUserContext(next.profile.userContextSource);
-      }
-      if (scope === 'all' || scope === 'permissions') {
-        setDraftPermissions(next.profile.permissions);
-        setConfirmTrusted(false);
-      }
-      if (scope === 'all') {
-        setConfirmLifecycle(null);
-      }
-      if (scope !== 'none') {
-        setSectionError(null);
-      }
-    },
-    [],
-  );
+  const applySnapshotToDrafts = useCallback((next: BuddySettingsSnapshot) => {
+    setSnapshot(next);
+    setDraftName(next.profile.name);
+    setDraftDesc(next.profile.description);
+    setDraftIdentity(next.profile.identitySource);
+    setDraftAvatar(next.profile.avatar);
+    setDraftAvatarColor(next.profile.avatarColor);
+    setDraftFollowsDefault(next.profile.followsDefaultModel);
+    setDraftModelRoute(next.profile.modelRoute ?? next.defaultModelRoute);
+    setDraftMemoryEnabled(next.profile.memoryEnabled);
+    setDraftUserContext(next.profile.userContextSource);
+    setDraftPermissions(next.profile.permissions);
+    setConfirmTrusted(false);
+    setConfirmLifecycle(null);
+    setSectionError(null);
+  }, []);
 
   useEffect(() => {
     loadedTargetKeyRef.current = '';
@@ -504,7 +479,7 @@ export function BuddySettingsModal({
           reconcileRefreshedSnapshot(prevSnap, next);
         } else {
           loadedTargetKeyRef.current = reqKey;
-          applySnapshotToDrafts(next, 'all');
+          applySnapshotToDrafts(next);
         }
         setLoadError(null);
         setLoading(false);
@@ -717,6 +692,13 @@ export function BuddySettingsModal({
     const reqKey = targetKey;
     const reqEpoch = targetEpochRef.current;
     const reqSnapshot = snapshot;
+    const submitted = {
+      name: draftName,
+      desc: draftDesc,
+      identity: draftIdentity,
+      avatar: draftAvatar,
+      avatarColor: draftAvatarColor,
+    };
     setSavingSection('profile');
     setSectionError(null);
     try {
@@ -728,7 +710,17 @@ export function BuddySettingsModal({
         locale,
       );
       if (!isCurrentRequest(reqKey, reqEpoch)) return;
-      applySnapshotToDrafts(next, 'profile');
+      setSnapshot(next);
+      setDraftName((cur) => (cur === submitted.name ? next.profile.name : cur));
+      setDraftDesc((cur) => (cur === submitted.desc ? next.profile.description : cur));
+      setDraftIdentity((cur) =>
+        cur === submitted.identity ? next.profile.identitySource : cur,
+      );
+      setDraftAvatar((cur) => (cur === submitted.avatar ? next.profile.avatar : cur));
+      setDraftAvatarColor((cur) =>
+        cur === submitted.avatarColor ? next.profile.avatarColor : cur,
+      );
+      setSectionError(null);
       onBuddyUpdated();
       onToast(t('buddy.settings.saved'));
     } catch (error: unknown) {
@@ -755,6 +747,7 @@ export function BuddySettingsModal({
     const reqKey = targetKey;
     const reqEpoch = targetEpochRef.current;
     const reqSnapshot = snapshot;
+    const submittedAvatar = draftAvatar;
     setUploadingAvatar(true);
     setSectionError(null);
     try {
@@ -768,7 +761,9 @@ export function BuddySettingsModal({
         locale,
       );
       if (!isCurrentRequest(reqKey, reqEpoch)) return;
-      applySnapshotToDrafts(next, 'avatar');
+      setSnapshot(next);
+      setDraftAvatar((cur) => (cur === submittedAvatar ? next.profile.avatar : cur));
+      setSectionError(null);
       onBuddyUpdated();
       onToast(t('buddy.settings.saved'));
     } catch (error: unknown) {
@@ -794,6 +789,8 @@ export function BuddySettingsModal({
     const reqKey = targetKey;
     const reqEpoch = targetEpochRef.current;
     const reqSnapshot = snapshot;
+    const submittedFollows = draftFollowsDefault;
+    const submittedRoute = draftModelRoute;
     setSavingSection('model');
     setSectionError(null);
     try {
@@ -801,14 +798,22 @@ export function BuddySettingsModal({
         reqExecutorId,
         reqBotId,
         {
-          followsDefault: draftFollowsDefault,
-          modelRoute: draftFollowsDefault ? null : draftModelRoute,
+          followsDefault: submittedFollows,
+          modelRoute: submittedFollows ? null : submittedRoute,
         },
         reqSnapshot,
         locale,
       );
       if (!isCurrentRequest(reqKey, reqEpoch)) return;
-      applySnapshotToDrafts(next, 'model');
+      const selectionUnchanged =
+        draftFollowsDefaultRef.current === submittedFollows &&
+        sameModelRoute(draftModelRouteRef.current, submittedRoute);
+      setSnapshot(next);
+      if (selectionUnchanged) {
+        setDraftFollowsDefault(next.profile.followsDefaultModel);
+        setDraftModelRoute(next.profile.modelRoute ?? next.defaultModelRoute);
+      }
+      setSectionError(null);
       onBuddyUpdated();
       onToast(t('buddy.settings.saved'));
     } catch (error: unknown) {
@@ -842,6 +847,8 @@ export function BuddySettingsModal({
     const reqKey = targetKey;
     const reqEpoch = targetEpochRef.current;
     const reqSnapshot = snapshot;
+    const submittedMemoryEnabled = draftMemoryEnabled;
+    const submittedUserContext = draftUserContext;
     setSavingSection('memory');
     setSectionError(null);
     try {
@@ -853,7 +860,14 @@ export function BuddySettingsModal({
         locale,
       );
       if (!isCurrentRequest(reqKey, reqEpoch)) return;
-      applySnapshotToDrafts(next, 'memory');
+      setSnapshot(next);
+      setDraftMemoryEnabled((cur) =>
+        cur === submittedMemoryEnabled ? next.profile.memoryEnabled : cur,
+      );
+      setDraftUserContext((cur) =>
+        cur === submittedUserContext ? next.profile.userContextSource : cur,
+      );
+      setSectionError(null);
       onToast(t('buddy.settings.saved'));
     } catch (error: unknown) {
       if (!isCurrentRequest(reqKey, reqEpoch)) return;
@@ -907,16 +921,11 @@ export function BuddySettingsModal({
     if (!snapshot || !activeMemory || !targetExecutorId || !targetBotId || !targetOnline) return;
     const trimmedTitle = draftMemoryTitle.trim();
     const trimmedBody = draftMemoryBody.trim();
-    const existingBytes = memoryTextEncoder.encode(activeMemory.body).byteLength;
-    const maxBodyBytes =
-      activeMemory.type === 'project' || existingBytes > BOT_MEMORY_BODY_MAX_BYTES
-        ? BOT_PROJECT_MEMORY_BODY_MAX_BYTES
-        : BOT_MEMORY_BODY_MAX_BYTES;
     if (
       !trimmedTitle ||
       Array.from(trimmedTitle).length > BOT_MEMORY_TITLE_MAX ||
       !trimmedBody ||
-      memoryTextEncoder.encode(trimmedBody).byteLength > maxBodyBytes
+      !isBuddyMemoryUpdateWithinLimit(snapshot, activeMemory, trimmedTitle, trimmedBody)
     ) {
       return;
     }
@@ -926,6 +935,8 @@ export function BuddySettingsModal({
     const reqEpoch = targetEpochRef.current;
     const reqEntry = activeMemory;
     const reqSnapshot = snapshot;
+    const submittedTitle = draftMemoryTitle;
+    const submittedBody = draftMemoryBody;
     setSavingSection('memory-entry');
     setSectionError(null);
     try {
@@ -936,7 +947,7 @@ export function BuddySettingsModal({
           filename: reqEntry.filename,
           type: reqEntry.type,
           title: trimmedTitle,
-          body: draftMemoryBody,
+          body: trimmedBody,
           expectedUpdatedAt: reqEntry.updatedAt,
           resourceId: reqEntry.resourceId,
           entryActionId: reqEntry.entryActionId,
@@ -947,8 +958,8 @@ export function BuddySettingsModal({
       if (!isCurrentRequest(reqKey, reqEpoch)) return;
       if (activeMemoryFilenameRef.current === reqEntry.filename) {
         setActiveMemory(updated);
-        setDraftMemoryTitle(updated.title);
-        setDraftMemoryBody(updated.body);
+        setDraftMemoryTitle((cur) => (cur === submittedTitle ? updated.title : cur));
+        setDraftMemoryBody((cur) => (cur === submittedBody ? updated.body : cur));
       }
       setMemories((prev) =>
         prev.map((item) =>
@@ -1036,18 +1047,24 @@ export function BuddySettingsModal({
     const reqKey = targetKey;
     const reqEpoch = targetEpochRef.current;
     const reqSnapshot = snapshot;
+    const submittedPermissions = draftPermissions;
     setSavingSection('permissions');
     setSectionError(null);
     try {
       const next = await saveBuddyPermissions(
         reqExecutorId,
         reqBotId,
-        draftPermissions,
+        submittedPermissions,
         reqSnapshot,
         locale,
       );
       if (!isCurrentRequest(reqKey, reqEpoch)) return;
-      applySnapshotToDrafts(next, 'permissions');
+      setSnapshot(next);
+      setDraftPermissions((cur) =>
+        cur === submittedPermissions ? next.profile.permissions : cur,
+      );
+      setConfirmTrusted(false);
+      setSectionError(null);
       onToast(t('buddy.settings.saved'));
     } catch (error: unknown) {
       if (!isCurrentRequest(reqKey, reqEpoch)) return;
@@ -1187,16 +1204,13 @@ export function BuddySettingsModal({
     : '';
   const trimmedMemoryTitle = draftMemoryTitle.trim();
   const trimmedMemoryBody = draftMemoryBody.trim();
-  const existingMemoryBodyBytes = activeMemory
-    ? memoryTextEncoder.encode(activeMemory.body).byteLength
-    : 0;
-  const activeMemoryMaxBytes =
-    activeMemory?.type === 'project' || existingMemoryBodyBytes > BOT_MEMORY_BODY_MAX_BYTES
-      ? BOT_PROJECT_MEMORY_BODY_MAX_BYTES
-      : BOT_MEMORY_BODY_MAX_BYTES;
   const memoryTitleTooLong = Array.from(trimmedMemoryTitle).length > BOT_MEMORY_TITLE_MAX;
-  const memoryBodyTooLong =
-    memoryTextEncoder.encode(trimmedMemoryBody).byteLength > activeMemoryMaxBytes;
+  const memoryBodyTooLong = Boolean(
+    snapshot &&
+      activeMemory &&
+      trimmedMemoryBody &&
+      !isBuddyMemoryUpdateWithinLimit(snapshot, activeMemory, trimmedMemoryTitle, trimmedMemoryBody),
+  );
   const memoryEntryBusy = savingSection === 'memory-entry' || savingSection === 'memory-delete';
   const canSaveMemoryEntry = Boolean(
     targetOnline &&

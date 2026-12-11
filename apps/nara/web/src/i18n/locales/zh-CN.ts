@@ -101,7 +101,7 @@ const zhCN: MessageCatalog = {
   'buddy.settings.memory.back': '返回',
   'buddy.settings.memory.entryTitle': '标题',
   'buddy.settings.memory.entryBody': '内容',
-  'buddy.settings.memory.bodyTooLong': '记忆内容超过 8 KB 上限',
+  'buddy.settings.memory.bodyTooLong': '记忆内容超过允许的长度上限',
   'buddy.settings.memory.delete': '删除记忆',
   'buddy.settings.memory.confirmDelete': '删除这条记忆？',
   'buddy.settings.memory.saved': '记忆已保存',

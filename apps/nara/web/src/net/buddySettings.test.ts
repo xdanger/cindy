@@ -4,6 +4,7 @@ import {
   BOT_SETTINGS_PROTOCOL_VERSION,
   TEAMMATES_COLLECTION_ID,
   deleteBuddyMemory,
+  isBuddyMemoryUpdateWithinLimit,
   listBuddyMemories,
   loadBuddySettings,
   parseBuddySettingsError,
@@ -568,5 +569,179 @@ describe('buddySettings remote client', () => {
     );
     expect(duplicate.code).toBe('ALREADY_EXISTS');
     expect(duplicate.message).toBe('Duplicate name');
+  });
+
+  it('recognizes legacy explicit model selections when override markers are omitted', async () => {
+    const legacyStructured = makeStructuredTransport({
+      remoteResourceGet: vi.fn(async () => null),
+      remoteResourceInvoke: vi.fn(async (_deviceId, request) => {
+        const input = request.input as { op?: string };
+        if (input.op === 'caps') {
+          return { effects: [], result: { ok: true, value: { version: 1, ops: ['profile.get', 'profile.update'] } } };
+        }
+        return {
+          effects: [],
+          result: {
+            ok: true,
+            value: {
+              profile: {
+                id: 'bot-legacy',
+                name: 'Legacy',
+                status: 'active',
+                currentVersion: 2,
+                capabilities: {
+                  harness: 'codex',
+                  model: 'gpt-6.2-astra',
+                  providerId: 'openai',
+                  modelChain: [
+                    {
+                      harness: 'codex',
+                      model: 'gpt-6.2-astra',
+                      providerId: 'openai',
+                      effort: 'high',
+                      fastMode: false,
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        };
+      }),
+    });
+
+    const snap = await loadBuddySettings('dev-1', 'bot-legacy', 'en', legacyStructured);
+    expect(snap.profile.followsDefaultModel).toBe(false);
+    expect(snap.profile.modelRoute?.model).toBe('gpt-6.2-astra');
+  });
+
+  it('honors resource followsDefault for projected null override markers and clears on model save', async () => {
+    const projectedProfile = {
+      id: 'bot-projected',
+      name: 'Projected',
+      description: 'Legacy chain',
+      status: 'active',
+      currentVersion: 3,
+      capabilities: {
+        harness: 'codex',
+        model: 'gpt-6.2-astra',
+        providerId: 'openai',
+        modelOverride: null,
+        modelChainOverride: null,
+        modelChain: [
+          {
+            harness: 'codex',
+            model: 'gpt-6.2-astra',
+            providerId: 'openai',
+            effort: 'high',
+            fastMode: false,
+          },
+        ],
+      },
+    };
+    const projectedTransport = makeStructuredTransport({
+      remoteResourceGet: vi.fn(async () => ({
+        ref: { collectionId: TEAMMATES_COLLECTION_ID, kind: 'bot', id: 'bot-projected' },
+        revision: 'rev-projected',
+        display: { title: 'Projected' },
+        links: [],
+        blocks: [
+          {
+            id: 'models',
+            primitive: 'form',
+            fallbackMarkdown: '',
+            data: { actionId: 'models-1', values: { followsDefault: false } },
+          },
+        ],
+        actions: [{ id: 'models-1', label: 'Save' }],
+      })),
+      remoteResourceInvoke: vi.fn(async (_deviceId, request) => {
+        const input = request.input as { op?: string };
+        if (input.op === 'caps') {
+          return {
+            effects: [],
+            result: {
+              ok: true,
+              value: { version: 1, ops: ['profile.get', 'profile.update', 'profile.acceptModelSelection'] },
+            },
+          };
+        }
+        if (input.op === 'profile.update') {
+          return {
+            effects: [],
+            result: { ok: true, value: { profile: { ...projectedProfile, name: 'Projected Renamed', currentVersion: 4 } } },
+          };
+        }
+        if (input.op === 'profile.acceptModelSelection') {
+          return {
+            effects: [],
+            result: { ok: true, value: { profile: { ...projectedProfile, currentVersion: 5 } } },
+          };
+        }
+        return { effects: [], result: { ok: true, value: { profile: projectedProfile } } };
+      }),
+    });
+
+    const loaded = await loadBuddySettings('dev-1', 'bot-projected', 'en', projectedTransport);
+    expect(loaded.profile.followsDefaultModel).toBe(false);
+
+    const afterProfileSave = await saveBuddyProfile(
+      'dev-1',
+      'bot-projected',
+      { name: 'Projected Renamed' },
+      loaded,
+      'en',
+      projectedTransport,
+    );
+    expect(afterProfileSave.profile.followsDefaultModel).toBe(false);
+
+    const afterModelReset = await saveBuddyModel(
+      'dev-1',
+      'bot-projected',
+      { followsDefault: true, route: null },
+      afterProfileSave,
+      'en',
+      projectedTransport,
+    );
+    expect(afterModelReset.profile.followsDefaultModel).toBe(true);
+  });
+
+  it('checks serialized structured memory payload size alongside byte and char limits', () => {
+    const projectSnap: BuddySettingsSnapshot = {
+      profile: {
+        id: 'bot-project',
+        name: 'Project',
+        description: '',
+        identitySource: '',
+        userContextSource: '',
+        avatar: '',
+        avatarColor: '',
+        status: 'active',
+        currentVersion: 1,
+        followsDefaultModel: true,
+        modelRoute: null,
+        memoryEnabled: true,
+        projectMode: true,
+        permissions: 'ask',
+      },
+      defaultModelRoute: null,
+      capabilities: {
+        mode: 'structured',
+        canEditProfile: true,
+        canChooseAvatar: true,
+        canEditAvatarPreset: true,
+        canEditModel: true,
+        canEditMemory: true,
+        canManageMemories: true,
+        canEditPermissions: true,
+        canRestart: true,
+        canResume: false,
+        canDelete: true,
+        ops: new Set(['memory.update']),
+      },
+    };
+    const entry = { filename: 'user_note.md', updatedAt: '2026-12-10T00:00:00.000Z' };
+    expect(isBuddyMemoryUpdateWithinLimit(projectSnap, entry, 'Note', 'a'.repeat(30_000))).toBe(true);
+    expect(isBuddyMemoryUpdateWithinLimit(projectSnap, entry, 'Note', '"'.repeat(30_000))).toBe(false);
   });
 });

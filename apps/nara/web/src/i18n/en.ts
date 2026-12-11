@@ -99,7 +99,7 @@ export const en = {
   'buddy.settings.memory.back': 'Back',
   'buddy.settings.memory.entryTitle': 'Title',
   'buddy.settings.memory.entryBody': 'Content',
-  'buddy.settings.memory.bodyTooLong': 'Memory content exceeds the 8 KB limit',
+  'buddy.settings.memory.bodyTooLong': 'Memory content exceeds the maximum length',
   'buddy.settings.memory.delete': 'Delete memory',
   'buddy.settings.memory.confirmDelete': 'Delete this memory?',
   'buddy.settings.memory.saved': 'Memory saved',

@@ -101,7 +101,7 @@ const zhTW: MessageCatalog = {
   'buddy.settings.memory.back': '返回',
   'buddy.settings.memory.entryTitle': '標題',
   'buddy.settings.memory.entryBody': '內容',
-  'buddy.settings.memory.bodyTooLong': '記憶內容超過 8 KB 上限',
+  'buddy.settings.memory.bodyTooLong': '記憶內容超過允許的長度上限',
   'buddy.settings.memory.delete': '刪除記憶',
   'buddy.settings.memory.confirmDelete': '刪除這條記憶？',
   'buddy.settings.memory.saved': '記憶已儲存',

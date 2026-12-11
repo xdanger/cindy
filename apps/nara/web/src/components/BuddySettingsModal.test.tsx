@@ -133,7 +133,16 @@ function makeSnapshot(overrides: Partial<BuddySettingsSnapshot['profile']> = {})
       canRestart: true,
       canResume: false,
       canDelete: true,
-      ops: new Set(['profile.get', 'profile.update', 'profile.chooseAvatar', 'lifecycle.run']),
+      ops: new Set([
+        'profile.get',
+        'profile.update',
+        'profile.chooseAvatar',
+        'memory.list',
+        'memory.read',
+        'memory.update',
+        'memory.delete',
+        'lifecycle.run',
+      ]),
     },
   };
 }
@@ -748,5 +757,166 @@ describe('BuddySettingsModal', () => {
       'Cindy B',
     );
     expect(onToast).not.toHaveBeenCalled();
+  });
+
+  it('recognizes Chinese host version conflict messages on model save and rebases', async () => {
+    const initial = makeSnapshot({ currentVersion: 2, followsDefaultModel: true });
+    const refreshed = makeSnapshot({ currentVersion: 3, followsDefaultModel: true });
+    vi.mocked(buddySettingsClient.loadBuddySettings)
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(refreshed);
+    vi.mocked(buddySettingsClient.saveBuddyModel).mockRejectedValueOnce(
+      new buddySettingsClient.BuddySettingsError(
+        'PRECONDITION_FAILED',
+        '伙伴配置已更新，请重新读取后重试',
+      ),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <BuddySettingsModal
+            buddy={BUDDY}
+            buddyId={BUDDY.id}
+            section="model"
+            runners={[RUNNER]}
+            onSectionChange={vi.fn()}
+            onDeviceChange={vi.fn()}
+            onBuddyUpdated={vi.fn()}
+            onBuddyDeleted={vi.fn()}
+            onToast={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const toggle = container.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    act(() => {
+      toggle.click();
+    });
+    const saveBtn = container.querySelector<HTMLButtonElement>('.nara-btn-primary')!;
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    expect(buddySettingsClient.loadBuddySettings).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Updated with newer changes from another device');
+  });
+
+  it('preserves edits typed while a profile save is in flight', async () => {
+    const initial = makeSnapshot();
+    let resolveSave!: (snap: BuddySettingsSnapshot) => void;
+    vi.mocked(buddySettingsClient.loadBuddySettings).mockResolvedValue(initial);
+    vi.mocked(buddySettingsClient.saveBuddyProfile).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <BuddySettingsModal
+            buddy={BUDDY}
+            buddyId={BUDDY.id}
+            section="profile"
+            runners={[RUNNER]}
+            onSectionChange={vi.fn()}
+            onDeviceChange={vi.fn()}
+            onBuddyUpdated={vi.fn()}
+            onBuddyDeleted={vi.fn()}
+            onToast={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const nameInput = container.querySelector<HTMLInputElement>('input.nara-buddy-input')!;
+    const textareas = container.querySelectorAll<HTMLTextAreaElement>('textarea.nara-buddy-textarea');
+    const identityTextarea = textareas[1]!;
+    act(() => {
+      setInputValue(nameInput, 'Clara Saving');
+    });
+    const saveBtn = container.querySelector<HTMLButtonElement>('.nara-btn-primary')!;
+    act(() => {
+      saveBtn.click();
+    });
+    act(() => {
+      setInputValue(identityTextarea, 'Typed while request in flight');
+    });
+
+    await act(async () => {
+      resolveSave(makeSnapshot({ name: 'Clara Saving', currentVersion: 3 }));
+    });
+
+    expect(identityTextarea.value).toBe('Typed while request in flight');
+    expect(saveBtn.disabled).toBe(false);
+  });
+
+  it('enforces buddy storage scope and structured character limit in the memory editor', async () => {
+    const projectSnap = makeSnapshot({ projectMode: true });
+    vi.mocked(buddySettingsClient.loadBuddySettings).mockResolvedValue(projectSnap);
+    vi.mocked(buddySettingsClient.listBuddyMemories).mockResolvedValue([
+      {
+        filename: 'user_large.md',
+        type: 'user',
+        title: 'Large note',
+        preview: 'Body',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+      },
+    ]);
+    vi.mocked(buddySettingsClient.readBuddyMemory).mockResolvedValue({
+      filename: 'user_large.md',
+      type: 'user',
+      title: 'Large note',
+      body: 'Initial body',
+      updatedAt: '2026-12-10T00:00:00.000Z',
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <BuddySettingsModal
+            buddy={BUDDY}
+            buddyId={BUDDY.id}
+            section="memory"
+            runners={[RUNNER]}
+            onSectionChange={vi.fn()}
+            onDeviceChange={vi.fn()}
+            onBuddyUpdated={vi.fn()}
+            onBuddyDeleted={vi.fn()}
+            onToast={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const row = container.querySelector<HTMLButtonElement>('.nara-buddy-memory-row')!;
+    await act(async () => {
+      row.click();
+    });
+
+    const bodyArea = container.querySelectorAll<HTMLTextAreaElement>('textarea.nara-buddy-textarea')[1]!;
+    const saveEntryBtn = container.querySelectorAll<HTMLButtonElement>('.nara-btn-primary')[1]!;
+
+    act(() => {
+      setInputValue(bodyArea, 'a'.repeat(12_000));
+    });
+    expect(saveEntryBtn.disabled).toBe(false);
+
+    act(() => {
+      setInputValue(bodyArea, 'a'.repeat(45_000));
+    });
+    expect(saveEntryBtn.disabled).toBe(true);
+    expect(container.textContent).toContain('Memory content exceeds the maximum length');
+
+    act(() => {
+      setInputValue(bodyArea, '"'.repeat(30_000));
+    });
+    expect(saveEntryBtn.disabled).toBe(true);
   });
 });

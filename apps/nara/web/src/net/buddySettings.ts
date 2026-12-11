@@ -24,6 +24,7 @@ export const BOT_SETTINGS_PROTOCOL_VERSION = 1;
 export const BOT_MEMORY_TITLE_MAX = 100;
 export const BOT_MEMORY_BODY_MAX_BYTES = 8192;
 export const BOT_PROJECT_MEMORY_BODY_MAX_BYTES = 52 * 1024;
+export const BOT_STRUCTURED_MEMORY_BODY_MAX_CHARS = 40_000;
 
 const MAX_INPUT_BYTES = 56 * 1024;
 const MAX_AVATAR_BASE64_CHARS = 80_000;
@@ -74,6 +75,7 @@ export interface BuddySettingsProfile {
   modelRoute: CompanionModelRoute | null;
   modelChain?: CompanionModelRoute[];
   memoryEnabled: boolean;
+  projectMode?: boolean;
   permissions: BuddyPermissionMode | null;
 }
 
@@ -280,6 +282,7 @@ function readStatusTone(value: unknown): BuddyStatusTone | null {
 function parseProfileFromStructured(
   rawProfile: unknown,
   fallbackPermissions: BuddyPermissionMode | null,
+  fallbackMeta?: { followsDefaultModel?: boolean | null; projectMode?: boolean },
 ): BuddySettingsProfile {
   const rec = asRecord(rawProfile);
   const id = readString(rec.id);
@@ -295,9 +298,16 @@ function parseProfileFromStructured(
     effort: caps.effort,
     fastMode: caps.fastMode,
   });
-  const hasOverride =
-    (Array.isArray(caps.modelChainOverride) && overrideRoute !== null) ||
-    (caps.modelOverride !== null && caps.modelOverride !== undefined && typeof caps.modelOverride === 'object');
+  const explicitOverride = Array.isArray(caps.modelChainOverride) && overrideRoute !== null;
+  const legacyModelOverride =
+    caps.modelOverride !== null &&
+    caps.modelOverride !== undefined &&
+    typeof caps.modelOverride === 'object';
+  const legacyExplicit =
+    caps.modelChainOverride !== null &&
+    caps.modelOverride !== null &&
+    (chainRoutes.length > 0 || (typeof caps.model === 'string' && caps.model.trim().length > 0));
+  const hasExplicitOverride = explicitOverride || legacyModelOverride;
   const legacyOverride =
     !overrideRoute && caps.modelOverride && typeof caps.modelOverride === 'object'
       ? normalizeCompanionModelRoute({
@@ -312,6 +322,12 @@ function parseProfileFromStructured(
       : legacyOverride
         ? [legacyOverride, ...chainRoutes.slice(1)]
         : chainRoutes;
+  const followsDefaultModel = hasExplicitOverride
+    ? false
+    : typeof fallbackMeta?.followsDefaultModel === 'boolean'
+      ? fallbackMeta.followsDefaultModel
+      : !legacyExplicit;
+  const projectMode = Boolean(caps.projectMode === true || fallbackMeta?.projectMode);
 
   return {
     id,
@@ -328,10 +344,11 @@ function parseProfileFromStructured(
       typeof rec.currentVersion === 'number' && Number.isSafeInteger(rec.currentVersion) && rec.currentVersion >= 1
         ? rec.currentVersion
         : 1,
-    followsDefaultModel: !hasOverride,
+    followsDefaultModel,
     modelRoute: effectiveChain[0] ?? null,
     modelChain: effectiveChain,
     memoryEnabled: caps.memory !== false,
+    projectMode,
     permissions:
       caps.permissions !== undefined
         ? (readOptionalPermission(caps.permissions) ?? fallbackPermissions)
@@ -399,6 +416,36 @@ function extractToastMessage(
   return undefined;
 }
 
+function buildStructuredInput(
+  op: string,
+  args: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  return { v: BOT_SETTINGS_PROTOCOL_VERSION, op, ...(args ? { args } : {}) };
+}
+
+export function isBuddyMemoryUpdateWithinLimit(
+  snapshot: BuddySettingsSnapshot,
+  entry: Pick<BuddyMemoryDetail, 'filename' | 'updatedAt'>,
+  title: string,
+  body: string,
+): boolean {
+  const maxBytes = snapshot.profile.projectMode
+    ? BOT_PROJECT_MEMORY_BODY_MAX_BYTES
+    : BOT_MEMORY_BODY_MAX_BYTES;
+  if (textEncoder.encode(body).byteLength > maxBytes) return false;
+  if (snapshot.capabilities.mode === 'structured' && snapshot.capabilities.ops.has('memory.update')) {
+    if (body.length > BOT_STRUCTURED_MEMORY_BODY_MAX_CHARS) return false;
+    const input = buildStructuredInput('memory.update', {
+      filename: entry.filename,
+      title,
+      body,
+      expectedUpdatedAt: entry.updatedAt,
+    });
+    if (jsonByteLength(input) > MAX_INPUT_BYTES) return false;
+  }
+  return true;
+}
+
 async function invokeStructured<T>(
   deviceId: string,
   op: string,
@@ -407,7 +454,7 @@ async function invokeStructured<T>(
   locale: string | undefined,
   transport: BuddySettingsTransport,
 ): Promise<T> {
-  const input = { v: BOT_SETTINGS_PROTOCOL_VERSION, op, ...(args ? { args } : {}) };
+  const input = buildStructuredInput(op, args);
   if (jsonByteLength(input) > MAX_INPUT_BYTES) {
     throw new BuddySettingsError('PAYLOAD_TOO_LARGE', 'Request is too large');
   }
@@ -490,6 +537,7 @@ function buildResourceSnapshot(
     modelChain: resourceModelChain,
     memoryEnabled:
       typeof memoryBlock?.values.memory === 'boolean' ? memoryBlock.values.memory : false,
+    projectMode: Boolean(findBlock(resource, 'automations')),
     permissions: permissionsInfo.value,
   };
 
@@ -573,7 +621,16 @@ export async function loadBuddySettings(
             .catch(() => null),
         ]);
         const resourcePerms = extractResourcePermissions(resource);
-        const profile = parseProfileFromStructured(profileRes?.profile, resourcePerms.value);
+        const resourceModels = findActionForBlock(resource, 'models');
+        const resourceFollowsDefault =
+          typeof resourceModels?.values.followsDefault === 'boolean'
+            ? resourceModels.values.followsDefault
+            : null;
+        const resourceProjectMode = Boolean(findBlock(resource, 'automations'));
+        const profile = parseProfileFromStructured(profileRes?.profile, resourcePerms.value, {
+          followsDefaultModel: resourceFollowsDefault,
+          projectMode: resourceProjectMode,
+        });
         const defaultModelRoute = firstModelRoute(defaultModelRes?.modelChain);
         return {
           profile,
@@ -722,7 +779,10 @@ export async function saveBuddyProfile(
     if (!latestRaw?.profile) return loadBuddySettings(deviceId, botId, locale, transport);
     return {
       ...snapshot,
-      profile: parseProfileFromStructured(latestRaw.profile, snapshot.profile.permissions),
+      profile: parseProfileFromStructured(latestRaw.profile, snapshot.profile.permissions, {
+        followsDefaultModel: snapshot.profile.followsDefaultModel,
+        projectMode: snapshot.profile.projectMode,
+      }),
       resourceRevision: null,
       resourceActionIds: undefined,
     };
@@ -758,7 +818,10 @@ export async function uploadBuddyAvatar(
   );
   return {
     ...snapshot,
-    profile: parseProfileFromStructured(res?.profile, snapshot.profile.permissions),
+    profile: parseProfileFromStructured(res?.profile, snapshot.profile.permissions, {
+      followsDefaultModel: snapshot.profile.followsDefaultModel,
+      projectMode: snapshot.profile.projectMode,
+    }),
     resourceRevision: null,
     resourceActionIds: undefined,
   };
@@ -818,7 +881,10 @@ export async function saveBuddyModel(
         );
     return {
       ...snapshot,
-      profile: parseProfileFromStructured(res?.profile, snapshot.profile.permissions),
+      profile: parseProfileFromStructured(res?.profile, snapshot.profile.permissions, {
+        followsDefaultModel: selection.followsDefault,
+        projectMode: snapshot.profile.projectMode,
+      }),
       resourceRevision: null,
       resourceActionIds: undefined,
     };
@@ -866,7 +932,10 @@ export async function saveBuddyMemorySettings(
     if (!latestRaw?.profile) return loadBuddySettings(deviceId, botId, locale, transport);
     return {
       ...snapshot,
-      profile: parseProfileFromStructured(latestRaw.profile, snapshot.profile.permissions),
+      profile: parseProfileFromStructured(latestRaw.profile, snapshot.profile.permissions, {
+        followsDefaultModel: snapshot.profile.followsDefaultModel,
+        projectMode: snapshot.profile.projectMode,
+      }),
       resourceRevision: null,
       resourceActionIds: undefined,
     };

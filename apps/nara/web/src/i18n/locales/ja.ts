@@ -101,7 +101,7 @@ const ja: MessageCatalog = {
   'buddy.settings.memory.back': '戻る',
   'buddy.settings.memory.entryTitle': 'タイトル',
   'buddy.settings.memory.entryBody': '内容',
-  'buddy.settings.memory.bodyTooLong': 'メモリ本文が 8 KB の上限を超えています',
+  'buddy.settings.memory.bodyTooLong': 'メモリ本文が許容される長さの上限を超えています',
   'buddy.settings.memory.delete': '記憶を削除',
   'buddy.settings.memory.confirmDelete': 'この記憶を削除しますか？',
   'buddy.settings.memory.saved': '記憶を保存しました',

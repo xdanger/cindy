@@ -101,7 +101,7 @@ const de: MessageCatalog = {
   'buddy.settings.memory.back': 'Zurück',
   'buddy.settings.memory.entryTitle': 'Titel',
   'buddy.settings.memory.entryBody': 'Inhalt',
-  'buddy.settings.memory.bodyTooLong': 'Der Erinnerungsinhalt überschreitet das Limit von 8 KB',
+  'buddy.settings.memory.bodyTooLong': 'Der Erinnerungsinhalt überschreitet die maximale Länge',
   'buddy.settings.memory.delete': 'Erinnerung löschen',
   'buddy.settings.memory.confirmDelete': 'Diese Erinnerung löschen?',
   'buddy.settings.memory.saved': 'Erinnerung gespeichert',

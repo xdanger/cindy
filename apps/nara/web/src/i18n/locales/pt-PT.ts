@@ -101,7 +101,7 @@ const ptPT: MessageCatalog = {
   'buddy.settings.memory.back': 'Voltar',
   'buddy.settings.memory.entryTitle': 'Título',
   'buddy.settings.memory.entryBody': 'Conteúdo',
-  'buddy.settings.memory.bodyTooLong': 'O conteúdo da memória excede o limite de 8 KB',
+  'buddy.settings.memory.bodyTooLong': 'O conteúdo da memória excede o comprimento máximo permitido',
   'buddy.settings.memory.delete': 'Eliminar memória',
   'buddy.settings.memory.confirmDelete': 'Eliminar esta memória?',
   'buddy.settings.memory.saved': 'Memória guardada',

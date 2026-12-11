@@ -101,7 +101,7 @@ const ko: MessageCatalog = {
   'buddy.settings.memory.back': '뒤로',
   'buddy.settings.memory.entryTitle': '제목',
   'buddy.settings.memory.entryBody': '내용',
-  'buddy.settings.memory.bodyTooLong': '메모리 내용이 8 KB 제한을 초과했습니다',
+  'buddy.settings.memory.bodyTooLong': '메모리 내용이 허용된 최대 길이를 초과했습니다',
   'buddy.settings.memory.delete': '기억 삭제',
   'buddy.settings.memory.confirmDelete': '이 기억을 삭제할까요?',
   'buddy.settings.memory.saved': '기억을 저장했습니다',

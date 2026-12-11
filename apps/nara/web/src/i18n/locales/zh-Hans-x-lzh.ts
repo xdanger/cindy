@@ -101,7 +101,7 @@ const zhHansLzh: MessageCatalog = {
   'buddy.settings.memory.back': '返',
   'buddy.settings.memory.entryTitle': '标题',
   'buddy.settings.memory.entryBody': '内容',
-  'buddy.settings.memory.bodyTooLong': '所记逾八千字节之限',
+  'buddy.settings.memory.bodyTooLong': '所记逾容许之限',
   'buddy.settings.memory.delete': '删记忆',
   'buddy.settings.memory.confirmDelete': '删此记忆乎？',
   'buddy.settings.memory.saved': '记忆已存',
