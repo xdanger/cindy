@@ -640,6 +640,79 @@ describe('Nara URL router', () => {
     }
   });
 
+  it('round-trips buddy settings overlay routes and resolves their background workspace', () => {
+    const cindyDefault = parseNaraUrl('/buddies/cindy/settings');
+    expect(cindyDefault).toEqual({
+      kind: 'buddy-settings',
+      buddyId: BUILTIN_CINDY_BUDDY_ID,
+      section: 'profile',
+    });
+    expect(isOverlayRoute(cindyDefault)).toBe(true);
+    expect(formatNaraUrl(cindyDefault)).toBe('/buddies/cindy/settings/profile');
+
+    const cindyMemory = parseNaraUrl('/buddies/cindy/settings/memory', '?device=dev-mac&demo=1');
+    expect(cindyMemory).toEqual({
+      kind: 'buddy-settings',
+      buddyId: BUILTIN_CINDY_BUDDY_ID,
+      section: 'memory',
+      deviceId: 'dev-mac',
+    });
+    expect(formatNaraUrl(cindyMemory, '?demo=1')).toBe(
+      '/buddies/cindy/settings/memory?demo=1&device=dev-mac',
+    );
+
+    const customPerm = parseNaraUrl('/buddies/dev-2/bot-clara/settings/permissions');
+    expect(customPerm).toEqual({
+      kind: 'buddy-settings',
+      buddyId: 'dev-2::bot-clara',
+      section: 'permissions',
+    });
+    expect(formatNaraUrl(customPerm)).toBe('/buddies/dev-2/bot-clara/settings/permissions');
+
+    expect(parseNaraUrl('/buddies/dev-2/bot-clara/settings/unknown')).toEqual({
+      kind: 'buddy-settings',
+      buddyId: 'dev-2::bot-clara',
+      section: 'profile',
+    });
+
+    expect(resolveBackgroundWorkspaceRoute(customPerm, null)).toEqual({
+      kind: 'buddy',
+      buddyId: 'dev-2::bot-clara',
+    });
+    expect(
+      resolveBackgroundWorkspaceRoute(customPerm, {
+        kind: 'threads',
+        statusMode: 'active',
+        threadId: 'dev-1::sess-1',
+      }),
+    ).toEqual({
+      kind: 'threads',
+      statusMode: 'active',
+      threadId: 'dev-1::sess-1',
+    });
+
+    const base = 'https://runcindy.com/threads';
+    expect(
+      resolveInternalNaraLink('/buddies/dev-2/bot-clara/settings/model', base)?.route,
+    ).toEqual({
+      kind: 'buddy-settings',
+      buddyId: 'dev-2::bot-clara',
+      section: 'model',
+    });
+    expect(resolveInternalNaraLink('/buddies/cindy/settings/invalid', base)).toBeNull();
+    expect(routesEqual(cindyMemory, parseNaraUrl('/buddies/cindy/settings/memory', '?device=dev-mac'))).toBe(true);
+    expect(routesEqual(cindyMemory, cindyDefault)).toBe(false);
+    expect(parseNaraUrl('/buddies')).toEqual({
+      kind: 'buddy',
+      buddyId: BUILTIN_CINDY_BUDDY_ID,
+      implicit: true,
+    });
+    expect(parseNaraUrl('/buddies/cindy')).toEqual({
+      kind: 'buddy',
+      buddyId: BUILTIN_CINDY_BUDDY_ID,
+    });
+  });
+
   it('resolves stale offline buddy routes to the active online host sharing botId and canonicalSessionId', () => {
     const makeBuddy = (overrides: Partial<BuddyProfile>): BuddyProfile => ({
       id: 'old-mac::tap',

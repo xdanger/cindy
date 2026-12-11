@@ -3,8 +3,17 @@ import {
   ORCA_EXECUTION_DEVICES_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS,
+  REMOTE_RESOURCE_GET_CHANNEL,
+  REMOTE_RESOURCE_INVOKE_CHANNEL,
+  REMOTE_RESOURCE_MANIFEST_CHANNEL,
   type DesktopVideoIceConfig,
+  type RemoteActionInvokeRequest,
+  type RemoteActionInvokeResponse,
   type RemoteDesktopRequest,
+  type RemoteResource,
+  type RemoteResourceGetRequest,
+  type RemoteResourceManifestRequest,
+  type RemoteResourceManifestResponse,
   type Topic,
 } from '@cindy/device-link';
 import {
@@ -799,6 +808,32 @@ export const HOST_ENDPOINTS = {
     timeout: (_deviceId, request) => (request.op === 'heartbeat' ? undefined : 'remoteDesktopRpc'),
     invokeOptions: (_deviceId, request) =>
       request.op === 'heartbeat' ? { maxTimeoutMs: REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } : undefined,
+  }),
+  remoteResourceManifest: deviceEndpoint<
+    [deviceId: string, request: RemoteResourceManifestRequest],
+    RemoteResourceManifestResponse | null
+  >({
+    channel: REMOTE_RESOURCE_MANIFEST_CHANNEL,
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+  }),
+  remoteResourceGet: deviceEndpoint<
+    [deviceId: string, request: RemoteResourceGetRequest],
+    RemoteResource | null
+  >({
+    channel: REMOTE_RESOURCE_GET_CHANNEL,
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+  }),
+  remoteResourceInvoke: deviceEndpoint<
+    [deviceId: string, request: RemoteActionInvokeRequest],
+    RemoteActionInvokeResponse | null
+  >({
+    channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
   }),
 
   remoteDesktopIce: proxyEndpoint<[deviceId: string], DesktopVideoIceConfig>({

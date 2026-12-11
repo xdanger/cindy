@@ -1,11 +1,10 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Clock, Folders, MessageSquare, PanelLeftOpen, Search, SquarePen, Users, X } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { resolveBuddyPresence, useExecutorPresence } from '../executorPresence';
 import { resolveHorizontalScrollEdges, type HorizontalScrollEdges } from '../responsive';
 import type { BuddyProfile } from '../types';
 import { AccountAvatarButton, type ServerConnectionState } from './AccountAvatarButton';
-import { BuddyAvatar } from './BuddyAvatar';
+import { BuddyAvatarStack } from './BuddyAvatar';
 import { isImeComposing } from '../ime';
 
 export function SidebarToggleButton({
@@ -72,9 +71,6 @@ export interface MobileDrawerChromeProps {
 
 export function MobileDrawerHeader({
   title,
-  navSection,
-  buddies,
-  activeBuddyId,
   initials,
   accountAvatarUrl,
   accountTitle,
@@ -84,15 +80,11 @@ export function MobileDrawerHeader({
   serverConnectionState,
   onlineRunnerCount,
   newsSlot,
-  onSelectBuddy,
   onToggleAccount,
   onCloseDrawer,
 }: Pick<
   MobileDrawerChromeProps,
   | 'title'
-  | 'navSection'
-  | 'buddies'
-  | 'activeBuddyId'
   | 'initials'
   | 'accountAvatarUrl'
   | 'accountTitle'
@@ -102,47 +94,15 @@ export function MobileDrawerHeader({
   | 'serverConnectionState'
   | 'onlineRunnerCount'
   | 'newsSlot'
-  | 'onSelectBuddy'
   | 'onToggleAccount'
   | 'onCloseDrawer'
 >) {
   const { t } = useI18n();
-  const resolvePresence = useExecutorPresence();
 
   return (
     <div className="nara-mobile-drawer-head">
       <div className="nara-mobile-drawer-title">{title}</div>
       <div className="nara-mobile-drawer-actions">
-        {buddies.length > 0 && (
-          <div className="nara-mobile-buddy-pill" role="group" aria-label={t('nav.buddies')}>
-            {buddies.map((buddy) => {
-              const isSelected = navSection === 'buddy' && activeBuddyId === buddy.id;
-              return (
-                <button
-                  key={buddy.id}
-                  type="button"
-                  className={`nara-mobile-buddy-btn ${isSelected ? 'active' : ''}`}
-                  onClick={() => onSelectBuddy(buddy)}
-                  title={
-                    resolveBuddyPresence(resolvePresence, buddy) === 'offline'
-                      ? t('buddy.offlineLabel', { name: buddy.name })
-                      : buddy.name
-                  }
-                  aria-label={t('buddy.ariaLabel', { name: buddy.name })}
-                  aria-pressed={isSelected}
-                >
-                  <BuddyAvatar buddy={buddy} size={26} />
-                  {buddy.needsYou ? (
-                    <span className="nara-rail-buddy-dot needs" />
-                  ) : buddy.running ? (
-                    <span className="nara-rail-buddy-dot running" />
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
         {newsSlot}
 
         <AccountAvatarButton
@@ -175,6 +135,7 @@ export function MobileDrawerHeader({
 export function MobileDrawerDock({
   navSection,
   buddies,
+  activeBuddyId,
   threadsNeedsYouCount,
   automationsAlertCount,
   automationsRunningCount = 0,
@@ -196,6 +157,7 @@ export function MobileDrawerDock({
   MobileDrawerChromeProps,
   | 'navSection'
   | 'buddies'
+  | 'activeBuddyId'
   | 'threadsNeedsYouCount'
   | 'automationsAlertCount'
   | 'automationsRunningCount'
@@ -402,7 +364,15 @@ export function MobileDrawerDock({
             aria-description={buddiesStatusDesc}
           >
             <span className="nara-mobile-dock-tab-icon">
-              <Users size={18} />
+              {buddies.length > 0 ? (
+                <BuddyAvatarStack
+                  buddies={buddies}
+                  activeBuddyId={activeBuddyId}
+                  size={20}
+                />
+              ) : (
+                <Users size={18} />
+              )}
               {buddiesNeedsYou ? (
                 <span className="nara-mobile-dock-badge needs" aria-hidden="true" />
               ) : buddiesRunning ? (

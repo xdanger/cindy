@@ -158,12 +158,12 @@ function threadSidebar({ isMobile = true }: { isMobile?: boolean } = {}) {
 function buddySidebar() {
   return (
     <BuddySidebar
-      buddy={BUDDY}
+      buddies={[BUDDY]}
       threads={[{ ...THREAD, id: 'dev-1::main', isBuddyThread: true }]}
-      selectedThreadId={null}
+      activeBuddyId={null}
       toggleSidebarShortcut="⌘B"
       onToggleSidebar={() => undefined}
-      onSelectThread={() => undefined}
+      onSelectBuddy={() => undefined}
     />
   );
 }
@@ -227,13 +227,13 @@ describe('executor presence before the first device snapshot', () => {
 
   it('pulses the buddy device dot while checking and leaves it plain once offline is confirmed', () => {
     render(INITIAL_PRESENCE_CHECK, buddySidebar());
-    expect(container.querySelector('.nara-buddy-top-meta .nara-dot')?.className).toContain('pulsing');
-    expect(container.querySelector('.nara-thread-icon-wrap.offline')).toBeNull();
+    expect(container.querySelector('.nara-buddy-row-device .nara-dot')?.className).toContain('pulsing');
+    expect(container.querySelector('.nara-buddy-row-avatar-wrap.offline')).toBeNull();
 
     render(OFFLINE, buddySidebar());
-    const dot = container.querySelector('.nara-buddy-top-meta .nara-dot');
+    const dot = container.querySelector('.nara-buddy-row-device .nara-dot');
     expect(dot?.className).not.toContain('pulsing');
     expect(dot?.className).not.toContain('online');
-    expect(container.querySelector('.nara-thread-icon-wrap.offline')).not.toBeNull();
+    expect(container.querySelector('.nara-buddy-row-avatar-wrap.offline')).not.toBeNull();
   });
 });

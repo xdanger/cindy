@@ -10,7 +10,12 @@ import {
 import { api } from '../api';
 import { fileTabLine, withFileTabLine, withRememberedFileLine } from '../filePreview';
 import { unwrapMessages } from '../messageOrder';
-import { isBuiltinCindyBot, LAST_BUDDY_STORAGE_KEY, pickPrimaryThreadForBuddy } from '../net/buddies';
+import {
+  isBuiltinCindyBot,
+  LAST_BUDDY_STORAGE_KEY,
+  pickDefaultBuddy,
+  pickPrimaryThreadForBuddy,
+} from '../net/buddies';
 import { AUTHORITATIVE_DEEP_LINK_MISSING_KEY } from '../net/channelErrors';
 import {
   formatNaraUrl,
@@ -102,7 +107,7 @@ export function useAppRouting({
 
   const isOverlayOpen = isOverlayRoute(route);
   const navSection: NavSection =
-    route.kind === 'buddy'
+    route.kind === 'buddy' || route.kind === 'buddy-settings'
       ? 'buddy'
       : route.kind === 'automations'
         ? 'automations'
@@ -682,7 +687,11 @@ export function useRouteThreadReconciliation({
     const workspace = effectiveBackgroundRoute;
 
     if (workspace.kind === 'buddy') {
-      const targetBuddy = resolveBuddyFromRoute(workspace.buddyId, buddies);
+      const targetBuddy =
+        resolveBuddyFromRoute(workspace.buddyId, buddies) ??
+        (workspace.implicit && !workspace.threadId && buddies.length > 0
+          ? pickDefaultBuddy(buddies, activeBuddyId)
+          : null);
       if (targetBuddy && activeBuddyId !== targetBuddy.id) {
         setActiveBuddyId(targetBuddy.id);
         try {
@@ -726,19 +735,28 @@ export function useRouteThreadReconciliation({
           reconcileUrlTabForResolvedThread(effectiveThreadId, workspace.tabId, workspace.line);
         }
       } else if (targetBuddy) {
-        if (targetBuddy.id !== workspace.buddyId && !isBuiltinCindyBot(targetBuddy)) {
-          const remappedRoute: WorkspaceRoute = {
-            ...workspace,
-            buddyId: targetBuddy.id,
-          };
+        const primary =
+          pickPrimaryThreadForBuddy(threads, targetBuddy) ?? buildBuddyCanonicalStub(targetBuddy);
+        if (
+          targetBuddy.id !== workspace.buddyId &&
+          (workspace.implicit || !isBuiltinCindyBot(targetBuddy))
+        ) {
+          const remappedRoute: WorkspaceRoute = workspace.implicit
+            ? {
+                kind: 'buddy',
+                buddyId: targetBuddy.id,
+                ...(primary ? { threadId: primary.id } : {}),
+              }
+            : {
+                ...workspace,
+                buddyId: targetBuddy.id,
+              };
           if (routeRef.current.kind === 'buddy') {
-            navigate(remappedRoute, true, { preserveHash: true });
+            navigate(remappedRoute, true, { preserveHash: !workspace.implicit });
           } else {
             updateOverlayBackgroundRoute(remappedRoute);
           }
         }
-        const primary =
-          pickPrimaryThreadForBuddy(threads, targetBuddy) ?? buildBuddyCanonicalStub(targetBuddy);
         if (primary) {
           if (getActiveThreadId() !== primary.id) {
             void openThread(primary, 'buddy', { syncUrl: false });
