@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
-import { singleUsage, xaiUsage, type UsageAccount, type UsageBalance, type UsageWindow } from './providerUsage';
+import {
+  pluginPoolUsage,
+  quotaWindowLabel,
+  singleUsage,
+  xaiUsage,
+  type UsageAccount,
+  type UsageBalance,
+  type UsagePluginEngine,
+  type UsageWindow,
+} from './providerUsage';
 import { buildUsageRows, buildUsageVerdict, usageLine } from './usageRows';
 
 const NOW = 1_800_000_000_000;
@@ -95,6 +104,220 @@ describe('usageLine', () => {
       harnessBrand: 'antigravity',
     });
     expect(usageLine(antigravity)).toMatchObject({ remaining: 8, low: true });
+    const multiGemini = account(
+      'Google Gemini',
+      [
+        grouped('Claude and GPT models', 95),
+        grouped('Gemini Pro', 20),
+        grouped('Gemini Flash', 80),
+      ],
+      {
+        family: 'plugin',
+        providerId: 'acp-plugin:vendor:cli',
+        harnessBrand: 'antigravity',
+      },
+    );
+    expect(usageLine(multiGemini)).toMatchObject({ remaining: 80, low: false });
+  });
+
+  it('leaves an Antigravity account unmeasured when only Claude and GPT windows are present', () => {
+    const claudeOnly: UsageWindow = {
+      ...win('week', 5),
+      id: 'Claude and GPT models · weekly',
+      group: 'Claude and GPT models',
+      rawLabel: 'Claude and GPT models · weekly',
+    };
+    const byHarness = account('Google Gemini', [claudeOnly], {
+      family: 'plugin',
+      providerId: 'acp-plugin:vendor:cli',
+      harnessBrand: 'antigravity',
+    });
+    const byProviderId = account('Google Gemini', [claudeOnly], {
+      family: 'plugin',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    for (const entry of [byHarness, byProviderId]) {
+      expect(usageLine(entry)).toMatchObject({
+        window: null,
+        remaining: null,
+        low: false,
+        blocked: false,
+        level: 'normal',
+      });
+      expect(verdict([entry])).toBeNull();
+    }
+    const legacyUnnamed = account('Google Gemini', [win('week', 65)], {
+      family: 'plugin',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      harnessBrand: 'antigravity',
+    });
+    expect(usageLine(legacyUnnamed)).toMatchObject({ remaining: 65, low: false });
+
+    const sharedWithClaudeOnly = account('Google Gemini', [{ ...win('week', 0, 12), id: 'weekly' }, { ...claudeOnly, usedPercent: 10 }], {
+      family: 'plugin',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      harnessBrand: 'antigravity',
+    });
+    expect(usageLine(sharedWithClaudeOnly)).toMatchObject({ remaining: 0, low: true });
+    expect(verdict([sharedWithClaudeOnly])).toMatchObject({
+      kind: 'none',
+      level: 'error',
+      detail: { kind: 'restore', resetsAtMs: NOW + 12 * HOUR },
+    });
+
+    const scopedEngine: UsagePluginEngine = {
+      key: '_root__cindy-antigravity-acp:agy',
+      baseKey: '_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      name: 'Google Gemini',
+      pooled: true,
+      harnessBrand: 'antigravity',
+    };
+    const [scopedGemini, placeholderGemini, ungroupedClaude, overlappingGemini, mixedLabelClaude, multiPlaceholder] = (
+      pluginPoolUsage(
+        scopedEngine,
+        {
+          providerId: scopedEngine.providerId,
+          configured: true,
+          accounts: [
+            {
+              id: 'scoped-gemini',
+              paused: false,
+              running: 0,
+              status: 'ready',
+              usage: {
+                plugin: {
+                  windows: [
+                    { label: 'Pro · weekly', models: ['gemini-4-neon'], remainingPercent: 72, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                    { label: 'Claude and GPT models · weekly', models: ['claude-opus-4-6'], remainingPercent: 5, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                  ],
+                },
+              },
+            },
+            {
+              id: 'placeholder-gemini',
+              paused: false,
+              running: 0,
+              status: 'ready',
+              usage: {
+                plugin: {
+                  windows: [
+                    { label: 'Gemini Models · weekly', models: ['MODEL_PLACEHOLDER_M37'], remainingPercent: 58, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                    { label: 'Claude and GPT models · weekly', models: ['claude-opus-4-6'], remainingPercent: 5, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                  ],
+                },
+              },
+            },
+            {
+              id: 'ungrouped-claude',
+              paused: false,
+              running: 0,
+              status: 'ready',
+              usage: {
+                plugin: {
+                  windows: [
+                    { label: 'weekly', models: ['claude-opus-4-6'], remainingPercent: 90, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                  ],
+                },
+              },
+            },
+            {
+              id: 'overlapping-gemini',
+              paused: false,
+              running: 0,
+              status: 'ready',
+              usage: {
+                plugin: {
+                  windows: [
+                    { label: 'Pro · 5h', models: ['gemini-pro'], remainingPercent: 90, windowMinutes: 300, resetsAt: NOW + 2 * HOUR },
+                    { label: 'Gemini Models · weekly', models: ['gemini-pro', 'gemini-flash'], remainingPercent: 0, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                  ],
+                },
+              },
+            },
+            {
+              id: 'mixed-label-claude',
+              paused: false,
+              running: 0,
+              status: 'ready',
+              usage: {
+                plugin: {
+                  windows: [
+                    { label: 'Gemini Models · 5h', models: ['gemini-pro'], remainingPercent: 80, windowMinutes: 300, resetsAt: NOW + 2 * HOUR },
+                    { label: 'Claude and GPT models · weekly', remainingPercent: 0, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                  ],
+                },
+              },
+            },
+            {
+              id: 'multi-placeholder',
+              paused: false,
+              running: 0,
+              status: 'ready',
+              usage: {
+                plugin: {
+                  windows: [
+                    { label: 'Gemini Models · weekly', models: ['MODEL_PLACEHOLDER_M37', 'MODEL_PLACEHOLDER_M38'], remainingPercent: 80, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                    { label: 'Pro · 5h', models: ['MODEL_PLACEHOLDER_M37'], remainingPercent: 0, windowMinutes: 300, resetsAt: NOW + 2 * HOUR },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+        NOW,
+      ) ?? []
+    ).map(({ accountId, ...entry }) => ({ ...entry, id: `mac:${accountId}`, devices: [{ id: 'd1', name: 'studio' }] }));
+    expect(usageLine(scopedGemini!)).toMatchObject({ remaining: 72, low: false });
+    expect(usageLine(placeholderGemini!)).toMatchObject({ remaining: 58, low: false });
+    expect(usageLine(ungroupedClaude!)).toMatchObject({ window: null, remaining: null });
+    expect(usageLine(overlappingGemini!)).toMatchObject({ remaining: 0, low: true });
+    expect(usageLine(mixedLabelClaude!)).toMatchObject({ remaining: 80, low: false });
+    expect(usageLine(multiPlaceholder!)).toMatchObject({ remaining: 80, low: false });
+
+    const gemini = (left: number) =>
+      account(
+        'Google Gemini',
+        [{ ...win('week', left), id: 'Gemini Models · weekly', group: 'Gemini Models' }],
+        {
+          family: 'plugin',
+          providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+          harnessBrand: 'antigravity',
+        },
+      );
+    const rows = buildUsageRows([gemini(90), gemini(80), gemini(70), gemini(60), gemini(50), gemini(40), gemini(30), byHarness], null, NOW);
+    expect(rows.map((row) => row.kind)).toEqual(['pool', 'account']);
+    expect(rows[0]!.kind === 'pool' && rows[0]!.pool).toMatchObject({ average: 60 });
+    expect(rows[0]!.kind === 'pool' && rows[0]!.pool.members).toHaveLength(7);
+    expect(rows[1]!.kind === 'account' && rows[1]!.line).toMatchObject({
+      account: byHarness,
+      window: null,
+      remaining: null,
+    });
+  });
+
+  it('keeps non-plugin synthetic window ids out of quota window label parsing', () => {
+    const scoped: UsageWindow = { ...win('scoped', 50), id: 'scoped:Foo · weekly', label: 'Foo · weekly' };
+    expect(quotaWindowLabel(scoped, false)).toBeNull();
+    const duplicated: UsageWindow = {
+      ...win('week', 50),
+      id: 'Claude and GPT models · weekly#2',
+      group: 'Claude and GPT models',
+      rawLabel: 'Claude and GPT models · weekly',
+    };
+    expect(quotaWindowLabel(duplicated, true)).toBe('Claude and GPT models · weekly');
+    const duplicatedWithoutRaw: UsageWindow = {
+      ...win('week', 50),
+      id: 'Claude and GPT models · weekly#2',
+      group: 'Claude and GPT models',
+    };
+    expect(quotaWindowLabel(duplicatedWithoutRaw, true)).toBe('Claude and GPT models · weekly');
+    const tenthDuplicateWithoutRaw: UsageWindow = {
+      ...win('week', 50),
+      id: 'Claude and GPT models · weekly#10',
+      group: 'Claude and GPT models',
+    };
+    expect(quotaWindowLabel(tenthDuplicateWithoutRaw, true)).toBe('Claude and GPT models · weekly');
   });
 
   it('prefers a model group that works now over one waiting on a reset', () => {
@@ -441,5 +664,100 @@ describe('weighted pools', () => {
   it('keeps the last readings rather than reading empty when every window reset before the next poll', () => {
     const pool = poolOf([claude([win('week', 40, -1)]), claude([win('week', 40, -1)]), claude([win('week', 70, -1)])]);
     expect(pool).toMatchObject({ average: 50, weighted: false });
+  });
+
+  it('propagates raw plugin window labels so single-group Antigravity peers share the Gemini cohort', () => {
+    const engine: UsagePluginEngine = {
+      key: '_root__cindy-antigravity-acp:agy',
+      baseKey: '_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      name: 'Google Gemini',
+      pooled: true,
+      harnessBrand: 'antigravity',
+    };
+    const projected = (
+      pluginPoolUsage(
+        engine,
+        {
+          providerId: engine.providerId,
+          configured: true,
+          accounts: [
+            {
+              id: 'calibrated',
+              paused: false,
+              running: 0,
+              status: 'ready',
+              plan: 'Pro',
+              capacity: [readyEst({ poolKey: 'pool:gemini', fullUsd: 2000 })],
+              usage: {
+                plugin: {
+                  windows: [
+                    { label: 'Gemini Models · weekly', remainingPercent: 100, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                    { label: 'Claude and GPT models · weekly', remainingPercent: 0, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                  ],
+                },
+              },
+            },
+            {
+              id: 'peer-single',
+              paused: false,
+              running: 0,
+              status: 'ready',
+              plan: 'Pro',
+              usage: {
+                plugin: {
+                  windows: [
+                    { label: 'Gemini Models · weekly', remainingPercent: 0, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                  ],
+                },
+              },
+            },
+            {
+              id: 'peer-duplicate',
+              paused: false,
+              running: 0,
+              status: 'ready',
+              plan: 'Pro',
+              usage: {
+                plugin: {
+                  windows: [
+                    { label: 'Gemini Models · weekly', remainingPercent: 50, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                    { label: 'Gemini Models · weekly', remainingPercent: 0, windowMinutes: 10_080, resetsAt: NOW + 24 * HOUR },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+        NOW,
+      ) ?? []
+    ).map(({ accountId, ...entry }) => ({ ...entry, id: `mac:${accountId}`, devices: [{ id: 'd1', name: 'studio' }] }));
+    expect(projected[2]!.windows[1]!.id).toBe('Gemini Models · weekly#2');
+    expect(poolOf(projected)).toMatchObject({ average: 33, weighted: true });
+
+    const crossGroup = (id: string, remainingPercent: number, fullUsd: number): UsageAccount => ({
+      ...account('Google Gemini', [], {
+        id,
+        family: 'plugin',
+        providerId: engine.providerId,
+        harnessBrand: 'antigravity',
+        plan: 'Pro',
+        capacity: [readyEst({ poolKey: 'pool:gemini', fullUsd })],
+        windows: [
+          { ...win('session', 50, 2), id: 'Pro · 5h', group: 'Pro', rawLabel: 'Pro · 5h', models: ['gemini-pro'] },
+          {
+            ...win('week', remainingPercent, 24),
+            id: 'Gemini Models · weekly',
+            group: 'Gemini Models',
+            rawLabel: 'Gemini Models · weekly',
+            models: ['gemini-pro'],
+          },
+        ],
+      }),
+    });
+    expect(poolOf([crossGroup('c1', 100, 900), crossGroup('c2', 0, 50), crossGroup('c3', 0, 50)])).toMatchObject({
+      average: 90,
+      weighted: true,
+    });
   });
 });
