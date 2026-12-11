@@ -2,6 +2,7 @@ import type { AuthRegion } from '@cindy/auth-client';
 import type { HistoryWorkPatch } from '../../historyView';
 import type { ModelNameInvalidationGenerations } from '../../modelNameCache';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
+import type { InFlightPrRefsPrewarm, PrewarmedPrRefsEntry } from './projects';
 import type {
   AppStateResponse,
   RawMessage,
@@ -155,6 +156,8 @@ export function createRuntimeState(deps: RuntimeStateDeps) {
     runnerMetaMemCache: new Map<string, RunnerMetaResponse>(),
     usageProviderLists: new Map<string, { providers: unknown[]; at: number }>(),
     usageProviderListGen: new Map<string, number>(),
+    prewarmedPrRefs: new Map<string, PrewarmedPrRefsEntry>(),
+    inFlightPrRefsPrewarm: new Map<string, InFlightPrRefsPrewarm>(),
     runnerMetaLiveVersion: new Map<string, number>(),
     threadMessagesMemCache: new Map<string, ThreadMessagesResponse>(),
     threadMessagesLiveVersion: new Map<string, number>(),

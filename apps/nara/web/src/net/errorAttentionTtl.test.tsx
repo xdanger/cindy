@@ -919,6 +919,8 @@ describe('ordinary task error attention 4-hour TTL', () => {
       inFlightThreadSubscribes: new Map(),
       releaseAllLeaderConfigRetainers: vi.fn(),
       inFlightListThreads: new Map(),
+      prewarmedPrRefs: new Map(),
+      inFlightPrRefsPrewarm: new Map(),
       aggregator: h.agg,
     } as never);
 

@@ -9,13 +9,17 @@ import { describe, expect, it } from 'vitest';
 import type { PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
 import {
   MAX_PR_CARDS,
+  PR_REFS_LIST_ALL_LIMIT,
   derivePrSignal,
+  groupSessionPrRefsBySession,
   isLivePrEntry,
+  isPrReadUnsupportedError,
   mergePrEntries,
   mergedPrKeys,
   prActivityAt,
   prCardTitle,
   prCommentCount,
+  refusedPrReadChannel,
   resolvePrHeadline,
   selectSessionPrRefs,
   sortPrEntries,
@@ -312,5 +316,102 @@ describe('derivePrSignal', () => {
         },
       ]),
     ).not.toBe(quiet);
+  });
+});
+
+describe('refusedPrReadChannel', () => {
+  it.each([
+    [
+      'git-context:pr-refs:list',
+      { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:pr-refs:list' not allowed remotely" },
+    ],
+    [
+      'git-context:pr-refs:list-all',
+      { code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', message: "channel 'git-context:pr-refs:list-all' not allowed remotely" },
+    ],
+    [
+      'git-context:pr-status',
+      Object.assign(
+        new Error("[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'git-context:pr-status' not allowed remotely"),
+        { code: 'CHANNEL_NOT_ALLOWED' },
+      ),
+    ],
+    [
+      'git-context:mr-status',
+      Object.assign(
+        new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:mr-status' not allowed remotely"),
+        { code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' },
+      ),
+    ],
+    [
+      'git-context:github-read',
+      new Error("Error invoking remote method 'invoke': Error: [CHANNEL_NOT_ALLOWED] channel 'git-context:github-read' not allowed remotely"),
+    ],
+    [
+      'git-context:pr-refs:list',
+      "[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely",
+    ],
+  ] as const)('matches definitive refusal for %s', (channel, error) => {
+    expect(refusedPrReadChannel(error)).toBe(channel);
+    expect(isPrReadUnsupportedError(error, channel)).toBe(true);
+    expect(isPrReadUnsupportedError(error, channel === 'git-context:mr-status' ? 'git-context:pr-status' : 'git-context:mr-status')).toBe(false);
+  });
+
+  it.each([
+    new Error('GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'),
+    new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'),
+    { code: 'IPC_ERROR', message: "[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely" },
+    { code: 'CHANNEL_NOT_ALLOWED' },
+    { code: 'CHANNEL_NOT_ALLOWED', message: 'Transport disabled by current host policy' },
+    { code: 'CHANNEL_NOT_ALLOWED', message: 'Encrypted transport required' },
+    { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:pr-refs:list' not allowed" },
+    { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'local-db:sessions:list' not allowed remotely" },
+    new Error("[NOT_FOUND] no local IPC handler for channel 'git-context:pr-refs:list'"),
+    new Error('[INVOKE_TIMEOUT] timed out'),
+    null,
+  ])('rejects non-definitive error %o', (error) => {
+    expect(refusedPrReadChannel(error)).toBeNull();
+    expect(isPrReadUnsupportedError(error)).toBe(false);
+  });
+});
+
+describe('groupSessionPrRefsBySession', () => {
+  it('returns null for null or non-array payloads', () => {
+    expect(groupSessionPrRefsBySession(null)).toBeNull();
+    expect(groupSessionPrRefsBySession(undefined)).toBeNull();
+    expect(groupSessionPrRefsBySession({})).toBeNull();
+  });
+
+  it('groups valid active refs per session and applies dedup and card limit', () => {
+    const grouped = groupSessionPrRefsBySession([
+      ref(1, { sessionId: 's1' }),
+      ref(2, { sessionId: 's1', removedAt: 10 }),
+      ref(1, { sessionId: 's1' }),
+      ref(3, { sessionId: 's2' }),
+      { sessionId: '', owner: 'acme', repo: 'app', prNumber: 4 },
+      { owner: 'acme', repo: 'app', prNumber: 5 },
+      null,
+    ]);
+    expect(grouped?.truncated).toBe(false);
+    expect(grouped?.bySession.get('s1')?.map((item) => item.prNumber)).toEqual([1]);
+    expect(grouped?.bySession.get('s2')?.map((item) => item.prNumber)).toEqual([3]);
+    expect(grouped?.bySession.size).toBe(2);
+  });
+
+  it('marks snapshots at the remote row limit as incomplete', () => {
+    const rows = Array.from({ length: PR_REFS_LIST_ALL_LIMIT }, (_, index) =>
+      ref(index + 1, { sessionId: `s-${index}` }),
+    );
+    const grouped = groupSessionPrRefsBySession(rows);
+    expect(grouped?.truncated).toBe(true);
+  });
+
+  it('marks snapshots near the remote byte limit as incomplete', () => {
+    const padding = 'x'.repeat(1800);
+    const rows = Array.from({ length: 600 }, (_, index) =>
+      ref(index + 1, { sessionId: `s-${index}`, url: `https://github.com/acme/app/pull/${index + 1}?p=${padding}` }),
+    );
+    const grouped = groupSessionPrRefsBySession(rows);
+    expect(grouped?.truncated).toBe(true);
   });
 });

@@ -404,12 +404,14 @@ function flattenAssistantArray(key: string, items: readonly unknown[]): FlatEven
       const toolUseId = readString(obj.id) ?? readString(obj.toolUseId) ?? undefined;
       const toolName = readString(obj.name) ?? readString(obj.toolName) ?? 'Tool';
       const acpKind = readString(obj.acpKind) ?? undefined;
+      const mcpToolName = readString(obj.mcpToolName) ?? undefined;
       events.push({
         kind: 'tool_use',
         key: bKey,
-        step: describeToolCall({ id: bKey, toolName, input: obj.input ?? null, acpKind, toolUseId }),
+        step: describeToolCall({ id: bKey, toolName, input: obj.input ?? null, acpKind, toolUseId, mcpToolName }),
         rawToolName: toolName,
         rawInput: obj.input ?? null,
+        ...(mcpToolName ? { mcpToolName } : {}),
       });
     } else if (obj.type === 'tool_result') {
       const toolUseId = readString(obj.tool_use_id) ?? readString(obj.toolUseId) ?? undefined;
@@ -452,13 +454,15 @@ function flattenAssistantObject(
     const toolUseId = msgToolUseId ?? readString(obj.toolUseId) ?? readString(obj.id) ?? undefined;
     const toolName = readString(obj.toolName) ?? readString(obj.name) ?? 'Tool';
     const acpKind = readString(obj.acpKind) ?? undefined;
+    const mcpToolName = readString(obj.mcpToolName) ?? undefined;
     return [
       {
         kind: 'tool_use',
         key,
-        step: describeToolCall({ id: key, toolName, input: obj.input ?? null, acpKind, toolUseId }),
+        step: describeToolCall({ id: key, toolName, input: obj.input ?? null, acpKind, toolUseId, mcpToolName }),
         rawToolName: toolName,
         rawInput: obj.input ?? null,
+        ...(mcpToolName ? { mcpToolName } : {}),
       },
     ];
   }

@@ -17,6 +17,7 @@ vi.hoisted(() => {
 });
 
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 import {
   HISTORY_VIEW_CHANGED_CHANNEL,
   HISTORY_VIEW_VERSION,
@@ -724,6 +725,89 @@ describe('ThreadSessionStore', () => {
       rafSpy.mockRestore();
       cancelSpy.mockRestore();
     }
+  });
+
+  it('replaces a held tool_result when a same-id process-media rebroadcast arrives and refreshes when folded', () => {
+    const posterA = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const posterB = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const enrichedOne = withToolProcessMedia('Generated poster', [{ kind: 'image', url: posterA }]);
+    const enrichedTwo = withToolProcessMedia('Generated poster', [
+      { kind: 'image', url: posterA },
+      { kind: 'image', url: posterB },
+    ]);
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const cb = makeCallbacks();
+
+    const pushResult = (message: RawMessage) =>
+      store.applyRemotePush(
+        {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:created',
+          payload: { sessionId: 's-1', message },
+        },
+        cb,
+      );
+
+    pushResult({ id: 'tr-1', clientId: 'c-tr-1', role: 'tool_result', toolUseId: 'g1', content: 'Generated poster' });
+    pushResult({ id: 'tr-1', clientId: 'c-tr-1', role: 'tool_result', toolUseId: 'g1', content: enrichedOne });
+    expect(store.getSnapshot().messages).toHaveLength(1);
+    expect(store.getSnapshot().messages[0]?.content).toBe(enrichedOne);
+
+    pushResult({ id: 'tr-1', clientId: 'c-tr-1', role: 'tool_result', toolUseId: 'g1', content: 'Generated poster' });
+    expect(store.getSnapshot().messages[0]?.content).toBe(enrichedOne);
+
+    const sameCountSummary = withToolProcessMedia('Short summary', [{ kind: 'image', url: posterA }]);
+    pushResult({ id: 'tr-1', clientId: 'c-tr-1', role: 'tool_result', toolUseId: 'g1', content: sameCountSummary });
+    expect(store.getSnapshot().messages[0]?.content).toBe(enrichedOne);
+
+    pushResult({ id: 'tr-1', clientId: 'c-tr-1', role: 'tool_result', toolUseId: 'g1', content: enrichedTwo });
+    expect(store.getSnapshot().messages[0]?.content).toBe(enrichedTwo);
+    expect(cb.onScheduleCoalescedRefresh).not.toHaveBeenCalled();
+
+    store.setMessages([
+      {
+        id: 'hw-1',
+        role: HISTORY_WORK_ROLE,
+        content: {
+          kind: 'history_work',
+          key: 'w-1',
+          summary: {
+            firstMessageId: 'tr-folded',
+            lastMessageId: 'tr-folded',
+            revision: 'r-1',
+            messageCount: 1,
+            toolCount: 1,
+            startedAtMs: 1_700_000_001_000,
+            endedAtMs: 1_700_000_002_000,
+          },
+        },
+      } as RawMessage,
+    ]);
+    pushResult({ id: 'tr-folded', role: 'tool_result', toolUseId: 'g2', content: enrichedOne });
+    expect(cb.onScheduleCoalescedRefresh).toHaveBeenCalledWith('dev-1::s-1', 'tool-process-media');
+
+    cb.onScheduleCoalescedRefresh.mockClear();
+    pushResult({
+      id: 'tr-interior',
+      role: 'tool_result',
+      toolUseId: 'g3',
+      content: enrichedOne,
+      createdAt: 1_700_000_001_500,
+    });
+    expect(store.getSnapshot().messages).toHaveLength(1);
+    expect(cb.onScheduleCoalescedRefresh).toHaveBeenCalledWith('dev-1::s-1', 'tool-process-media');
+
+    cb.onScheduleCoalescedRefresh.mockClear();
+    pushResult({
+      id: 'tr-after-fold',
+      role: 'tool_result',
+      toolUseId: 'g4',
+      content: enrichedOne,
+      createdAt: 1_700_000_003_000,
+    });
+    expect(store.getSnapshot().messages).toHaveLength(2);
+    expect(cb.onScheduleCoalescedRefresh).toHaveBeenCalledWith('dev-1::s-1', 'tool-process-media');
   });
 
   it('ignores stale maker:event turn transitions without clearing plan rewrites or settling', () => {
