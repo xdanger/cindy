@@ -59,6 +59,8 @@ export interface UsageWindow {
   windowMinutes: number;
   /** Models this window limits, when a plugin engine reports several ("Gemini Models"). */
   group?: string | null;
+  rawLabel?: string;
+  models?: readonly string[];
 }
 
 export type UsageAccountStatus = 'ready' | 'limited' | 'signed-out' | 'unavailable';
@@ -724,6 +726,8 @@ function pluginWindows(rows: readonly PluginQuotaWindow[], nowMs: number): Usage
       resetsAtMs: row.resetsAt ?? null,
       windowMinutes: minutes,
       group: parsed.groupName,
+      rawLabel: row.label,
+      ...(row.models ? { models: row.models } : {}),
     };
   });
 }
@@ -970,6 +974,37 @@ export type UsageLevel = 'normal' | 'warn' | 'error';
 
 export function remainingPercent(window: UsageWindow): number {
   return clampPercent(100 - window.usedPercent);
+}
+
+export function isAntigravityAccount(
+  account: Pick<UsageAccount, 'providerId' | 'brand' | 'harnessBrand'>,
+): boolean {
+  return isAntigravityEngine({
+    providerId: account.providerId,
+    name: account.brand,
+    harnessBrand: account.harnessBrand,
+  });
+}
+
+export function quotaWindowLabel(window: UsageWindow, pluginFamily: boolean): string | null {
+  if (window.rawLabel) return window.rawLabel;
+  if (pluginFamily) {
+    if (parsePluginQuotaWindowLabel(window.id).groupName !== null) return window.id;
+    const unsuffixed = window.id.replace(/#(?:[2-9]|[1-9]\d+)$/, '');
+    const parsed = unsuffixed !== window.id ? parsePluginQuotaWindowLabel(unsuffixed).groupName : null;
+    if (parsed !== null && (!window.group || parsed === window.group)) return unsuffixed;
+  }
+  return window.group ?? null;
+}
+
+export function toPluginQuotaWindow(window: UsageWindow): PluginQuotaWindow {
+  return {
+    label: quotaWindowLabel(window, true) ?? window.label ?? '',
+    remainingPercent: remainingPercent(window),
+    ...(window.resetsAtMs !== null ? { resetsAt: window.resetsAtMs } : {}),
+    ...(window.windowMinutes > 0 ? { windowMinutes: window.windowMinutes } : {}),
+    ...(window.models !== undefined ? { models: window.models } : {}),
+  };
 }
 
 /**

@@ -549,6 +549,175 @@ describe('modelQuota', () => {
     ).toBeNull();
   });
 
+  it.each([
+    { title: 'with harnessBrand', engine: { key: 'ns:agy', baseKey: 'ns:agy', providerId: 'acp-plugin:ns:agy', name: 'Google Gemini', pooled: true, harnessBrand: 'antigravity' as const } },
+    { title: 'without harnessBrand on canonical provider id', engine: { key: '_root__cindy-antigravity-acp:agy', baseKey: '_root__cindy-antigravity-acp:agy', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', name: 'Google Gemini', pooled: true } },
+  ])('does not lend an Antigravity Claude and GPT-only reading to Gemini models ($title)', ({ engine }) => {
+    const accounts = (
+      pluginPoolUsage(
+        engine,
+        {
+          providerId: engine.providerId,
+          configured: true,
+          accounts: [
+            {
+              id: 'default',
+              paused: false,
+              running: 0,
+              status: 'ready',
+              usage: {
+                plugin: {
+                  windows: [
+                    { label: 'Claude and GPT models · weekly', remainingPercent: 25, windowMinutes: 10_080, resetsAt: NOW + DAY },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+        NOW,
+      ) ?? []
+    ).map(({ accountId, ...account }) => ({ ...account, id: `mac:${accountId}`, devices: [DEVICE] }));
+
+    expect(modelQuota(accounts, { providerId: engine.providerId, modelId: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }, NOW))
+      .toBeNull();
+    expect(
+      modelQuota(accounts, { providerId: engine.providerId, modelId: 'claude-sonnet-5', displayName: 'Claude Sonnet 5' }, NOW),
+    ).toMatchObject({ remaining: 25 });
+  });
+
+  it('filters fallback plugin windows by target model and keeps raw labels for weighting', () => {
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const base = {
+      family: 'plugin' as const,
+      providerId,
+      brand: 'Google Gemini',
+      harnessBrand: 'antigravity' as const,
+      label: null,
+      identity: null,
+      plan: 'Pro',
+      capacityPlan: 'pro',
+      status: 'ready' as const,
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW,
+      running: 0,
+      pooled: true,
+      accountKeys: [],
+      devices: [DEVICE],
+    };
+    const claudeDup: UsageAccount = {
+      ...base,
+      id: 'mac:claude-dup',
+      windows: [
+        {
+          id: 'Claude and GPT models · weekly#2',
+          kind: 'week',
+          label: null,
+          usedPercent: 0,
+          resetsAtMs: NOW + DAY,
+          windowMinutes: 10_080,
+          group: 'Claude and GPT models',
+          rawLabel: 'Claude and GPT models · weekly',
+        },
+      ],
+    };
+    const claudeById: UsageAccount = {
+      ...base,
+      id: 'mac:claude-id',
+      windows: [
+        {
+          id: 'Claude and GPT models · weekly',
+          kind: 'week',
+          label: null,
+          usedPercent: 0,
+          resetsAtMs: NOW + DAY,
+          windowMinutes: 10_080,
+          group: 'Claude and GPT models',
+        },
+      ],
+    };
+    const geminiOnly: UsageAccount = {
+      ...base,
+      id: 'mac:gemini-only',
+      windows: [
+        {
+          id: 'Gemini Models · weekly',
+          kind: 'week',
+          label: null,
+          usedPercent: 100,
+          resetsAtMs: NOW + DAY,
+          windowMinutes: 10_080,
+          group: 'Gemini Models',
+        },
+      ],
+    };
+    const sharedWeekly: UsageAccount = {
+      ...base,
+      id: 'mac:shared-weekly',
+      windows: [
+        {
+          id: 'weekly',
+          kind: 'week',
+          label: null,
+          usedPercent: 100,
+          resetsAtMs: NOW + DAY,
+          windowMinutes: 10_080,
+          rawLabel: 'weekly',
+        },
+      ],
+    };
+    const claudeTarget = { providerId, modelId: 'claude-sonnet-5', displayName: 'Claude Sonnet 5' };
+    const geminiTarget = { providerId, modelId: 'gemini-4-neon', displayName: 'Gemini 4 Neon' };
+
+    expect(modelQuota([claudeDup, geminiOnly], claudeTarget, NOW)).toMatchObject({
+      remaining: 100,
+      accounts: [{ id: 'mac:claude-dup', remaining: 100 }],
+    });
+    expect(modelQuota([claudeDup, geminiOnly], geminiTarget, NOW)).toMatchObject({
+      remaining: 0,
+      accounts: [{ id: 'mac:gemini-only', remaining: 0 }],
+    });
+    expect(modelQuota([claudeDup, sharedWeekly], claudeTarget, NOW)).toMatchObject({
+      remaining: 2,
+      weighted: true,
+    });
+    expect(modelQuota([claudeById, sharedWeekly], claudeTarget, NOW)).toMatchObject({
+      remaining: 2,
+      weighted: true,
+    });
+
+    const geminiWithSharedShort: UsageAccount = {
+      ...base,
+      id: 'mac:gemini-short',
+      windows: [
+        {
+          id: '5h',
+          kind: 'session',
+          label: null,
+          usedPercent: 90,
+          resetsAtMs: NOW + HOUR,
+          windowMinutes: 300,
+          rawLabel: '5h',
+        },
+        {
+          id: 'Gemini Models · weekly',
+          kind: 'week',
+          label: null,
+          usedPercent: 20,
+          resetsAtMs: NOW + DAY,
+          windowMinutes: 10_080,
+          group: 'Gemini Models',
+          rawLabel: 'Gemini Models · weekly',
+        },
+      ],
+    };
+    expect(modelQuota([geminiWithSharedShort], geminiTarget, NOW)).toMatchObject({
+      remaining: 80,
+    });
+  });
+
   it('shows nothing for a plugin model that matches none of its quota groups', () => {
     const engine: UsagePluginEngine = {
       key: 'ns:agy',
