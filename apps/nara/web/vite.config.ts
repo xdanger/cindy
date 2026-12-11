@@ -12,7 +12,12 @@ import { SHELL_RUNTIME_MODULE_EXPORTS } from './shellRuntimeExports';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const naraDir = path.resolve(__dirname, '..');
-const outDir = path.resolve(__dirname, '..', 'dist', 'web');
+const distRoot = path.resolve(naraDir, 'dist');
+const explicitOutDir = process.env.NARA_OUT_DIR?.trim();
+const outDir = explicitOutDir ? path.resolve(naraDir, explicitOutDir) : path.join(distRoot, 'web');
+if (explicitOutDir && !outDir.startsWith(`${distRoot}${path.sep}`)) {
+  throw new Error(`NARA_OUT_DIR must stay inside ${distRoot}: received "${explicitOutDir}"`);
+}
 const announcementsDir = path.resolve(__dirname, '..', 'announcements');
 const workerOrigin = process.env.NARA_WORKER_ORIGIN || 'http://127.0.0.1:8787';
 // Vite allows localhost and raw LAN/Tailscale IP addresses by default without disabling host checks.
@@ -60,7 +65,10 @@ function resolveCoreWasmAssetInfo(mode: string): { sourcePath: string; hash: str
   return { sourcePath, hash, url, fileName };
 }
 
-function agentNetCoreWasmPlugin(coreWasm: { sourcePath: string; url: string; fileName: string }): Plugin {
+function agentNetCoreWasmPlugin(
+  coreWasm: { sourcePath: string; url: string; fileName: string },
+  targetOutDir: string,
+): Plugin {
   return {
     name: 'nara-agent-net-core-wasm',
     configureServer(server) {
@@ -87,12 +95,12 @@ function agentNetCoreWasmPlugin(coreWasm: { sourcePath: string; url: string; fil
       ];
     },
     closeBundle() {
-      if (!fs.existsSync(outDir)) return;
-      const assetsDir = path.join(outDir, 'assets');
+      if (!fs.existsSync(targetOutDir)) return;
+      const assetsDir = path.join(targetOutDir, 'assets');
       fs.mkdirSync(assetsDir, { recursive: true });
       fs.copyFileSync(coreWasm.sourcePath, path.join(assetsDir, coreWasm.fileName));
       // Keep unhashed /core.wasm for backwards compatibility with older cached clients.
-      fs.copyFileSync(coreWasm.sourcePath, path.join(outDir, 'core.wasm'));
+      fs.copyFileSync(coreWasm.sourcePath, path.join(targetOutDir, 'core.wasm'));
     },
   };
 }
@@ -122,6 +130,7 @@ function naraMirrorDarkThemePlugin(): Plugin {
 
 function naraUiShellRuntimeProxyPlugin(): Plugin {
   const srcRoot = path.resolve(__dirname, 'src');
+  const normalizedSrcRoot = `${srcRoot.replace(/\\/g, '/')}/`;
   const demoRuntimeFile = path.resolve(srcRoot, 'dev', 'demoRuntime.ts');
   const keyByResolvedFile = new Map<string, string>();
   for (const key of Object.keys(SHELL_RUNTIME_MODULE_EXPORTS)) {
@@ -136,6 +145,10 @@ function naraUiShellRuntimeProxyPlugin(): Plugin {
     enforce: 'pre',
     async resolveId(source, importer, options) {
       if (!importer || source.startsWith('\0')) return null;
+      const normalizedImporter = importer.replace(/\\/g, '/');
+      const normalizedSource = source.replace(/\\/g, '/');
+      if (normalizedImporter.includes('/node_modules/')) return null;
+      if (!normalizedSource.startsWith('.') && !normalizedSource.startsWith(normalizedSrcRoot)) return null;
       const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
       if (!resolved) return null;
       const cleanId = path.resolve(resolved.id.split('?')[0] ?? resolved.id);
@@ -293,9 +306,10 @@ export default defineConfig(({ mode }) => {
       plugins: [naraMirrorDarkThemePlugin(), naraUiShellRuntimeProxyPlugin(), react()],
       build: {
         outDir,
-        emptyOutDir: true,
+        emptyOutDir: !explicitOutDir,
         copyPublicDir: false,
         manifest: '.ui-manifest.json',
+        reportCompressedSize: false,
         sourcemap: false,
         rollupOptions: {
           input: {
@@ -320,7 +334,7 @@ export default defineConfig(({ mode }) => {
       },
       plugins: [
         naraShellCatalogGuardPlugin(),
-        agentNetCoreWasmPlugin(coreWasm),
+        agentNetCoreWasmPlugin(coreWasm, outDir),
         naraReleaseArtifactsPlugin({
           announcementsDir,
           outDir,
@@ -332,6 +346,7 @@ export default defineConfig(({ mode }) => {
         outDir,
         emptyOutDir: false,
         manifest: '.shell-manifest.json',
+        reportCompressedSize: false,
         sourcemap: false,
       },
     };
@@ -346,7 +361,7 @@ export default defineConfig(({ mode }) => {
     plugins: [
       naraMirrorDarkThemePlugin(),
       react(),
-      agentNetCoreWasmPlugin(coreWasm),
+      agentNetCoreWasmPlugin(coreWasm, outDir),
       naraReleaseArtifactsPlugin({ announcementsDir, outDir, buildVersion }),
     ],
     server: {
@@ -365,7 +380,7 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       outDir,
-      emptyOutDir: true,
+      emptyOutDir: !explicitOutDir,
       sourcemap: false,
     },
   };
