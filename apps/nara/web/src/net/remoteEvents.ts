@@ -3,7 +3,12 @@ import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   SESSION_SYNC_CHANNEL,
 } from '@cindy/device-link';
-import { normalizeTaskTags, type TaskTag } from '@cindy/maker-shared';
+import {
+  normalizeTaskTags,
+  type createHostTurnTracker,
+  type HostTurnObservation,
+  type TaskTag,
+} from '@cindy/maker-shared';
 import {
   HISTORY_VIEW_CHANGED_CHANNEL,
   HISTORY_WORK_PATCH_CHANNEL,
@@ -12,6 +17,7 @@ import {
 } from '../historyView';
 import { normalizeInputProjection } from '../inputProjection';
 import { extractDeletedMessageIds, parseMessageTimestamp } from '../messageOrder';
+import { isBackgroundMakerEvent, settlesMakerTurn } from '../modelRetry';
 import { classifyActivityPhase, type ClassifiedActivityPhase } from '../pwa';
 import { asRecord } from '../record';
 import { makeThreadKey } from '../threadKey';
@@ -21,9 +27,12 @@ import type { InteractionRequest, RawMessage, ThreadInputProjection } from '../t
 export interface MakerPushEvent {
   type?: string;
   turnScope?: unknown;
+  hostTurn?: unknown;
   data?: Record<string, unknown>;
   agentMeta?: unknown;
 }
+
+export type HostTurnTracker = ReturnType<typeof createHostTurnTracker>;
 
 export type SessionPatchStatus = 'active' | 'archived' | 'deleted';
 
@@ -83,6 +92,26 @@ export type RemotePushInput =
   | { deviceId?: string; channel?: string; payload?: unknown; orcaWorkerActivityHost?: true };
 
 const DECODED_PUSH = Symbol.for('nara.decodedRemotePush');
+const HOST_TURN_PUSH_ACCEPTED = Symbol.for('nara.hostTurnPushAccepted');
+
+export function observeForegroundHostTurn(
+  tracker: HostTurnTracker,
+  threadId: string,
+  event: MakerPushEvent,
+): HostTurnObservation {
+  if (isBackgroundMakerEvent(event)) return 'unstamped';
+  return tracker.observe(threadId, event, settlesMakerTurn(event));
+}
+
+export function markHostTurnPushAccepted(push: DecodedRemotePush): void {
+  if (!isHostTurnPushAccepted(push) && Object.isExtensible(push)) {
+    Object.defineProperty(push, HOST_TURN_PUSH_ACCEPTED, { value: true });
+  }
+}
+
+export function isHostTurnPushAccepted(push: DecodedRemotePush): boolean {
+  return (push as { [HOST_TURN_PUSH_ACCEPTED]?: unknown })[HOST_TURN_PUSH_ACCEPTED] === true;
+}
 
 const LIVE_VERSION_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:messages:created',

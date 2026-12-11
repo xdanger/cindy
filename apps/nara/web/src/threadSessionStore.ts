@@ -1,4 +1,5 @@
 import type { UnsentInputMutation } from '@cindy/device-link';
+import { createHostTurnTracker } from '@cindy/maker-shared';
 import { applyLivePlanRewrite, type LivePlanRewrite } from './agentPlan';
 import { api } from './api';
 import {
@@ -17,7 +18,12 @@ import {
   normalizeThreadModelSwitchIntent,
   shouldAcceptInputProjection,
 } from './net/browserRuntime';
-import { readRemotePush, type RemotePushInput } from './net/remoteEvents';
+import {
+  isHostTurnPushAccepted,
+  observeForegroundHostTurn,
+  readRemotePush,
+  type RemotePushInput,
+} from './net/remoteEvents';
 import type { ThreadLiveSnapshot } from './net/threadLiveState';
 import { upsertPushedMessage } from './pendingThreadCreation';
 import { classifyActivityPhase, type ClassifiedActivityPhase } from './pwa';
@@ -487,6 +493,7 @@ export class ThreadSessionStore {
   private snapshot: ThreadSessionSnapshot;
   private structuralSnapshot: ThreadSessionSnapshot;
   private targetThreadId: string | null = null;
+  private readonly hostTurns = createHostTurnTracker();
   private readonly listeners = new Set<() => void>();
   private batchDepth = 0;
   private dirty = false;
@@ -540,10 +547,16 @@ export class ThreadSessionStore {
   }
 
   setTargetThreadIdSilently(threadId: string | null): void {
+    if (this.targetThreadId && this.targetThreadId !== threadId) {
+      this.hostTurns.forget(this.targetThreadId);
+    }
     this.targetThreadId = threadId;
   }
 
   setThreadId(threadId: string | null): void {
+    if (this.targetThreadId && this.targetThreadId !== threadId) {
+      this.hostTurns.forget(this.targetThreadId);
+    }
     this.targetThreadId = threadId;
     this.patch({ threadId });
   }
@@ -784,6 +797,9 @@ export class ThreadSessionStore {
         );
         return true;
       case 'session-patched': {
+        if (push.status === 'deleted') {
+          this.hostTurns.forget(activeId);
+        }
         const patch = push.patch;
         if (!patch) return false;
         let shouldReloadCleared = false;
@@ -925,6 +941,9 @@ export class ThreadSessionStore {
       }
       case 'maker-event': {
         const ev = push.event;
+        if (!isHostTurnPushAccepted(push) && observeForegroundHostTurn(this.hostTurns, activeId, ev) === 'stale') {
+          return false;
+        }
         this.liveRevision += 1;
         this.freshRevision += 1;
         if (ev.type === 'tool_use') {

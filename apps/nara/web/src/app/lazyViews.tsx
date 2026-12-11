@@ -184,6 +184,7 @@ export function synthesizeDeepLinkThread(
   session: Record<string, unknown> | null,
   runners: readonly RunnerDevice[],
 ): UnifiedThread | null {
+  if (!session || session.status === 'deleted') return null;
   const parsed = parseThreadKey(threadId);
   if (!parsed) return null;
   const runner = runners.find((r) => r.deviceId === parsed.executorId);

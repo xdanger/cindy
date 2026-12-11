@@ -42,6 +42,7 @@ export function createHubRpcDispatcher(runtime: BrowserRuntimeContext): (
       const payload: FullSyncStatePayload = {
         state: runtime.getStateSnapshot(),
         liveSnapshots: runtime.liveThreads.exportAll(),
+        hostTurns: runtime.liveThreads.exportHostTurns(),
         deviceConfigs: runtime.deviceConfigs.exportAllSnapshots(),
         pendingCreations: sanitizePendingCreationsForBroadcast(runtime.mirroredPendingCreations),
         cachedRunners: runtime.cachedRunners.map((r) => ({ ...r })),

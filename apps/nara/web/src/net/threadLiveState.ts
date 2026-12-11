@@ -7,6 +7,12 @@
  * thinking blocks, tool calls, pending approvals, and queued input projection.
  */
 import {
+  createHostTurnTracker,
+  MAX_RETIRED_HOST_TURN_RUNTIMES,
+  readHostTurn,
+  type HostTurnObservation,
+} from '@cindy/maker-shared';
+import {
   EMPTY_STREAMING,
   applyStreamingText,
   applyStreamingThinking,
@@ -16,10 +22,16 @@ import {
 } from '../streamingReconcile';
 import { unwrapMessages } from '../messageOrder';
 import { asRecord } from '../record';
-import { resolveRemotePush, type DecodedRemotePush } from './remoteEvents';
+import {
+  observeForegroundHostTurn,
+  resolveRemotePush,
+  type DecodedRemotePush,
+  type MakerPushEvent,
+} from './remoteEvents';
 import {
   endsMakerTurn,
   isBackgroundMakerEvent,
+  isTerminalMakerErrorEvent,
   settlesMakerTurn,
   isModelRetryRecoveryOutput,
   readErrorRetryProgress,
@@ -32,6 +44,18 @@ import type {
   ThreadMessagesResponse,
 } from '../types';
 
+export interface ThreadHostTurnState {
+  runtime: string;
+  seq: number;
+  ended: boolean;
+  retiredRuntimes?: string[];
+}
+
+export interface ThreadLivePushResult {
+  snapshot: ThreadLiveSnapshot | null;
+  stale: boolean;
+}
+
 export interface ThreadLiveSnapshot {
   threadId: string;
   streaming: StreamingState;
@@ -41,6 +65,7 @@ export interface ThreadLiveSnapshot {
   modelRetry?: ModelRetryProgress | null;
   generation?: LiveGeneration | null;
   turnSettled?: boolean;
+  hostTurn?: ThreadHostTurnState;
   updatedAt: number;
 }
 
@@ -74,7 +99,136 @@ function cloneProjection(p: ThreadInputProjection): ThreadInputProjection {
   };
 }
 
+function normalizeHostTurnState(raw: unknown): ThreadHostTurnState | undefined {
+  const mark = readHostTurn({ hostTurn: raw });
+  if (!mark) return undefined;
+  const record = raw as { ended?: unknown; retiredRuntimes?: unknown };
+  const retired: string[] = [];
+  if (Array.isArray(record.retiredRuntimes)) {
+    const seen = new Set<string>([mark.runtime]);
+    for (const item of record.retiredRuntimes) {
+      if (typeof item !== 'string' || seen.has(item)) continue;
+      if (!readHostTurn({ hostTurn: { runtime: item, seq: 1 } })) continue;
+      seen.add(item);
+      retired.push(item);
+    }
+  }
+  const bounded = retired.slice(-MAX_RETIRED_HOST_TURN_RUNTIMES);
+  return {
+    runtime: mark.runtime,
+    seq: mark.seq,
+    ended: record.ended === true,
+    ...(bounded.length > 0 ? { retiredRuntimes: bounded } : {}),
+  };
+}
+
+function nextHostTurnState(
+  prev: ThreadHostTurnState | undefined,
+  event: MakerPushEvent,
+  observation: HostTurnObservation,
+): ThreadHostTurnState | null {
+  if (observation === 'unstamped' || observation === 'stale' || observation === 'unordered') {
+    return null;
+  }
+  const mark = readHostTurn(event);
+  if (!mark) return null;
+  const endsTurn = settlesMakerTurn(event);
+  if (observation === 'first') {
+    return { runtime: mark.runtime, seq: mark.seq, ended: endsTurn };
+  }
+  if (observation === 'current') {
+    const startsTurn = event.type === 'status' && event.data?.isRunning === true;
+    const prevEnded = prev?.ended === true;
+    const ended = endsTurn ? true : startsTurn ? false : prevEnded;
+    if (prev && prev.runtime === mark.runtime && prev.seq === mark.seq && prevEnded === ended) {
+      return null;
+    }
+    return {
+      runtime: mark.runtime,
+      seq: mark.seq,
+      ended,
+      ...(prev?.retiredRuntimes?.length ? { retiredRuntimes: [...prev.retiredRuntimes] } : {}),
+    };
+  }
+  const retired =
+    prev && prev.runtime !== mark.runtime
+      ? [...(prev.retiredRuntimes ?? []), prev.runtime].slice(-MAX_RETIRED_HOST_TURN_RUNTIMES)
+      : prev?.retiredRuntimes
+        ? [...prev.retiredRuntimes]
+        : undefined;
+  return {
+    runtime: mark.runtime,
+    seq: mark.seq,
+    ended: endsTurn,
+    ...(retired && retired.length > 0 ? { retiredRuntimes: retired } : {}),
+  };
+}
+
+const BASELINE_IDENTITY_SEQS = new WeakMap<ReadonlyMap<string, number>, Map<string, number>>();
+
+function canAdoptHostTurn(
+  current: ThreadHostTurnState | undefined,
+  incoming: ThreadHostTurnState | undefined,
+  allowUnorderedRuntime: boolean,
+): boolean {
+  if (!current || !incoming) return true;
+  if (current.runtime === incoming.runtime) {
+    return incoming.seq >= current.seq;
+  }
+  if (current.retiredRuntimes?.includes(incoming.runtime)) return false;
+  return allowUnorderedRuntime || Boolean(incoming.retiredRuntimes?.includes(current.runtime));
+}
+
+function isStrictlyNewerHostTurn(
+  current: ThreadHostTurnState | undefined,
+  incoming: ThreadHostTurnState,
+): boolean {
+  if (!current) return true;
+  if (current.runtime === incoming.runtime) {
+    return incoming.seq > current.seq;
+  }
+  return (
+    !current.retiredRuntimes?.includes(incoming.runtime) &&
+    Boolean(incoming.retiredRuntimes?.includes(current.runtime))
+  );
+}
+
+function mergeHostTurnState(
+  current: ThreadHostTurnState | undefined,
+  incoming: ThreadHostTurnState,
+): ThreadHostTurnState {
+  if (!current) return incoming;
+  const merged: string[] = [];
+  const seen = new Set<string>([incoming.runtime]);
+  const push = (runtime: string) => {
+    if (seen.has(runtime)) return;
+    seen.add(runtime);
+    merged.push(runtime);
+  };
+  for (const runtime of current.retiredRuntimes ?? []) push(runtime);
+  for (const runtime of incoming.retiredRuntimes ?? []) push(runtime);
+  const retiredRuntimes = merged.slice(-MAX_RETIRED_HOST_TURN_RUNTIMES);
+  return {
+    runtime: incoming.runtime,
+    seq: incoming.seq,
+    ended: incoming.ended,
+    ...(retiredRuntimes.length > 0 ? { retiredRuntimes } : {}),
+  };
+}
+
+function sameHostTurnState(
+  a: ThreadHostTurnState | undefined,
+  b: ThreadHostTurnState | undefined,
+): boolean {
+  if (!a || !b) return !a && !b;
+  if (a.runtime !== b.runtime || a.seq !== b.seq || a.ended !== b.ended) return false;
+  const ra = a.retiredRuntimes ?? [];
+  const rb = b.retiredRuntimes ?? [];
+  return ra.length === rb.length && ra.every((item, index) => item === rb[index]);
+}
+
 function cloneSnapshot(entry: ThreadLiveSnapshot): ThreadLiveSnapshot {
+  const hostTurn = normalizeHostTurnState(entry.hostTurn);
   return {
     threadId: entry.threadId,
     streaming: cloneStreaming(entry.streaming),
@@ -84,6 +238,7 @@ function cloneSnapshot(entry: ThreadLiveSnapshot): ThreadLiveSnapshot {
     modelRetry: entry.modelRetry ? { ...entry.modelRetry } : null,
     ...(entry.generation ? { generation: entry.generation } : {}),
     ...(entry.turnSettled ? { turnSettled: true } : {}),
+    ...(hostTurn ? { hostTurn } : {}),
     updatedAt: entry.updatedAt,
   };
 }
@@ -98,15 +253,44 @@ const MAX_TRACKED_THREADS = 80;
 export class ThreadLiveStateStore {
   private readonly entries = new Map<string, ThreadLiveSnapshot>();
   private readonly eventSeqs = new Map<string, number>();
+  private readonly syncSeqs = new Map<string, number>();
+  private readonly identitySeqs = new Map<string, number>();
+  private readonly hostTurns = createHostTurnTracker();
+  private readonly hostTurnStates = new Map<string, ThreadHostTurnState>();
+  private readonly clearedSettledThreads = new Set<string>();
+  private readonly rejectedStaleSeqs = new Map<string, number>();
+  private readonly preservedStartTimes = new Map<string, number>();
+
+  private nextSyncSeq = 0;
+  private nextIdentitySeq = 0;
 
   getEventSeq(threadId: string): number {
     return this.eventSeqs.get(threadId) ?? 0;
   }
 
+  private bumpIdentitySeq(threadId: string): number {
+    const next = ++this.nextIdentitySeq;
+    this.identitySeqs.set(threadId, next);
+    return next;
+  }
+
+  private bumpSyncSeq(threadId: string): number {
+    const next = ++this.nextSyncSeq;
+    this.syncSeqs.set(threadId, next);
+    return next;
+  }
+
   private bumpEventSeq(threadId: string): number {
     const next = (this.eventSeqs.get(threadId) ?? 0) + 1;
     this.eventSeqs.set(threadId, next);
+    this.bumpSyncSeq(threadId);
     return next;
+  }
+
+  private clearTurnTrackingGuards(threadId: string): void {
+    this.clearedSettledThreads.delete(threadId);
+    this.rejectedStaleSeqs.delete(threadId);
+    this.preservedStartTimes.delete(threadId);
   }
 
   private markSettled(entry: ThreadLiveSnapshot): void {
@@ -115,9 +299,119 @@ export class ThreadLiveStateStore {
     entry.modelRetry = null;
     entry.generation = null;
     entry.turnSettled = true;
+    this.clearTurnTrackingGuards(entry.threadId);
     if (entry.inputProjection?.turnInProgress) {
       entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
     }
+  }
+
+  private setHostTurnState(
+    threadId: string,
+    state: ThreadHostTurnState,
+    opts?: { bumpIdentity?: boolean },
+  ): void {
+    this.hostTurnStates.delete(threadId);
+    this.hostTurnStates.set(threadId, state);
+    const entry = this.entries.get(threadId);
+    if (entry) entry.hostTurn = state;
+    if (opts?.bumpIdentity !== false) {
+      this.bumpIdentitySeq(threadId);
+    }
+    this.pruneHostTurnStates();
+  }
+
+  private forgetHostTurn(threadId: string): void {
+    this.hostTurnStates.delete(threadId);
+    this.hostTurns.forget(threadId);
+    this.clearTurnTrackingGuards(threadId);
+    if (!this.entries.has(threadId)) {
+      this.syncSeqs.delete(threadId);
+      this.identitySeqs.delete(threadId);
+    }
+  }
+
+  private reconcileLegacyTurnFields(
+    threadId: string,
+    cloned: ThreadLiveSnapshot,
+    currentHostTurn: ThreadHostTurnState | undefined,
+    preserveRejectedStale: boolean,
+    preserveClearedSettled: boolean,
+  ): void {
+    const existing = this.entries.get(threadId);
+    if (
+      preserveRejectedStale &&
+      !cloned.inTurn &&
+      existing?.inTurn &&
+      currentHostTurn &&
+      !currentHostTurn.ended
+    ) {
+      cloned.inTurn = true;
+      cloned.streaming = cloneStreaming(existing.streaming);
+      cloned.generation = existing.generation ?? null;
+      cloned.modelRetry = existing.modelRetry ? { ...existing.modelRetry } : null;
+      cloned.turnSettled = false;
+      return;
+    }
+    if (!preserveRejectedStale) {
+      this.rejectedStaleSeqs.delete(threadId);
+    }
+    if (preserveClearedSettled && this.clearedSettledThreads.has(threadId)) {
+      cloned.turnSettled = false;
+    }
+  }
+
+  private pruneHostTurnStates(): void {
+    if (this.hostTurnStates.size <= MAX_TRACKED_THREADS) return;
+    let orphanCount = 0;
+    for (const threadId of this.hostTurnStates.keys()) {
+      if (!this.entries.has(threadId)) orphanCount += 1;
+    }
+    for (const threadId of this.hostTurnStates.keys()) {
+      if (orphanCount <= MAX_TRACKED_THREADS) break;
+      if (this.entries.has(threadId)) continue;
+      this.forgetHostTurn(threadId);
+      orphanCount -= 1;
+    }
+  }
+
+  private hydrateHostTurn(threadId: string, state: ThreadHostTurnState | undefined): void {
+    this.hostTurns.forget(threadId);
+    if (!state) return;
+    for (const runtime of state.retiredRuntimes ?? []) {
+      this.hostTurns.observe(
+        threadId,
+        { type: 'status', data: { isRunning: true }, hostTurn: { runtime, seq: 1 } },
+        false,
+      );
+    }
+    this.hostTurns.observe(
+      threadId,
+      { type: 'status', data: { isRunning: true }, hostTurn: { runtime: state.runtime, seq: state.seq } },
+      false,
+    );
+    if (state.ended) {
+      this.hostTurns.observe(
+        threadId,
+        { type: 'done', data: {}, hostTurn: { runtime: state.runtime, seq: state.seq } },
+        true,
+      );
+    }
+  }
+
+  private resetForNewHostTurn(entry: ThreadLiveSnapshot, hostTurn: HostTurnObservation): boolean {
+    const hadState = Boolean(entry.generation) || Boolean(entry.modelRetry);
+    if (hostTurn === 'next' && entry.generation?.startedAt !== undefined) {
+      this.preservedStartTimes.set(entry.threadId, entry.generation.startedAt);
+    } else if (hostTurn === 'replaced') {
+      this.preservedStartTimes.delete(entry.threadId);
+    }
+    if (entry.turnSettled) {
+      this.clearedSettledThreads.add(entry.threadId);
+    }
+    entry.generation = null;
+    entry.modelRetry = null;
+    entry.turnSettled = false;
+    return hadState;
   }
 
   private clearIdleBackgroundStream(entry: ThreadLiveSnapshot, ev: { turnScope?: unknown }): boolean {
@@ -126,9 +420,10 @@ export class ThreadLiveStateStore {
     return true;
   }
 
-  private getOrCreate(threadId: string): ThreadLiveSnapshot {
+  private getOrCreate(threadId: string, opts?: { deferPrune?: boolean }): ThreadLiveSnapshot {
     let entry = this.entries.get(threadId);
     if (!entry) {
+      const hostTurn = this.hostTurnStates.get(threadId);
       entry = {
         threadId,
         streaming: cloneStreaming(EMPTY_STREAMING),
@@ -136,10 +431,11 @@ export class ThreadLiveStateStore {
         pendingInteractions: [],
         inputProjection: null,
         modelRetry: null,
+        ...(hostTurn ? { hostTurn } : {}),
         updatedAt: Date.now(),
       };
       this.entries.set(threadId, entry);
-      this.pruneIfNeeded();
+      if (!opts?.deferPrune) this.pruneIfNeeded();
     }
     return entry;
   }
@@ -152,6 +448,7 @@ export class ThreadLiveStateStore {
     for (const item of candidates) {
       if (this.entries.size <= MAX_TRACKED_THREADS) break;
       this.entries.delete(item.threadId);
+      this.forgetHostTurn(item.threadId);
     }
   }
 
@@ -164,58 +461,204 @@ export class ThreadLiveStateStore {
     return [...this.entries.values()].map(cloneSnapshot);
   }
 
+  exportHostTurns(): Array<[string, ThreadHostTurnState]> {
+    const exported: Array<[string, ThreadHostTurnState]> = [];
+    for (const [threadId, state] of this.hostTurnStates.entries()) {
+      const normalized = normalizeHostTurnState(state);
+      if (normalized) exported.push([threadId, normalized]);
+    }
+    return exported;
+  }
+
   snapshotEventSeqs(): Map<string, number> {
-    return new Map(this.eventSeqs);
+    const snapshot = new Map(this.syncSeqs);
+    BASELINE_IDENTITY_SEQS.set(snapshot, new Map(this.identitySeqs));
+    return snapshot;
   }
 
   hydrateAll(
     snapshots: readonly ThreadLiveSnapshot[],
-    opts?: { baselineSeqs?: ReadonlyMap<string, number> },
+    opts?: {
+      baselineSeqs?: ReadonlyMap<string, number>;
+      hostTurns?: ReadonlyArray<readonly [string, ThreadHostTurnState]>;
+    },
   ): void {
     const incomingIds = new Set<string>();
+    const incomingHostTurnIds = new Set<string>();
+    if (Array.isArray(opts?.hostTurns)) {
+      for (const [threadId] of opts.hostTurns) {
+        if (typeof threadId === 'string' && threadId) incomingHostTurnIds.add(threadId);
+      }
+    }
     const baseline = opts?.baselineSeqs;
+    const baselineIdentity = baseline ? BASELINE_IDENTITY_SEQS.get(baseline) : undefined;
+    const mergeWatermark = (threadId: string, incomingHostTurn: ThreadHostTurnState, strictlyNewerOnly: boolean) => {
+      const currentHostTurn = this.hostTurnStates.get(threadId);
+      const allowed = strictlyNewerOnly
+        ? isStrictlyNewerHostTurn(currentHostTurn, incomingHostTurn)
+        : canAdoptHostTurn(currentHostTurn, incomingHostTurn, true);
+      if (!allowed) return;
+      const mergedHostTurn = mergeHostTurnState(currentHostTurn, incomingHostTurn);
+      if (!sameHostTurnState(currentHostTurn, mergedHostTurn)) {
+        const advancedTurn =
+          currentHostTurn !== undefined &&
+          (currentHostTurn.runtime !== mergedHostTurn.runtime || currentHostTurn.seq !== mergedHostTurn.seq);
+        if (advancedTurn) {
+          const entry = this.entries.get(threadId);
+          if (entry) {
+            if (this.resetForNewHostTurn(entry, currentHostTurn.ended ? 'next' : 'replaced')) {
+              entry.updatedAt = Date.now();
+            }
+            if (mergedHostTurn.ended && !entry.inTurn) {
+              entry.turnSettled = true;
+              this.clearTurnTrackingGuards(threadId);
+            }
+          } else if (!currentHostTurn.ended) {
+            this.preservedStartTimes.delete(threadId);
+          }
+          this.rejectedStaleSeqs.delete(threadId);
+        }
+        this.setHostTurnState(threadId, mergedHostTurn, { bumpIdentity: false });
+        this.hydrateHostTurn(threadId, mergedHostTurn);
+      }
+    };
     for (const snap of snapshots) {
       if (!snap || typeof snap.threadId !== 'string' || !snap.threadId) continue;
       incomingIds.add(snap.threadId);
-      const currentSeq = this.eventSeqs.get(snap.threadId) ?? 0;
+      const currentSeq = this.syncSeqs.get(snap.threadId) ?? 0;
       const baseSeq = baseline ? (baseline.get(snap.threadId) ?? 0) : currentSeq;
       if (baseline && currentSeq > baseSeq) {
         // Newer live push events arrived for this thread after the full sync began; keep live state.
+        const incomingHostTurn = normalizeHostTurnState(snap.hostTurn);
+        if (incomingHostTurn) mergeWatermark(snap.threadId, incomingHostTurn, true);
         continue;
       }
-      this.entries.set(snap.threadId, cloneSnapshot(snap));
+      const currentHostTurn = this.hostTurnStates.get(snap.threadId);
+      const cloned = cloneSnapshot(snap);
+      const incomingHostTurn = cloned.hostTurn;
+      if (!canAdoptHostTurn(currentHostTurn, incomingHostTurn, true)) {
+        continue;
+      }
+      const mergedHostTurn = incomingHostTurn
+        ? mergeHostTurnState(currentHostTurn, incomingHostTurn)
+        : currentHostTurn;
+      if (mergedHostTurn) {
+        cloned.hostTurn = mergedHostTurn;
+      }
+      if (!incomingHostTurn) {
+        const rejectedSeq = this.rejectedStaleSeqs.get(snap.threadId);
+        const preserveRejectedStale =
+          rejectedSeq !== undefined &&
+          baselineIdentity !== undefined &&
+          rejectedSeq > (baselineIdentity.get(snap.threadId) ?? 0);
+        this.reconcileLegacyTurnFields(
+          snap.threadId,
+          cloned,
+          currentHostTurn,
+          preserveRejectedStale,
+          Boolean(baseline),
+        );
+      } else {
+        this.rejectedStaleSeqs.delete(snap.threadId);
+        const turnChanged =
+          currentHostTurn !== undefined &&
+          (currentHostTurn.runtime !== incomingHostTurn.runtime || currentHostTurn.seq !== incomingHostTurn.seq);
+        if (cloned.turnSettled || turnChanged) this.clearTurnTrackingGuards(snap.threadId);
+      }
+      this.entries.set(snap.threadId, cloned);
+      if (mergedHostTurn && !sameHostTurnState(currentHostTurn, mergedHostTurn)) {
+        this.setHostTurnState(snap.threadId, mergedHostTurn, { bumpIdentity: false });
+        this.hydrateHostTurn(snap.threadId, mergedHostTurn);
+      }
     }
     for (const existingId of [...this.entries.keys()]) {
       if (incomingIds.has(existingId)) continue;
-      const currentSeq = this.eventSeqs.get(existingId) ?? 0;
+      const currentSeq = this.syncSeqs.get(existingId) ?? 0;
       const baseSeq = baseline ? (baseline.get(existingId) ?? 0) : currentSeq;
       if (!baseline || currentSeq <= baseSeq) {
         this.entries.delete(existingId);
+        const identityAdvanced =
+          baselineIdentity !== undefined &&
+          (this.identitySeqs.get(existingId) ?? 0) > (baselineIdentity.get(existingId) ?? 0);
+        if (!incomingHostTurnIds.has(existingId) && !identityAdvanced) {
+          this.forgetHostTurn(existingId);
+        }
+      }
+    }
+    if (Array.isArray(opts?.hostTurns)) {
+      for (const [threadId, rawState] of opts.hostTurns) {
+        if (typeof threadId !== 'string' || !threadId) continue;
+        const incomingHostTurn = normalizeHostTurnState(rawState);
+        if (!incomingHostTurn) continue;
+        const currentSeq = this.syncSeqs.get(threadId) ?? 0;
+        const baseSeq = baseline ? (baseline.get(threadId) ?? 0) : currentSeq;
+        mergeWatermark(threadId, incomingHostTurn, Boolean(baseline && currentSeq > baseSeq));
       }
     }
     this.pruneIfNeeded();
+    this.pruneHostTurnStates();
   }
 
-  applySnapshot(snapshot: ThreadLiveSnapshot): void {
-    if (!snapshot?.threadId) return;
-    this.entries.set(snapshot.threadId, cloneSnapshot(snapshot));
+  applySnapshot(snapshot: ThreadLiveSnapshot): boolean {
+    if (!snapshot?.threadId) return false;
+    const currentHostTurn = this.hostTurnStates.get(snapshot.threadId);
+    const cloned = cloneSnapshot(snapshot);
+    const incomingHostTurn = cloned.hostTurn;
+    if (!canAdoptHostTurn(currentHostTurn, incomingHostTurn, false)) {
+      return false;
+    }
+    const mergedHostTurn = incomingHostTurn
+      ? mergeHostTurnState(currentHostTurn, incomingHostTurn)
+      : currentHostTurn;
+    if (mergedHostTurn) {
+      cloned.hostTurn = mergedHostTurn;
+    }
+    if (!incomingHostTurn) {
+      this.reconcileLegacyTurnFields(
+        snapshot.threadId,
+        cloned,
+        currentHostTurn,
+        this.rejectedStaleSeqs.has(snapshot.threadId),
+        true,
+      );
+    } else {
+      this.rejectedStaleSeqs.delete(snapshot.threadId);
+      const turnChanged =
+        currentHostTurn !== undefined &&
+        (currentHostTurn.runtime !== incomingHostTurn.runtime || currentHostTurn.seq !== incomingHostTurn.seq);
+      if (cloned.turnSettled || turnChanged) this.clearTurnTrackingGuards(snapshot.threadId);
+    }
+    this.entries.set(snapshot.threadId, cloned);
+    if (mergedHostTurn && !sameHostTurnState(currentHostTurn, mergedHostTurn)) {
+      this.setHostTurnState(snapshot.threadId, mergedHostTurn);
+      this.hydrateHostTurn(snapshot.threadId, mergedHostTurn);
+      this.bumpSyncSeq(snapshot.threadId);
+    }
     this.pruneIfNeeded();
+    return true;
   }
 
   dropGenerations(deviceId?: string): string[] {
-    const dropped: string[] = [];
+    const dropped = new Set<string>();
+    for (const threadId of [...this.preservedStartTimes.keys()]) {
+      if (deviceId === undefined || threadId.startsWith(`${deviceId}::`)) {
+        this.preservedStartTimes.delete(threadId);
+        dropped.add(threadId);
+      }
+    }
     for (const entry of this.entries.values()) {
       if (!entry.generation) continue;
       if (deviceId !== undefined && !entry.threadId.startsWith(`${deviceId}::`)) continue;
       entry.generation = null;
-      dropped.push(entry.threadId);
+      dropped.add(entry.threadId);
     }
-    return dropped;
+    return [...dropped];
   }
 
   dropGeneration(threadId: string): boolean {
+    const clearedSavedStart = this.preservedStartTimes.delete(threadId);
     const entry = this.entries.get(threadId);
-    if (!entry?.generation) return false;
+    if (!entry?.generation) return clearedSavedStart;
     entry.generation = null;
     return true;
   }
@@ -223,11 +666,21 @@ export class ThreadLiveStateStore {
   clear(): void {
     this.entries.clear();
     this.eventSeqs.clear();
+    this.syncSeqs.clear();
+    this.identitySeqs.clear();
+    this.hostTurnStates.clear();
+    this.clearedSettledThreads.clear();
+    this.rejectedStaleSeqs.clear();
+    this.preservedStartTimes.clear();
+    this.hostTurns.clear();
   }
 
   clearThread(threadId: string): void {
     this.entries.delete(threadId);
     this.eventSeqs.delete(threadId);
+    this.syncSeqs.delete(threadId);
+    this.identitySeqs.delete(threadId);
+    this.forgetHostTurn(threadId);
   }
 
   applyMessagesResponse(
@@ -244,6 +697,7 @@ export class ThreadLiveStateStore {
     if (!nextInTurn) {
       entry.modelRetry = null;
       entry.generation = null;
+      this.preservedStartTimes.delete(threadId);
     }
     if (!hasNewerLiveEvents) {
       entry.pendingInteractions = Array.isArray(data.pendingInteractions)
@@ -264,6 +718,7 @@ export class ThreadLiveStateStore {
       entry.modelRetry = null;
       entry.generation = null;
       entry.turnSettled = true;
+      this.clearTurnTrackingGuards(threadId);
     }
     this.bumpEventSeq(threadId);
     entry.updatedAt = Date.now();
@@ -313,6 +768,27 @@ export class ThreadLiveStateStore {
     return true;
   }
 
+  applyRemotePushResult(push: DecodedRemotePush): ThreadLivePushResult {
+    if (push.kind === 'maker-event') {
+      const hostTurn = observeForegroundHostTurn(this.hostTurns, push.threadId, push.event);
+      if (hostTurn === 'stale') {
+        this.rejectedStaleSeqs.set(push.threadId, this.bumpIdentitySeq(push.threadId));
+        return { snapshot: null, stale: true };
+      }
+      const hadEntry = this.entries.has(push.threadId);
+      const nextHostTurn = nextHostTurnState(this.hostTurnStates.get(push.threadId), push.event, hostTurn);
+      if (nextHostTurn) {
+        this.setHostTurnState(push.threadId, nextHostTurn);
+      }
+      const snapshot = this.applyDecodedRemotePush(push, hostTurn);
+      if (!hadEntry && this.entries.has(push.threadId)) {
+        this.pruneIfNeeded();
+      }
+      return { snapshot, stale: false };
+    }
+    return { snapshot: this.applyDecodedRemotePush(push, 'unstamped'), stale: false };
+  }
+
   applyRemotePush(push: DecodedRemotePush): ThreadLiveSnapshot | null;
   applyRemotePush(deviceId: string, channel: string, rawPayload: unknown): ThreadLiveSnapshot | null;
   applyRemotePush(
@@ -320,7 +796,13 @@ export class ThreadLiveStateStore {
     channel?: string,
     rawPayload?: unknown,
   ): ThreadLiveSnapshot | null {
-    const push = resolveRemotePush(pushOrDeviceId, channel, rawPayload);
+    return this.applyRemotePushResult(resolveRemotePush(pushOrDeviceId, channel, rawPayload)).snapshot;
+  }
+
+  private applyDecodedRemotePush(
+    push: DecodedRemotePush,
+    hostTurn: HostTurnObservation,
+  ): ThreadLiveSnapshot | null {
 
     if (push.kind === 'interaction-dismissed') {
       if (push.threadId) {
@@ -342,19 +824,36 @@ export class ThreadLiveStateStore {
     switch (push.kind) {
       case 'maker-event': {
         const { threadId, persistId, event: ev } = push;
+        const newHostTurn = hostTurn === 'replaced' || hostTurn === 'next';
         if (ev.type === 'error' && !endsMakerTurn(ev)) {
           if (isBackgroundMakerEvent(ev)) return null;
           const progress = readErrorRetryProgress(ev.data);
           const existing = this.entries.get(threadId);
+          const hostTurnReset = newHostTurn && existing ? this.resetForNewHostTurn(existing, hostTurn) : false;
           if (!progress) {
-            if (ev.data?.willRetry !== true || !existing?.inTurn || !existing.modelRetry) return null;
+            if (ev.data?.willRetry === true && !isTerminalMakerErrorEvent(ev) && newHostTurn) {
+              const running = existing ?? this.getOrCreate(threadId, { deferPrune: true });
+              running.inTurn = true;
+              running.turnSettled = false;
+              running.modelRetry = null;
+              running.generation = null;
+              running.updatedAt = Date.now();
+              this.bumpEventSeq(threadId);
+              return cloneSnapshot(running);
+            }
+            if (ev.data?.willRetry !== true || !existing?.inTurn || !existing.modelRetry) {
+              if (!hostTurnReset || !existing) return null;
+              existing.updatedAt = Date.now();
+              this.bumpEventSeq(threadId);
+              return cloneSnapshot(existing);
+            }
             existing.modelRetry = null;
             existing.updatedAt = Date.now();
             this.bumpEventSeq(threadId);
             return cloneSnapshot(existing);
           }
-          const running = this.getOrCreate(threadId);
-          if (!running.inTurn && running.inputProjection?.turnInProgress !== true && running.turnSettled) {
+          const running = existing ?? this.getOrCreate(threadId, { deferPrune: true });
+          if (!newHostTurn && !running.inTurn && running.inputProjection?.turnInProgress !== true && running.turnSettled) {
             return null;
           }
           running.inTurn = true;
@@ -364,7 +863,8 @@ export class ThreadLiveStateStore {
           this.bumpEventSeq(threadId);
           return cloneSnapshot(running);
         }
-        const entry = this.getOrCreate(threadId);
+        const entry = this.getOrCreate(threadId, { deferPrune: true });
+        const hostTurnReset = newHostTurn ? this.resetForNewHostTurn(entry, hostTurn) : false;
         const streamingBefore = entry.streaming;
         const retryRecovered =
           Boolean(entry.modelRetry) &&
@@ -417,18 +917,24 @@ export class ThreadLiveStateStore {
         } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
           if (ev.data.isRunning) {
             if (isBackgroundMakerEvent(ev)) return null;
-            entry.generation = applyLiveGenerationStatus(entry.inTurn ? (entry.generation ?? null) : null, ev.data);
+            const preservedStartedAt = this.preservedStartTimes.get(threadId);
+            this.preservedStartTimes.delete(threadId);
+            const nextGeneration = applyLiveGenerationStatus(entry.inTurn ? (entry.generation ?? null) : null, ev.data);
+            entry.generation =
+              preservedStartedAt !== undefined && !entry.generation
+                ? { ...nextGeneration, startedAt: preservedStartedAt }
+                : nextGeneration;
             entry.inTurn = true;
           } else if (settlesMakerTurn(ev)) {
             this.markSettled(entry);
-          } else if (!this.clearIdleBackgroundStream(entry, ev)) {
+          } else if (!this.clearIdleBackgroundStream(entry, ev) && !hostTurnReset) {
             return null;
           }
         } else if (endsMakerTurn(ev)) {
           this.markSettled(entry);
         } else if (ev.type === 'done' && this.clearIdleBackgroundStream(entry, ev)) {
           entry.updatedAt = Date.now();
-        } else if (!retryRecovered) {
+        } else if (!retryRecovered && !hostTurnReset) {
           return null;
         }
         if (
@@ -445,7 +951,10 @@ export class ThreadLiveStateStore {
       }
       case 'session-sync': {
         const entry = this.getOrCreate(push.threadId);
-        if (push.resyncRequired) entry.generation = null;
+        if (push.resyncRequired) {
+          entry.generation = null;
+          this.preservedStartTimes.delete(push.threadId);
+        }
         if (push.textEvent) {
           const before = entry.streaming;
           entry.streaming = applyStreamingText(entry.streaming, {
@@ -463,6 +972,7 @@ export class ThreadLiveStateStore {
               entry.streaming.text !== before.text);
           if (!stillRunning) {
             entry.turnSettled = true;
+            this.clearTurnTrackingGuards(push.threadId);
             entry.generation = null;
             if (entry.inputProjection?.turnInProgress) {
               entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
@@ -526,6 +1036,7 @@ export class ThreadLiveStateStore {
           entry.modelRetry = null;
           entry.generation = null;
           entry.turnSettled = true;
+          this.clearTurnTrackingGuards(push.threadId);
           if (entry.inputProjection?.turnInProgress) {
             entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
           }
