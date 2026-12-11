@@ -7,13 +7,18 @@ import type { TaskTag } from '@cindy/maker-shared';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import { en } from './i18n/en';
 import {
+  archivesWithoutWorktreeNotice,
+  archiveWorktreeWarningKey,
   buildMessageShareUrl,
   buildThreadShareUrl,
   canDiscardWorktreePreflight,
   computeContextMenuPosition,
   computeSubmenuPosition,
+  deleteWorktreeWarningKey,
   isDirtyWorktreePreflight,
+  isGitOperationWorktreePreflight,
   isUnmergedWorktreePreflight,
+  isUnverifiedWorktreePreflight,
   normalizeProjectComparePath,
   resolveContextMenuAnchor,
   resolveTagDisplayName,
@@ -247,14 +252,46 @@ describe('threadContextMenuModel', () => {
 
   it('classifies worktree preflight states and normalizes project paths', () => {
     expect(isDirtyWorktreePreflight('clean')).toBe(false);
+    expect(isDirtyWorktreePreflight('timed-out')).toBe(false);
     expect(isDirtyWorktreePreflight('unknown')).toBe(false);
     expect(isDirtyWorktreePreflight('dirty')).toBe(true);
+    expect(isDirtyWorktreePreflight('git-operation')).toBe(true);
+    expect(isDirtyWorktreePreflight('git-operation-discardable')).toBe(true);
     expect(isDirtyWorktreePreflight('unmerged-discardable')).toBe(true);
+    expect(isGitOperationWorktreePreflight('git-operation')).toBe(true);
+    expect(isGitOperationWorktreePreflight('git-operation-discardable')).toBe(true);
+    expect(isGitOperationWorktreePreflight('dirty')).toBe(false);
     expect(isUnmergedWorktreePreflight('dirty-discardable')).toBe(false);
     expect(isUnmergedWorktreePreflight('unmerged')).toBe(true);
+    expect(isUnverifiedWorktreePreflight('timed-out')).toBe(true);
+    expect(isUnverifiedWorktreePreflight('unknown')).toBe(true);
+    expect(isUnverifiedWorktreePreflight('clean')).toBe(false);
+    expect(isUnverifiedWorktreePreflight('dirty')).toBe(false);
+    expect(archivesWithoutWorktreeNotice('clean')).toBe(true);
+    expect(archivesWithoutWorktreeNotice('timed-out')).toBe(true);
+    expect(archivesWithoutWorktreeNotice('unknown')).toBe(false);
+    expect(archivesWithoutWorktreeNotice('dirty')).toBe(false);
+    expect(archivesWithoutWorktreeNotice('git-operation')).toBe(false);
+    expect(archivesWithoutWorktreeNotice('unmerged')).toBe(false);
     expect(canDiscardWorktreePreflight('dirty')).toBe(false);
+    expect(canDiscardWorktreePreflight('git-operation')).toBe(false);
+    expect(canDiscardWorktreePreflight('timed-out')).toBe(false);
+    expect(canDiscardWorktreePreflight('unknown')).toBe(false);
     expect(canDiscardWorktreePreflight('dirty-discardable')).toBe(true);
+    expect(canDiscardWorktreePreflight('git-operation-discardable')).toBe(true);
     expect(canDiscardWorktreePreflight('unmerged-discardable')).toBe(true);
+    expect(archiveWorktreeWarningKey('clean')).toBeNull();
+    expect(archiveWorktreeWarningKey('timed-out')).toBeNull();
+    expect(archiveWorktreeWarningKey('unknown')).toBe('threadMenu.worktree.unknownWarning');
+    expect(archiveWorktreeWarningKey('git-operation')).toBe('threadMenu.worktree.gitOperationWarning');
+    expect(archiveWorktreeWarningKey('unmerged')).toBe('threadMenu.worktree.unmergedWarning');
+    expect(archiveWorktreeWarningKey('dirty')).toBe('threadMenu.worktree.dirtyWarning');
+    expect(deleteWorktreeWarningKey('clean')).toBeNull();
+    expect(deleteWorktreeWarningKey('timed-out')).toBe('threadMenu.worktree.deleteUnknownWarning');
+    expect(deleteWorktreeWarningKey('unknown')).toBe('threadMenu.worktree.deleteUnknownWarning');
+    expect(deleteWorktreeWarningKey('git-operation')).toBe('threadMenu.worktree.gitOperationWarning');
+    expect(deleteWorktreeWarningKey('unmerged')).toBe('threadMenu.worktree.unmergedWarning');
+    expect(deleteWorktreeWarningKey('dirty')).toBe('threadMenu.worktree.dirtyWarning');
 
     expect(normalizeProjectComparePath('C:\\Users\\dev\\repo\\')).toBe('C:/Users/dev/repo');
     expect(normalizeProjectComparePath('/Users/dev/repo///')).toBe('/Users/dev/repo');

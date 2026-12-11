@@ -164,17 +164,51 @@ export function isDirtyWorktreePreflight(preflight: WorktreeRemovalPreflight): b
   return (
     preflight === 'dirty' ||
     preflight === 'dirty-discardable' ||
+    preflight === 'git-operation' ||
+    preflight === 'git-operation-discardable' ||
     preflight === 'unmerged' ||
     preflight === 'unmerged-discardable'
   );
+}
+
+export function isGitOperationWorktreePreflight(preflight: WorktreeRemovalPreflight): boolean {
+  return preflight === 'git-operation' || preflight === 'git-operation-discardable';
 }
 
 export function isUnmergedWorktreePreflight(preflight: WorktreeRemovalPreflight): boolean {
   return preflight === 'unmerged' || preflight === 'unmerged-discardable';
 }
 
+export function isUnverifiedWorktreePreflight(preflight: WorktreeRemovalPreflight): boolean {
+  return preflight === 'timed-out' || preflight === 'unknown';
+}
+
+export function archivesWithoutWorktreeNotice(preflight: WorktreeRemovalPreflight): boolean {
+  return preflight === 'clean' || preflight === 'timed-out';
+}
+
 export function canDiscardWorktreePreflight(preflight: WorktreeRemovalPreflight): boolean {
-  return preflight === 'dirty-discardable' || preflight === 'unmerged-discardable';
+  return (
+    preflight === 'dirty-discardable' ||
+    preflight === 'git-operation-discardable' ||
+    preflight === 'unmerged-discardable'
+  );
+}
+
+export function archiveWorktreeWarningKey(preflight: WorktreeRemovalPreflight): MessageKey | null {
+  if (archivesWithoutWorktreeNotice(preflight)) return null;
+  if (isUnverifiedWorktreePreflight(preflight)) return 'threadMenu.worktree.unknownWarning';
+  if (isUnmergedWorktreePreflight(preflight)) return 'threadMenu.worktree.unmergedWarning';
+  if (isGitOperationWorktreePreflight(preflight)) return 'threadMenu.worktree.gitOperationWarning';
+  return 'threadMenu.worktree.dirtyWarning';
+}
+
+export function deleteWorktreeWarningKey(preflight: WorktreeRemovalPreflight): MessageKey | null {
+  if (preflight === 'clean') return null;
+  if (isUnverifiedWorktreePreflight(preflight)) return 'threadMenu.worktree.deleteUnknownWarning';
+  if (isUnmergedWorktreePreflight(preflight)) return 'threadMenu.worktree.unmergedWarning';
+  if (isGitOperationWorktreePreflight(preflight)) return 'threadMenu.worktree.gitOperationWarning';
+  return 'threadMenu.worktree.dirtyWarning';
 }
 
 export function normalizeProjectComparePath(value: string | null | undefined): string | null {

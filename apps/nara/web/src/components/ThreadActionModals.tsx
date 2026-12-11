@@ -38,10 +38,10 @@ import {
   type MessageKey,
 } from '../i18n';
 import {
+  archiveWorktreeWarningKey,
   canDiscardWorktreePreflight,
   copyTextToClipboard,
-  isDirtyWorktreePreflight,
-  isUnmergedWorktreePreflight,
+  deleteWorktreeWarningKey,
   resolveTagDisplayName,
 } from '../threadContextMenuModel';
 import type { ArchiveBoundSchedule } from '../archiveBoundSchedules';
@@ -89,8 +89,7 @@ export function ThreadDeleteConfirmModal({
   const [error, setError] = useState<string | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const dirty = isDirtyWorktreePreflight(preflight);
-  const unmerged = isUnmergedWorktreePreflight(preflight);
+  const warningKey = deleteWorktreeWarningKey(preflight);
 
   const handleConfirm = async () => {
     if (busy) return;
@@ -144,14 +143,10 @@ export function ThreadDeleteConfirmModal({
       <p className="nara-action-modal-desc">
         {t('threadMenu.deleteModal.body', { title: formatThreadDisplayTitle(thread.title, t) })}
       </p>
-      {dirty && (
+      {warningKey && (
         <div className="nara-action-modal-warn" role="alert">
           <AlertTriangle size={14} className="nara-action-modal-warn-icon" />
-          <span>
-            {unmerged
-              ? t('threadMenu.worktree.unmergedWarning')
-              : t('threadMenu.worktree.dirtyWarning')}
-          </span>
+          <span>{t(warningKey)}</span>
         </div>
       )}
       {error && <div className="nara-action-modal-err">{error}</div>}
@@ -183,10 +178,8 @@ export function ThreadArchiveConfirmModal({
   const [error, setError] = useState<string | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const unmerged = isUnmergedWorktreePreflight(preflight);
   const canDiscard = canDiscardWorktreePreflight(preflight);
-  const unknown = preflight === 'unknown';
-  const worktreeAtRisk = preflight !== 'clean';
+  const warningKey = archiveWorktreeWarningKey(preflight);
   const deletableSchedules = schedules.filter((schedule) => schedule.deletable);
   const keptSchedules = schedules.filter((schedule) => !schedule.deletable);
   const deleting = deleteSchedulesChecked && deletableSchedules.length > 0;
@@ -299,16 +292,10 @@ export function ThreadArchiveConfirmModal({
       <p className="nara-action-modal-desc">
             {t('threadMenu.archiveModal.body', { title: formatThreadDisplayTitle(thread.title, t) })}
           </p>
-          {worktreeAtRisk && (
+          {warningKey && (
             <div className="nara-action-modal-warn" role="alert">
               <AlertTriangle size={14} className="nara-action-modal-warn-icon" />
-              <span>
-                {unknown
-                  ? t('threadMenu.worktree.unknownWarning')
-                  : unmerged
-                    ? t('threadMenu.worktree.unmergedWarning')
-                    : t('threadMenu.worktree.dirtyWarning')}
-              </span>
+              <span>{t(warningKey)}</span>
             </div>
           )}
           {scheduleKeepNotice.length > 0 && (

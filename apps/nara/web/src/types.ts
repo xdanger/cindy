@@ -295,8 +295,11 @@ export type WorktreeRemovalPreflight =
   | 'clean'
   | 'dirty'
   | 'dirty-discardable'
+  | 'git-operation'
+  | 'git-operation-discardable'
   | 'unmerged'
   | 'unmerged-discardable'
+  | 'timed-out'
   | 'unknown';
 
 export interface ThreadMetaPatch {
