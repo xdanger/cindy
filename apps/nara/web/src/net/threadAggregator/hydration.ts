@@ -16,7 +16,13 @@ import {
   isLocalControllerNotReadyError,
   resolveWaitingOn,
 } from './normalize';
-import { invalidateRunnerMeta } from './state';
+import {
+  clearInFlightThreadActivityForRunner,
+  clearLiveInteractionsForRunner,
+  clearRunnerCachedInteractionMeta,
+  clearThreadInteractionTracking,
+  invalidateRunnerMeta,
+} from './state';
 import type {
   AggregatorCacheHydration,
   LiveSessionFieldPatch,
@@ -209,6 +215,8 @@ export function markExecutorOnline(
     ctx.runnerBackoff.delete(deviceId);
     invalidateRunnerMeta(ctx, deviceId);
     clearLivePatchesForRunner(ctx, deviceId);
+    clearLiveInteractionsForRunner(ctx, deviceId);
+    clearInFlightThreadActivityForRunner(ctx, deviceId);
   }
   for (const thread of ctx.cache.values()) {
     if (thread.executorId === deviceId) {
@@ -251,9 +259,11 @@ export function removeRunner(ctx: ThreadAggregatorContext, deviceId: string): vo
   for (const [key, thread] of ctx.cache) {
     if (thread.executorId === deviceId) {
       ctx.cache.delete(key);
-      ctx.liveInteractions.delete(key);
     }
   }
+  clearLiveInteractionsForRunner(ctx, deviceId);
+  clearRunnerCachedInteractionMeta(ctx, deviceId);
+  clearInFlightThreadActivityForRunner(ctx, deviceId);
   for (const [key, buddy] of ctx.buddyCache) {
     if (buddy.executorId === deviceId) ctx.buddyCache.delete(key);
   }
@@ -340,7 +350,26 @@ export function applyLocalThreadPatch(
   }
   if (patch.status === 'deleted') {
     ctx.cache.delete(threadId);
+    clearThreadInteractionTracking(ctx, threadId);
+    ctx.inFlightThreadActivity.delete(threadId);
     ctx.liveTouchedThreads.add(threadId);
+    for (const [bKey, buddy] of ctx.buddyCache) {
+      const touchesCanonical = buddy.canonicalThreadId === threadId;
+      const touchesMember = buddy.memberThreadIds?.includes(threadId) ?? false;
+      const touchesSession =
+        buddy.executorId === parsed.executorId && buddy.sessionIds.includes(parsed.sessionId);
+      if (!touchesCanonical && !touchesMember && !touchesSession) continue;
+      ctx.buddyCache.set(bKey, {
+        ...buddy,
+        ...(touchesCanonical ? { canonicalThreadId: null, canonicalSessionId: null } : {}),
+        ...(touchesMember && buddy.memberThreadIds
+          ? { memberThreadIds: buddy.memberThreadIds.filter((id) => id !== threadId) }
+          : {}),
+        ...(touchesSession
+          ? { sessionIds: buddy.sessionIds.filter((sid) => sid !== parsed.sessionId) }
+          : {}),
+      });
+    }
     return null;
   }
   if (!thread) return null;
