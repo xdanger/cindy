@@ -247,9 +247,109 @@ export function derivePrSignal(items: readonly TranscriptItem[]): string {
   return `${[...links].sort().join(',')}#${commands}`;
 }
 
-const PR_READ_REFUSED =
-  /GITHUB_READ_UNSUPPORTED|\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\] channel 'git-context:(?:pr-refs:list|pr-status|github-read)' not allowed remotely/;
+export type PrReadChannel =
+  | 'git-context:pr-refs:list'
+  | 'git-context:pr-refs:list-all'
+  | 'git-context:pr-status'
+  | 'git-context:mr-status'
+  | 'git-context:github-read';
 
-export function isPrReadUnsupportedError(error: unknown): boolean {
-  return PR_READ_REFUSED.test(String(error));
+export type PrReadKind = 'status' | 'details' | 'pr-status' | 'mr-status' | 'list-all';
+
+export const PR_REFS_LIST_ALL_LIMIT = 2000;
+export const PR_REFS_LIST_ALL_COMPLETE_BYTES = 1024 * 1024 - 8192;
+
+export interface GroupedSessionPrRefs {
+  bySession: Map<string, SessionPrRef[]>;
+  truncated: boolean;
+}
+
+export function groupSessionPrRefsBySession(raw: unknown): GroupedSessionPrRefs | null {
+  if (!Array.isArray(raw)) return null;
+  const grouped = new Map<string, unknown[]>();
+  const encoder = new TextEncoder();
+  let bytes = 2;
+  let truncated = raw.length >= PR_REFS_LIST_ALL_LIMIT;
+  for (const item of raw) {
+    if (!truncated) {
+      bytes += encoder.encode(JSON.stringify(item) ?? 'null').length + 1;
+      if (bytes >= PR_REFS_LIST_ALL_COMPLETE_BYTES) truncated = true;
+    }
+    if (!item || typeof item !== 'object') continue;
+    const sessionId = (item as { sessionId?: unknown }).sessionId;
+    if (typeof sessionId !== 'string' || !sessionId) continue;
+    const bucket = grouped.get(sessionId);
+    if (bucket) bucket.push(item);
+    else grouped.set(sessionId, [item]);
+  }
+  const bySession = new Map<string, SessionPrRef[]>();
+  if (!truncated) {
+    for (const [sessionId, items] of grouped) {
+      const selected = selectSessionPrRefs(items);
+      if (selected.length > 0) bySession.set(sessionId, selected);
+    }
+  }
+  return { bySession, truncated };
+}
+
+const PR_READ_CHANNELS = new Set<string>([
+  'git-context:pr-refs:list',
+  'git-context:pr-refs:list-all',
+  'git-context:pr-status',
+  'git-context:mr-status',
+  'git-context:github-read',
+]);
+
+const IPC_ERROR_PREFIX_RE =
+  /^(?:Error invoking remote method '[^']+':\s*)?(?:Error:\s*)?\[([A-Z0-9_]+)\]\s*([\s\S]*)$/;
+const REMOTE_CHANNEL_REFUSED_RE = /^channel '([^']+)' not allowed remotely$/;
+
+function normalizeChannelErrorCode(code: string | null): string | null {
+  return code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' ? 'CHANNEL_NOT_ALLOWED' : code;
+}
+
+export function refusedPrReadChannel(
+  error: unknown,
+  expectedChannel?: PrReadChannel,
+): PrReadChannel | null {
+  if (!error) return null;
+  const rawCode =
+    typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : null;
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : typeof error === 'object' && 'message' in error && typeof (error as { message?: unknown }).message === 'string'
+          ? (error as { message: string }).message
+          : null;
+  if (rawCode === null && rawMessage === null) return null;
+  let code = normalizeChannelErrorCode(rawCode);
+  let message = (rawMessage ?? '').trim();
+  const matched = IPC_ERROR_PREFIX_RE.exec(message);
+  if (matched) {
+    const matchedCode = normalizeChannelErrorCode(matched[1] ?? null);
+    if (!code) code = matchedCode;
+    if (!rawCode || matchedCode === code) {
+      message = (matched[2] ?? '').trim();
+    }
+  }
+  const nested = IPC_ERROR_PREFIX_RE.exec(message);
+  if (nested && code && normalizeChannelErrorCode(nested[1] ?? null) === code) {
+    message = (nested[2] ?? '').trim();
+  }
+  if (code !== 'CHANNEL_NOT_ALLOWED') return null;
+  const channel = REMOTE_CHANNEL_REFUSED_RE.exec(message)?.[1];
+  if (!channel || !PR_READ_CHANNELS.has(channel)) return null;
+  if (expectedChannel && channel !== expectedChannel) return null;
+  return channel as PrReadChannel;
+}
+
+export function isPrReadUnsupportedError(
+  error: unknown,
+  expectedChannel?: PrReadChannel,
+): boolean {
+  return refusedPrReadChannel(error, expectedChannel) !== null;
 }

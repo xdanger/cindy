@@ -1,4 +1,5 @@
 import type { BrowserRuntimeContext } from './context';
+import { createRuntimeError } from './helpers';
 import {
   buildSharedTaskInvitationLink,
   SHARED_TASK_HOST_CHANNEL,
@@ -17,6 +18,7 @@ import {
   type PrDetails,
   type PrIdentity,
   type PrStatusResult,
+  type SessionPrRef,
   type TaskTagRequest,
   type TaskTagResult,
 } from '@cindy/maker-shared';
@@ -24,10 +26,21 @@ import { REGION_PUBLIC_ENDPOINTS } from '../../regionEndpoints';
 import { isDeviceMissingChannelError as deviceLacksChannel } from '../channelErrors';
 import { makeThreadKey, parseThreadKey } from '../../threadKey';
 import {
+  groupSessionPrRefsBySession,
   isPrReadUnsupportedError,
   selectSessionPrRefs,
+  type PrReadChannel,
+  type PrReadKind,
   type ThreadPrEntry,
 } from '../../prStatus';
+import {
+  devicePrReadLinkEpoch,
+  isDevicePrReadUnsupported,
+  noteDevicePrReadFailure,
+  noteDevicePrReadSuccess,
+  prReadRefusalError,
+  threadPrCache,
+} from '../../threadPrStatusCache';
 import {
   PROJECT_ALIASES_GET_CHANNEL,
   PROJECT_SETTINGS_SET_CHANNEL,
@@ -43,6 +56,224 @@ import type {
 } from '../../types';
 import { PROJECT_DEVICE_OUTDATED } from '../../projects';
 
+const MAX_PREWARMED_PR_REF_DEVICES = 64;
+const MAX_BYPASS_PR_REF_SESSIONS = 256;
+export const PREWARM_PR_REFS_TTL_MS = 60_000;
+
+export interface PrewarmedPrRefsEntry {
+  epoch: string;
+  attempted: boolean;
+  bySession: Map<string, SessionPrRef[]> | null;
+  truncated: boolean;
+  fetchedAt: number;
+  bypassSessions: Set<string> | null;
+  bypassedAll: boolean;
+}
+
+export interface InFlightPrRefsPrewarm {
+  scopeGen: number;
+  term: number;
+  epoch: string;
+  promise: Promise<boolean>;
+}
+
+function isRunnerConnectable(runtime: BrowserRuntimeContext, deviceId: string): boolean {
+  const runner = runtime.cachedRunners.find((item) => item.deviceId === deviceId);
+  return Boolean(runner && runner.online && runner.remoteControlEnabled);
+}
+
+function abortedRuntimeError(): Error {
+  return createRuntimeError('Aborted', { name: 'AbortError', code: 'ABORTED' });
+}
+
+function setPrewarmEntry(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  entry: PrewarmedPrRefsEntry,
+): void {
+  if (runtime.prewarmedPrRefs.has(deviceId)) {
+    runtime.prewarmedPrRefs.delete(deviceId);
+  } else if (runtime.prewarmedPrRefs.size >= MAX_PREWARMED_PR_REF_DEVICES) {
+    const oldest = runtime.prewarmedPrRefs.keys().next().value;
+    if (oldest !== undefined) runtime.prewarmedPrRefs.delete(oldest);
+  }
+  runtime.prewarmedPrRefs.set(deviceId, entry);
+}
+
+function markSessionDirectPrRead(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  sessionId: string,
+  epoch: string,
+): void {
+  const existing = runtime.prewarmedPrRefs.get(deviceId);
+  if (existing && existing.epoch === epoch) {
+    if (existing.attempted) {
+      if (existing.bySession) {
+        existing.bySession.delete(sessionId);
+        if (existing.bySession.size === 0) existing.bySession = null;
+      }
+      return;
+    }
+    if (existing.bypassedAll) return;
+    if (!existing.bypassSessions) existing.bypassSessions = new Set();
+    if (existing.bypassSessions.size >= MAX_BYPASS_PR_REF_SESSIONS) {
+      existing.bypassSessions = null;
+      existing.bypassedAll = true;
+      return;
+    }
+    existing.bypassSessions.add(sessionId);
+    return;
+  }
+  setPrewarmEntry(runtime, deviceId, {
+    epoch,
+    attempted: false,
+    bySession: null,
+    truncated: false,
+    fetchedAt: 0,
+    bypassSessions: new Set([sessionId]),
+    bypassedAll: false,
+  });
+}
+
+function statusResultsForReason(
+  args: unknown[],
+  reason: 'unsupported' | 'fetch-failed',
+): PrStatusResult[] {
+  const req = args[0] as { queries?: readonly PrIdentity[] } | undefined;
+  if (!Array.isArray(req?.queries)) return [];
+  return req.queries.map((query) => ({ ...query, ok: false as const, reason }));
+}
+
+export function clearDevicePrRefsPrewarm(runtime: BrowserRuntimeContext, deviceId: string): void {
+  runtime.prewarmedPrRefs.delete(deviceId);
+  runtime.inFlightPrRefsPrewarm.delete(deviceId);
+}
+
+export function prewarmPrRefsForDevice(runtime: BrowserRuntimeContext, deviceId: string): Promise<boolean> {
+  if (!deviceId || runtime.disposed || runtime.isFollowerProxy()) return Promise.resolve(false);
+  if (!isRunnerConnectable(runtime, deviceId)) return Promise.resolve(false);
+  const startGen = runtime.scopeGeneration;
+  const startScope = runtime.activeScope;
+  const startTerm = runtime.leadershipTerm;
+  const scopeToken = threadPrCache.scope.token();
+  const linkEpoch = devicePrReadLinkEpoch(deviceId);
+  if (isDevicePrReadUnsupported(deviceId, 'list-all')) return Promise.resolve(false);
+  const existingWarm = runtime.prewarmedPrRefs.get(deviceId);
+  if (existingWarm?.epoch === linkEpoch && existingWarm.attempted) {
+    return Promise.resolve(!existingWarm.truncated);
+  }
+  const existingFlight = runtime.inFlightPrRefsPrewarm.get(deviceId);
+  if (
+    existingFlight &&
+    existingFlight.scopeGen === startGen &&
+    existingFlight.term === startTerm &&
+    existingFlight.epoch === linkEpoch
+  ) {
+    return existingFlight.promise;
+  }
+  const isSameContext = () =>
+    !runtime.disposed &&
+    !runtime.isFollowerProxy() &&
+    runtime.scopeGeneration === startGen &&
+    runtime.activeScope === startScope &&
+    runtime.leadershipTerm === startTerm &&
+    scopeToken.isCurrent() &&
+    isRunnerConnectable(runtime, deviceId);
+  let dispatchEpoch = linkEpoch;
+  const isCurrent = () => isSameContext() && devicePrReadLinkEpoch(deviceId) === dispatchEpoch;
+  const flight: InFlightPrRefsPrewarm = {
+    scopeGen: startGen,
+    term: startTerm,
+    epoch: linkEpoch,
+    promise: Promise.resolve(false),
+  };
+  flight.promise = runtime.controller
+    .invoke<unknown>(deviceId, 'git-context:pr-refs:list-all', [], {
+      preSend: () => {
+        if (!isSameContext()) throw abortedRuntimeError();
+        const nextEpoch = devicePrReadLinkEpoch(deviceId);
+        if (isDevicePrReadUnsupported(deviceId, 'list-all')) throw abortedRuntimeError();
+        const warmAtDispatch = runtime.prewarmedPrRefs.get(deviceId);
+        if (warmAtDispatch?.epoch === nextEpoch && warmAtDispatch.attempted) {
+          throw abortedRuntimeError();
+        }
+        const activeFlight = runtime.inFlightPrRefsPrewarm.get(deviceId);
+        if (
+          activeFlight &&
+          activeFlight !== flight &&
+          activeFlight.scopeGen === startGen &&
+          activeFlight.term === startTerm &&
+          activeFlight.epoch === nextEpoch
+        ) {
+          throw abortedRuntimeError();
+        }
+        dispatchEpoch = nextEpoch;
+        flight.epoch = nextEpoch;
+        runtime.inFlightPrRefsPrewarm.set(deviceId, flight);
+      },
+    })
+    .then((raw) => {
+      if (!isCurrent()) return false;
+      const grouped = groupSessionPrRefsBySession(raw);
+      if (!grouped) return false;
+      noteDevicePrReadSuccess(deviceId, 'list-all', dispatchEpoch);
+      const prior = runtime.prewarmedPrRefs.get(deviceId);
+      const sameEpochPrior = prior?.epoch === dispatchEpoch ? prior : undefined;
+      let bySession: Map<string, SessionPrRef[]> | null = null;
+      if (!grouped.truncated && !sameEpochPrior?.bypassedAll) {
+        if (sameEpochPrior?.bypassSessions) {
+          for (const sessionId of sameEpochPrior.bypassSessions) {
+            grouped.bySession.delete(sessionId);
+          }
+        }
+        if (grouped.bySession.size > 0) bySession = grouped.bySession;
+      }
+      setPrewarmEntry(runtime, deviceId, {
+        epoch: dispatchEpoch,
+        attempted: true,
+        bySession,
+        truncated: grouped.truncated,
+        fetchedAt: Date.now(),
+        bypassSessions: null,
+        bypassedAll: false,
+      });
+      return !grouped.truncated;
+    })
+    .catch((error: unknown) => {
+      if (isCurrent()) noteDevicePrReadFailure(deviceId, 'list-all', error, dispatchEpoch);
+      return false;
+    })
+    .finally(() => {
+      if (runtime.inFlightPrRefsPrewarm.get(deviceId) === flight) {
+        runtime.inFlightPrRefsPrewarm.delete(deviceId);
+      }
+    });
+  runtime.inFlightPrRefsPrewarm.set(deviceId, flight);
+  return flight.promise;
+}
+
+function takePrewarmedPrRefs(
+  runtime: BrowserRuntimeContext,
+  deviceId: string,
+  sessionId: string,
+  linkEpoch: string,
+): SessionPrRef[] | null {
+  const snapshot = runtime.prewarmedPrRefs.get(deviceId);
+  if (!snapshot || !snapshot.attempted || snapshot.epoch !== linkEpoch || snapshot.truncated || !snapshot.bySession) {
+    return null;
+  }
+  if (Date.now() - snapshot.fetchedAt >= PREWARM_PR_REFS_TTL_MS) {
+    snapshot.bySession = null;
+    return null;
+  }
+  const refs = snapshot.bySession.get(sessionId);
+  if (!refs) return null;
+  snapshot.bySession.delete(sessionId);
+  if (snapshot.bySession.size === 0) snapshot.bySession = null;
+  return refs;
+}
+
 export async function getThreadPrStatus(
   runtime: BrowserRuntimeContext,
   threadId: string,
@@ -52,22 +283,76 @@ export async function getThreadPrStatus(
   const parsed = parseThreadKey(threadId);
   if (!parsed) return [];
   return runtime.runOrProxy('getThreadPrStatus', [threadId, skipStatusFor], async () => {
+    const startGen = runtime.scopeGeneration;
+    const startScope = runtime.activeScope;
+    const startTerm = runtime.leadershipTerm;
+    const isSameScope = () =>
+      !runtime.disposed &&
+      !runtime.isFollowerProxy() &&
+      runtime.scopeGeneration === startGen &&
+      runtime.activeScope === startScope &&
+      runtime.leadershipTerm === startTerm;
+    if (signal?.aborted || !isSameScope()) throw abortedRuntimeError();
+    const listEpoch = devicePrReadLinkEpoch(parsed.executorId);
     const invoke = runtime.usageInvoke(signal);
-    const refs = selectSessionPrRefs(
-      await invoke(parsed.executorId, 'git-context:pr-refs:list', [parsed.sessionId]),
-    );
+    let refs = takePrewarmedPrRefs(runtime, parsed.executorId, parsed.sessionId, listEpoch);
+    if (refs === null) {
+      if (isDevicePrReadUnsupported(parsed.executorId, 'status')) {
+        throw prReadRefusalError('git-context:pr-refs:list');
+      }
+      markSessionDirectPrRead(runtime, parsed.executorId, parsed.sessionId, listEpoch);
+      try {
+        refs = selectSessionPrRefs(
+          await invoke(parsed.executorId, 'git-context:pr-refs:list', [parsed.sessionId]),
+        );
+        if (!isSameScope()) throw abortedRuntimeError();
+        noteDevicePrReadSuccess(parsed.executorId, 'status', listEpoch);
+      } catch (error) {
+        if (isSameScope()) {
+          noteDevicePrReadFailure(parsed.executorId, 'status', error, listEpoch);
+        }
+        throw error;
+      }
+    }
     if (refs.length === 0) return [];
     const skip = new Set(skipStatusFor);
     const queries = refs.filter((ref) => !skip.has(prStatusKey(ref))).map(prStatusQuery);
+    const statusEpoch = devicePrReadLinkEpoch(parsed.executorId);
+    const readStatusChannel = async (channel: string, args: unknown[]) => {
+      if (!isSameScope()) throw abortedRuntimeError();
+      const kind: PrReadKind | null =
+        channel === 'git-context:pr-status'
+          ? 'pr-status'
+          : channel === 'git-context:mr-status'
+            ? 'mr-status'
+            : null;
+      if (kind && isDevicePrReadUnsupported(parsed.executorId, kind)) {
+        return statusResultsForReason(args, 'unsupported');
+      }
+      try {
+        const value = await invoke(parsed.executorId, channel, args);
+        if (kind && isSameScope()) {
+          noteDevicePrReadSuccess(parsed.executorId, kind, statusEpoch);
+        }
+        return value;
+      } catch (error) {
+        if (kind && isPrReadUnsupportedError(error, channel as PrReadChannel)) {
+          const recorded =
+            isSameScope() &&
+            noteDevicePrReadFailure(parsed.executorId, kind, error, statusEpoch);
+          if (recorded) return statusResultsForReason(args, 'unsupported');
+          if (kind === 'mr-status') return statusResultsForReason(args, 'fetch-failed');
+        }
+        throw error;
+      }
+    };
     let statuses: PrStatusResult[] = [];
     try {
       if (queries.length > 0) {
-        statuses = await remotePrStatuses(queries, parsed.sessionId, (channel, args) =>
-          invoke(parsed.executorId, channel, args),
-        );
+        statuses = await remotePrStatuses(queries, parsed.sessionId, readStatusChannel);
       }
     } catch (error) {
-      if (signal?.aborted) throw error;
+      if (signal?.aborted || !isSameScope()) throw error;
     }
     return refs.map((ref) => ({
       ref,
@@ -88,6 +373,19 @@ export async function getPrDetails(
   const pr = prStatusQuery(ref);
   if (!parsed || kinds.length === 0 || pr.provider === 'gitlab') return EMPTY_PR_DETAILS;
   return runtime.runOrProxy('getPrDetails', [threadId, pr, kinds, refresh, headSha], async () => {
+    const startGen = runtime.scopeGeneration;
+    const startScope = runtime.activeScope;
+    const startTerm = runtime.leadershipTerm;
+    const isSameScope = () =>
+      !runtime.disposed &&
+      !runtime.isFollowerProxy() &&
+      runtime.scopeGeneration === startGen &&
+      runtime.activeScope === startScope &&
+      runtime.leadershipTerm === startTerm;
+    const channelEpoch = devicePrReadLinkEpoch(parsed.executorId);
+    if (isDevicePrReadUnsupported(parsed.executorId, 'details')) {
+      throw prReadRefusalError('git-context:github-read');
+    }
     let unsupported: unknown = null;
     const refused = new Set<unknown>();
     const details = await readPrDetails(
@@ -96,8 +394,14 @@ export async function getPrDetails(
       (args) =>
         runtime.controller
           .invoke(parsed.executorId, 'git-context:github-read', [{ method: 'get_pr_details', args }])
+          .then((result) => {
+            if (isSameScope()) {
+              noteDevicePrReadSuccess(parsed.executorId, 'details', channelEpoch);
+            }
+            return result;
+          })
           .catch((error: unknown) => {
-            if (isPrReadUnsupportedError(error)) {
+            if (isPrReadUnsupportedError(error, 'git-context:github-read')) {
               unsupported ??= error;
               refused.add(args.kind);
             }
@@ -105,7 +409,12 @@ export async function getPrDetails(
           }),
       { refresh, headSha },
     );
-    if (unsupported !== null && refused.size === new Set(kinds).size) throw unsupported;
+    if (unsupported !== null && refused.size === new Set(kinds).size) {
+      if (isSameScope()) {
+        noteDevicePrReadFailure(parsed.executorId, 'details', unsupported, channelEpoch);
+      }
+      throw unsupported;
+    }
     return details;
   });
 }

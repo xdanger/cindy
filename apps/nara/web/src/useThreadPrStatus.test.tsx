@@ -401,6 +401,130 @@ describe('useThreadPrStatus', () => {
     await advance(0);
     expect(seen).toEqual([]);
   });
+
+  it('re-reads a mounted thread whose status resolved as unsupported when link-accept advertises a new offer', async () => {
+    const unsupportedEntry: ThreadPrEntry = {
+      ref: entry('open').ref,
+      status: { ok: false, owner: 'acme', repo: 'app', prNumber: 7, reason: 'unsupported' },
+    };
+    const siblingEntry = entry('open');
+    let siblingSeen: ThreadPrEntry[] = [];
+    function Pair() {
+      seen = useThreadPrStatus({ threadId: 'dev::s1', enabled: true, signal: 'a' });
+      siblingSeen = useThreadPrStatus({ threadId: 'dev::s2', enabled: true, signal: 'a' });
+      return null;
+    }
+    getThreadPrStatus.mockImplementation(async (threadId) =>
+      threadId === 'dev::s1' ? [unsupportedEntry] : [siblingEntry],
+    );
+    await act(async () => {
+      root.render(<Pair />);
+    });
+    await advance(0);
+    expect(seen[0]?.status).toMatchObject({ ok: false, reason: 'unsupported' });
+    expect(siblingSeen[0]?.status?.ok).toBe(true);
+    await advance(15_000);
+
+    getThreadPrStatus.mockResolvedValue([entry('open')]);
+    const callsBefore = getThreadPrStatus.mock.calls.filter((call) => call[0] === 'dev::s1').length;
+    act(() =>
+      runtimeListeners.forEach((listener) =>
+        listener({
+          type: 'link-accept',
+          data: { deviceId: 'dev', appVersion: '0.2.0', allowlistHash: 'upgraded', capabilities: [] },
+        }),
+      ),
+    );
+    await advance(1_200);
+    expect(getThreadPrStatus.mock.calls.filter((call) => call[0] === 'dev::s1').length).toBe(callsBefore + 1);
+    expect(seen[0]?.status?.ok).toBe(true);
+  });
+
+  it('retries once and preserves recovery tracking when link-accept shifts epoch during an unsupported read', async () => {
+    const unsupportedEntry: ThreadPrEntry = {
+      ref: entry('open').ref,
+      status: { ok: false, owner: 'acme', repo: 'app', prNumber: 7, reason: 'unsupported' },
+    };
+    const emit = (type: string, data: unknown) =>
+      act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    let resolveFirst!: (entries: ThreadPrEntry[]) => void;
+    getThreadPrStatus
+      .mockReturnValueOnce(new Promise((resolve) => (resolveFirst = resolve)))
+      .mockResolvedValueOnce([unsupportedEntry])
+      .mockResolvedValue([entry('open')]);
+
+    await mount();
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    emit('link-accept', { deviceId: 'dev', appVersion: '0.1.0', allowlistHash: 'old', capabilities: [] });
+    await act(async () => resolveFirst([unsupportedEntry]));
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen[0]?.status).toMatchObject({ ok: false, reason: 'unsupported' });
+
+    await advance(15_000);
+    emit('link-closed', { deviceId: 'dev' });
+    emit('link-accept', { deviceId: 'dev', appVersion: '0.2.0', allowlistHash: 'new', capabilities: [] });
+    await advance(1_200);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(3);
+    expect(seen[0]?.status?.ok).toBe(true);
+  });
+
+  it('recovers immediately on the one-shot retry when the peer upgrades mid-flight and clears tracking', async () => {
+    const unsupportedEntry: ThreadPrEntry = {
+      ref: entry('open').ref,
+      status: { ok: false, owner: 'acme', repo: 'app', prNumber: 7, reason: 'unsupported' },
+    };
+    const emit = (type: string, data: unknown) =>
+      act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    let resolveFirst!: (entries: ThreadPrEntry[]) => void;
+    getThreadPrStatus
+      .mockReturnValueOnce(new Promise((resolve) => (resolveFirst = resolve)))
+      .mockResolvedValueOnce([entry('open')]);
+
+    await mount();
+    await advance(0);
+    emit('link-accept', { deviceId: 'dev', appVersion: '0.2.0', allowlistHash: 'new', capabilities: [] });
+    await act(async () => resolveFirst([unsupportedEntry]));
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen[0]?.status?.ok).toBe(true);
+
+    emit('link-closed', { deviceId: 'dev' });
+    await advance(15_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds retries when the epoch shifts repeatedly while unsupported resolves, without dropping recovery watch', async () => {
+    const unsupportedEntry: ThreadPrEntry = {
+      ref: entry('open').ref,
+      status: { ok: false, owner: 'acme', repo: 'app', prNumber: 7, reason: 'unsupported' },
+    };
+    const emit = (type: string, data: unknown) =>
+      act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    let seq = 0;
+    let flapping = true;
+    getThreadPrStatus.mockImplementation(async () => {
+      if (!flapping) return [entry('open')];
+      seq += 1;
+      runtimeListeners.forEach((listener) =>
+        listener({
+          type: 'link-accept',
+          data: { deviceId: 'dev', appVersion: `0.1.${seq}`, allowlistHash: `h-${seq}`, capabilities: [] },
+        }),
+      );
+      return [unsupportedEntry];
+    });
+
+    await mount();
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual([]);
+
+    flapping = false;
+    emit('link-accept', { deviceId: 'dev', appVersion: '0.2.0', allowlistHash: 'stable', capabilities: [] });
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(3);
+    expect(seen[0]?.status?.ok).toBe(true);
+  });
 });
 
 describe('PrStatusPanel', () => {
@@ -856,7 +980,7 @@ describe('PrStatusPanel details', () => {
 
   it('stops reading details from a computer without GitHub reads, until its link is opened again', async () => {
     getPrDetails.mockRejectedValue(
-      new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'),
+      new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:github-read' not allowed remotely"),
     );
     render([open()]);
     pointer(card(), 'pointerover');
@@ -886,7 +1010,7 @@ describe('PrStatusPanel details', () => {
 
   it('reads the details of an open card again as soon as its computer is linked again', async () => {
     getPrDetails.mockRejectedValueOnce(
-      new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'),
+      new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:github-read' not allowed remotely"),
     );
     render([open()]);
     pointer(card(), 'pointerover');
@@ -901,7 +1025,7 @@ describe('PrStatusPanel details', () => {
 
   it('reads the details of an open card again once its refusing computer is back from offline', async () => {
     getPrDetails
-      .mockRejectedValueOnce(new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'))
+      .mockRejectedValueOnce(new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:github-read' not allowed remotely"))
       .mockRejectedValueOnce(Object.assign(new Error('[DEVICE_OFFLINE] peer is offline'), { code: 'DEVICE_OFFLINE' }));
     render([open()]);
     pointer(card(), 'pointerover');
@@ -957,5 +1081,44 @@ describe('PrStatusPanel details', () => {
       'https://gitlab.com/acme/app/-/merge_requests/7',
     );
     expect(getPrDetails).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not cache local GITHUB_READ_UNSUPPORTED for details and resets channel refusal on link-accept', async () => {
+    getPrDetails.mockRejectedValueOnce(
+      new Error('[IPC_ERROR] GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'),
+    );
+    render([open()]);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails).toHaveBeenCalledTimes(1);
+    pointer(card(), 'pointerout');
+    await advance(21_000);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails).toHaveBeenCalledTimes(2);
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
+
+    clearThreadPrStatusCache();
+    pointer(card(), 'pointerout');
+    await advance(300);
+    getPrDetails.mockRejectedValueOnce({
+      code: 'CHANNEL_NOT_ALLOWED',
+      message: "channel 'git-context:github-read' not allowed remotely",
+    });
+    render([open({ headSha: 'cafe01' })]);
+    pointer(card(), 'pointerover');
+    await advance(400);
+    expect(getPrDetails).toHaveBeenCalledTimes(3);
+    act(() =>
+      runtimeListeners.forEach((listener) =>
+        listener({
+          type: 'link-accept',
+          data: { deviceId: 'dev', appVersion: '0.2.0', allowlistHash: 'next', capabilities: [] },
+        }),
+      ),
+    );
+    await advance(0);
+    expect(getPrDetails).toHaveBeenCalledTimes(4);
+    expect(panel()!.querySelectorAll('.nara-pr-pop-check')).toHaveLength(3);
   });
 });

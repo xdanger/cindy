@@ -1874,6 +1874,13 @@ function createDemoController(
         }
         return { ok: true };
       }
+      case 'git-context:pr-refs:list-all': {
+        if (deviceId !== 'runner-studio') return [];
+        const key = makeThreadKey(deviceId, DEMO_WORK_FOLD_SESSION_ID);
+        const step = prReads.get(key) ?? 0;
+        prReads.set(key, step + 1);
+        return demoThreadPrEntries(DEMO_WORK_FOLD_SESSION_ID, step, Date.now()).map((entry) => entry.ref);
+      }
       case 'git-context:pr-refs:list': {
         const sessionId = String(args[0] ?? '');
         const key = makeThreadKey(deviceId, sessionId);
