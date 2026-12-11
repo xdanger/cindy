@@ -46,7 +46,12 @@ import {
 } from '../ComposerAttachments';
 import { CollapsedInteractionBar, InteractionCard } from '../InteractionCard';
 import { LiveTokenRate } from '../LiveTokenRate';
-import { MarkdownComposer, type MarkdownComposerHandle } from '../MarkdownComposer';
+import {
+  MarkdownComposer,
+  type MarkdownComposerChangeMeta,
+  type MarkdownComposerCompositionEnd,
+  type MarkdownComposerHandle,
+} from '../MarkdownComposer';
 import type { MarkdownMediaContext } from '../MarkdownProse';
 import { ModelPicker } from '../ModelPicker';
 import { NaraLink } from '../NaraLink';
@@ -117,7 +122,9 @@ export interface ThreadComposerDockProps {
   attachments: ReturnType<typeof useComposerAttachments>;
   invalidatePendingSend: () => void;
   onPreviewImage: (target: LightboxImageTarget) => void;
-  onDraftChange: (nextValue: string) => void;
+  onDraftChange: (nextValue: string, meta?: MarkdownComposerChangeMeta) => void;
+  onDraftCompositionStart?: () => void;
+  onDraftCompositionEnd?: (result: MarkdownComposerCompositionEnd) => boolean | void;
   sendMode: ComposerSendMode;
   onPlainEnterSendChange: (plainEnter: boolean) => void;
   modelSwitchIntent: ThreadModelSwitchIntent | null;
@@ -191,6 +198,8 @@ export function ThreadComposerDock({
   invalidatePendingSend,
   onPreviewImage,
   onDraftChange,
+  onDraftCompositionStart,
+  onDraftCompositionEnd,
   sendMode,
   onPlainEnterSendChange,
   modelSwitchIntent,
@@ -660,6 +669,7 @@ export function ThreadComposerDock({
               }}
             />
             <MarkdownComposer
+              key={activeThread.id}
               ref={composerRef}
               className="nara-composer-textarea"
               placeholder={composerPlaceholder}
@@ -675,6 +685,8 @@ export function ThreadComposerDock({
               onSlashTriggerChange={slash.onTriggerChange}
               onKeyDownIntercept={slash.onKeyDownIntercept}
               onChange={onDraftChange}
+              onCompositionStart={onDraftCompositionStart}
+              onCompositionEnd={onDraftCompositionEnd}
               onPlainEnterSendChange={onPlainEnterSendChange}
               onPasteFiles={(files) => {
                 if (composerLocked) return;

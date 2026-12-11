@@ -20,7 +20,7 @@ import type {
   TranslateFn,
   NewThreadSetters,
 } from './types';
-import type { NewThreadSharedRefs } from './sharedRefs';
+import { readGlobalDraftTargetFields, type NewThreadSharedRefs } from './sharedRefs';
 
 export function createNewThreadSubmitHandler({
   accountScope,
@@ -135,6 +135,36 @@ export function createNewThreadSubmitHandler({
     if (!resolvedModel) {
       setError(t('newThread.errNoAgent'));
       return;
+    }
+    if (
+      accountScope &&
+      !refs.isProjectLaunch &&
+      !refs.preserveGlobalDraftDuringRestore &&
+      newThreadDraftStore.isImeComposing(accountScope)
+    ) {
+      const prevTarget = readGlobalDraftTargetFields(refs);
+      const prevAttSig = attachments.items.map((entry) => entry.localId).join('|');
+      const committed = newThreadDraftStore.commitImeDraft(
+        accountScope,
+        { prompt, ...prevTarget },
+        { onlyIfStaged: true },
+      );
+      if (committed) {
+        pendingSend.invalidate();
+      }
+      const after = newThreadDraftStore.getDraft(accountScope);
+      const afterPrompt = after.cleared ? '' : after.prompt;
+      const afterAttSig = after.attachments.map((att) => att.blobId).join('|');
+      if (
+        afterPrompt !== prompt ||
+        after.executorId !== prevTarget.executorId ||
+        after.workingDir !== prevTarget.workingDir ||
+        (after.permissionMode ?? null) !== (prevTarget.permissionMode ?? null) ||
+        JSON.stringify(after.modelSelection) !== JSON.stringify(prevTarget.modelSelection) ||
+        afterAttSig !== prevAttSig
+      ) {
+        return;
+      }
     }
     const submittedAccountScope = accountScope;
     const submittedExecutorId = executorId;
