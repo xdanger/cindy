@@ -9,6 +9,7 @@ import {
 } from './prStatus';
 
 const MAX_TRACKED_PEERS = 256;
+export const MAX_UNSUPPORTED_THREADS_PER_PEER = 64;
 const CHANNEL_BY_KIND: Record<PrReadKind, PrReadChannel> = {
   status: 'git-context:pr-refs:list',
   details: 'git-context:github-read',
@@ -273,6 +274,12 @@ export function setDevicePrStatusUnsupportedObservation(
       if (oldestDeviceId !== undefined) invalidateDevice(oldestDeviceId);
     }
     threads = new Set<string>();
+  }
+  if (threads.has(threadId)) {
+    threads.delete(threadId);
+  } else if (threads.size >= MAX_UNSUPPORTED_THREADS_PER_PEER) {
+    const oldestThreadId = threads.keys().next().value;
+    if (oldestThreadId !== undefined) threads.delete(oldestThreadId);
   }
   threads.add(threadId);
   statusUnsupportedThreadsByPeer.set(deviceId, threads);

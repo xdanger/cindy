@@ -439,6 +439,92 @@ describe('useThreadPrStatus', () => {
     expect(getThreadPrStatus.mock.calls.filter((call) => call[0] === 'dev::s1').length).toBe(callsBefore + 1);
     expect(seen[0]?.status?.ok).toBe(true);
   });
+
+  it('retries once and preserves recovery tracking when link-accept shifts epoch during an unsupported read', async () => {
+    const unsupportedEntry: ThreadPrEntry = {
+      ref: entry('open').ref,
+      status: { ok: false, owner: 'acme', repo: 'app', prNumber: 7, reason: 'unsupported' },
+    };
+    const emit = (type: string, data: unknown) =>
+      act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    let resolveFirst!: (entries: ThreadPrEntry[]) => void;
+    getThreadPrStatus
+      .mockReturnValueOnce(new Promise((resolve) => (resolveFirst = resolve)))
+      .mockResolvedValueOnce([unsupportedEntry])
+      .mockResolvedValue([entry('open')]);
+
+    await mount();
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(1);
+    emit('link-accept', { deviceId: 'dev', appVersion: '0.1.0', allowlistHash: 'old', capabilities: [] });
+    await act(async () => resolveFirst([unsupportedEntry]));
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen[0]?.status).toMatchObject({ ok: false, reason: 'unsupported' });
+
+    await advance(15_000);
+    emit('link-closed', { deviceId: 'dev' });
+    emit('link-accept', { deviceId: 'dev', appVersion: '0.2.0', allowlistHash: 'new', capabilities: [] });
+    await advance(1_200);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(3);
+    expect(seen[0]?.status?.ok).toBe(true);
+  });
+
+  it('recovers immediately on the one-shot retry when the peer upgrades mid-flight and clears tracking', async () => {
+    const unsupportedEntry: ThreadPrEntry = {
+      ref: entry('open').ref,
+      status: { ok: false, owner: 'acme', repo: 'app', prNumber: 7, reason: 'unsupported' },
+    };
+    const emit = (type: string, data: unknown) =>
+      act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    let resolveFirst!: (entries: ThreadPrEntry[]) => void;
+    getThreadPrStatus
+      .mockReturnValueOnce(new Promise((resolve) => (resolveFirst = resolve)))
+      .mockResolvedValueOnce([entry('open')]);
+
+    await mount();
+    await advance(0);
+    emit('link-accept', { deviceId: 'dev', appVersion: '0.2.0', allowlistHash: 'new', capabilities: [] });
+    await act(async () => resolveFirst([unsupportedEntry]));
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen[0]?.status?.ok).toBe(true);
+
+    emit('link-closed', { deviceId: 'dev' });
+    await advance(15_000);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds retries when the epoch shifts repeatedly while unsupported resolves, without dropping recovery watch', async () => {
+    const unsupportedEntry: ThreadPrEntry = {
+      ref: entry('open').ref,
+      status: { ok: false, owner: 'acme', repo: 'app', prNumber: 7, reason: 'unsupported' },
+    };
+    const emit = (type: string, data: unknown) =>
+      act(() => runtimeListeners.forEach((listener) => listener({ type, data })));
+    let seq = 0;
+    let flapping = true;
+    getThreadPrStatus.mockImplementation(async () => {
+      if (!flapping) return [entry('open')];
+      seq += 1;
+      runtimeListeners.forEach((listener) =>
+        listener({
+          type: 'link-accept',
+          data: { deviceId: 'dev', appVersion: `0.1.${seq}`, allowlistHash: `h-${seq}`, capabilities: [] },
+        }),
+      );
+      return [unsupportedEntry];
+    });
+
+    await mount();
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual([]);
+
+    flapping = false;
+    emit('link-accept', { deviceId: 'dev', appVersion: '0.2.0', allowlistHash: 'stable', capabilities: [] });
+    await advance(0);
+    expect(getThreadPrStatus).toHaveBeenCalledTimes(3);
+    expect(seen[0]?.status?.ok).toBe(true);
+  });
 });
 
 describe('PrStatusPanel', () => {

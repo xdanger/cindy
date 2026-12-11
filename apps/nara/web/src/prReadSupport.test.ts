@@ -22,7 +22,11 @@ import {
   onPrReadSupportReset,
 } from './prReadSupport';
 import { PR_REFS_LIST_ALL_LIMIT } from './prStatus';
-import { clearThreadPrStatusCache } from './threadPrStatusCache';
+import {
+  MAX_UNSUPPORTED_THREADS_PER_PEER,
+  clearThreadPrStatusCache,
+  setDevicePrStatusUnsupportedObservation,
+} from './threadPrStatusCache';
 import { createRuntimeState, type BrowserRuntimeContext } from './net/runtime/context';
 import {
   PREWARM_PR_REFS_TTL_MS,
@@ -248,6 +252,44 @@ describe('prReadSupport', () => {
       noteDevicePrReadFailure('peer-0', 'status', bareRefusal('git-context:pr-refs:list'), tokenBeforeEviction),
     ).toBe(false);
     expect(isDevicePrReadUnsupported('peer-0', 'status')).toBe(false);
+  });
+
+  it('bounds unsupported status thread observations per peer with LRU eviction', () => {
+    const resets = vi.fn();
+    const unsubscribe = onPrReadSupportReset('dev-1::t0', resets);
+    try {
+      const fillAndTouchFirst = (epoch: string) => {
+        for (let i = 0; i < MAX_UNSUPPORTED_THREADS_PER_PEER; i += 1) {
+          setDevicePrStatusUnsupportedObservation('dev-1', `dev-1::t${i}`, true, epoch);
+        }
+        setDevicePrStatusUnsupportedObservation('dev-1', 'dev-1::t0', true, epoch);
+        setDevicePrStatusUnsupportedObservation(
+          'dev-1',
+          `dev-1::t${MAX_UNSUPPORTED_THREADS_PER_PEER}`,
+          true,
+          epoch,
+        );
+      };
+
+      const firstEpoch = devicePrReadLinkEpoch('dev-1');
+      fillAndTouchFirst(firstEpoch);
+      setDevicePrStatusUnsupportedObservation('dev-1', 'dev-1::t0', false, firstEpoch);
+      for (let i = 2; i <= MAX_UNSUPPORTED_THREADS_PER_PEER; i += 1) {
+        setDevicePrStatusUnsupportedObservation('dev-1', `dev-1::t${i}`, false, firstEpoch);
+      }
+      observePrReadRuntimeEvent({ type: 'link-closed', data: { deviceId: 'dev-1' } });
+      expect(resets).not.toHaveBeenCalled();
+
+      const secondEpoch = devicePrReadLinkEpoch('dev-1');
+      fillAndTouchFirst(secondEpoch);
+      for (let i = 1; i <= MAX_UNSUPPORTED_THREADS_PER_PEER; i += 1) {
+        setDevicePrStatusUnsupportedObservation('dev-1', `dev-1::t${i}`, false, secondEpoch);
+      }
+      observePrReadRuntimeEvent({ type: 'link-closed', data: { deviceId: 'dev-1' } });
+      expect(resets).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
   });
 });
 

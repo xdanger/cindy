@@ -46,38 +46,57 @@ function stopReading(threadId: string): void {
 function readThreadPrStatus(threadId: string, routine: boolean): Promise<boolean> {
   return inflight.run(threadId, () => {
     const token = threadPrCache.scope.token();
-    const linkEpoch = prReadLinkEpoch(threadId);
     const aborter = new AbortController();
     aborters.set(threadId, aborter);
-    return api
-      .getThreadPrStatus(
-        threadId,
-        routine ? mergedPrKeys(cache.get(threadId)?.entries ?? EMPTY) : [],
-        aborter.signal,
-      )
-      .then((next) => {
-        if (!token.isCurrent()) return false;
-        notePrStatusUnsupportedResult(
+    const attempt = (skipMerged: boolean, retried: boolean): Promise<boolean> => {
+      const linkEpoch = prReadLinkEpoch(threadId);
+      return api
+        .getThreadPrStatus(
           threadId,
-          next.some((entry) => entry.status !== null && !entry.status.ok && entry.status.reason === 'unsupported'),
-          linkEpoch,
-        );
-        const entries = sortPrEntries(mergePrEntries(cache.get(threadId)?.entries ?? EMPTY, next));
-        cache.delete(threadId);
-        cache.set(threadId, { entries, fetchedAt: Date.now() });
-        if (cache.size > MAX_CACHED_THREADS) {
-          const oldest = cache.keys().next().value;
-          if (oldest !== undefined) cache.delete(oldest);
-        }
-        return true;
-      })
-      .catch((error: unknown) => {
-        if (token.isCurrent()) notePrReadFailure(threadId, 'status', error, linkEpoch);
-        return false;
-      })
-      .finally(() => {
-        if (aborters.get(threadId) === aborter) aborters.delete(threadId);
-      });
+          skipMerged ? mergedPrKeys(cache.get(threadId)?.entries ?? EMPTY) : [],
+          aborter.signal,
+        )
+        .then((next) => {
+          if (!token.isCurrent()) return false;
+          const hasUnsupported = next.some(
+            (entry) => entry.status !== null && !entry.status.ok && entry.status.reason === 'unsupported',
+          );
+          const currentEpoch = prReadLinkEpoch(threadId);
+          if (hasUnsupported && currentEpoch !== linkEpoch) {
+            if (!retried && !aborter.signal.aborted && !document.hidden && !arePrReadsUnsupported(threadId, 'status')) {
+              return attempt(false, true);
+            }
+            notePrStatusUnsupportedResult(threadId, true, currentEpoch);
+            return false;
+          }
+          notePrStatusUnsupportedResult(threadId, hasUnsupported, linkEpoch);
+          const entries = sortPrEntries(mergePrEntries(cache.get(threadId)?.entries ?? EMPTY, next));
+          cache.delete(threadId);
+          cache.set(threadId, { entries, fetchedAt: Date.now() });
+          if (cache.size > MAX_CACHED_THREADS) {
+            const oldest = cache.keys().next().value;
+            if (oldest !== undefined) {
+              cache.delete(oldest);
+              if (!watchers.has(oldest)) {
+                notePrStatusUnsupportedResult(oldest, false, prReadLinkEpoch(oldest));
+              }
+            }
+          }
+          return true;
+        })
+        .catch((error: unknown) => {
+          if (token.isCurrent()) {
+            notePrReadFailure(threadId, 'status', error, linkEpoch);
+            if (retried && !arePrReadsUnsupported(threadId, 'status')) {
+              notePrStatusUnsupportedResult(threadId, true, prReadLinkEpoch(threadId));
+            }
+          }
+          return false;
+        });
+    };
+    return attempt(routine, false).finally(() => {
+      if (aborters.get(threadId) === aborter) aborters.delete(threadId);
+    });
   });
 }
 
