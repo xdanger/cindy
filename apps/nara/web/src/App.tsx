@@ -392,6 +392,8 @@ export function App() {
     threadTabsRef: routing.threadTabsRef,
     navigate: routing.navigate,
     getViewedThreadId: notifications.getViewedThreadId,
+    setThreadActiveAttention: notifications.setThreadActiveAttention,
+    tRef,
     readReceiptGateRef: notifications.readReceiptGateRef,
     pendingCreationsRef: pendingState.pendingCreationsRef,
     updatePendingCreations: pendingState.updatePendingCreations,
@@ -662,6 +664,10 @@ export function App() {
     return unsubStatus;
   }, []);
 
+  const leaveDeletedThreadRef = useRef<
+    (targetThreadId: string, buddyFallback?: UnifiedThread | null) => void
+  >(() => undefined);
+
   useRuntimeEvents({
     shared,
     store: sessionStore,
@@ -674,6 +680,7 @@ export function App() {
     sync,
     notifications,
     pending: pendingState,
+    leaveDeletedThreadRef,
   });
 
   const threadById = useMemo(() => {
@@ -886,6 +893,9 @@ export function App() {
     setActiveThreadIdDirect,
     setLoadingMessages: setLoadingMessagesDirect,
   });
+  leaveDeletedThreadRef.current = (targetThreadId, buddyFallback) => {
+    routeActions.leaveActiveThread(targetThreadId, buddyFallback, { replace: true });
+  };
 
   const lifecycle = useAppLifecycle({
     shared,
