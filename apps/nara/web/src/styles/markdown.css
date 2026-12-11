@@ -519,6 +519,381 @@
   margin-inline: auto;
 }
 
+.nara-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.nara-code-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--nara-fg-muted);
+  transition: color 0.12s ease;
+}
+
+.nara-code-icon-btn:hover,
+.nara-code-icon-btn:focus-visible {
+  background: transparent;
+  color: var(--nara-fg);
+}
+
+.nara-code-icon-btn:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: 1px;
+}
+
+.nara-svg-loading-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.45;
+  animation: nara-svg-breathe 1.3s ease-in-out infinite;
+}
+
+@keyframes nara-svg-breathe {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.05);
+  }
+}
+
+.nara-code-svg {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  padding: 16px 14px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.nara-code-svg:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -2px;
+}
+
+.nara-svg-light-canvas {
+  width: 100%;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--nara-border);
+}
+
+.nara-svg-note {
+  display: block;
+  width: 100%;
+  padding: 6px 12px;
+  border-top: 1px solid var(--nara-border);
+  background: transparent;
+  text-align: left;
+  font-family: var(--font-sans);
+  font-size: 0.71875rem;
+  line-height: 1.4;
+  color: var(--nara-fg-muted);
+}
+
+.nara-svg-note.is-action {
+  cursor: pointer;
+  transition: color 0.12s ease;
+}
+
+.nara-svg-note.is-action:hover,
+.nara-svg-note.is-action:focus-visible {
+  background: transparent;
+  color: var(--nara-fg);
+}
+
+.nara-svg-note.is-action:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -2px;
+}
+
+.nara-svg-lightbox {
+  padding: var(--nara-safe-top) var(--nara-safe-right) var(--nara-safe-bottom) var(--nara-safe-left);
+}
+
+.nara-svg-lightbox-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nara-svg-lightbox-detail {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.62);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nara-svg-lightbox-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.78);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: color 0.12s ease;
+}
+
+.nara-svg-lightbox-btn:hover:not(:disabled),
+.nara-svg-lightbox-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.nara-svg-lightbox-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.nara-svg-lightbox-btn:focus-visible {
+  outline: 1.5px solid rgba(255, 255, 255, 0.65);
+  outline-offset: 2px;
+}
+
+.nara-svg-lightbox-frame {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 4px 24px 12px;
+}
+
+.nara-svg-lightbox-stage {
+  position: relative;
+  width: 100%;
+  max-width: 1280px;
+  min-height: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  touch-action: none;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.34);
+}
+
+.nara-svg-lightbox-stage.is-dragging {
+  cursor: grabbing;
+}
+
+.nara-svg-lightbox-stage:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.72);
+  outline-offset: 2px;
+}
+
+.nara-svg-lightbox-stage[data-backdrop='light'] {
+  background-color: #fdfdf8;
+  color: #403a51;
+}
+
+.nara-svg-lightbox-stage[data-backdrop='dark'] {
+  background-color: #14111f;
+  color: #c4c0ce;
+}
+
+.nara-svg-lightbox-stage[data-backdrop='checker'] {
+  background-color: #fdfdf8;
+  color: #403a51;
+  background-image:
+    linear-gradient(45deg, rgba(20, 17, 31, 0.1) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(20, 17, 31, 0.1) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(20, 17, 31, 0.1) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(20, 17, 31, 0.1) 75%);
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  background-size: 16px 16px;
+}
+
+.nara-svg-lightbox-img {
+  transform-origin: center center;
+  transition: transform 0.08s ease-out;
+  user-select: none;
+  pointer-events: none;
+}
+
+.nara-svg-lightbox-img.is-moving {
+  transition: none;
+}
+
+.nara-svg-lightbox-status {
+  font-size: 0.84375rem;
+}
+
+.nara-svg-lightbox-footer-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 4px 12px 18px;
+}
+
+.nara-svg-lightbox-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(20, 17, 31, 0.88);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+
+.nara-svg-lightbox-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.nara-svg-lightbox-swatch-btn,
+.nara-svg-lightbox-mode,
+.nara-svg-lightbox-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  transition: color 0.12s ease;
+}
+
+.nara-svg-lightbox-mode.is-text {
+  padding: 0 8px;
+}
+
+.nara-svg-lightbox-swatch-btn:hover,
+.nara-svg-lightbox-swatch-btn:focus-visible,
+.nara-svg-lightbox-mode:hover,
+.nara-svg-lightbox-mode:focus-visible,
+.nara-svg-lightbox-tool:hover,
+.nara-svg-lightbox-tool:focus-visible {
+  background: transparent;
+  color: #ffffff;
+}
+
+.nara-svg-lightbox-mode[aria-pressed='true'],
+.nara-svg-lightbox-mode[aria-pressed='true']:hover,
+.nara-svg-lightbox-mode[aria-pressed='true']:focus-visible {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.nara-svg-lightbox-swatch-btn:focus-visible,
+.nara-svg-lightbox-mode:focus-visible,
+.nara-svg-lightbox-tool:focus-visible {
+  outline: 1.5px solid rgba(255, 255, 255, 0.65);
+  outline-offset: 1px;
+}
+
+.nara-svg-lightbox-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.nara-svg-lightbox-swatch.is-light {
+  background-color: #fdfdf8;
+}
+
+.nara-svg-lightbox-swatch.is-dark {
+  background-color: #14111f;
+}
+
+.nara-svg-lightbox-swatch.is-checker {
+  background-color: #fdfdf8;
+  background-image:
+    linear-gradient(45deg, rgba(20, 17, 31, 0.28) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(20, 17, 31, 0.28) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(20, 17, 31, 0.28) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(20, 17, 31, 0.28) 75%);
+  background-position: 0 0, 0 3px, 3px -3px, -3px 0;
+  background-size: 6px 6px;
+}
+
+.nara-svg-lightbox-swatch-btn[aria-pressed='true'] .nara-svg-lightbox-swatch {
+  box-shadow: 0 0 0 1.5px #14111f, 0 0 0 3px rgba(255, 255, 255, 0.9);
+}
+
+.nara-svg-lightbox-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 5px;
+  background: rgba(255, 255, 255, 0.16);
+  flex-shrink: 0;
+}
+
+.nara-svg-lightbox-zoom {
+  min-width: 3.4em;
+  text-align: center;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.78);
+  user-select: none;
+}
+
+@media (max-width: 600px) {
+  .nara-svg-lightbox-heading {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 1px;
+  }
+
+  .nara-svg-lightbox-frame {
+    padding: 4px 12px 10px;
+  }
+
+  .nara-svg-lightbox-toolbar {
+    padding: 4px 6px;
+  }
+
+  .nara-svg-lightbox-divider {
+    margin: 0 3px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nara-svg-loading-dot {
+    animation: none;
+  }
+
+  .nara-code-icon-btn,
+  .nara-svg-note.is-action,
+  .nara-svg-lightbox-btn,
+  .nara-svg-lightbox-img,
+  .nara-svg-lightbox-swatch-btn,
+  .nara-svg-lightbox-mode,
+  .nara-svg-lightbox-tool {
+    transition: none;
+  }
+}
+
 /* Rounded GFM Tables (matching amp_thread.png!) */
 .nara-table-wrap {
   margin: 1em 0;
