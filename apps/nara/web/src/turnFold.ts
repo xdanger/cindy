@@ -44,6 +44,10 @@ export function isTurnBoundary(item: TranscriptItem): boolean {
   return item.kind === 'user' && item.delivery !== 'steer';
 }
 
+function isExecutionPhaseBoundary(item: TranscriptItem): boolean {
+  return isTurnBoundary(item) || item.kind === 'auto_resume';
+}
+
 function isFailedAttempt(item: TranscriptItem): boolean {
   return item.kind === 'assistant' && item.failedAttempt === true;
 }
@@ -212,7 +216,7 @@ export function buildTranscriptRows(items: readonly TranscriptItem[], inTurn: bo
   let anchor: TranscriptItem | undefined;
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i]!;
-    if (!isTurnBoundary(item)) continue;
+    if (!isExecutionPhaseBoundary(item)) continue;
     flushTurn(turnStart, i, anchor, false);
     rows.push({ kind: 'item', item, index: i });
     anchor = item;
