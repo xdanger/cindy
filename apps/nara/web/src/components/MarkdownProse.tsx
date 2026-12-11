@@ -33,6 +33,7 @@ import {
 } from '../desktopMedia';
 import {
   ArchivedThreadLookupContext,
+  BuddyLookupContext,
   parseSessionDeepLink,
   remarkSessionLinks,
   sessionDeepLinkHref,
@@ -83,7 +84,8 @@ const MarkdownVisibleContext = createContext(true);
 
 function TaskLink({ link, deviceId, children }: { link: SessionDeepLink; deviceId: string; children: ReactNode }) {
   const isArchived = useContext(ArchivedThreadLookupContext);
-  const href = sessionDeepLinkHref(link, deviceId, isArchived);
+  const buddies = useContext(BuddyLookupContext);
+  const href = sessionDeepLinkHref(link, deviceId, isArchived, undefined, buddies);
   return href ? <NaraLink href={href}>{children}</NaraLink> : <>{children}</>;
 }
 

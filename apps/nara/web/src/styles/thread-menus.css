@@ -83,22 +83,32 @@
   opacity: 0;
 }
 
-.nara-thread-row-wrap:hover > .nara-thread-row-action {
+.nara-thread-row-wrap:hover > .nara-thread-row-action,
+.nara-thread-row-wrap:has(:focus-visible) > .nara-thread-row-action,
+.nara-thread-row-action:focus-visible {
   opacity: 1;
   pointer-events: auto;
 }
 
-.nara-thread-row-action:hover:not(:disabled) {
+.nara-thread-row-action:hover:not(:disabled),
+.nara-thread-row-action:focus-visible:not(:disabled) {
   color: var(--nara-fg);
+  background: transparent;
 }
 
-.nara-thread-row-wrap:hover > .nara-thread-row-action:disabled {
+.nara-thread-row-action:focus-visible {
+  outline: 2px solid var(--nara-ring);
+  outline-offset: -2px;
+}
+
+.nara-thread-row-wrap:hover > .nara-thread-row-action:disabled,
+.nara-thread-row-wrap:has(:focus-visible) > .nara-thread-row-action:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
-/* Fade the row text out under the action instead of reflowing it. */
-.nara-thread-row-wrap.has-action:hover .nara-thread-title-row {
+.nara-thread-row-wrap.has-action:hover .nara-thread-title-row,
+.nara-thread-row-wrap.has-action:has(:focus-visible) .nara-thread-title-row {
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent calc(100% - 24px));
   mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent calc(100% - 24px));
 }
@@ -107,7 +117,8 @@
   .nara-thread-row-action {
     display: none;
   }
-  .nara-thread-row-wrap.has-action:hover .nara-thread-title-row {
+  .nara-thread-row-wrap.has-action:hover .nara-thread-title-row,
+  .nara-thread-row-wrap.has-action:has(:focus-visible) .nara-thread-title-row {
     -webkit-mask-image: none;
     mask-image: none;
   }

@@ -2,12 +2,36 @@
  * Orca collaboration (Lead + Workers) projection and routing helpers for Nara. A Lead's Workers
  * are its child rows in the thread list; opening one shows its conversation in place of the Lead's.
  */
-import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
+import { readOrcaWorkerModelIdentity } from '@cindy/device-link/orca-remote-worker';
+import { parseOrcaTeamWorkers, type OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
+import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
 import { makeThreadKey, parseOrcaRemoteLead, parseThreadKey } from './threadKey';
 import type { RunnerDevice, UnifiedThread } from './types';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
 
 export { parseOrcaRemoteLead };
+
+export type NaraOrcaTeamWorker = OrcaTeamWorker & {
+  hasLiveModelIdentity?: boolean;
+};
+
+export function parseNaraOrcaTeamWorkers(value: unknown): NaraOrcaTeamWorker[] {
+  const parsed = parseOrcaTeamWorkers(value);
+  if (!Array.isArray(value) || parsed.length === 0) return parsed;
+  const rawFlags: boolean[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const row = item as Record<string, unknown>;
+    const workerId = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : null;
+    const sessionId = typeof row.sessionId === 'string' && row.sessionId.trim() ? row.sessionId.trim() : null;
+    if (!workerId || !sessionId) continue;
+    rawFlags.push(readOrcaWorkerModelIdentity(row.modelIdentity) != null);
+  }
+  return parsed.map((worker, index) => ({
+    ...worker,
+    hasLiveModelIdentity: rawFlags[index] === true,
+  }));
+}
 
 const COLLAPSED_LEADS_STORAGE_KEY = 'nara_orca_collapsed_leads';
 /** Collapsed Leads are remembered per browser; the oldest drop off past this many. */
@@ -23,6 +47,18 @@ export function isOrcaWorkerThread(
   thread: Pick<UnifiedThread, 'orcaRole'> | null | undefined,
 ): boolean {
   return thread?.orcaRole === 'worker';
+}
+
+export function isArchivedOrcaWorkerThread(
+  thread: Pick<UnifiedThread, 'orcaRole' | 'status'> | null | undefined,
+): boolean {
+  return isOrcaWorkerThread(thread) && thread?.status === 'archived';
+}
+
+export function isSearchableThread(
+  thread: Pick<UnifiedThread, 'orcaRole' | 'status'> | null | undefined,
+): boolean {
+  return !isOrcaWorkerThread(thread) || isArchivedOrcaWorkerThread(thread);
 }
 
 /**
@@ -62,9 +98,12 @@ function matchesRemoteWorkerProxy(
 export function projectSidebarThreadsWithOrca(
   threads: readonly UnifiedThread[],
   statusMode: 'active' | 'archived' = 'active',
+  opts?: { includeArchivedWorkers?: boolean },
 ): UnifiedThread[] {
   if (statusMode === 'archived') {
-    return [...threads];
+    return opts?.includeArchivedWorkers
+      ? threads.filter((t) => isSearchableThread(t))
+      : threads.filter((t) => !isOrcaWorkerThread(t));
   }
 
   const byId = new Map<string, UnifiedThread>();
@@ -228,7 +267,7 @@ export function formatOrcaWorkerPillLabel(
  */
 export function buildSyntheticWorkerThread(
   leadThread: UnifiedThread,
-  worker: OrcaTeamWorker,
+  worker: NaraOrcaTeamWorker,
   existingThread: UnifiedThread | null | undefined,
   runners: readonly RunnerDevice[],
 ): UnifiedThread {
@@ -249,7 +288,47 @@ export function buildSyntheticWorkerThread(
     existingThread?.executorName ??
     leadThread.executorName;
 
+  const workerAgentKind = worker.pluginEngineProviderId ? 'acp' : worker.agentKind;
+  const workerProviderId = worker.providerId ?? worker.pluginEngineProviderId ?? null;
+  const workerModelGroupRouteName = worker.modelGroupRouteName ?? null;
+  const workerAgentDeviceId = worker.agentDeviceId ?? null;
+  const hasWorkerModelIdentity =
+    worker.model !== null ||
+    workerProviderId !== null ||
+    workerModelGroupRouteName !== null ||
+    workerAgentDeviceId !== null ||
+    worker.effort !== null;
+
   if (existingThread) {
+    const existingHasModelIdentity =
+      existingThread.model !== null ||
+      Boolean(existingThread.providerId) ||
+      Boolean(existingThread.modelGroupRouteName) ||
+      Boolean(existingThread.agentDeviceId) ||
+      Boolean(existingThread.effort);
+    const useWorkerModelIdentity =
+      worker.hasLiveModelIdentity === true
+        ? true
+        : execDevice
+          ? !existingHasModelIdentity && hasWorkerModelIdentity
+          : hasWorkerModelIdentity;
+    const modelFields = useWorkerModelIdentity
+      ? {
+          agentKind: workerAgentKind,
+          model: worker.model ?? null,
+          providerId: workerProviderId,
+          modelGroupRouteName: workerModelGroupRouteName,
+          agentDeviceId: workerAgentDeviceId,
+          effort: worker.effort ?? null,
+        }
+      : {
+          agentKind: existingThread.agentKind ?? workerAgentKind,
+          model: existingThread.model ?? null,
+          providerId: existingThread.providerId ?? null,
+          modelGroupRouteName: existingThread.modelGroupRouteName ?? null,
+          agentDeviceId: existingThread.agentDeviceId ?? null,
+          effort: existingThread.effort ?? null,
+        };
     return {
       ...existingThread,
       id: threadKey,
@@ -260,12 +339,14 @@ export function buildSyntheticWorkerThread(
       orcaRole: 'worker',
       orcaLeadSessionId: existingThread.orcaLeadSessionId ?? leadThread.sessionId,
       running: existingThread.running || worker.status === 'running',
-      agentKind: existingThread.agentKind ?? (worker.pluginEngineProviderId ? 'acp' : worker.agentKind),
-      model: existingThread.model ?? worker.model ?? null,
-      effort: existingThread.effort ?? worker.effort ?? null,
-      agentDeviceId: existingThread.agentDeviceId ?? worker.agentDeviceId ?? null,
+      ...modelFields,
     };
   }
+
+  const workerWorkingDir =
+    execDevice?.reachable === false ? null : execDevice?.workingDir?.trim() || null;
+  const workerProjectDir = collapseWorktreeDir(workerWorkingDir);
+  const workerProjectName = extractProjectBasename(workerProjectDir);
 
   return {
     id: threadKey,
@@ -275,18 +356,19 @@ export function buildSyntheticWorkerThread(
     executorOnline,
     title: worker.title?.trim() || formatOrcaWorkerPillLabel(worker),
     preview: null,
-    workingDir: leadThread.workingDir,
-    projectDir: leadThread.projectDir,
-    projectName: leadThread.projectName,
-    agentKind: worker.pluginEngineProviderId ? 'acp' : worker.agentKind,
+    workingDir: workerWorkingDir,
+    projectDir: workerProjectDir,
+    projectName: workerProjectName,
+    agentKind: workerAgentKind,
     model: worker.model ?? null,
-    providerId: worker.pluginEngineProviderId ?? null,
-    agentDeviceId: worker.agentDeviceId ?? null,
+    providerId: workerProviderId,
+    modelGroupRouteName: workerModelGroupRouteName,
+    agentDeviceId: workerAgentDeviceId,
     effort: worker.effort ?? null,
     fastMode: false,
     remoteHostId: execDevice ? null : leadThread.remoteHostId ?? null,
     source: 'orca',
-    workspaceKind: leadThread.workspaceKind ?? null,
+    workspaceKind: null,
     orcaRole: 'worker',
     orcaLeadSessionId: leadThread.sessionId,
     status: 'active',
@@ -322,7 +404,7 @@ export function formatOrcaWorkerRowTitle(title: string | null | undefined): stri
  */
 export function buildRosterWorkerThreads(
   leadThread: UnifiedThread,
-  workers: readonly OrcaTeamWorker[],
+  workers: readonly NaraOrcaTeamWorker[],
   getThread: (threadId: string) => UnifiedThread | undefined,
   runners: readonly RunnerDevice[],
 ): UnifiedThread[] {

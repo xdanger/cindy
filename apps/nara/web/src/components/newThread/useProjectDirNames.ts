@@ -31,7 +31,7 @@ export function useProjectDirNames({
   const runnerSessions = useMemo(
     () =>
       threads
-        .filter((th) => th.executorId === executorId)
+        .filter((th) => th.executorId === executorId && th.orcaRole !== 'worker')
         .map((th) => ({
           projectDir: th.projectDir ?? th.workingDir,
           remoteHostId: th.remoteHostId ?? null,
@@ -44,7 +44,7 @@ export function useProjectDirNames({
     const map = new Map<string, string>();
     const resolvedPlatform = parsedProjectAliases.platform;
     for (const th of threads) {
-      if (th.executorId !== executorId || th.remoteHostId) continue;
+      if (th.executorId !== executorId || th.remoteHostId || th.orcaRole === 'worker') continue;
       const name = th.projectName?.trim();
       if (!name) continue;
       const collapsed = collapseWorktreeDir(th.projectDir ?? th.workingDir);

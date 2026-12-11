@@ -157,13 +157,16 @@ export function resolveWaitingOn(
 }
 
 export function resolveThreadWaitingOn(
-  thread: Pick<UnifiedThread, 'isAutomationThread' | 'source' | 'snoozedUntil' | 'snoozedAt' | 'userSendAt'>,
+  thread: Pick<
+    UnifiedThread,
+    'isAutomationThread' | 'hasActiveBoundSchedule' | 'source' | 'snoozedUntil' | 'snoozedAt' | 'userSendAt'
+  >,
   needsYou: boolean,
   nowMs: number = Date.now(),
 ): ThreadWaitingOn {
   return resolveWaitingOn(
     {
-      source: thread.isAutomationThread ? 'schedule' : thread.source,
+      source: thread.isAutomationThread || thread.hasActiveBoundSchedule ? 'schedule' : thread.source,
       snoozedUntil: thread.snoozedUntil ?? null,
       snoozedAt: thread.snoozedAt ?? null,
       userSendAt: thread.userSendAt ?? null,

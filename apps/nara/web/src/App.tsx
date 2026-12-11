@@ -36,7 +36,11 @@ import { useI18n } from './i18n';
 import { isImeComposing } from './ime';
 import { clearAllInteractionDrafts } from './interactionQuestionModel';
 import { preloadLazyViews } from './lazyView';
-import { ArchivedThreadLookupContext, KnownThreadLookupContext } from './messageLinks';
+import {
+  ArchivedThreadLookupContext,
+  BuddyLookupContext,
+  KnownThreadLookupContext,
+} from './messageLinks';
 import {
   BUILTIN_CINDY_BUDDY_ID,
   LAST_BUDDY_STORAGE_KEY,
@@ -716,6 +720,8 @@ export function App() {
   }, [threads, buddies, deepLinkThread, pendingState.pendingCreationsById, runners]);
 
   const scheduleIndex = useMemo(() => buildThreadScheduleIndex(schedules), [schedules]);
+  const includeArchivedOrcaWorkers =
+    statusMode === 'archived' && searchOpen && searchQuery.trim().length > 0;
   const nonBuddyThreads = useMemo(
     () =>
       projectSidebarThreadsWithOrca(
@@ -728,8 +734,9 @@ export function App() {
           scheduleIndex,
         ),
         statusMode,
+        includeArchivedOrcaWorkers ? { includeArchivedWorkers: true } : undefined,
       ),
-    [threads, pendingState.pendingCreationsById, statusMode, scheduleIndex],
+    [threads, pendingState.pendingCreationsById, statusMode, scheduleIndex, includeArchivedOrcaWorkers],
   );
   const effectiveBackgroundRoute = resolveBackgroundWorkspaceRoute(
     routing.route,
@@ -814,6 +821,9 @@ export function App() {
       ids.add('cindy');
     }
     for (const member of activeBuddy.memberKeys ?? []) {
+      ids.add(`${member.executorId}::${member.botId}`);
+    }
+    for (const member of activeBuddy.migratedMemberKeys ?? []) {
       ids.add(`${member.executorId}::${member.botId}`);
     }
     return { buddyRouteIds: [...ids] };
@@ -1530,7 +1540,8 @@ export function App() {
   return (
     <NaraLinkNavigationProvider onNavigate={actions.handleNavigateInternalLink}>
       <ArchivedThreadLookupContext.Provider value={actions.isKnownArchivedThread}>
-        <KnownThreadLookupContext.Provider value={actions.lookupKnownThread}>
+        <BuddyLookupContext.Provider value={buddies}>
+          <KnownThreadLookupContext.Provider value={actions.lookupKnownThread}>
           <ExecutorPresenceContext.Provider value={resolvePresence}>
             <ProviderUsageScopeContext.Provider value={providerUsageScope}>
               <div
@@ -1979,7 +1990,8 @@ export function App() {
               </div>
             </ProviderUsageScopeContext.Provider>
           </ExecutorPresenceContext.Provider>
-        </KnownThreadLookupContext.Provider>
+          </KnownThreadLookupContext.Provider>
+        </BuddyLookupContext.Provider>
       </ArchivedThreadLookupContext.Provider>
     </NaraLinkNavigationProvider>
   );

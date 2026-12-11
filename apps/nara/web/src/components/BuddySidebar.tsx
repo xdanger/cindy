@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
-import { MessageCircle, PanelLeftClose } from 'lucide-react';
+import { useMemo, type ReactNode } from 'react';
+import { Archive, ArchiveRestore, MessageCircle, PanelLeftClose } from 'lucide-react';
 import { formatThreadDisplayTitle, useI18n } from '../i18n';
+import { isBuddyMainThread, sortBuddyThreads } from '../net/buddies';
 import type { BuddyProfile, UnifiedThread } from '../types';
 import { BuddyAvatar } from './BuddyAvatar';
 import {
@@ -10,7 +11,7 @@ import {
 } from './MobileDrawerChrome';
 import { InlineThreadRename } from './ThreadContextMenu';
 import { ThreadCrystal } from './ThreadCrystal';
-import { resolveContextMenuAnchor } from '../threadContextMenuModel';
+import { resolveContextMenuAnchor, resolveThreadMenuCapabilities } from '../threadContextMenuModel';
 import { handleThreadListKeyDown } from '../threadListNavigation';
 import { resolveBuddyPresence, useExecutorPresence } from '../executorPresence';
 
@@ -30,6 +31,7 @@ export function BuddySidebar({
   onCommitRenameThread,
   onCancelRenameThread,
   onRenameError,
+  onArchiveToggleThread,
 }: {
   buddy: BuddyProfile;
   threads: UnifiedThread[];
@@ -50,11 +52,16 @@ export function BuddySidebar({
   onCommitRenameThread?: (thread: UnifiedThread, nextTitle: string) => void;
   onCancelRenameThread?: () => void;
   onRenameError?: (message: string) => void;
+  onArchiveToggleThread?: (thread: UnifiedThread) => void;
 }) {
   const { t } = useI18n();
   const resolvePresence = useExecutorPresence();
   const buddyPresence = resolveBuddyPresence(resolvePresence, buddy);
   const hideLabel = t('nav.hideSidebar', { shortcut: toggleSidebarShortcut });
+  const orderedThreads = useMemo(
+    () => sortBuddyThreads(threads, buddy.canonicalThreadId),
+    [threads, buddy.canonicalThreadId],
+  );
 
   return (
     <aside
@@ -109,12 +116,13 @@ export function BuddySidebar({
           handleThreadListKeyDown(e);
         }}
       >
-        {threads.length === 0 ? (
+        {orderedThreads.length === 0 ? (
           <div className="nara-empty-muted">{t('buddy.empty', { name: buddy.name })}</div>
         ) : (
-          threads.map((thread) => {
+          orderedThreads.map((thread) => {
             const active = thread.id === selectedThreadId;
-            const isMain = thread.id === buddy.canonicalThreadId;
+            const isPrimaryMain = thread.id === buddy.canonicalThreadId;
+            const isMain = isBuddyMainThread(buddy, thread.id);
             const isRenaming = !isMain && renamingThreadId === thread.id;
             const isContextOpen = contextMenuThreadId === thread.id;
             const iconClass = [
@@ -125,9 +133,22 @@ export function BuddySidebar({
             ]
               .filter(Boolean)
               .join(' ');
-            const displayTitle = isMain
+            const displayTitle = isPrimaryMain
               ? t('buddy.mainChat', { name: buddy.name })
               : formatThreadDisplayTitle(thread.title, t);
+            const caps = resolveThreadMenuCapabilities(thread, { isMainBuddyThread: isMain });
+            const archiveAction =
+              !isMobile && onArchiveToggleThread && !caps.writesBlocked
+                ? caps.canUnarchive
+                  ? 'unarchive'
+                  : caps.canArchive
+                    ? 'archive'
+                    : null
+                : null;
+            const archiveBlocked = archiveAction === 'archive' && thread.running;
+            const archiveLabel = archiveBlocked
+              ? t('threadMenu.archiveRunningBlocked')
+              : t(archiveAction === 'unarchive' ? 'threadMenu.unarchive' : 'threadMenu.archive');
             if (isRenaming) {
               return (
                 <div
@@ -151,32 +172,52 @@ export function BuddySidebar({
               );
             }
             return (
-              <button
+              <div
                 key={thread.id}
-                type="button"
                 role="listitem"
-                className={`nara-thread-row ${active ? 'active' : ''} ${thread.needsYou ? 'needs-you' : ''} ${isContextOpen ? 'context-open' : ''}`}
-                onClick={() => onSelectThread(thread)}
+                className={`nara-thread-row-wrap ${archiveAction ? 'has-action' : ''}`}
                 onContextMenu={(e) => {
                   if (!onThreadContextMenu) return;
                   e.preventDefault();
                   e.stopPropagation();
                   onThreadContextMenu(thread, resolveContextMenuAnchor(e), isMain);
                 }}
-                title={displayTitle}
               >
-                <div className={iconClass}>
-                  {isMain && !thread.running ? (
-                    <MessageCircle size={13} strokeWidth={1.85} />
-                  ) : (
-                    <ThreadCrystal running={thread.running} />
-                  )}
-                </div>
-                <div className="nara-thread-body">
-                  <div className="nara-thread-title">{displayTitle}</div>
-                  {thread.preview && <div className="nara-thread-preview">{thread.preview}</div>}
-                </div>
-              </button>
+                <button
+                  type="button"
+                  className={`nara-thread-row ${active ? 'active' : ''} ${thread.needsYou ? 'needs-you' : ''} ${isContextOpen ? 'context-open' : ''}`}
+                  onClick={() => onSelectThread(thread)}
+                  title={displayTitle}
+                >
+                  <div className={iconClass}>
+                    {isMain && !thread.running ? (
+                      <MessageCircle size={13} strokeWidth={1.85} />
+                    ) : (
+                      <ThreadCrystal running={thread.running} />
+                    )}
+                  </div>
+                  <div className="nara-thread-body">
+                    <div className="nara-thread-title-row">
+                      <div className="nara-thread-title">{displayTitle}</div>
+                    </div>
+                    {thread.preview && <div className="nara-thread-preview">{thread.preview}</div>}
+                  </div>
+                </button>
+                {archiveAction && (
+                  <button
+                    type="button"
+                    className="nara-thread-row-action"
+                    disabled={archiveBlocked}
+                    title={archiveLabel}
+                    aria-label={archiveLabel}
+                    onClick={() => {
+                      onArchiveToggleThread?.(thread);
+                    }}
+                  >
+                    {archiveAction === 'unarchive' ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+                  </button>
+                )}
+              </div>
             );
           })
         )}
