@@ -650,7 +650,7 @@ export function usePendingThreadCreations({
       }
       const fallback = synthesizeDeepLinkThread(
         res.threadId,
-        null,
+        { id: res.sessionId, status: 'active' },
         refreshed?.runners ?? shared.runnersRef.current,
       );
       if (fallback) {

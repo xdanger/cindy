@@ -22,6 +22,7 @@ import {
   diagnosticsReporter,
   sanitizeMediaUploadDiagnosticErrorCode,
 } from '../../diagnosticsReporter';
+import { applyAgentNetExplicitRefusal } from './agentNetBoot';
 import { LEGACY_PROXY_UPLOAD_MAX_BYTES } from './constants';
 import {
   deleteLegacyMediaObject,
@@ -156,8 +157,7 @@ export async function uploadControllerAttachment(
         if (opts?.signal?.aborted) throw err;
         assertSameSession();
         const msg = err instanceof Error ? err.message : String(err);
-        if (/401|403|DEVICE_REENROLLMENT_REQUIRES_APPROVAL/.test(msg)) {
-          ctx.agentNetRefused = true;
+        if (applyAgentNetExplicitRefusal(ctx, err)) {
           ctx.log('warn', `Agent-Net 拒绝此设备 (${msg})，附件上传回退到 Device Link`);
         } else {
           throw err;

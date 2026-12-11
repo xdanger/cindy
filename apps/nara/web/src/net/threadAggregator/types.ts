@@ -147,11 +147,38 @@ export interface PendingGlobalForceEntry {
   appliedRunnerIds: Set<string>;
 }
 
+export type PendingCountKind = 'attention' | 'synthesized';
+
 export interface ActiveSessionMeta {
   running: boolean;
   needsYou: boolean;
   unreadAttention: boolean;
   pendingCount: number;
+  pendingCountKind: PendingCountKind | null;
+  worktreeProvisioningFailed: boolean;
+}
+
+export interface InFlightInteractionLowerWindow {
+  kind: 'phase-clear' | 'completed-clear' | 'dismiss';
+  minStartSeq: number;
+  seq: number;
+}
+
+export interface InFlightThreadActivity {
+  deviceId: string;
+  running?: boolean;
+  runningSeq: number;
+  hasInteractionState: boolean;
+  needsYou: boolean;
+  pendingInteractionCount: number;
+  pendingCountKind: PendingCountKind | null;
+  interactionSeq: number;
+  interactionLowerWindows: InFlightInteractionLowerWindow[];
+  addedInFlightSeqs: Map<string, number>;
+  clearAttentionOnlySeq: number;
+  unreadAttention?: boolean;
+  unreadAttentionSeq: number;
+  lastUnreadPhase?: string;
 }
 
 export interface PreparedSessionRow {
@@ -191,6 +218,10 @@ export interface ThreadAggregatorContext {
   readonly cache: Map<string, UnifiedThread>;
   readonly buddyCache: Map<string, BuddyProfile>;
   readonly liveInteractions: Map<string, Set<string>>;
+  readonly lastKnownInteractionIds: Map<string, Set<string>>;
+  readonly recentDismissedInteractions: Set<string>;
+  readonly pendingCountKind: Map<string, PendingCountKind>;
+  readonly failedWorktreeThreads: Set<string>;
   readonly runnerBackoff: Map<string, RunnerBackoffEntry>;
   readonly runnerMetaBackoff: Map<string, RunnerMetaBackoffEntry>;
   readonly runnerMetaFreshUntil: Map<string, number>;
@@ -204,6 +235,7 @@ export interface ThreadAggregatorContext {
   readonly liveSyncedBuddyRunners: Set<string>;
   readonly liveTouchedThreads: Set<string>;
   readonly liveSessionPatches: Map<string, LiveSessionPatch>;
+  readonly inFlightThreadActivity: Map<string, InFlightThreadActivity>;
   readonly inFlightRunnerSyncCounts: Map<string, number>;
   readonly runnerAppliedSeqByLimit: Map<string, Map<number, number>>;
   readonly inFlightRunnerLimits: Map<string, Map<number, number>>;
@@ -218,6 +250,7 @@ export interface ThreadAggregatorContext {
   directorySnapshotSeq: number;
   lastDirectorySnapshot: DirectorySnapshot | null;
   patchPushSeq: number;
+  activityPushSeq: number;
   generation: number;
   scopeGeneration: number;
 }
