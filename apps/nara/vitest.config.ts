@@ -6,10 +6,18 @@ const require = createRequire(import.meta.url);
 const reactDir = path.dirname(require.resolve('react/package.json'));
 const reactDomDir = path.dirname(require.resolve('react-dom/package.json'));
 const nodeMajor = Number.parseInt(process.versions.node, 10);
+function hasNodeWebstorage(): boolean {
+  try {
+    return typeof globalThis.localStorage !== 'undefined';
+  } catch {
+    return true;
+  }
+}
+
 const defaultPool =
   (Number.isFinite(nodeMajor) && nodeMajor >= 24) ||
   process.platform === 'win32' ||
-  'localStorage' in globalThis
+  hasNodeWebstorage()
     ? 'forks'
     : 'threads';
 
