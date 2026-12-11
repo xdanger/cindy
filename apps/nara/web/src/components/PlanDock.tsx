@@ -8,6 +8,7 @@ const EXPANDED_STORAGE_KEY = 'nara_plan_dock_expanded';
 const RETIRED_PLAN_VISIBLE_MS = 2_000;
 const RING_RADIUS = 6;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+const STEP_ICON_SIZE = 16;
 
 function readExpandedPreference(): boolean {
   try {
@@ -41,6 +42,23 @@ function ProgressRing({ completed, total }: { completed: number; total: number }
   );
 }
 
+function StepRingSvg({ active = false }: { active?: boolean }) {
+  return (
+    <svg
+      width={STEP_ICON_SIZE}
+      height={STEP_ICON_SIZE}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+      data-plan-step-ring={active ? 'true' : undefined}
+      className="nara-plan-step-svg"
+    >
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2.25" />
+    </svg>
+  );
+}
+
 function StepIcon({ status, running }: { status: AgentPlanTodo['status']; running: boolean }) {
   if (status === 'completed') {
     return (
@@ -52,11 +70,29 @@ function StepIcon({ status, running }: { status: AgentPlanTodo['status']; runnin
   if (status === 'in_progress') {
     return (
       <span className={`nara-plan-step-icon is-current ${running ? 'is-running' : ''}`} aria-hidden="true">
-        <span className="nara-plan-step-light" />
+        <span className="nara-plan-step-glyph">
+          <StepRingSvg active />
+          <span className="nara-plan-step-light" data-plan-step-light-dot="true">
+            <svg
+              width={STEP_ICON_SIZE}
+              height={STEP_ICON_SIZE}
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              focusable="false"
+              className="nara-plan-step-svg"
+            >
+              <circle cx="12" cy="12" r="4.5" fill="currentColor" />
+            </svg>
+          </span>
+        </span>
       </span>
     );
   }
-  return <span className="nara-plan-step-icon is-pending" aria-hidden="true" />;
+  return (
+    <span className="nara-plan-step-icon is-pending" aria-hidden="true">
+      <StepRingSvg />
+    </span>
+  );
 }
 
 /**
