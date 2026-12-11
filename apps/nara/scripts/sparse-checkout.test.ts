@@ -17,6 +17,7 @@ const requiredSupportEntries = [
   '/.github/workflows/nara-ci.yml',
   '/.github/workflows/nara-deploy.yml',
   '/apps/*/package.json',
+  '/apps/mobile/modules/*/package.json',
   '/packages/*/package.json',
   '/dependency-patches/',
   '/i18n/glossary.json',
@@ -92,6 +93,40 @@ function collectNaraWorkspaceClosure(): string[] {
   return [...visited].map((name) => manifests.get(name)!.relDir).sort();
 }
 
+function collectLocalFileDependencyManifests(): string[] {
+  const results = new Set<string>();
+  for (const parent of ['apps', 'packages']) {
+    const parentDir = path.join(repoRoot, parent);
+    for (const entry of fs.readdirSync(parentDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const pkgPath = path.join(parentDir, entry.name, 'package.json');
+      if (!fs.existsSync(pkgPath)) continue;
+      const json = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as Record<string, unknown>;
+      for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+        const deps = json[field];
+        if (!deps || typeof deps !== 'object') continue;
+        for (const specifier of Object.values(deps as Record<string, unknown>)) {
+          if (typeof specifier !== 'string' || !specifier.startsWith('file:')) continue;
+          const rawTarget = specifier.slice('file:'.length);
+          if (/\.(?:tgz|tar\.gz|tar)$/i.test(rawTarget)) continue;
+          const targetDir = path.posix.normalize(path.posix.join(parent, entry.name, rawTarget));
+          results.add(`/${targetDir}/package.json`);
+        }
+      }
+    }
+  }
+  return [...results].sort();
+}
+
+function sparseEntryCoversFile(entry: string, anchoredFilePath: string): boolean {
+  if (entry.startsWith('!')) return false;
+  if (entry === anchoredFilePath) return true;
+  if (entry.endsWith('/') && anchoredFilePath.startsWith(entry)) return true;
+  if (!entry.includes('*')) return false;
+  const escaped = entry.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]+');
+  return new RegExp(`^${escaped}$`).test(anchoredFilePath);
+}
+
 describe('Nara CI sparse-checkout closure', () => {
   it('stays synchronized across nara workflows and covers every transitive workspace package', () => {
     const allBlocks = workflowPaths.flatMap((workflowPath) =>
@@ -111,6 +146,12 @@ describe('Nara CI sparse-checkout closure', () => {
     for (const relDir of closure) {
       expect(baseline, `missing workspace directory /${relDir}/`).toContain(`/${relDir}/`);
       expect(baseline).not.toContain(`!/${relDir}/`);
+    }
+    for (const manifestPath of collectLocalFileDependencyManifests()) {
+      expect(
+        baseline.some((entry) => sparseEntryCoversFile(entry, manifestPath)),
+        `missing local file dependency manifest ${manifestPath}`,
+      ).toBe(true);
     }
   });
 });

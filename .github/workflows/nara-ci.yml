@@ -37,6 +37,7 @@ jobs:
             /.github/workflows/nara-ci.yml
             /.github/workflows/nara-deploy.yml
             /apps/*/package.json
+            /apps/mobile/modules/*/package.json
             /packages/*/package.json
             /apps/nara/
             /packages/agent-net/
