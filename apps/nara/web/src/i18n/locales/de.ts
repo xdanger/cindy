@@ -145,7 +145,7 @@ const de: MessageCatalog = {
   'remoteDesktop.key.backtick': 'Gravis',
   'remoteDesktop.pasteDenied': 'Zum Einfügen Zugriff auf die Zwischenablage erlauben',
   'remoteDesktop.error.lockScreenServiceRequired':
-    'Entsperre den Windows-Computer und versuche es erneut. Um im gesperrten Zustand zu verbinden, autorisiere optional „Steuerung des Sperrbildschirms“ in Cindy unter „Einstellungen → Remote-Verbindung → Remotedesktop“ (nach einem Update oder Neustart von Cindy erneut nötig).',
+    'Entsperre den Windows-Computer und versuche es erneut, oder autorisiere „Steuerung des Sperrbildschirms“ in Cindy',
   'remoteDesktop.error.inputUnsupported': 'Dieser Computer kann nicht gesteuert werden',
   'remoteDesktop.error.idleDisconnected': 'Wegen Inaktivität getrennt',
   'remoteDesktop.error.connectionTimeout': 'Verbindung fehlgeschlagen',

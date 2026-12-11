@@ -145,7 +145,7 @@ const fr: MessageCatalog = {
   'remoteDesktop.key.backtick': 'Accent grave',
   'remoteDesktop.pasteDenied': 'Autorisez l’accès au presse-papiers pour coller',
   'remoteDesktop.error.lockScreenServiceRequired':
-    'Déverrouillez l’ordinateur Windows et réessayez. Pour vous connecter lorsqu’il est verrouillé, vous pouvez autoriser « Contrôle de l’écran de verrouillage » dans Cindy sous « Paramètres → Connexion à distance → Bureau à distance » (à renouveler après une mise à jour ou un redémarrage de Cindy).',
+    'Déverrouillez l’ordinateur Windows et réessayez, ou autorisez « Contrôle de l’écran de verrouillage » dans Cindy',
   'remoteDesktop.error.inputUnsupported': 'Cet ordinateur ne peut pas être contrôlé',
   'remoteDesktop.error.idleDisconnected': 'Déconnecté après inactivité',
   'remoteDesktop.error.connectionTimeout': 'Connexion impossible',

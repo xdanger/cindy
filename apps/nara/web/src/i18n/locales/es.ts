@@ -145,7 +145,7 @@ const es: MessageCatalog = {
   'remoteDesktop.key.backtick': 'Acento grave',
   'remoteDesktop.pasteDenied': 'Permite el acceso al portapapeles para pegar',
   'remoteDesktop.error.lockScreenServiceRequired':
-    'Desbloquea el ordenador Windows y vuelve a intentarlo. Para conectarte mientras está bloqueado, puedes autorizar «Control de pantalla de bloqueo» en Cindy en «Configuración → Conexión remota → Escritorio remoto» (debe renovarse tras actualizar o reiniciar Cindy).',
+    'Desbloquea el ordenador Windows y reintenta, o autoriza «Control de pantalla de bloqueo» en Cindy',
   'remoteDesktop.error.inputUnsupported': 'Este ordenador no se puede controlar',
   'remoteDesktop.error.idleDisconnected': 'Desconectado por inactividad',
   'remoteDesktop.error.connectionTimeout': 'No se pudo conectar',

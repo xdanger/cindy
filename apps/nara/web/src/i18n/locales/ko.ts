@@ -145,7 +145,7 @@ const ko: MessageCatalog = {
   'remoteDesktop.key.backtick': '백틱',
   'remoteDesktop.pasteDenied': '붙여넣으려면 클립보드 접근을 허용하세요',
   'remoteDesktop.error.lockScreenServiceRequired':
-    'Windows 컴퓨터의 잠금을 해제하고 다시 시도하세요. 잠금 상태에서 연결하려면 Cindy의 ‘설정 → 원격 연결 → 원격 데스크톱 → 잠금 화면 제어’에서 승인할 수 있습니다(Cindy 업데이트 또는 재시작 후 다시 승인해야 합니다).',
+    'Windows 컴퓨터의 잠금을 해제하고 다시 시도하거나 Cindy에서 ‘잠금 화면 제어’를 승인하세요',
   'remoteDesktop.error.inputUnsupported': '이 컴퓨터는 제어할 수 없습니다',
   'remoteDesktop.error.idleDisconnected': '오랫동안 조작이 없어 연결이 끊겼습니다',
   'remoteDesktop.error.connectionTimeout': '연결하지 못했습니다',

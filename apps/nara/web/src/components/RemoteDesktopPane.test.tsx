@@ -253,7 +253,9 @@ describe('RemoteDesktopPane safety', () => {
       viewers[0]!.changed({ ...SNAPSHOT, status: 'reconnecting', ready: false, error: 'lockScreenServiceRequired' }),
     );
     const notice = container.querySelector('.nara-rd-notice');
-    expect(notice?.textContent).toContain('Unlock the Windows computer and retry.');
+    expect(notice?.textContent).toBe(
+      'Unlock the Windows computer and retry, or authorize Lock screen control in Cindy',
+    );
     const retry = notice?.querySelector<HTMLButtonElement>('button');
     expect(retry).not.toBeNull();
     act(() => retry!.click());
