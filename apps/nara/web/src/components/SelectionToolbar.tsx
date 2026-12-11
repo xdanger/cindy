@@ -200,12 +200,60 @@ const SELECTION_ACTIONS: readonly SelectionAction[] = SHORTCUT_DEFINITIONS.flatM
     : [],
 );
 
-function isEditableKeyTarget(event: KeyboardEvent): boolean {
+function isEditableKeyTarget(event: Event): boolean {
   if (isEditableEventTarget(event.target) || isEditableEventTarget(document.activeElement)) {
     return true;
   }
   const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
   return path.some((node) => isEditableEventTarget(node));
+}
+
+interface RangeSnapshot {
+  startContainer: Node;
+  startOffset: number;
+  endContainer: Node;
+  endOffset: number;
+}
+
+function captureLiveRange(): RangeSnapshot | null {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0);
+  return {
+    startContainer: range.startContainer,
+    startOffset: range.startOffset,
+    endContainer: range.endContainer,
+    endOffset: range.endOffset,
+  };
+}
+
+function matchesLiveRange(snapshot: RangeSnapshot | null): boolean {
+  if (!snapshot) return false;
+  const current = captureLiveRange();
+  return (
+    current !== null &&
+    current.startContainer === snapshot.startContainer &&
+    current.startOffset === snapshot.startOffset &&
+    current.endContainer === snapshot.endContainer &&
+    current.endOffset === snapshot.endOffset
+  );
+}
+
+function isCopyForRoot(event: ClipboardEvent, root: Element | null): boolean {
+  if (!root || isEditableKeyTarget(event)) return false;
+  if (event.target instanceof Node && root.contains(event.target)) return true;
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return false;
+  const anchor = selection.anchorNode;
+  if (!anchor || !root.contains(anchor)) return false;
+  if (
+    event.target === document ||
+    event.target === document.body ||
+    event.target === document.documentElement
+  ) {
+    return true;
+  }
+  return event.target instanceof Node && selection.getRangeAt(0).intersectsNode(event.target);
 }
 
 function isToolbarUncovered(el: HTMLElement): boolean {
@@ -357,9 +405,18 @@ export function SelectionToolbar({
       return;
     }
     let dragging = false;
+    let copiedRange: RangeSnapshot | null = null;
+    let pointerUpTimer: number | null = null;
     let changeTimer: number | null = null;
     let hideTimer: number | null = null;
     let frame: number | null = null;
+
+    const clearPointerUpTimer = () => {
+      if (pointerUpTimer === null) return false;
+      window.clearTimeout(pointerUpTimer);
+      pointerUpTimer = null;
+      return true;
+    };
 
     const apply = (next: SelectionTarget | null) => {
       if (hideTimer !== null) {
@@ -377,6 +434,10 @@ export function SelectionToolbar({
       setTarget((prev) => (sameTarget(prev, next) ? prev : next));
     };
     const update = (pointer: Point | null) => {
+      if (copiedRange !== null) {
+        if (matchesLiveRange(copiedRange)) return;
+        copiedRange = null;
+      }
       const root = rootRef.current;
       apply(root ? readSelectionTarget(root, pointer) : null);
     };
@@ -384,6 +445,8 @@ export function SelectionToolbar({
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType !== 'mouse' || event.button !== 0) return;
       if (event.target instanceof Node && toolbarRef.current?.contains(event.target)) return;
+      clearPointerUpTimer();
+      copiedRange = null;
       dragging = true;
       setTarget(null);
     };
@@ -393,13 +456,31 @@ export function SelectionToolbar({
       const inside = root && event.target instanceof Node && root.contains(event.target);
       const pointer = inside ? { x: event.clientX, y: event.clientY } : null;
       // The browser settles the selection after the button is released.
-      window.setTimeout(() => {
+      clearPointerUpTimer();
+      pointerUpTimer = window.setTimeout(() => {
+        pointerUpTimer = null;
         dragging = false;
         update(pointer);
       }, 0);
     };
     const onPointerCancel = () => {
+      clearPointerUpTimer();
+      copiedRange = null;
       dragging = false;
+    };
+    const onCopy = (event: ClipboardEvent) => {
+      if (!isCopyForRoot(event, rootRef.current)) return;
+      copiedRange = captureLiveRange();
+      if (clearPointerUpTimer()) dragging = false;
+      if (changeTimer !== null) {
+        window.clearTimeout(changeTimer);
+        changeTimer = null;
+      }
+      if (hideTimer !== null) {
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+      setTarget(null);
     };
     const onSelectionChange = () => {
       if (dragging || changeTimer !== null) return;
@@ -423,6 +504,7 @@ export function SelectionToolbar({
     document.addEventListener('pointercancel', onPointerCancel, true);
     window.addEventListener('blur', onPointerCancel);
     document.addEventListener('selectionchange', onSelectionChange);
+    document.addEventListener('copy', onCopy);
     // Captured, so a code block or table scrolled sideways inside the transcript counts too.
     root?.addEventListener('scroll', onLayoutChange, { capture: true, passive: true });
     window.addEventListener('resize', onLayoutChange);
@@ -435,10 +517,13 @@ export function SelectionToolbar({
       document.removeEventListener('pointercancel', onPointerCancel, true);
       window.removeEventListener('blur', onPointerCancel);
       document.removeEventListener('selectionchange', onSelectionChange);
+      document.removeEventListener('copy', onCopy);
       root?.removeEventListener('scroll', onLayoutChange, { capture: true });
       window.removeEventListener('resize', onLayoutChange);
       vv?.removeEventListener('resize', onLayoutChange);
       vv?.removeEventListener('scroll', onLayoutChange);
+      clearPointerUpTimer();
+      copiedRange = null;
       if (changeTimer !== null) window.clearTimeout(changeTimer);
       if (hideTimer !== null) window.clearTimeout(hideTimer);
       if (frame !== null) window.cancelAnimationFrame(frame);
