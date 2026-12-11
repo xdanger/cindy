@@ -1,4 +1,6 @@
 import type { UnsentInputMutation } from '@cindy/device-link';
+import { readAgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
+import { QUEUE_MOVE_ANCHOR_STALE, readQueueMoveAnchor } from '@cindy/maker-shared/queue';
 import type { RawMessage } from '../types';
 
 export const DEMO_QUEUE_SESSION_ID = 'sess-queue';
@@ -104,21 +106,176 @@ export function applyDemoQueueMove(
   projection: Record<string, unknown>,
   clientId: string,
   targetIndex: number,
+  opts?: unknown,
 ): Record<string, unknown> {
+  const anchor = readQueueMoveAnchor(opts);
+  if (anchor === 'invalid') {
+    throw new Error('[IPC_ERROR] [INVALID_PARAMS] beforeClientId or afterClientId must be a single clientId');
+  }
+  const steering = Array.isArray(projection.steeringQueueClientIds)
+    ? (projection.steeringQueueClientIds as unknown[])
+    : [];
+  if (steering.includes(clientId)) return projection;
   const queue = Array.isArray(projection.pendingQueue)
-    ? (projection.pendingQueue as Array<{ clientId: string }>)
+    ? (projection.pendingQueue as Array<{ clientId: string; held?: boolean }>)
     : [];
   const from = queue.findIndex((item) => item.clientId === clientId);
   if (from < 0) return projection;
+  let resolvedTarget = targetIndex;
+  if (anchor) {
+    const before = 'beforeClientId' in anchor;
+    const anchorId = before ? anchor.beforeClientId : anchor.afterClientId;
+    const anchorIndex = queue.findIndex((item) => item.clientId === anchorId);
+    if (anchorIndex === from) {
+      throw new Error('[IPC_ERROR] [INVALID_PARAMS] a queued input cannot be anchored to itself');
+    }
+    if (anchorIndex < 0) {
+      throw new Error(
+        `[IPC_ERROR] [PRECONDITION_FAILED] ${QUEUE_MOVE_ANCHOR_STALE}: ${anchorId} is no longer queued`,
+      );
+    }
+    resolvedTarget = before ? anchorIndex : anchorIndex + 1;
+  }
+  const stopIndex = queue.findIndex((item) => item.held === true);
+  if (stopIndex >= 0) {
+    const crossesHold =
+      from < stopIndex
+        ? resolvedTarget > stopIndex
+        : from > stopIndex && resolvedTarget <= stopIndex;
+    if (anchor && crossesHold) {
+      throw new Error(
+        `[IPC_ERROR] [PRECONDITION_FAILED] ${QUEUE_MOVE_ANCHOR_STALE}: a held input now sits between`,
+      );
+    }
+    if (from < stopIndex) {
+      resolvedTarget = Math.min(resolvedTarget, stopIndex);
+    } else if (from > stopIndex) {
+      let probe = Math.max(0, Math.min(resolvedTarget, queue.length));
+      if (from < probe) probe -= 1;
+      if (probe <= stopIndex) return projection;
+    }
+  }
   const next = [...queue];
   const [entry] = next.splice(from, 1);
-  const insertAt = Math.max(0, Math.min(targetIndex, queue.length)) - (from < targetIndex ? 1 : 0);
-  if (!entry || insertAt === from) return projection;
+  if (!entry) return projection;
+  let insertAt = Math.max(0, Math.min(resolvedTarget, queue.length));
+  if (from < insertAt) insertAt -= 1;
+  if (insertAt === from) return projection;
   next.splice(insertAt, 0, entry);
   const snapshot = projection.queueSnapshot as { host: string; sequence: number } | undefined;
   return {
     ...projection,
     pendingQueue: next,
     ...(snapshot ? { queueSnapshot: { host: snapshot.host, sequence: snapshot.sequence + 1 } } : {}),
+  };
+}
+
+function buildDemoRetryQueue(
+  projection: Record<string, unknown>,
+  retryText: string,
+  targetClientId: string | undefined,
+  nextSequence: number,
+): unknown[] {
+  const pendingQueue = Array.isArray(projection.pendingQueue) ? projection.pendingQueue : [];
+  const recovery =
+    projection.recovery && typeof projection.recovery === 'object'
+      ? (projection.recovery as Record<string, unknown>)
+      : null;
+  const recoveryItem =
+    recovery?.kind === 'active-turn' && recovery.item && typeof recovery.item === 'object'
+      ? (recovery.item as Record<string, unknown>)
+      : null;
+  if (recoveryItem && typeof recoveryItem.clientId === 'string' && recoveryItem.clientId.trim().length > 0) {
+    const replayClientId = `${recoveryItem.clientId.trim()}-retry-${nextSequence}`;
+    const chatMessage =
+      recoveryItem.chatMessage && typeof recoveryItem.chatMessage === 'object'
+        ? { ...(recoveryItem.chatMessage as Record<string, unknown>), clientId: replayClientId }
+        : undefined;
+    return [
+      {
+        ...recoveryItem,
+        clientId: replayClientId,
+        ...(chatMessage ? { chatMessage } : {}),
+      },
+      ...pendingQueue,
+    ];
+  }
+  if (pendingQueue.length > 0) {
+    const alreadyQueued =
+      !targetClientId ||
+      pendingQueue.some(
+        (entry) =>
+          Boolean(entry) &&
+          typeof entry === 'object' &&
+          (entry as { clientId?: unknown }).clientId === targetClientId,
+      );
+    return alreadyQueued
+      ? [...pendingQueue]
+      : [queued(`${targetClientId}-retry-${nextSequence}`, retryText), ...pendingQueue];
+  }
+  const recoveryClientId =
+    typeof recovery?.clientId === 'string' && recovery.clientId.trim().length > 0
+      ? recovery.clientId.trim()
+      : undefined;
+  return [queued(`${recoveryClientId ?? targetClientId ?? 'demo'}-retry-${nextSequence}`, retryText)];
+}
+
+export function applyDemoTailRecovery(
+  projection: Record<string, unknown>,
+  kind: 'retry' | 'clear',
+  expectedTailRecoveryId: string | undefined,
+): Record<string, unknown> {
+  const retryText = typeof projection.errorRetryText === 'string' ? projection.errorRetryText.trim() : '';
+  const recoveryRec =
+    projection.recovery && typeof projection.recovery === 'object'
+      ? (projection.recovery as Record<string, unknown>)
+      : null;
+  const pendingQueue = Array.isArray(projection.pendingQueue) ? projection.pendingQueue : [];
+  const head = pendingQueue[0];
+  const headClientId =
+    head && typeof head === 'object' ? (head as { clientId?: unknown }).clientId : undefined;
+  const isCurrentQueueHead =
+    recoveryRec?.kind === 'queue-head' &&
+    typeof recoveryRec.clientId === 'string' &&
+    recoveryRec.clientId.length > 0 &&
+    headClientId === recoveryRec.clientId;
+  if (
+    kind === 'retry' &&
+    (!retryText || (recoveryRec?.kind === 'queue-head' && !isCurrentQueueHead))
+  ) {
+    return projection;
+  }
+  const current = readAgentInputTailRecovery(projection.tailRecovery);
+  if (expectedTailRecoveryId !== undefined && current?.id !== expectedTailRecoveryId) {
+    return projection;
+  }
+  const {
+    tailRecovery: _tailRecovery,
+    errorPersistId: _errorPersistId,
+    autoResumePending: _autoResumePending,
+    usageLimitWait: _usageLimitWait,
+    networkRecoveryWait: _networkRecoveryWait,
+    recovery,
+    ...rest
+  } = projection;
+  const keepQueueHeadRecovery = kind === 'clear' && isCurrentQueueHead;
+  const snapshot = projection.queueSnapshot as { host: string; sequence: number } | undefined;
+  const nextSequence = snapshot ? snapshot.sequence + 1 : 1;
+  return {
+    ...rest,
+    ...(keepQueueHeadRecovery ? { recovery } : {}),
+    ...(kind === 'retry'
+      ? {
+          pendingQueue: buildDemoRetryQueue(
+            projection,
+            retryText,
+            current?.targetClientId,
+            nextSequence,
+          ),
+        }
+      : {}),
+    error: null,
+    errorRetryText: keepQueueHeadRecovery ? projection.errorRetryText : null,
+    ...(snapshot ? { queueSnapshot: { host: snapshot.host, sequence: nextSequence } } : {}),
   };
 }

@@ -38,6 +38,8 @@ const wrapOk =
     return { ok: true };
   };
 
+const inFlightLocalThreadDeletes = new Map<string, Promise<void>>();
+
 const apiOverrides = {
   getState: () => runtime.bootstrap(),
   selectSsoAccount: (loginId: string, accountId: string) => runtime.selectAccount(loginId, accountId),
@@ -71,9 +73,27 @@ const apiOverrides = {
       opts?: { discardWorktreeChanges?: true },
     ) => runtime.archiveThread(threadId, status, opts),
   ),
-  deleteThread: wrapOk((threadId: string, opts?: { deleteTarget?: SessionDeleteTarget }) =>
-    runtime.deleteThread(threadId, opts),
-  ),
+  deleteThread: async (
+    threadId: string,
+    opts?: { deleteTarget?: SessionDeleteTarget },
+  ): Promise<{ ok: boolean }> => {
+    const request = runtime.deleteThread(threadId, opts);
+    const settled = request.then(
+      () => undefined,
+      () => undefined,
+    );
+    inFlightLocalThreadDeletes.set(threadId, settled);
+    try {
+      await request;
+      return { ok: true };
+    } finally {
+      if (inFlightLocalThreadDeletes.get(threadId) === settled) {
+        inFlightLocalThreadDeletes.delete(threadId);
+      }
+    }
+  },
+  getInFlightLocalThreadDelete: (threadId: string): Promise<void> | null =>
+    inFlightLocalThreadDeletes.get(threadId) ?? null,
   pauseSchedule: wrapOk((scheduleKey: string) => runtime.pauseSchedule(scheduleKey)),
   resumeSchedule: wrapOk((scheduleKey: string) => runtime.resumeSchedule(scheduleKey)),
   deleteSchedule: wrapOk((scheduleKey: string, target?: ScheduleDeleteTarget) =>
@@ -131,6 +151,7 @@ const DIRECT_API_KEYS: readonly DirectApiKey[] = Object.keys({
   createThread: 1,
   loadOlderThreadMessages: 1,
   loadThreadWorkDetails: 1,
+  getThreadSession: 1,
   getThreadInputProjection: 1,
   peekCachedThreadMessages: 1,
   getCachedThreadMessages: 1,

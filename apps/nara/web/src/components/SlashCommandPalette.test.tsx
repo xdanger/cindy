@@ -37,6 +37,7 @@ import { newThreadDraftStore } from '../newThreadDraftStore';
 import { resetSlashCommandCache, type NaraSlashCommand } from '../slashCommands';
 import { useSlashCommands } from '../useSlashCommands';
 import { NewThreadModal } from './NewThreadModal';
+import { SlashCommandPalette } from './SlashCommandPalette';
 
 function installJsdomPolyfills(): void {
   if (!Range.prototype.getClientRects) {
@@ -529,5 +530,110 @@ describe('SlashCommandPalette in NewThreadModal', () => {
       },
       { timeout: 1500 },
     );
+  });
+
+  it('exposes more than 25 matching slash commands from useSlashCommands for scrolling', async () => {
+    const skills: NaraSlashCommand[] = Array.from({ length: 32 }, (_, index) => ({
+      kind: 'agent-skill',
+      name: `review-${index}`,
+      source: 'skill',
+    }));
+    vi.spyOn(api, 'listSlashCommands').mockResolvedValue({
+      commands: skills,
+      builtinOk: true,
+      skillOk: true,
+    });
+
+    const latest: { current: ReturnType<typeof useSlashCommands> | null } = { current: null };
+    function Harness() {
+      const composerRef = React.useRef(null);
+      latest.current = useSlashCommands({
+        enabled: true,
+        accountScope: 'acct-many',
+        executorId: 'dev-many',
+        agentKind: 'claude-code',
+        workingDir: '/repo-many',
+        composerRef,
+      });
+      return null;
+    }
+
+    root.render(<Harness />);
+    await flushUi();
+    latest.current!.onTriggerChange({ kind: 'slash', query: '', from: 1 });
+    await vi.waitFor(() => {
+      expect(
+        latest.current?.filteredCommands.filter((command) => command.kind === 'agent-skill'),
+      ).toHaveLength(32);
+    });
+  });
+
+  it('windows rendered SlashCommandPalette options while preserving active option, refresh scroll, and inline description offset', async () => {
+    const makeCommands = (count: number): NaraSlashCommand[] =>
+      Array.from({ length: count }, (_, index) => ({
+        kind: 'agent-skill',
+        name: `review-${index}`,
+        description: `Description for review-${index}`,
+        source: 'skill',
+      }));
+    const commands = makeCommands(120);
+    const renderPalette = (focusedIndex: number, list: readonly NaraSlashCommand[] = commands) => {
+      root.render(
+        <I18nProvider>
+          <SlashCommandPalette
+            query=""
+            commands={list}
+            focusedIndex={focusedIndex}
+            listboxId="slash-list"
+            onFocusedIndexChange={() => undefined}
+            onSelect={() => undefined}
+            onClose={() => undefined}
+          />
+        </I18nProvider>,
+      );
+    };
+
+    renderPalette(0);
+    await flushUi();
+    const listbox = container.querySelector<HTMLDivElement>('[role="listbox"]')!;
+    const initialOptions = listbox.querySelectorAll<HTMLButtonElement>('[role="option"]');
+    expect(initialOptions.length).toBeLessThan(40);
+    expect(initialOptions[0]?.getAttribute('aria-setsize')).toBe('120');
+    expect(initialOptions[0]?.getAttribute('aria-posinset')).toBe('1');
+
+    listbox.scrollTop = 1800;
+    listbox.dispatchEvent(new Event('scroll'));
+    await flushUi();
+    const midOptions = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(midOptions.length).toBeLessThan(40);
+    expect(
+      midOptions.some(
+        (option) => option.querySelector('.nara-slash-palette-name')?.textContent === 'review-50',
+      ),
+    ).toBe(true);
+    const offscreenActive = listbox.querySelector<HTMLButtonElement>('#slash-list-opt-0');
+    expect(offscreenActive?.getAttribute('aria-selected')).toBe('true');
+    expect(offscreenActive?.tabIndex).toBe(-1);
+
+    renderPalette(0, makeCommands(125));
+    await flushUi();
+    expect(listbox.scrollTop).toBe(1800);
+
+    renderPalette(119);
+    await flushUi();
+    const tailSelected = listbox.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]');
+    expect(listbox.scrollTop).toBeGreaterThan(3500);
+    expect(tailSelected?.closest('.nara-sr-only')).toBeNull();
+    expect(tailSelected?.querySelector('.nara-slash-palette-name')?.textContent).toBe('review-119');
+    expect(tailSelected?.getAttribute('aria-posinset')).toBe('120');
+
+    Object.defineProperty(listbox, 'clientHeight', { value: 400, configurable: true });
+    Object.defineProperty(listbox, 'scrollHeight', { value: 4420, configurable: true });
+    listbox.scrollTop = 4020;
+    listbox.dispatchEvent(new Event('scroll'));
+    await flushUi();
+    renderPalette(118);
+    await flushUi();
+    expect(listbox.scrollTop).toBe(4020);
   });
 });

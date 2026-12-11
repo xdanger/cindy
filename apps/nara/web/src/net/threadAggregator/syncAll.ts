@@ -45,6 +45,7 @@ async function syncAllDetailedInternal(
 
   const cachedDirectory = readLatestCachedDirectory(ctx);
   const reusedDirectory = tryReadCachedDirectory(ctx, cachedDirectory, onlyRunnerSet);
+  let directoryIsCurrent = true;
   if (reusedDirectory) {
     runners = reusedDirectory.runners;
     directoryConfirmed = reusedDirectory.directoryConfirmed;
@@ -91,7 +92,26 @@ async function syncAllDetailedInternal(
         requestStartSeq,
       });
     }
-    recordDirectorySnapshot(ctx, {
+    const latestControllerDirectory = ctx.controller.getLatestDirectorySnapshot?.() ?? null;
+    const supersededByControllerRead =
+      latestControllerDirectory !== null &&
+      latestControllerDirectory.directoryConfirmed &&
+      latestControllerDirectory.seq !== undefined &&
+      (listMeta?.seq !== undefined
+        ? listMeta.seq < latestControllerDirectory.seq
+        : cachedDirectory?.seq !== undefined &&
+          latestControllerDirectory.seq > cachedDirectory.seq);
+    if (supersededByControllerRead && latestControllerDirectory) {
+      runners =
+        ctx.controller.reconcileDevicesWithLivePresence?.(
+          latestControllerDirectory.runners,
+          latestControllerDirectory.presenceEpoch,
+        ) ?? latestControllerDirectory.runners.map((r) => ({ ...r }));
+      directoryConfirmed = latestControllerDirectory.directoryConfirmed;
+      directoryComplete = latestControllerDirectory.directoryComplete;
+      listPresenceEpoch = latestControllerDirectory.presenceEpoch;
+    }
+    const recorded = recordDirectorySnapshot(ctx, {
       startGen,
       directorySeq,
       runners,
@@ -100,6 +120,17 @@ async function syncAllDetailedInternal(
       listPresenceEpoch,
       suspendEpochAfterList,
     });
+    if (!recorded && !supersededByControllerRead && ctx.lastDirectorySnapshot) {
+      runners =
+        ctx.controller.reconcileDevicesWithLivePresence?.(
+          ctx.lastDirectorySnapshot.runners,
+          ctx.lastDirectorySnapshot.presenceEpoch,
+        ) ?? ctx.lastDirectorySnapshot.runners.map((r) => ({ ...r }));
+      directoryConfirmed = ctx.lastDirectorySnapshot.directoryConfirmed;
+      directoryComplete = ctx.lastDirectorySnapshot.directoryComplete;
+      listPresenceEpoch = ctx.lastDirectorySnapshot.presenceEpoch;
+    }
+    directoryIsCurrent = recorded || supersededByControllerRead || ctx.lastDirectorySnapshot !== null;
   }
 
   if (ctx.generation !== startGen) {
@@ -111,6 +142,9 @@ async function syncAllDetailedInternal(
     );
   }
 
+  if (!directoryIsCurrent) {
+    return buildSupersededSyncResult(ctx, status, targetExecutorId, true);
+  }
   const runnerById = applyDirectoryToCache(ctx, runners, directoryComplete);
   const eligibleRunners = runners.filter(
     (r) =>

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { unwrapMessages } from '../messageOrder';
 import { BrowserNaraRuntime } from '../net/browserRuntime';
+import { applyDemoQueueMove } from './demoQueue';
 import {
   historyAfterBoundary,
   sideChatCreatedAtOf,
@@ -295,6 +296,257 @@ describe('demoRuntime', () => {
     } finally {
       rt.dispose();
       offline.dispose();
+    }
+  });
+
+  it('applies queue move anchors and enforces stale and hold boundaries in demoQueue', () => {
+    const base = (
+      items: Array<string | { clientId: string; held?: boolean }>,
+      extra: Record<string, unknown> = {},
+    ) => ({
+      pendingQueue: items.map((entry) => (typeof entry === 'string' ? { clientId: entry } : entry)),
+      queueSnapshot: { host: 'demo', sequence: 1 },
+      ...extra,
+    });
+    const idsOf = (proj: Record<string, unknown>) =>
+      (proj.pendingQueue as Array<{ clientId: string }>).map((item) => item.clientId);
+
+    const movedBefore = applyDemoQueueMove(base(['q-3', 'q-4', 'q-5']), 'q-5', 2, { beforeClientId: 'q-4' });
+    expect(idsOf(movedBefore)).toEqual(['q-3', 'q-5', 'q-4']);
+    expect(movedBefore.queueSnapshot).toEqual({ host: 'demo', sequence: 2 });
+
+    const movedAfter = applyDemoQueueMove(base(['q-3', 'q-5', 'q-4', 'q-6']), 'q-3', 2, { afterClientId: 'q-4' });
+    expect(idsOf(movedAfter)).toEqual(['q-5', 'q-4', 'q-3', 'q-6']);
+
+    expect(() => applyDemoQueueMove(base(['q-3', 'q-4']), 'q-4', 0, { beforeClientId: 'q-2' })).toThrow(
+      /PRECONDITION_FAILED.*QUEUE_MOVE_ANCHOR_STALE/,
+    );
+    expect(() => applyDemoQueueMove(base(['q-3', 'q-4']), 'q-4', 0, { afterClientId: 'q-4' })).toThrow(
+      /INVALID_PARAMS/,
+    );
+    expect(() =>
+      applyDemoQueueMove(base(['q-3', 'q-4']), 'q-4', 0, { beforeClientId: 'q-3', afterClientId: 'q-3' }),
+    ).toThrow(/INVALID_PARAMS/);
+    expect(() => applyDemoQueueMove(base(['q-3', 'q-4']), 'q-4', 0, { beforeClientId: 'bad id' })).toThrow(
+      /INVALID_PARAMS/,
+    );
+
+    const held = base(['q-2', 'q-3', { clientId: 'q-4', held: true }, 'q-5']);
+    expect(() => applyDemoQueueMove(held, 'q-2', 4, { afterClientId: 'q-5' })).toThrow(
+      /PRECONDITION_FAILED.*QUEUE_MOVE_ANCHOR_STALE/,
+    );
+    expect(() => applyDemoQueueMove(held, 'q-5', 0, { beforeClientId: 'q-2' })).toThrow(
+      /PRECONDITION_FAILED.*QUEUE_MOVE_ANCHOR_STALE/,
+    );
+    expect(idsOf(held)).toEqual(['q-2', 'q-3', 'q-4', 'q-5']);
+    expect(idsOf(applyDemoQueueMove(held, 'q-2', 4))).toEqual(['q-3', 'q-2', 'q-4', 'q-5']);
+    expect(idsOf(applyDemoQueueMove(held, 'q-5', 0))).toEqual(['q-2', 'q-3', 'q-4', 'q-5']);
+
+    const steering = base(['q-1', 'q-2'], { steeringQueueClientIds: ['q-1'] });
+    expect(applyDemoQueueMove(steering, 'q-1', 2, { afterClientId: 'q-2' })).toBe(steering);
+  });
+
+  it('forwards the move anchor argument through demoRuntime', async () => {
+    vi.useFakeTimers();
+    const rt = createDemoRuntime('default');
+    try {
+      await rt.bootstrap();
+      const threadId = 'runner-studio::sess-queue';
+      const initial = await rt.getThreadInputProjection(threadId);
+      const [first, second, third] = initial?.pendingQueue ?? [];
+      expect(first && second && third).toBeTruthy();
+      const controller = (rt as unknown as BrowserNaraRuntime).controller;
+      const pending = controller.invoke<Record<string, unknown>>('runner-studio', 'maker:input:move', [
+        'sess-queue',
+        third!.clientId,
+        99,
+        { beforeClientId: first!.clientId },
+      ]);
+      await vi.advanceTimersByTimeAsync(700);
+      const updated = await pending;
+      const visibleIds = (updated.pendingQueue as Array<{ clientId: string }>)
+        .map((item) => item.clientId)
+        .filter((id) => !id.startsWith('remote-exec-bg:'));
+      expect(visibleIds).toEqual([third!.clientId, first!.clientId, second!.clientId]);
+
+      const stale = controller.invoke<Record<string, unknown>>('runner-studio', 'maker:input:move', [
+        'sess-queue',
+        second!.clientId,
+        0,
+        { beforeClientId: 'missing-client-id' },
+      ]);
+      const staleAssertion = expect(stale).rejects.toThrow(/PRECONDITION_FAILED.*QUEUE_MOVE_ANCHOR_STALE/);
+      await vi.advanceTimersByTimeAsync(700);
+      await staleAssertion;
+    } finally {
+      rt.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('guards demo retry and clear input error RPCs with expectedTailRecoveryId', async () => {
+    const rt = createDemoRuntime('default');
+    const threadId = 'runner-studio::sess-queue';
+    const pushProjection = (projection: Record<string, unknown>) => {
+      rt.emit({
+        type: 'remote-push',
+        data: {
+          deviceId: 'runner-studio',
+          channel: 'maker:input:projection',
+          payload: projection,
+        },
+      });
+    };
+    try {
+      await rt.bootstrap();
+      pushProjection({
+        sessionId: 'sess-queue',
+        pendingQueue: [],
+        queuePaused: true,
+        error: 'Rate limit',
+        errorRetryText: 'Retry prompt',
+        errorPersistId: 'err-1',
+        autoResumePending: { recoveryAction: 'retry', attempt: 1, maxAttempts: 3 },
+        recovery: {
+          kind: 'active-turn',
+          item: { clientId: 'c-1', text: 'Retry prompt' },
+        },
+        tailRecovery: { id: 'tr-1', action: 'retry', targetClientId: 'c-1' },
+        queueSnapshot: { host: 'demo', sequence: 10 },
+      });
+
+      const staleRetry = await rt.retryThreadInputError(threadId, 'c-1', 'tr-stale');
+      expect(staleRetry).toMatchObject({
+        pendingQueue: [],
+        error: 'Rate limit',
+        queuePaused: true,
+        autoResumeRecovery: { recoveryAction: 'retry', attempt: 1, maxAttempts: 3 },
+        tailRecovery: { id: 'tr-1', action: 'retry', targetClientId: 'c-1' },
+        queueSnapshot: { host: 'demo', sequence: 10 },
+      });
+
+      const staleClear = await rt.clearThreadInputError(threadId, 'tr-stale');
+      expect(staleClear).toMatchObject({
+        pendingQueue: [],
+        error: 'Rate limit',
+        autoResumeRecovery: { recoveryAction: 'retry', attempt: 1, maxAttempts: 3 },
+        tailRecovery: { id: 'tr-1', action: 'retry', targetClientId: 'c-1' },
+        queueSnapshot: { host: 'demo', sequence: 10 },
+      });
+
+      await expect(rt.retryThreadInputError(threadId, null, '')).rejects.toMatchObject({
+        code: 'INVALID_PARAMS',
+      });
+      await expect(rt.clearThreadInputError(threadId, '')).rejects.toMatchObject({
+        code: 'INVALID_PARAMS',
+      });
+
+      const retried = await rt.retryThreadInputError(threadId, 'c-1', 'tr-1');
+      expect(retried).toMatchObject({
+        pendingQueue: [{ clientId: 'c-1-retry-11', text: 'Retry prompt' }],
+        error: null,
+        errorRetryText: null,
+        queuePaused: true,
+        queueSnapshot: { host: 'demo', sequence: 11 },
+      });
+      expect(retried?.pendingQueue[0]?.clientId).not.toBe('c-1');
+      expect(retried).not.toHaveProperty('tailRecovery');
+      expect(retried).not.toHaveProperty('autoResumeRecovery');
+
+      pushProjection({
+        sessionId: 'sess-queue',
+        pendingQueue: [],
+        queuePaused: true,
+        error: 'Configuration required',
+        errorRetryText: null,
+        autoResumePending: { recoveryAction: 'retry', attempt: 2, maxAttempts: 3 },
+        usageLimitWait: { resumeAt: Date.now() + 60_000 },
+        networkRecoveryWait: { expiresAt: Date.now() + 60_000, reason: 'network' },
+        tailRecovery: { id: 'tr-2', action: 'dismiss' },
+        queueSnapshot: { host: 'demo', sequence: 12 },
+      });
+      const nonRetryable = await rt.retryThreadInputError(threadId, null, 'tr-2');
+      expect(nonRetryable).toMatchObject({
+        error: 'Configuration required',
+        autoResumeRecovery: { recoveryAction: 'retry', attempt: 2, maxAttempts: 3 },
+        tailRecovery: { id: 'tr-2', action: 'dismiss' },
+        queueSnapshot: { host: 'demo', sequence: 12 },
+      });
+      expect(nonRetryable?.usageLimitWait).toBeDefined();
+      expect(nonRetryable?.networkRecoveryWait).toBeDefined();
+      const cleared = await rt.clearThreadInputError(threadId, 'tr-2');
+      expect(cleared).toMatchObject({
+        error: null,
+        errorRetryText: null,
+        queuePaused: true,
+        queueSnapshot: { host: 'demo', sequence: 13 },
+      });
+      expect(cleared).not.toHaveProperty('tailRecovery');
+      expect(cleared).not.toHaveProperty('autoResumeRecovery');
+      expect(cleared).not.toHaveProperty('usageLimitWait');
+      expect(cleared).not.toHaveProperty('networkRecoveryWait');
+
+      pushProjection({
+        sessionId: 'sess-queue',
+        pendingQueue: [],
+        queuePaused: false,
+        error: 'Legacy failure',
+        errorRetryText: null,
+        queueSnapshot: { host: 'demo', sequence: 14 },
+      });
+      const legacyCleared = await rt.clearThreadInputError(threadId);
+      expect(legacyCleared).toMatchObject({
+        error: null,
+        queueSnapshot: { host: 'demo', sequence: 15 },
+      });
+
+      pushProjection({
+        sessionId: 'sess-queue',
+        pendingQueue: [{ clientId: 'qh-1', text: 'Queued prompt' }],
+        queuePaused: true,
+        error: 'Head failure',
+        errorRetryText: 'Queued prompt',
+        recovery: { kind: 'queue-head', clientId: 'qh-1' },
+        tailRecovery: { id: 'tr-qh', action: 'retry', targetClientId: 'qh-1' },
+        queueSnapshot: { host: 'demo', sequence: 16 },
+      });
+      const clearedHead = await rt.clearThreadInputError(threadId, 'tr-qh');
+      expect(clearedHead).toMatchObject({
+        error: null,
+        errorRetryText: 'Queued prompt',
+        recoveryClientId: 'qh-1',
+        queueSnapshot: { host: 'demo', sequence: 17 },
+      });
+      const retriedHead = await rt.retryThreadInputError(threadId, 'qh-1');
+      expect(retriedHead).toMatchObject({
+        pendingQueue: [{ clientId: 'qh-1', text: 'Queued prompt' }],
+        error: null,
+        errorRetryText: null,
+        queueSnapshot: { host: 'demo', sequence: 18 },
+      });
+      expect(retriedHead).not.toHaveProperty('recoveryClientId');
+
+      pushProjection({
+        sessionId: 'sess-queue',
+        pendingQueue: [
+          { clientId: 'qh-2', text: 'Second item' },
+          { clientId: 'qh-1', text: 'Displaced head' },
+        ],
+        queuePaused: true,
+        error: 'Head failure',
+        errorRetryText: 'Displaced head',
+        recovery: { kind: 'queue-head', clientId: 'qh-1' },
+        tailRecovery: { id: 'tr-qh-moved', action: 'retry', targetClientId: 'qh-1' },
+        queueSnapshot: { host: 'demo', sequence: 19 },
+      });
+      const displacedRetry = await rt.retryThreadInputError(threadId, 'qh-1', 'tr-qh-moved');
+      expect(displacedRetry).toMatchObject({
+        error: 'Head failure',
+        tailRecovery: { id: 'tr-qh-moved', action: 'retry', targetClientId: 'qh-1' },
+        queueSnapshot: { host: 'demo', sequence: 19 },
+      });
+    } finally {
+      rt.dispose();
     }
   });
 });

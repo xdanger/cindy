@@ -75,7 +75,7 @@ import {
   resolveQueuedInputMoveTarget,
   shouldAcceptInputProjection,
 } from './browserRuntime';
-import { normalizeInputProjection } from '../inputProjection';
+import { normalizeInputProjection, resolveQueuedInputMove } from '../inputProjection';
 import { INPUT_RETAINED_UNSENT_ERROR_CODE } from '../runtimeErrorCodes';
 import { buildUploadedAttachment } from '../attachments';
 import { resolveQueuePauseState } from '../queuePauseState';
@@ -398,6 +398,44 @@ describe('BrowserNaraRuntime & review regressions', () => {
     expect(runtime.peekThreadLiveState('dev-2::s-2')?.inTurn).toBe(true);
     expect(seen).toEqual([]);
     expect(cleared).toEqual([['dev-1::s-1'], ['dev-2::s-2']]);
+  });
+
+  it('suppresses stale hostTurn maker:event pushes before emitting to listeners', () => {
+    const runtime = new BrowserNaraRuntime();
+    const emitCtrlEvent = (runtime.controller.state as unknown as { emit: (ev: unknown) => void }).emit.bind(
+      runtime.controller,
+    );
+    const seenTypes: string[] = [];
+    runtime.onEvent((ev) => {
+      if (ev.type === 'remote-push' || ev.type === 'thread-live-state') {
+        seenTypes.push(ev.type);
+      }
+    });
+
+    emitCtrlEvent({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: 'maker:event',
+        payload: { sessionId: 's-1', event: { type: 'status', data: { isRunning: true, outputTokens: 12 }, hostTurn: { runtime: 'rt-1', seq: 2 } } },
+      },
+    });
+    expect(seenTypes).toEqual(['thread-live-state', 'remote-push']);
+
+    seenTypes.length = 0;
+    emitCtrlEvent({
+      type: 'remote-push',
+      data: {
+        deviceId: 'dev-1',
+        channel: 'maker:event',
+        payload: { sessionId: 's-1', event: { type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } } },
+      },
+    });
+    expect(seenTypes).toEqual([]);
+    expect(runtime.peekThreadLiveState('dev-1::s-1')).toMatchObject({
+      inTurn: true,
+      generation: { outputTokens: 12 },
+    });
   });
 
   it('drops a live token reading once nothing watches the thread any more', async () => {
@@ -1011,6 +1049,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         if (channel === 'maker:get-pending-interactions') {
           return [{ requestId: 'req-live-only', kind: 'permission' }];
         }
+        if (channel === 'local-db:sessions:get') return { id: 's1', status: 'active' };
         if (channel === 'maker:session-in-turn') return true;
         return null;
       });
@@ -1040,6 +1079,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           });
         }
         if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'local-db:sessions:get') return { id: 'busy-first-open', status: 'active' };
         if (channel === 'maker:session-in-turn') return true;
         return null;
       });
@@ -1089,6 +1129,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           return [{ id: 'm-v2', role: 'assistant', content: 'Newer fetch 2', createdAt: 2000 }];
         }
         if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'local-db:sessions:get') return { id: 's1', status: 'active' };
         if (channel === 'maker:session-in-turn') return false;
         return null;
       });
@@ -1165,6 +1206,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           return [planRow()];
         }
         if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'local-db:sessions:get') return { id: 's-cached', status: 'active' };
         if (channel === 'maker:session-in-turn') return false;
         return null;
       });
@@ -1201,6 +1243,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           return [{ id: 'm-fresh', role: 'assistant', content: 'Fresh live answer', createdAt: 9000 }];
         }
         if (channel === 'maker:get-pending-interactions') return [];
+        if (channel === 'local-db:sessions:get') return { id: 's1', status: 'active' };
         if (channel === 'maker:session-in-turn') return false;
         return null;
       });
@@ -5770,6 +5813,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           if (channel === 'local-db:messages:list') {
             return [{ id: 'leg-1', clientId: 'c-leg-1', role: 'user', content: 'legacy', createdAt: new Date(1_700_000_001_000).toISOString() }];
           }
+          if (channel === 'local-db:sessions:get') return { id: 's-leg', status: 'active' };
           if (channel === 'maker:get-pending-interactions') return [];
           if (channel === 'maker:session-in-turn') return false;
           return null;
@@ -5843,6 +5887,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
             ],
           };
         }
+        if (channel === 'local-db:sessions:get') return { id: 's-1', status: 'active' };
         if (channel === 'maker:get-pending-interactions') return [];
         if (channel === 'maker:session-in-turn') return true;
         return null;
@@ -6028,6 +6073,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
             });
           }
         }
+        if (channel === 'local-db:sessions:get') return { id: 's-1', status: 'active' };
         if (channel === 'maker:get-pending-interactions') return [];
         if (channel === 'maker:session-in-turn') return true;
         return null;
@@ -6457,6 +6503,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
           if (channel === 'local-db:messages:list') {
             return [{ id: 'm-fresh', role: 'assistant', content: 'Fresh live answer', createdAt: 9_000 }];
           }
+          if (channel === 'local-db:sessions:get') return { id: 's1', status: 'active' };
           if (channel === 'maker:get-pending-interactions') return [];
           if (channel === 'maker:session-in-turn') return false;
           return null;
@@ -7994,6 +8041,15 @@ describe('moveQueuedInput', () => {
     expect(resolveQueuedInputMoveTarget(hostQueue('c', 'd', 'b'), 'b', 'c', 'down')).toBe(1);
     expect(resolveQueuedInputMoveTarget(hostQueue('b', 'c'), 'a', 'b', 'down')).toBeNull();
     expect(resolveQueuedInputMoveTarget(hostQueue('a', 'c'), 'c', 'b', 'up')).toBeNull();
+    expect(resolveQueuedInputMoveTarget(hostQueue('a', 'b'), 'a', 'a', 'up')).toBeNull();
+    expect(resolveQueuedInputMoveTarget(hostQueue('a', 'b'), 'a', 'a', 'down')).toBeNull();
+    expect(resolveQueuedInputMove(hostQueue('a', 'b'), 'b', '', 'up')).toBeNull();
+    expect(resolveQueuedInputMove(hostQueue('a', 'b'), 'a', 'a', 'up')).toBeNull();
+    expect(resolveQueuedInputMove(hostQueue(' a ', 'b', 'a'), 'b', 'a', 'up')).toEqual({ targetIndex: 0 });
+    expect(resolveQueuedInputMove(hostQueue('a', 'b', 'remote-exec-bg:hidden', 'c'), 'a', 'b', 'down')).toEqual({
+      targetIndex: 3,
+      anchor: { afterClientId: 'b' },
+    });
   });
 
   it('never moves the auto-continue trigger, locked rows, or rows across the held stop point', () => {
@@ -8040,7 +8096,7 @@ describe('moveQueuedInput', () => {
       const projection = await runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
       expect(calls).toEqual([
         { channel: 'maker:input:get-projection', args: ['s-1'] },
-        { channel: 'maker:input:move', args: ['s-1', 'b', 1] },
+        { channel: 'maker:input:move', args: ['s-1', 'b', 1, { beforeClientId: 'a' }] },
       ]);
       expect(projection?.pendingQueue.map((item) => item.clientId)).toEqual(['b', 'a']);
       expect(
@@ -8078,8 +8134,8 @@ describe('moveQueuedInput', () => {
     try {
       const projection = await runtime.moveQueuedInput('dev-1::s-1', 'b', 'c', 'down');
       expect(moves).toEqual([
-        ['s-1', 'b', 3],
-        ['s-1', 'b', 1],
+        ['s-1', 'b', 3, { afterClientId: 'c' }],
+        ['s-1', 'b', 1, { afterClientId: 'c' }],
       ]);
       expect(projection?.pendingQueue.map((item) => item.clientId)).toEqual(['c', 'b', 'd']);
     } finally {
@@ -8165,6 +8221,603 @@ describe('moveQueuedInput', () => {
     }
   });
 
+  it('sends afterClientId once when the host shifts the head and honors the anchor', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const moves: unknown[] = [];
+    vi.spyOn(runtime.controller, 'invoke').mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'maker:input:get-projection') return hostQueue('a', 'b', 'c', 'd');
+      moves.push(args);
+      return hostQueue('c', 'b', 'd');
+    });
+    try {
+      const projection = await runtime.moveQueuedInput('dev-1::s-1', 'b', 'c', 'down');
+      expect(moves).toEqual([['s-1', 'b', 3, { afterClientId: 'c' }]]);
+      expect(projection?.pendingQueue.map((item) => item.clientId)).toEqual(['c', 'b', 'd']);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('omits the anchor argument for invalid, oversized, or untrimmed host anchor ids', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const oversized = 'x'.repeat(257);
+    const moves: unknown[] = [];
+    const invoke = vi.spyOn(runtime.controller, 'invoke');
+    invoke
+      .mockResolvedValueOnce(hostQueue('legacy item', 'b'))
+      .mockImplementationOnce(async (_d, _c, args) => {
+        moves.push(args);
+        return hostQueue('b', 'legacy item');
+      })
+      .mockResolvedValueOnce(hostQueue('a', oversized))
+      .mockImplementationOnce(async (_d, _c, args) => {
+        moves.push(args);
+        return hostQueue(oversized, 'a');
+      })
+      .mockResolvedValueOnce(hostQueue(' a ', 'b'))
+      .mockImplementationOnce(async (_d, _c, args) => {
+        moves.push(args);
+        return hostQueue('b', ' a ');
+      })
+      .mockResolvedValueOnce(hostQueue('a', 'b'));
+    try {
+      await runtime.moveQueuedInput('dev-1::s-1', 'b', 'legacy item', 'up');
+      await runtime.moveQueuedInput('dev-1::s-1', 'a', oversized, 'down');
+      await runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      await runtime.moveQueuedInput('dev-1::s-1', 'b', '', 'up');
+      expect(moves).toEqual([
+        ['s-1', 'b', 0],
+        ['s-1', 'a', 2],
+        ['s-1', 'b', 0],
+      ]);
+      expect(moves.every((entry) => Array.isArray(entry) && entry.length === 3)).toBe(true);
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('refreshes and commits the projection without failing when the move anchor is stale', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const events: string[][] = [];
+    const stop = runtime.onEvent((event) => {
+      if (event.type === 'thread-live-state' && event.data.inputProjection) {
+        events.push(event.data.inputProjection.pendingQueue.map((item) => item.clientId));
+      }
+    });
+    const calls: string[] = [];
+    const invoke = vi.spyOn(runtime.controller, 'invoke');
+    invoke
+      .mockImplementationOnce(async (_d, channel) => {
+        calls.push(channel);
+        return { ...hostQueue('a', 'b', 'c'), queueSnapshot: { host: 'h1', sequence: 1 } };
+      })
+      .mockImplementationOnce(async (_d, channel) => {
+        calls.push(channel);
+        throw new Error('[IPC_ERROR] [PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: c is no longer queued');
+      })
+      .mockImplementationOnce(async (_d, channel) => {
+        calls.push(channel);
+        return { ...hostQueue('a', 'b'), queueSnapshot: { host: 'h1', sequence: 2 } };
+      });
+    try {
+      const projection = await runtime.moveQueuedInput('dev-1::s-1', 'b', 'c', 'down');
+      expect(calls).toEqual([
+        'maker:input:get-projection',
+        'maker:input:move',
+        'maker:input:get-projection',
+      ]);
+      expect(projection?.pendingQueue.map((item) => item.clientId)).toEqual(['a', 'b']);
+      expect(
+        runtime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.pendingQueue.map((item) => item.clientId),
+      ).toEqual(['a', 'b']);
+      expect(events).toEqual([['a', 'b']]);
+    } finally {
+      stop();
+      runtime.dispose();
+    }
+  });
+
+  it('handles null, offline, older-sequence, unanchored, and non-stale rejections around anchor errors', async () => {
+    const runtime = new BrowserNaraRuntime();
+    runtime.liveThreads.applyInputProjection('dev-1::s-1', {
+      pendingQueue: [{ clientId: 'keep', text: 'keep' }],
+      queuePaused: false,
+      turnInProgress: false,
+      error: null,
+      errorRetryText: null,
+      queueSnapshot: { host: 'h1', sequence: 5 },
+    });
+    const invoke = vi.spyOn(runtime.controller, 'invoke');
+    invoke
+      .mockResolvedValueOnce({ ...hostQueue('a', 'b'), queueSnapshot: { host: 'h1', sequence: 5 } })
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...hostQueue('a', 'b'), queueSnapshot: { host: 'h1', sequence: 5 } })
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockResolvedValueOnce({ ...hostQueue('old'), queueSnapshot: { host: 'h1', sequence: 4 } })
+      .mockResolvedValueOnce({ ...hostQueue('a', 'b'), queueSnapshot: { host: 'h1', sequence: 5 } })
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockRejectedValueOnce(Object.assign(new Error('Device offline'), { code: 'PEER_OFFLINE' }))
+      .mockResolvedValueOnce(hostQueue('legacy item', 'b'))
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: unexpected'))
+      .mockResolvedValueOnce(hostQueue('a', 'b'))
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] REMOTE_OPTIMISTIC_INPUT_CLEARED'));
+    try {
+      await expect(runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up')).resolves.toBeNull();
+      expect(
+        runtime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.pendingQueue.map((item) => item.clientId),
+      ).toEqual(['keep']);
+
+      const kept = await runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      expect(kept?.pendingQueue.map((item) => item.clientId)).toEqual(['keep']);
+      expect(runtime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.queueSnapshot?.sequence).toBe(5);
+
+      await expect(runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up')).rejects.toMatchObject({
+        code: 'PEER_OFFLINE',
+      });
+      await expect(runtime.moveQueuedInput('dev-1::s-1', 'b', 'legacy item', 'up')).rejects.toThrow(
+        /QUEUE_MOVE_ANCHOR_STALE/,
+      );
+      await expect(runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up')).rejects.toThrow(
+        /REMOTE_OPTIMISTIC_INPUT_CLEARED/,
+      );
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('skips and drops stale-anchor refresh replies and errors after scope changes', async () => {
+    const runtime = new BrowserNaraRuntime();
+    const intern = runtime.state as unknown as { scopeGeneration: number };
+    const channels: string[] = [];
+    const invoke = vi.spyOn(runtime.controller, 'invoke');
+    invoke
+      .mockImplementationOnce(async (_d, channel) => {
+        channels.push(channel);
+        return hostQueue('a', 'b');
+      })
+      .mockImplementationOnce(async (_d, channel) => {
+        channels.push(channel);
+        intern.scopeGeneration += 1;
+        throw new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued');
+      })
+      .mockResolvedValueOnce(hostQueue('a', 'b'))
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockImplementationOnce(async () => {
+        intern.scopeGeneration += 1;
+        return hostQueue('c');
+      })
+      .mockResolvedValueOnce(hostQueue('a', 'b'))
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockImplementationOnce(async () => {
+        intern.scopeGeneration += 1;
+        throw Object.assign(new Error('Device offline'), { code: 'PEER_OFFLINE' });
+      });
+    try {
+      await expect(runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up')).resolves.toBeNull();
+      expect(channels).toEqual(['maker:input:get-projection', 'maker:input:move']);
+      await expect(runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up')).resolves.toBeNull();
+      await expect(runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up')).resolves.toBeNull();
+      expect(runtime.liveThreads.getSnapshot('dev-1::s-1')).toBeNull();
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('dispatches concurrent independent moves without blocking and ignores an overlapping unsequenced stale refresh', async () => {
+    const runtime = new BrowserNaraRuntime();
+    let resolveFirstRead!: (value: unknown) => void;
+    const moves: unknown[] = [];
+    const invoke = vi.spyOn(runtime.controller, 'invoke');
+    invoke
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstRead = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(hostQueue('a', 'b', 'c', 'd'))
+      .mockImplementationOnce(async (_d, _c, args) => {
+        moves.push(args);
+        return { ...hostQueue('a', 'b', 'd', 'c'), queueSnapshot: { host: 'h1', sequence: 2 } };
+      })
+      .mockImplementationOnce(async (_d, _c, args) => {
+        moves.push(args);
+        return { ...hostQueue('b', 'a', 'd', 'c'), queueSnapshot: { host: 'h1', sequence: 3 } };
+      });
+    try {
+      const first = runtime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      const second = await runtime.moveQueuedInput('dev-1::s-1', 'd', 'c', 'up');
+      expect(second?.pendingQueue.map((item) => item.clientId)).toEqual(['a', 'b', 'd', 'c']);
+
+      resolveFirstRead(hostQueue('a', 'b', 'c', 'd'));
+      const firstProj = await first;
+      expect(moves).toEqual([
+        ['s-1', 'd', 2, { beforeClientId: 'c' }],
+        ['s-1', 'b', 0, { beforeClientId: 'a' }],
+      ]);
+      expect(firstProj?.pendingQueue.map((item) => item.clientId)).toEqual(['b', 'a', 'd', 'c']);
+    } finally {
+      runtime.dispose();
+    }
+
+    const overlapRuntime = new BrowserNaraRuntime();
+    let resolveStaleRefresh!: (value: unknown) => void;
+    let refreshStarted!: () => void;
+    const refreshReady = new Promise<void>((resolve) => {
+      refreshStarted = resolve;
+    });
+    vi.spyOn(overlapRuntime.controller, 'invoke')
+      .mockResolvedValueOnce(hostQueue('a', 'b', 'c'))
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStaleRefresh = resolve;
+            refreshStarted();
+          }),
+      )
+      .mockResolvedValueOnce(hostQueue('b', 'c', 'd'))
+      .mockResolvedValueOnce(hostQueue('c', 'b', 'd'));
+    try {
+      const staleMove = overlapRuntime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      await refreshReady;
+      const newerMove = await overlapRuntime.moveQueuedInput('dev-1::s-1', 'b', 'c', 'down');
+      expect(newerMove?.pendingQueue.map((item) => item.clientId)).toEqual(['c', 'b', 'd']);
+
+      resolveStaleRefresh(hostQueue('stale-order'));
+      const settled = await staleMove;
+      expect(settled?.pendingQueue.map((item) => item.clientId)).toEqual(['c', 'b', 'd']);
+      expect(
+        overlapRuntime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.pendingQueue.map((item) => item.clientId),
+      ).toEqual(['c', 'b', 'd']);
+    } finally {
+      overlapRuntime.dispose();
+    }
+
+    const externalRuntime = new BrowserNaraRuntime();
+    let resolveExternalRefresh!: (value: unknown) => void;
+    let externalRefreshStarted!: () => void;
+    const externalRefreshReady = new Promise<void>((resolve) => {
+      externalRefreshStarted = resolve;
+    });
+    vi.spyOn(externalRuntime.controller, 'invoke')
+      .mockResolvedValueOnce(hostQueue('a', 'b', 'c'))
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveExternalRefresh = resolve;
+            externalRefreshStarted();
+          }),
+      );
+    try {
+      const pending = externalRuntime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      await externalRefreshReady;
+      externalRuntime.liveThreads.applyInputProjection(
+        'dev-1::s-1',
+        normalizeInputProjection(hostQueue('b'))!,
+      );
+      resolveExternalRefresh(hostQueue('b', 'c'));
+      const settled = await pending;
+      expect(settled?.pendingQueue.map((item) => item.clientId)).toEqual(['b']);
+      expect(
+        externalRuntime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.pendingQueue.map((item) => item.clientId),
+      ).toEqual(['b']);
+    } finally {
+      externalRuntime.dispose();
+    }
+
+    const orderedRefreshRuntime = new BrowserNaraRuntime();
+    const resolvers: Array<(value: unknown) => void> = [];
+    vi.spyOn(orderedRefreshRuntime.controller, 'invoke').mockImplementation((_d, channel) => {
+      if (channel === 'maker:input:move') {
+        return Promise.reject(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'));
+      }
+      if (resolvers.length < 2 && vi.mocked(orderedRefreshRuntime.controller.invoke).mock.calls.length > 2) {
+        return new Promise((resolve) => {
+          resolvers.push(resolve);
+        });
+      }
+      return Promise.resolve(hostQueue('a', 'b', 'c'));
+    });
+    try {
+      const first = orderedRefreshRuntime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      const second = orderedRefreshRuntime.moveQueuedInput('dev-1::s-1', 'c', 'a', 'up');
+      await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+      resolvers[0]!(hostQueue('r1'));
+      await first;
+      resolvers[1]!(hostQueue('r2'));
+      await second;
+      expect(
+        orderedRefreshRuntime.liveThreads
+          .getSnapshot('dev-1::s-1')
+          ?.inputProjection?.pendingQueue.map((item) => item.clientId),
+      ).toEqual(['r2']);
+    } finally {
+      orderedRefreshRuntime.dispose();
+    }
+
+    const reverseRefreshRuntime = new BrowserNaraRuntime();
+    const reverseResolvers: Array<(value: unknown) => void> = [];
+    vi.spyOn(reverseRefreshRuntime.controller, 'invoke').mockImplementation((_d, channel) => {
+      if (channel === 'maker:input:move') {
+        return Promise.reject(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'));
+      }
+      if (reverseResolvers.length < 2 && vi.mocked(reverseRefreshRuntime.controller.invoke).mock.calls.length > 2) {
+        return new Promise((resolve) => {
+          reverseResolvers.push(resolve);
+        });
+      }
+      return Promise.resolve(hostQueue('a', 'b', 'c'));
+    });
+    try {
+      const first = reverseRefreshRuntime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      const second = reverseRefreshRuntime.moveQueuedInput('dev-1::s-1', 'c', 'a', 'up');
+      await vi.waitFor(() => expect(reverseResolvers).toHaveLength(2));
+      reverseResolvers[1]!(hostQueue('r2'));
+      await second;
+      reverseResolvers[0]!(hostQueue('r1'));
+      const firstSettled = await first;
+      expect(firstSettled?.pendingQueue.map((item) => item.clientId)).toEqual(['r2']);
+      expect(
+        reverseRefreshRuntime.liveThreads
+          .getSnapshot('dev-1::s-1')
+          ?.inputProjection?.pendingQueue.map((item) => item.clientId),
+      ).toEqual(['r2']);
+    } finally {
+      reverseRefreshRuntime.dispose();
+    }
+  });
+
+  it('drops sequenced stale-anchor refreshes when deleted mid-read and preserves newer active turn state', async () => {
+    const deleteRuntime = new BrowserNaraRuntime();
+    let resolveDeletedRefresh!: (value: unknown) => void;
+    let deletedRefreshStarted!: () => void;
+    const deletedReady = new Promise<void>((resolve) => {
+      deletedRefreshStarted = resolve;
+    });
+    vi.spyOn(deleteRuntime.controller, 'invoke')
+      .mockResolvedValueOnce({ ...hostQueue('a', 'b'), queueSnapshot: { host: 'h1', sequence: 1 } })
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDeletedRefresh = resolve;
+            deletedRefreshStarted();
+          }),
+      );
+    try {
+      const pending = deleteRuntime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      await deletedReady;
+      deleteRuntime.state.purgeDeletedThreadCache('dev-1::s-1');
+      resolveDeletedRefresh({ ...hostQueue('b'), queueSnapshot: { host: 'h1', sequence: 2 } });
+      await expect(pending).resolves.toBeNull();
+      expect(deleteRuntime.liveThreads.getSnapshot('dev-1::s-1')).toBeNull();
+    } finally {
+      deleteRuntime.dispose();
+    }
+
+    const turnRuntime = new BrowserNaraRuntime();
+    let resolveTurnRefresh!: (value: unknown) => void;
+    let turnRefreshStarted!: () => void;
+    const turnReady = new Promise<void>((resolve) => {
+      turnRefreshStarted = resolve;
+    });
+    vi.spyOn(turnRuntime.controller, 'invoke')
+      .mockResolvedValueOnce({
+        ...hostQueue('a', 'b'),
+        turnInProgress: false,
+        queueSnapshot: { host: 'h1', sequence: 1 },
+      })
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveTurnRefresh = resolve;
+            turnRefreshStarted();
+          }),
+      );
+    try {
+      const pending = turnRuntime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      await turnReady;
+      turnRuntime.liveThreads.applyRemotePush({
+        kind: 'running-status-changed',
+        threadId: 'dev-1::s-1',
+        running: true,
+      });
+      resolveTurnRefresh({
+        ...hostQueue('b'),
+        turnInProgress: false,
+        queueSnapshot: { host: 'h1', sequence: 2 },
+      });
+      const updated = await pending;
+      expect(updated?.pendingQueue.map((item) => item.clientId)).toEqual(['b']);
+      expect(updated?.turnInProgress).toBe(true);
+      expect(turnRuntime.liveThreads.getSnapshot('dev-1::s-1')?.inTurn).toBe(true);
+    } finally {
+      turnRuntime.dispose();
+    }
+
+    const settledRuntime = new BrowserNaraRuntime();
+    let resolveSettledRefresh!: (value: unknown) => void;
+    let settledRefreshStarted!: () => void;
+    const settledReady = new Promise<void>((resolve) => {
+      settledRefreshStarted = resolve;
+    });
+    settledRuntime.liveThreads.applyInputProjection('dev-1::s-1', {
+      ...normalizeInputProjection(hostQueue('a', 'b'))!,
+      turnInProgress: true,
+    });
+    settledRuntime.liveThreads.applyRemotePush({
+      kind: 'running-status-changed',
+      threadId: 'dev-1::s-1',
+      running: true,
+    });
+    vi.spyOn(settledRuntime.controller, 'invoke')
+      .mockResolvedValueOnce({ ...hostQueue('a', 'b'), turnInProgress: true })
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSettledRefresh = resolve;
+            settledRefreshStarted();
+          }),
+      );
+    try {
+      const pending = settledRuntime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      await settledReady;
+      settledRuntime.liveThreads.applyRemotePush({
+        kind: 'running-status-changed',
+        threadId: 'dev-1::s-1',
+        running: false,
+      });
+      resolveSettledRefresh({ ...hostQueue('b'), turnInProgress: true });
+      const updated = await pending;
+      expect(updated?.pendingQueue.map((item) => item.clientId)).toEqual(['b']);
+      expect(updated?.turnInProgress).toBe(false);
+      expect(settledRuntime.liveThreads.getSnapshot('dev-1::s-1')?.inTurn).toBe(false);
+    } finally {
+      settledRuntime.dispose();
+    }
+
+    const historyGenRuntime = new BrowserNaraRuntime();
+    let resolveHistoryRead!: (value: unknown) => void;
+    vi.spyOn(historyGenRuntime.controller, 'invoke')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveHistoryRead = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(hostQueue('b', 'a'));
+    try {
+      const pending = historyGenRuntime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      historyGenRuntime.state.threadHistoryGeneration.set('dev-1::s-1', 1);
+      resolveHistoryRead(hostQueue('a', 'b'));
+      const moved = await pending;
+      expect(moved?.pendingQueue.map((item) => item.clientId)).toEqual(['b', 'a']);
+    } finally {
+      historyGenRuntime.dispose();
+    }
+
+    const seqTurnRuntime = new BrowserNaraRuntime();
+    let resolveSeqTurn!: (value: unknown) => void;
+    let seqTurnStarted!: () => void;
+    const seqTurnReady = new Promise<void>((resolve) => {
+      seqTurnStarted = resolve;
+    });
+    vi.spyOn(seqTurnRuntime.controller, 'invoke')
+      .mockResolvedValueOnce({ ...hostQueue('a', 'b'), queueSnapshot: { host: 'h1', sequence: 7 } })
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSeqTurn = resolve;
+            seqTurnStarted();
+          }),
+      );
+    try {
+      const pending = seqTurnRuntime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      await seqTurnReady;
+      seqTurnRuntime.liveThreads.applyInputProjection(
+        'dev-1::s-1',
+        normalizeInputProjection({
+          ...hostQueue('b'),
+          turnInProgress: false,
+          queueSnapshot: { host: 'h1', sequence: 8 },
+        })!,
+      );
+      resolveSeqTurn({
+        ...hostQueue('b'),
+        turnInProgress: true,
+        queueSnapshot: { host: 'h1', sequence: 9 },
+      });
+      const updated = await pending;
+      expect(updated?.turnInProgress).toBe(true);
+    } finally {
+      seqTurnRuntime.dispose();
+    }
+
+    const hostSwitchRuntime = new BrowserNaraRuntime();
+    let resolveOldHost!: (value: unknown) => void;
+    let oldHostStarted!: () => void;
+    const oldHostReady = new Promise<void>((resolve) => {
+      oldHostStarted = resolve;
+    });
+    vi.spyOn(hostSwitchRuntime.controller, 'invoke')
+      .mockResolvedValueOnce({ ...hostQueue('a', 'b'), queueSnapshot: { host: 'h1', sequence: 3 } })
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOldHost = resolve;
+            oldHostStarted();
+          }),
+      );
+    try {
+      const pending = hostSwitchRuntime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      await oldHostReady;
+      hostSwitchRuntime.liveThreads.applyInputProjection(
+        'dev-1::s-1',
+        normalizeInputProjection({
+          ...hostQueue('restarted'),
+          queueSnapshot: { host: 'h2', sequence: 1 },
+        })!,
+      );
+      resolveOldHost({
+        ...hostQueue('old-host'),
+        queueSnapshot: { host: 'h1', sequence: 4 },
+      });
+      const settled = await pending;
+      expect(settled?.pendingQueue.map((item) => item.clientId)).toEqual(['restarted']);
+      expect(hostSwitchRuntime.liveThreads.getSnapshot('dev-1::s-1')?.inputProjection?.queueSnapshot).toEqual({
+        host: 'h2',
+        sequence: 1,
+      });
+    } finally {
+      hostSwitchRuntime.dispose();
+    }
+
+    const msgSettledRuntime = new BrowserNaraRuntime();
+    let resolveMsgSettled!: (value: unknown) => void;
+    let msgSettledStarted!: () => void;
+    const msgSettledReady = new Promise<void>((resolve) => {
+      msgSettledStarted = resolve;
+    });
+    msgSettledRuntime.liveThreads.applyRemotePush({
+      kind: 'running-status-changed',
+      threadId: 'dev-1::s-1',
+      running: true,
+    });
+    vi.spyOn(msgSettledRuntime.controller, 'invoke')
+      .mockResolvedValueOnce({ ...hostQueue('a', 'b'), turnInProgress: true })
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: a is no longer queued'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveMsgSettled = resolve;
+            msgSettledStarted();
+          }),
+      );
+    try {
+      const pending = msgSettledRuntime.moveQueuedInput('dev-1::s-1', 'b', 'a', 'up');
+      await msgSettledReady;
+      msgSettledRuntime.liveThreads.applyMessagesResponse('dev-1::s-1', {
+        messages: [],
+        inTurn: false,
+        pendingInteractions: [],
+      } as never);
+      resolveMsgSettled({ ...hostQueue('b'), turnInProgress: true });
+      const updated = await pending;
+      expect(updated?.pendingQueue.map((item) => item.clientId)).toEqual(['b']);
+      expect(updated?.turnInProgress).toBe(true);
+      expect(msgSettledRuntime.liveThreads.getSnapshot('dev-1::s-1')?.inTurn).toBe(false);
+    } finally {
+      msgSettledRuntime.dispose();
+    }
+  });
+
   it('routes follower tabs through the leader and dispatches the move on the leader', async () => {
     const runtime = new BrowserNaraRuntime();
     const intern = runtime.state as unknown as {
@@ -8178,7 +8831,7 @@ describe('moveQueuedInput', () => {
       const callRpc = vi.spyOn(intern.tabHub, 'callRpc').mockResolvedValue(null);
       await runtime.moveQueuedInput('dev-1::s-1', 'b', 'c', 'down');
       expect(callRpc.mock.calls[0]?.slice(0, 2)).toEqual(['moveQueuedInput', ['dev-1::s-1', 'b', 'c', 'down']]);
-      expect(callRpc.mock.calls[0]?.[2]).toMatchObject({ timeoutMs: 155_000 });
+      expect(callRpc.mock.calls[0]?.[2]).toMatchObject({ timeoutMs: 195_000 });
 
       vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('leader');
       const leaderMove = vi.spyOn(runtime, 'moveQueuedInput').mockResolvedValue(null);

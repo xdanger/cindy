@@ -94,8 +94,11 @@ export interface ThreadComposerDockProps {
   autoContinueWait: ReturnType<typeof useAutoContinueWait>;
   inputErrorText: string;
   onCancelAutoContinue?: () => Promise<void>;
-  onRetryInputError?: (confirmedRecoveryClientId: string | null) => Promise<void>;
-  onClearInputError?: () => Promise<void>;
+  onRetryInputError?: (
+    confirmedRecoveryClientId: string | null,
+    expectedTailRecoveryId?: string,
+  ) => Promise<void>;
+  onClearInputError?: (expectedTailRecoveryId?: string) => Promise<void>;
   sendError: string | null;
   setSendError: Dispatch<SetStateAction<string | null>>;
   taskMoveFence: ReturnType<typeof resolveTaskMoveFence>;
@@ -433,11 +436,24 @@ export function ThreadComposerDock({
                   className="nara-input-icon-btn"
                   title={t('thread.inputRetry')}
                   aria-label={t('thread.inputRetry')}
-                  onClick={() =>
-                    void onRetryInputError(inputProjection.recoveryClientId ?? null).catch((err) =>
-                      setSendError(formatErrorMessage(err)),
-                    )
-                  }
+                  onClick={() => {
+                    const confirmedRecoveryClientId = inputProjection.recoveryClientId ?? null;
+                    const expectedTailRecoveryId = inputProjection.tailRecovery?.id;
+                    void onRetryInputError(confirmedRecoveryClientId, expectedTailRecoveryId).catch(
+                      (err) => {
+                        const code =
+                          err && typeof err === 'object'
+                            ? (err as { code?: unknown }).code
+                            : undefined;
+                        const message = formatErrorMessage(err);
+                        setSendError(
+                          code === 'UNKNOWN_RPC' || /Unknown cross-tab RPC method/i.test(message)
+                            ? t('account.signOutReloadOtherTabs')
+                            : message,
+                        );
+                      },
+                    );
+                  }}
                 >
                   <RotateCcw size={13} />
                 </button>
@@ -448,9 +464,21 @@ export function ThreadComposerDock({
                   className="nara-input-icon-btn"
                   title={t('thread.inputDismiss')}
                   aria-label={t('thread.inputDismiss')}
-                  onClick={() =>
-                    void onClearInputError().catch((err) => setSendError(formatErrorMessage(err)))
-                  }
+                  onClick={() => {
+                    const expectedTailRecoveryId = inputProjection.tailRecovery?.id;
+                    void onClearInputError(expectedTailRecoveryId).catch((err) => {
+                      const code =
+                        err && typeof err === 'object'
+                          ? (err as { code?: unknown }).code
+                          : undefined;
+                      const message = formatErrorMessage(err);
+                      setSendError(
+                        code === 'UNKNOWN_RPC' || /Unknown cross-tab RPC method/i.test(message)
+                          ? t('account.signOutReloadOtherTabs')
+                          : message,
+                      );
+                    });
+                  }}
                 >
                   <X size={13} />
                 </button>

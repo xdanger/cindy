@@ -26,6 +26,7 @@ import {
   type TaskTag,
   type TaskTagRequest,
 } from '@cindy/maker-shared';
+import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import {
   DEFAULT_ORCA_COLLABORATION_SETTINGS,
@@ -100,7 +101,7 @@ import { demoFileText } from './demoFiles';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { DEMO_USAGE_PROVIDERS, createDemoUsageInvoke } from './demoProviderUsage';
 import { buildDemoProviders } from './demoProviders';
-import { applyDemoQueueMove, applyDemoUnsentMutation } from './demoQueue';
+import { applyDemoQueueMove, applyDemoTailRecovery, applyDemoUnsentMutation } from './demoQueue';
 import { buildDemoSchedules } from './demoSchedules';
 import { DAY, HOUR, buildDemoSeed, type DemoScenario, type DemoThreadRecord } from './demoSeed';
 import {
@@ -1430,7 +1431,12 @@ function createDemoController(
         await new Promise((resolve) => setTimeout(resolve, 700));
         const rec = recOf(args[0]);
         if (!rec?.inputProjection) return null;
-        rec.inputProjection = applyDemoQueueMove(rec.inputProjection, String(args[1] ?? ''), Number(args[2] ?? 0));
+        rec.inputProjection = applyDemoQueueMove(
+          rec.inputProjection,
+          String(args[1] ?? ''),
+          Number(args[2] ?? 0),
+          args[3],
+        );
         return rec.inputProjection;
       }
       case 'maker:input:remove': {
@@ -1443,9 +1449,22 @@ function createDemoController(
         }
         return opts?.durableDelivery ? { inputDeliveryCancelled: false } : null;
       }
-      case 'maker:input:resume':
       case 'maker:input:retry-last-error':
-      case 'maker:input:clear-error':
+      case 'maker:input:clear-error': {
+        const expectedTailRecoveryId = readExpectedTailRecoveryId(args[1]);
+        if (expectedTailRecoveryId === null) {
+          throw demoError('expectedTailRecoveryId is invalid', { code: 'INVALID_PARAMS' });
+        }
+        const rec = recOf(args[0]);
+        if (!rec?.inputProjection) return null;
+        rec.inputProjection = applyDemoTailRecovery(
+          rec.inputProjection,
+          channel === 'maker:input:retry-last-error' ? 'retry' : 'clear',
+          expectedTailRecoveryId,
+        );
+        return rec.inputProjection;
+      }
+      case 'maker:input:resume':
       case 'maker:input:cancel-usage-limit-wait':
       case 'maker:input:set-edit-lock':
       case 'sidebar-settings:get-project-icon-image':

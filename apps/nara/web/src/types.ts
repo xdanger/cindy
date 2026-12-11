@@ -1,4 +1,5 @@
 import type { SessionDeleteTarget, TaskTag } from '@cindy/maker-shared';
+import type { AgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
 import type {
   PrCheckDiagnosis,
   ScheduleFailureKind,
@@ -553,6 +554,7 @@ export interface ThreadInputProjection {
   error: string | null;
   errorRetryText: string | null;
   errorPersistId?: string | null;
+  tailRecovery?: AgentInputTailRecovery | null;
   queueSnapshot?: { host: string; sequence: number } | null;
   autoResumeRecovery?: ModelRetryProgress;
   usageLimitWait?: UsageLimitWait;
@@ -565,6 +567,7 @@ export interface ThreadMessagesResponse {
   executorId: string;
   sessionId: string;
   session: Record<string, unknown> | null;
+  sessionKnown?: boolean;
   messages: unknown;
   pendingInteractions: PendingInteractionEntry[];
   /** False when `maker:get-pending-interactions` failed during hydration so callers keep pending rows hidden. */

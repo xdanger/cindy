@@ -485,6 +485,22 @@
   color: #ffffff;
 }
 
+.nara-toast.pending {
+  animation:
+    nara-toast-in 0.16s ease-out,
+    nara-toast-breathe 1.4s ease-in-out 0.16s infinite;
+}
+
+@keyframes nara-toast-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.68;
+  }
+}
+
 .nara-confirm-dialog-footer-wrap {
   flex-wrap: wrap;
 }
@@ -584,8 +600,10 @@
 @media (prefers-reduced-motion: reduce) {
   .nara-ctx-menu,
   .nara-toast,
+  .nara-toast.pending,
   .nara-msg-user-row.is-hash-target,
   .nara-msg-agent.is-hash-target,
+  .nara-msg-automation.is-hash-target,
   .nara-msg-assistant.is-hash-target,
   .nara-tcard-anchor.is-hash-target > .nara-tcard {
     animation: none;
