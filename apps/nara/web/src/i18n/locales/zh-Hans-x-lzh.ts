@@ -590,6 +590,7 @@ const zhHansLzh: MessageCatalog = {
   'modelPicker.permission.fullAccess': '完全访问',
   'modelPicker.quotaLeft': '余 {percent}',
   'modelPicker.unavailableOn': '「{device}」之 {provider} 今不可用。',
+  'modelPicker.windowUnverified': '上下文窗口未验',
 
   // Status Page
   'status.kicker': '机况',

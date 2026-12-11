@@ -2,6 +2,7 @@ import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette
 import {
   answeredAsyncQuestionRequestId,
   classifyAskUserCard,
+  codexImportUserContentForDisplay,
   normalizeAskQuestionResponder,
   normalizeAskQuestions,
   normalizeAskSkippedKeys,
@@ -179,6 +180,20 @@ function flattenUserObject(
     readString(obj.content) ??
     formatJsonOrText(obj);
   return text ? [{ kind: 'user', key, text, ...originField }] : [];
+}
+
+function normalizeUserDisplayContent(
+  clientId: string | undefined,
+  rawContent: unknown,
+  parsed: unknown,
+): unknown {
+  const normalized = codexImportUserContentForDisplay(clientId ?? '', rawContent);
+  if (normalized === rawContent) return parsed;
+  if (typeof rawContent === 'string') {
+    const record = asRecord(normalized);
+    if (record && typeof record.text === 'string') return record.text;
+  }
+  return parseContent(normalized);
 }
 
 function flattenUserMessage(key: string, parsed: unknown, msg: RawMessage): FlatEvent[] {
@@ -516,7 +531,7 @@ function flattenMessageUncached(
 
   switch (role) {
     case 'user':
-      return flattenUserMessage(key, parsed, msg);
+      return flattenUserMessage(key, normalizeUserDisplayContent(msg.clientId, msg.content, parsed), msg);
     case 'thinking':
       return flattenThinkingMessage(key, parsed, msg.clientId);
     case 'tool_use':

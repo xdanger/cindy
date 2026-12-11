@@ -590,6 +590,7 @@ const ja: MessageCatalog = {
   'modelPicker.permission.fullAccess': 'フルアクセス',
   'modelPicker.quotaLeft': '残り {percent}',
   'modelPicker.unavailableOn': '「{device}」の {provider} は現在使えません。',
+  'modelPicker.windowUnverified': 'コンテキストウィンドウ未確認',
 
   // Status Page
   'status.kicker': 'ステータス',

@@ -590,6 +590,7 @@ const ptPT: MessageCatalog = {
   'modelPicker.permission.fullAccess': 'Acesso total',
   'modelPicker.quotaLeft': '{percent} restantes',
   'modelPicker.unavailableOn': '{provider} em «{device}» não está disponível de momento.',
+  'modelPicker.windowUnverified': 'Janela de contexto por verificar',
 
   // Status Page
   'status.kicker': 'Estado',

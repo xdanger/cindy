@@ -590,6 +590,7 @@ const de: MessageCatalog = {
   'modelPicker.permission.fullAccess': 'Vollzugriff',
   'modelPicker.quotaLeft': '{percent} übrig',
   'modelPicker.unavailableOn': '{provider} auf „{device}“ ist gerade nicht verfügbar.',
+  'modelPicker.windowUnverified': 'Kontextfenster unbestätigt',
 
   // Status Page
   'status.kicker': 'Status',

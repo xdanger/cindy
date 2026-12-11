@@ -1,5 +1,6 @@
 import { isAntigravityEngine, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
-import type { UnifiedModelEntry } from '@cindy/model-providers';
+import type { ProviderView, UnifiedModelEntry } from '@cindy/model-providers';
+import { orderEffortsForDisplay } from '@cindy/model-providers/effort-resolution';
 import {
   getHarnessLabel,
   inferModelIconKind,
@@ -68,9 +69,20 @@ export function resolveDefaultEffort(
   return preferredEffort && efforts.includes(preferredEffort) ? preferredEffort : (efforts[0] ?? '');
 }
 
+function isPiContextWindowUnverified(
+  agent: BuiltinAgentKind,
+  cap: NonNullable<UnifiedModelEntry['capabilities'][BuiltinAgentKind]>,
+  providerSource: ProviderView['source'] | undefined,
+): boolean {
+  if (agent !== 'pi' || providerSource !== 'user' || cap.contextWindowVerified) return false;
+  const limit = cap.contextWindowOverride;
+  return !(typeof limit === 'number' && Number.isFinite(limit) && limit > 0);
+}
+
 export function buildBuiltinHarnesses(
   entry: UnifiedModelEntry,
   agentFastModeCaps?: RunnerMetaResponse['agentFastModeCaps'],
+  providerSource?: ProviderView['source'],
 ): PickerHarnessOption[] {
   const harnesses: PickerHarnessOption[] = [];
   for (const agent of entry.candidates) {
@@ -78,10 +90,11 @@ export function buildBuiltinHarnesses(
     if (!cap) continue;
     const explicitCap = agentFastModeCaps?.[agent];
     const fastCapable = typeof explicitCap === 'boolean' ? explicitCap : true;
-    const efforts = [...cap.efforts];
-    const defaultEffort = resolveDefaultEffort(cap.defaultEffort, efforts);
+    const efforts = [...orderEffortsForDisplay(cap.efforts)];
+    const defaultEffort = resolveDefaultEffort(cap.defaultEffort, cap.efforts);
     const supportsFastMode = Boolean(cap.supportsFastMode && fastCapable);
     const supportsUltrafastMode = Boolean(supportsFastMode && cap.supportsUltrafastMode === true);
+    const contextWindowUnverified = isPiContextWindowUnverified(agent, cap, providerSource);
     harnesses.push({
       id: agent,
       label: getHarnessLabel(agent),
@@ -90,6 +103,7 @@ export function buildBuiltinHarnesses(
       defaultEffort,
       supportsFastMode,
       supportsUltrafastMode,
+      ...(contextWindowUnverified ? { contextWindowUnverified: true as const } : {}),
     });
   }
   return harnesses;
@@ -99,13 +113,13 @@ export function buildPluginHarness(
   engine: NaraPluginEngine,
   model: NaraPluginEngineModel,
 ): PickerHarnessOption {
-  const efforts = [...model.efforts];
+  const efforts = [...orderEffortsForDisplay(model.efforts)];
   return {
     id: 'acp',
     label: pluginEngineHarnessName(engine),
     wireModelId: model.id,
     efforts,
-    defaultEffort: resolveDefaultEffort(model.defaultEffort, efforts),
+    defaultEffort: resolveDefaultEffort(model.defaultEffort, model.efforts),
     supportsFastMode: false,
     supportsUltrafastMode: false,
   };

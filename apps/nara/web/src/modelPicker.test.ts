@@ -15,6 +15,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ANTIGRAVITY_MARK_DATA_URL, GOOGLE_GEMINI_MARK_DATA_URL } from '@cindy/maker-shared/branding';
+import type { UnifiedModelEntry } from '@cindy/model-providers';
+import { buildBuiltinHarnesses, buildPluginHarness } from './modelPicker/items';
+import { parseCapabilityModels } from './net/deviceConfig/parsers';
 import {
   buildModelPickerCatalog,
   filterCatalogForThread,
@@ -2066,5 +2069,239 @@ describe('one entry per subscription login', () => {
     expect(askOf({ agentDeviceId: null, providerId: 'anthropic' })).toEqual({
       providerName: 'Claude',
     });
+  });
+});
+
+describe('effort display ordering', () => {
+  it('preserves runner effort order through parseCapabilityModels so fallback defaultEffort stays unchanged when displayed in order', () => {
+    const availableModels = parseCapabilityModels([
+      { id: 'm-known', label: 'Known', efforts: ['ultra', 'max', 'minimal', 'xhigh'], defaultEffort: 'max' },
+      { id: 'm-fallback', label: 'Fallback', efforts: ['high', 'low'], defaultEffort: null },
+      { id: 'm-custom', label: 'Custom', efforts: ['high', 'adaptive', 'low'], defaultEffort: null },
+    ]);
+    expect(availableModels?.[1]?.efforts).toEqual(['high', 'low']);
+    expect(availableModels?.[1]?.defaultEffort).toBeNull();
+
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        providers: [],
+        favorites: [],
+        pluginEngines: [],
+        agentCapabilities: { codex: { availableModels } },
+      }),
+    );
+    const known = catalog.otherItems.find((item) => item.modelId === 'm-known')!;
+    const fallback = catalog.otherItems.find((item) => item.modelId === 'm-fallback')!;
+    const custom = catalog.otherItems.find((item) => item.modelId === 'm-custom')!;
+    expect(known.harnesses[0]?.efforts).toEqual(['minimal', 'xhigh', 'max', 'ultra']);
+    expect(known.defaultEffort).toBe('max');
+    expect(fallback.harnesses[0]?.efforts).toEqual(['low', 'high']);
+    expect(fallback.defaultEffort).toBe('high');
+    expect(selectionForItem(fallback).effort).toBe('high');
+    expect(custom.harnesses[0]?.efforts).toEqual(['high', 'adaptive', 'low']);
+    expect(custom.defaultEffort).toBe('high');
+  });
+
+  it('orders builtin and plugin harness efforts for display while preserving original fallback defaultEffort', () => {
+    const entry = {
+      providerId: 'relay',
+      modelId: 'sub2api-model',
+      displayName: 'Sub2API Model',
+      candidates: ['codex', 'pi'],
+      recommended: 'codex',
+      capabilities: {
+        codex: {
+          agent: 'codex',
+          wireModelId: 'sub2api-model',
+          protocolMode: 'matching',
+          nativeApi: null,
+          outboundApi: null,
+          efforts: ['max', 'low', 'high'],
+          defaultEffort: null,
+          defaultEffortSource: 'none',
+          supportsFastMode: false,
+          supportsUltrafastMode: false,
+          contextWindow: 200_000,
+          contextWindowVerified: true,
+        },
+        pi: {
+          agent: 'pi',
+          wireModelId: 'sub2api-model',
+          protocolMode: 'matching',
+          nativeApi: null,
+          outboundApi: null,
+          efforts: ['high', 'adaptive', 'low'],
+          defaultEffort: null,
+          defaultEffortSource: 'none',
+          supportsFastMode: false,
+          supportsUltrafastMode: false,
+          contextWindow: 200_000,
+          contextWindowVerified: true,
+        },
+      },
+    } as unknown as UnifiedModelEntry;
+    const builtin = buildBuiltinHarnesses(entry);
+    expect(builtin[0]?.efforts).toEqual(['low', 'high', 'max']);
+    expect(builtin[0]?.defaultEffort).toBe('max');
+    expect(builtin[1]?.efforts).toEqual(['high', 'adaptive', 'low']);
+    expect(builtin[1]?.defaultEffort).toBe('high');
+
+    const engine = {
+      key: 'demo:main',
+      providerId: 'acp-plugin:demo:main',
+      name: 'Demo',
+      availability: { state: 'available' as const },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: 'ask',
+    };
+    const orderedPlugin = buildPluginHarness(engine, {
+      id: 'p1',
+      displayName: 'P1',
+      efforts: ['xhigh', 'low', 'medium'],
+    });
+    expect(orderedPlugin.efforts).toEqual(['low', 'medium', 'xhigh']);
+    expect(orderedPlugin.defaultEffort).toBe('xhigh');
+    expect(
+      buildPluginHarness(engine, {
+        id: 'p2',
+        displayName: 'P2',
+        efforts: ['high', 'adaptive', 'low'],
+      }).efforts,
+    ).toEqual(['high', 'adaptive', 'low']);
+  });
+});
+
+describe('user-sourced Pi context window verification flag', () => {
+  const makePiProvider = (overrides: Record<string, unknown> = {}) => ({
+    id: 'custom-pi',
+    name: 'Custom Relay',
+    source: 'user',
+    connected: true,
+    agents: ['codex', 'pi'],
+    routing: { codex: {}, pi: {} },
+    models: {
+      codex: [{ id: 'shared-model', name: 'Shared Model', efforts: [], contextWindow: 500_000 }],
+      pi: [
+        { id: 'shared-model', name: 'Shared Model', efforts: [], contextWindow: 500_000 },
+        {
+          id: 'verified-model',
+          name: 'Verified Model',
+          efforts: [],
+          contextWindow: 500_000,
+          contextWindowVerified: true,
+        },
+        {
+          id: 'override-model',
+          name: 'Override Model',
+          efforts: [],
+          contextWindow: 500_000,
+          contextWindowOverride: 256_000,
+        },
+      ],
+    },
+    ...overrides,
+  });
+
+  it('flags only unverified user Pi harnesses lacking a positive finite override across local, favorite, and remote items', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'studio',
+        providers: [
+          makePiProvider(),
+          makePiProvider({ id: 'builtin-pi', name: 'Built-in', source: 'builtin' }),
+        ],
+        favorites: [
+          { uid: 'fav-pi', providerId: 'custom-pi', modelId: 'shared-model', agent: 'pi' },
+          { uid: 'fav-builtin', providerId: 'builtin-pi', modelId: 'shared-model', agent: 'pi' },
+        ],
+        pluginEngines: [],
+        remoteCatalogs: [
+          {
+            deviceId: 'macbook',
+            deviceName: 'MacBook',
+            providers: [makePiProvider({ remoteInvocationEnabled: true })],
+            pluginEngines: [],
+          },
+        ],
+      }),
+    );
+    const harnessOf = (itemId: string, harnessId: 'codex' | 'pi') =>
+      catalog.allItems.find((item) => item.id === itemId)?.harnesses.find((h) => h.id === harnessId);
+
+    expect(harnessOf('model:custom-pi:shared-model', 'pi')?.contextWindowUnverified).toBe(true);
+    expect(harnessOf('model:custom-pi:shared-model', 'codex')?.contextWindowUnverified).toBeUndefined();
+    expect(harnessOf('model:custom-pi:verified-model', 'pi')?.contextWindowUnverified).toBeUndefined();
+    expect(harnessOf('model:custom-pi:override-model', 'pi')?.contextWindowUnverified).toBeUndefined();
+    expect(harnessOf('model:builtin-pi:shared-model', 'pi')?.contextWindowUnverified).toBeUndefined();
+    expect(harnessOf('remote:macbook:custom-pi:shared-model', 'pi')?.contextWindowUnverified).toBe(true);
+
+    const userFav = catalog.primaryItems.find((item) => item.favoriteUid === 'fav-pi');
+    const builtinFav = catalog.primaryItems.find((item) => item.favoriteUid === 'fav-builtin');
+    expect(userFav?.harnesses.find((h) => h.id === 'pi')?.contextWindowUnverified).toBe(true);
+    expect(builtinFav?.harnesses.find((h) => h.id === 'pi')?.contextWindowUnverified).toBeUndefined();
+  });
+
+  it('omits unverified warning for synthetic standby share catalogs while keeping it on direct user shares', () => {
+    const catalog = buildModelPickerCatalog(
+      makeBaseMeta({
+        deviceId: 'studio',
+        providers: [],
+        favorites: [],
+        pluginEngines: [],
+        remoteCatalogs: [
+          {
+            deviceId: 'share:standby-1',
+            deviceName: 'Cindy',
+            isShare: true,
+            providers: [
+              {
+                id: 'shared-pi',
+                name: 'Shared Pi',
+                source: 'user',
+                auth: { method: 'none' },
+                routing: {},
+                connected: true,
+                remoteInvocationEnabled: true,
+                agents: ['pi'],
+                models: {
+                  pi: [{ id: 'standby-model', name: 'Standby Model', efforts: [], contextWindow: 500_000 }],
+                },
+              },
+            ],
+            pluginEngines: [],
+          },
+          {
+            deviceId: 'share:direct-1',
+            deviceName: 'Studio',
+            isShare: true,
+            providers: [
+              {
+                id: 'direct-pi',
+                name: 'Direct Pi',
+                source: 'user',
+                auth: { method: 'apiKey' },
+                routing: { pi: {} },
+                connected: true,
+                remoteInvocationEnabled: true,
+                agents: ['pi'],
+                models: {
+                  pi: [{ id: 'direct-model', name: 'Direct Model', efforts: [], contextWindow: 500_000 }],
+                },
+              },
+            ],
+            pluginEngines: [],
+          },
+        ],
+      }),
+    );
+    const standbyHarness = catalog.allItems
+      .find((item) => item.id === 'remote:share:standby-1:shared-pi:standby-model')
+      ?.harnesses.find((h) => h.id === 'pi');
+    const directHarness = catalog.allItems
+      .find((item) => item.id === 'remote:share:direct-1:direct-pi:direct-model')
+      ?.harnesses.find((h) => h.id === 'pi');
+    expect(standbyHarness?.contextWindowUnverified).toBeUndefined();
+    expect(directHarness?.contextWindowUnverified).toBe(true);
   });
 });

@@ -521,6 +521,7 @@ export const en = {
   'modelPicker.permission.fullAccess': 'Full access',
   'modelPicker.quotaLeft': '{percent} left',
   'modelPicker.unavailableOn': '{provider} on “{device}” isn’t available right now.',
+  'modelPicker.windowUnverified': 'Context window unverified',
 
   // Status Page
   'status.kicker': 'Status',

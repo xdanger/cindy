@@ -590,6 +590,7 @@ const ptBR: MessageCatalog = {
   'modelPicker.permission.fullAccess': 'Acesso total',
   'modelPicker.quotaLeft': '{percent} restantes',
   'modelPicker.unavailableOn': '{provider} em “{device}” não está disponível agora.',
+  'modelPicker.windowUnverified': 'Janela de contexto não verificada',
 
   // Status Page
   'status.kicker': 'Status',

@@ -1,4 +1,5 @@
-import type { UnifiedModelEntry } from '@cindy/model-providers';
+import type { ProviderView, UnifiedModelEntry } from '@cindy/model-providers';
+import { orderEffortsForDisplay } from '@cindy/model-providers/effort-resolution';
 import {
   getHarnessLabel,
   inferModelIconKind,
@@ -32,10 +33,11 @@ function makeDefaultBuiltinOtherItem(opts: {
   id: string;
   entry: UnifiedModelEntry;
   providerName: string;
+  providerSource?: ProviderView['source'];
   agentFastModeCaps: RunnerMetaResponse['agentFastModeCaps'];
   remoteDevice?: { deviceId: string; deviceName: string };
 }): ModelPickerItem | null {
-  const harnesses = buildBuiltinHarnesses(opts.entry, opts.agentFastModeCaps);
+  const harnesses = buildBuiltinHarnesses(opts.entry, opts.agentFastModeCaps, opts.providerSource);
   if (harnesses.length === 0) return null;
   const defaultHarness = harnesses.some((h) => h.id === opts.entry.recommended)
     ? opts.entry.recommended
@@ -116,6 +118,7 @@ function collectOtherModelItems(opts: {
       id: `model:${entry.providerId}:${entry.modelId}`,
       entry,
       providerName: opts.local.providerNameById.get(entry.providerId) ?? entry.providerId,
+      providerSource: opts.local.providerSourceById.get(entry.providerId),
       agentFastModeCaps: opts.agentFastModeCaps,
     });
     if (item) otherItems.push(item);
@@ -138,6 +141,7 @@ function collectOtherModelItems(opts: {
         id: `remote:${remote.deviceId}:${entry.providerId}:${entry.modelId}`,
         entry,
         providerName: remote.providerNameById.get(entry.providerId) ?? entry.providerId,
+        providerSource: remote.providerSourceById.get(entry.providerId),
         agentFastModeCaps: undefined,
         remoteDevice: { deviceId: remote.deviceId, deviceName: remote.deviceName },
       });
@@ -177,11 +181,12 @@ function buildCapabilityFallbackItems(
     for (const m of snap.availableModels) {
       const supportsFastMode = Boolean(m.supportsFastMode && fastCapable);
       const supportsUltrafastMode = Boolean(supportsFastMode && m.supportsUltrafastMode === true);
+      const efforts = [...orderEffortsForDisplay(m.efforts)];
       const harnessOption: PickerHarnessOption = {
         id: agent,
         label: getHarnessLabel(agent),
         wireModelId: m.id,
-        efforts: [...m.efforts],
+        efforts,
         defaultEffort: resolveDefaultEffort(m.defaultEffort, m.efforts),
         supportsFastMode,
         supportsUltrafastMode,

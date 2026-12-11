@@ -590,6 +590,7 @@ const ko: MessageCatalog = {
   'modelPicker.permission.fullAccess': '전체 접근',
   'modelPicker.quotaLeft': '{percent} 남음',
   'modelPicker.unavailableOn': '“{device}”의 {provider}을(를) 지금 사용할 수 없습니다.',
+  'modelPicker.windowUnverified': '컨텍스트 창 미확인',
 
   // Status Page
   'status.kicker': '상태',
