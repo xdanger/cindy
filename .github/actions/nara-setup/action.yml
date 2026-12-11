@@ -6,6 +6,10 @@ inputs:
     description: Install and cache the Wrangler version pinned in apps/nara/package.json
     required: false
     default: 'false'
+  save-pnpm-store:
+    description: Prune and save the Nara pnpm store on primary cache miss
+    required: false
+    default: 'true'
   save-verified-lockfile:
     description: Save pnpm lockfile-verified.jsonl on cache miss (enable only on trusted nara push runs)
     required: false
@@ -50,16 +54,17 @@ runs:
     - name: Install Nara workspace dependencies
       shell: bash
       env:
+        SAVE_PNPM_STORE: ${{ inputs.save-pnpm-store }}
         STORE_CACHE_HIT: ${{ steps.pnpm-store.outputs.cache-hit }}
         STORE_CACHE_MATCHED_KEY: ${{ steps.pnpm-store.outputs.cache-matched-key }}
       run: |
         pnpm install --filter @cindy/nara... --frozen-lockfile --ignore-scripts
-        if [ "$STORE_CACHE_HIT" != "true" ] && [ -n "$STORE_CACHE_MATCHED_KEY" ]; then
+        if [ "$SAVE_PNPM_STORE" = "true" ] && [ "$STORE_CACHE_HIT" != "true" ] && [ -n "$STORE_CACHE_MATCHED_KEY" ]; then
           pnpm store prune
         fi
 
     - name: Save Nara pnpm store
-      if: steps.pnpm-store.outputs.cache-hit != 'true'
+      if: inputs.save-pnpm-store == 'true' && steps.pnpm-store.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/pnpm-store
