@@ -297,3 +297,141 @@ export function emitToKeyedListeners<T>(
     }
   }
 }
+
+export function mergeDeferredAttachments<T>(
+  baselineKeys: ReadonlySet<string>,
+  currentStored: readonly T[],
+  incomingLocal: readonly T[],
+  getKey: (item: T) => string,
+): T[] {
+  const storedKeys = new Set(currentStored.map(getKey));
+  const keptLocal = incomingLocal.filter((item) => {
+    const itemKey = getKey(item);
+    return !baselineKeys.has(itemKey) || storedKeys.has(itemKey);
+  });
+  const keptKeys = new Set(keptLocal.map(getKey));
+  const remoteUnseen = currentStored.filter((item) => {
+    const itemKey = getKey(item);
+    return !baselineKeys.has(itemKey) && !keptKeys.has(itemKey);
+  });
+  return [...remoteUnseen, ...keptLocal];
+}
+
+export interface ImeDraftHold<TPayload> {
+  staged: TPayload | null;
+  hasDeferredRemote: boolean;
+  flushed: boolean;
+  authoritativeText: string | undefined;
+  baselineAttachmentKeys: Set<string> | undefined;
+}
+
+export interface DrainedImeDraft<TPayload> {
+  payload: TPayload;
+  hasDeferredRemote: boolean;
+}
+
+export class ImeDraftHoldMap<TPayload> {
+  private readonly entries = new Map<string, ImeDraftHold<TPayload>>();
+
+  isHeld(key: string): boolean {
+    return this.entries.has(key);
+  }
+
+  hasDeferredRemote(key: string): boolean {
+    return this.entries.get(key)?.hasDeferredRemote === true;
+  }
+
+  mergeLocalAttachments<T>(
+    key: string,
+    currentStored: readonly T[],
+    incomingLocal: readonly T[],
+    getKey: (item: T) => string,
+  ): T[] {
+    const existing = this.entries.get(key);
+    if (!existing?.baselineAttachmentKeys) return [...incomingLocal];
+    const merged = mergeDeferredAttachments(
+      existing.baselineAttachmentKeys,
+      currentStored,
+      incomingLocal,
+      getKey,
+    );
+    existing.baselineAttachmentKeys = new Set(incomingLocal.map(getKey));
+    return merged;
+  }
+
+  begin(key: string): void {
+    if (!this.entries.has(key)) {
+      this.entries.set(key, {
+        staged: null,
+        hasDeferredRemote: false,
+        flushed: false,
+        authoritativeText: undefined,
+        baselineAttachmentKeys: undefined,
+      });
+    }
+  }
+
+  stage(key: string, payload: TPayload): boolean {
+    const existing = this.entries.get(key);
+    if (!existing) return false;
+    existing.staged = payload;
+    return true;
+  }
+
+  clearStaged(key: string): boolean {
+    const existing = this.entries.get(key);
+    if (!existing) return false;
+    existing.staged = null;
+    return true;
+  }
+
+  deferRemoteIfHeld(
+    key: string,
+    remoteText: string,
+    previousAttachmentKeys?: readonly string[],
+  ): boolean {
+    const existing = this.entries.get(key);
+    if (!existing) return false;
+    if (!existing.hasDeferredRemote && previousAttachmentKeys) {
+      existing.baselineAttachmentKeys = new Set(previousAttachmentKeys);
+    }
+    existing.hasDeferredRemote = true;
+    existing.authoritativeText = remoteText;
+    return true;
+  }
+
+  release(key: string): ImeDraftHold<TPayload> | null {
+    const existing = this.entries.get(key) ?? null;
+    this.entries.delete(key);
+    return existing;
+  }
+
+  drainStaged(
+    readAuthoritativeText: (key: string) => string,
+  ): Array<[string, DrainedImeDraft<TPayload>]> {
+    const out: Array<[string, DrainedImeDraft<TPayload>]> = [];
+    for (const [key, entry] of this.entries.entries()) {
+      if (entry.staged !== null) {
+        if (!entry.flushed) {
+          entry.authoritativeText = readAuthoritativeText(key);
+          entry.flushed = true;
+        }
+        out.push([key, { payload: entry.staged, hasDeferredRemote: entry.hasDeferredRemote }]);
+        entry.staged = null;
+      }
+    }
+    return out;
+  }
+
+  deleteMatching(predicate: (key: string) => boolean): void {
+    for (const key of [...this.entries.keys()]) {
+      if (predicate(key)) {
+        this.entries.delete(key);
+      }
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+}

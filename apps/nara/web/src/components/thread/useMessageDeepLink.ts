@@ -212,9 +212,17 @@ export function useMessageDeepLink({
           }, 1800);
           hashHighlightTimerRef.current = { timer, node };
         };
+        const revealToggle = node.matches('[data-message-origin="scheduler"]')
+          ? node.querySelector<HTMLButtonElement>('.nara-msg-automation-toggle[aria-expanded="false"]')
+          : null;
+        if (revealToggle) {
+          revealToggle.click();
+        }
         if (hashOpenedFoldRef.current === anchorKey) {
           hashOpenedFoldRef.current = null;
           window.setTimeout(reveal, 340);
+        } else if (revealToggle) {
+          window.requestAnimationFrame(reveal);
         } else {
           reveal();
         }
