@@ -62,6 +62,7 @@ export interface UsePluginResultCardParams {
   visible: boolean;
   locale?: string;
   includeSpawnCards?: boolean;
+  followMailReplacement?: boolean;
   store?: GhostCardStore;
 }
 
@@ -224,6 +225,7 @@ export function usePluginResultCard(params: UsePluginResultCardParams) {
     visible,
     locale,
     includeSpawnCards = false,
+    followMailReplacement = false,
     store = ghostCardStore,
   } = params;
   const docVisible = useDocumentVisible();
@@ -238,6 +240,7 @@ export function usePluginResultCard(params: UsePluginResultCardParams) {
         resourceId: callId,
         collectionId: 'plugin-results',
         kind: 'card',
+        ...(followMailReplacement ? { followMailReplacement: true } : {}),
       }
     : null;
   const cacheKey = keyParts ? buildGhostResourceCacheKey(keyParts) : null;
@@ -289,6 +292,7 @@ export function usePluginResultCard(params: UsePluginResultCardParams) {
       effectiveVisible,
       keyParts?.accountScope,
       keyParts?.deviceId,
+      keyParts?.followMailReplacement,
       keyParts?.sessionId,
       keyParts?.resourceId,
       locale,
@@ -341,6 +345,7 @@ export function usePluginResultCard(params: UsePluginResultCardParams) {
     effectiveVisible,
     keyParts?.accountScope,
     keyParts?.deviceId,
+    keyParts?.followMailReplacement,
     keyParts?.sessionId,
     keyParts?.resourceId,
     livePr,
@@ -367,6 +372,7 @@ export function usePluginResultCard(params: UsePluginResultCardParams) {
     effectiveVisible,
     keyParts?.accountScope,
     keyParts?.deviceId,
+    keyParts?.followMailReplacement,
     keyParts?.sessionId,
     keyParts?.resourceId,
     online,
@@ -501,7 +507,11 @@ export function usePluginResultCard(params: UsePluginResultCardParams) {
     accountScope,
     online,
     visible: effectiveVisible,
-    enabled: includeSpawnCards && Boolean(snapshot.blocks?.length) && !snapshot.hidden,
+    enabled:
+      includeSpawnCards &&
+      !followMailReplacement &&
+      Boolean(snapshot.blocks?.length) &&
+      !snapshot.hidden,
     store,
   });
 
@@ -510,11 +520,14 @@ export function usePluginResultCard(params: UsePluginResultCardParams) {
     blocks: snapshot.blocks,
     title: snapshot.title,
     revision: snapshot.revision,
+    updatedAt: snapshot.updatedAt,
+    resolvedCallId: snapshot.resolvedCallId ?? callId,
     loading:
       snapshot.status === 'loading' ||
       (snapshot.status === 'idle' && active && online && effectiveVisible),
     error: snapshot.status === 'error',
     unavailable: snapshot.unavailable,
+    replacementPending: Boolean(snapshot.replacementPending),
     superseded: snapshot.superseded,
     hidden: snapshot.hidden,
     stale: snapshot.stale,

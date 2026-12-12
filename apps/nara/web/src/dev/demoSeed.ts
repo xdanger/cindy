@@ -1410,6 +1410,7 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
           '- 握手校验脚本：[verify-handshake.ts](scripts/verify-handshake.ts)',
           '- 延迟采样：[latency.csv](data/latency.csv)',
           '- 可交互演示：[handshake.html](diagrams/handshake.html)',
+          '- 多文件站点预览：[site/index.html](site/index.html)',
           '- 发布说明草稿：[release-notes.txt](notes/release-notes.txt)',
           '- 打包产物：[architecture.zip](dist/architecture.zip)',
           '- 中转日志：[relay.log](logs/relay.log)',

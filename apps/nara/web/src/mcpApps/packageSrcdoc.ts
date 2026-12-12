@@ -452,15 +452,15 @@ function tokenizeJs(source: string): JsToken[] {
 
 export function rewriteEsModuleSpecifiers(
   source: string,
-  resolve: (specifier: string) => string | null,
+  resolve: (specifier: string, kind: 'static' | 'dynamic') => string | null,
 ): string {
   const tokens = tokenizeJs(source);
   const edits: Array<{ start: number; end: number; replacement: string }> = [];
 
-  const maybeEditString = (token: JsToken | undefined) => {
+  const maybeEditString = (token: JsToken | undefined, kind: 'static' | 'dynamic') => {
     if (!token || token.kind !== 'string') return;
     const decoded = decodeJsStringLiteral(token.value);
-    const rewritten = resolve(decoded);
+    const rewritten = resolve(decoded, kind);
     if (rewritten !== null && rewritten !== decoded) {
       edits.push({ start: token.start, end: token.end, replacement: JSON.stringify(rewritten) });
     }
@@ -477,7 +477,7 @@ export function rewriteEsModuleSpecifiers(
       if (!next) continue;
 
       if (next.kind === 'string') {
-        maybeEditString(next);
+        maybeEditString(next, 'static');
         i += 1;
         continue;
       }
@@ -492,7 +492,7 @@ export function rewriteEsModuleSpecifiers(
           afterArg.kind === 'punct' &&
           (afterArg.value === ')' || afterArg.value === ',')
         ) {
-          maybeEditString(arg);
+          maybeEditString(arg, 'dynamic');
           i += 2;
         }
         continue;
@@ -515,7 +515,7 @@ export function rewriteEsModuleSpecifiers(
         }
         if (depth === 0 && cur.kind === 'punct' && cur.value === ';') break;
         if (depth === 0 && cur.kind === 'ident' && cur.value === 'from') {
-          maybeEditString(tokens[j + 1]);
+          maybeEditString(tokens[j + 1], 'static');
           i = j + 1;
           break;
         }
@@ -542,7 +542,7 @@ export function rewriteEsModuleSpecifiers(
         }
         if (depth === 0 && cur.kind === 'punct' && cur.value === ';') break;
         if (depth === 0 && cur.kind === 'ident' && cur.value === 'from') {
-          maybeEditString(tokens[j + 1]);
+          maybeEditString(tokens[j + 1], 'static');
           i = j + 1;
           break;
         }

@@ -856,8 +856,9 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
     case 'system_card':
       if (ev.isUserTurnBoundary) {
         flushPendingToolResults(state);
-        state.turnIndex += 1;
         flushGroup(state, { settle: true });
+        flushPendingTurnEndCards(state);
+        state.turnIndex += 1;
         state.lastToolStep = null;
       } else {
         closeGroupAtEvent(state, ev);

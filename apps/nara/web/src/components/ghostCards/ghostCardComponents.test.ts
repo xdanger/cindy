@@ -210,7 +210,7 @@ describe('ghostCardLease', () => {
         (req) => req.actionId === 'close' && (req.input as { pageId?: string }).pageId === 'page-9',
       ),
     ).toBe(true);
-    expect(calls[1]?.client?.primitives).not.toContain('plugin-card-forms');
+    expect(calls[1]?.client?.primitives).toContain('plugin-card-forms');
   });
 
   it('closes idle leases after 30s even while empty polls continue succeeding', async () => {

@@ -13,11 +13,15 @@ export function uploadAttachment(
   runtime: BrowserRuntimeContext,
   deviceId: string,
   file: File,
-  opts?: { signal?: AbortSignal; onProgress?: (loadedBytes: number, totalBytes: number) => void },
+  opts?: {
+    signal?: AbortSignal;
+    onProgress?: (loadedBytes: number, totalBytes: number) => void;
+    preserveOriginal?: boolean;
+  },
 ): Promise<NaraSerializedAttachment> {
   return runtime.runOrProxy(
     'uploadAttachment',
-    [deviceId, file],
+    opts?.preserveOriginal ? [deviceId, file, { preserveOriginal: true }] : [deviceId, file],
     () => runtime.controller.uploadAttachment(deviceId, file, opts),
     { timeoutMs: 120_000, signal: opts?.signal, onProgress: opts?.onProgress },
   );

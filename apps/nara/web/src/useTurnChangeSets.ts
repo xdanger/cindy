@@ -109,10 +109,12 @@ export function useTurnChangeSets({
   scopeRef.current = scopeKey;
   const inFlightDetailRef = useRef(new Map<string, Promise<TurnChangeSetDetail | null>>());
   const detailGenRef = useRef(new Map<string, number>());
+  const effectTokenRef = useRef(0);
   const recoverListRef = useRef<(() => void) | null>(null);
   const prevRunningRef = useRef(running);
 
   useEffect(() => {
+    effectTokenRef.current += 1;
     inFlightDetailRef.current.clear();
     detailGenRef.current.clear();
     recoverListRef.current = null;
@@ -367,6 +369,7 @@ export function useTurnChangeSets({
     });
 
     return () => {
+      effectTokenRef.current += 1;
       cancelled = true;
       clearRetryTimer();
       recoverListRef.current = null;
@@ -394,8 +397,10 @@ export function useTurnChangeSets({
       const existingPromise = inFlightDetailRef.current.get(inFlightKey);
       if (existingPromise) return existingPromise;
 
+      const expectedEffectToken = effectTokenRef.current;
       const expectedGen = detailGenRef.current.get(inFlightKey) ?? 0;
       const isCurrent = () =>
+        effectTokenRef.current === expectedEffectToken &&
         scopeRef.current === scopeKey &&
         (detailGenRef.current.get(inFlightKey) ?? 0) === expectedGen;
 

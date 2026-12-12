@@ -54,8 +54,11 @@ function makeSummary(id: string, completedAt: number) {
   };
 }
 
-function Harness({ running = false }: { running?: boolean } = {}) {
-  const ctrl = useTurnChangeSets({ deviceId: 'dev-1', sessionId: 'sess-1', enabled: true, running });
+function Harness({
+  running = false,
+  enabled = true,
+}: { running?: boolean; enabled?: boolean } = {}) {
+  const ctrl = useTurnChangeSets({ deviceId: 'dev-1', sessionId: 'sess-1', enabled, running });
   latestController = ctrl;
   return <div data-testid="ids">{ctrl.summaries.map((s) => s.id).join(',')}</div>;
 }
@@ -356,6 +359,57 @@ describe('useTurnChangeSets', () => {
     expect(latestController!.loadingDetailById['cs-1']).toBeUndefined();
     expect(latestController!.detailsById['cs-1']?.id).toBe('cs-1');
     expect(latestController!.detailsById['cs-2']?.id).toBe('cs-2');
+  });
+
+  it('ignores an older turn-get detail response after enabled toggles off and back on', async () => {
+    let resolveStaleDetail!: (value: unknown) => void;
+    mocks.gitReviewRemoteOp
+      .mockResolvedValueOnce({ ok: true, result: [makeSummary('cs-1', 100)] })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStaleDetail = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ ok: true, result: [makeSummary('cs-1', 200)] })
+      .mockResolvedValueOnce({
+        ok: true,
+        result: [{ ...makeSummary('cs-1', 200), additions: 42, diffs: [] }],
+      });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeContainer = container;
+    activeRoot = createRoot(container);
+    act(() => activeRoot!.render(<Harness enabled={true} />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const stalePromise = latestController!.loadDetail('cs-1');
+
+    act(() => activeRoot!.render(<Harness enabled={false} />));
+    act(() => activeRoot!.render(<Harness enabled={true} />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const freshDetail = await act(async () => latestController!.loadDetail('cs-1'));
+    expect(freshDetail?.additions).toBe(42);
+    expect(latestController!.detailsById['cs-1']?.additions).toBe(42);
+
+    await act(async () => {
+      resolveStaleDetail({
+        ok: true,
+        result: [{ ...makeSummary('cs-1', 100), additions: 1, diffs: [] }],
+      });
+      await stalePromise;
+      await Promise.resolve();
+    });
+
+    expect(latestController!.detailsById['cs-1']?.additions).toBe(42);
   });
 
   it('invalidates in-flight detail requests when session history is cleared', async () => {

@@ -95,7 +95,11 @@ export async function uploadControllerAttachment(
   ctx: ControllerContext,
   deviceId: string,
   file: File,
-  opts?: { signal?: AbortSignal; onProgress?: (loadedBytes: number, totalBytes: number) => void },
+  opts?: {
+    signal?: AbortSignal;
+    onProgress?: (loadedBytes: number, totalBytes: number) => void;
+    preserveOriginal?: boolean;
+  },
 ): Promise<NaraSerializedAttachment> {
   const targetId = deviceId.trim();
   if (!targetId) throw new Error('Target device is required');
@@ -133,9 +137,11 @@ export async function uploadControllerAttachment(
     }
     assertCurrent();
     const inferredMime = resolveUploadMimeType(file.name, file.type || undefined);
-    const compressed = await compressBrowserImageForUpload(file, inferredMime, {
-      signal: opts?.signal,
-    });
+    const compressed = opts?.preserveOriginal
+      ? null
+      : await compressBrowserImageForUpload(file, inferredMime, {
+          signal: opts?.signal,
+        });
     assertCurrent();
     const uploadBlob: Blob = compressed?.blob ?? file;
     const contentType = compressed?.mimeType ?? inferredMime;

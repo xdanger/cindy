@@ -21,12 +21,42 @@ import type { NaraRuntimeEvent } from '../net/runtimeContract';
 
 export const PLUGIN_RESULT_CARD_PRIMITIVES = [
   'plugin-card-actions',
+  'plugin-card-forms',
   'plugin-card-rich',
   'plugin-card-session-links',
   PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE,
   'plugin-card-structured',
   PLUGIN_CARD_PENDING_PRIMITIVE,
 ] as const;
+
+export const MAX_MAIL_REPLACEMENT_HOPS = 32;
+
+const storeResetListeners = new Set<() => void>();
+const cardUnavailableListeners = new Set<
+  (deviceId: string, sessionId: string, callId: string) => void
+>();
+
+export function registerGhostCardStoreResetListener(listener: () => void): () => void {
+  storeResetListeners.add(listener);
+  return () => {
+    storeResetListeners.delete(listener);
+  };
+}
+
+export function registerGhostCardUnavailableListener(
+  listener: (deviceId: string, sessionId: string, callId: string) => void,
+): () => void {
+  cardUnavailableListeners.add(listener);
+  return () => {
+    cardUnavailableListeners.delete(listener);
+  };
+}
+
+function notifyCardUnavailable(deviceId: string, sessionId: string, callId: string): void {
+  for (const listener of [...cardUnavailableListeners]) {
+    listener(deviceId, sessionId, callId);
+  }
+}
 
 export const PLUGIN_RESOURCE_PR_REFRESH_MS = 60_000;
 export const PLUGIN_PENDING_RECONCILE_MS = 15_000;
@@ -52,6 +82,7 @@ export interface GhostResourceKeyParts {
   resourceId: string;
   collectionId: GhostResourceCollection;
   kind: GhostResourceKind;
+  followMailReplacement?: boolean;
 }
 
 export interface GhostResourceSnapshot {
@@ -60,6 +91,7 @@ export interface GhostResourceSnapshot {
   blocks?: readonly RemoteResourceBlock[];
   title?: string;
   revision?: string;
+  resolvedCallId?: string;
   updatedAt: number;
   stale: boolean;
   invalidationEpoch: number;
@@ -67,6 +99,7 @@ export interface GhostResourceSnapshot {
   hidden: boolean;
   superseded: boolean;
   unavailable: boolean;
+  replacementPending?: boolean;
   nextRetryAt: number | null;
 }
 
@@ -98,6 +131,10 @@ interface InternalResourceEntry {
   collectionId: GhostResourceCollection;
   sessionId: string;
   resourceId: string;
+  resolvedResourceId?: string;
+  resolvedMailIdentity?: { pluginId: string; accountId: string; draftId: string };
+  pendingResolvedResourceId?: string;
+  followMailReplacement: boolean;
   snapshot: GhostResourceSnapshot;
   invalidationVersion: number;
   readSeq: number;
@@ -151,14 +188,25 @@ function readRemoteText(value: RemoteText | undefined): string | undefined {
 }
 
 export function buildGhostResourceCacheKey(parts: GhostResourceKeyParts): string {
-  return JSON.stringify([
+  const tuple = [
     parts.accountScope,
     parts.deviceId,
     parts.collectionId,
     parts.kind,
     parts.sessionId,
     parts.resourceId,
-  ]);
+  ];
+  if (parts.followMailReplacement) tuple.push('follow-mail');
+  return JSON.stringify(tuple);
+}
+
+function extractMailReplacementIdentity(blocks: readonly RemoteResourceBlock[] | undefined) {
+  const block = blocks?.find((entry) => entry.primitive === 'plugin-card-actions');
+  if (!block || !block.data || typeof block.data !== 'object') return undefined;
+  const data = block.data as { pluginId?: unknown; mail?: unknown };
+  const mail = parseMailCard(data.mail);
+  if (!mail || typeof data.pluginId !== 'string' || !data.pluginId) return undefined;
+  return { pluginId: data.pluginId, mail };
 }
 
 export function buildGhostSpawnCacheKey(parts: {
@@ -170,7 +218,28 @@ export function buildGhostSpawnCacheKey(parts: {
   return JSON.stringify([parts.accountScope, parts.deviceId, parts.sessionId, parts.rootCallId]);
 }
 
+interface GhostResourceReadErrorMeta {
+  unavailableCallId?: string;
+  supersededCallIds?: string[];
+  retiredResolvedId?: string;
+  clearCachedResolved?: boolean;
+}
+
+class GhostResourceReadError extends Error {
+  readonly causeError: unknown;
+  readonly meta: GhostResourceReadErrorMeta;
+
+  constructor(causeError: unknown, meta: GhostResourceReadErrorMeta) {
+    super(causeError instanceof Error ? causeError.message : String(causeError));
+    this.causeError = causeError;
+    this.meta = meta;
+  }
+}
+
 export function isGhostResourceUnavailableError(error: unknown): boolean {
+  if (error instanceof GhostResourceReadError) {
+    return isGhostResourceUnavailableError(error.causeError);
+  }
   if (!error) return false;
   if (typeof error === 'object') {
     const code = (error as { code?: unknown }).code;
@@ -197,6 +266,15 @@ export function isSupersededCardBlocks(blocks: readonly RemoteResourceBlock[] | 
       (typeof data?.supersededBy === 'string' && data.supersededBy.length > 0) ||
       Boolean(parseMailCard(data?.mail)?.supersededBy)
     );
+  });
+}
+
+function isSupersededMailCardBlocks(blocks: readonly RemoteResourceBlock[] | undefined): boolean {
+  if (!blocks || blocks.length === 0) return false;
+  return blocks.some((block) => {
+    if (block.primitive !== 'plugin-card-actions') return false;
+    const data = block.data as { mail?: unknown } | undefined;
+    return Boolean(parseMailCard(data?.mail)?.supersededBy);
   });
 }
 
@@ -578,6 +656,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     for (const [key, entry] of resources) {
       if (entry.deviceId !== deviceId) continue;
       entry.inflight = undefined;
+      entry.pendingResolvedResourceId = undefined;
       entry.dirtyWhileInflight = false;
       entry.consecutiveErrors = 0;
       entry.invalidationVersion += 1;
@@ -638,12 +717,29 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     const effectiveRefs = collectionId === 'plugins' ? undefined : resourceRefs;
     for (const [key, entry] of resources) {
       if (entry.deviceId !== deviceId || entry.collectionId !== targetCollection) continue;
-      const matches = matchesResourceChangedRefs(
-        effectiveRefs,
-        entry.sessionId,
-        entry.resourceId,
-        false,
-      );
+      const matches =
+        matchesResourceChangedRefs(effectiveRefs, entry.sessionId, entry.resourceId, false) ||
+        Boolean(
+          entry.resolvedResourceId &&
+            entry.resolvedResourceId !== entry.resourceId &&
+            matchesResourceChangedRefs(
+              effectiveRefs,
+              entry.sessionId,
+              entry.resolvedResourceId,
+              false,
+            ),
+        ) ||
+        Boolean(
+          entry.pendingResolvedResourceId &&
+            entry.pendingResolvedResourceId !== entry.resourceId &&
+            entry.pendingResolvedResourceId !== entry.resolvedResourceId &&
+            matchesResourceChangedRefs(
+              effectiveRefs,
+              entry.sessionId,
+              entry.pendingResolvedResourceId,
+              false,
+            ),
+        );
       if (!matches) continue;
       entry.invalidationVersion += 1;
       entry.consecutiveErrors = 0;
@@ -698,6 +794,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
     spawns.clear();
     for (const key of new Set(resKeys)) notifyResource(key);
     for (const key of new Set(spawnKeys)) notifySpawn(key);
+    for (const listener of [...storeResetListeners]) listener();
   };
 
   const ensureEventSubscription = (): void => {
@@ -883,6 +980,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
         collectionId: parts.collectionId,
         sessionId: parts.sessionId,
         resourceId: parts.resourceId,
+        followMailReplacement: parts.followMailReplacement === true,
         snapshot: IDLE_RESOURCE_SNAPSHOT,
         invalidationVersion: 0,
         readSeq: 0,
@@ -955,11 +1053,11 @@ export function createGhostCardStore(transport: GhostCardTransport) {
       notifyResource(key);
     }
 
-    const request: RemoteResourceGetRequest = {
+    const buildResourceRequest = (resourceId: string): RemoteResourceGetRequest => ({
       ref: {
         collectionId: parts.collectionId,
         kind: parts.kind,
-        id: JSON.stringify([parts.sessionId, parts.resourceId]),
+        id: JSON.stringify([parts.sessionId, resourceId]),
       },
       client: {
         protocolVersion: 1,
@@ -969,7 +1067,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             : ['image'],
         ...(opts?.locale ? { locale: opts.locale } : {}),
       },
-    };
+    });
 
     const trackConsumer = (resourceListeners.get(key)?.size ?? 0) > 0;
     const isConsumerActive = () =>
@@ -983,10 +1081,260 @@ export function createGhostCardStore(transport: GhostCardTransport) {
       expectedClearEpoch,
       expectedDeviceEpoch,
       isConsumerActive,
-      () => transport.remoteResourceGet(parts.deviceId, request),
+      async (): Promise<{
+        resource: RemoteResource | null;
+        resolvedCallId: string;
+        resolvedMailIdentity?: { pluginId: string; accountId: string; draftId: string };
+        supersededCallIds: string[];
+        unavailableCallId?: string;
+        chainAborted: boolean;
+      }> => {
+        const startFromResolved = Boolean(
+          parts.followMailReplacement &&
+            parts.collectionId === 'plugin-results' &&
+            parts.kind === 'card' &&
+            entry.resolvedResourceId &&
+            entry.resolvedResourceId !== parts.resourceId &&
+            entry.resolvedMailIdentity,
+        );
+        const initialId = startFromResolved ? entry.resolvedResourceId! : parts.resourceId;
+        const initialIdentity =
+          parts.followMailReplacement &&
+          parts.collectionId === 'plugin-results' &&
+          parts.kind === 'card'
+            ? (entry.resolvedMailIdentity ?? null)
+            : null;
+        let currentId = initialId;
+        let resource: RemoteResource | null = null;
+        let retiredResolvedId: string | undefined;
+        let resolvedMismatch = false;
+        let initialUnavailableError: unknown = null;
+        try {
+          resource = await transport.remoteResourceGet(
+            parts.deviceId,
+            buildResourceRequest(currentId),
+          );
+        } catch (err) {
+          if (startFromResolved && isGhostResourceUnavailableError(err)) {
+            retiredResolvedId = currentId;
+            initialUnavailableError = err;
+            resource = null;
+          } else if (startFromResolved) {
+            throw new GhostResourceReadError(err, { unavailableCallId: currentId });
+          } else {
+            throw err;
+          }
+        }
+        if (startFromResolved && !resource && !retiredResolvedId) {
+          retiredResolvedId = currentId;
+        }
+        if (startFromResolved && resource && initialIdentity) {
+          const check = extractMailReplacementIdentity(resource.blocks);
+          if (
+            !check ||
+            check.pluginId !== initialIdentity.pluginId ||
+            check.mail.accountId !== initialIdentity.accountId ||
+            check.mail.draftId !== initialIdentity.draftId
+          ) {
+            resolvedMismatch = true;
+            resource = null;
+          }
+        }
+        const supersededCallIds: string[] = [];
+        if (startFromResolved && !resource) {
+          if (
+            clearEpoch !== expectedClearEpoch ||
+            getDeviceEpoch(parts.deviceId) !== expectedDeviceEpoch ||
+            !isConsumerActive()
+          ) {
+            return {
+              resource: null,
+              resolvedCallId: currentId,
+              resolvedMailIdentity: initialIdentity ? { ...initialIdentity } : undefined,
+              supersededCallIds,
+              chainAborted: true,
+            };
+          }
+          if (retiredResolvedId) {
+            supersededCallIds.push(retiredResolvedId);
+          }
+          currentId = parts.resourceId;
+          const activeEntry = resources.get(key);
+          if (activeEntry && activeEntry.readSeq === readSeq) {
+            activeEntry.pendingResolvedResourceId = undefined;
+          }
+          try {
+            resource = await transport.remoteResourceGet(
+              parts.deviceId,
+              buildResourceRequest(currentId),
+            );
+          } catch (err) {
+            if (isGhostResourceUnavailableError(err)) {
+              throw new GhostResourceReadError(err, {
+                unavailableCallId: retiredResolvedId ?? currentId,
+                supersededCallIds: [...supersededCallIds],
+              });
+            }
+            if (retiredResolvedId || resolvedMismatch) {
+              throw new GhostResourceReadError(err, {
+                retiredResolvedId,
+                clearCachedResolved: true,
+              });
+            }
+            throw err;
+          }
+          if (!resource) {
+            if (initialUnavailableError) {
+              throw new GhostResourceReadError(initialUnavailableError, {
+                unavailableCallId: retiredResolvedId ?? initialId,
+                supersededCallIds: [...supersededCallIds],
+              });
+            }
+            if (resolvedMismatch) {
+              throw new GhostResourceReadError(
+                Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
+                  code: 'NOT_FOUND',
+                }),
+                { supersededCallIds: [...supersededCallIds] },
+              );
+            }
+          }
+        }
+        let resolvedMailIdentity: { pluginId: string; accountId: string; draftId: string } | undefined =
+          initialIdentity ? { ...initialIdentity } : undefined;
+        if (
+          resource &&
+          parts.followMailReplacement &&
+          parts.collectionId === 'plugin-results' &&
+          parts.kind === 'card'
+        ) {
+          const first = extractMailReplacementIdentity(resource.blocks);
+          if (initialIdentity) {
+            if (
+              !first ||
+              first.pluginId !== initialIdentity.pluginId ||
+              first.mail.accountId !== initialIdentity.accountId ||
+              first.mail.draftId !== initialIdentity.draftId
+            ) {
+              throw new GhostResourceReadError(
+                Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
+                  code: 'NOT_FOUND',
+                }),
+                {
+                  unavailableCallId: retiredResolvedId,
+                  supersededCallIds: [...supersededCallIds],
+                },
+              );
+            }
+          } else if (first) {
+            resolvedMailIdentity = {
+              pluginId: first.pluginId,
+              accountId: first.mail.accountId,
+              draftId: first.mail.draftId,
+            };
+          }
+          const expectedIdentity = initialIdentity ?? resolvedMailIdentity ?? null;
+          const visited = new Set<string>([currentId]);
+          let card = first;
+          while (card?.mail.supersededBy) {
+            if (
+              clearEpoch !== expectedClearEpoch ||
+              getDeviceEpoch(parts.deviceId) !== expectedDeviceEpoch ||
+              !isConsumerActive()
+            ) {
+              return {
+                resource: null,
+                resolvedCallId: currentId,
+                resolvedMailIdentity,
+                supersededCallIds,
+                chainAborted: true,
+              };
+            }
+            const nextId = card.mail.supersededBy;
+            if (nextId === retiredResolvedId) {
+              supersededCallIds.push(currentId);
+              throw new GhostResourceReadError(
+                Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
+                  code: 'NOT_FOUND',
+                }),
+                {
+                  unavailableCallId: nextId,
+                  supersededCallIds: [...supersededCallIds],
+                },
+              );
+            }
+            if (visited.has(nextId) || visited.size >= MAX_MAIL_REPLACEMENT_HOPS) {
+              throw new GhostResourceReadError(
+                Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
+                  code: 'NOT_FOUND',
+                }),
+                { supersededCallIds: [...supersededCallIds] },
+              );
+            }
+            supersededCallIds.push(currentId);
+            visited.add(nextId);
+            const activeEntry = resources.get(key);
+            if (activeEntry && activeEntry.readSeq === readSeq) {
+              activeEntry.pendingResolvedResourceId = nextId;
+            }
+            let nextResource: RemoteResource | null;
+            try {
+              nextResource = await transport.remoteResourceGet(
+                parts.deviceId,
+                buildResourceRequest(nextId),
+              );
+            } catch (err) {
+              throw new GhostResourceReadError(err, {
+                unavailableCallId: nextId,
+                supersededCallIds: [...supersededCallIds],
+                ...(retiredResolvedId ? { retiredResolvedId } : {}),
+                ...(retiredResolvedId || resolvedMismatch ? { clearCachedResolved: true } : {}),
+              });
+            }
+            if (!nextResource) {
+              throw new GhostResourceReadError(
+                Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
+                  code: 'NOT_FOUND',
+                }),
+                {
+                  unavailableCallId: nextId,
+                  supersededCallIds: [...supersededCallIds],
+                },
+              );
+            }
+            const nextCard = extractMailReplacementIdentity(nextResource.blocks);
+            if (
+              !nextCard ||
+              !expectedIdentity ||
+              nextCard.pluginId !== expectedIdentity.pluginId ||
+              nextCard.mail.accountId !== expectedIdentity.accountId ||
+              nextCard.mail.draftId !== expectedIdentity.draftId
+            ) {
+              throw new GhostResourceReadError(
+                Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
+                  code: 'NOT_FOUND',
+                }),
+                { supersededCallIds: [...supersededCallIds] },
+              );
+            }
+            currentId = nextId;
+            resource = nextResource;
+            card = nextCard;
+          }
+        }
+        return {
+          resource,
+          resolvedCallId: currentId,
+          resolvedMailIdentity:
+            currentId !== parts.resourceId ? resolvedMailIdentity : undefined,
+          supersededCallIds,
+          unavailableCallId: !resource ? (retiredResolvedId ?? initialId) : undefined,
+          chainAborted: false,
+        };
+      },
     )
       .then((outcome) => {
-        if (outcome.aborted) {
+        if (outcome.aborted || outcome.value.chainAborted) {
           aborted = true;
           const current = resources.get(key);
           if (current && current.readSeq === readSeq) {
@@ -1018,7 +1366,13 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           }
           return;
         }
-        const resource = outcome.value;
+        const {
+          resource,
+          resolvedCallId,
+          resolvedMailIdentity,
+          supersededCallIds,
+          unavailableCallId,
+        } = outcome.value;
         if (
           clearEpoch !== expectedClearEpoch ||
           getDeviceEpoch(parts.deviceId) !== expectedDeviceEpoch
@@ -1031,6 +1385,8 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           current.invalidationVersion !== expectedInvalidationVersion || current.dirtyWhileInflight;
         current.consecutiveErrors = 0;
         if (!resource) {
+          current.resolvedResourceId = undefined;
+          current.resolvedMailIdentity = undefined;
           current.snapshot = {
             status: 'unavailable',
             updatedAt: Date.now(),
@@ -1040,26 +1396,57 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             hidden: true,
             superseded: false,
             unavailable: true,
+            replacementPending: false,
             nextRetryAt: null,
           };
+          if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+            const retiredIds = new Set<string>([parts.resourceId]);
+            if (unavailableCallId) retiredIds.add(unavailableCallId);
+            for (const supersededId of supersededCallIds) {
+              retiredIds.add(supersededId);
+            }
+            for (const id of retiredIds) {
+              notifyCardUnavailable(parts.deviceId, parts.sessionId, id);
+            }
+          }
           notifyResource(key);
           return;
         }
         const superseded =
           parts.collectionId === 'plugin-results' && isSupersededCardBlocks(resource.blocks);
+        const hidden =
+          superseded &&
+          !(parts.collectionId === 'plugin-results' && isSupersededMailCardBlocks(resource.blocks));
+        current.resolvedResourceId = resolvedCallId;
+        current.resolvedMailIdentity = resolvedMailIdentity;
+        if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+          if (superseded) {
+            notifyCardUnavailable(parts.deviceId, parts.sessionId, parts.resourceId);
+            if (resolvedCallId && resolvedCallId !== parts.resourceId) {
+              notifyCardUnavailable(parts.deviceId, parts.sessionId, resolvedCallId);
+            }
+          }
+          for (const supersededId of supersededCallIds) {
+            if (supersededId !== resolvedCallId || superseded) {
+              notifyCardUnavailable(parts.deviceId, parts.sessionId, supersededId);
+            }
+          }
+        }
         current.snapshot = {
           status: 'ready',
           resource,
           blocks: resource.blocks,
           title: readRemoteText(resource.display?.title),
           revision: resource.revision,
+          resolvedCallId,
           updatedAt: Date.now(),
           stale: invalidatedDuringFlight,
           invalidationEpoch: current.invalidationVersion,
           refreshFailed: false,
-          hidden: superseded,
+          hidden,
           superseded,
           unavailable: false,
+          replacementPending: false,
           nextRetryAt: null,
         };
         notifyResource(key);
@@ -1075,8 +1462,11 @@ export function createGhostCardStore(transport: GhostCardTransport) {
         if (!current || current.readSeq !== readSeq) return;
         const invalidatedDuringFlight =
           current.invalidationVersion !== expectedInvalidationVersion || current.dirtyWhileInflight;
+        const readMeta = error instanceof GhostResourceReadError ? error.meta : null;
         if (isGhostResourceUnavailableError(error)) {
           current.consecutiveErrors = 0;
+          current.resolvedResourceId = undefined;
+          current.resolvedMailIdentity = undefined;
           current.snapshot = {
             status: 'unavailable',
             updatedAt: Date.now(),
@@ -1086,29 +1476,66 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             hidden: true,
             superseded: false,
             unavailable: true,
+            replacementPending: false,
             nextRetryAt: null,
           };
+          if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+            const retiredIds = new Set<string>([parts.resourceId]);
+            if (readMeta?.unavailableCallId) {
+              retiredIds.add(readMeta.unavailableCallId);
+            }
+            if (readMeta?.supersededCallIds) {
+              for (const id of readMeta.supersededCallIds) {
+                if (id) retiredIds.add(id);
+              }
+            }
+            for (const id of retiredIds) {
+              notifyCardUnavailable(parts.deviceId, parts.sessionId, id);
+            }
+          }
           notifyResource(key);
           return;
+        }
+        const retiredId = readMeta?.retiredResolvedId;
+        const clearCachedResolved = Boolean(retiredId || readMeta?.clearCachedResolved);
+        if (clearCachedResolved) {
+          current.resolvedResourceId = undefined;
+          if (retiredId && parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+            notifyCardUnavailable(parts.deviceId, parts.sessionId, retiredId);
+          }
         }
         const delay = GHOST_RESOURCE_RETRY_DELAYS_MS[current.consecutiveErrors];
         current.consecutiveErrors += 1;
         const nextRetryAt =
           !invalidatedDuringFlight && delay !== undefined ? Date.now() + delay : null;
-        current.snapshot = {
-          ...current.snapshot,
-          status: current.snapshot.blocks?.length ? 'ready' : 'error',
-          stale: invalidatedDuringFlight,
-          invalidationEpoch: current.invalidationVersion,
-          refreshFailed: true,
-          nextRetryAt,
-        };
+        current.snapshot = clearCachedResolved
+          ? {
+              status: 'error',
+              updatedAt: Date.now(),
+              stale: invalidatedDuringFlight,
+              invalidationEpoch: current.invalidationVersion,
+              refreshFailed: true,
+              hidden: false,
+              superseded: false,
+              unavailable: false,
+              replacementPending: true,
+              nextRetryAt,
+            }
+          : {
+              ...current.snapshot,
+              status: current.snapshot.blocks?.length ? 'ready' : 'error',
+              stale: invalidatedDuringFlight,
+              invalidationEpoch: current.invalidationVersion,
+              refreshFailed: true,
+              nextRetryAt,
+            };
         notifyResource(key);
       })
       .finally(() => {
         const current = resources.get(key);
         if (!current || current.inflight !== run) return;
         current.inflight = undefined;
+        current.pendingResolvedResourceId = undefined;
         const invalidated =
           current.dirtyWhileInflight || current.invalidationVersion !== expectedInvalidationVersion;
         const canFollowUp =

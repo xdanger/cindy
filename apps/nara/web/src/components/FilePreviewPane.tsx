@@ -47,6 +47,11 @@ import {
   type FilePreviewTarget,
 } from '../filePreview';
 import { parseDelimitedText } from '../fileTable';
+import {
+  bundleHtmlSiteForPreview,
+  hasHtmlLocalAssetRefs,
+  type HtmlSiteBundleResult,
+} from '../htmlSitePreview';
 import { useI18n } from '../i18n';
 import { lazyView } from '../lazyView';
 import type { ThreadFeatureTab } from '../threadTabs';
@@ -713,6 +718,7 @@ export function FilePreviewPane({
   const staleRef = useRef(false);
   /** Goes up when the files may have changed, so pictures in the document are fetched afresh. */
   const [mediaRevision, setMediaRevision] = useState(0);
+  const hasHtmlSiteBundleRef = useRef(false);
 
   /**
    * Reads the file. A quiet read replaces what is shown only when the file changed, and a quiet
@@ -799,7 +805,7 @@ export function FilePreviewPane({
               ? prev
               : { phase: 'text', text: content.text, bytes: content.bytes, mimeType: content.mimeType },
           );
-          if (forChange) setMediaRevision((revision) => revision + 1);
+          if (forChange || hasHtmlSiteBundleRef.current) setMediaRevision((revision) => revision + 1);
           landed(true);
           if (unchanged) settleLineRequest();
         },
@@ -967,7 +973,6 @@ export function FilePreviewPane({
   const rendered = !sourceOutOfReach && canRender && (!showSource || !canShowSource) ? rendering : null;
   const showingGltfSource = isGltf && showSource && gltfSourceText !== null;
   const showingSource = (text !== null && rendered === null && !sourceOutOfReach) || showingGltfSource;
-  const shown: LoadState = sourceOutOfReach ? { phase: 'unavailable', reason: 'oversize' } : load;
   const language = useMemo(
     () =>
       showingGltfSource
@@ -980,13 +985,128 @@ export function FilePreviewPane({
   // Prose wraps and code scrolls sideways unless the reader says otherwise.
   const wrap = wrapChoice ?? (language === null || language === 'markdown' || language === 'log');
   const lineCount = useMemo(() => (text === null ? 0 : splitSourceLines(text).length), [text]);
-  const htmlSrcDoc = useMemo(
-    () => (rendered === 'html' && text !== null ? prepareHtmlPreviewSrcDoc(text, previewBridgeToken) : ''),
-    [rendered, text, previewBridgeToken],
+  const hasHtmlSiteAssets = useMemo(
+    () => Boolean(rendered === 'html' && text !== null && target.absDir && hasHtmlLocalAssetRefs(text, target.absDir)),
+    [rendered, text, target.absDir],
   );
-  // A page is kept while its tab is in the background, as a browser keeps one: coming back finds
-  // it where it was left, not started over. Closing the tab ends it.
-  const runPage = rendered === 'html';
+  const [siteBundle, setSiteBundle] = useState<{
+    key: string;
+    fetchUrl: string;
+    executorId: string;
+    absDir: string;
+    htmlSource: string;
+    result: HtmlSiteBundleResult;
+  } | null>(null);
+  const siteBundleRef = useRef(siteBundle);
+  siteBundleRef.current = siteBundle;
+  const siteBundleKey = hasHtmlSiteAssets
+    ? `${executorId}\0${target.absDir}\0${mediaRevision}\0${text}`
+    : '';
+  const activeSiteBundle =
+    hasHtmlSiteAssets && siteBundle?.key === siteBundleKey ? siteBundle.result : null;
+  hasHtmlSiteBundleRef.current = hasHtmlSiteAssets;
+  const reusableSiteBundle =
+    activeSiteBundle ??
+    (hasHtmlSiteAssets &&
+    siteBundle?.fetchUrl === target.fetchUrl &&
+    siteBundle.executorId === executorId
+      ? siteBundle.result
+      : null);
+  const siteBundleOversize = Boolean(rendered === 'html' && reusableSiteBundle?.oversize);
+  const shown: LoadState =
+    sourceOutOfReach || siteBundleOversize ? { phase: 'unavailable', reason: 'oversize' } : load;
+
+  useEffect(() => {
+    if (!hasHtmlSiteAssets || text === null || !visible || !executorOnline) {
+      return;
+    }
+    if (siteBundle?.key === siteBundleKey) {
+      return;
+    }
+    const controller = new AbortController();
+    const canPreserveWorkingBundle = () => {
+      const prev = siteBundleRef.current;
+      return Boolean(
+        prev &&
+          prev.fetchUrl === target.fetchUrl &&
+          prev.executorId === executorId &&
+          prev.absDir === target.absDir &&
+          prev.htmlSource === text &&
+          prev.result.transientFailedCount === 0 &&
+          prev.result.bundledCount > 0,
+      );
+    };
+    void bundleHtmlSiteForPreview({
+      html: text,
+      baseDir: target.absDir,
+      executorId,
+      signal: controller.signal,
+    })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (result.transientFailedCount > 0 && canPreserveWorkingBundle()) {
+          staleRef.current = true;
+          return;
+        }
+        setSiteBundle({
+          key: siteBundleKey,
+          fetchUrl: target.fetchUrl,
+          executorId,
+          absDir: target.absDir,
+          htmlSource: text,
+          result,
+        });
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        if (canPreserveWorkingBundle()) {
+          staleRef.current = true;
+          return;
+        }
+        setSiteBundle({
+          key: siteBundleKey,
+          fetchUrl: target.fetchUrl,
+          executorId,
+          absDir: target.absDir,
+          htmlSource: text,
+          result: {
+            html: text,
+            bundledCount: 0,
+            failedCount: 1,
+            transientFailedCount: 1,
+            skippedCount: 0,
+          },
+        });
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [
+    executorId,
+    executorOnline,
+    hasHtmlSiteAssets,
+    siteBundle?.key,
+    siteBundleKey,
+    target.absDir,
+    target.fetchUrl,
+    text,
+    visible,
+  ]);
+
+  const waitingForInitialSiteBundle =
+    hasHtmlSiteAssets && !reusableSiteBundle && executorOnline && visible;
+  const htmlDocumentText = reusableSiteBundle?.html ?? text;
+  const htmlSrcDoc = useMemo(
+    () =>
+      rendered === 'html' &&
+      !siteBundleOversize &&
+      htmlDocumentText !== null &&
+      !waitingForInitialSiteBundle
+        ? prepareHtmlPreviewSrcDoc(htmlDocumentText, previewBridgeToken)
+        : '',
+    [htmlDocumentText, previewBridgeToken, rendered, siteBundleOversize, waitingForInitialSiteBundle],
+  );
+  const runPage = rendered === 'html' && htmlSrcDoc.length > 0;
 
   const handleIframeBoundaryTab = useCallback((shiftKey: boolean, frameEl: HTMLIFrameElement | null) => {
     const root = rootRef.current;
@@ -1071,6 +1191,23 @@ export function FilePreviewPane({
           ? `${target.fileName} — ${t('composer.attachOffline')}`
           : t('composer.attachDownload', { name: target.fileName });
   const fullPath = target.dir ? `${target.dir}/${target.fileName}` : target.fileName;
+  const siteAssetMeta =
+    rendered === 'html' && reusableSiteBundle && !reusableSiteBundle.oversize
+      ? reusableSiteBundle.failedCount > 0 || reusableSiteBundle.skippedCount > 0
+        ? t('filePreview.siteAssetsPartial', {
+            loaded: String(reusableSiteBundle.bundledCount),
+            total: String(
+              reusableSiteBundle.bundledCount +
+                reusableSiteBundle.failedCount +
+                reusableSiteBundle.skippedCount,
+            ),
+          })
+        : reusableSiteBundle.bundledCount > 0
+          ? tp(reusableSiteBundle.bundledCount, 'filePreview.siteAssetsOne', 'filePreview.siteAssets', {
+              count: new Intl.NumberFormat(locale).format(reusableSiteBundle.bundledCount),
+            })
+          : null
+      : null;
   const meta =
     load.phase === 'text'
       ? [
@@ -1078,6 +1215,7 @@ export function FilePreviewPane({
           tp(lineCount, 'filePreview.lineCountOne', 'filePreview.lineCount', {
             count: new Intl.NumberFormat(locale).format(lineCount),
           }),
+          ...(siteAssetMeta ? [siteAssetMeta] : []),
         ]
       : load.phase === 'bytes'
         ? [formatAttachmentBytes(load.bytes.length, locale)]
@@ -1335,8 +1473,7 @@ export function FilePreviewPane({
         </div>
       ) : rendered === 'html' ? (
         <div className="nara-file-preview-body is-html">
-          {/* Strictly omit allow-same-origin, allow-forms, and allow-popups; CSP blocks external egress. */}
-          {runPage && (
+          {runPage ? (
             <iframe
               ref={iframeRef}
               className="nara-file-preview-html"
@@ -1345,6 +1482,8 @@ export function FilePreviewPane({
               referrerPolicy="no-referrer"
               srcDoc={htmlSrcDoc}
             />
+          ) : (
+            <FilePreviewSkeleton />
           )}
         </div>
       ) : (

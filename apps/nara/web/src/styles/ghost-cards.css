@@ -1318,7 +1318,7 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 6px 14px 4px;
+  padding: 6px 14px 8px;
 }
 
 .nara-gcard-mail-countdown-track {
@@ -1336,8 +1336,716 @@
   background: var(--nara-blue);
 }
 
+.nara-gcard-send-now-btn {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.nara-gcard-send-now-btn > .nara-gcard-btn-label {
+  position: relative;
+}
+
+.nara-gcard-send-now-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--nara-blue) 16%, transparent);
+  pointer-events: none;
+}
+
+.nara-gcard-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--nara-border);
+  min-width: 0;
+}
+
+.nara-gcard-mail > .nara-gcard-form {
+  padding-top: 8px;
+}
+
+.nara-gcard-form-full,
+.nara-gcard-form-field.is-full,
+.nara-gcard-form-details,
+.nara-gcard-rcpt-root {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.nara-gcard-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nara-gcard-form-field.is-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.nara-gcard-form-field.is-row-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.nara-gcard-form-label {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--nara-fg-muted);
+  flex-shrink: 0;
+  min-width: 44px;
+  white-space: nowrap;
+}
+
+.nara-gcard-form-field.is-row-item > .nara-gcard-form-label {
+  min-width: 0;
+}
+
+.nara-gcard-form-control {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.nara-gcard-form-body-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 4px;
+}
+
+.nara-gcard-form-input,
+.nara-gcard-form-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--nara-border);
+  border-radius: 8px;
+  background: var(--nara-input-bg);
+  color: var(--nara-fg);
+  font-family: inherit;
+  font-size: 0.81rem;
+  line-height: 1.45;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.nara-gcard-form-input {
+  min-height: 31px;
+  padding: 5px 9px;
+}
+
+.nara-gcard-form-textarea {
+  min-height: 76px;
+  padding: 7px 9px;
+  resize: vertical;
+  overflow-y: auto;
+}
+
+.nara-gcard-form-input:hover:not(:disabled),
+.nara-gcard-form-textarea:hover:not(:disabled) {
+  border-color: var(--nara-border-strong);
+}
+
+.nara-gcard-form-input:focus-visible,
+.nara-gcard-form-textarea:focus-visible {
+  outline: none;
+  border-color: var(--nara-blue);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nara-blue) 22%, transparent);
+}
+
+.nara-gcard-form-input:disabled,
+.nara-gcard-form-textarea:disabled {
+  opacity: 0.64;
+  cursor: not-allowed;
+}
+
+.nara-gcard-form-static {
+  padding: 5px 2px;
+  font-size: 0.81rem;
+  line-height: 1.45;
+  color: var(--nara-fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nara-gcard-form-details {
+  border: 1px solid var(--nara-border);
+  border-radius: 9px;
+  overflow: hidden;
+}
+
+.nara-gcard-form-details-summary {
+  padding: 6px 10px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--nara-fg-secondary);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.nara-gcard-form-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.nara-gcard-form-details-summary::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--nara-fg-muted);
+  transition: transform 140ms ease;
+}
+
+.nara-gcard-form-details[open] > .nara-gcard-form-details-summary::before {
+  transform: rotate(90deg);
+}
+
+.nara-gcard-form-details-body {
+  padding: 0 10px 10px;
+}
+
+.nara-gcard-rcpt-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nara-gcard-rcpt-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nara-gcard-rcpt-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.nara-gcard-rcpt-group > .nara-gcard-form-label {
+  min-width: 0;
+}
+
+.nara-gcard-rcpt-expanded {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nara-gcard-rcpt-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nara-gcard-rcpt-row > .nara-gcard-form-label {
+  padding-top: 7px;
+}
+
+.nara-gcard-rcpt-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.nara-gcard-rcpt-box {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 31px;
+  padding: 3px 6px;
+  border: 1px solid var(--nara-border);
+  border-radius: 8px;
+  background: var(--nara-input-bg);
+  cursor: text;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.nara-gcard-rcpt-box:focus-within {
+  border-color: var(--nara-blue);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--nara-blue) 22%, transparent);
+}
+
+.nara-gcard-rcpt-box.is-invalid {
+  border-color: color-mix(in srgb, var(--nara-red) 55%, var(--nara-border));
+}
+
+.nara-gcard-rcpt-box.is-disabled {
+  opacity: 0.66;
+  cursor: not-allowed;
+}
+
+.nara-gcard-rcpt-chip {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 5px;
+  max-width: 100%;
+  min-height: 22px;
+  padding: 2px 7px;
+  border: 1px solid var(--nara-border);
+  border-radius: 10px;
+  background: var(--nara-elevated);
+  color: var(--nara-fg);
+  font-size: 0.74rem;
+  line-height: 1.25;
+}
+
+.nara-gcard-rcpt-chip.is-summary {
+  flex-wrap: nowrap;
+  max-width: 170px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 140ms ease;
+}
+
+.nara-gcard-rcpt-chip.is-summary:hover,
+.nara-gcard-rcpt-chip.is-summary:focus-visible {
+  border-color: var(--nara-border-strong);
+  outline: none;
+}
+
+.nara-gcard-rcpt-chip.is-invalid {
+  border-color: color-mix(in srgb, var(--nara-red) 50%, var(--nara-border));
+  color: var(--nara-red);
+}
+
+.nara-gcard-rcpt-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-gcard-rcpt-chip-addr {
+  min-width: 0;
+  color: var(--nara-fg-muted);
+  font-size: 0.69rem;
+  overflow-wrap: anywhere;
+}
+
+.nara-gcard-rcpt-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--nara-fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nara-gcard-rcpt-chip-remove:hover:not(:disabled),
+.nara-gcard-rcpt-chip-remove:focus-visible {
+  color: var(--nara-fg);
+  outline: none;
+}
+
+.nara-gcard-rcpt-input {
+  flex: 1;
+  min-width: 110px;
+  border: 0;
+  padding: 2px 3px;
+  background: transparent;
+  color: var(--nara-fg);
+  font-family: inherit;
+  font-size: 0.78rem;
+  outline: none;
+}
+
+.nara-gcard-rcpt-input::placeholder {
+  color: var(--nara-fg-muted);
+}
+
+.nara-gcard-rcpt-more,
+.nara-gcard-rcpt-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 22px;
+  padding: 1px 7px;
+  border: 1px solid var(--nara-border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--nara-fg-secondary);
+  font-size: 0.71rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.nara-gcard-rcpt-toggle {
+  margin-top: 4px;
+}
+
+.nara-gcard-rcpt-toggle.is-end {
+  margin-top: 0;
+  margin-left: auto;
+}
+
+.nara-gcard-rcpt-more:hover,
+.nara-gcard-rcpt-more:focus-visible,
+.nara-gcard-rcpt-toggle:hover,
+.nara-gcard-rcpt-toggle:focus-visible {
+  border-color: var(--nara-border-strong);
+  color: var(--nara-fg);
+  outline: none;
+}
+
+.nara-gcard-rcpt-error,
+.nara-gcard-attach-error {
+  font-size: 0.71rem;
+  color: var(--nara-red);
+  line-height: 1.35;
+}
+
+.nara-gcard-rcpt-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  height: 0;
+  overflow: hidden;
+}
+
+.nara-gcard-rcpt-measure-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.nara-gcard-attach-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nara-gcard-attach-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nara-gcard-attach-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.nara-gcard-attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 2px 4px 2px 6px;
+  border: 1px solid var(--nara-border);
+  border-radius: 9px;
+  background: var(--nara-elevated);
+}
+
+.nara-gcard-attach-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  min-width: 0;
+  padding: 2px 3px;
+  border: 0;
+  background: transparent;
+  color: var(--nara-fg);
+  text-align: left;
+  cursor: pointer;
+}
+
+button.nara-gcard-attach-open:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.nara-gcard-attach-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.nara-gcard-attach-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--nara-fg-secondary);
+  flex-shrink: 0;
+}
+
+.nara-gcard-attach-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nara-gcard-attach-name {
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--nara-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-gcard-attach-meta {
+  font-size: 0.67rem;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+}
+
+.nara-gcard-attach-action {
+  width: 22px;
+  height: 22px;
+  border-color: transparent;
+  border-radius: 6px;
+}
+
+.nara-gcard-mail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nara-gcard-mail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px 8px;
+  min-width: 0;
+}
+
+.nara-gcard-mail-header-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.nara-gcard-mail-from {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.77rem;
+}
+
+.nara-gcard-mail-header-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.nara-gcard-mail-state-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--nara-border);
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 500;
+  color: var(--nara-fg-secondary);
+  white-space: nowrap;
+}
+
+.nara-gcard-mail-state-pill.is-tone-good {
+  border-color: color-mix(in srgb, var(--nara-green) 36%, var(--nara-border));
+  color: var(--nara-green);
+}
+
+.nara-gcard-mail-state-pill.is-tone-bad {
+  border-color: color-mix(in srgb, var(--nara-red) 38%, var(--nara-border));
+  color: var(--nara-red);
+}
+
+.nara-gcard-mail-state-pill.is-tone-running {
+  border-color: color-mix(in srgb, var(--nara-blue) 38%, var(--nara-border));
+  color: var(--nara-blue);
+}
+
+.nara-gcard-mail-deleted {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 14px;
+  font-size: 0.78rem;
+  color: var(--nara-fg-muted);
+}
+
+.nara-gcard-mail-deleted-subject {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-gcard-mail-legacy-attach {
+  padding: 0 14px 10px;
+  font-size: 0.73rem;
+  color: var(--nara-fg-muted);
+  overflow-wrap: anywhere;
+}
+
+.nara-gcard-mail-html {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--nara-border);
+  border-radius: 10px;
+  background: var(--nara-elevated);
+  overflow: hidden;
+}
+
+.nara-gcard-mail-html-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px 0;
+}
+
+.nara-gcard-mail-ext-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 0;
+}
+
+.nara-gcard-mail-html-bar > .nara-gcard-mail-ext-bar {
+  padding: 0;
+}
+
+.nara-gcard-mail-enlarge-btn {
+  margin-left: auto;
+}
+
+.nara-gcard-mail-iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+}
+
+.nara-gcard-mail-history {
+  padding: 9px 14px;
+  font-size: 0.78rem;
+}
+
+.nara-gcard-mail-history-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--nara-fg-muted);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.nara-gcard-mail-history-summary::-webkit-details-marker {
+  display: none;
+}
+
+.nara-gcard-mail-history-subject {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-gcard-mail-history-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--nara-border);
+}
+
+.nara-gcard-mail-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nara-gcard-mail-history-val {
+  margin: 0;
+  color: var(--nara-fg);
+  overflow-wrap: anywhere;
+}
+
+.nara-action-modal.nara-gcard-mail-modal {
+  width: min(720px, calc(100vw - 28px));
+  max-height: min(88vh, 820px);
+}
+
+.nara-action-modal.nara-gcard-mail-modal > .nara-action-modal-body {
+  padding: 0;
+}
+
+.nara-gcard-mail-modal-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nara-gcard-mail-modal-frame {
+  display: flex;
+  flex-direction: column;
+  height: min(72vh, 640px);
+  padding: 10px 14px 14px;
+  gap: 8px;
+}
+
+.nara-gcard-mail-modal-frame > .nara-gcard-mail-iframe {
+  flex: 1;
+  min-height: 0;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .nara-gcard-mail-countdown-fill {
+  .nara-gcard-mail-countdown-fill,
+  .nara-gcard-send-now-fill {
     transition: width 220ms linear;
   }
 
@@ -1368,8 +2076,45 @@
     max-width: 100%;
   }
 
-  .nara-gcard-head {
+  .nara-gcard-head,
+  .nara-gcard-mail-header {
     padding: 11px 12px 9px;
+  }
+
+  .nara-gcard-form {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 9px 12px 11px;
+  }
+
+  .nara-gcard-form-field.is-inline {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .nara-gcard-rcpt-row {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 8px;
+  }
+
+  .nara-gcard-rcpt-row > .nara-gcard-form-label {
+    padding-top: 0;
+  }
+
+  .nara-gcard-rcpt-row > .nara-gcard-rcpt-editor {
+    order: 3;
+    flex-basis: 100%;
+  }
+
+  .nara-gcard-rcpt-row > .nara-gcard-rcpt-toggle {
+    order: 2;
+    margin-top: 0;
+    margin-left: auto;
+  }
+
+  .nara-gcard-rcpt-input {
+    min-width: 72px;
   }
 
   .nara-gcard-progress {
@@ -1386,5 +2131,10 @@
 
   .nara-gcard-row.is-level-2 {
     padding-left: 14px;
+  }
+
+  .nara-action-modal.nara-gcard-mail-modal {
+    width: calc(100vw - 16px);
+    max-height: 92vh;
   }
 }

@@ -1069,6 +1069,164 @@ describe('opening a step file', () => {
     }
   });
 
+  it('retries incomplete HTML site bundles during silent tab revalidation when HTML is unchanged', async () => {
+    vi.useFakeTimers();
+    try {
+      const startTime = new Date('2026-12-12T10:00:00.000Z').getTime();
+      vi.setSystemTime(startTime);
+
+      let html =
+        '<!doctype html><html><head><link rel="stylesheet" href="./style.css"></head><body><h1>Site</h1></body></html>';
+      let css = 'body { color: rebeccapurple; }';
+      let failCss = true;
+      let goneImg = false;
+
+      vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url) => {
+        const targetPath = new URL(url).searchParams.get('path') ?? '';
+        if (targetPath.endsWith('style.css')) {
+          if (failCss) throw new Error('transient fetch error');
+          return { url: 'blob:style-css', mimeType: 'text/css', size: css.length, revoke: vi.fn() };
+        }
+        if (targetPath.endsWith('logo.svg')) {
+          if (goneImg) throw new Error('[MEDIA_SOURCE_MISSING] missing');
+          return { url: 'blob:logo-svg', mimeType: 'image/svg+xml', size: 42, revoke: vi.fn() };
+        }
+        return { url: 'blob:index-html', mimeType: 'text/html', size: html.length, revoke: vi.fn() };
+      });
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url === 'blob:style-css') return new Response(css);
+        if (url === 'blob:logo-svg') {
+          return new Response('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+        }
+        return new Response(html);
+      });
+
+      const target = resolveFilePreviewTarget('site/index.html', CTX)!;
+      const tab = fileTabForTarget(target);
+      const renderTab = (active: boolean) =>
+        act(async () => {
+          root.render(
+            <I18nProvider>
+              <FileTabPreview tab={tab} mediaContext={CTX} active={active} agentRunning={false} />
+            </I18nProvider>,
+          );
+        });
+
+      const decodedCssFromIframe = () => {
+        const srcDoc =
+          container
+            .querySelector<HTMLIFrameElement>('iframe.nara-file-preview-html')
+            ?.getAttribute('srcdoc') ?? '';
+        const match = /data:text\/css;base64,([A-Za-z0-9+/=]+)/.exec(srcDoc);
+        return match ? Buffer.from(match[1]!, 'base64').toString('utf8') : srcDoc;
+      };
+
+      await renderTab(true);
+      for (let i = 0; i < 8; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      expect(decodedCssFromIframe()).not.toContain('rebeccapurple');
+
+      await renderTab(false);
+      failCss = false;
+      vi.setSystemTime(startTime + 60_000);
+      await renderTab(true);
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      expect(decodedCssFromIframe()).toContain('rebeccapurple');
+
+      await renderTab(false);
+      css = 'body { color: seagreen; }';
+      vi.setSystemTime(startTime + 120_000);
+      await renderTab(true);
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      expect(decodedCssFromIframe()).toContain('seagreen');
+
+      await renderTab(false);
+      failCss = true;
+      vi.setSystemTime(startTime + 180_000);
+      await renderTab(true);
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      expect(decodedCssFromIframe()).toContain('seagreen');
+
+      await renderTab(false);
+      failCss = false;
+      css = 'body { color: crimson; }';
+      vi.setSystemTime(startTime + 181_000);
+      await renderTab(true);
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      expect(decodedCssFromIframe()).toContain('crimson');
+
+      await renderTab(false);
+      html =
+        '<!doctype html><html><head><link rel="stylesheet" href="./style.css"></head><body><img src="./logo.svg"></body></html>';
+      css = 'body { color: navy; }';
+      vi.setSystemTime(startTime + 240_000);
+      await renderTab(true);
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      const iframeWithLogo = container.querySelector<HTMLIFrameElement>(
+        'iframe.nara-file-preview-html',
+      );
+      expect(decodedCssFromIframe()).toContain('navy');
+      expect(iframeWithLogo?.getAttribute('srcdoc') ?? '').toContain('data:image/svg+xml;base64,');
+
+      await renderTab(false);
+      goneImg = true;
+      css = 'body { color: darkorange; }';
+      vi.setSystemTime(startTime + 300_000);
+      await renderTab(true);
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      const iframeAfterDelete = container.querySelector<HTMLIFrameElement>(
+        'iframe.nara-file-preview-html',
+      );
+      const afterDeleteDoc = iframeAfterDelete?.getAttribute('srcdoc') ?? '';
+      expect(decodedCssFromIframe()).toContain('darkorange');
+      expect(decodedCssFromIframe()).not.toContain('navy');
+      expect(afterDeleteDoc).not.toContain('data:image/svg+xml;base64,');
+
+      await renderTab(false);
+      html = `<!doctype html><html><head><link rel="stylesheet" href="./style.css"></head><body>${'a'.repeat(8 * 1024 * 1024 + 64)}</body></html>`;
+      vi.setSystemTime(startTime + 360_000);
+      await renderTab(true);
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      expect(container.querySelector('iframe.nara-file-preview-html')).toBeNull();
+      expect(container.querySelector('.nara-file-preview-status')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('classifies xlsx, drawio, glb/gltf, and legacy xls files and upgrades persisted tabs', async () => {
     expect(resolveFilePreviewTarget('data/report.xlsx', CTX)?.kind).toBe('xlsx');
     expect(resolveFilePreviewTarget('data/legacy.xls', CTX)?.kind).toBe('binary');
