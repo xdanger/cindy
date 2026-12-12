@@ -1,5 +1,6 @@
 import { prefersReducedMotion } from '../frameClock';
 import {
+  Component,
   memo,
   useCallback,
   useEffect,
@@ -8,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ErrorInfo,
   type MouseEvent,
   type ReactNode,
   type RefObject,
@@ -34,7 +36,10 @@ import {
   FilePreviewOversizeError,
   HTML_PREVIEW_MAX_BYTES,
   MARKDOWN_RENDER_MAX_CHARS,
+  MODEL_PREVIEW_MAX_BYTES,
   PDF_PREVIEW_MAX_BYTES,
+  XLSX_PREVIEW_MAX_BYTES,
+  isLegacyXlsFileName,
   loadFilePreviewContent,
   prepareHtmlPreviewSrcDoc,
   resolveFileTabTarget,
@@ -73,12 +78,69 @@ const LazyPdfPreview = lazyView(
   },
 );
 
+const LazyXlsxPreviewPane = lazyView(
+  () => import('./previews/XlsxPreviewPane'),
+  (mod) => mod.default,
+  {
+    fallback: <FilePreviewSkeleton />,
+    isWanted: (props) => props.active !== false,
+  },
+);
+
+const LazyDrawioPreviewPane = lazyView(
+  () => import('./previews/DrawioPreviewPane'),
+  (mod) => mod.default,
+  {
+    fallback: <FilePreviewSkeleton />,
+    isWanted: (props) => props.active !== false,
+  },
+);
+
+const LazyModelPreviewPane = lazyView(
+  () => import('./previews/ModelPreviewPane'),
+  (mod) => mod.default,
+  {
+    fallback: <FilePreviewSkeleton />,
+    isWanted: (props) => props.active !== false,
+  },
+);
+
+class PreviewErrorBoundary extends Component<
+  { resetKey: string; fallback: ReactNode; children: ReactNode },
+  { hasError: boolean; resetKey: string }
+> {
+  state = { hasError: false, resetKey: '' };
+
+  static getDerivedStateFromProps(
+    props: { resetKey: string },
+    state: { hasError: boolean; resetKey: string },
+  ) {
+    if (props.resetKey !== state.resetKey) {
+      return { hasError: false, resetKey: props.resetKey };
+    }
+    return null;
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(_error: Error, _info: ErrorInfo) {
+    void 0;
+  }
+
+  render() {
+    if (this.state.hasError) return this.props.fallback;
+    return this.props.children;
+  }
+}
+
 type LoadState =
   | { phase: 'loading' }
   | { phase: 'text'; text: string; bytes: Uint8Array; mimeType: string }
   | { phase: 'pdf'; blob: Blob; size: number; mimeType: string; fingerprint: string }
-  /** Nothing to draw: the reason is shown with a download when the device can still send the file. */
-  | { phase: 'unavailable'; reason: 'offline' | 'oversize' | 'binary' | 'failed' };
+  | { phase: 'bytes'; bytes: Uint8Array; mimeType: string; fingerprint: string }
+  | { phase: 'unavailable'; reason: 'offline' | 'oversize' | 'binary' | 'legacy-xls' | 'failed' };
 
 export { FileGlyph };
 
@@ -408,7 +470,7 @@ function DocumentOutline({
     const article = articleRef.current;
     if (!article) return;
     const headings = Array.from(article.querySelectorAll<HTMLElement>('h1, h2, h3')).filter(
-      (heading) => (heading.textContent ?? '').trim() !== '',
+      (heading) => (heading.textContent ?? '').trim() !== '' && !heading.closest('[data-markdown-carousel]'),
     );
     const top = headings.reduce((min, heading) => Math.min(min, Number(heading.tagName[1])), 6);
     setEntries(
@@ -594,11 +656,15 @@ export function FilePreviewPane({
       ? crypto.randomUUID()
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
   );
-  const readable = target.kind === 'text' || target.kind === 'pdf';
-  // Going offline after the file was read keeps what is already shown.
+  const readable =
+    target.kind === 'text' ||
+    target.kind === 'pdf' ||
+    target.kind === 'xlsx' ||
+    target.kind === 'drawio' ||
+    target.kind === 'model';
   const [load, setLoad] = useState<LoadState>(() =>
     !readable
-      ? { phase: 'unavailable', reason: 'binary' }
+      ? { phase: 'unavailable', reason: isLegacyXlsFileName(target.fileName) ? 'legacy-xls' : 'binary' }
       : executorOnline
         ? { phase: 'loading' }
         : { phase: 'unavailable', reason: 'offline' },
@@ -624,9 +690,13 @@ export function FilePreviewPane({
   const maxBytes =
     target.kind === 'pdf'
       ? PDF_PREVIEW_MAX_BYTES
-      : target.html
-        ? HTML_PREVIEW_MAX_BYTES
-        : FILE_PREVIEW_MAX_BYTES;
+      : target.kind === 'model'
+        ? MODEL_PREVIEW_MAX_BYTES
+        : target.kind === 'xlsx'
+          ? XLSX_PREVIEW_MAX_BYTES
+          : target.html
+            ? HTML_PREVIEW_MAX_BYTES
+            : FILE_PREVIEW_MAX_BYTES;
   // On screen: in front in its thread, in a browser tab that is itself in front. Only then is the
   // device asked for the file; a reason to read it that comes up meanwhile is kept for the return.
   const pageVisible = usePageVisible();
@@ -649,11 +719,16 @@ export function FilePreviewPane({
    * read that fails in passing leaves it alone: the reader keeps the text they have. A file the
    * device says is gone, withheld or now too large is no longer shown as if it were still there.
    */
+  const isGltfTarget = target.kind === 'model' && target.fileName.toLowerCase().endsWith('.gltf');
+  const modelHasExternalDepsRef = useRef(false);
+  useEffect(() => {
+    modelHasExternalDepsRef.current = false;
+  }, [target.fetchUrl]);
   const settleLineRequest = useCallback(() => {
     if (pendingLineRef.current === undefined || readingRef.current || !visibleRef.current) return;
-    if (loadRef.current.phase !== 'text') return;
+    if (loadRef.current.phase !== 'text' && !(loadRef.current.phase === 'bytes' && isGltfTarget)) return;
     if (!bodyRef.current?.querySelector('.nara-src-line.is-target')) pendingLineRef.current = undefined;
-  }, []);
+  }, [isGltfTarget]);
 
   const read = useCallback(
     (quiet: boolean) => {
@@ -675,6 +750,7 @@ export function FilePreviewPane({
       };
       loadFilePreviewContent(executorId, target.fetchUrl, controller.signal, maxBytes, {
         expectPdf: target.kind === 'pdf',
+        expectBytes: target.kind === 'xlsx' || target.kind === 'model',
       }).then(
         (content) => {
           if (controller.signal.aborted) return;
@@ -690,6 +766,23 @@ export function FilePreviewPane({
                     fingerprint: content.fingerprint,
                   },
             );
+            landed(true);
+            return;
+          }
+          if (content.kind === 'bytes') {
+            setLoad((prev) =>
+              prev.phase === 'bytes' && prev.fingerprint === content.fingerprint
+                ? prev
+                : {
+                    phase: 'bytes',
+                    bytes: content.bytes,
+                    mimeType: content.mimeType,
+                    fingerprint: content.fingerprint,
+                  },
+            );
+            if (forChange || (quiet && (isGltfTarget || modelHasExternalDepsRef.current))) {
+              setMediaRevision((revision) => revision + 1);
+            }
             landed(true);
             return;
           }
@@ -721,7 +814,7 @@ export function FilePreviewPane({
         },
       );
     },
-    [executorId, target.fetchUrl, target.kind, maxBytes, settleLineRequest],
+    [executorId, target.fetchUrl, target.kind, isGltfTarget, maxBytes, settleLineRequest],
   );
 
   /**
@@ -733,13 +826,18 @@ export function FilePreviewPane({
   const refresh = useCallback(() => {
     const current = loadRef.current;
     if (!readable || !visibleRef.current || !onlineRef.current || readingRef.current) return;
-    if (current.phase === 'unavailable' && current.reason === 'binary') return;
-    if (current.phase === 'pdf' && !staleRef.current) return;
+    if (current.phase === 'unavailable' && (current.reason === 'binary' || current.reason === 'legacy-xls')) return;
+    if (
+      (current.phase === 'pdf' || (current.phase === 'bytes' && !isGltfTarget && !modelHasExternalDepsRef.current)) &&
+      !staleRef.current
+    ) {
+      return;
+    }
     // Flicking between tabs is not worth a read each time.
     const recent = Date.now() - loadedAtRef.current < REVALIDATE_MIN_INTERVAL_MS;
     if (current.phase !== 'loading' && !staleRef.current && recent) return;
-    read(current.phase === 'text' || current.phase === 'pdf');
-  }, [readable, read]);
+    read(current.phase === 'text' || current.phase === 'pdf' || current.phase === 'bytes');
+  }, [readable, isGltfTarget, read]);
 
   const wasVisibleRef = useRef(false);
   useEffect(
@@ -797,7 +895,7 @@ export function FilePreviewPane({
       landed.load !== current &&
       body?.scrollTop === landed.scrollTop;
     if (pendingLineRef.current === undefined && !followUp) return;
-    if (!active || current.phase !== 'text') return;
+    if (!active || (current.phase !== 'text' && !(current.phase === 'bytes' && isGltfTarget))) return;
     const row = body?.querySelector('.nara-src-line.is-target');
     if (!body || !row) return;
     pendingLineRef.current = undefined;
@@ -834,27 +932,50 @@ export function FilePreviewPane({
     const body = e.currentTarget;
     const destination =
       Array.from(body.querySelectorAll('[id]')).find((el) => el.id === anchor) ??
-      findHeading(body.querySelectorAll('h1, h2, h3, h4, h5, h6'), anchor.toLowerCase());
+      findHeading(
+        Array.from(body.querySelectorAll('h1, h2, h3, h4, h5, h6')).filter(
+          (el) => !el.closest('[data-markdown-carousel]'),
+        ),
+        anchor.toLowerCase(),
+      );
     destination?.scrollIntoView({ block: 'start' });
   };
 
   const isHtml = target.html === true;
+  const isDrawio = target.kind === 'drawio';
+  const isGltf = target.kind === 'model' && target.fileName.toLowerCase().endsWith('.gltf');
   const text = load.phase === 'text' ? load.text : null;
+  const gltfSourceText = useMemo(
+    () =>
+      isGltf && load.phase === 'bytes' && load.bytes.byteLength <= FILE_PREVIEW_MAX_BYTES
+        ? new TextDecoder('utf-8').decode(load.bytes)
+        : null,
+    [isGltf, load],
+  );
+  const sourceText = text ?? gltfSourceText;
   const delimiter = tableDelimiterFor(target.fileName);
-  const rendering = isHtml ? 'html' : target.markdown ? 'markdown' : delimiter ? 'table' : null;
+  const rendering = isHtml ? 'html' : isDrawio ? 'drawio' : target.markdown ? 'markdown' : delimiter ? 'table' : null;
   const withinRenderLimit = text !== null && text.length <= MARKDOWN_RENDER_MAX_CHARS;
-  // A huge page is still run, but its source is too long to lay out; a huge document is the reverse.
-  const canRender = text !== null && rendering !== null && (isHtml || withinRenderLimit);
-  const canShowSource = text !== null && (!isHtml || withinRenderLimit);
-  const canToggleSource = canRender && canShowSource;
+  const canRender = text !== null && rendering !== null && (isHtml || isDrawio || withinRenderLimit);
+  const canShowSource = (text !== null && (!isHtml || withinRenderLimit)) || gltfSourceText !== null;
+  const canToggleSource = (canRender && canShowSource) || (isGltf && gltfSourceText !== null);
   const sourceOutOfReach =
-    isHtml && sourceChoice === null && requestedLine !== undefined && text !== null && !canShowSource;
+    ((isHtml && text !== null) || (isGltf && load.phase === 'bytes')) &&
+    sourceChoice === null &&
+    requestedLine !== undefined &&
+    !canShowSource;
   const rendered = !sourceOutOfReach && canRender && (!showSource || !canShowSource) ? rendering : null;
-  const showingSource = text !== null && rendered === null && !sourceOutOfReach;
+  const showingGltfSource = isGltf && showSource && gltfSourceText !== null;
+  const showingSource = (text !== null && rendered === null && !sourceOutOfReach) || showingGltfSource;
   const shown: LoadState = sourceOutOfReach ? { phase: 'unavailable', reason: 'oversize' } : load;
   const language = useMemo(
-    () => (showingSource && text !== null ? languageForFile(target.fileName, text) : null),
-    [showingSource, text, target.fileName],
+    () =>
+      showingGltfSource
+        ? 'json'
+        : showingSource && sourceText !== null
+          ? languageForFile(target.fileName, sourceText)
+          : null,
+    [showingGltfSource, showingSource, sourceText, target.fileName],
   );
   // Prose wraps and code scrolls sideways unless the reader says otherwise.
   const wrap = wrapChoice ?? (language === null || language === 'markdown' || language === 'log');
@@ -866,6 +987,27 @@ export function FilePreviewPane({
   // A page is kept while its tab is in the background, as a browser keeps one: coming back finds
   // it where it was left, not started over. Closing the tab ends it.
   const runPage = rendered === 'html';
+
+  const handleIframeBoundaryTab = useCallback((shiftKey: boolean, frameEl: HTMLIFrameElement | null) => {
+    const root = rootRef.current;
+    if (!root) return;
+    const scope = onCloseRef.current ? root : document;
+    const order = Array.from(scope.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+      (el) => el === frameEl || el.checkVisibility?.() !== false,
+    );
+    const at = frameEl ? order.indexOf(frameEl) : -1;
+    if (at >= 0) {
+      const next = order[(at + (shiftKey ? -1 : 1) + order.length) % order.length];
+      if (next !== frameEl) {
+        next?.focus();
+        return;
+      }
+    }
+    if (onCloseRef.current) {
+      const focusables = order.filter((el) => el.tagName !== 'IFRAME');
+      if (focusables.length > 0) (shiftKey ? focusables[focusables.length - 1]! : focusables[0]!).focus();
+    }
+  }, []);
 
   // Receive Escape / boundary Tab notifications posted from the nested opaque-origin HTML preview iframe.
   useEffect(() => {
@@ -886,30 +1028,12 @@ export function FilePreviewPane({
         return;
       }
       if (data.key === 'Tab') {
-        const root = rootRef.current;
-        if (!root) return;
-        if (!onCloseRef.current) {
-          // In a tab the page is one stop in the app's own order: focus moves on past it, or back
-          // to what came before it, rather than circling inside the pane.
-          const order = Array.from(document.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-            (el) => el === iframeRef.current || el.checkVisibility?.() !== false,
-          );
-          const at = iframeRef.current ? order.indexOf(iframeRef.current) : -1;
-          if (at < 0) return;
-          const next = order[(at + (data.shiftKey ? -1 : 1) + order.length) % order.length];
-          if (next !== iframeRef.current) next?.focus();
-          return;
-        }
-        const focusables = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-          (el) => el.tagName !== 'IFRAME',
-        );
-        if (focusables.length === 0) return;
-        (data.shiftKey ? focusables[focusables.length - 1]! : focusables[0]!).focus();
+        handleIframeBoundaryTab(Boolean(data.shiftKey), iframeRef.current);
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [runPage, previewBridgeToken]);
+  }, [runPage, previewBridgeToken, handleIframeBoundaryTab]);
 
   const download = useFileDownload(
     target,
@@ -917,12 +1041,14 @@ export function FilePreviewPane({
     executorOnline,
     load.phase === 'text'
       ? { bytes: load.bytes, mimeType: load.mimeType, html: isHtml }
-      : load.phase === 'pdf'
-        ? { blob: load.blob, mimeType: load.mimeType }
-        : null,
+      : load.phase === 'bytes'
+        ? { bytes: load.bytes, mimeType: load.mimeType, html: false }
+        : load.phase === 'pdf'
+          ? { blob: load.blob, mimeType: load.mimeType }
+          : null,
   );
 
-  const hasLocalDownload = load.phase === 'text' || load.phase === 'pdf';
+  const hasLocalDownload = load.phase === 'text' || load.phase === 'pdf' || load.phase === 'bytes';
   const unavailableText =
     shown.phase !== 'unavailable'
       ? ''
@@ -930,9 +1056,11 @@ export function FilePreviewPane({
         ? t('composer.attachOffline')
         : shown.reason === 'oversize'
           ? t('filePreview.tooLarge')
-          : shown.reason === 'binary'
-            ? t('filePreview.notText')
-            : t('filePreview.loadFailed');
+          : shown.reason === 'legacy-xls'
+            ? t('filePreview.legacyXlsHint')
+            : shown.reason === 'binary'
+              ? t('filePreview.notText')
+              : t('filePreview.loadFailed');
   const copyLabel = copied ? t('codeBlock.copied') : t('codeBlock.copy');
   const downloadLabel =
     download.status === 'downloading'
@@ -951,21 +1079,49 @@ export function FilePreviewPane({
             count: new Intl.NumberFormat(locale).format(lineCount),
           }),
         ]
-      : load.phase === 'pdf'
-        ? [
-            formatAttachmentBytes(load.size, locale),
-            ...(pdfPageCount !== null
-              ? [
-                  tp(pdfPageCount, 'filePreview.pageCountOne', 'filePreview.pageCount', {
-                    count: new Intl.NumberFormat(locale).format(pdfPageCount),
-                  }),
-                ]
-              : []),
-          ]
-        : [];
+      : load.phase === 'bytes'
+        ? [formatAttachmentBytes(load.bytes.length, locale)]
+        : load.phase === 'pdf'
+          ? [
+              formatAttachmentBytes(load.size, locale),
+              ...(pdfPageCount !== null
+                ? [
+                    tp(pdfPageCount, 'filePreview.pageCountOne', 'filePreview.pageCount', {
+                      count: new Intl.NumberFormat(locale).format(pdfPageCount),
+                    }),
+                  ]
+                : []),
+            ]
+          : [];
+
+  const renderFallbackCard = (reason: string) => (
+    <div className="nara-file-preview-status" role="status">
+      <span className="nara-fp-empty-glyph" aria-hidden="true">
+        <FileGlyph fileName={target.fileName} size={26} />
+      </span>
+      <span className="nara-fp-empty-name">{target.fileName}</span>
+      <span className="nara-fp-empty-reason">{reason}</span>
+      <button
+        type="button"
+        className="nara-btn-secondary nara-fp-download-btn"
+        onClick={download.start}
+        disabled={download.disabled}
+        title={downloadLabel}
+        aria-label={downloadLabel}
+      >
+        <DownloadStatusIcon status={download.status} size={14} />
+        <span>{downloadLabel}</span>
+      </button>
+    </div>
+  );
 
   return (
-    <div ref={rootRef} className={`nara-fp ${isHtml ? 'is-html' : ''} ${shown.phase === 'pdf' ? 'is-pdf' : ''}`}>
+    <div
+      ref={rootRef}
+      className={`nara-fp ${isHtml ? 'is-html' : ''} ${shown.phase === 'pdf' ? 'is-pdf' : ''} ${
+        target.kind === 'xlsx' || target.kind === 'drawio' || target.kind === 'model' ? 'is-wide' : ''
+      }`}
+    >
       <div className="nara-file-preview-head">
         <div className="nara-file-preview-title" title={fullPath}>
           <span className="nara-fp-glyph" aria-hidden="true">
@@ -1016,12 +1172,12 @@ export function FilePreviewPane({
               </button>
             </div>
           )}
-          {canShowSource && (
+          {canShowSource && sourceText !== null && (
             <button
               type="button"
               className="nara-file-preview-action"
               onClick={() => {
-                void navigator.clipboard?.writeText(text!).then(() => setCopied(true));
+                void navigator.clipboard?.writeText(sourceText).then(() => setCopied(true));
               }}
               title={copyLabel}
               aria-label={copyLabel}
@@ -1064,17 +1220,29 @@ export function FilePreviewPane({
           <span className="nara-fp-empty-name">{target.fileName}</span>
           <span className="nara-fp-empty-reason">{unavailableText}</span>
           {shown.reason !== 'offline' && (
-            <button
-              type="button"
-              className="nara-btn-secondary nara-fp-download-btn"
-              onClick={download.start}
-              disabled={download.disabled}
-              title={downloadLabel}
-              aria-label={downloadLabel}
-            >
-              <DownloadStatusIcon status={download.status} size={14} />
-              <span>{downloadLabel}</span>
-            </button>
+            <div className="nara-fp-error-actions">
+              {sourceOutOfReach && (
+                <button
+                  type="button"
+                  className="nara-btn-secondary"
+                  onClick={() => setShowSource(false)}
+                >
+                  <Eye size={14} aria-hidden="true" />
+                  <span>{t('filePreview.viewRendered')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="nara-btn-secondary nara-fp-download-btn"
+                onClick={download.start}
+                disabled={download.disabled}
+                title={downloadLabel}
+                aria-label={downloadLabel}
+              >
+                <DownloadStatusIcon status={download.status} size={14} />
+                <span>{downloadLabel}</span>
+              </button>
+            </div>
           )}
         </div>
       ) : shown.phase === 'pdf' ? (
@@ -1090,6 +1258,80 @@ export function FilePreviewPane({
             downloadLabel={downloadLabel}
             downloadStatus={download.status}
           />
+        </div>
+      ) : shown.phase === 'bytes' ? (
+        target.kind === 'xlsx' ? (
+          <div className="nara-file-preview-body is-xlsx">
+            <PreviewErrorBoundary
+              resetKey={`${target.fetchUrl}:${shown.fingerprint}`}
+              fallback={renderFallbackCard(t('filePreview.xlsxFailed'))}
+            >
+              <LazyXlsxPreviewPane
+                active={visible}
+                bytes={shown.bytes}
+                fileName={target.fileName}
+                onDownload={download.start}
+                downloadDisabled={download.disabled}
+              />
+            </PreviewErrorBoundary>
+          </div>
+        ) : (
+          <>
+            {showingGltfSource && gltfSourceText !== null && (
+              <div
+                key="source"
+                ref={bodyRef}
+                className="nara-file-preview-body is-source"
+                tabIndex={0}
+                onScroll={(e) => {
+                  scrollTopRef.current = e.currentTarget.scrollTop;
+                }}
+              >
+                <FileSourceView text={gltfSourceText} language={language} wrap={wrap} targetLine={requestedLine} />
+              </div>
+            )}
+            <div className="nara-file-preview-body is-model" hidden={showingGltfSource && gltfSourceText !== null}>
+              <PreviewErrorBoundary
+                resetKey={`${target.fetchUrl}:${shown.fingerprint}`}
+                fallback={renderFallbackCard(t('filePreview.modelFailed'))}
+              >
+                <LazyModelPreviewPane
+                  active={visible && !(showingGltfSource && gltfSourceText !== null)}
+                  visible={visible && !(showingGltfSource && gltfSourceText !== null)}
+                  bytes={shown.bytes}
+                  fingerprint={shown.fingerprint}
+                  fileName={target.fileName}
+                  absDir={target.absDir}
+                  mediaContext={mediaContext}
+                  mediaRevision={mediaRevision}
+                  onExternalDepsChange={(hasDeps) => {
+                    modelHasExternalDepsRef.current = hasDeps;
+                  }}
+                  onViewSource={gltfSourceText !== null ? () => setShowSource(true) : undefined}
+                  onDownload={download.start}
+                  downloadDisabled={download.disabled}
+                />
+              </PreviewErrorBoundary>
+            </div>
+          </>
+        )
+      ) : rendered === 'drawio' ? (
+        <div className="nara-file-preview-body is-drawio">
+          <PreviewErrorBoundary
+            resetKey={`${target.fetchUrl}:${shown.text.length}`}
+            fallback={renderFallbackCard(t('filePreview.drawioFailed'))}
+          >
+            <LazyDrawioPreviewPane
+              active={visible}
+              xml={shown.text}
+              fileName={target.fileName}
+              onClose={onClose}
+              onBoundaryTab={handleIframeBoundaryTab}
+              onViewSource={canShowSource ? () => setShowSource(true) : undefined}
+              onDownload={download.start}
+              downloadDisabled={download.disabled}
+            />
+          </PreviewErrorBoundary>
         </div>
       ) : rendered === 'html' ? (
         <div className="nara-file-preview-body is-html">

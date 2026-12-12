@@ -1,4 +1,5 @@
 import {
+  Box,
   File as FileIcon,
   FileArchive,
   FileAudio,
@@ -7,8 +8,10 @@ import {
   FileText,
   FileVideo,
   Image as ImageIcon,
+  Workflow,
 } from 'lucide-react';
 import { extractFileExt } from '../attachments';
+import { isDrawioFileName, isModelFileName } from '../filePreview';
 
 const ARCHIVE_EXTS: ReadonlySet<string> = new Set([
   '.zip',
@@ -89,6 +92,8 @@ const OPAQUE_EXTS: ReadonlySet<string> = new Set([
 ]);
 
 export function FileGlyph({ fileName, size = 14 }: { fileName: string; size?: number }) {
+  if (isDrawioFileName(fileName)) return <Workflow size={size} />;
+  if (isModelFileName(fileName)) return <Box size={size} />;
   const ext = extractFileExt(fileName);
   if (PROSE_EXTS.has(ext)) return <FileText size={size} />;
   if (SHEET_EXTS.has(ext)) return <FileSpreadsheet size={size} />;

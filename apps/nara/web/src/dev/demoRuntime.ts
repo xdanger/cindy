@@ -26,6 +26,7 @@ import {
 } from '@cindy/device-link';
 import {
   TASK_TAG_PRESETS,
+  prStatusKey,
   type PrIdentity,
   type TaskTag,
   type TaskTagRequest,
@@ -110,7 +111,7 @@ import type {
 } from '../types';
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
 import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySettings';
-import { demoFilePdf, demoFileText } from './demoFiles';
+import { demoFileBinary, demoFilePdf, demoFileText } from './demoFiles';
 import { createDemoGhostCardController } from './demoGhostCards';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { createDemoMcpAppsHost } from './demoMcpApps';
@@ -2038,7 +2039,12 @@ function createDemoController(
       case 'git-context:pr-status': {
         const req = (args[0] ?? {}) as { sessionId: string; queries: PrIdentity[] };
         const step = Math.max(0, (prReads.get(makeThreadKey(deviceId, req.sessionId)) ?? 1) - 1);
-        return demoThreadPrEntries(req.sessionId, step, Date.now()).map((entry) => entry.status).filter(Boolean);
+        const allStatuses = demoThreadPrEntries(req.sessionId, step, Date.now())
+          .map((entry) => entry.status)
+          .filter((status): status is NonNullable<typeof status> => Boolean(status));
+        if (!Array.isArray(req.queries) || req.queries.length === 0) return allStatuses;
+        const allowed = new Set(req.queries.slice(0, 10).map((q) => prStatusKey(q)));
+        return allStatuses.filter((status) => allowed.has(prStatusKey(status)));
       }
       case 'git-context:github-read': {
         await new Promise((resolve) => setTimeout(resolve, 700));
@@ -2528,6 +2534,12 @@ function createDemoController(
       const pdf = demoFilePdf(url);
       if (pdf !== null) {
         const blob = new Blob([pdf as BlobPart], { type: 'application/pdf' });
+        const objectUrl = URL.createObjectURL(blob);
+        return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
+      }
+      const binary = demoFileBinary(url);
+      if (binary !== null) {
+        const blob = new Blob([binary.bytes as BlobPart], { type: binary.mimeType });
         const objectUrl = URL.createObjectURL(blob);
         return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
       }

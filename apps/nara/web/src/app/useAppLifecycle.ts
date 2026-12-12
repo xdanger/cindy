@@ -111,7 +111,15 @@ export function useAppLifecycle({
   buddies,
   threadById,
 }: UseAppLifecycleParams) {
-  const { authRef, buddiesRef, threadsRef, statusModeRef, setAccountOpen, setSearchOpen } = shared;
+  const {
+    authRef,
+    buddiesRef,
+    threadsRef,
+    statusModeRef,
+    activeThreadRef,
+    setAccountOpen,
+    setSearchOpen,
+  } = shared;
   const {
     isMobile,
     isRecordingShortcutRef,
@@ -119,6 +127,8 @@ export function useAppLifecycle({
     shortcutBindings,
     setSidebarOpen,
     setMobileDrawerOpen,
+    setRightSidebarOpen,
+    setMobileRightDrawerOpen,
     handleThemeChange,
   } = prefs;
   const { routeRef, threadTabsRef, navigate, closeOverlayPanel } = routing;
@@ -275,10 +285,13 @@ export function useAppLifecycle({
 
   const handleOpenAnnouncement = useCallback(
     (card: NaraAnnouncement) => {
-      if (isMobile) setMobileDrawerOpen(false);
+      if (isMobile) {
+        setMobileDrawerOpen(false);
+        setMobileRightDrawerOpen(false);
+      }
       setActiveAnnouncementSlug(card.slug);
     },
-    [isMobile, setMobileDrawerOpen],
+    [isMobile, setMobileDrawerOpen, setMobileRightDrawerOpen],
   );
 
   const handleCloseAnnouncement = useCallback(() => {
@@ -321,6 +334,8 @@ export function useAppLifecycle({
     handleThemeChange,
     setSidebarOpen,
     setMobileDrawerOpen,
+    setRightSidebarOpen,
+    setMobileRightDrawerOpen,
     setAccountOpen,
     setSearchOpen,
     setNewThreadOpen,
@@ -339,6 +354,8 @@ export function useAppLifecycle({
     handleThemeChange,
     setSidebarOpen,
     setMobileDrawerOpen,
+    setRightSidebarOpen,
+    setMobileRightDrawerOpen,
     setAccountOpen,
     setSearchOpen,
     setNewThreadOpen,
@@ -357,6 +374,20 @@ export function useAppLifecycle({
       });
       const ctx = shortcutsCtxRef.current;
       if (actionId) {
+        if (actionId === 'toggleRightSidebar') {
+          const curRoute = routeRef.current;
+          const currentThread = activeThreadRef.current;
+          if (
+            (curRoute.kind === 'threads' || curRoute.kind === 'buddy') &&
+            !isOverlayRoute(curRoute) &&
+            currentThread &&
+            currentThread.source !== 'plugin-page'
+          ) {
+            e.preventDefault();
+            ctx.setRightSidebarOpen((v) => !v);
+          }
+          return;
+        }
         e.preventDefault();
         switch (actionId) {
           case 'toggleSidebar':
@@ -364,7 +395,10 @@ export function useAppLifecycle({
             break;
           case 'newThread':
             ctx.setAccountOpen(false);
-            if (isMobile) ctx.setMobileDrawerOpen(false);
+            if (isMobile) {
+              ctx.setMobileDrawerOpen(false);
+              ctx.setMobileRightDrawerOpen(false);
+            }
             if (isOverlayRoute(routeRef.current)) {
               ctx.closeOverlayPanel();
             }
@@ -499,6 +533,7 @@ export function useAppLifecycle({
     isMac,
     isMobile,
     isRecordingShortcutRef,
+    activeThreadRef,
     routeRef,
     statusModeRef,
     store,

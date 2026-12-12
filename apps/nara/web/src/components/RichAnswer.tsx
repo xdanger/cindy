@@ -564,7 +564,10 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
     const node = nodeAt(id, values);
     if (!node || richHidden(node)) return null;
     const content = renderContent(id, values, path);
-    if (node.props.expand !== true || !isValidElement(content)) return withStyle(content, visualStyle(node));
+    if (node.kind === 'diagram') return content;
+    if (node.props.expand !== true || !isValidElement(content)) {
+      return withStyle(content, visualStyle(node));
+    }
     // The wrapper that carries the full-view button is what the parent layout sees, so how the
     // part sits in its parent goes on the wrapper and the rest stays on the part itself.
     const { placement, appearance } = splitPlacement(visualStyle(node));
@@ -642,11 +645,33 @@ function RichAnswerDocument({ source, complete, stateKey, mediaContext }: {
         </div>
       );
     }
-    if (node.kind === 'math' || node.kind === 'diagram') {
+    if (node.kind === 'diagram') {
+      const text = richString(node, 'text');
+      const caption = richString(node, 'caption');
+      const nodeStyle = visualStyle(node);
+      const expandFallback =
+        node.props.expand === true
+          ? {
+              label: richString(node, 'label'),
+              ...splitPlacement(nodeStyle),
+            }
+          : undefined;
+      return (
+        <RichDiagram
+          nodeId={id}
+          text={text}
+          caption={caption || undefined}
+          style={Object.keys(nodeStyle).length ? nodeStyle : undefined}
+          expandFallback={expandFallback}
+          visible={mediaContext?.visible !== false}
+        />
+      );
+    }
+    if (node.kind === 'math') {
       const text = richString(node, 'text');
       return (
         <div data-rich-node={id} className="rich-answer-content">
-          {node.kind === 'math' ? <RichMath text={text} /> : <RichDiagram text={text} />}
+          <RichMath text={text} />
           {richString(node, 'caption') && <div className="rich-answer-caption">{richString(node, 'caption')}</div>}
         </div>
       );

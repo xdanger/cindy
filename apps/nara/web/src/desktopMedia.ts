@@ -310,10 +310,10 @@ function inferHomeDirFromContext(ctx: DesktopMediaContext): string | null {
 }
 
 function joinDesktopPath(baseDir: string, relPath: string): string | null {
-  const trimmedBase = baseDir.trim().replace(/[\\/]+$/, '');
-  // Only the POSIX root trims to nothing and is still a folder.
-  if (!trimmedBase && !baseDir.trim().startsWith('/')) return null;
-  const sep = isWindowsPath(trimmedBase) && trimmedBase.includes('\\') ? '\\' : '/';
+  const rawBase = baseDir.trim();
+  const trimmedBase = rawBase.replace(/[\\/]+$/, '');
+  if (!trimmedBase && !rawBase.startsWith('/')) return null;
+  const sep = isWindowsPath(rawBase) && rawBase.includes('\\') ? '\\' : '/';
   const cleanRel = relPath.replace(/^[\\/]+/, '');
   return normalizeAbsolutePath(`${trimmedBase}${sep}${cleanRel}`);
 }
@@ -703,6 +703,82 @@ export function resolveDesktopMediaTarget(
 
 function withLinkedLine(target: ResolvedDesktopMediaTarget, line: number | undefined): ResolvedDesktopMediaTarget {
   return line !== undefined && target.kind === 'desktop-file' ? { ...target, line } : target;
+}
+
+export function resolveScopedRelativeMediaUrl(
+  rawRelativeUri: string,
+  baseDir: string,
+  ctx: DesktopMediaContext,
+  maxBytes?: number,
+): string | null {
+  if (!baseDir || /[\u0000-\u001f\u007f]/.test(baseDir)) return null;
+  const normBaseDir = normalizeAbsolutePath(baseDir.trim());
+  if (!normBaseDir) return null;
+  if (ctx.remoteHostId?.trim() && !normBaseDir.startsWith('/')) return null;
+
+  if (maxBytes !== undefined && (!Number.isInteger(maxBytes) || maxBytes <= 0)) {
+    return null;
+  }
+
+  if (!rawRelativeUri || /[\u0000-\u001f\u007f]/.test(rawRelativeUri)) return null;
+  const trimmedRaw = rawRelativeUri.trim();
+  if (!trimmedRaw || URL_SCHEME_RE.test(trimmedRaw) || trimmedRaw.startsWith('//')) return null;
+
+  const cleanUri = stripQueryAndHash(rawRelativeUri);
+  if (!cleanUri) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(cleanUri);
+  } catch {
+    return null;
+  }
+  if (!decoded || /[\u0000-\u001f\u007f]/.test(decoded) || !decoded.trim()) return null;
+
+  const trimmedDecoded = decoded.trim();
+  if (
+    URL_SCHEME_RE.test(trimmedDecoded) ||
+    /^[A-Za-z]:/.test(trimmedDecoded) ||
+    trimmedDecoded.startsWith('/') ||
+    trimmedDecoded.startsWith('\\') ||
+    /^~(?:[\\/]|$)/.test(trimmedDecoded) ||
+    decoded.startsWith('/') ||
+    decoded.startsWith('\\') ||
+    TRAILING_SEP_RE.test(decoded)
+  ) {
+    return null;
+  }
+
+  const baseIsWin = isWindowsPath(normBaseDir);
+  const segments: string[] = [];
+  for (const part of decoded.split(/[\\/]/)) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (segments.length === 0) return null;
+      segments.pop();
+      continue;
+    }
+    if (baseIsWin && (part.includes(':') || /[\s.]$/.test(part))) return null;
+    segments.push(part);
+  }
+  if (segments.length === 0) return null;
+
+  const sep = baseIsWin && normBaseDir.includes('\\') ? '\\' : '/';
+  const joined = normBaseDir.endsWith(sep)
+    ? `${normBaseDir}${segments.join(sep)}`
+    : `${normBaseDir}${sep}${segments.join(sep)}`;
+  const childAbs = normalizeAbsolutePath(joined);
+  if (!childAbs || !isPathInsideWorkdir(childAbs, normBaseDir)) return null;
+
+  const normChildCmp = (baseIsWin ? childAbs.toLowerCase() : childAbs).replace(/\\/g, '/').replace(/\/+$/, '');
+  const normBaseCmp = (baseIsWin ? normBaseDir.toLowerCase() : normBaseDir).replace(/\\/g, '/').replace(/\/+$/, '');
+  if (normChildCmp === normBaseCmp) return null;
+
+  const cappedMaxBytes =
+    maxBytes !== undefined ? Math.min(maxBytes, BROWSER_DOWNLOAD_MAX_BYTES) : undefined;
+  return buildXdtFileUrl(childAbs, ctx, 'xdt-file', {
+    preserved: { baseDir: normBaseDir },
+    extraMaxBytes: cappedMaxBytes,
+  });
 }
 
 /**

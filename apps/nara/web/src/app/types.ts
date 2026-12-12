@@ -82,6 +82,7 @@ export interface TaskMoveNoticeEntry {
 
 export interface DisplayShortcuts {
   toggleSidebar: string;
+  toggleRightSidebar: string;
   searchThreads: string;
   newThread: string;
   goBuddy: string;

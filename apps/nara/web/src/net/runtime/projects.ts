@@ -317,15 +317,14 @@ export async function getThreadPrStatus(
     if (refs.length === 0) return [];
     const skip = new Set(skipStatusFor);
     const queries = refs.filter((ref) => !skip.has(prStatusKey(ref))).map(prStatusQuery);
+    const PR_STATUS_QUERY_BATCH_SIZE = 10;
     const statusEpoch = devicePrReadLinkEpoch(parsed.executorId);
-    const readStatusChannel = async (channel: string, args: unknown[]) => {
-      if (!isSameScope()) throw abortedRuntimeError();
-      const kind: PrReadKind | null =
-        channel === 'git-context:pr-status'
-          ? 'pr-status'
-          : channel === 'git-context:mr-status'
-            ? 'mr-status'
-            : null;
+    const readStatusBatch = async (
+      channel: string,
+      args: unknown[],
+      kind: PrReadKind | null,
+    ): Promise<unknown[]> => {
+      if (signal?.aborted || !isSameScope()) throw abortedRuntimeError();
       if (kind && isDevicePrReadUnsupported(parsed.executorId, kind)) {
         return statusResultsForReason(args, 'unsupported');
       }
@@ -334,7 +333,7 @@ export async function getThreadPrStatus(
         if (kind && isSameScope()) {
           noteDevicePrReadSuccess(parsed.executorId, kind, statusEpoch);
         }
-        return value;
+        return Array.isArray(value) ? value : [];
       } catch (error) {
         if (kind && isPrReadUnsupportedError(error, channel as PrReadChannel)) {
           const recorded =
@@ -345,6 +344,51 @@ export async function getThreadPrStatus(
         }
         throw error;
       }
+    };
+    const readStatusChannel = async (channel: string, args: unknown[]) => {
+      const kind: PrReadKind | null =
+        channel === 'git-context:pr-status'
+          ? 'pr-status'
+          : channel === 'git-context:mr-status'
+            ? 'mr-status'
+            : null;
+      const first = args[0] as { sessionId?: unknown; queries?: PrIdentity[] } | undefined;
+      const batchQueries = Array.isArray(first?.queries) ? first.queries : null;
+      if (!batchQueries || batchQueries.length <= PR_STATUS_QUERY_BATCH_SIZE) {
+        return readStatusBatch(channel, args, kind);
+      }
+      const combined: unknown[] = [];
+      let succeededBatches = 0;
+      let lastError: unknown = null;
+      for (let offset = 0; offset < batchQueries.length; offset += PR_STATUS_QUERY_BATCH_SIZE) {
+        if (signal?.aborted || !isSameScope()) throw abortedRuntimeError();
+        const chunk = batchQueries.slice(offset, offset + PR_STATUS_QUERY_BATCH_SIZE);
+        const chunkArgs = [{ ...first, queries: chunk }, ...args.slice(1)];
+        if (kind && isDevicePrReadUnsupported(parsed.executorId, kind)) {
+          combined.push(...statusResultsForReason(chunkArgs, 'unsupported'));
+          continue;
+        }
+        try {
+          const chunkResults = await readStatusBatch(channel, chunkArgs, kind);
+          combined.push(...chunkResults);
+          succeededBatches += 1;
+          if (kind && isDevicePrReadUnsupported(parsed.executorId, kind)) {
+            const remaining = batchQueries.slice(offset + PR_STATUS_QUERY_BATCH_SIZE);
+            if (remaining.length > 0) {
+              combined.push(
+                ...statusResultsForReason([{ ...first, queries: remaining }], 'unsupported'),
+              );
+            }
+            break;
+          }
+        } catch (error) {
+          if (signal?.aborted || !isSameScope()) throw error;
+          lastError = error;
+          combined.push(...statusResultsForReason(chunkArgs, 'fetch-failed'));
+        }
+      }
+      if (succeededBatches === 0 && lastError !== null) throw lastError;
+      return combined;
     };
     let statuses: PrStatusResult[] = [];
     try {
@@ -358,7 +402,7 @@ export async function getThreadPrStatus(
       ref,
       status: statuses.find((status) => status && prStatusKey(status) === prStatusKey(ref)) ?? null,
     }));
-  }, { retryOnFailover: true, ...(signal ? { signal } : {}) });
+  }, { retryOnFailover: true, timeoutMs: 120_000, ...(signal ? { signal } : {}) });
 }
 
 export async function getPrDetails(
