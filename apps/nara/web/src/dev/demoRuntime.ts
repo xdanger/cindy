@@ -121,6 +121,11 @@ import { applyDemoQueueMove, applyDemoTailRecovery, applyDemoUnsentMutation } fr
 import { buildDemoSchedules } from './demoSchedules';
 import { DAY, HOUR, buildDemoSeed, type DemoScenario, type DemoThreadRecord } from './demoSeed';
 import {
+  DEMO_SYSTEM_CARDS_SESSION_ID,
+  buildDemoTurnChangeSet,
+  createDemoSessionResources,
+} from './demoSystemCards';
+import {
   DEMO_WORK_FOLD_SESSION_ID,
   buildDemoWorkScript,
   demoPrDetailAnswer,
@@ -749,6 +754,13 @@ function createDemoController(
       }
     },
   );
+  const demoSessionResources = createDemoSessionResources((deviceId, collectionId, ref) => {
+    pushRemote(deviceId, REMOTE_RESOURCE_CHANGED_CHANNEL, {
+      collectionId,
+      resourceRefs: [ref],
+    });
+  });
+  const demoTurnChangeSet = buildDemoTurnChangeSet(Date.now());
 
   const clearThreadTimers = (threadId: string) => {
     const timers = activeTimers.get(threadId);
@@ -1316,10 +1328,14 @@ function createDemoController(
       case 'local-db:bots:list':
         return buddySettings.listRawBots(deviceId);
       case REMOTE_RESOURCE_MANIFEST_CHANNEL: {
-        const base = buddySettings.handleManifest(deviceId);
+        const buddyManifest = buddySettings.handleManifest(deviceId);
         return {
-          ...base,
-          collections: [...base.collections, demoPluginsHost.pluginCollectionDescriptor(deviceId)],
+          ...buddyManifest,
+          collections: [
+            ...buddyManifest.collections,
+            demoPluginsHost.pluginCollectionDescriptor(deviceId),
+            demoSessionResources.collectionDescriptor,
+          ],
         };
       }
       case REMOTE_RESOURCE_LIST_CHANNEL: {
@@ -1327,21 +1343,48 @@ function createDemoController(
         if (req?.collectionId === PLUGIN_COLLECTION) {
           return demoPluginsHost.handleList(deviceId);
         }
-        return { collectionId: req?.collectionId ?? '', revision: '0', items: [] };
+        return demoSessionResources.list(req);
       }
       case REMOTE_RESOURCE_GET_CHANNEL: {
         const req = args[0] as RemoteResourceGetRequest;
         if (req?.ref?.collectionId === PLUGIN_COLLECTION) {
           return demoPluginsHost.handleGet(deviceId, req);
         }
-        return buddySettings.handleGet(deviceId, req);
+        return demoSessionResources.get(req) ?? buddySettings.handleGet(deviceId, req);
       }
       case REMOTE_RESOURCE_INVOKE_CHANNEL: {
         const req = args[0] as RemoteActionInvokeRequest;
         if (req?.collectionId === PLUGIN_COLLECTION) {
           return demoPluginsHost.handleInvoke(deviceId, req);
         }
-        return buddySettings.handleInvoke(deviceId, req);
+        return (
+          demoSessionResources.invoke(deviceId, req) ?? buddySettings.handleInvoke(deviceId, req)
+        );
+      }
+      case 'git-review:remote-op': {
+        const req = (args[0] ?? {}) as { op?: string; payload?: Record<string, unknown> };
+        const sessionId = typeof req.payload?.sessionId === 'string' ? req.payload.sessionId : '';
+        if (req.op === 'turn-list') {
+          return {
+            ok: true,
+            result:
+              sessionId === DEMO_SYSTEM_CARDS_SESSION_ID ? [demoTurnChangeSet.summary] : [],
+          };
+        }
+        if (req.op === 'turn-get') {
+          const ids = Array.isArray(req.payload?.ids)
+            ? req.payload.ids.filter((id): id is string => typeof id === 'string' && id.length > 0)
+            : [];
+          const matched =
+            sessionId === DEMO_SYSTEM_CARDS_SESSION_ID && ids.includes(demoTurnChangeSet.summary.id)
+              ? [demoTurnChangeSet.detail]
+              : [];
+          return {
+            ok: true,
+            result: matched,
+          };
+        }
+        return { ok: true, result: null };
       }
       case 'maker:create-session': {
         const body = (args[0] ?? {}) as Record<string, unknown>;

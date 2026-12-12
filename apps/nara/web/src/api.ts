@@ -189,6 +189,7 @@ const DIRECT_API_KEYS: readonly DirectApiKey[] = Object.keys({
   remoteResourceGet: 1,
   remoteResourceInvoke: 1,
   pluginOauthRequest: 1,
+  gitReviewRemoteOp: 1,
   mcpAppsInvoke: 1,
   peerSupportsViewPackage: 1,
   navigateDeviceSettings: 1,

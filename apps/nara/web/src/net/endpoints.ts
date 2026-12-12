@@ -873,6 +873,15 @@ export const HOST_ENDPOINTS = {
           : 125_000,
     }),
   }),
+  gitReviewRemoteOp: deviceEndpoint<
+    [deviceId: string, args: { op: string; payload: Record<string, unknown> }],
+    unknown
+  >({
+    channel: 'git-review:remote-op',
+    retryOnFailover: true,
+    timeout: 'runnerInvoke',
+    invokeTimeout: 'runnerInvoke',
+  }),
   mcpAppsInvoke: deviceEndpoint<
     [
       deviceId: string,

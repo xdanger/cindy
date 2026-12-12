@@ -897,6 +897,13 @@ export function App() {
     navigate: routing.navigate,
   });
 
+  const activeThreadIdForOrca = activeThread?.id ?? null;
+  const setOrcaModalMode = orca.setOrcaModalMode;
+  const handleEnableOrcaTeam = useCallback(() => {
+    if (!activeThreadIdForOrca) return;
+    setOrcaModalMode({ kind: 'start', leadThreadId: activeThreadIdForOrca });
+  }, [activeThreadIdForOrca, setOrcaModalMode]);
+
   const onlineRunnerIds = useMemo(
     () => new Set(runners.filter((r) => r.online && r.remoteControlEnabled).map((r) => r.deviceId)),
     [runners],
@@ -2115,6 +2122,9 @@ export function App() {
                             onDeleteMessage={actions.handleOpenDeleteMessageModal}
                             onLoadMessageAroundClientId={actions.handleLoadMessageAroundClientId}
                             onPluginPageReady={handlePluginPageReady}
+                            canEnableOrcaTeam={orca.canStartOrcaCollab}
+                            orcaTeamActive={orca.activeIsOrcaLead}
+                            onEnableOrcaTeam={orca.canStartOrcaCollab ? handleEnableOrcaTeam : undefined}
                             onToast={actions.showToast}
                           />
                         </div>

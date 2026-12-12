@@ -11,6 +11,28 @@ export {
 export { buildActivityStepsFromWorkMessages, buildTranscriptItems } from './transcript/buildItems';
 export { parseContent, stripRedundantQuestionPrefix } from './transcript/contentParsing';
 export { extractToolResultMedia } from './transcript/media';
+export {
+  formatContextTokens,
+  formatSystemDuration,
+  parseSystemCardMessage,
+  sameTranscriptSystemCard,
+  type TranscriptSystemCard,
+  type TranscriptSystemCardType,
+} from './transcript/systemCards';
+export {
+  collectGeneratedFilesByTurn,
+  generatedFilesEqual,
+  placeTurnChangeSets,
+  type GeneratedFileEntry,
+} from './transcript/turnSummaries';
+export {
+  readHookSource,
+  sameGhostDirective,
+  sameHookSource,
+  splitUserGhostDirective,
+  type TranscriptGhostDirective,
+  type TranscriptHookSource,
+} from './transcript/userOrigins';
 export { applyTurnCostPatchToMessages, buildTurnCostAgentMetaPatch } from './transcript/turnUsage';
 export {
   MAX_LIVE_ACTIVITY_STEPS,

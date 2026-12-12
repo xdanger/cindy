@@ -40,12 +40,18 @@ import {
   resolveRemoteDesktopHandoffScope,
   THREAD_CHAT_TAB_ID,
 } from '../threadTabs';
-import { buildTranscriptItems } from '../transcriptModel';
+import {
+  buildTranscriptItems,
+  collectGeneratedFilesByTurn,
+  placeTurnChangeSets,
+} from '../transcriptModel';
 import { buildTranscriptRows, forgetWorkMemory } from '../turnFold';
 import type { RawMessage } from '../types';
 import { placeUnsentRows, unsentTimelineRow, visibleUnsentInputs } from '../unsentInputs';
+import { useSessionResourceCards } from '../useSessionResourceCards';
 import { useSlashCommands } from '../useSlashCommands';
 import { useThreadPrStatus } from '../useThreadPrStatus';
+import { useTurnChangeSets } from '../useTurnChangeSets';
 import { useAutoContinueWait } from './AutoContinueWaitLabel';
 import {
   ImageLightbox,
@@ -58,6 +64,7 @@ import { McpAppCard } from './McpAppCard';
 import { NaraHashLinkProvider, NaraLinkNavigationProvider } from './NaraLink';
 import { RemoteDesktopPanelBoundary } from './RemoteDesktopPanelBoundary';
 import { SelectionToolbar } from './SelectionToolbar';
+import { SessionResourceCards } from './SessionResourceCards';
 import { Spinner } from './Spinner';
 import { useDismissableLayer } from './useDismissableLayer';
 import { useFileDropZone } from './useFileDropZone';
@@ -250,6 +257,9 @@ export function ThreadView({
   onDeleteMessage,
   onLoadMessageAroundClientId,
   onPluginPageReady,
+  canEnableOrcaTeam = false,
+  orcaTeamActive = false,
+  onEnableOrcaTeam,
   onToast,
 }: ThreadViewProps) {
   const { locale, t } = useI18n();
@@ -272,7 +282,27 @@ export function ThreadView({
   );
   const taskMoveDeviceName = taskMoveFence?.deviceName ?? t('thread.taskMoveAnotherComputer');
   const isPluginPage = activeThread.source === 'plugin-page';
-  const acceptsInput = activeThread.executorOnline && !taskMoveFence && !isPluginPage;
+  const activeFeatureTab =
+    activeTabId !== THREAD_CHAT_TAB_ID
+      ? (featureTabs.find((tab) => tab.id === activeTabId) ?? null)
+      : null;
+  const isChatTabActive = activeFeatureTab === null;
+  const isChatTabActiveRef = useRef(isChatTabActive);
+  isChatTabActiveRef.current = isChatTabActive;
+  const sessionResourceEligible =
+    !isPluginPage && activeThread.status === 'active' && !activeThread.remoteHostId;
+  const sessionResources = useSessionResourceCards({
+    deviceId: sessionResourceEligible ? activeThread.executorId : undefined,
+    sessionId: sessionResourceEligible ? activeThread.sessionId : undefined,
+    source: sessionResourceEligible ? activeThread.source : undefined,
+    connected: activeThread.executorOnline,
+    active: isChatTabActive && !covered,
+    readOnly: Boolean(taskMoveFence),
+    running: inTurn,
+    onToast,
+  });
+  const acceptsInput =
+    activeThread.executorOnline && !taskMoveFence && !isPluginPage && !sessionResources.blocked;
   const resolvedPresence = useExecutorPresence()(
     activeThread.executorId,
     activeThread.executorOnline,
@@ -388,14 +418,6 @@ export function ThreadView({
     },
   });
 
-  const activeFeatureTab =
-    activeTabId !== THREAD_CHAT_TAB_ID
-      ? (featureTabs.find((tab) => tab.id === activeTabId) ?? null)
-      : null;
-  const isChatTabActive = activeFeatureTab === null;
-  const isChatTabActiveRef = useRef(isChatTabActive);
-  isChatTabActiveRef.current = isChatTabActive;
-
   const unsentLayoutKey = (inputProjection?.unsentInputs ?? [])
     .map((entry) => `${entry.item.clientId}\u0000${entry.generation}`)
     .join('\u0001');
@@ -489,6 +511,7 @@ export function ThreadView({
     draftBridge,
     modelQueue,
     aborting,
+    inputBlocked: sessionResources.blocked,
     hasUploadingAttachments: attachments.hasUploading,
     hasFailedAttachments: attachments.hasFailed,
     withdrawingEditClientId,
@@ -592,6 +615,7 @@ export function ThreadView({
 
   const actionButton = resolveComposerActionButton({
     executorOnline: acceptsInput,
+    canAbort: activeThread.executorOnline && !taskMoveFence && !isPluginPage,
     creationPending,
     sending: draftBridge.sending,
     switchingModel: modelQueue.switchingModel || modelQueue.switchingPermission,
@@ -693,8 +717,17 @@ export function ThreadView({
       buildTranscriptItems(visibleMessages, hasStreaming ? streaming : null, inTurn, {
         pendingInteractionIds,
         autoResumePending,
+        sessionId: activeThread.sessionId,
       }),
-    [visibleMessages, hasStreaming, streaming, inTurn, pendingInteractionIds, autoResumePending],
+    [
+      visibleMessages,
+      hasStreaming,
+      streaming,
+      inTurn,
+      pendingInteractionIds,
+      autoResumePending,
+      activeThread.sessionId,
+    ],
   );
   const threadPlan = useMemo(
     () =>
@@ -730,6 +763,25 @@ export function ThreadView({
         ? new Map<string, StartedTask[]>()
         : placeStartedTasks(transcriptRows, activeThread.executorId),
     [transcriptRows, activeThread.executorId],
+  );
+  const generatedFilesByKey = useMemo(
+    () => collectGeneratedFilesByTurn(visibleMessages, transcriptRows),
+    [visibleMessages, transcriptRows],
+  );
+  const turnChanges = useTurnChangeSets({
+    deviceId: activeThread.executorId,
+    sessionId: activeThread.sessionId,
+    running: inTurn,
+    enabled:
+      !isPluginPage &&
+      isChatTabActive &&
+      !covered &&
+      activeThread.executorOnline &&
+      !loadingMessages,
+  });
+  const turnChangeSetsByKey = useMemo(
+    () => placeTurnChangeSets(transcriptRows, turnChanges.summaries),
+    [transcriptRows, turnChanges.summaries],
   );
   const historyClientIds = useMemo(
     () => new Set(visibleMessages.flatMap((m) => (m.clientId ? [m.clientId] : []))),
@@ -1198,6 +1250,7 @@ export function ThreadView({
           hasPendingInteraction={pendingInteractions.length > 0 || hasAnyBlockingInteraction}
           inTurn={inTurn}
           aborting={aborting}
+          inputBlocked={sessionResources.blocked}
           loadingMessages={loadingMessages}
           hasMoreOlder={hasMoreOlder}
           loadingOlder={loadingOlder}
@@ -1206,6 +1259,12 @@ export function ThreadView({
           displayRows={displayRows}
           tailPendingSends={tailPendingSends}
           startedTasksByKey={startedTasksByKey}
+          generatedFilesByKey={generatedFilesByKey}
+          turnChangeSetsByKey={turnChangeSetsByKey}
+          turnChanges={turnChanges}
+          canEnableOrcaTeam={canEnableOrcaTeam}
+          orcaTeamActive={orcaTeamActive}
+          onEnableOrcaTeam={onEnableOrcaTeam}
           inputProjection={inputProjection}
           expandedWorkKeys={expandedWorkKeys}
           onToggleWorkFold={toggleWorkFold}
@@ -1229,6 +1288,8 @@ export function ThreadView({
           helpers={helpers}
           scroll={scroll}
         />
+
+        <SessionResourceCards state={sessionResources} />
 
         <ThreadComposerDock
           activeThread={activeThread}
@@ -1288,7 +1349,7 @@ export function ThreadView({
           queuePause={queuePause}
           withdrawingEditClientId={withdrawingEditClientId}
           canWithdrawQueuedInput={Boolean(onWithdrawQueuedInput)}
-          canSteerQueuedInput={Boolean(onSteerQueuedInput)}
+          canSteerQueuedInput={Boolean(onSteerQueuedInput) && !sessionResources.blocked}
           canRemoveQueuedInput={Boolean(onRemoveQueuedInput)}
           useQueueDropdownMenu={useQueueDropdownMenu}
           queueMove={queueMove}
@@ -1383,7 +1444,7 @@ export function ThreadView({
         )}
       </div>
 
-      {queueEditor.openQueueMenu && (
+      {queueEditor.openQueueMenu && acceptsInput && (
         <ThreadQueueItemMenu
           openQueueMenu={queueEditor.openQueueMenu}
           queueEditor={queueEditor}
@@ -1395,7 +1456,7 @@ export function ThreadView({
           hasUploadingAttachments={attachments.hasUploading}
           hasFailedAttachments={attachments.hasFailed}
           canWithdrawQueuedInput={Boolean(onWithdrawQueuedInput)}
-          canSteerQueuedInput={Boolean(onSteerQueuedInput)}
+          canSteerQueuedInput={Boolean(onSteerQueuedInput) && !sessionResources.blocked}
           canRemoveQueuedInput={Boolean(onRemoveQueuedInput)}
         />
       )}

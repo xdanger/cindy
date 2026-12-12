@@ -99,6 +99,7 @@ interface FlushGroupOptions {
 function flattenPersistedMessages(
   messages: readonly RawMessage[],
   pendingInteractionIds?: ReadonlySet<string>,
+  sessionId?: string,
 ): { flat: FlatEvent[]; index: PersistedTurnIndex } {
   const flat: FlatEvent[] = [];
   const index = createPersistedTurnIndex();
@@ -126,13 +127,13 @@ function flattenPersistedMessages(
     const pairedReplyRequestId = pairedReplies.has(msg) ? answeredAsyncQuestionRequestId(msg.clientId) : null;
     let events: FlatEvent[];
     if (pairedReplyRequestId) {
-      const replyText = flattenMessage(msg, idx).find((ev) => ev.kind === 'user')?.text;
+      const replyText = flattenMessage(msg, idx, undefined, sessionId).find((ev) => ev.kind === 'user')?.text;
       if (replyText && !replyTextByRequestId.has(pairedReplyRequestId)) {
         replyTextByRequestId.set(pairedReplyRequestId, replyText);
       }
       events = [{ kind: 'answer_reply', key: msg.id || msg.clientId || `msg-${idx}` }];
     } else {
-      events = flattenMessage(msg, idx, pendingInteractionIds);
+      events = flattenMessage(msg, idx, pendingInteractionIds, sessionId);
     }
 
     let lastAssistantEvent: Extract<FlatEvent, { kind: 'assistant' }> | null = null;
@@ -156,6 +157,8 @@ function flattenPersistedMessages(
           if (msgClientId) ev.clientId = msgClientId;
           const delivery = readString(meta?.delivery) ?? undefined;
           if (delivery) ev.delivery = delivery;
+          const batchHead = readString(meta?.queuedBatchHeadClientId) ?? undefined;
+          if (batchHead) ev.queuedBatchHeadClientId = batchHead;
         }
         clearPersistedTurnSinceUser(index);
       } else if (ev.kind === 'auto_resume') {
@@ -164,8 +167,18 @@ function flattenPersistedMessages(
       } else if (ev.kind === 'input_handoff_record') {
         if (msgClientId) ev.clientId = msgClientId;
         clearPersistedTurnSignaturesSinceUser(index);
-      } else if (ev.kind === 'mcp_app' || ev.kind === 'route_divider') {
+      } else if (ev.kind === 'mcp_app' || ev.kind === 'route_divider' || ev.kind === 'system_card') {
         if (msgClientId) ev.clientId = msgClientId;
+        if (ev.kind === 'system_card' && msg.role === 'user') {
+          const delivery = readString(meta?.delivery) ?? undefined;
+          if (delivery) ev.delivery = delivery;
+          const batchHead = readString(meta?.queuedBatchHeadClientId) ?? undefined;
+          if (batchHead) ev.queuedBatchHeadClientId = batchHead;
+          if (delivery !== 'steer') {
+            ev.isUserTurnBoundary = true;
+          }
+          clearPersistedTurnSinceUser(index);
+        }
       } else if (ev.kind === 'assistant') {
         if (msgClientId) ev.clientId = msgClientId;
         if (failedAttempt) ev.failedAttempt = true;
@@ -463,7 +476,12 @@ function flushPendingToolResults(state: ActivityGroupBuilderState): void {
 }
 
 function isToolCallTurnBoundary(ev: FlatEvent): boolean {
-  return (ev.kind === 'user' && ev.delivery !== 'steer') || ev.kind === 'answer_reply' || ev.kind === 'auto_resume';
+  return (
+    (ev.kind === 'user' && ev.delivery !== 'steer') ||
+    (ev.kind === 'system_card' && ev.isUserTurnBoundary === true) ||
+    ev.kind === 'answer_reply' ||
+    ev.kind === 'auto_resume'
+  );
 }
 
 function handleToolResultEvent(
@@ -538,12 +556,15 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
         ...(ev.clientId ? { clientId: ev.clientId } : {}),
         ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
         ...(ev.delivery ? { delivery: ev.delivery } : {}),
+        ...(ev.queuedBatchHeadClientId ? { queuedBatchHeadClientId: ev.queuedBatchHeadClientId } : {}),
         text: ev.text,
         ...(ev.images ? { images: ev.images } : {}),
         ...(ev.files ? { files: ev.files } : {}),
         ...(ev.automationOrigin ? { automationOrigin: ev.automationOrigin } : {}),
         ...(ev.sender ? { sender: ev.sender } : {}),
         ...(ev.fallbackRoute ? { fallbackRoute: ev.fallbackRoute } : {}),
+        ...(ev.hookSource ? { hookSource: ev.hookSource } : {}),
+        ...(ev.ghostDirective ? { ghostDirective: ev.ghostDirective } : {}),
       });
       break;
     case 'assistant':
@@ -634,6 +655,26 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
         record: ev.record,
       });
       break;
+    case 'system_card':
+      if (ev.isUserTurnBoundary) {
+        flushPendingToolResults(state);
+        state.turnIndex += 1;
+        flushGroup(state, { settle: true });
+        state.lastToolStep = null;
+      } else {
+        closeGroupAtEvent(state, ev);
+      }
+      state.items.push({
+        kind: 'system_card',
+        key: ev.key,
+        ...(ev.clientId ? { clientId: ev.clientId } : {}),
+        ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
+        ...(ev.delivery ? { delivery: ev.delivery } : {}),
+        ...(ev.queuedBatchHeadClientId ? { queuedBatchHeadClientId: ev.queuedBatchHeadClientId } : {}),
+        ...(ev.isUserTurnBoundary ? { isUserTurnBoundary: true } : {}),
+        card: ev.card,
+      });
+      break;
     case 'thinking':
       handleThinkingEvent(state, ev);
       break;
@@ -687,6 +728,7 @@ interface PersistedTranscriptCache {
   pendingInteractionIds: ReadonlySet<string> | undefined;
   pluginNames: PluginNames | undefined;
   autoResumePending: AutoResumeCardInfo | null | undefined;
+  sessionId: string | undefined;
   assistantIds: ReadonlySet<string>;
   openGroup: boolean;
   trailingActivityHasMedia: boolean;
@@ -771,6 +813,7 @@ function getPersistedTranscript(
   pendingInteractionIds: ReadonlySet<string> | undefined,
   pluginNames: PluginNames | undefined,
   autoResumePending: AutoResumeCardInfo | null | undefined,
+  sessionId: string | undefined,
 ): PersistedTranscriptCache {
   const cached = persistedTranscriptCache.get(messages);
   if (
@@ -781,11 +824,12 @@ function getPersistedTranscript(
     cached.inTurn === inTurn &&
     cached.pendingInteractionIds === pendingInteractionIds &&
     cached.pluginNames === pluginNames &&
+    cached.sessionId === sessionId &&
     sameOptionalAutoResumeInfo(cached.autoResumePending, autoResumePending)
   ) {
     return cached;
   }
-  const { flat, index } = flattenPersistedMessages(messages, pendingInteractionIds);
+  const { flat, index } = flattenPersistedMessages(messages, pendingInteractionIds, sessionId);
   appendPendingAutoResume(flat, autoResumePending);
   const built = buildItemsFromFlat(flat, inTurn, pluginNames);
   const entry: PersistedTranscriptCache = {
@@ -796,6 +840,7 @@ function getPersistedTranscript(
     pendingInteractionIds,
     pluginNames,
     autoResumePending: autoResumePending ? cloneAutoResumeInfo(autoResumePending) : autoResumePending,
+    sessionId,
     assistantIds: new Set(index.assistantById.keys()),
     openGroup: built.openGroup,
     trailingActivityHasMedia: built.trailingActivityHasMedia,
@@ -864,6 +909,7 @@ export function buildTranscriptItems(
       options?.pendingInteractionIds,
       options?.pluginNames,
       options?.autoResumePending,
+      options?.sessionId,
     ).items.slice();
   }
   const tail = resolveSingleTailLiveAssistant(streaming);
@@ -874,13 +920,18 @@ export function buildTranscriptItems(
       options?.pendingInteractionIds,
       options?.pluginNames,
       options?.autoResumePending,
+      options?.sessionId,
     );
     if (!persisted.openGroup && (!tail.persistId || !persisted.assistantIds.has(tail.persistId))) {
       if (!tail.item) return persisted.items.slice();
       if (!persisted.trailingActivityHasMedia) return [...persisted.items, tail.item];
     }
   }
-  const { flat, index } = flattenPersistedMessages(messages, options?.pendingInteractionIds);
+  const { flat, index } = flattenPersistedMessages(
+    messages,
+    options?.pendingInteractionIds,
+    options?.sessionId,
+  );
   mergeStreamingIntoFlat(flat, index, streaming, inTurn);
   appendPendingAutoResume(flat, options?.autoResumePending);
   return buildItemsFromFlat(flat, inTurn, options?.pluginNames).items;
