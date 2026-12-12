@@ -68,7 +68,7 @@ export interface WorktreeProvisioningServiceAdapter {
   beginProvisioning?: SessionCreateAndEnqueuePorts['beginWorktreeProvisioning'];
   getSnapshot(sessionId: string): { status: 'provisioning' | 'failed' } | null;
   enforceLockIfBlocked(sessionId: string): boolean;
-  reconcileForCurrentOwner(): Promise<void>;
+  reconcileForCurrentOwner(assertCurrent?: () => void): Promise<void>;
   retryProvisioning(
     sessionId: string,
     assertCurrent?: () => void,
@@ -692,25 +692,31 @@ export async function runSessionCreateAndEnqueue(
                       );
                     }
                     let abortedForConcurrentInput = false;
-                    const outcome = await ports.beginWorktreeProvisioning({
-                      sessionId,
-                      baseRepo: plan.baseRepo,
-                      workingDir: existingRequest.worktree.workingDir,
-                      ...(plan.sourceBranch ? { sourceRef: plan.sourceBranch } : {}),
-                      fastWaitMs: 0,
-                      assertCurrent: ports.assertOwnerCurrent,
-                      reconcileExistingRegistration: true,
-                      shouldAbortBeforeLock: () => {
-                        if (
-                          ports.hasLiveSessionInput?.(sessionId) === true ||
-                          ports.getWorktreeProvisioningStatus?.(sessionId) != null
-                        ) {
-                          abortedForConcurrentInput = true;
-                          return true;
-                        }
-                        return false;
-                      },
-                    });
+                    let outcome: WorktreeProvisionOutcome;
+                    try {
+                      outcome = await ports.beginWorktreeProvisioning({
+                        sessionId,
+                        baseRepo: plan.baseRepo,
+                        workingDir: existingRequest.worktree.workingDir,
+                        ...(plan.sourceBranch ? { sourceRef: plan.sourceBranch } : {}),
+                        fastWaitMs: 0,
+                        assertCurrent: ports.assertOwnerCurrent,
+                        reconcileExistingRegistration: true,
+                        shouldAbortBeforeLock: () => {
+                          if (
+                            ports.hasLiveSessionInput?.(sessionId) === true ||
+                            ports.getWorktreeProvisioningStatus?.(sessionId) != null
+                          ) {
+                            abortedForConcurrentInput = true;
+                            return true;
+                          }
+                          return false;
+                        },
+                      });
+                    } catch (error) {
+                      ports.assertOwnerCurrent();
+                      throwRetryableSessionStateError(error, 'worktree binding unavailable');
+                    }
                     ports.assertOwnerCurrent();
                     if (abortedForConcurrentInput) {
                       const postAbortStatus = ports.getWorktreeProvisioningStatus?.(sessionId) ?? null;
@@ -1044,7 +1050,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
       if (!holder) {
         return { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'Worktree provisioning unavailable' };
       }
-      await holder.reconcileForCurrentOwner();
+      await holder.reconcileForCurrentOwner(deps.assertOwnerCurrent);
       deps.assertOwnerCurrent();
       const snapshot = holder.getSnapshot(sessionId);
       if (!snapshot) return { ok: true };

@@ -966,4 +966,110 @@ describe('handoffProvisioning', () => {
     h.service.cancelProvisioning('s-reconcile-read');
     gate.resolve({ ok: false, message: 'aborted' });
   });
+
+  it('reconciles and retries interrupted guarded provisioning without admission lease on desktop mode', async () => {
+    let owner = 'owner-a';
+    const tokens = { 'owner-a': {}, 'owner-b': {} };
+    const token = () => (owner === 'owner-a' ? tokens['owner-a'] : tokens['owner-b']);
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const create = vi.fn<HandoffProvisioningPorts['createWorktree']>()
+      .mockImplementationOnce(() => gate.promise)
+      .mockResolvedValueOnce({ ok: true, sessionId: 's-desktop-yield', meta: makeMeta('s-desktop-yield') });
+    const h = await createHarness({
+      requiresAdmissionLease: false,
+      getOwnerScopeKey: () => owner,
+      captureOwnerToken: token,
+      isOwnerTokenCurrent: (value) => value === token(),
+      isQueueBusy: async () => true,
+      createWorktree: create,
+    });
+    const assertOwnerA = () => {
+      if (owner !== 'owner-a') throw new Error('OWNER_CHANGED');
+    };
+    const started = await h.service.beginProvisioning({
+      sessionId: 's-desktop-yield',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      fastWaitMs: 0,
+      assertCurrent: assertOwnerA,
+    });
+    expect(started.state).toBe('provisioning');
+
+    owner = 'owner-b';
+    h.service.onOwnerChanged();
+    gate.resolve({ ok: false, message: 'aborted' });
+    await h.service.whenIdle('s-desktop-yield');
+
+    owner = 'owner-a';
+    await h.service.reconcileForCurrentOwner();
+    expect(h.service.getSnapshot('s-desktop-yield')).toMatchObject({
+      status: 'failed',
+      interruptedOnRestart: true,
+    });
+    expect(await h.service.retryProvisioning('s-desktop-yield')).toMatchObject({ ok: true });
+    await h.service.whenIdle('s-desktop-yield');
+    expect(h.boundWorktrees.get('s-desktop-yield')?.path).toBe(makeMeta('s-desktop-yield').path);
+  });
+
+  it('rejects mismatched baseRepo or ownerStamp and rethrows bind errors during existing registration reconcile', async () => {
+    let registered: WorktreeMeta | null = {
+      ...makeMeta('s-reconcile-guard'),
+      baseRepo: '/other-repo',
+    };
+    let shouldThrowBind = false;
+    const h = await createHarness({
+      getOwnerScopeKey: () => 'owner-a',
+      getRegisteredWorktree: () => registered,
+      isQueueBusy: async () => false,
+      bindWorktreeToSession: async (sessionId, meta, admission) => {
+        admission?.();
+        if (shouldThrowBind) throw new Error('SQLITE_BUSY');
+        h.boundWorktrees.set(sessionId, meta);
+      },
+    });
+
+    const wrongRepo = await h.service.beginProvisioning({
+      sessionId: 's-reconcile-guard',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      fastWaitMs: 0,
+      reconcileExistingRegistration: true,
+    });
+    expect(wrongRepo.state).toBe('failed');
+    if (wrongRepo.state === 'failed') {
+      expect(wrongRepo.message).toContain('不匹配');
+    }
+
+    registered = {
+      ...makeMeta('s-reconcile-guard'),
+      ownerStamp: { dataOwnerId: 'owner-other' },
+    };
+    const wrongOwner = await h.service.beginProvisioning({
+      sessionId: 's-reconcile-guard',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      fastWaitMs: 0,
+      reconcileExistingRegistration: true,
+    });
+    expect(wrongOwner.state).toBe('failed');
+    if (wrongOwner.state === 'failed') {
+      expect(wrongOwner.message).toContain('不属于当前账号');
+    }
+
+    registered = {
+      ...makeMeta('s-reconcile-guard'),
+      ownerStamp: { dataOwnerId: 'owner-a' },
+    };
+    shouldThrowBind = true;
+    await expect(
+      h.service.beginProvisioning({
+        sessionId: 's-reconcile-guard',
+        baseRepo: '/repo',
+        workingDir: '/repo',
+        fastWaitMs: 0,
+        reconcileExistingRegistration: true,
+      }),
+    ).rejects.toThrow('SQLITE_BUSY');
+    expect(h.locks.get('s-reconcile-guard')).toBe(false);
+  });
 });

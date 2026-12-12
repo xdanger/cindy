@@ -8470,6 +8470,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   };
   handoffProvisioningHolder = createHandoffProvisioningService({
+    requiresAdmissionLease: false,
     getUserDataDir: () => {
       try {
         return app.getPath('userData');

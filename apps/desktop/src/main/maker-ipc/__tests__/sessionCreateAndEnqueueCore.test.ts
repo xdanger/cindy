@@ -1054,6 +1054,49 @@ describe('runSessionCreateAndEnqueue', () => {
       ),
     ).rejects.toThrow('[WORKTREE_UNAVAILABLE] Worktree directory does not match existing session');
     expect(movedBegin).not.toHaveBeenCalled();
+
+    const transientBindPorts = makePorts({
+      getExistingSession: vi.fn(async () => ({
+        id: 'session-atomic-1',
+        status: 'active',
+        agentKind: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        workingDir: '/workspace/repo',
+        projectDir: '/workspace/repo',
+        worktreePath: null,
+      })),
+      hasAcceptedInput: vi.fn(async () => false),
+      getWorktreeProvisioningStatus: vi.fn(() => null),
+      detectWorktreeCwd: vi.fn(async () => ({ isGitRepo: true, repoRoot: '/workspace/repo', defaultBranch: 'main' })),
+      beginWorktreeProvisioning: vi.fn(async () => {
+        throw new Error('SQLITE_BUSY');
+      }),
+    });
+    await expect(
+      runSessionCreateAndEnqueue(
+        baseRequest({ worktree: { workingDir: '/workspace/repo', recoveryKey: 'rec-busy-bind' } }),
+        transientBindPorts,
+      ),
+    ).rejects.toThrow('REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: worktree binding unavailable');
+
+    const assertOwner = vi.fn();
+    const reconcileMock = vi.fn(async () => {});
+    const retryProvisioningMock = vi.fn(async () => ({ ok: true }));
+    const dispatchPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
+      assertOwnerCurrent: assertOwner,
+      getExistingSession: async () => null,
+      dispatchLocal: async () => ({}),
+      getWorktreeProvisioning: () => ({
+        getSnapshot: () => ({ status: 'failed' }),
+        enforceLockIfBlocked: () => true,
+        reconcileForCurrentOwner: reconcileMock,
+        retryProvisioning: retryProvisioningMock,
+      }),
+      hasAcceptedInput: async () => false,
+    });
+    await expect(dispatchPorts.retryWorktreeProvisioning?.('session-atomic-1')).resolves.toEqual({ ok: true });
+    expect(reconcileMock).toHaveBeenCalledWith(assertOwner);
+    expect(retryProvisioningMock).toHaveBeenCalledWith('session-atomic-1', assertOwner, { waitForCompletion: false });
   });
 });
 

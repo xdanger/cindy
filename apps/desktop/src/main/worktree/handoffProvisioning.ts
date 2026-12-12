@@ -72,6 +72,7 @@ export interface HandoffProvisioningPorts {
   isQueueBusy: (baseRepo: string) => Promise<boolean>;
   onChanged?: (sessionId: string, snapshot: WorktreeProvisioningSnapshot | null) => void;
   onWorktreeBound?: (sessionId: string, meta: WorktreeMeta) => void;
+  requiresAdmissionLease?: boolean;
   fastWaitMs?: number;
   now?: () => number;
 }
@@ -103,8 +104,41 @@ function optionalAdmission(check?: () => void): [] | [() => void] {
   return check ? [check] : [];
 }
 
-function isUsableRegisteredWorktree(meta: WorktreeMeta | null | undefined): meta is WorktreeMeta {
-  return Boolean(meta && meta.path && !meta.backgroundCheckoutPending && !meta.quarantinePath);
+function normalizeRepoPath(repoPath: string): string {
+  const resolved = path.resolve(repoPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function getRegisteredWorktreeRejection(
+  meta: WorktreeMeta | null | undefined,
+  expectedBaseRepo?: string,
+  expectedOwnerScope?: string | null,
+): string | null {
+  if (!meta || !meta.path || meta.backgroundCheckoutPending || meta.quarantinePath) {
+    return '该任务的 worktree 尚未完成检出或正待清理，无法自动复用。';
+  }
+  if (
+    expectedBaseRepo &&
+    (!meta.baseRepo || normalizeRepoPath(meta.baseRepo) !== normalizeRepoPath(expectedBaseRepo))
+  ) {
+    return '该任务的已登记 worktree 与当前项目不匹配，无法自动复用。';
+  }
+  if (
+    expectedOwnerScope &&
+    meta.ownerStamp &&
+    meta.ownerStamp.dataOwnerId !== expectedOwnerScope
+  ) {
+    return '该任务的已登记 worktree 不属于当前账号，无法自动复用。';
+  }
+  return null;
+}
+
+function isUsableRegisteredWorktree(
+  meta: WorktreeMeta | null | undefined,
+  expectedBaseRepo?: string,
+  expectedOwnerScope?: string | null,
+): meta is WorktreeMeta {
+  return getRegisteredWorktreeRejection(meta, expectedBaseRepo, expectedOwnerScope) === null;
 }
 
 function isSameProgress(
@@ -166,6 +200,7 @@ function isEntryOwnedByCurrent(
 
 export function createHandoffProvisioningService(ports: HandoffProvisioningPorts) {
   const now = () => ports.now?.() ?? Date.now();
+  const trackAdmissionFence = ports.requiresAdmissionLease !== false;
   const entries = new Map<string, PersistedProvisioningEntry>();
   const activeAttempts = new Map<string, ActiveAttempt>();
   const foreignEntries = new Map<string, PersistedProvisioningEntry>();
@@ -483,7 +518,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           } else if (attempt.assertCurrent) {
             entries.delete(entry.sessionId);
             foreignEntries.set(entry.sessionId, entry);
-            needsAdmission.add(entry);
+            if (trackAdmissionFence) needsAdmission.add(entry);
             if (attempt.ownerToken) reconciledOwners.delete(attempt.ownerToken);
           } else {
             entry.status = 'failed';
@@ -507,7 +542,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
     for (const [sessionId, attempt] of activeAttempts) {
       if (attempt.ownerToken) reconciledOwners.delete(attempt.ownerToken);
       const entry = entries.get(sessionId);
-      if (entry && attempt.assertCurrent) needsAdmission.add(entry);
+      if (entry && attempt.assertCurrent && trackAdmissionFence) needsAdmission.add(entry);
       attempt.cancelled = true;
       attempt.yieldedToOtherOwner = true;
       attempt.controller.abort(new Error('Account owner changed during worktree provisioning'));
@@ -541,15 +576,21 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       if (input.reconcileExistingRegistration) {
         const candidate = ports.getRegisteredWorktree?.(input.sessionId) ?? null;
         if (candidate) {
-          if (!isUsableRegisteredWorktree(candidate)) {
+          const rejection = getRegisteredWorktreeRejection(
+            candidate,
+            input.baseRepo,
+            ports.getOwnerScopeKey(),
+          );
+          if (rejection) {
             return {
               state: 'failed',
-              message: '该任务的 worktree 尚未完成检出或正待清理，无法自动复用。',
+              message: rejection,
             };
           }
           const ownerToken = ports.captureOwnerToken();
           ports.setProvisioningLock(input.sessionId, true);
-          let bindFailedMessage: string | null = null;
+          let bindError: unknown = null;
+          let bindFailed = false;
           try {
             try {
               await ports.bindWorktreeToSession(
@@ -559,9 +600,10 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
               );
             } catch (err) {
               input.assertCurrent?.();
-              bindFailedMessage = err instanceof Error ? err.message : String(err);
+              bindError = err;
+              bindFailed = true;
             }
-            if (bindFailedMessage === null) {
+            if (!bindFailed) {
               input.assertCurrent?.();
               ports.updateQueuedWorkingDir?.(input.sessionId, candidate.path);
             }
@@ -570,8 +612,8 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
               ports.setProvisioningLock(input.sessionId, false);
             }
           }
-          if (bindFailedMessage !== null) {
-            return { state: 'failed', message: bindFailedMessage };
+          if (bindFailed) {
+            throw bindError;
           }
           ports.onWorktreeBound?.(input.sessionId, candidate);
           return { state: 'ready', meta: candidate };
@@ -628,7 +670,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             } else {
               entries.delete(input.sessionId);
               foreignEntries.set(input.sessionId, entry);
-              needsAdmission.add(entry);
+              if (trackAdmissionFence) needsAdmission.add(entry);
               if (attempt.ownerToken) reconciledOwners.delete(attempt.ownerToken);
             }
           }
@@ -774,16 +816,22 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       let registered: WorktreeMeta | null = null;
       try {
         const candidate = ports.getRegisteredWorktree?.(sessionId) ?? null;
-        if (candidate && !isUsableRegisteredWorktree(candidate)) {
-          const message = '该任务的 worktree 尚未完成检出或正待清理，无法自动复用。';
-          if (stillCurrent()) {
-            entry.status = 'failed';
-            delete entry.stage;
-            entry.error = message;
-            persistToDisk();
-            emitChange(sessionId, toSnapshot(entry));
+        if (candidate) {
+          const rejection = getRegisteredWorktreeRejection(
+            candidate,
+            entry.baseRepo,
+            entry.ownerScopeKey ?? ports.getOwnerScopeKey(),
+          );
+          if (rejection) {
+            if (stillCurrent()) {
+              entry.status = 'failed';
+              delete entry.stage;
+              entry.error = rejection;
+              persistToDisk();
+              emitChange(sessionId, toSnapshot(entry));
+            }
+            return { ok: false, errorCode: 'PRECONDITION_FAILED', message: rejection };
           }
-          return { ok: false, errorCode: 'PRECONDITION_FAILED', message };
         }
         registered = candidate;
         if (registered) {
@@ -837,7 +885,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             activeAttempts.delete(sessionId);
             entries.delete(sessionId);
             foreignEntries.set(sessionId, entry);
-            needsAdmission.add(entry);
+            if (trackAdmissionFence) needsAdmission.add(entry);
             reconciledOwners.delete(ownerToken);
           }
           throw error;
@@ -964,7 +1012,13 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           let registered: WorktreeMeta | null = null;
           try {
             const candidate = ports.getRegisteredWorktree?.(entry.sessionId) ?? null;
-            registered = isUsableRegisteredWorktree(candidate) ? candidate : null;
+            registered = isUsableRegisteredWorktree(
+              candidate,
+              entry.baseRepo,
+              entry.ownerScopeKey ?? ownerScope,
+            )
+              ? candidate
+              : null;
           } catch (err) {
             log.warn('reconcile worktree lookup failed', {
               sessionId: entry.sessionId,
