@@ -954,6 +954,7 @@ const ja: MessageCatalog = {
   'newThread.workdirUseCustom': '「{path}」を使用',
   'newThread.workdirGroupRecent': '最近使用',
   'newThread.noMatchingWorkdirs': '一致するディレクトリがありません',
+  'newThread.workdirsIncomplete': '一覧が不完全な可能性があります',
   'newThread.modelLabel': 'モデル',
   'newThread.modelTitle': 'モデルを選択',
   'newThread.noAvailableModel': '利用可能なモデルがありません',

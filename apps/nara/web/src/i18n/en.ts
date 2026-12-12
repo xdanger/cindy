@@ -837,6 +837,7 @@ export const en = {
   'newThread.workdirUseCustom': 'Use “{path}”',
   'newThread.workdirGroupRecent': 'Recent',
   'newThread.noMatchingWorkdirs': 'No matching directories',
+  'newThread.workdirsIncomplete': 'List may be incomplete',
   'newThread.modelLabel': 'Model',
   'newThread.modelTitle': 'Choose a model',
   'newThread.noAvailableModel': 'No available models',

@@ -178,8 +178,12 @@ export class DeviceConfigSyncStore {
     }
   }
 
-  refreshWorkdirs(deviceId: string, mode: 'join' | 'trailing' = 'join'): Promise<string[]> {
-    return refreshWorkdirs(this.ctx, deviceId, mode);
+  refreshWorkdirs(
+    deviceId: string,
+    mode: 'join' | 'trailing' = 'join',
+    opts: { paced?: boolean } = {},
+  ): Promise<string[]> {
+    return refreshWorkdirs(this.ctx, deviceId, mode, opts);
   }
 
   peekConfirmedProjectOrder(deviceId: string): NaraProjectOrderSnapshot | null {

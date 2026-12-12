@@ -1,6 +1,13 @@
 import { useEffect } from 'react';
 import { api } from '../../api';
+import { normalizeWorkingDirPrefKey } from '../../net/localCache';
 import {
+  clearSavedWorkingDirIfMatch,
+  clearStaleDraftWorkingDir,
+  hasAuthoritativeWorkdirsSnapshot,
+  isKnownRemovedOrListedWorkdir,
+  isWorkdirUnavailable,
+  noteKnownListedWorkdirs,
   readSavedDirModelSelection,
   readSavedExecutorFallbackModelSelection,
   readSavedWorkingDir,
@@ -34,7 +41,7 @@ export function useRunnerMetaHydration({
   refs: NewThreadSharedRefs;
   setters: NewThreadSetters;
 }): void {
-  const { setWorkingDir, setRosterLoadError, setError, setRunnerMeta, setLoadingRemoteCatalogs, setRecentDirs, setProjectAliases, setModelSelection, setHasExplicitDraftPermission, setPermissionMode, setLoadingRoster } = setters;
+  const { setWorkingDir, setRosterLoadError, setError, setRunnerMeta, setLoadingRemoteCatalogs, setRecentDirs, setProjectAliases, setLoadingWorkdirs, setWorkdirsIncomplete, setModelSelection, setHasExplicitDraftPermission, setPermissionMode, setLoadingRoster } = setters;
   useEffect(() => {
     if (!open || !executorId || awaitingTargetExecutor) return;
     let active = true;
@@ -43,6 +50,8 @@ export function useRunnerMetaHydration({
 
     refs.prevExecutorId = executorId;
     const workdirKey = `${accountScope}::${executorId}`;
+    const prevWorkdirKey = refs.appliedSavedWorkdirKey;
+    const prevWorkingDir = refs.workingDir;
     const currentRestoreDraft = refs.restoreDraft;
     const hasPendingRestoreDraft = Boolean(
       currentRestoreDraft && refs.appliedRestoreNonce !== currentRestoreDraft.nonce,
@@ -63,6 +72,23 @@ export function useRunnerMetaHydration({
       refs.activePreferredTarget.executorId === executorId
         ? refs.activePreferredTarget.workingDir
         : null;
+    const existingSnap = api.getDeviceConfigSnapshot(executorId);
+    const workdirsAuthoritative = hasAuthoritativeWorkdirsSnapshot(existingSnap);
+    if (workdirsAuthoritative && existingSnap) {
+      noteKnownListedWorkdirs(accountScope, executorId, existingSnap.meta.workdirs);
+    }
+    let clearedRestoredWorkdir = false;
+    const filterRestoredWorkdir = (candidate: string): string => {
+      if (!candidate.trim() || !workdirsAuthoritative || !existingSnap) return candidate;
+      const dropIfAbsent = isKnownRemovedOrListedWorkdir(accountScope, executorId, candidate);
+      if (!isWorkdirUnavailable(candidate, existingSnap.meta.workdirs, dropIfAbsent)) {
+        return candidate;
+      }
+      clearedRestoredWorkdir = true;
+      clearSavedWorkingDirIfMatch(accountScope, executorId, candidate);
+      clearStaleDraftWorkingDir(refs, accountScope, executorId, candidate);
+      return '';
+    };
     let resolvedWorkingDir = refs.workingDir;
     if (preferredDirForExecutor !== null) {
       refs.appliedPreferredWorkdir = true;
@@ -71,6 +97,7 @@ export function useRunnerMetaHydration({
         workingDir: preferredDirForExecutor,
       };
       refs.appliedSavedWorkdirKey = workdirKey;
+      refs.workingDirSource = preferredDirForExecutor.trim() ? 'user' : null;
       resolvedWorkingDir = preferredDirForExecutor;
       if (refs.workingDir !== resolvedWorkingDir) {
         refs.workingDir = resolvedWorkingDir;
@@ -78,11 +105,14 @@ export function useRunnerMetaHydration({
       }
     } else if (activeProjectDir !== null) {
       refs.appliedSavedWorkdirKey = workdirKey;
+      refs.workingDirSource = activeProjectDir.trim() ? 'user' : null;
       resolvedWorkingDir = activeProjectDir;
       if (refs.workingDir !== resolvedWorkingDir) {
         refs.workingDir = resolvedWorkingDir;
         setWorkingDir(resolvedWorkingDir);
       }
+    } else if (refs.appliedSavedWorkdirKey === workdirKey && refs.workingDirSource === 'user') {
+      resolvedWorkingDir = refs.workingDir;
     } else if (
       !refs.isProjectLaunch &&
       refs.draftExecutorId &&
@@ -90,14 +120,16 @@ export function useRunnerMetaHydration({
       refs.draftWorkingDir !== null
     ) {
       refs.appliedSavedWorkdirKey = workdirKey;
-      resolvedWorkingDir = refs.draftWorkingDir;
+      resolvedWorkingDir = filterRestoredWorkdir(refs.draftWorkingDir);
+      refs.workingDirSource = resolvedWorkingDir.trim() ? 'draft' : null;
       if (refs.workingDir !== resolvedWorkingDir) {
         refs.workingDir = resolvedWorkingDir;
         setWorkingDir(resolvedWorkingDir);
       }
     } else if (refs.appliedSavedWorkdirKey !== workdirKey) {
       refs.appliedSavedWorkdirKey = workdirKey;
-      resolvedWorkingDir = readSavedWorkingDir(executorId);
+      resolvedWorkingDir = filterRestoredWorkdir(readSavedWorkingDir(executorId));
+      refs.workingDirSource = resolvedWorkingDir.trim() ? 'saved' : null;
       refs.workingDir = resolvedWorkingDir;
       setWorkingDir(resolvedWorkingDir);
     }
@@ -134,22 +166,37 @@ export function useRunnerMetaHydration({
     setLoadingRemoteCatalogs(false);
     setRecentDirs(api.peekCachedRunnerWorkdirs(executorId) ?? []);
     setProjectAliases(api.peekCachedRunnerProjectAliases(executorId));
+    setLoadingWorkdirs(Boolean(existingSnap?.workdirsLoading));
+    setWorkdirsIncomplete(
+      Boolean(existingSnap?.workdirsIncomplete || existingSnap?.meta.workdirsLoadError),
+    );
     refs.modelSelection = initialSelection;
     setModelSelection(initialSelection);
 
     const projectExplicitPerm = refs.isProjectLaunch
       ? refs.projectExplicitPerm
       : null;
-    const draftPerm =
-      projectExplicitPerm ??
-      (refs.draftPermissionMode && draftMatchesTarget
-        ? refs.draftPermissionMode
-        : null);
+    if (clearedRestoredWorkdir && draftMatchesTarget) {
+      refs.draftPermissionMode = null;
+    }
+    const draftPerm = clearedRestoredWorkdir
+      ? null
+      : (projectExplicitPerm ??
+        (refs.draftPermissionMode && draftMatchesTarget ? refs.draftPermissionMode : null));
     if (draftPerm) {
       refs.permissionSource = 'explicit';
       setHasExplicitDraftPermission(true);
       refs.permissionMode = draftPerm;
       setPermissionMode(draftPerm);
+    } else if (
+      !clearedRestoredWorkdir &&
+      refs.permissionSource === 'retry' &&
+      prevWorkdirKey === workdirKey &&
+      normalizeWorkingDirPrefKey(prevWorkingDir) === normalizeWorkingDirPrefKey(resolvedWorkingDir)
+    ) {
+      setHasExplicitDraftPermission(
+        refs.permissionMode !== null && refs.permissionMode !== 'auto',
+      );
     } else {
       setHasExplicitDraftPermission(false);
       const resolvedPerm = resolveDirPermissionPreference(
@@ -162,7 +209,6 @@ export function useRunnerMetaHydration({
       setPermissionMode(resolvedPerm.mode);
     }
 
-    const existingSnap = api.getDeviceConfigSnapshot(executorId);
     const isExplicitRetry = rosterReloadNonce > 0;
     const hasCleanPrimary = Boolean(
       !isExplicitRetry &&

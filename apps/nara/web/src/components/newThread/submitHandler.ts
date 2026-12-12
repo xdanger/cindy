@@ -12,7 +12,11 @@ import type { SharedPermissionMode } from '../../permissionMode';
 import type { RunnerDevice } from '../../types';
 import type { UseSlashCommandsResult } from '../../useSlashCommands';
 import type { IdempotentSendController } from '../useIdempotentSend';
-import { writeModelSelectionToStorage, writeSavedExecutorId } from './prefs';
+import {
+  writeModelSelectionToStorage,
+  writeSavedExecutorId,
+  writeSavedPermissionMode,
+} from './prefs';
 import type {
   ComposerAttachmentsController,
   CreatedThreadResult,
@@ -197,21 +201,14 @@ export function createNewThreadSubmitHandler({
       speed: resolvedModel.item.kind === 'plugin' ? false : resolvedModel.speed,
     };
     const trimmedWorkingDir = workingDir.trim();
+    const rememberPermissionMode =
+      refs.permissionSource === 'explicit' ? effectivePermissionMode : undefined;
     void api.saveExecutorComposerPrefs(executorId, {
       lastModel: effectiveModelSelection,
       lastModelForDir: {
         workingDir: trimmedWorkingDir,
         model: effectiveModelSelection,
       },
-      ...(showPermissionMenu
-        ? {
-            lastPermissionMode: effectivePermissionMode,
-            lastPermissionModeForDir: {
-              workingDir: trimmedWorkingDir,
-              permissionMode: effectivePermissionMode,
-            },
-          }
-        : {}),
       lastWorkingDir: trimmedWorkingDir,
     });
     if (accountScope) {
@@ -253,6 +250,7 @@ export function createNewThreadSubmitHandler({
         runnerName: selectedRunner?.name ?? executorId.slice(0, 8),
         projectName: createConfig.workingDir ? resolveDirName(createConfig.workingDir) : null,
         modelSelection: effectiveModelSelection,
+        ...(rememberPermissionMode ? { rememberPermissionMode } : {}),
         ...(draftFiles.length > 0 ? { draftFiles } : {}),
         prompt: trimmedPrompt || undefined,
         ...(slashCommandRanges ? { slashCommandRanges } : {}),
@@ -283,6 +281,9 @@ export function createNewThreadSubmitHandler({
           ...(trimmedPrompt || readyAttachments.length > 0 ? { clientId } : {}),
           ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         });
+        if (rememberPermissionMode && refs.accountScope === submittedAccountScope) {
+          writeSavedPermissionMode(submittedExecutorId, trimmedWorkingDir, rememberPermissionMode);
+        }
       }
       attachments.endSubmission(readyAttachments, { accepted: true });
       clearDraftAfterAcceptedSubmit({
@@ -308,6 +309,9 @@ export function createNewThreadSubmitHandler({
           ? (err as { createdThread?: CreatedThreadResult }).createdThread
           : undefined;
       if (createdThread) {
+        if (rememberPermissionMode && refs.accountScope === submittedAccountScope) {
+          writeSavedPermissionMode(submittedExecutorId, trimmedWorkingDir, rememberPermissionMode);
+        }
         refs.pendingCreatedThread = { ...createdThread, configKey };
       }
       setError(isMaintenanceRetryError(err) ? toMaintenanceRetryWireMessage(err) : msg);

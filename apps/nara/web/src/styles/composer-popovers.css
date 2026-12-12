@@ -283,6 +283,17 @@
   color: var(--nara-fg-muted);
 }
 
+.nara-popover-hint {
+  padding: 7px 12px;
+  border-top: 1px solid var(--nara-border);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--nara-fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ─── Amp-style 2-Column Model Popover ────────────────────────────────────── */
 .nara-model-subview-head {
   padding: 8px 10px 0;

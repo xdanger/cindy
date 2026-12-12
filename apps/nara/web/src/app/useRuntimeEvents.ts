@@ -235,6 +235,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
 
   useEffect(() => {
     let disposed = false;
+    const lastWorkdirErrorByDevice = new Map<string, string>();
     const unsubscribe = api.subscribeEvents((event) => {
       const {
         shared,
@@ -624,6 +625,34 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         if (event.data.domains.includes('projectAliases')) {
           refreshDeepLinkProjectName(event.data.deviceId);
         }
+        if (event.data.domains.includes('workdirs')) {
+          const snap = event.data.snapshot ?? api.getDeviceConfigSnapshot(event.data.deviceId);
+          const workdirErr = snap?.meta.workdirsLoadError ?? null;
+          const prevErr = lastWorkdirErrorByDevice.get(event.data.deviceId) ?? null;
+          if (workdirErr) {
+            lastWorkdirErrorByDevice.set(event.data.deviceId, workdirErr);
+            shared.setSyncDiag((prev) =>
+              pushTraceEvent(prev, {
+                id: shared.diagSeqRef.current++,
+                at: Date.now(),
+                deviceId: event.data.deviceId,
+                channel: 'workdirs',
+                detail: `error:${workdirErr}`,
+              }),
+            );
+          } else if (prevErr && snap && !snap.workdirsIncomplete) {
+            lastWorkdirErrorByDevice.delete(event.data.deviceId);
+            shared.setSyncDiag((prev) =>
+              pushTraceEvent(prev, {
+                id: shared.diagSeqRef.current++,
+                at: Date.now(),
+                deviceId: event.data.deviceId,
+                channel: 'workdirs',
+                detail: 'recovered',
+              }),
+            );
+          }
+        }
         return;
       }
 
@@ -648,6 +677,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           diagnosticsReporter.clearPendingQueue();
           shared.lastControllerIssueSigRef.current = null;
           shared.setLogs([]);
+          lastWorkdirErrorByDevice.clear();
           shared.setSyncDiag(INITIAL_SYNC_DIAGNOSTICS);
           shared.authSessionGenRef.current += 1;
           sync.threadsSyncSeqRef.current += 1;

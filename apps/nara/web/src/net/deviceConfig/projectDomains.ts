@@ -2,15 +2,30 @@ import {
   parseSyncedProjectOrderSnapshot,
   SIDEBAR_GET_PROJECT_ORDER_CHANNEL,
 } from '@cindy/maker-shared/project-order-sync';
+import { classifySyncErrorCode, diagnosticsReporter } from '../../diagnosticsReporter';
 import type { NaraProjectOrderSnapshot, RunnerProjectAliasesSnapshot } from '../../types';
-import { isExplicitUnsupportedChannelError as isExplicitUnsupportedError } from '../channelErrors';
+import {
+  extractErrorCode,
+  isDeviceMissingChannelError,
+  isExplicitUnsupportedChannelError as isExplicitUnsupportedError,
+} from '../channelErrors';
 import { parseHostProjectAliases } from '../projectNaming';
 import {
   extractVisibleWorkdirs,
+  isValidWorkdirsPayload,
   parseProjectOrder,
   projectAliasesSnapshotsEqual,
 } from './parsers';
-import { getDomainVersion, isReadStillCurrent, persistIfValid, runCoalesced, runDomainRefresh } from './rpc';
+import {
+  canAutoRefreshWorkdirs,
+  getDomainVersion,
+  isReadStillCurrent,
+  noteWorkdirReadSettled,
+  noteWorkdirReadStarted,
+  persistIfValid,
+  runCoalesced,
+  runDomainRefresh,
+} from './rpc';
 import { emitDeviceChange, getOrCreateDeviceState, runnerPlatformFor } from './state';
 import {
   PROJECT_ALIASES_FRESH_TTL_MS,
@@ -18,33 +33,147 @@ import {
   type DeviceConfigContext,
 } from './types';
 
+function clearMetaWorkdirsError<T extends { workdirsLoadError?: string | null }>(
+  meta: T,
+): Omit<T, 'workdirsLoadError'> {
+  const { workdirsLoadError: _ignored, ...rest } = meta;
+  return rest;
+}
+
+function recordWorkdirFailureDiagnostic(
+  ctx: DeviceConfigContext,
+  deviceId: string,
+  errorCode: string,
+  startedAt: number,
+  consecutiveFailures: number,
+  reason: string,
+): void {
+  const now = Date.now();
+  const durationMs = Math.max(0, now - startedAt);
+  ctx.deps.recordLog(
+    'warn',
+    `workdirs(${deviceId.slice(0, 8)}…): ${reason} (${errorCode}, ${durationMs}ms, failures=${consecutiveFailures})`,
+  );
+  diagnosticsReporter.record({
+    ts: now,
+    level: 'warn',
+    category: 'sync-error',
+    code: errorCode,
+    runnerId: deviceId,
+    message: 'Project directory list read failed',
+    meta: {
+      source: 'device-config',
+      phase: 'workdirs',
+      durationMs,
+      retryCount: consecutiveFailures,
+    },
+  });
+}
+
 export function refreshWorkdirs(
   ctx: DeviceConfigContext,
   deviceId: string,
   mode: 'join' | 'trailing' = 'join',
+  opts: { paced?: boolean } = {},
 ): Promise<string[]> {
-  return runDomainRefresh(ctx, deviceId, 'workdirs', mode, async ({ state, startGen, isCurrent, isScopeCurrent }) => {
-    state.workdirsLoading = true;
-    try {
-      const raw = await ctx.deps.invoke<unknown[]>(deviceId, 'local-db:recent-workdirs:list', []);
-      const safeRaw = Array.isArray(raw) ? raw : [];
-      const dirs = extractVisibleWorkdirs(safeRaw);
-      if (isCurrent()) {
-        state.workdirsConfirmed = true;
-        state.workdirsLive = true;
-        state.staleDomains.delete('workdirs');
-        state.meta = { ...state.meta, workdirs: safeRaw };
-        persistIfValid(ctx, state, startGen);
-        emitDeviceChange(ctx, deviceId, ['workdirs']);
-      }
-      return dirs;
-    } catch (err) {
-      if (isScopeCurrent()) state.staleDomains.add('workdirs');
-      throw err;
-    } finally {
-      if (isScopeCurrent()) state.workdirsLoading = false;
+  if (opts.paced) {
+    const existing = ctx.devices.get(deviceId);
+    const invalidatedAfterSuccess = Boolean(
+      existing &&
+        existing.staleDomains.has('workdirs') &&
+        existing.workdirPacing.consecutiveFailures === 0,
+    );
+    if (
+      existing &&
+      !existing.workdirsLoading &&
+      (existing.workdirsUnsupported ||
+        (!invalidatedAfterSuccess && !canAutoRefreshWorkdirs(existing.workdirPacing, Date.now())))
+    ) {
+      return Promise.resolve(extractVisibleWorkdirs(existing.meta.workdirs));
     }
-  });
+  }
+  return runDomainRefresh(
+    ctx,
+    deviceId,
+    'workdirs',
+    mode,
+    async ({ state, startGen, isCurrent, isScopeCurrent, isLinkCurrent }) => {
+      const startedAt = Date.now();
+      noteWorkdirReadStarted(state.workdirPacing, startedAt);
+      state.workdirsLoading = true;
+      try {
+        const raw = await ctx.deps.invoke<unknown>(deviceId, 'local-db:recent-workdirs:list', []);
+        if (!isValidWorkdirsPayload(raw)) {
+          const dirs = extractVisibleWorkdirs(state.meta.workdirs);
+          if (isCurrent()) {
+            noteWorkdirReadSettled(state.workdirPacing, false);
+            state.workdirsLive = true;
+            state.workdirsAuthoritative = false;
+            state.workdirsLoadFailed = false;
+            state.workdirsUnsupported = false;
+            state.staleDomains.add('workdirs');
+            state.meta = { ...state.meta, workdirsLoadError: 'SYNC_FAILED' };
+            recordWorkdirFailureDiagnostic(
+              ctx,
+              deviceId,
+              'SYNC_FAILED',
+              startedAt,
+              state.workdirPacing.consecutiveFailures,
+              'invalid payload',
+            );
+            emitDeviceChange(ctx, deviceId, ['workdirs']);
+          }
+          return dirs;
+        }
+        const dirs = extractVisibleWorkdirs(raw);
+        if (isCurrent()) {
+          noteWorkdirReadSettled(state.workdirPacing, true);
+          state.workdirsConfirmed = true;
+          state.workdirsLive = true;
+          state.workdirsAuthoritative = true;
+          state.workdirsLoadFailed = false;
+          state.workdirsUnsupported = false;
+          state.staleDomains.delete('workdirs');
+          state.meta = { ...clearMetaWorkdirsError(state.meta), workdirs: raw };
+          persistIfValid(ctx, state, startGen);
+          emitDeviceChange(ctx, deviceId, ['workdirs']);
+        }
+        return dirs;
+      } catch (err) {
+        if (isLinkCurrent()) {
+          if (isDeviceMissingChannelError(err) || isExplicitUnsupportedError(err)) {
+            state.workdirsUnsupported = true;
+            state.workdirsAuthoritative = false;
+            state.workdirsLoadFailed = false;
+            state.staleDomains.add('workdirs');
+            state.meta = clearMetaWorkdirsError(state.meta);
+          } else {
+            noteWorkdirReadSettled(state.workdirPacing, false);
+            const message = err instanceof Error ? err.message : String(err);
+            const errorCode = classifySyncErrorCode(message, extractErrorCode(err));
+            state.workdirsUnsupported = false;
+            state.workdirsLoadFailed = true;
+            state.staleDomains.add('workdirs');
+            state.meta = { ...state.meta, workdirsLoadError: errorCode };
+            recordWorkdirFailureDiagnostic(
+              ctx,
+              deviceId,
+              errorCode,
+              startedAt,
+              state.workdirPacing.consecutiveFailures,
+              'load failed',
+            );
+          }
+          emitDeviceChange(ctx, deviceId, ['workdirs']);
+        } else if (isScopeCurrent()) {
+          state.staleDomains.add('workdirs');
+        }
+        throw err;
+      } finally {
+        if (isScopeCurrent()) state.workdirsLoading = false;
+      }
+    },
+  );
 }
 
 export function refreshProjectAliasesDetailed(

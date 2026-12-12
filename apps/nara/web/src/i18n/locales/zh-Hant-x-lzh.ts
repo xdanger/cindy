@@ -951,6 +951,7 @@ const zhHantLzh: MessageCatalog = {
   'newThread.workdirUseCustom': '用「{path}」',
   'newThread.workdirGroupRecent': '近用',
   'newThread.noMatchingWorkdirs': '無相合之目錄',
+  'newThread.workdirsIncomplete': '名錄或有缺漏',
   'newThread.modelLabel': '模型',
   'newThread.modelTitle': '擇模型',
   'newThread.noAvailableModel': '無可用模型',

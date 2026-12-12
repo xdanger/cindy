@@ -7,6 +7,7 @@ import {
   isRemoteCatalogTrusted,
   makeEmptyMeta,
 } from './parsers';
+import { createWorkdirReadPacing } from './rpc';
 import {
   PLUGINS_FRESH_TTL_MS,
   type ConfigDomain,
@@ -75,6 +76,10 @@ export function createInternalDeviceState(deviceId: string): InternalDeviceState
     pluginsFetchedAt: 0,
     projectAliasesFetchedAt: 0,
     workdirsLive: false,
+    workdirsAuthoritative: false,
+    workdirsLoadFailed: false,
+    workdirsUnsupported: false,
+    workdirPacing: createWorkdirReadPacing(),
     projectAliasesLive: false,
     projectOrderConfirmed: null,
     projectOrderFetchedAt: 0,
@@ -213,6 +218,9 @@ export function buildDeviceConfigSnapshot(
       allRemoteTrusted,
     hasStalePrimary,
     hasStaleWorkdirs: !state.workdirsLive || state.staleDomains.has('workdirs'),
+    workdirsIncomplete:
+      !state.workdirsUnsupported &&
+      (state.workdirsLoadFailed || (state.workdirsLive && !state.workdirsAuthoritative)),
     hasStaleProjectAliases:
       !state.projectAliasesLive || state.staleDomains.has('projectAliases'),
   };

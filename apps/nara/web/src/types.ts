@@ -802,6 +802,7 @@ export interface RunnerProjectAliasesSnapshot {
 export interface RunnerMetaResponse {
   deviceId?: string;
   workdirs: unknown[];
+  workdirsLoadError?: string | null;
   projectAliases?: RunnerProjectAliasesSnapshot;
   agents: unknown[];
   agentsLoadError?: string | null;

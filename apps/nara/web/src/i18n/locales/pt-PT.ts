@@ -954,6 +954,7 @@ const ptPT: MessageCatalog = {
   'newThread.workdirUseCustom': 'Usar «{path}»',
   'newThread.workdirGroupRecent': 'Recentes',
   'newThread.noMatchingWorkdirs': 'Nenhum diretório correspondente',
+  'newThread.workdirsIncomplete': 'A lista pode estar incompleta',
   'newThread.modelLabel': 'Modelo',
   'newThread.modelTitle': 'Escolher um modelo',
   'newThread.noAvailableModel': 'Nenhum modelo disponível',

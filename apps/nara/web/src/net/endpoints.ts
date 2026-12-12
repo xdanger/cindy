@@ -153,7 +153,11 @@ export interface EndpointHost {
     loadPrimaryMeta(deviceId: string, opts?: { onlyStale?: boolean }): Promise<RunnerMetaResponse>;
     refreshPluginsForPicker(deviceId: string): Promise<void>;
     refreshPluginsIfStale(deviceId: string, maxAgeMs?: number): Promise<void>;
-    refreshWorkdirs(deviceId: string): Promise<string[]>;
+    refreshWorkdirs(
+      deviceId: string,
+      mode?: 'join' | 'trailing',
+      opts?: { paced?: boolean },
+    ): Promise<string[]>;
     readProjectOrder(deviceId: string): Promise<NaraProjectOrderSnapshot | null>;
     refreshProjectAliases(deviceId: string): Promise<RunnerProjectAliasesSnapshot | null>;
     refreshRemoteCatalogs(deviceId: string): Promise<RunnerRemoteCatalogsResult>;
@@ -970,9 +974,9 @@ export const HOST_ENDPOINTS = {
       return host.deviceConfigs.refreshPluginsIfStale(deviceId, maxAgeMs);
     },
   }),
-  getRunnerWorkdirs: proxyEndpoint<[deviceId: string], string[]>({
+  getRunnerWorkdirs: proxyEndpoint<[deviceId: string, opts?: { paced?: boolean }], string[]>({
     retryOnFailover: true,
-    local: (host, deviceId) => host.deviceConfigs.refreshWorkdirs(deviceId),
+    local: (host, deviceId, opts) => host.deviceConfigs.refreshWorkdirs(deviceId, 'join', opts),
   }),
   getRunnerProjectOrder: proxyEndpoint<[deviceId: string], NaraProjectOrderSnapshot | null>({
     retryOnFailover: true,
