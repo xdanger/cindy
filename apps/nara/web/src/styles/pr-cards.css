@@ -1,121 +1,59 @@
-/* Pull request cards. One row under the conversation, a fixed height however many requests the
-   task has gathered. A card's border and glyph carry its state, a coloured bar its checks. */
-.nara-pr-panel,
-.nara-pr-pop {
+.nara-pr-panel {
   --pr-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --pr-good: var(--nara-green);
   --pr-bad: var(--nara-red);
   --pr-wait: var(--nara-amber);
   --pr-done: var(--nara-tag-purple);
-}
-
-.nara-pr-panel {
   min-width: 0;
 }
 
-/* The strip is padded so a card's focus ring and glow have room, and pulled back out by the same
-   amount so the cards still line up with the column. */
-.nara-pr-strip {
+.nara-pr-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
+  flex-direction: column;
   gap: 8px;
-  margin: -10px -6px -6px;
-  padding: 10px 6px 12px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  overscroll-behavior-x: contain;
-  -webkit-overflow-scrolling: touch;
-  /* Chromium ignores ::-webkit-scrollbar while scrollbar-width/color are set. */
-  scrollbar-width: auto;
-  scrollbar-color: auto;
-}
-
-/* More cards past an edge: that edge fades out instead of cutting a card off. */
-.nara-pr-panel[data-more-right] .nara-pr-strip {
-  mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
-}
-
-.nara-pr-panel[data-more-left] .nara-pr-strip {
-  mask-image: linear-gradient(to right, transparent, #000 36px);
-}
-
-.nara-pr-panel[data-more-left][data-more-right] .nara-pr-strip {
-  mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
-}
-
-.nara-pr-strip::-webkit-scrollbar {
-  height: 4px;
-}
-
-.nara-pr-strip::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.nara-pr-strip::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
-  border-radius: 999px;
-}
-
-@media (hover: hover) {
-  .nara-pr-strip::-webkit-scrollbar-thumb {
-    background: transparent;
-  }
-
-  .nara-pr-strip:hover::-webkit-scrollbar-thumb,
-  .nara-pr-strip:has(:focus-visible)::-webkit-scrollbar-thumb {
-    background: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent);
-  }
-}
-
-@supports not selector(::-webkit-scrollbar) {
-  .nara-pr-strip {
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 70%, transparent) transparent;
-  }
 }
 
 .nara-pr-card {
   --pr-state: var(--nara-fg-muted);
   position: relative;
   display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 9px;
-  width: 236px;
-  max-width: 84%;
-  height: 54px;
-  padding: 0 12px 0 10px;
+  flex-direction: column;
+  width: 100%;
   border: 1px solid color-mix(in srgb, var(--pr-state) 36%, var(--nara-border));
   border-radius: 12px;
+  background: transparent;
   color: var(--nara-fg);
-  text-decoration: none;
   transition:
     border-color 0.18s ease,
     box-shadow 0.24s ease;
 }
 
 .nara-pr-card[data-state='open'],
-.nara-pr-pop[data-state='open'] {
+.nara-pr-detail[data-state='open'] {
   --pr-state: var(--pr-good);
 }
 
 .nara-pr-card[data-state='merged'],
-.nara-pr-pop[data-state='merged'] {
+.nara-pr-detail[data-state='merged'] {
   --pr-state: var(--pr-done);
 }
 
 .nara-pr-card[data-state='closed'],
-.nara-pr-pop[data-state='closed'] {
+.nara-pr-detail[data-state='closed'] {
   --pr-state: var(--pr-bad);
 }
 
-a.nara-pr-card:hover,
-a.nara-pr-card:focus-visible,
-.nara-pr-card[aria-expanded='true'] {
-  border-color: color-mix(in srgb, var(--pr-state) 72%, var(--nara-border));
+.nara-pr-card:hover,
+.nara-pr-card:has(.nara-pr-card-toggle:focus-visible),
+.nara-pr-card[data-expanded='true'] {
+  border-color: color-mix(in srgb, var(--pr-state) 68%, var(--nara-border));
   box-shadow:
-    0 1px 2px color-mix(in srgb, var(--pr-state) 12%, transparent),
-    0 4px 10px color-mix(in srgb, var(--pr-state) 9%, transparent),
-    0 10px 22px color-mix(in srgb, var(--pr-state) 6%, transparent);
+    0 1px 2px color-mix(in srgb, var(--pr-state) 10%, transparent),
+    0 4px 10px color-mix(in srgb, var(--pr-state) 8%, transparent),
+    0 10px 22px color-mix(in srgb, var(--pr-state) 5%, transparent);
 }
 
 @property --nara-pr-orbit-x {
@@ -131,9 +69,8 @@ a.nara-pr-card:focus-visible,
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  a.nara-pr-card:hover,
-  a.nara-pr-card:focus-visible,
-  .nara-pr-card[aria-expanded='true'] {
+  .nara-pr-card:not([data-expanded='true']):hover,
+  .nara-pr-card:not([data-expanded='true']):has(.nara-pr-card-toggle:focus-visible) {
     border-color: color-mix(in srgb, var(--pr-state) 36%, var(--nara-border));
   }
 
@@ -180,14 +117,13 @@ a.nara-pr-card:focus-visible,
     );
   }
 
-  a.nara-pr-card:hover:not([data-light='follow'])::before,
-  a.nara-pr-card:focus-visible:not([data-light='follow'])::before,
-  .nara-pr-card[aria-expanded='true']:not([data-light='follow'])::before {
+  .nara-pr-card:not([data-expanded='true']):hover:not([data-light='follow'])::before,
+  .nara-pr-card:not([data-expanded='true']):has(.nara-pr-card-toggle:focus-visible):not([data-light='follow'])::before {
     opacity: 1;
     animation-play-state: running;
   }
 
-  .nara-pr-card[data-light='follow']::after {
+  .nara-pr-card:not([data-expanded='true'])[data-light='follow']::after {
     opacity: 1;
   }
 }
@@ -215,12 +151,20 @@ a.nara-pr-card:focus-visible,
   }
 }
 
-a.nara-pr-card:focus-visible {
+.nara-pr-card:has(.nara-pr-card-toggle:focus-visible) {
   outline: 1.5px solid var(--nara-border-strong);
   outline-offset: 2px;
 }
 
-/* Lit once when the card's status changes. */
+.nara-pr-card-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 54px;
+  padding: 8px 10px;
+}
+
 .nara-pr-card-flash {
   position: absolute;
   inset: -1px;
@@ -235,16 +179,59 @@ a.nara-pr-card:focus-visible {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
+}
+
+.nara-pr-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nara-pr-card-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+}
+
+.nara-pr-card-toggle:focus-visible {
+  outline: none;
+}
+
+.nara-pr-card-toggle::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: var(--nara-z-raised);
+  border-radius: 11px;
 }
 
 .nara-pr-card-title {
   overflow: hidden;
   font-size: 0.8125rem;
+  font-weight: 500;
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.nara-pr-card-chevron {
+  flex-shrink: 0;
+  color: var(--nara-fg-muted);
+  transition: transform 0.16s var(--pr-ease);
+}
+
+.nara-pr-card-chevron.is-open {
+  transform: rotate(90deg);
 }
 
 .nara-pr-card-meta {
@@ -257,7 +244,47 @@ a.nara-pr-card:focus-visible {
   line-height: 1.3;
 }
 
-/* A long `owner/repo#12` gives way first: it shortens to an ellipsis so the bar and marks stay. */
+.nara-pr-card-link {
+  position: relative;
+  z-index: var(--nara-z-sticky);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--nara-fg-muted);
+  text-decoration: none;
+  border-radius: 4px;
+  transition: color 0.14s ease;
+}
+
+.nara-pr-card-link > svg {
+  flex-shrink: 0;
+  opacity: 0.7;
+  transition:
+    opacity 0.14s ease,
+    transform 0.18s var(--pr-ease);
+}
+
+.nara-pr-card-link:hover,
+.nara-pr-card-link:focus-visible {
+  color: var(--nara-fg);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 2px;
+}
+
+.nara-pr-card-link:hover > svg,
+.nara-pr-card-link:focus-visible > svg {
+  opacity: 1;
+  transform: translate(1px, -1px);
+}
+
+.nara-pr-card-link:focus-visible {
+  outline: 1.5px solid var(--nara-ring);
+  outline-offset: 2px;
+}
+
 .nara-pr-card-id {
   flex: 0 1 auto;
   min-width: 0;
@@ -274,7 +301,6 @@ a.nara-pr-card:focus-visible {
   gap: 9px;
   margin-left: auto;
 }
-
 
 .nara-pr-card-mark,
 .nara-pr-card-mark > span {
@@ -343,12 +369,11 @@ a.nara-pr-card:focus-visible {
   pointer-events: none;
 }
 
-/* The checks, between the number and the marks: one bar, a coloured segment per kind. */
 .nara-pr-meter {
   display: flex;
   flex: 1 1 auto;
   gap: 2px;
-  min-width: 28px;
+  min-width: 24px;
   height: 4px;
 }
 
@@ -394,235 +419,158 @@ a.nara-pr-card:focus-visible {
   }
 }
 
-/* The panel a card opens: the request's whole title, where it stands, and what is behind the
-   card's counts. It hangs above its card, or below when there is no room above. */
-.nara-pr-pop {
+.nara-pr-card-body {
+  padding: 0 10px 10px;
+}
+
+.nara-pr-detail {
   --pr-state: var(--nara-fg-muted);
-  position: fixed;
-  z-index: var(--nara-z-hover-card);
   display: flex;
   flex-direction: column;
-  box-sizing: border-box;
-  padding: 12px 12px 10px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border-radius: 14px;
-  background: var(--nara-elevated);
-  box-shadow:
-    var(--nara-shadow-popover),
-    0 12px 24px rgb(0 0 0 / 0.06),
-    0 24px 48px rgb(0 0 0 / 0.05);
+  padding-top: 9px;
+  border-top: 1px solid var(--nara-border);
   color: var(--nara-fg);
-  font-size: 0.8125rem;
+  font-size: 0.78125rem;
   line-height: 1.4;
-  transform-origin: 24px 100%;
-  animation: nara-pr-pop-in 0.2s var(--pr-ease);
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 45%, transparent) transparent;
 }
 
-.nara-pr-pop[data-place='below'] {
-  transform-origin: 24px 0;
-  animation-name: nara-pr-pop-in-below;
-}
-
-@keyframes nara-pr-pop-in {
-  from {
-    opacity: 0;
-    transform: translateY(5px) scale(0.98);
-  }
-}
-
-@keyframes nara-pr-pop-in-below {
-  from {
-    opacity: 0;
-    transform: translateY(-5px) scale(0.98);
-  }
-}
-
-.nara-pr-pop-head {
+.nara-pr-detail-summary {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-.nara-pr-pop-head > .nara-pr-glyph {
-  margin-top: 1px;
-}
-
-.nara-pr-pop-heading {
-  display: flex;
-  flex: 1 1 auto;
   flex-direction: column;
   gap: 3px;
   min-width: 0;
 }
 
-.nara-pr-pop-title {
+.nara-pr-detail-full-title {
   color: var(--nara-fg);
-  font-size: 0.875rem;
-  font-weight: 550;
+  font-size: 0.78125rem;
+  font-weight: 500;
   line-height: 1.38;
-  text-decoration: none;
   overflow-wrap: anywhere;
 }
 
-.nara-pr-pop-title > svg {
-  display: inline-block;
-  margin-left: 3px;
-  color: var(--nara-fg-muted);
-  vertical-align: -1px;
-  opacity: 0.7;
-  transition:
-    opacity 0.16s ease,
-    transform 0.2s var(--pr-ease);
-}
-
-a.nara-pr-pop-title:hover,
-a.nara-pr-pop-title:focus-visible {
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
-  text-underline-offset: 3px;
-}
-
-a.nara-pr-pop-title:hover > svg,
-a.nara-pr-pop-title:focus-visible > svg {
-  opacity: 1;
-  transform: translate(1px, -1px);
-}
-
-.nara-pr-pop a:focus-visible {
-  border-radius: 4px;
-  outline: 1.5px solid var(--nara-border-strong);
-  outline-offset: 2px;
-}
-
-.nara-pr-pop-sub {
+.nara-pr-detail-sub {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 4px 8px;
   min-width: 0;
   color: var(--nara-fg-muted);
-  font-size: 0.75rem;
+  font-size: 0.71875rem;
 }
 
-.nara-pr-pop-id {
-  flex: 0 0 auto;
-  max-width: 60%;
+.nara-pr-detail-repo {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
-  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.nara-pr-pop-branch {
+.nara-pr-detail-branch {
   display: flex;
   flex: 0 1 auto;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
   font-family: var(--font-mono);
   font-size: 0.6875rem;
   white-space: nowrap;
 }
 
-.nara-pr-pop-branch > span:first-child {
+.nara-pr-detail-branch > span:first-child {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.nara-pr-pop-base {
+.nara-pr-detail-base {
   flex: 0 0 auto;
   opacity: 0.75;
 }
 
-.nara-pr-pop-headline {
+.nara-pr-detail-headline {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin-top: 1px;
+  margin-top: 2px;
   color: var(--nara-fg-secondary);
-  font-size: 0.75rem;
+  font-size: 0.71875rem;
 }
 
-.nara-pr-pop [data-tone='good'] {
+.nara-pr-detail [data-tone='good'] {
   color: var(--pr-good);
 }
 
-.nara-pr-pop [data-tone='bad'] {
+.nara-pr-detail [data-tone='bad'] {
   color: var(--pr-bad);
 }
 
-.nara-pr-pop [data-tone='wait'] {
+.nara-pr-detail [data-tone='wait'] {
   color: var(--pr-wait);
 }
 
-.nara-pr-pop [data-tone='done'] {
+.nara-pr-detail [data-tone='done'] {
   color: var(--pr-done);
 }
 
-.nara-pr-pop [data-tone='none'] {
+.nara-pr-detail [data-tone='none'] {
   color: var(--nara-fg-muted);
   opacity: 0.6;
 }
 
-.nara-pr-pop-section {
+.nara-pr-detail-section {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-top: 10px;
-  padding-top: 9px;
+  margin-top: 9px;
+  padding-top: 8px;
   border-top: 1px solid var(--nara-border);
 }
 
-.nara-pr-pop-row-head {
+.nara-pr-detail-row-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-height: 18px;
 }
 
-.nara-pr-pop-label {
+.nara-pr-detail-label {
   flex: 0 0 auto;
   color: var(--nara-fg-muted);
-  font-size: 0.75rem;
+  font-size: 0.71875rem;
 }
 
-.nara-pr-pop-row-head > .nara-pr-meter {
+.nara-pr-detail-row-head > .nara-pr-meter {
   max-width: none;
 }
 
-.nara-pr-pop-value {
+.nara-pr-detail-value {
   flex: 0 0 auto;
   margin-left: auto;
   color: var(--nara-fg-secondary);
-  font-size: 0.75rem;
+  font-size: 0.71875rem;
   font-variant-numeric: tabular-nums;
 }
 
-.nara-pr-pop-note {
+.nara-pr-detail-note {
   color: var(--nara-fg-secondary);
-  font-size: 0.75rem;
+  font-size: 0.71875rem;
 }
 
-.nara-pr-pop-list,
-.nara-pr-pop-reviewers {
+.nara-pr-detail-list,
+.nara-pr-detail-reviewers {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.nara-pr-pop-list {
+.nara-pr-detail-list {
   display: flex;
   flex-direction: column;
-  margin: 0 -6px;
 }
 
-/* Many checks scroll inside their own section; the ones that need attention are at the top, and
-   the height cuts a row in half so it is plain there are more. */
-.nara-pr-pop-checks {
+.nara-pr-detail-checks {
   max-height: 195px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -630,44 +578,56 @@ a.nara-pr-pop-title:focus-visible > svg {
   scrollbar-color: color-mix(in srgb, var(--nara-fg-muted) 45%, transparent) transparent;
 }
 
-.nara-pr-pop-check,
-.nara-pr-pop-reviewers > li {
-  animation: nara-pr-pop-row-in 0.28s var(--pr-ease) backwards;
-  animation-delay: calc(var(--i, 0) * 22ms);
+.nara-pr-detail-check,
+.nara-pr-detail-reviewers > li {
+  animation: nara-pr-detail-row-in 0.24s var(--pr-ease) backwards;
+  animation-delay: calc(var(--i, 0) * 20ms);
 }
 
-@keyframes nara-pr-pop-row-in {
+@keyframes nara-pr-detail-row-in {
   from {
     opacity: 0;
     transform: translateY(3px);
   }
 }
 
-.nara-pr-pop-check {
+.nara-pr-detail-check {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 26px;
-  padding: 0 6px;
-  border-radius: 7px;
-  color: var(--nara-fg);
+  gap: 7px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--nara-fg-secondary);
+  font-size: 0.75rem;
   text-decoration: none;
 }
 
-.nara-pr-pop-check[data-state='skipped'] {
+.nara-pr-detail-check[data-state='skipped'] {
   color: var(--nara-fg-muted);
 }
 
-a.nara-pr-pop-check {
-  transition: background-color 0.14s ease;
+a.nara-pr-detail-check {
+  transition: color 0.14s ease;
 }
 
-a.nara-pr-pop-check:hover,
-a.nara-pr-pop-check:focus-visible {
-  background: var(--nara-hover);
+a.nara-pr-detail-check:hover,
+a.nara-pr-detail-check:focus-visible {
+  color: var(--nara-fg);
 }
 
-.nara-pr-pop-check-icon {
+a.nara-pr-detail-check:hover .nara-pr-detail-check-name,
+a.nara-pr-detail-check:focus-visible .nara-pr-detail-check-name {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 2px;
+}
+
+a.nara-pr-detail-check:focus-visible {
+  outline: 1.5px solid var(--nara-ring);
+  outline-offset: 1px;
+}
+
+.nara-pr-detail-check-icon {
   display: grid;
   flex: 0 0 auto;
   place-items: center;
@@ -676,31 +636,28 @@ a.nara-pr-pop-check:focus-visible {
   color: var(--nara-fg-muted);
 }
 
-.nara-pr-pop-check[data-state='passed'] > .nara-pr-pop-check-icon {
+.nara-pr-detail-check[data-state='passed'] > .nara-pr-detail-check-icon {
   color: var(--pr-good);
 }
 
-.nara-pr-pop-check[data-state='failed'] > .nara-pr-pop-check-icon {
+.nara-pr-detail-check[data-state='failed'] > .nara-pr-detail-check-icon {
   color: var(--pr-bad);
 }
 
-.nara-pr-pop-check[data-state='running'] > .nara-pr-pop-check-icon,
-.nara-pr-pop-check[data-state='queued'] > .nara-pr-pop-check-icon {
+.nara-pr-detail-check[data-state='running'] > .nara-pr-detail-check-icon,
+.nara-pr-detail-check[data-state='queued'] > .nara-pr-detail-check-icon {
   color: var(--pr-wait);
 }
 
-/* A check in flight: a short arc going round, the same light the card's glyph carries. */
-.nara-pr-pop-spin {
-  box-sizing: border-box;
-  width: 12px;
-  height: 12px;
-  border: 1.6px solid color-mix(in srgb, currentColor 26%, transparent);
-  border-top-color: currentColor;
+.nara-pr-detail-running-dot {
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  animation: nara-activity-orbit 1.1s cubic-bezier(0.5, 0.15, 0.5, 0.85) infinite;
+  background: currentColor;
+  animation: nara-dot-breathe 1.6s ease-in-out infinite;
 }
 
-.nara-pr-pop-check-name {
+.nara-pr-detail-check-name {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -708,31 +665,30 @@ a.nara-pr-pop-check:focus-visible {
   white-space: nowrap;
 }
 
-.nara-pr-pop-check-time {
+.nara-pr-detail-check-time {
   flex: 0 0 auto;
   color: var(--nara-fg-muted);
-  font-size: 0.75rem;
+  font-size: 0.71875rem;
   font-variant-numeric: tabular-nums;
 }
 
-/* Rows being read: as many faint bars as there are checks to come, a light passing over them. */
-.nara-pr-pop-skeleton {
+.nara-pr-detail-skeleton {
   display: flex;
   flex-direction: column;
 }
 
-.nara-pr-pop-skeleton > span {
+.nara-pr-detail-skeleton > span {
   position: relative;
-  height: 26px;
+  height: 24px;
 }
 
-.nara-pr-pop-skeleton > span::before {
+.nara-pr-detail-skeleton > span::before {
   content: '';
   position: absolute;
-  top: 9px;
+  top: 8px;
   left: 0;
   width: var(--w, 50%);
-  height: 8px;
+  height: 7px;
   border-radius: 4px;
   background: linear-gradient(
       90deg,
@@ -742,11 +698,11 @@ a.nara-pr-pop-check:focus-visible {
     )
     0 0 / 220% 100%,
     color-mix(in srgb, var(--nara-fg-muted) 14%, transparent);
-  animation: nara-pr-pop-shimmer 1.5s linear infinite;
+  animation: nara-pr-detail-shimmer 1.5s linear infinite;
   animation-delay: calc(var(--i) * 90ms);
 }
 
-@keyframes nara-pr-pop-shimmer {
+@keyframes nara-pr-detail-shimmer {
   from {
     background-position:
       120% 0,
@@ -759,21 +715,21 @@ a.nara-pr-pop-check:focus-visible {
   }
 }
 
-.nara-pr-pop-reviewers {
+.nara-pr-detail-reviewers {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: 4px 10px;
 }
 
-.nara-pr-pop-reviewers > li {
+.nara-pr-detail-reviewers > li {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  font-size: 0.75rem;
+  font-size: 0.71875rem;
 }
 
-.nara-pr-pop-reviewers > li > span {
+.nara-pr-detail-reviewers > li > span {
   overflow: hidden;
   color: var(--nara-fg);
   text-overflow: ellipsis;
@@ -783,11 +739,7 @@ a.nara-pr-pop-check:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .nara-pr-panel *,
   .nara-pr-panel *::before,
-  .nara-pr-panel *::after,
-  .nara-pr-pop,
-  .nara-pr-pop *,
-  .nara-pr-pop *::before,
-  .nara-pr-pop *::after {
+  .nara-pr-panel *::after {
     animation: none !important;
     transition: none !important;
   }
@@ -799,9 +751,6 @@ a.nara-pr-pop-check:focus-visible {
 @media (forced-colors: active) {
   .nara-pr-meter-part {
     forced-color-adjust: none;
-  }
-  .nara-pr-pop {
-    border: 1px solid CanvasText;
   }
 }
 

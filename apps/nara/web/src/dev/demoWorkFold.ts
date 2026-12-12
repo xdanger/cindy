@@ -280,6 +280,41 @@ const DEMO_PRS: DemoPr[] = [
     seenMinutesAgo: 60,
     status: { status: 'closed' },
   },
+  {
+    number: 118,
+    title: 'fix(nara): stabilize message hash anchor scroll after lazy history load',
+    branch: 'fix/nara-anchor-scroll',
+    seenMinutesAgo: 75,
+    status: { status: 'merged', checks: checks(4, 0) },
+  },
+  {
+    number: 115,
+    title: 'feat(nara): add keyboard shortcut overrides in settings',
+    branch: 'feat/nara-shortcut-overrides',
+    seenMinutesAgo: 95,
+    status: { status: 'merged', checks: checks(4, 0) },
+  },
+  {
+    number: 111,
+    title: 'refactor(nara): unify mobile drawer dismiss and focus restoration',
+    branch: 'refactor/nara-mobile-drawer',
+    seenMinutesAgo: 120,
+    status: { status: 'merged', checks: checks(3, 0) },
+  },
+  {
+    number: 108,
+    title: 'feat(nara): render inline markdown math with katex',
+    branch: 'feat/nara-markdown-math',
+    seenMinutesAgo: 150,
+    status: { status: 'merged', checks: checks(5, 0) },
+  },
+  {
+    number: 104,
+    title: 'fix(nara): preserve IME composition text during rapid draft sync',
+    branch: 'fix/nara-ime-draft-sync',
+    seenMinutesAgo: 185,
+    status: { status: 'merged', checks: checks(4, 0) },
+  },
 ];
 
 /** Every read moves the story one step on: a review clears, a check fails, a draft opens, a merge. */

@@ -11,6 +11,7 @@ export type ShortcutCategory = 'navigation' | 'threads' | 'composer' | 'selectio
 
 export type ShortcutActionId =
   | 'toggleSidebar'
+  | 'toggleRightSidebar'
   | 'goBuddy'
   | 'goThreads'
   | 'goAutomations'
@@ -77,6 +78,15 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     labelKey: 'shortcuts.action.toggleSidebar.label',
     descKey: 'shortcuts.action.toggleSidebar.desc',
     defaultCombo: 'Mod+B',
+    allowInInput: true,
+    editable: true,
+  },
+  {
+    id: 'toggleRightSidebar',
+    category: 'navigation',
+    labelKey: 'shortcuts.action.toggleRightSidebar.label',
+    descKey: 'shortcuts.action.toggleRightSidebar.desc',
+    defaultCombo: 'Mod+Alt+B',
     allowInInput: true,
     editable: true,
   },
@@ -472,9 +482,19 @@ export function formatShortcutForAria(combo: string, isMac: boolean): string {
 
 export function resolveShortcutBindings(overrides: ShortcutOverrides): ShortcutBindings {
   const bindings = {} as ShortcutBindings;
+  const claimedByOverrides = new Set<string>();
   for (const def of SHORTCUT_DEFINITIONS) {
     const custom = def.editable ? overrides[def.id] : undefined;
-    bindings[def.id] = custom ? normalizeCombo(custom) : def.defaultCombo;
+    if (custom) {
+      const normalized = normalizeCombo(custom);
+      bindings[def.id] = normalized;
+      if (normalized) claimedByOverrides.add(normalized);
+    }
+  }
+  for (const def of SHORTCUT_DEFINITIONS) {
+    if (bindings[def.id] !== undefined) continue;
+    const fallback = normalizeCombo(def.defaultCombo);
+    bindings[def.id] = claimedByOverrides.has(fallback) ? '' : def.defaultCombo;
   }
   return bindings;
 }
@@ -511,6 +531,7 @@ export function findShortcutConflict(
   candidateCombo: string,
 ): ShortcutActionId | null {
   const target = normalizeCombo(candidateCombo);
+  if (!target) return null;
   for (const def of SHORTCUT_DEFINITIONS) {
     if (def.id === actionId) continue;
     if (normalizeCombo(bindings[def.id]) === target) {

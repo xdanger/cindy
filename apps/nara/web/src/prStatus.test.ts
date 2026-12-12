@@ -8,7 +8,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PrStatusResult, SessionPrRef } from '@cindy/maker-shared';
 import {
-  MAX_PR_CARDS,
   PR_REFS_LIST_ALL_LIMIT,
   derivePrSignal,
   groupSessionPrRefsBySession,
@@ -20,6 +19,7 @@ import {
   prCardTitle,
   prCommentCount,
   refusedPrReadChannel,
+  resolvePrAttentionTone,
   resolvePrHeadline,
   selectSessionPrRefs,
   sortPrEntries,
@@ -70,10 +70,10 @@ describe('selectSessionPrRefs', () => {
     ]);
     expect(selected.map((item) => item.prNumber)).toEqual([5, 4, 3, 1]);
     expect(selectSessionPrRefs({ not: 'a list' })).toEqual([]);
-    // A task that has gathered more than a strip can use keeps the newest.
     const many = selectSessionPrRefs(Array.from({ length: 30 }, (_, i) => ref(i + 1)));
-    expect(many).toHaveLength(MAX_PR_CARDS);
+    expect(many).toHaveLength(30);
     expect(many[0]!.prNumber).toBe(30);
+    expect(many[29]!.prNumber).toBe(1);
   });
 });
 
@@ -155,6 +155,81 @@ describe('sortPrEntries', () => {
     const bumped = [{ ...entries[0]!, changedAt: 500 }, entries[1]!, entries[2]!];
     expect(sortPrEntries(bumped).map((item) => item.ref.prNumber)).toEqual([1, 2, 3]);
     expect(prActivityAt(bumped[0]!)).toBe(500);
+  });
+
+  it('groups live requests above settled ones while preserving recency within each group', () => {
+    const entries: ThreadPrEntry[] = [
+      { ref: ref(10, { lastSeenAt: 900 }), status: ok(10, { status: 'merged' }) },
+      { ref: ref(11, { lastSeenAt: 100 }), status: ok(11, { status: 'open' }) },
+      { ref: ref(12, { lastSeenAt: 800 }), status: ok(12, { status: 'closed' }) },
+      { ref: ref(13, { lastSeenAt: 50 }), status: ok(13, { status: 'draft' }) },
+    ];
+    expect(sortPrEntries(entries).map((item) => item.ref.prNumber)).toEqual([11, 13, 10, 12]);
+  });
+});
+
+describe('resolvePrAttentionTone', () => {
+  it('returns bad for failed checks or conflicts, running for active checks, wait for review alerts, and null for passive states', () => {
+    expect(resolvePrAttentionTone([])).toBeNull();
+    expect(
+      resolvePrAttentionTone([
+        { ref: ref(1), status: ok(1, { status: 'merged' }) },
+        { ref: ref(2), status: ok(2, { reviewDecision: 'REVIEW_REQUIRED' }) },
+        { ref: ref(3), status: ok(3, { mergeState: 'BEHIND' }) },
+        { ref: ref(4), status: ok(4, { mergeState: 'CLEAN' }) },
+      ]),
+    ).toBeNull();
+    expect(
+      resolvePrAttentionTone([
+        {
+          ref: ref(1),
+          status: ok(1, { checks: { total: 2, failed: 0, passed: 1, pending: 1, skipped: 0 } }),
+        },
+      ]),
+    ).toBe('running');
+    expect(
+      resolvePrAttentionTone([
+        {
+          ref: ref(1),
+          status: ok(1, {
+            reviewDecision: 'CHANGES_REQUESTED',
+            checks: { total: 2, failed: 0, passed: 1, pending: 1, skipped: 0 },
+          }),
+        },
+      ]),
+    ).toBe('running');
+    expect(
+      resolvePrAttentionTone([
+        { ref: ref(1), status: ok(1, { unresolvedCount: 2 }) },
+        {
+          ref: ref(2),
+          status: ok(2, { checks: { total: 2, failed: 0, passed: 1, pending: 1, skipped: 0 } }),
+        },
+      ]),
+    ).toBe('running');
+    expect(
+      resolvePrAttentionTone([{ ref: ref(1), status: ok(1, { unresolvedCount: 2 }) }]),
+    ).toBe('wait');
+    expect(
+      resolvePrAttentionTone([
+        { ref: ref(1), status: ok(1, { reviewDecision: 'CHANGES_REQUESTED' }) },
+      ]),
+    ).toBe('wait');
+    expect(
+      resolvePrAttentionTone([
+        {
+          ref: ref(1),
+          status: ok(1, { checks: { total: 2, failed: 0, passed: 1, pending: 1, skipped: 0 } }),
+        },
+        {
+          ref: ref(2),
+          status: ok(2, { checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } }),
+        },
+      ]),
+    ).toBe('bad');
+    expect(resolvePrAttentionTone([{ ref: ref(1), status: ok(1, { conflicts: true }) }])).toBe(
+      'bad',
+    );
   });
 });
 

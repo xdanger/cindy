@@ -98,7 +98,10 @@ describe('Nara keyboard shortcuts registry', () => {
 
     // Legacy duplicate overrides: an ineligible primary match (inInput) must not block a later eligible primary match.
     const macCmdShiftL = { key: 'L', code: 'KeyL', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true };
-    const duplicateLegacy = resolveShortcutBindings({ closeTab: 'Mod+Shift+L' });
+    const duplicateLegacy = resolveShortcutBindings({
+      closeTab: 'Mod+Shift+L',
+      cycleTheme: 'Mod+Shift+L',
+    });
     expect(matchGlobalShortcutAction(macCmdShiftL, duplicateLegacy, true, { inInput: true })).toBe('cycleTheme');
 
     // On macOS, Ctrl+N (Emacs caret movement) is distinct from Cmd+N (Mod+N) and stays untouched.
@@ -182,5 +185,18 @@ describe('Nara keyboard shortcuts registry', () => {
     store.set(SEND_MODE_STORAGE_KEY, 'unknown-mode');
     expect(isComposerSendMode('unknown-mode')).toBe(false);
     expect(loadComposerSendMode()).toBe('multiline-mod-enter');
+  });
+
+  it('gives persisted overrides precedence over newly added default bindings', () => {
+    const bindings = resolveShortcutBindings({ newThread: 'Mod+Alt+B' });
+    expect(bindings.newThread).toBe('Mod+Alt+B');
+    expect(bindings.toggleRightSidebar).toBe('');
+    expect(
+      matchGlobalShortcutAction(
+        { key: 'b', code: 'KeyB', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false },
+        bindings,
+        true,
+      ),
+    ).toBe('newThread');
   });
 });
