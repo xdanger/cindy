@@ -576,6 +576,7 @@ const zhHantLzh: MessageCatalog = {
   'thread.activity.summary.separator': '，',
   'thread.activity.loadingDetails': '正檢詳錄…',
   'thread.activity.loadDetailsFailed': '詳錄未能得',
+  'thread.activity.noDetails': '無詳錄',
   'thread.activity.retry': '再試',
   'thread.activity.fileCountOne': '1 卷',
   'thread.activity.fileCountMany': '{count} 卷',
