@@ -22788,7 +22788,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }),
       }),
       discard: (directory, check) => worktreeManager.discardPrecreatedWorktree(id, directory, {
-        canRemove: async () => { check(); return true; },
+        canRemove: async () => { await check(); return true; },
       }),
       activated: patch => {
         updateImQueuedWorkingDir(id, patch.workingDir);
