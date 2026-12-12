@@ -7,6 +7,11 @@ import {
   type TurnCredentialLimiter,
 } from './rateLimit';
 import { handleAssetRequest } from './routes/assets';
+import {
+  handleSandboxRequest,
+  isBlockedSandboxPathOnMainHost,
+  isSandboxRequest,
+} from './routes/sandbox';
 import { handleDiagnosticsRequest } from './routes/diagnostics';
 import { handleDraftsRequest, matchDraftsRoute } from './routes/drafts';
 import {
@@ -119,6 +124,19 @@ export async function handleProxyRequest(
   ctx?: WorkerExecutionContext,
 ): Promise<Response> {
   const url = new URL(request.url);
+  if (isSandboxRequest(url)) {
+    return handleSandboxRequest(request, url);
+  }
+  if (isBlockedSandboxPathOnMainHost(url)) {
+    return applyResponseHeaders(
+      new Response('Not found', {
+        status: 404,
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+      }),
+      url,
+      { isProxyPath: true, deployedVersion: null },
+    );
+  }
   const isProxyPath = url.pathname.startsWith('/proxy/');
   const isWebSocketUpgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
   const warmPromise = isProxyPath && !isWebSocketUpgrade ? warmDeployedVersion(env, url.origin) : null;

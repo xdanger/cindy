@@ -76,7 +76,7 @@ export interface MarkdownMediaContext extends DesktopMediaContext {
   cacheScope?: string;
   onPreviewImage?: (target: LightboxImageTarget) => void;
   onPreviewFile?: (target: FilePreviewTarget) => void;
-  onOpenSettingsLink?: (target: SettingsNavigationTarget) => Promise<void>;
+  onOpenSettingsLink?: (target: SettingsNavigationTarget) => Promise<boolean | void>;
 }
 
 const InsideMarkdownLinkContext = createContext(false);
@@ -95,7 +95,7 @@ function SettingsLinkButton({
   children,
 }: {
   target: SettingsNavigationTarget;
-  onOpen: (target: SettingsNavigationTarget) => Promise<void>;
+  onOpen: (target: SettingsNavigationTarget) => Promise<boolean | void>;
   children: ReactNode;
 }) {
   const [pending, setPending] = useState(false);

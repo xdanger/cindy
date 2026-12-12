@@ -29,6 +29,10 @@ import {
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
 import { projectSlashCommandsInText } from '@cindy/maker-shared/composer-palette';
 import {
+  MCP_APPS_INVOKE,
+  MCP_APP_VIEW_PACKAGE_CAPABILITY,
+} from '@cindy/maker-shared/mcp-apps';
+import {
   DEFAULT_ORCA_COLLABORATION_SETTINGS,
   type OrcaTeamWorker,
 } from '@cindy/maker-shared/orca-team';
@@ -99,6 +103,7 @@ import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpda
 import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySettings';
 import { demoFileText } from './demoFiles';
 import { createDemoMcpManagement } from './demoMcpManagement';
+import { createDemoMcpAppsHost } from './demoMcpApps';
 import { DEMO_USAGE_PROVIDERS, createDemoUsageInvoke } from './demoProviderUsage';
 import { buildDemoProviders } from './demoProviders';
 import { applyDemoQueueMove, applyDemoTailRecovery, applyDemoUnsentMutation } from './demoQueue';
@@ -571,6 +576,7 @@ function createDemoController(
   const sharedTasks = new Map<string, { sharedTaskId: string; title: string }>();
   const prReads = new Map<string, number>();
   const mcpManagement = createDemoMcpManagement();
+  const mcpAppsHost = createDemoMcpAppsHost();
   const backgroundCommands = new Map<string, Array<Record<string, unknown>>>([
     [
       'runner-studio::sess-stream',
@@ -1876,6 +1882,11 @@ function createDemoController(
       }
       case REMOTE_DESKTOP_CHANNEL:
         return handleRemoteDesktop(args[0] as RemoteDesktopRequest);
+      case MCP_APPS_INVOKE:
+        return mcpAppsHost(
+          typeof args[0] === 'string' ? args[0] : null,
+          (args[1] ?? {}) as Record<string, unknown>,
+        );
       case SETTINGS_NAVIGATE_CHANNEL: {
         await new Promise((resolve) => setTimeout(resolve, 900));
         const target = args[0] as SettingsNavigationTarget;
@@ -2245,8 +2256,17 @@ function createDemoController(
     isCarrierEndToEndEncrypted: () => true,
     isPeerUsingCompatibilityRelay: (deviceId) =>
       runners.find((r) => r.deviceId === deviceId)?.transport === 'device-link',
-    peerSupportsCapability: () => false,
-    ensureLink: async () => ({ appVersion: '0.19.4', allowlistHash: 'demo' }),
+    peerSupportsCapability: (deviceId, capability) =>
+      capability === MCP_APP_VIEW_PACKAGE_CAPABILITY &&
+      Boolean(runners.find((r) => r.deviceId === deviceId)?.online),
+    ensureLink: async (deviceId) => {
+      const online = Boolean(runners.find((r) => r.deviceId === deviceId)?.online);
+      return {
+        appVersion: '0.19.4',
+        allowlistHash: 'demo',
+        capabilities: online ? [MCP_APP_VIEW_PACKAGE_CAPABILITY] : [],
+      };
+    },
     subscribe: async (deviceId, topics: Topic[]) => {
       for (const topic of topics) {
         if (topic.startsWith('session:')) {

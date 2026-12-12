@@ -77,7 +77,7 @@ export interface ThreadComposerDockProps {
   isDragOver: boolean;
   chatSurfaceVisible: boolean;
   fileTabContext: MarkdownMediaContext;
-  onOpenSettingsLink: (target: SettingsNavigationTarget) => Promise<void>;
+  onOpenSettingsLink: (target: SettingsNavigationTarget) => Promise<boolean | void>;
   pendingInteractions: PendingInteractionEntry[];
   activeInteractionEntry: PendingInteractionEntry | null;
   activeInteractionReqId: string | null;

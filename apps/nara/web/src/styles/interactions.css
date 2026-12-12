@@ -1200,9 +1200,89 @@
   color: var(--nara-fg-secondary);
 }
 
+.nara-mcp-app {
+  position: static;
+  margin: 0;
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  color: inherit;
+  overflow: hidden;
+}
+
+.nara-mcp-app.is-interactive {
+  padding: 0;
+  gap: 0;
+}
+
+.nara-mcp-app.is-borderless {
+  border-color: transparent;
+  background: transparent;
+}
+
 .nara-mcp-app .nara-tcard-header {
-  flex-wrap: wrap;
-  row-gap: 4px;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.nara-mcp-app.is-interactive .nara-mcp-app-header {
+  padding: 7px 10px 7px 12px;
+  border-bottom: 1px solid var(--nara-border);
+  min-height: 34px;
+}
+
+.nara-mcp-app.is-borderless .nara-mcp-app-header {
+  border-bottom-color: transparent;
+  padding-inline: 2px;
+}
+
+.nara-mcp-app.is-fullscreen {
+  position: fixed;
+  inset: 16px;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  z-index: var(--nara-z-modal);
+  display: flex;
+  flex-direction: column;
+  background: var(--nara-surface);
+  border: 1px solid var(--nara-border-strong);
+  border-radius: 14px;
+  box-shadow: var(--nara-shadow-modal);
+}
+
+.nara-mcp-app.is-fullscreen::backdrop {
+  background: var(--nara-scrim);
+  backdrop-filter: blur(2px);
+}
+
+@media (max-width: 520px) {
+  .nara-mcp-app.is-fullscreen {
+    inset: 8px;
+    border-radius: 12px;
+  }
+}
+
+.nara-mcp-app-icon {
+  flex-shrink: 0;
+}
+
+.nara-mcp-app-icon.is-loading {
+  animation: nara-mcp-app-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes nara-mcp-app-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .nara-mcp-app-name {
@@ -1221,6 +1301,38 @@
   color: var(--nara-amber);
 }
 
+.nara-mcp-app-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.nara-mcp-app-action-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nara-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+
+.nara-mcp-app-action-btn:hover,
+.nara-mcp-app-action-btn:focus-visible {
+  color: var(--nara-fg);
+}
+
+.nara-mcp-app-action-btn:focus-visible {
+  outline: 1.5px solid var(--nara-ring);
+  outline-offset: -1px;
+}
+
 .nara-mcp-app-hint {
   display: inline-flex;
   align-items: center;
@@ -1228,6 +1340,18 @@
   font-size: 0.71875rem;
   color: var(--nara-fg-muted);
   white-space: nowrap;
+}
+
+.nara-mcp-app-notice,
+.nara-mcp-app-error {
+  margin: 0;
+  font-size: 0.78125rem;
+  line-height: 1.5;
+  color: var(--nara-fg-muted);
+}
+
+.nara-mcp-app-error-wrap {
+  padding: 10px 12px 6px;
 }
 
 .nara-mcp-app-text {
@@ -1238,6 +1362,126 @@
   overflow-wrap: anywhere;
   max-height: 240px;
   overflow: auto;
+}
+
+.nara-mcp-app-fallback-text {
+  padding: 4px 12px 12px;
+}
+
+.nara-mcp-app-link-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 6px 12px;
+  border-bottom: 1px solid var(--nara-border);
+  background: var(--nara-elevated);
+  font-size: 0.75rem;
+}
+
+.nara-mcp-app-link-anchor {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--nara-fg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.nara-mcp-app-link-anchor span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nara-mcp-app-frame-host {
+  position: relative;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-mcp-app-frame {
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  display: block;
+  background: transparent;
+  transition: opacity 0.16s ease;
+}
+
+.nara-plugin-page-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  overflow: hidden;
+}
+
+.nara-mcp-app-page {
+  position: static;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.nara-mcp-app-page-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+
+.nara-mcp-app-breathe-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--nara-fg-muted);
+  animation: nara-mcp-app-breathe 1.6s ease-in-out infinite;
+}
+
+.nara-mcp-app-page-status {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 16px;
+  color: var(--nara-fg-muted);
+  font-size: 0.84375rem;
+  text-align: center;
+}
+
+.nara-mcp-app-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--nara-border-strong);
+  background: transparent;
+  color: var(--nara-fg);
+  font-size: 0.78125rem;
+  font-weight: 500;
+  cursor: pointer;
 }
 
 .nara-msg-failed-attempt {
@@ -1269,8 +1513,13 @@
   .nara-icard-step-stage.is-slide-backward {
     animation: none;
   }
-  .nara-icard-live-dot {
+  .nara-icard-live-dot,
+  .nara-mcp-app-icon.is-loading,
+  .nara-mcp-app-breathe-dot {
     animation: none;
+  }
+  .nara-mcp-app-frame {
+    transition: none;
   }
   .nara-icard-option,
   .nara-icard-btn,

@@ -14,6 +14,7 @@ const TIMEOUTS: EndpointTimeoutTable = {
   orcaWorkerArchiveRpc: 5_000,
   orcaWorkerArchiveInvoke: 5_000,
   remoteDesktopRpc: 5_000,
+  mcpAppsOpenRpc: 15_000,
 };
 
 function makeHost(invoke: EndpointHost['controller']['invoke']): EndpointHost {
