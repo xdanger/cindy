@@ -534,6 +534,13 @@ describe('useActiveThreadCommands retry guard', () => {
       deepLinkThreadRef: { current: null },
     };
     const applySessionModelFieldsToThread = vi.fn();
+    const threadIntentRevs = new Map<string, number>();
+    const getThreadModelIntentRev = (id: string) => threadIntentRevs.get(id) ?? 0;
+    const bumpThreadModelIntentRev = (id: string) => {
+      const next = (threadIntentRevs.get(id) ?? 0) + 1;
+      threadIntentRevs.set(id, next);
+      return next;
+    };
     let latest!: ReturnType<typeof useActiveThreadCommands>;
 
     function Harness() {
@@ -546,6 +553,8 @@ describe('useActiveThreadCommands retry guard', () => {
           getSessionModelPatchRev: () => patchRev,
           modelIntentRevisionRef: { current: 0 },
           modelSwitchIntentsByThreadRef: { current: new Map() },
+          getThreadModelIntentRev,
+          bumpThreadModelIntentRev,
         } as never,
         sync: { scheduleThreadsSync: vi.fn() } as never,
         pendingState: { pendingCreationsRef: { current: new Map() } } as never,
@@ -621,6 +630,24 @@ describe('useActiveThreadCommands retry guard', () => {
     const modelSwitchIntentsByThreadRef = {
       current: new Map<string, ReturnType<typeof store.getSnapshot>['modelSwitchIntent']>(),
     };
+    const threadIntentRevs = new Map<string, number>();
+    const getThreadModelIntentRev = (id: string) => threadIntentRevs.get(id) ?? 0;
+    const bumpThreadModelIntentRev = (id: string) => {
+      const next = (threadIntentRevs.get(id) ?? 0) + 1;
+      threadIntentRevs.set(id, next);
+      return next;
+    };
+    const applyHostIntent = (
+      targetId: string,
+      nextIntent: ReturnType<typeof store.getSnapshot>['modelSwitchIntent'],
+    ) => {
+      modelSwitchIntentsByThreadRef.current.set(targetId, nextIntent);
+      bumpThreadModelIntentRev(targetId);
+      modelIntentRevisionRef.current += 1;
+      if (store.getTargetThreadId() === targetId) {
+        store.patch({ modelSwitchIntent: nextIntent });
+      }
+    };
     let latest!: ReturnType<typeof useActiveThreadCommands>;
 
     function Harness() {
@@ -633,6 +660,8 @@ describe('useActiveThreadCommands retry guard', () => {
           getSessionModelPatchRev: () => 0,
           modelIntentRevisionRef,
           modelSwitchIntentsByThreadRef,
+          getThreadModelIntentRev,
+          bumpThreadModelIntentRev,
         } as never,
         sync: { scheduleThreadsSync: vi.fn() } as never,
         pendingState: { pendingCreationsRef: { current: new Map() } } as never,
@@ -648,8 +677,7 @@ describe('useActiveThreadCommands retry guard', () => {
     });
 
     vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
-      modelIntentRevisionRef.current += 1;
-      store.patch({ modelSwitchIntent: null });
+      applyHostIntent(threadId, null);
       return {
         deferred: true,
         hostPatchedDuringSwitch: false,
@@ -686,14 +714,11 @@ describe('useActiveThreadCommands retry guard', () => {
     expect(store.getSnapshot().modelSwitchIntent).toBeNull();
 
     vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
-      modelIntentRevisionRef.current += 1;
-      store.patch({
-        modelSwitchIntent: {
-          targetAgentKind: 'pi',
-          model: 'gemini-2.5-pro',
-          providerId: 'google',
-          preparation: 'failed',
-        },
+      applyHostIntent(threadId, {
+        targetAgentKind: 'pi',
+        model: 'gemini-2.5-pro',
+        providerId: 'google',
+        preparation: 'failed',
       });
       return {
         deferred: true,
@@ -716,13 +741,10 @@ describe('useActiveThreadCommands retry guard', () => {
     expect(failedRes.intent?.preparation).toBe('failed');
 
     vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
-      modelIntentRevisionRef.current += 1;
-      store.patch({
-        modelSwitchIntent: {
-          targetAgentKind: 'codex',
-          model: 'gpt-5.4',
-          providerId: 'openai',
-        },
+      applyHostIntent(threadId, {
+        targetAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
       });
       return {
         deferred: false,
@@ -773,5 +795,43 @@ describe('useActiveThreadCommands retry guard', () => {
       providerId: 'anthropic',
     });
     expect(modelSwitchIntentsByThreadRef.current.get(threadId)).toEqual(navigatedIntent);
+
+    store.setThreadId(threadId);
+    const returnedIntent = {
+      targetAgentKind: 'claude-code' as const,
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+    };
+    let readStartRevOnReturn = 0;
+    vi.spyOn(api, 'switchThreadModel').mockImplementationOnce(async () => {
+      modelIntentRevisionRef.current += 1;
+      store.setThreadId('dev-1::s-other');
+      store.patch({ modelSwitchIntent: null });
+      modelIntentRevisionRef.current += 1;
+      store.setThreadId(threadId);
+      store.patch({ modelSwitchIntent: null });
+      readStartRevOnReturn = modelIntentRevisionRef.current;
+      return {
+        deferred: true,
+        hostPatchedDuringSwitch: false,
+        kind: 'switch-agent',
+        intent: returnedIntent,
+      };
+    });
+
+    const returnedRes = await latest.handleSwitchModel(threadId, {
+      targetAgentKind: 'claude-code',
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+    });
+    expect(returnedRes).toEqual({
+      deferred: true,
+      hostPatchedDuringSwitch: false,
+      kind: 'switch-agent',
+      intent: returnedIntent,
+    });
+    expect(store.getSnapshot().modelSwitchIntent).toEqual(returnedIntent);
+    expect(modelSwitchIntentsByThreadRef.current.get(threadId)).toEqual(returnedIntent);
+    expect(modelIntentRevisionRef.current).toBeGreaterThan(readStartRevOnReturn);
   });
 });

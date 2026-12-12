@@ -159,6 +159,7 @@ export interface UseRuntimeEventsParams {
     captureScrollAnchorRef: MutableRefObject<(() => void) | null>;
     modelSwitchIntentsByThreadRef: MutableRefObject<Map<string, ThreadModelSwitchIntent | null>>;
     modelIntentRevisionRef: MutableRefObject<number>;
+    bumpThreadModelIntentRev?: (threadId: string) => number;
     threadOpenEpochRef: MutableRefObject<number>;
     needsThreadResubscribeRef: MutableRefObject<boolean>;
     pendingSubscribeThreadIdRef: MutableRefObject<string | null>;
@@ -253,7 +254,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
       const pushCallbacks: ThreadSessionRemotePushCallbacks = {
         markIdleOnTurnStop: true,
         matchMissingThreadKeyOnDismiss: true,
-        onModelSwitchIntent: (_threadId, nextIntent) => {
+        onModelSwitchIntent: (threadId, nextIntent) => {
+          session.modelSwitchIntentsByThreadRef.current.set(threadId, nextIntent);
+          session.bumpThreadModelIntentRev?.(threadId);
           session.modelIntentRevisionRef.current += 1;
           store.patch({ modelSwitchIntent: nextIntent });
         },
@@ -1049,6 +1052,7 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
               threadKey,
               normalizeThreadModelSwitchIntent(patch.agentSwitchIntent),
             );
+            session.bumpThreadModelIntentRev?.(threadKey);
           }
           if (
             'title' in patch ||

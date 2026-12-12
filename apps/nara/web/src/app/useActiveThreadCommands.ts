@@ -54,6 +54,8 @@ export function useActiveThreadCommands({
     applySessionModelFieldsToThread,
     modelSwitchIntentsByThreadRef,
     modelIntentRevisionRef,
+    getThreadModelIntentRev,
+    bumpThreadModelIntentRev,
     clearAwaitingTurnStart,
     armAwaitingTurnStart,
     loadMessagesForThread,
@@ -116,9 +118,10 @@ export function useActiveThreadCommands({
         (activeThread?.id === targetId ? activeThread : undefined);
       const startPatchRev = getSessionModelPatchRev(targetId);
       const isActiveAtStart = store.getTargetThreadId() === targetId;
-      const startIntentRev = isActiveAtStart
-        ? ++modelIntentRevisionRef.current
-        : modelIntentRevisionRef.current;
+      const startThreadIntentRev = bumpThreadModelIntentRev(targetId);
+      if (isActiveAtStart) {
+        modelIntentRevisionRef.current += 1;
+      }
       const pendingIntent =
         modelSwitchIntentsByThreadRef.current.get(targetId) ??
         (isActiveAtStart ? store.getSnapshot().modelSwitchIntent : null);
@@ -130,11 +133,11 @@ export function useActiveThreadCommands({
         return res;
       }
       const activeTarget = store.getTargetThreadId() === targetId;
-      const newerIntentForTarget =
-        activeTarget && isActiveAtStart && modelIntentRevisionRef.current !== startIntentRev;
+      const newerIntentForTarget = getThreadModelIntentRev(targetId) !== startThreadIntentRev;
       if (!newerIntentForTarget) {
         modelSwitchIntentsByThreadRef.current.set(targetId, res.intent);
         if (activeTarget) {
+          modelIntentRevisionRef.current += 1;
           store.patch({ modelSwitchIntent: res.intent });
         }
       }
@@ -171,7 +174,11 @@ export function useActiveThreadCommands({
           : null);
       const isModelOrAgentSwitch = res.kind === 'set-model' || res.kind === 'switch-agent';
       if (isModelOrAgentSwitch && newerIntentForTarget) {
-        const latestIntent = store.getSnapshot().modelSwitchIntent;
+        const latestIntent =
+          (activeTarget ? store.getSnapshot().modelSwitchIntent : null) ??
+          (modelSwitchIntentsByThreadRef.current.has(targetId)
+            ? (modelSwitchIntentsByThreadRef.current.get(targetId) ?? null)
+            : null);
         if (latestIntent?.preparation === 'failed') {
           return { ...res, superseded: true, intent: latestIntent };
         }
@@ -244,7 +251,9 @@ export function useActiveThreadCommands({
     [
       activeThread,
       applySessionModelFieldsToThread,
+      bumpThreadModelIntentRev,
       getSessionModelPatchRev,
+      getThreadModelIntentRev,
       modelIntentRevisionRef,
       modelSwitchIntentsByThreadRef,
       shared.activeThreadRef,

@@ -50,19 +50,95 @@ interface RefusedModelSource {
   route: SafetyRefusalModelRoute;
 }
 
+interface SwitchedModelBaseline {
+  threadSignature: string;
+  intentSignature: string;
+  selectedRoute?: SafetyRefusalModelRoute;
+}
+
 const MAX_REMEMBERED_EPISODES = 64;
+const MAX_REMEMBERED_ROUTE_CANONICALS = 128;
 const rememberedEpisodes = new Map<string, SafetyRefusalEpisodeState>();
 const rememberedRefusedSources = new Map<string, RefusedModelSource>();
+const rememberedRouteCanonicals = new Map<string, string>();
 const confirmedSwitchedModels = new WeakSet<
   NonNullable<SafetyRefusalEpisodeState['switchedModel']>
 >();
 const hostPatchedUnconfirmedSwitches = new WeakSet<
   NonNullable<SafetyRefusalEpisodeState['switchedModel']>
 >();
+const switchedModelBaselines = new WeakMap<
+  NonNullable<SafetyRefusalEpisodeState['switchedModel']>,
+  SwitchedModelBaseline
+>();
 
 export function clearSafetyRefusalEpisodeMemory(): void {
   rememberedEpisodes.clear();
   rememberedRefusedSources.clear();
+  rememberedRouteCanonicals.clear();
+}
+
+function routeCanonicalMemoryKey(
+  accountScope: string,
+  raw: string | null | undefined,
+  route: SafetyRefusalModelRoute | null | undefined,
+  overrideAgentKind?: string | null,
+): string | null {
+  const trimmedRaw = raw?.trim().toLowerCase();
+  const providerId = route?.providerId?.trim();
+  const localDeviceId = route?.localDeviceId?.trim();
+  if (!trimmedRaw || !providerId || !localDeviceId) return null;
+  const remoteDeviceId = normalizeAgentDeviceId(route?.agentDeviceId, localDeviceId) ?? '';
+  const agentKind =
+    overrideAgentKind !== undefined
+      ? (overrideAgentKind ?? '')
+      : (normalizeRouteAgentKind(route?.agentKind) ?? '');
+  return `${accountScope}\u0000${localDeviceId}\u0000${remoteDeviceId}\u0000${providerId}\u0000${agentKind}\u0000${trimmedRaw}`;
+}
+
+function rememberRouteCanonical(key: string, canonical: string): void {
+  rememberedRouteCanonicals.delete(key);
+  rememberedRouteCanonicals.set(key, canonical);
+  if (rememberedRouteCanonicals.size > MAX_REMEMBERED_ROUTE_CANONICALS) {
+    const oldest = rememberedRouteCanonicals.keys().next().value;
+    if (oldest !== undefined) {
+      rememberedRouteCanonicals.delete(oldest);
+    }
+  }
+}
+
+function resolveCanonicalWithRouteMemory(
+  accountScope: string,
+  raw: string | null | undefined,
+  route: SafetyRefusalModelRoute | null | undefined,
+  sources: ModelPickerSources | null | undefined,
+  remember = true,
+): string | null {
+  const key = routeCanonicalMemoryKey(accountScope, raw, route);
+  if (hasSafetyRefusalCatalogProvider(route, sources)) {
+    const resolved = canonicalSafetyModelIdForRoute(raw, route, sources);
+    if (remember && key && resolved) {
+      rememberRouteCanonical(key, resolved);
+    }
+    return resolved;
+  }
+  if (key) {
+    const remembered = rememberedRouteCanonicals.get(key);
+    if (remembered) return remembered;
+    const normalizedAgent = normalizeRouteAgentKind(route?.agentKind);
+    if (
+      normalizedAgent === 'claude-code' ||
+      normalizedAgent === 'codex' ||
+      normalizedAgent === 'pi'
+    ) {
+      const wildcardKey = routeCanonicalMemoryKey(accountScope, raw, route, '');
+      const wildcardRemembered = wildcardKey
+        ? rememberedRouteCanonicals.get(wildcardKey)
+        : undefined;
+      if (wildcardRemembered) return wildcardRemembered;
+    }
+  }
+  return canonicalSafetyModelId(raw);
 }
 
 function rememberEpisode(storageKey: string, next: SafetyRefusalEpisodeState | null): void {
@@ -183,6 +259,93 @@ function authoritativeRouteMatchesSelected(
   return true;
 }
 
+function threadRouteSignature(thread: UnifiedThread): string {
+  return [
+    thread.model?.trim() ?? '',
+    thread.providerId?.trim() ?? '',
+    normalizeAgentDeviceId(thread.agentDeviceId, thread.executorId) ?? '',
+    normalizeRouteAgentKind(thread.agentKind) ?? '',
+  ].join('\u0000');
+}
+
+function intentRouteSignature(
+  intent: ThreadModelSwitchIntent | null,
+  thread: UnifiedThread,
+): string {
+  if (!intent) return '';
+  const deviceId =
+    intent.agentDeviceId !== undefined ? intent.agentDeviceId : (thread.agentDeviceId ?? null);
+  return [
+    intent.model.trim(),
+    intent.providerId?.trim() ?? '',
+    normalizeAgentDeviceId(deviceId, thread.executorId) ?? '',
+    normalizeRouteAgentKind(intent.targetAgentKind) ?? '',
+    intent.preparation ?? '',
+  ].join('\u0000');
+}
+
+function hasConflictingPostSwitchUpdate(
+  switched: NonNullable<SafetyRefusalEpisodeState['switchedModel']>,
+  switchedCanonical: string,
+  currentThread: UnifiedThread,
+  currentIntent: ThreadModelSwitchIntent | null,
+  currentThreadSignature: string,
+  currentIntentSignature: string,
+  currentPersistedCanonical: string | null,
+  currentFallbackCanonical: string | null,
+): boolean {
+  const baseline = switchedModelBaselines.get(switched);
+  if (!baseline) return false;
+  if (
+    currentIntent &&
+    currentIntent.preparation !== 'failed' &&
+    currentIntentSignature !== baseline.intentSignature
+  ) {
+    if (currentFallbackCanonical !== null && currentFallbackCanonical !== switchedCanonical) {
+      return true;
+    }
+    const intentRoute: AuthoritativeThreadModelRoute = {
+      model: currentIntent.model,
+      providerId: currentIntent.providerId ?? null,
+      agentDeviceId:
+        currentIntent.agentDeviceId !== undefined
+          ? currentIntent.agentDeviceId
+          : (currentThread.agentDeviceId ?? null),
+      agentKind: currentIntent.targetAgentKind,
+    };
+    if (
+      !authoritativeRouteMatchesSelected(
+        intentRoute,
+        baseline.selectedRoute,
+        currentThread.executorId,
+      )
+    ) {
+      return true;
+    }
+  }
+  if (!currentIntent && currentThreadSignature !== baseline.threadSignature) {
+    if (currentPersistedCanonical !== null && currentPersistedCanonical !== switchedCanonical) {
+      return true;
+    }
+    const committedRoute: AuthoritativeThreadModelRoute = {
+      model: currentThread.model ?? null,
+      providerId: currentThread.providerId ?? null,
+      agentDeviceId: currentThread.agentDeviceId ?? null,
+      agentKind: currentThread.agentKind ?? null,
+    };
+    if (
+      !authoritativeRouteMatchesSelected(
+        committedRoute,
+        baseline.selectedRoute,
+        currentThread.executorId,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function mergeHydratedRefusedSource(
   existing: RefusedModelSource | null | undefined,
   rawModel: string | null | undefined,
@@ -193,8 +356,11 @@ function mergeHydratedRefusedSource(
   if (!trimmed || trimmed.toLowerCase() !== existing.rawModel.toLowerCase()) {
     return existing;
   }
+  const routeWasUnhydrated = !existing.route.providerId;
   const nextProviderId = existing.route.providerId ?? incomingRoute.providerId ?? null;
-  const nextAgentDeviceId = existing.route.agentDeviceId ?? incomingRoute.agentDeviceId ?? null;
+  const nextAgentDeviceId = routeWasUnhydrated
+    ? (existing.route.agentDeviceId ?? incomingRoute.agentDeviceId ?? null)
+    : (existing.route.agentDeviceId ?? null);
   const nextLocalDeviceId = existing.route.localDeviceId ?? incomingRoute.localDeviceId ?? null;
   const nextAgentKind = existing.route.agentKind ?? incomingRoute.agentKind ?? null;
   if (
@@ -336,27 +502,20 @@ export function useSafetyRefusalRecovery({
   storageKeyRef.current = storageKey;
   const executorIdRef = useRef(activeThread.executorId);
   executorIdRef.current = activeThread.executorId;
-
-  const lastKnownCatalogSourcesRef = useRef<{
-    executorId: string;
-    sources: ModelPickerSources;
-  } | null>(null);
-  const hasLiveCatalogSources = Boolean(
-    catalogSources && (catalogSources.base.length > 0 || catalogSources.others.length > 0),
-  );
-  if (hasLiveCatalogSources && catalogSources) {
-    lastKnownCatalogSourcesRef.current = {
-      executorId: activeThread.executorId,
-      sources: catalogSources,
-    };
-  }
-  const effectiveCatalogSources = hasLiveCatalogSources
-    ? catalogSources
-    : lastKnownCatalogSourcesRef.current?.executorId === activeThread.executorId
-      ? lastKnownCatalogSourcesRef.current.sources
-      : catalogSources;
-  const effectiveCatalogSourcesRef = useRef(effectiveCatalogSources);
-  effectiveCatalogSourcesRef.current = effectiveCatalogSources;
+  const activeThreadRef = useRef(activeThread);
+  activeThreadRef.current = activeThread;
+  const modelSwitchIntentRef = useRef(modelSwitchIntent);
+  modelSwitchIntentRef.current = modelSwitchIntent;
+  const currentThreadSignature = threadRouteSignature(activeThread);
+  const currentThreadSignatureRef = useRef(currentThreadSignature);
+  currentThreadSignatureRef.current = currentThreadSignature;
+  const currentIntentSignature = intentRouteSignature(modelSwitchIntent, activeThread);
+  const currentIntentSignatureRef = useRef(currentIntentSignature);
+  currentIntentSignatureRef.current = currentIntentSignature;
+  const accountScopeRef = useRef(accountScope);
+  accountScopeRef.current = accountScope;
+  const catalogSourcesRef = useRef(catalogSources);
+  catalogSourcesRef.current = catalogSources;
 
   const safetyRefusalError = isSafetyRefusalError(
     inputProjection?.error,
@@ -419,6 +578,8 @@ export function useSafetyRefusalRecovery({
   const retrying = retryingThreads.has(sessionKey);
   const armedSelectionReadyRef = useRef(false);
   const armedPickerWasClosedRef = useRef(false);
+  const armedRetryTextRef = useRef<string | null>(null);
+  const armedErrorTextRef = useRef<string | null>(null);
   const prevModelPickerOpenRef = useRef(modelPickerOpen);
   const prevSessionKeyForPickerRef = useRef(sessionKey);
   const optimisticModelSelectionRef = useRef(optimisticModelSelection);
@@ -445,15 +606,21 @@ export function useSafetyRefusalRecovery({
 
   const persistedCanonicalModel = useMemo(
     () =>
-      canonicalSafetyModelIdForRoute(activeThread.model, persistedRoute, effectiveCatalogSources),
-    [activeThread.model, persistedRoute, effectiveCatalogSources],
+      resolveCanonicalWithRouteMemory(
+        accountScope,
+        activeThread.model,
+        persistedRoute,
+        catalogSources,
+      ),
+    [accountScope, activeThread.model, persistedRoute, catalogSources],
   );
   const persistedCanonicalRef = useRef<string | null>(persistedCanonicalModel);
   persistedCanonicalRef.current = persistedCanonicalModel;
 
   const fallbackCanonicalModel = useMemo(() => {
     if (modelSwitchIntent && modelSwitchIntent.preparation !== 'failed') {
-      return canonicalSafetyModelIdForRoute(
+      return resolveCanonicalWithRouteMemory(
+        accountScope,
         modelSwitchIntent.model,
         {
           providerId: modelSwitchIntent.providerId ?? null,
@@ -464,16 +631,17 @@ export function useSafetyRefusalRecovery({
           localDeviceId: activeThread.executorId,
           agentKind: modelSwitchIntent.targetAgentKind,
         },
-        effectiveCatalogSources,
+        catalogSources,
       );
     }
     return persistedCanonicalModel;
   }, [
+    accountScope,
     modelSwitchIntent,
     activeThread.agentDeviceId,
     activeThread.executorId,
     persistedCanonicalModel,
-    effectiveCatalogSources,
+    catalogSources,
   ]);
   const fallbackCanonicalModelRef = useRef<string | null>(fallbackCanonicalModel);
   fallbackCanonicalModelRef.current = fallbackCanonicalModel;
@@ -481,7 +649,8 @@ export function useSafetyRefusalRecovery({
   const failedIntentCanonical = useMemo(
     () =>
       modelSwitchIntent?.preparation === 'failed'
-        ? canonicalSafetyModelIdForRoute(
+        ? resolveCanonicalWithRouteMemory(
+            accountScope,
             modelSwitchIntent.model,
             {
               providerId: modelSwitchIntent.providerId ?? null,
@@ -492,10 +661,10 @@ export function useSafetyRefusalRecovery({
               localDeviceId: activeThread.executorId,
               agentKind: modelSwitchIntent.targetAgentKind,
             },
-            effectiveCatalogSources,
+            catalogSources,
           )
         : null,
-    [modelSwitchIntent, activeThread.agentDeviceId, activeThread.executorId, effectiveCatalogSources],
+    [accountScope, modelSwitchIntent, activeThread.agentDeviceId, activeThread.executorId, catalogSources],
   );
   const failedIntentCanonicalRef = useRef<string | null>(failedIntentCanonical);
   failedIntentCanonicalRef.current = failedIntentCanonical;
@@ -513,14 +682,15 @@ export function useSafetyRefusalRecovery({
   const refinedRefusedCanonical = useMemo(
     () =>
       effectiveRefusedSource &&
-      hasSafetyRefusalCatalogProvider(effectiveRefusedSource.route, effectiveCatalogSources)
-        ? canonicalSafetyModelIdForRoute(
+      hasSafetyRefusalCatalogProvider(effectiveRefusedSource.route, catalogSources)
+        ? resolveCanonicalWithRouteMemory(
+            accountScope,
             effectiveRefusedSource.rawModel,
             effectiveRefusedSource.route,
-            effectiveCatalogSources,
+            catalogSources,
           )
         : null,
-    [effectiveRefusedSource, effectiveCatalogSources],
+    [accountScope, effectiveRefusedSource, catalogSources],
   );
   const baseEpisode =
     rawBaseEpisode &&
@@ -537,7 +707,17 @@ export function useSafetyRefusalRecovery({
     ((failedIntentCanonical !== null && baseSwitchedCanonical === failedIntentCanonical) ||
       (hostPatchedUnconfirmedSwitches.has(baseSwitched) &&
         fallbackCanonicalModel !== null &&
-        baseSwitchedCanonical !== fallbackCanonicalModel));
+        baseSwitchedCanonical !== fallbackCanonicalModel) ||
+      hasConflictingPostSwitchUpdate(
+        baseSwitched,
+        baseSwitchedCanonical,
+        activeThread,
+        modelSwitchIntent,
+        currentThreadSignature,
+        currentIntentSignature,
+        persistedCanonicalModel,
+        fallbackCanonicalModel,
+      ));
   const effectiveEpisode =
     baseEpisode && baseSwitchedInvalid ? { ...baseEpisode, switchedModel: null } : baseEpisode;
 
@@ -554,7 +734,8 @@ export function useSafetyRefusalRecovery({
       if (!refusedCanonicalModel) return true;
       if (item.harnesses.length > 0) {
         return item.harnesses.some((harness) => {
-          const wireCanonical = canonicalSafetyModelIdForRoute(
+          const wireCanonical = resolveCanonicalWithRouteMemory(
+            accountScope,
             harness.wireModelId || item.modelId,
             {
               providerId: item.providerId || null,
@@ -562,12 +743,14 @@ export function useSafetyRefusalRecovery({
               localDeviceId: activeThread.executorId,
               agentKind: harness.id,
             },
-            effectiveCatalogSources,
+            catalogSources,
+            false,
           );
           return Boolean(wireCanonical && wireCanonical !== refusedCanonicalModel);
         });
       }
-      const itemCanonical = canonicalSafetyModelIdForRoute(
+      const itemCanonical = resolveCanonicalWithRouteMemory(
+        accountScope,
         item.modelId,
         {
           providerId: item.providerId || null,
@@ -575,11 +758,12 @@ export function useSafetyRefusalRecovery({
           localDeviceId: activeThread.executorId,
           agentKind: item.defaultHarness,
         },
-        effectiveCatalogSources,
+        catalogSources,
+        false,
       );
       return Boolean(itemCanonical && itemCanonical !== refusedCanonicalModel);
     });
-  }, [catalogItems, refusedCanonicalModel, activeThread.executorId, effectiveCatalogSources]);
+  }, [accountScope, catalogItems, refusedCanonicalModel, activeThread.executorId, catalogSources]);
 
   const currentCanonicalModel = effectiveSafetyRefusalModelId(
     effectiveEpisode,
@@ -672,6 +856,8 @@ export function useSafetyRefusalRecovery({
     if (!hasInputProjection || (safetyRefusalError && !isLiveSafetyRefusalActive)) {
       armedSelectionReadyRef.current = false;
       armedPickerWasClosedRef.current = false;
+      armedRetryTextRef.current = null;
+      armedErrorTextRef.current = null;
       updateEpisode(disarmSafetyRefusalAutoRetry, storageKey, sessionKey);
       return;
     }
@@ -701,13 +887,14 @@ export function useSafetyRefusalRecovery({
           upgradedPrev !== null && upgradedPrev.switchedModel === null
             ? mergeHydratedRefusedSource(existingSource, activeThread.model, persistedRoute)
             : existingSource;
-        if (!source || !hasSafetyRefusalCatalogProvider(source.route, effectiveCatalogSources)) {
+        if (!source || !hasSafetyRefusalCatalogProvider(source.route, catalogSources)) {
           return synced;
         }
-        const refined = canonicalSafetyModelIdForRoute(
+        const refined = resolveCanonicalWithRouteMemory(
+          accountScope,
           source.rawModel,
           source.route,
-          effectiveCatalogSources,
+          catalogSources,
         );
         if (refined && synced.refusedCanonicalModel !== refined) {
           return { ...synced, refusedCanonicalModel: refined };
@@ -721,8 +908,11 @@ export function useSafetyRefusalRecovery({
     if (!next?.pendingAutoRetry) {
       armedSelectionReadyRef.current = false;
       armedPickerWasClosedRef.current = false;
+      armedRetryTextRef.current = null;
+      armedErrorTextRef.current = null;
     }
   }, [
+    accountScope,
     hasInputProjection,
     safetyRefusalError,
     isLiveSafetyRefusalActive,
@@ -733,7 +923,7 @@ export function useSafetyRefusalRecovery({
     persistedCanonicalModel,
     activeThread.model,
     persistedRoute,
-    effectiveCatalogSources,
+    catalogSources,
     switchInFlight,
     isBusyOrRunning,
     updateEpisode,
@@ -751,6 +941,30 @@ export function useSafetyRefusalRecovery({
       updateEpisode((prev) =>
         prev && prev.switchedModel === switched ? { ...prev, switchedModel: null } : prev,
       );
+      return;
+    }
+    if (
+      hasConflictingPostSwitchUpdate(
+        switched,
+        switchedCanonical,
+        activeThread,
+        modelSwitchIntent,
+        currentThreadSignature,
+        currentIntentSignature,
+        persistedCanonicalModel,
+        fallbackCanonicalModel,
+      )
+    ) {
+      hostPatchedUnconfirmedSwitches.delete(switched);
+      armedSelectionReadyRef.current = false;
+      armedPickerWasClosedRef.current = false;
+      updateEpisode((prev) => {
+        if (!prev || prev.switchedModel !== switched) return prev;
+        const disarmed = disarmSafetyRefusalAutoRetry(prev);
+        return disarmed && disarmed.switchedModel !== null
+          ? { ...disarmed, switchedModel: null }
+          : disarmed;
+      });
       return;
     }
     if (fallbackCanonicalModel === switchedCanonical) {
@@ -785,6 +999,11 @@ export function useSafetyRefusalRecovery({
     isLiveSafetyRefusalActive,
     episode,
     sessionKey,
+    activeThread,
+    modelSwitchIntent,
+    currentThreadSignature,
+    currentIntentSignature,
+    persistedCanonicalModel,
     fallbackCanonicalModel,
     failedIntentCanonical,
     updateEpisode,
@@ -793,8 +1012,9 @@ export function useSafetyRefusalRecovery({
   const noteModelSwitched = useCallback(
     (targetThreadId: string, wireModel: string, meta?: ModelSwitchSucceededMeta) => {
       if (targetThreadId !== threadIdRef.current) return;
-      const resolvedSources = meta?.catalogSources ?? effectiveCatalogSourcesRef.current;
-      const wireCanonical = canonicalSafetyModelIdForRoute(
+      const resolvedSources = meta?.catalogSources ?? catalogSourcesRef.current;
+      const wireCanonical = resolveCanonicalWithRouteMemory(
+        accountScopeRef.current,
         wireModel,
         meta?.route ? { ...meta.route, localDeviceId: executorIdRef.current } : null,
         resolvedSources,
@@ -803,7 +1023,8 @@ export function useSafetyRefusalRecovery({
       const hostPatched = Boolean(meta?.hostPatchedDuringSwitch);
       let authoritativeVerified = false;
       if (hostPatched && meta?.authoritativeRoute !== undefined) {
-        const authoritativeCanonical = canonicalSafetyModelIdForRoute(
+        const authoritativeCanonical = resolveCanonicalWithRouteMemory(
+          accountScopeRef.current,
           meta.authoritativeRoute.model,
           {
             providerId: meta.authoritativeRoute.providerId ?? null,
@@ -854,6 +1075,13 @@ export function useSafetyRefusalRecovery({
         persistedRawModelRef.current,
         persistedRouteRef.current,
       );
+      if (next?.switchedModel) {
+        switchedModelBaselines.set(next.switchedModel, {
+          threadSignature: currentThreadSignatureRef.current,
+          intentSignature: currentIntentSignatureRef.current,
+          selectedRoute: meta?.route,
+        });
+      }
       if (hostPatched && !authoritativeVerified && next?.switchedModel) {
         hostPatchedUnconfirmedSwitches.add(next.switchedModel);
       }
@@ -881,10 +1109,11 @@ export function useSafetyRefusalRecovery({
         const switchedCanonical = canonicalSafetyModelId(
           episodeRef.current?.switchedModel?.model,
         );
-        const settledCanonical = canonicalSafetyModelIdForRoute(
+        const settledCanonical = resolveCanonicalWithRouteMemory(
+          accountScopeRef.current,
           settledModelId,
           settledRoute ? { ...settledRoute, localDeviceId: executorIdRef.current } : null,
-          settledSources ?? effectiveCatalogSourcesRef.current,
+          settledSources ?? catalogSourcesRef.current,
         );
         if (!switchedCanonical || settledCanonical !== switchedCanonical) {
           armedSelectionReadyRef.current = false;
@@ -941,13 +1170,25 @@ export function useSafetyRefusalRecovery({
       return false;
     }
     const currentProjection = inputProjectionRef.current;
+    const projectionLacksIdentity =
+      !currentProjection?.errorInstanceId &&
+      !currentProjection?.errorPersistId &&
+      !currentProjection?.tailRecovery?.id &&
+      !currentProjection?.recoveryClientId;
     if (
       !currentProjection?.errorRetryText ||
       (currentProjection.recoveryClientId ?? null) !== pending.capturedRecoveryClientId ||
-      currentProjection.tailRecovery?.id !== pending.capturedTailRecoveryId
+      currentProjection.tailRecovery?.id !== pending.capturedTailRecoveryId ||
+      (armedRetryTextRef.current !== null &&
+        currentProjection.errorRetryText !== armedRetryTextRef.current) ||
+      (projectionLacksIdentity &&
+        armedErrorTextRef.current !== null &&
+        (currentProjection.error ?? null) !== armedErrorTextRef.current)
     ) {
       armedSelectionReadyRef.current = false;
       armedPickerWasClosedRef.current = false;
+      armedRetryTextRef.current = null;
+      armedErrorTextRef.current = null;
       updateEpisode(disarmSafetyRefusalAutoRetry);
       return false;
     }
@@ -974,6 +1215,31 @@ export function useSafetyRefusalRecovery({
       return false;
     }
     const latestCanonical = canonicalSafetyModelId(currentEpisode.switchedModel.model);
+    if (
+      latestCanonical &&
+      hasConflictingPostSwitchUpdate(
+        currentEpisode.switchedModel,
+        latestCanonical,
+        activeThreadRef.current,
+        modelSwitchIntentRef.current,
+        currentThreadSignatureRef.current,
+        currentIntentSignatureRef.current,
+        persistedCanonicalRef.current,
+        fallbackCanonicalModelRef.current,
+      )
+    ) {
+      hostPatchedUnconfirmedSwitches.delete(currentEpisode.switchedModel);
+      armedSelectionReadyRef.current = false;
+      armedPickerWasClosedRef.current = false;
+      updateEpisode((prev) => {
+        if (!prev || prev.sessionId !== sessionKey) return prev;
+        const disarmed = disarmSafetyRefusalAutoRetry(prev);
+        return disarmed && disarmed.switchedModel === currentEpisode.switchedModel
+          ? { ...disarmed, switchedModel: null }
+          : disarmed;
+      });
+      return false;
+    }
     if (hostPatchedUnconfirmedSwitches.has(currentEpisode.switchedModel)) {
       if (fallbackCanonicalModelRef.current !== latestCanonical) {
         return false;
@@ -987,6 +1253,8 @@ export function useSafetyRefusalRecovery({
     }
     armedSelectionReadyRef.current = false;
     armedPickerWasClosedRef.current = false;
+    armedRetryTextRef.current = null;
+    armedErrorTextRef.current = null;
     updateEpisode(disarmSafetyRefusalAutoRetry);
     setModelPickerOpen(false);
     void executeRetry(pending.capturedRecoveryClientId, pending.capturedTailRecoveryId);
@@ -1038,6 +1306,8 @@ export function useSafetyRefusalRecovery({
     if (!active || !canSwitchModelAndRetry) return;
     armedSelectionReadyRef.current = false;
     armedPickerWasClosedRef.current = false;
+    armedRetryTextRef.current = currentProjection?.errorRetryText ?? null;
+    armedErrorTextRef.current = currentProjection?.error ?? null;
     let prevForSource: SafetyRefusalEpisodeState | null = null;
     const next = updateEpisode((prev) => {
       const upgradedPrev = upgradeSyntheticEpisodeIdentity(prev, sessionKey, currentProjection);
@@ -1070,6 +1340,8 @@ export function useSafetyRefusalRecovery({
   const disarmAutoRetry = useCallback(() => {
     armedSelectionReadyRef.current = false;
     armedPickerWasClosedRef.current = false;
+    armedRetryTextRef.current = null;
+    armedErrorTextRef.current = null;
     updateEpisode(disarmSafetyRefusalAutoRetry);
   }, [updateEpisode]);
 

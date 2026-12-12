@@ -118,6 +118,7 @@ export function useActiveThreadSession({
   const modelSwitchIntentsByThreadRef = useRef<Map<string, ThreadModelSwitchIntent | null>>(
     new Map(),
   );
+  const modelIntentUpdateRevByThreadRef = useRef<Map<string, number>>(new Map());
   const modelIntentRevisionRef = useRef(0);
   const awaitingTurnStartTimerRef = useRef<number | null>(null);
   const sideChatCreatedAtByThreadRef = useRef(new Map<string, number>());
@@ -228,6 +229,17 @@ export function useActiveThreadSession({
     },
     [],
   );
+
+  const getThreadModelIntentRev = useCallback(
+    (threadId: string) => modelIntentUpdateRevByThreadRef.current.get(threadId) ?? 0,
+    [],
+  );
+
+  const bumpThreadModelIntentRev = useCallback((threadId: string) => {
+    const next = (modelIntentUpdateRevByThreadRef.current.get(threadId) ?? 0) + 1;
+    modelIntentUpdateRevByThreadRef.current.set(threadId, next);
+    return next;
+  }, []);
 
   const getSessionModelPatchRev = useCallback(
     (threadId: string) => modelFieldRevisions.getPatchRev(threadId),
@@ -375,6 +387,9 @@ export function useActiveThreadSession({
                 modelIntentRevisionRef.current === startIntentRev
               ) {
                 modelSwitchIntentsByThreadRef.current.set(threadId, intent);
+                if (intent !== null) {
+                  bumpThreadModelIntentRev(threadId);
+                }
                 store.patch({ modelSwitchIntent: intent });
               }
             })
@@ -1178,6 +1193,9 @@ export function useActiveThreadSession({
               modelIntentRevisionRef.current === startIntentRev
             ) {
               modelSwitchIntentsByThreadRef.current.set(thread.id, intent);
+              if (intent !== null) {
+                bumpThreadModelIntentRev(thread.id);
+              }
               store.patch({ modelSwitchIntent: intent });
             }
           })
@@ -1287,6 +1305,8 @@ export function useActiveThreadSession({
     captureScrollAnchorRef,
     modelSwitchIntentsByThreadRef,
     modelIntentRevisionRef,
+    getThreadModelIntentRev,
+    bumpThreadModelIntentRev,
     sideChatCreatedAtByThreadRef,
     messageLoadSeqRef,
     threadOpenEpochRef,

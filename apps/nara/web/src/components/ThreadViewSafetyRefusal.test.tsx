@@ -2516,4 +2516,416 @@ describe('ThreadView safety refusal switch-model-and-retry recovery', () => {
     expect(findPlainRetryButton()).toBeNull();
     expect(findSwitchPill()).not.toBeNull();
   });
+
+  it('keeps plain Retry locked when a remote official DeepSeek share goes offline while the local catalog remains non-empty', async () => {
+    const localProviders = [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        connected: true,
+        agents: ['codex'],
+        routing: { codex: { wireProtocol: 'openai-responses' } },
+        models: {
+          codex: [{ id: 'gpt-5.4', name: 'GPT-5.4', group: 'gpt', efforts: [] }],
+        },
+      },
+    ];
+    const remoteOnlineSnapshot = {
+      primaryLoaded: true,
+      coreReady: true,
+      hasStalePrimary: false,
+      remoteCatalogsFresh: true,
+      hasStaleWorkdirs: false,
+      meta: {
+        deviceId: 'dev-local-remote-test',
+        agents: [{ id: 'codex', name: 'Codex' }],
+        providers: localProviders,
+        remoteCatalogs: [
+          {
+            deviceId: 'dev-remote-ds',
+            deviceName: 'Remote DeepSeek Share',
+            isShare: true,
+            offline: false,
+            agents: [{ id: 'codex', name: 'Codex' }],
+            providers: [
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                connected: true,
+                remoteInvocationEnabled: true,
+                agents: ['codex'],
+                routing: {
+                  codex: {
+                    upstream: 'https://api.deepseek.com',
+                    wireProtocol: 'openai-chat',
+                  },
+                },
+                models: {
+                  codex: [
+                    {
+                      id: 'deepseek-flash',
+                      name: 'DeepSeek V4.1 Flash',
+                      group: 'deepseek',
+                      efforts: [],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+        workdirs: ['/work/cindy'],
+      },
+    } as ReturnType<typeof api.getDeviceConfigSnapshot>;
+    const remoteOfflineSnapshot = {
+      primaryLoaded: true,
+      coreReady: true,
+      hasStalePrimary: false,
+      remoteCatalogsFresh: true,
+      hasStaleWorkdirs: false,
+      meta: {
+        deviceId: 'dev-local-remote-test',
+        agents: [{ id: 'codex', name: 'Codex' }],
+        providers: localProviders,
+        remoteCatalogs: [
+          {
+            deviceId: 'dev-remote-ds',
+            deviceName: 'Remote DeepSeek Share',
+            isShare: true,
+            offline: true,
+            agents: [{ id: 'codex', name: 'Codex' }],
+            providers: [],
+          },
+        ],
+        workdirs: ['/work/cindy'],
+      },
+    } as ReturnType<typeof api.getDeviceConfigSnapshot>;
+
+    const snapshotSpy = vi
+      .spyOn(api, 'getDeviceConfigSnapshot')
+      .mockReturnValue(remoteOnlineSnapshot);
+    const listeners = new Set<(ev: { type: string; data?: Record<string, unknown> }) => void>();
+    vi.spyOn(api, 'subscribeEvents').mockImplementation((listener) => {
+      const fn = listener as unknown as (ev: {
+        type: string;
+        data?: Record<string, unknown>;
+      }) => void;
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    });
+
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+    const thread = makeThread({
+      id: 'dev-local-remote-test::s-remote-ds',
+      executorId: 'dev-local-remote-test',
+      sessionId: 's-remote-ds',
+      agentKind: 'codex',
+      providerId: 'deepseek',
+      agentDeviceId: 'dev-remote-ds',
+      model: 'deepseek-v4-flash',
+    });
+
+    renderView({
+      thread,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    expect(findPlainRetryButton()).toBeNull();
+    expect(findSwitchPill()).not.toBeNull();
+
+    act(() => {
+      findSwitchPill()?.click();
+    });
+    expect(findModelOptionByText('DeepSeek V4.1 Flash')).not.toBeNull();
+
+    snapshotSpy.mockReturnValue(remoteOfflineSnapshot);
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          type: 'device-config',
+          data: { deviceId: 'dev-local-remote-test' },
+        });
+      }
+    });
+    await flushMicrotasks();
+
+    expect(findModelOptionByText('DeepSeek V4.1 Flash')).toBeNull();
+    expect(findModelOptionByText('GPT-5.4')).not.toBeNull();
+    expect(findPlainRetryButton()).toBeNull();
+    expect(findSwitchPill()).not.toBeNull();
+
+    snapshotSpy.mockReturnValue(remoteOnlineSnapshot);
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          type: 'device-config',
+          data: { deviceId: 'dev-local-remote-test' },
+        });
+      }
+    });
+    await flushMicrotasks();
+
+    const remoteFlashOption = findModelOptionByText('DeepSeek V4.1 Flash');
+    expect(remoteFlashOption).not.toBeNull();
+    act(() => {
+      remoteFlashOption?.click();
+    });
+    await flushMicrotasks();
+    expect(onRetryInputError).not.toHaveBeenCalled();
+    expect(findPlainRetryButton()).toBeNull();
+  });
+
+  it('cancels auto-retry when a conflicting host modelSwitchIntent arrives in the same update as a matching authoritativeRoute', async () => {
+    let resolveSwitch: ((res: SwitchThreadModelResult) => void) | null = null;
+    const onSwitchModel = vi.fn(
+      () =>
+        new Promise<SwitchThreadModelResult>((resolve) => {
+          resolveSwitch = resolve;
+        }),
+    );
+    const onRetryInputError = vi.fn(async () => undefined);
+    let setIntentState: React.Dispatch<React.SetStateAction<ThreadModelSwitchIntent | null>> | null =
+      null;
+
+    function StatefulHost() {
+      const [intent, setIntent] = React.useState<ThreadModelSwitchIntent | null>(null);
+      setIntentState = setIntent;
+      return (
+        <I18nProvider initialLocale="en">
+          <ThreadView
+            accountScope="user-1"
+            featureTabs={[]}
+            activeTabId="chat"
+            activeThread={makeThread({ model: 'gpt-5.4' })}
+            messages={NO_MESSAGES}
+            streaming={EMPTY_STREAMING}
+            pendingInteractions={NO_INTERACTIONS}
+            inputProjection={makeSafetyProjection()}
+            modelSwitchIntent={intent}
+            inTurn={false}
+            awaitingTurnStart={false}
+            loadingMessages={false}
+            shortcuts={SHORTCUTS}
+            onSelectTab={noop}
+            onCloseTab={noop}
+            onSwitchModel={onSwitchModel}
+            onSend={noopAsync}
+            onAbort={noopAsync}
+            onRetryInputError={onRetryInputError}
+            onClearInputError={noopAsync}
+            onArchiveToggle={noopAsync}
+            onResolveInteraction={noopAsync}
+          />
+        </I18nProvider>
+      );
+    }
+
+    act(() => {
+      root.render(<StatefulHost />);
+    });
+
+    act(() => {
+      findSwitchPill()?.click();
+    });
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+
+    await act(async () => {
+      resolveSwitch?.({
+        deferred: false,
+        hostPatchedDuringSwitch: true,
+        authoritativeRoute: {
+          model: 'gpt-5.3-codex',
+          providerId: 'openai',
+          agentDeviceId: null,
+          agentKind: 'codex',
+        },
+        kind: 'set-model',
+        intent: null,
+      });
+      setIntentState?.({
+        targetAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(onRetryInputError).not.toHaveBeenCalled();
+    expect(findPlainRetryButton()).toBeNull();
+    expect(findSwitchPill()).not.toBeNull();
+  });
+
+  it('preserves established local execution device when moving between local official DeepSeek and a remote proxy sharing providerId', async () => {
+    vi.spyOn(api, 'getDeviceConfigSnapshot').mockReturnValue({
+      primaryLoaded: true,
+      coreReady: true,
+      hasStalePrimary: false,
+      remoteCatalogsFresh: true,
+      hasStaleWorkdirs: false,
+      meta: {
+        deviceId: 'dev-local-ds',
+        agents: [{ id: 'codex', name: 'Codex' }],
+        providers: [
+          {
+            id: 'deepseek',
+            name: 'DeepSeek Official',
+            connected: true,
+            agents: ['codex'],
+            routing: {
+              codex: {
+                upstream: 'https://api.deepseek.com',
+                wireProtocol: 'openai-chat',
+              },
+            },
+            models: {
+              codex: [
+                {
+                  id: 'deepseek-flash',
+                  name: 'Local DeepSeek V4.1 Flash',
+                  group: 'deepseek',
+                  efforts: [],
+                },
+              ],
+            },
+          },
+        ],
+        remoteCatalogs: [
+          {
+            deviceId: 'dev-remote-proxy',
+            deviceName: 'Remote Proxy',
+            isShare: true,
+            offline: false,
+            agents: [{ id: 'codex', name: 'Codex' }],
+            providers: [
+              {
+                id: 'deepseek',
+                name: 'Remote DeepSeek Proxy',
+                connected: true,
+                remoteInvocationEnabled: true,
+                agents: ['codex'],
+                routing: {
+                  codex: {
+                    upstream: 'https://proxy.example/v1',
+                    wireProtocol: 'openai-chat',
+                  },
+                },
+                models: {
+                  codex: [
+                    {
+                      id: 'deepseek-v4-flash',
+                      name: 'Remote Proxy DeepSeek V4 Flash',
+                      group: 'deepseek',
+                      efforts: [],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+        workdirs: ['/work/cindy'],
+      },
+    } as ReturnType<typeof api.getDeviceConfigSnapshot>);
+
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+    const localThread = makeThread({
+      id: 'dev-local-ds::s-local-vs-proxy',
+      executorId: 'dev-local-ds',
+      sessionId: 's-local-vs-proxy',
+      agentKind: 'codex',
+      providerId: 'deepseek',
+      agentDeviceId: null,
+      model: 'deepseek-v4-flash',
+    });
+
+    renderView({
+      thread: localThread,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+    expect(findPlainRetryButton()).toBeNull();
+    expect(findSwitchPill()).not.toBeNull();
+
+    renderView({
+      thread: { ...localThread, agentDeviceId: 'dev-remote-proxy' },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    renderView({
+      thread: localThread,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    expect(findPlainRetryButton()).toBeNull();
+    expect(findSwitchPill()).not.toBeNull();
+  });
+
+  it('disarms armed auto-retry when an identity-less refusal projection is replaced by a different request while the picker is open', async () => {
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+
+    renderView({
+      inputProjection: makeSafetyProjection({
+        errorInstanceId: null,
+        errorPersistId: null,
+        recoveryClientId: null,
+        tailRecovery: undefined,
+        errorRetryText: 'Original prompt',
+      }),
+      onSwitchModel,
+      onRetryInputError,
+    });
+
+    act(() => {
+      findSwitchPill()?.click();
+    });
+    expect(findModelPopover()).not.toBeNull();
+
+    renderView({
+      inputProjection: makeSafetyProjection({
+        errorInstanceId: null,
+        errorPersistId: null,
+        recoveryClientId: null,
+        tailRecovery: undefined,
+        errorRetryText: 'Replacement prompt from another client',
+      }),
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+    await flushMicrotasks();
+
+    expect(onRetryInputError).not.toHaveBeenCalled();
+    expect(findPlainRetryButton()).not.toBeNull();
+  });
 });
