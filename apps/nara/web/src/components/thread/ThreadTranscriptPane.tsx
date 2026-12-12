@@ -43,6 +43,7 @@ export interface ThreadTranscriptPaneProps {
   hasPendingInteraction?: boolean;
   inTurn: boolean;
   aborting: boolean;
+  inputBlocked?: boolean;
   loadingMessages: boolean;
   hasMoreOlder: boolean;
   loadingOlder: boolean;
@@ -96,6 +97,7 @@ export function ThreadTranscriptPane({
   hasPendingInteraction = false,
   inTurn,
   aborting,
+  inputBlocked = false,
   loadingMessages,
   hasMoreOlder,
   loadingOlder,
@@ -274,7 +276,8 @@ export function ThreadTranscriptPane({
       inputProjection?.queueInteractionLocks?.some((lock) => lock.startsWith('unsent-retry:')),
     );
     const disabled = !activeThread.executorOnline || pending !== null || hostSavingRetry;
-    const retryDisabled = disabled || aborting || switchingModel || switchingPermission;
+    const retryDisabled =
+      disabled || inputBlocked || aborting || switchingModel || switchingPermission;
     const mutate = (action: UnsentInputMutation['action']) =>
       void onMutateUnsent({ action, clientId, generation: entry.generation });
     return (

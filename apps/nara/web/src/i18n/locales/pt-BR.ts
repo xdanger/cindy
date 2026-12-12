@@ -1945,6 +1945,22 @@ const ptBR: MessageCatalog = {
   'systemCard.context.estimate.tools': 'Definições de ferramentas',
   'systemCard.context.estimate.messages': 'Texto da conversa',
   'systemCard.context.estimate.other': 'Outras instruções',
+  'systemCard.make.buildRunningTitle': 'Compilando instalador…',
+  'systemCard.make.buildReadyTitle': 'Instalador pronto',
+  'systemCard.make.buildFailedTitle': 'Falha na compilação',
+  'systemCard.make.testRunningTitle': 'Iniciando prévia…',
+  'systemCard.make.testReadyTitle': 'Prévia pronta',
+  'systemCard.make.testFailedTitle': 'Falha na prévia',
+  'systemCard.make.testStoppedTitle': 'Prévia parada',
+  'systemCard.enumStatus.pending': 'Pendente',
+  'systemCard.enumStatus.accepted': 'Aceito',
+  'systemCard.enumStatus.running': 'Em execução',
+  'systemCard.enumStatus.completed': 'Concluído',
+  'systemCard.enumStatus.ok': 'OK',
+  'systemCard.enumStatus.warning': 'Aviso',
+  'systemCard.enumStatus.failed': 'Falhou',
+  'systemCard.enumStatus.cancelled': 'Cancelado',
+  'systemCard.enumStatus.skipped': 'Ignorado',
 };
 
 export default ptBR;

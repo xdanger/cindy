@@ -1945,6 +1945,22 @@ const fr: MessageCatalog = {
   'systemCard.context.estimate.tools': 'Définitions d’outils',
   'systemCard.context.estimate.messages': 'Texte de conversation',
   'systemCard.context.estimate.other': 'Autres instructions',
+  'systemCard.make.buildRunningTitle': 'Compilation en cours…',
+  'systemCard.make.buildReadyTitle': 'Installateur prêt',
+  'systemCard.make.buildFailedTitle': 'Échec de compilation',
+  'systemCard.make.testRunningTitle': 'Démarrage de l’aperçu…',
+  'systemCard.make.testReadyTitle': 'Aperçu prêt',
+  'systemCard.make.testFailedTitle': 'Échec de l’aperçu',
+  'systemCard.make.testStoppedTitle': 'Aperçu arrêté',
+  'systemCard.enumStatus.pending': 'En attente',
+  'systemCard.enumStatus.accepted': 'Accepté',
+  'systemCard.enumStatus.running': 'En cours',
+  'systemCard.enumStatus.completed': 'Terminé',
+  'systemCard.enumStatus.ok': 'OK',
+  'systemCard.enumStatus.warning': 'Avertissement',
+  'systemCard.enumStatus.failed': 'Échec',
+  'systemCard.enumStatus.cancelled': 'Annulé',
+  'systemCard.enumStatus.skipped': 'Ignoré',
 };
 
 export default fr;

@@ -60,6 +60,7 @@ export type TranscriptItem =
       clientId?: string;
       createdAtMs?: number;
       delivery?: string;
+      queuedBatchHeadClientId?: string;
       text: string;
       images?: TranscriptUserImage[];
       files?: TranscriptUserFile[];
@@ -135,6 +136,9 @@ export type TranscriptItem =
       key: string;
       clientId?: string;
       createdAtMs?: number;
+      delivery?: string;
+      queuedBatchHeadClientId?: string;
+      isUserTurnBoundary?: boolean;
       card: TranscriptSystemCard;
     }
   | {
@@ -222,6 +226,7 @@ export type FlatEvent =
       key: string;
       clientId?: string;
       delivery?: string;
+      queuedBatchHeadClientId?: string;
       text: string;
       images?: TranscriptUserImage[];
       files?: TranscriptUserFile[];
@@ -318,6 +323,9 @@ export type FlatEvent =
       kind: 'system_card';
       key: string;
       clientId?: string;
+      delivery?: string;
+      queuedBatchHeadClientId?: string;
+      isUserTurnBoundary?: boolean;
       card: TranscriptSystemCard;
       timestampMs?: number;
       clock?: TimestampClock;

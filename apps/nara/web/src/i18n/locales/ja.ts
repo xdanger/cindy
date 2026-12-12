@@ -1945,6 +1945,22 @@ const ja: MessageCatalog = {
   'systemCard.context.estimate.tools': 'ツール定義',
   'systemCard.context.estimate.messages': '会話テキスト',
   'systemCard.context.estimate.other': 'その他の指示',
+  'systemCard.make.buildRunningTitle': 'インストーラーを作成中…',
+  'systemCard.make.buildReadyTitle': 'インストーラー準備完了',
+  'systemCard.make.buildFailedTitle': 'ビルド失敗',
+  'systemCard.make.testRunningTitle': 'プレビューを起動中…',
+  'systemCard.make.testReadyTitle': 'プレビュー準備完了',
+  'systemCard.make.testFailedTitle': 'プレビュー失敗',
+  'systemCard.make.testStoppedTitle': 'プレビュー停止',
+  'systemCard.enumStatus.pending': '待機中',
+  'systemCard.enumStatus.accepted': '受付済み',
+  'systemCard.enumStatus.running': '実行中',
+  'systemCard.enumStatus.completed': '完了',
+  'systemCard.enumStatus.ok': '正常',
+  'systemCard.enumStatus.warning': '警告',
+  'systemCard.enumStatus.failed': '失敗',
+  'systemCard.enumStatus.cancelled': 'キャンセル',
+  'systemCard.enumStatus.skipped': 'スキップ',
 };
 
 export default ja;

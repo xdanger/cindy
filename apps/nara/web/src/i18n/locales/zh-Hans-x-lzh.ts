@@ -1942,6 +1942,22 @@ const zhHansLzh: MessageCatalog = {
   'systemCard.context.estimate.tools': '器用释义',
   'systemCard.context.estimate.messages': '对答之文',
   'systemCard.context.estimate.other': '余令',
+  'systemCard.make.buildRunningTitle': '方铸装卷…',
+  'systemCard.make.buildReadyTitle': '装卷已成',
+  'systemCard.make.buildFailedTitle': '铸卷未竟',
+  'systemCard.make.testRunningTitle': '方启试览…',
+  'systemCard.make.testReadyTitle': '试览已备',
+  'systemCard.make.testFailedTitle': '试览未竟',
+  'systemCard.make.testStoppedTitle': '试览已止',
+  'systemCard.enumStatus.pending': '待行',
+  'systemCard.enumStatus.accepted': '已受',
+  'systemCard.enumStatus.running': '方行',
+  'systemCard.enumStatus.completed': '已毕',
+  'systemCard.enumStatus.ok': '无虞',
+  'systemCard.enumStatus.warning': '示警',
+  'systemCard.enumStatus.failed': '未竟',
+  'systemCard.enumStatus.cancelled': '已罢',
+  'systemCard.enumStatus.skipped': '已略',
 };
 
 export default zhHansLzh;

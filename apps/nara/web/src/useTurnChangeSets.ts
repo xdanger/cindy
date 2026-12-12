@@ -148,7 +148,9 @@ export function useTurnChangeSets({
       setState((prev) => {
         const baseSummaries = prev.scopeKey === scopeKey ? prev.summaries : [];
         const baseDetails = prev.scopeKey === scopeKey ? { ...prev.detailsById } : {};
+        const baseErrors = prev.scopeKey === scopeKey ? { ...prev.detailErrorById } : {};
         delete baseDetails[nextSummary.id];
+        delete baseErrors[nextSummary.id];
         const idx = baseSummaries.findIndex((item) => item.id === nextSummary.id);
         const nextList =
           idx >= 0
@@ -158,7 +160,7 @@ export function useTurnChangeSets({
           scopeKey,
           summaries: nextList,
           detailsById: baseDetails,
-          detailErrorById: prev.scopeKey === scopeKey ? prev.detailErrorById : {},
+          detailErrorById: baseErrors,
         };
       });
     });

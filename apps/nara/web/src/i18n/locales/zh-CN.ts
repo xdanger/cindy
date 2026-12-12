@@ -1944,6 +1944,22 @@ const zhCN: MessageCatalog = {
   'systemCard.context.estimate.tools': '工具定义',
   'systemCard.context.estimate.messages': '对话文本',
   'systemCard.context.estimate.other': '其他指令',
+  'systemCard.make.buildRunningTitle': '正在构建安装包…',
+  'systemCard.make.buildReadyTitle': '安装包已就绪',
+  'systemCard.make.buildFailedTitle': '构建失败',
+  'systemCard.make.testRunningTitle': '正在启动预览…',
+  'systemCard.make.testReadyTitle': '预览已就绪',
+  'systemCard.make.testFailedTitle': '预览失败',
+  'systemCard.make.testStoppedTitle': '预览已停止',
+  'systemCard.enumStatus.pending': '等待中',
+  'systemCard.enumStatus.accepted': '已接收',
+  'systemCard.enumStatus.running': '运行中',
+  'systemCard.enumStatus.completed': '已完成',
+  'systemCard.enumStatus.ok': '正常',
+  'systemCard.enumStatus.warning': '警告',
+  'systemCard.enumStatus.failed': '失败',
+  'systemCard.enumStatus.cancelled': '已取消',
+  'systemCard.enumStatus.skipped': '已跳过',
 };
 
 export default zhCN;

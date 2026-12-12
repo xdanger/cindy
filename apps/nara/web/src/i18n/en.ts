@@ -1945,6 +1945,22 @@ export const en = {
   'systemCard.context.estimate.tools': 'Tool definitions',
   'systemCard.context.estimate.messages': 'Conversation text',
   'systemCard.context.estimate.other': 'Other instructions',
+  'systemCard.make.buildRunningTitle': 'Building installer…',
+  'systemCard.make.buildReadyTitle': 'Installer ready',
+  'systemCard.make.buildFailedTitle': 'Build failed',
+  'systemCard.make.testRunningTitle': 'Starting preview…',
+  'systemCard.make.testReadyTitle': 'Preview ready',
+  'systemCard.make.testFailedTitle': 'Preview failed',
+  'systemCard.make.testStoppedTitle': 'Preview stopped',
+  'systemCard.enumStatus.pending': 'Pending',
+  'systemCard.enumStatus.accepted': 'Accepted',
+  'systemCard.enumStatus.running': 'Running',
+  'systemCard.enumStatus.completed': 'Completed',
+  'systemCard.enumStatus.ok': 'Passed',
+  'systemCard.enumStatus.warning': 'Warning',
+  'systemCard.enumStatus.failed': 'Failed',
+  'systemCard.enumStatus.cancelled': 'Cancelled',
+  'systemCard.enumStatus.skipped': 'Skipped',
 } as const;
 
 export type MessageKey = keyof typeof en;

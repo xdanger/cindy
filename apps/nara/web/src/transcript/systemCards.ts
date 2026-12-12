@@ -362,7 +362,7 @@ export function parseSystemCardMessage(
 
   const explicitType =
     readString(meta?.systemCardType) ??
-    readString(obj?.systemCardType) ??
+    (role !== 'user' ? readString(obj?.systemCardType) : null) ??
     (role === 'system_card' ? (readString(obj?.cardType) ?? readString(obj?.type) ?? 'generic') : null);
 
   if (explicitType) {

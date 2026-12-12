@@ -4,6 +4,7 @@ import {
   PLUGIN_CONTEXT_CLOSE,
   PLUGIN_CONTEXT_OPEN,
 } from '@cindy/maker-shared/message-source';
+import { HISTORY_WORK_ROLE } from '../historyView';
 import { isMessageDeepLink, parseSessionCardDeepLink } from '../messageLinks';
 import { buildTranscriptItems } from '../transcriptModel';
 import { buildTranscriptRows } from '../turnFold';
@@ -534,5 +535,153 @@ describe('user origin & turn summary parsers', () => {
     const generated = collectGeneratedFilesByTurn(messages, rows);
     expect(generated.get('a1')?.map((f) => f.path)).toEqual(['README.md']);
     expect(generated.get('a2')?.map((f) => f.path)).toEqual(['summary.md']);
+  });
+
+  it('does not treat user-pasted JSON containing systemCardType as a system card', () => {
+    const pasted = JSON.stringify({ systemCardType: 'status', model: 'example' });
+    const items = buildTranscriptItems([{ id: 'u-json', clientId: 'u-json', role: 'user', content: pasted }]);
+    expect(items).toHaveLength(1);
+    expect(items[0]?.kind).toBe('user');
+  });
+
+  it('preserves voice-task turn boundaries and batched queued anchors for change sets', () => {
+    const messages: RawMessage[] = [
+      { id: 'u-batch-1', clientId: 'u-batch-1', role: 'user', content: 'First queued item' },
+      {
+        id: 'u-batch-2',
+        clientId: 'u-batch-2',
+        role: 'user',
+        content: 'Second queued item',
+        agentMeta: { queuedBatchHeadClientId: 'u-batch-1' },
+      },
+      { id: 'a-batch', clientId: 'a-batch', role: 'assistant', content: 'Handled both.' },
+      {
+        id: 'vt-turn',
+        clientId: 'voice-task:call-3:req-v3',
+        role: 'user',
+        content: 'Voice edit task',
+        agentMeta: {
+          autoReviewUserText: {
+            kind: 'agent-request',
+            request: { clientId: 'req-v3', sessionId: 'sess-vt', userText: 'Voice edit task' },
+          },
+        },
+      },
+      {
+        id: 't-vt',
+        role: 'tool_use',
+        toolUseId: 'tu-vt',
+        content: JSON.stringify({ toolName: 'Write', input: { file_path: 'voice-out.md', content: 'ok' } }),
+      },
+      { id: 'r-vt', role: 'tool_result', toolUseId: 'tu-vt', content: 'ok' },
+      { id: 'a-vt', clientId: 'a-vt', role: 'assistant', content: 'Voice edit done.' },
+    ];
+    const items = buildTranscriptItems(messages, null, false, { sessionId: 'sess-vt' });
+    const rows = buildTranscriptRows(items, false);
+    const generated = collectGeneratedFilesByTurn(messages, rows);
+    expect(generated.get('a-vt')?.map((f) => f.path)).toEqual(['voice-out.md']);
+
+    const placed = placeTurnChangeSets(rows, [
+      {
+        id: 'cs-batch',
+        sessionId: 'sess-vt',
+        anchorClientId: 'u-batch-1',
+        provider: 'claude-code',
+        providerTurnId: null,
+        cwd: '/workspace',
+        state: 'complete',
+        workspaceState: 'applied',
+        isReversible: true,
+        incompleteReasons: [],
+        createdAt: 1,
+        completedAt: 2,
+        files: [{ id: 'a.ts', path: 'a.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 }],
+        fileCount: 1,
+        additions: 1,
+        deletions: 0,
+      },
+      {
+        id: 'cs-voice',
+        sessionId: 'sess-vt',
+        anchorClientId: 'voice-task:call-3:req-v3',
+        provider: 'claude-code',
+        providerTurnId: null,
+        cwd: '/workspace',
+        state: 'complete',
+        workspaceState: 'applied',
+        isReversible: true,
+        incompleteReasons: [],
+        createdAt: 3,
+        completedAt: 4,
+        files: [{ id: 'voice-out.md', path: 'voice-out.md', oldPath: null, status: 'added', additions: 1, deletions: 0 }],
+        fileCount: 1,
+        additions: 1,
+        deletions: 0,
+      },
+    ]);
+    expect(placed.get('a-batch')?.id).toBe('cs-batch');
+    expect(placed.get('a-vt')?.id).toBe('cs-voice');
+  });
+
+  it('removes files deleted later in the same turn from generated files', () => {
+    const messages: RawMessage[] = [
+      { id: 'u-del', clientId: 'u-del', role: 'user', content: 'Create temp then delete' },
+      {
+        id: 'w-1',
+        role: 'tool_use',
+        toolUseId: 'tu-w1',
+        content: JSON.stringify({ toolName: 'Write', input: { file_path: 'temp.txt', content: 'tmp' } }),
+      },
+      { id: 'wr-1', role: 'tool_result', toolUseId: 'tu-w1', content: 'ok' },
+      {
+        id: 'w-2',
+        role: 'tool_use',
+        toolUseId: 'tu-w2',
+        content: JSON.stringify({
+          toolName: 'file_change',
+          input: { changes: [{ path: 'temp.txt', kind: { type: 'delete' }, diff: '-tmp' }] },
+        }),
+      },
+      { id: 'wr-2', role: 'tool_result', toolUseId: 'tu-w2', content: 'ok' },
+      { id: 'a-del', clientId: 'a-del', role: 'assistant', content: 'Cleaned up.' },
+    ];
+    const items = buildTranscriptItems(messages);
+    const rows = buildTranscriptRows(items, false);
+    const generated = collectGeneratedFilesByTurn(messages, rows);
+    expect(generated.get('a-del')).toBeUndefined();
+
+    const deferredMsgs: RawMessage[] = [
+      { id: 'u-hw', clientId: 'u-hw', role: 'user', content: 'Deferred work' },
+      {
+        id: 'hw-1',
+        role: HISTORY_WORK_ROLE,
+        content: {
+          kind: 'history_work',
+          key: 'hw-1',
+          summary: {
+            key: 'hw-1',
+            firstMessageId: 'm1',
+            lastMessageId: 'm2',
+            startedAtMs: 1,
+            endedAtMs: 2,
+            isStreaming: false,
+            messageCount: 2,
+            toolCount: 2,
+            revision: 'r1',
+            artifacts: [
+              { path: 'kept.md', source: 'tool', createdAt: '1' },
+              { path: 'removed.md', source: 'tool', createdAt: '2' },
+              { path: 'removed.md', source: 'tool', createdAt: '3', exclude: 'all' },
+              { path: 'pending.md', source: 'tool', createdAt: '4', ready: false },
+            ],
+          },
+        },
+      },
+      { id: 'a-hw', clientId: 'a-hw', role: 'assistant', content: 'Done.' },
+    ];
+    const hwRows = buildTranscriptRows(buildTranscriptItems(deferredMsgs), false);
+    expect(collectGeneratedFilesByTurn(deferredMsgs, hwRows).get('a-hw')?.map((f) => f.path)).toEqual([
+      'kept.md',
+    ]);
   });
 });

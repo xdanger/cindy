@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -143,12 +143,14 @@ export function TurnChangesCard({
   });
 
   const handleToggle = () => {
-    const next = !expanded;
-    setExpanded(next);
-    if (next && !detail && !loadingDetail) {
+    setExpanded((prev) => !prev);
+  };
+
+  useEffect(() => {
+    if (expanded && !detail && !loadingDetail && !detailError) {
       void onLoadDetail(summary.id);
     }
-  };
+  }, [expanded, detail, loadingDetail, detailError, onLoadDetail, summary.id]);
 
   const toggleFile = (fileId: string) => {
     setExpandedFiles((prev) => {

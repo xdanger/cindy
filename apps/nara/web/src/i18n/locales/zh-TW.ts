@@ -1942,6 +1942,22 @@ const zhTW: MessageCatalog = {
   'systemCard.context.estimate.tools': '工具定義',
   'systemCard.context.estimate.messages': '對話文字',
   'systemCard.context.estimate.other': '其他指令',
+  'systemCard.make.buildRunningTitle': '正在建置安裝檔…',
+  'systemCard.make.buildReadyTitle': '安裝檔已就緒',
+  'systemCard.make.buildFailedTitle': '建置失敗',
+  'systemCard.make.testRunningTitle': '正在啟動預覽…',
+  'systemCard.make.testReadyTitle': '預覽已就緒',
+  'systemCard.make.testFailedTitle': '預覽失敗',
+  'systemCard.make.testStoppedTitle': '預覽已停止',
+  'systemCard.enumStatus.pending': '等待中',
+  'systemCard.enumStatus.accepted': '已接收',
+  'systemCard.enumStatus.running': '執行中',
+  'systemCard.enumStatus.completed': '已完成',
+  'systemCard.enumStatus.ok': '正常',
+  'systemCard.enumStatus.warning': '警告',
+  'systemCard.enumStatus.failed': '失敗',
+  'systemCard.enumStatus.cancelled': '已取消',
+  'systemCard.enumStatus.skipped': '已略過',
 };
 
 export default zhTW;

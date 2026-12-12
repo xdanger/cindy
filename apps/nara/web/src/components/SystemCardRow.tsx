@@ -839,6 +839,55 @@ function LearnCard({
   );
 }
 
+const STALE_REVIEW_FAILURE_CODES = new Set([
+  'source-workspace-changed',
+  'source-conversation-changed',
+  'source-files-changed',
+  'artifact-changed',
+]);
+
+const LEGACY_STALE_REVIEW_ERRORS = new Set([
+  'The source task workspace changed while Review was running. Run /review again in the current workspace.',
+  'The task conversation changed before Review started. Run /review again for the current context.',
+  'The task conversation changed while Review was running. Run /review again for the current context.',
+  'The task files changed before Review started. Run /review again for the current result.',
+  'The task files changed while Review was running. Run /review again for the current result.',
+  'A review artifact changed before Review started. Run /review again for the current result.',
+  'A review artifact changed while Review was running. Run /review again for the current result.',
+]);
+
+const ENUM_STATUS_KEYS: Readonly<Record<string, MessageKey>> = {
+  pending: 'systemCard.enumStatus.pending',
+  queued: 'systemCard.enumStatus.pending',
+  waiting: 'systemCard.enumStatus.pending',
+  accepted: 'systemCard.enumStatus.accepted',
+  sending: 'systemCard.enumStatus.running',
+  running: 'systemCard.enumStatus.running',
+  in_progress: 'systemCard.enumStatus.running',
+  completed: 'systemCard.enumStatus.completed',
+  done: 'systemCard.enumStatus.completed',
+  ok: 'systemCard.enumStatus.ok',
+  pass: 'systemCard.enumStatus.ok',
+  passed: 'systemCard.enumStatus.ok',
+  ready: 'systemCard.enumStatus.ok',
+  warn: 'systemCard.enumStatus.warning',
+  warning: 'systemCard.enumStatus.warning',
+  fail: 'systemCard.enumStatus.failed',
+  failed: 'systemCard.enumStatus.failed',
+  error: 'systemCard.enumStatus.failed',
+  rejected: 'systemCard.enumStatus.failed',
+  cancelled: 'systemCard.enumStatus.cancelled',
+  canceled: 'systemCard.enumStatus.cancelled',
+  dismissed: 'systemCard.enumStatus.cancelled',
+  stopped: 'systemCard.enumStatus.cancelled',
+  skipped: 'systemCard.enumStatus.skipped',
+};
+
+function localizeEnumStatus(value: string, t: (key: MessageKey) => string): string {
+  const key = ENUM_STATUS_KEYS[value.trim().toLowerCase()];
+  return key ? t(key) : value;
+}
+
 function ReviewCard({
   card,
   executorId,
@@ -851,16 +900,29 @@ function ReviewCard({
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(true);
   const data = card.data;
-  const status = readStr(data.status) || 'completed';
+  const rawStatus = readStr(data.status) || 'completed';
+  const reviewerSessionId = readStr(data.reviewerSessionId);
+  const errorText = readStr(data.error);
+  const failureCode = readStr(data.failureCode);
+  const isStaleFailure =
+    STALE_REVIEW_FAILURE_CODES.has(failureCode) || LEGACY_STALE_REVIEW_ERRORS.has(errorText);
+  const status =
+    rawStatus === 'stale' || (rawStatus === 'failed' && reviewerSessionId && isStaleFailure)
+      ? 'stale'
+      : rawStatus === 'completed' || rawStatus === 'failed'
+        ? rawStatus
+        : 'running';
   const running = status === 'running';
   const failed = status === 'failed';
   const stale = status === 'stale';
-  const reviewerSessionId = readStr(data.reviewerSessionId);
   const workspace = asRecord(data.workspace);
-  const reviewedDir = readStr(workspace?.cwd) || readStr(workspace?.rootDir) || readStr(data.cwd);
+  const reviewedDir =
+    readStr(workspace?.workingDir) ||
+    readStr(workspace?.cwd) ||
+    readStr(workspace?.rootDir) ||
+    readStr(data.cwd);
   const baseRef = readStr(workspace?.baseRef) || readStr(workspace?.baseline);
   const result = readStr(data.result) || card.fallbackText || '';
-  const errorText = readStr(data.error);
   const statusKey: MessageKey = running
     ? 'systemCard.review.running'
     : failed
@@ -988,7 +1050,7 @@ function VoiceCallCard({ card }: { card: TranscriptSystemCard }) {
               {record.handoffs.map((handoff) => (
                 <div key={handoff.id} className="nara-syscard-kv">
                   <span className="nara-syscard-text">{handoff.text}</span>
-                  <span className="nara-syscard-badge">{handoff.state}</span>
+                  <span className="nara-syscard-badge">{localizeEnumStatus(handoff.state, t)}</span>
                 </div>
               ))}
             </div>
@@ -1230,10 +1292,50 @@ function CindyMakeCard({
     const changedFiles = readNum(data.changedFiles);
     const branch = readStr(data.branch);
     const commit = readStr(data.commit).slice(0, 12);
-    const heading = readStr(data.heading) || t('systemCard.make.completeTitle');
-    const description = readStr(data.description) || card.fallbackText || t('systemCard.make.completeDesc');
-    const failed = data.failed === true;
-    const needsCheck = data.needsCheck === true;
+    const personal = asRecord(data.personal);
+    const test = asRecord(data.test);
+    const lastAction = readStr(data.lastAction);
+    const activeAction =
+      lastAction === 'build' || (!lastAction && personal)
+        ? 'build'
+        : lastAction === 'test' || (!lastAction && test)
+          ? 'test'
+          : null;
+    const personalStatus = readStr(personal?.status);
+    const testStatus = readStr(test?.status);
+    let busy = false;
+    let failed = data.failed === true;
+    let needsCheck = data.needsCheck === true;
+    let derivedHeading = '';
+    if (activeAction === 'build' && personalStatus) {
+      if (personalStatus === 'failed') {
+        failed = true;
+        derivedHeading = t('systemCard.make.buildFailedTitle');
+      } else if (personalStatus === 'ready') {
+        derivedHeading = t('systemCard.make.buildReadyTitle');
+      } else {
+        busy = true;
+        derivedHeading = t('systemCard.make.buildRunningTitle');
+      }
+    } else if (activeAction === 'test' && testStatus) {
+      if (testStatus === 'failed') {
+        failed = true;
+        derivedHeading = t('systemCard.make.testFailedTitle');
+      } else if (testStatus === 'starting') {
+        busy = true;
+        derivedHeading = t('systemCard.make.testRunningTitle');
+      } else if (testStatus === 'stopped') {
+        needsCheck = true;
+        derivedHeading = t('systemCard.make.testStoppedTitle');
+      } else if (testStatus === 'ready') {
+        derivedHeading = t('systemCard.make.testReadyTitle');
+      }
+    }
+    const heading = readStr(data.heading) || derivedHeading || t('systemCard.make.completeTitle');
+    const description =
+      readStr(data.description) ||
+      card.fallbackText ||
+      (!failed && !busy && !needsCheck ? t('systemCard.make.completeDesc') : '');
     const meta = [
       changedFiles !== undefined ? t('systemCard.make.changedFiles', { count: changedFiles }) : null,
       branch || null,
@@ -1243,7 +1345,9 @@ function CindyMakeCard({
     return (
       <div className="nara-syscard">
         <div className="nara-syscard-head">
-          {failed ? (
+          {busy ? (
+            <span className="nara-breathe-dot is-active" aria-hidden="true" />
+          ) : failed ? (
             <AlertCircle size={13} className="nara-syscard-icon is-critical" aria-hidden="true" />
           ) : needsCheck ? (
             <CircleHelp size={13} className="nara-syscard-icon" aria-hidden="true" />
@@ -1279,7 +1383,7 @@ function CindyMakeCard({
               <Wrench size={13} className="nara-syscard-icon" aria-hidden="true" />
             )}
             <span className="nara-syscard-title">{t('systemCard.make.doctorTitle')}</span>
-            {status && <span className="nara-syscard-badge">{status}</span>}
+            {status && <span className="nara-syscard-badge">{localizeEnumStatus(status, t)}</span>}
             <ChevronRight
               size={12}
               className={`nara-syscard-chevron ${expanded ? 'is-open' : ''}`}
@@ -1309,7 +1413,9 @@ function CindyMakeCard({
                         )}
                         <span>{name}</span>
                       </span>
-                      <span className="nara-syscard-muted">{detail || checkStatus}</span>
+                      <span className="nara-syscard-muted">
+                        {detail || (checkStatus ? localizeEnumStatus(checkStatus, t) : '')}
+                      </span>
                     </div>
                   );
                 })}

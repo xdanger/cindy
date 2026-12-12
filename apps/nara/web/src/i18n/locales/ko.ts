@@ -1945,6 +1945,22 @@ const ko: MessageCatalog = {
   'systemCard.context.estimate.tools': '도구 정의',
   'systemCard.context.estimate.messages': '대화 텍스트',
   'systemCard.context.estimate.other': '기타 지침',
+  'systemCard.make.buildRunningTitle': '설치 파일 빌드 중…',
+  'systemCard.make.buildReadyTitle': '설치 파일 준비됨',
+  'systemCard.make.buildFailedTitle': '빌드 실패',
+  'systemCard.make.testRunningTitle': '미리보기 시작 중…',
+  'systemCard.make.testReadyTitle': '미리보기 준비됨',
+  'systemCard.make.testFailedTitle': '미리보기 실패',
+  'systemCard.make.testStoppedTitle': '미리보기 중지됨',
+  'systemCard.enumStatus.pending': '대기 중',
+  'systemCard.enumStatus.accepted': '수락됨',
+  'systemCard.enumStatus.running': '실행 중',
+  'systemCard.enumStatus.completed': '완료됨',
+  'systemCard.enumStatus.ok': '정상',
+  'systemCard.enumStatus.warning': '경고',
+  'systemCard.enumStatus.failed': '실패',
+  'systemCard.enumStatus.cancelled': '취소됨',
+  'systemCard.enumStatus.skipped': '건너뜀',
 };
 
 export default ko;

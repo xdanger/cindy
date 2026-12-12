@@ -257,6 +257,20 @@ describe('resolveComposerActionButton', () => {
       disabled: false,
       loading: false,
     });
+    expect(
+      resolveComposerActionButton({
+        ...BASE_INPUT,
+        executorOnline: false,
+        canAbort: true,
+        isStreaming: true,
+        hasText: true,
+      }),
+    ).toEqual({
+      kind: 'stop',
+      mode: 'stop',
+      disabled: false,
+      loading: false,
+    });
   });
 });
 

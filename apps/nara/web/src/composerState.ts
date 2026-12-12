@@ -91,7 +91,8 @@ export function resolveComposerActionButton(
   }
 
   if (input.isStreaming) {
-    if (hasAnyComposerInput) {
+    const canAbort = input.canAbort ?? input.executorOnline;
+    if (hasAnyComposerInput && (input.executorOnline || !canAbort)) {
       return {
         kind: 'send',
         mode: 'enqueue',
@@ -107,7 +108,7 @@ export function resolveComposerActionButton(
     return {
       kind: 'stop',
       mode: 'stop',
-      disabled: !(input.canAbort ?? input.executorOnline) || input.aborting,
+      disabled: !canAbort || input.aborting,
       loading: input.aborting,
     };
   }

@@ -27,8 +27,25 @@ export interface GeneratedFileEntry {
   category: NaraAttachmentCategory;
 }
 
+type ArtifactOp = { kind: 'create'; path: string } | { kind: 'delete'; path: string };
+
+interface ExtractedMessageArtifacts {
+  msgKey: string;
+  msgClientId?: string;
+  ops: readonly ArtifactOp[];
+  sources: readonly string[];
+}
+
+interface CachedExtractedMessages {
+  length: number;
+  first: RawMessage | undefined;
+  last: RawMessage | undefined;
+  entries: readonly ExtractedMessageArtifacts[];
+}
+
 const EXCLUDED_PATH_RE = /(?:^|[/\\])(?:\.git|node_modules|__pycache__|dist|\.next)(?:[/\\]|$)/i;
 const INITIAL_TURN_KEY = '__initial__';
+const extractedMessagesCache = new WeakMap<readonly RawMessage[], CachedExtractedMessages>();
 
 function normalizeCandidatePath(raw: string): string | null {
   const trimmed = raw.trim().replace(/^["'`]+|["'`]+$/g, '');
@@ -114,23 +131,29 @@ function collectToolResultsById(messages: readonly RawMessage[]): Map<string, { 
   return results;
 }
 
-function extractToolPathsFromMessage(
+function extractToolArtifactsFromMessage(
   msg: RawMessage,
   resultsById: ReadonlyMap<string, { failed: boolean }>,
-): { created: string[]; sources: string[] } {
-  const created: string[] = [];
+): { ops: ArtifactOp[]; sources: string[] } {
+  const ops: ArtifactOp[] = [];
   const sources: string[] = [];
 
   const historyWork = parseHistoryWorkMessage(msg);
   if (historyWork?.summary.artifacts) {
     for (const artifact of historyWork.summary.artifacts) {
-      if (artifact.exclude) continue;
       if (artifact.ready === false) continue;
-      if (artifact.source !== 'tool') continue;
       const normalized = normalizeCandidatePath(artifact.path);
-      if (normalized) created.push(normalized);
+      if (!normalized) continue;
+      if (artifact.exclude === 'all') {
+        ops.push({ kind: 'delete', path: normalized });
+        continue;
+      }
+      if (artifact.exclude === 'command') continue;
+      if (artifact.source === 'tool') {
+        ops.push({ kind: 'create', path: normalized });
+      }
     }
-    return { created, sources };
+    return { ops, sources };
   }
 
   const parsed = parseContent(msg.content);
@@ -151,7 +174,15 @@ function extractToolPathsFromMessage(
     }
     for (const path of createdPathsFromDescriptor(desc)) {
       const normalized = normalizeCandidatePath(path);
-      if (normalized) created.push(normalized);
+      if (normalized) ops.push({ kind: 'create', path: normalized });
+    }
+    if (desc.kind === 'fileChange') {
+      for (const change of desc.changes) {
+        if ((change.action === 'delete' || change.action === 'move') && change.path) {
+          const normalized = normalizeCandidatePath(change.path);
+          if (normalized) ops.push({ kind: 'delete', path: normalized });
+        }
+      }
     }
   };
 
@@ -203,7 +234,42 @@ function extractToolPathsFromMessage(
     }
   }
 
-  return { created, sources };
+  return { ops, sources };
+}
+
+function getExtractedMessageArtifacts(
+  messages: readonly RawMessage[],
+): readonly ExtractedMessageArtifacts[] {
+  const cached = extractedMessagesCache.get(messages);
+  if (
+    cached &&
+    cached.length === messages.length &&
+    cached.first === messages[0] &&
+    cached.last === messages[messages.length - 1]
+  ) {
+    return cached.entries;
+  }
+  const { ordered } = placeAnsweredQuestionsAtReplies(messages);
+  const resultsById = collectToolResultsById(ordered);
+  const entries: ExtractedMessageArtifacts[] = ordered.map((msg, idx) => {
+    const msgKey = msg.id || msg.clientId || `msg-${idx}`;
+    const msgClientId =
+      typeof msg.clientId === 'string' && msg.clientId.trim() ? msg.clientId.trim() : undefined;
+    const { ops, sources } = extractToolArtifactsFromMessage(msg, resultsById);
+    return {
+      msgKey,
+      ...(msgClientId ? { msgClientId } : {}),
+      ops,
+      sources,
+    };
+  });
+  extractedMessagesCache.set(messages, {
+    length: messages.length,
+    first: messages[0],
+    last: messages[messages.length - 1],
+    entries,
+  });
+  return entries;
 }
 
 function rowAnchorKey(row: TranscriptRow): string {
@@ -224,18 +290,22 @@ function resolveTurnTailRowKeys(rows: readonly TranscriptRow[]): {
   const byUserClientId = new Map<string, string>();
   const visibleBoundaryKeys = new Set<string>();
   const boundaryKeyByClientId = new Map<string, string>();
-  let currentTurnKey = INITIAL_TURN_KEY;
-  let currentUserClientId: string | null = null;
+  const currentTurnKeys = new Set<string>([INITIAL_TURN_KEY]);
+  const currentAnchorClientIds = new Set<string>();
   let replyKey: string | null = null;
   let lastKey: string | null = null;
 
   const commit = () => {
     const anchor = replyKey ?? lastKey;
     if (anchor) {
-      byTurnKey.set(currentTurnKey, anchor);
-      if (currentUserClientId) {
-        byUserClientId.set(currentUserClientId, anchor);
+      for (const turnKey of currentTurnKeys) {
+        byTurnKey.set(turnKey, anchor);
       }
+      for (const clientId of currentAnchorClientIds) {
+        byUserClientId.set(clientId, anchor);
+      }
+      currentTurnKeys.clear();
+      currentAnchorClientIds.clear();
     }
     replyKey = null;
     lastKey = null;
@@ -243,12 +313,21 @@ function resolveTurnTailRowKeys(rows: readonly TranscriptRow[]): {
 
   for (const row of rows) {
     if (row.kind === 'item' && isTurnBoundary(row.item)) {
-      commit();
-      currentTurnKey = row.item.key;
+      if (replyKey !== null || lastKey !== null) {
+        commit();
+      } else {
+        currentTurnKeys.delete(INITIAL_TURN_KEY);
+      }
+      currentTurnKeys.add(row.item.key);
       visibleBoundaryKeys.add(row.item.key);
-      currentUserClientId = row.item.kind === 'user' ? (row.item.clientId ?? null) : null;
-      if (currentUserClientId) {
-        boundaryKeyByClientId.set(currentUserClientId, row.item.key);
+      if (row.item.kind === 'user' || row.item.kind === 'system_card') {
+        if (row.item.clientId) {
+          currentAnchorClientIds.add(row.item.clientId);
+          boundaryKeyByClientId.set(row.item.clientId, row.item.key);
+        }
+        if (row.item.queuedBatchHeadClientId) {
+          currentAnchorClientIds.add(row.item.queuedBatchHeadClientId);
+        }
       }
       continue;
     }
@@ -266,35 +345,36 @@ export function collectGeneratedFilesByTurn(
   messages: readonly RawMessage[],
   rows: readonly TranscriptRow[],
 ): Map<string, GeneratedFileEntry[]> {
+  const entries = getExtractedMessageArtifacts(messages);
   const { byTurnKey, visibleBoundaryKeys, boundaryKeyByClientId } = resolveTurnTailRowKeys(rows);
-  const { ordered } = placeAnsweredQuestionsAtReplies(messages);
-  const resultsById = collectToolResultsById(ordered);
-  const filesByTurn = new Map<string, { created: string[]; sources: Set<string> }>();
+  const filesByTurn = new Map<string, { created: Map<string, string>; sources: Set<string> }>();
   let currentTurnKey = INITIAL_TURN_KEY;
 
-  ordered.forEach((msg, idx) => {
-    const msgKey = msg.id || msg.clientId || `msg-${idx}`;
-    const msgClientId =
-      typeof msg.clientId === 'string' && msg.clientId.trim() ? msg.clientId.trim() : undefined;
-    const matchedBoundary = visibleBoundaryKeys.has(msgKey)
-      ? msgKey
-      : msgClientId
-        ? boundaryKeyByClientId.get(msgClientId)
+  for (const entry of entries) {
+    const matchedBoundary = visibleBoundaryKeys.has(entry.msgKey)
+      ? entry.msgKey
+      : entry.msgClientId
+        ? boundaryKeyByClientId.get(entry.msgClientId)
         : undefined;
     if (matchedBoundary) {
       currentTurnKey = matchedBoundary;
-      return;
+      continue;
     }
-    const { created, sources } = extractToolPathsFromMessage(msg, resultsById);
-    if (created.length === 0 && sources.length === 0) return;
+    if (entry.ops.length === 0 && entry.sources.length === 0) continue;
     let bucket = filesByTurn.get(currentTurnKey);
     if (!bucket) {
-      bucket = { created: [], sources: new Set() };
+      bucket = { created: new Map(), sources: new Set() };
       filesByTurn.set(currentTurnKey, bucket);
     }
-    for (const s of sources) bucket.sources.add(s);
-    for (const c of created) bucket.created.push(c);
-  });
+    for (const s of entry.sources) bucket.sources.add(s);
+    for (const op of entry.ops) {
+      if (op.kind === 'delete') {
+        bucket.created.delete(op.path);
+      } else {
+        bucket.created.set(op.path, op.path);
+      }
+    }
+  }
 
   const placed = new Map<string, GeneratedFileEntry[]>();
   if (filesByTurn.size === 0) return placed;
@@ -302,15 +382,13 @@ export function collectGeneratedFilesByTurn(
   for (const [turnKey, bucket] of filesByTurn) {
     const targetRowKey = byTurnKey.get(turnKey);
     if (!targetRowKey) continue;
-    const seen = new Set<string>();
-    const entries: GeneratedFileEntry[] = [];
-    for (const path of bucket.created) {
-      if (bucket.sources.has(path) || seen.has(path)) continue;
-      seen.add(path);
-      entries.push(toGeneratedFileEntry(path));
+    const files: GeneratedFileEntry[] = [];
+    for (const path of bucket.created.values()) {
+      if (bucket.sources.has(path)) continue;
+      files.push(toGeneratedFileEntry(path));
     }
-    if (entries.length > 0) {
-      placed.set(targetRowKey, entries);
+    if (files.length > 0) {
+      placed.set(targetRowKey, files);
     }
   }
   return placed;

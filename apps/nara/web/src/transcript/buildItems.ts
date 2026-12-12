@@ -157,6 +157,8 @@ function flattenPersistedMessages(
           if (msgClientId) ev.clientId = msgClientId;
           const delivery = readString(meta?.delivery) ?? undefined;
           if (delivery) ev.delivery = delivery;
+          const batchHead = readString(meta?.queuedBatchHeadClientId) ?? undefined;
+          if (batchHead) ev.queuedBatchHeadClientId = batchHead;
         }
         clearPersistedTurnSinceUser(index);
       } else if (ev.kind === 'auto_resume') {
@@ -167,6 +169,16 @@ function flattenPersistedMessages(
         clearPersistedTurnSignaturesSinceUser(index);
       } else if (ev.kind === 'mcp_app' || ev.kind === 'route_divider' || ev.kind === 'system_card') {
         if (msgClientId) ev.clientId = msgClientId;
+        if (ev.kind === 'system_card' && msg.role === 'user') {
+          const delivery = readString(meta?.delivery) ?? undefined;
+          if (delivery) ev.delivery = delivery;
+          const batchHead = readString(meta?.queuedBatchHeadClientId) ?? undefined;
+          if (batchHead) ev.queuedBatchHeadClientId = batchHead;
+          if (delivery !== 'steer') {
+            ev.isUserTurnBoundary = true;
+          }
+          clearPersistedTurnSinceUser(index);
+        }
       } else if (ev.kind === 'assistant') {
         if (msgClientId) ev.clientId = msgClientId;
         if (failedAttempt) ev.failedAttempt = true;
@@ -464,7 +476,12 @@ function flushPendingToolResults(state: ActivityGroupBuilderState): void {
 }
 
 function isToolCallTurnBoundary(ev: FlatEvent): boolean {
-  return (ev.kind === 'user' && ev.delivery !== 'steer') || ev.kind === 'answer_reply' || ev.kind === 'auto_resume';
+  return (
+    (ev.kind === 'user' && ev.delivery !== 'steer') ||
+    (ev.kind === 'system_card' && ev.isUserTurnBoundary === true) ||
+    ev.kind === 'answer_reply' ||
+    ev.kind === 'auto_resume'
+  );
 }
 
 function handleToolResultEvent(
@@ -539,6 +556,7 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
         ...(ev.clientId ? { clientId: ev.clientId } : {}),
         ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
         ...(ev.delivery ? { delivery: ev.delivery } : {}),
+        ...(ev.queuedBatchHeadClientId ? { queuedBatchHeadClientId: ev.queuedBatchHeadClientId } : {}),
         text: ev.text,
         ...(ev.images ? { images: ev.images } : {}),
         ...(ev.files ? { files: ev.files } : {}),
@@ -638,12 +656,22 @@ function applyFlatEvent(state: ActivityGroupBuilderState, ev: FlatEvent): void {
       });
       break;
     case 'system_card':
-      closeGroupAtEvent(state, ev);
+      if (ev.isUserTurnBoundary) {
+        flushPendingToolResults(state);
+        state.turnIndex += 1;
+        flushGroup(state, { settle: true });
+        state.lastToolStep = null;
+      } else {
+        closeGroupAtEvent(state, ev);
+      }
       state.items.push({
         kind: 'system_card',
         key: ev.key,
         ...(ev.clientId ? { clientId: ev.clientId } : {}),
         ...(ev.timestampMs !== undefined ? { createdAtMs: ev.timestampMs } : {}),
+        ...(ev.delivery ? { delivery: ev.delivery } : {}),
+        ...(ev.queuedBatchHeadClientId ? { queuedBatchHeadClientId: ev.queuedBatchHeadClientId } : {}),
+        ...(ev.isUserTurnBoundary ? { isUserTurnBoundary: true } : {}),
         card: ev.card,
       });
       break;

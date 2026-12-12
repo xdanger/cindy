@@ -289,10 +289,12 @@ export function ThreadView({
   const isChatTabActive = activeFeatureTab === null;
   const isChatTabActiveRef = useRef(isChatTabActive);
   isChatTabActiveRef.current = isChatTabActive;
+  const sessionResourceEligible =
+    !isPluginPage && activeThread.status === 'active' && !activeThread.remoteHostId;
   const sessionResources = useSessionResourceCards({
-    deviceId: isPluginPage ? undefined : activeThread.executorId,
-    sessionId: isPluginPage ? undefined : activeThread.sessionId,
-    source: isPluginPage ? undefined : activeThread.source,
+    deviceId: sessionResourceEligible ? activeThread.executorId : undefined,
+    sessionId: sessionResourceEligible ? activeThread.sessionId : undefined,
+    source: sessionResourceEligible ? activeThread.source : undefined,
     connected: activeThread.executorOnline,
     active: isChatTabActive && !covered,
     readOnly: Boolean(taskMoveFence),
@@ -509,6 +511,7 @@ export function ThreadView({
     draftBridge,
     modelQueue,
     aborting,
+    inputBlocked: sessionResources.blocked,
     hasUploadingAttachments: attachments.hasUploading,
     hasFailedAttachments: attachments.hasFailed,
     withdrawingEditClientId,
@@ -1246,6 +1249,7 @@ export function ThreadView({
           hasPendingInteraction={pendingInteractions.length > 0 || hasAnyBlockingInteraction}
           inTurn={inTurn}
           aborting={aborting}
+          inputBlocked={sessionResources.blocked}
           loadingMessages={loadingMessages}
           hasMoreOlder={hasMoreOlder}
           loadingOlder={loadingOlder}

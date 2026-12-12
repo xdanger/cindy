@@ -32,7 +32,7 @@ export function SessionHandoffCard({
   const href = sessionDeepLinkHref(
     {
       sessionId: card.sessionId,
-      deviceId: card.deviceId ?? deviceId,
+      deviceId: card.deviceId,
       messageClientId: null,
     },
     deviceId,

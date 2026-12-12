@@ -20,6 +20,7 @@ vi.hoisted(() => {
 });
 
 import { I18nProvider, LOCALE_STORAGE_KEY, loadLocaleCatalog } from '../i18n';
+import { BuddyLookupContext } from '../messageLinks';
 import type { TurnChangeSetDetail, TurnChangeSetSummary } from '../net/gitReview';
 import { splitUserGhostDirective } from '../transcript/userOrigins';
 import { GeneratedFilesCard } from './GeneratedFilesCard';
@@ -571,5 +572,155 @@ describe('Chat origin & summary cards', () => {
     expect(truncContainer.textContent).toContain('src/a.ts');
     expect(truncContainer.textContent).toContain('src/b.ts');
     expect(truncContainer.textContent).toContain('src/c.ts');
+  });
+
+  it('reloads invalidated detail while TurnChangesCard stays expanded', () => {
+    const mediaContext = {
+      executorId: 'dev-1',
+      executorOnline: true,
+      workingDir: '/workspace/cindy',
+      projectDir: '/workspace/cindy',
+      sessionId: 'sess-1',
+      remoteHostId: null,
+    };
+    const summary: TurnChangeSetSummary = {
+      id: 'cs-reload',
+      sessionId: 'sess-1',
+      anchorClientId: 'u1',
+      provider: 'claude-code',
+      providerTurnId: null,
+      cwd: '/workspace/cindy',
+      state: 'complete',
+      workspaceState: 'applied',
+      isReversible: true,
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      files: [{ id: 'f1', path: 'src/app.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 }],
+      fileCount: 1,
+      additions: 1,
+      deletions: 0,
+    };
+    const detail: TurnChangeSetDetail = { ...summary, diffs: [] };
+    const onLoadDetail = vi.fn().mockResolvedValue(detail);
+
+    const container = render(
+      <TurnChangesCard
+        summary={summary}
+        detail={detail}
+        mediaContext={mediaContext}
+        onLoadDetail={onLoadDetail}
+      />,
+    );
+    const head = container.querySelector('.nara-turnchanges-toggle') as HTMLButtonElement;
+    act(() => head.click());
+    expect(onLoadDetail).not.toHaveBeenCalled();
+
+    act(() =>
+      activeRoot!.render(
+        <I18nProvider>
+          <NaraLinkNavigationProvider onNavigate={() => undefined}>
+            <TurnChangesCard
+              summary={{ ...summary, workspaceState: 'undone', completedAt: 3 }}
+              detail={undefined}
+              mediaContext={mediaContext}
+              onLoadDetail={onLoadDetail}
+            />
+          </NaraLinkNavigationProvider>
+        </I18nProvider>,
+      ),
+    );
+    expect(onLoadDetail).toHaveBeenCalledWith('cs-reload');
+  });
+
+  it('normalizes stale review failure codes, Cindy Make build failures, localized enums, and implicit handoff device', async () => {
+    await loadLocaleCatalog('zh-CN');
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    const onNavigate = vi.fn();
+    try {
+      const buddies = [
+        {
+          id: 'buddy-remote',
+          botId: 'bot-remote',
+          name: 'Remote Buddy',
+          executorId: 'dev-remote',
+          canonicalSessionId: 'sess-buddy-remote',
+        },
+      ] as unknown as Parameters<typeof BuddyLookupContext.Provider>[0]['value'];
+
+      const container = render(
+        <BuddyLookupContext.Provider value={buddies}>
+          <SystemCardRow
+            itemKey="rev-stale"
+            executorId="dev-1"
+            executorOnline={true}
+            card={{
+              cardType: 'review',
+              data: {
+                status: 'failed',
+                failureCode: 'source-files-changed',
+                reviewerSessionId: 'sess-rev-1',
+                workspace: { workingDir: '/workspace/app' },
+              },
+            }}
+          />
+          <SystemCardRow
+            itemKey="make-fail"
+            executorId="dev-1"
+            executorOnline={true}
+            card={{
+              cardType: 'cindy-make-complete',
+              data: {
+                lastAction: 'build',
+                personal: { status: 'failed', error: 'buildFailed' },
+                changedFiles: 2,
+              },
+            }}
+          />
+          <SystemCardRow
+            itemKey="vc-enum"
+            executorId="dev-1"
+            executorOnline={true}
+            card={{
+              cardType: 'voice-call',
+              data: {
+                record: {
+                  version: 1,
+                  callId: 'c1',
+                  startedAt: 1000,
+                  endedAt: 5000,
+                  turns: [{ id: 't1', role: 'user', text: 'Hi', createdAt: 2000, complete: true }],
+                  handoffs: [{ id: 'h1', inputId: 'in-1', text: 'Run checks', state: 'accepted' }],
+                },
+              },
+            }}
+          />
+          <MarkdownProse
+            text="[Remote Buddy](cindy://session-card/sess-buddy-remote?wake=resumed&title=Remote%20Buddy)"
+            mediaContext={{ executorId: 'dev-local', executorOnline: true }}
+          />
+        </BuddyLookupContext.Provider>,
+        onNavigate,
+      );
+
+      expect(container.textContent).toContain('审阅已过期');
+      expect(container.textContent).toContain('/workspace/app');
+      expect(container.textContent).toContain('构建失败');
+      expect(container.textContent).not.toContain('更改已就绪');
+
+      const vcToggle = container.querySelector('[data-system-card="voice-call"] .nara-syscard-toggle') as HTMLButtonElement;
+      act(() => vcToggle.click());
+      expect(container.textContent).toContain('已接收');
+      expect(container.textContent).not.toContain('accepted');
+
+      const handoffCard = container.querySelector('[data-testid="session-handoff-card"]') as HTMLAnchorElement;
+      act(() => handoffCard.click());
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+      expect(onNavigate.mock.calls[0]?.[0]).toMatchObject({
+        route: { kind: 'threads', threadId: 'dev-remote::sess-buddy-remote' },
+      });
+    } finally {
+      localStorage.removeItem(LOCALE_STORAGE_KEY);
+    }
   });
 });
