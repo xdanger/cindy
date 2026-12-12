@@ -107,6 +107,7 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
 } from './types';
+import { formatPluginAuthScopeKey, syncPluginCleanupContext } from './plugins/pluginCleanupScope';
 import { createUnsentRetryTracker } from './unsentRetryTracker';
 import { useProjectOrders } from './useProjectOrders';
 import { useProjects } from './useProjects';
@@ -1465,6 +1466,8 @@ export function App() {
       routing.threadTabsByThread,
     ],
   );
+
+  syncPluginCleanupContext(formatPluginAuthScopeKey(auth), runners);
 
   if (!bootstrapped) {
     return <AppLoadingShell />;

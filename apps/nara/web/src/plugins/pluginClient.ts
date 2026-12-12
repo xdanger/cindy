@@ -93,7 +93,9 @@ export function isRemotePluginsUnsupportedError(error: unknown): boolean {
   return (
     code === 'CHANNEL_NOT_ALLOWED' ||
     code === 'NOT_FOUND' ||
-    /CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|unknown channel|COLLECTION_NOT_FOUND|Unknown collection/i.test(
+    code === 'UNSUPPORTED_CAPABILITY' ||
+    code === 'METHOD_NOT_FOUND' ||
+    /CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|METHOD_NOT_FOUND|No handler|not supported|unsupported|unknown channel|COLLECTION_NOT_FOUND|Unknown collection/i.test(
       msg,
     )
   );
@@ -107,11 +109,9 @@ export function isRemotePluginActionUnsupportedError(error: unknown): boolean {
       : '';
   const msg = error instanceof Error ? error.message : String(error ?? '');
   return (
-    code === 'UNSUPPORTED_CAPABILITY' ||
-    code === 'METHOD_NOT_FOUND' ||
     code === 'ACTION_NOT_FOUND' ||
     code === 'UNSUPPORTED_ACTION' ||
-    /UNSUPPORTED_CAPABILITY|METHOD_NOT_FOUND|ACTION_NOT_FOUND|UNSUPPORTED_ACTION/i.test(msg)
+    /ACTION_NOT_FOUND|UNSUPPORTED_ACTION/i.test(msg)
   );
 }
 

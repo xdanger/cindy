@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthState, RunnerDevice } from '../types';
 import { createDemoPluginsHost } from '../dev/demoPlugins';
 import { I18nProvider } from '../i18n';
-import { invalidateAllAccountStores } from '../scopedStorage';
+import { invalidateAccountStores, invalidateAllAccountStores } from '../scopedStorage';
 import { PluginsSettings } from './PluginsSettings';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -964,6 +964,48 @@ describe('PluginsSettings', () => {
       root = createRoot(container);
       act(() => {
         resolvePendingIdentity!(identityPayload);
+      });
+      await settle();
+      expect(seenOauthOps).toEqual(['identity']);
+
+      resolvePendingIdentity = null;
+      seenOauthOps.length = 0;
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={AUTH}
+              selectedRunnerId="runner-studio"
+              selectedPluginId="cindy-github"
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+      expect(resolvePendingIdentity).not.toBeNull();
+      const staleCrossTabResolve = resolvePendingIdentity!;
+
+      invalidateAccountStores('global:demo-user-01', true);
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={AUTH}
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+      act(() => {
+        staleCrossTabResolve(identityPayload);
       });
       await settle();
       expect(seenOauthOps).toEqual(['identity']);

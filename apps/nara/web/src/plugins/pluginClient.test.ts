@@ -4,6 +4,7 @@ import { uint8ArrayToBase64 } from '../net/browserCrypto';
 import {
   isModelPickerResultRejected,
   isPluginLeaseInvalidatedError,
+  isRemotePluginActionUnsupportedError,
   listRunnerPlugins,
   loadPluginPageAssets,
   pluginApprovalToken,
@@ -204,6 +205,30 @@ describe('pluginClient', () => {
     });
     expect(legacyTransientListResult.status).toBe('error');
     expect(legacyTransientListResult.errorCode).toBe('LIST_TIMEOUT');
+
+    const legacyMethodNotFoundPort: PluginApiPort = {
+      remoteResourceGet: vi.fn(async () => null),
+      remoteResourceList: vi.fn(async () => {
+        throw Object.assign(new Error('Method not found'), { code: 'METHOD_NOT_FOUND' });
+      }),
+      remoteResourceInvoke: vi.fn(async () => {
+        throw Object.assign(new Error('Method not found'), { code: 'METHOD_NOT_FOUND' });
+      }),
+    };
+    const legacyMethodNotFoundResult = await listRunnerPlugins('runner-legacy-old', {
+      port: legacyMethodNotFoundPort,
+    });
+    expect(legacyMethodNotFoundResult.status).toBe('unsupported');
+    expect(
+      isRemotePluginActionUnsupportedError(
+        Object.assign(new Error('Action not found'), { code: 'ACTION_NOT_FOUND' }),
+      ),
+    ).toBe(true);
+    expect(
+      isRemotePluginActionUnsupportedError(
+        Object.assign(new Error('Update Cindy'), { code: 'UNSUPPORTED_CAPABILITY' }),
+      ),
+    ).toBe(true);
   });
 
   it('reassembles multi-chunk plugin page assets and aborts cleanly when superseded', async () => {

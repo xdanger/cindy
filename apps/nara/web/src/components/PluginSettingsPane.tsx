@@ -13,6 +13,7 @@ import { useI18n } from '../i18n';
 import { observeNaraHostTheme } from '../mcpApps/hostTheme';
 import {
   canRunPluginCleanup,
+  capturePluginCleanupEpoch,
   formatPluginAuthScopeKey,
   syncPluginCleanupRunner,
 } from '../plugins/pluginCleanupScope';
@@ -269,6 +270,7 @@ export function PluginSettingsPane({
     let stopThemeObserver: (() => void) | null = null;
 
     const expectedAuthScopeKey = authScopeKey;
+    const expectedCleanupEpoch = capturePluginCleanupEpoch();
     const targetRunnerId = runner.deviceId;
     const assertCurrent = () => {
       if (generationRef.current !== gen) {
@@ -276,7 +278,7 @@ export function PluginSettingsPane({
       }
     };
     const assertCleanupCurrent = () => {
-      if (!canRunPluginCleanup(expectedAuthScopeKey, targetRunnerId)) {
+      if (!canRunPluginCleanup(expectedAuthScopeKey, targetRunnerId, expectedCleanupEpoch)) {
         throw new Error('PLUGIN_SETTINGS_CLEANUP_SKIPPED');
       }
     };

@@ -29,7 +29,7 @@ import {
   isHostOpenableSurface,
   isModelPickerResultRejected,
   isPluginLeaseInvalidatedError,
-  isRemotePluginsUnsupportedError,
+  isRemotePluginActionUnsupportedError,
   listRunnerPlugins,
   loadPluginPageAssets,
   parsePluginPageDocument,
@@ -1016,7 +1016,7 @@ export function PluginPageView({
         }
         closeActive();
         const msg = err instanceof Error ? err.message : String(err ?? '');
-        if (isRemotePluginsUnsupportedError(err) || /no mobile page/i.test(msg)) {
+        if (isRemotePluginActionUnsupportedError(err) || /no mobile page/i.test(msg)) {
           setPhase('unsupported');
           return;
         }

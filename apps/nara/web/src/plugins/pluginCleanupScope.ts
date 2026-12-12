@@ -7,14 +7,15 @@ export interface CleanupRunnerSnapshot {
 }
 
 let liveAuthScopeKey: string | null = null;
+let liveCleanupEpoch = 0;
 const liveOnlineRunnerIds = new Set<string>();
 
-registerAccountStoreInvalidator('memory:nara.pluginCleanupScope', (scope, onlyIfStale) => {
-  if (onlyIfStale) return;
+registerAccountStoreInvalidator('memory:nara.pluginCleanupScope', (scope) => {
   if (
     scope === null ||
     (liveAuthScopeKey !== null && liveAuthScopeKey.startsWith(`${scope}:`))
   ) {
+    liveCleanupEpoch += 1;
     liveAuthScopeKey = null;
     liveOnlineRunnerIds.clear();
   }
@@ -37,7 +38,11 @@ export function syncPluginCleanupContext(
   authScopeKey: string,
   runners?: readonly CleanupRunnerSnapshot[] | null,
 ): void {
-  liveAuthScopeKey = authScopeKey === 'signed-out' ? null : authScopeKey;
+  const nextScope = authScopeKey === 'signed-out' ? null : authScopeKey;
+  if (nextScope !== liveAuthScopeKey) {
+    liveCleanupEpoch += 1;
+    liveAuthScopeKey = nextScope;
+  }
   liveOnlineRunnerIds.clear();
   if (liveAuthScopeKey !== null && Array.isArray(runners)) {
     for (const runner of runners) {
@@ -53,13 +58,18 @@ export function syncPluginCleanupRunner(
   runnerId: string,
   online: boolean,
 ): void {
-  if (authScopeKey === 'signed-out') {
-    liveAuthScopeKey = null;
+  const nextScope = authScopeKey === 'signed-out' ? null : authScopeKey;
+  if (nextScope === null) {
+    if (liveAuthScopeKey !== null) {
+      liveCleanupEpoch += 1;
+      liveAuthScopeKey = null;
+    }
     liveOnlineRunnerIds.clear();
     return;
   }
-  if (liveAuthScopeKey !== authScopeKey) {
-    liveAuthScopeKey = authScopeKey;
+  if (liveAuthScopeKey !== nextScope) {
+    liveCleanupEpoch += 1;
+    liveAuthScopeKey = nextScope;
     liveOnlineRunnerIds.clear();
   }
   if (online) {
@@ -69,9 +79,18 @@ export function syncPluginCleanupRunner(
   }
 }
 
-export function canRunPluginCleanup(expectedAuthScopeKey: string, runnerId: string): boolean {
+export function capturePluginCleanupEpoch(): number {
+  return liveCleanupEpoch;
+}
+
+export function canRunPluginCleanup(
+  expectedAuthScopeKey: string,
+  runnerId: string,
+  expectedEpoch: number,
+): boolean {
   return (
     expectedAuthScopeKey !== 'signed-out' &&
+    liveCleanupEpoch === expectedEpoch &&
     liveAuthScopeKey === expectedAuthScopeKey &&
     liveOnlineRunnerIds.has(runnerId)
   );
