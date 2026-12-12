@@ -13,13 +13,14 @@ import { readRemotePush } from './net/remoteEvents';
 export interface TurnChangeSetsController {
   summaries: readonly TurnChangeSetSummary[];
   detailsById: Readonly<Record<string, TurnChangeSetDetail>>;
-  loadingDetailId: string | null;
+  loadingDetailById: Readonly<Record<string, boolean>>;
   detailErrorById: Readonly<Record<string, boolean>>;
   loadDetail: (changeSetId: string) => Promise<TurnChangeSetDetail | null>;
 }
 
 const EMPTY_SUMMARIES: readonly TurnChangeSetSummary[] = [];
 const EMPTY_DETAILS: Readonly<Record<string, TurnChangeSetDetail>> = {};
+const EMPTY_LOADING: Readonly<Record<string, boolean>> = {};
 const EMPTY_ERRORS: Readonly<Record<string, boolean>> = {};
 const LIST_RETRY_BACKOFF_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as const;
 
@@ -103,7 +104,7 @@ export function useTurnChangeSets({
     detailsById: {},
     detailErrorById: {},
   });
-  const [loadingDetailId, setLoadingDetailId] = useState<string | null>(null);
+  const [loadingDetailById, setLoadingDetailById] = useState<Record<string, boolean>>({});
   const scopeRef = useRef(scopeKey);
   scopeRef.current = scopeKey;
   const inFlightDetailRef = useRef(new Map<string, Promise<TurnChangeSetDetail | null>>());
@@ -115,7 +116,7 @@ export function useTurnChangeSets({
     inFlightDetailRef.current.clear();
     detailGenRef.current.clear();
     recoverListRef.current = null;
-    setLoadingDetailId(null);
+    setLoadingDetailById({});
     if (!canQuery || !sessionId) {
       setState({ scopeKey, summaries: [], detailsById: {}, detailErrorById: {} });
       return;
@@ -199,7 +200,17 @@ export function useTurnChangeSets({
         }
         lastCommittedById = mergedById;
         if (invalidatedIds.size > 0) {
-          setLoadingDetailId((cur) => (cur && invalidatedIds.has(cur) ? null : cur));
+          setLoadingDetailById((cur) => {
+            let changed = false;
+            const next = { ...cur };
+            for (const id of invalidatedIds) {
+              if (next[id]) {
+                delete next[id];
+                changed = true;
+              }
+            }
+            return changed ? next : cur;
+          });
         }
         setState((prev) => {
           const prevDetails = prev.scopeKey === scopeKey ? prev.detailsById : {};
@@ -303,7 +314,12 @@ export function useTurnChangeSets({
       const detailKey = `${scopeKey}\u0000${nextSummary.id}`;
       detailGenRef.current.set(detailKey, (detailGenRef.current.get(detailKey) ?? 0) + 1);
       inFlightDetailRef.current.delete(detailKey);
-      setLoadingDetailId((cur) => (cur === nextSummary.id ? null : cur));
+      setLoadingDetailById((cur) => {
+        if (!cur[nextSummary.id]) return cur;
+        const next = { ...cur };
+        delete next[nextSummary.id];
+        return next;
+      });
       setState((prev) => {
         const baseSummaries = prev.scopeKey === scopeKey ? prev.summaries : [];
         const baseDetails = prev.scopeKey === scopeKey ? { ...prev.detailsById } : {};
@@ -357,7 +373,7 @@ export function useTurnChangeSets({
         scopeRef.current === scopeKey &&
         (detailGenRef.current.get(inFlightKey) ?? 0) === expectedGen;
 
-      setLoadingDetailId(changeSetId);
+      setLoadingDetailById((cur) => (cur[changeSetId] ? cur : { ...cur, [changeSetId]: true }));
       setState((prev) =>
         prev.scopeKey === scopeKey && prev.detailErrorById[changeSetId]
           ? {
@@ -414,7 +430,12 @@ export function useTurnChangeSets({
         .finally(() => {
           if (inFlightDetailRef.current.get(inFlightKey) === req) {
             inFlightDetailRef.current.delete(inFlightKey);
-            setLoadingDetailId((cur) => (cur === changeSetId ? null : cur));
+            setLoadingDetailById((cur) => {
+              if (!cur[changeSetId]) return cur;
+              const next = { ...cur };
+              delete next[changeSetId];
+              return next;
+            });
           }
         });
 
@@ -428,7 +449,7 @@ export function useTurnChangeSets({
   return {
     summaries: sameScope ? state.summaries : EMPTY_SUMMARIES,
     detailsById: sameScope ? state.detailsById : EMPTY_DETAILS,
-    loadingDetailId,
+    loadingDetailById: sameScope ? loadingDetailById : EMPTY_LOADING,
     detailErrorById: sameScope ? state.detailErrorById : EMPTY_ERRORS,
     loadDetail,
   };

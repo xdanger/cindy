@@ -915,7 +915,8 @@ describe('Chat origin & summary cards', () => {
     expect(hunkHeader?.textContent).toBe('@@ -1,2 +1,3 @@ function run()');
   });
 
-  it('localizes known context-usage category names and tooltips while preserving unknown categories', () => {
+  it('localizes known context-usage category names and tooltips while preserving unknown categories', async () => {
+    await loadLocaleCatalog('zh-CN');
     localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
     try {
       const container = render(

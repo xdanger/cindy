@@ -256,7 +256,7 @@ export function ThreadTranscriptPane({
               key={changeSet.id}
               summary={changeSet}
               detail={turnChanges.detailsById[changeSet.id]}
-              loadingDetail={turnChanges.loadingDetailId === changeSet.id}
+              loadingDetail={Boolean(turnChanges.loadingDetailById[changeSet.id])}
               detailError={turnChanges.detailErrorById[changeSet.id]}
               mediaContext={threadMediaContext}
               onLoadDetail={turnChanges.loadDetail}

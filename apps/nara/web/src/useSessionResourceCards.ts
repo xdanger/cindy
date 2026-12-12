@@ -177,6 +177,20 @@ export function useSessionResourceCards({
             const raw = await api.remoteResourceManifest(deviceId!, { client });
             if (!valid()) return;
             collections = sessionResourceCollections(raw, normalizedSource!);
+            if (collections.length > 0 && generation === expected) {
+              setState((previous) =>
+                previous?.binding === binding && previous.known
+                  ? previous
+                  : {
+                      binding,
+                      scope: undefined,
+                      supported: true,
+                      known: true,
+                      failed: false,
+                      resources: previous?.binding === binding ? previous.resources : [],
+                    },
+              );
+            }
           } catch (error) {
             if (isChannelNotAllowed(error)) {
               collections = [];

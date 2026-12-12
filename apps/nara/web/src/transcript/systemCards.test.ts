@@ -904,4 +904,23 @@ describe('user origin & turn summary parsers', () => {
     expect(keys.indexOf('unsent:u-unsent')).toBeGreaterThan(keys.indexOf('a1'));
     expect(keys.indexOf('unsent:u-unsent')).toBeLessThan(keys.indexOf('vt1'));
   });
+
+  it('preserves unambiguous late tool results arriving after the next user message', () => {
+    const messages: RawMessage[] = [
+      { id: 'u1', clientId: 'u1', role: 'user', content: 'Write report' },
+      {
+        id: 'tu-late',
+        role: 'tool_use',
+        toolUseId: 'unique-late-id',
+        content: JSON.stringify({ toolName: 'Write', input: { file_path: 'late-report.md', content: '# OK' } }),
+      },
+      { id: 'a1', clientId: 'a1', role: 'assistant', content: 'Writing report now.' },
+      { id: 'u2', clientId: 'u2', role: 'user', content: 'Follow-up question' },
+      { id: 'tr-late', role: 'tool_result', toolUseId: 'unique-late-id', content: 'ok' },
+      { id: 'a2', clientId: 'a2', role: 'assistant', content: 'Answered.' },
+    ];
+    const rows = buildTranscriptRows(buildTranscriptItems(messages), false);
+    const generated = collectGeneratedFilesByTurn(messages, rows);
+    expect(generated.get('a1')?.map((f) => f.path)).toEqual(['late-report.md']);
+  });
 });

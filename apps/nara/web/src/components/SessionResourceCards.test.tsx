@@ -498,31 +498,55 @@ describe('SessionResourceCards', () => {
     expect(container.querySelector('[data-testid="session-resource-cards"]')).toBeNull();
   });
 
-  it('activates blocking for non-cindy-make sources only after a matching collection is discovered', async () => {
-    mocks.remoteResourceManifest.mockResolvedValue({
-      protocolVersion: 1,
-      collections: [
-        { id: 'custom-col', resourceKind: 'custom-session', placement: 'session:custom-plugin' },
-      ],
-    });
-    mocks.remoteResourceGet.mockResolvedValue(
-      makeResource({
-        ref: { collectionId: 'custom-col', kind: 'custom-session', id: 'sess-custom' },
-        blocks: [
-          {
-            id: 'controls',
-            primitive: 'session-controls',
-            fallbackMarkdown: 'Busy building.',
-            data: { input: 'busy', busy: true },
-          },
-        ],
-      }),
+  it('activates blocking for non-cindy-make sources immediately after manifest discovers a matching collection', async () => {
+    let resolveManifest!: (value: unknown) => void;
+    let resolveGet!: (value: unknown) => void;
+    mocks.remoteResourceManifest.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveManifest = resolve;
+        }),
+    );
+    mocks.remoteResourceGet.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveGet = resolve;
+        }),
     );
 
     const container = mount(<Harness sessionId="sess-custom" source="custom-plugin" connected={true} />);
     expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('no');
-    await flushMicrotasks();
+
+    await act(async () => {
+      resolveManifest({
+        protocolVersion: 1,
+        collections: [
+          { id: 'custom-col', resourceKind: 'custom-session', placement: 'session:custom-plugin' },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('yes');
-    expect(container.textContent).toContain('Busy building.');
+
+    await act(async () => {
+      resolveGet(
+        makeResource({
+          ref: { collectionId: 'custom-col', kind: 'custom-session', id: 'sess-custom' },
+          blocks: [
+            {
+              id: 'controls',
+              primitive: 'session-controls',
+              fallbackMarkdown: 'Ready to inspect.',
+              data: { input: 'available', busy: false },
+            },
+          ],
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="blocked"]')?.textContent).toBe('no');
+    expect(container.textContent).toContain('Ready to inspect.');
   });
 });

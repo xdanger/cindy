@@ -299,4 +299,62 @@ describe('useTurnChangeSets', () => {
     });
     expect(container.textContent).toBe('cs-1,cs-missed,cs-live,cs-turn-end');
   });
+
+  it('tracks loading state independently for concurrent turn-get detail loads', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    mocks.gitReviewRemoteOp
+      .mockResolvedValueOnce({
+        ok: true,
+        result: [makeSummary('cs-1', 100), makeSummary('cs-2', 200)],
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    activeContainer = container;
+    activeRoot = createRoot(container);
+    act(() => activeRoot!.render(<Harness />));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let p1!: Promise<unknown>;
+    let p2!: Promise<unknown>;
+    act(() => {
+      p1 = latestController!.loadDetail('cs-1');
+      p2 = latestController!.loadDetail('cs-2');
+    });
+    expect(latestController!.loadingDetailById['cs-1']).toBe(true);
+    expect(latestController!.loadingDetailById['cs-2']).toBe(true);
+
+    await act(async () => {
+      resolveSecond({ ok: true, result: [{ ...makeSummary('cs-2', 200), diffs: [] }] });
+      await p2;
+      await Promise.resolve();
+    });
+    expect(latestController!.loadingDetailById['cs-1']).toBe(true);
+    expect(latestController!.loadingDetailById['cs-2']).toBeUndefined();
+
+    await act(async () => {
+      resolveFirst({ ok: true, result: [{ ...makeSummary('cs-1', 100), diffs: [] }] });
+      await p1;
+      await Promise.resolve();
+    });
+    expect(latestController!.loadingDetailById['cs-1']).toBeUndefined();
+    expect(latestController!.detailsById['cs-1']?.id).toBe('cs-1');
+    expect(latestController!.detailsById['cs-2']?.id).toBe('cs-2');
+  });
 });

@@ -99,42 +99,106 @@ function isFailedToolResult(rawContent: unknown, parsed: unknown): boolean {
   return false;
 }
 
-function collectToolResultsById(messages: readonly RawMessage[]): Map<string, { failed: boolean }> {
-  const results = new Map<string, { failed: boolean }>();
-  for (const msg of messages) {
-    const parsed = parseContent(msg.content);
-    if (msg.role === 'tool_result') {
-      const obj = asRecord(parsed);
-      const id =
-        readString(msg.toolUseId) ??
-        readString(obj?.toolUseId) ??
-        readString(obj?.tool_use_id) ??
-        readString(obj?.id);
-      if (id) {
-        results.set(id, { failed: isFailedToolResult(msg.content, parsed) });
-      }
-      continue;
+interface ExtractedToolCall {
+  callIndex: number;
+  toolName: string;
+  input: unknown;
+  toolUseId?: string;
+  mcpToolName?: string;
+}
+
+interface ExtractedToolResult {
+  id: string;
+  failed: boolean;
+}
+
+function extractMessageToolUses(msg: RawMessage, parsed: unknown): Omit<ExtractedToolCall, 'callIndex'>[] {
+  const calls: Omit<ExtractedToolCall, 'callIndex'>[] = [];
+  if (msg.role === 'tool_use') {
+    const obj = asRecord(parsed);
+    const toolName = readString(obj?.toolName) ?? readString(obj?.name) ?? '';
+    const toolUseId =
+      readString(msg.toolUseId) ?? readString(obj?.toolUseId) ?? readString(obj?.id) ?? undefined;
+    if (toolName) {
+      calls.push({
+        toolName,
+        input: obj?.input ?? obj?.arguments ?? obj?.args ?? null,
+        toolUseId,
+        mcpToolName: readString(obj?.mcpToolName) ?? undefined,
+      });
     }
-    if (Array.isArray(parsed)) {
-      for (const block of parsed) {
-        const obj = asRecord(block);
-        if (obj?.type !== 'tool_result') continue;
-        const id =
-          readString(obj.tool_use_id) ??
-          readString(obj.toolUseId) ??
-          readString(obj.id);
-        if (id) {
-          results.set(id, { failed: isFailedToolResult(obj.content ?? obj, obj) });
-        }
+    return calls;
+  }
+  if (msg.role !== 'assistant') return calls;
+  if (Array.isArray(parsed)) {
+    for (const block of parsed) {
+      const obj = asRecord(block);
+      if (obj?.type !== 'tool_use') continue;
+      const toolName = readString(obj.name) ?? readString(obj.toolName) ?? '';
+      const toolUseId =
+        readString(obj.id) ?? readString(obj.toolUseId) ?? readString(msg.toolUseId) ?? undefined;
+      if (toolName) {
+        calls.push({
+          toolName,
+          input: obj.input ?? null,
+          toolUseId,
+          mcpToolName: readString(obj.mcpToolName) ?? undefined,
+        });
+      }
+    }
+    return calls;
+  }
+  const obj = asRecord(parsed);
+  if (obj && (obj.toolName || (obj.name && obj.input !== undefined))) {
+    const toolName = readString(obj.toolName) ?? readString(obj.name) ?? '';
+    const toolUseId =
+      readString(msg.toolUseId) ?? readString(obj.toolUseId) ?? readString(obj.id) ?? undefined;
+    if (toolName) {
+      calls.push({
+        toolName,
+        input: obj.input ?? null,
+        toolUseId,
+        mcpToolName: readString(obj.mcpToolName) ?? undefined,
+      });
+    }
+  }
+  return calls;
+}
+
+function extractMessageToolResults(msg: RawMessage, parsed: unknown): ExtractedToolResult[] {
+  const results: ExtractedToolResult[] = [];
+  if (msg.role === 'tool_result') {
+    const obj = asRecord(parsed);
+    const id =
+      readString(msg.toolUseId) ??
+      readString(obj?.toolUseId) ??
+      readString(obj?.tool_use_id) ??
+      readString(obj?.id);
+    if (id) {
+      results.push({ id, failed: isFailedToolResult(msg.content, parsed) });
+    }
+    return results;
+  }
+  if (Array.isArray(parsed)) {
+    for (const block of parsed) {
+      const obj = asRecord(block);
+      if (obj?.type !== 'tool_result') continue;
+      const id =
+        readString(obj.tool_use_id) ??
+        readString(obj.toolUseId) ??
+        readString(obj.id);
+      if (id) {
+        results.push({ id, failed: isFailedToolResult(obj.content ?? obj, obj) });
       }
     }
   }
   return results;
 }
 
-function extractToolArtifactsFromMessage(
+function extractToolArtifactsForMessage(
   msg: RawMessage,
-  resultsById: ReadonlyMap<string, { failed: boolean }>,
+  calls: readonly ExtractedToolCall[],
+  resolvedResults: ReadonlyMap<number, { failed: boolean }>,
 ): { ops: ArtifactOp[]; sources: string[] } {
   const ops: ArtifactOp[] = [];
   const sources: string[] = [];
@@ -157,21 +221,15 @@ function extractToolArtifactsFromMessage(
     return { ops, sources };
   }
 
-  const parsed = parseContent(msg.content);
-  const processTool = (
-    toolName: string,
-    input: unknown,
-    toolUseId: string | undefined,
-    mcpToolName?: string,
-  ) => {
-    const desc = describeToolUse(mcpToolName ?? toolName, input);
+  for (const call of calls) {
+    const desc = describeToolUse(call.mcpToolName ?? call.toolName, call.input);
     for (const path of sourcePathCandidatesFromDescriptor(desc)) {
       const normalized = normalizeCandidatePath(path);
       if (normalized) sources.push(normalized);
     }
-    if (toolUseId) {
-      const result = resultsById.get(toolUseId);
-      if (!result || result.failed) return;
+    if (call.toolUseId) {
+      const result = resolvedResults.get(call.callIndex);
+      if (!result || result.failed) continue;
     }
     for (const path of createdPathsFromDescriptor(desc)) {
       const normalized = normalizeCandidatePath(path);
@@ -182,54 +240,6 @@ function extractToolArtifactsFromMessage(
         if ((change.action === 'delete' || change.action === 'move') && change.path) {
           const normalized = normalizeCandidatePath(change.path);
           if (normalized) ops.push({ kind: 'delete', path: normalized });
-        }
-      }
-    }
-  };
-
-  if (msg.role === 'tool_use') {
-    const obj = asRecord(parsed);
-    const toolName = readString(obj?.toolName) ?? readString(obj?.name) ?? '';
-    const toolUseId =
-      readString(msg.toolUseId) ?? readString(obj?.toolUseId) ?? readString(obj?.id) ?? undefined;
-    if (toolName) {
-      processTool(
-        toolName,
-        obj?.input ?? obj?.arguments ?? obj?.args ?? null,
-        toolUseId,
-        readString(obj?.mcpToolName) ?? undefined,
-      );
-    }
-  } else if (msg.role === 'assistant') {
-    if (Array.isArray(parsed)) {
-      for (const block of parsed) {
-        const obj = asRecord(block);
-        if (obj?.type !== 'tool_use') continue;
-        const toolName = readString(obj.name) ?? readString(obj.toolName) ?? '';
-        const toolUseId =
-          readString(obj.id) ?? readString(obj.toolUseId) ?? readString(msg.toolUseId) ?? undefined;
-        if (toolName) {
-          processTool(
-            toolName,
-            obj.input ?? null,
-            toolUseId,
-            readString(obj.mcpToolName) ?? undefined,
-          );
-        }
-      }
-    } else {
-      const obj = asRecord(parsed);
-      if (obj && (obj.toolName || (obj.name && obj.input !== undefined))) {
-        const toolName = readString(obj.toolName) ?? readString(obj.name) ?? '';
-        const toolUseId =
-          readString(msg.toolUseId) ?? readString(obj.toolUseId) ?? readString(obj.id) ?? undefined;
-        if (toolName) {
-          processTool(
-            toolName,
-            obj.input ?? null,
-            toolUseId,
-            readString(obj.mcpToolName) ?? undefined,
-          );
         }
       }
     }
@@ -263,35 +273,91 @@ function getExtractedMessageArtifacts(
     return cached.entries;
   }
   const { ordered, pairedReplies } = placeAnsweredQuestionsAtReplies(messages);
-  const segments: Array<{ start: number; messages: RawMessage[] }> = [];
-  let currentSegment: { start: number; messages: RawMessage[] } | null = null;
+  const parsedMessages: Array<{
+    msg: RawMessage;
+    segmentIndex: number;
+    calls: ExtractedToolCall[];
+    results: ExtractedToolResult[];
+  }> = [];
+  const toolUseIdsBySegment = new Map<number, Set<string>>();
+  let segmentIndex = 0;
+  let nextCallIndex = 0;
+
   for (let idx = 0; idx < ordered.length; idx += 1) {
     const msg = ordered[idx]!;
-    if (!currentSegment || isToolResultBoundaryMessage(msg, pairedReplies)) {
-      currentSegment = { start: idx, messages: [msg] };
-      segments.push(currentSegment);
-    } else {
-      currentSegment.messages.push(msg);
+    if (idx > 0 && isToolResultBoundaryMessage(msg, pairedReplies)) {
+      segmentIndex += 1;
     }
+    const parsed = parseContent(msg.content);
+    const rawCalls = extractMessageToolUses(msg, parsed);
+    const calls: ExtractedToolCall[] = rawCalls.map((call) => {
+      const callIndex = nextCallIndex;
+      nextCallIndex += 1;
+      if (call.toolUseId) {
+        let segmentIds = toolUseIdsBySegment.get(segmentIndex);
+        if (!segmentIds) {
+          segmentIds = new Set();
+          toolUseIdsBySegment.set(segmentIndex, segmentIds);
+        }
+        segmentIds.add(call.toolUseId);
+      }
+      return { callIndex, ...call };
+    });
+    const results = extractMessageToolResults(msg, parsed);
+    parsedMessages.push({ msg, segmentIndex, calls, results });
   }
-  const entries: ExtractedMessageArtifacts[] = [];
-  for (const segment of segments) {
-    const resultsById = collectToolResultsById(segment.messages);
-    for (let offset = 0; offset < segment.messages.length; offset += 1) {
-      const msg = segment.messages[offset]!;
-      const idx = segment.start + offset;
-      const msgKey = msg.id || msg.clientId || `msg-${idx}`;
-      const msgClientId =
-        typeof msg.clientId === 'string' && msg.clientId.trim() ? msg.clientId.trim() : undefined;
-      const { ops, sources } = extractToolArtifactsFromMessage(msg, resultsById);
-      entries.push({
-        msgKey,
-        ...(msgClientId ? { msgClientId } : {}),
-        ops,
-        sources,
+
+  const activeCallById = new Map<string, { callIndex: number; segmentIndex: number }>();
+  const resolvedResults = new Map<number, { failed: boolean }>();
+  const pendingResultsById = new Map<string, { failed: boolean }>();
+  let currentSegment = 0;
+
+  for (const item of parsedMessages) {
+    if (item.segmentIndex !== currentSegment) {
+      currentSegment = item.segmentIndex;
+      pendingResultsById.clear();
+    }
+    for (const call of item.calls) {
+      if (!call.toolUseId) continue;
+      activeCallById.set(call.toolUseId, {
+        callIndex: call.callIndex,
+        segmentIndex: item.segmentIndex,
       });
+      const pending = pendingResultsById.get(call.toolUseId);
+      if (pending) {
+        pendingResultsById.delete(call.toolUseId);
+        resolvedResults.set(call.callIndex, pending);
+      }
+    }
+    for (const result of item.results) {
+      const active = activeCallById.get(result.id);
+      if (
+        (!active || active.segmentIndex !== item.segmentIndex) &&
+        toolUseIdsBySegment.get(item.segmentIndex)?.has(result.id)
+      ) {
+        pendingResultsById.set(result.id, { failed: result.failed });
+        continue;
+      }
+      if (active) {
+        resolvedResults.set(active.callIndex, { failed: result.failed });
+      }
     }
   }
+
+  const entries: ExtractedMessageArtifacts[] = parsedMessages.map((item, idx) => {
+    const msgKey = item.msg.id || item.msg.clientId || `msg-${idx}`;
+    const msgClientId =
+      typeof item.msg.clientId === 'string' && item.msg.clientId.trim()
+        ? item.msg.clientId.trim()
+        : undefined;
+    const { ops, sources } = extractToolArtifactsForMessage(item.msg, item.calls, resolvedResults);
+    return {
+      msgKey,
+      ...(msgClientId ? { msgClientId } : {}),
+      ops,
+      sources,
+    };
+  });
   extractedMessagesCache.set(messages, {
     length: messages.length,
     first: messages[0],
