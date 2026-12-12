@@ -31,6 +31,14 @@ export function recordSessionModelFields(
       threadId,
       (runtime.sessionModelPatchVersion.get(threadId) ?? 0) + 1,
     );
+    let hostFieldMap = runtime.sessionModelHostFieldPatchVersion.get(threadId);
+    if (!hostFieldMap) {
+      hostFieldMap = new Map();
+      runtime.sessionModelHostFieldPatchVersion.set(threadId, hostFieldMap);
+    }
+    for (const field of presentFields) {
+      hostFieldMap.set(field, (hostFieldMap.get(field) ?? 0) + 1);
+    }
   }
   let fieldMap = runtime.sessionModelFieldVersions.get(threadId);
   if (!fieldMap) {
@@ -295,17 +303,25 @@ async function switchThreadModelLocal(
   const patchVerBefore = runtime.sessionModelPatchVersion.get(threadId) ?? 0;
   const hostPatched = () =>
     (runtime.sessionModelPatchVersion.get(threadId) ?? 0) !== patchVerBefore;
-  const routeFields = ['agentKind', 'model', 'providerId', 'agentDeviceId'] as const;
-  const routeFieldVer = (field: (typeof routeFields)[number]) =>
-    runtime.sessionModelFieldVersions.get(threadId)?.get(field)?.version ?? 0;
-  const routeVersBefore = {
-    agentKind: routeFieldVer('agentKind'),
-    model: routeFieldVer('model'),
-    providerId: routeFieldVer('providerId'),
-    agentDeviceId: routeFieldVer('agentDeviceId'),
+  const hostFieldVer = (
+    field: 'agentKind' | 'model' | 'providerId' | 'agentDeviceId' | 'effort' | 'fastMode',
+  ) => runtime.sessionModelHostFieldPatchVersion.get(threadId)?.get(field) ?? 0;
+  const hostFieldVersBefore = {
+    agentKind: hostFieldVer('agentKind'),
+    model: hostFieldVer('model'),
+    providerId: hostFieldVer('providerId'),
+    agentDeviceId: hostFieldVer('agentDeviceId'),
+    effort: hostFieldVer('effort'),
+    fastMode: hostFieldVer('fastMode'),
   };
+  const hostFieldPatched = (
+    field: 'agentKind' | 'model' | 'providerId' | 'agentDeviceId' | 'effort' | 'fastMode',
+  ) => hostFieldVer(field) !== hostFieldVersBefore[field];
   const hostRoutePatched = () =>
-    routeFields.some((field) => routeFieldVer(field) !== routeVersBefore[field]);
+    hostFieldPatched('agentKind') ||
+    hostFieldPatched('model') ||
+    hostFieldPatched('providerId') ||
+    hostFieldPatched('agentDeviceId');
   const readAuthoritativeRoute = (): AuthoritativeThreadModelRoute => {
     const currentLive = runtime.sessionModelFieldVersions.get(threadId);
     const currentCachedThread = runtime.aggregator.getCachedThread(threadId);
@@ -454,8 +470,8 @@ async function switchThreadModelLocal(
         agentKind: plan.targetAgentKind === 'claude-code' ? 'cc' : plan.targetAgentKind,
         model: plan.model,
         providerId: plan.providerId,
-        effort: plan.effort,
-        fastMode: plan.fastMode,
+        ...(!hostFieldPatched('effort') ? { effort: plan.effort } : {}),
+        ...(!hostFieldPatched('fastMode') ? { fastMode: plan.fastMode } : {}),
       });
     }
     return {
@@ -535,8 +551,8 @@ async function switchThreadModelLocal(
       model: plan.model,
       providerId: plan.providerId,
       agentDeviceId: plan.agentDeviceId,
-      effort: plan.effort,
-      fastMode: plan.fastMode,
+      ...(!hostFieldPatched('effort') ? { effort: plan.effort } : {}),
+      ...(!hostFieldPatched('fastMode') ? { fastMode: plan.fastMode } : {}),
     });
   }
   return {
