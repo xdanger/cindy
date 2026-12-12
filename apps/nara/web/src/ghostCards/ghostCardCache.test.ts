@@ -1454,6 +1454,43 @@ describe('ghostCardCache remote state edges', () => {
     expect(store.getResourceSnapshot(raceKey).title).toBe('Fresh B');
 
     unsubRace();
+
+    let origRemoved = false;
+    let bSupersededByC = false;
+    const persistParts = { ...parts, resourceId: 'persist-a' };
+    const persistKey = buildGhostResourceCacheKey(persistParts);
+    remoteResourceGet.mockImplementation(async (_deviceId, req) => {
+      const [, callId] = JSON.parse(req.ref.id) as [string, string];
+      if (callId === 'persist-a') {
+        return origRemoved ? null : makeMailResource('persist-a', { supersededBy: 'persist-b' });
+      }
+      if (callId === 'persist-b') {
+        return bSupersededByC
+          ? makeMailResource('persist-b', { supersededBy: 'persist-c' })
+          : { ...makeMailResource('persist-b', { subject: 'Live B' }), revision: 'rev-pb1' };
+      }
+      if (callId === 'persist-c') {
+        return { ...makeMailResource('persist-c', { subject: 'Live C' }), revision: 'rev-pc1' };
+      }
+      return null;
+    });
+
+    await store.fetchResource(persistParts, { force: true });
+    expect(store.getResourceSnapshot(persistKey).status).toBe('ready');
+    expect(store.getResourceSnapshot(persistKey).resolvedCallId).toBe('persist-b');
+
+    origRemoved = true;
+    await store.fetchResource(persistParts, { force: true });
+    expect(store.getResourceSnapshot(persistKey).status).toBe('ready');
+    expect(store.getResourceSnapshot(persistKey).resolvedCallId).toBe('persist-b');
+    expect(store.getResourceSnapshot(persistKey).title).toBe('Live B');
+
+    bSupersededByC = true;
+    await store.fetchResource(persistParts, { force: true });
+    expect(store.getResourceSnapshot(persistKey).status).toBe('ready');
+    expect(store.getResourceSnapshot(persistKey).resolvedCallId).toBe('persist-c');
+    expect(store.getResourceSnapshot(persistKey).title).toBe('Live C');
+
     store.dispose();
   });
 

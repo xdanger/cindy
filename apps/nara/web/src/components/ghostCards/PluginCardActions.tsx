@@ -114,6 +114,8 @@ const EMPTY_FORM_SNAPSHOT: GhostCardFormSessionSnapshot = {
   localClick: null,
 };
 
+export type GhostCardCloseFlushResult = 'ok' | 'blocked' | 'sync_failed';
+
 export interface PluginCardActionsProps {
   data: unknown;
   deviceId: string;
@@ -126,7 +128,7 @@ export interface PluginCardActionsProps {
   fallbackText?: string;
   hasExternalBody?: boolean;
   mediaContext?: MarkdownMediaContext;
-  flushHandleRef?: MutableRefObject<(() => Promise<boolean>) | null>;
+  flushHandleRef?: MutableRefObject<(() => Promise<GhostCardCloseFlushResult>) | null>;
   onPreviewImage?: (target: LightboxImageTarget) => void;
   onToast?: (message: string, kind?: 'info' | 'error') => void;
   onRevalidate?: () => void;
@@ -325,7 +327,7 @@ function EnlargedMailCardModal({
   if (openedAtRef.current === null) {
     openedAtRef.current = Date.now();
   }
-  const flushHandleRef = useRef<(() => Promise<boolean>) | null>(null);
+  const flushHandleRef = useRef<(() => Promise<GhostCardCloseFlushResult>) | null>(null);
   const closingRef = useRef(false);
   const [closing, setClosing] = useState(false);
   const card = usePluginResultCard({
@@ -377,15 +379,19 @@ function EnlargedMailCardModal({
       return;
     }
     void flush()
-      .then((ok) => {
-        if (!ok) {
+      .then((result) => {
+        if (result === 'blocked') {
+          closingRef.current = false;
+          setClosing(false);
+          return;
+        }
+        if (result === 'sync_failed') {
           onToast?.(t('ghostCard.formSyncFailed'), 'error');
         }
+        onClose();
       })
       .catch(() => {
         onToast?.(t('ghostCard.formSyncFailed'), 'error');
-      })
-      .finally(() => {
         onClose();
       });
   }, [onClose, onToast, t]);
@@ -493,7 +499,16 @@ export function PluginCardActions({
   const mountedRef = useRef(true);
   const onlineRef = useRef(online);
   onlineRef.current = online;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const commitDraftHandlersRef = useRef(new Set<() => boolean>());
+  const registerCommitDraft = useCallback((fn: () => boolean) => {
+    commitDraftHandlersRef.current.add(fn);
+    return () => {
+      commitDraftHandlersRef.current.delete(fn);
+    };
+  }, []);
 
   const parsedRef = useRef(parsed);
   parsedRef.current = parsed;
@@ -531,7 +546,20 @@ export function PluginCardActions({
     () => JSON.stringify(incomingFormValues),
     [incomingFormValues],
   );
-  const formKey = `${callId}\0${parsed?.changeAction ?? JSON.stringify(effectiveFormFields ?? null)}`;
+  const formSchemaKey = useMemo(
+    () =>
+      parsed?.changeAction ??
+      JSON.stringify(
+        (effectiveFormFields ?? []).map((field) => ({
+          name: field.name,
+          kind: field.kind ?? '',
+          multiline: Boolean(field.multiline),
+          collapsed: Boolean(field.collapsed),
+        })),
+      ),
+    [effectiveFormFields, parsed?.changeAction],
+  );
+  const formKey = `${callId}\0${formSchemaKey}`;
   const deliveryScope = useMemo(
     () => JSON.stringify([deviceId, sessionId]),
     [deviceId, sessionId],
@@ -646,6 +674,9 @@ export function PluginCardActions({
     formSession.attachView(viewId, {
       getLease: () => leaseRef.current,
       isOnline: () => onlineRef.current,
+      isVisible: () =>
+        visibleRef.current &&
+        (typeof document === 'undefined' || document.visibilityState !== 'hidden'),
     });
     return () => {
       if (
@@ -691,13 +722,22 @@ export function PluginCardActions({
     return session ? session.flush() : Promise.resolve(true);
   }, []);
 
-  const flushForClose = useCallback(async (): Promise<boolean> => {
+  const flushForClose = useCallback(async (): Promise<GhostCardCloseFlushResult> => {
+    let allDraftsValid = true;
+    for (const commitDraft of [...commitDraftHandlersRef.current]) {
+      if (!commitDraft()) {
+        allDraftsValid = false;
+      }
+    }
+    if (!allDraftsValid) {
+      return 'blocked';
+    }
     const pendingAction = inFlightActionPromiseRef.current;
     const sessionOk = await flushPendingFormChange();
     if (pendingAction) {
       await pendingAction.catch(() => false);
     }
-    return sessionOk;
+    return sessionOk ? 'ok' : 'sync_failed';
   }, [flushPendingFormChange]);
 
   useEffect(() => {
@@ -1557,6 +1597,7 @@ export function PluginCardActions({
               onChangeField={handleFormFieldChange}
               onChangeValues={handleFormValuesChange}
               onSubmitBlockedChange={handleFormSubmitBlockedChange}
+              registerCommitDraft={registerCommitDraft}
               onPreviewImage={onPreviewImage}
             />
           )
@@ -1937,6 +1978,7 @@ export function PluginCardActions({
             onChangeField={handleFormFieldChange}
             onChangeValues={handleFormValuesChange}
             onSubmitBlockedChange={handleFormSubmitBlockedChange}
+            registerCommitDraft={registerCommitDraft}
             onAttachFile={(file) => void handleAttachMailFile(file)}
             onEnlarge={!expanded && parsed.mail ? handleOpenEnlargedMail : undefined}
             onPreviewImage={onPreviewImage}

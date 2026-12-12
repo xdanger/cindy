@@ -44,6 +44,7 @@ interface PendingDebounce {
 export interface GhostCardFormViewBinding {
   getLease: () => GhostCardLeaseController | null;
   isOnline: () => boolean;
+  isVisible: () => boolean;
 }
 
 export interface GhostCardFormHostSyncInput {
@@ -345,6 +346,7 @@ export class GhostCardFormSession {
 
   private pickActiveLease(): GhostCardLeaseController | null {
     for (const view of this.views.values()) {
+      if (!view.isVisible()) continue;
       const lease = view.getLease();
       if (lease) return lease;
     }

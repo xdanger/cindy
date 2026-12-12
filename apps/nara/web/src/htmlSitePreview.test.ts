@@ -104,9 +104,13 @@ describe('htmlSitePreview', () => {
     expect(result.bundledCount).toBe(7);
     expect(result.failedCount).toBe(0);
     expect(result.skippedCount).toBe(0);
-    expect(result.html).toContain('<style>');
-    expect(result.html).toContain('--brand: #4f46e5');
-    expect(result.html).toContain('url("data:image/png;base64,iVBORw==")');
+    const cssMatch = /<link\s+rel="stylesheet"\s+href="data:text\/css;base64,([^"]+)"/i.exec(
+      result.html,
+    );
+    expect(cssMatch).not.toBeNull();
+    const decodedCss = Buffer.from(cssMatch![1]!, 'base64').toString('utf8');
+    expect(decodedCss).toContain('--brand: #4f46e5');
+    expect(decodedCss).toContain('url("data:image/png;base64,iVBORw==")');
     expect(result.html).toContain('src="data:image/svg+xml;base64,');
     expect(result.html).toContain('src="data:text/javascript;base64,');
     expect(result.html).not.toContain('./site.css');
@@ -325,7 +329,9 @@ describe('FilePreviewPane multi-file HTML site integration', () => {
     expect(siteIframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
     const srcDoc = siteIframe.getAttribute('srcdoc') ?? '';
     expect(srcDoc).toContain("connect-src 'none'");
-    expect(srcDoc).toContain('color: #16181d');
+    const cssDataMatch = /data:text\/css;base64,([A-Za-z0-9+/=]+)/.exec(srcDoc);
+    expect(cssDataMatch).not.toBeNull();
+    expect(Buffer.from(cssDataMatch![1]!, 'base64').toString('utf8')).toContain('color: #16181d');
     expect(srcDoc).toContain('data:image/svg+xml;base64,');
     expect(srcDoc).toContain('data:text/javascript;base64,');
     expect(container!.querySelector('.nara-fp-meta')?.textContent).toContain('3 assets');
@@ -512,5 +518,94 @@ describe('FilePreviewPane multi-file HTML site integration', () => {
     });
     expect(manyBundled.bundledCount).toBe(1);
     expect(manyBundled.failedCount).toBe(0);
+  });
+
+  it('parses CSS @import layer/supports/media modifiers, preserves stylesheet link attributes, and enforces exact serialized output budgets', async () => {
+    const encoder = new TextEncoder();
+    const cssFiles: Record<string, string> = {
+      'anon.css': '.anon { color: red; }',
+      'tokens.css': ':root { --x: 1; }',
+      'grid.css': '.grid { display: grid; }',
+      'fallback.css': '.fb { display: block; }',
+      'combo.css': '.combo { gap: 8px; }',
+      'dark.css': 'body { background: #111; }',
+    };
+    const styleImportHtml = [
+      '<!doctype html><html><head><style>',
+      '@import "./anon.css" layer;',
+      '@import "./tokens.css" layer(tokens);',
+      '@import "./grid.css" supports(display: grid);',
+      '@import "./fallback.css" supports(not (display: grid));',
+      '@import "./combo.css" layer(theme) supports(display: grid) screen;',
+      '</style>',
+      '<link rel="stylesheet" id="theme" disabled media="screen" data-mode="dark" href="./dark.css">',
+      '</head><body></body></html>',
+    ].join('\n');
+
+    const bundled = await bundleHtmlSiteForPreview({
+      html: styleImportHtml,
+      baseDir: '/workspace/css-mods',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      fetchFile: async ({ relPath }) =>
+        relPath in cssFiles ? encoder.encode(cssFiles[relPath]!) : null,
+    });
+
+    expect(bundled.bundledCount).toBe(6);
+    expect(bundled.failedCount).toBe(0);
+    expect(bundled.html).toContain('@layer {\n.anon { color: red; }\n}');
+    expect(bundled.html).toContain('@layer tokens {\n:root { --x: 1; }\n}');
+    expect(bundled.html).toContain('@supports (display: grid) {\n.grid { display: grid; }\n}');
+    expect(bundled.html).toContain(
+      '@supports not (display: grid) {\n.fb { display: block; }\n}',
+    );
+    expect(bundled.html).toContain(
+      '@layer theme {\n@supports (display: grid) {\n@media screen {\n.combo { gap: 8px; }\n}\n}\n}',
+    );
+
+    const parsedDoc = new DOMParser().parseFromString(bundled.html, 'text/html');
+    const themeLink = parsedDoc.getElementById('theme') as HTMLLinkElement | null;
+    expect(themeLink).not.toBeNull();
+    expect(themeLink?.tagName).toBe('LINK');
+    expect(themeLink?.hasAttribute('disabled')).toBe(true);
+    expect(themeLink?.getAttribute('media')).toBe('screen');
+    expect(themeLink?.getAttribute('data-mode')).toBe('dark');
+    const hrefMatch = /^data:text\/css;base64,([A-Za-z0-9+/=]+)$/.exec(
+      themeLink?.getAttribute('href') ?? '',
+    );
+    expect(hrefMatch).not.toBeNull();
+    expect(Buffer.from(hrefMatch![1]!, 'base64').toString('utf8')).toContain(
+      'background: #111;',
+    );
+    themeLink!.disabled = false;
+    expect(themeLink!.disabled).toBe(false);
+
+    const quotedTag = `<img data-json='${'"'.repeat(40)}' src="./dot.png">`;
+    const quotedBudget = quotedTag.length + 120;
+    const quotedResult = await bundleHtmlSiteForPreview({
+      html: quotedTag,
+      baseDir: '/workspace/quoted-budget',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      maxOutputChars: quotedBudget,
+      fetchFile: async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    });
+    expect(quotedResult.html.length).toBeLessThanOrEqual(quotedBudget);
+    expect(quotedResult.bundledCount).toBe(0);
+    expect(quotedResult.skippedCount).toBe(1);
+
+    const fetchOversize = vi.fn(async () => encoder.encode('body{}'));
+    const oversizeHtml = `<link rel="stylesheet" href="./a.css">${'x'.repeat(200)}`;
+    const oversizeResult = await bundleHtmlSiteForPreview({
+      html: oversizeHtml,
+      baseDir: '/workspace/oversize',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      maxOutputChars: 100,
+      fetchFile: fetchOversize,
+    });
+    expect(oversizeResult.oversize).toBe(true);
+    expect(oversizeResult.html).toBe('');
+    expect(fetchOversize).not.toHaveBeenCalled();
   });
 });

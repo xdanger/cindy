@@ -1706,4 +1706,148 @@ describe('MailCardView & PluginCardActions mail states', () => {
     expect(container!.textContent).toContain('fresh@cindy.app');
     expect(container!.textContent).not.toContain('stale@cindy.app');
   });
+
+  it('commits valid pending recipient drafts on modal Escape, blocks close on invalid draft, and bridges Escape/Tab from mail iframe', async () => {
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    const changePayloads: Array<Record<string, string>> = [];
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_deviceId, req) => {
+      if ((req.resourceRef?.collectionId ?? req.collectionId) === PLUGIN_COLLECTION) {
+        if (req.actionId === 'open-interaction') return { effects: [], result: { pageId: 'p-kbd' } };
+        if (req.actionId === 'poll') return { effects: [], result: { events: [], notifications: [], confirms: [] } };
+        return { effects: [] };
+      }
+      if (req.actionId === `mail:change:${MAIL_KEY}`) {
+        changePayloads.push(
+          ((req.input as { formValues?: Record<string, string> })?.formValues ?? {}) as Record<
+            string,
+            string
+          >,
+        );
+      }
+      return { effects: [] };
+    });
+
+    const draft = makeMailCard({
+      state: 'draft',
+      fields: [
+        { name: 'to', label: 'To', value: 'eng@cindy.app', kind: 'recipients' },
+        { name: 'cc', label: 'Cc', value: '', kind: 'recipients' },
+        { name: 'bcc', label: 'Bcc', value: '', kind: 'recipients' },
+        { name: 'subject', label: 'Subject', value: 'Keyboard Bridge' },
+        { name: 'body', label: 'Body', value: 'Hello', kind: 'hidden' },
+        { name: 'bodyHtml', label: 'Body', value: '<p>Hello</p>', kind: 'mail-html' },
+      ],
+    });
+    vi.spyOn(api, 'remoteResourceGet').mockResolvedValue({
+      ref: {
+        collectionId: 'plugin-results',
+        kind: 'card',
+        id: JSON.stringify(['sess-kbd', 'call-kbd']),
+      },
+      revision: 'r1',
+      display: { title: 'Draft' },
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'mail',
+            revision: 'r1',
+            changeAction: `mail:change:${MAIL_KEY}`,
+            form: draft.fields,
+            mail: draft,
+            items: [{ id: `mail:send:${MAIL_KEY}`, label: 'Send', primary: true, submit: true, disabled: false }],
+          },
+        },
+      ],
+    });
+
+    mount(
+      <PluginCardActions
+        data={{
+          pluginId: 'mail',
+          revision: 'r1',
+          changeAction: `mail:change:${MAIL_KEY}`,
+          form: draft.fields,
+          mail: draft,
+          items: [{ id: `mail:send:${MAIL_KEY}`, label: 'Send', primary: true, submit: true, disabled: false }],
+        }}
+        deviceId="dev-kbd"
+        sessionId="sess-kbd"
+        callId="call-kbd"
+        online
+        visible
+      />,
+    );
+
+    const openModal = async () => {
+      await act(async () => {
+        container!.querySelector<HTMLButtonElement>('button[aria-label="Expand"]')!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      return document.body.querySelector<HTMLElement>('.nara-gcard-mail-modal')!;
+    };
+
+    const modal1 = await openModal();
+    act(() => {
+      modal1.querySelector<HTMLButtonElement>('button.nara-gcard-rcpt-toggle')!.click();
+    });
+    const toInput1 = modal1.querySelector<HTMLInputElement>('input[aria-label="To"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(toInput1, 'not-an-email');
+      toInput1.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(document.body.querySelector('.nara-gcard-mail-modal')).not.toBeNull();
+    expect(modal1.textContent).toContain('Invalid email address');
+    expect(toInput1.value).toBe('not-an-email');
+
+    act(() => {
+      setter.call(toInput1, 'new@cindy.app');
+      toInput1.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(document.body.querySelector('.nara-gcard-mail-modal')).toBeNull();
+    expect(changePayloads.some((p) => p.to?.includes('new@cindy.app'))).toBe(true);
+    expect(container!.textContent).toContain('new@cindy.app');
+
+    const modal2 = await openModal();
+    const iframe = modal2.querySelector<HTMLIFrameElement>('iframe.nara-gcard-mail-iframe')!;
+    expect(iframe).not.toBeNull();
+    act(() => {
+      iframe.dispatchEvent(new Event('load'));
+    });
+    const iframeDoc = iframe.contentDocument!;
+    expect(iframeDoc).not.toBeNull();
+
+    const tabEv = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    act(() => {
+      iframeDoc.dispatchEvent(tabEv);
+    });
+    expect(tabEv.defaultPrevented).toBe(true);
+    expect(modal2.contains(document.activeElement)).toBe(true);
+
+    const escEv = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    await act(async () => {
+      iframeDoc.dispatchEvent(escEv);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(escEv.defaultPrevented).toBe(true);
+    expect(document.body.querySelector('.nara-gcard-mail-modal')).toBeNull();
+  });
 });

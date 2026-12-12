@@ -11,15 +11,57 @@ import { isImeComposing } from '../../ime';
 
 const EMAIL_ADDR_RE = /^[^\s@<>(),;:"\\[\]]+@[^\s@<>(),;:"\\[\]]+\.[^\s@<>(),;:"\\[\]]{2,}$/;
 
+function stripUnquotedRfc5322Comments(raw: string): string | null {
+  let out = '';
+  let quoted = false;
+  let escaped = false;
+  let commentDepth = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (escaped) {
+      if (commentDepth === 0) out += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && (quoted || commentDepth > 0)) {
+      if (commentDepth === 0) out += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === '"' && commentDepth === 0) {
+      quoted = !quoted;
+      out += ch;
+      continue;
+    }
+    if (!quoted) {
+      if (ch === '(') {
+        commentDepth += 1;
+        continue;
+      }
+      if (ch === ')' && commentDepth > 0) {
+        commentDepth -= 1;
+        if (commentDepth === 0) out += ' ';
+        continue;
+      }
+    }
+    if (commentDepth === 0) {
+      out += ch;
+    }
+  }
+  if (commentDepth > 0) return null;
+  return out.trim();
+}
+
 function extractAngleEmail(address: string): string | null {
-  const angleMatch = /<([^<>]+)>$/.exec(address.trim());
+  const cleaned = stripUnquotedRfc5322Comments(address) ?? address.trim();
+  const angleMatch = /<([^<>]+)>$/.exec(cleaned);
   return angleMatch ? angleMatch[1]!.trim() : null;
 }
 
 export function isValidRecipientAddress(address: string): boolean {
-  const trimmed = address.trim();
-  if (!trimmed) return false;
-  const email = extractAngleEmail(trimmed) ?? trimmed;
+  const cleaned = stripUnquotedRfc5322Comments(address);
+  if (!cleaned) return false;
+  const email = extractAngleEmail(cleaned) ?? cleaned;
   return EMAIL_ADDR_RE.test(email);
 }
 
@@ -84,6 +126,7 @@ function RecipientChipInput({
   readOnly,
   overflow,
   onOverflowChange,
+  registerCommitDraft,
   onChange,
 }: {
   field: GhostCardFormField;
@@ -91,19 +134,22 @@ function RecipientChipInput({
   readOnly: boolean;
   overflow: boolean;
   onOverflowChange: (name: string, overflow: boolean) => void;
+  registerCommitDraft?: (fn: () => boolean) => () => void;
   onChange: (name: string, value: string) => void;
 }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState('');
+  const [draftInvalid, setDraftInvalid] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const entries = ghostCardRecipients(field.value);
   const hasInvalid = entries.some((entry) => !isValidRecipientAddress(entry.address));
 
   useEffect(() => {
-    if (readOnly && overflow) {
-      onOverflowChange(field.name, false);
+    if (readOnly) {
+      if (overflow) onOverflowChange(field.name, false);
+      if (draftInvalid) setDraftInvalid(false);
     }
-  }, [field.name, onOverflowChange, overflow, readOnly]);
+  }, [draftInvalid, field.name, onOverflowChange, overflow, readOnly]);
 
   useEffect(
     () => () => {
@@ -116,6 +162,7 @@ function RecipientChipInput({
     const incoming = ghostCardRecipients(raw);
     if (incoming.length === 0) {
       setDraft(nextDraft);
+      setDraftInvalid(false);
       onOverflowChange(field.name, false);
       return true;
     }
@@ -126,10 +173,39 @@ function RecipientChipInput({
       return false;
     }
     setDraft(nextDraft);
+    setDraftInvalid(false);
     onOverflowChange(field.name, false);
     onChange(field.name, serialized);
     return true;
   };
+
+  const commitPendingDraftRef = useRef<() => boolean>(() => true);
+  commitPendingDraftRef.current = () => {
+    if (readOnly || disabled) return true;
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      return !overflow;
+    }
+    const incoming = ghostCardRecipients(trimmed);
+    if (incoming.length === 0) {
+      setDraft('');
+      setDraftInvalid(false);
+      onOverflowChange(field.name, false);
+      return true;
+    }
+    if (incoming.some((entry) => !isValidRecipientAddress(entry.address))) {
+      setDraftInvalid(true);
+      return false;
+    }
+    const ok = commitText(trimmed);
+    if (!ok) return false;
+    return true;
+  };
+
+  useEffect(() => {
+    if (!registerCommitDraft) return;
+    return registerCommitDraft(() => commitPendingDraftRef.current());
+  }, [registerCommitDraft]);
 
   const removeAt = (index: number) => {
     if (disabled || readOnly) return;
@@ -148,7 +224,7 @@ function RecipientChipInput({
   return (
     <div className="nara-gcard-rcpt-editor">
       <div
-        className={`nara-gcard-rcpt-box ${disabled ? 'is-disabled' : ''} ${hasInvalid || overflow ? 'is-invalid' : ''}`}
+        className={`nara-gcard-rcpt-box ${disabled ? 'is-disabled' : ''} ${hasInvalid || draftInvalid || overflow ? 'is-invalid' : ''}`}
         onClick={() => {
           if (!disabled && !readOnly) inputRef.current?.focus();
         }}
@@ -197,6 +273,7 @@ function RecipientChipInput({
             placeholder={entries.length === 0 ? t('ghostCard.recipientPlaceholder') : undefined}
             onChange={(event) => {
               const nextValue = event.target.value;
+              if (draftInvalid) setDraftInvalid(false);
               const { lastTopLevelDelimiterIndex } = recipientDelimiterState(nextValue);
               if (lastTopLevelDelimiterIndex >= 0) {
                 const committedPart = nextValue.slice(0, lastTopLevelDelimiterIndex);
@@ -273,7 +350,7 @@ function RecipientChipInput({
           {t('ghostCard.recipientTooLong')}
         </span>
       )}
-      {hasInvalid && !readOnly && (
+      {(hasInvalid || draftInvalid) && !readOnly && (
         <span className="nara-gcard-rcpt-error" role="alert">
           {t('ghostCard.recipientInvalid')}
         </span>
@@ -288,6 +365,7 @@ export function GhostCardRecipients({
   readOnly = false,
   defaultExpanded = false,
   onOverflowChange,
+  registerCommitDraft,
   onChange,
 }: {
   fields: GhostCardFormField[];
@@ -295,6 +373,7 @@ export function GhostCardRecipients({
   readOnly?: boolean;
   defaultExpanded?: boolean;
   onOverflowChange?: (overflow: boolean) => void;
+  registerCommitDraft?: (fn: () => boolean) => () => void;
   onChange: (name: string, value: string) => void;
 }) {
   const { t } = useI18n();
@@ -424,6 +503,7 @@ export function GhostCardRecipients({
                 readOnly={readOnly}
                 overflow={Boolean(overflowFields[field.name])}
                 onOverflowChange={handleFieldOverflow}
+                registerCommitDraft={registerCommitDraft}
                 onChange={onChange}
               />
               {index === 0 && (

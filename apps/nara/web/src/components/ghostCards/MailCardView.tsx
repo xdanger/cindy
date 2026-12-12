@@ -30,6 +30,7 @@ export interface MailCardViewProps {
   onChangeField: (name: string, value: string, related?: Record<string, string>) => void;
   onChangeValues: (nextValues: Record<string, string>) => void;
   onSubmitBlockedChange?: (blocked: boolean) => void;
+  registerCommitDraft?: (fn: () => boolean) => () => void;
   onAttachFile?: (file: File) => void;
   onEnlarge?: () => void;
   onPreviewImage?: (target: LightboxImageTarget) => void;
@@ -71,6 +72,7 @@ export function MailCardView({
   onChangeField,
   onChangeValues,
   onSubmitBlockedChange,
+  registerCommitDraft,
   onAttachFile,
   onEnlarge,
   onPreviewImage,
@@ -191,6 +193,7 @@ export function MailCardView({
         onChangeField={onChangeField}
         onChangeValues={onChangeValues}
         onSubmitBlockedChange={onSubmitBlockedChange}
+        registerCommitDraft={registerCommitDraft}
         onAttachFile={onAttachFile}
         onPreviewImage={onPreviewImage}
       />

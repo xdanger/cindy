@@ -11,10 +11,15 @@ import {
 } from '@cindy/maker-shared/mail-text-edit';
 import { api } from '../../api';
 import { useI18n } from '../../i18n';
+import { isImeComposing } from '../../ime';
 import { encodeBytesBase64 } from '../../mcpApps/packageSrcdoc';
 import { ActionModal } from '../ActionModal';
+import { getVisibleFocusables } from '../useModalFocusScope';
 import { mailBodySerializer } from './mailBodyEditing';
 import { followMailPreviewTheme, mailPreviewLinkUrl } from './mailPreviewAppearance';
+
+const INNER_FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export const safeMailHtml = safeMailDocument;
 
@@ -369,6 +374,53 @@ function MailPreviewFrame({
           emitEdit();
         });
         doc.addEventListener('input', emitEdit);
+        doc.addEventListener('keydown', (event) => {
+          if (event.defaultPrevented || isImeComposing(event)) return;
+          const dialog = iframe.closest<HTMLElement>('[role="dialog"]');
+          if (!dialog) return;
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            dialog.dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+            );
+            return;
+          }
+          if (event.key === 'Tab') {
+            const innerFocusables = Array.from(
+              doc.querySelectorAll<HTMLElement>(INNER_FOCUSABLE_SELECTOR),
+            ).filter((el) => el.offsetParent !== null || el === doc.activeElement);
+            const activeInner = doc.activeElement as HTMLElement | null;
+            const atInnerBoundary =
+              innerFocusables.length === 0 ||
+              (event.shiftKey
+                ? !activeInner ||
+                  activeInner === doc.body ||
+                  activeInner === doc.documentElement ||
+                  activeInner === innerFocusables[0]
+                : activeInner === innerFocusables[innerFocusables.length - 1] ||
+                  activeInner === doc.body ||
+                  activeInner === doc.documentElement);
+            if (!atInnerBoundary) return;
+            const focusables = getVisibleFocusables(dialog);
+            const at = focusables.indexOf(iframe);
+            const next =
+              at >= 0
+                ? focusables[
+                    (at + (event.shiftKey ? -1 : 1) + focusables.length) % focusables.length
+                  ]
+                : event.shiftKey
+                  ? focusables[focusables.length - 1]
+                  : focusables[0];
+            if (next && next !== iframe) {
+              event.preventDefault();
+              next.focus();
+            } else if (focusables.length <= 1) {
+              event.preventDefault();
+              dialog.focus();
+            }
+          }
+        });
         const openLink = (event: MouseEvent) => {
           const link = (event.target as Element | null)?.closest('a');
           if (!link) return;

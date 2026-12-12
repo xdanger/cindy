@@ -8,6 +8,7 @@ import {
 } from './filePreview';
 import {
   encodeBytesBase64,
+  encodeUtf8Base64,
   jsDataModuleUrl,
   rewriteEsModuleSpecifiers,
 } from './mcpApps/packageSrcdoc';
@@ -62,6 +63,7 @@ export interface HtmlSiteBundleResult {
   failedCount: number;
   transientFailedCount: number;
   skippedCount: number;
+  oversize?: boolean;
 }
 
 export type SiteFileFetcher = (params: {
@@ -282,6 +284,179 @@ function decodeCssString(raw: string): string {
   return raw.slice(1, -1).replace(/\\(.)/g, '$1');
 }
 
+function skipCssSpaceAndComments(text: string, start: number): number {
+  let i = start;
+  const len = text.length;
+  while (i < len) {
+    if (/\s/.test(text[i]!)) {
+      i += 1;
+      continue;
+    }
+    if (text[i] === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end >= 0 ? end + 2 : len;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function findCssStatementEnd(cssText: string, start: number): number {
+  let i = start;
+  const len = cssText.length;
+  let parenDepth = 0;
+  while (i < len) {
+    const ch = cssText[i]!;
+    if (ch === '/' && cssText[i + 1] === '*') {
+      const end = cssText.indexOf('*/', i + 2);
+      i = end >= 0 ? end + 2 : len;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      i += 1;
+      while (i < len && cssText[i] !== ch) {
+        if (cssText[i] === '\\') i += 2;
+        else i += 1;
+      }
+      i = Math.min(len, i + 1);
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+    } else if (ch === ';' && parenDepth === 0) {
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function readBalancedParens(text: string, openIdx: number): { inner: string; end: number } | null {
+  if (text[openIdx] !== '(') return null;
+  let depth = 1;
+  let i = openIdx + 1;
+  const len = text.length;
+  while (i < len && depth > 0) {
+    const ch = text[i]!;
+    if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end >= 0 ? end + 2 : len;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      i += 1;
+      while (i < len && text[i] !== ch) {
+        if (text[i] === '\\') i += 2;
+        else i += 1;
+      }
+      i = Math.min(len, i + 1);
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth -= 1;
+    i += 1;
+  }
+  if (depth !== 0) return null;
+  return { inner: text.slice(openIdx + 1, i - 1), end: i };
+}
+
+function stripCssComments(text: string): string {
+  let out = '';
+  let i = 0;
+  const len = text.length;
+  while (i < len) {
+    const ch = text[i]!;
+    if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end >= 0 ? end + 2 : len;
+      out += ' ';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const start = i;
+      i += 1;
+      while (i < len && text[i] !== ch) {
+        if (text[i] === '\\') i += 2;
+        else i += 1;
+      }
+      i = Math.min(len, i + 1);
+      out += text.slice(start, i);
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out.trim();
+}
+
+function formatSupportsCondition(rawInner: string): string {
+  const inner = stripCssComments(rawInner);
+  if (!inner) return '';
+  if (
+    inner.startsWith('(') ||
+    /^not(?:\s|\()/i.test(inner) ||
+    /^[a-zA-Z_-][a-zA-Z0-9_-]*\s*\(/.test(inner)
+  ) {
+    return inner;
+  }
+  return `(${inner})`;
+}
+
+function parseCssImportModifiers(tail: string): { prefix: string; suffix: string } | null {
+  let pos = skipCssSpaceAndComments(tail, 0);
+  const len = tail.length;
+  let layer: { anonymous: boolean; name: string } | null = null;
+  let supports: string | null = null;
+
+  if (/^layer(?:\s*\(|\s|\/\*|$)/i.test(tail.slice(pos))) {
+    const afterKeyword = pos + 5;
+    if (tail[afterKeyword] === '(') {
+      const parsed = readBalancedParens(tail, afterKeyword);
+      if (!parsed) return null;
+      const name = stripCssComments(parsed.inner);
+      if (!name) return null;
+      layer = { anonymous: false, name };
+      pos = skipCssSpaceAndComments(tail, parsed.end);
+    } else if (afterKeyword === len || /\s/.test(tail[afterKeyword]!) || tail.startsWith('/*', afterKeyword)) {
+      layer = { anonymous: true, name: '' };
+      pos = skipCssSpaceAndComments(tail, afterKeyword);
+    }
+  }
+
+  if (/^supports\(/i.test(tail.slice(pos))) {
+    const parsed = readBalancedParens(tail, pos + 8);
+    if (!parsed) return null;
+    const formatted = formatSupportsCondition(parsed.inner);
+    if (!formatted) return null;
+    supports = formatted;
+    pos = skipCssSpaceAndComments(tail, parsed.end);
+  }
+
+  const media = stripCssComments(tail.slice(pos));
+  let prefix = '';
+  let suffix = '';
+  if (layer) {
+    prefix += layer.anonymous ? '@layer {\n' : `@layer ${layer.name} {\n`;
+    suffix = `\n}${suffix}`;
+  }
+  if (supports) {
+    prefix += `@supports ${supports} {\n`;
+    suffix = `\n}${suffix}`;
+  }
+  if (media) {
+    prefix += `@media ${media} {\n`;
+    suffix = `\n}${suffix}`;
+  }
+  return { prefix, suffix };
+}
+
+function isStylesheetLinkRel(rel: string): boolean {
+  return rel === 'stylesheet' || rel === 'alternate stylesheet';
+}
+
 function collectCssRefs(
   cssText: string,
   fromRelPath: string,
@@ -349,7 +524,7 @@ function collectCssRefs(
         }
         pos = p;
       }
-      const semi = cssText.indexOf(';', pos);
+      const semi = findCssStatementEnd(cssText, pos);
       if (rawRef && semi >= 0) {
         const resolved = resolveSiteRelativeAssetPath(fromRelPath, rawRef);
         if (resolved && resolved.mimeType === 'text/css' && !seenImports.has(resolved.relPath)) {
@@ -542,7 +717,7 @@ function collectHtmlRootRefs(html: string, stopOnFirst = false): ResolvedSiteAss
     if (tagName === 'link') {
       const rel = (attrVal('rel') ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
       const href = attrVal('href');
-      if (rel === 'stylesheet') push(href, 'text/css');
+      if (isStylesheetLinkRel(rel)) push(href, 'text/css');
       else if (ICON_LINK_RELS.has(rel)) push(href);
     } else if (tagName === 'img' || tagName === 'source') {
       push(attrVal('src'));
@@ -631,6 +806,17 @@ export async function bundleHtmlSiteForPreview(params: {
   } = params;
   const fetchFile: SiteFileFetcher =
     params.fetchFile ?? ((req) => defaultFetchSiteFile(executorId, req));
+
+  if (html.length > maxOutputChars) {
+    return {
+      html: '',
+      bundledCount: 0,
+      failedCount: 0,
+      transientFailedCount: 0,
+      skippedCount: 0,
+      oversize: true,
+    };
+  }
 
   const rootRefs = collectHtmlRootRefs(html);
   if (!baseDir || !normalizeAbsolutePath(baseDir) || rootRefs.length === 0) {
@@ -791,15 +977,26 @@ export async function bundleHtmlSiteForPreview(params: {
 
   const maxAddedChars = Math.max(0, maxOutputChars - html.length);
   let emittedAddedChars = 0;
-  const consumeOutputBudget = (addedChars: number): boolean => {
-    if (addedChars <= 0) return true;
-    if (emittedAddedChars + addedChars > maxAddedChars) {
-      return false;
-    }
-    emittedAddedChars += addedChars;
-    return true;
+
+  interface CssBudget {
+    remaining: () => number;
+    consume: (addedChars: number) => boolean;
+    emitted: Set<string>;
+  }
+
+  const createSubBudget = (maxExtraChars: number): CssBudget => {
+    let used = 0;
+    const emitted = new Set<string>();
+    return {
+      remaining: () => Math.max(0, maxExtraChars - used),
+      consume: (addedChars: number) => {
+        if (used + addedChars > maxExtraChars) return false;
+        used += addedChars;
+        return true;
+      },
+      emitted,
+    };
   };
-  const remainingOutputBudget = (): number => Math.max(0, maxAddedChars - emittedAddedChars);
 
   const dataUrlCache = new Map<string, string>();
   const getDataUrl = (relPath: string): string | null => {
@@ -816,6 +1013,7 @@ export async function bundleHtmlSiteForPreview(params: {
     cssText: string,
     fromRelPath: string,
     visiting: Set<string>,
+    budget: CssBudget,
     cssDepth = 0,
   ): string => {
     let out = '';
@@ -881,11 +1079,12 @@ export async function bundleHtmlSiteForPreview(params: {
           }
           pos = p;
         }
-        const semi = cssText.indexOf(';', pos);
+        const semi = findCssStatementEnd(cssText, pos);
         if (rawRef && semi >= 0) {
-          const media = cssText.slice(pos, semi).trim();
+          const modifiers = parseCssImportModifiers(cssText.slice(pos, semi));
           const resolved = resolveSiteRelativeAssetPath(fromRelPath, rawRef);
           if (
+            modifiers &&
             resolved &&
             resolved.mimeType === 'text/css' &&
             !visiting.has(resolved.relPath) &&
@@ -895,16 +1094,31 @@ export async function bundleHtmlSiteForPreview(params: {
             if (entry) {
               const rawNested = decoder.decode(entry.bytes);
               const originalImportLen = semi + 1 - i;
-              const mediaWrapLen = media ? `@media ${media} {\n\n}`.length : 0;
-              if (consumeOutputBudget(rawNested.length + mediaWrapLen - originalImportLen)) {
-                emittedAssets.add(resolved.relPath);
+              const baseDelta =
+                rawNested.length +
+                modifiers.prefix.length +
+                modifiers.suffix.length -
+                originalImportLen;
+              if (baseDelta <= budget.remaining()) {
+                const subBudget = createSubBudget(Math.max(0, budget.remaining() - Math.max(0, baseDelta)));
                 visiting.add(resolved.relPath);
-                const nestedCss = rewriteCss(rawNested, resolved.relPath, visiting, cssDepth + 1);
+                const nestedCss = rewriteCss(
+                  rawNested,
+                  resolved.relPath,
+                  visiting,
+                  subBudget,
+                  cssDepth + 1,
+                );
                 visiting.delete(resolved.relPath);
-                const wrapped = media ? `@media ${media} {\n${nestedCss}\n}` : nestedCss;
-                out += wrapped;
-                i = semi + 1;
-                continue;
+                const wrapped = `${modifiers.prefix}${nestedCss}${modifiers.suffix}`;
+                const exactDelta = wrapped.length - originalImportLen;
+                if (budget.consume(exactDelta)) {
+                  budget.emitted.add(resolved.relPath);
+                  for (const item of subBudget.emitted) budget.emitted.add(item);
+                  out += wrapped;
+                  i = semi + 1;
+                  continue;
+                }
               }
             }
           }
@@ -945,8 +1159,8 @@ export async function bundleHtmlSiteForPreview(params: {
           if (dataUrl) {
             const replacement = `url("${dataUrl}${resolved!.fragment}")`;
             const originalLen = closePos + 1 - i;
-            if (consumeOutputBudget(replacement.length - originalLen)) {
-              emittedAssets.add(resolved!.relPath);
+            if (budget.consume(replacement.length - originalLen)) {
+              budget.emitted.add(resolved!.relPath);
               out += replacement;
               i = closePos + 1;
               continue;
@@ -964,13 +1178,14 @@ export async function bundleHtmlSiteForPreview(params: {
   const resolveModuleEntry = (
     relPath: string,
     visiting: Set<string>,
+    maxRemainingBudget: number,
     depth = 0,
   ): { url: string; deps: Set<string> } | null => {
     if (moduleUrlCache.has(relPath)) return moduleUrlCache.get(relPath) ?? null;
     if (visiting.has(relPath) || depth > HTML_SITE_MAX_JS_DEPTH) return null;
     const entry = loadedFiles.get(relPath);
     if (!entry) return null;
-    const budgetCap = Math.min(maxOutputChars, remainingOutputBudget() + 4096);
+    const budgetCap = Math.min(maxOutputChars, maxRemainingBudget + 4096);
     if (entry.bytes.byteLength * 2 > budgetCap) return null;
     const decoded = decoder.decode(entry.bytes);
     const deps = new Set<string>([relPath]);
@@ -982,7 +1197,12 @@ export async function bundleHtmlSiteForPreview(params: {
       rewritten = rewriteEsModuleSpecifiers(decoded, (specifier, kind) => {
         const dep = resolveSiteRelativeAssetPath(relPath, specifier);
         if (!dep || dep.mimeType !== 'text/javascript') return null;
-        const depEntry = resolveModuleEntry(dep.relPath, visiting, depth + 1);
+        const depEntry = resolveModuleEntry(
+          dep.relPath,
+          visiting,
+          Math.max(0, maxRemainingBudget - localChars),
+          depth + 1,
+        );
         if (!depEntry || localChars + depEntry.url.length > budgetCap) {
           if (kind === 'static') {
             unresolvedLocalDep = true;
@@ -1013,8 +1233,13 @@ export async function bundleHtmlSiteForPreview(params: {
     return resolved;
   };
 
-  const rewriteSrcset = (srcset: string): string => {
+  const rewriteSrcset = (
+    srcset: string,
+    maxExtraChars: number,
+  ): { value: string; deps: Set<string> } => {
     const parts: string[] = [];
+    const deps = new Set<string>();
+    let added = 0;
     let i = 0;
     const len = srcset.length;
     while (i < len) {
@@ -1033,13 +1258,17 @@ export async function bundleHtmlSiteForPreview(params: {
       const dataUrl = resolved ? getDataUrl(resolved.relPath) : null;
       const candidateUrl = dataUrl ? `${dataUrl}${resolved!.fragment}` : null;
       let finalUrl = rawUrl;
-      if (candidateUrl && consumeOutputBudget(candidateUrl.length - rawUrl.length)) {
-        emittedAssets.add(resolved!.relPath);
-        finalUrl = candidateUrl;
+      if (candidateUrl) {
+        const delta = candidateUrl.length - rawUrl.length;
+        if (added + delta <= maxExtraChars) {
+          added += delta;
+          deps.add(resolved!.relPath);
+          finalUrl = candidateUrl;
+        }
       }
       parts.push(descriptor ? `${finalUrl} ${descriptor}` : finalUrl);
     }
-    return parts.join(', ');
+    return { value: parts.join(', '), deps };
   };
 
   let out = '';
@@ -1075,29 +1304,58 @@ export async function bundleHtmlSiteForPreview(params: {
     }
     const rawOpenTag = html.slice(lt, closeIdx + 1);
     const { attrs, selfClosing } = parseTagAttrs(html.slice(lt + openMatch[0].length, closeIdx));
+    let workingAttrs = attrs.map((a) => ({ ...a }));
+    let committedTagDelta = 0;
     let changed = false;
 
+    const remainingForTag = (): number =>
+      Math.max(0, maxAddedChars - emittedAddedChars - committedTagDelta);
+
+    const tryCommitAttrs = (trialAttrs: ParsedAttr[], deps: Iterable<string>): boolean => {
+      const serialized = serializeTag(rawTagName, trialAttrs, selfClosing);
+      const exactDelta = serialized.length - rawOpenTag.length;
+      if (emittedAddedChars + exactDelta > maxAddedChars) {
+        return false;
+      }
+      workingAttrs = trialAttrs;
+      committedTagDelta = exactDelta;
+      changed = true;
+      for (const dep of deps) emittedAssets.add(dep);
+      return true;
+    };
+
+    const emitOpenTag = (): string => {
+      if (!changed) return rawOpenTag;
+      emittedAddedChars += committedTagDelta;
+      return serializeTag(rawTagName, workingAttrs, selfClosing);
+    };
+
     const rewriteAttrUrl = (lowerName: string, expectedMime?: string) => {
-      const attr = attrs.find((a) => a.lowerName === lowerName);
-      if (!attr || attr.value === null) return;
-      const resolved = resolveSiteRelativeAssetPath('', attr.value);
+      const attrIdx = workingAttrs.findIndex((a) => a.lowerName === lowerName);
+      if (attrIdx < 0 || workingAttrs[attrIdx]!.value === null) return;
+      const attr = workingAttrs[attrIdx]!;
+      const resolved = resolveSiteRelativeAssetPath('', attr.value!);
       if (!resolved) return;
       if (expectedMime && resolved.mimeType !== expectedMime) return;
       const dataUrl = getDataUrl(resolved.relPath);
       if (!dataUrl) return;
       const replacement = `${dataUrl}${resolved.fragment}`;
-      if (!consumeOutputBudget(replacement.length - attr.value.length)) return;
-      emittedAssets.add(resolved.relPath);
-      attr.value = replacement;
-      changed = true;
+      const trialAttrs = workingAttrs.map((a, idx) =>
+        idx === attrIdx ? { ...a, value: replacement } : a,
+      );
+      tryCommitAttrs(trialAttrs, [resolved.relPath]);
     };
 
-    const styleAttr = attrs.find((a) => a.lowerName === 'style');
-    if (styleAttr && styleAttr.value !== null) {
-      const rewrittenStyle = rewriteCss(styleAttr.value, '', new Set());
-      if (rewrittenStyle !== styleAttr.value) {
-        styleAttr.value = rewrittenStyle;
-        changed = true;
+    const styleAttrIdx = workingAttrs.findIndex((a) => a.lowerName === 'style');
+    if (styleAttrIdx >= 0 && workingAttrs[styleAttrIdx]!.value !== null) {
+      const styleVal = workingAttrs[styleAttrIdx]!.value!;
+      const styleBudget = createSubBudget(remainingForTag());
+      const rewrittenStyle = rewriteCss(styleVal, '', new Set(), styleBudget);
+      if (rewrittenStyle !== styleVal) {
+        const trialAttrs = workingAttrs.map((a, idx) =>
+          idx === styleAttrIdx ? { ...a, value: rewrittenStyle } : a,
+        );
+        tryCommitAttrs(trialAttrs, styleBudget.emitted);
       }
     }
 
@@ -1105,9 +1363,17 @@ export async function bundleHtmlSiteForPreview(params: {
       const closeTag = findCloseTag(html, 'style', closeIdx + 1);
       const bodyEnd = closeTag ? closeTag.start : len;
       const body = html.slice(closeIdx + 1, bodyEnd);
-      const rewrittenBody = sanitizeInlineStyleText(rewriteCss(body, '', new Set()));
-      out += changed ? serializeTag(rawTagName, attrs, selfClosing) : rawOpenTag;
-      out += rewrittenBody;
+      out += emitOpenTag();
+      const bodyBudget = createSubBudget(Math.max(0, maxAddedChars - emittedAddedChars));
+      const rewrittenBody = sanitizeInlineStyleText(rewriteCss(body, '', new Set(), bodyBudget));
+      const exactBodyDelta = rewrittenBody.length - body.length;
+      if (rewrittenBody !== body && emittedAddedChars + exactBodyDelta <= maxAddedChars) {
+        emittedAddedChars += exactBodyDelta;
+        for (const dep of bodyBudget.emitted) emittedAssets.add(dep);
+        out += rewrittenBody;
+      } else {
+        out += body;
+      }
       if (closeTag) {
         out += html.slice(closeTag.start, closeTag.end);
         i = closeTag.end;
@@ -1118,48 +1384,67 @@ export async function bundleHtmlSiteForPreview(params: {
     }
 
     if (tagName === 'script') {
-      const srcAttr = attrs.find((a) => a.lowerName === 'src');
+      const srcIdx = workingAttrs.findIndex((a) => a.lowerName === 'src');
       const isExecutableJs = isExecutableJsScriptType(
-        attrs.find((a) => a.lowerName === 'type')?.value ?? null,
+        workingAttrs.find((a) => a.lowerName === 'type')?.value ?? null,
       );
       const closeTag = findCloseTag(html, 'script', closeIdx + 1);
       const bodyEnd = closeTag ? closeTag.start : len;
       const body = html.slice(closeIdx + 1, bodyEnd);
-      if (srcAttr && srcAttr.value !== null) {
-        const resolved = resolveSiteRelativeAssetPath('', srcAttr.value);
+      if (srcIdx >= 0 && workingAttrs[srcIdx]!.value !== null) {
+        const srcVal = workingAttrs[srcIdx]!.value!;
+        const resolved = resolveSiteRelativeAssetPath('', srcVal);
         if (resolved && resolved.mimeType === 'text/javascript') {
           if (isExecutableJs) {
-            const modEntry = resolveModuleEntry(resolved.relPath, new Set());
-            if (modEntry && consumeOutputBudget(modEntry.url.length - srcAttr.value.length)) {
-              for (const item of modEntry.deps) emittedAssets.add(item);
-              srcAttr.value = modEntry.url;
-              changed = true;
+            const modEntry = resolveModuleEntry(resolved.relPath, new Set(), remainingForTag());
+            if (modEntry) {
+              const trialAttrs = workingAttrs
+                .filter((a) => a.lowerName !== 'integrity')
+                .map((a) => (a.lowerName === 'src' ? { ...a, value: modEntry.url } : a));
+              tryCommitAttrs(trialAttrs, modEntry.deps);
             }
           } else {
             const url = getDataUrl(resolved.relPath);
-            if (url && consumeOutputBudget(url.length - srcAttr.value.length)) {
-              emittedAssets.add(resolved.relPath);
-              srcAttr.value = url;
-              changed = true;
+            if (url) {
+              const trialAttrs = workingAttrs
+                .filter((a) => a.lowerName !== 'integrity')
+                .map((a) => (a.lowerName === 'src' ? { ...a, value: url } : a));
+              tryCommitAttrs(trialAttrs, [resolved.relPath]);
             }
           }
         }
-        out += changed ? serializeTag(rawTagName, attrs, selfClosing) : rawOpenTag;
+        out += emitOpenTag();
         out += body;
       } else if (isExecutableJs && mayContainLocalJsImports(body)) {
+        out += emitOpenTag();
+        const bodyBudgetMax = Math.max(0, maxAddedChars - emittedAddedChars);
+        let bodyAdded = 0;
+        const bodyDeps = new Set<string>();
         const rewrittenBody = rewriteEsModuleSpecifiers(body, (specifier) => {
           const resolved = resolveSiteRelativeAssetPath('', specifier);
           if (!resolved || resolved.mimeType !== 'text/javascript') return null;
-          const modEntry = resolveModuleEntry(resolved.relPath, new Set());
+          const modEntry = resolveModuleEntry(
+            resolved.relPath,
+            new Set(),
+            Math.max(0, bodyBudgetMax - bodyAdded),
+          );
           if (!modEntry) return null;
-          if (!consumeOutputBudget(modEntry.url.length - specifier.length)) return null;
-          for (const item of modEntry.deps) emittedAssets.add(item);
+          const delta = modEntry.url.length - specifier.length;
+          if (bodyAdded + delta > bodyBudgetMax) return null;
+          bodyAdded += delta;
+          for (const item of modEntry.deps) bodyDeps.add(item);
           return modEntry.url;
         });
-        out += changed ? serializeTag(rawTagName, attrs, selfClosing) : rawOpenTag;
-        out += rewrittenBody;
+        const exactBodyDelta = rewrittenBody.length - body.length;
+        if (rewrittenBody !== body && emittedAddedChars + exactBodyDelta <= maxAddedChars) {
+          emittedAddedChars += exactBodyDelta;
+          for (const dep of bodyDeps) emittedAssets.add(dep);
+          out += rewrittenBody;
+        } else {
+          out += body;
+        }
       } else {
-        out += changed ? serializeTag(rawTagName, attrs, selfClosing) : rawOpenTag;
+        out += emitOpenTag();
         out += body;
       }
       if (closeTag) {
@@ -1180,27 +1465,32 @@ export async function bundleHtmlSiteForPreview(params: {
     }
 
     if (tagName === 'link') {
-      const rel = (attrs.find((a) => a.lowerName === 'rel')?.value ?? '')
+      const rel = (workingAttrs.find((a) => a.lowerName === 'rel')?.value ?? '')
         .trim()
         .toLowerCase()
         .replace(/\s+/g, ' ');
-      const href = attrs.find((a) => a.lowerName === 'href')?.value;
-      if (rel === 'stylesheet' && href) {
+      const href = workingAttrs.find((a) => a.lowerName === 'href')?.value;
+      if (isStylesheetLinkRel(rel) && href) {
         const resolved = resolveSiteRelativeAssetPath('', href);
-        const entry = resolved && resolved.mimeType === 'text/css' ? loadedFiles.get(resolved.relPath) : null;
+        const entry =
+          resolved && resolved.mimeType === 'text/css' ? loadedFiles.get(resolved.relPath) : null;
         if (entry) {
           const rawCss = decoder.decode(entry.bytes);
-          const media = attrs.find((a) => a.lowerName === 'media')?.value?.trim();
-          const mediaWrapLen = media ? `@media ${media} {\n\n}`.length : 0;
-          if (consumeOutputBudget(rawCss.length + 15 + mediaWrapLen - rawOpenTag.length)) {
-            emittedAssets.add(resolved!.relPath);
-            const rewritten = sanitizeInlineStyleText(
-              rewriteCss(rawCss, resolved!.relPath, new Set([resolved!.relPath]), 0),
+          const maxRawCssBudget = Math.floor(((remainingForTag() + rawOpenTag.length) * 3) / 4);
+          if (rawCss.length <= maxRawCssBudget) {
+            const cssBudget = createSubBudget(Math.max(0, maxRawCssBudget - rawCss.length));
+            const rewritten = rewriteCss(
+              rawCss,
+              resolved!.relPath,
+              new Set([resolved!.relPath]),
+              cssBudget,
+              0,
             );
-            const styleBody = media ? `@media ${media} {\n${rewritten}\n}` : rewritten;
-            out += `<style>${styleBody}</style>`;
-            i = closeIdx + 1;
-            continue;
+            const dataUrl = `data:text/css;base64,${encodeUtf8Base64(rewritten)}`;
+            const trialAttrs = workingAttrs
+              .filter((a) => a.lowerName !== 'integrity')
+              .map((a) => (a.lowerName === 'href' ? { ...a, value: dataUrl } : a));
+            tryCommitAttrs(trialAttrs, [resolved!.relPath, ...cssBudget.emitted]);
           }
         }
       } else if (ICON_LINK_RELS.has(rel)) {
@@ -1208,12 +1498,15 @@ export async function bundleHtmlSiteForPreview(params: {
       }
     } else if (tagName === 'img' || tagName === 'source') {
       rewriteAttrUrl('src');
-      const srcsetAttr = attrs.find((a) => a.lowerName === 'srcset');
-      if (srcsetAttr && srcsetAttr.value !== null) {
-        const rewritten = rewriteSrcset(srcsetAttr.value);
-        if (rewritten !== srcsetAttr.value) {
-          srcsetAttr.value = rewritten;
-          changed = true;
+      const srcsetIdx = workingAttrs.findIndex((a) => a.lowerName === 'srcset');
+      if (srcsetIdx >= 0 && workingAttrs[srcsetIdx]!.value !== null) {
+        const srcsetVal = workingAttrs[srcsetIdx]!.value!;
+        const rewritten = rewriteSrcset(srcsetVal, remainingForTag());
+        if (rewritten.value !== srcsetVal) {
+          const trialAttrs = workingAttrs.map((a, idx) =>
+            idx === srcsetIdx ? { ...a, value: rewritten.value } : a,
+          );
+          tryCommitAttrs(trialAttrs, rewritten.deps);
         }
       }
     } else if (tagName === 'video') {
@@ -1227,7 +1520,7 @@ export async function bundleHtmlSiteForPreview(params: {
       rewriteAttrUrl('src');
     }
 
-    out += changed ? serializeTag(rawTagName, attrs, selfClosing) : rawOpenTag;
+    out += emitOpenTag();
     i = closeIdx + 1;
   }
 

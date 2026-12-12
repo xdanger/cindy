@@ -1114,16 +1114,22 @@ describe('opening a step file', () => {
           );
         });
 
+      const decodedCssFromIframe = () => {
+        const srcDoc =
+          container
+            .querySelector<HTMLIFrameElement>('iframe.nara-file-preview-html')
+            ?.getAttribute('srcdoc') ?? '';
+        const match = /data:text\/css;base64,([A-Za-z0-9+/=]+)/.exec(srcDoc);
+        return match ? Buffer.from(match[1]!, 'base64').toString('utf8') : srcDoc;
+      };
+
       await renderTab(true);
       for (let i = 0; i < 8; i += 1) {
         await act(async () => {
           await Promise.resolve();
         });
       }
-      const iframeBefore = container.querySelector<HTMLIFrameElement>(
-        'iframe.nara-file-preview-html',
-      );
-      expect(iframeBefore?.getAttribute('srcdoc') ?? '').not.toContain('rebeccapurple');
+      expect(decodedCssFromIframe()).not.toContain('rebeccapurple');
 
       await renderTab(false);
       failCss = false;
@@ -1134,10 +1140,7 @@ describe('opening a step file', () => {
           await Promise.resolve();
         });
       }
-      const iframeAfter = container.querySelector<HTMLIFrameElement>(
-        'iframe.nara-file-preview-html',
-      );
-      expect(iframeAfter?.getAttribute('srcdoc') ?? '').toContain('rebeccapurple');
+      expect(decodedCssFromIframe()).toContain('rebeccapurple');
 
       await renderTab(false);
       css = 'body { color: seagreen; }';
@@ -1148,10 +1151,7 @@ describe('opening a step file', () => {
           await Promise.resolve();
         });
       }
-      const iframeRefreshed = container.querySelector<HTMLIFrameElement>(
-        'iframe.nara-file-preview-html',
-      );
-      expect(iframeRefreshed?.getAttribute('srcdoc') ?? '').toContain('seagreen');
+      expect(decodedCssFromIframe()).toContain('seagreen');
 
       await renderTab(false);
       failCss = true;
@@ -1162,10 +1162,7 @@ describe('opening a step file', () => {
           await Promise.resolve();
         });
       }
-      const iframePreserved = container.querySelector<HTMLIFrameElement>(
-        'iframe.nara-file-preview-html',
-      );
-      expect(iframePreserved?.getAttribute('srcdoc') ?? '').toContain('seagreen');
+      expect(decodedCssFromIframe()).toContain('seagreen');
 
       await renderTab(false);
       failCss = false;
@@ -1177,10 +1174,7 @@ describe('opening a step file', () => {
           await Promise.resolve();
         });
       }
-      const iframeRecovered = container.querySelector<HTMLIFrameElement>(
-        'iframe.nara-file-preview-html',
-      );
-      expect(iframeRecovered?.getAttribute('srcdoc') ?? '').toContain('crimson');
+      expect(decodedCssFromIframe()).toContain('crimson');
 
       await renderTab(false);
       html =
@@ -1196,7 +1190,7 @@ describe('opening a step file', () => {
       const iframeWithLogo = container.querySelector<HTMLIFrameElement>(
         'iframe.nara-file-preview-html',
       );
-      expect(iframeWithLogo?.getAttribute('srcdoc') ?? '').toContain('navy');
+      expect(decodedCssFromIframe()).toContain('navy');
       expect(iframeWithLogo?.getAttribute('srcdoc') ?? '').toContain('data:image/svg+xml;base64,');
 
       await renderTab(false);
@@ -1213,9 +1207,21 @@ describe('opening a step file', () => {
         'iframe.nara-file-preview-html',
       );
       const afterDeleteDoc = iframeAfterDelete?.getAttribute('srcdoc') ?? '';
-      expect(afterDeleteDoc).toContain('darkorange');
-      expect(afterDeleteDoc).not.toContain('navy');
+      expect(decodedCssFromIframe()).toContain('darkorange');
+      expect(decodedCssFromIframe()).not.toContain('navy');
       expect(afterDeleteDoc).not.toContain('data:image/svg+xml;base64,');
+
+      await renderTab(false);
+      html = `<!doctype html><html><head><link rel="stylesheet" href="./style.css"></head><body>${'a'.repeat(8 * 1024 * 1024 + 64)}</body></html>`;
+      vi.setSystemTime(startTime + 360_000);
+      await renderTab(true);
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      expect(container.querySelector('iframe.nara-file-preview-html')).toBeNull();
+      expect(container.querySelector('.nara-file-preview-status')).not.toBeNull();
     } finally {
       vi.useRealTimers();
     }

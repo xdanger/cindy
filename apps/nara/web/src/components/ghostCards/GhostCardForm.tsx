@@ -37,6 +37,7 @@ export interface GhostCardFormProps {
   onChangeField: (name: string, value: string, related?: Record<string, string>) => void;
   onChangeValues: (nextValues: Record<string, string>) => void;
   onSubmitBlockedChange?: (blocked: boolean) => void;
+  registerCommitDraft?: (fn: () => boolean) => () => void;
   onAttachFile?: (file: File) => void;
   onEnlarge?: () => void;
   onPreviewImage?: (target: LightboxImageTarget) => void;
@@ -209,6 +210,7 @@ export function GhostCardForm({
   onChangeField,
   onChangeValues,
   onSubmitBlockedChange,
+  registerCommitDraft,
   onAttachFile,
   onEnlarge,
   onPreviewImage,
@@ -356,6 +358,7 @@ export function GhostCardForm({
               readOnly={readOnly}
               defaultExpanded={group.length === 1 && !readOnly}
               onOverflowChange={onSubmitBlockedChange}
+              registerCommitDraft={registerCommitDraft}
               onChange={(name, value) => onChangeField(name, value)}
             />
           );

@@ -973,7 +973,6 @@ export function FilePreviewPane({
   const rendered = !sourceOutOfReach && canRender && (!showSource || !canShowSource) ? rendering : null;
   const showingGltfSource = isGltf && showSource && gltfSourceText !== null;
   const showingSource = (text !== null && rendered === null && !sourceOutOfReach) || showingGltfSource;
-  const shown: LoadState = sourceOutOfReach ? { phase: 'unavailable', reason: 'oversize' } : load;
   const language = useMemo(
     () =>
       showingGltfSource
@@ -1013,6 +1012,9 @@ export function FilePreviewPane({
     siteBundle.executorId === executorId
       ? siteBundle.result
       : null);
+  const siteBundleOversize = Boolean(rendered === 'html' && reusableSiteBundle?.oversize);
+  const shown: LoadState =
+    sourceOutOfReach || siteBundleOversize ? { phase: 'unavailable', reason: 'oversize' } : load;
 
   useEffect(() => {
     if (!hasHtmlSiteAssets || text === null || !visible || !executorOnline) {
@@ -1096,10 +1098,13 @@ export function FilePreviewPane({
   const htmlDocumentText = reusableSiteBundle?.html ?? text;
   const htmlSrcDoc = useMemo(
     () =>
-      rendered === 'html' && htmlDocumentText !== null && !waitingForInitialSiteBundle
+      rendered === 'html' &&
+      !siteBundleOversize &&
+      htmlDocumentText !== null &&
+      !waitingForInitialSiteBundle
         ? prepareHtmlPreviewSrcDoc(htmlDocumentText, previewBridgeToken)
         : '',
-    [htmlDocumentText, previewBridgeToken, rendered, waitingForInitialSiteBundle],
+    [htmlDocumentText, previewBridgeToken, rendered, siteBundleOversize, waitingForInitialSiteBundle],
   );
   const runPage = rendered === 'html' && htmlSrcDoc.length > 0;
 
@@ -1187,7 +1192,7 @@ export function FilePreviewPane({
           : t('composer.attachDownload', { name: target.fileName });
   const fullPath = target.dir ? `${target.dir}/${target.fileName}` : target.fileName;
   const siteAssetMeta =
-    rendered === 'html' && reusableSiteBundle
+    rendered === 'html' && reusableSiteBundle && !reusableSiteBundle.oversize
       ? reusableSiteBundle.failedCount > 0 || reusableSiteBundle.skippedCount > 0
         ? t('filePreview.siteAssetsPartial', {
             loaded: String(reusableSiteBundle.bundledCount),

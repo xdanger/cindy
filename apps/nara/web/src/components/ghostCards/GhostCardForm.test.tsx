@@ -2073,4 +2073,118 @@ describe('GhostCardForm & PluginCardActions form lifecycle', () => {
     act(() => setInputValue(replSubject, 'Still Editable'));
     expect(replSubject.value).toBe('Still Editable');
   });
+
+  it('preserves uncommitted edits on forms without changeAction, validates RFC 5322 recipient comments, and uses headless lease when hidden', async () => {
+    vi.useFakeTimers();
+    expect(isValidRecipientAddress('ops@example.com (EMEA, APAC)')).toBe(true);
+    expect(isValidRecipientAddress('Name <ops@example.com> (work)')).toBe(true);
+    expect(isValidRecipientAddress('(lead) ops@example.com')).toBe(true);
+    expect(isValidRecipientAddress('ops@example.com (a (nested) comment)')).toBe(true);
+    expect(isValidRecipientAddress('ops@example.com (escaped \\) paren)')).toBe(true);
+    expect(isValidRecipientAddress('ops@example.com (unclosed')).toBe(false);
+
+    const renderNoChangeForm = (revision: string, fieldA: string, fieldB: string) =>
+      mount(
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision,
+            form: [
+              { name: 'fieldA', label: 'Field A', value: fieldA },
+              { name: 'fieldB', label: 'Field B', value: fieldB },
+            ],
+            items: [{ id: 'form:submit', label: 'Save', primary: true, submit: true, disabled: false }],
+          }}
+          deviceId="dev-nochange"
+          sessionId="sess-nochange"
+          callId="call-nochange"
+          online
+          visible
+        />,
+      );
+
+    renderNoChangeForm('r1', 'A1', 'B1');
+    const inputA = () => container!.querySelector('input[aria-label="Field A"]') as HTMLInputElement;
+    const inputB = () => container!.querySelector('input[aria-label="Field B"]') as HTMLInputElement;
+    act(() => setInputValue(inputA(), 'A-local'));
+    renderNoChangeForm('r2', 'A1', 'B2');
+    expect(inputA().value).toBe('A-local');
+    expect(inputB().value).toBe('B2');
+
+    let nextLeaseSeq = 0;
+    const pluginCalls: Array<{ actionId: string; pageId?: string }> = [];
+    const formChanges: Array<{ pageId?: string; formValues?: Record<string, string> }> = [];
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_deviceId, req) => {
+      const input = (req.input ?? {}) as { pageId?: string; formValues?: Record<string, string> };
+      if ((req.resourceRef?.collectionId ?? req.collectionId) === PLUGIN_COLLECTION) {
+        pluginCalls.push({ actionId: req.actionId, pageId: input.pageId });
+        if (req.actionId === 'open-interaction') {
+          nextLeaseSeq += 1;
+          return { effects: [], result: { pageId: `p-vis-${nextLeaseSeq}` } };
+        }
+        if (req.actionId === 'poll') {
+          return { effects: [], result: { events: [], notifications: [], confirms: [] } };
+        }
+        return { effects: [] };
+      }
+      if (req.actionId === 'form:change') {
+        formChanges.push({ pageId: input.pageId, formValues: input.formValues });
+      }
+      return { effects: [] };
+    });
+
+    const renderHiddenForm = (visible: boolean) =>
+      mount(
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision: 'r1',
+            changeAction: 'form:change',
+            form: [{ name: 'title', label: 'Title', value: 'Init' }],
+            items: [],
+          }}
+          deviceId="dev-hidden"
+          sessionId="sess-hidden"
+          callId="call-hidden"
+          online
+          visible={visible}
+        />,
+      );
+
+    renderHiddenForm(true);
+    const titleInput = () => container!.querySelector('input[aria-label="Title"]') as HTMLInputElement;
+    act(() => setInputValue(titleInput(), 'First'));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(formChanges[0]?.pageId).toBe('p-vis-1');
+
+    act(() => setInputValue(titleInput(), 'Second While Hidden'));
+    renderHiddenForm(false);
+    pluginCalls.length = 0;
+    formChanges.length = 0;
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(formChanges).toEqual([
+      { pageId: 'p-vis-2', formValues: { title: 'Second While Hidden' } },
+    ]);
+    expect(pluginCalls.some((c) => c.actionId === 'close' && c.pageId === 'p-vis-2')).toBe(true);
+    const pollsBefore = pluginCalls.filter((c) => c.actionId === 'poll').length;
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+      await Promise.resolve();
+    });
+    expect(pluginCalls.filter((c) => c.actionId === 'poll').length).toBe(pollsBefore);
+  });
 });
