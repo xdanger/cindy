@@ -155,6 +155,7 @@ export type PendingCountKind = 'attention' | 'synthesized';
 
 export interface ActiveSessionMeta {
   running: boolean;
+  runningRecencyEligible: boolean;
   needsYou: boolean;
   unreadAttention: boolean;
   pendingCount: number;
@@ -177,7 +178,7 @@ export interface InFlightThreadActivity {
   runningSeq: number;
   runningActivityAt?: number;
   runningReceivedAtMs?: number;
-  hasExplicitRunningActivityAt?: boolean;
+  progressCandidateAt?: number;
   clearedRunningSeq: number;
   hasInteractionState: boolean;
   needsYou: boolean;

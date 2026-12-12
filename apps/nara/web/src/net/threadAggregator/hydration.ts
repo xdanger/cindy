@@ -204,6 +204,24 @@ export function expireBackoffCooldownForErrorCode(
   return expired;
 }
 
+export function invalidateRunningProgressBaseline(
+  ctx: ThreadAggregatorContext,
+  deviceId?: string,
+): void {
+  if (deviceId) {
+    ctx.runnerSyncedPresenceEpoch.delete(deviceId);
+    const keyPrefix = `${deviceId}::`;
+    for (const key of ctx.lastRunningProgressFingerprint.keys()) {
+      if (key.startsWith(keyPrefix)) {
+        ctx.lastRunningProgressFingerprint.delete(key);
+      }
+    }
+    return;
+  }
+  ctx.runnerSyncedPresenceEpoch.clear();
+  ctx.lastRunningProgressFingerprint.clear();
+}
+
 export function markExecutorOnline(
   ctx: ThreadAggregatorContext,
   deviceId: string,

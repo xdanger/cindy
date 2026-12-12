@@ -185,8 +185,14 @@ export function indexActiveSessions(rawActive: unknown): Map<string, ActiveSessi
         : interactionPending
           ? 'synthesized'
           : 'attention';
+    const runningRecencyEligible =
+      running &&
+      !worktreeProvisioningFailed &&
+      !interactionPending &&
+      (phase === '' || phase === 'running');
     activeBySession.set(sid, {
       running,
+      runningRecencyEligible,
       needsYou: pendingCount > 0 || needsInteraction,
       unreadAttention: isClearableUnreadActivity(
         running ? 'running' : phase,
@@ -477,26 +483,39 @@ function buildUnifiedThread(
   const clearedRunningMidFlight =
     params.presenceInvalidated ||
     (inFlight !== undefined && inFlight.clearedRunningSeq > params.activitySeqBeforeFetch);
+  const snapshotEligibleForRunningRecency = Boolean(activeMeta?.runningRecencyEligible);
   const snapshotRunningAt =
-    activeMeta?.running && !clearedRunningMidFlight
-      ? readPositiveTimeMs(activeMeta.activityLastActivityAtMs)
+    snapshotEligibleForRunningRecency && !clearedRunningMidFlight
+      ? readPositiveTimeMs(activeMeta?.activityLastActivityAtMs)
+      : undefined;
+  const confirmedInFlightCandidateAt =
+    params.activeFetchOk &&
+    !params.presenceInvalidated &&
+    hasNewerRunning &&
+    inFlight.running &&
+    snapshotEligibleForRunningRecency
+      ? readPositiveTimeMs(inFlight.progressCandidateAt)
       : undefined;
   const transitionedToRunningMidFlightAt =
     params.activeFetchOk &&
     !params.presenceInvalidated &&
     hasNewerRunning &&
     inFlight.running &&
-    !activeMeta?.running
+    !snapshotEligibleForRunningRecency
       ? readPositiveTimeMs(inFlight.runningReceivedAtMs)
       : undefined;
-  const inFlightRunningAt = hasNewerRunning
+  const rawInFlightRunningAt = hasNewerRunning
     ? (readPositiveTimeMs(inFlight.runningActivityAt) ?? transitionedToRunningMidFlightAt)
     : undefined;
+  const inFlightRunningAt =
+    rawInFlightRunningAt !== undefined && confirmedInFlightCandidateAt !== undefined
+      ? Math.max(rawInFlightRunningAt, confirmedInFlightCandidateAt)
+      : (rawInFlightRunningAt ?? confirmedInFlightCandidateAt);
   const prevRunningAt =
     !clearedRunningMidFlight && prev?.running ? readPositiveTimeMs(prev.runningActivityAt) : undefined;
   const fallbackTurnStartAt =
-    activeMeta?.running && !clearedRunningMidFlight
-      ? (readPositiveTimeMs(activeMeta.activityStartedAtMs) ??
+    snapshotEligibleForRunningRecency && !clearedRunningMidFlight
+      ? (readPositiveTimeMs(activeMeta?.activityStartedAtMs) ??
         readPositiveTimeMs(turnTimes.activeTurnStartedAt))
       : undefined;
   const fallbackHostRunningAt =
@@ -509,14 +528,19 @@ function buildUnifiedThread(
         ? Math.max(prevRunningAt, snapshotRunningAt)
         : snapshotRunningAt
       : fallbackHostRunningAt;
-  const runningActivityAt =
-    params.executorOnline && effectiveStatus === 'active' && running && !worktreeProvisioningFailed
-      ? inFlightRunningAt !== undefined
-        ? baseRunningAt !== undefined
-          ? Math.max(inFlightRunningAt, baseRunningAt)
-          : inFlightRunningAt
-        : baseRunningAt
-      : undefined;
+  const runningRecencyAllowed =
+    params.executorOnline &&
+    effectiveStatus === 'active' &&
+    running &&
+    !worktreeProvisioningFailed &&
+    (hasNewerRunning ? Boolean(inFlight.running) : snapshotEligibleForRunningRecency);
+  const runningActivityAt = runningRecencyAllowed
+    ? inFlightRunningAt !== undefined
+      ? baseRunningAt !== undefined
+        ? Math.max(inFlightRunningAt, baseRunningAt)
+        : inFlightRunningAt
+      : baseRunningAt
+    : undefined;
 
   const modelGroupRouteName = asTrimmedStringOrNull(row.modelGroupRouteName);
 

@@ -188,6 +188,10 @@ function applySessionActivityPush(
       ? `${push.workingPhase}\0${push.compactDetail}`
       : '';
   const prevFingerprint = ctx.lastRunningProgressFingerprint.get(key);
+  const isDistinctFingerprintProgress =
+    prevFingerprint !== undefined &&
+    runningProgressFingerprint.length > 0 &&
+    runningProgressFingerprint !== prevFingerprint;
   const isFirstRunningAfterInFlightClear =
     inFlight !== null && inFlight.clearedRunningSeq > 0 && !inFlight.running;
   const isFreshUnstampedProgress =
@@ -196,9 +200,15 @@ function applySessionActivityPush(
     (isFirstRunningAfterInFlightClear ||
       ((hasLiveActiveBaseline || (inFlight !== null && inFlight.clearedRunningSeq > 0)) &&
         ((thread !== undefined && !thread.running && !(inFlight !== null && inFlight.running)) ||
-          (prevFingerprint !== undefined &&
-            runningProgressFingerprint.length > 0 &&
-            runningProgressFingerprint !== prevFingerprint))));
+          isDistinctFingerprintProgress)));
+  const inFlightProgressCandidateAt =
+    running &&
+    explicitPushRunningAt === undefined &&
+    inFlight !== null &&
+    !hasLiveActiveBaseline &&
+    isDistinctFingerprintProgress
+      ? now
+      : undefined;
   const fallbackRunningAt = isFreshUnstampedProgress ? now : undefined;
   if (running) {
     if (runningProgressFingerprint.length > 0) {
@@ -259,31 +269,34 @@ function applySessionActivityPush(
       const prevInFlightAt = inFlight.running
         ? readPositiveTimeMs(inFlight.runningActivityAt)
         : undefined;
-      const prevExplicit = inFlight.running && Boolean(inFlight.hasExplicitRunningActivityAt);
       inFlight.runningReceivedAtMs =
         inFlight.running && inFlight.runningReceivedAtMs !== undefined
           ? inFlight.runningReceivedAtMs
           : now;
-      if (explicitPushRunningAt !== undefined) {
-        inFlight.runningActivityAt =
-          prevExplicit && prevInFlightAt !== undefined
-            ? Math.max(prevInFlightAt, explicitPushRunningAt)
-            : explicitPushRunningAt;
-        inFlight.hasExplicitRunningActivityAt = true;
-      } else if (fallbackRunningAt !== undefined) {
+      const prevCandidateAt = inFlight.running
+        ? readPositiveTimeMs(inFlight.progressCandidateAt)
+        : undefined;
+      if (inFlightProgressCandidateAt !== undefined) {
+        inFlight.progressCandidateAt =
+          prevCandidateAt !== undefined
+            ? Math.max(prevCandidateAt, inFlightProgressCandidateAt)
+            : inFlightProgressCandidateAt;
+      } else {
+        inFlight.progressCandidateAt = prevCandidateAt;
+      }
+      const nextCandidateAt = explicitPushRunningAt ?? fallbackRunningAt;
+      if (nextCandidateAt !== undefined) {
         inFlight.runningActivityAt =
           prevInFlightAt !== undefined
-            ? Math.max(prevInFlightAt, fallbackRunningAt)
-            : fallbackRunningAt;
-        inFlight.hasExplicitRunningActivityAt = prevExplicit;
+            ? Math.max(prevInFlightAt, nextCandidateAt)
+            : nextCandidateAt;
       } else {
         inFlight.runningActivityAt = prevInFlightAt;
-        inFlight.hasExplicitRunningActivityAt = prevExplicit;
       }
     } else {
       inFlight.runningActivityAt = undefined;
       inFlight.runningReceivedAtMs = undefined;
-      inFlight.hasExplicitRunningActivityAt = false;
+      inFlight.progressCandidateAt = undefined;
       inFlight.clearedRunningSeq = seq;
     }
     inFlight.running = running;

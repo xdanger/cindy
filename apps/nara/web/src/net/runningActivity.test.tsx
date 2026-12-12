@@ -157,6 +157,7 @@ describe('running activity live events and hover timestamp', () => {
         setThreadTabsByThread: vi.fn(),
         session: {
           pendingSubscribeThreadIdRef: { current: null },
+          applySessionModelFieldsToThread: vi.fn(),
         } as never,
         sync: {
           scheduleThreadsSync: vi.fn(),
@@ -201,7 +202,7 @@ describe('running activity live events and hover timestamp', () => {
       prewarmedPrRefs: new Set(),
       inFlightPrRefsPrewarm: new Set(),
       cachedRunners: [RUNNER],
-      deviceConfigs: { handleRemotePush: vi.fn(), handleDevicePresence: vi.fn() },
+      deviceConfigs: { handleRemotePush: vi.fn(), handleDevicePresence: vi.fn(), handleLinkClosed: vi.fn() },
       invalidateUsageProviderList: vi.fn(),
       liveThreads: { applyRemotePushResult: () => ({ snapshot: null, stale: false }) },
       emitLocal: vi.fn(),
@@ -587,6 +588,7 @@ describe('running activity live events and hover timestamp', () => {
         setThreadTabsByThread: vi.fn(),
         session: {
           pendingSubscribeThreadIdRef: { current: null },
+          applySessionModelFieldsToThread: vi.fn(),
         } as never,
         sync: {
           scheduleThreadsSync: vi.fn(),
@@ -631,7 +633,7 @@ describe('running activity live events and hover timestamp', () => {
       prewarmedPrRefs: new Set(),
       inFlightPrRefsPrewarm: new Set(),
       cachedRunners: [RUNNER],
-      deviceConfigs: { handleRemotePush: vi.fn(), handleDevicePresence: vi.fn() },
+      deviceConfigs: { handleRemotePush: vi.fn(), handleDevicePresence: vi.fn(), handleLinkClosed: vi.fn() },
       invalidateUsageProviderList: vi.fn(),
       liveThreads: { applyRemotePushResult: () => ({ snapshot: null, stale: false }) },
       emitLocal: vi.fn(),
@@ -680,6 +682,17 @@ describe('running activity live events and hover timestamp', () => {
 
     act(() => {
       controllerListener?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: {
+            sessionId: 's-batch',
+            patch: { lastActivityAt: NOW - 1_000 },
+          },
+        },
+      });
+      controllerListener?.({
         type: 'presence',
         data: {
           deviceId: 'dev-1',
@@ -707,9 +720,276 @@ describe('running activity live events and hover timestamp', () => {
     expect(latestThreads.find((t) => t.sessionId === 's-batch')).toMatchObject({
       executorOnline: false,
       running: false,
+      updatedAt: NOW - 1_000,
     });
     expect(latestThreads.find((t) => t.sessionId === 's-batch')?.runningActivityAt).toBeUndefined();
-    expect(storeApplyRemotePush).toHaveBeenCalledTimes(1);
+    expect(storeApplyRemotePush).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      controllerListener?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: {
+            sessionId: 's-batch',
+            patch: { lastActivityAt: NOW + 2_000 },
+          },
+        },
+      });
+      controllerListener?.({
+        type: 'devices',
+        data: {
+          runners: [{ ...RUNNER, online: true, remoteControlEnabled: true }],
+          directoryConfirmed: true,
+          directoryComplete: true,
+        },
+      });
+    });
+    expect(latestThreads.find((t) => t.sessionId === 's-batch')).toMatchObject({
+      executorOnline: true,
+      running: false,
+      updatedAt: NOW + 2_000,
+    });
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it('invalidates running progress baseline on link-closed and status disconnect and still re-renders React on in-place cache mutations', async () => {
+    let emitEvent: ((event: NaraRuntimeEvent) => void) | null = null;
+    apiMocks.subscribeEvents.mockImplementation((listener) => {
+      emitEvent = listener;
+      return () => {
+        emitEvent = null;
+      };
+    });
+
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => [RUNNER]),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            { id: 's-link', title: 'Link Task', status: 'active', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+          ];
+        }
+        if (channel === 'maker:list-active') {
+          return [
+            {
+              sessionId: 's-link',
+              isTurnRunning: true,
+              activityPhase: 'running',
+              activityLastActivityAtMs: NOW - 10 * HOUR,
+            },
+          ];
+        }
+        return [];
+      }),
+    };
+    const agg = new BrowserThreadAggregator(controller, () => Date.now());
+    const initial = await agg.syncAll({ status: 'active' });
+
+    let latestThreads: UnifiedThread[] = [];
+    let renderCount = 0;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    function SharedCacheHarness() {
+      renderCount += 1;
+      const [threads, setThreads] = useState<UnifiedThread[]>(() => initial.threads);
+      const threadsRef = useRef<UnifiedThread[]>(threads);
+      threadsRef.current = threads;
+      latestThreads = threads;
+
+      const [, setRunners] = useState<RunnerDevice[]>([RUNNER]);
+      const [, setBuddies] = useState([]);
+      const [, setSchedules] = useState([]);
+      const [, setLiveOnlineDeviceIds] = useState<Set<string>>(() => new Set());
+      const leaveDeletedThreadRef = useRef(vi.fn());
+      const sharedRef = useRef({
+        threadsRef,
+        setThreads,
+        buddiesRef: { current: [] },
+        setBuddies,
+        setRunners,
+        runnersFreshRef: { current: true },
+        setRunnersFreshTracked: vi.fn(),
+        setRunnersDirectoryComplete: vi.fn(),
+        directoryEvidenceEpochRef: { current: 0 },
+        setSchedules,
+        setSyncDiag: vi.fn(),
+        setPresenceCheck: vi.fn(),
+        setLiveOnlineDeviceIds,
+        recentPresenceByDeviceRef: { current: new Map() },
+        presenceEpochRef: { current: 0 },
+        controllerStatusRef: { current: 'online' },
+        diagSeqRef: { current: 1 },
+        orcaRosterWorkerThreadIdsRef: { current: new Set<string>() },
+        authScopeKeyRef: { current: 'global:u1:org1' },
+        statusModeRef: { current: 'active' as const },
+      });
+
+      useRuntimeEvents({
+        shared: sharedRef.current as never,
+        store: {
+          getTargetThreadId: () => null,
+          applyRemotePush: vi.fn(),
+        } as unknown as ThreadSessionStore,
+        liveInteractionIds: new LiveInteractionIds(),
+        unsentRetryTracker: {} as never,
+        tRef: { current: (key) => key },
+        threadTabsRef: { current: {} },
+        setThreadTabsByThread: vi.fn(),
+        session: {
+          pendingSubscribeThreadIdRef: { current: null },
+          applySessionModelFieldsToThread: vi.fn(),
+        } as never,
+        sync: {
+          scheduleThreadsSync: vi.fn(),
+          scheduleSchedulesSync: vi.fn(),
+        } as never,
+        notifications: {
+          resolveThreadNotificationMeta: (id: string) => ({ title: id, url: `/threads/${id}` }),
+          notificationTrackerRef: { current: new ThreadNotificationTracker(() => Date.now()) },
+          getNotificationContext: () => ({
+            enabled: false,
+            permission: 'default' as const,
+            tabLeadership: 'leader' as const,
+            isVisible: true,
+            hasFocus: true,
+            viewedThreadId: null,
+          }),
+          handleOpenNotificationRef: { current: vi.fn() },
+          notificationsEnabledRef: { current: false },
+          readReceiptGateRef: { current: new ReadReceiptGate() },
+          setReadReceiptTick: vi.fn(),
+          setThreadActiveAttention: vi.fn(),
+        } as never,
+        pending: {
+          pendingCreationsRef: { current: {} },
+          updatePendingCreations: vi.fn(),
+        } as never,
+        leaveDeletedThreadRef,
+      });
+      return null;
+    }
+
+    let controllerListener: ((ev: BrowserControllerEvent) => void) | null = null;
+    bindControllerEvents({
+      controller: {
+        onEvent: (listener: (ev: BrowserControllerEvent) => void) => {
+          controllerListener = listener;
+        },
+      },
+      aggregator: agg,
+      applyRemotePushToLocalCache: vi.fn(),
+      clearConfirmedSubscriptionsForDevice: vi.fn(),
+      clearValidatedAnchorsForDevice: vi.fn(),
+      dropLiveGenerations: vi.fn(),
+      flushPendingOfflineRevalidationsForDevice: vi.fn(),
+      prewarmedPrRefs: new Set(),
+      inFlightPrRefsPrewarm: new Set(),
+      cachedRunners: [RUNNER],
+      deviceConfigs: { handleRemotePush: vi.fn(), handleDevicePresence: vi.fn(), handleLinkClosed: vi.fn() },
+      invalidateUsageProviderList: vi.fn(),
+      liveThreads: { applyRemotePushResult: () => ({ snapshot: null, stale: false }) },
+      emitLocal: vi.fn(),
+      emit: (ev: NaraRuntimeEvent) => {
+        emitEvent?.(ev);
+      },
+    } as never);
+
+    act(() => {
+      root.render(<SharedCacheHarness />);
+    });
+
+    act(() => {
+      controllerListener?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:activity',
+          payload: {
+            sessionId: 's-link',
+            phase: 'running',
+            workingPhase: 'thinking',
+            compactDetail: 'Before link close',
+            attention: false,
+          },
+        },
+      });
+    });
+    expect(agg.getCachedThread('dev-1::s-link')?.runningActivityAt).toBe(NOW - 10 * HOUR);
+
+    act(() => {
+      controllerListener?.({
+        type: 'link-closed',
+        data: { deviceId: 'dev-1', payload: { reason: 'transport-timeout' } },
+      });
+    });
+
+    vi.advanceTimersByTime(60_000);
+    act(() => {
+      controllerListener?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:activity',
+          payload: {
+            sessionId: 's-link',
+            phase: 'running',
+            workingPhase: 'tool',
+            compactDetail: 'Replay after transport reconnect',
+            attention: false,
+          },
+        },
+      });
+    });
+    expect(agg.getCachedThread('dev-1::s-link')?.runningActivityAt).toBe(NOW - 10 * HOUR);
+    expect(latestThreads.find((t) => t.sessionId === 's-link')?.runningActivityAt).toBe(NOW - 10 * HOUR);
+
+    const rendersBeforePatch = renderCount;
+    const threadsBeforePatch = latestThreads;
+    act(() => {
+      controllerListener?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:sessions:patched',
+          payload: {
+            sessionId: 's-link',
+            patch: { lastActivityAt: NOW + 10_000 },
+          },
+        },
+      });
+    });
+    expect(renderCount).toBeGreaterThan(rendersBeforePatch);
+    expect(latestThreads).not.toBe(threadsBeforePatch);
+    expect(latestThreads.find((t) => t.sessionId === 's-link')?.updatedAt).toBe(NOW + 10_000);
+
+    const rendersBeforeMsg = renderCount;
+    const threadsBeforeMsg = latestThreads;
+    act(() => {
+      controllerListener?.({
+        type: 'remote-push',
+        data: {
+          deviceId: 'dev-1',
+          channel: 'local-db:messages:created',
+          payload: {
+            sessionId: 's-link',
+            message: { role: 'assistant', content: 'Fresh preview text' },
+          },
+        },
+      });
+    });
+    expect(renderCount).toBeGreaterThan(rendersBeforeMsg);
+    expect(latestThreads).not.toBe(threadsBeforeMsg);
+    expect(latestThreads.find((t) => t.sessionId === 's-link')?.preview).toBe('Fresh preview text');
 
     act(() => {
       root.unmount();

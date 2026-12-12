@@ -16,6 +16,7 @@ import {
   exportRunnerMeta,
   getRunnerProjectOptions,
   hydrateFromCache,
+  invalidateRunningProgressBaseline,
   markExecutorOnline,
   peekRunnerProjectAliases,
   removeRunner,
@@ -149,6 +150,10 @@ export class BrowserThreadAggregator {
 
   applyDirectoryRunners(runners: readonly RunnerDevice[], directoryComplete: boolean): void {
     applyDirectoryToCache(this.ctx, runners, directoryComplete);
+  }
+
+  invalidateRunningProgressBaseline(deviceId?: string): void {
+    invalidateRunningProgressBaseline(this.ctx, deviceId);
   }
 
   getRunnerCooldownOverrideEpoch(): number {

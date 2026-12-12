@@ -501,6 +501,7 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
       const closedDeviceId = (ev.data as { deviceId?: unknown }).deviceId;
       if (typeof closedDeviceId === 'string' && closedDeviceId) {
         runtime.clearConfirmedSubscriptionsForDevice(closedDeviceId);
+        runtime.aggregator.invalidateRunningProgressBaseline?.(closedDeviceId);
         runtime.deviceConfigs.handleLinkClosed(closedDeviceId);
         runtime.invalidateUsageProviderList(closedDeviceId);
         runtime.clearValidatedAnchorsForDevice(closedDeviceId);
@@ -518,6 +519,7 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
       const nextStatus = (ev.data as { status?: string }).status;
       if (nextStatus !== 'online') {
         runtime.confirmedThreadSubscriptions.clear();
+        runtime.aggregator.invalidateRunningProgressBaseline?.();
         runtime.dropLiveGenerations();
         if (runtime.cachedRunners.some((r) => r.rttMs !== null)) {
           runtime.cachedRunners = runtime.cachedRunners.map((r) =>

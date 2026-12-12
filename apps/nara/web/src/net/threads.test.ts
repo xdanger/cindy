@@ -5293,6 +5293,12 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
       compactDetail: 'New turn',
     });
     agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-restarted',
+      phase: 'running',
+      compactDetail: 'Older explicit frame',
+      lastActivityAtMs: NOW - 10_000,
+    });
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
       sessionId: 's-from-error',
       phase: 'running',
       compactDetail: 'Retrying',
@@ -5872,5 +5878,130 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
       running: false,
     });
     expect(agg.getCachedThread('dev-1::s-cat')?.runningActivityAt).toBeUndefined();
+  });
+
+  it('excludes waiting and terminal activityPhase snapshots from running recency while retaining distinct progress during initial fetch', async () => {
+    let clock = NOW - 60_000;
+    const pendingActive: Array<{ resolve: (rows: Record<string, unknown>[]) => void }> = [];
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          return [
+            { id: 's-wait', title: 'Waiting', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+            { id: 's-done', title: 'Done Flag', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+            { id: 's-err', title: 'Err Flag', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+            { id: 's-legacy', title: 'Legacy', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+            {
+              id: 's-init-prog',
+              title: 'Initial Progress',
+              updatedAt: NOW - 10 * HOUR,
+              createdAt: NOW - 12 * HOUR,
+              activeTurnStartedAt: NOW - 8 * HOUR,
+            },
+            {
+              id: 's-init-replay',
+              title: 'Initial Replay Only',
+              updatedAt: NOW - 10 * HOUR,
+              createdAt: NOW - 12 * HOUR,
+              activeTurnStartedAt: NOW - 8 * HOUR,
+            },
+          ];
+        }
+        if (channel === 'maker:list-active') {
+          return new Promise<Record<string, unknown>[]>((resolve) => {
+            pendingActive.push({ resolve });
+          });
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => clock);
+    const coldSync = agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(pendingActive).toHaveLength(1);
+    });
+
+    clock = NOW - 30_000;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-init-prog',
+      phase: 'running',
+      workingPhase: 'thinking',
+      compactDetail: 'Step 1',
+      attention: false,
+    });
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-init-replay',
+      phase: 'running',
+      workingPhase: 'thinking',
+      compactDetail: 'Stalled step',
+      attention: false,
+    });
+
+    clock = NOW - 5_000;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-init-prog',
+      phase: 'running',
+      workingPhase: 'tool',
+      compactDetail: 'Step 2',
+      attention: false,
+    });
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-init-replay',
+      phase: 'running',
+      workingPhase: 'thinking',
+      compactDetail: 'Stalled step',
+      attention: false,
+    });
+
+    pendingActive.shift()!.resolve([
+      {
+        sessionId: 's-wait',
+        isTurnRunning: true,
+        activityPhase: 'needs-interaction',
+        activityAttention: true,
+        activityLastActivityAtMs: NOW - 1_000,
+      },
+      {
+        sessionId: 's-done',
+        isTurnRunning: true,
+        activityPhase: 'completed',
+        activityLastActivityAtMs: NOW - 1_000,
+      },
+      {
+        sessionId: 's-err',
+        isTurnRunning: true,
+        activityPhase: 'error',
+        activityAttention: true,
+        activityLastActivityAtMs: NOW - 1_000,
+      },
+      {
+        sessionId: 's-legacy',
+        isTurnRunning: true,
+        activityLastActivityAtMs: NOW - 2_000,
+      },
+      {
+        sessionId: 's-init-prog',
+        isTurnRunning: true,
+        activityPhase: 'running',
+      },
+      {
+        sessionId: 's-init-replay',
+        isTurnRunning: true,
+        activityPhase: 'running',
+      },
+    ]);
+    await coldSync;
+
+    expect(agg.getCachedThread('dev-1::s-wait')?.runningActivityAt).toBeUndefined();
+    expect(agg.getCachedThread('dev-1::s-done')?.runningActivityAt).toBeUndefined();
+    expect(agg.getCachedThread('dev-1::s-err')?.runningActivityAt).toBeUndefined();
+    expect(agg.getCachedThread('dev-1::s-legacy')?.runningActivityAt).toBe(NOW - 2_000);
+    expect(agg.getCachedThread('dev-1::s-init-prog')?.runningActivityAt).toBe(NOW - 5_000);
+    expect(agg.getCachedThread('dev-1::s-init-replay')?.runningActivityAt).toBe(NOW - 8 * HOUR);
   });
 });

@@ -298,6 +298,18 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         });
       };
 
+      const updateThreads = (
+        transform: (prev: UnifiedThread[]) => UnifiedThread[],
+      ): UnifiedThread[] => {
+        const current = shared.threadsRef.current;
+        const next = transform(current);
+        if (next !== current) {
+          shared.threadsRef.current = next;
+        }
+        shared.setThreads((prev) => (prev === next ? prev : transform(prev)));
+        return next;
+      };
+
       if (event.type === 'tab-leadership') {
         const wasLeader = shared.tabLeadershipRef.current === 'leader';
         shared.setTabLeadership(event.data);
@@ -326,31 +338,34 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
 
       if (event.type === 'thread-error-attention-expired') {
         const expiredSet = new Set(event.data.threadIds);
-        let changed = false;
-        const nextThreads = shared.threadsRef.current.map((t) => {
-          if (!expiredSet.has(t.id)) return t;
-          const hasPendingInteraction =
-            liveInteractionIds.has(t.id) ||
-            (t.pendingInteractionCount > 0 && t.unreadAttention !== true);
-          if (hasPendingInteraction || isExemptErrorAttentionThread(t)) return t;
-          const nextWaitingOn =
-            t.waitingOn === 'user' ? resolveThreadWaitingOn(t, false) : t.waitingOn;
-          if (
-            !t.needsYou &&
-            t.unreadAttention !== true &&
-            t.pendingInteractionCount === 0 &&
-            t.waitingOn === nextWaitingOn
-          ) {
-            return t;
-          }
-          changed = true;
-          return {
-            ...t,
-            needsYou: false,
-            unreadAttention: false,
-            pendingInteractionCount: 0,
-            waitingOn: nextWaitingOn,
-          };
+        const nextThreads = updateThreads((prev) => {
+          let changed = false;
+          const next = prev.map((t) => {
+            if (!expiredSet.has(t.id)) return t;
+            const hasPendingInteraction =
+              liveInteractionIds.has(t.id) ||
+              (t.pendingInteractionCount > 0 && t.unreadAttention !== true);
+            if (hasPendingInteraction || isExemptErrorAttentionThread(t)) return t;
+            const nextWaitingOn =
+              t.waitingOn === 'user' ? resolveThreadWaitingOn(t, false) : t.waitingOn;
+            if (
+              !t.needsYou &&
+              t.unreadAttention !== true &&
+              t.pendingInteractionCount === 0 &&
+              t.waitingOn === nextWaitingOn
+            ) {
+              return t;
+            }
+            changed = true;
+            return {
+              ...t,
+              needsYou: false,
+              unreadAttention: false,
+              pendingInteractionCount: 0,
+              waitingOn: nextWaitingOn,
+            };
+          });
+          return changed ? next : prev;
         });
         for (const threadKey of expiredSet) {
           const match = nextThreads.find((t) => t.id === threadKey);
@@ -361,10 +376,6 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             notifications.setThreadActiveAttention(threadKey, false);
             notifications.notificationTrackerRef.current.recordInteractionDismissed(threadKey, 0);
           }
-        }
-        if (changed) {
-          shared.threadsRef.current = nextThreads;
-          shared.setThreads(nextThreads);
         }
         return;
       }
@@ -395,11 +406,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         threadKey: string,
         opts?: { preserveInFlightDeepLink?: boolean },
       ) => {
-        const filtered = shared.threadsRef.current.filter((t) => t.id !== threadKey);
-        if (filtered.length !== shared.threadsRef.current.length) {
-          shared.threadsRef.current = filtered;
-          shared.setThreads(filtered);
-        }
+        updateThreads((prev) => {
+          const filtered = prev.filter((t) => t.id !== threadKey);
+          return filtered.length === prev.length ? prev : filtered;
+        });
         notifications.setThreadActiveAttention(threadKey, false);
         void closeThreadNotifications(threadKey);
         const activeThreadsById = new Map<string, UnifiedThread>(
@@ -581,7 +591,10 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         const nextThreads = activeThreads.filter((th) => th.executorId !== targetId);
         const nextBuddies = shared.buddiesRef.current.filter((b) => b.executorId !== targetId);
         shared.setRunners((prev) => prev.filter((r) => r.deviceId !== targetId));
-        shared.setThreads((prev) => prev.filter((th) => th.executorId !== targetId));
+        updateThreads((prev) => {
+          const filtered = prev.filter((th) => th.executorId !== targetId);
+          return filtered.length === prev.length ? prev : filtered;
+        });
         shared.setBuddies((prev) => prev.filter((b) => b.executorId !== targetId));
         shared.setSchedules((prev) => prev.filter((s) => s.executorId !== targetId));
         notifications.syncActiveAttentionSnapshot(nextThreads, nextBuddies);
@@ -594,9 +607,15 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         shared.setRunners((prev) =>
           prev.map((r) => (r.deviceId === targetId ? { ...r, name: nextName } : r)),
         );
-        shared.setThreads((prev) =>
-          prev.map((th) => (th.executorId === targetId ? { ...th, executorName: nextName } : th)),
-        );
+        updateThreads((prev) => {
+          let changed = false;
+          const next = prev.map((th) => {
+            if (th.executorId !== targetId) return th;
+            changed = true;
+            return { ...th, executorName: nextName };
+          });
+          return changed ? next : prev;
+        });
         shared.setBuddies((prev) =>
           prev.map((b) => {
             if (b.executorId !== targetId) return b;
@@ -815,26 +834,25 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             const runnerOnlineById = new Map(
               snap.runners!.map((r) => [r.deviceId, Boolean(r.online && r.remoteControlEnabled)]),
             );
-            let hasAffected = false;
-            const nextThreads = shared.threadsRef.current.map((t) => {
-              const listedOnline = runnerOnlineById.get(t.executorId);
-              if (listedOnline === false || (listedOnline === undefined && completeDir)) {
-                if (!t.executorOnline && !t.running && t.runningActivityAt === undefined) return t;
-                hasAffected = true;
-                const { runningActivityAt: _runningActivityAt, ...rest } = t;
-                return { ...rest, executorOnline: false, running: false };
-              }
-              if (listedOnline === true && !t.executorOnline) {
-                hasAffected = true;
-                const { runningActivityAt: _runningActivityAt, ...rest } = t;
-                return { ...rest, executorOnline: true, running: false };
-              }
-              return t;
+            updateThreads((prev) => {
+              let hasAffected = false;
+              const next = prev.map((t) => {
+                const listedOnline = runnerOnlineById.get(t.executorId);
+                if (listedOnline === false || (listedOnline === undefined && completeDir)) {
+                  if (!t.executorOnline && !t.running && t.runningActivityAt === undefined) return t;
+                  hasAffected = true;
+                  const { runningActivityAt: _runningActivityAt, ...rest } = t;
+                  return { ...rest, executorOnline: false, running: false };
+                }
+                if (listedOnline === true && !t.executorOnline) {
+                  hasAffected = true;
+                  const { runningActivityAt: _runningActivityAt, ...rest } = t;
+                  return { ...rest, executorOnline: true, running: false };
+                }
+                return t;
+              });
+              return hasAffected ? next : prev;
             });
-            if (hasAffected) {
-              shared.threadsRef.current = nextThreads;
-              shared.setThreads(nextThreads);
-            }
             shared.setRunnersFreshTracked(true, completeDir);
             shared.setLiveOnlineDeviceIds((prev) => (prev.size > 0 ? new Set() : prev));
             shared.directoryEvidenceEpochRef.current = ++shared.presenceEpochRef.current;
@@ -937,34 +955,33 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             ),
           );
           if (!snap.online || snap.remoteControlEnabled === false) {
-            let hasAffected = false;
-            const nextThreads = shared.threadsRef.current.map((t) => {
-              if (t.executorId !== snap.deviceId) return t;
-              hasAffected = true;
-              const { runningActivityAt: _runningActivityAt, ...rest } = t;
-              return { ...rest, executorOnline: false, running: false };
+            updateThreads((prev) => {
+              let hasAffected = false;
+              const next = prev.map((t) => {
+                if (t.executorId !== snap.deviceId) return t;
+                if (!t.executorOnline && !t.running && t.runningActivityAt === undefined) return t;
+                hasAffected = true;
+                const { runningActivityAt: _runningActivityAt, ...rest } = t;
+                return { ...rest, executorOnline: false, running: false };
+              });
+              return hasAffected ? next : prev;
             });
-            if (hasAffected) {
-              shared.threadsRef.current = nextThreads;
-              shared.setThreads(nextThreads);
-            }
             shared.setSchedules((prev) =>
               prev.map((s) =>
                 s.executorId === snap.deviceId ? { ...s, executorOnline: false, running: false } : s,
               ),
             );
           } else {
-            let hasAffected = false;
-            const nextThreads = shared.threadsRef.current.map((t) => {
-              if (t.executorId !== snap.deviceId || t.executorOnline) return t;
-              hasAffected = true;
-              const { runningActivityAt: _runningActivityAt, ...rest } = t;
-              return { ...rest, executorOnline: true, running: false };
+            updateThreads((prev) => {
+              let hasAffected = false;
+              const next = prev.map((t) => {
+                if (t.executorId !== snap.deviceId || t.executorOnline) return t;
+                hasAffected = true;
+                const { runningActivityAt: _runningActivityAt, ...rest } = t;
+                return { ...rest, executorOnline: true, running: false };
+              });
+              return hasAffected ? next : prev;
             });
-            if (hasAffected) {
-              shared.threadsRef.current = nextThreads;
-              shared.setThreads(nextThreads);
-            }
           }
         }
         if (snap?.connectivityChanged !== false) {
@@ -1068,14 +1085,13 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
 
       if (push.kind === 'task-tags-changed') {
         updateCachedTagCatalog(shared.authScopeKeyRef.current, deviceId, push.tags);
-        shared.setThreads((prev) => {
+        updateThreads((prev) => {
           let changed = false;
           const next = prev.map((th) => {
             if (th.executorId !== deviceId || !th.tags || th.tags.length === 0) return th;
             changed = true;
             return { ...th, tags: reconcileTaskTags(th.tags, push.tags) };
           });
-          if (changed) shared.threadsRef.current = next;
           return changed ? next : prev;
         });
         sync.scheduleThreadsSync(`push:${channel}`, false, [deviceId]);
@@ -1107,29 +1123,28 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             'orcaLeadSessionId' in patch ||
             'orcaRemoteLead' in patch
           ) {
-            shared.setThreads((prev) => {
-              const next = applySessionMetadataPatchToThreads(prev, threadKey, patch);
-              if (next !== prev) shared.threadsRef.current = next;
-              return next;
-            });
+            updateThreads((prev) => applySessionMetadataPatchToThreads(prev, threadKey, patch));
           }
           const activityTs = parseMessageTimestamp(patch.lastActivityAt ?? patch.userSendAt);
           if (activityTs != null) {
-            shared.setThreads((prev) =>
-              prev.map((t) =>
-                t.id === threadKey ? { ...t, updatedAt: Math.max(t.updatedAt, activityTs) } : t,
-              ),
-            );
+            updateThreads((prev) => {
+              let changed = false;
+              const next = prev.map((t) => {
+                if (t.id !== threadKey) return t;
+                changed = true;
+                return { ...t, updatedAt: Math.max(t.updatedAt, activityTs) };
+              });
+              return changed ? next : prev;
+            });
           }
           if (push.status === 'deleted') {
             applyDeletedThreadRemoval(threadKey);
           } else if (push.status === 'archived') {
             if (shared.statusModeRef.current === 'active') {
-              const filtered = shared.threadsRef.current.filter((t) => t.id !== threadKey);
-              if (filtered.length !== shared.threadsRef.current.length) {
-                shared.threadsRef.current = filtered;
-                shared.setThreads(filtered);
-              }
+              updateThreads((prev) => {
+                const filtered = prev.filter((t) => t.id !== threadKey);
+                return filtered.length === prev.length ? prev : filtered;
+              });
             }
             notifications.setThreadActiveAttention(threadKey, false);
             void closeThreadNotifications(threadKey);
@@ -1247,44 +1262,47 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         } else if (effectiveAttention === false || clearsPhase) {
           notifications.setThreadActiveAttention(threadKey, false);
         }
-        const nextThreads = shared.threadsRef.current.map((t) => {
-          if (t.id !== threadKey) return t;
-          const nextRunning = running && t.executorOnline;
-          const nextRunningActivityAt = resolveNextRunningActivityAt(
-            t,
-            nextRunning,
-            push.lastActivityAtMs,
-          );
-          const { runningActivityAt: _runningActivityAt, ...rest } = t;
-          return {
-            ...rest,
-            running: nextRunning,
-            ...(nextRunningActivityAt !== undefined
-              ? { runningActivityAt: nextRunningActivityAt }
-              : {}),
-            needsYou: listNeedsAttention
-              ? true
-              : effectiveAttention === false || clearsPhase
+        const nextThreads = updateThreads((prev) => {
+          let changed = false;
+          const next = prev.map((t) => {
+            if (t.id !== threadKey) return t;
+            changed = true;
+            const nextRunning = running && t.executorOnline;
+            const nextRunningActivityAt = resolveNextRunningActivityAt(
+              t,
+              nextRunning,
+              push.lastActivityAtMs,
+            );
+            const { runningActivityAt: _runningActivityAt, ...rest } = t;
+            return {
+              ...rest,
+              running: nextRunning,
+              ...(nextRunningActivityAt !== undefined
+                ? { runningActivityAt: nextRunningActivityAt }
+                : {}),
+              needsYou: listNeedsAttention
+                ? true
+                : effectiveAttention === false || clearsPhase
+                  ? false
+                  : t.needsYou,
+              unreadAttention: hasKnownPendingInteraction
                 ? false
-                : t.needsYou,
-            unreadAttention: hasKnownPendingInteraction
-              ? false
-              : nextUnreadAttention(t.unreadAttention, phase, effectiveAttention),
-            waitingOn: listNeedsAttention
-              ? 'user'
-              : clearsWaitingOn && t.waitingOn === 'user'
-                ? resolveThreadWaitingOn(t, false, nowMs)
-                : t.waitingOn,
-            pendingInteractionCount:
-              needsInteraction || (listNeedsAttention && hasKnownPendingInteraction)
-                ? Math.max(1, t.pendingInteractionCount)
-                : clearsPhase
-                  ? 0
-                  : t.pendingInteractionCount,
-          };
+                : nextUnreadAttention(t.unreadAttention, phase, effectiveAttention),
+              waitingOn: listNeedsAttention
+                ? 'user'
+                : clearsWaitingOn && t.waitingOn === 'user'
+                  ? resolveThreadWaitingOn(t, false, nowMs)
+                  : t.waitingOn,
+              pendingInteractionCount:
+                needsInteraction || (listNeedsAttention && hasKnownPendingInteraction)
+                  ? Math.max(1, t.pendingInteractionCount)
+                  : clearsPhase
+                    ? 0
+                    : t.pendingInteractionCount,
+            };
+          });
+          return changed ? next : prev;
         });
-        shared.threadsRef.current = nextThreads;
-        shared.setThreads(nextThreads);
         shared.setBuddies((prev) => {
           let changed = false;
           const next = prev.map((b) => {
@@ -1331,19 +1349,21 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         }
         notifications.setThreadActiveAttention(threadKey, true);
         liveInteractionIds.add(threadKey, requestId);
-        const nextThreads = shared.threadsRef.current.map((t) =>
-          t.id === threadKey
-            ? {
-                ...t,
-                needsYou: true,
-                unreadAttention: false,
-                waitingOn: 'user' as const,
-                pendingInteractionCount: t.pendingInteractionCount + 1,
-              }
-            : t,
-        );
-        shared.threadsRef.current = nextThreads;
-        shared.setThreads(nextThreads);
+        const nextThreads = updateThreads((prev) => {
+          let changed = false;
+          const next = prev.map((t) => {
+            if (t.id !== threadKey) return t;
+            changed = true;
+            return {
+              ...t,
+              needsYou: true,
+              unreadAttention: false,
+              waitingOn: 'user' as const,
+              pendingInteractionCount: t.pendingInteractionCount + 1,
+            };
+          });
+          return changed ? next : prev;
+        });
         shared.setBuddies((prev) => {
           let changed = false;
           const next = prev.map((b) => {
@@ -1376,11 +1396,15 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
           const target = shared.threadsRef.current.find((t) => t.id === dismissedThreadId);
           remainingCount = Math.max(0, (target?.pendingInteractionCount ?? 1) - 1);
           if (target) {
-            const updatedThreads = shared.threadsRef.current.map((t) =>
-              t.id === dismissedThreadId ? { ...t, pendingInteractionCount: remainingCount } : t,
-            );
-            shared.threadsRef.current = updatedThreads;
-            shared.setThreads(updatedThreads);
+            updateThreads((prev) => {
+              let changed = false;
+              const next = prev.map((t) => {
+                if (t.id !== dismissedThreadId) return t;
+                changed = true;
+                return { ...t, pendingInteractionCount: remainingCount };
+              });
+              return changed ? next : prev;
+            });
           }
         }
         if (dismissedThreadId) {
@@ -1416,19 +1440,23 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             return next;
           });
           if (shared.statusModeRef.current === 'active') {
-            shared.setThreads((prev) => {
+            updateThreads((prev) => {
               if (prev.some((item) => item.id === threadKey)) return prev;
-              const next = [{ ...pendingForKey.optimisticThread, running: true }, ...prev];
-              shared.threadsRef.current = next;
-              return next;
+              return [{ ...pendingForKey.optimisticThread, running: true }, ...prev];
             });
           }
           sync.scheduleThreadsSync('pending-reconciled-push', true, [deviceId]);
         }
         if (preview) {
-          shared.setThreads((prev) =>
-            prev.map((t) => (t.id === threadKey ? { ...t, preview } : t)),
-          );
+          updateThreads((prev) => {
+            let changed = false;
+            const next = prev.map((t) => {
+              if (t.id !== threadKey) return t;
+              changed = true;
+              return { ...t, preview };
+            });
+            return changed ? next : prev;
+          });
         }
       }
 
