@@ -13,6 +13,10 @@ import {
   type HostTurnObservation,
 } from '@cindy/maker-shared';
 import {
+  normalizeUsageCostMoney,
+  type UsageCostMoney,
+} from '@cindy/maker-shared/usage-cost-details';
+import {
   EMPTY_STREAMING,
   applyStreamingText,
   applyStreamingThinking,
@@ -57,6 +61,19 @@ export interface ThreadLivePushResult {
   stale: boolean;
 }
 
+export interface ThreadSessionUsageSnapshot {
+  contextTokens: number;
+  contextWindow: number;
+  contextWindowFromRuntime?: boolean;
+  totalTokenUsage: number;
+  totalMoney: UsageCostMoney | null;
+  totalCostUsd: number;
+  totalCostUsdIsApproximate?: boolean;
+  compacting: boolean;
+  claudeRoute?: 'gateway' | 'subscription' | null;
+  claudeRouteSeq?: number;
+}
+
 export interface ThreadLiveSnapshot {
   threadId: string;
   streaming: StreamingState;
@@ -65,6 +82,7 @@ export interface ThreadLiveSnapshot {
   inputProjection: ThreadInputProjection | null;
   modelRetry?: ModelRetryProgress | null;
   generation?: LiveGeneration | null;
+  sessionUsage?: ThreadSessionUsageSnapshot;
   turnSettled?: boolean;
   hostTurn?: ThreadHostTurnState;
   updatedAt: number;
@@ -229,6 +247,159 @@ function sameHostTurnState(
   return ra.length === rb.length && ra.every((item, index) => item === rb[index]);
 }
 
+function readNonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function readPositiveInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : undefined;
+}
+
+function readNonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
+}
+
+function cloneSessionUsage(usage: ThreadSessionUsageSnapshot): ThreadSessionUsageSnapshot {
+  return {
+    contextTokens: usage.contextTokens,
+    contextWindow: usage.contextWindow,
+    ...(usage.contextWindowFromRuntime ? { contextWindowFromRuntime: true } : {}),
+    totalTokenUsage: usage.totalTokenUsage,
+    totalMoney: usage.totalMoney ? { ...usage.totalMoney } : null,
+    totalCostUsd: usage.totalCostUsd,
+    ...(usage.totalCostUsdIsApproximate ? { totalCostUsdIsApproximate: true } : {}),
+    compacting: usage.compacting,
+    ...(usage.claudeRoute !== undefined ? { claudeRoute: usage.claudeRoute } : {}),
+    ...(usage.claudeRouteSeq !== undefined ? { claudeRouteSeq: usage.claudeRouteSeq } : {}),
+  };
+}
+
+function createEmptySessionUsage(): ThreadSessionUsageSnapshot {
+  return {
+    contextTokens: 0,
+    contextWindow: 0,
+    totalTokenUsage: 0,
+    totalMoney: null,
+    totalCostUsd: 0,
+    compacting: false,
+  };
+}
+
+function mergeSessionUsageFromRecord(
+  raw: unknown,
+  prev: ThreadSessionUsageSnapshot | undefined,
+  keep: {
+    contextTokens: boolean;
+    contextWindow: boolean;
+    tokens: boolean;
+    spend: boolean;
+    compacting: boolean;
+  },
+  reconcileIdleCompacting: boolean,
+): ThreadSessionUsageSnapshot | undefined {
+  const rec = asRecord(raw);
+  const contextTokens = rec ? readNonNegativeInt(rec.contextTokens) : undefined;
+  const contextWindow = rec ? readNonNegativeInt(rec.contextWindow) : undefined;
+  const totalTokenUsage = rec ? readNonNegativeInt(rec.totalTokenUsage) : undefined;
+  const totalMoney = rec ? normalizeUsageCostMoney(rec.totalMoney) : null;
+  const totalCostUsd = rec ? readNonNegativeNumber(rec.totalCostUsd) : undefined;
+  const totalCostUsdIsApproximate =
+    rec && typeof rec.totalCostUsdIsApproximate === 'boolean'
+      ? rec.totalCostUsdIsApproximate
+      : undefined;
+  const hasAny =
+    contextTokens !== undefined ||
+    contextWindow !== undefined ||
+    totalTokenUsage !== undefined ||
+    totalMoney !== null ||
+    totalCostUsd !== undefined;
+  if (!hasAny) {
+    if (!prev) return undefined;
+    if (reconcileIdleCompacting && !keep.compacting && prev.compacting) {
+      return { ...cloneSessionUsage(prev), compacting: false };
+    }
+    return cloneSessionUsage(prev);
+  }
+  const base = prev ? cloneSessionUsage(prev) : createEmptySessionUsage();
+  const nextContextTokens =
+    !keep.contextTokens && contextTokens !== undefined ? contextTokens : base.contextTokens;
+  const nextContextWindow =
+    !keep.contextWindow && contextWindow !== undefined ? contextWindow : base.contextWindow;
+  const nextContextWindowFromRuntime =
+    !keep.contextWindow && contextWindow !== undefined ? undefined : base.contextWindowFromRuntime;
+  const nextTotalTokenUsage =
+    !keep.tokens && totalTokenUsage !== undefined ? totalTokenUsage : base.totalTokenUsage;
+  const nextTotalMoney = !keep.spend
+    ? (totalMoney ??
+      (totalCostUsd !== undefined && totalCostUsd > 0
+        ? {
+            amount: totalCostUsd,
+            currency: 'USD' as const,
+            kind: 'actual-cost' as const,
+            approximate: totalCostUsdIsApproximate === true,
+          }
+        : base.totalMoney))
+    : base.totalMoney;
+  const nextTotalCostUsd =
+    !keep.spend && totalCostUsd !== undefined ? totalCostUsd : base.totalCostUsd;
+  const nextTotalCostUsdIsApproximate =
+    !keep.spend && totalCostUsdIsApproximate !== undefined
+      ? totalCostUsdIsApproximate
+      : base.totalCostUsdIsApproximate;
+  const nextCompacting = !keep.compacting && reconcileIdleCompacting ? false : base.compacting;
+  return {
+    contextTokens: nextContextTokens,
+    contextWindow: nextContextWindow,
+    ...(nextContextWindowFromRuntime ? { contextWindowFromRuntime: true } : {}),
+    totalTokenUsage: nextTotalTokenUsage,
+    totalMoney: nextTotalMoney,
+    totalCostUsd: nextTotalCostUsd,
+    ...(nextTotalCostUsdIsApproximate ? { totalCostUsdIsApproximate: true } : {}),
+    compacting: nextCompacting,
+    ...(base.claudeRoute !== undefined ? { claudeRoute: base.claudeRoute } : {}),
+    ...(base.claudeRouteSeq !== undefined ? { claudeRouteSeq: base.claudeRouteSeq } : {}),
+  };
+}
+
+export function extractSessionUsageFromRecord(
+  raw: unknown,
+  prev?: ThreadSessionUsageSnapshot,
+): ThreadSessionUsageSnapshot | undefined {
+  return mergeSessionUsageFromRecord(
+    raw,
+    prev,
+    { contextTokens: false, contextWindow: false, tokens: false, spend: false, compacting: false },
+    false,
+  );
+}
+
+export function sameSessionUsage(
+  a: ThreadSessionUsageSnapshot | null | undefined,
+  b: ThreadSessionUsageSnapshot | null | undefined,
+): boolean {
+  if (!a || !b) return !a && !b;
+  if (
+    a.contextTokens !== b.contextTokens ||
+    a.contextWindow !== b.contextWindow ||
+    Boolean(a.contextWindowFromRuntime) !== Boolean(b.contextWindowFromRuntime) ||
+    a.totalTokenUsage !== b.totalTokenUsage ||
+    a.totalCostUsd !== b.totalCostUsd ||
+    Boolean(a.totalCostUsdIsApproximate) !== Boolean(b.totalCostUsdIsApproximate) ||
+    a.compacting !== b.compacting ||
+    a.claudeRoute !== b.claudeRoute ||
+    a.claudeRouteSeq !== b.claudeRouteSeq
+  ) {
+    return false;
+  }
+  if (!a.totalMoney || !b.totalMoney) return !a.totalMoney && !b.totalMoney;
+  return (
+    a.totalMoney.amount === b.totalMoney.amount &&
+    a.totalMoney.currency === b.totalMoney.currency &&
+    a.totalMoney.kind === b.totalMoney.kind &&
+    a.totalMoney.approximate === b.totalMoney.approximate
+  );
+}
+
 function cloneSnapshot(entry: ThreadLiveSnapshot): ThreadLiveSnapshot {
   const hostTurn = normalizeHostTurnState(entry.hostTurn);
   return {
@@ -239,6 +410,7 @@ function cloneSnapshot(entry: ThreadLiveSnapshot): ThreadLiveSnapshot {
     inputProjection: entry.inputProjection ? cloneProjection(entry.inputProjection) : null,
     modelRetry: entry.modelRetry ? { ...entry.modelRetry } : null,
     ...(entry.generation ? { generation: entry.generation } : {}),
+    ...(entry.sessionUsage ? { sessionUsage: cloneSessionUsage(entry.sessionUsage) } : {}),
     ...(entry.turnSettled ? { turnSettled: true } : {}),
     ...(hostTurn ? { hostTurn } : {}),
     updatedAt: entry.updatedAt,
@@ -252,9 +424,22 @@ function streamingChanged(before: StreamingState, after: StreamingState): boolea
 
 const MAX_TRACKED_THREADS = 80;
 
+interface ThreadUsageSeqs {
+  max: number;
+  contextTokens: number;
+  contextWindow: number;
+  tokens: number;
+  spend: number;
+  route: number;
+  compacting: number;
+}
+
+type ThreadUsageField = Exclude<keyof ThreadUsageSeqs, 'max'>;
+
 export class ThreadLiveStateStore {
   private readonly entries = new Map<string, ThreadLiveSnapshot>();
   private readonly eventSeqs = new Map<string, number>();
+  private readonly usageSeqs = new Map<string, ThreadUsageSeqs>();
   private readonly projectionVersions = new Map<string, number>();
   private readonly turnVersions = new Map<string, number>();
   private readonly clearListeners = new Map<string, Set<() => void>>();
@@ -270,9 +455,14 @@ export class ThreadLiveStateStore {
   private nextTurnVersion = 0;
   private nextSyncSeq = 0;
   private nextIdentitySeq = 0;
+  private nextUsageSeq = 0;
 
   getEventSeq(threadId: string): number {
     return this.eventSeqs.get(threadId) ?? 0;
+  }
+
+  getUsageSeq(threadId: string): number {
+    return this.usageSeqs.get(threadId)?.max ?? 0;
   }
 
   getProjectionVersion(threadId: string): number {
@@ -339,6 +529,29 @@ export class ThreadLiveStateStore {
     return next;
   }
 
+  private bumpUsageFieldSeq(threadId: string, ...fields: ThreadUsageField[]): number {
+    const next = ++this.nextUsageSeq;
+    const cur = this.usageSeqs.get(threadId) ?? {
+      max: 0,
+      contextTokens: 0,
+      contextWindow: 0,
+      tokens: 0,
+      spend: 0,
+      route: 0,
+      compacting: 0,
+    };
+    cur.max = next;
+    for (const field of fields) cur[field] = next;
+    this.usageSeqs.set(threadId, cur);
+    return next;
+  }
+
+  private markUsageField(threadId: string, ...fields: ThreadUsageField[]): number {
+    const next = this.bumpUsageFieldSeq(threadId, ...fields);
+    this.bumpSyncSeq(threadId);
+    return next;
+  }
+
   private clearTurnTrackingGuards(threadId: string): void {
     this.clearedSettledThreads.delete(threadId);
     this.rejectedStaleSeqs.delete(threadId);
@@ -351,11 +564,24 @@ export class ThreadLiveStateStore {
     entry.modelRetry = null;
     entry.generation = null;
     entry.turnSettled = true;
+    if (entry.sessionUsage?.compacting) {
+      entry.sessionUsage = { ...entry.sessionUsage, compacting: false };
+    }
     this.clearTurnTrackingGuards(entry.threadId);
     if (entry.inputProjection?.turnInProgress) {
       entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
     }
     this.bumpTurnVersion(entry.threadId);
+  }
+
+  markThreadCompacting(threadId: string, compacting: boolean): ThreadLiveSnapshot | null {
+    const entry = this.getOrCreate(threadId);
+    const current = entry.sessionUsage ?? createEmptySessionUsage();
+    if (current.compacting === compacting) return null;
+    entry.sessionUsage = { ...current, compacting };
+    entry.updatedAt = Date.now();
+    this.markUsageField(threadId, 'compacting');
+    return cloneSnapshot(entry);
   }
 
   private setHostTurnState(
@@ -731,6 +957,7 @@ export class ThreadLiveStateStore {
     this.projectionVersions.clear();
     this.turnVersions.clear();
     this.syncSeqs.clear();
+    this.usageSeqs.clear();
     this.identitySeqs.clear();
     this.hostTurnStates.clear();
     this.clearedSettledThreads.clear();
@@ -743,6 +970,7 @@ export class ThreadLiveStateStore {
   clearThread(threadId: string): void {
     this.entries.delete(threadId);
     this.eventSeqs.delete(threadId);
+    this.usageSeqs.delete(threadId);
     this.projectionVersions.delete(threadId);
     this.turnVersions.delete(threadId);
     this.syncSeqs.delete(threadId);
@@ -754,7 +982,7 @@ export class ThreadLiveStateStore {
   applyMessagesResponse(
     threadId: string,
     data: ThreadMessagesResponse,
-    opts?: { startedAtSeq?: number },
+    opts?: { startedAtSeq?: number; startedAtUsageSeq?: number },
   ): ThreadLiveSnapshot {
     const entry = this.getOrCreate(threadId);
     const msgs = unwrapMessages(data.messages);
@@ -774,6 +1002,39 @@ export class ThreadLiveStateStore {
       entry.pendingInteractions = Array.isArray(data.pendingInteractions)
         ? data.pendingInteractions.map((p) => ({ ...p }))
         : [];
+    }
+    const sessionAuthoritative = data.sessionKnown !== false;
+    if (!sessionAuthoritative) {
+      if (!entry.sessionUsage) {
+        const fallbackUsage = extractSessionUsageFromRecord(data.session);
+        if (fallbackUsage) {
+          entry.sessionUsage = fallbackUsage;
+        }
+      }
+    } else {
+      const uSeq = this.usageSeqs.get(threadId);
+      const startUsage = opts?.startedAtUsageSeq;
+      const keepUsage = {
+        contextTokens:
+          startUsage !== undefined ? (uSeq?.contextTokens ?? 0) > startUsage : hasNewerLiveEvents,
+        contextWindow:
+          startUsage !== undefined ? (uSeq?.contextWindow ?? 0) > startUsage : hasNewerLiveEvents,
+        tokens: startUsage !== undefined ? (uSeq?.tokens ?? 0) > startUsage : false,
+        spend: startUsage !== undefined ? (uSeq?.spend ?? 0) > startUsage : false,
+        compacting:
+          startUsage !== undefined ? (uSeq?.compacting ?? 0) > startUsage : hasNewerLiveEvents,
+      };
+      const reconcileIdleCompacting =
+        !nextInTurn && !hasNewerLiveEvents && entry.inputProjection?.turnInProgress !== true;
+      const hydratedUsage = mergeSessionUsageFromRecord(
+        data.session,
+        entry.sessionUsage,
+        keepUsage,
+        reconcileIdleCompacting,
+      );
+      if (hydratedUsage) {
+        entry.sessionUsage = hydratedUsage;
+      }
     }
     entry.streaming = reconcileStreamingWithMessages(entry.streaming, msgs, nextInTurn);
     entry.updatedAt = Date.now();
@@ -1007,21 +1268,98 @@ export class ThreadLiveStateStore {
             entry.inTurn = true;
             this.bumpTurnVersion(threadId);
           }
-        } else if (ev.type === 'status' && typeof ev.data?.isRunning === 'boolean') {
-          if (ev.data.isRunning) {
-            if (isBackgroundMakerEvent(ev)) return null;
-            const preservedStartedAt = this.preservedStartTimes.get(threadId);
-            this.preservedStartTimes.delete(threadId);
-            const nextGeneration = applyLiveGenerationStatus(entry.inTurn ? (entry.generation ?? null) : null, ev.data);
-            entry.generation =
-              preservedStartedAt !== undefined && !entry.generation
-                ? { ...nextGeneration, startedAt: preservedStartedAt }
-                : nextGeneration;
-            entry.inTurn = true;
-            this.bumpTurnVersion(threadId);
-          } else if (settlesMakerTurn(ev)) {
-            this.markSettled(entry);
-          } else if (!this.clearIdleBackgroundStream(entry, ev) && !hostTurnReset) {
+        } else if (ev.type === 'status') {
+          let usageUpdated = false;
+          if (!isBackgroundMakerEvent(ev)) {
+            const rawCtxTokens = readNonNegativeInt(ev.data?.contextTokens);
+            const ctxWindow = readPositiveInt(ev.data?.contextWindow);
+            const ctxAuthoritative = ev.data?.contextSnapshotAuthoritative === true;
+            const manualCompact = ev.data?.manualCompact === true;
+            const isTurnComplete = ev.data?.isRunning === false && settlesMakerTurn(ev);
+            const hasContextSnapshot = ctxWindow !== undefined && rawCtxTokens !== undefined;
+            const ctxTokens =
+              (rawCtxTokens !== undefined && rawCtxTokens > 0) ||
+              (hasContextSnapshot && (isTurnComplete || ctxAuthoritative))
+                ? rawCtxTokens
+                : undefined;
+            if (ctxTokens !== undefined || ctxWindow !== undefined || manualCompact) {
+              const observedFields: ThreadUsageField[] = [];
+              if (ctxTokens !== undefined) {
+                observedFields.push('contextTokens');
+              }
+              if (ctxWindow !== undefined) {
+                observedFields.push('contextWindow');
+              }
+              if (manualCompact) {
+                observedFields.push('compacting');
+              }
+              if (observedFields.length > 0) {
+                this.bumpUsageFieldSeq(threadId, ...observedFields);
+              }
+              const prevUsage = entry.sessionUsage ?? createEmptySessionUsage();
+              const nextUsage: ThreadSessionUsageSnapshot = {
+                ...prevUsage,
+                ...(ctxTokens !== undefined ? { contextTokens: ctxTokens } : {}),
+                ...(ctxWindow !== undefined
+                  ? {
+                      contextWindow: ctxWindow,
+                      ...(ctxAuthoritative || prevUsage.contextWindowFromRuntime
+                        ? { contextWindowFromRuntime: true }
+                        : {}),
+                    }
+                  : {}),
+                ...(manualCompact ? { compacting: true } : {}),
+              };
+              if (!sameSessionUsage(prevUsage, nextUsage) || !entry.sessionUsage) {
+                entry.sessionUsage = nextUsage;
+                usageUpdated = true;
+                this.bumpSyncSeq(threadId);
+              }
+            }
+          }
+          if (typeof ev.data?.isRunning === 'boolean') {
+            if (ev.data.isRunning) {
+              if (isBackgroundMakerEvent(ev)) return null;
+              const preservedStartedAt = this.preservedStartTimes.get(threadId);
+              this.preservedStartTimes.delete(threadId);
+              const nextGeneration = applyLiveGenerationStatus(entry.inTurn ? (entry.generation ?? null) : null, ev.data);
+              entry.generation =
+                preservedStartedAt !== undefined && !entry.generation
+                  ? { ...nextGeneration, startedAt: preservedStartedAt }
+                  : nextGeneration;
+              entry.inTurn = true;
+              this.bumpTurnVersion(threadId);
+            } else if (settlesMakerTurn(ev)) {
+              this.markSettled(entry);
+            } else if (!this.clearIdleBackgroundStream(entry, ev) && !hostTurnReset) {
+              if (!usageUpdated) return null;
+              entry.updatedAt = Date.now();
+              return cloneSnapshot(entry);
+            }
+          } else if (!retryRecovered && !hostTurnReset) {
+            if (!usageUpdated) return null;
+            entry.updatedAt = Date.now();
+            return cloneSnapshot(entry);
+          }
+        } else if (ev.type === 'compact_boundary') {
+          const postTokens = readNonNegativeInt(ev.data?.postTokens);
+          const prevUsage = entry.sessionUsage;
+          if (postTokens !== undefined || prevUsage?.compacting) {
+            const base = prevUsage ?? createEmptySessionUsage();
+            entry.sessionUsage = {
+              ...base,
+              ...(postTokens !== undefined ? { contextTokens: postTokens } : {}),
+              compacting: false,
+            };
+            this.markUsageField(
+              threadId,
+              ...(postTokens !== undefined ? (['contextTokens', 'compacting'] as const) : (['compacting'] as const)),
+            );
+            if (!retryRecovered && !hostTurnReset) {
+              entry.updatedAt = Date.now();
+              return cloneSnapshot(entry);
+            }
+          } else if (!retryRecovered && !hostTurnReset) {
             return null;
           }
         } else if (endsMakerTurn(ev)) {
@@ -1132,6 +1470,9 @@ export class ThreadLiveStateStore {
           entry.modelRetry = null;
           entry.generation = null;
           entry.turnSettled = true;
+          if (entry.sessionUsage?.compacting) {
+            entry.sessionUsage = { ...entry.sessionUsage, compacting: false };
+          }
           this.clearTurnTrackingGuards(push.threadId);
           if (entry.inputProjection?.turnInProgress) {
             entry.inputProjection = { ...entry.inputProjection, turnInProgress: false };
@@ -1140,6 +1481,80 @@ export class ThreadLiveStateStore {
         entry.updatedAt = Date.now();
         this.bumpEventSeq(push.threadId);
         return cloneSnapshot(entry);
+      }
+      case 'session-spend-changed': {
+        const entry = this.getOrCreate(push.threadId);
+        const prev = entry.sessionUsage ?? createEmptySessionUsage();
+        const nextTotalMoney =
+          push.totalMoney ??
+          (push.totalCostUsd !== undefined && push.totalCostUsd > 0
+            ? {
+                amount: push.totalCostUsd,
+                currency: 'USD' as const,
+                kind: 'actual-cost' as const,
+                approximate: push.totalCostUsdIsApproximate === true,
+              }
+            : prev.totalMoney);
+        const nextUsage: ThreadSessionUsageSnapshot = {
+          ...prev,
+          totalMoney: nextTotalMoney,
+          totalCostUsd: push.totalCostUsd ?? prev.totalCostUsd,
+          ...(push.totalCostUsdIsApproximate ?? prev.totalCostUsdIsApproximate
+            ? { totalCostUsdIsApproximate: true }
+            : {}),
+        };
+        this.bumpUsageFieldSeq(push.threadId, 'spend');
+        if (entry.sessionUsage && sameSessionUsage(prev, nextUsage)) return null;
+        entry.sessionUsage = nextUsage;
+        entry.updatedAt = Date.now();
+        this.bumpSyncSeq(push.threadId);
+        return cloneSnapshot(entry);
+      }
+      case 'session-tokens-changed': {
+        const entry = this.getOrCreate(push.threadId);
+        const prev = entry.sessionUsage ?? createEmptySessionUsage();
+        this.bumpUsageFieldSeq(push.threadId, 'tokens');
+        if (entry.sessionUsage && prev.totalTokenUsage === push.totalTokens) return null;
+        entry.sessionUsage = { ...prev, totalTokenUsage: push.totalTokens };
+        entry.updatedAt = Date.now();
+        this.bumpSyncSeq(push.threadId);
+        return cloneSnapshot(entry);
+      }
+      case 'claude-session-route-changed': {
+        const entry = this.getOrCreate(push.threadId);
+        const prev = entry.sessionUsage ?? createEmptySessionUsage();
+        const routeSeq = this.markUsageField(push.threadId, 'route');
+        entry.sessionUsage = { ...prev, claudeRoute: push.route, claudeRouteSeq: routeSeq };
+        entry.updatedAt = Date.now();
+        return cloneSnapshot(entry);
+      }
+      case 'session-patched': {
+        if (!push.threadId || !push.patch) return null;
+        const ctxTokens = readNonNegativeInt(push.patch.contextTokens);
+        const ctxWindow = readPositiveInt(push.patch.contextWindow);
+        if (ctxTokens === undefined && ctxWindow === undefined && !push.hasClearedAt) return null;
+        const entry = this.entries.get(push.threadId);
+        if (!entry && ctxTokens === undefined && ctxWindow === undefined) return null;
+        const target = entry ?? this.getOrCreate(push.threadId);
+        const prev = target.sessionUsage ?? createEmptySessionUsage();
+        const nextUsage: ThreadSessionUsageSnapshot = {
+          ...prev,
+          ...(push.hasClearedAt ? { contextTokens: 0, compacting: false, claudeRoute: undefined } : {}),
+          ...(ctxTokens !== undefined ? { contextTokens: ctxTokens } : {}),
+          ...(ctxWindow !== undefined ? { contextWindow: ctxWindow } : {}),
+        };
+        if (target.sessionUsage && sameSessionUsage(prev, nextUsage)) return null;
+        target.sessionUsage = nextUsage;
+        target.updatedAt = Date.now();
+        const patchedFields: ThreadUsageField[] = [];
+        if (push.hasClearedAt || ctxTokens !== undefined) patchedFields.push('contextTokens');
+        if (ctxWindow !== undefined) patchedFields.push('contextWindow');
+        if (push.hasClearedAt) patchedFields.push('compacting', 'route');
+        const nextSeq = this.markUsageField(push.threadId, ...patchedFields);
+        if (push.hasClearedAt) {
+          target.sessionUsage = { ...nextUsage, claudeRouteSeq: nextSeq };
+        }
+        return cloneSnapshot(target);
       }
       default:
         return null;

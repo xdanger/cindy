@@ -41,6 +41,7 @@ const DIRECT_CUSTOM_RPC_METHODS = [
   'setThreadPermissionMode',
   'sendMessage',
   'abortThread',
+  'compactThread',
   'moveQueuedInput',
   'mutateUnsentInput',
   'withdrawQueuedInput',

@@ -291,4 +291,51 @@ describe('remoteEvents', () => {
     expect(uiModule.isHostTurnPushAccepted(uiPush)).toBe(true);
     expect(structuredClone(envelope)).toEqual(envelope);
   });
+
+  it('decodes session spend, session tokens, model mismatch, and claude route pushes', () => {
+    expect(
+      decodeRemotePush('dev-1', 'usage:session-spend-changed', {
+        sessionId: 's-1',
+        totalMoney: { amount: 1.45, currency: 'USD', kind: 'actual-cost', approximate: false },
+        totalCostUsd: 1.45,
+      }),
+    ).toMatchObject({
+      kind: 'session-spend-changed',
+      threadId: 'dev-1::s-1',
+      totalMoney: { amount: 1.45, currency: 'USD', kind: 'actual-cost', approximate: false },
+      totalCostUsd: 1.45,
+    });
+    expect(
+      decodeRemotePush('dev-1', 'usage:session-tokens-changed', {
+        sessionId: 's-1',
+        totalTokens: 128_400,
+      }),
+    ).toMatchObject({
+      kind: 'session-tokens-changed',
+      threadId: 'dev-1::s-1',
+      totalTokens: 128_400,
+    });
+    expect(
+      decodeRemotePush('dev-1', 'usage:message-model-mismatch', {
+        sessionId: 's-1',
+        clientId: 'c-2',
+        modelMismatch: { selected: 'claude-opus-5', actual: 'claude-sonnet-4-5' },
+      }),
+    ).toMatchObject({
+      kind: 'message-model-mismatch',
+      threadId: 'dev-1::s-1',
+      clientId: 'c-2',
+      patch: { modelMismatch: { selected: 'claude-opus-5', actual: 'claude-sonnet-4-5' } },
+    });
+    expect(
+      decodeRemotePush('dev-1', 'maker:claude-session-route-changed', {
+        sessionId: 's-1',
+        route: 'gateway',
+      }),
+    ).toMatchObject({
+      kind: 'claude-session-route-changed',
+      threadId: 'dev-1::s-1',
+      route: 'gateway',
+    });
+  });
 });

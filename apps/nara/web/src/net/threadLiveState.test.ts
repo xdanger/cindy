@@ -1631,4 +1631,249 @@ describe('ThreadLiveStateStore host turn identity', () => {
     expect(store.dropGeneration('device-1::session-1')).toBe(true);
     expect(store.dropGeneration('device-1::session-1')).toBe(false);
   });
+
+  it('hydrates and updates sessionUsage from messages response, status, compact_boundary, and usage pushes', () => {
+    const store = new ThreadLiveStateStore();
+    const threadId = 'device-1::session-1';
+    const hydrated = store.applyMessagesResponse(threadId, {
+      messages: [],
+      inTurn: false,
+      session: {
+        contextTokens: 90_000,
+        contextWindow: 200_000,
+        totalTokenUsage: 150_000,
+        totalMoney: { amount: 0.72, currency: 'USD', kind: 'actual-cost', approximate: false },
+        totalCostUsd: 0.72,
+      },
+    } as never);
+    expect(hydrated.sessionUsage).toEqual({
+      contextTokens: 90_000,
+      contextWindow: 200_000,
+      totalTokenUsage: 150_000,
+      totalMoney: { amount: 0.72, currency: 'USD', kind: 'actual-cost', approximate: false },
+      totalCostUsd: 0.72,
+      compacting: false,
+    });
+
+    const afterStatus = store.applyRemotePush('device-1', 'maker:event', {
+      sessionId: 'session-1',
+      event: {
+        type: 'status',
+        data: { contextTokens: 140_000, contextWindow: 200_000, manualCompact: true },
+      },
+    });
+    expect(afterStatus?.sessionUsage?.contextTokens).toBe(140_000);
+    expect(afterStatus?.sessionUsage?.compacting).toBe(true);
+
+    const afterCompact = store.applyRemotePush('device-1', 'maker:event', {
+      sessionId: 'session-1',
+      event: { type: 'compact_boundary', data: { postTokens: 32_000 } },
+    });
+    expect(afterCompact?.sessionUsage?.contextTokens).toBe(32_000);
+    expect(afterCompact?.sessionUsage?.compacting).toBe(false);
+
+    const afterSpend = store.applyRemotePush('device-1', 'usage:session-spend-changed', {
+      sessionId: 'session-1',
+      totalMoney: { amount: 1.05, currency: 'USD', kind: 'actual-cost', approximate: false },
+      totalCostUsd: 1.05,
+    });
+    expect(afterSpend?.sessionUsage?.totalMoney?.amount).toBe(1.05);
+
+    const afterTokens = store.applyRemotePush('device-1', 'usage:session-tokens-changed', {
+      sessionId: 'session-1',
+      totalTokens: 210_000,
+    });
+    expect(afterTokens?.sessionUsage?.totalTokenUsage).toBe(210_000);
+
+    const afterRoute = store.applyRemotePush('device-1', 'maker:claude-session-route-changed', {
+      sessionId: 'session-1',
+      route: 'subscription',
+    });
+    expect(afterRoute?.sessionUsage?.claudeRoute).toBe('subscription');
+
+    const afterClear = store.applyRemotePush('device-1', 'local-db:sessions:patched', {
+      sessionId: 'session-1',
+      patch: { clearedAt: Date.now() },
+    });
+    expect(afterClear?.sessionUsage?.contextTokens).toBe(0);
+    expect(afterClear?.sessionUsage?.claudeRoute).toBeUndefined();
+  });
+
+  it('keeps usage pushes independent from turn-state reconciliation and merges per-field freshness', () => {
+    const store = new ThreadLiveStateStore();
+    const threadId = 'device-1::session-usage-race';
+    const startedAtSeq = store.getEventSeq(threadId);
+    const startedAtUsageSeq = store.getUsageSeq(threadId);
+
+    store.applyRemotePush('device-1', 'usage:session-tokens-changed', {
+      sessionId: 'session-usage-race',
+      totalTokens: 250_000,
+    });
+    expect(store.getEventSeq(threadId)).toBe(startedAtSeq);
+    expect(store.getUsageSeq(threadId)).toBeGreaterThan(startedAtUsageSeq);
+
+    const hydrated = store.applyMessagesResponse(
+      threadId,
+      {
+        messages: [],
+        inTurn: true,
+        pendingInteractions: [{ requestId: 'req-1', kind: 'permission' }],
+        session: {
+          contextTokens: 120_000,
+          contextWindow: 200_000,
+          totalTokenUsage: 180_000,
+          totalMoney: { amount: 1.5, currency: 'USD', kind: 'actual-cost', approximate: false },
+          totalCostUsd: 1.5,
+        },
+      } as never,
+      { startedAtSeq, startedAtUsageSeq },
+    );
+
+    expect(hydrated.inTurn).toBe(true);
+    expect(hydrated.pendingInteractions).toHaveLength(1);
+    expect(hydrated.sessionUsage?.totalTokenUsage).toBe(250_000);
+    expect(hydrated.sessionUsage?.contextTokens).toBe(120_000);
+    expect(hydrated.sessionUsage?.contextWindow).toBe(200_000);
+    expect(hydrated.sessionUsage?.totalMoney?.amount).toBe(1.5);
+  });
+
+  it('ignores placeholder zero-token status events and recovers stale compacting on idle history reads', () => {
+    const store = new ThreadLiveStateStore();
+    const threadId = 'device-1::session-zero-status';
+    store.applyMessagesResponse(threadId, {
+      messages: [],
+      inTurn: false,
+      session: { contextTokens: 165_000, contextWindow: 200_000 },
+    } as never);
+
+    const afterPlaceholder = store.applyRemotePush('device-1', 'maker:event', {
+      sessionId: 'session-zero-status',
+      event: {
+        type: 'status',
+        data: { status: 'Thinking...', contextTokens: 0, contextWindow: 0, isRunning: true },
+      },
+    });
+    expect(afterPlaceholder?.sessionUsage?.contextTokens).toBe(165_000);
+
+    const afterAuthoritativeZero = store.applyRemotePush('device-1', 'maker:event', {
+      sessionId: 'session-zero-status',
+      event: {
+        type: 'status',
+        data: {
+          contextTokens: 0,
+          contextWindow: 200_000,
+          contextSnapshotAuthoritative: true,
+        },
+      },
+    });
+    expect(afterAuthoritativeZero?.sessionUsage?.contextTokens).toBe(0);
+
+    store.markThreadCompacting(threadId, true);
+    expect(store.getSnapshot(threadId)?.sessionUsage?.compacting).toBe(true);
+    const afterReconnectSeq = store.getEventSeq(threadId);
+    const afterReconnectUsageSeq = store.getUsageSeq(threadId);
+    const reconciled = store.applyMessagesResponse(
+      threadId,
+      {
+        messages: [],
+        inTurn: false,
+        session: { contextTokens: 30_000, contextWindow: 200_000 },
+      } as never,
+      { startedAtSeq: afterReconnectSeq, startedAtUsageSeq: afterReconnectUsageSeq },
+    );
+    expect(reconciled.sessionUsage?.compacting).toBe(false);
+    expect(reconciled.sessionUsage?.contextTokens).toBe(30_000);
+  });
+
+  it('preserves live usage when a messages response has sessionKnown false and bumps claudeRouteSeq on route pushes', () => {
+    const store = new ThreadLiveStateStore();
+    const threadId = 'device-1::session-non-auth';
+    store.applyRemotePush('device-1', 'usage:session-tokens-changed', {
+      sessionId: 'session-non-auth',
+      totalTokens: 320_000,
+    });
+    const firstRoute = store.applyRemotePush('device-1', 'maker:claude-session-route-changed', {
+      sessionId: 'session-non-auth',
+      route: 'subscription',
+    });
+    const secondRoute = store.applyRemotePush('device-1', 'maker:claude-session-route-changed', {
+      sessionId: 'session-non-auth',
+      route: 'subscription',
+    });
+    expect(secondRoute?.sessionUsage?.claudeRouteSeq).toBeGreaterThan(
+      firstRoute?.sessionUsage?.claudeRouteSeq ?? 0,
+    );
+
+    const afterFailedSessionRead = store.applyMessagesResponse(threadId, {
+      messages: [],
+      inTurn: false,
+      sessionKnown: false,
+      session: {
+        contextTokens: 10_000,
+        contextWindow: 200_000,
+        totalTokenUsage: 50_000,
+        totalMoney: { amount: 0.1, currency: 'USD', kind: 'actual-cost', approximate: false },
+        totalCostUsd: 0.1,
+      },
+    } as never);
+    expect(afterFailedSessionRead.sessionUsage?.totalTokenUsage).toBe(320_000);
+    expect(afterFailedSessionRead.sessionUsage?.claudeRoute).toBe('subscription');
+  });
+
+  it('advances usage freshness on repeated live context observations during an in-flight history read', () => {
+    const store = new ThreadLiveStateStore();
+    const threadId = 'device-1::session-repeat-ctx';
+    store.applyRemotePush('device-1', 'maker:event', {
+      sessionId: 'session-repeat-ctx',
+      event: {
+        type: 'status',
+        data: { contextTokens: 140_000, contextWindow: 200_000 },
+      },
+    });
+    const startedAtSeq = store.getEventSeq(threadId);
+    const startedAtUsageSeq = store.getUsageSeq(threadId);
+
+    const repeated = store.applyRemotePush('device-1', 'maker:event', {
+      sessionId: 'session-repeat-ctx',
+      event: {
+        type: 'status',
+        data: { contextTokens: 140_000, contextWindow: 200_000 },
+      },
+    });
+    expect(repeated).toBeNull();
+    expect(store.getUsageSeq(threadId)).toBeGreaterThan(startedAtUsageSeq);
+
+    const reconciled = store.applyMessagesResponse(
+      threadId,
+      {
+        messages: [],
+        inTurn: false,
+        session: { contextTokens: 80_000, contextWindow: 200_000 },
+      } as never,
+      { startedAtSeq, startedAtUsageSeq },
+    );
+    expect(reconciled.sessionUsage?.contextTokens).toBe(140_000);
+
+    const windowOnlyThread = 'device-1::session-window-only';
+    const wStartSeq = store.getEventSeq(windowOnlyThread);
+    const wStartUsage = store.getUsageSeq(windowOnlyThread);
+    store.applyRemotePush('device-1', 'maker:event', {
+      sessionId: 'session-window-only',
+      event: {
+        type: 'status',
+        data: { contextTokens: 0, contextWindow: 200_000, isRunning: true },
+      },
+    });
+    const afterWindowOnly = store.applyMessagesResponse(
+      windowOnlyThread,
+      {
+        messages: [],
+        inTurn: true,
+        session: { contextTokens: 95_000, contextWindow: 128_000 },
+      } as never,
+      { startedAtSeq: wStartSeq, startedAtUsageSeq: wStartUsage },
+    );
+    expect(afterWindowOnly.sessionUsage?.contextWindow).toBe(200_000);
+    expect(afterWindowOnly.sessionUsage?.contextTokens).toBe(95_000);
+  });
 });

@@ -766,4 +766,24 @@ describe('modelQuota', () => {
     expect(modelQuota(accounts, sonnet, NOW + 2 * HOUR)).toBeNull();
     expect(modelQuota(pooled(claude, [claudeMember('gone', {}, 'signed-out')]), sonnet, NOW)).toBeNull();
   });
+
+  it('attaches model-applicable active windows onto each ModelQuotaAccount', () => {
+    const accounts = pooled(claude, [
+      claudeMember('work', {
+        fiveHour: { utilization: 25, resetsAt: sec(NOW + 2 * HOUR) },
+        sevenDay: { utilization: 40, resetsAt: sec(NOW + 3 * DAY) },
+        scoped: [
+          { modelDisplayName: 'Opus', modelId: 'opus', utilization: 80, resetsAt: sec(NOW + 2 * DAY) },
+          { modelDisplayName: 'Sonnet', modelId: 'sonnet', utilization: 10, resetsAt: sec(NOW + 2 * DAY) },
+        ],
+      }),
+    ]);
+
+    const opusQuota = modelQuota(accounts, opus, NOW)!;
+    expect(opusQuota.accounts[0]!.windows.map((w) => w.kind)).toEqual(['session', 'week', 'scoped']);
+    expect(opusQuota.accounts[0]!.windows[2]!.label).toBe('Opus');
+
+    const sonnetQuota = modelQuota(accounts, sonnet, NOW)!;
+    expect(sonnetQuota.accounts[0]!.windows[2]!.label).toBe('Sonnet');
+  });
 });

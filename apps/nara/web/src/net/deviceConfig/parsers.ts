@@ -102,6 +102,11 @@ export function parseAgentCapabilities(raw: unknown): NaraAgentCapabilitySnapsho
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
   const hasFastMode = typeof obj.hasFastMode === 'boolean' ? obj.hasFastMode : undefined;
+  const rawManualCompact =
+    obj.manualCompact && typeof obj.manualCompact === 'object' && !Array.isArray(obj.manualCompact)
+      ? (obj.manualCompact as { supported?: unknown }).supported
+      : undefined;
+  const manualCompact = typeof rawManualCompact === 'boolean' ? rawManualCompact : undefined;
   const availableModels = parseCapabilityModels(obj.availableModels);
   const rawPermModes = Array.isArray(obj.permissionModes)
     ? obj.permissionModes.flatMap((entry) => {
@@ -120,6 +125,7 @@ export function parseAgentCapabilities(raw: unknown): NaraAgentCapabilitySnapsho
   const permissionModes = rawPermModes.length > 0 ? rawPermModes : undefined;
   if (
     hasFastMode === undefined &&
+    manualCompact === undefined &&
     availableModels === undefined &&
     permissionModes === undefined
   ) {
@@ -127,6 +133,7 @@ export function parseAgentCapabilities(raw: unknown): NaraAgentCapabilitySnapsho
   }
   return {
     ...(hasFastMode !== undefined ? { hasFastMode } : {}),
+    ...(manualCompact !== undefined ? { manualCompact } : {}),
     ...(availableModels !== undefined ? { availableModels } : {}),
     ...(permissionModes !== undefined ? { permissionModes } : {}),
   };

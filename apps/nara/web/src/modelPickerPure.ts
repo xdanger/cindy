@@ -59,6 +59,7 @@ export interface PickerHarnessOption {
   defaultEffort: string;
   supportsFastMode: boolean;
   supportsUltrafastMode: boolean;
+  contextWindow?: number;
   contextWindowUnverified?: true;
 }
 

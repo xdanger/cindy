@@ -14,6 +14,7 @@ import type {
   TaskTagResult,
 } from '@cindy/maker-shared';
 import type { RichCallRequest, RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
+import type { UsageCostMoney, UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import type { NaraSerializedAttachment } from '../attachments';
 import type { HistoryWorkReference } from '../historyView';
 import type { QueuedInputMoveDirection } from '../inputProjection';
@@ -255,6 +256,47 @@ export interface QueuedInputReceiptResult {
   inputProjection: ThreadInputProjection | null;
 }
 
+export type ClaudeSessionRoute = 'gateway' | 'subscription' | null;
+
+export type CompactThreadChannel = 'claude-input' | 'compact-session';
+
+export type CompactThreadResult =
+  | {
+      kind: 'started';
+      error: string | null;
+      inputProjection: ThreadInputProjection | null;
+    }
+  | {
+      kind: 'completed';
+      noop: boolean;
+      tokensBefore?: number;
+      estimatedTokensAfter?: number;
+    };
+
+export interface SessionEstimatedValueResult {
+  totalValueMoney: UsageCostMoney | null;
+  totalValueAmounts: UsageCostMoney[];
+  totalValueUsd: number;
+  recordedTaskTokens?: number;
+  costBreakdown: UsageCostRow[];
+}
+
+export interface ModelContextLimitResult {
+  limit: number | null;
+  compactionPct: number | null;
+  codexContext?: {
+    contextWindow: number;
+    usableContextWindow: number;
+    autoCompactTokenLimit: number;
+    pendingApply?: boolean;
+  };
+}
+
+export type ThreadContextUsageResult =
+  | { status: 'ok'; usage: Record<string, unknown> }
+  | { status: 'idle' }
+  | { status: 'unsupported' };
+
 export interface ScheduleDeleteTarget {
   source?: string | null;
   workingDir?: string | null;
@@ -348,6 +390,7 @@ export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remo
     opts?: RemoteMediaFetchOptions,
   ): Promise<RemoteMediaResult>;
   abortThread(threadId: string): Promise<ThreadInputProjection | null>;
+  compactThread(threadId: string, channel: CompactThreadChannel): Promise<CompactThreadResult>;
   moveQueuedInput(
     threadId: string,
     clientId: string,

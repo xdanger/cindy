@@ -141,7 +141,22 @@ export function buildDemoWorkFoldMessages(now: number): RawMessage[] {
       role: 'assistant',
       content: FINISHED_ANSWER,
       createdAt: Math.round(endedAtMs) + 4_000,
-      agentMeta: { turnCompleted: true },
+      agentMeta: {
+        turnCompleted: true,
+        turnUsageDetails: {
+          inputTokens: 18_400,
+          outputTokens: 12_200,
+          cacheReadTokens: 326_000,
+          cacheCreateTokens: 55_400,
+          totalTokens: 412_000,
+        },
+        turnCost: {
+          amount: 1.84,
+          currency: 'USD',
+          kind: 'value-estimate',
+          approximate: true,
+        },
+      },
     },
   ];
 }

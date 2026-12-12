@@ -12,8 +12,8 @@ import {
 } from 'lucide-react';
 import type { AgentNetPromptMode } from '../../agentNetPrompt';
 import { formatThreadDisplayTitle, useI18n } from '../../i18n';
-import type { PrAttentionTone } from '../../prStatus';
 import type { StatusTab } from '../../router';
+import type { RightSidebarAttention } from '../../threadSidebarUsage';
 import { THREAD_CHAT_TAB_ID, type ThreadFeatureTab } from '../../threadTabs';
 import type {
   RawMessage,
@@ -46,7 +46,7 @@ export interface ThreadHeaderProps {
   rightSidebarButton?: {
     open: boolean;
     controlsId: string;
-    attentionTone: PrAttentionTone;
+    attention: RightSidebarAttention | null;
     shortcut?: string;
     buttonRef: MutableRefObject<HTMLButtonElement | null>;
     onToggle: () => void;
@@ -138,14 +138,19 @@ export const ThreadHeader = memo(function ThreadHeader({
     const baseLabel = rightSidebarButton.open
       ? t('thread.sidebar.hide')
       : t('thread.sidebar.show');
+    const attention = !rightSidebarButton.open ? rightSidebarButton.attention : null;
     const attentionSuffix =
-      !rightSidebarButton.open && rightSidebarButton.attentionTone === 'bad'
+      attention?.kind === 'pr-bad'
         ? ` · ${t('thread.sidebar.attentionBad')}`
-        : !rightSidebarButton.open && rightSidebarButton.attentionTone === 'running'
+        : attention?.kind === 'pr-running'
           ? ` · ${t('thread.sidebar.attentionRunning')}`
-          : !rightSidebarButton.open && rightSidebarButton.attentionTone === 'wait'
+          : attention?.kind === 'pr-wait'
             ? ` · ${t('thread.sidebar.attentionWait')}`
-            : '';
+            : attention?.kind === 'context-high'
+              ? ` · ${t('thread.sidebar.attentionContextHigh', {
+                  percent: attention.contextPercent ?? 90,
+                })}`
+              : '';
     const tooltip = rightSidebarButton.shortcut
       ? `${baseLabel} (${rightSidebarButton.shortcut})${attentionSuffix}`
       : `${baseLabel}${attentionSuffix}`;
@@ -161,9 +166,9 @@ export const ThreadHeader = memo(function ThreadHeader({
         aria-controls={rightSidebarButton.controlsId}
       >
         <PanelRight size={compact ? 16 : 14} />
-        {!rightSidebarButton.open && rightSidebarButton.attentionTone && (
+        {attention && (
           <span
-            className={`nara-rside-toggle-dot is-${rightSidebarButton.attentionTone}`}
+            className={`nara-rside-toggle-dot is-${attention.tone}`}
             aria-hidden="true"
           />
         )}

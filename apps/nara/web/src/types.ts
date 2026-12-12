@@ -781,6 +781,7 @@ export interface NaraCapabilityModel {
 
 export interface NaraAgentCapabilitySnapshot {
   hasFastMode?: boolean;
+  manualCompact?: boolean;
   availableModels?: NaraCapabilityModel[];
   permissionModes?: string[];
 }

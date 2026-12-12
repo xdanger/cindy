@@ -22,8 +22,10 @@ vi.hoisted(() => {
 import { I18nProvider } from '../i18n';
 import type { ThreadPrEntry } from '../prStatus';
 import type { ThreadSidebarFile } from '../threadSidebarFiles';
+import { RIGHT_SIDEBAR_COLLAPSED_STORAGE_KEY } from '../threadSidebarUsage';
 import type { UnifiedThread } from '../types';
 import { ThreadRightSidebar } from './ThreadRightSidebar';
+import type { ThreadSidebarUsageInput } from './ThreadUsageSection';
 
 const baseThread: UnifiedThread = {
   id: 'dev-1::sess-1',
@@ -251,5 +253,217 @@ describe('ThreadRightSidebar', () => {
     const aside = container.querySelector<HTMLElement>('aside#rside-omitted')!;
     expect(aside.querySelector('.nara-rside-section-count')!.textContent).toBe('2+');
     expect(aside.querySelector('.nara-rside-files-note')!.textContent).toBe('+12 more files');
+  });
+
+  it('orders sections as PRs, Usage, Files, Details and persists per-section collapse state', () => {
+    const sampleUsage: ThreadSidebarUsageInput = {
+      threadId: 'dev-1::sess-1',
+      executorId: 'dev-1',
+      executorOnline: false,
+      controllerOnline: false,
+      sessionUsage: {
+        contextTokens: 140_000,
+        contextWindow: 200_000,
+        totalTokenUsage: 210_000,
+        totalMoney: { amount: 0.95, currency: 'USD', kind: 'actual-cost', approximate: false },
+        totalCostUsd: 0.95,
+        compacting: false,
+      },
+      catalogContextWindow: 200_000,
+      modelTarget: null,
+      visibleTokenStats: {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        totalTokens: 0,
+        cacheHitRate: null,
+        localActualAmounts: [],
+        localEstimatedAmounts: [],
+        hasUnmaterializedWork: false,
+        modelMismatch: null,
+      },
+      hasMoreOlder: false,
+      turnsSettled: 0,
+      inTurn: false,
+      paused: false,
+      liveGeneration: null,
+      compactChannel: null,
+      compactDisabledReason: null,
+      onCompact: vi.fn().mockResolvedValue({ kind: 'completed', noop: true }),
+    };
+
+    const renderSidebar = () =>
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <ThreadRightSidebar
+              id="rside-order"
+              isMobile={false}
+              open={true}
+              width={300}
+              resizing={false}
+              thread={baseThread}
+              executorPresence="online"
+              modelLabel="Claude Opus"
+              permissionLabel="Auto"
+              prEntries={[samplePr]}
+              usage={sampleUsage}
+              files={sampleFiles}
+              mediaContext={{
+                executorId: 'dev-1',
+                executorOnline: true,
+                workingDir: '/Users/dev/work/cindy',
+                projectDir: '/Users/dev/work/cindy-main',
+                sessionId: 'sess-1',
+              }}
+              onOpenFile={vi.fn()}
+              onClose={vi.fn()}
+              onStartResize={vi.fn()}
+              onResetWidth={vi.fn()}
+              onResizerKeyDown={vi.fn()}
+              triggerRef={{ current: null }}
+            />
+          </I18nProvider>,
+        );
+      });
+
+    renderSidebar();
+    const aside = container.querySelector<HTMLElement>('aside#rside-order')!;
+    const titles = [...aside.querySelectorAll('.nara-rside-section-title')].map(
+      (el) => el.textContent,
+    );
+    expect(titles).toEqual(['Pull requests', 'Usage', 'Files', 'Details']);
+
+    const toggles = [...aside.querySelectorAll<HTMLButtonElement>('.nara-rside-section-toggle')];
+    expect(toggles.every((btn) => btn.getAttribute('aria-expanded') === 'true')).toBe(true);
+
+    act(() => toggles[0]!.click());
+    act(() => toggles[1]!.click());
+    act(() => toggles[3]!.click());
+
+    expect(toggles[0]!.getAttribute('aria-expanded')).toBe('false');
+    expect(toggles[1]!.getAttribute('aria-expanded')).toBe('false');
+    expect(toggles[2]!.getAttribute('aria-expanded')).toBe('true');
+    expect(toggles[3]!.getAttribute('aria-expanded')).toBe('false');
+    expect(aside.querySelector('.nara-pr-card')).toBeNull();
+    expect(aside.querySelector('.nara-rside-section-dot.is-running')).not.toBeNull();
+    expect(aside.querySelector('.nara-rside-usage-summary')!.textContent).toContain('70%');
+    expect(aside.querySelector('.nara-rside-info-summary')!.textContent).toBe('Claude Opus');
+
+    const persisted = JSON.parse(
+      localStorage.getItem(RIGHT_SIDEBAR_COLLAPSED_STORAGE_KEY) ?? '[]',
+    );
+    expect(persisted.sort()).toEqual(['details', 'prs', 'usage']);
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    renderSidebar();
+    const remountedToggles = [
+      ...container.querySelectorAll<HTMLButtonElement>('.nara-rside-section-toggle'),
+    ];
+    expect(remountedToggles.map((btn) => btn.getAttribute('aria-expanded'))).toEqual([
+      'false',
+      'false',
+      'true',
+      'false',
+    ]);
+  });
+
+  it('keeps the mobile drawer open while interacting with the portaled compact confirm dialog', async () => {
+    const onClose = vi.fn();
+    const onCompact = vi.fn().mockResolvedValue({ kind: 'completed', noop: true });
+    const sampleUsage: ThreadSidebarUsageInput = {
+      threadId: 'dev-1::sess-1',
+      executorId: 'dev-1',
+      executorOnline: true,
+      controllerOnline: true,
+      sessionUsage: {
+        contextTokens: 140_000,
+        contextWindow: 200_000,
+        totalTokenUsage: 180_000,
+        totalMoney: { amount: 1.15, currency: 'USD', kind: 'actual-cost', approximate: false },
+        totalCostUsd: 1.15,
+        compacting: false,
+      },
+      catalogContextWindow: 200_000,
+      modelTarget: {
+        harness: 'claude-code',
+        providerId: null,
+        modelId: 'claude-opus-4-6',
+        displayName: 'Claude Opus',
+        quotaDeviceId: 'dev-1',
+      },
+      visibleTokenStats: {
+        inputTokens: 100_000,
+        outputTokens: 20_000,
+        cacheReadTokens: 60_000,
+        cacheCreateTokens: 0,
+        totalTokens: 180_000,
+        cacheHitRate: 0.375,
+        localActualAmounts: [],
+        localEstimatedAmounts: [],
+        hasUnmaterializedWork: false,
+        modelMismatch: null,
+      },
+      hasMoreOlder: false,
+      turnsSettled: 1,
+      inTurn: false,
+      paused: false,
+      liveGeneration: null,
+      compactChannel: 'claude-input',
+      compactDisabledReason: null,
+      onCompact,
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadRightSidebar
+            id="rside-mobile-compact"
+            isMobile={true}
+            open={true}
+            width={300}
+            resizing={false}
+            thread={baseThread}
+            executorPresence="online"
+            modelLabel="Claude Opus"
+            permissionLabel="Auto"
+            prEntries={[]}
+            usage={sampleUsage}
+            files={[]}
+            mediaContext={{
+              executorId: 'dev-1',
+              executorOnline: true,
+              workingDir: '/Users/dev/work/cindy',
+              projectDir: '/Users/dev/work/cindy-main',
+              sessionId: 'sess-1',
+            }}
+            onOpenFile={vi.fn()}
+            onClose={onClose}
+            onStartResize={vi.fn()}
+            onResetWidth={vi.fn()}
+            onResizerKeyDown={vi.fn()}
+            triggerRef={{ current: null }}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const compactBtn = document.querySelector<HTMLButtonElement>('.nara-rside-usage-icon-btn')!;
+    act(() => compactBtn.click());
+    const confirmBtn = document.querySelector<HTMLButtonElement>('button.nara-confirm-pill-primary')!;
+    expect(confirmBtn).not.toBeNull();
+
+    act(() => {
+      confirmBtn.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+      confirmBtn.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onCompact).toHaveBeenCalledTimes(1);
   });
 });

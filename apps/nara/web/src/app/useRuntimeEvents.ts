@@ -509,6 +509,9 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
                   liveGeneration: recoveredSnap?.generation
                     ? { threadId: curId, generation: recoveredSnap.generation }
                     : null,
+                  ...(recoveredSnap?.sessionUsage
+                    ? { sessionUsage: { threadId: curId, usage: recoveredSnap.sessionUsage } }
+                    : {}),
                   pendingInteractions: recoveredSnap?.pendingInteractions ?? [],
                 });
                 if (recoveredSnap?.inputProjection) {
