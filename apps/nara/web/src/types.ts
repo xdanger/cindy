@@ -297,6 +297,7 @@ export interface UnifiedThread {
   pendingInteractionCount: number;
   createdAt: number;
   updatedAt: number;
+  runningActivityAt?: number;
 }
 
 export type WorktreeRemovalPreflight =
