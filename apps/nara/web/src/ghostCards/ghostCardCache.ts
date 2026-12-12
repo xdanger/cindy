@@ -32,12 +32,30 @@ export const PLUGIN_RESULT_CARD_PRIMITIVES = [
 export const MAX_MAIL_REPLACEMENT_HOPS = 32;
 
 const storeResetListeners = new Set<() => void>();
+const cardUnavailableListeners = new Set<
+  (deviceId: string, sessionId: string, callId: string) => void
+>();
 
 export function registerGhostCardStoreResetListener(listener: () => void): () => void {
   storeResetListeners.add(listener);
   return () => {
     storeResetListeners.delete(listener);
   };
+}
+
+export function registerGhostCardUnavailableListener(
+  listener: (deviceId: string, sessionId: string, callId: string) => void,
+): () => void {
+  cardUnavailableListeners.add(listener);
+  return () => {
+    cardUnavailableListeners.delete(listener);
+  };
+}
+
+function notifyCardUnavailable(deviceId: string, sessionId: string, callId: string): void {
+  for (const listener of [...cardUnavailableListeners]) {
+    listener(deviceId, sessionId, callId);
+  }
 }
 
 export const PLUGIN_RESOURCE_PR_REFRESH_MS = 60_000;
@@ -1152,6 +1170,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           current.invalidationVersion !== expectedInvalidationVersion || current.dirtyWhileInflight;
         current.consecutiveErrors = 0;
         if (!resource) {
+          const prevResolved = current.resolvedResourceId;
           current.resolvedResourceId = undefined;
           current.snapshot = {
             status: 'unavailable',
@@ -1164,6 +1183,12 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             unavailable: true,
             nextRetryAt: null,
           };
+          if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+            notifyCardUnavailable(parts.deviceId, parts.sessionId, parts.resourceId);
+            if (prevResolved && prevResolved !== parts.resourceId) {
+              notifyCardUnavailable(parts.deviceId, parts.sessionId, prevResolved);
+            }
+          }
           notifyResource(key);
           return;
         }
@@ -1203,6 +1228,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
         const invalidatedDuringFlight =
           current.invalidationVersion !== expectedInvalidationVersion || current.dirtyWhileInflight;
         if (isGhostResourceUnavailableError(error)) {
+          const prevResolved = current.resolvedResourceId;
           current.consecutiveErrors = 0;
           current.resolvedResourceId = undefined;
           current.snapshot = {
@@ -1216,6 +1242,12 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             unavailable: true,
             nextRetryAt: null,
           };
+          if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+            notifyCardUnavailable(parts.deviceId, parts.sessionId, parts.resourceId);
+            if (prevResolved && prevResolved !== parts.resourceId) {
+              notifyCardUnavailable(parts.deviceId, parts.sessionId, prevResolved);
+            }
+          }
           notifyResource(key);
           return;
         }

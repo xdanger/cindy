@@ -3,7 +3,10 @@ import {
   releaseGhostCardFormDelivery,
   trackGhostCardFormDelivery,
 } from '@cindy/maker-shared/ghost-card-form';
-import { registerGhostCardStoreResetListener } from '../../ghostCards/ghostCardCache';
+import {
+  registerGhostCardStoreResetListener,
+  registerGhostCardUnavailableListener,
+} from '../../ghostCards/ghostCardCache';
 import {
   createGhostCardLeaseController,
   type GhostCardLeaseController,
@@ -669,12 +672,25 @@ export class GhostCardFormSession {
     return chained;
   }
 
+  private anchorSubmittedDirtyFields(expectedGen: number): void {
+    this.ackedGen = Math.max(this.ackedGen, expectedGen);
+    const nextDirty = new Map<string, DirtyFieldState>();
+    for (const [fieldName, localVal] of Object.entries(this.values)) {
+      if (this.hostValues[fieldName] === localVal) continue;
+      nextDirty.set(fieldName, {
+        gen: expectedGen,
+        sentQueue: [{ value: localVal, seq: (this.sendSeq += 1) }],
+      });
+    }
+    this.dirtyFields.clear();
+    for (const [fieldName, state] of nextDirty.entries()) {
+      this.dirtyFields.set(fieldName, state);
+    }
+  }
+
   markSubmitted(expectedGen: number): void {
     if (expectedGen !== this.changeGen) return;
-    this.ackedGen = Math.max(this.ackedGen, expectedGen);
-    this.dirtyFields.clear();
-    this.hostValues = { ...this.values };
-    this.hostSignature = JSON.stringify(this.hostValues);
+    this.anchorSubmittedDirtyFields(expectedGen);
     this.unconfirmedChange = false;
     this.syncError = false;
     releaseGhostCardFormDelivery(this.deliveryScope, this.callId);
@@ -683,10 +699,7 @@ export class GhostCardFormSession {
 
   markDeliveredBaseline(expectedGen: number): void {
     if (expectedGen !== this.changeGen || this.unconfirmedChange) return;
-    this.ackedGen = Math.max(this.ackedGen, expectedGen);
-    this.dirtyFields.clear();
-    this.hostValues = { ...this.values };
-    this.hostSignature = JSON.stringify(this.hostValues);
+    this.anchorSubmittedDirtyFields(expectedGen);
     this.publishSnapshot();
   }
 
@@ -775,3 +788,6 @@ export function clearGhostCardFormSessions(): void {
 }
 
 registerGhostCardStoreResetListener(clearGhostCardFormSessions);
+registerGhostCardUnavailableListener((deviceId, sessionId, callId) => {
+  retireGhostCardFormSession(JSON.stringify([deviceId, sessionId]), callId);
+});

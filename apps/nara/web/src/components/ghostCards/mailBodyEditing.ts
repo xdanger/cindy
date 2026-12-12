@@ -9,7 +9,7 @@ import { restoreMailPreviewPaint } from './mailPreviewAppearance';
 export function mailBodySerializer(
   doc: Document,
   source: string,
-  images: () => readonly MailInlineImage[] = () => [],
+  _images: () => readonly MailInlineImage[] = () => [],
 ): () => { html: string; text: string } | null {
   const head = safeMailDocument(source).match(/<head>([\s\S]*?)<\/head>/)?.[1] ?? '';
   return () => {
@@ -19,9 +19,8 @@ export function mailBodySerializer(
     const copies = [body, ...body.querySelectorAll('*')];
     for (const copy of copies) {
       const cid = copy.getAttribute('data-cindy-mail-cid');
-      if (cid) {
-        const image = images().find((entry) => entry.cid === cid);
-        if (image) copy.setAttribute('src', `cid:${image.cid}`);
+      if (cid && cid.length <= 256 && !/[\r\n\0\s<>]/.test(cid)) {
+        copy.setAttribute('src', `cid:${cid}`);
       }
       const externalSrc = copy.getAttribute('data-cindy-mail-external-src');
       if (externalSrc) {

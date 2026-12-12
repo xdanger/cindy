@@ -286,6 +286,41 @@ describe('MailHtmlPreview', () => {
     expect(nextHtml).toContain('Updated');
     expect(nextHtml).toContain('src="https://cdn.example.com/banner.png"');
     expect(nextHtml).not.toContain('data-cindy-mail-external-src');
+
+    act(() => {
+      root!.unmount();
+    });
+    root = createRoot(container!);
+
+    const cidOnChange = vi.fn();
+    mount(
+      <MailHtmlPreview
+        value='<p>Chart <img src="cid:chart-1" alt="Chart"></p>'
+        images={[]}
+        onChange={cidOnChange}
+      />,
+    );
+    const cidIframe = container!.querySelector('iframe.nara-gcard-mail-iframe') as HTMLIFrameElement;
+    const cidDoc = new DOMParser().parseFromString(
+      cidIframe.getAttribute('srcdoc') ?? '',
+      'text/html',
+    );
+    const cidImg = cidDoc.querySelector('img[data-cindy-mail-cid="chart-1"]') as HTMLImageElement;
+    expect(cidImg).not.toBeNull();
+    cidImg.setAttribute('src', 'data:image/png;base64,iVBORw0KGgo=');
+    Object.defineProperty(cidIframe, 'contentDocument', { value: cidDoc, configurable: true });
+    act(() => {
+      cidIframe.dispatchEvent(new Event('load'));
+    });
+    const cidRun = cidDoc.querySelector('[data-cindy-mail-run]')!;
+    cidRun.textContent = 'Edited chart ';
+    act(() => {
+      cidDoc.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(cidOnChange).toHaveBeenCalledTimes(1);
+    const [cidHtml] = cidOnChange.mock.calls[0]!;
+    expect(cidHtml).toContain('src="cid:chart-1"');
+    expect(cidHtml).not.toContain('data:image/png;base64,iVBORw0KGgo=');
   });
 });
 
@@ -1187,5 +1222,48 @@ describe('MailCardView & PluginCardActions mail states', () => {
     expect(dispatchedActions).toContain(`mail:send:${MAIL_KEY}`);
     expect(document.body.querySelector('.nara-gcard-mail-modal')).toBeNull();
     releaseSecondGet?.(null);
+  });
+
+  it('does not trigger unbounded follow-mail retries when the initial modal read fails transiently', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    const getSpy = vi
+      .spyOn(api, 'remoteResourceGet')
+      .mockRejectedValue(new Error('DEVICE_LINK_TIMEOUT'));
+    const draft = makeMailCard({
+      fields: [
+        { name: 'to', label: 'To', value: 'eng@cindy.app', kind: 'recipients' },
+        { name: 'cc', label: 'Cc', value: '', kind: 'recipients' },
+        { name: 'bcc', label: 'Bcc', value: '', kind: 'recipients' },
+        { name: 'subject', label: 'Subject', value: 'Retry Guard' },
+        { name: 'body', label: 'Body', value: 'Body' },
+      ],
+    });
+    mount(
+      <PluginCardActions
+        data={{
+          pluginId: 'mail',
+          revision: 'r1',
+          changeAction: `mail:change:${MAIL_KEY}`,
+          form: draft.fields,
+          mail: draft,
+          items: [],
+        }}
+        deviceId="dev-retry"
+        sessionId="sess-retry"
+        callId="call-retry"
+        online
+        visible
+      />,
+    );
+
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[aria-label="Expand"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getSpy).toHaveBeenCalledTimes(1);
   });
 });

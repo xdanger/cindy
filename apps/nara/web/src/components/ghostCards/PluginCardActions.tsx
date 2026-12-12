@@ -347,9 +347,16 @@ function EnlargedMailCardModal({
       card.resolvedCallId !== callId &&
       inlineParsed?.mail?.supersededBy,
   );
+  const revalidatedStaleOnOpenRef = useRef(false);
   useEffect(() => {
-    if (!online) return;
-    if (card.updatedAt !== undefined && card.updatedAt < openedAtRef.current! && !card.loading) {
+    if (!online || revalidatedStaleOnOpenRef.current) return;
+    if (
+      card.updatedAt !== undefined &&
+      card.updatedAt > 0 &&
+      card.updatedAt < openedAtRef.current! &&
+      !card.loading
+    ) {
+      revalidatedStaleOnOpenRef.current = true;
       revalidateRef.current();
     }
   }, [card.loading, card.updatedAt, online]);

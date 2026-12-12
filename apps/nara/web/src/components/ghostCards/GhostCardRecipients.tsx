@@ -11,11 +11,15 @@ import { isImeComposing } from '../../ime';
 
 const EMAIL_ADDR_RE = /^[^\s@<>(),;:"\\[\]]+@[^\s@<>(),;:"\\[\]]+\.[^\s@<>(),;:"\\[\]]{2,}$/;
 
+function extractAngleEmail(address: string): string | null {
+  const angleMatch = /<([^<>]+)>$/.exec(address.trim());
+  return angleMatch ? angleMatch[1]!.trim() : null;
+}
+
 export function isValidRecipientAddress(address: string): boolean {
   const trimmed = address.trim();
   if (!trimmed) return false;
-  const angleMatch = /<([^<>]+)>$/.exec(trimmed);
-  const email = angleMatch ? angleMatch[1]!.trim() : trimmed;
+  const email = extractAngleEmail(trimmed) ?? trimmed;
   return EMAIL_ADDR_RE.test(email);
 }
 
@@ -130,6 +134,11 @@ function RecipientChipInput({
               title={valid ? entry.address : `${entry.address} — ${t('ghostCard.recipientInvalid')}`}
             >
               <span className="nara-gcard-rcpt-chip-label">{entry.label}</span>
+              {entry.label !== entry.address && (
+                <span className="nara-gcard-rcpt-chip-addr">
+                  {extractAngleEmail(entry.address) ?? entry.address}
+                </span>
+              )}
               {!readOnly && (
                 <button
                   type="button"
@@ -364,6 +373,11 @@ export function GhostCardRecipients({
                         onClick={() => setExpanded(true)}
                       >
                         <span className="nara-gcard-rcpt-chip-label">{entry.label}</span>
+              {entry.label !== entry.address && (
+                <span className="nara-gcard-rcpt-chip-addr">
+                  {extractAngleEmail(entry.address) ?? entry.address}
+                </span>
+              )}
                       </button>
                     ) : (
                       <span
@@ -372,6 +386,11 @@ export function GhostCardRecipients({
                         title={entry.address}
                       >
                         <span className="nara-gcard-rcpt-chip-label">{entry.label}</span>
+              {entry.label !== entry.address && (
+                <span className="nara-gcard-rcpt-chip-addr">
+                  {extractAngleEmail(entry.address) ?? entry.address}
+                </span>
+              )}
                       </span>
                     ),
                   )}
@@ -415,6 +434,11 @@ export function GhostCardRecipients({
                     className="nara-gcard-rcpt-chip is-summary"
                   >
                     <span className="nara-gcard-rcpt-chip-label">{entry.label}</span>
+              {entry.label !== entry.address && (
+                <span className="nara-gcard-rcpt-chip-addr">
+                  {extractAngleEmail(entry.address) ?? entry.address}
+                </span>
+              )}
                   </span>
                 ))}
                 {Array.from({ length: entries[idx]!.length + 1 }, (_, rem) => (

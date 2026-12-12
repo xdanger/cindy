@@ -370,5 +370,33 @@ describe('FilePreviewPane multi-file HTML site integration', () => {
     expect(budgetRejected.bundledCount).toBe(0);
     expect(budgetRejected.skippedCount).toBe(1);
     expect(budgetRejected.failedCount).toBe(0);
+
+    const cyclicFiles: Record<string, string> = {
+      'a.js': "import { b } from './b.js'; export const a = () => b();",
+      'b.js': "import { a } from './a.js'; export const b = () => a();",
+    };
+    const cyclic = await bundleHtmlSiteForPreview({
+      html: '<!doctype html><html><head><script type="module" src="./a.js"></script></head><body></body></html>',
+      baseDir: '/workspace/cycle',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      fetchFile: async ({ relPath }) =>
+        relPath in cyclicFiles ? encoder.encode(cyclicFiles[relPath]!) : null,
+    });
+    expect(cyclic.bundledCount).toBe(0);
+    expect(cyclic.skippedCount).toBe(2);
+
+    const mediaCss = `body{color:${'a'.repeat(70)};}`;
+    const mediaBudget = await bundleHtmlSiteForPreview({
+      html: '<link rel="stylesheet" media="print" href="./a.css">',
+      baseDir: '/workspace/media-cap',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      maxOutputChars: 100,
+      fetchFile: async () => encoder.encode(mediaCss),
+    });
+    expect(mediaBudget.html.length).toBeLessThanOrEqual(100);
+    expect(mediaBudget.bundledCount).toBe(0);
+    expect(mediaBudget.skippedCount).toBe(1);
   });
 });

@@ -783,14 +783,13 @@ export async function bundleHtmlSiteForPreview(params: {
             if (entry) {
               const rawNested = decoder.decode(entry.bytes);
               const originalImportLen = semi + 1 - i;
-              if (consumeOutputBudget(rawNested.length - originalImportLen)) {
+              const mediaWrapLen = media ? `@media ${media} {\n\n}`.length : 0;
+              if (consumeOutputBudget(rawNested.length + mediaWrapLen - originalImportLen)) {
                 emittedAssets.add(resolved.relPath);
                 visiting.add(resolved.relPath);
                 const nestedCss = rewriteCss(rawNested, resolved.relPath, visiting, cssDepth + 1);
                 visiting.delete(resolved.relPath);
                 const wrapped = media ? `@media ${media} {\n${nestedCss}\n}` : nestedCss;
-                const extraWrap = wrapped.length - nestedCss.length;
-                if (extraWrap > 0) emittedAddedChars += extraWrap;
                 out += wrapped;
                 i = semi + 1;
                 continue;
@@ -864,6 +863,7 @@ export async function bundleHtmlSiteForPreview(params: {
     const decoded = decoder.decode(entry.bytes);
     const deps = new Set<string>([relPath]);
     let rewritten = decoded;
+    let unresolvedLocalDep = false;
     if (mayContainLocalJsImports(decoded)) {
       visiting.add(relPath);
       let localChars = entry.bytes.byteLength;
@@ -871,12 +871,19 @@ export async function bundleHtmlSiteForPreview(params: {
         const dep = resolveSiteRelativeAssetPath(relPath, specifier);
         if (!dep || dep.mimeType !== 'text/javascript') return null;
         const depEntry = resolveModuleEntry(dep.relPath, visiting, depth + 1);
-        if (!depEntry || localChars + depEntry.url.length > budgetCap) return null;
+        if (!depEntry || localChars + depEntry.url.length > budgetCap) {
+          unresolvedLocalDep = true;
+          return null;
+        }
         localChars += depEntry.url.length;
         for (const item of depEntry.deps) deps.add(item);
         return depEntry.url;
       });
       visiting.delete(relPath);
+    }
+    if (unresolvedLocalDep) {
+      if (visiting.size === 0) moduleUrlCache.set(relPath, null);
+      return null;
     }
     if (rewritten.length * 1.4 > budgetCap) {
       moduleUrlCache.set(relPath, null);
@@ -1069,15 +1076,14 @@ export async function bundleHtmlSiteForPreview(params: {
         const entry = resolved && resolved.mimeType === 'text/css' ? loadedFiles.get(resolved.relPath) : null;
         if (entry) {
           const rawCss = decoder.decode(entry.bytes);
-          if (consumeOutputBudget(rawCss.length + 15 - rawOpenTag.length)) {
+          const media = attrs.find((a) => a.lowerName === 'media')?.value?.trim();
+          const mediaWrapLen = media ? `@media ${media} {\n\n}`.length : 0;
+          if (consumeOutputBudget(rawCss.length + 15 + mediaWrapLen - rawOpenTag.length)) {
             emittedAssets.add(resolved!.relPath);
             const rewritten = sanitizeInlineStyleText(
               rewriteCss(rawCss, resolved!.relPath, new Set([resolved!.relPath]), 0),
             );
-            const media = attrs.find((a) => a.lowerName === 'media')?.value?.trim();
             const styleBody = media ? `@media ${media} {\n${rewritten}\n}` : rewritten;
-            const extraWrap = styleBody.length - rewritten.length;
-            if (extraWrap > 0) emittedAddedChars += extraWrap;
             out += `<style>${styleBody}</style>`;
             i = closeIdx + 1;
             continue;

@@ -219,6 +219,9 @@ describe('GhostCardRecipients', () => {
     render();
     expect(container!.querySelector('.nara-gcard-rcpt-error')).toBeNull();
     expect(container!.querySelector('.nara-gcard-rcpt-chip-label')?.textContent).toBe('Doe, Jane');
+    expect(container!.querySelector('.nara-gcard-rcpt-chip-addr')?.textContent).toBe(
+      'jane@example.com',
+    );
 
     act(() => {
       setInputValue(input(), 'ops@example.com (EMEA, APAC)');
@@ -1304,5 +1307,148 @@ describe('GhostCardForm & PluginCardActions form lifecycle', () => {
     });
     expect(invokes.some((entry) => entry.actionId === 'form:change')).toBe(false);
     expect(pendingGhostCardFormDelivery(removeScope)).toBeUndefined();
+  });
+
+  it('preserves submitted values across unchanged pre-submit snapshots and retires failed deliveries when card becomes unavailable', async () => {
+    vi.useFakeTimers();
+    let failChange = false;
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'remoteResourceList').mockResolvedValue({
+      collectionId: 'plugin-results',
+      revision: '1',
+      items: [],
+    });
+    vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_deviceId, req) => {
+      if ((req.resourceRef?.collectionId ?? req.collectionId) === PLUGIN_COLLECTION) {
+        if (req.actionId === 'open-interaction') return { effects: [], result: { pageId: 'p-sub' } };
+        if (req.actionId === 'poll') return { effects: [], result: { events: [], notifications: [], confirms: [] } };
+        return { effects: [] };
+      }
+      if (req.actionId === 'form:change' && failChange) {
+        throw new Error('save failed');
+      }
+      return { effects: [] };
+    });
+
+    const renderSubForm = (revision: string, version: string, callId = 'call-sub-keep') =>
+      mount(
+        <PluginCardActions
+          data={{
+            pluginId: 'github',
+            revision,
+            changeAction: 'form:change',
+            form: [{ name: 'version', label: 'Version', value: version }],
+            items: [
+              { id: 'form:submit', label: 'Save', primary: true, submit: true, disabled: false },
+            ],
+          }}
+          deviceId="dev-sub"
+          sessionId="sess-sub"
+          callId={callId}
+          online
+          visible
+        />,
+      );
+
+    renderSubForm('r1', 'A');
+    const input = () => container!.querySelector('input[aria-label="Version"]') as HTMLInputElement;
+    act(() => setInputValue(input(), 'B'));
+    const saveBtn = container!.querySelector<HTMLButtonElement>('button.nara-gcard-btn.is-primary')!;
+    await act(async () => {
+      saveBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(input().value).toBe('B');
+
+    renderSubForm('r1', 'A');
+    expect(input().value).toBe('B');
+
+    renderSubForm('r2', 'B');
+    expect(input().value).toBe('B');
+
+    let cardGone = false;
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async () => {
+      if (cardGone) return null;
+      return {
+        ref: {
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['sess-sub', 'call-vanish']),
+        },
+        revision: 'r1',
+        display: { title: 'Form' },
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: {
+              pluginId: 'github',
+              revision: 'r1',
+              changeAction: 'form:change',
+              form: [{ name: 'version', label: 'Version', value: 'V1' }],
+              items: [],
+            },
+          },
+        ],
+      };
+    });
+
+    mount(
+      <GhostToolCard
+        item={{
+          kind: 'ghost_card',
+          id: 'gc-vanish',
+          callId: 'call-vanish',
+          placement: 'inline',
+          turnIndex: 0,
+          createdAt: 1000,
+        }}
+        executorId="dev-sub"
+        executorOnline
+        sessionId="sess-sub"
+        visible
+        mediaContext={{ executorId: 'dev-sub', executorOnline: true }}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    failChange = true;
+    const vanishInput = container!.querySelector('input[aria-label="Version"]') as HTMLInputElement;
+    expect(vanishInput).not.toBeNull();
+    act(() => setInputValue(vanishInput, 'V2-failed'));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const scope = JSON.stringify(['dev-sub', 'sess-sub']);
+    expect(await pendingGhostCardFormDelivery(scope)).toBe(false);
+
+    cardGone = true;
+    await act(async () => {
+      await ghostCardStore.fetchResource(
+        {
+          accountScope: 'default',
+          deviceId: 'dev-sub',
+          sessionId: 'sess-sub',
+          resourceId: 'call-vanish',
+          collectionId: 'plugin-results',
+          kind: 'card',
+        },
+        { force: true },
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(pendingGhostCardFormDelivery(scope)).toBeUndefined();
   });
 });

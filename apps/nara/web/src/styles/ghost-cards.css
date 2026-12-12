@@ -1592,12 +1592,13 @@
 .nara-gcard-rcpt-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  max-width: 220px;
+  flex-wrap: wrap;
+  gap: 2px 5px;
+  max-width: 100%;
   min-height: 22px;
-  padding: 1px 6px;
+  padding: 2px 7px;
   border: 1px solid var(--nara-border);
-  border-radius: 999px;
+  border-radius: 10px;
   background: var(--nara-elevated);
   color: var(--nara-fg);
   font-size: 0.74rem;
@@ -1605,7 +1606,10 @@
 }
 
 .nara-gcard-rcpt-chip.is-summary {
+  flex-wrap: nowrap;
   max-width: 170px;
+  padding: 1px 6px;
+  border-radius: 999px;
   cursor: pointer;
   transition: border-color 140ms ease;
 }
@@ -1626,6 +1630,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.nara-gcard-rcpt-chip-addr {
+  min-width: 0;
+  color: var(--nara-fg-muted);
+  font-size: 0.69rem;
+  overflow-wrap: anywhere;
 }
 
 .nara-gcard-rcpt-chip-remove {
