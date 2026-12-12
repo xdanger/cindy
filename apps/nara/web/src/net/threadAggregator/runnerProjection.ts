@@ -7,6 +7,7 @@ import {
 } from '@cindy/maker-shared/session-activity';
 import { sideChatCreatedAtOf } from '../../sideChatHistory';
 import { parseThreadTaskMove } from '../../taskMoveRecord';
+import { getThreadRecencyTimestamp } from '../../threadFilters';
 import { makeThreadKey, parseOrcaRemoteLead } from '../../threadKey';
 import { isClearableUnreadActivity } from '../../threadMarkRead';
 import type { RunnerDevice, UnifiedThread } from '../../types';
@@ -163,12 +164,12 @@ export function indexActiveSessions(rawActive: unknown): Map<string, ActiveSessi
       row.activityAttention === true &&
       !worktreeProvisioningFailed &&
       !interactionPending;
-    const activityLastActivityAtMs =
-      !worktreeProvisioningFailed &&
-      typeof row.activityLastActivityAtMs === 'number' &&
-      Number.isFinite(row.activityLastActivityAtMs)
-        ? row.activityLastActivityAtMs
-        : undefined;
+    const activityLastActivityAtMs = !worktreeProvisioningFailed
+      ? (readPositiveTimeMs(row.activityLastActivityAtMs) ??
+        (row.worktreeProvisioningStatus === 'provisioning'
+          ? readPositiveTimeMs(row.worktreeProvisioningStartedAt)
+          : undefined))
+      : undefined;
     const activityStartedAtMs =
       typeof row.activityStartedAtMs === 'number' && Number.isFinite(row.activityStartedAtMs)
         ? row.activityStartedAtMs
@@ -301,6 +302,8 @@ function buildUnifiedThread(
     reconcileNow: number;
     parsedAliases: ParsedProjectAliases;
     projectNames: ReadonlyMap<string, string>;
+    presenceInvalidated: boolean;
+    executorOnline: boolean;
   },
 ): {
   thread: UnifiedThread;
@@ -333,7 +336,13 @@ function buildUnifiedThread(
     inFlight !== undefined && inFlight.runningSeq > params.activitySeqBeforeFetch;
   const hasNewerUnread =
     inFlight !== undefined && inFlight.unreadAttentionSeq > params.activitySeqBeforeFetch;
-  const running = hasNewerRunning ? Boolean(inFlight.running) : (activeMeta?.running ?? false);
+  const running = params.presenceInvalidated
+    ? params.executorOnline && hasNewerRunning
+      ? Boolean(inFlight.running)
+      : false
+    : hasNewerRunning
+      ? Boolean(inFlight.running)
+      : (activeMeta?.running ?? false);
   const { pendingInteractionCount, needsYou, pendingCountKind, worktreeProvisioningFailed } =
     reconcileInteractionState(activeMeta, liveCount, inFlight, params.activitySeqBeforeFetch);
   const compKey = projectDir
@@ -457,6 +466,58 @@ function buildUnifiedThread(
         ? normalizeTaskTags(row.tags)
         : (prev?.tags ?? []);
 
+  const effectiveStatus: ThreadStatus =
+    patchedStatus === 'archived' || patchedStatus === 'active'
+      ? patchedStatus
+      : typeof row.status === 'string' && row.status === 'archived'
+        ? 'archived'
+        : isBuddyThread
+          ? 'active'
+          : params.status;
+  const clearedRunningMidFlight =
+    params.presenceInvalidated ||
+    (inFlight !== undefined && inFlight.clearedRunningSeq > params.activitySeqBeforeFetch);
+  const snapshotRunningAt =
+    activeMeta?.running && !clearedRunningMidFlight
+      ? readPositiveTimeMs(activeMeta.activityLastActivityAtMs)
+      : undefined;
+  const transitionedToRunningMidFlightAt =
+    params.activeFetchOk &&
+    !params.presenceInvalidated &&
+    hasNewerRunning &&
+    inFlight.running &&
+    !activeMeta?.running
+      ? readPositiveTimeMs(inFlight.runningReceivedAtMs)
+      : undefined;
+  const inFlightRunningAt = hasNewerRunning
+    ? (readPositiveTimeMs(inFlight.runningActivityAt) ?? transitionedToRunningMidFlightAt)
+    : undefined;
+  const hasExplicitInFlightRunningAt =
+    hasNewerRunning && Boolean(inFlight.hasExplicitRunningActivityAt);
+  const prevRunningAt =
+    !clearedRunningMidFlight && prev?.running ? readPositiveTimeMs(prev.runningActivityAt) : undefined;
+  const fallbackTurnStartAt =
+    activeMeta?.running && !clearedRunningMidFlight
+      ? (readPositiveTimeMs(activeMeta.activityStartedAtMs) ??
+        readPositiveTimeMs(turnTimes.activeTurnStartedAt))
+      : undefined;
+  const fallbackHostRunningAt =
+    prevRunningAt !== undefined && fallbackTurnStartAt !== undefined
+      ? Math.max(prevRunningAt, fallbackTurnStartAt)
+      : (prevRunningAt ?? fallbackTurnStartAt);
+  const runningActivityAt =
+    params.executorOnline && effectiveStatus === 'active' && running && !worktreeProvisioningFailed
+      ? snapshotRunningAt !== undefined
+        ? hasExplicitInFlightRunningAt && inFlightRunningAt !== undefined
+          ? Math.max(inFlightRunningAt, snapshotRunningAt)
+          : snapshotRunningAt
+        : inFlightRunningAt !== undefined
+          ? fallbackHostRunningAt !== undefined
+            ? Math.max(inFlightRunningAt, fallbackHostRunningAt)
+            : inFlightRunningAt
+          : fallbackHostRunningAt
+      : undefined;
+
   const modelGroupRouteName = asTrimmedStringOrNull(row.modelGroupRouteName);
 
   const thread: UnifiedThread = {
@@ -464,7 +525,7 @@ function buildUnifiedThread(
     sessionId: sid,
     executorId: params.runner.deviceId,
     executorName: params.runner.name,
-    executorOnline: true,
+    executorOnline: params.executorOnline,
     title: effectiveTitle,
     preview: extractPreview(row) ?? prev?.preview ?? null,
     workingDir,
@@ -503,14 +564,7 @@ function buildUnifiedThread(
     sideChatPromoted: row.sideChatPromoted === true,
     sideChatCreatedAt: sideChatCreatedAtOf(row) ?? prev?.sideChatCreatedAt,
     ...(automationThread ? { isAutomationThread: true } : {}),
-    status:
-      patchedStatus === 'archived' || patchedStatus === 'active'
-        ? patchedStatus
-        : typeof row.status === 'string' && row.status === 'archived'
-          ? 'archived'
-          : isBuddyThread
-            ? 'active'
-            : params.status,
+    status: effectiveStatus,
     pinned: effectivePinned,
     pinnedAt: effectivePinnedAt,
     snoozedUntil: effectiveSnoozedUntil,
@@ -533,6 +587,7 @@ function buildUnifiedThread(
     pendingInteractionCount: effectivePendingCount,
     createdAt,
     updatedAt,
+    ...(runningActivityAt !== undefined ? { runningActivityAt } : {}),
   };
   return {
     thread,
@@ -608,6 +663,7 @@ function pruneRunnerCachedThreads(
       overflowCandidates.sort(
         (a, b) =>
           Number(params.seenIds.has(b.id)) - Number(params.seenIds.has(a.id)) ||
+          getThreadRecencyTimestamp(b) - getThreadRecencyTimestamp(a) ||
           b.updatedAt - a.updatedAt,
       );
       for (const evict of overflowCandidates.slice(retentionCap)) {
@@ -642,6 +698,8 @@ export function reconcileRunnerThreads(
     hadPriorInFlightSync: boolean;
     reconcileNow: number;
     isSoleRunnerSync: boolean;
+    presenceInvalidated?: boolean;
+    executorOnline?: boolean;
   },
 ): void {
   const preparedSessions = prepareRunnerSessions(ctx, {
@@ -686,6 +744,8 @@ export function reconcileRunnerThreads(
       reconcileNow: params.reconcileNow,
       parsedAliases: params.parsedAliases,
       projectNames,
+      presenceInvalidated: params.presenceInvalidated ?? false,
+      executorOnline: params.executorOnline ?? true,
     });
     const existingWriteSeq = ctx.threadWriteSeq.get(item.key) ?? 0;
     if (existingWriteSeq <= params.myRunnerSyncSeq) {
@@ -738,6 +798,9 @@ export function reconcileRunnerThreads(
       }
       if (thread.pendingInteractionCount === 0) {
         ctx.lastKnownInteractionIds.delete(item.key);
+      }
+      if (!thread.running) {
+        ctx.lastRunningCompactDetail.delete(item.key);
       }
     }
   }

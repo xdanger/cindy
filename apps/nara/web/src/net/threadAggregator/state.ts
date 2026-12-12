@@ -47,6 +47,9 @@ export function createThreadAggregatorContext(
     runnerMetaFreshUntil: new Map(),
     runnerMetaVersion: new Map(),
     lastConnectable: new Map(),
+    runnerPresenceEpoch: new Map(),
+    runnerSyncedPresenceEpoch: new Map(),
+    lastRunningCompactDetail: new Map(),
     runnerAliasesCache: new Map(),
     runnerRecentWorkdirsCache: new Map(),
     liveSyncedStatuses: new Set(),
@@ -301,6 +304,7 @@ export function clearThreadCachedInteractionMeta(
   ctx.pendingCountKind.delete(key);
   ctx.failedWorktreeThreads.delete(key);
   ctx.lastKnownInteractionIds.delete(key);
+  ctx.lastRunningCompactDetail.delete(key);
   const retainedDeadline = options?.preserveErrorReplay
     ? ctx.errorAttentionDeadlines.get(key)
     : undefined;
@@ -347,6 +351,11 @@ export function clearRunnerCachedInteractionMeta(
   for (const key of ctx.lastKnownInteractionIds.keys()) {
     if (key.startsWith(keyPrefix)) {
       ctx.lastKnownInteractionIds.delete(key);
+    }
+  }
+  for (const key of ctx.lastRunningCompactDetail.keys()) {
+    if (key.startsWith(keyPrefix)) {
+      ctx.lastRunningCompactDetail.delete(key);
     }
   }
   for (const entry of ctx.recentDismissedInteractions) {
@@ -414,6 +423,9 @@ export function clearThreadAggregatorContext(ctx: ThreadAggregatorContext): void
   ctx.runnerMetaFreshUntil.clear();
   ctx.runnerMetaVersion.clear();
   ctx.lastConnectable.clear();
+  ctx.runnerPresenceEpoch.clear();
+  ctx.runnerSyncedPresenceEpoch.clear();
+  ctx.lastRunningCompactDetail.clear();
   ctx.runnerAliasesCache.clear();
   ctx.runnerRecentWorkdirsCache.clear();
   ctx.liveSyncedStatuses.clear();
@@ -536,6 +548,17 @@ export function clearOfflineRunnerState(
       ctx.inFlightThreadActivity.delete(key);
     }
   }
+  for (const key of [...ctx.lastRunningCompactDetail.keys()]) {
+    const id = executorIdOfThreadKey(key);
+    if (id && isOfflineOrRemoved(id)) {
+      ctx.lastRunningCompactDetail.delete(key);
+    }
+  }
+  for (const id of [...ctx.inFlightRunnerSyncCounts.keys()]) {
+    if (isOfflineOrRemoved(id)) {
+      ctx.runnerPresenceEpoch.set(id, (ctx.runnerPresenceEpoch.get(id) ?? 0) + 1);
+    }
+  }
 }
 
 export function syncCachedEntitiesOnlineState(
@@ -543,15 +566,29 @@ export function syncCachedEntitiesOnlineState(
   runnerById: ReadonlyMap<string, RunnerDevice>,
   isAbsentOffline: (deviceId: string) => boolean,
 ): void {
-  for (const thread of ctx.cache.values()) {
+  for (const [key, thread] of ctx.cache.entries()) {
     const runner = runnerById.get(thread.executorId);
     if (runner) {
-      thread.executorName = runner.name;
-      thread.executorOnline = runner.online && runner.remoteControlEnabled;
-      if (!thread.executorOnline) thread.running = false;
+      const nextOnline = runner.online && runner.remoteControlEnabled;
+      if (!nextOnline) {
+        const { runningActivityAt: _runningActivityAt, ...rest } = thread;
+        ctx.cache.set(key, {
+          ...rest,
+          executorName: runner.name,
+          executorOnline: false,
+          running: false,
+        });
+      } else {
+        thread.executorName = runner.name;
+        thread.executorOnline = true;
+      }
     } else if (isAbsentOffline(thread.executorId)) {
-      thread.executorOnline = false;
-      thread.running = false;
+      const { runningActivityAt: _runningActivityAt, ...rest } = thread;
+      ctx.cache.set(key, {
+        ...rest,
+        executorOnline: false,
+        running: false,
+      });
     }
   }
   for (const buddy of ctx.buddyCache.values()) {

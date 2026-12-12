@@ -11,6 +11,7 @@ import { Clock, Cpu, Folder, FolderClosed, Monitor } from 'lucide-react';
 import type { UnifiedThread } from '../types';
 import { useI18n, type MessageKey } from '../i18n';
 import { useExecutorPresence } from '../executorPresence';
+import { getThreadRecencyTimestamp } from '../threadFilters';
 import { formatRelativeMessageTime } from './MessageActionBar';
 import { useDismissableLayer } from './useDismissableLayer';
 
@@ -167,7 +168,7 @@ export function ThreadHoverCard({
     );
   }, [anchor.top, availableWidth, displayTitle, scheduleHint, thread]);
 
-  const timestamp = thread.updatedAt || thread.createdAt;
+  const timestamp = getThreadRecencyTimestamp(thread);
   const workerModelSummary = formatWorkerModelSummary(thread, offline, t);
 
   if (availableWidth < MIN_CARD_WIDTH) return null;

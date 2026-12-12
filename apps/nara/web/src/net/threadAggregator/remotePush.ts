@@ -22,6 +22,7 @@ import {
   isExemptErrorAttentionThread,
   MAX_LIVE_PATCH_ENTRIES,
   readPositiveTimeMs,
+  resolveNextRunningActivityAt,
   resolveThreadWaitingOn,
   resolveWaitingOn,
 } from './normalize';
@@ -136,6 +137,7 @@ function getOrCreateInFlightActivity(
     entry = {
       deviceId,
       runningSeq: 0,
+      clearedRunningSeq: 0,
       hasInteractionState: false,
       needsYou: false,
       pendingInteractionCount: 0,
@@ -169,7 +171,35 @@ function applySessionActivityPush(
   const clearsAttentionOnly = !needsInteraction && !clearsPhase && push.attention === false;
   const isCompletedClear = !needsInteraction && push.classified === 'completed' && push.attention === false;
   const running = push.classified === 'running';
+  const runnerOffline =
+    ctx.lastConnectable.get(push.deviceId) === false ||
+    (thread !== undefined && !thread.executorOnline);
+  if (running && runnerOffline) {
+    return false;
+  }
   const inFlight = getOrCreateInFlightActivity(ctx, push.deviceId, key);
+  const hasLiveActiveBaseline =
+    !runnerOffline &&
+    ctx.runnerSyncedPresenceEpoch.get(push.deviceId) ===
+      (ctx.runnerPresenceEpoch.get(push.deviceId) ?? 0);
+  const explicitPushRunningAt = running ? readPositiveTimeMs(push.lastActivityAtMs) : undefined;
+  const prevCompactDetail = ctx.lastRunningCompactDetail.get(key);
+  const isFreshUnstampedProgress =
+    running &&
+    explicitPushRunningAt === undefined &&
+    ((hasLiveActiveBaseline &&
+      thread !== undefined &&
+      (!thread.running ||
+        (push.compactDetail.length > 0 && push.compactDetail !== prevCompactDetail))) ||
+      (inFlight !== null && inFlight.clearedRunningSeq > 0));
+  const fallbackRunningAt = isFreshUnstampedProgress ? now : undefined;
+  if (running) {
+    if (push.compactDetail.length > 0) {
+      ctx.lastRunningCompactDetail.set(key, push.compactDetail);
+    }
+  } else {
+    ctx.lastRunningCompactDetail.delete(key);
+  }
   const currentPending = thread
     ? thread.pendingInteractionCount
     : inFlight?.hasInteractionState
@@ -218,6 +248,34 @@ function applySessionActivityPush(
   const nextNeedsYou = needsInteraction ? true : liveCount > 0;
   if (inFlight) {
     const seq = ++ctx.activityPushSeq;
+    if (running) {
+      const prevInFlightAt = inFlight.running
+        ? readPositiveTimeMs(inFlight.runningActivityAt)
+        : undefined;
+      const prevExplicit = inFlight.running && Boolean(inFlight.hasExplicitRunningActivityAt);
+      inFlight.runningReceivedAtMs = now;
+      if (explicitPushRunningAt !== undefined) {
+        inFlight.runningActivityAt =
+          prevExplicit && prevInFlightAt !== undefined
+            ? Math.max(prevInFlightAt, explicitPushRunningAt)
+            : explicitPushRunningAt;
+        inFlight.hasExplicitRunningActivityAt = true;
+      } else if (fallbackRunningAt !== undefined) {
+        inFlight.runningActivityAt =
+          prevInFlightAt !== undefined
+            ? Math.max(prevInFlightAt, fallbackRunningAt)
+            : fallbackRunningAt;
+        inFlight.hasExplicitRunningActivityAt = prevExplicit;
+      } else {
+        inFlight.runningActivityAt = prevInFlightAt;
+        inFlight.hasExplicitRunningActivityAt = prevExplicit;
+      }
+    } else {
+      inFlight.runningActivityAt = undefined;
+      inFlight.runningReceivedAtMs = undefined;
+      inFlight.hasExplicitRunningActivityAt = false;
+      inFlight.clearedRunningSeq = seq;
+    }
     inFlight.running = running;
     inFlight.runningSeq = seq;
     if (errorDeadline) {
@@ -271,8 +329,9 @@ function applySessionActivityPush(
   if (errorDeadline && errorDeadline.expiresAtMs <= now) {
     ctx.lastKnownInteractionIds.delete(key);
     ctx.pendingCountKind.delete(key);
+    const { runningActivityAt: _runningActivityAt, ...rest } = thread;
     ctx.cache.set(key, {
-      ...thread,
+      ...rest,
       running: false,
       unreadAttention: false,
       pendingInteractionCount: 0,
@@ -282,15 +341,26 @@ function applySessionActivityPush(
     ctx.liveTouchedThreads.add(key);
     return true;
   }
-  thread.running = running;
-  thread.unreadAttention = hasPendingInteraction
-    ? false
-    : nextUnreadAttention(thread.unreadAttention, push.phase, push.attention);
+  const nextRunningActivityAt = resolveNextRunningActivityAt(
+    thread,
+    running,
+    explicitPushRunningAt,
+    fallbackRunningAt,
+  );
+  const { runningActivityAt: _runningActivityAt, ...rest } = thread;
+  const nextThread: UnifiedThread = {
+    ...rest,
+    running,
+    ...(nextRunningActivityAt !== undefined ? { runningActivityAt: nextRunningActivityAt } : {}),
+    unreadAttention: hasPendingInteraction
+      ? false
+      : nextUnreadAttention(thread.unreadAttention, push.phase, push.attention),
+  };
   if (needsInteraction) {
     setPendingCountKind(ctx, key, nextKind);
-    thread.needsYou = true;
-    thread.waitingOn = 'user';
-    thread.pendingInteractionCount = nextPending;
+    nextThread.needsYou = true;
+    nextThread.waitingOn = 'user';
+    nextThread.pendingInteractionCount = nextPending;
   } else if (clearsTrackedWaiting) {
     if (clearsPhase && !isCompletedClear) {
       ctx.failedWorktreeThreads.delete(key);
@@ -300,18 +370,19 @@ function applySessionActivityPush(
     }
     if ((isCompletedClear || clearsAttentionOnly) && ctx.failedWorktreeThreads.has(key)) {
       setPendingCountKind(ctx, key, liveCount > 0 ? null : 'attention');
-      thread.pendingInteractionCount = Math.max(1, liveCount);
-      thread.needsYou = true;
-      thread.waitingOn = 'user';
+      nextThread.pendingInteractionCount = Math.max(1, liveCount);
+      nextThread.needsYou = true;
+      nextThread.waitingOn = 'user';
     } else {
       ctx.pendingCountKind.delete(key);
-      thread.pendingInteractionCount = liveCount;
-      thread.needsYou = liveCount > 0;
-      if (!thread.needsYou && thread.waitingOn === 'user') {
-        thread.waitingOn = resolveThreadWaitingOn(thread, false, now);
+      nextThread.pendingInteractionCount = liveCount;
+      nextThread.needsYou = liveCount > 0;
+      if (!nextThread.needsYou && nextThread.waitingOn === 'user') {
+        nextThread.waitingOn = resolveThreadWaitingOn(nextThread, false, now);
       }
     }
   }
+  ctx.cache.set(key, nextThread);
   ctx.liveTouchedThreads.add(key);
   return true;
 }
@@ -722,6 +793,8 @@ function applySessionPatchedPush(
   }
   if (patchStatus === 'archived' && thread && thread.status !== 'archived') {
     thread.status = 'archived';
+    delete thread.runningActivityAt;
+    ctx.lastRunningCompactDetail.delete(key);
     ctx.liveTouchedThreads.add(key);
     changed = true;
   } else if (patchStatus === 'active' && thread && thread.status !== 'active') {

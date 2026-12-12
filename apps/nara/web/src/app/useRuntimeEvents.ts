@@ -23,6 +23,7 @@ import { resolveWorkdirDisplayName, toProjectAliasMap } from '../net/projectNami
 import { isRunnerMetaInvalidation, readRemotePush } from '../net/remoteEvents';
 import {
   isExemptErrorAttentionThread,
+  resolveNextRunningActivityAt,
   resolveThreadWaitingOn,
 } from '../net/threadAggregator/normalize';
 import { parseOrcaRemoteLead } from '../orca';
@@ -912,11 +913,18 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             ),
           );
           if (!snap.online || snap.remoteControlEnabled === false) {
-            shared.setThreads((prev) =>
-              prev.map((t) =>
-                t.executorId === snap.deviceId ? { ...t, executorOnline: false, running: false } : t,
-              ),
-            );
+            shared.setThreads((prev) => {
+              let hasAffected = false;
+              const next = prev.map((t) => {
+                if (t.executorId !== snap.deviceId) return t;
+                hasAffected = true;
+                const { runningActivityAt: _runningActivityAt, ...rest } = t;
+                return { ...rest, executorOnline: false, running: false };
+              });
+              if (!hasAffected) return prev;
+              shared.threadsRef.current = next;
+              return next;
+            });
             shared.setSchedules((prev) =>
               prev.map((s) =>
                 s.executorId === snap.deviceId ? { ...s, executorOnline: false, running: false } : s,
@@ -1120,9 +1128,12 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
       if (push.kind === 'session-activity') {
         const { threadId: threadKey, phase, classified, attention, compactDetail, completionToken } = push;
         const running = classified === 'running';
+        const knownThread = shared.threadsRef.current.find((t) => t.id === threadKey);
+        if (running && knownThread !== undefined && !knownThread.executorOnline) {
+          return;
+        }
         if (running) liveInteractionIds.clear(threadKey);
         const needsInteraction = classified === 'interaction';
-        const knownThread = shared.threadsRef.current.find((t) => t.id === threadKey);
         const isExemptBuddy =
           (knownThread !== undefined && isExemptErrorAttentionThread(knownThread)) ||
           shared.buddiesRef.current.some(
@@ -1201,29 +1212,42 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
         } else if (effectiveAttention === false || clearsPhase) {
           notifications.setThreadActiveAttention(threadKey, false);
         }
-        const nextThreads = shared.threadsRef.current.map((t) =>
-          t.id === threadKey
-            ? {
-                ...t,
-                running,
-                needsYou: listNeedsAttention ? true : effectiveAttention === false || clearsPhase ? false : t.needsYou,
-                unreadAttention: hasKnownPendingInteraction
-                  ? false
-                  : nextUnreadAttention(t.unreadAttention, phase, effectiveAttention),
-                waitingOn: listNeedsAttention
-                  ? 'user'
-                  : clearsWaitingOn && t.waitingOn === 'user'
-                    ? resolveThreadWaitingOn(t, false, nowMs)
-                    : t.waitingOn,
-                pendingInteractionCount:
-                  needsInteraction || (listNeedsAttention && hasKnownPendingInteraction)
-                    ? Math.max(1, t.pendingInteractionCount)
-                    : clearsPhase
-                      ? 0
-                      : t.pendingInteractionCount,
-              }
-            : t,
-        );
+        const nextThreads = shared.threadsRef.current.map((t) => {
+          if (t.id !== threadKey) return t;
+          const nextRunning = running && t.executorOnline;
+          const nextRunningActivityAt = resolveNextRunningActivityAt(
+            t,
+            nextRunning,
+            push.lastActivityAtMs,
+          );
+          const { runningActivityAt: _runningActivityAt, ...rest } = t;
+          return {
+            ...rest,
+            running: nextRunning,
+            ...(nextRunningActivityAt !== undefined
+              ? { runningActivityAt: nextRunningActivityAt }
+              : {}),
+            needsYou: listNeedsAttention
+              ? true
+              : effectiveAttention === false || clearsPhase
+                ? false
+                : t.needsYou,
+            unreadAttention: hasKnownPendingInteraction
+              ? false
+              : nextUnreadAttention(t.unreadAttention, phase, effectiveAttention),
+            waitingOn: listNeedsAttention
+              ? 'user'
+              : clearsWaitingOn && t.waitingOn === 'user'
+                ? resolveThreadWaitingOn(t, false, nowMs)
+                : t.waitingOn,
+            pendingInteractionCount:
+              needsInteraction || (listNeedsAttention && hasKnownPendingInteraction)
+                ? Math.max(1, t.pendingInteractionCount)
+                : clearsPhase
+                  ? 0
+                  : t.pendingInteractionCount,
+          };
+        });
         shared.threadsRef.current = nextThreads;
         shared.setThreads(nextThreads);
         shared.setBuddies((prev) => {
@@ -1232,7 +1256,8 @@ export function useRuntimeEvents(params: UseRuntimeEventsParams) {
             const members =
               shared.statusModeRef.current === 'active' ? listThreadsForBuddy(nextThreads, b) : [];
             if (b.canonicalThreadId !== threadKey && !members.some((t) => t.id === threadKey)) return b;
-            const nextRunning = members.length > 0 ? members.some((t) => t.running) : running || b.running;
+            const nextRunning =
+              members.length > 0 ? members.some((t) => t.running) : (running && b.executorOnline) || b.running;
             const nextNeedsYou =
               members.length > 0 ? members.some((t) => t.needsYou) : listNeedsAttention || b.needsYou;
             if (nextRunning === b.running && nextNeedsYou === b.needsYou) return b;

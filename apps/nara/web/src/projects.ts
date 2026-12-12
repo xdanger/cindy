@@ -9,6 +9,7 @@ import {
 } from '@cindy/maker-shared/project-alias-sync';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { collapseWorktreeDir, extractProjectBasename } from './net/projectNaming';
+import { compareThreadsByRecency, getThreadRecencyTimestamp } from './threadFilters';
 import { makeThreadKey, parseThreadKey } from './threadKey';
 import type { RunnerDevice, RunnerProjectCatalog, UnifiedThread } from './types';
 
@@ -195,8 +196,9 @@ export function buildProjects(input: {
     project.threads.push(thread);
     if (thread.running) project.runningCount += 1;
     if (thread.needsYou) project.needsYouCount += 1;
-    project.lastActiveAt = Math.max(project.lastActiveAt ?? 0, thread.updatedAt) || null;
-    for (const day of new Set([thread.createdAt, thread.updatedAt].map((at) => Math.floor(at / DAY_MS)))) {
+    const threadActiveAt = getThreadRecencyTimestamp(thread);
+    project.lastActiveAt = Math.max(project.lastActiveAt ?? 0, threadActiveAt) || null;
+    for (const day of new Set([thread.createdAt, thread.updatedAt, threadActiveAt].map((at) => Math.floor(at / DAY_MS)))) {
       const slot = PROJECT_ACTIVITY_DAYS - 1 - (today - day);
       if (slot >= 0 && slot < PROJECT_ACTIVITY_DAYS) project.activity[slot]! += 1;
     }
@@ -204,7 +206,7 @@ export function buildProjects(input: {
 
   const projects = [...byKey.values()];
   for (const project of projects) {
-    project.threads.sort((a, b) => b.updatedAt - a.updatedAt);
+    project.threads.sort(compareThreadsByRecency);
     // A device's clock can run ahead of this one; activity is never shown as in the future.
     if (project.lastActiveAt !== null) project.lastActiveAt = Math.min(project.lastActiveAt, now);
     // Threads already carry the name the device would show, disambiguated against its siblings.

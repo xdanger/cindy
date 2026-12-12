@@ -19,6 +19,7 @@ import {
   readModelNameInvalidationGenerations,
   recordRunnerMetaModelNames,
 } from '../../modelNameCache';
+import { compareThreadsByRecency } from '../../threadFilters';
 import {
   DEFAULT_MAX_MESSAGES_PER_THREAD,
   DEFAULT_MAX_THREAD_MESSAGES,
@@ -251,9 +252,8 @@ function scheduleRecentThreadWarmup(
 ): void {
   runtime.cancelRecentThreadWarmup?.();
   runtime.cancelRecentThreadWarmup = null;
-  const recency = (t: ThreadsResponse['threads'][number]) => t.updatedAt || t.createdAt || 0;
   const targets = [...threads]
-    .sort((a, b) => recency(b) - recency(a))
+    .sort(compareThreadsByRecency)
     .slice(0, THREAD_PREFETCH_WARMUP_COUNT)
     .map((t) => t.id);
   if (targets.length === 0) return;

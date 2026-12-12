@@ -416,4 +416,47 @@ describe('buddies', () => {
       'dev-a::s-idle-new',
     ]);
   });
+
+  it('orders running buddy tasks by runningActivityAt ahead of older running progress', () => {
+    const buddy = makeBuddy({
+      id: 'dev-a::clara',
+      botId: 'clara',
+      name: 'Clara',
+      executorId: 'dev-a',
+      canonicalSessionId: 's-main',
+      canonicalThreadId: 'dev-a::s-main',
+      sessionIds: ['s-main', 's-run-older-db', 's-run-newer-db'],
+    });
+    const threads = [
+      makeThread({
+        id: 'dev-a::s-run-newer-db',
+        sessionId: 's-run-newer-db',
+        executorId: 'dev-a',
+        companionId: 'clara',
+        running: true,
+        updatedAt: 5_000,
+      }),
+      makeThread({
+        id: 'dev-a::s-run-older-db',
+        sessionId: 's-run-older-db',
+        executorId: 'dev-a',
+        companionId: 'clara',
+        running: true,
+        updatedAt: 1_000,
+        runningActivityAt: 9_000,
+      }),
+      makeThread({
+        id: 'dev-a::s-main',
+        sessionId: 's-main',
+        executorId: 'dev-a',
+        companionId: 'clara',
+        updatedAt: 100,
+      }),
+    ];
+    expect(listThreadsForBuddy(threads, buddy).map((t) => t.id)).toEqual([
+      'dev-a::s-main',
+      'dev-a::s-run-older-db',
+      'dev-a::s-run-newer-db',
+    ]);
+  });
 });

@@ -229,4 +229,30 @@ describe('projects', () => {
     // A device that is on but not open to remote control cannot be told to change anything.
     expect(projects[0]!.deviceOnline).toBe(false);
   });
+
+  it('uses runningActivityAt for project lastActiveAt and intra-project thread ordering while retaining persisted activity days', () => {
+    const projects = buildProjects({
+      now: NOW,
+      runners: [runner('dev-mac')],
+      catalogs: new Map(),
+      threads: [
+        thread('t-old-run', {
+          projectDir: '/work/app',
+          running: true,
+          createdAt: NOW - 5 * DAY,
+          updatedAt: NOW - 3 * DAY,
+          runningActivityAt: NOW - 60_000,
+        }),
+        thread('t-idle', {
+          projectDir: '/work/app',
+          running: false,
+          createdAt: NOW - 2 * DAY,
+          updatedAt: NOW - DAY,
+        }),
+      ],
+    });
+    expect(projects[0]?.lastActiveAt).toBe(NOW - 60_000);
+    expect(projects[0]?.threads.map((item) => item.sessionId)).toEqual(['t-old-run', 't-idle']);
+    expect(projects[0]?.activity.slice(-6)).toEqual([1, 0, 1, 1, 1, 1]);
+  });
 });
