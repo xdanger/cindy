@@ -567,16 +567,33 @@ describe('demoRuntime', () => {
     }
   });
 
-  it('appends a synthetic input-handoff transcript record when completing a demo handoff', async () => {
+  it('appends a synthetic input-handoff transcript record via live message push when completing a demo handoff', async () => {
     const rt = createDemoRuntime('default');
     try {
       await rt.bootstrap();
       const threadId = 'runner-studio::sess-remote-cards';
+      const createdPushes: unknown[] = [];
+      const unsub = rt.onEvent((event) => {
+        if (
+          event.type === 'remote-push' &&
+          event.data.channel === 'local-db:messages:created'
+        ) {
+          createdPushes.push(event.data.payload);
+        }
+      });
       await rt.resolveInteraction('runner-studio', 'req-handoff-demo-1', {
         kind: 'input_handoff',
         action: 'done',
         expectedRevision: 1,
       });
+      unsub();
+      expect(
+        createdPushes.some(
+          (payload) =>
+            (payload as { message?: { clientId?: string } })?.message?.clientId ===
+            'input-handoff-result:req-handoff-demo-1',
+        ),
+      ).toBe(true);
       const msgs = unwrapMessages(await rt.getThreadMessages(threadId));
       const appended = msgs.find((m) => m.clientId === 'input-handoff-result:req-handoff-demo-1');
       expect(appended).toBeDefined();

@@ -135,15 +135,19 @@ export function IssueConfirmInteractionCard({
   const [identityExpanded, setIdentityExpanded] = useState(false);
   const [envExpanded, setEnvExpanded] = useState(false);
 
+  const requestKey = `${threadId ?? ''}:${req.requestId}`;
+  const makeInitialDraftRef = useRef(makeInitialDraft);
+  makeInitialDraftRef.current = makeInitialDraft;
+
   useEffect(() => {
-    const next = makeInitialDraft();
+    const next = makeInitialDraftRef.current();
     setDraft(next);
     setEditing(false);
     setEnvExpanded(false);
     setIdentityExpanded(
       next.identityKind === 'platform' && normalizeIssuePublicName(next.publicName) === null,
     );
-  }, [makeInitialDraft]);
+  }, [requestKey]);
 
   if (!canConfirmRemotely || !initialDraft || !primaryIdentity) {
     return (

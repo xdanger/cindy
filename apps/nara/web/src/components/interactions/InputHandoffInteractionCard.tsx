@@ -323,6 +323,7 @@ export function InputHandoffInteractionCard({
   }, [stepKey]);
 
   useEffect(() => {
+    setPictureRevealed(false);
     if (sendingRef.current) return;
     if (pictureInFlightRef.current || pictureResolverRef.current) {
       opGenRef.current += 1;
@@ -334,7 +335,6 @@ export function InputHandoffInteractionCard({
     }
     setPicture(null);
     setPictureTyped('');
-    setPictureRevealed(false);
     setPictureState('idle');
   }, [pictureRevisionKey]);
 
@@ -603,7 +603,10 @@ export function InputHandoffInteractionCard({
       setOpenedPictureFor(pictureEngageKey);
     }
     const decisionPictureKey = pictureRevisionKey;
-    const hadPictureSession = pictureInFlightRef.current || pictureResolverRef.current !== null;
+    const hadPictureSession =
+      pictureInFlightRef.current ||
+      pictureResolverRef.current !== null ||
+      pictureState === 'sending';
     if (action === 'cancel' || action === 'refresh' || action === 'done' || action === 'stay') {
       abortInFlight();
       setSending(false);
@@ -1153,7 +1156,7 @@ export function InputHandoffInteractionCard({
             <button
               type="button"
               className="nara-icard-btn is-secondary"
-              disabled={busy}
+              disabled={liveViewBusy}
               onClick={() => decide('refresh')}
             >
               {t('thread.interaction.handoff.action.refresh')}
@@ -1162,7 +1165,7 @@ export function InputHandoffInteractionCard({
             <button
               type="button"
               className="nara-icard-btn is-primary"
-              disabled={busy}
+              disabled={liveViewBusy}
               onClick={() => decide('done')}
             >
               {t('thread.interaction.handoff.action.done')}
@@ -1300,7 +1303,7 @@ export function InputHandoffInteractionCard({
           <button
             type="button"
             className="nara-icard-quiet-link"
-            disabled={busy}
+            disabled={liveViewBusy}
             onClick={() => decide('refresh')}
           >
             {t('thread.interaction.handoff.action.backToForm')}
@@ -1329,7 +1332,7 @@ export function InputHandoffInteractionCard({
           <button
             type="button"
             className="nara-icard-btn is-primary"
-            disabled={busy}
+            disabled={liveViewBusy}
             onClick={() => decide('done')}
           >
             {t('thread.interaction.handoff.action.done')}

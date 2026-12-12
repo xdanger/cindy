@@ -215,6 +215,30 @@ describe('NaraDesktopViewer', () => {
     viewer.dispose();
   });
 
+  it('retries without takeover when a scoped handoff live view receives DESKTOP_BUSY', async () => {
+    let starts = 0;
+    const { viewer, sent, last } = mountViewer(
+      (request) => {
+        if (request.op === 'capabilities') return { ...CAPS, handoffWindow: true };
+        if (request.op === 'start') {
+          if (starts++ === 0) throw deviceError('DESKTOP_BUSY');
+          return { lease: 'lease-h2', display: CAPS.displays[0], controlling: true };
+        }
+        return { ok: true };
+      },
+      false,
+      undefined,
+      undefined,
+      'req-handoff-busy-1',
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(last().error).toBe('connectionBusy');
+    viewer.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.filter((request) => request.op === 'start')[1]).not.toHaveProperty('takeover');
+    viewer.dispose();
+  });
+
   describe('video route', () => {
     function mountDirect(offer: () => unknown = () => ({ sdp: 'answer' }), linkDirect = true) {
       const mounted = mountViewer(

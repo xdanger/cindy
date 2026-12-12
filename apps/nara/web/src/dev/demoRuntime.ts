@@ -1623,9 +1623,9 @@ function createDemoController(
               createdAt: Date.now(),
             };
             rec.messages.push(recMsg);
-            pushRemote(deviceId, 'local-db:messages:appended', {
+            pushRemote(deviceId, 'local-db:messages:created', {
               sessionId: rec.thread.sessionId,
-              messages: [{ ...recMsg, createdAt: new Date(recMsg.createdAt as number).toISOString() }],
+              message: { ...recMsg, createdAt: new Date(recMsg.createdAt as number).toISOString() },
             });
           }
           rec.pendingInteractions.splice(idx, 1);

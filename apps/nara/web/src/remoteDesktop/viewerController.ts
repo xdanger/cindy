@@ -453,7 +453,10 @@ export class NaraDesktopViewer {
   retry(): void {
     this.directFailed = false;
     this.route = null;
-    const takeover = this.state.error === 'connectionBusy';
+    const takeover =
+      this.state.error === 'connectionBusy' &&
+      !this.options.handoff &&
+      this.state.caps?.connectionTakeover === true;
     this.cancel(true);
     this.resuming = this.keptLease !== null;
     if (this.keptLease) this.publish({ displayId: this.keptLease.displayId });

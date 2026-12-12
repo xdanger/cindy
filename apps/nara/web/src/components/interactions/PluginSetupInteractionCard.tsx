@@ -404,7 +404,10 @@ export function PluginSetupInteractionCard({
     allSteps.some(
       (step) => step.phase !== 'satisfied' && !remoteCapableStepIds.has(step.id),
     );
-  const cardBusy = submitting || runningStepId !== null;
+  const hasHostRunningStep =
+    !presentation.terminal &&
+    allSteps.some((step) => step.phase !== null && RUNNING_PHASES.has(step.phase));
+  const cardBusy = submitting || runningStepId !== null || hasHostRunningStep;
 
   const runRemoteStep = async (stepAction: RemotePluginStepAction) => {
     const targetDeviceId = executorId?.trim();
@@ -620,10 +623,10 @@ export function PluginSetupInteractionCard({
         setLocalError(t('thread.interaction.plugin.error.actionFailed'));
       }
     } finally {
-      clearOauthExpiryTimer();
       session?.dispose();
-      oauthOpenRejectRef.current = null;
       if (generation === opGenRef.current) {
+        clearOauthExpiryTimer();
+        oauthOpenRejectRef.current = null;
         runningRef.current = false;
         if (aliveRef.current) {
           setRunningStepId(null);

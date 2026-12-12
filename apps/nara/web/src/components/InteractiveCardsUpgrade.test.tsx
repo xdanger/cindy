@@ -1884,4 +1884,164 @@ describe('Upgraded interactive remote cards', () => {
     expect(allActivitySteps.filter((s) => s.toolUseId === 'tu-overlap-1')).toHaveLength(1);
     expect(dedupeItems.some((item) => item.kind === 'input_handoff_record')).toBe(true);
   });
+
+  it('preserves issue_confirm edit state across equivalent refreshes, disables competing plugin setup steps when host is running, disables conflicting picture actions during send, and resets picture password visibility on new revisions', async () => {
+    await mount(
+      <InteractionCard
+        entry={{ request: makeIssueReq({ requestId: 'req-issue-refresh' }) }}
+        threadId="runner-1::s-refresh"
+        onResolve={async () => undefined}
+      />,
+    );
+    const editBtn = container.querySelector('button[aria-label="Edit"]') as HTMLButtonElement;
+    await act(async () => {
+      editBtn.click();
+    });
+    expect(container.querySelector('textarea.nara-icard-textarea')).not.toBeNull();
+    await mount(
+      <InteractionCard
+        entry={{ request: makeIssueReq({ requestId: 'req-issue-refresh' }) }}
+        threadId="runner-1::s-refresh"
+        onResolve={async () => undefined}
+      />,
+    );
+    expect(container.querySelector('textarea.nara-icard-textarea')).not.toBeNull();
+
+    const multiRunningReq = makePluginSetupReq({
+      requestId: 'req-plugin-other-device',
+      steps: [
+        {
+          id: 'step-oauth',
+          title: 'GitHub OAuth',
+          description: 'Authorizing elsewhere.',
+          phase: 'action_running',
+          action: { kind: 'oauth_connect', id: 'oauth_connect:github' },
+        },
+        {
+          id: 'step-secret',
+          title: 'Webhook secret',
+          description: 'Stored encrypted on host.',
+          phase: 'pending',
+          action: {
+            kind: 'inline_form',
+            id: 'inline_form:webhook_secret',
+            form: { fields: [{ label: 'Secret token', description: '', maxLength: 64 }] },
+          },
+        },
+      ],
+    });
+    await mount(
+      <InteractionCard
+        entry={{ request: multiRunningReq }}
+        executorId="runner-1"
+        executorOnline={true}
+        authIdentity={TEST_AUTH}
+        onResolve={async () => undefined}
+      />,
+    );
+    const otherSecretInput = container.querySelector('input[type="password"]') as HTMLInputElement;
+    expect(otherSecretInput.disabled).toBe(true);
+    const cancelBtn = container.querySelector(
+      '.nara-icard-footer-actions button.is-secondary',
+    ) as HTMLButtonElement;
+    expect(cancelBtn.disabled).toBe(false);
+
+    const pwPicReq1 = makeHandoffReq({
+      requestId: 'req-handoff-pw-pic',
+      revision: 1,
+      picture: true,
+      liveView: true,
+      controls: [{ id: 'typed', kind: 'text', label: 'Password', contentType: 'password' }],
+    });
+    const pwDemo = makeDemoHostFor(pwPicReq1, 'runner-pw-pic');
+    let holdPwCallback = false;
+    let releasePwCallback!: () => void;
+    const pwInvoke = async (deviceId: string, raw: unknown) => {
+      if ((raw as { op?: string })?.op === 'exchange' && holdPwCallback) {
+        holdPwCallback = false;
+        await new Promise<void>((resolve) => {
+          releasePwCallback = resolve;
+        });
+      }
+      return pwDemo.invoke(deviceId, raw);
+    };
+    await mount(
+      <InteractionCard
+        entry={{ request: pwPicReq1 }}
+        executorId="runner-pw-pic"
+        executorOnline={true}
+        active={true}
+        authIdentity={TEST_AUTH}
+        pluginOauthInvoke={pwInvoke}
+        onOpenHandoffLiveView={() => undefined}
+        onResolve={async () => undefined}
+      />,
+    );
+    const openPwPicBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Show this step'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      openPwPicBtn.click();
+    });
+    await waitFor(() => container.querySelector('img.nara-icard-picture-img') !== null);
+
+    const pwEyeBtn = container.querySelector('.nara-icard-input-eye') as HTMLButtonElement;
+    const pwInput = container.querySelector('input.nara-icard-input') as HTMLInputElement;
+    await act(async () => {
+      pwEyeBtn.click();
+    });
+    expect(pwInput.type).toBe('text');
+
+    holdPwCallback = true;
+    const picBtn = container.querySelector('button.nara-icard-picture-btn') as HTMLButtonElement;
+    const picImg = container.querySelector('img.nara-icard-picture-img') as HTMLImageElement;
+    vi.spyOn(picImg, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 200,
+      height: 100,
+      right: 200,
+      bottom: 100,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    await act(async () => {
+      picBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 100, clientY: 50 }));
+    });
+    const backWhileSending = [...container.querySelectorAll('button.nara-icard-quiet-link')].find(
+      (b) => b.textContent?.includes('Back to form'),
+    ) as HTMLButtonElement;
+    const doneWhileSending = [...container.querySelectorAll('button.nara-icard-btn.is-primary')].find(
+      (b) => b.textContent?.includes('Hand Back'),
+    ) as HTMLButtonElement;
+    const skipWhileSending = container.querySelector(
+      '.nara-icard-footer-actions button.is-ghost',
+    ) as HTMLButtonElement;
+    expect(backWhileSending.disabled).toBe(true);
+    expect(doneWhileSending.disabled).toBe(true);
+    expect(skipWhileSending.disabled).toBe(false);
+
+    const pwPicReq2 = { ...pwPicReq1, revision: 2 };
+    await mount(
+      <InteractionCard
+        entry={{ request: pwPicReq2 }}
+        executorId="runner-pw-pic"
+        executorOnline={true}
+        active={true}
+        authIdentity={TEST_AUTH}
+        pluginOauthInvoke={pwInvoke}
+        onOpenHandoffLiveView={() => undefined}
+        onResolve={async () => undefined}
+      />,
+    );
+    if (typeof releasePwCallback === 'function') releasePwCallback();
+    await waitFor(() => {
+      const input = container.querySelector('input.nara-icard-input') as HTMLInputElement | null;
+      return input !== null && !input.disabled;
+    });
+    const pwInputRev2 = container.querySelector('input.nara-icard-input') as HTMLInputElement;
+    expect(pwInputRev2.type).toBe('password');
+    pwDemo.host.dispose();
+  });
 });

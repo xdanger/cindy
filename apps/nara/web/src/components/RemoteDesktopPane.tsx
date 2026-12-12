@@ -376,7 +376,11 @@ export function RemoteDesktopPane({
       : waiting
         ? t(state?.status === 'reconnecting' ? 'remoteDesktop.reconnecting' : 'remoteDesktop.connecting')
         : null;
-  const retryLabel = t(state?.error === 'connectionBusy' ? 'remoteDesktop.takeOver' : 'remoteDesktop.retry');
+  const canTakeOver =
+    state?.error === 'connectionBusy' &&
+    !handoff &&
+    state?.caps?.connectionTakeover === true;
+  const retryLabel = t(canTakeOver ? 'remoteDesktop.takeOver' : 'remoteDesktop.retry');
   const fullscreenLabel = t(fullscreen ? 'remoteDesktop.exitFullscreen' : 'remoteDesktop.fullscreen');
   const toggleExtraKeys = () => {
     writeFlag(EXTRA_KEYS_STORAGE_KEY, !extraKeys);
