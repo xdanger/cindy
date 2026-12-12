@@ -61,6 +61,7 @@ export function createInternalDeviceState(deviceId: string): InternalDeviceState
     pendingControlledPluginAllGen: 0,
     pendingControlledPluginSources: new Map<string, number>(),
     staleDomains: new Set<ConfigDomain>(),
+    capabilitiesStale: false,
     localFavorites: [],
     workdirsConfirmed: false,
     projectAliasesConfirmed: false,
@@ -182,6 +183,7 @@ export function buildDeviceConfigSnapshot(
     !isPluginsFresh(state, now) ||
     state.staleDomains.has('agents') ||
     state.staleDomains.has('providers') ||
+    state.capabilitiesStale ||
     state.staleDomains.has('favorites') ||
     state.staleDomains.has('plugins');
   const allRemoteTrusted = (state.meta.remoteCatalogs ?? []).every((entry) =>

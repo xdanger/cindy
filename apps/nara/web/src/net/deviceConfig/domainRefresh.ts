@@ -1,6 +1,10 @@
 import { MODEL_FAVORITES_GET, parseModelFavorites } from '@cindy/device-link';
 import { normalizePluginEngines, parseProviderListPayload } from '../../modelPickerPure';
 import type { NaraAgentCapabilitySnapshot, RunnerMetaResponse } from '../../types';
+import {
+  isDeviceMissingChannelError,
+  isExplicitUnsupportedChannelError,
+} from '../channelErrors';
 import { parseAgentCapabilities } from './parsers';
 import { refreshProjectAliases, refreshWorkdirs } from './projectDomains';
 import { fetchProvidersFor, persistIfValid, runDomainRefresh } from './rpc';
@@ -16,7 +20,53 @@ import {
   PLUGIN_ENGINE_REFRESH_COOLDOWN_MS,
   PLUGIN_FOLLOW_UP_DEFER_WINDOW_MS,
   type DeviceConfigContext,
+  type InternalDeviceState,
 } from './types';
+
+type CapabilityAgent = 'claude-code' | 'codex' | 'pi';
+
+type AgentCapabilityReadResult =
+  | { status: 'ok'; snapshot: NaraAgentCapabilitySnapshot | undefined }
+  | { status: 'unsupported' }
+  | { status: 'transient' };
+
+const UNREGISTERED_AGENT_CAPABILITY_RE =
+  /\bAgent\s+['"][^'"]+['"]\s+is\s+not\s+registered\b|\bagent_not_registered\b|\bChannel\s+is\s+not\s+registered\b/i;
+
+function isUnregisteredAgentCapabilityError(error: unknown): boolean {
+  const message =
+    error instanceof Error
+      ? error.message
+      : error && typeof error === 'object' && 'message' in error
+        ? String((error as { message?: unknown }).message ?? '')
+        : String(error ?? '');
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const errorKind =
+    error && typeof error === 'object' && 'error' in error
+      ? String((error as { error?: unknown }).error ?? '')
+      : '';
+  return UNREGISTERED_AGENT_CAPABILITY_RE.test(`${code} ${errorKind} ${message}`);
+}
+
+function maybeMarkPrimaryLoaded(state: InternalDeviceState): void {
+  if (
+    state.agentsLive &&
+    state.providersLive &&
+    state.favoritesLive &&
+    state.pluginEnginesLive &&
+    !state.meta.agentsLoadError &&
+    !state.staleDomains.has('agents') &&
+    !state.staleDomains.has('providers') &&
+    !state.capabilitiesStale &&
+    !state.staleDomains.has('favorites') &&
+    !state.staleDomains.has('plugins')
+  ) {
+    state.primaryLoaded = true;
+  }
+}
 
 export async function fetchProviderList(
   ctx: DeviceConfigContext,
@@ -43,6 +93,7 @@ export function refreshAgents(
           agents: Array.isArray(agents) ? agents : [],
           agentsLoadError: null,
         };
+        maybeMarkPrimaryLoaded(state);
         persistIfValid(ctx, state, startGen);
         emitDeviceChange(ctx, deviceId, ['agents']);
       }
@@ -63,13 +114,20 @@ export function refreshAgents(
 async function readAgentCapabilities(
   ctx: DeviceConfigContext,
   deviceId: string,
-  agent: 'claude-code' | 'codex' | 'pi',
-): Promise<NaraAgentCapabilitySnapshot | undefined> {
+  agent: CapabilityAgent,
+): Promise<AgentCapabilityReadResult> {
   try {
     const cap = await ctx.deps.invoke<unknown>(deviceId, 'maker:get-capabilities', [agent]);
-    return parseAgentCapabilities(cap);
-  } catch {
-    return undefined;
+    return { status: 'ok', snapshot: parseAgentCapabilities(cap) };
+  } catch (err) {
+    if (
+      isExplicitUnsupportedChannelError(err) ||
+      isDeviceMissingChannelError(err) ||
+      isUnregisteredAgentCapabilityError(err)
+    ) {
+      return { status: 'unsupported' };
+    }
+    return { status: 'transient' };
   }
 }
 
@@ -94,48 +152,72 @@ export function refreshProviders(
 
     if (!isCurrent()) return;
 
-      const parsedProviders = providersFailed ? null : parseProviderListPayload(rawProviders);
-      if (!providersFailed && parsedProviders) {
-        state.providersConfirmed = true;
-        state.providersLive = true;
-        state.staleDomains.delete('providers');
-      } else {
-        state.staleDomains.add('providers');
+    const capEntries: ReadonlyArray<readonly [CapabilityAgent, AgentCapabilityReadResult]> = [
+      ['claude-code', ccCap],
+      ['codex', codexCap],
+      ['pi', piCap],
+    ];
+    const hasTransientCapFailure = capEntries.some(([, result]) => result.status === 'transient');
+    const parsedProviders = providersFailed ? null : parseProviderListPayload(rawProviders);
+    if (!providersFailed && parsedProviders) {
+      state.providersConfirmed = true;
+      state.providersLive = true;
+      state.staleDomains.delete('providers');
+      state.capabilitiesStale = hasTransientCapFailure;
+    } else {
+      state.staleDomains.add('providers');
+      state.capabilitiesStale = hasTransientCapFailure;
+    }
+    const providers = parsedProviders ? parsedProviders.providers : state.meta.providers;
+    const providerOrder = parsedProviders
+      ? parsedProviders.providerOrder
+      : state.meta.providerOrder;
+    const modelVisibilityOverrides = parsedProviders
+      ? parsedProviders.modelVisibilityOverrides
+      : state.meta.modelVisibilityOverrides;
+
+    const agentFastModeCaps: Partial<Record<CapabilityAgent, boolean>> = {
+      ...(state.meta.agentFastModeCaps ?? {}),
+    };
+    const agentCapabilities: Partial<Record<CapabilityAgent, NaraAgentCapabilitySnapshot>> = {
+      ...(state.meta.agentCapabilities ?? {}),
+    };
+    for (const [agent, result] of capEntries) {
+      if (result.status === 'transient') continue;
+      if (result.status === 'unsupported' || !result.snapshot) {
+        delete agentCapabilities[agent];
+        delete agentFastModeCaps[agent];
+        continue;
       }
-      const providers = parsedProviders ? parsedProviders.providers : state.meta.providers;
-      const providerOrder = parsedProviders
-        ? parsedProviders.providerOrder
-        : state.meta.providerOrder;
-      const modelVisibilityOverrides = parsedProviders
-        ? parsedProviders.modelVisibilityOverrides
-        : state.meta.modelVisibilityOverrides;
+      agentCapabilities[agent] = result.snapshot;
+      if (typeof result.snapshot.hasFastMode === 'boolean') {
+        agentFastModeCaps[agent] = result.snapshot.hasFastMode;
+      } else {
+        delete agentFastModeCaps[agent];
+      }
+    }
 
-      const agentFastModeCaps: Partial<Record<'claude-code' | 'codex' | 'pi', boolean>> = {
-        ...(state.meta.agentFastModeCaps ?? {}),
-        ...(typeof ccCap?.hasFastMode === 'boolean' ? { 'claude-code': ccCap.hasFastMode } : {}),
-        ...(typeof codexCap?.hasFastMode === 'boolean' ? { codex: codexCap.hasFastMode } : {}),
-        ...(typeof piCap?.hasFastMode === 'boolean' ? { pi: piCap.hasFastMode } : {}),
-      };
-      const agentCapabilities: Partial<
-        Record<'claude-code' | 'codex' | 'pi', NaraAgentCapabilitySnapshot>
-      > = {
-        ...(state.meta.agentCapabilities ?? {}),
-        ...(ccCap ? { 'claude-code': ccCap } : {}),
-        ...(codexCap ? { codex: codexCap } : {}),
-        ...(piCap ? { pi: piCap } : {}),
-      };
-
-      state.meta = {
-        ...state.meta,
-        providers,
-        providersLoadError: providersLoadError ?? null,
-        ...(providerOrder !== undefined ? { providerOrder } : {}),
-        ...(modelVisibilityOverrides !== undefined ? { modelVisibilityOverrides } : {}),
-        ...(Object.keys(agentFastModeCaps).length > 0 ? { agentFastModeCaps } : {}),
-        ...(Object.keys(agentCapabilities).length > 0 ? { agentCapabilities } : {}),
-      };
-      persistIfValid(ctx, state, startGen);
-      emitDeviceChange(ctx, deviceId, ['providers']);
+    const nextMeta: RunnerMetaResponse = {
+      ...state.meta,
+      providers,
+      providersLoadError: providersLoadError ?? null,
+      ...(providerOrder !== undefined ? { providerOrder } : {}),
+      ...(modelVisibilityOverrides !== undefined ? { modelVisibilityOverrides } : {}),
+    };
+    if (Object.keys(agentFastModeCaps).length > 0) {
+      nextMeta.agentFastModeCaps = agentFastModeCaps;
+    } else {
+      delete nextMeta.agentFastModeCaps;
+    }
+    if (Object.keys(agentCapabilities).length > 0) {
+      nextMeta.agentCapabilities = agentCapabilities;
+    } else {
+      delete nextMeta.agentCapabilities;
+    }
+    state.meta = nextMeta;
+    maybeMarkPrimaryLoaded(state);
+    persistIfValid(ctx, state, startGen);
+    emitDeviceChange(ctx, deviceId, ['providers']);
   });
 }
 
@@ -158,6 +240,7 @@ export function refreshFavorites(
         favoritesLoaded: true,
         favoritesSourceDeviceId: undefined,
       };
+      maybeMarkPrimaryLoaded(state);
       persistIfValid(ctx, state, startGen);
       emitDeviceChange(ctx, deviceId, ['favorites']);
     } catch {
@@ -199,6 +282,7 @@ export function refreshPlugins(
         state.pluginsFetchedAt = now;
         state.staleDomains.delete('plugins');
         state.meta = { ...state.meta, pluginEngines: engines };
+        maybeMarkPrimaryLoaded(state);
         persistIfValid(ctx, state, startGen);
         emitDeviceChange(ctx, deviceId, ['plugins']);
         if (isDeviceActive(ctx, deviceId)) {
@@ -297,7 +381,12 @@ export async function loadPrimaryMeta(
   if (!onlyStale || !state.agentsLive || state.staleDomains.has('agents')) {
     tasks.push(refreshAgents(ctx, deviceId, mode));
   }
-  if (!onlyStale || !state.providersLive || state.staleDomains.has('providers')) {
+  if (
+    !onlyStale ||
+    !state.providersLive ||
+    state.staleDomains.has('providers') ||
+    state.capabilitiesStale
+  ) {
     tasks.push(refreshProviders(ctx, deviceId, mode));
   }
   if (!onlyStale || !state.favoritesLive || state.staleDomains.has('favorites')) {
@@ -319,6 +408,7 @@ export async function loadPrimaryMeta(
     const hasPrimaryStale =
       state.staleDomains.has('agents') ||
       state.staleDomains.has('providers') ||
+      state.capabilitiesStale ||
       state.staleDomains.has('favorites') ||
       state.staleDomains.has('plugins');
     if (
