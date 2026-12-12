@@ -24,11 +24,12 @@ import {
   Settings,
   X,
 } from 'lucide-react';
-import type {
-  PluginModelPickerRequest,
-  PluginModelSelection,
-  PluginNativeIntent,
-  PluginPageConfirm,
+import {
+  isScopedPeer,
+  type PluginModelPickerRequest,
+  type PluginModelSelection,
+  type PluginNativeIntent,
+  type PluginPageConfirm,
 } from '@cindy/device-link';
 import {
   prStatusItemKeys,
@@ -45,9 +46,9 @@ import {
   type GhostCardLocalClick,
 } from '@cindy/maker-shared/ghost-card-action';
 import {
-  ghostCardSessionLinkId,
   mailCardStatus,
   mailSendRemainingFraction,
+  parseGhostCardSessionLink,
   type MailCardData,
 } from '@cindy/maker-shared/ghost-card-form';
 import { api } from '../../api';
@@ -57,7 +58,6 @@ import { useI18n, type MessageKey } from '../../i18n';
 import {
   ArchivedThreadLookupContext,
   BuddyLookupContext,
-  parseSessionDeepLink,
   sessionDeepLinkHref,
 } from '../../messageLinks';
 import { copyTextToClipboard } from '../../threadContextMenuModel';
@@ -79,6 +79,7 @@ import { createGhostCardLeaseController, type GhostCardLeaseController } from '.
 import {
   findCardTitleLink,
   ghostCardPlainText,
+  linkHost,
   parseGhostCardActionsData,
   type ParsedGhostCardActions,
   type PrStatusSlot,
@@ -717,18 +718,22 @@ export function PluginCardActions({
         onIntent: (intent: PluginNativeIntent) => {
           if (intent.kind === 'task') {
             void lease.ackIntent(intent.id);
-            const href = sessionDeepLinkHref(
-              { sessionId: intent.taskId, deviceId: null, messageClientId: null },
-              deviceId,
-              isArchivedThreadRef.current,
-              undefined,
-              buddiesRef.current,
-            );
+            const href = !isScopedPeer(deviceId)
+              ? sessionDeepLinkHref(
+                  { sessionId: intent.taskId, deviceId: null, messageClientId: null },
+                  deviceId,
+                  isArchivedThreadRef.current,
+                  undefined,
+                  buddiesRef.current,
+                )
+              : null;
             const target = href ? resolveInternalNaraLink(href) : null;
             if (target && navigateInternalRef.current) {
               navigateInternalRef.current(target);
-              return;
+            } else {
+              onToastRef.current?.(tRef.current('ghostCard.openInDesktop'), 'info');
             }
+            return;
           }
           if (intent.kind === 'preview') {
             try {
@@ -931,24 +936,29 @@ export function PluginCardActions({
   );
 
   const resolveLinkHref = useCallback(
-    (url: string): string => {
-      const sessionLinkId = ghostCardSessionLinkId(url);
-      if (sessionLinkId) {
-        return (
-          sessionDeepLinkHref(
-            { sessionId: sessionLinkId, deviceId: null, messageClientId: null },
-            deviceId,
-            isArchivedThread,
-            undefined,
-            buddies,
-          ) ?? url
+    (url: string): string | null => {
+      const sessionLink = parseGhostCardSessionLink(url);
+      if (sessionLink) {
+        if (
+          sessionLink.deviceId
+            ? isScopedPeer(sessionLink.deviceId)
+            : !deviceId || isScopedPeer(deviceId)
+        ) {
+          return null;
+        }
+        return sessionDeepLinkHref(
+          {
+            sessionId: sessionLink.sessionId,
+            deviceId: sessionLink.deviceId ?? null,
+            messageClientId: null,
+          },
+          sessionLink.deviceId ? '' : deviceId,
+          isArchivedThread,
+          undefined,
+          buddies,
         );
       }
-      const deep = parseSessionDeepLink(url);
-      if (deep) {
-        return sessionDeepLinkHref(deep, deviceId, isArchivedThread, undefined, buddies) ?? url;
-      }
-      return url;
+      return linkHost(url) ? url : null;
     },
     [buddies, deviceId, isArchivedThread],
   );
@@ -1227,6 +1237,7 @@ export function PluginCardActions({
 
   const handleTriggerAction = useCallback(
     (action: StructuredAction) => {
+      if (action.url) return;
       if (action.copy !== undefined) {
         void handleCopy(action.copy);
         return;
@@ -1500,6 +1511,7 @@ export function PluginCardActions({
       : undefined);
   const subLines = plainLines.slice(1);
   const titleLink = findCardTitleLink(parsed.items, title);
+  const titleHref = titleLink?.action.url ? resolveLinkHref(titleLink.action.url) : null;
   const settingsAction = parsed.items.find(
     (action) =>
       action.id === 'prui:settings' || (action.iconOnly && action.icon === 'settings'),
@@ -1636,9 +1648,9 @@ export function PluginCardActions({
               {title && (
                 <div className="nara-gcard-title-row">
                   <span className="nara-gcard-title">{title}</span>
-                  {titleLink?.action.url && (
+                  {titleLink && titleHref && (
                     <NaraLink
-                      href={resolveLinkHref(titleLink.action.url)}
+                      href={titleHref}
                       className="nara-gcard-icon-link"
                       title={`${title} · ${titleLink.host}`}
                       aria-label={`${title} (${titleLink.host})`}

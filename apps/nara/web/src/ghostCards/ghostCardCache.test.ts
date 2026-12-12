@@ -5,6 +5,7 @@ import type {
   RemoteResource,
   RemoteResourceGetRequest,
 } from '@cindy/device-link';
+import { PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE } from '@cindy/maker-shared/ghost-card-form';
 import type { NaraRuntimeEvent } from '../net/runtimeContract';
 import {
   GHOST_RESOURCE_RETRY_DELAYS_MS,
@@ -1453,6 +1454,50 @@ describe('ghostCardCache remote state edges', () => {
     expect(store.getResourceSnapshot(raceKey).title).toBe('Fresh B');
 
     unsubRace();
+    store.dispose();
+  });
+
+  it('advertises cross-device session link primitive on both resource reads and spawn listings', async () => {
+    const { transport, remoteResourceGet, remoteResourceList } = createMockTransport();
+    const store = createGhostCardStore(transport);
+    remoteResourceGet.mockResolvedValueOnce(makeCardResource('sess-1', 'call-links', 'rev-1'));
+    remoteResourceList.mockResolvedValueOnce({
+      collectionId: 'plugin-results',
+      revision: '1',
+      items: [],
+    });
+
+    expect(PLUGIN_RESULT_CARD_PRIMITIVES).toContain('plugin-card-session-links');
+    expect(PLUGIN_RESULT_CARD_PRIMITIVES).toContain(PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE);
+
+    await store.fetchResource({
+      accountScope: 'global:u1',
+      deviceId: 'dev-1',
+      sessionId: 'sess-1',
+      resourceId: 'call-links',
+      collectionId: 'plugin-results',
+      kind: 'card',
+    });
+    expect(remoteResourceGet.mock.calls[0]?.[1].client.primitives).toEqual(
+      expect.arrayContaining([
+        'plugin-card-session-links',
+        PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE,
+      ]),
+    );
+
+    await store.fetchSpawns({
+      accountScope: 'global:u1',
+      deviceId: 'dev-1',
+      sessionId: 'sess-1',
+      rootCallId: 'call-links',
+    });
+    expect(remoteResourceList.mock.calls[0]?.[1].client?.primitives).toEqual(
+      expect.arrayContaining([
+        'plugin-card-session-links',
+        PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE,
+      ]),
+    );
+
     store.dispose();
   });
 });

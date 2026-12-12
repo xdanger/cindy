@@ -118,7 +118,7 @@ export function DesktopFileDownloadButton({
         aria-label={tooltip}
       >
         <span className="nara-md-file-link-icon" aria-hidden="true">
-          <MediaCategoryIcon category={category} mediaKind={mediaKind} size={12.5} />
+          <MediaCategoryIcon category={category} mediaKind={mediaKind} fileName={fileName} size={12.5} />
         </span>
         <span className="nara-md-file-link-text">{children ?? fileName}</span>
         {trailingIcon}
@@ -136,7 +136,7 @@ export function DesktopFileDownloadButton({
       aria-label={tooltip}
     >
       <span className="nara-msg-attach-chip-icon" aria-hidden="true">
-        <MediaCategoryIcon category={category} mediaKind={mediaKind} size={12.5} />
+        <MediaCategoryIcon category={category} mediaKind={mediaKind} fileName={fileName} size={12.5} />
       </span>
       <span className="nara-msg-attach-chip-name">{children ?? fileName}</span>
       {size ? (

@@ -832,7 +832,15 @@ export function createDemoGhostCardController(
           legacyMail: false,
           mailUpload: false,
           form: null,
-          items: [],
+          items: [
+            {
+              id: 'link:remote-session',
+              label: 'Linux release digest',
+              url: 'cindy://session/sess-sched?device=runner-linux',
+              disabled: false,
+              zone: 'details',
+            },
+          ],
           structured: {
             status: 'success',
             details: [
@@ -851,6 +859,14 @@ export function createDemoGhostCardController(
                   lines: ['1 review comment open'],
                   end: 'review',
                   level: 1,
+                },
+              },
+              {
+                row: {
+                  lines: ['Linux release digest'],
+                  end: 'Linux Build Box',
+                  level: 1,
+                  action: 'link:remote-session',
                 },
               },
             ],

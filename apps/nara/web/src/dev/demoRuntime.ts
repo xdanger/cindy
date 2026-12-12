@@ -3,6 +3,7 @@ import {
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   MODEL_FAVORITES_GET,
   ORCA_EXECUTION_DEVICES_CHANNEL,
+  PLUGIN_COLLECTION,
   PLUGIN_OAUTH_CHANNEL,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
@@ -109,10 +110,17 @@ import type {
 } from '../types';
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
 import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySettings';
-import { demoFileMimeType, demoFilePdf, demoFileText, demoMailBannerPng } from './demoFiles';
+import {
+  demoFileBinary,
+  demoFileMimeType,
+  demoFilePdf,
+  demoFileText,
+  demoMailBannerPng,
+} from './demoFiles';
 import { createDemoGhostCardController } from './demoGhostCards';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { createDemoMcpAppsHost } from './demoMcpApps';
+import { createDemoPluginsHost } from './demoPlugins';
 import { createDemoPluginOauthHost } from './demoPluginOauth';
 import { DEMO_USAGE_PROVIDERS, createDemoUsageInvoke } from './demoProviderUsage';
 import { buildDemoProviders } from './demoProviders';
@@ -595,6 +603,16 @@ function createDemoController(
     pushRemote(devId, ch, payload),
   );
   const mcpAppsHost = createDemoMcpAppsHost();
+  const demoPluginsHost = createDemoPluginsHost({
+    region: () => auth.getRegion(),
+    userId: DEMO_USER_ID,
+    peerDeviceId: 'demo-web-device-01',
+    onCollectionChanged: (changedDeviceId) => {
+      pushRemote(changedDeviceId, REMOTE_RESOURCE_CHANGED_CHANNEL, {
+        collectionId: PLUGIN_COLLECTION,
+      });
+    },
+  });
   const backgroundCommands = new Map<string, Array<Record<string, unknown>>>([
     [
       'runner-studio::sess-stream',
@@ -1322,24 +1340,46 @@ function createDemoController(
       case REMOTE_RESOURCE_MANIFEST_CHANNEL: {
         const buddyManifest = buddySettings.handleManifest(deviceId);
         return {
-          protocolVersion: buddyManifest.protocolVersion,
-          collections: [...buddyManifest.collections, demoSessionResources.collectionDescriptor],
+          ...buddyManifest,
+          collections: [
+            ...buddyManifest.collections,
+            demoPluginsHost.pluginCollectionDescriptor(deviceId),
+            demoSessionResources.collectionDescriptor,
+          ],
         };
       }
       case REMOTE_RESOURCE_LIST_CHANNEL: {
         const req = args[0] as RemoteCollectionListRequest;
         const listed = ghostCards.handleList(deviceId, req);
         if (listed !== undefined) return listed;
+        if (req?.collectionId === PLUGIN_COLLECTION) {
+          return demoPluginsHost.handleList(deviceId);
+        }
         return demoSessionResources.list(req);
       }
       case REMOTE_RESOURCE_GET_CHANNEL: {
         const req = args[0] as RemoteResourceGetRequest;
         const cardRes = ghostCards.handleGet(deviceId, req);
         if (cardRes !== undefined) return cardRes;
+        if (req?.ref?.collectionId === PLUGIN_COLLECTION) {
+          return demoPluginsHost.handleGet(deviceId, req);
+        }
         return demoSessionResources.get(req) ?? buddySettings.handleGet(deviceId, req);
       }
       case REMOTE_RESOURCE_INVOKE_CHANNEL: {
         const req = args[0] as RemoteActionInvokeRequest;
+        if (
+          req?.collectionId === PLUGIN_COLLECTION ||
+          req?.resourceRef?.collectionId === PLUGIN_COLLECTION
+        ) {
+          const input = (req.input ?? {}) as Record<string, unknown>;
+          const pageId = typeof input.pageId === 'string' ? input.pageId : '';
+          if (req.actionId === 'open-interaction' || pageId.startsWith('demo-page-')) {
+            const cardRes = ghostCards.handleInvoke(deviceId, req);
+            if (cardRes !== undefined) return cardRes;
+          }
+          return demoPluginsHost.handleInvoke(deviceId, req);
+        }
         const cardRes = ghostCards.handleInvoke(deviceId, req);
         if (cardRes !== undefined) return cardRes;
         return (
@@ -1639,6 +1679,9 @@ function createDemoController(
       case 'worktree:removal-preview':
         return { hasWorktree: false, dirty: false };
       case PLUGIN_OAUTH_CHANNEL:
+        if (demoPluginsHost.ownsPluginOauthRequest(args[0])) {
+          return demoPluginsHost.handlePluginOauth(deviceId, args[0]);
+        }
         return pluginOauthHost.handle(deviceId, args[0]);
       case 'maker:resolve-interaction': {
         const requestId = String(args[0] ?? '');
@@ -2497,6 +2540,12 @@ function createDemoController(
       const pdf = demoFilePdf(url);
       if (pdf !== null) {
         const blob = new Blob([pdf as BlobPart], { type: 'application/pdf' });
+        const objectUrl = URL.createObjectURL(blob);
+        return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
+      }
+      const binary = demoFileBinary(url);
+      if (binary !== null) {
+        const blob = new Blob([binary.bytes as BlobPart], { type: binary.mimeType });
         const objectUrl = URL.createObjectURL(blob);
         return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
       }

@@ -20,7 +20,7 @@ vi.hoisted(() => {
 
 import { I18nProvider, loadLocaleCatalog } from '../i18n';
 import { FallbackRouteNotice, RouteDeviceNameContext, RouteDividerRow } from './RouteDivider';
-import type { RouteDivider } from '../routeDivider';
+import { parseRouteDivider, type RouteDivider } from '../routeDivider';
 
 let activeRoot: Root | null = null;
 let activeContainer: HTMLDivElement | null = null;
@@ -190,6 +190,155 @@ describe('RouteDividerRow', () => {
     );
     act(() => container.querySelector<HTMLButtonElement>('button.nara-route-divider-label')!.click());
     expect(container.querySelector('.nara-route-divider-handoff-title')?.textContent).toContain('原文为英文');
+  });
+
+  it('uses resumed coverage copy only when native history was resumed without fallback', () => {
+    const resumedComplete = render(
+      <RouteDividerRow
+        itemKey="rc"
+        divider={{ ...engineSwitch, badge: 'resumed', handoffCoverage: 'complete', handoff: 'Delta summary' }}
+      />,
+    );
+    expect(resumedComplete.querySelector('button.nara-route-divider-label')?.getAttribute('aria-label')).toBe(
+      'Switched from Claude Code to Codex · gpt-5.5 · Session resumed with intervening history',
+    );
+    act(() => activeRoot?.unmount());
+
+    const resumedCondensed = render(
+      <RouteDividerRow
+        itemKey="rd"
+        divider={{ ...engineSwitch, badge: 'resumed', handoffCoverage: 'condensed', handoff: 'Delta summary' }}
+      />,
+    );
+    expect(resumedCondensed.querySelector('button.nara-route-divider-label')?.getAttribute('aria-label')).toBe(
+      'Switched from Claude Code to Codex · gpt-5.5 · Session resumed with condensed updates',
+    );
+    act(() => activeRoot?.unmount());
+
+    const fallbackParsed = parseRouteDivider(
+      'agent_switch',
+      {
+        fromAgentKind: 'claude-code',
+        toAgentKind: 'codex',
+        toModel: 'gpt-5.5',
+        resumed: true,
+        nativeHistory: 'fallback',
+        handoffCoverage: 'complete',
+        handoff: 'Full recap',
+      },
+      null,
+    );
+    expect(fallbackParsed).not.toBeNull();
+    const fallbackContainer = render(<RouteDividerRow itemKey="fb" divider={fallbackParsed!} />);
+    expect(fallbackContainer.querySelector('button.nara-route-divider-label')?.getAttribute('aria-label')).toBe(
+      'Switched from Claude Code to Codex · gpt-5.5 · Full conversation carried over',
+    );
+    act(() => activeRoot?.unmount());
+
+    const noCoverage = render(
+      <RouteDividerRow itemKey="nc" divider={{ ...engineSwitch, badge: 'resumed', handoffCoverage: null, handoff: 'Recap' }} />,
+    );
+    expect(noCoverage.querySelector('button.nara-route-divider-label')?.getAttribute('aria-label')).toBe(
+      'Switched from Claude Code to Codex · gpt-5.5 · session resumed',
+    );
+  });
+
+  it('collapses handoff details under the work log count and resets when closed', () => {
+    const container = render(
+      <RouteDividerRow
+        itemKey="wl"
+        divider={{
+          ...engineSwitch,
+          badge: 'resumed',
+          handoffCoverage: 'condensed',
+          handoffWorkLedgerCount: 4,
+          handoff: 'Intervening work log details',
+        }}
+      />,
+    );
+    const outerToggle = container.querySelector<HTMLButtonElement>('button.nara-route-divider-label')!;
+    expect(container.querySelector('.nara-route-divider-handoff')).toBeNull();
+
+    act(() => outerToggle.click());
+    expect(outerToggle.getAttribute('aria-expanded')).toBe('true');
+    const panel = container.querySelector('.nara-route-divider-handoff')!;
+    expect(panel.querySelector('.nara-route-divider-work-log')?.textContent).toBe('Work log · 4');
+    const innerToggle = panel.querySelector<HTMLButtonElement>('button.nara-route-divider-handoff-toggle')!;
+    expect(innerToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(innerToggle.textContent).toBe('Content carried over to continue the conversation');
+    expect(panel.querySelector('pre')).toBeNull();
+
+    act(() => innerToggle.click());
+    expect(innerToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(panel.querySelector('pre')?.textContent).toBe('Intervening work log details');
+
+    act(() => outerToggle.click());
+    expect(container.querySelector('.nara-route-divider-handoff')).toBeNull();
+
+    act(() => outerToggle.click());
+    const reopenedInner = container.querySelector<HTMLButtonElement>('button.nara-route-divider-handoff-toggle')!;
+    expect(reopenedInner.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('.nara-route-divider-handoff pre')).toBeNull();
+  });
+
+  it('keeps flat handoff details when work log count is absent or zero', () => {
+    for (const divider of [
+      { ...engineSwitch, badge: null, handoffCoverage: 'complete' as const, handoff: 'Full recap' },
+      { ...engineSwitch, badge: null, handoffCoverage: 'complete' as const, handoffWorkLedgerCount: 0, handoff: 'Full recap' },
+      { type: 'context-rebuild' as const, reason: 'overflow' as const, handoff: 'Rebuild recap', handoffCoverage: 'condensed' as const },
+    ]) {
+      const container = render(<RouteDividerRow itemKey="flat" divider={divider} />);
+      act(() => container.querySelector<HTMLButtonElement>('button.nara-route-divider-label')!.click());
+      const panel = container.querySelector('.nara-route-divider-handoff')!;
+      expect(panel.querySelector('.nara-route-divider-work-log')).toBeNull();
+      expect(panel.querySelector('button.nara-route-divider-handoff-toggle')).toBeNull();
+      expect(panel.querySelector('.nara-route-divider-handoff-title')?.textContent).toBe(
+        'Content carried over to continue the conversation',
+      );
+      expect(panel.querySelector('pre')?.textContent).toBe(divider.handoff);
+      act(() => activeRoot?.unmount());
+    }
+  });
+
+  it('stays a plain non-expandable separator when handoff is empty even with a work log count', () => {
+    const container = render(
+      <RouteDividerRow
+        itemKey="empty"
+        divider={{ ...engineSwitch, badge: 'resumed', handoffCoverage: 'condensed', handoffWorkLedgerCount: 4, handoff: '' }}
+      />,
+    );
+    const divider = container.querySelector('.nara-route-divider');
+    expect(divider?.getAttribute('role')).toBe('separator');
+    expect(divider?.querySelector('button')).toBeNull();
+  });
+
+  it('resets inner details open state if work log count disappears and later returns', () => {
+    const withCount: RouteDivider = {
+      ...engineSwitch,
+      badge: 'resumed',
+      handoffCoverage: 'condensed',
+      handoffWorkLedgerCount: 4,
+      handoff: 'Intervening work log details',
+    };
+    const withoutCount: RouteDivider = {
+      ...engineSwitch,
+      badge: 'resumed',
+      handoffCoverage: 'condensed',
+      handoff: 'Intervening work log details',
+    };
+    const container = render(<RouteDividerRow itemKey="dyn" divider={withCount} />);
+    act(() => container.querySelector<HTMLButtonElement>('button.nara-route-divider-label')!.click());
+    act(() => container.querySelector<HTMLButtonElement>('button.nara-route-divider-handoff-toggle')!.click());
+    expect(container.querySelector('.nara-route-divider-handoff pre')?.textContent).toBe('Intervening work log details');
+
+    act(() => activeRoot!.render(<I18nProvider><RouteDividerRow itemKey="dyn" divider={withoutCount} /></I18nProvider>));
+    expect(container.querySelector('button.nara-route-divider-handoff-toggle')).toBeNull();
+    expect(container.querySelector('.nara-route-divider-handoff pre')?.textContent).toBe('Intervening work log details');
+
+    act(() => activeRoot!.render(<I18nProvider><RouteDividerRow itemKey="dyn" divider={withCount} /></I18nProvider>));
+    const innerToggle = container.querySelector<HTMLButtonElement>('button.nara-route-divider-handoff-toggle')!;
+    expect(innerToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('.nara-route-divider-handoff pre')).toBeNull();
   });
 });
 

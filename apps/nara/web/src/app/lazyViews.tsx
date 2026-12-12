@@ -96,6 +96,10 @@ export const NewProjectModal = lazyView(
   () => import('../components/NewProjectModal'),
   (mod) => mod.NewProjectModal,
 );
+export const PluginPageView = lazyView(
+  () => import('../components/PluginPageView'),
+  (mod) => mod.PluginPageView,
+);
 const loadOrcaWorkerPane = () => import('../components/OrcaWorkerPane');
 export const OrcaWorkerPane = lazyView(loadOrcaWorkerPane, (mod) => mod.OrcaWorkerPane);
 export const OrcaEndCollabConfirm = lazyView(loadOrcaWorkerPane, (mod) => mod.OrcaEndCollabConfirm);
@@ -155,6 +159,7 @@ export const LAZY_VIEWS = [
   ProjectsSidebar,
   ProjectsView,
   NewProjectModal,
+  PluginPageView,
   LoginView,
 ];
 

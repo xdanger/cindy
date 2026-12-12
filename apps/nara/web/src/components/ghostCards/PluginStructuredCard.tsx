@@ -20,7 +20,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
+import { parseGhostCardSessionLink } from '@cindy/maker-shared/ghost-card-form';
 import { useI18n } from '../../i18n';
 import { NaraLink } from '../NaraLink';
 import {
@@ -43,7 +43,7 @@ export interface PluginStructuredCardProps {
   busyLabel?: string;
   locked: boolean;
   formContent?: ReactNode;
-  resolveLinkHref: (url: string) => string;
+  resolveLinkHref: (url: string) => string | null;
   onTriggerAction: (action: StructuredAction) => void;
 }
 
@@ -143,22 +143,25 @@ function controlUnits(actions: readonly StructuredAction[]): DetailUnit[] {
       if (extra) i += 1;
       continue;
     }
-    let j = i;
-    while (
-      j + 1 < actions.length &&
-      !actions[j + 1]!.toggle &&
-      !actions[j + 1]!.modelSelect &&
-      idGroup(actions[j + 1]!.id) === idGroup(action.id)
-    ) {
-      j += 1;
-    }
-    const run = actions.slice(i, j + 1);
-    if (run.length > 1 && run.some((choice) => choice.selected)) {
-      flush();
-      const extra = accessory(j + 1);
-      units.push({ kind: 'segment', actions: run, accessory: extra });
-      i = extra ? j + 1 : j;
-      continue;
+    if (!action.url) {
+      let j = i;
+      while (
+        j + 1 < actions.length &&
+        !actions[j + 1]!.toggle &&
+        !actions[j + 1]!.modelSelect &&
+        !actions[j + 1]!.url &&
+        idGroup(actions[j + 1]!.id) === idGroup(action.id)
+      ) {
+        j += 1;
+      }
+      const run = actions.slice(i, j + 1);
+      if (run.length > 1 && run.some((choice) => choice.selected)) {
+        flush();
+        const extra = accessory(j + 1);
+        units.push({ kind: 'segment', actions: run, accessory: extra });
+        i = extra ? j + 1 : j;
+        continue;
+      }
     }
     buttons.push(action);
   }
@@ -246,21 +249,22 @@ export function CardActionControl({
   busyLabel?: string;
   locked: boolean;
   compact?: boolean;
-  resolveLinkHref: (url: string) => string;
+  resolveLinkHref: (url: string) => string | null;
   onTrigger: (action: StructuredAction) => void;
 }) {
   const busy = busyAction === action.id;
+  const resolvedHref = action.url && !action.disabled ? resolveLinkHref(action.url) : null;
   const isLocalAction = Boolean(action.url) || action.copy !== undefined;
-  const disabled = action.disabled || (!isLocalAction && locked) || busy;
+  const disabled =
+    action.disabled || (Boolean(action.url) && !resolvedHref) || (!isLocalAction && locked) || busy;
   const label = actionDisplayLabel(action, busyAction, busyLabel);
   const trailingExt = hasTrailingExternalIcon(action);
 
-  if (action.url && !action.disabled) {
-    const href = resolveLinkHref(action.url);
+  if (resolvedHref) {
     if (action.iconOnly) {
       return (
         <NaraLink
-          href={href}
+          href={resolvedHref}
           className="nara-gcard-icon-btn"
           title={action.label}
           aria-label={action.label}
@@ -271,7 +275,7 @@ export function CardActionControl({
     }
     return (
       <NaraLink
-        href={href}
+        href={resolvedHref}
         className={`nara-gcard-btn ${action.primary ? 'is-primary' : 'is-secondary'} ${compact ? 'is-compact' : ''}`}
         title={action.label}
       >
@@ -294,7 +298,7 @@ export function CardActionControl({
           action.disclosure ? action.disclosure === 'open' : undefined
         }
         title={action.label}
-        onClick={() => onTrigger(action)}
+        onClick={action.url ? undefined : () => onTrigger(action)}
       >
         <ActionGlyph icon={action.icon ?? 'settings'} size={14} />
       </button>
@@ -317,7 +321,7 @@ export function CardActionControl({
       aria-busy={busy || undefined}
       aria-pressed={action.selected !== undefined ? action.selected : undefined}
       title={action.label}
-      onClick={() => onTrigger(action)}
+      onClick={action.url ? undefined : () => onTrigger(action)}
     >
       {!trailingExt && action.icon && <ActionGlyph icon={action.icon} size={13} />}
       <span className="nara-gcard-btn-label">{label}</span>
@@ -459,6 +463,8 @@ export function PluginStructuredCard({
     units,
   } = buildStructuredCardLayout(structured, items, lines);
 
+  const titleHref = titleLink?.action.url ? resolveLinkHref(titleLink.action.url) : null;
+
   const isDisabled = (action: StructuredAction) =>
     action.disabled ||
     (!action.url && action.copy === undefined && locked) ||
@@ -508,14 +514,16 @@ export function PluginStructuredCard({
     const rowAction = row.action ? byId.get(row.action) : undefined;
     const busy = rowAction ? busyAction === rowAction.id : false;
     const isLinkRow = Boolean(rowAction?.url);
+    const rowHref =
+      rowAction?.url && !rowAction.disabled ? resolveLinkHref(rowAction.url) : null;
     const linkExternal = Boolean(
-      rowAction?.url && !ghostCardSessionLinkId(rowAction.url) && linkHost(rowAction.url),
+      rowAction?.url && !parseGhostCardSessionLink(rowAction.url) && linkHost(rowAction.url),
     );
     const chevron =
       isLinkRow
-        ? linkExternal
-          ? undefined
-          : 'right'
+        ? rowHref && !linkExternal
+          ? 'right'
+          : undefined
         : row.open !== undefined
           ? row.open
             ? 'up'
@@ -566,18 +574,18 @@ export function PluginStructuredCard({
     return (
       <div key={key} className={`nara-gcard-row is-level-${row.level}`}>
         {rowAction && rowAction.url ? (
-          rowAction.disabled ? (
-            <div className="nara-gcard-row-static is-disabled" aria-disabled="true">
-              {body}
-            </div>
-          ) : (
+          rowHref ? (
             <NaraLink
-              href={resolveLinkHref(rowAction.url)}
+              href={rowHref}
               className="nara-gcard-row-btn nara-gcard-row-link"
               title={rowAction.label}
             >
               {body}
             </NaraLink>
+          ) : (
+            <div className="nara-gcard-row-static is-disabled" aria-disabled="true">
+              {body}
+            </div>
           )
         ) : rowAction ? (
           <button
@@ -622,9 +630,9 @@ export function PluginStructuredCard({
               {title && (
                 <div className="nara-gcard-title-row">
                   <span className="nara-gcard-title">{title}</span>
-                  {titleLink?.action.url && (
+                  {titleLink && titleHref && (
                     <NaraLink
-                      href={resolveLinkHref(titleLink.action.url)}
+                      href={titleHref}
                       className="nara-gcard-icon-link"
                       title={`${title} · ${titleLink.host}`}
                       aria-label={`${title} (${titleLink.host})`}

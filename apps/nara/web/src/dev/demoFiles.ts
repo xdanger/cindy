@@ -1,3 +1,10 @@
+import {
+  DEMO_DRAWIO_XML,
+  buildDemoGlbBytes,
+  buildDemoWavBytes,
+  buildDemoXlsxBytes,
+} from './demoRichMediaFixtures';
+
 export const DEMO_FILE_TEXT: Readonly<Record<string, string>> = {
   'AGENTS.md': [
     '# Nara',
@@ -253,6 +260,7 @@ export const DEMO_FILE_TEXT: Readonly<Record<string, string>> = {
     (_, index) =>
       `2026-12-04T09:${String(Math.floor(index / 600) % 60).padStart(2, '0')}:${String(Math.floor(index / 10) % 60).padStart(2, '0')}Z ${index % 97 === 0 ? 'WARN  frame padded late' : 'INFO  frame relayed'} seq=${index + 1}`,
   ).join('\n'),
+  'relay-topology.drawio': DEMO_DRAWIO_XML,
 };
 
 function pdfEscape(text: string): string {
@@ -387,6 +395,53 @@ export function demoFileMimeType(url: string): string {
   } catch {
   }
   return 'text/plain';
+}
+
+export interface DemoBinaryFile {
+  bytes: Uint8Array;
+  mimeType: string;
+}
+
+const binaryCache = new Map<string, DemoBinaryFile>();
+
+const DEMO_BINARY_BUILDERS: Readonly<Record<string, () => DemoBinaryFile>> = {
+  'metrics-q4.xlsx': () => ({
+    bytes: buildDemoXlsxBytes(),
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  }),
+  'legacy-ledger.xls': () => {
+    const bytes = new Uint8Array(512);
+    bytes.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 0);
+    return {
+      bytes,
+      mimeType: 'application/vnd.ms-excel',
+    };
+  },
+  'prism-crystal.glb': () => ({
+    bytes: buildDemoGlbBytes(),
+    mimeType: 'model/gltf-binary',
+  }),
+  'briefing-summary.wav': () => ({
+    bytes: buildDemoWavBytes(),
+    mimeType: 'audio/wav',
+  }),
+};
+
+export function demoFileBinary(url: string): DemoBinaryFile | null {
+  if (!url.startsWith('xdt-file://') && !url.startsWith('xdt-audio://')) return null;
+  try {
+    const path = new URL(url).searchParams.get('path') ?? '';
+    const fileName = path.split('/').pop() ?? '';
+    const cached = binaryCache.get(fileName);
+    if (cached) return cached;
+    const build = DEMO_BINARY_BUILDERS[fileName];
+    if (!build) return null;
+    const built = build();
+    binaryCache.set(fileName, built);
+    return built;
+  } catch {
+    return null;
+  }
 }
 
 export function demoFileText(url: string): string | null {

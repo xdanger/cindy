@@ -1,4 +1,5 @@
 import { createContext } from 'react';
+import { isScopedPeer } from '@cindy/device-link';
 import { allDeepLinkSchemes } from '@cindy/maker-shared/brand-identity';
 import {
   navigateRemoteSettings,
@@ -167,6 +168,8 @@ export function resolveSessionDeepLinkDeviceId(
   buddies?: readonly BuddyProfile[],
 ): string | null {
   const explicitDeviceId = link.deviceId || null;
+  if (explicitDeviceId === 'local') return null;
+  if (!explicitDeviceId && isScopedPeer(fallbackDeviceId)) return null;
   const fallback = fallbackDeviceId || null;
   const preferred = explicitDeviceId ?? fallback;
   if (buddies && buddies.length > 0) {

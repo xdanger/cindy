@@ -16,11 +16,24 @@ import { THREAD_CHAT_TAB_ID } from './threadTabs';
 import type { BuddyProfile } from './types';
 
 export type StatusTab = 'devices' | 'sync' | 'push' | 'logs';
-export type SettingsSection = 'general' | 'appearance' | 'mcp' | 'shortcuts';
+export type SettingsSection = 'general' | 'appearance' | 'plugins' | 'mcp' | 'shortcuts';
 export type BuddySettingsSection = 'profile' | 'model' | 'memory' | 'permissions' | 'lifecycle';
+export type PluginPageRouteSurface = 'mainView' | 'panel' | 'taskView' | 'settings';
 
 export const STATUS_TABS: readonly StatusTab[] = ['devices', 'sync', 'push', 'logs'];
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'appearance', 'mcp', 'shortcuts'];
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
+  'general',
+  'appearance',
+  'plugins',
+  'mcp',
+  'shortcuts',
+];
+export const PLUGIN_PAGE_SURFACES: readonly PluginPageRouteSurface[] = [
+  'mainView',
+  'panel',
+  'taskView',
+  'settings',
+];
 export const BUDDY_SETTINGS_SECTIONS: readonly BuddySettingsSection[] = [
   'profile',
   'model',
@@ -168,7 +181,19 @@ function isValidInternalNaraPathSegments(segments: readonly string[]): boolean {
     return (
       segments.length === 1 ||
       (segments.length === 2 &&
-        (isSettingsSection(segments[1]!.toLowerCase()) || isLegacyUsagePath(segments)))
+        (isSettingsSection(segments[1]!.toLowerCase()) || isLegacyUsagePath(segments))) ||
+      (segments.length === 4 &&
+        segments[1]!.toLowerCase() === 'plugins' &&
+        Boolean(segments[2]) &&
+        Boolean(segments[3]))
+    );
+  }
+  if (head === 'plugins' || head === 'plugin') {
+    return (
+      segments.length === 4 &&
+      Boolean(segments[1]) &&
+      Boolean(segments[2]) &&
+      parsePluginPageSurface(segments[3]!) !== null
     );
   }
   if (head === 'usage') {
@@ -361,13 +386,19 @@ export type NaraRoute =
     }
   | { kind: 'automations'; scheduleId?: string }
   | { kind: 'projects'; projectId?: string }
+  | {
+      kind: 'plugin-page';
+      runnerId: string;
+      pluginId: string;
+      surface: PluginPageRouteSurface;
+    }
   | { kind: 'status'; tab: StatusTab }
-  | { kind: 'settings'; section: SettingsSection }
+  | { kind: 'settings'; section: SettingsSection; runnerId?: string; pluginId?: string }
   | { kind: 'usage' };
 
 export type WorkspaceRoute = Extract<
   NaraRoute,
-  { kind: 'buddy' | 'threads' | 'automations' | 'projects' }
+  { kind: 'buddy' | 'threads' | 'automations' | 'projects' | 'plugin-page' }
 >;
 export type OverlayRoute = Extract<
   NaraRoute,
@@ -388,7 +419,8 @@ export function isWorkspaceRoute(route: NaraRoute): route is WorkspaceRoute {
     route.kind === 'buddy' ||
     route.kind === 'threads' ||
     route.kind === 'automations' ||
-    route.kind === 'projects'
+    route.kind === 'projects' ||
+    route.kind === 'plugin-page'
   );
 }
 
@@ -467,6 +499,15 @@ function isSettingsSection(value: string): value is SettingsSection {
 
 function isBuddySettingsSection(value: string): value is BuddySettingsSection {
   return (BUDDY_SETTINGS_SECTIONS as readonly string[]).includes(value);
+}
+
+function parsePluginPageSurface(value: string): PluginPageRouteSurface | null {
+  const lower = value.toLowerCase();
+  if (lower === 'mainview') return 'mainView';
+  if (lower === 'panel') return 'panel';
+  if (lower === 'taskview') return 'taskView';
+  if (lower === 'settings') return 'settings';
+  return null;
 }
 
 function parseDeviceQuery(params: URLSearchParams): string | undefined {
@@ -623,9 +664,31 @@ export function parseNaraUrl(pathname: string, search = ''): NaraRoute {
     return { kind: 'usage' };
   }
 
-  // /settings | /settings/:section
+  if (head === 'plugins' || head === 'plugin') {
+    if (segments.length >= 4 && segments[1] && segments[2] && segments[3]) {
+      const surface = parsePluginPageSurface(segments[3]!);
+      if (surface) {
+        return {
+          kind: 'plugin-page',
+          runnerId: segments[1]!,
+          pluginId: segments[2]!,
+          surface,
+        };
+      }
+    }
+    return { kind: 'settings', section: 'plugins' };
+  }
+
   if (head === 'settings') {
     const rawSection = (segments[1] ?? '').toLowerCase();
+    if (rawSection === 'plugins' && segments.length >= 4 && segments[2] && segments[3]) {
+      return {
+        kind: 'settings',
+        section: 'plugins',
+        runnerId: segments[2]!,
+        pluginId: segments[3]!,
+      };
+    }
     return {
       kind: 'settings',
       section: isSettingsSection(rawSection) ? rawSection : 'general',
@@ -733,11 +796,17 @@ export function formatNaraUrl(route: NaraRoute, currentSearch = ''): string {
       }
       break;
     }
+    case 'plugin-page':
+      pathname = `/plugins/${encodeSeg(route.runnerId)}/${encodeSeg(route.pluginId)}/${encodeSeg(route.surface)}`;
+      break;
     case 'status':
       pathname = `/status/${route.tab}`;
       break;
     case 'settings':
-      pathname = `/settings/${route.section}`;
+      pathname =
+        route.section === 'plugins' && route.runnerId && route.pluginId
+          ? `/settings/plugins/${encodeSeg(route.runnerId)}/${encodeSeg(route.pluginId)}`
+          : `/settings/${route.section}`;
       break;
     case 'usage':
       pathname = '/usage';
@@ -782,10 +851,22 @@ export function routesEqual(a: NaraRoute, b: NaraRoute): boolean {
       return b.kind === 'automations' && (a.scheduleId ?? null) === (b.scheduleId ?? null);
     case 'projects':
       return b.kind === 'projects' && (a.projectId ?? null) === (b.projectId ?? null);
+    case 'plugin-page':
+      return (
+        b.kind === 'plugin-page' &&
+        a.runnerId === b.runnerId &&
+        a.pluginId === b.pluginId &&
+        a.surface === b.surface
+      );
     case 'status':
       return b.kind === 'status' && a.tab === b.tab;
     case 'settings':
-      return b.kind === 'settings' && a.section === b.section;
+      return (
+        b.kind === 'settings' &&
+        a.section === b.section &&
+        (a.runnerId ?? null) === (b.runnerId ?? null) &&
+        (a.pluginId ?? null) === (b.pluginId ?? null)
+      );
     case 'usage':
       return true;
   }

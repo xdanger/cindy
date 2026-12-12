@@ -103,8 +103,45 @@ describe('Nara URL router', () => {
       { route: { kind: 'status', tab: 'logs' }, expected: '/status/logs' },
       { route: { kind: 'settings', section: 'general' }, expected: '/settings/general' },
       { route: { kind: 'settings', section: 'appearance' }, expected: '/settings/appearance' },
+      { route: { kind: 'settings', section: 'plugins' }, expected: '/settings/plugins' },
+      {
+        route: {
+          kind: 'settings',
+          section: 'plugins',
+          runnerId: 'dev-mac',
+          pluginId: 'cindy-github',
+        },
+        expected: '/settings/plugins/dev-mac/cindy-github',
+      },
       { route: { kind: 'settings', section: 'mcp' }, expected: '/settings/mcp' },
       { route: { kind: 'settings', section: 'shortcuts' }, expected: '/settings/shortcuts' },
+      {
+        route: {
+          kind: 'plugin-page',
+          runnerId: 'dev-mac',
+          pluginId: 'cindy-github',
+          surface: 'mainView',
+        },
+        expected: '/plugins/dev-mac/cindy-github/mainView',
+      },
+      {
+        route: {
+          kind: 'plugin-page',
+          runnerId: 'dev-mac',
+          pluginId: 'cindy-github',
+          surface: 'panel',
+        },
+        expected: '/plugins/dev-mac/cindy-github/panel',
+      },
+      {
+        route: {
+          kind: 'plugin-page',
+          runnerId: 'dev-mac',
+          pluginId: 'cindy-github',
+          surface: 'taskView',
+        },
+        expected: '/plugins/dev-mac/cindy-github/taskView',
+      },
       { route: { kind: 'usage' }, expected: '/usage' },
     ];
 
@@ -311,6 +348,16 @@ describe('Nara URL router', () => {
       {
         href: '/settings/appearance',
         route: { kind: 'settings', section: 'appearance' },
+        hash: '',
+      },
+      {
+        href: '/settings/plugins/dev-1/cindy-github',
+        route: { kind: 'settings', section: 'plugins', runnerId: 'dev-1', pluginId: 'cindy-github' },
+        hash: '',
+      },
+      {
+        href: '/plugins/dev-1/cindy-github/mainView',
+        route: { kind: 'plugin-page', runnerId: 'dev-1', pluginId: 'cindy-github', surface: 'mainView' },
         hash: '',
       },
       {

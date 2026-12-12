@@ -13,7 +13,10 @@ import {
   isGhostCardPendingLocking,
   parseGhostCardPendingView,
 } from '@cindy/maker-shared/ghost-card-action';
-import { parseMailCard } from '@cindy/maker-shared/ghost-card-form';
+import {
+  PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE,
+  parseMailCard,
+} from '@cindy/maker-shared/ghost-card-form';
 import type { NaraRuntimeEvent } from '../net/runtimeContract';
 
 export const PLUGIN_RESULT_CARD_PRIMITIVES = [
@@ -21,6 +24,7 @@ export const PLUGIN_RESULT_CARD_PRIMITIVES = [
   'plugin-card-forms',
   'plugin-card-rich',
   'plugin-card-session-links',
+  PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE,
   'plugin-card-structured',
   PLUGIN_CARD_PENDING_PRIMITIVE,
 ] as const;

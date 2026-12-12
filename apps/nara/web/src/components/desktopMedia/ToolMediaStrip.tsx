@@ -1,7 +1,12 @@
 import { categorizeAttachment, extractFileExt } from '../../attachments';
 import { resolveDesktopMediaTarget, type DesktopMediaContext } from '../../desktopMedia';
-import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
+import {
+  classifyFilePreviewKind,
+  resolveLinkedFilePreviewTarget,
+  type FilePreviewTarget,
+} from '../../filePreview';
 import type { TranscriptToolMedia } from '../../transcriptModel';
+import { DesktopAudioCard } from './DesktopAudioCard';
 import { DesktopFileDownloadButton } from './DesktopFileDownloadButton';
 import { DesktopMarkdownImage } from './DesktopMarkdownImage';
 import { DesktopVideoPreview } from './DesktopVideoPreview';
@@ -27,7 +32,32 @@ export function ToolMediaStrip({
 
   const images = media.filter((item) => item.kind === 'image');
   const videos = media.filter((item) => item.kind === 'video');
-  const files = media.filter((item) => item.kind !== 'image' && item.kind !== 'video');
+  const nonVisual = media.filter((item) => item.kind !== 'image' && item.kind !== 'video');
+  const resolvedNonVisual = nonVisual.flatMap((item, idx) => {
+    const resolved = resolveDesktopMediaTarget(item.url, mediaContext, { kindHint: 'file' });
+    if (resolved.kind !== 'desktop-file' && resolved.kind !== 'desktop-image') {
+      return [];
+    }
+    const fileName = item.name || resolved.fileName;
+    const itemExt = extractFileExt(fileName);
+    const resolvedExt = extractFileExt(resolved.fileName);
+    const mediaKind =
+      item.kind === 'audio'
+        ? 'audio'
+        : resolved.kind === 'desktop-file'
+          ? resolved.mediaKind
+          : 'file';
+    const itemKind = classifyFilePreviewKind(fileName, mediaKind);
+    const resolvedKind = classifyFilePreviewKind(resolved.fileName, mediaKind);
+    const classifyFileName = !resolvedExt
+      ? fileName
+      : itemExt && itemExt === resolvedExt && (itemKind === resolvedKind || (resolvedKind === 'text' && itemKind !== 'text'))
+        ? fileName
+        : resolved.fileName;
+    return [{ item, idx, resolved, fileName, classifyFileName, mediaKind }];
+  });
+  const audios = resolvedNonVisual.filter((entry) => entry.mediaKind === 'audio');
+  const files = resolvedNonVisual.filter((entry) => entry.mediaKind !== 'audio');
 
   return (
     <div className="nara-tool-media">
@@ -92,21 +122,23 @@ export function ToolMediaStrip({
           })}
         </div>
       )}
+      {audios.length > 0 && (
+        <div className="nara-msg-audios-list">
+          {audios.map(({ item, idx, resolved, fileName }) => (
+            <DesktopAudioCard
+              key={`${item.url}-${idx}`}
+              executorId={mediaContext.executorId}
+              executorOnline={mediaContext.executorOnline}
+              fetchUrl={resolved.fetchUrl}
+              fileName={fileName}
+              visible={visible}
+            />
+          ))}
+        </div>
+      )}
       {files.length > 0 && (
         <div className="nara-msg-files-row">
-          {files.map((item, idx) => {
-            const resolved = resolveDesktopMediaTarget(item.url, mediaContext, { kindHint: 'file' });
-            if (resolved.kind !== 'desktop-file' && resolved.kind !== 'desktop-image') {
-              return null;
-            }
-            const fileName = item.name || resolved.fileName;
-            const classifyFileName = extractFileExt(resolved.fileName) ? resolved.fileName : fileName;
-            const mediaKind =
-              item.kind === 'audio'
-                ? 'audio'
-                : resolved.kind === 'desktop-file'
-                  ? resolved.mediaKind
-                  : 'file';
+          {files.map(({ item, idx, resolved, fileName, classifyFileName, mediaKind }) => {
             const previewTarget =
               onPreviewFile && resolved.kind === 'desktop-file'
                 ? resolveLinkedFilePreviewTarget(
@@ -125,8 +157,9 @@ export function ToolMediaStrip({
                 >
                   <span className="nara-msg-attach-chip-icon" aria-hidden="true">
                     <MediaCategoryIcon
-                      category={categorizeAttachment(fileName)}
+                      category={categorizeAttachment(classifyFileName)}
                       mediaKind={mediaKind}
+                      fileName={classifyFileName}
                       size={12.5}
                     />
                   </span>
