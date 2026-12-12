@@ -309,6 +309,7 @@ function buildUnifiedThread(
     parsedAliases: ParsedProjectAliases;
     projectNames: ReadonlyMap<string, string>;
     presenceInvalidated: boolean;
+    baselineInvalidated: boolean;
     executorOnline: boolean;
   },
 ): {
@@ -491,14 +492,15 @@ function buildUnifiedThread(
   const confirmedInFlightCandidateAt =
     params.activeFetchOk &&
     !params.presenceInvalidated &&
+    !params.baselineInvalidated &&
     hasNewerRunning &&
-    inFlight.running &&
-    snapshotEligibleForRunningRecency
+    inFlight.running
       ? readPositiveTimeMs(inFlight.progressCandidateAt)
       : undefined;
   const transitionedToRunningMidFlightAt =
     params.activeFetchOk &&
     !params.presenceInvalidated &&
+    !params.baselineInvalidated &&
     hasNewerRunning &&
     inFlight.running &&
     !snapshotEligibleForRunningRecency
@@ -723,6 +725,7 @@ export function reconcileRunnerThreads(
     reconcileNow: number;
     isSoleRunnerSync: boolean;
     presenceInvalidated?: boolean;
+    baselineInvalidated?: boolean;
     executorOnline?: boolean;
   },
 ): void {
@@ -769,6 +772,7 @@ export function reconcileRunnerThreads(
       parsedAliases: params.parsedAliases,
       projectNames,
       presenceInvalidated: params.presenceInvalidated ?? false,
+      baselineInvalidated: params.baselineInvalidated ?? false,
       executorOnline: params.executorOnline ?? true,
     });
     const existingWriteSeq = ctx.threadWriteSeq.get(item.key) ?? 0;

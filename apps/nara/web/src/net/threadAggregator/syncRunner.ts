@@ -225,6 +225,8 @@ export async function syncSingleRunner(
       return;
     }
     const presenceEpochBeforeFetch = ctx.runnerPresenceEpoch.get(runner.deviceId) ?? 0;
+    const runnerBaselineEpochBeforeFetch = ctx.runnerBaselineEpoch.get(runner.deviceId) ?? 0;
+    const globalBaselineEpochBeforeFetch = ctx.globalRunningBaselineEpoch;
     const disconnectedDuringLink =
       presenceEpochBeforeFetch !== presenceEpochBeforeLink &&
       ctx.lastConnectable.get(runner.deviceId) === false;
@@ -339,6 +341,9 @@ export async function syncSingleRunner(
     const presenceInvalidated =
       disconnectedDuringLink ||
       (ctx.runnerPresenceEpoch.get(runner.deviceId) ?? 0) !== presenceEpochBeforeFetch;
+    const baselineInvalidated =
+      (ctx.runnerBaselineEpoch.get(runner.deviceId) ?? 0) !== runnerBaselineEpochBeforeFetch ||
+      ctx.globalRunningBaselineEpoch !== globalBaselineEpochBeforeFetch;
     const executorOnline = !(presenceInvalidated && ctx.lastConnectable.get(runner.deviceId) === false);
     const isSoleRunnerSync = (ctx.inFlightRunnerSyncCounts.get(runner.deviceId) ?? 0) <= 1;
     reconcileRunnerThreads(ctx, {
@@ -362,6 +367,7 @@ export async function syncSingleRunner(
       reconcileNow,
       isSoleRunnerSync,
       presenceInvalidated,
+      baselineInvalidated,
       executorOnline,
     });
     reconcileRunnerBuddies(ctx, runner, botsFetchOk, remoteBots, botIdBySession);
@@ -371,8 +377,12 @@ export async function syncSingleRunner(
       ctx.pendingForceRefreshKeys.delete(syncKey);
     }
     ctx.liveSyncedStatuses.add(syncKey);
-    if (status === 'active') {
-      if (activeFetchOk && !presenceInvalidated) {
+    if (
+      status === 'active' &&
+      (ctx.runnerBaselineWriteSeq.get(runner.deviceId) ?? 0) <= myRunnerSyncSeq
+    ) {
+      ctx.runnerBaselineWriteSeq.set(runner.deviceId, myRunnerSyncSeq);
+      if (activeFetchOk && !presenceInvalidated && !baselineInvalidated) {
         ctx.runnerSyncedPresenceEpoch.set(runner.deviceId, presenceEpochBeforeFetch);
       } else {
         ctx.runnerSyncedPresenceEpoch.delete(runner.deviceId);

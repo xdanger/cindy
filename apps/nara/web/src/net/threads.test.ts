@@ -5909,6 +5909,12 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
               createdAt: NOW - 12 * HOUR,
               activeTurnStartedAt: NOW - 8 * HOUR,
             },
+            {
+              id: 's-cold-from-idle',
+              title: 'Cold From Idle',
+              updatedAt: NOW - 10 * HOUR,
+              createdAt: NOW - 12 * HOUR,
+            },
           ];
         }
         if (channel === 'maker:list-active') {
@@ -5941,6 +5947,13 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
       compactDetail: 'Stalled step',
       attention: false,
     });
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-cold-from-idle',
+      phase: 'running',
+      workingPhase: 'thinking',
+      compactDetail: 'Cold start 1',
+      attention: false,
+    });
 
     clock = NOW - 5_000;
     agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
@@ -5955,6 +5968,13 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
       phase: 'running',
       workingPhase: 'thinking',
       compactDetail: 'Stalled step',
+      attention: false,
+    });
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-cold-from-idle',
+      phase: 'running',
+      workingPhase: 'tool',
+      compactDetail: 'Cold start 2',
       attention: false,
     });
 
@@ -6003,5 +6023,142 @@ describe('BrowserThreadAggregator unpersisted running activity recency', () => {
     expect(agg.getCachedThread('dev-1::s-legacy')?.runningActivityAt).toBe(NOW - 2_000);
     expect(agg.getCachedThread('dev-1::s-init-prog')?.runningActivityAt).toBe(NOW - 5_000);
     expect(agg.getCachedThread('dev-1::s-init-replay')?.runningActivityAt).toBe(NOW - 8 * HOUR);
+    expect(agg.getCachedThread('dev-1::s-cold-from-idle')?.runningActivityAt).toBe(NOW - 5_000);
+  });
+
+  it('fences in-flight syncs from re-establishing running progress baseline after device or global baseline invalidation', async () => {
+    let clock = NOW - 60_000;
+    let holdSessions = false;
+    const pendingSessions: Array<{ resolve: (rows: Record<string, unknown>[]) => void }> = [];
+    const runners = [makeRunner('dev-1', 'Mac Studio', true)];
+    const controller: ThreadControllerPort = {
+      listDevices: vi.fn(async () => runners),
+      ensureLink: vi.fn(async () => undefined),
+      subscribe: vi.fn(async () => undefined),
+      invoke: vi.fn(async (_deviceId, channel) => {
+        if (channel === 'local-db:sessions:list') {
+          const rows = [
+            { id: 's-fence', title: 'Fence Run', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+          ];
+          if (holdSessions) {
+            return new Promise<Record<string, unknown>[]>((resolve) => {
+              pendingSessions.push({ resolve });
+            });
+          }
+          return rows;
+        }
+        if (channel === 'maker:list-active') {
+          return [
+            {
+              sessionId: 's-fence',
+              isTurnRunning: true,
+              activityPhase: 'running',
+              activityLastActivityAtMs: NOW - 10 * HOUR,
+            },
+          ];
+        }
+        return [];
+      }),
+    };
+
+    const agg = new BrowserThreadAggregator(controller, () => clock);
+    await agg.syncAll({ status: 'active' });
+
+    holdSessions = true;
+    const syncDeviceInvalidated = agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(pendingSessions).toHaveLength(1);
+    });
+    agg.invalidateRunningProgressBaseline('dev-1');
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-fence',
+      phase: 'running',
+      workingPhase: 'thinking',
+      compactDetail: 'Pre-close state',
+      attention: false,
+    });
+    pendingSessions.shift()!.resolve([
+      { id: 's-fence', title: 'Fence Run', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+    ]);
+    await syncDeviceInvalidated;
+
+    clock = NOW - 30_000;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-fence',
+      phase: 'running',
+      workingPhase: 'tool',
+      compactDetail: 'Replay after in-flight link-closed',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-fence')?.runningActivityAt).toBe(NOW - 10 * HOUR);
+
+    const syncGlobalInvalidated = agg.syncAll({ status: 'active' });
+    await vi.waitFor(() => {
+      expect(pendingSessions).toHaveLength(1);
+    });
+    agg.invalidateRunningProgressBaseline();
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-fence',
+      phase: 'running',
+      workingPhase: 'thinking',
+      compactDetail: 'Pre-status-drop state',
+      attention: false,
+    });
+    pendingSessions.shift()!.resolve([
+      { id: 's-fence', title: 'Fence Run', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+    ]);
+    await syncGlobalInvalidated;
+
+    clock = NOW - 15_000;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-fence',
+      phase: 'running',
+      workingPhase: 'responding',
+      compactDetail: 'Replay after in-flight status drop',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-fence')?.runningActivityAt).toBe(NOW - 10 * HOUR);
+
+    holdSessions = false;
+    await agg.syncAll({ status: 'active' });
+    clock = NOW;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-fence',
+      phase: 'running',
+      workingPhase: 'tool',
+      compactDetail: 'Fresh post-sync progress',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-fence')?.runningActivityAt).toBe(NOW);
+
+    holdSessions = true;
+    const staleWiderSync = agg.syncAll({ status: 'active', limitPerRunner: 200 });
+    await vi.waitFor(() => {
+      expect(pendingSessions).toHaveLength(1);
+    });
+    agg.invalidateRunningProgressBaseline('dev-1');
+    holdSessions = false;
+    await agg.syncAll({ status: 'active', limitPerRunner: 80 });
+    pendingSessions.shift()!.resolve([
+      { id: 's-fence', title: 'Fence Run', updatedAt: NOW - 10 * HOUR, createdAt: NOW - 12 * HOUR },
+    ]);
+    await staleWiderSync;
+
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-fence',
+      phase: 'running',
+      workingPhase: 'thinking',
+      compactDetail: 'Seed baseline after narrower sync',
+      attention: false,
+    });
+    clock = NOW + 10_000;
+    agg.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's-fence',
+      phase: 'running',
+      workingPhase: 'tool',
+      compactDetail: 'Live progress preserved after stale wider sync',
+      attention: false,
+    });
+    expect(agg.getCachedThread('dev-1::s-fence')?.runningActivityAt).toBe(NOW + 10_000);
   });
 });

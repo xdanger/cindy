@@ -209,6 +209,7 @@ export function invalidateRunningProgressBaseline(
   deviceId?: string,
 ): void {
   if (deviceId) {
+    ctx.runnerBaselineEpoch.set(deviceId, (ctx.runnerBaselineEpoch.get(deviceId) ?? 0) + 1);
     ctx.runnerSyncedPresenceEpoch.delete(deviceId);
     const keyPrefix = `${deviceId}::`;
     for (const key of ctx.lastRunningProgressFingerprint.keys()) {
@@ -218,6 +219,7 @@ export function invalidateRunningProgressBaseline(
     }
     return;
   }
+  ctx.globalRunningBaselineEpoch += 1;
   ctx.runnerSyncedPresenceEpoch.clear();
   ctx.lastRunningProgressFingerprint.clear();
 }
@@ -313,6 +315,8 @@ export function removeRunner(ctx: ThreadAggregatorContext, deviceId: string): vo
     ctx.runnerMetaFreshUntil,
     ctx.runnerMetaVersion,
     ctx.lastConnectable,
+    ctx.runnerBaselineEpoch,
+    ctx.runnerBaselineWriteSeq,
     ctx.runnerSyncedPresenceEpoch,
     ctx.runnerAliasesCache,
     ctx.runnerRecentWorkdirsCache,

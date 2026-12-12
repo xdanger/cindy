@@ -250,6 +250,8 @@ export interface ThreadAggregatorContext {
   readonly runnerMetaVersion: Map<string, number>;
   readonly lastConnectable: Map<string, boolean>;
   readonly runnerPresenceEpoch: Map<string, number>;
+  readonly runnerBaselineEpoch: Map<string, number>;
+  readonly runnerBaselineWriteSeq: Map<string, number>;
   readonly runnerSyncedPresenceEpoch: Map<string, number>;
   readonly lastRunningProgressFingerprint: Map<string, string>;
   readonly runnerAliasesCache: Map<string, ParsedProjectAliases>;
@@ -271,6 +273,7 @@ export interface ThreadAggregatorContext {
   readonly lastForcedRunnerAttemptSeq: Map<string, number>;
   readonly generationChangeWaiters: Set<() => void>;
   nextRunnerSyncSeq: number;
+  globalRunningBaselineEpoch: number;
   runnerCooldownOverrideEpoch: number;
   directorySnapshotSeq: number;
   lastDirectorySnapshot: DirectorySnapshot | null;

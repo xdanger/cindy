@@ -48,6 +48,8 @@ export function createThreadAggregatorContext(
     runnerMetaVersion: new Map(),
     lastConnectable: new Map(),
     runnerPresenceEpoch: new Map(),
+    runnerBaselineEpoch: new Map(),
+    runnerBaselineWriteSeq: new Map(),
     runnerSyncedPresenceEpoch: new Map(),
     lastRunningProgressFingerprint: new Map(),
     runnerAliasesCache: new Map(),
@@ -69,6 +71,7 @@ export function createThreadAggregatorContext(
     lastForcedRunnerAttemptSeq: new Map(),
     generationChangeWaiters: new Set(),
     nextRunnerSyncSeq: 0,
+    globalRunningBaselineEpoch: 0,
     runnerCooldownOverrideEpoch: 0,
     directorySnapshotSeq: 0,
     lastDirectorySnapshot: null,
@@ -424,6 +427,8 @@ export function clearThreadAggregatorContext(ctx: ThreadAggregatorContext): void
   ctx.runnerMetaVersion.clear();
   ctx.lastConnectable.clear();
   ctx.runnerPresenceEpoch.clear();
+  ctx.runnerBaselineEpoch.clear();
+  ctx.runnerBaselineWriteSeq.clear();
   ctx.runnerSyncedPresenceEpoch.clear();
   ctx.lastRunningProgressFingerprint.clear();
   ctx.runnerAliasesCache.clear();
@@ -437,6 +442,7 @@ export function clearThreadAggregatorContext(ctx: ThreadAggregatorContext): void
   ctx.inFlightThreadActivity.clear();
   ctx.inFlightRunnerSyncCounts.clear();
   ctx.nextRunnerSyncSeq = 0;
+  ctx.globalRunningBaselineEpoch = 0;
   ctx.runnerCooldownOverrideEpoch = 0;
   ctx.runnerAppliedSeqByLimit.clear();
   ctx.inFlightRunnerLimits.clear();
