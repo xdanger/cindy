@@ -176,6 +176,7 @@ export function PluginsSettings({
   const loadedRunnersRef = useRef<Set<string>>(new Set());
   const conflictRetryTimersRef = useRef<Map<string, number>>(new Map());
   const conflictRetriesRef = useRef<Map<string, number>>(new Map());
+  const pendingReconcileRunnersRef = useRef<Set<string>>(new Set());
   const unmountedRef = useRef(false);
 
   const clearConflictRetryTimer = useCallback((deviceId: string) => {
@@ -190,13 +191,12 @@ export function PluginsSettings({
     async (
       deviceId: string,
       silent = false,
-      opts?: { isConflictRetry?: boolean; retryOnError?: boolean },
+      opts?: { isConflictRetry?: boolean },
     ): Promise<RunnerPluginCatalogState | null> => {
       const isConflictRetry = opts?.isConflictRetry === true;
-      const retryOnError = opts?.retryOnError === true;
       const scopeGen = scopeGenRef.current;
       clearConflictRetryTimer(deviceId);
-      if (!isConflictRetry) {
+      if (!isConflictRetry && !pendingReconcileRunnersRef.current.has(deviceId)) {
         conflictRetriesRef.current.delete(deviceId);
       }
       const nextGen = (loadGenByRunnerRef.current.get(deviceId) ?? 0) + 1;
@@ -223,9 +223,12 @@ export function PluginsSettings({
           [deviceId]: { loading: false, state: merged },
         };
       });
+      const hasConflict =
+        result.status === 'supported' && result.plugins.some((plugin) => plugin.sourceConflict);
+      const awaitingReconcile = pendingReconcileRunnersRef.current.has(deviceId);
       const needsReconcile =
-        (result.status === 'supported' && result.plugins.some((plugin) => plugin.sourceConflict)) ||
-        (retryOnError && result.status === 'error');
+        hasConflict ||
+        (awaitingReconcile && (result.status === 'error' || (result.status === 'supported' && !result.listAvailable)));
       if (needsReconcile) {
         const retries = conflictRetriesRef.current.get(deviceId) ?? 0;
         if (retries < 2) {
@@ -240,11 +243,15 @@ export function PluginsSettings({
             ) {
               return;
             }
-            void loadRunner(deviceId, true, { isConflictRetry: true, retryOnError });
+            void loadRunner(deviceId, true, { isConflictRetry: true });
           }, delayMs);
           conflictRetryTimersRef.current.set(deviceId, timer);
+        } else {
+          pendingReconcileRunnersRef.current.delete(deviceId);
+          conflictRetriesRef.current.delete(deviceId);
         }
       } else {
+        pendingReconcileRunnersRef.current.delete(deviceId);
         conflictRetriesRef.current.delete(deviceId);
       }
       return result;
@@ -273,6 +280,7 @@ export function PluginsSettings({
     }
     conflictRetryTimersRef.current.clear();
     conflictRetriesRef.current.clear();
+    pendingReconcileRunnersRef.current.clear();
     loadGenByRunnerRef.current.clear();
     toggleGenRef.current.clear();
     loadedRunnersRef.current.clear();
@@ -288,6 +296,7 @@ export function PluginsSettings({
         loadedRunnersRef.current.delete(prevId);
         clearConflictRetryTimer(prevId);
         conflictRetriesRef.current.delete(prevId);
+        pendingReconcileRunnersRef.current.delete(prevId);
       }
     }
     for (const id of ids) {
@@ -368,7 +377,9 @@ export function PluginsSettings({
             },
           };
         });
-        await loadRunner(runnerId, true, { retryOnError: true });
+        pendingReconcileRunnersRef.current.add(runnerId);
+        conflictRetriesRef.current.delete(runnerId);
+        await loadRunner(runnerId, true);
       } catch {
         if (
           !unmountedRef.current &&

@@ -97,7 +97,11 @@ const RUNNERS: RunnerDevice[] = [
 async function settle(): Promise<void> {
   for (let i = 0; i < 12; i += 1) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (vi.isFakeTimers()) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
     });
   }
 }
@@ -377,95 +381,100 @@ describe('PluginsSettings', () => {
   });
 
   it('disables toggle during source conflict and reconciles via silent refresh', async () => {
-    let listCalls = 0;
-    listOverrideRef.current = () => {
-      listCalls += 1;
-      if (listCalls === 1) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let listCalls = 0;
+      listOverrideRef.current = () => {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return {
+            collectionId: 'plugins',
+            revision: 'rev-stale',
+            items: [
+              {
+                ref: { collectionId: 'plugins', kind: 'plugin', id: 'cindy-github' },
+                display: { title: 'GitHub', subtitle: 'PR tools' },
+                links: [],
+                actions: [{ id: 'disable', label: 'Disable' }],
+                revision: 'r1',
+              },
+            ],
+          };
+        }
         return {
           collectionId: 'plugins',
-          revision: 'rev-stale',
+          revision: 'rev-fresh',
           items: [
             {
               ref: { collectionId: 'plugins', kind: 'plugin', id: 'cindy-github' },
               display: { title: 'GitHub', subtitle: 'PR tools' },
               links: [],
-              actions: [{ id: 'disable', label: 'Disable' }],
-              revision: 'r1',
+              actions: [{ id: 'enable', label: 'Enable' }],
+              revision: 'r2',
             },
           ],
         };
-      }
-      return {
-        collectionId: 'plugins',
-        revision: 'rev-fresh',
-        items: [
-          {
-            ref: { collectionId: 'plugins', kind: 'plugin', id: 'cindy-github' },
-            display: { title: 'GitHub', subtitle: 'PR tools' },
-            links: [],
-            actions: [{ id: 'enable', label: 'Enable' }],
-            revision: 'r2',
-          },
-        ],
       };
-    };
-    invokeOverrideRef.current = (_deviceId, req) => {
-      if (req.actionId === 'management:snapshot') {
-        return Promise.resolve({
-          effects: [],
-          result: {
-            version: 1,
-            settingsPage: true,
-            ghosts: [
-              {
-                instanceKey: 'cindy-github',
-                manifest: {
-                  schemaVersion: 3,
-                  id: 'cindy-github',
-                  name: 'GitHub',
-                  version: '2.4.0',
-                  settingsHtml: 'settings/index.html',
+      invokeOverrideRef.current = (_deviceId, req) => {
+        if (req.actionId === 'management:snapshot') {
+          return Promise.resolve({
+            effects: [],
+            result: {
+              version: 1,
+              settingsPage: true,
+              ghosts: [
+                {
+                  instanceKey: 'cindy-github',
+                  manifest: {
+                    schemaVersion: 3,
+                    id: 'cindy-github',
+                    name: 'GitHub',
+                    version: '2.4.0',
+                    settingsHtml: 'settings/index.html',
+                  },
+                  enabled: false,
+                  approval: { state: 'approved', revision: 'rev-1' },
                 },
-                enabled: false,
-                approval: { state: 'approved', revision: 'rev-1' },
+              ],
+              market: {
+                items: [],
+                unavailableReason: null,
+                customSourceNames: [],
+                unavailableCustomSourceNames: [],
               },
-            ],
-            market: {
-              items: [],
-              unavailableReason: null,
-              customSourceNames: [],
-              unavailableCustomSourceNames: [],
             },
-          },
-        });
-      }
-      return undefined;
-    };
+          });
+        }
+        return undefined;
+      };
 
-    act(() => {
-      root.render(
-        <I18nProvider>
-          <PluginsSettings
-            runners={[RUNNERS[0]!]}
-            auth={AUTH}
-            onSelectPlugin={vi.fn()}
-            onClearSelection={vi.fn()}
-            onOpenPluginSurface={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-    });
-    await settle();
-    expect(container.querySelector('[role="switch"]')).toBeNull();
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={AUTH}
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+      expect(container.querySelector('[role="switch"]')).toBeNull();
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 350));
-    });
-    await settle();
-    expect(listCalls).toBeGreaterThanOrEqual(2);
-    const reconciledSwitch = container.querySelector<HTMLButtonElement>('[role="switch"]');
-    expect(reconciledSwitch).not.toBeNull();
-    expect(reconciledSwitch?.getAttribute('aria-checked')).toBe('false');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      await settle();
+      expect(listCalls).toBeGreaterThanOrEqual(2);
+      const reconciledSwitch = container.querySelector<HTMLButtonElement>('[role="switch"]');
+      expect(reconciledSwitch).not.toBeNull();
+      expect(reconciledSwitch?.getAttribute('aria-checked')).toBe('false');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('forwards Escape from embedded plugin settings to parent overlay listeners only when no nested dialog is open', async () => {
@@ -583,104 +592,140 @@ describe('PluginsSettings', () => {
     expect(onParentEscape).toHaveBeenCalledTimes(1);
   });
 
-  it('clears plugin catalog on auth scope switch and reconciles successful toggles after failed readback', async () => {
-    act(() => {
-      root.render(
-        <I18nProvider>
-          <PluginsSettings
-            runners={[RUNNERS[0]!]}
-            auth={AUTH}
-            selectedRunnerId="runner-studio"
-            selectedPluginId="cindy-github"
-            onSelectPlugin={vi.fn()}
-            onClearSelection={vi.fn()}
-            onOpenPluginSurface={vi.fn()}
-          />
-        </I18nProvider>,
+  it('clears plugin catalog on auth scope switch with same runner ID and reconciles partial or failed toggle readbacks across background refreshes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={AUTH}
+              selectedRunnerId="runner-studio"
+              selectedPluginId="cindy-github"
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+      expect(container.textContent).toContain('Pull requests, checks');
+
+      let resolveStaleFirstAccount: ((v: unknown) => void) | null = null;
+      listOverrideRef.current = () =>
+        new Promise((resolve) => {
+          resolveStaleFirstAccount = resolve;
+        });
+      act(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      await settle();
+      expect(resolveStaleFirstAccount).not.toBeNull();
+
+      let resolveSecondAccount: ((v: unknown) => void) | null = null;
+      listOverrideRef.current = () =>
+        new Promise((resolve) => {
+          resolveSecondAccount = resolve;
+        });
+      invokeOverrideRef.current = (_deviceId, req) => {
+        if (req.actionId === 'management:snapshot') {
+          return new Promise(() => undefined);
+        }
+        return undefined;
+      };
+
+      const otherAuth: AuthState = {
+        ...AUTH,
+        user: {
+          ...AUTH.user!,
+          id: 'other-user-02',
+          displayName: 'Other User',
+        },
+      };
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={otherAuth}
+              selectedRunnerId="runner-studio"
+              selectedPluginId="cindy-github"
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+      expect(container.textContent).not.toContain('Pull requests, checks');
+      expect(resolveSecondAccount).not.toBeNull();
+
+      act(() => {
+        resolveStaleFirstAccount!(demoHostRef.current!.handleList('runner-studio'));
+      });
+      await settle();
+      expect(container.textContent).not.toContain('Pull requests, checks');
+
+      listOverrideRef.current = null;
+      invokeOverrideRef.current = null;
+      act(() => root.unmount());
+      root = createRoot(container);
+      let readbackAttempt = 0;
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={AUTH}
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+
+      const switches = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="switch"]'));
+      const githubSwitch = switches[0]!;
+      expect(githubSwitch.getAttribute('aria-checked')).toBe('true');
+
+      listOverrideRef.current = () => {
+        readbackAttempt += 1;
+        if (readbackAttempt <= 2) {
+          return Promise.reject(new Error('TRANSIENT_LIST_ERROR'));
+        }
+        return demoHostRef.current!.handleList('runner-studio');
+      };
+
+      act(() => githubSwitch.click());
+      await settle();
+
+      const switchesAfterPartial = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="switch"]'),
       );
-    });
-    await settle();
-    expect(container.textContent).toContain('GitHub');
+      expect(switchesAfterPartial.length).toBeLessThan(switches.length);
 
-    const otherAuth: AuthState = {
-      ...AUTH,
-      user: {
-        ...AUTH.user!,
-        id: 'other-user-02',
-        displayName: 'Other User',
-      },
-    };
-    act(() => {
-      root.render(
-        <I18nProvider>
-          <PluginsSettings
-            runners={[]}
-            auth={otherAuth}
-            selectedRunnerId="runner-studio"
-            selectedPluginId="cindy-github"
-            onSelectPlugin={vi.fn()}
-            onClearSelection={vi.fn()}
-            onOpenPluginSurface={vi.fn()}
-          />
-        </I18nProvider>,
+      act(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      await settle();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(950);
+      });
+      await settle();
+
+      const reconciledSwitches = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="switch"]'),
       );
-    });
-    await settle();
-    expect(container.textContent).not.toContain('Pull requests, checks');
-
-    act(() => root.unmount());
-    root = createRoot(container);
-    let readbackAttempt = 0;
-    act(() => {
-      root.render(
-        <I18nProvider>
-          <PluginsSettings
-            runners={[RUNNERS[0]!]}
-            auth={AUTH}
-            onSelectPlugin={vi.fn()}
-            onClearSelection={vi.fn()}
-            onOpenPluginSurface={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-    });
-    await settle();
-
-    const switches = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="switch"]'));
-    const githubSwitch = switches[0]!;
-    expect(githubSwitch.getAttribute('aria-checked')).toBe('true');
-
-    listOverrideRef.current = () => {
-      readbackAttempt += 1;
-      if (readbackAttempt === 1) {
-        return Promise.reject(new Error('TRANSIENT_LIST_ERROR'));
-      }
-      return demoHostRef.current!.handleList('runner-studio');
-    };
-    invokeOverrideRef.current = (_deviceId, req) => {
-      if (req.actionId === 'management:snapshot' && readbackAttempt <= 1) {
-        return Promise.reject(new Error('TRANSIENT_SNAPSHOT_ERROR'));
-      }
-      return undefined;
-    };
-
-    act(() => githubSwitch.click());
-    await settle();
-
-    const switchesDuringRetry = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('[role="switch"]'),
-    );
-    expect(switchesDuringRetry.length).toBeLessThan(switches.length);
-
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 350));
-    });
-    await settle();
-
-    const reconciledSwitches = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('[role="switch"]'),
-    );
-    expect(reconciledSwitches[0]?.getAttribute('aria-checked')).toBe('false');
+      expect(reconciledSwitches[0]?.getAttribute('aria-checked')).toBe('false');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('releases remote settings session when sandbox startup reports an error', async () => {
