@@ -49,31 +49,51 @@ export function useLiveTokenRate(
   sessionKey: string | null,
   generation: LiveGeneration | null,
   paused: boolean,
+  visible = true,
 ): LiveTokenRate {
   const startedAt = generation?.startedAt ?? null;
   const [history, setHistory] = useState<RateHistory>(() => seedHistory(sessionKey, startedAt));
   const loadedSessionKey = useRef(sessionKey);
+  const wasHiddenRef = useRef(!visible);
   useEffect(() => {
+    if (!visible) {
+      wasHiddenRef.current = true;
+      if (!paused) return;
+      setHistory((previous) => {
+        const switched = loadedSessionKey.current !== sessionKey;
+        loadedSessionKey.current = sessionKey;
+        const base = switched ? seedHistory(sessionKey, null) : previous;
+        return recordLiveGeneration(base, null, true);
+      });
+      return;
+    }
+    const resumedFromHidden = wasHiddenRef.current;
+    wasHiddenRef.current = false;
     setHistory((previous) => {
       const switched = loadedSessionKey.current !== sessionKey;
       loadedSessionKey.current = sessionKey;
-      return recordLiveGeneration(switched ? seedHistory(sessionKey, startedAt) : previous, generation, paused);
+      let base = switched ? seedHistory(sessionKey, startedAt) : previous;
+      if (resumedFromHidden && !generation?.tokenSpeed) {
+        base = recordLiveGeneration(base, null, true);
+      }
+      return recordLiveGeneration(base, generation, paused);
     });
-  }, [sessionKey, generation, paused, startedAt]);
+  }, [sessionKey, generation, paused, startedAt, visible]);
   useEffect(() => {
     if (sessionKey) saveCachedRateHistory(sessionKey, history);
   }, [sessionKey, history]);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
+    if (!visible) return;
     const sampledAt = history.latestSampleAt;
     if (sampledAt === undefined || history.latestRate === null) return;
-    setNow(Date.now());
-    const timer = window.setTimeout(
-      () => setNow(Date.now()),
-      Math.max(0, sampledAt + RATE_SAMPLE_FRESH_MS - Date.now()),
-    );
+    const nowMs = Date.now();
+    setNow(nowMs);
+    const remainingMs = sampledAt + RATE_SAMPLE_FRESH_MS - nowMs;
+    if (remainingMs <= 0) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), remainingMs);
     return () => window.clearTimeout(timer);
-  }, [history.latestSampleAt, history.latestRate]);
+  }, [history.latestSampleAt, history.latestRate, visible]);
   if (!generation) return { tokens: 0, rate: null, recentRates: [], streaming: false };
   const sameTurn = history.startedAt === startedAt;
   const fresh =

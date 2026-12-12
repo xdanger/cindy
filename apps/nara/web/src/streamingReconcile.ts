@@ -13,17 +13,115 @@ export interface StreamingState {
   thinkingAtTail?: boolean;
 }
 
-export const EMPTY_STREAMING: StreamingState = {
+export const EMPTY_STREAMING: StreamingState = Object.freeze({
   text: '',
   thinking: '',
-  tools: [],
-  timeline: [],
+  tools: Object.freeze([]) as unknown as LiveStreamingTool[],
+  timeline: Object.freeze([]) as unknown as LiveStreamingEntry[],
   nextTimelineSeq: 0,
   persistId: null,
   startedAtMs: null,
   textStartedAtMs: null,
   thinkingAtTail: false,
-};
+});
+
+export function sameStructuredValue(a: unknown, b: unknown, depth = 0): boolean {
+  if (Object.is(a, b)) return true;
+  if (depth >= 8 || a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return false;
+  }
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sameStructuredValue(a[i], b[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const protoA = Object.getPrototypeOf(a);
+  const protoB = Object.getPrototypeOf(b);
+  if ((protoA !== Object.prototype && protoA !== null) || protoA !== protoB) return false;
+  const keysA = Object.keys(a as Record<string, unknown>);
+  const keysB = Object.keys(b as Record<string, unknown>);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    if (
+      !sameStructuredValue(
+        (a as Record<string, unknown>)[key],
+        (b as Record<string, unknown>)[key],
+        depth + 1,
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameLiveStreamingTool(a: LiveStreamingTool, b: LiveStreamingTool): boolean {
+  if (a === b) return true;
+  return (
+    a.name === b.name &&
+    a.acpKind === b.acpKind &&
+    a.mcpToolName === b.mcpToolName &&
+    a.detail === b.detail &&
+    a.toolUseId === b.toolUseId &&
+    sameStructuredValue(a.input, b.input) &&
+    sameStructuredValue(a.agentMeta, b.agentMeta)
+  );
+}
+
+function sameLiveStreamingEntry(a: LiveStreamingEntry, b: LiveStreamingEntry): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.key !== b.key || a.atMs !== b.atMs) return false;
+  if (a.kind === 'thinking' && b.kind === 'thinking') {
+    return a.text === b.text && (a.blockId ?? null) === (b.blockId ?? null);
+  }
+  if (a.kind === 'text' && b.kind === 'text') {
+    return (
+      a.text === b.text &&
+      (a.persistId ?? null) === (b.persistId ?? null) &&
+      Boolean(a.reconciled) === Boolean(b.reconciled)
+    );
+  }
+  if (a.kind === 'tool_use' && b.kind === 'tool_use') {
+    return Boolean(a.updatedLive) === Boolean(b.updatedLive) && sameLiveStreamingTool(a.tool, b.tool);
+  }
+  return false;
+}
+
+export function sameStreamingState(a: StreamingState, b: StreamingState): boolean {
+  if (a === b) return true;
+  if (
+    a.text !== b.text ||
+    a.thinking !== b.thinking ||
+    (a.persistId ?? null) !== (b.persistId ?? null) ||
+    (a.nextTimelineSeq ?? 0) !== (b.nextTimelineSeq ?? 0) ||
+    (a.startedAtMs ?? null) !== (b.startedAtMs ?? null) ||
+    (a.textStartedAtMs ?? null) !== (b.textStartedAtMs ?? null) ||
+    Boolean(a.thinkingAtTail) !== Boolean(b.thinkingAtTail)
+  ) {
+    return false;
+  }
+  if (a.tools !== b.tools) {
+    if (a.tools.length !== b.tools.length) return false;
+    for (let i = 0; i < a.tools.length; i += 1) {
+      if (!sameLiveStreamingTool(a.tools[i]!, b.tools[i]!)) return false;
+    }
+  }
+  const timelineA = a.timeline;
+  const timelineB = b.timeline;
+  if (timelineA !== timelineB) {
+    const lenA = timelineA?.length ?? 0;
+    const lenB = timelineB?.length ?? 0;
+    if (lenA !== lenB) return false;
+    for (let i = 0; i < lenA; i += 1) {
+      if (!sameLiveStreamingEntry(timelineA![i]!, timelineB![i]!)) return false;
+    }
+  }
+  return true;
+}
 
 function hasStreamingPayload(streaming: StreamingState): boolean {
   return Boolean(

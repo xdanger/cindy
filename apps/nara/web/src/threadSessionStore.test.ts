@@ -618,12 +618,12 @@ describe('ThreadSessionStore', () => {
       { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
     );
     expect(clearAwaiting).toHaveBeenCalledTimes(1);
-    expect(store.getSnapshot().liveGeneration?.threadId).toBe('dev-1::s-1');
+    expect(store.getTelemetrySnapshot()?.threadId).toBe('dev-1::s-1');
 
     store.clearLiveGenerationFor(['dev-1::other']);
-    expect(store.getSnapshot().liveGeneration).not.toBeNull();
+    expect(store.getTelemetrySnapshot()).not.toBeNull();
     store.clearLiveGenerationFor(['dev-1::s-1']);
-    expect(store.getSnapshot().liveGeneration).toBeNull();
+    expect(store.getTelemetrySnapshot()).toBeNull();
 
     const rows: RawMessage[] = Array.from({ length: 130 }, (_, idx) => ({
       id: `m-${idx}`,
@@ -886,5 +886,234 @@ describe('ThreadSessionStore', () => {
     );
     expect(send({ type: 'done', data: {}, hostTurn: { runtime: 'rt-1', seq: 1 } })).toBe(true);
     expect(onTurnSettled).toHaveBeenCalledTimes(3);
+  });
+
+  it('isolates 250ms telemetry-only live snapshots from main listeners while preserving streaming reference stability', () => {
+    const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame');
+    try {
+      const store = new ThreadSessionStore(true);
+      store.setThreadId('dev-1::s-1');
+      const mainListener = vi.fn();
+      const telemetryListener = vi.fn();
+      store.subscribe(mainListener);
+      store.subscribeTelemetry(telemetryListener);
+      const clearAwaiting = vi.fn();
+
+      const makeStreaming = (text: string, toolPath = 'src/app.ts') => ({
+        text,
+        thinking: 'Checking layout',
+        tools: [
+          {
+            name: 'read_file',
+            input: { path: toolPath, range: [1, 20] },
+            detail: JSON.stringify({ path: toolPath, range: [1, 20] }, null, 2),
+            toolUseId: 'tool-1',
+            agentMeta: { source: 'local' },
+          },
+        ],
+        timeline: [
+          { kind: 'thinking' as const, key: 'live-thinking-0', text: 'Checking layout', atMs: 100 },
+          {
+            kind: 'tool_use' as const,
+            key: 'live-tool-tool-1',
+            tool: {
+              name: 'read_file',
+              input: { path: toolPath, range: [1, 20] },
+              detail: JSON.stringify({ path: toolPath, range: [1, 20] }, null, 2),
+              toolUseId: 'tool-1',
+              agentMeta: { source: 'local' },
+            },
+            atMs: 120,
+          },
+          { kind: 'text' as const, key: 'live-text-1', text, persistId: 'p-1', atMs: 150 },
+        ],
+        nextTimelineSeq: 2,
+        persistId: 'p-1',
+        startedAtMs: 100,
+        textStartedAtMs: 150,
+        thinkingAtTail: false,
+      });
+
+      const makeGeneration = (tick: number) => ({
+        startedAt: 1_000,
+        receivedAt: 1_000 + tick * 250,
+        speedReceivedAt: 1_000 + tick * 250,
+        tokenUsage: 500 + tick * 100,
+        outputTokens: 50 + tick * 25,
+        generationDurationMs: tick * 250,
+        generationReliable: true,
+        streaming: true,
+        tokenSpeed: {
+          rate: 40 + tick,
+          average: 38 + tick,
+          tokens: 50 + tick * 25,
+          elapsedMs: tick * 250,
+          streaming: true,
+        },
+      });
+
+      const legacyProjection = {
+        pendingQueue: [{ clientId: 'q-1', text: 'queued' }],
+        queuePaused: false,
+        turnInProgress: true,
+        error: null,
+        errorRetryText: null,
+      };
+      const interaction = {
+        request: { requestId: 'req-1', kind: 'approve', title: 'Run' },
+      } as unknown as PendingInteractionEntry;
+
+      store.applyLiveStateSnapshot(
+        {
+          threadId: 'dev-1::s-1',
+          streaming: makeStreaming('Hello'),
+          inTurn: true,
+          pendingInteractions: [interaction],
+          inputProjection: legacyProjection,
+          generation: makeGeneration(1),
+          updatedAt: 1_250,
+        },
+        { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+      );
+
+      expect(mainListener).toHaveBeenCalledTimes(1);
+      expect(telemetryListener).toHaveBeenCalledTimes(1);
+      expect(store.getTelemetrySnapshot()?.generation.tokenUsage).toBe(600);
+
+      const stableSnapshot = store.getSnapshot();
+      const stableStructural = store.getStructuralSnapshot();
+      const stableStreaming = stableSnapshot.streaming;
+      const stableInteractions = stableSnapshot.pendingInteractions;
+      const stableProjection = stableSnapshot.inputProjection;
+      rafSpy.mockClear();
+
+      for (let tick = 2; tick <= 6; tick += 1) {
+        store.applyLiveStateSnapshot(
+          {
+            threadId: 'dev-1::s-1',
+            streaming: makeStreaming('Hello'),
+            inTurn: true,
+            pendingInteractions: [structuredClone(interaction)],
+            inputProjection: structuredClone(legacyProjection),
+            generation: makeGeneration(tick),
+            updatedAt: 1_000 + tick * 250,
+          },
+          { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+        );
+      }
+
+      expect(mainListener).toHaveBeenCalledTimes(1);
+      expect(rafSpy).not.toHaveBeenCalled();
+      expect(store.getSnapshot()).toBe(stableSnapshot);
+      expect(store.getStructuralSnapshot()).toBe(stableStructural);
+      expect(store.getSnapshot().streaming).toBe(stableStreaming);
+      expect(store.getSnapshot().pendingInteractions).toBe(stableInteractions);
+      expect(store.getSnapshot().inputProjection).toBe(stableProjection);
+      expect(telemetryListener).toHaveBeenCalledTimes(6);
+      expect(store.getTelemetrySnapshot()?.generation.tokenUsage).toBe(1_100);
+
+      store.applyLiveStateSnapshot(
+        {
+          threadId: 'dev-1::s-1',
+          streaming: makeStreaming('Hello world'),
+          inTurn: true,
+          pendingInteractions: [structuredClone(interaction)],
+          inputProjection: structuredClone(legacyProjection),
+          generation: makeGeneration(6),
+          updatedAt: 2_600,
+        },
+        { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+      );
+      store.flush();
+
+      expect(mainListener).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot().streaming).not.toBe(stableStreaming);
+      expect(store.getSnapshot().streaming.text).toBe('Hello world');
+      expect(telemetryListener).toHaveBeenCalledTimes(6);
+
+      const beforeToolUpdate = store.getSnapshot().streaming;
+      store.applyLiveStateSnapshot(
+        {
+          threadId: 'dev-1::s-1',
+          streaming: makeStreaming('Hello world', 'src/other.ts'),
+          inTurn: true,
+          pendingInteractions: [structuredClone(interaction)],
+          inputProjection: structuredClone(legacyProjection),
+          generation: makeGeneration(6),
+          updatedAt: 2_650,
+        },
+        { setInteractionsKnown: true, onClearAwaitingTurnStart: clearAwaiting },
+      );
+      store.flush();
+
+      expect(mainListener).toHaveBeenCalledTimes(3);
+      expect(store.getSnapshot().streaming).not.toBe(beforeToolUpdate);
+      expect(store.getSnapshot().streaming.tools[0]?.input).toEqual({
+        path: 'src/other.ts',
+        range: [1, 20],
+      });
+      expect(telemetryListener).toHaveBeenCalledTimes(6);
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
+
+  it('updates telemetry subscribers on thread switch and clearLiveGenerationFor without leaking across threads or notifying main listeners on clear', () => {
+    const store = new ThreadSessionStore(true);
+    store.setThreadId('dev-1::s-1');
+    const mainListener = vi.fn();
+    const telemetryEvents: Array<string | null> = [];
+    store.subscribe(mainListener);
+    store.subscribeTelemetry(() => {
+      telemetryEvents.push(store.getTelemetrySnapshot()?.threadId ?? null);
+    });
+
+    const gen1 = {
+      startedAt: 100,
+      receivedAt: 200,
+      tokenUsage: 250,
+      outputTokens: 40,
+      generationDurationMs: 500,
+      generationReliable: true,
+    };
+    const gen2 = {
+      startedAt: 300,
+      receivedAt: 400,
+      tokenUsage: 500,
+      outputTokens: 80,
+      generationDurationMs: 600,
+      generationReliable: true,
+    };
+
+    store.patch({ liveGeneration: { threadId: 'dev-1::s-1', generation: gen1 } });
+    expect(mainListener).toHaveBeenCalledTimes(0);
+    expect(telemetryEvents).toEqual(['dev-1::s-1']);
+
+    store.clearLiveGenerationFor(['dev-1::other']);
+    expect(mainListener).toHaveBeenCalledTimes(0);
+    expect(telemetryEvents).toEqual(['dev-1::s-1']);
+
+    store.clearLiveGenerationFor(['dev-1::s-1']);
+    expect(mainListener).toHaveBeenCalledTimes(0);
+    expect(store.getTelemetrySnapshot()).toBeNull();
+    expect(telemetryEvents).toEqual(['dev-1::s-1', null]);
+
+    store.patch({ liveGeneration: { threadId: 'dev-1::s-1', generation: gen1 } });
+    expect(telemetryEvents).toEqual(['dev-1::s-1', null, 'dev-1::s-1']);
+
+    store.setThreadId('dev-1::s-2');
+    expect(store.getTelemetrySnapshot()).toBeNull();
+    expect(telemetryEvents).toEqual(['dev-1::s-1', null, 'dev-1::s-1', null]);
+
+    store.batch(() => {
+      store.setThreadId('dev-1::s-3');
+      store.patch({ liveGeneration: { threadId: 'dev-1::s-3', generation: gen2 } });
+    });
+    expect(store.getTelemetrySnapshot()).toEqual({ threadId: 'dev-1::s-3', generation: gen2 });
+    expect(telemetryEvents).toEqual(['dev-1::s-1', null, 'dev-1::s-1', null, 'dev-1::s-3']);
+
+    store.setThreadId(null);
+    expect(store.getTelemetrySnapshot()).toBeNull();
+    expect(telemetryEvents).toEqual(['dev-1::s-1', null, 'dev-1::s-1', null, 'dev-1::s-3', null]);
   });
 });

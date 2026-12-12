@@ -1,11 +1,116 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from 'react';
 import { formatLocalizedNumber, useI18n } from '../i18n';
 import { formatLiveTokenCount, formatTokenRate, type LiveGeneration } from '../liveGeneration';
 import { meterLevels } from '../liveMeter';
+import type { ThreadLiveTelemetrySource } from '../threadSessionStore';
 import { useLiveTokenRate } from '../useLiveTokenRate';
 
 export const LIVE_METER_EXIT_MS = 340;
 const RATE_SLOT = '\u0000';
+const NOOP_UNSUBSCRIBE = () => undefined;
+
+function subscribeNoop(): () => void {
+  return NOOP_UNSUBSCRIBE;
+}
+
+function getFalseSnapshot(): boolean {
+  return false;
+}
+
+function getTrueSnapshot(): boolean {
+  return true;
+}
+
+function subscribeDocumentVisibility(listener: () => void): () => void {
+  if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+    return NOOP_UNSUBSCRIBE;
+  }
+  document.addEventListener('visibilitychange', listener);
+  return () => document.removeEventListener('visibilitychange', listener);
+}
+
+function getDocumentVisibleSnapshot(): boolean {
+  if (typeof document === 'undefined') return true;
+  return document.hidden !== true && document.visibilityState !== 'hidden';
+}
+
+function useThreadLiveGeneration(
+  threadId: string,
+  generation: LiveGeneration | null,
+  telemetrySource: ThreadLiveTelemetrySource | null,
+  visible: boolean,
+): { generation: LiveGeneration | null; enabled: boolean } {
+  const docVisible = useSyncExternalStore(
+    visible ? subscribeDocumentVisibility : subscribeNoop,
+    visible ? getDocumentVisibleSnapshot : getFalseSnapshot,
+    getTrueSnapshot,
+  );
+  const enabled = visible && docVisible;
+  const frozenRef = useRef<{
+    source: ThreadLiveTelemetrySource | null;
+    threadId: string;
+    generation: LiveGeneration | null;
+  } | null>(null);
+
+  const subscribeTelemetry = useCallback(
+    (listener: () => void) =>
+      telemetrySource && enabled ? telemetrySource.subscribe(listener) : NOOP_UNSUBSCRIBE,
+    [enabled, telemetrySource],
+  );
+
+  const getTelemetrySnapshot = useCallback((): LiveGeneration | null => {
+    if (!telemetrySource) return null;
+    if (!enabled) {
+      const frozen = frozenRef.current;
+      return frozen && frozen.source === telemetrySource && frozen.threadId === threadId
+        ? frozen.generation
+        : null;
+    }
+    const snap = telemetrySource.getSnapshot();
+    return snap?.threadId === threadId ? snap.generation : null;
+  }, [enabled, telemetrySource, threadId]);
+
+  const subscribedGeneration = useSyncExternalStore(
+    subscribeTelemetry,
+    getTelemetrySnapshot,
+    getTelemetrySnapshot,
+  );
+
+  const resolvedGeneration = telemetrySource
+    ? subscribedGeneration
+    : enabled
+      ? generation
+      : frozenRef.current &&
+          frozenRef.current.source === null &&
+          frozenRef.current.threadId === threadId
+        ? frozenRef.current.generation
+        : null;
+
+  useLayoutEffect(() => {
+    if (enabled) {
+      frozenRef.current = {
+        source: telemetrySource,
+        threadId,
+        generation: resolvedGeneration,
+      };
+    } else if (
+      frozenRef.current &&
+      (frozenRef.current.source !== telemetrySource || frozenRef.current.threadId !== threadId)
+    ) {
+      frozenRef.current = null;
+    }
+  }, [enabled, resolvedGeneration, telemetrySource, threadId]);
+
+  return { generation: resolvedGeneration, enabled };
+}
 
 interface MeterView {
   tokenText: string | null;
@@ -60,16 +165,31 @@ function Meter({ view, leaving }: { view: MeterView; leaving: boolean }) {
 function LiveMeterSource({
   threadId,
   generation,
+  telemetrySource,
   paused,
+  visible,
   onView,
 }: {
   threadId: string;
   generation: LiveGeneration | null;
+  telemetrySource: ThreadLiveTelemetrySource | null;
   paused: boolean;
+  visible: boolean;
   onView: (view: MeterView | null) => void;
 }) {
   const { t, locale } = useI18n();
-  const { tokens, rate, recentRates, streaming } = useLiveTokenRate(threadId, generation, paused);
+  const { generation: activeGeneration, enabled } = useThreadLiveGeneration(
+    threadId,
+    generation,
+    telemetrySource,
+    visible,
+  );
+  const { tokens, rate, recentRates, streaming } = useLiveTokenRate(
+    threadId,
+    activeGeneration,
+    paused,
+    enabled,
+  );
   const rateText = formatTokenRate(rate);
   const tokenText = tokens > 0 ? formatLiveTokenCount(tokens) : null;
   const [rateLead = '', rateUnit = ''] = t('thread.liveRate.rate', { rate: RATE_SLOT }).split(RATE_SLOT);
@@ -96,39 +216,73 @@ function LiveMeterSource({
   const viewKey = view ? `${view.label}|${view.levels.join(',')}|${view.live}` : null;
   useLayoutEffect(() => {
     onView(viewRef.current);
-  }, [onView, viewKey]);
+  }, [onView, threadId, viewKey]);
   useLayoutEffect(() => () => onView(null), [onView]);
   return null;
 }
 
 export function LiveTokenRate({
   threadId,
-  generation,
+  generation = null,
+  telemetrySource = null,
   paused,
   active = true,
+  visible = true,
 }: {
   threadId: string;
-  generation: LiveGeneration | null;
+  generation?: LiveGeneration | null;
+  telemetrySource?: ThreadLiveTelemetrySource | null;
   paused: boolean;
   active?: boolean;
+  visible?: boolean;
 }) {
-  const [meter, setMeter] = useState<{ view: MeterView | null; leaving: boolean }>({ view: null, leaving: false });
+  const [meter, setMeter] = useState<{ threadId: string; view: MeterView | null; leaving: boolean }>({
+    threadId,
+    view: null,
+    leaving: false,
+  });
+  const threadIdRef = useRef(threadId);
+  threadIdRef.current = threadId;
+  const visibleMeter =
+    meter.threadId === threadId ? meter : { threadId, view: null, leaving: false };
   const onView = useCallback((view: MeterView | null) => {
+    const currentThreadId = threadIdRef.current;
     setMeter((current) => {
-      if (view) return { view, leaving: false };
-      return current.view && !current.leaving ? { view: current.view, leaving: true } : current;
+      const sameThread = current.threadId === currentThreadId;
+      if (view) return { threadId: currentThreadId, view, leaving: false };
+      if (!sameThread) return { threadId: currentThreadId, view: null, leaving: false };
+      return current.view && !current.leaving
+        ? { threadId: currentThreadId, view: current.view, leaving: true }
+        : current;
     });
   }, []);
   useEffect(() => {
-    if (!meter.leaving) return;
-    const timer = window.setTimeout(() => setMeter({ view: null, leaving: false }), LIVE_METER_EXIT_MS);
+    if (!visibleMeter.leaving) return;
+    const timer = window.setTimeout(
+      () =>
+        setMeter((current) =>
+          current.threadId === threadId && current.leaving
+            ? { threadId, view: null, leaving: false }
+            : current,
+        ),
+      LIVE_METER_EXIT_MS,
+    );
     return () => window.clearTimeout(timer);
-  }, [meter.leaving]);
+  }, [threadId, visibleMeter.leaving]);
 
   return (
     <>
-      {active && <LiveMeterSource threadId={threadId} generation={generation} paused={paused} onView={onView} />}
-      {meter.view && <Meter view={meter.view} leaving={meter.leaving} />}
+      {active && (
+        <LiveMeterSource
+          threadId={threadId}
+          generation={generation}
+          telemetrySource={telemetrySource}
+          paused={paused}
+          visible={visible}
+          onView={onView}
+        />
+      )}
+      {visibleMeter.view && <Meter view={visibleMeter.view} leaving={visibleMeter.leaving} />}
     </>
   );
 }

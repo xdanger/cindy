@@ -1631,4 +1631,84 @@ describe('ThreadLiveStateStore host turn identity', () => {
     expect(store.dropGeneration('device-1::session-1')).toBe(true);
     expect(store.dropGeneration('device-1::session-1')).toBe(false);
   });
+
+  it('preserves immutable streaming references across 250ms status telemetry ticks and isolates external mutations', () => {
+    const leader = new ThreadLiveStateStore();
+    const afterText = pushText(leader, { text: 'Streaming reply', isFinal: false });
+    expect(afterText).not.toBeNull();
+    const afterTool = pushEvent(leader, {
+      type: 'tool_use',
+      data: { name: 'read_file', toolUseId: 'tu-1', input: { path: 'a.ts', lines: [1, 20] } },
+      agentMeta: { source: 'local', tags: ['v1'] },
+    });
+    expect(afterTool).not.toBeNull();
+    const streamingBeforeTicks = afterTool!.streaming;
+
+    const tick1 = pushEvent(leader, {
+      type: 'status',
+      data: { isRunning: true, tokenUsage: 400, outputTokens: 50, generationDurationMs: 1_000 },
+    });
+    const tick2 = pushEvent(leader, {
+      type: 'status',
+      data: { isRunning: true, tokenUsage: 650, outputTokens: 90, generationDurationMs: 1_250 },
+    });
+
+    expect(tick1?.streaming).toBe(streamingBeforeTicks);
+    expect(tick2?.streaming).toBe(streamingBeforeTicks);
+    expect(tick1?.generation?.tokenUsage).toBe(400);
+    expect(tick2?.generation?.tokenUsage).toBe(650);
+    expect(Object.isFrozen(tick2!.streaming)).toBe(true);
+    expect(Object.isFrozen(tick2!.streaming.tools)).toBe(true);
+    expect(Object.isFrozen(tick2!.streaming.tools[0])).toBe(true);
+    expect(Object.isFrozen(tick2!.streaming.tools[0]?.input)).toBe(true);
+    expect(Object.isFrozen(tick2!.streaming.tools[0]?.agentMeta)).toBe(true);
+    const toolEntry = tick2!.streaming.timeline?.find((entry) => entry.kind === 'tool_use');
+    expect(Object.isFrozen(toolEntry)).toBe(true);
+    expect(toolEntry?.kind === 'tool_use' && Object.isFrozen(toolEntry.tool.input)).toBe(true);
+    expect(toolEntry?.kind === 'tool_use' && Object.isFrozen(toolEntry.tool.agentMeta)).toBe(true);
+
+    const follower = new ThreadLiveStateStore();
+    const externalSnap1 = structuredClone(tick1!);
+    follower.applySnapshot(externalSnap1);
+    const followerSnap1 = follower.getSnapshot('device-1::session-1')!;
+    externalSnap1.streaming.text = 'mutated-externally';
+    externalSnap1.streaming.tools.push({ name: 'injected' });
+    (externalSnap1.streaming.tools[0]!.input as { path: string; lines: number[] }).path = 'mutated.ts';
+    (externalSnap1.streaming.tools[0]!.input as { path: string; lines: number[] }).lines.push(99);
+    (externalSnap1.streaming.tools[0]!.agentMeta as { source: string; tags: string[] }).source = 'mutated';
+    (externalSnap1.streaming.tools[0]!.agentMeta as { source: string; tags: string[] }).tags.push('bad');
+    const externalToolEntry = externalSnap1.streaming.timeline?.find((entry) => entry.kind === 'tool_use');
+    if (externalToolEntry?.kind === 'tool_use') {
+      (externalToolEntry.tool.input as { path: string }).path = 'mutated-timeline.ts';
+      (externalToolEntry.tool.agentMeta as { source: string }).source = 'mutated-timeline';
+    }
+    const storedAfterMutation = follower.getSnapshot('device-1::session-1')!;
+    expect(storedAfterMutation.streaming.text).toBe('Streaming reply');
+    expect(storedAfterMutation.streaming.tools).toHaveLength(1);
+    expect(storedAfterMutation.streaming.tools[0]?.input).toEqual({ path: 'a.ts', lines: [1, 20] });
+    expect(storedAfterMutation.streaming.tools[0]?.agentMeta).toEqual({ source: 'local', tags: ['v1'] });
+    const storedToolEntry = storedAfterMutation.streaming.timeline?.find((entry) => entry.kind === 'tool_use');
+    expect(storedToolEntry?.kind === 'tool_use' ? storedToolEntry.tool.input : null).toEqual({
+      path: 'a.ts',
+      lines: [1, 20],
+    });
+    expect(storedToolEntry?.kind === 'tool_use' ? storedToolEntry.tool.agentMeta : null).toEqual({
+      source: 'local',
+      tags: ['v1'],
+    });
+
+    const externalSnap2 = structuredClone(tick2!);
+    follower.applySnapshot(externalSnap2);
+    const followerSnap2 = follower.getSnapshot('device-1::session-1')!;
+    expect(followerSnap2.streaming).toBe(followerSnap1.streaming);
+    expect(followerSnap2.generation?.tokenUsage).toBe(650);
+
+    const afterDelta = pushText(leader, { text: ' more', isFinal: false });
+    expect(afterDelta?.streaming).not.toBe(streamingBeforeTicks);
+    expect(afterDelta?.streaming.text).toBe('Streaming reply more');
+    expect(afterDelta?.streaming.tools).toBe(streamingBeforeTicks.tools);
+    expect(afterDelta?.streaming.tools[0]).toBe(streamingBeforeTicks.tools[0]);
+    const toolEntryAfterDelta = afterDelta?.streaming.timeline?.find((entry) => entry.kind === 'tool_use');
+    expect(toolEntryAfterDelta).toBe(toolEntry);
+  });
 });
