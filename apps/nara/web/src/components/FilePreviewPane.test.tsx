@@ -1726,6 +1726,25 @@ describe('Rich FilePreviewPane and ToolMediaStrip previews', () => {
           'Could not render this diagram',
         );
       });
+
+      fetchSpy.mockResolvedValueOnce(new Response(runtimeGzip as BodyInit));
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <DrawioPreviewPane
+              key="browser-abort"
+              active={true}
+              xml={`${DEMO_DRAWIO_XML} `}
+              fileName="architecture.drawio"
+              onDownload={() => undefined}
+              downloadDisabled={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      await waitFor(() => {
+        expect(container.querySelector('iframe.nara-fp-drawio-frame')).not.toBeNull();
+      });
     } finally {
       resetDrawioRuntimeCacheForTests();
     }

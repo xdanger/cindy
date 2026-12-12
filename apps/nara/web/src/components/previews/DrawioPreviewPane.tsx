@@ -185,6 +185,18 @@ export default function DrawioPreviewPane({
   );
 
   const validXml = useMemo(() => looksLikeDrawioXml(xml), [xml]);
+  const prevXmlRef = useRef(xml);
+  const prevValidXmlRef = useRef(validXml);
+
+  useEffect(() => {
+    const changed = prevXmlRef.current !== xml;
+    const wasValid = prevValidXmlRef.current;
+    prevXmlRef.current = xml;
+    prevValidXmlRef.current = validXml;
+    if (changed && wasValid && validXml && shouldLoad && runtimeJs === null && status === 'error') {
+      setRetryNonce((n) => n + 1);
+    }
+  }, [xml, validXml, shouldLoad, runtimeJs, status]);
 
   useEffect(() => {
     if (!shouldLoad) {
