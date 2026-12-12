@@ -9,7 +9,11 @@ import {
   pluginApprovalToken,
   type PluginApiPort,
 } from './pluginClient';
-import { isPluginSettingsFetch } from './pluginSettingsClient';
+import {
+  isPluginSettingsFetch,
+  openPluginSettingsClient,
+  type PluginSettingsSession,
+} from './pluginSettingsClient';
 
 describe('pluginClient', () => {
   it('merges remoteResourceList and management:snapshot, detects headless runners, partial loads, and source conflicts', async () => {
@@ -111,6 +115,7 @@ describe('pluginClient', () => {
     const partialResult = await listRunnerPlugins('runner-linux', { port: partialPort });
     expect(partialResult.status).toBe('supported');
     expect(partialResult.partial).toBe(true);
+    expect(partialResult.snapshotTransientError).toBeUndefined();
     expect(partialResult.supportsSettingsWebview).toBe(false);
     expect(partialResult.plugins[0]!.hasSettingsPage).toBe(false);
     expect(partialResult.plugins[0]!.hasMobileSettingsPage).toBe(true);
@@ -141,6 +146,49 @@ describe('pluginClient', () => {
     };
     const unsupportedResult = await listRunnerPlugins('runner-old', { port: unsupportedPort });
     expect(unsupportedResult.status).toBe('unsupported');
+
+    const transientSnapshotPort: PluginApiPort = {
+      remoteResourceGet: vi.fn(async () => null),
+      remoteResourceList: vi.fn(async () => ({
+        collectionId: PLUGIN_COLLECTION,
+        revision: 'rev-transient',
+        items: [
+          {
+            ref: { collectionId: PLUGIN_COLLECTION, kind: 'plugin', id: 'cindy-github' },
+            display: { title: 'GitHub', subtitle: 'PR tools' },
+            links: [],
+            actions: [{ id: 'disable', label: 'Disable' }],
+            revision: 'r1',
+          },
+        ],
+      })),
+      remoteResourceInvoke: vi.fn(async () => {
+        throw new Error('SNAPSHOT_TIMEOUT');
+      }),
+    };
+    const transientSnapshotResult = await listRunnerPlugins('runner-studio', {
+      port: transientSnapshotPort,
+    });
+    expect(transientSnapshotResult.status).toBe('supported');
+    expect(transientSnapshotResult.partial).toBe(true);
+    expect(transientSnapshotResult.snapshotAvailable).toBe(false);
+    expect(transientSnapshotResult.snapshotTransientError).toBe(true);
+
+    const unsupportedCapabilitySnapshotPort: PluginApiPort = {
+      ...transientSnapshotPort,
+      remoteResourceInvoke: vi.fn(async () => {
+        throw Object.assign(new Error('Update Cindy on the target computer'), {
+          code: 'UNSUPPORTED_CAPABILITY',
+        });
+      }),
+    };
+    const unsupportedCapabilityResult = await listRunnerPlugins('runner-legacy', {
+      port: unsupportedCapabilitySnapshotPort,
+    });
+    expect(unsupportedCapabilityResult.status).toBe('supported');
+    expect(unsupportedCapabilityResult.partial).toBe(true);
+    expect(unsupportedCapabilityResult.snapshotAvailable).toBe(false);
+    expect(unsupportedCapabilityResult.snapshotTransientError).toBeUndefined();
   });
 
   it('reassembles multi-chunk plugin page assets and aborts cleanly when superseded', async () => {
@@ -202,5 +250,132 @@ describe('pluginClient', () => {
     expect(isPluginSettingsFetch('/oauth/github/connect', 'POST')).toBe(true);
     expect(isPluginSettingsFetch('https://evil.example/kv', 'GET')).toBe(false);
     expect(isPluginSettingsFetch('//evil.example/kv', 'GET')).toBe(false);
+  });
+
+  it('releases allocated settings pages when navigation interrupts initial authentication before session creation', async () => {
+    const makeDoc = (pageId: string) => ({
+      result: {
+        pageId,
+        pluginId: 'cindy-github',
+        manifestId: 'cindy-github',
+        name: 'GitHub',
+        entry: 'settings/index.html',
+        files: [{ path: 'settings/index.html', mime: 'text/html', size: 12 }],
+      },
+    });
+
+    let active = true;
+    const closeRequests: unknown[] = [];
+    const disposed = vi.fn();
+    const cleanupSession: PluginSettingsSession = {
+      request: vi.fn(async (req) => {
+        closeRequests.push(req);
+        return { ok: true };
+      }),
+      dispose: disposed,
+    };
+    const openSession = vi.fn(async (_action, opts?: { forCleanup?: boolean }) => {
+      if (opts?.forCleanup) {
+        return cleanupSession;
+      }
+      active = false;
+      throw new Error('PLUGIN_SETTINGS_STALE');
+    });
+
+    await expect(
+      openPluginSettingsClient({
+        identity: {
+          deviceId: 'runner-studio',
+          instanceId: 'cindy-github',
+          expectedInstalledApproval: 'approved:rev-1',
+        },
+        invokeSettingsOpen: vi.fn(async () => makeDoc('settings-page-interrupted-1')),
+        openSession,
+        assertCurrent: () => {
+          if (!active) throw new Error('PLUGIN_SETTINGS_STALE');
+        },
+        assertCleanupCurrent: () => undefined,
+      }),
+    ).rejects.toThrow('PLUGIN_SETTINGS_STALE');
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openSession).toHaveBeenCalledTimes(2);
+    expect(openSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ requestId: 'settings-page-interrupted-1' }),
+      { forCleanup: true },
+    );
+    expect(closeRequests).toEqual([
+      {
+        op: 'settings',
+        id: 'settings-page-interrupted-1',
+        command: { kind: 'close' },
+      },
+    ]);
+    expect(disposed).toHaveBeenCalledTimes(1);
+
+    let staleActive = true;
+    const staleCloseRequests: unknown[] = [];
+    const staleOpenSession = vi.fn(
+      async (
+        _action,
+        opts?: {
+          onStaleSession?: (session: PluginSettingsSession) => void;
+          forCleanup?: boolean;
+        },
+      ) => {
+        staleActive = false;
+        const staleSession: PluginSettingsSession = {
+          request: vi.fn(async (req) => {
+            staleCloseRequests.push(req);
+            return { ok: true };
+          }),
+          dispose: vi.fn(),
+        };
+        opts?.onStaleSession?.(staleSession);
+        throw new Error('PLUGIN_SETTINGS_STALE');
+      },
+    );
+
+    await expect(
+      openPluginSettingsClient({
+        identity: {
+          deviceId: 'runner-studio',
+          instanceId: 'cindy-github',
+          expectedInstalledApproval: 'approved:rev-1',
+        },
+        invokeSettingsOpen: vi.fn(async () => makeDoc('settings-page-stale-handoff-2')),
+        openSession: staleOpenSession,
+        assertCurrent: () => {
+          if (!staleActive) throw new Error('PLUGIN_SETTINGS_STALE');
+        },
+        assertCleanupCurrent: () => undefined,
+      }),
+    ).rejects.toThrow('PLUGIN_SETTINGS_STALE');
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(staleOpenSession).toHaveBeenCalledTimes(1);
+    expect(staleCloseRequests).toHaveLength(1);
+
+    const untrustedOpenSession = vi.fn(async () => {
+      throw new Error('PLUGIN_AUTHORIZATION_IDENTITY_CHANGED');
+    });
+    await expect(
+      openPluginSettingsClient({
+        identity: {
+          deviceId: 'runner-studio',
+          instanceId: 'cindy-github',
+          expectedInstalledApproval: 'approved:rev-1',
+        },
+        invokeSettingsOpen: vi.fn(async () => makeDoc('settings-page-untrusted-3')),
+        openSession: untrustedOpenSession,
+        assertCurrent: () => undefined,
+        assertCleanupCurrent: () => undefined,
+      }),
+    ).rejects.toThrow('PLUGIN_AUTHORIZATION_IDENTITY_CHANGED');
+
+    await Promise.resolve();
+    expect(untrustedOpenSession).toHaveBeenCalledTimes(1);
   });
 });

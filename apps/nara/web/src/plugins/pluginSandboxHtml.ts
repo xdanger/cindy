@@ -244,15 +244,42 @@ try{
  });
 }catch{}
 
-const BASE='https://plugin.invalid/'+CFG.entry;
+const ORIGIN='https://plugin.invalid';
+const BASE=ORIGIN+'/'+CFG.entry;
 const ALLOWED_HOSTS=new Set((Array.isArray(CFG.allowedHosts)?CFG.allowedHosts:[CFG.pluginId]).map(h=>String(h).toLowerCase()));
+const normalizeVirtualUrl=value=>{
+ const raw=value instanceof URL?value.href:typeof value==='string'?value:String(value);
+ const url=new URL(raw,BASE);
+ if(url.protocol==='cindy-ghost:'&&ALLOWED_HOSTS.has(url.host.toLowerCase())){
+  return new URL(url.pathname+url.search+url.hash,ORIGIN+'/');
+ }
+ return url;
+};
 const pathFor=(value,from=BASE)=>{
- const url=new URL(String(value),from);
- if(url.origin!=='https://plugin.invalid'&&!(url.protocol==='cindy-ghost:'&&ALLOWED_HOSTS.has(url.host.toLowerCase()))){
+ const url=from===BASE?normalizeVirtualUrl(value):new URL(String(value),from);
+ if(url.origin!==ORIGIN&&!(url.protocol==='cindy-ghost:'&&ALLOWED_HOSTS.has(url.host.toLowerCase()))){
   throw new Error('PLUGIN_ORIGIN_DENIED');
  }
  return{path:decodeURIComponent(url.pathname.slice(1)),search:url.search||''};
 };
+const NativeRequest=typeof window.Request==='function'?window.Request:typeof Request==='function'?Request:undefined;
+const isRequest=v=>Boolean(NativeRequest&&v instanceof NativeRequest);
+if(NativeRequest){
+ const normalizeRequestInput=input=>{
+  if(input instanceof NativeRequest)return input;
+  try{
+   const url=normalizeVirtualUrl(input);
+   if(url.origin===ORIGIN)return url.href;
+  }catch{}
+  return input;
+ };
+ class PluginRequest extends NativeRequest{
+  constructor(input,init){
+   super(normalizeRequestInput(input),init);
+  }
+ }
+ try{Object.defineProperty(window,'Request',{value:PluginRequest,configurable:true,writable:true});}catch{try{window.Request=PluginRequest;}catch{}}
+}
 
 class PageBroadcastChannel extends EventTarget{
  constructor(name){
@@ -293,9 +320,10 @@ const bytesToB64=bytes=>{
 };
 
 window.fetch=async(input,init)=>{
- const rawUrl=typeof input==='string'?input:input instanceof URL?input.href:input instanceof Request?input.url:String(input);
+ const req=isRequest(input)?input:undefined;
+ const rawUrl=typeof input==='string'?input:input instanceof URL?input.href:req?req.url:String(input);
  const parsed=pathFor(rawUrl);
- const method=(init?.method||(input instanceof Request?input.method:'GET')||'GET').toUpperCase();
+ const method=(init?.method||req?.method||'GET').toUpperCase();
  if(parsed.path==='wake'){
   return new Response(JSON.stringify({ok:true}),{status:200,headers:{'content-type':'application/json'}});
  }
@@ -303,7 +331,7 @@ window.fetch=async(input,init)=>{
  if(asset&&method==='GET'){
   return new Response(decodeB64(asset.base64),{status:200,headers:{'content-type':asset.mime}});
  }
- const rawBody=init?.body!==undefined?init.body:input instanceof Request&&method!=='GET'?await input.text():undefined;
+ const rawBody=init?.body!==undefined?init.body:req&&method!=='GET'&&method!=='HEAD'&&req.body!==null?await req.text():undefined;
  if(rawBody!==undefined&&rawBody!==null&&typeof rawBody!=='string'){
   throw new Error('PLUGIN_BODY_UNSUPPORTED');
  }
@@ -336,7 +364,19 @@ window.fetch=async(input,init)=>{
   if(next&&Number(next)<=(offset??0))throw new Error('PLUGIN_RESPONSE_INVALID');
   offset=next?Number(next):undefined;
  }while(offset!==undefined);
- const bodyOut=[204,205,304].includes(resp.status)?null:new Blob(parts);
+ let bodyOut=null;
+ if(![204,205,304].includes(resp.status)){
+  if(parts.length===1){
+   bodyOut=parts[0];
+  }else{
+   let total=0;
+   for(const p of parts)total+=p.byteLength;
+   const merged=new Uint8Array(total);
+   let pos=0;
+   for(const p of parts){merged.set(new Uint8Array(p),pos);pos+=p.byteLength;}
+   bodyOut=merged;
+  }
+ }
  return new Response(bodyOut,{
   status:resp.status,
   headers:{'content-type':resp.headers.get('content-type')||'application/octet-stream'},
@@ -430,15 +470,37 @@ window.addEventListener('keydown',event=>{
 });
 
 const seenSrc=new WeakMap();
-const mediaUrls=new Set();
-const setResolvedElementSrc=(el,nextSrc)=>{
+const mediaUrlByElement=new Map();
+const revokeElementMediaUrl=el=>{
+ const existing=mediaUrlByElement.get(el);
+ if(!existing)return;
+ mediaUrlByElement.delete(el);
+ try{URL.revokeObjectURL(existing);}catch{}
+};
+const revokeDetachedOrChangedMedia=()=>{
+ for(const [el,url] of [...mediaUrlByElement.entries()]){
+  if(!el.isConnected||el.getAttribute('src')!==url){
+   mediaUrlByElement.delete(el);
+   seenSrc.delete(el);
+   try{URL.revokeObjectURL(url);}catch{}
+  }
+ }
+};
+const setResolvedElementSrc=(el,nextSrc,trackedBlobUrl)=>{
+ revokeElementMediaUrl(el);
+ seenSrc.delete(el);
+ if(trackedBlobUrl){
+  mediaUrlByElement.set(el,trackedBlobUrl);
+ }
  el.setAttribute('src',nextSrc);
  if(el.tagName==='SOURCE'&&el.parentElement&&typeof el.parentElement.load==='function'){
   try{el.parentElement.load();}catch{}
  }
 };
 const resolveDynamicMedia=()=>{
- if(closed||!document.body)return;
+ if(closed)return;
+ revokeDetachedOrChangedMedia();
+ if(!document.body)return;
  for(const el of document.querySelectorAll('img[src],video[src],audio[src],source[src]')){
   const src=el.getAttribute('src')||'';
   if(!src||src.startsWith('data:')||src.startsWith('blob:')||seenSrc.get(el)===src)continue;
@@ -460,8 +522,7 @@ const resolveDynamicMedia=()=>{
      setResolvedElementSrc(el,'data:'+mime+';base64,'+bytesToB64(buf));
     }else{
      const blobUrl=URL.createObjectURL(new Blob([buf],{type:mime}));
-     mediaUrls.add(blobUrl);
-     setResolvedElementSrc(el,blobUrl);
+     setResolvedElementSrc(el,blobUrl,blobUrl);
     }
    }
   }).catch(()=>send({type:'resource-error'}));
@@ -479,8 +540,8 @@ const startImgObserver=()=>{
 window.addEventListener('pagehide',()=>{
  closed=true;
  imgObserver?.disconnect();
- for(const url of mediaUrls){try{URL.revokeObjectURL(url);}catch{}}
- mediaUrls.clear();
+ for(const url of mediaUrlByElement.values()){try{URL.revokeObjectURL(url);}catch{}}
+ mediaUrlByElement.clear();
  for(const w of pending.values()){clearTimeout(w.timer);w.reject(new Error('PLUGIN_PAGE_CLOSED'));}
  pending.clear();
  for(const w of localRequests.values()){clearTimeout(w.timer);w.reject(new Error('PLUGIN_PAGE_CLOSED'));}
@@ -619,18 +680,38 @@ window.addEventListener('message',event=>{
  }
 });
 
-const BASE='https://settings.cindy.invalid/'+CFG.entry;
+const ORIGIN='https://settings.cindy.invalid';
+const BASE=ORIGIN+'/'+CFG.entry;
 const ALLOWED_HOSTS=new Set([CFG.manifestId.toLowerCase(),CFG.pluginId.toLowerCase()]);
 const urlFor=input=>{
- const url=new URL(String(input),BASE);
- if(url.protocol==='cindy-ghost:'&&ALLOWED_HOSTS.has(url.hostname.toLowerCase())){
-  return new URL(url.pathname+url.search+url.hash,'https://settings.cindy.invalid/');
+ const raw=input instanceof URL?input.href:typeof input==='string'?input:String(input);
+ const url=new URL(raw,BASE);
+ if(url.protocol==='cindy-ghost:'&&ALLOWED_HOSTS.has(url.host.toLowerCase())){
+  return new URL(url.pathname+url.search+url.hash,ORIGIN+'/');
  }
- if(url.origin!=='https://settings.cindy.invalid'){
+ if(url.origin!==ORIGIN){
   throw new Error('PLUGIN_SETTINGS_NETWORK_BLOCKED');
  }
  return url;
 };
+const NativeRequest=typeof window.Request==='function'?window.Request:typeof Request==='function'?Request:undefined;
+const isRequest=v=>Boolean(NativeRequest&&v instanceof NativeRequest);
+if(NativeRequest){
+ const normalizeRequestInput=input=>{
+  if(input instanceof NativeRequest)return input;
+  try{
+   const url=urlFor(input);
+   if(url.origin===ORIGIN)return url.href;
+  }catch{}
+  return input;
+ };
+ class SettingsRequest extends NativeRequest{
+  constructor(input,init){
+   super(normalizeRequestInput(input),init);
+  }
+ }
+ try{Object.defineProperty(window,'Request',{value:SettingsRequest,configurable:true,writable:true});}catch{try{window.Request=SettingsRequest;}catch{}}
+}
 const isApiPath=url=>/^\\/(kv|models|harnesses|app-context|agent-models|media-models|secrets|oauth|connections|wake)(\\/|$)/.test(url.pathname);
 const decodeB64=b64=>{
  const bin=atob(b64);
@@ -640,7 +721,7 @@ const decodeB64=b64=>{
 };
 
 window.fetch=async(input,init)=>{
- const req=input instanceof Request?input:undefined;
+ const req=isRequest(input)?input:undefined;
  const url=urlFor(req?req.url:typeof input==='string'?input:input instanceof URL?input.href:String(input));
  const method=(init?.method||req?.method||'GET').toUpperCase();
  if(!isApiPath(url)){
@@ -651,7 +732,7 @@ window.fetch=async(input,init)=>{
   }
   return new Response(decodeB64(asset.base64),{status:200,headers:{'content-type':asset.mime}});
  }
- const body=init?.body===undefined?(req&&method!=='GET'?await req.text():undefined):init.body;
+ const body=init?.body===undefined?(req&&method!=='GET'&&method!=='HEAD'&&req.body!==null?await req.text():undefined):init.body;
  if(body!==undefined&&body!==null&&typeof body!=='string'){
   throw new TypeError('String settings body required');
  }

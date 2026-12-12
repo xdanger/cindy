@@ -113,6 +113,9 @@ export function PluginSettingsPane({
   const accountId = auth.authenticated ? (auth.user?.id ?? '') : '';
   const localDeviceId = auth.deviceId ?? '';
   const region = auth.region;
+  const authScopeKey = auth.authenticated ? `${region}:${accountId}:${localDeviceId}` : 'signed-out';
+  const authScopeKeyRef = useRef(authScopeKey);
+  authScopeKeyRef.current = authScopeKey;
 
   const clearDialogs = useCallback(() => {
     setActiveConfirm(null);
@@ -261,9 +264,15 @@ export function PluginSettingsPane({
     let pollTimer: number | null = null;
     let stopThemeObserver: (() => void) | null = null;
 
+    const expectedAuthScopeKey = authScopeKey;
     const assertCurrent = () => {
       if (generationRef.current !== gen) {
         throw new Error('PLUGIN_SETTINGS_STALE');
+      }
+    };
+    const assertCleanupCurrent = () => {
+      if (authScopeKeyRef.current !== expectedAuthScopeKey || !runnerOnlineRef.current) {
+        throw new Error('PLUGIN_SETTINGS_CLEANUP_SKIPPED');
       }
     };
 
@@ -305,7 +314,7 @@ export function PluginSettingsPane({
               ghostId: plugin.id,
               action,
               invoke: (raw) => api.pluginOauthRequest(runner.deviceId, raw),
-              assertCurrent: sessionOpts?.forCleanup ? () => undefined : assertCurrent,
+              assertCurrent: sessionOpts?.forCleanup ? assertCleanupCurrent : assertCurrent,
               onStaleSession: sessionOpts?.onStaleSession,
             }),
           onAuthorize: async (action) => {
@@ -412,7 +421,7 @@ export function PluginSettingsPane({
             }
           },
           assertCurrent,
-          assertCleanupCurrent: () => undefined,
+          assertCleanupCurrent,
         });
 
         if (generationRef.current !== gen) {
@@ -556,6 +565,7 @@ export function PluginSettingsPane({
     };
   }, [
     accountId,
+    authScopeKey,
     clearDialogs,
     disposeActive,
     localDeviceId,

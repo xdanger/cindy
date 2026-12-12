@@ -56,6 +56,8 @@ export interface RunnerPluginCatalogState {
   partial: boolean;
   listAvailable: boolean;
   snapshotAvailable: boolean;
+  listTransientError?: boolean;
+  snapshotTransientError?: boolean;
   plugins: NaraInstalledPlugin[];
   errorCode?: string;
 }
@@ -91,7 +93,9 @@ export function isRemotePluginsUnsupportedError(error: unknown): boolean {
   return (
     code === 'CHANNEL_NOT_ALLOWED' ||
     code === 'NOT_FOUND' ||
-    /CHANNEL_NOT_ALLOWED|No handler|not supported|unsupported|unknown channel|COLLECTION_NOT_FOUND|Unknown collection/i.test(
+    code === 'UNSUPPORTED_CAPABILITY' ||
+    code === 'METHOD_NOT_FOUND' ||
+    /CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|METHOD_NOT_FOUND|ACTION_NOT_FOUND|UNSUPPORTED_ACTION|No handler|not supported|unsupported|unknown channel|COLLECTION_NOT_FOUND|Unknown collection/i.test(
       msg,
     )
   );
@@ -271,9 +275,10 @@ export async function listRunnerPlugins(
       ? parseManagementSnapshot(snapshotOutcome.value?.result)
       : null;
 
+  const listErr = listOutcome.status === 'rejected' ? listOutcome.reason : null;
+  const snapErr = snapshotOutcome.status === 'rejected' ? snapshotOutcome.reason : null;
+
   if (!listItems && !snapshot) {
-    const listErr = listOutcome.status === 'rejected' ? listOutcome.reason : null;
-    const snapErr = snapshotOutcome.status === 'rejected' ? snapshotOutcome.reason : null;
     if (
       (listErr && isRemotePluginsUnsupportedError(listErr)) ||
       (snapErr && isRemotePluginsUnsupportedError(snapErr))
@@ -394,6 +399,11 @@ export async function listRunnerPlugins(
     });
   }
 
+  const listTransientError =
+    listItems === null && listErr !== null && !isRemotePluginsUnsupportedError(listErr);
+  const snapshotTransientError =
+    snapshot === null && snapErr !== null && !isRemotePluginsUnsupportedError(snapErr);
+
   return {
     status: 'supported',
     supportsSettingsWebview,
@@ -401,6 +411,8 @@ export async function listRunnerPlugins(
     partial: !listItems || !snapshot,
     listAvailable: listItems !== null,
     snapshotAvailable: snapshot !== null,
+    ...(listTransientError ? { listTransientError: true } : {}),
+    ...(snapshotTransientError ? { snapshotTransientError: true } : {}),
     plugins,
   };
 }

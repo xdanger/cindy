@@ -270,7 +270,9 @@ export async function openPluginSettingsClient(options: PluginSettingsClientOpti
     }
   };
 
-  const releaseSessionAndPage = (session: PluginSettingsSession) => {
+  let pageReleased = false;
+
+  const sendPageClose = (session: PluginSettingsSession) => {
     if (canRunCleanup()) {
       void session
         .request({
@@ -285,22 +287,35 @@ export async function openPluginSettingsClient(options: PluginSettingsClientOpti
     }
   };
 
+  const releaseSessionAndPage = (session: PluginSettingsSession) => {
+    if (pageReleased) {
+      session.dispose();
+      return;
+    }
+    pageReleased = true;
+    sendPageClose(session);
+  };
+
+  const releasePageWithCleanupSession = () => {
+    if (pageReleased || !canRunCleanup()) return;
+    pageReleased = true;
+    void options
+      .openSession(
+        {
+          requestId: document.pageId,
+          actionId: PLUGIN_SETTINGS_ACTION,
+          expectedRevision: 0,
+        },
+        { forCleanup: true },
+      )
+      .then((session) => sendPageClose(session))
+      .catch(() => undefined);
+  };
+
   try {
     current();
   } catch (staleError) {
-    if (canRunCleanup()) {
-      void options
-        .openSession(
-          {
-            requestId: document.pageId,
-            actionId: PLUGIN_SETTINGS_ACTION,
-            expectedRevision: 0,
-          },
-          { forCleanup: true },
-        )
-        .then((session) => releaseSessionAndPage(session))
-        .catch(() => undefined);
-    }
+    releasePageWithCleanupSession();
     throw staleError;
   }
 
@@ -392,7 +407,16 @@ export async function openPluginSettingsClient(options: PluginSettingsClientOpti
   try {
     await connect();
   } catch (error) {
+    let stale = false;
+    try {
+      current();
+    } catch {
+      stale = true;
+    }
     closed = true;
+    if (stale) {
+      releasePageWithCleanupSession();
+    }
     throw error;
   }
 
@@ -449,7 +473,8 @@ export async function openPluginSettingsClient(options: PluginSettingsClientOpti
       let cleanup: Promise<unknown> | undefined;
       try {
         (options.assertCleanupCurrent ?? options.assertCurrent)();
-        if (exchange) {
+        if (exchange && !pageReleased) {
+          pageReleased = true;
           cleanup = exchange.session.request({
             op: 'settings',
             id: document.pageId,

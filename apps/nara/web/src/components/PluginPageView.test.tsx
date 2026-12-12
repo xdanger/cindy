@@ -1084,4 +1084,64 @@ describe('PluginPageView', () => {
     });
     await settle();
   });
+
+  it('clears previous plugin title and surface buttons when navigating to a different plugin on an offline runner', async () => {
+    const runnersWithOffline: RunnerDevice[] = [
+      ...RUNNERS,
+      {
+        deviceId: 'runner-offline',
+        name: 'Offline Mac',
+        platform: 'darwin',
+        online: false,
+        remoteControlEnabled: true,
+        capabilities: { projects: true, threads: true, remoteControl: true },
+        lastSeenAt: 0,
+      },
+    ];
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-studio"
+            pluginId="cindy-github"
+            surface="mainView"
+            runners={runnersWithOffline}
+            authScopeKey="global:demo-user-01"
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={vi.fn()}
+            onBackToPlugins={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+
+    expect(container.querySelector('.nara-plugin-page-title')?.textContent).toBe('GitHub');
+    expect(container.querySelector('button[aria-label="Panel"]')).not.toBeNull();
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <PluginPageView
+            runnerId="runner-offline"
+            pluginId="cindy-other"
+            surface="mainView"
+            runners={runnersWithOffline}
+            authScopeKey="global:demo-user-01"
+            onOpenPluginSettings={vi.fn()}
+            onSwitchSurface={vi.fn()}
+            onOpenTask={vi.fn()}
+            onBackToPlugins={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await settle();
+
+    expect(container.querySelector('.nara-plugin-page-title')?.textContent).toBe('cindy-other');
+    expect(container.querySelector('button[aria-label="Panel"]')).toBeNull();
+    expect(container.textContent).toContain('offline');
+  });
 });

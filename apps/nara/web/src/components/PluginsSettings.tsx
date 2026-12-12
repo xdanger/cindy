@@ -168,6 +168,7 @@ export function PluginsSettings({
   const [catalogByRunner, setCatalogByRunner] = useState<
     Record<string, { loading: boolean; state: RunnerPluginCatalogState | null }>
   >({});
+  const [reconcilingRunners, setReconcilingRunners] = useState<ReadonlySet<string>>(() => new Set());
   const [togglingKeys, setTogglingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const scopeGenRef = useRef(0);
   const prevAuthScopeKeyRef = useRef(authScopeKey);
@@ -225,13 +226,26 @@ export function PluginsSettings({
       });
       const hasConflict =
         result.status === 'supported' && result.plugins.some((plugin) => plugin.sourceConflict);
+      const hasTransientPartial =
+        result.status === 'supported' &&
+        (result.snapshotTransientError === true || result.listTransientError === true);
+      if (hasTransientPartial) {
+        pendingReconcileRunnersRef.current.add(deviceId);
+      }
       const awaitingReconcile = pendingReconcileRunnersRef.current.has(deviceId);
       const needsReconcile =
         hasConflict ||
+        hasTransientPartial ||
         (awaitingReconcile && (result.status === 'error' || (result.status === 'supported' && !result.listAvailable)));
       if (needsReconcile) {
         const retries = conflictRetriesRef.current.get(deviceId) ?? 0;
         if (retries < 2) {
+          setReconcilingRunners((prev) => {
+            if (prev.has(deviceId)) return prev;
+            const next = new Set(prev);
+            next.add(deviceId);
+            return next;
+          });
           const delayMs = retries === 0 ? 250 : 900;
           const timer = window.setTimeout(() => {
             conflictRetryTimersRef.current.delete(deviceId);
@@ -249,10 +263,22 @@ export function PluginsSettings({
         } else {
           pendingReconcileRunnersRef.current.delete(deviceId);
           conflictRetriesRef.current.delete(deviceId);
+          setReconcilingRunners((prev) => {
+            if (!prev.has(deviceId)) return prev;
+            const next = new Set(prev);
+            next.delete(deviceId);
+            return next;
+          });
         }
       } else {
         pendingReconcileRunnersRef.current.delete(deviceId);
         conflictRetriesRef.current.delete(deviceId);
+        setReconcilingRunners((prev) => {
+          if (!prev.has(deviceId)) return prev;
+          const next = new Set(prev);
+          next.delete(deviceId);
+          return next;
+        });
       }
       return result;
     },
@@ -285,6 +311,7 @@ export function PluginsSettings({
     toggleGenRef.current.clear();
     loadedRunnersRef.current.clear();
     setCatalogByRunner({});
+    setReconcilingRunners(new Set());
     setTogglingKeys(new Set());
   }, [authScopeKey]);
 
@@ -297,6 +324,12 @@ export function PluginsSettings({
         clearConflictRetryTimer(prevId);
         conflictRetriesRef.current.delete(prevId);
         pendingReconcileRunnersRef.current.delete(prevId);
+        setReconcilingRunners((prev) => {
+          if (!prev.has(prevId)) return prev;
+          const next = new Set(prev);
+          next.delete(prevId);
+          return next;
+        });
       }
     }
     for (const id of ids) {
@@ -579,6 +612,13 @@ export function PluginsSettings({
                 ) : !catalog?.supportsSettingsWebview && plugin.hasSettingsHtml ? (
                   <div className="nara-plugin-state-note">
                     {t('plugins.settings.headlessUnsupported')}
+                  </div>
+                ) : catalog?.snapshotTransientError &&
+                  !catalog.snapshotAvailable &&
+                  reconcilingRunners.has(selectedRunnerId) ? (
+                  <div className="nara-plugin-loading-row">
+                    <span className="nara-working-light" aria-hidden="true" />
+                    <span>{t('plugins.loading')}</span>
                   </div>
                 ) : (
                   <div className="nara-plugin-state-note">{t('plugins.settings.noSettingsUi')}</div>

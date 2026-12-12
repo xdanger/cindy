@@ -236,7 +236,15 @@ export function PluginPageView({
   const wasHiddenOrCoveredRef = useRef(hiddenOrCovered);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [doc, setDoc] = useState<PluginPageDocument | null>(null);
-  const [pluginMeta, setPluginMeta] = useState<NaraInstalledPlugin | null>(null);
+  const pluginMetaScopeKey = `${authScopeKey}:${runnerId}:${pluginId}`;
+  const [pluginMetaState, setPluginMetaState] = useState<{
+    scopeKey: string;
+    plugin: NaraInstalledPlugin;
+  } | null>(null);
+  const pluginMeta =
+    pluginMetaState && pluginMetaState.scopeKey === pluginMetaScopeKey
+      ? pluginMetaState.plugin
+      : null;
   const [navCanGoBack, setNavCanGoBack] = useState(false);
   const [navTitle, setNavTitle] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -717,6 +725,7 @@ export function PluginPageView({
     activeIntentRef.current = null;
     deferredActionsRef.current = [];
     setDoc(null);
+    setPluginMetaState(null);
     setNavCanGoBack(false);
     setNavTitle(null);
     setErrorCode(null);
@@ -762,7 +771,9 @@ export function PluginPageView({
         const catalog = await listRunnerPlugins(runnerId, { locale }).catch(() => null);
         assertCurrent();
         const foundPlugin = catalog?.plugins.find((p) => p.id === pluginId) ?? null;
-        setPluginMeta(foundPlugin);
+        setPluginMetaState(
+          foundPlugin ? { scopeKey: pluginMetaScopeKey, plugin: foundPlugin } : null,
+        );
 
         if (catalog?.status === 'unsupported') {
           setPhase('unsupported');
@@ -1032,6 +1043,7 @@ export function PluginPageView({
     locale,
     navigateToSessionLink,
     pluginId,
+    pluginMetaScopeKey,
     reloadNonce,
     runPollOnce,
     runnerId,

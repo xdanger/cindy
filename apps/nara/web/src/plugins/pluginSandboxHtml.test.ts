@@ -447,4 +447,375 @@ describe('pluginSandboxHtml & URL guard', () => {
       hostEl.remove();
     }
   });
+
+  it('preserves relative and cindy-ghost Request URLs in both plugin page and settings fetch shims', async () => {
+    const encoder = new TextEncoder();
+    const rawHtml = '<!doctype html><html><head></head><body></body></html>';
+    const dataJson = '{"bundled":true}';
+    const dataB64 = Buffer.from(dataJson, 'utf8').toString('base64');
+
+    const pageDoc: PluginPageDocument = {
+      pageId: 'page-req-1',
+      pluginId: 'cindy-github',
+      title: 'GitHub',
+      surface: 'mainView',
+      entry: 'pages/dashboard.html',
+      channels: [],
+      files: [
+        { path: 'pages/dashboard.html', mime: 'text/html', size: rawHtml.length },
+        { path: 'pages/data.json', mime: 'application/json', size: dataJson.length },
+      ],
+    };
+    const pageHtml = preparePluginPageSrcdoc(
+      pageDoc,
+      {
+        entryHtml: rawHtml,
+        files: new Map<string, Uint8Array>([
+          ['pages/dashboard.html', encoder.encode(rawHtml)],
+          ['pages/data.json', encoder.encode(dataJson)],
+        ]),
+        mimeByFile: new Map<string, string>([
+          ['pages/dashboard.html', 'text/html'],
+          ['pages/data.json', 'application/json'],
+        ]),
+        base64ByPath: {
+          'pages/data.json': { mime: 'application/json', base64: dataB64 },
+        },
+      },
+      readPluginSandboxTheme(),
+    );
+    const pageBoot = /<script data-cindy-plugin-page>([\s\S]*?)<\/script>/.exec(pageHtml)?.[1];
+    expect(pageBoot).toBeTruthy();
+
+    const pagePosted: Array<Record<string, unknown>> = [];
+    const pageListeners: Array<(ev: MessageEvent) => void> = [];
+    const pageParent = {
+      postMessage: (data: { params?: Record<string, unknown> }) => {
+        const params = data.params ?? {};
+        pagePosted.push(params);
+        if (params.type === 'fetch') {
+          queueMicrotask(() => {
+            pageListeners[0]?.({
+              source: pageParent,
+              data: {
+                jsonrpc: '2.0',
+                method: 'cindy/plugin-bridge',
+                params: {
+                  type: 'reply',
+                  id: params.id,
+                  result: {
+                    status: 200,
+                    mime: 'application/json',
+                    base64: Buffer.from(JSON.stringify({ ok: true, path: params.path }), 'utf8').toString(
+                      'base64',
+                    ),
+                  },
+                },
+              },
+            } as unknown as MessageEvent);
+          });
+        }
+      },
+    };
+    const pageWin: Record<string, unknown> = {
+      parent: pageParent,
+      Request: globalThis.Request,
+      addEventListener: (type: string, fn: (ev: MessageEvent) => void) => {
+        if (type === 'message') pageListeners.push(fn);
+      },
+      dispatchEvent: () => true,
+      fetch: globalThis.fetch,
+      open: () => null,
+    };
+    const fakeDoc = {
+      readyState: 'complete',
+      documentElement: {
+        classList: { toggle: () => undefined },
+        dataset: {} as Record<string, string>,
+        style: { setProperty: () => undefined, colorScheme: '' },
+      },
+      addEventListener: () => undefined,
+      querySelectorAll: () => [],
+    };
+    new Function('window', 'document', 'MutationObserver', pageBoot!)(pageWin, fakeDoc, undefined);
+
+    const PageReq = pageWin.Request as typeof Request;
+    const pageFetch = pageWin.fetch as typeof fetch;
+
+    const pageKvRes = await pageFetch(new PageReq('/kv?scope=1'));
+    expect(await pageKvRes.json()).toEqual({ ok: true, path: '/kv?scope=1' });
+
+    const pageAssetRes = await pageFetch(new PageReq('./data.json'));
+    expect(await pageAssetRes.json()).toEqual({ bundled: true });
+
+    const pagePostRes = await pageFetch(
+      new PageReq('cindy-ghost://cindy-github/kv', { method: 'POST', body: '{"saved":1}' }),
+    );
+    expect(pagePostRes.status).toBe(200);
+    expect(pagePosted).toContainEqual(
+      expect.objectContaining({
+        type: 'fetch',
+        path: '/kv',
+        method: 'POST',
+        body: '{"saved":1}',
+      }),
+    );
+
+    await pageFetch(new PageReq('/kv', { method: 'DELETE' }));
+    const deleteCall = pagePosted.find((p) => p.type === 'fetch' && p.method === 'DELETE');
+    expect(deleteCall).toBeDefined();
+    expect('body' in (deleteCall ?? {})).toBe(false);
+
+    await expect(pageFetch(new PageReq('https://evil.example/kv'))).rejects.toThrow(
+      'PLUGIN_ORIGIN_DENIED',
+    );
+
+    const settingsDoc: PluginSettingsDocument = {
+      pageId: 'settings-req-1',
+      pluginId: 'cindy-github',
+      manifestId: 'cindy-github',
+      name: 'GitHub',
+      entry: 'settings/index.html',
+      files: [
+        { path: 'settings/index.html', mime: 'text/html', size: rawHtml.length },
+        { path: 'settings/data.json', mime: 'application/json', size: dataJson.length },
+      ],
+    };
+    const settingsHtml = preparePluginSettingsSrcdoc(
+      settingsDoc,
+      {
+        entryHtml: rawHtml,
+        files: new Map<string, Uint8Array>([
+          ['settings/index.html', encoder.encode(rawHtml)],
+          ['settings/data.json', encoder.encode(dataJson)],
+        ]),
+        mimeByFile: new Map<string, string>([
+          ['settings/index.html', 'text/html'],
+          ['settings/data.json', 'application/json'],
+        ]),
+        base64ByPath: {
+          'settings/data.json': { mime: 'application/json', base64: dataB64 },
+        },
+      },
+      readPluginSandboxTheme(),
+    );
+    const settingsBoot = /<script data-cindy-plugin-settings>([\s\S]*?)<\/script>/.exec(
+      settingsHtml,
+    )?.[1];
+    expect(settingsBoot).toBeTruthy();
+
+    const settingsCommands: Array<Record<string, unknown>> = [];
+    const settingsListeners: Array<(ev: MessageEvent) => void> = [];
+    const settingsParent = {
+      postMessage: (data: { params?: { id?: number; command?: Record<string, unknown> } }) => {
+        const params = data.params;
+        if (params?.command?.kind === 'fetch') {
+          settingsCommands.push(params.command);
+          queueMicrotask(() => {
+            settingsListeners[0]?.({
+              source: settingsParent,
+              data: {
+                jsonrpc: '2.0',
+                method: 'cindy/plugin-bridge',
+                params: {
+                  kind: 'reply',
+                  id: params.id,
+                  ok: true,
+                  value: {
+                    status: 200,
+                    mime: 'application/json',
+                    base64: Buffer.from(
+                      JSON.stringify({ ok: true, path: params.command!.path }),
+                      'utf8',
+                    ).toString('base64'),
+                  },
+                },
+              },
+            } as unknown as MessageEvent);
+          });
+        }
+      },
+    };
+    const settingsWin: Record<string, unknown> = {
+      parent: settingsParent,
+      Request: globalThis.Request,
+      addEventListener: (type: string, fn: (ev: MessageEvent) => void) => {
+        if (type === 'message') settingsListeners.push(fn);
+      },
+      dispatchEvent: () => true,
+      fetch: globalThis.fetch,
+      open: () => null,
+      scrollY: 0,
+    };
+    new Function('window', 'document', 'navigator', 'ResizeObserver', 'MutationObserver', settingsBoot!)(
+      settingsWin,
+      fakeDoc,
+      {},
+      undefined,
+      undefined,
+    );
+
+    const SettingsReq = settingsWin.Request as typeof Request;
+    const settingsFetch = settingsWin.fetch as typeof fetch;
+
+    const settingsKvRes = await settingsFetch(new SettingsReq('/kv'));
+    expect(await settingsKvRes.json()).toEqual({ ok: true, path: '/kv' });
+
+    const settingsAssetRes = await settingsFetch(new SettingsReq('./data.json'));
+    expect(await settingsAssetRes.json()).toEqual({ bundled: true });
+
+    const settingsPutRes = await settingsFetch(
+      new SettingsReq('cindy-ghost://cindy-github/kv', { method: 'PUT', body: '{"mode":"strict"}' }),
+    );
+    expect(settingsPutRes.status).toBe(200);
+    expect(settingsCommands).toContainEqual({
+      kind: 'fetch',
+      path: '/kv',
+      method: 'PUT',
+      body: '{"mode":"strict"}',
+    });
+
+    await settingsFetch(new SettingsReq('/kv', { method: 'DELETE' }));
+    const settingsDeleteCall = settingsCommands.find((cmd) => cmd.method === 'DELETE');
+    expect(settingsDeleteCall).toBeDefined();
+    expect('body' in (settingsDeleteCall ?? {})).toBe(false);
+
+    await expect(settingsFetch(new SettingsReq('https://evil.example/kv'))).rejects.toThrow(
+      'PLUGIN_SETTINGS_NETWORK_BLOCKED',
+    );
+  });
+
+  it('revokes dynamic media object URLs when src is replaced, elements are detached, or page hides', async () => {
+    const encoder = new TextEncoder();
+    const rawHtml = '<!doctype html><html><head></head><body></body></html>';
+    const doc: PluginPageDocument = {
+      pageId: 'page-media-1',
+      pluginId: 'cindy-media',
+      title: 'Media',
+      surface: 'mainView',
+      entry: 'index.html',
+      channels: [],
+      files: [{ path: 'index.html', mime: 'text/html', size: rawHtml.length }],
+    };
+    const html = preparePluginPageSrcdoc(
+      doc,
+      {
+        entryHtml: rawHtml,
+        files: new Map<string, Uint8Array>([['index.html', encoder.encode(rawHtml)]]),
+        mimeByFile: new Map<string, string>([['index.html', 'text/html']]),
+        base64ByPath: {},
+      },
+      readPluginSandboxTheme(),
+    );
+    const boot = /<script data-cindy-plugin-page>([\s\S]*?)<\/script>/.exec(html)?.[1];
+    expect(boot).toBeTruthy();
+
+    let nextBlobSeq = 0;
+    const revoked: string[] = [];
+    class FakeURL extends URL {
+      static createObjectURL = vi.fn(() => `blob:test-${++nextBlobSeq}`);
+      static revokeObjectURL = vi.fn((url: string) => {
+        revoked.push(url);
+      });
+    }
+    const flushAsync = async () => {
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    };
+
+    const listeners: Record<string, Array<(ev: unknown) => void>> = {};
+    const fakeParent = {
+      postMessage: (data: { params?: { type?: string; id?: string } }) => {
+        if (data.params?.type === 'fetch') {
+          const id = data.params.id;
+          queueMicrotask(() => {
+            for (const fn of listeners.message ?? []) {
+              fn({
+                source: fakeParent,
+                data: {
+                  jsonrpc: '2.0',
+                  method: 'cindy/plugin-bridge',
+                  params: {
+                    type: 'reply',
+                    id,
+                    result: {
+                      status: 200,
+                      mime: 'video/mp4',
+                      base64: Buffer.from('mp4-bytes', 'utf8').toString('base64'),
+                    },
+                  },
+                },
+              });
+            }
+          });
+        }
+      },
+    };
+
+    const hostRoot = document.createElement('div');
+    document.body.appendChild(hostRoot);
+    const video = document.createElement('video');
+    video.setAttribute('src', '/clip-1.mp4');
+    hostRoot.appendChild(video);
+
+    let observerCallback: (() => void) | null = null;
+    class FakeMutationObserver {
+      constructor(cb: () => void) {
+        observerCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+
+    const fakeWin: Record<string, unknown> = {
+      parent: fakeParent,
+      Request: globalThis.Request,
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        listeners[type] ??= [];
+        listeners[type]!.push(fn);
+      },
+      dispatchEvent: () => true,
+      fetch: globalThis.fetch,
+      open: () => null,
+    };
+
+    try {
+      new Function('window', 'document', 'URL', 'MutationObserver', boot!)(
+        fakeWin,
+        document,
+        FakeURL,
+        FakeMutationObserver,
+      );
+
+      await flushAsync();
+      expect(video.getAttribute('src')).toBe('blob:test-1');
+      expect(revoked).toEqual([]);
+
+      video.setAttribute('src', '/clip-2.mp4');
+      observerCallback?.();
+      expect(revoked).toEqual(['blob:test-1']);
+
+      await flushAsync();
+      expect(video.getAttribute('src')).toBe('blob:test-2');
+
+      video.remove();
+      observerCallback?.();
+      expect(revoked).toEqual(['blob:test-1', 'blob:test-2']);
+
+      const audio = document.createElement('audio');
+      audio.setAttribute('src', '/track-3.mp3');
+      hostRoot.appendChild(audio);
+      observerCallback?.();
+      await flushAsync();
+      expect(audio.getAttribute('src')).toBe('blob:test-3');
+
+      for (const fn of listeners.pagehide ?? []) {
+        fn({});
+      }
+      expect(revoked).toEqual(['blob:test-1', 'blob:test-2', 'blob:test-3']);
+    } finally {
+      hostRoot.remove();
+    }
+  });
 });

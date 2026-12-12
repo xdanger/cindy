@@ -786,4 +786,91 @@ describe('PluginsSettings', () => {
     );
     expect(container.querySelector('[data-plugin-sandbox-active="true"]')).toBeNull();
   });
+
+  it('silently retries transient initial management:snapshot failures to recover desktop plugin settings', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let snapshotCalls = 0;
+      invokeOverrideRef.current = (_deviceId, req) => {
+        if (req.actionId === 'management:snapshot') {
+          snapshotCalls += 1;
+          if (snapshotCalls === 1) {
+            return Promise.reject(new Error('SNAPSHOT_TIMEOUT'));
+          }
+        }
+        return undefined;
+      };
+
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={AUTH}
+              selectedRunnerId="runner-studio"
+              selectedPluginId="cindy-github"
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+
+      expect(snapshotCalls).toBe(1);
+      expect(container.querySelector('[data-testid="nara-plugin-settings-pane"]')).toBeNull();
+      expect(container.textContent).not.toContain('no settings');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      await settle();
+
+      expect(snapshotCalls).toBe(2);
+      expect(container.querySelector('[data-testid="nara-plugin-settings-pane"]')).not.toBeNull();
+
+      act(() => root.unmount());
+      root = createRoot(container);
+      let unsupportedCalls = 0;
+      invokeOverrideRef.current = (_deviceId, req) => {
+        if (req.actionId === 'management:snapshot') {
+          unsupportedCalls += 1;
+          return Promise.reject(
+            Object.assign(new Error('Update Cindy on the target computer'), {
+              code: 'UNSUPPORTED_CAPABILITY',
+            }),
+          );
+        }
+        return undefined;
+      };
+
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <PluginsSettings
+              runners={[RUNNERS[0]!]}
+              auth={AUTH}
+              selectedRunnerId="runner-studio"
+              selectedPluginId="cindy-github"
+              onSelectPlugin={vi.fn()}
+              onClearSelection={vi.fn()}
+              onOpenPluginSurface={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await settle();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      await settle();
+
+      expect(unsupportedCalls).toBe(1);
+      expect(container.querySelector('[data-testid="nara-plugin-settings-pane"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
