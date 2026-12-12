@@ -837,7 +837,7 @@ describe('opening a step file', () => {
     }
   });
 
-  it('opens PDF and text chips from UserMessageAttachments and ToolMediaStrip via preview while keeping binary chips on direct download', async () => {
+  it('opens PDF, 3D model, and text chips from UserMessageAttachments and ToolMediaStrip via preview while keeping binary chips on direct download', async () => {
     const onPreviewFile = vi.fn();
     const fetchMedia = vi.spyOn(api, 'fetchRemoteMedia').mockRejectedValue(new Error('stop'));
 
@@ -863,6 +863,7 @@ describe('opening a step file', () => {
                 { kind: 'file', url: '/Users/alice/demo/output.pdf', name: 'Quarterly Report' },
                 { kind: 'file', url: '/Users/alice/demo/bundle.zip', name: 'bundle.zip' },
                 { kind: 'file', url: '/Users/alice/demo/model.glb', name: '3D model' },
+                { kind: 'file', url: '/Users/alice/demo/scene.fbx', name: 'Legacy mesh' },
                 { kind: 'file', url: '/Users/alice/demo/render.png', name: 'render.png' },
               ]}
               mediaContext={CTX}
@@ -876,22 +877,24 @@ describe('opening a step file', () => {
     });
 
     const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('button.nara-msg-attach-chip'));
-    expect(buttons).toHaveLength(6);
+    expect(buttons).toHaveLength(7);
     expect(buttons[2]!.textContent).toContain('Quarterly Report');
     act(() => buttons[0]!.click());
     act(() => buttons[2]!.click());
+    act(() => buttons[4]!.click());
     expect(onPreviewFile.mock.calls.map(([t]) => [t.fileName, t.kind])).toEqual([
       ['contract.pdf', 'pdf'],
       ['output.pdf', 'pdf'],
+      ['model.glb', 'model'],
     ]);
     expect(fetchMedia).not.toHaveBeenCalled();
 
     await act(async () => buttons[1]!.click());
-    await act(async () => buttons[4]!.click());
     await act(async () => buttons[5]!.click());
+    await act(async () => buttons[6]!.click());
     expect(fetchMedia).toHaveBeenCalledTimes(3);
     expect(new URL(fetchMedia.mock.calls[0]![1]).searchParams.get('path')).toBe('/Users/alice/demo/archive.zip');
-    expect(new URL(fetchMedia.mock.calls[1]![1]).searchParams.get('path')).toBe('/Users/alice/demo/model.glb');
+    expect(new URL(fetchMedia.mock.calls[1]![1]).searchParams.get('path')).toBe('/Users/alice/demo/scene.fbx');
     expect(new URL(fetchMedia.mock.calls[2]![1]).searchParams.get('path')).toBe('/Users/alice/demo/render.png');
   });
 
@@ -1042,6 +1045,65 @@ describe('opening a step file', () => {
     } finally {
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  it('classifies xlsx, drawio, glb/gltf, and legacy xls files and upgrades persisted tabs', async () => {
+    expect(resolveFilePreviewTarget('data/report.xlsx', CTX)?.kind).toBe('xlsx');
+    expect(resolveFilePreviewTarget('data/legacy.xls', CTX)?.kind).toBe('binary');
+    expect(resolveFilePreviewTarget('diagrams/arch.drawio', CTX)?.kind).toBe('drawio');
+    expect(resolveFilePreviewTarget('diagrams/arch.drawio.xml', CTX)?.kind).toBe('drawio');
+    expect(resolveFilePreviewTarget('diagrams/arch.dio', CTX)?.kind).toBe('drawio');
+    expect(resolveFilePreviewTarget('models/cube.glb', CTX)?.kind).toBe('model');
+    expect(resolveFilePreviewTarget('models/scene.gltf', CTX)?.kind).toBe('model');
+
+    const legacyXlsxTab = {
+      id: 'file:xlsx',
+      kind: 'file' as const,
+      title: 'report.xlsx',
+      params: { url: 'xdt-file://open?path=%2FUsers%2Falice%2Fdemo%2Freport.xlsx', name: 'report.xlsx', kind: 'binary' },
+    };
+    expect(resolveFileTabTarget(legacyXlsxTab, CTX)?.kind).toBe('xlsx');
+
+    const legacyGlbTab = {
+      id: 'file:glb',
+      kind: 'file' as const,
+      title: 'cube.glb',
+      params: { url: 'xdt-file://open?path=%2FUsers%2Falice%2Fdemo%2Fcube.glb', name: 'cube.glb', kind: 'binary' },
+    };
+    expect(resolveFileTabTarget(legacyGlbTab, CTX)?.kind).toBe('model');
+
+    const legacyGltfTab = {
+      id: 'file:gltf',
+      kind: 'file' as const,
+      title: 'scene.gltf',
+      params: { url: 'xdt-file://open?path=%2FUsers%2Falice%2Fdemo%2Fscene.gltf', name: 'scene.gltf', kind: 'text', line: '42' },
+    };
+    const upgradedGltf = resolveFileTabTarget(legacyGltfTab, CTX);
+    expect(upgradedGltf?.kind).toBe('model');
+    expect(upgradedGltf?.line).toBe(42);
+
+    const legacyDrawioTab = {
+      id: 'file:drawio',
+      kind: 'file' as const,
+      title: 'arch.drawio',
+      params: { url: 'xdt-file://open?path=%2FUsers%2Falice%2Fdemo%2Farch.drawio', name: 'arch.drawio', kind: 'text' },
+    };
+    expect(resolveFileTabTarget(legacyDrawioTab, CTX)?.kind).toBe('drawio');
+
+    const raw = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01]);
+    serveFile(raw);
+    const loaded = await loadFilePreviewContent(
+      'dev-mac',
+      'xdt-file://open?path=%2FUsers%2Falice%2Fdemo%2Freport.xlsx',
+      new AbortController().signal,
+      20 * 1024 * 1024,
+      { expectBytes: true },
+    );
+    expect(loaded.kind).toBe('bytes');
+    if (loaded.kind === 'bytes') {
+      expect(Array.from(loaded.bytes)).toEqual(Array.from(raw));
+      expect(loaded.fingerprint).toMatch(/^[0-9a-f]{64}$/);
     }
   });
 });

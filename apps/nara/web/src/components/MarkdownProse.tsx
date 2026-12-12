@@ -2,7 +2,9 @@ import {
   Fragment,
   createContext,
   memo,
+  useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -14,9 +16,10 @@ import {
 import ReactMarkdown, { type Components } from 'react-markdown';
 import { getSchema } from '@tiptap/core';
 import type { Node as PMNode, Schema } from '@tiptap/pm/model';
-import { Check, Copy, Image as ImageIcon, Settings } from 'lucide-react';
+import { Check, Copy, Image as ImageIcon, Maximize2, Settings } from 'lucide-react';
 import { Spinner } from './Spinner';
 import { splitQuestionReferences } from '@cindy/maker-shared/interaction';
+import { isCarouselFenceLanguage } from '@cindy/maker-shared/markdown-carousel';
 import {
   parseSettingsNavigationUrl,
   type SettingsNavigationTarget,
@@ -59,8 +62,10 @@ import {
 } from '../markdownStreamBlocks';
 import { joinBlocksAcrossDisplayMath, normalizeMarkdownMath } from '../markdownMath';
 import { RAW_NARA_SVG_OPEN_PROP, remarkMarkOpenSvgFences } from '../svgDiagram';
+import { MarkdownCarouselBlock } from './MarkdownCarouselBlock';
 import { MarkdownMath } from './MarkdownMath';
 import { MarkdownSvgBlock } from './MarkdownSvgBlock';
+import { MermaidLightbox } from './MermaidLightbox';
 import {
   DesktopFileDownloadButton,
   DesktopMarkdownImage,
@@ -238,6 +243,7 @@ function MarkdownDesktopImageNode({
               <MediaCategoryIcon
                 category={categorizeAttachment(resolved.fileName)}
                 mediaKind={resolved.mediaKind}
+                fileName={resolved.fileName}
                 size={12.5}
               />
             </span>
@@ -286,6 +292,8 @@ const DESKTOP_REMARK_PLUGINS = [
 ];
 
 const SvgPreviewContext = createContext(false);
+const InsideCarouselContext = createContext(false);
+const MarkdownSlideRenderContext = createContext<((slideMarkdown: string) => ReactNode) | null>(null);
 
 /** The text is still being written: a diagram in it waits until its source stops changing. */
 const MarkdownWritingContext = createContext(false);
@@ -303,10 +311,11 @@ const DIAGRAM_SETTLE_MS = 400;
 const isDiagramFence = (lang: string): boolean => /^(?:mermaid|mmd)$/i.test(lang);
 const isSvgFence = (lang: string): boolean => lang.toLowerCase() === 'svg';
 
-function CodeFrame({ lang, source, busy = false, frameRef, children }: {
+function CodeFrame({ lang, source, busy = false, extraActions, frameRef, children }: {
   lang: string;
   source: string;
   busy?: boolean;
+  extraActions?: ReactNode;
   frameRef?: Ref<HTMLDivElement>;
   children: ReactNode;
 }) {
@@ -329,10 +338,13 @@ function CodeFrame({ lang, source, busy = false, frameRef, children }: {
             <Spinner size={11} />
           )}
         </span>
-        <button type="button" className="nara-code-copy" onClick={handleCopy}>
-          {copied ? <Check size={12} /> : <Copy size={12} />}
-          <span>{copied ? t('codeBlock.copied') : t('codeBlock.copy')}</span>
-        </button>
+        <div className="nara-code-actions">
+          {extraActions}
+          <button type="button" className="nara-code-copy" onClick={handleCopy}>
+            {copied ? <Check size={12} /> : <Copy size={12} />}
+            <span>{copied ? t('codeBlock.copied') : t('codeBlock.copy')}</span>
+          </button>
+        </div>
       </div>
       {children}
     </div>
@@ -408,18 +420,20 @@ function SourceBlock({ className, lang, source }: { className?: string; lang: st
   );
 }
 
-/** A `mermaid` block drawn as its diagram; its source shows until, and whenever, it cannot be. */
 function DiagramBlock({ className, lang, source }: { className?: string; lang: string; source: string }) {
+  const { t } = useI18n();
   const writing = useContext(MarkdownWritingContext);
+  const visible = useContext(MarkdownVisibleContext);
   const { svg, busy } = useMermaidSvg(source, writing ? DIAGRAM_SETTLE_MS : 0);
-  // A wide diagram in a narrow column shrinks only so far, then scrolls sideways (see the CSS).
+  const [viewerOpen, setViewerOpen] = useState(false);
   const width = useMemo(() => (svg ? mermaidNaturalWidth(svg) : null), [svg]);
   const resized = useContext(MarkdownResizedContext);
   const frameRef = useRef<HTMLDivElement>(null);
   const heightRef = useRef<number | null>(null);
   const reportedRef = useRef<string | null>(null);
-  // After every draw of this block: its height is noted, and a diagram newly on screen is reported
-  // with the height it added to what was there before.
+  useEffect(() => {
+    if (!visible) setViewerOpen(false);
+  }, [visible]);
   useLayoutEffect(() => {
     const frame = frameRef.current;
     if (!frame) return;
@@ -430,24 +444,62 @@ function DiagramBlock({ className, lang, source }: { className?: string; lang: s
     reportedRef.current = svg;
     if (svg) resized?.(frame, before === null ? 0 : height - before);
   });
+  const openLightbox = () => {
+    if (!svg) return;
+    const selected = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+    if (selected && selected.trim().length > 0) return;
+    setViewerOpen(true);
+  };
   return (
-    <CodeFrame lang={lang} source={source} busy={busy} frameRef={frameRef}>
-      {svg ? (
-        <div
-          className="nara-code-diagram"
-          // What a selection across the diagram quotes or copies: a drawing has no text of its own.
-          data-diagram-source={source}
-          style={width ? ({ '--nara-diagram-width': `${width}px` } as CSSProperties) : undefined}
-          dangerouslySetInnerHTML={{ __html: svg }}
-        />
-      ) : (
-        <div className="nara-code-body">
-          <pre>
-            <code className={className}>{source}</code>
-          </pre>
-        </div>
+    <>
+      <CodeFrame
+        lang={lang}
+        source={source}
+        busy={busy}
+        frameRef={frameRef}
+        extraActions={
+          svg ? (
+            <button
+              type="button"
+              className="nara-code-icon-btn"
+              onClick={() => setViewerOpen(true)}
+              aria-label={t('mermaidLightbox.expand')}
+              title={t('mermaidLightbox.expand')}
+            >
+              <Maximize2 size={12} aria-hidden="true" />
+            </button>
+          ) : undefined
+        }
+      >
+        {svg ? (
+          <div
+            className="nara-code-diagram is-zoomable"
+            data-diagram-source={source}
+            role="button"
+            tabIndex={0}
+            aria-label={t('mermaidLightbox.expand')}
+            style={width ? ({ '--nara-diagram-width': `${width}px` } as CSSProperties) : undefined}
+            onClick={openLightbox}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                setViewerOpen(true);
+              }
+            }}
+            dangerouslySetInnerHTML={{ __html: svg }}
+          />
+        ) : (
+          <div className="nara-code-body">
+            <pre>
+              <code className={className}>{source}</code>
+            </pre>
+          </div>
+        )}
+      </CodeFrame>
+      {viewerOpen && visible && svg && (
+        <MermaidLightbox svg={svg} source={source} onClose={() => setViewerOpen(false)} />
       )}
-    </CodeFrame>
+    </>
   );
 }
 
@@ -460,7 +512,18 @@ function CodeBlock({ className, diagrams = true, svgOpen = false, children }: {
   const svgPreview = useContext(SvgPreviewContext);
   const visible = useContext(MarkdownVisibleContext);
   const resized = useContext(MarkdownResizedContext);
+  const insideCarousel = useContext(InsideCarouselContext);
+  const renderCarouselSlide = useContext(MarkdownSlideRenderContext);
   const lang = /language-([^\s]+)/.exec(className || '')?.[1] || 'text';
+  if (diagrams && !insideCarousel && renderCarouselSlide && isCarouselFenceLanguage(lang)) {
+    return (
+      <MarkdownCarouselBlock
+        raw={children}
+        renderSlide={(slide) => renderCarouselSlide(slide)}
+        fallback={<SourceBlock className={className} lang={lang} source={children} />}
+      />
+    );
+  }
   if (diagrams && svgPreview && isSvgFence(lang)) {
     return (
       <MarkdownSvgBlock
@@ -726,6 +789,7 @@ function useMarkdownComponents(mediaContext: MarkdownMediaContext | undefined): 
                   <MediaCategoryIcon
                     category={categorizeAttachment(resolved.fileName)}
                     mediaKind={resolved.mediaKind}
+                    fileName={resolved.fileName}
                     size={12.5}
                   />
                 </span>
@@ -1007,17 +1071,29 @@ export function MarkdownProse({
     : settleMarkdownStreamSplit(splitRef.current, text);
   const blocks = splitRef.current ? joinBlocksAcrossDisplayMath(markdownStreamBlocks(splitRef.current)) : [{ start: 0, text }];
 
+  const desktop = Boolean(mediaContext?.executorId);
+  const renderCarouselSlide = useCallback(
+    (slideMarkdown: string) => (
+      <InsideCarouselContext.Provider value={true}>
+        <MarkdownBlockView text={slideMarkdown} desktop={desktop} components={components} />
+      </InsideCarouselContext.Provider>
+    ),
+    [desktop, components],
+  );
+
   return (
     <div className="nara-prose">
       <MarkdownVisibleContext.Provider value={mediaContext?.visible ?? true}>
         <MarkdownWritingContext.Provider value={streaming}>
           <SvgPreviewContext.Provider value={svgPreview}>
-            {blocks.map((block, index) => (
-              <Fragment key={block.start}>
-                {index > 0 ? '\n' : null}
-                <MarkdownBlockView text={block.text} desktop={Boolean(mediaContext?.executorId)} components={components} />
-              </Fragment>
-            ))}
+            <MarkdownSlideRenderContext.Provider value={renderCarouselSlide}>
+              {blocks.map((block, index) => (
+                <Fragment key={block.start}>
+                  {index > 0 ? '\n' : null}
+                  <MarkdownBlockView text={block.text} desktop={desktop} components={components} />
+                </Fragment>
+              ))}
+            </MarkdownSlideRenderContext.Provider>
           </SvgPreviewContext.Provider>
         </MarkdownWritingContext.Provider>
       </MarkdownVisibleContext.Provider>

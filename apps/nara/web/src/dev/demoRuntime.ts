@@ -106,7 +106,7 @@ import type {
 } from '../types';
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
 import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySettings';
-import { demoFilePdf, demoFileText } from './demoFiles';
+import { demoFileBinary, demoFilePdf, demoFileText } from './demoFiles';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { createDemoMcpAppsHost } from './demoMcpApps';
 import { DEMO_USAGE_PROVIDERS, createDemoUsageInvoke } from './demoProviderUsage';
@@ -2363,6 +2363,12 @@ function createDemoController(
       const pdf = demoFilePdf(url);
       if (pdf !== null) {
         const blob = new Blob([pdf as BlobPart], { type: 'application/pdf' });
+        const objectUrl = URL.createObjectURL(blob);
+        return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
+      }
+      const binary = demoFileBinary(url);
+      if (binary !== null) {
+        const blob = new Blob([binary.bytes as BlobPart], { type: binary.mimeType });
         const objectUrl = URL.createObjectURL(blob);
         return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
       }

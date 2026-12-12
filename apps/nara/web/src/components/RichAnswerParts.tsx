@@ -12,6 +12,7 @@ import { useI18n } from '../i18n';
 import { loadKatex } from '../katexLoader';
 import { useMermaidSvg } from '../mermaidDiagram';
 import { DesktopFileDownloadButton, DesktopVideoPreview, isManagedVideoUrl } from './DesktopMediaViews';
+import { MermaidLightbox } from './MermaidLightbox';
 import { Spinner } from './Spinner';
 import { useModalFocusScope } from './useModalFocusScope';
 
@@ -54,10 +55,95 @@ export function RichMath({ text }: { text: string }) {
   return <div className="rich-answer-math" dangerouslySetInnerHTML={{ __html: current.html }} />;
 }
 
-export function RichDiagram({ text }: { text: string }) {
+export function RichDiagram({
+  nodeId,
+  text,
+  caption,
+  style,
+  expandFallback,
+  visible = true,
+}: {
+  nodeId?: string;
+  text: string;
+  caption?: string;
+  style?: CSSProperties;
+  expandFallback?: { label: string; placement: CSSProperties; appearance: CSSProperties };
+  visible?: boolean;
+}) {
+  const { t } = useI18n();
+  const insideFullView = useContext(InsideFullView);
   const { svg, busy } = useMermaidSvg(text);
-  if (!svg) return <PartSource text={text} busy={busy} />;
-  return <div className="rich-answer-diagram" dangerouslySetInnerHTML={{ __html: svg }} />;
+  const [viewerOpen, setViewerOpen] = useState(false);
+
+  useEffect(() => {
+    if (!visible || insideFullView) setViewerOpen(false);
+  }, [visible, insideFullView]);
+
+  const wrapNode = (body: ReactNode, nodeStyle?: CSSProperties) =>
+    nodeId !== undefined ? (
+      <div data-rich-node={nodeId} className="rich-answer-content" style={nodeStyle}>
+        {body}
+        {caption && <div className="rich-answer-caption">{caption}</div>}
+      </div>
+    ) : (
+      body
+    );
+
+  if (!svg) {
+    const sourceNode = <PartSource text={text} busy={busy} />;
+    if (expandFallback && !busy && !insideFullView) {
+      const appearance = Object.keys(expandFallback.appearance).length ? expandFallback.appearance : undefined;
+      return (
+        <RichExpandable
+          label={expandFallback.label}
+          style={expandFallback.placement}
+          body={() => wrapNode(<PartSource text={text} busy={false} />, appearance)}
+        >
+          {wrapNode(sourceNode, appearance)}
+        </RichExpandable>
+      );
+    }
+    return wrapNode(sourceNode, style);
+  }
+  if (insideFullView) {
+    return wrapNode(<div className="rich-answer-diagram" dangerouslySetInnerHTML={{ __html: svg }} />, style);
+  }
+  const openLightbox = () => {
+    const selected = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+    if (selected && selected.trim().length > 0) return;
+    setViewerOpen(true);
+  };
+  return wrapNode(
+    <div className="rich-answer-diagram-wrap">
+      <div
+        className="rich-answer-diagram is-zoomable"
+        role="button"
+        tabIndex={0}
+        aria-label={t('mermaidLightbox.expand')}
+        onClick={openLightbox}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            setViewerOpen(true);
+          }
+        }}
+        dangerouslySetInnerHTML={{ __html: svg }}
+      />
+      <button
+        type="button"
+        className="rich-answer-btn is-quiet is-icon rich-answer-diagram-zoom"
+        aria-label={t('mermaidLightbox.expand')}
+        title={t('mermaidLightbox.expand')}
+        onClick={() => setViewerOpen(true)}
+      >
+        <Maximize2 size={13} aria-hidden="true" />
+      </button>
+      {viewerOpen && (
+        <MermaidLightbox svg={svg} source={text} onClose={() => setViewerOpen(false)} />
+      )}
+    </div>,
+    style,
+  );
 }
 
 /** Video or audio that lives on the device: managed videos (`cindy-media://`, `xdt-video://`)
