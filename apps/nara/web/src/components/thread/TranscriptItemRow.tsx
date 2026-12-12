@@ -26,7 +26,11 @@ import { AgentMessage } from '../AgentMessage';
 import { AssistantBody, assistantPlainText } from '../AssistantBody';
 import { UserMessageAttachments, type LightboxImageTarget } from '../ComposerAttachments';
 import { ToolMediaStrip } from '../DesktopMediaViews';
-import { TranscriptAskUserCard, TranscriptPlanReviewCard } from '../InteractionCard';
+import {
+  TranscriptAskUserCard,
+  TranscriptInputHandoffRecordRow,
+  TranscriptPlanReviewCard,
+} from '../InteractionCard';
 import { UserMessageMarkdown, linkifyBareUrls } from '../MarkdownProse';
 import { McpAppCard } from '../McpAppCard';
 import { MessageActionBar } from '../MessageActionBar';
@@ -215,6 +219,18 @@ function areTranscriptItemRowPropsEqual(
       a.plan === b.plan &&
       a.planFilePath === b.planFilePath &&
       a.feedback === b.feedback
+    );
+  }
+  if (a.kind === 'input_handoff_record' && b.kind === 'input_handoff_record') {
+    return (
+      a.clientId === b.clientId &&
+      a.createdAtMs === b.createdAtMs &&
+      a.record.status === b.record.status &&
+      a.record.nothingToFill === b.record.nothingToFill &&
+      a.record.steps === b.record.steps &&
+      a.record.origin === b.record.origin &&
+      a.record.app === b.record.app &&
+      JSON.stringify(a.record.answeredOn ?? null) === JSON.stringify(b.record.answeredOn ?? null)
     );
   }
   if (a.kind === 'ask_user' && b.kind === 'ask_user') {
@@ -635,6 +651,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
         cacheScope={item.key}
         visible={visible}
         onPreviewImage={onPreviewImage}
+        onPreviewFile={onOpenFile}
       />
     ) : null;
     const sender = item.sender;
@@ -772,6 +789,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
               visible={visible}
               cacheScope={cacheScope}
               onPreviewImage={onPreviewImage}
+              onPreviewFile={onOpenFile}
             />
           )}
           headless={headless}
@@ -786,6 +804,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
             visible={visible}
             cacheScope={item.key}
             onPreviewImage={onPreviewImage}
+            onPreviewFile={onOpenFile}
           />
         )}
       </div>
@@ -843,6 +862,7 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
                 cacheScope={item.key}
                 visible={visible}
                 onPreviewImage={onPreviewImage}
+                onPreviewFile={onOpenFile}
               />
             )
           }
@@ -871,6 +891,20 @@ export const TranscriptItemRow = memo(function TranscriptItemRow({
           plan={item.plan}
           planFilePath={item.planFilePath}
           feedback={item.feedback}
+        />
+      </div>
+    );
+  }
+  if (item.kind === 'input_handoff_record') {
+    return (
+      <div
+        className="nara-tcard-anchor"
+        data-transcript-key={item.key}
+        data-message-client-id={item.clientId}
+      >
+        <TranscriptInputHandoffRecordRow
+          record={item.record}
+          createdAtMs={item.createdAtMs}
         />
       </div>
     );

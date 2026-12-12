@@ -455,7 +455,13 @@ function buildFeishuPanelBundle(): Map<string, { mime: string; bytes: Uint8Array
 
 export function createDemoPluginsHost(opts?: {
   onCollectionChanged?: (deviceId: string) => void;
+  region?: () => 'cn' | 'global';
+  userId?: string;
+  peerDeviceId?: string;
 }) {
+  const getRegion = opts?.region ?? (() => 'global' as const);
+  const demoUserId = opts?.userId ?? DEMO_USER_ID;
+  const controllerDeviceId = opts?.peerDeviceId ?? DEMO_CONTROLLER_DEVICE_ID;
   const pluginsByDevice = new Map<string, DemoPluginRecord[]>([
     [
       'runner-studio',
@@ -547,9 +553,9 @@ export function createDemoPluginsHost(opts?: {
   const getDeviceSigning = (deviceId: string) => {
     let entry = signingKeyByDevice.get(deviceId);
     if (!entry) {
-      const privateKey = sha256(oauthUtf8Bytes(`nara-demo-plugin-oauth-v3:${deviceId}`));
+      const privateKey = sha256(oauthUtf8Bytes(`nara-demo-plugin-oauth-v1:default:${deviceId}`));
       const publicKey = encodeSpkiPublicKey('ed25519', ed25519.getPublicKey(privateKey));
-      entry = { privateKey, publicKey, bootId: `boot-${deviceId.replace(/[^a-zA-Z0-9_-]/g, '')}` };
+      entry = { privateKey, publicKey, bootId: `demo-boot-${deviceId}` };
       signingKeyByDevice.set(deviceId, entry);
     }
     return entry;
@@ -869,9 +875,9 @@ export function createDemoPluginsHost(opts?: {
         version: 1,
         publicKey: signing.publicKey,
         bootId: signing.bootId,
-        realm: 'global',
+        realm: getRegion(),
         deviceId,
-        membershipId: DEMO_USER_ID,
+        membershipId: demoUserId,
         observedAtMs: now,
         expiresAtMs: now + 55_000,
       };
@@ -899,12 +905,12 @@ export function createDemoPluginsHost(opts?: {
         hello,
         unsignedReply,
         {
-          realm: 'global',
-          membershipId: DEMO_USER_ID,
+          realm: getRegion(),
+          membershipId: demoUserId,
           deviceId,
           publicKey: signing.publicKey,
         },
-        DEMO_CONTROLLER_DEVICE_ID,
+        controllerDeviceId,
       );
       const signature = encodeOauthBytes(ed25519.sign(oauthUtf8Bytes(transcript), signing.privateKey));
       oauthSessions.set(sessionId, {
@@ -1170,12 +1176,30 @@ export function createDemoPluginsHost(opts?: {
     }
   };
 
+  const ownsPluginOauthRequest = (raw: unknown): boolean => {
+    const req = raw as Record<string, unknown> | null;
+    if (!req || typeof req !== 'object') return false;
+    if (req.op === 'hello' && req.version === 3) {
+      const action = (req as { action?: { requestId?: unknown } }).action;
+      const requestId = typeof action?.requestId === 'string' ? action.requestId : '';
+      return (
+        openPages.has(requestId) ||
+        [...openPages.values()].some((p) => p.authorizations.has(requestId))
+      );
+    }
+    if (req.op === 'exchange' && typeof req.id === 'string') {
+      return oauthSessions.has(req.id);
+    }
+    return false;
+  };
+
   return {
     pluginCollectionDescriptor,
     handleList,
     handleGet,
     handleInvoke,
     handlePluginOauth,
+    ownsPluginOauthRequest,
     primitive: PLUGIN_PAGE_PRIMITIVE,
   };
 }

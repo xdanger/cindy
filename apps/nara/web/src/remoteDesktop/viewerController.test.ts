@@ -43,6 +43,7 @@ function mountViewer(
   linkDirect = false,
   privacyScreen?: boolean,
   resume?: { displayId: string; lease: string },
+  handoff?: string,
 ) {
   const sent: RemoteDesktopRequest[] = [];
   const states: ViewerSnapshot[] = [];
@@ -59,7 +60,7 @@ function mountViewer(
     },
     root,
     (state) => states.push(state),
-    { macKeyboard: false, linkDirect, privacyScreen, resume },
+    { macKeyboard: false, linkDirect, privacyScreen, resume, handoff },
   );
   return { viewer, sent, states, last: () => states[states.length - 1]! };
 }
@@ -179,6 +180,63 @@ describe('NaraDesktopViewer', () => {
     viewer.dispose();
     await vi.advanceTimersByTimeAsync(0);
     expect(sent[sent.length - 1]).toEqual({ op: 'stop', lease: 'lease-1' });
+  });
+
+  it('forwards handoff requestId in start and ignores display switching when opened for input handoff live view', async () => {
+    const { viewer, sent } = mountViewer(
+      (request) =>
+        request.op === 'capabilities'
+          ? {
+              ...CAPS,
+              handoffWindow: true,
+              displays: [
+                CAPS.displays[0]!,
+                { id: 'd2', name: 'Studio Display', width: 1920, height: 1080 },
+              ],
+            }
+          : request.op === 'start'
+            ? { lease: 'lease-h1', display: CAPS.displays[0], controlling: true }
+            : { ok: true },
+      false,
+      undefined,
+      undefined,
+      'req-handoff-live-1',
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.find((request) => request.op === 'start')).toMatchObject({
+      op: 'start',
+      handoff: 'req-handoff-live-1',
+      control: true,
+    });
+    const startsBefore = sent.filter((request) => request.op === 'start').length;
+    viewer.selectDisplay('d2');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.filter((request) => request.op === 'start')).toHaveLength(startsBefore);
+    viewer.dispose();
+  });
+
+  it('retries without takeover when a scoped handoff live view receives DESKTOP_BUSY', async () => {
+    let starts = 0;
+    const { viewer, sent, last } = mountViewer(
+      (request) => {
+        if (request.op === 'capabilities') return { ...CAPS, handoffWindow: true };
+        if (request.op === 'start') {
+          if (starts++ === 0) throw deviceError('DESKTOP_BUSY');
+          return { lease: 'lease-h2', display: CAPS.displays[0], controlling: true };
+        }
+        return { ok: true };
+      },
+      false,
+      undefined,
+      undefined,
+      'req-handoff-busy-1',
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(last().error).toBe('connectionBusy');
+    viewer.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.filter((request) => request.op === 'start')[1]).not.toHaveProperty('takeover');
+    viewer.dispose();
   });
 
   describe('video route', () => {

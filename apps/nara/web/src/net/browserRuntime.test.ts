@@ -7152,7 +7152,8 @@ describe('BrowserNaraRuntime & review regressions', () => {
       const hasChannelSpy = vi.spyOn(intern.tabHub, 'hasChannel').mockReturnValue(true);
       const hubInvokeSpy = vi
         .spyOn(intern.tabHub, 'callRpc')
-        .mockResolvedValueOnce({ agentNet: 'unavailable' });
+        .mockResolvedValueOnce({ agentNet: 'unavailable' })
+        .mockResolvedValueOnce({ agentNet: 'requires-approval' });
       vi.spyOn(intern.tabLeader, 'getState').mockReturnValue('standby');
       intern.mirroredAppState = rt.getStateSnapshot();
 
@@ -7181,6 +7182,7 @@ describe('BrowserNaraRuntime & review regressions', () => {
         [{ region: 'cn', userId: 'user-a' }],
         { timeoutMs: 109_000 },
       );
+      await expect(rt.rejoinDevice()).resolves.toEqual({ agentNet: 'requires-approval' });
 
       // If `device-removed` arrives while `syncFromLeader()` is in flight (before a mirror exists),
       // `applyFullSyncState()` reconciles the newer issue instead of overwriting it with null.

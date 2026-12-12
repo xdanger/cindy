@@ -2,15 +2,15 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { Monitor } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { interactionSubmissionStore } from '../interactionQuestionModel';
+import type { WebPluginAuthIdentity } from '../net/pluginOauthClient';
 import type { InteractionRequest, PendingInteractionEntry } from '../types';
 import type { MarkdownMediaContext } from './MarkdownProse';
 import { AskUserInteractionCard } from './interactions/AskUserInteractionCard';
 import { DesktopOnlyCard } from './interactions/CardShell';
-import {
-  GhostGrantInteractionCard,
-  IssueConfirmInteractionCard,
-  PluginSetupInteractionCard,
-} from './interactions/GhostAndPluginCards';
+import { GhostGrantInteractionCard } from './interactions/GhostAndPluginCards';
+import { InputHandoffInteractionCard } from './interactions/InputHandoffInteractionCard';
+import { IssueConfirmInteractionCard } from './interactions/IssueConfirmInteractionCard';
+import { PluginSetupInteractionCard } from './interactions/PluginSetupInteractionCard';
 import type { InteractionQueueMeta } from './interactions/helpers';
 import { PermissionInteractionCard } from './interactions/PermissionInteractionCard';
 import { PlanReviewInteractionCard } from './interactions/PlanReviewInteractionCard';
@@ -22,12 +22,20 @@ export {
 } from './interactions/helpers';
 export {
   TranscriptAskUserCard,
+  TranscriptInputHandoffRecordRow,
   TranscriptPlanReviewCard,
 } from './interactions/TranscriptInteractionCards';
 
 export function InteractionCard({
   entry,
   threadId,
+  executorId,
+  executorOnline = true,
+  active = true,
+  authIdentity,
+  pluginOauthInvoke,
+  onOpenRemoteDesktop,
+  onOpenHandoffLiveView,
   queueMeta,
   mediaContext,
   onCollapse,
@@ -35,6 +43,13 @@ export function InteractionCard({
 }: {
   entry: PendingInteractionEntry;
   threadId?: string;
+  executorId?: string;
+  executorOnline?: boolean;
+  active?: boolean;
+  authIdentity?: WebPluginAuthIdentity | null;
+  pluginOauthInvoke?: (deviceId: string, raw: unknown) => Promise<unknown>;
+  onOpenRemoteDesktop?: () => void;
+  onOpenHandoffLiveView?: (requestId: string, title?: string) => void;
   queueMeta?: InteractionQueueMeta;
   mediaContext?: MarkdownMediaContext;
   onCollapse?: () => void;
@@ -131,6 +146,7 @@ export function InteractionCard({
     return (
       <IssueConfirmInteractionCard
         req={req}
+        threadId={threadId}
         submitting={submitting}
         error={error}
         queueMeta={queueMeta}
@@ -140,10 +156,38 @@ export function InteractionCard({
     );
   }
 
+  if (req.kind === 'input_handoff') {
+    return (
+      <InputHandoffInteractionCard
+        req={req}
+        executorId={executorId}
+        executorOnline={executorOnline}
+        active={active}
+        authIdentity={authIdentity}
+        pluginOauthInvoke={pluginOauthInvoke}
+        onOpenHandoffLiveView={onOpenHandoffLiveView}
+        submitting={submitting}
+        error={error}
+        queueMeta={queueMeta}
+        onCollapse={onCollapse}
+        onBackgroundAction={(decision) => {
+          void onResolve(requestId, decision).catch(() => undefined);
+        }}
+        onSubmit={submit}
+      />
+    );
+  }
+
   if (req.kind === 'plugin_setup') {
     return (
       <PluginSetupInteractionCard
         req={req}
+        executorId={executorId}
+        executorOnline={executorOnline}
+        active={active}
+        authIdentity={authIdentity}
+        pluginOauthInvoke={pluginOauthInvoke}
+        onOpenRemoteDesktop={onOpenRemoteDesktop}
         submitting={submitting}
         error={error}
         queueMeta={queueMeta}
@@ -156,8 +200,8 @@ export function InteractionCard({
   const desktopTitle =
     req.kind === 'rename_sessions_confirm'
       ? t('thread.interaction.renameDesktopTitle')
-      : req.kind === 'input_handoff'
-        ? t('thread.interaction.inputHandoffTitle')
+      : req.kind === 'mcp_setup'
+        ? t('thread.interaction.mcpSetupDesktopTitle')
         : t('thread.interaction.genericTitle');
 
   return (

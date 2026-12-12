@@ -66,6 +66,84 @@ function resolveCoreWasmAssetInfo(mode: string): { sourcePath: string; hash: str
   return { sourcePath, hash, url, fileName };
 }
 
+const PDFJS_ASSET_SUBDIRS = ['cmaps', 'standard_fonts', 'iccs', 'wasm'] as const;
+type PdfjsAssetSubdir = (typeof PDFJS_ASSET_SUBDIRS)[number];
+
+function isAllowedPdfjsAssetFile(subdir: PdfjsAssetSubdir, fileName: string): boolean {
+  if (!fileName) return false;
+  if (subdir === 'wasm') {
+    if (fileName.startsWith('LICENSE')) return !fileName.includes('QUICKJS');
+    return /^(?:jbig2|openjpeg|qcms).*\.(?:wasm|js)$/.test(fileName);
+  }
+  return true;
+}
+
+function mimeTypeForPdfjsAsset(fileName: string): string {
+  if (fileName.endsWith('.wasm')) return 'application/wasm';
+  if (fileName.endsWith('.js') || fileName.endsWith('.mjs')) return 'text/javascript; charset=utf-8';
+  if (fileName.endsWith('.ttf')) return 'font/ttf';
+  return 'application/octet-stream';
+}
+
+function resolvePdfjsAssetInfo(): { pkgDir: string; version: string; assetBase: string } {
+  const pkgJsonPath = require.resolve('pdfjs-dist/package.json');
+  const pkgDir = path.dirname(pkgJsonPath);
+  const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8')) as { version?: string };
+  const version = (pkg.version ?? '0').trim() || '0';
+  return { pkgDir, version, assetBase: `/assets/pdfjs-${version}/` };
+}
+
+function naraPdfjsAssetsPlugin(
+  pdfjsAssets: { pkgDir: string; version: string; assetBase: string },
+  targetOutDir: string,
+): Plugin {
+  return {
+    name: 'nara-pdfjs-assets',
+    configureServer(server) {
+      server.middlewares.use(pdfjsAssets.assetBase, (req, res, next) => {
+        const rawPath = (req.url ?? '').split('?')[0] ?? '';
+        const segments = rawPath.replace(/^\/+/, '').split('/').filter(Boolean);
+        if (segments.length !== 2) {
+          next();
+          return;
+        }
+        const [subdir, fileName] = segments as [string, string];
+        if (
+          !(PDFJS_ASSET_SUBDIRS as readonly string[]).includes(subdir) ||
+          fileName.includes('..') ||
+          !isAllowedPdfjsAssetFile(subdir as PdfjsAssetSubdir, fileName)
+        ) {
+          next();
+          return;
+        }
+        const filePath = path.join(pdfjsAssets.pkgDir, subdir, fileName);
+        if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+          next();
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('content-type', mimeTypeForPdfjsAsset(fileName));
+        res.setHeader('cache-control', 'no-cache');
+        res.end(fs.readFileSync(filePath));
+      });
+    },
+    closeBundle() {
+      if (!fs.existsSync(targetOutDir)) return;
+      const destRoot = path.join(targetOutDir, 'assets', `pdfjs-${pdfjsAssets.version}`);
+      for (const subdir of PDFJS_ASSET_SUBDIRS) {
+        const srcDir = path.join(pdfjsAssets.pkgDir, subdir);
+        if (!fs.existsSync(srcDir)) continue;
+        const destDir = path.join(destRoot, subdir);
+        fs.mkdirSync(destDir, { recursive: true });
+        for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+          if (!entry.isFile() || !isAllowedPdfjsAssetFile(subdir, entry.name)) continue;
+          fs.copyFileSync(path.join(srcDir, entry.name), path.join(destDir, entry.name));
+        }
+      }
+    },
+  };
+}
+
 function naraSandboxDevPlugin(): Plugin {
   return {
     name: 'nara-sandbox-dev',
@@ -278,6 +356,10 @@ const UI_VENDOR_GROUPS: readonly { name: string; isRoot: (id: string, npmPackage
       MODEL_PROVIDERS_DIRS.pkgRoots.some((root) => id.startsWith(root)) ||
       id.includes('/packages/model-providers/'),
   },
+  {
+    name: 'vendor-pdfjs',
+    isRoot: (_id, pkg) => pkg === 'pdfjs-dist',
+  },
 ];
 
 function npmPackageOf(id: string): string | null {
@@ -324,6 +406,7 @@ export default defineConfig(({ mode }) => {
   const buildTarget = process.env.NARA_BUILD_TARGET?.trim() || 'default';
   const buildVersion = resolveNaraBuildVersion(mode, naraDir);
   const coreWasm = resolveCoreWasmAssetInfo(mode);
+  const pdfjsAssets = resolvePdfjsAssetInfo();
 
   if (buildTarget === 'ui') {
     // Step 1 of two-step build: compile the hot-swappable React UI bundle (`ui-entry.tsx` + CSS).
@@ -334,8 +417,14 @@ export default defineConfig(({ mode }) => {
       define: {
         __NARA_BUILD_VERSION__: JSON.stringify(''),
         __NARA_CORE_WASM_URL__: JSON.stringify(coreWasm.url),
+        __NARA_PDFJS_ASSET_BASE__: JSON.stringify(pdfjsAssets.assetBase),
       },
-      plugins: [naraMirrorDarkThemePlugin(), naraUiShellRuntimeProxyPlugin(), react()],
+      plugins: [
+        naraMirrorDarkThemePlugin(),
+        naraUiShellRuntimeProxyPlugin(),
+        react(),
+        naraPdfjsAssetsPlugin(pdfjsAssets, outDir),
+      ],
       build: {
         outDir,
         emptyOutDir: !explicitOutDir,
@@ -389,12 +478,14 @@ export default defineConfig(({ mode }) => {
     define: {
       __NARA_BUILD_VERSION__: JSON.stringify(buildVersion),
       __NARA_CORE_WASM_URL__: JSON.stringify(coreWasm.url),
+      __NARA_PDFJS_ASSET_BASE__: JSON.stringify(pdfjsAssets.assetBase),
     },
     plugins: [
       naraMirrorDarkThemePlugin(),
       naraSandboxDevPlugin(),
       react(),
       agentNetCoreWasmPlugin(coreWasm, outDir),
+      naraPdfjsAssetsPlugin(pdfjsAssets, outDir),
       naraReleaseArtifactsPlugin({ announcementsDir, outDir, buildVersion }),
     ],
     server: {

@@ -348,9 +348,10 @@ describe('openAgentNetPrimarySocket revocation verification', () => {
     });
   });
 
-  it('latches agentNetRefused without revoked issue on DEVICE_REENROLLMENT_REQUIRES_APPROVAL during primary socket init', async () => {
+  it('latches agentNetRefused and emits agent-net-reenrollment-required on DEVICE_REENROLLMENT_REQUIRES_APPROVAL during primary socket init', async () => {
     stubWasmFetch();
-    const ctx = createTestContext();
+    const events: BrowserControllerEvent[] = [];
+    const ctx = createTestContext(events);
     ctx.ensureAgentNetMemberSingleFlight = vi.fn(async () => {
       throw Object.assign(new Error('DEVICE_REENROLLMENT_REQUIRES_APPROVAL: approval required'), {
         status: 403,
@@ -360,7 +361,11 @@ describe('openAgentNetPrimarySocket revocation verification', () => {
 
     await expect(openAgentNetPrimarySocket(ctx, createOpenParams())).resolves.toBeNull();
     expect(ctx.agentNetRefused).toBe(true);
-    expect(ctx.agentNetRevokedIssue).toBeNull();
+    expect(ctx.agentNetRevokedIssue).toMatchObject({
+      kind: 'device-removed',
+      detail: 'agent-net-reenrollment-required',
+    });
+    expect(events.filter((event) => event.type === 'issue')).toHaveLength(1);
   });
 
   it('latches agentNetRefused and emits agent-net-revoked on confirmed AGENT_NET_CLOSED_4410 callback', async () => {
@@ -392,13 +397,14 @@ describe('openAgentNetPrimarySocket revocation verification', () => {
   });
 
   it.each([
-    ['confirmed revocation', 403, JSON.stringify({ error: { code: 'DEVICE_REVOKED', message: 'revoked' } }), true],
-    ['bare HTTP 403', 403, JSON.stringify({ error: { code: 'FORBIDDEN', message: 'edge denied' } }), false],
-    ['bare HTTP 401', 401, JSON.stringify({}), false],
-    ['HTTP 503 outage', 503, 'unavailable', false],
+    ['confirmed revocation', 403, JSON.stringify({ error: { code: 'DEVICE_REVOKED', message: 'revoked' } }), 'agent-net-revoked'],
+    ['reenrollment approval required', 403, JSON.stringify({ error: { code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL', message: 'approval required' } }), 'agent-net-reenrollment-required'],
+    ['bare HTTP 403', 403, JSON.stringify({ error: { code: 'FORBIDDEN', message: 'edge denied' } }), null],
+    ['bare HTTP 401', 401, JSON.stringify({}), null],
+    ['HTTP 503 outage', 503, 'unavailable', null],
   ] as const)(
     'verifies opaque createProxiedBinarySocket handshake failure via directory (%s)',
-    async (_label, directoryStatus, directoryBody, expectRevoked) => {
+    async (_label, directoryStatus, directoryBody, expectedIssueDetail) => {
       installOpaqueFailingWebSocket();
       let directoryCalls = 0;
       const upstreamFetch = vi.fn(async () => {
@@ -438,11 +444,11 @@ describe('openAgentNetPrimarySocket revocation verification', () => {
 
       expect(opened).toBeNull();
       expect(directoryCalls).toBe(1);
-      expect(ctx.agentNetRefused).toBe(expectRevoked);
-      if (expectRevoked) {
+      expect(ctx.agentNetRefused).toBe(expectedIssueDetail !== null);
+      if (expectedIssueDetail !== null) {
         expect(ctx.agentNetRevokedIssue).toMatchObject({
           kind: 'device-removed',
-          detail: 'agent-net-revoked',
+          detail: expectedIssueDetail,
         });
         expect(events.filter((event) => event.type === 'issue')).toHaveLength(1);
       } else {
@@ -534,6 +540,38 @@ describe('openAgentNetPrimarySocket revocation verification', () => {
     expect(ctx.agentNetRevokedIssue).toMatchObject({
       kind: 'device-removed',
       detail: 'agent-net-revoked',
+    });
+    expect(events.filter((event) => event.type === 'issue')).toHaveLength(1);
+  });
+
+  it('probes directory on opaque reconnect failures and emits agent-net-reenrollment-required when approval is required', async () => {
+    stubWasmFetch();
+    const events: BrowserControllerEvent[] = [];
+    const ctx = createTestContext(events);
+    const directory = vi.fn(async () => {
+      throw Object.assign(new Error('DEVICE_REENROLLMENT_REQUIRES_APPROVAL'), {
+        status: 403,
+        code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL',
+      });
+    });
+    const api = createFakeClient({ connect: vi.fn(), directory });
+    ctx.ensureAgentNetMemberSingleFlight = vi.fn(async () => ({
+      api,
+      identity: { deviceId: 'web-self', transportPrivateKey: new Uint8Array(32) } as never,
+    }));
+    const fakeSocket = createFakeOpenedSocket(false);
+    const openSpy = vi.spyOn(AgentNetSocket, 'openWithBindings').mockResolvedValue(fakeSocket);
+
+    await openAgentNetPrimarySocket(ctx, createOpenParams());
+    openSpy.mock.calls[0][0].onRelayConnectFailed?.('AGENT_NET_SOCKET_ERROR', 1, 500);
+
+    await vi.waitFor(() => expect(ctx.agentNetRefused).toBe(true));
+    expect(directory).toHaveBeenCalledOnce();
+    expect(ctx.agentNetSocket).toBeNull();
+    expect(fakeSocket.close).toHaveBeenCalledWith(1006);
+    expect(ctx.agentNetRevokedIssue).toMatchObject({
+      kind: 'device-removed',
+      detail: 'agent-net-reenrollment-required',
     });
     expect(events.filter((event) => event.type === 'issue')).toHaveLength(1);
   });
@@ -637,9 +675,9 @@ describe('uploadControllerAttachment enrollment refusal handling', () => {
   });
 
   it.each([
-    ['DEVICE_REVOKED', true],
-    ['DEVICE_REENROLLMENT_REQUIRES_APPROVAL', false],
-  ] as const)('latches agentNetRefused and falls back to legacy upload on explicit %s', async (code, expectsRevokedIssue) => {
+    ['DEVICE_REVOKED', 'agent-net-revoked'],
+    ['DEVICE_REENROLLMENT_REQUIRES_APPROVAL', 'agent-net-reenrollment-required'],
+  ] as const)('latches agentNetRefused and falls back to legacy upload on explicit %s', async (code, expectedDetail) => {
     globalThis.fetch = vi.fn(
       async () =>
         new Response(JSON.stringify({ key: 'dl/legacy/note.txt' }), {
@@ -659,16 +697,11 @@ describe('uploadControllerAttachment enrollment refusal handling', () => {
 
     expect(extractAttachmentOssKey(uploaded.path)).toBe('dl/legacy/note.txt');
     expect(ctx.agentNetRefused).toBe(true);
-    if (expectsRevokedIssue) {
-      expect(ctx.agentNetRevokedIssue).toMatchObject({
-        kind: 'device-removed',
-        detail: 'agent-net-revoked',
-      });
-      expect(events.filter((event) => event.type === 'issue')).toHaveLength(1);
-    } else {
-      expect(ctx.agentNetRevokedIssue).toBeNull();
-      expect(events.filter((event) => event.type === 'issue')).toHaveLength(0);
-    }
+    expect(ctx.agentNetRevokedIssue).toMatchObject({
+      kind: 'device-removed',
+      detail: expectedDetail,
+    });
+    expect(events.filter((event) => event.type === 'issue')).toHaveLength(1);
   });
 });
 

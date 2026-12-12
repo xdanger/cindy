@@ -46,6 +46,7 @@ import {
   parseTranscriptUserFiles,
   parseTranscriptUserImages,
 } from './media';
+import { readSyntheticInputHandoffRecord } from './turnUsage';
 import type {
   ActivityStep,
   FlatEvent,
@@ -205,6 +206,11 @@ function flattenUserMessage(key: string, parsed: unknown, msg: RawMessage): Flat
   if (autoResumeInfo) {
     return [{ kind: 'auto_resume', key, info: autoResumeInfo }];
   }
+  const obj = asRecord(parsed);
+  const handoffRecord = readSyntheticInputHandoffRecord(msg, parsed);
+  if (handoffRecord) {
+    return [{ kind: 'input_handoff_record', key, record: handoffRecord }];
+  }
   const automationOrigin = extractMessageAutomationOrigin(msg.agentMeta);
   const sender = readMessageSender(parsed, msg.agentMeta);
   const fallbackRoute = readFallbackDispatchRoute(msg.agentMeta);
@@ -219,7 +225,6 @@ function flattenUserMessage(key: string, parsed: unknown, msg: RawMessage): Flat
   if (Array.isArray(parsed)) {
     return flattenUserArray(key, parsed, originField);
   }
-  const obj = asRecord(parsed);
   if (obj) {
     return flattenUserObject(key, obj, originField);
   }

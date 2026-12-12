@@ -1,14 +1,51 @@
 import type { ControllerStatus } from './types';
 
+const AGENT_NET_DEGRADED_DETAILS = new Set([
+  'agent-net-rejoin-unavailable',
+  'agent-net-reenrollment-required',
+  'agent-net-rejoin-requires-removal',
+]);
+
 const ALLOWED_CONTROLLER_ISSUE_DETAILS = new Set([
   'missing-from-device-list',
   'agent-net-revoked',
-  'agent-net-rejoin-unavailable',
+  ...AGENT_NET_DEGRADED_DETAILS,
   'legacy-4410',
   'primary-4410',
   'legacy-device-removed',
   'primary-device-removed',
 ]);
+
+export type DeviceRemovedNoticeKey =
+  | 'status.deviceRemoved.notice'
+  | 'status.deviceRemoved.partialNotice'
+  | 'status.deviceRemoved.reenrollmentNotice'
+  | 'status.deviceRemoved.rejoinRequiresRemoval';
+
+export function isAgentNetDegradedIssue(
+  issue: ControllerStatus['issue'] | null | undefined,
+): boolean {
+  return (
+    issue?.kind === 'device-removed' &&
+    typeof issue.detail === 'string' &&
+    AGENT_NET_DEGRADED_DETAILS.has(issue.detail)
+  );
+}
+
+export function deviceRemovedNoticeKey(
+  issue: ControllerStatus['issue'] | null | undefined,
+): DeviceRemovedNoticeKey {
+  switch (issue?.detail) {
+    case 'agent-net-reenrollment-required':
+      return 'status.deviceRemoved.reenrollmentNotice';
+    case 'agent-net-rejoin-requires-removal':
+      return 'status.deviceRemoved.rejoinRequiresRemoval';
+    case 'agent-net-rejoin-unavailable':
+      return 'status.deviceRemoved.partialNotice';
+    default:
+      return 'status.deviceRemoved.notice';
+  }
+}
 
 export type ControllerIssueDiagnosticMeta = {
   controllerStatus: string;

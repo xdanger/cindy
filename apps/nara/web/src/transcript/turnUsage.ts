@@ -1,7 +1,13 @@
+import {
+  INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
+  isSyntheticTriggerText,
+  parseInputHandoffEndRecord,
+  type InputHandoffEndRecord,
+} from '@cindy/maker-shared/synthetic-trigger';
 import { normalizeUsageCostMoney, type UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
 import { asRecord } from '../record';
 import type { RawMessage } from '../types';
-import { readNonNegativeInt, readString } from './contentParsing';
+import { parseContent, readNonNegativeInt, readString } from './contentParsing';
 import type { ParsedTurnCostPush, TranscriptTurnUsage } from './types';
 
 function resolveUsageMoney(rawMoney: unknown, rawCostUsd: unknown, isEstimate: boolean): UsageCostMoney | undefined {
@@ -125,11 +131,44 @@ export function applyTurnCostPatchToMessages(
   return changed ? next : null;
 }
 
+export function readSyntheticInputHandoffRecord(
+  msg: RawMessage,
+  parsed: unknown = parseContent(msg.content),
+): InputHandoffEndRecord | null {
+  if (msg.role !== 'user') return null;
+  const obj = asRecord(parsed);
+  if (obj) {
+    const hasAttachments =
+      (Array.isArray(obj.attachments) && obj.attachments.length > 0) ||
+      (Array.isArray(obj.images) && obj.images.length > 0) ||
+      (Array.isArray(obj.files) && obj.files.length > 0);
+    if (hasAttachments) return null;
+  }
+  const candidate =
+    typeof parsed === 'string'
+      ? parsed
+      : obj
+        ? typeof obj.text === 'string'
+          ? obj.text
+          : typeof obj.content === 'string'
+            ? obj.content
+            : null
+        : null;
+  if (candidate === null) return null;
+  const hasSyntheticProvenance =
+    isSyntheticTriggerText(candidate) ||
+    (typeof msg.clientId === 'string' &&
+      msg.clientId.startsWith(INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX));
+  if (!hasSyntheticProvenance) return null;
+  return parseInputHandoffEndRecord(candidate);
+}
+
 export function isUserTurnBoundaryMessage(msg: RawMessage): boolean {
   if (msg.role !== 'user') return false;
   const meta = asRecord(msg.agentMeta);
   if (readString(meta?.delivery) === 'steer') return false;
   if (meta?.autoResume === true || readString(meta?.systemCardType) === 'auto-resume') return false;
+  if (readSyntheticInputHandoffRecord(msg)) return false;
   return true;
 }
 
