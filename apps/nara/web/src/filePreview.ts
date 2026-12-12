@@ -98,7 +98,7 @@ const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
 
 function parentDir(absPath: string): string {
   const cut = Math.max(absPath.lastIndexOf('/'), absPath.lastIndexOf('\\'));
-  // A file directly under the root has the root as its folder, not none.
+  if (cut === 2 && WINDOWS_DRIVE_RE.test(absPath)) return absPath.slice(0, 3);
   return cut > 0 ? absPath.slice(0, cut) : absPath.slice(0, cut + 1);
 }
 

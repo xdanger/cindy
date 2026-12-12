@@ -776,12 +776,26 @@ describe('opening a step file', () => {
         Object.defineProperty(crypto, 'subtle', { value: origSubtle, configurable: true });
       }
 
+      const settledReads: Array<() => void> = [];
+      let completedRevokes = 0;
       const served = serveFile(pdfBytes);
-      await renderFileTab('out/report.pdf', { active: true });
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
+      served.revoke.mockImplementation(() => {
+        completedRevokes += 1;
+        while (settledReads.length > 0) settledReads.shift()!();
       });
+      const waitForPdfReadCount = async (expectedRevokes: number) => {
+        await act(async () => {
+          while (completedRevokes < expectedRevokes) {
+            await new Promise<void>((resolve) => {
+              settledReads.push(resolve);
+            });
+          }
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      };
+      await renderFileTab('out/report.pdf', { active: true });
+      await waitForPdfReadCount(1);
       expect(served.fetchMedia).toHaveBeenCalledTimes(1);
       expect(new URL(served.fetchMedia.mock.calls[0]![1]).searchParams.get('maxBytes')).toBe(String(PDF_PREVIEW_MAX_BYTES));
 
@@ -793,11 +807,16 @@ describe('opening a step file', () => {
       served.fetchMedia.mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
       await renderFileTab('out/report.pdf', { active: true, agentRunning: true });
       await renderFileTab('out/report.pdf', { active: true, agentRunning: false });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
       expect(served.fetchMedia).toHaveBeenCalledTimes(2);
 
       await renderFileTab('out/report.pdf', { active: false });
       await renderFileTab('out/report.pdf', { active: true });
       expect(served.fetchMedia).toHaveBeenCalledTimes(3);
+      await waitForPdfReadCount(2);
 
       let rejectInFlight!: (err: Error) => void;
       served.fetchMedia.mockImplementationOnce(
@@ -814,6 +833,8 @@ describe('opening a step file', () => {
       await renderFileTab('out/report.pdf', { active: true, agentRunning: false });
       await act(async () => {
         rejectInFlight(new Error('DEVICE_LINK_TIMEOUT'));
+        await Promise.resolve();
+        await Promise.resolve();
         await Promise.resolve();
         await Promise.resolve();
       });

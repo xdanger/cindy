@@ -115,6 +115,10 @@ export function DesktopAudioCard({
   const needsReloadRef = useRef(false);
   const resumeTimeRef = useRef<number | null>(null);
 
+  const [pageVisible, setPageVisible] = useState(
+    () => typeof document === 'undefined' || !document.hidden,
+  );
+  const effectivelyVisible = visible && pageVisible;
   const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined');
   const [phase, setPhase] = useState<AudioPhase>('idle');
   const [mediaEntry, setMediaEntry] = useState<ResolvedAudioEntry | null>(null);
@@ -139,6 +143,7 @@ export function DesktopAudioCard({
     if (el) {
       if (!el.ended && Number.isFinite(el.currentTime) && el.currentTime > 0) {
         resumeTimeRef.current = el.currentTime;
+        setCurrentTime(el.currentTime);
       }
       el.pause();
     }
@@ -199,8 +204,7 @@ export function DesktopAudioCard({
     setDuration(0);
   }, [executorId, fetchUrl, clearPendingCancel, releaseBlob]);
 
-  useEffect(() => {
-    if (visible) return;
+  const suspendForHidden = useCallback(() => {
     if (abortRef.current) {
       clearPendingCancel();
       abortRef.current.abort();
@@ -212,12 +216,19 @@ export function DesktopAudioCard({
     if (revokeRef.current) {
       evictRetainedBlob();
     } else {
+      autoPlayRef.current = false;
+      pendingPlayRequestRef.current = 0;
       audioRef.current?.pause();
     }
-  }, [visible, clearPendingCancel, evictRetainedBlob]);
+  }, [clearPendingCancel, evictRetainedBlob]);
 
   useEffect(() => {
-    if (!visible) {
+    if (effectivelyVisible) return;
+    suspendForHidden();
+  }, [effectivelyVisible, suspendForHidden]);
+
+  useEffect(() => {
+    if (!effectivelyVisible) {
       if (typeof IntersectionObserver !== 'undefined') setInView(false);
       return;
     }
@@ -236,7 +247,7 @@ export function DesktopAudioCard({
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [visible]);
+  }, [effectivelyVisible]);
 
   useEffect(() => {
     if (inView || playing || !revokeRef.current) return;
@@ -247,14 +258,13 @@ export function DesktopAudioCard({
     if (typeof document === 'undefined') return;
     const onVisibility = () => {
       if (document.hidden) {
-        autoPlayRef.current = false;
-        pendingPlayRequestRef.current = 0;
-        audioRef.current?.pause();
+        suspendForHidden();
       }
+      setPageVisible(!document.hidden);
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, []);
+  }, [suspendForHidden]);
 
   const mediaSeq = mediaEntry?.seq ?? 0;
 
@@ -390,7 +400,13 @@ export function DesktopAudioCard({
       resumeTimeRef.current = existingEl.currentTime;
     } else if (currentTime > 0 && (duration <= 0 || currentTime < duration)) {
       resumeTimeRef.current = currentTime;
-    } else {
+    } else if (
+      !(
+        resumeTimeRef.current !== null &&
+        resumeTimeRef.current > 0 &&
+        (duration <= 0 || resumeTimeRef.current < duration)
+      )
+    ) {
       resumeTimeRef.current = null;
     }
 
@@ -419,7 +435,8 @@ export function DesktopAudioCard({
         signal: controller.signal,
       })
       .then((fetched) => {
-        if (controller.signal.aborted || requestId !== latestPlayRequestId) {
+        const hiddenNow = typeof document !== 'undefined' && document.hidden;
+        if (controller.signal.aborted || hiddenNow || requestId !== latestPlayRequestId) {
           fetched.revoke?.();
           if (pendingPlayRequestRef.current === requestId) {
             autoPlayRef.current = false;

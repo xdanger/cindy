@@ -1267,7 +1267,7 @@ export function FilePreviewPane({
               fallback={renderFallbackCard(t('filePreview.xlsxFailed'))}
             >
               <LazyXlsxPreviewPane
-                active={active}
+                active={visible}
                 bytes={shown.bytes}
                 fileName={target.fileName}
                 onDownload={download.start}
@@ -1296,7 +1296,7 @@ export function FilePreviewPane({
                 fallback={renderFallbackCard(t('filePreview.modelFailed'))}
               >
                 <LazyModelPreviewPane
-                  active={active && !(showingGltfSource && gltfSourceText !== null)}
+                  active={visible && !(showingGltfSource && gltfSourceText !== null)}
                   visible={visible && !(showingGltfSource && gltfSourceText !== null)}
                   bytes={shown.bytes}
                   fingerprint={shown.fingerprint}
@@ -1322,7 +1322,7 @@ export function FilePreviewPane({
             fallback={renderFallbackCard(t('filePreview.drawioFailed'))}
           >
             <LazyDrawioPreviewPane
-              active={active}
+              active={visible}
               xml={shown.text}
               fileName={target.fileName}
               onClose={onClose}

@@ -19,22 +19,81 @@ function randomOpaqueToken(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
-let drawioRuntimePromise: Promise<string> | null = null;
+let cachedDrawioRuntime: string | null = null;
+let drawioRuntimeInFlight: {
+  promise: Promise<string>;
+  controller: AbortController;
+  consumers: number;
+} | null = null;
 
-function loadDrawioRuntime(): Promise<string> {
-  if (!drawioRuntimePromise) {
-    const started = fetch(drawioCgzUrl)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.arrayBuffer();
-      })
-      .then((buf) => pako.ungzip(new Uint8Array(buf), { to: 'string' }));
-    drawioRuntimePromise = started;
-    started.catch(() => {
-      if (drawioRuntimePromise === started) drawioRuntimePromise = null;
-    });
+export function resetDrawioRuntimeCacheForTests(): void {
+  cachedDrawioRuntime = null;
+  if (drawioRuntimeInFlight) {
+    drawioRuntimeInFlight.controller.abort();
+    drawioRuntimeInFlight = null;
   }
-  return drawioRuntimePromise;
+}
+
+function acquireDrawioRuntime(signal: AbortSignal): Promise<string> {
+  if (cachedDrawioRuntime !== null) return Promise.resolve(cachedDrawioRuntime);
+  if (signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  if (!drawioRuntimeInFlight) {
+    const controller = new AbortController();
+    const entry = {
+      controller,
+      consumers: 0,
+      promise: fetch(drawioCgzUrl, { signal: controller.signal })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.arrayBuffer();
+        })
+        .then((buf) => {
+          if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          const js = pako.ungzip(new Uint8Array(buf), { to: 'string' });
+          cachedDrawioRuntime = js;
+          return js;
+        }),
+    };
+    drawioRuntimeInFlight = entry;
+    entry.promise.then(
+      () => {
+        if (drawioRuntimeInFlight === entry) drawioRuntimeInFlight = null;
+      },
+      () => {
+        if (drawioRuntimeInFlight === entry) drawioRuntimeInFlight = null;
+      },
+    );
+  }
+  const entry = drawioRuntimeInFlight;
+  entry.consumers += 1;
+  return new Promise<string>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      entry.consumers -= 1;
+      if (entry.consumers <= 0 && drawioRuntimeInFlight === entry) {
+        drawioRuntimeInFlight = null;
+        entry.controller.abort();
+      }
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    entry.promise.then(
+      (js) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve(js);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 export function looksLikeDrawioXml(source: string): boolean {
@@ -80,6 +139,7 @@ export interface DrawioPreviewPaneProps {
 }
 
 export default function DrawioPreviewPane({
+  active = true,
   xml,
   fileName,
   onClose,
@@ -88,7 +148,7 @@ export default function DrawioPreviewPane({
   onDownload,
   downloadDisabled,
 }: DrawioPreviewPaneProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const dark = useDarkTheme();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -97,12 +157,25 @@ export default function DrawioPreviewPane({
   onBoundaryTabRef.current = onBoundaryTab;
   const [bridgeToken] = useState(randomOpaqueToken);
   const [cspNonce] = useState(randomOpaqueToken);
-  const [runtimeJs, setRuntimeJs] = useState<string | null>(null);
+  const [runtimeJs, setRuntimeJs] = useState<string | null>(() => cachedDrawioRuntime);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(() =>
     looksLikeDrawioXml(xml) ? 'loading' : 'error',
   );
   const [pageState, setPageState] = useState<{ page: number; pageCount: number }>({ page: 0, pageCount: 1 });
   const [retryNonce, setRetryNonce] = useState(0);
+  const [readyFor, setReadyFor] = useState<{
+    xml: string;
+    dark: boolean;
+    retryNonce: number;
+    locale: string;
+  } | null>(null);
+  const isReadyForCurrent =
+    readyFor !== null &&
+    readyFor.xml === xml &&
+    readyFor.dark === dark &&
+    readyFor.retryNonce === retryNonce &&
+    readyFor.locale === locale;
+  const shouldLoad = active || isReadyForCurrent;
 
   const sendViewerCommand = useCallback(
     (cmd: 'zoomIn' | 'zoomOut' | 'fit' | 'prevPage' | 'nextPage') => {
@@ -111,25 +184,39 @@ export default function DrawioPreviewPane({
     [bridgeToken],
   );
 
+  const validXml = useMemo(() => looksLikeDrawioXml(xml), [xml]);
+
   useEffect(() => {
-    if (!looksLikeDrawioXml(xml)) {
+    if (!shouldLoad) {
+      if (readyFor !== null) setReadyFor(null);
+      if (validXml && status !== 'loading') {
+        setStatus('loading');
+      }
+    }
+  }, [shouldLoad, readyFor, validXml, status]);
+
+  useEffect(() => {
+    if (!validXml) {
       setStatus('error');
       return;
     }
+    if (!shouldLoad) return;
+    if (runtimeJs !== null) return;
     setStatus('loading');
-    let alive = true;
-    void loadDrawioRuntime().then(
+    const controller = new AbortController();
+    void acquireDrawioRuntime(controller.signal).then(
       (js) => {
-        if (alive) setRuntimeJs(js);
+        if (!controller.signal.aborted) setRuntimeJs(js);
       },
       () => {
-        if (alive) setStatus('error');
+        if (controller.signal.aborted) return;
+        setStatus('error');
       },
     );
     return () => {
-      alive = false;
+      controller.abort();
     };
-  }, [xml, retryNonce]);
+  }, [validXml, retryNonce, shouldLoad, runtimeJs]);
 
   const toolbarLabels = useMemo(
     () => ({
@@ -144,9 +231,9 @@ export default function DrawioPreviewPane({
   );
 
   const srcDoc = useMemo(() => {
-    if (!runtimeJs || !looksLikeDrawioXml(xml)) return '';
+    if (!shouldLoad || !runtimeJs || !validXml) return '';
     return buildDrawioPreviewSrcDoc(xml, runtimeJs, dark, bridgeToken, cspNonce, toolbarLabels);
-  }, [xml, runtimeJs, dark, bridgeToken, cspNonce, toolbarLabels]);
+  }, [shouldLoad, xml, validXml, runtimeJs, dark, bridgeToken, cspNonce, toolbarLabels]);
 
   useEffect(() => {
     if (!srcDoc) return;
@@ -168,14 +255,19 @@ export default function DrawioPreviewPane({
         const nextPage =
           typeof payload.page === 'number' && payload.page >= 0 ? Math.min(payload.page, nextCount - 1) : 0;
         setPageState({ page: nextPage, pageCount: nextCount });
-        if (payload.kind === 'ready') setStatus('ready');
-      } else if (payload.kind === 'error') setStatus('error');
-      else if (payload.kind === 'escape') onCloseRef.current?.();
+        if (payload.kind === 'ready') {
+          setStatus('ready');
+          setReadyFor({ xml, dark, retryNonce, locale });
+        }
+      } else if (payload.kind === 'error') {
+        setReadyFor(null);
+        setStatus('error');
+      } else if (payload.kind === 'escape') onCloseRef.current?.();
       else if (payload.kind === 'tab') onBoundaryTabRef.current?.(Boolean(payload.shiftKey), iframeRef.current);
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [srcDoc, bridgeToken]);
+  }, [srcDoc, bridgeToken, xml, dark, retryNonce, locale]);
 
   if (status === 'error') {
     return (

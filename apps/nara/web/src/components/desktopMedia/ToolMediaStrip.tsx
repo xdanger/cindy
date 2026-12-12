@@ -1,6 +1,10 @@
 import { categorizeAttachment, extractFileExt } from '../../attachments';
 import { resolveDesktopMediaTarget, type DesktopMediaContext } from '../../desktopMedia';
-import { resolveLinkedFilePreviewTarget, type FilePreviewTarget } from '../../filePreview';
+import {
+  classifyFilePreviewKind,
+  resolveLinkedFilePreviewTarget,
+  type FilePreviewTarget,
+} from '../../filePreview';
 import type { TranscriptToolMedia } from '../../transcriptModel';
 import { DesktopAudioCard } from './DesktopAudioCard';
 import { DesktopFileDownloadButton } from './DesktopFileDownloadButton';
@@ -37,18 +41,19 @@ export function ToolMediaStrip({
     const fileName = item.name || resolved.fileName;
     const itemExt = extractFileExt(fileName);
     const resolvedExt = extractFileExt(resolved.fileName);
-    const classifyFileName =
-      itemExt && (!resolvedExt || itemExt === resolvedExt)
-        ? fileName
-        : resolvedExt
-          ? resolved.fileName
-          : fileName;
     const mediaKind =
       item.kind === 'audio'
         ? 'audio'
         : resolved.kind === 'desktop-file'
           ? resolved.mediaKind
           : 'file';
+    const itemKind = classifyFilePreviewKind(fileName, mediaKind);
+    const resolvedKind = classifyFilePreviewKind(resolved.fileName, mediaKind);
+    const classifyFileName = !resolvedExt
+      ? fileName
+      : itemExt && itemExt === resolvedExt && (itemKind === resolvedKind || (resolvedKind === 'text' && itemKind !== 'text'))
+        ? fileName
+        : resolved.fileName;
     return [{ item, idx, resolved, fileName, classifyFileName, mediaKind }];
   });
   const audios = resolvedNonVisual.filter((entry) => entry.mediaKind === 'audio');
@@ -152,7 +157,7 @@ export function ToolMediaStrip({
                 >
                   <span className="nara-msg-attach-chip-icon" aria-hidden="true">
                     <MediaCategoryIcon
-                      category={categorizeAttachment(fileName)}
+                      category={categorizeAttachment(classifyFileName)}
                       mediaKind={mediaKind}
                       fileName={classifyFileName}
                       size={12.5}

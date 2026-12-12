@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Code2, Download, Minus, Orbit, Plus, RotateCcw } from 'lucide-react';
 import { api } from '../../api';
 import {
-  applyBrowserDownloadSizeCap,
-  resolveDesktopMediaTarget,
+  normalizeAbsolutePath,
+  resolveScopedRelativeMediaUrl,
   type DesktopMediaContext,
 } from '../../desktopMedia';
 import { MODEL_PREVIEW_MAX_BYTES } from '../../filePreview';
@@ -218,52 +218,46 @@ async function resolveGltfExternalResources(
   absDir: string | undefined,
   signal: AbortSignal,
 ): Promise<{ revokers: Array<() => void>; depsFingerprint: string }> {
-  if (
-    externalUris.size > MAX_GLTF_EXTERNAL_RESOURCES ||
-    !mediaContext ||
-    !mediaContext.executorOnline ||
-    !absDir
-  ) {
+  const normAbsDir = absDir?.trim() ? normalizeAbsolutePath(absDir.trim()) : null;
+  if (externalUris.size > MAX_GLTF_EXTERNAL_RESOURCES || !normAbsDir) {
+    throw new PermanentModelResourceError('GLTF_EXTERNAL_RESOURCES_UNAVAILABLE');
+  }
+  if (!mediaContext || !mediaContext.executorOnline) {
     throw new Error('GLTF_EXTERNAL_RESOURCES_UNAVAILABLE');
+  }
+
+  let remainingBudget = Math.max(0, MODEL_PREVIEW_MAX_BYTES - baseByteLength);
+  if (remainingBudget <= 0) {
+    throw new PermanentModelResourceError('GLTF_RESOURCE_BUDGET_EXCEEDED');
+  }
+
+  const sortedUris = Array.from(externalUris).sort();
+  for (const rawUri of sortedUris) {
+    if (EXTERNAL_URI_SCHEME_RE.test(rawUri.trim())) {
+      throw new PermanentModelResourceError('GLTF_EXTERNAL_SCHEME_DISALLOWED');
+    }
+    if (!resolveScopedRelativeMediaUrl(rawUri, normAbsDir, mediaContext, remainingBudget)) {
+      throw new PermanentModelResourceError('GLTF_UNRESOLVABLE_URI');
+    }
   }
 
   const revokers: Array<() => void> = [];
   const uriMap = new Map<string, string>();
   const fingerprintParts: string[] = [];
-  let remainingBudget = Math.max(0, MODEL_PREVIEW_MAX_BYTES - baseByteLength);
-  const resourceContext: DesktopMediaContext = {
-    ...mediaContext,
-    relativeBaseDir: absDir,
-  };
 
   try {
-    const sortedUris = Array.from(externalUris).sort();
     for (const rawUri of sortedUris) {
       signal.throwIfAborted();
-      if (EXTERNAL_URI_SCHEME_RE.test(rawUri)) {
-        throw new PermanentModelResourceError('GLTF_EXTERNAL_SCHEME_DISALLOWED');
-      }
-      const cleanUri = rawUri.split(/[?#]/, 1)[0] ?? '';
-      let decodedUri = cleanUri;
-      try {
-        decodedUri = decodeURIComponent(cleanUri);
-      } catch {
-        throw new PermanentModelResourceError('GLTF_INVALID_URI');
-      }
-      if (!decodedUri || remainingBudget <= 0) {
+      if (remainingBudget <= 0) {
         throw new PermanentModelResourceError('GLTF_RESOURCE_BUDGET_EXCEEDED');
       }
-      const normalizedUri =
-        decodedUri.includes('/') || decodedUri.includes('\\') || decodedUri.startsWith('.')
-          ? decodedUri
-          : `./${decodedUri}`;
-      const resolved = resolveDesktopMediaTarget(normalizedUri, resourceContext, { kindHint: 'auto' });
-      if (resolved.kind !== 'desktop-file' && resolved.kind !== 'desktop-image') {
+      const scopedFetchUrl = resolveScopedRelativeMediaUrl(rawUri, normAbsDir, mediaContext, remainingBudget);
+      if (!scopedFetchUrl) {
         throw new PermanentModelResourceError('GLTF_UNRESOLVABLE_URI');
       }
       const fetched = await api.fetchRemoteMedia(
         mediaContext.executorId,
-        applyBrowserDownloadSizeCap(resolved.fetchUrl, remainingBudget),
+        scopedFetchUrl,
         { thumbnail: false, maxBytes: remainingBudget, signal },
       );
       if (fetched.revoke) revokers.push(fetched.revoke);

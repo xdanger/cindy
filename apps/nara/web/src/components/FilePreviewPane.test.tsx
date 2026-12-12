@@ -31,7 +31,7 @@ vi.mock('@google/model-viewer', () => {
 
 import pako from 'pako';
 import { api } from '../api';
-import type { DesktopMediaContext } from '../desktopMedia';
+import { resolveScopedRelativeMediaUrl, type DesktopMediaContext } from '../desktopMedia';
 import { demoFileBinary } from '../dev/demoFiles';
 import {
   DEMO_DRAWIO_XML,
@@ -40,12 +40,16 @@ import {
   buildDemoXlsxBytes,
   buildZipArchive,
 } from '../dev/demoRichMediaFixtures';
+import * as xlsxParser from '../xlsxParser';
 import { resolveFilePreviewTarget, type FilePreviewTarget } from '../filePreview';
 import { I18nProvider } from '../i18n';
 import { FilePreviewModal } from './FilePreviewModal';
 import { FilePreviewPane } from './FilePreviewPane';
 import { ToolMediaStrip } from './desktopMedia/ToolMediaStrip';
-import { buildDrawioPreviewSrcDoc } from './previews/DrawioPreviewPane';
+import DrawioPreviewPane, {
+  buildDrawioPreviewSrcDoc,
+  resetDrawioRuntimeCacheForTests,
+} from './previews/DrawioPreviewPane';
 import ModelPreviewPane from './previews/ModelPreviewPane';
 import XlsxPreviewPane from './previews/XlsxPreviewPane';
 
@@ -347,7 +351,7 @@ describe('Rich FilePreviewPane and ToolMediaStrip previews', () => {
         createdBlobs.push(blob as Blob);
         return `blob:rewritten-${createdBlobs.length}`;
       });
-      vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_execId, fetchUrl) => {
+      const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_execId, fetchUrl) => {
         const revoke = vi.fn();
         revokes.push(revoke);
         if (fetchUrl.includes('mesh.bin')) {
@@ -363,6 +367,13 @@ describe('Rich FilePreviewPane and ToolMediaStrip previews', () => {
       await waitFor(() => {
         expect(container.querySelector('model-viewer')?.getAttribute('src')).toBe('blob:rewritten-1');
       });
+      const siblingUrls = fetchSpy.mock.calls
+        .map((call) => new URL(call[1]))
+        .filter((u) => u.searchParams.get('path')?.endsWith('mesh.bin') || u.searchParams.get('path')?.endsWith('buffer0'));
+      expect(siblingUrls).toHaveLength(2);
+      for (const u of siblingUrls) {
+        expect(u.searchParams.get('baseDir')).toBe('/Users/alice/demo/assets');
+      }
       const rewrittenText = await createdBlobs[0]!.text();
       expect(rewrittenText).toContain('blob:sibling-bin');
       expect(rewrittenText).toContain('blob:sibling-extless');
@@ -1202,6 +1213,580 @@ describe('Rich FilePreviewPane and ToolMediaStrip previews', () => {
       getContextSpy.mockRestore();
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
+    }
+  });
+
+  it('rejects escaping or absolute model external resource URIs without fetching and scopes valid siblings with baseDir', async () => {
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    let blobSeq = 0;
+    URL.createObjectURL = vi.fn(() => `blob:scoped-${++blobSeq}`);
+    URL.revokeObjectURL = vi.fn();
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockImplementation((kind: string) => (kind === 'webgl2' ? ({} as never) : null));
+
+    try {
+      const rejectedUris = [
+        '../../private/report.csv',
+        '../assets/mesh.bin',
+        'sub/../../private/report.csv',
+        '/etc/passwd',
+        'C:\\secret.bin',
+        'C:/secret.bin',
+        'C:secret.bin',
+        '~/secret.bin',
+        '~\\secret.bin',
+        '\\\\server\\share\\secret.bin',
+        '//server/share/secret.bin',
+        '%2e%2e/%2e%2e/private/report.csv',
+        '%2fetc%2fpasswd',
+        '%5c%5cserver%5cshare%5csecret.bin',
+        'file:///etc/passwd',
+        'file%3a///etc/passwd',
+        'mesh.bin%00.png',
+        '.',
+        'textures/',
+      ];
+
+      const fetchSpy = vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({
+        url: 'blob:unexpected',
+        mimeType: 'application/octet-stream',
+        size: 4,
+        revoke: vi.fn(),
+      });
+
+      let caseIdx = 0;
+      for (const badUri of rejectedUris) {
+        fetchSpy.mockClear();
+        const bytes = new TextEncoder().encode(
+          JSON.stringify({
+            asset: { version: '2.0' },
+            buffers: [{ uri: badUri, byteLength: 4 }],
+          }),
+        );
+        caseIdx += 1;
+        act(() => {
+          root.render(
+            <I18nProvider>
+              <ModelPreviewPane
+                key={`bad-${caseIdx}`}
+                active={true}
+                visible={true}
+                bytes={bytes}
+                fingerprint={`fp-bad-${caseIdx}`}
+                fileName="untrusted.gltf"
+                absDir="/Users/alice/demo/assets"
+                mediaContext={CTX}
+                onDownload={() => undefined}
+                downloadDisabled={false}
+              />
+            </I18nProvider>,
+          );
+        });
+        await waitFor(() => {
+          expect(container.querySelector('.nara-file-preview-status')?.textContent).toContain(
+            'Could not load this 3D model',
+          );
+        });
+        expect(fetchSpy).not.toHaveBeenCalled();
+      }
+
+      fetchSpy.mockClear();
+      const mixedBytes = new TextEncoder().encode(
+        JSON.stringify({
+          asset: { version: '2.0' },
+          buffers: [{ uri: 'a-mesh.bin', byteLength: 4 }, { uri: 'textures/../../private/report.csv', byteLength: 4 }],
+        }),
+      );
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <ModelPreviewPane
+              key="mixed-escape"
+              active={true}
+              visible={true}
+              bytes={mixedBytes}
+              fingerprint="fp-mixed"
+              fileName="mixed.gltf"
+              absDir="/Users/alice/demo/assets"
+              mediaContext={CTX}
+              onDownload={() => undefined}
+              downloadDisabled={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      await waitFor(() => {
+        expect(container.querySelector('.nara-file-preview-status')?.textContent).toContain(
+          'Could not load this 3D model',
+        );
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      for (const missingDir of [undefined, '', '   ', 'relative/assets']) {
+        fetchSpy.mockClear();
+        const bytes = new TextEncoder().encode(
+          JSON.stringify({
+            asset: { version: '2.0' },
+            buffers: [{ uri: 'mesh.bin', byteLength: 4 }],
+          }),
+        );
+        caseIdx += 1;
+        act(() => {
+          root.render(
+            <I18nProvider>
+              <ModelPreviewPane
+                key={`nodir-${caseIdx}`}
+                active={true}
+                visible={true}
+                bytes={bytes}
+                fingerprint={`fp-nodir-${caseIdx}`}
+                fileName="orphan.gltf"
+                absDir={missingDir}
+                mediaContext={CTX}
+                onDownload={() => undefined}
+                downloadDisabled={false}
+              />
+            </I18nProvider>,
+          );
+        });
+        await waitFor(() => {
+          expect(container.querySelector('.nara-file-preview-status')?.textContent).toContain(
+            'Could not load this 3D model',
+          );
+        });
+        expect(fetchSpy).not.toHaveBeenCalled();
+      }
+
+      const validGltfBytes = new TextEncoder().encode(
+        JSON.stringify({
+          asset: { version: '2.0' },
+          buffers: [
+            { uri: 'mesh.bin', byteLength: 4 },
+            { uri: './sub/../mesh.bin', byteLength: 4 },
+          ],
+          images: [{ uri: 'textures/albedo.png' }],
+        }),
+      );
+      const seenFetchUrls: URL[] = [];
+      fetchSpy.mockReset();
+      fetchSpy.mockImplementation(async (_execId, fetchUrl) => {
+        seenFetchUrls.push(new URL(fetchUrl));
+        return {
+          url: `blob:ok-${seenFetchUrls.length}`,
+          mimeType: 'application/octet-stream',
+          size: 4,
+          revoke: vi.fn(),
+        };
+      });
+      vi.spyOn(globalThis, 'fetch').mockImplementation(
+        async () => new Response(new Uint8Array([1, 2, 3, 4]) as BodyInit),
+      );
+
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <ModelPreviewPane
+              key="valid-posix"
+              active={true}
+              visible={true}
+              bytes={validGltfBytes}
+              fingerprint="fp-valid-posix"
+              fileName="scene.gltf"
+              absDir="/Users/alice/demo/assets"
+              mediaContext={CTX}
+              onDownload={() => undefined}
+              downloadDisabled={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      await waitFor(() => {
+        expect(container.querySelector('model-viewer')?.getAttribute('src')).toMatch(/^blob:scoped-/);
+      });
+      expect(seenFetchUrls).toHaveLength(3);
+      expect(seenFetchUrls.map((u) => u.searchParams.get('path')).sort()).toEqual([
+        '/Users/alice/demo/assets/mesh.bin',
+        '/Users/alice/demo/assets/mesh.bin',
+        '/Users/alice/demo/assets/textures/albedo.png',
+      ]);
+      for (const u of seenFetchUrls) {
+        expect(u.protocol).toBe('xdt-file:');
+        expect(u.searchParams.get('baseDir')).toBe('/Users/alice/demo/assets');
+        expect(Number(u.searchParams.get('maxBytes'))).toBeGreaterThan(0);
+      }
+
+      const winCtx: DesktopMediaContext = {
+        executorId: 'dev-win',
+        executorOnline: true,
+        workingDir: 'C:\\Users\\alice',
+        projectDir: 'C:\\Users\\alice',
+        sessionId: 'sess-win',
+      };
+      const winAbsDir = 'C:\\Users\\alice\\models';
+      for (const badWinUri of [
+        '..\\secret.bin',
+        'sub\\..\\..\\secret.bin',
+        'D:\\other\\mesh.bin',
+        'C:secret.bin',
+        '/etc/passwd',
+        'mesh.bin:stream',
+        'mesh.bin ',
+      ]) {
+        expect(resolveScopedRelativeMediaUrl(badWinUri, winAbsDir, winCtx, 4096)).toBeNull();
+      }
+      const winSibling = new URL(resolveScopedRelativeMediaUrl('mesh.bin', winAbsDir, winCtx, 4096)!);
+      expect(winSibling.searchParams.get('path')).toBe('C:\\Users\\alice\\models\\mesh.bin');
+      expect(winSibling.searchParams.get('baseDir')).toBe('C:\\Users\\alice\\models');
+      expect(winSibling.searchParams.get('maxBytes')).toBe('4096');
+
+      const winNested = new URL(resolveScopedRelativeMediaUrl('textures\\albedo.png', winAbsDir, winCtx, 4096)!);
+      expect(winNested.searchParams.get('path')).toBe('C:\\Users\\alice\\models\\textures\\albedo.png');
+      expect(winNested.searchParams.get('baseDir')).toBe('C:\\Users\\alice\\models');
+
+      const winSubBack = new URL(resolveScopedRelativeMediaUrl('./sub/../textures/normal.png', winAbsDir, winCtx, 4096)!);
+      expect(winSubBack.searchParams.get('path')).toBe('C:\\Users\\alice\\models\\textures\\normal.png');
+      expect(winSubBack.searchParams.get('baseDir')).toBe('C:\\Users\\alice\\models');
+
+      const winRootTarget = resolveFilePreviewTarget('C:\\scene.gltf', winCtx)!;
+      expect(winRootTarget.absDir).toBe('C:\\');
+      const winRootSibling = new URL(resolveScopedRelativeMediaUrl('mesh.bin', winRootTarget.absDir, winCtx, 1024)!);
+      expect(winRootSibling.searchParams.get('path')).toBe('C:\\mesh.bin');
+      expect(winRootSibling.searchParams.get('baseDir')).toBe('C:\\');
+      expect(winRootSibling.searchParams.get('maxBytes')).toBe('1024');
+
+      const sshCtx: DesktopMediaContext = {
+        executorId: 'dev-mac',
+        executorOnline: true,
+        workingDir: '/home/alice/proj',
+        sessionId: 'sess-ssh',
+        remoteHostId: 'host-1',
+      };
+      const sshSibling = new URL(resolveScopedRelativeMediaUrl('textures/albedo.png', '/home/alice/proj/assets', sshCtx, 2048)!);
+      expect(sshSibling.searchParams.get('path')).toBe('/home/alice/proj/assets/textures/albedo.png');
+      expect(sshSibling.searchParams.get('baseDir')).toBe('/home/alice/proj/assets');
+      expect(sshSibling.searchParams.get('remoteHostId')).toBe('host-1');
+      expect(resolveScopedRelativeMediaUrl('mesh.bin', '/etc', sshCtx, 2048)).toBeNull();
+      expect(resolveScopedRelativeMediaUrl('mesh.bin', winAbsDir, sshCtx, 2048)).toBeNull();
+      expect(resolveScopedRelativeMediaUrl('mesh.bin', '/Users/alice/demo/assets', CTX, 0)).toBeNull();
+      expect(resolveScopedRelativeMediaUrl('mesh.bin', '/Users/alice/demo/assets', CTX, -1)).toBeNull();
+
+      act(() => root.render(null));
+    } finally {
+      getContextSpy.mockRestore();
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
+  });
+
+  it('aborts in-flight fetch, releases blob lease, and preserves playback position when browser tab hides in DesktopAudioCard', async () => {
+    const origHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    const setDocHidden = (hidden: boolean) => {
+      Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    };
+
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    let inflightSignal: AbortSignal | undefined;
+    let resolveInflight!: (value: { url: string; mimeType: string; size: number; revoke: () => void }) => void;
+    const revokeInflight = vi.fn();
+    const revokeFirst = vi.fn();
+    const revokeSecond = vi.fn();
+    const fetchSpy = vi
+      .spyOn(api, 'fetchRemoteMedia')
+      .mockImplementationOnce(
+        (_id, _url, opts) =>
+          new Promise((resolve) => {
+            inflightSignal = opts?.signal;
+            resolveInflight = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ url: 'blob:audio-pos-1', mimeType: 'audio/wav', size: 64, revoke: revokeFirst })
+      .mockResolvedValueOnce({ url: 'blob:audio-pos-2', mimeType: 'audio/wav', size: 64, revoke: revokeSecond });
+
+    try {
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <ToolMediaStrip
+              media={[{ kind: 'audio', url: 'xdt-audio://open?path=%2FUsers%2Falice%2Fdemo%2Fpos.wav', name: 'pos.wav' }]}
+              mediaContext={CTX}
+              visible={true}
+              onPreviewImage={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+
+      act(() => container.querySelector<HTMLButtonElement>('.nara-audio-play-btn')!.click());
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      setDocHidden(true);
+      expect(inflightSignal?.aborted).toBe(true);
+      await act(async () => {
+        resolveInflight({ url: 'blob:aborted', mimeType: 'audio/wav', size: 64, revoke: revokeInflight });
+        await Promise.resolve();
+      });
+      expect(revokeInflight).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('audio')).toBeNull();
+
+      setDocHidden(false);
+      act(() => container.querySelector<HTMLButtonElement>('.nara-audio-play-btn')!.click());
+      await waitFor(() => {
+        expect(container.querySelector('audio')?.getAttribute('src')).toBe('blob:audio-pos-1');
+      });
+
+      const firstAudio = container.querySelector<HTMLAudioElement>('audio')!;
+      Object.defineProperty(firstAudio, 'duration', { value: 60, configurable: true });
+      firstAudio.currentTime = 12.5;
+      act(() => {
+        firstAudio.dispatchEvent(new Event('loadedmetadata'));
+        firstAudio.dispatchEvent(new Event('timeupdate'));
+      });
+      expect(container.querySelector('.nara-audio-time')?.textContent).toBe('0:12 / 1:00');
+
+      setDocHidden(true);
+      expect(revokeFirst).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('audio')).toBeNull();
+      expect(container.querySelector('.nara-audio-time')?.textContent).toBe('0:12 / 1:00');
+
+      setDocHidden(false);
+      act(() => container.querySelector<HTMLButtonElement>('.nara-audio-play-btn')!.click());
+      await waitFor(() => {
+        expect(container.querySelector('audio')?.getAttribute('src')).toBe('blob:audio-pos-2');
+      });
+
+      const secondAudio = container.querySelector<HTMLAudioElement>('audio')!;
+      Object.defineProperty(secondAudio, 'duration', { value: 60, configurable: true });
+      act(() => {
+        secondAudio.dispatchEvent(new Event('loadedmetadata'));
+      });
+      expect(secondAudio.currentTime).toBe(12.5);
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      if (origHidden) Object.defineProperty(document, 'hidden', origHidden);
+      else delete (document as unknown as Record<string, unknown>).hidden;
+    }
+  });
+
+  it('preserves compound .drawio.xml preview classification in ToolMediaStrip when display name only shares .xml', () => {
+    const onPreviewFile = vi.fn();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ToolMediaStrip
+            media={[
+              { kind: 'file', url: '/Users/alice/demo/arch.drawio.xml', name: '架构.xml' },
+              { kind: 'file', url: 'cindy-media://blobs/deadbeef.xml', name: 'flow.drawio.xml' },
+            ]}
+            mediaContext={CTX}
+            visible={true}
+            onPreviewImage={vi.fn()}
+            onPreviewFile={onPreviewFile}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const chips = Array.from(container.querySelectorAll<HTMLButtonElement>('button.nara-msg-attach-chip'));
+    expect(chips).toHaveLength(2);
+    expect(chips[0]!.textContent).toContain('架构.xml');
+    expect(chips[1]!.textContent).toContain('flow.drawio.xml');
+
+    act(() => chips[0]!.click());
+    act(() => chips[1]!.click());
+    expect(onPreviewFile.mock.calls.map(([target]) => [target.fileName, target.kind])).toEqual([
+      ['arch.drawio.xml', 'drawio'],
+      ['flow.drawio.xml', 'drawio'],
+    ]);
+  });
+
+  it('defers DrawioPreviewPane runtime fetch while hidden, aborts pending init on hide, and preserves ready state across hide/show', async () => {
+    resetDrawioRuntimeCacheForTests();
+    const runtimeGzip = pako.gzip('window.GraphViewer={createViewerForElement:function(){}};');
+    let firstSignal: AbortSignal | undefined;
+    let resolveFirstFetch!: (res: Response) => void;
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(
+        (_input, init) =>
+          new Promise((resolve) => {
+            firstSignal = init?.signal ?? undefined;
+            resolveFirstFetch = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(new Response(runtimeGzip as BodyInit));
+
+    const renderDrawio = (active: boolean) => {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <DrawioPreviewPane
+              active={active}
+              xml={DEMO_DRAWIO_XML}
+              fileName="architecture.drawio"
+              onDownload={() => undefined}
+              downloadDisabled={false}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    try {
+      renderDrawio(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(container.querySelector('iframe.nara-fp-drawio-frame')).toBeNull();
+
+      renderDrawio(true);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      renderDrawio(false);
+      expect(firstSignal?.aborted).toBe(true);
+      await act(async () => {
+        resolveFirstFetch(new Response(runtimeGzip as BodyInit));
+        await Promise.resolve();
+      });
+      expect(container.querySelector('iframe.nara-fp-drawio-frame')).toBeNull();
+
+      renderDrawio(true);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      await waitFor(() => {
+        expect(container.querySelector('iframe.nara-fp-drawio-frame')).not.toBeNull();
+      });
+
+      const iframe = container.querySelector<HTMLIFrameElement>('iframe.nara-fp-drawio-frame')!;
+      const token = /var T="([^"]+)"/.exec(iframe.getAttribute('srcdoc') ?? '')![1]!;
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: iframe.contentWindow,
+            data: { __naraDrawioPreview: token, kind: 'ready', page: 0, pageCount: 2 },
+          }),
+        );
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: iframe.contentWindow,
+            data: { __naraDrawioPreview: token, kind: 'page', page: 1, pageCount: 2 },
+          }),
+        );
+      });
+      expect(container.querySelector('[data-drawio-page-counter]')?.textContent).toBe('2 / 2');
+
+      renderDrawio(false);
+      expect(container.querySelector('iframe.nara-fp-drawio-frame')).toBe(iframe);
+      expect(container.querySelector('[data-drawio-page-counter]')?.textContent).toBe('2 / 2');
+
+      renderDrawio(true);
+      expect(container.querySelector('iframe.nara-fp-drawio-frame')).toBe(iframe);
+      expect(container.querySelector('[data-drawio-page-counter]')?.textContent).toBe('2 / 2');
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+      renderDrawio(false);
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <DrawioPreviewPane
+              active={false}
+              xml={`${DEMO_DRAWIO_XML}\n`}
+              fileName="architecture.drawio"
+              onDownload={() => undefined}
+              downloadDisabled={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      expect(container.querySelector('iframe.nara-fp-drawio-frame')).toBeNull();
+      renderDrawio(false);
+      expect(container.querySelector('iframe.nara-fp-drawio-frame')).toBeNull();
+
+      resetDrawioRuntimeCacheForTests();
+      fetchSpy.mockRejectedValueOnce(new DOMException('Browser aborted', 'AbortError'));
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <DrawioPreviewPane
+              key="browser-abort"
+              active={true}
+              xml={DEMO_DRAWIO_XML}
+              fileName="architecture.drawio"
+              onDownload={() => undefined}
+              downloadDisabled={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      await waitFor(() => {
+        expect(container.querySelector('.nara-file-preview-status')?.textContent).toContain(
+          'Could not render this diagram',
+        );
+      });
+    } finally {
+      resetDrawioRuntimeCacheForTests();
+    }
+  });
+
+  it('passes page visibility to LazyXlsxPreviewPane so hidden browser tabs abort in-flight XLSX parsing and resume on return', async () => {
+    const xlsxBytes = buildDemoXlsxBytes();
+    const xlsxTarget = resolveFilePreviewTarget('reports/metrics-q4.xlsx', CTX)!;
+    const visibilitySpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const origParse = xlsxParser.parseXlsxWorkbookAsync;
+    let firstParseSignal: AbortSignal | undefined;
+    let parseCalls = 0;
+    const parseSpy = vi.spyOn(xlsxParser, 'parseXlsxWorkbookAsync').mockImplementation((bytes, signal) => {
+      parseCalls += 1;
+      if (parseCalls === 1) {
+        firstParseSignal = signal;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        });
+      }
+      return origParse(bytes, signal);
+    });
+    vi.spyOn(api, 'fetchRemoteMedia').mockResolvedValue({
+      url: 'blob:xlsx-vis',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      size: xlsxBytes.byteLength,
+      revoke: vi.fn(),
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(xlsxBytes.slice() as BodyInit));
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <FilePreviewPane target={xlsxTarget} mediaContext={CTX} active={true} />
+          </I18nProvider>,
+        );
+      });
+      await waitFor(() => {
+        expect(parseCalls).toBe(1);
+      });
+      expect(firstParseSignal?.aborted).toBe(false);
+
+      visibilitySpy.mockReturnValue('hidden');
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(firstParseSignal?.aborted).toBe(true);
+      expect(container.querySelector('.nara-fp-table')).toBeNull();
+
+      visibilitySpy.mockReturnValue('visible');
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await waitFor(() => {
+        expect(parseCalls).toBe(2);
+        expect(container.querySelector('.nara-fp-table')).not.toBeNull();
+      });
+    } finally {
+      parseSpy.mockRestore();
+      visibilitySpy.mockRestore();
     }
   });
 });
