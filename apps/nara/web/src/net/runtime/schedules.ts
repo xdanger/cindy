@@ -28,6 +28,7 @@ import {
   parseRemoteSchedule,
   parseScheduleRuns,
   parseScheduleSidebarIndex,
+  resolveScheduleActiveFailure,
   sortUnifiedSchedules,
 } from '../../schedules';
 
@@ -222,6 +223,13 @@ export async function getSchedule(runtime: BrowserRuntimeContext, scheduleKey: s
               running: existing.running,
               unreadCount: existing.unreadCount,
               unreadFailedCount: existing.unreadFailedCount,
+              ...(typeof existing.pendingReadCount === 'number'
+                ? { pendingReadCount: existing.pendingReadCount }
+                : {}),
+              ...(typeof existing.hasActiveFailure === 'boolean'
+                ? { hasActiveFailure: existing.hasActiveFailure }
+                : {}),
+              ...(existing.activeFailure !== undefined ? { activeFailure: existing.activeFailure } : {}),
               latestRunStatus: existing.latestRunStatus,
               latestRunAt: existing.latestRunAt,
               latestRunSessionId: existing.latestRunSessionId,
@@ -270,6 +278,8 @@ export async function listScheduleRuns(runtime: BrowserRuntimeContext, scheduleK
           sessionId: r.sessionId,
           threadId: r.threadId,
           readAt: r.readAt,
+          ...(r.failureRecovered ? { failureRecovered: true } : {}),
+          ...(r.preRunTransientQuiet ? { preRunTransientQuiet: true } : {}),
         }));
         const cached = runtime.schedulesCacheByDevice.get(parsed.executorId);
         if (cached) {
@@ -279,6 +289,7 @@ export async function listScheduleRuns(runtime: BrowserRuntimeContext, scheduleK
               s.scheduleId === parsed.sessionId
                 ? {
                     ...s,
+                    ...resolveScheduleActiveFailure(runs, limit, s),
                     latestRunStatus: latest.status,
                     latestRunAt: latest.firedAt,
                     latestRunSessionId: latest.sessionId,
@@ -382,6 +393,7 @@ export function pauseSchedule(runtime: BrowserRuntimeContext, scheduleKey: strin
     running: false,
     unreadCount: 0,
     unreadFailedCount: 0,
+    pendingReadCount: 0,
   });
 }
 
@@ -501,7 +513,7 @@ export function markScheduleRunsRead(runtime: BrowserRuntimeContext, scheduleKey
     scheduleKey,
     'maker:schedule:mark-schedule-runs-read',
     'mark-read',
-    { unreadCount: 0, unreadFailedCount: 0 },
+    { unreadCount: 0, unreadFailedCount: 0, pendingReadCount: 0 },
   );
 }
 

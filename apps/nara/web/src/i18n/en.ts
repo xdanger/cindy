@@ -1729,6 +1729,7 @@ export const en = {
   'automations.runs.summary.highRounds': 'High run count ({count})',
   'automations.failure.missingPlugin': 'Required plugin “{plugin}” is missing or disabled.',
   'automations.failure.precheck': 'The pre-run check failed. This run did not start.',
+  'automations.failure.checkStreak': '{failures} consecutive failed checks',
   'automations.failure.prCheckAuth': 'GitHub sign-in expired and blocked the pre-run check.',
   'automations.failure.subscriptionLimited': 'Subscription usage limit reached. Switch model sources or wait for reset.',
   'automations.failure.subscriptionLimitedUntil': 'Subscription usage limit reached. Expected reset: {resetAt}.',

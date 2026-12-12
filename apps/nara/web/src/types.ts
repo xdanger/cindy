@@ -3,6 +3,7 @@ import type { AgentInputTailRecovery } from '@cindy/maker-shared/agent-input-pro
 import type { PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import type { AutoResumeCardInfo } from './autoResume';
 import type {
+  PrecheckContext,
   PrCheckDiagnosis,
   ScheduleFailureKind,
   ScheduleMissingPlugin,
@@ -849,6 +850,12 @@ export interface ScheduleRecentRun {
   preRunTransientQuiet?: boolean;
 }
 
+export interface ScheduleRunHookMeta {
+  decision?: string;
+  checkSucceeded?: boolean;
+  automationHost?: { hostOnly?: boolean };
+}
+
 export interface ScheduleRunEntry {
   id: string;
   scheduleId: string;
@@ -866,8 +873,19 @@ export interface ScheduleRunEntry {
   totalTokens?: number | null;
   failureKind?: ScheduleFailureKind;
   preRunBlocked?: true;
+  preRunTransientQuiet?: true;
+  precheckContext?: PrecheckContext;
+  preRunHookMeta?: ScheduleRunHookMeta;
+  costAttribution?: 'unavailable';
   missingPlugin?: ScheduleMissingPlugin;
   prCheckDiagnosis?: PrCheckDiagnosis;
+}
+
+export interface ScheduleActiveFailureRef {
+  runId: string;
+  firedAt: number;
+  recoverableByCheck?: true;
+  source?: 'sidebar' | 'history';
 }
 
 export interface UnifiedSchedule {
@@ -908,6 +926,9 @@ export interface UnifiedSchedule {
   running: boolean;
   unreadCount: number;
   unreadFailedCount: number;
+  pendingReadCount?: number;
+  hasActiveFailure?: boolean;
+  activeFailure?: ScheduleActiveFailureRef | null;
   latestRunStatus: ScheduleRunStatus | null;
   latestRunAt: number | null;
   latestRunSessionId: string | null;

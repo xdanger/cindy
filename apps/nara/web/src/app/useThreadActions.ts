@@ -40,6 +40,7 @@ import {
 } from '../orcaWorkerArchive';
 import { shouldAutoOpenMobileDrawer } from '../responsive';
 import { routesEqual, scrollToDomFragment, type InternalNaraLink } from '../router';
+import { resolveScheduleActiveFailure, schedulePendingReadCount } from '../schedules';
 import {
   TaskMoveMembers,
   cancelAllTaskMoves,
@@ -218,7 +219,14 @@ export function useThreadActions({
         shared.setSchedules((prev) =>
           prev.map((item) =>
             item.id === schedule.id
-              ? { ...item, status: 'paused', running: false, unreadCount: 0, unreadFailedCount: 0 }
+              ? {
+                  ...item,
+                  status: 'paused',
+                  running: false,
+                  unreadCount: 0,
+                  unreadFailedCount: 0,
+                  pendingReadCount: 0,
+                }
               : item,
           ),
         );
@@ -274,12 +282,20 @@ export function useThreadActions({
   );
 
   const handleLatestRunLoaded = useCallback(
-    (scheduleId: string, latest: ScheduleRunEntry) => {
+    (
+      scheduleId: string,
+      latest: ScheduleRunEntry,
+      runs?: readonly ScheduleRunEntry[],
+      limit?: number,
+    ) => {
       shared.setSchedules((prev) =>
         prev.map((item) =>
           item.id === scheduleId
             ? {
                 ...item,
+                ...(runs
+                  ? resolveScheduleActiveFailure(runs, limit ?? runs.length + 1, item)
+                  : {}),
                 latestRunStatus: latest.status,
                 latestRunAt: latest.firedAt,
                 latestRunSessionId: latest.sessionId,
@@ -294,12 +310,13 @@ export function useThreadActions({
 
   const handleMarkScheduleRunsRead = useCallback(
     async (schedule: UnifiedSchedule) => {
-      if (schedule.unreadCount === 0) return;
+      const pendingCount = schedulePendingReadCount(schedule);
+      if (pendingCount === 0) return;
       await api.markScheduleRunsRead(schedule.id);
       shared.setSchedules((prev) =>
         prev.map((item) =>
-          item.id === schedule.id && item.unreadCount === schedule.unreadCount
-            ? { ...item, unreadCount: 0, unreadFailedCount: 0 }
+          item.id === schedule.id && schedulePendingReadCount(item) === pendingCount
+            ? { ...item, unreadCount: 0, unreadFailedCount: 0, pendingReadCount: 0 }
             : item,
         ),
       );

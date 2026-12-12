@@ -1724,10 +1724,30 @@ a.nara-started-task-link:focus-visible {
   display: none;
 }
 
-.nara-auto-run-failure[open] > summary {
+.nara-auto-run-failure[open] > summary,
+.nara-auto-run-failure[open] > summary .nara-auto-run-preview {
   display: block;
   -webkit-line-clamp: unset;
   overflow: visible;
+}
+
+.nara-auto-failure-context {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--nara-fg-secondary);
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.nara-auto-run-precheck {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--nara-fg-secondary);
+  white-space: pre-line;
+  word-break: break-word;
 }
 
 .nara-auto-run-failure-chevron {
