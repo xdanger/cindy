@@ -10,12 +10,14 @@ import {
 } from '@cindy/agent-net/portable';
 import { remoteMediaCache, remoteVideoCache, sentMediaPreviewCache } from '../browserMedia';
 import {
+  classifyAgentNetExplicitRefusal,
   createControllerSessionLinks,
   createTransportAttestationHandlers,
   openAgentNetPrimarySocket,
   openOnPrimaryWithSessionGrace,
   wrapCarrierCheckedInvokes,
 } from './agentNetBoot';
+import type { RejoinDeviceResult } from '../runtimeContract';
 import { AGENT_NET_NODE_SENTINEL_TOKEN } from './constants';
 import { bindFacadeEvents } from './facadeEvents';
 import {
@@ -185,7 +187,7 @@ export async function rejoinControllerDevice(
   ctx: ControllerContext,
   expectedScope?: { region: string; userId: string },
   opts?: { signal?: AbortSignal },
-): Promise<{ agentNet: 'rejoined' | 'unavailable' }> {
+): Promise<RejoinDeviceResult> {
   if (ctx.rejoinInFlight) {
     throw Object.assign(new Error('Device rejoin already in progress'), {
       code: 'DEVICE_REJOIN_BUSY',
@@ -219,7 +221,7 @@ export async function rejoinControllerDevice(
       throw Object.assign(new Error('Session changed'), { code: 'SESSION_CHANGED' });
     }
   };
-  const run = (async (): Promise<{ agentNet: 'rejoined' | 'unavailable' }> => {
+  const run = (async (): Promise<RejoinDeviceResult> => {
     try {
       await ctx.officialFetch('device-link', '/api/device-link/rejoin', {
         method: 'POST',
@@ -242,7 +244,7 @@ export async function rejoinControllerDevice(
     }
     assertCurrent();
 
-    let agentNet: 'rejoined' | 'unavailable' = 'unavailable';
+    let agentNet: RejoinDeviceResult['agentNet'] = 'unavailable';
     let keepAgentNetRefused = false;
     let keepAgentNetRevokedIssue: DeviceLinkConnectionIssue | null = null;
     try {
@@ -253,15 +255,23 @@ export async function rejoinControllerDevice(
     } catch (error) {
       assertCurrent();
       const msg = error instanceof Error ? error.message : String(error);
+      const requiresRemoval = classifyAgentNetExplicitRefusal(error) === 'reenrollment-required';
       keepAgentNetRefused = true;
       ctx.agentNetRefused = true;
       keepAgentNetRevokedIssue = {
         kind: 'device-removed',
-        detail: 'agent-net-rejoin-unavailable',
+        detail: requiresRemoval
+          ? 'agent-net-rejoin-requires-removal'
+          : 'agent-net-rejoin-unavailable',
         at: Date.now(),
       };
-      ctx.log('warn', `Agent-Net 重新加入失败（${msg}），先恢复 Device Link 连接`);
-      agentNet = 'unavailable';
+      ctx.log(
+        'warn',
+        requiresRemoval
+          ? `Agent-Net 重新加入需先移除旧设备（${msg}），先恢复 Device Link 连接`
+          : `Agent-Net 重新加入失败（${msg}），先恢复 Device Link 连接`,
+      );
+      agentNet = requiresRemoval ? 'requires-approval' : 'unavailable';
     }
     assertCurrent();
 

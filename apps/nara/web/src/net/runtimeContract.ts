@@ -283,6 +283,10 @@ export interface PeerThreadSubscriptionResult {
   accountScope?: string | null;
 }
 
+export interface RejoinDeviceResult {
+  agentNet: 'rejoined' | 'requires-approval' | 'unavailable';
+}
+
 export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remoteDesktopRequest'> {
   remoteDesktopRequest<T = unknown>(deviceId: string, request: RemoteDesktopRequest): Promise<T>;
   bootstrap(): Promise<AppStateResponse>;
@@ -430,7 +434,7 @@ export interface NaraRuntime extends Omit<EndpointClient<HostEndpointMap>, 'remo
   rejoinDevice(
     expectedScope?: AccountScopeTarget,
     opts?: { signal?: AbortSignal },
-  ): Promise<{ agentNet: 'rejoined' | 'unavailable' }>;
+  ): Promise<RejoinDeviceResult>;
   peekCachedRunnerMeta(deviceId: string): RunnerMetaResponse | null;
   getDeviceConfigSnapshot(deviceId: string): DeviceConfigSnapshot | null;
   retainDeviceConfig(deviceId: string): () => void;

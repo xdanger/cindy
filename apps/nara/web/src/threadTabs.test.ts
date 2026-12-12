@@ -10,12 +10,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   THREAD_CHAT_TAB_ID,
   closeThreadFeatureTab,
+  createRemoteDesktopHandoffTab,
   getThreadTabsState,
   loadThreadTabsMap,
   openThreadFeatureTab,
   parseFeatureTabFromId,
   persistThreadTabsEntry,
   resolveActiveThreadTabId,
+  resolveRemoteDesktopHandoffScope,
   saveThreadTabsMap,
   selectThreadTab,
   threadTabsStorageKey,
@@ -177,6 +179,40 @@ describe('per-thread feature tabs', () => {
       id: 'remote-desktop',
       kind: 'remote-desktop',
     });
+    expect(parseFeatureTabFromId('remote-desktop:handoff:req_1-a')).toEqual({
+      id: 'remote-desktop:handoff:req_1-a',
+      kind: 'remote-desktop',
+      params: { handoff: 'req_1-a' },
+    });
+    expect(parseFeatureTabFromId('remote-desktop:handoff:')).toBeNull();
+    expect(parseFeatureTabFromId('remote-desktop:handoff:bad space')).toBeNull();
+    expect(parseFeatureTabFromId('remote-desktop:other')).toBeNull();
+    expect(createRemoteDesktopHandoffTab('req_1-a', 'Chrome')).toEqual({
+      id: 'remote-desktop:handoff:req_1-a',
+      kind: 'remote-desktop',
+      title: 'Chrome',
+      params: { handoff: 'req_1-a' },
+    });
+    expect(createRemoteDesktopHandoffTab('bad id')).toBeNull();
+    expect(
+      resolveRemoteDesktopHandoffScope({
+        id: 'remote-desktop:handoff:req_1-a',
+        kind: 'remote-desktop',
+      }),
+    ).toEqual({ scoped: true, handoff: 'req_1-a', valid: true });
+    expect(
+      resolveRemoteDesktopHandoffScope({
+        id: 'remote-desktop:handoff:req_1-a',
+        kind: 'remote-desktop',
+        params: { handoff: 'other' },
+      }),
+    ).toEqual({ scoped: true, valid: false });
+    expect(
+      resolveRemoteDesktopHandoffScope({
+        id: 'remote-desktop:unexpected',
+        kind: 'remote-desktop',
+      }),
+    ).toEqual({ scoped: true, valid: false });
     expect(parseFeatureTabFromId('terminal:2')).toEqual({ id: 'terminal:2', kind: 'terminal' });
     expect(parseFeatureTabFromId('portal:3000')).toEqual({ id: 'portal:3000', kind: 'portal' });
     expect(parseFeatureTabFromId('chat')).toBeNull();
@@ -210,6 +246,8 @@ describe('per-thread feature tabs', () => {
           { id: 'bad', kind: 'unknown-kind' },
           { id: 'files', kind: 'files', title: '  src  ' },
           { id: 'files', kind: 'files', title: 'duplicate' },
+          { id: 'remote-desktop:handoff:req-9', kind: 'remote-desktop' },
+          { id: 'remote-desktop:handoff:bad id', kind: 'remote-desktop' },
         ],
         activeTabId: 'dangling-id',
         updatedAt: 500,
@@ -225,7 +263,14 @@ describe('per-thread feature tabs', () => {
     );
     expect(loadThreadTabsMap(scopeA)).toEqual({
       'dev-1::t-valid': {
-        tabs: [{ id: 'files', kind: 'files', title: 'src' }],
+        tabs: [
+          { id: 'files', kind: 'files', title: 'src' },
+          {
+            id: 'remote-desktop:handoff:req-9',
+            kind: 'remote-desktop',
+            params: { handoff: 'req-9' },
+          },
+        ],
         activeTabId: THREAD_CHAT_TAB_ID,
         updatedAt: 500,
       },

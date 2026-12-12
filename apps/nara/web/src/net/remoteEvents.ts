@@ -1,8 +1,8 @@
 import {
   MODEL_FAVORITES_CHANGED,
+  parseRemoteResourceChangedPayload,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   SESSION_SYNC_CHANNEL,
-  parseRemoteResourceChangedPayload,
   type RemoteResourceRef,
 } from '@cindy/device-link';
 import {
@@ -89,9 +89,10 @@ export type DecodedRemotePush =
       {
         readonly collectionId: string | undefined;
         readonly revision: string | undefined;
-        readonly resourceRefs: readonly RemoteResourceRef[] | undefined;
+        readonly resourceRefs?: readonly RemoteResourceRef[];
       }
     >
+  | ThreadPush<'turn-change-set-updated', { readonly summary: Record<string, unknown> }>
   | PushBase<'subscription-accounts-changed', { readonly change: string | undefined; readonly providerId: string }>
   | PushBase<'new-maker-draft-changed' | 'project-order-changed' | 'unknown', { readonly payload: unknown }>
   | PushBase<SignalPushKind>;
@@ -352,6 +353,13 @@ export function decodeRemotePush(
         revision: parsed?.revision,
         resourceRefs: parsed?.resourceRefs,
       });
+    }
+    case 'maker:turn-change-set:updated': {
+      const summary = p ? asRecord(p.summary) : null;
+      const sessionId = p ? readLiveSessionId(p, summary) : null;
+      return summary && sessionId
+        ? makePush('turn-change-set-updated', deviceId, channel, sessionId, { summary })
+        : unknown();
     }
     case 'subscription-accounts:changed':
       return makePush('subscription-accounts-changed', deviceId, channel, sid, {

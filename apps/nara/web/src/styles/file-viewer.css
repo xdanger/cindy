@@ -37,7 +37,8 @@
   animation: nara-file-preview-rise 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.nara-file-preview.is-html {
+.nara-file-preview.is-html,
+.nara-file-preview.is-pdf {
   width: min(1160px, 100%);
   height: min(880px, 100%);
 }
@@ -325,6 +326,305 @@
   background: #ffffff;
 }
 
+.nara-file-preview-body.is-pdf {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--nara-fp-bg, var(--nara-surface)) 92%, var(--nara-fg) 8%);
+}
+
+.nara-pdf-viewer {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.nara-pdf-scroller {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+}
+
+.nara-pdf-scroller:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+.nara-pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: fit-content;
+  min-width: 100%;
+  box-sizing: border-box;
+  padding: 18px 16px 76px;
+}
+
+.nara-pdf-page {
+  position: relative;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--nara-border);
+}
+
+.nara-pdf-page.is-rendering::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: rgba(128, 124, 146, 0.09);
+  animation: nara-fp-skeleton-breathe 1.6s ease-in-out infinite;
+}
+
+.nara-pdf-canvas {
+  display: block;
+  background: #ffffff;
+}
+
+.nara-pdf-text-layer {
+  color-scheme: only light;
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-align: initial;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  --scale-factor: 1;
+  --user-unit: 1;
+  --total-scale-factor: calc(var(--scale-factor) * var(--user-unit));
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.nara-pdf-text-layer[data-main-rotation='90'] {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.nara-pdf-text-layer[data-main-rotation='180'] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.nara-pdf-text-layer[data-main-rotation='270'] {
+  transform: rotate(270deg) translateX(-100%);
+}
+
+.nara-pdf-text-layer span,
+.nara-pdf-text-layer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.nara-pdf-text-layer > :not(.markedContent),
+.nara-pdf-text-layer .markedContent span:not(.markedContent) {
+  z-index: var(--nara-z-raised);
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.nara-pdf-text-layer .markedContent {
+  display: contents;
+}
+
+.nara-pdf-text-layer span[role='img'] {
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+.nara-pdf-text-layer ::selection {
+  background: color-mix(in srgb, var(--nara-blue) 32%, transparent);
+  color: transparent;
+}
+
+.nara-pdf-text-layer br::selection {
+  background: transparent;
+}
+
+.nara-pdf-text-layer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: var(--nara-z-base);
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.nara-pdf-controls {
+  position: absolute;
+  left: 50%;
+  bottom: max(14px, var(--nara-safe-bottom));
+  transform: translateX(-50%);
+  z-index: var(--nara-z-local-overlay);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 20px);
+  padding: 4px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--nara-border);
+  background: color-mix(in srgb, var(--nara-elevated) 92%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--nara-panel-shadow);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--nara-fg);
+}
+
+.nara-pdf-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  color: var(--nara-fg-muted);
+  transition: color 0.12s ease;
+}
+
+.nara-pdf-ctrl-btn:hover:not(:disabled) {
+  color: var(--nara-fg);
+}
+
+.nara-pdf-ctrl-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.nara-pdf-ctrl-btn:focus-visible,
+.nara-pdf-page-input:focus-visible,
+.nara-pdf-password-input:focus-visible {
+  outline: 1.5px solid var(--nara-border-strong);
+  outline-offset: -1.5px;
+}
+
+.nara-pdf-page-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 2px;
+}
+
+.nara-pdf-page-input {
+  width: 34px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 6px;
+  border: 1px solid var(--nara-border);
+  background: var(--nara-input-bg);
+  color: var(--nara-fg);
+  font: inherit;
+  text-align: center;
+}
+
+.nara-pdf-page-total {
+  white-space: nowrap;
+  color: var(--nara-fg-muted);
+}
+
+.nara-pdf-zoom-pct {
+  min-width: 40px;
+  text-align: center;
+  white-space: nowrap;
+  color: var(--nara-fg-secondary);
+}
+
+.nara-pdf-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--nara-border);
+  flex-shrink: 0;
+}
+
+.nara-pdf-password {
+  position: absolute;
+  inset: 0;
+  z-index: var(--nara-z-local-badge);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  background: var(--nara-fp-bg, var(--nara-surface));
+  text-align: center;
+}
+
+.nara-pdf-password-label {
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--nara-fg);
+}
+
+.nara-pdf-password-error {
+  font-size: 0.78125rem;
+  color: var(--nara-red);
+}
+
+.nara-pdf-password-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(320px, 100%);
+  margin-top: 4px;
+}
+
+.nara-pdf-password-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--nara-border-strong);
+  background: var(--nara-input-bg);
+  color: var(--nara-fg);
+  font-size: 0.8125rem;
+}
+
+.nara-pdf-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.nara-pdf-error-actions .nara-fp-download-btn {
+  margin-top: 0;
+}
+
 /* Document: a reading column, with its headings beside it when there is room. */
 .nara-fp-doc {
   display: grid;
@@ -547,6 +847,34 @@
   .nara-src-line::before {
     padding-right: 12px;
   }
+
+  .nara-pdf-pages {
+    padding: 12px 8px 68px;
+    gap: 8px;
+  }
+
+  .nara-pdf-controls {
+    padding: 3px 4px;
+    gap: 1px;
+    font-size: 0.71875rem;
+  }
+
+  .nara-pdf-ctrl-btn {
+    width: 26px;
+    height: 26px;
+  }
+
+  .nara-pdf-page-input {
+    width: 30px;
+  }
+
+  .nara-pdf-zoom-pct {
+    min-width: 34px;
+  }
+
+  .nara-pdf-divider {
+    margin: 0 2px;
+  }
 }
 
 @media (max-width: 767px) {
@@ -563,14 +891,16 @@
   .nara-file-preview-backdrop,
   .nara-file-preview,
   .nara-file-preview-status.is-loading,
-  .nara-fp-skeleton > span {
+  .nara-fp-skeleton > span,
+  .nara-pdf-page.is-rendering::after {
     animation: none;
   }
 
   .nara-file-preview-action,
   .nara-fp-segment,
   .nara-fp-outline-item,
-  .nara-activity-file-name {
+  .nara-activity-file-name,
+  .nara-pdf-ctrl-btn {
     transition: none;
   }
 }

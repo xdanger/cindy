@@ -46,6 +46,14 @@ import {
   parseTranscriptUserFiles,
   parseTranscriptUserImages,
 } from './media';
+import { parseSystemCardMessage } from './systemCards';
+import { readSyntheticInputHandoffRecord } from './turnUsage';
+import {
+  readHookSource,
+  splitUserGhostDirective,
+  type TranscriptGhostDirective,
+  type TranscriptHookSource,
+} from './userOrigins';
 import type {
   ActivityStep,
   FlatEvent,
@@ -59,6 +67,8 @@ interface UserOriginFields {
   automationOrigin?: MessageAutomationOriginInfo;
   sender?: MessageSender;
   fallbackRoute?: FallbackDispatchRoute;
+  hookSource?: TranscriptHookSource;
+  ghostDirective?: TranscriptGhostDirective;
 }
 
 function readSlashCommandRanges(raw: unknown): Array<{ start: number; end: number }> | undefined {
@@ -200,31 +210,92 @@ function normalizeUserDisplayContent(
   return parseContent(normalized);
 }
 
-function flattenUserMessage(key: string, parsed: unknown, msg: RawMessage): FlatEvent[] {
+function applyGhostDirectiveToUserEvents(
+  events: FlatEvent[],
+  skipGhostDirective: boolean,
+): FlatEvent[] {
+  if (skipGhostDirective) return events;
+  return events.map((ev) => {
+    if (ev.kind !== 'user' || !ev.text) return ev;
+    const split = splitUserGhostDirective(ev.text);
+    if (!split) return ev;
+    return {
+      ...ev,
+      text: split.body,
+      ghostDirective: split.directive,
+    };
+  });
+}
+
+function flattenUserMessage(
+  key: string,
+  parsed: unknown,
+  msg: RawMessage,
+  sessionId?: string,
+): FlatEvent[] {
   const autoResumeInfo = readAutoResumeFromAgentMeta(msg.agentMeta);
   if (autoResumeInfo) {
     return [{ kind: 'auto_resume', key, info: autoResumeInfo }];
   }
+  const obj = asRecord(parsed);
+  const handoffRecord = readSyntheticInputHandoffRecord(msg, parsed);
+  if (handoffRecord) {
+    return [{ kind: 'input_handoff_record', key, record: handoffRecord }];
+  }
+  const userSystemCard = parseSystemCardMessage(msg, parsed, sessionId);
+  if (userSystemCard) {
+    return [{ kind: 'system_card', key, card: userSystemCard }];
+  }
   const automationOrigin = extractMessageAutomationOrigin(msg.agentMeta);
   const sender = readMessageSender(parsed, msg.agentMeta);
   const fallbackRoute = readFallbackDispatchRoute(msg.agentMeta);
+  const rawTextForHook =
+    typeof parsed === 'string'
+      ? parsed
+      : typeof obj?.text === 'string'
+        ? obj.text
+        : typeof obj?.content === 'string'
+          ? obj.content
+          : undefined;
+  const pastedTextRanges = readSlashCommandRanges(obj?.pastedTextRanges);
+  const hookSource =
+    !sender && !automationOrigin
+      ? readHookSource(msg.agentMeta, rawTextForHook, pastedTextRanges)
+      : null;
   const originField: UserOriginFields = {
     ...(automationOrigin ? { automationOrigin } : {}),
     ...(sender ? { sender } : {}),
     ...(fallbackRoute ? { fallbackRoute } : {}),
+    ...(hookSource ? { hookSource } : {}),
+  };
+  const skipGhostDirective = Boolean(sender || automationOrigin || hookSource);
+  const applyPluginSplitText = (events: FlatEvent[]): FlatEvent[] => {
+    if (!hookSource?.pluginId || typeof hookSource.userText !== 'string') return events;
+    return events.map((ev) => (ev.kind === 'user' ? { ...ev, text: hookSource.userText! } : ev));
   };
   if (typeof parsed === 'string') {
-    return parsed.trim() ? [{ kind: 'user', key, text: parsed, ...originField }] : [];
+    const events: FlatEvent[] = parsed.trim()
+      ? [{ kind: 'user', key, text: parsed, ...originField }]
+      : [];
+    return applyPluginSplitText(applyGhostDirectiveToUserEvents(events, skipGhostDirective));
   }
   if (Array.isArray(parsed)) {
-    return flattenUserArray(key, parsed, originField);
+    return applyPluginSplitText(
+      applyGhostDirectiveToUserEvents(flattenUserArray(key, parsed, originField), skipGhostDirective),
+    );
   }
-  const obj = asRecord(parsed);
   if (obj) {
-    return flattenUserObject(key, obj, originField);
+    return applyPluginSplitText(
+      applyGhostDirectiveToUserEvents(flattenUserObject(key, obj, originField), skipGhostDirective),
+    );
   }
   const text = formatJsonOrText(parsed);
-  return text ? [{ kind: 'user', key, text, ...originField }] : [];
+  return applyPluginSplitText(
+    applyGhostDirectiveToUserEvents(
+      text ? [{ kind: 'user', key, text, ...originField }] : [],
+      skipGhostDirective,
+    ),
+  );
 }
 
 function flattenThinkingMessage(key: string, parsed: unknown, clientId?: string): FlatEvent[] {
@@ -519,6 +590,7 @@ interface CachedFlattenEntry {
   agentKind: RawMessage['agentKind'];
   toolUseId: RawMessage['toolUseId'];
   clientId: RawMessage['clientId'];
+  sessionId: string | undefined;
   events: readonly FlatEvent[];
 }
 
@@ -538,6 +610,7 @@ function flattenMessageUncached(
   msg: RawMessage,
   key: string,
   pendingInteractionIds?: ReadonlySet<string>,
+  sessionId?: string,
 ): FlatEvent[] {
   const deferredWork = parseHistoryWorkMessage(msg);
   if (deferredWork) {
@@ -560,7 +633,12 @@ function flattenMessageUncached(
 
   switch (role) {
     case 'user':
-      return flattenUserMessage(key, normalizeUserDisplayContent(msg.clientId, msg.content, parsed), msg);
+      return flattenUserMessage(
+        key,
+        normalizeUserDisplayContent(msg.clientId, msg.content, parsed),
+        msg,
+        sessionId,
+      );
     case 'thinking':
       return flattenThinkingMessage(key, parsed, msg.clientId);
     case 'tool_use':
@@ -581,6 +659,10 @@ function flattenMessageUncached(
     const app = parseMcpAppHistory(parsed);
     if (app) return [{ kind: 'mcp_app', key, app }];
   }
+  const systemCard = parseSystemCardMessage(msg, parsed, sessionId);
+  if (systemCard) {
+    return [{ kind: 'system_card', key, card: systemCard }];
+  }
   if (typeof parsed === 'string') {
     return parsed.trim() ? [{ kind: 'assistant', key, text: parsed }] : [];
   }
@@ -595,10 +677,12 @@ export function flattenMessage(
   msg: RawMessage,
   idx: number,
   pendingInteractionIds?: ReadonlySet<string>,
+  sessionId?: string,
 ): FlatEvent[] {
   const key = msg.id || msg.clientId || `msg-${idx}`;
+  const effectiveSessionId = sessionId ?? msg.sessionId;
   if (msg.role === 'ask_user' || msg.role === 'plan_review') {
-    return flattenMessageUncached(msg, key, pendingInteractionIds);
+    return flattenMessageUncached(msg, key, pendingInteractionIds, effectiveSessionId);
   }
   const cached = flattenMessageCache.get(msg);
   if (
@@ -609,11 +693,12 @@ export function flattenMessage(
     cached.agentMeta === msg.agentMeta &&
     cached.agentKind === msg.agentKind &&
     cached.toolUseId === msg.toolUseId &&
-    cached.clientId === msg.clientId
+    cached.clientId === msg.clientId &&
+    cached.sessionId === effectiveSessionId
   ) {
     return cloneFlatEvents(cached.events);
   }
-  const events = flattenMessageUncached(msg, key);
+  const events = flattenMessageUncached(msg, key, undefined, effectiveSessionId);
   flattenMessageCache.set(msg, {
     key,
     role: msg.role,
@@ -622,6 +707,7 @@ export function flattenMessage(
     agentKind: msg.agentKind,
     toolUseId: msg.toolUseId,
     clientId: msg.clientId,
+    sessionId: effectiveSessionId,
     events,
   });
   return cloneFlatEvents(events);

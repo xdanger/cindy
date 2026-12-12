@@ -1,6 +1,7 @@
 import type { AskUserCardClassification } from '@cindy/maker-shared/interaction';
 import type { McpAppHistory } from '@cindy/maker-shared/mcp-apps';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
+import type { InputHandoffEndRecord } from '@cindy/maker-shared/synthetic-trigger';
 import type { UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
 import type { ActivityCategory, ActivityStep, ActivityVerbKey } from '../activityTypes';
 import type { AutoResumeCardInfo } from '../autoResume';
@@ -9,6 +10,8 @@ import type { PluginNames } from '../pluginCalls';
 import type { FallbackDispatchRoute, RouteDivider } from '../routeDivider';
 import type { TaskMoveDivider } from '../taskMove';
 import type { MessageAutomationOriginInfo } from '../types';
+import type { TranscriptSystemCard } from './systemCards';
+import type { TranscriptGhostDirective, TranscriptHookSource } from './userOrigins';
 
 export type { ActivityCategory, ActivityStep, ActivityVerbKey };
 
@@ -58,12 +61,15 @@ export type TranscriptItem =
       clientId?: string;
       createdAtMs?: number;
       delivery?: string;
+      queuedBatchHeadClientId?: string;
       text: string;
       images?: TranscriptUserImage[];
       files?: TranscriptUserFile[];
       automationOrigin?: MessageAutomationOriginInfo;
       sender?: MessageSender;
       fallbackRoute?: FallbackDispatchRoute;
+      hookSource?: TranscriptHookSource;
+      ghostDirective?: TranscriptGhostDirective;
     }
   | {
       kind: 'assistant';
@@ -138,6 +144,23 @@ export type TranscriptItem =
       feedback?: string;
     }
   | {
+      kind: 'input_handoff_record';
+      key: string;
+      clientId?: string;
+      createdAtMs?: number;
+      record: InputHandoffEndRecord;
+    }
+  | {
+      kind: 'system_card';
+      key: string;
+      clientId?: string;
+      createdAtMs?: number;
+      delivery?: string;
+      queuedBatchHeadClientId?: string;
+      isUserTurnBoundary?: boolean;
+      card: TranscriptSystemCard;
+    }
+  | {
       kind: 'activity';
       key: string;
       steps: ActivityStep[];
@@ -202,6 +225,7 @@ export interface BuildTranscriptOptions {
   pendingInteractionIds?: ReadonlySet<string>;
   pluginNames?: PluginNames;
   autoResumePending?: AutoResumeCardInfo | null;
+  sessionId?: string;
 }
 
 export type TimestampClock = 'host' | 'local';
@@ -221,12 +245,15 @@ export type FlatEvent =
       key: string;
       clientId?: string;
       delivery?: string;
+      queuedBatchHeadClientId?: string;
       text: string;
       images?: TranscriptUserImage[];
       files?: TranscriptUserFile[];
       automationOrigin?: MessageAutomationOriginInfo;
       sender?: MessageSender;
       fallbackRoute?: FallbackDispatchRoute;
+      hookSource?: TranscriptHookSource;
+      ghostDirective?: TranscriptGhostDirective;
       timestampMs?: number;
       clock?: TimestampClock;
     }
@@ -300,6 +327,25 @@ export type FlatEvent =
       plan: string;
       planFilePath?: string;
       feedback?: string;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | {
+      kind: 'input_handoff_record';
+      key: string;
+      clientId?: string;
+      record: InputHandoffEndRecord;
+      timestampMs?: number;
+      clock?: TimestampClock;
+    }
+  | {
+      kind: 'system_card';
+      key: string;
+      clientId?: string;
+      delivery?: string;
+      queuedBatchHeadClientId?: string;
+      isUserTurnBoundary?: boolean;
+      card: TranscriptSystemCard;
       timestampMs?: number;
       clock?: TimestampClock;
     }

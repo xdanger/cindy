@@ -16,9 +16,10 @@ import type {
 } from '@cindy/agent-net/portable';
 import type { DeviceCertificate, DeviceView } from '@cindy/agent-net-protocol';
 import { KeyedSerialQueue } from '../../asyncPrimitives';
+import { isAgentNetDegradedIssue } from '../../controllerIssueDiagnostic';
 import type { BrowserAuth } from '../browserAuth';
 import type { BrowserAgentNetIdentity } from '../browserCrypto';
-import type { BrowserControllerEvent } from '../runtimeContract';
+import type { BrowserControllerEvent, RejoinDeviceResult } from '../runtimeContract';
 import type { ControllerStatus, LogEntry, RunnerDevice } from '../../types';
 
 export type OutboundCarrierKind = 'session' | 'primary' | 'legacy' | 'other';
@@ -180,11 +181,14 @@ export function createControllerState(auth: BrowserAuth, defaultMediaRetryDelayM
     emit({ type: 'log', data: entry });
   };
 
-  const effectiveIssue = (): DeviceLinkConnectionIssue | null =>
-    stateRef.issue ??
-    stateRef.legacyDeviceRemovedIssue ??
-    stateRef.agentNetRevokedIssue ??
-    stateRef.missingSelfDeviceRemovedIssue;
+  const effectiveIssue = (): DeviceLinkConnectionIssue | null => {
+    if (stateRef.issue) return stateRef.issue;
+    if (stateRef.legacyDeviceRemovedIssue) return stateRef.legacyDeviceRemovedIssue;
+    if (stateRef.agentNetRevokedIssue && !isAgentNetDegradedIssue(stateRef.agentNetRevokedIssue)) {
+      return stateRef.agentNetRevokedIssue;
+    }
+    return stateRef.missingSelfDeviceRemovedIssue ?? stateRef.agentNetRevokedIssue;
+  };
 
   const state = {
     auth,
@@ -212,7 +216,7 @@ export function createControllerState(auth: BrowserAuth, defaultMediaRetryDelayM
     compatLegacyReachedOnline: false,
     lastDeviceLinkSelfCheckSeq: 0,
     lastDeviceLinkPartialSelfSeenSeq: 0,
-    rejoinInFlight: null as Promise<{ agentNet: 'rejoined' | 'unavailable' }> | null,
+    rejoinInFlight: null as Promise<RejoinDeviceResult> | null,
     primaryEncrypted: false,
     presenceById: new Map<string, PresenceCacheEntry>(),
     presenceEpoch: 0,

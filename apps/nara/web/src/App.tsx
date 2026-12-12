@@ -29,7 +29,9 @@ import { disposeMcpAppRuntime, syncMcpAppAuthState } from './mcpApps/mcpAppRunti
 import type { SidebarFilter } from './components/ThreadSidebar';
 import { ThreadView } from './components/ThreadView';
 import type { ThreadViewProps } from './components/thread/types';
+import type { WebPluginAuthIdentity } from './net/pluginOauthClient';
 import { useDismissableLayer } from './components/useDismissableLayer';
+import { deviceRemovedNoticeKey, isAgentNetDegradedIssue } from './controllerIssueDiagnostic';
 import { diagnosticsReporter, type DiagnosticsReporterStatus } from './diagnosticsReporter';
 import {
   ExecutorPresenceContext,
@@ -182,6 +184,13 @@ export function App() {
     : '';
   const threadDraftScope =
     auth?.authenticated && auth.user?.id ? `${auth.region}:${auth.user.id}` : '';
+  const pluginAuthIdentity = useMemo<WebPluginAuthIdentity | null>(
+    () =>
+      auth?.authenticated && auth.user?.id && auth.deviceId
+        ? { deviceId: auth.deviceId, region: auth.region, userId: auth.user.id }
+        : null,
+    [auth?.authenticated, auth?.deviceId, auth?.region, auth?.user?.id],
+  );
   const authRef = useRef<AuthState | null>(auth);
   authRef.current = auth;
   const authScopeKeyRef = useRef(authScopeKey);
@@ -886,6 +895,13 @@ export function App() {
     syncActiveThreadWorkerInUrl: routing.syncActiveThreadWorkerInUrl,
     navigate: routing.navigate,
   });
+
+  const activeThreadIdForOrca = activeThread?.id ?? null;
+  const setOrcaModalMode = orca.setOrcaModalMode;
+  const handleEnableOrcaTeam = useCallback(() => {
+    if (!activeThreadIdForOrca) return;
+    setOrcaModalMode({ kind: 'start', leadThreadId: activeThreadIdForOrca });
+  }, [activeThreadIdForOrca, setOrcaModalMode]);
 
   const onlineRunnerIds = useMemo(
     () => new Set(runners.filter((r) => r.online && r.remoteControlEnabled).map((r) => r.deviceId)),
@@ -1814,14 +1830,15 @@ export function App() {
                 >
                   <main className="nara-main-surface">
                     {controller?.issue?.kind === 'device-removed' && (
-                      <div className="nara-device-removed-banner is-global" role="alert">
+                      <div
+                        className={`nara-device-removed-banner is-global${
+                          isAgentNetDegradedIssue(controller.issue) ? ' is-warn' : ''
+                        }`}
+                        role="alert"
+                      >
                         <div className="nara-device-removed-body">
                           <AlertTriangle size={14} aria-hidden="true" />
-                          <span>
-                            {controller.issue.detail === 'agent-net-rejoin-unavailable'
-                              ? t('status.deviceRemoved.partialNotice')
-                              : t('status.deviceRemoved.notice')}
-                          </span>
+                          <span>{t(deviceRemovedNoticeKey(controller.issue))}</span>
                         </div>
                         <button
                           type="button"
@@ -1933,6 +1950,7 @@ export function App() {
                           <SubscribedThreadView
                             sessionStore={sessionStore}
                             accountScope={threadDraftScope}
+                            authIdentity={pluginAuthIdentity}
                             urlAnchorContext={primaryThreadUrlAnchorContext}
                             featureTabs={activeThreadTabsState.tabs}
                             activeTabId={activeThreadTabId}
@@ -2063,12 +2081,16 @@ export function App() {
                             onDeleteMessage={actions.handleOpenDeleteMessageModal}
                             onLoadMessageAroundClientId={actions.handleLoadMessageAroundClientId}
                             onPluginPageReady={handlePluginPageReady}
+                            canEnableOrcaTeam={orca.canStartOrcaCollab}
+                            orcaTeamActive={orca.activeIsOrcaLead}
+                            onEnableOrcaTeam={orca.canStartOrcaCollab ? handleEnableOrcaTeam : undefined}
                             onToast={actions.showToast}
                           />
                         </div>
                         {orca.orcaWorkerViewOpen && (
                           <OrcaWorkerPane
                             accountScope={threadDraftScope}
+                            authIdentity={pluginAuthIdentity}
                             leadThread={activeThread}
                             worker={orca.orcaTeam.selectedWorker}
                             workerThread={orca.orcaWorkerViewThread}

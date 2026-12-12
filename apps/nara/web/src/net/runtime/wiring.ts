@@ -463,6 +463,11 @@ export function bindControllerEvents(runtime: BrowserRuntimeContext): void {
           r.deviceId === closedDeviceId ? { ...r, linked: false, rttMs: null } : r,
         );
       }
+    } else if (ev.type === 'link-accept' && ev.data && typeof ev.data === 'object') {
+      const acceptedDeviceId = (ev.data as { deviceId?: unknown }).deviceId;
+      if (typeof acceptedDeviceId === 'string' && acceptedDeviceId) {
+        runtime.deviceConfigs.handleLinkAccepted(acceptedDeviceId);
+      }
     } else if (ev.type === 'status' && ev.data && typeof ev.data === 'object') {
       const nextStatus = (ev.data as { status?: string }).status;
       if (nextStatus !== 'online') {

@@ -11,6 +11,7 @@ import {
   resolveMessageSenderTarget,
 } from '../orca';
 import type { MessageSender } from '@cindy/maker-shared/message-sender';
+import type { WebPluginAuthIdentity } from '../net/pluginOauthClient';
 import { THREAD_CHAT_TAB_ID } from '../threadTabs';
 import type { StatusTab, ThreadUrlAnchorContext } from '../router';
 import type { RunnerDevice, UnifiedThread } from '../types';
@@ -122,6 +123,7 @@ export function OrcaEndCollabConfirm({
  */
 export function OrcaWorkerPane({
   accountScope,
+  authIdentity,
   leadThread,
   worker,
   workerThread,
@@ -146,6 +148,7 @@ export function OrcaWorkerPane({
   onToast,
 }: {
   accountScope: string;
+  authIdentity?: WebPluginAuthIdentity | null;
   leadThread: UnifiedThread;
   /** The roster record behind `workerThread`; absent while the Lead's device cannot be asked. */
   worker: OrcaTeamWorker | null;
@@ -267,6 +270,7 @@ export function OrcaWorkerPane({
         <ThreadView
           key={workerThread.id}
           accountScope={accountScope}
+          authIdentity={authIdentity}
           embedded={true}
           urlAnchorContext={workerUrlAnchorContext}
           featureTabs={[]}

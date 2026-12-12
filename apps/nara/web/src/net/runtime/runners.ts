@@ -1,4 +1,5 @@
 import type { BrowserRuntimeContext } from './context';
+import type { RejoinDeviceResult } from '../runtimeContract';
 import {
   USAGE_PROVIDER_LIST_TTL_MS,
   LIST_RUNNERS_RPC_TIMEOUT_MS,
@@ -8,6 +9,7 @@ import {
 } from './constants';
 import { createRuntimeError, computeThreadsSnapshotFingerprint } from './helpers';
 import { translateRuntime } from '../../i18n/runtimeBridge';
+import { shouldOptimisticallyDropInteraction } from '../../interactionQuestionModel';
 import type { AuthRegion } from '@cindy/auth-client';
 import { recordRunnerMetaModelNames } from '../../modelNameCache';
 import { getDeviceListSnapshotMeta } from '../browserController';
@@ -182,7 +184,7 @@ export async function rejoinDevice(
         userId: string;
       },
   opts?: { signal?: AbortSignal },
-): Promise<{ agentNet: 'rejoined' | 'unavailable' }> {
+): Promise<RejoinDeviceResult> {
   const authState = runtime.getStateSnapshot().auth;
   const initiatingScope =
     expectedScope ??
@@ -585,11 +587,7 @@ export async function resolveInteraction(runtime: BrowserRuntimeContext, executo
   return runtime.runOrProxy('resolveInteraction', [executorId, requestId, decision], async () => {
     const sessionId = runtime.liveThreads.findSessionIdForInteraction(executorId, requestId);
     await runtime.controller.invoke(executorId, 'maker:resolve-interaction', [requestId, decision]);
-    const decisionKind =
-      decision && typeof decision === 'object' && !Array.isArray(decision)
-        ? (decision as { kind?: unknown }).kind
-        : undefined;
-    if (sessionId && decisionKind !== 'plugin_setup') {
+    if (sessionId && shouldOptimisticallyDropInteraction(decision)) {
       const dismissedData = {
         deviceId: executorId,
         channel: 'maker:interaction-dismissed',

@@ -41,7 +41,8 @@ export type TranscriptRow =
 
 /** A steer is typed during a turn and does not start a new one. */
 export function isTurnBoundary(item: TranscriptItem): boolean {
-  return item.kind === 'user' && item.delivery !== 'steer';
+  if (item.kind === 'user') return item.delivery !== 'steer';
+  return item.kind === 'system_card' && item.isUserTurnBoundary === true;
 }
 
 function isExecutionPhaseBoundary(item: TranscriptItem): boolean {

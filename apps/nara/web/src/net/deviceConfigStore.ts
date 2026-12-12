@@ -21,6 +21,7 @@ import {
 } from './deviceConfig/projectDomains';
 import {
   handleDevicePresence,
+  handleLinkAccepted,
   handleLinkClosed,
   handleRemotePush,
 } from './deviceConfig/pushAndPresence';
@@ -263,6 +264,10 @@ export class DeviceConfigSyncStore {
 
   handleLinkClosed(deviceId: string): void {
     handleLinkClosed(this.ctx, deviceId);
+  }
+
+  handleLinkAccepted(deviceId: string): void {
+    handleLinkAccepted(this.ctx, deviceId);
   }
 
   handleRemotePush(push: DecodedRemotePush): void;
