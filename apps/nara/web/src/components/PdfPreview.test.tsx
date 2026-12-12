@@ -45,6 +45,7 @@ import {
   PDF_PREVIEW_MAX_CANVAS_PIXELS,
   PDF_PREVIEW_MAX_DPR,
   PdfPreview,
+  findFirstVisiblePdfPage,
   getPdfRenderPixelRatio,
   getPdfScale,
 } from './PdfPreview';
@@ -124,6 +125,47 @@ describe('PdfPreview pure sizing helpers', () => {
     expect(Math.floor(2500 * ratio) * Math.floor(3500 * ratio)).toBeLessThanOrEqual(
       PDF_PREVIEW_MAX_CANVAS_PIXELS,
     );
+  });
+
+  it('locates the first visible PDF page via binary search across edge cases', () => {
+    const makePage = (pageNum: number | null, bottom: number, onRead?: () => void) => {
+      const el = document.createElement('div');
+      if (pageNum !== null) el.dataset.pdfPage = String(pageNum);
+      vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
+        onRead?.();
+        return new DOMRect(0, bottom - 100, 600, 100);
+      });
+      return el;
+    };
+
+    expect(findFirstVisiblePdfPage([], 100)).toBeNull();
+    expect(findFirstVisiblePdfPage([makePage(1, 124)], 100)).toBeNull();
+    expect(findFirstVisiblePdfPage([makePage(1, 125)], 100)?.dataset.pdfPage).toBe('1');
+
+    const three = [makePage(1, 124), makePage(2, 224), makePage(3, 324)];
+    expect(findFirstVisiblePdfPage(three, 100)?.dataset.pdfPage).toBe('2');
+    expect(findFirstVisiblePdfPage(three, 0)?.dataset.pdfPage).toBe('1');
+    expect(findFirstVisiblePdfPage(three, 200)?.dataset.pdfPage).toBe('3');
+    expect(findFirstVisiblePdfPage(three, 300)).toBeNull();
+    expect(findFirstVisiblePdfPage(three, 100, 0)).toBeNull();
+
+    const nonPage = makePage(null, 500);
+    expect(findFirstVisiblePdfPage([makePage(1, 100), nonPage], 100)).toBeNull();
+
+    let reads = 0;
+    const sixtyThree = Array.from({ length: 63 }, (_, index) =>
+      makePage(index + 1, (index + 1) * 100, () => {
+        reads += 1;
+      }),
+    );
+    let trailingRead = false;
+    const trailing = makePage(null, 7000, () => {
+      trailingRead = true;
+    });
+    const combined = [...sixtyThree, trailing];
+    expect(findFirstVisiblePdfPage(combined, 6080, 63)?.dataset.pdfPage).toBe('62');
+    expect(reads).toBeLessThanOrEqual(6);
+    expect(trailingRead).toBe(false);
   });
 });
 
@@ -436,5 +478,75 @@ describe('PdfPreview component', () => {
 
     expect(seenByteLengths).toEqual([raw.byteLength, raw.byteLength]);
     expect(container.querySelector('.nara-pdf-page-total')?.textContent).toBe('/ 1');
+  });
+
+  it('tracks scrolled pages in O(log N) without querySelectorAll and ignores trailing non-page children', async () => {
+    const { doc, destroy } = createMockPdf(63);
+    pdfMock.getDocument.mockReturnValue({
+      promise: Promise.resolve(doc),
+      destroy,
+      onPassword: null,
+    });
+    const blob = new Blob([new TextEncoder().encode('%PDF-1.4\n%%EOF')], { type: 'application/pdf' });
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <PdfPreview blob={blob} fingerprint="fp-63" fileName="long.pdf" />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const scroller = container.querySelector<HTMLElement>('.nara-pdf-scroller')!;
+    const host = container.querySelector<HTMLElement>('.nara-pdf-pages')!;
+    const pageEls = [...host.querySelectorAll<HTMLElement>('[data-pdf-page]')];
+    expect(pageEls).toHaveLength(63);
+
+    const trailing = document.createElement('div');
+    host.append(trailing);
+    const trailingRect = vi.spyOn(trailing, 'getBoundingClientRect');
+
+    Object.defineProperties(scroller, {
+      scrollHeight: { value: 6400, configurable: true },
+      clientHeight: { value: 40, configurable: true },
+    });
+    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 640, 40));
+
+    let reads = 0;
+    pageEls.forEach((node, index) => {
+      vi.spyOn(node, 'getBoundingClientRect').mockImplementation(() => {
+        reads += 1;
+        return new DOMRect(0, 24 + index * 100 - scroller.scrollTop, 600, 92);
+      });
+    });
+
+    const querySpy = vi.spyOn(host, 'querySelectorAll');
+    const pageInput = container.querySelector<HTMLInputElement>('.nara-pdf-page-input')!;
+
+    act(() => {
+      scroller.scrollTop = 6110;
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    expect(pageInput.value).toBe('62');
+    expect(reads).toBeLessThanOrEqual(6);
+    expect(querySpy).not.toHaveBeenCalled();
+    expect(trailingRect).not.toHaveBeenCalled();
+
+    reads = 0;
+    act(() => {
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    expect(pageInput.value).toBe('1');
+    expect(reads).toBeLessThanOrEqual(6);
+
+    reads = 0;
+    const zoomInBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
+    act(() => {
+      zoomInBtn.click();
+    });
+    expect(reads).toBeLessThanOrEqual(8);
+    expect(querySpy).not.toHaveBeenCalled();
+    expect(trailingRect).not.toHaveBeenCalled();
   });
 });

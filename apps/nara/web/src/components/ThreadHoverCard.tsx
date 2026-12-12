@@ -1,9 +1,9 @@
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -15,11 +15,9 @@ import { formatRelativeMessageTime } from './MessageActionBar';
 import { useDismissableLayer } from './useDismissableLayer';
 
 const SHOW_DELAY_MS = 400;
-/** Moving between rows within this window after a card closed skips the show delay. */
 const WARM_WINDOW_MS = 300;
 const VIEWPORT_MARGIN = 8;
 const ANCHOR_GAP = 8;
-/** Below this width the card would be unreadable, so it stays hidden instead of covering the row. */
 const MIN_CARD_WIDTH = 200;
 
 export interface ThreadHoverAnchor {
@@ -30,76 +28,155 @@ export interface ThreadHoverAnchor {
 export interface ThreadHoverState {
   threadId: string;
   anchor: ThreadHoverAnchor;
+  describedEl: HTMLElement | null;
 }
 
-/**
- * Tracks which thread row the mouse rests on. Touch and pen pointers never open the card,
- * and `dismiss` keeps it closed until the pointer enters a row again.
- */
-export function useThreadHoverCard(enabled: boolean) {
-  const [hover, setHover] = useState<ThreadHoverState | null>(null);
-  const timerRef = useRef<number | null>(null);
-  const openRef = useRef(false);
-  const closedAtRef = useRef(0);
+export interface ThreadHoverEntry {
+  thread: UnifiedThread;
+  displayTitle: string;
+  getScheduleHint?: () => string;
+}
 
-  const clearTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
+export interface ThreadHoverCardController {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => ThreadHoverState | null;
+  onRowPointerEnter: (e: ReactPointerEvent<HTMLElement>, threadId: string) => void;
+  dismiss: () => void;
+  syncEnabled: (enabled: boolean) => void;
+  clearPending: () => void;
+}
+
+function createThreadHoverCardStore(initialEnabled: boolean): ThreadHoverCardController {
+  let enabled = initialEnabled;
+  let snapshot: ThreadHoverState | null = null;
+  let timer: number | null = null;
+  let open = false;
+  let closedAt = 0;
+  const listeners = new Set<() => void>();
+
+  const emit = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const setSnapshot = (next: ThreadHoverState | null) => {
+    if (snapshot === next) return;
+    snapshot = next;
+    emit();
+  };
+
+  const clearPending = () => {
+    if (timer !== null) {
+      window.clearTimeout(timer);
+      timer = null;
     }
-  }, []);
+  };
 
-  const dismiss = useCallback(() => {
-    clearTimer();
-    if (openRef.current) {
-      openRef.current = false;
-      closedAtRef.current = Date.now();
+  const dismiss = () => {
+    clearPending();
+    if (open) {
+      open = false;
+      closedAt = Date.now();
     }
-    setHover(null);
-  }, [clearTimer]);
+    setSnapshot(null);
+  };
 
-  const onRowPointerEnter = useCallback(
-    (e: ReactPointerEvent<HTMLElement>, threadId: string) => {
-      if (!enabled || e.pointerType !== 'mouse') return;
-      clearTimer();
-      const el = e.currentTarget;
-      const open = () => {
-        timerRef.current = null;
-        if (!el.isConnected) return;
-        const rect = el.getBoundingClientRect();
-        openRef.current = true;
-        setHover({ threadId, anchor: { top: rect.top, right: rect.right } });
+  const onRowPointerEnter = (e: ReactPointerEvent<HTMLElement>, threadId: string) => {
+    if (!enabled || e.pointerType !== 'mouse') return;
+    clearPending();
+    const el = e.currentTarget;
+    const openCard = () => {
+      timer = null;
+      if (!enabled || !el.isConnected) return;
+      const rect = el.getBoundingClientRect();
+      const describedEl = el.querySelector<HTMLElement>('a.nara-thread-row');
+      open = true;
+      setSnapshot({
+        threadId,
+        anchor: { top: rect.top, right: rect.right },
+        describedEl,
+      });
+    };
+    if (open || Date.now() - closedAt < WARM_WINDOW_MS) {
+      openCard();
+    } else {
+      timer = window.setTimeout(openCard, SHOW_DELAY_MS);
+    }
+  };
+
+  return {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
       };
-      if (openRef.current || Date.now() - closedAtRef.current < WARM_WINDOW_MS) {
-        open();
-      } else {
-        timerRef.current = window.setTimeout(open, SHOW_DELAY_MS);
-      }
     },
-    [enabled, clearTimer],
-  );
+    getSnapshot: () => snapshot,
+    onRowPointerEnter,
+    dismiss,
+    syncEnabled: (nextEnabled) => {
+      enabled = nextEnabled;
+    },
+    clearPending,
+  };
+}
+
+export function useThreadHoverCardController(enabled: boolean): ThreadHoverCardController {
+  const controllerRef = useRef<ThreadHoverCardController | null>(null);
+  if (controllerRef.current === null) {
+    controllerRef.current = createThreadHoverCardStore(enabled);
+  }
+  const controller = controllerRef.current;
+  controller.syncEnabled(enabled);
 
   useEffect(() => {
-    if (!enabled) dismiss();
-  }, [enabled, dismiss]);
+    if (!enabled) controller.dismiss();
+  }, [enabled, controller]);
 
-  useEffect(() => clearTimer, [clearTimer]);
+  useEffect(() => () => controller.clearPending(), [controller]);
 
-  // The anchor is measured once; a resized window invalidates it, so close instead of drifting.
-  const isOpen = hover !== null;
+  return controller;
+}
+
+export function ThreadHoverCardPortal({
+  controller,
+  enabled,
+  entries,
+}: {
+  controller: ThreadHoverCardController;
+  enabled: boolean;
+  entries: ReadonlyMap<string, ThreadHoverEntry>;
+}) {
+  const hover = useSyncExternalStore(controller.subscribe, controller.getSnapshot, () => null);
+  const entry = enabled && hover ? (entries.get(hover.threadId) ?? null) : null;
+  const isOpen = entry !== null && hover !== null;
+
   useDismissableLayer({
     enabled: isOpen,
     preventEscapeDefault: false,
     stopEscapePropagation: false,
-    onEscapeKeyDown: dismiss,
+    onEscapeKeyDown: controller.dismiss,
   });
+
   useEffect(() => {
     if (!isOpen) return;
-    window.addEventListener('resize', dismiss);
-    return () => window.removeEventListener('resize', dismiss);
-  }, [isOpen, dismiss]);
+    window.addEventListener('resize', controller.dismiss);
+    return () => window.removeEventListener('resize', controller.dismiss);
+  }, [isOpen, controller.dismiss]);
 
-  return { hover, onRowPointerEnter, dismiss };
+  useEffect(() => {
+    if (hover && !entry) controller.dismiss();
+  }, [hover, entry, controller]);
+
+  if (!isOpen || !entry || !hover) return null;
+  return (
+    <ThreadHoverCard
+      thread={entry.thread}
+      displayTitle={entry.displayTitle}
+      scheduleHint={entry.getScheduleHint?.() ?? ''}
+      anchor={hover.anchor}
+      describedEl={hover.describedEl}
+    />
+  );
 }
 
 const WORKER_EFFORT_KEYS: Readonly<Record<string, MessageKey>> = {
@@ -144,33 +221,46 @@ export function ThreadHoverCard({
   displayTitle,
   scheduleHint,
   anchor,
+  describedEl,
 }: {
   thread: UnifiedThread;
   displayTitle: string;
   scheduleHint?: string;
   anchor: ThreadHoverAnchor;
+  describedEl?: HTMLElement | null;
 }) {
   const { t, tp } = useI18n();
   const resolvedPresence = useExecutorPresence()(thread.executorId, thread.executorOnline);
   const offline = thread.orcaWorkerState === 'unreachable' || resolvedPresence === 'offline';
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [top, setTop] = useState(anchor.top);
-  // The card only ever sits beside the row: it shrinks to the free space and never slides over it.
   const left = anchor.right + ANCHOR_GAP;
   const availableWidth = window.innerWidth - left - VIEWPORT_MARGIN;
+  const canShow = availableWidth >= MIN_CARD_WIDTH;
 
-  // Keep the card inside the viewport vertically once its real height is known.
   useLayoutEffect(() => {
+    if (!canShow) return;
     const height = cardRef.current?.offsetHeight ?? 0;
     setTop(
       Math.max(VIEWPORT_MARGIN, Math.min(anchor.top, window.innerHeight - height - VIEWPORT_MARGIN)),
     );
-  }, [anchor.top, availableWidth, displayTitle, scheduleHint, thread]);
+  }, [anchor.top, availableWidth, canShow, displayTitle, scheduleHint, thread]);
+
+  useLayoutEffect(() => {
+    if (!canShow || !describedEl) return;
+    const id = threadHoverCardId(thread.id);
+    describedEl.setAttribute('aria-describedby', id);
+    return () => {
+      if (describedEl.getAttribute('aria-describedby') === id) {
+        describedEl.removeAttribute('aria-describedby');
+      }
+    };
+  }, [canShow, describedEl, thread.id]);
 
   const timestamp = thread.updatedAt || thread.createdAt;
   const workerModelSummary = formatWorkerModelSummary(thread, offline, t);
 
-  if (availableWidth < MIN_CARD_WIDTH) return null;
+  if (!canShow) return null;
 
   return createPortal(
     <div

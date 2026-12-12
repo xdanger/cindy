@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import type { CSSProperties } from 'react';
 import {
   Check,
   CircleAlert,
@@ -17,6 +17,7 @@ import {
   type ThreadPrEntry,
 } from '../prStatus';
 import { formatActivityDuration } from '../transcriptModel';
+import { useVisibleClock } from '../useDocumentVisible';
 import { usePrDetails } from '../usePrDetails';
 import { ChecksMeter, HEADLINE_ICONS, prChecksLabel, prHeadlineText } from './PrStatusParts';
 
@@ -32,14 +33,7 @@ const CHECK_LABELS: Readonly<Record<PrCheckState, MessageKey>> = {
 };
 
 function useNow(running: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!running) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [running]);
-  return now;
+  return useVisibleClock(1000, running);
 }
 
 function CheckIcon({ state }: { state: PrCheckState }) {

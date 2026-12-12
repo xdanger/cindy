@@ -1028,4 +1028,18 @@ describe('ThreadPrSection inline details', () => {
     expect(getPrDetails).toHaveBeenCalledTimes(4);
     expect(detailBody()!.querySelectorAll('.nara-pr-detail-check')).toHaveLength(3);
   });
+
+  it('pauses running PR check elapsed timer while hidden and catches up immediately on return', async () => {
+    render([open()]);
+    clickToggle();
+    await advance(0);
+    expect(detailBody()!.querySelector('.nara-pr-detail-check-time')!.textContent).toBe('2m 5s');
+
+    act(() => setHidden(true));
+    await advance(10_000);
+    expect(detailBody()!.querySelector('.nara-pr-detail-check-time')!.textContent).toBe('2m 5s');
+
+    act(() => setHidden(false));
+    expect(detailBody()!.querySelector('.nara-pr-detail-check-time')!.textContent).toBe('2m 15s');
+  });
 });
