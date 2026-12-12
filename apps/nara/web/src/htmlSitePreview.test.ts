@@ -1,0 +1,374 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from './api';
+import { FilePreviewPane } from './components/FilePreviewPane';
+import { resolveFilePreviewTarget, type FilePreviewTarget } from './filePreview';
+import {
+  HTML_SITE_MAX_FILES,
+  bundleHtmlSiteForPreview,
+  hasHtmlLocalAssetRefs,
+  resolveSiteRelativeAssetPath,
+  type SiteFileFetcher,
+} from './htmlSitePreview';
+import { I18nProvider } from './i18n';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const encoder = new TextEncoder();
+
+function makeMemoryFetcher(
+  files: Record<string, string | Uint8Array>,
+): { fetcher: SiteFileFetcher; calls: Array<{ relPath: string; fetchUrl: string; maxBytes: number }> } {
+  const calls: Array<{ relPath: string; fetchUrl: string; maxBytes: number }> = [];
+  const fetcher: SiteFileFetcher = async ({ relPath, fetchUrl, maxBytes }) => {
+    calls.push({ relPath, fetchUrl, maxBytes });
+    const entry = files[relPath];
+    if (entry === undefined) return null;
+    const bytes = typeof entry === 'string' ? encoder.encode(entry) : entry;
+    return bytes.byteLength <= maxBytes ? bytes : null;
+  };
+  return { fetcher, calls };
+}
+
+describe('htmlSitePreview', () => {
+  it('detects local asset references and ignores self-contained or external-only HTML', () => {
+    expect(
+      hasHtmlLocalAssetRefs(
+        '<!doctype html><style>body{color:red}</style><img src="https://example.com/a.png"><img src="data:image/png;base64,AA==">',
+      ),
+    ).toBe(false);
+    expect(hasHtmlLocalAssetRefs('<link rel="stylesheet" href="./site.css">', '/workspace/site')).toBe(true);
+    expect(hasHtmlLocalAssetRefs('<link rel="stylesheet" href="./site.css">', '')).toBe(false);
+    expect(hasHtmlLocalAssetRefs('<script src="chart.js"></script>')).toBe(true);
+    expect(hasHtmlLocalAssetRefs('<img src="assets/logo.svg">')).toBe(true);
+    expect(hasHtmlLocalAssetRefs('<style>@import "./theme.css";</style>')).toBe(true);
+    expect(hasHtmlLocalAssetRefs('<script type="module">import x from "./util.js";</script>')).toBe(
+      true,
+    );
+  });
+
+  it('rejects parent traversal, absolute paths, schemes, protocol-relative URLs, and dotfiles', () => {
+    expect(resolveSiteRelativeAssetPath('', '../secret.css')).toBeNull();
+    expect(resolveSiteRelativeAssetPath('sub/page.css', '../../secret.css')).toBeNull();
+    expect(resolveSiteRelativeAssetPath('', '/etc/passwd.css')).toBeNull();
+    expect(resolveSiteRelativeAssetPath('', '//cdn.example/app.js')).toBeNull();
+    expect(resolveSiteRelativeAssetPath('', 'https://cdn.example/app.js')).toBeNull();
+    expect(resolveSiteRelativeAssetPath('', 'javascript:alert(1)')).toBeNull();
+    expect(resolveSiteRelativeAssetPath('', '.env.js')).toBeNull();
+    expect(resolveSiteRelativeAssetPath('', 'assets/.hidden.css')).toBeNull();
+    expect(resolveSiteRelativeAssetPath('', 'C:\\windows\\app.js')).toBeNull();
+
+    expect(resolveSiteRelativeAssetPath('', './site.css?v=2#top')).toEqual({
+      relPath: 'site.css',
+      mimeType: 'text/css',
+      fragment: '#top',
+    });
+    expect(resolveSiteRelativeAssetPath('css/main.css', '../img/logo.svg')).toEqual({
+      relPath: 'img/logo.svg',
+      mimeType: 'image/svg+xml',
+      fragment: '',
+    });
+  });
+
+  it('bundles sibling CSS, nested @import/url(), classic scripts, ES modules, and SVG/images with baseDir containment', async () => {
+    const html = [
+      '<!doctype html><html><head>',
+      '<link rel="stylesheet" href="./site.css">',
+      '</head><body>',
+      '<img src="./logo.svg" alt="Logo">',
+      '<script src="./chart.js"></script>',
+      '<script type="module">import { fmt } from "./lib/fmt.js"; console.log(fmt(1));</script>',
+      '</body></html>',
+    ].join('\n');
+
+    const { fetcher, calls } = makeMemoryFetcher({
+      'site.css': '@import "./tokens.css"; .hero { background: url("./bg.png"); }',
+      'tokens.css': ':root { --brand: #4f46e5; }',
+      'bg.png': new Uint8Array([137, 80, 78, 71]),
+      'logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+      'chart.js': 'window.__chartLoaded = true;',
+      'lib/fmt.js': 'import { unit } from "./unit.js"; export const fmt = (n) => `${n}${unit}`;',
+      'lib/unit.js': 'export const unit = "ms";',
+    });
+
+    const result = await bundleHtmlSiteForPreview({
+      html,
+      baseDir: '/workspace/site',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      fetchFile: fetcher,
+    });
+
+    expect(result.bundledCount).toBe(7);
+    expect(result.failedCount).toBe(0);
+    expect(result.skippedCount).toBe(0);
+    expect(result.html).toContain('<style>');
+    expect(result.html).toContain('--brand: #4f46e5');
+    expect(result.html).toContain('url("data:image/png;base64,iVBORw==")');
+    expect(result.html).toContain('src="data:image/svg+xml;base64,');
+    expect(result.html).toContain('src="data:text/javascript;base64,');
+    expect(result.html).not.toContain('./site.css');
+    expect(result.html).not.toContain('./lib/fmt.js');
+    expect(result.html).toContain('data:text/javascript;base64,');
+
+    for (const call of calls) {
+      const parsed = new URL(call.fetchUrl);
+      expect(parsed.searchParams.get('baseDir')).toBe('/workspace/site');
+      expect(parsed.searchParams.get('path')?.startsWith('/workspace/site/')).toBe(true);
+    }
+  });
+
+  it('enforces maxFiles and maxTotalBytes caps and records failed/missing sibling fetches gracefully', async () => {
+    const imgTags = Array.from(
+      { length: HTML_SITE_MAX_FILES + 5 },
+      (_, i) => `<img src="./img-${i}.png">`,
+    ).join('');
+    const files: Record<string, Uint8Array> = {};
+    for (let i = 0; i < HTML_SITE_MAX_FILES + 5; i += 1) {
+      if (i !== 2) files[`img-${i}.png`] = new Uint8Array([1, 2, 3, 4]);
+    }
+    const { fetcher } = makeMemoryFetcher(files);
+    const capped = await bundleHtmlSiteForPreview({
+      html: `<html><body>${imgTags}</body></html>`,
+      baseDir: '/workspace/site',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      fetchFile: fetcher,
+    });
+    expect(capped.bundledCount).toBe(HTML_SITE_MAX_FILES - 1);
+    expect(capped.failedCount).toBe(1);
+    expect(capped.skippedCount).toBe(5);
+
+    const { fetcher: bigFetcher } = makeMemoryFetcher({
+      'a.png': new Uint8Array(600),
+      'b.png': new Uint8Array(600),
+    });
+    const budgetCapped = await bundleHtmlSiteForPreview({
+      html: '<img src="./a.png"><img src="./b.png">',
+      baseDir: '/workspace/site',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      fetchFile: bigFetcher,
+      maxTotalBytes: 800,
+    });
+    expect(budgetCapped.bundledCount).toBe(1);
+    expect(budgetCapped.failedCount + budgetCapped.skippedCount).toBe(1);
+
+    const repeatedHtml = Array.from({ length: 40 }, () => '<img src="./big.png">').join('');
+    const { fetcher: repeatFetcher } = makeMemoryFetcher({
+      'big.png': new Uint8Array(600),
+    });
+    const outputCapped = await bundleHtmlSiteForPreview({
+      html: repeatedHtml,
+      baseDir: '/workspace/site',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      fetchFile: repeatFetcher,
+      maxOutputChars: 4_000,
+    });
+    expect(outputCapped.html.length).toBeLessThanOrEqual(4_000);
+    expect(outputCapped.bundledCount).toBe(1);
+
+    const distinctImgs = Object.fromEntries(
+      Array.from({ length: 8 }, (_, idx) => [`img-${idx}.png`, new Uint8Array(600)]),
+    );
+    const { fetcher: distinctFetcher } = makeMemoryFetcher(distinctImgs);
+    const distinctCapped = await bundleHtmlSiteForPreview({
+      html: Object.keys(distinctImgs)
+        .map((name) => `<img src="./${name}">`)
+        .join(''),
+      baseDir: '/workspace/site',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      fetchFile: distinctFetcher,
+      maxOutputChars: 3_500,
+    });
+    expect(distinctCapped.html.length).toBeLessThanOrEqual(3_500);
+    expect(distinctCapped.bundledCount).toBeGreaterThan(0);
+    expect(distinctCapped.skippedCount).toBeGreaterThan(0);
+    expect(distinctCapped.bundledCount + distinctCapped.skippedCount).toBe(8);
+  });
+});
+
+describe('FilePreviewPane multi-file HTML site integration', () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  afterEach(() => {
+    if (root) {
+      act(() => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    container?.remove();
+    container = null;
+    vi.restoreAllMocks();
+  });
+
+  function mountPane(target: FilePreviewTarget, online = true) {
+    if (!container) {
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+    }
+    act(() => {
+      root!.render(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(FilePreviewPane, {
+            key: target.fetchUrl,
+            target,
+            mediaContext: {
+              executorId: 'dev-1',
+              executorOnline: online,
+              workingDir: '/workspace',
+            },
+            active: true,
+            onClose: () => undefined,
+          }),
+        ),
+      );
+    });
+  }
+
+  it('keeps single-file HTML fast path without sibling fetches and bundles multi-file HTML inside strict sandbox', async () => {
+    const htmlMap: Record<string, { content: string; mime: string }> = {
+      '/workspace/single.html': {
+        content: '<!doctype html><html><body><h1>Single</h1></body></html>',
+        mime: 'text/html',
+      },
+      '/workspace/site/index.html': {
+        content:
+          '<!doctype html><html><head><link rel="stylesheet" href="./site.css"></head><body><img src="./logo.svg"><script src="./chart.js"></script></body></html>',
+        mime: 'text/html',
+      },
+      '/workspace/site/site.css': {
+        content: 'body { color: #16181d; }',
+        mime: 'text/css',
+      },
+      '/workspace/site/chart.js': {
+        content: 'window.__ok = true;',
+        mime: 'text/javascript',
+      },
+      '/workspace/site/logo.svg': {
+        content: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        mime: 'image/svg+xml',
+      },
+    };
+
+    const blobMap = new Map<string, { content: string; mime: string }>();
+    let seq = 0;
+    const fetchMediaSpy = vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url) => {
+      const path = new URL(url).searchParams.get('path') ?? '';
+      const hit = htmlMap[path];
+      if (!hit) throw new Error('NOT_FOUND');
+      const key = `blob:test-${++seq}`;
+      blobMap.set(key, hit);
+      return {
+        url: key,
+        mimeType: hit.mime,
+        size: hit.content.length,
+        revoke: () => blobMap.delete(key),
+      };
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const key = String(input);
+      const hit = blobMap.get(key);
+      if (!hit) return new Response('missing', { status: 404 });
+      return new Response(hit.content, { headers: { 'content-type': hit.mime } });
+    });
+
+    const singleTarget = resolveFilePreviewTarget('single.html', {
+      executorId: 'dev-1',
+      executorOnline: true,
+      workingDir: '/workspace',
+    })!;
+    mountPane(singleTarget);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fetchMediaSpy).toHaveBeenCalledTimes(1);
+    const singleIframe = container!.querySelector('iframe.nara-file-preview-html') as HTMLIFrameElement;
+    expect(singleIframe).not.toBeNull();
+    expect(singleIframe.getAttribute('sandbox')).toContain('allow-scripts');
+    expect(singleIframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
+
+    fetchMediaSpy.mockClear();
+    const siteTarget = resolveFilePreviewTarget('site/index.html', {
+      executorId: 'dev-1',
+      executorOnline: true,
+      workingDir: '/workspace',
+    })!;
+    mountPane(siteTarget);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(fetchMediaSpy).toHaveBeenCalledTimes(4);
+    const siteIframe = container!.querySelector('iframe.nara-file-preview-html') as HTMLIFrameElement;
+    expect(siteIframe).not.toBeNull();
+    expect(siteIframe.getAttribute('sandbox')).toContain('allow-scripts');
+    expect(siteIframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
+    const srcDoc = siteIframe.getAttribute('srcdoc') ?? '';
+    expect(srcDoc).toContain("connect-src 'none'");
+    expect(srcDoc).toContain('color: #16181d');
+    expect(srcDoc).toContain('data:image/svg+xml;base64,');
+    expect(srcDoc).toContain('data:text/javascript;base64,');
+    expect(container!.querySelector('.nara-fp-meta')?.textContent).toContain('3 assets');
+  });
+
+  it('rewrites dynamic import() specifiers inside classic bundled scripts without changing script type', async () => {
+    const files: Record<string, string> = {
+      'app.js': "window.loadFeature = () => import('./feature.js');",
+      'feature.js': 'export const answer = 42;',
+    };
+    const encoder = new TextEncoder();
+    const html = '<!doctype html><html><head><script src="./app.js"></script></head><body></body></html>';
+
+    const result = await bundleHtmlSiteForPreview({
+      html,
+      baseDir: '/workspace/classic-site',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      fetchFile: async ({ relPath }) => (relPath in files ? encoder.encode(files[relPath]!) : null),
+    });
+
+    expect(result.bundledCount).toBe(2);
+    expect(result.failedCount).toBe(0);
+    expect(result.html).not.toContain('type="module"');
+    const srcMatch = /<script\s+src="data:text\/javascript;base64,([^"]+)"/i.exec(result.html);
+    expect(srcMatch).not.toBeNull();
+    const decodedApp = Buffer.from(srcMatch![1]!, 'base64').toString('utf8');
+    expect(decodedApp).toContain('import("data:text/javascript;base64,');
+    expect(decodedApp).not.toContain("'./feature.js'");
+
+    const bigInlineReport = `<!doctype html><html><body><script>const DATA = [${'1,'.repeat(10_000)}0];</script></body></html>`;
+    expect(hasHtmlLocalAssetRefs(bigInlineReport, '/workspace/report')).toBe(false);
+
+    const budgetRejected = await bundleHtmlSiteForPreview({
+      html: '<!doctype html><html><head><script src="./big.js"></script><script src="./big.js"></script></head><body></body></html>',
+      baseDir: '/workspace/budget-site',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      maxOutputChars: 180,
+      fetchFile: async () => encoder.encode(`console.log("${'a'.repeat(500)}");`),
+    });
+    expect(budgetRejected.bundledCount).toBe(0);
+    expect(budgetRejected.skippedCount).toBe(1);
+    expect(budgetRejected.failedCount).toBe(0);
+  });
+});

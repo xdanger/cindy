@@ -829,4 +829,44 @@ describe('transcript ghost cards', () => {
       expect(linkedCard.assistantRenderedMediaUrls).toEqual([linkedImageUrl]);
     }
   });
+
+  it('flushes pending turn-end ghost cards before a user-turn-boundary system card such as voice-call-task', () => {
+    const messages: RawMessage[] = [
+      { id: 'u-1', role: 'user', content: 'Draft an email', createdAt: 1000 },
+      ...makeToolPair(
+        'mail-call-1',
+        2000,
+        'mcp__cindy__ghost_call',
+        { ghost_id: 'mail', tool: 'draft_mail' },
+        { ok: true, xdt_card_id: 'mail-turn-end-card', xdt_card_turn_end: true },
+      ),
+      { id: 'a-1', role: 'assistant', content: 'Draft is ready.', createdAt: 3000 },
+      {
+        id: 'sys-voice-task',
+        role: 'user',
+        content: 'Check deployment status',
+        agentMeta: {
+          voiceCallTask: { text: 'Check deployment status' },
+        },
+        createdAt: 4000,
+      },
+      { id: 'a-2', role: 'assistant', content: 'Deployment is green.', createdAt: 5000 },
+    ];
+
+    const items = buildTranscriptItems(messages, null, false, 'sess-voice');
+    const mailCardIdx = items.findIndex(
+      (item) => item.kind === 'ghost_card' && item.callId === 'mail-turn-end-card',
+    );
+    const voiceCardIdx = items.findIndex(
+      (item) => item.kind === 'system_card' && item.card.cardType === 'voice-call-task',
+    );
+    const secondAssistantIdx = items.findIndex(
+      (item) => item.kind === 'assistant' && item.text === 'Deployment is green.',
+    );
+
+    expect(mailCardIdx).toBeGreaterThan(-1);
+    expect(voiceCardIdx).toBeGreaterThan(-1);
+    expect(secondAssistantIdx).toBeGreaterThan(voiceCardIdx);
+    expect(mailCardIdx).toBeLessThan(voiceCardIdx);
+  });
 });

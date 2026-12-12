@@ -344,7 +344,7 @@ describe('ghostCardCache remote state edges', () => {
     store.dispose();
   });
 
-  it('bounds retries after persistent read failures without marking stale and omits unsupported form primitives', async () => {
+  it('bounds retries after persistent read failures without marking stale and advertises form primitives', async () => {
     const { transport, remoteResourceGet } = createMockTransport();
     const store = createGhostCardStore(transport);
     const parts = {
@@ -357,12 +357,12 @@ describe('ghostCardCache remote state edges', () => {
     };
     const key = buildGhostResourceCacheKey(parts);
 
-    expect(PLUGIN_RESULT_CARD_PRIMITIVES).not.toContain('plugin-card-forms');
+    expect(PLUGIN_RESULT_CARD_PRIMITIVES).toContain('plugin-card-forms');
     remoteResourceGet.mockRejectedValue(new Error('Network timeout'));
 
     await store.fetchResource(parts);
     expect(remoteResourceGet).toHaveBeenCalledTimes(1);
-    expect(remoteResourceGet.mock.calls[0]?.[1].client.primitives).not.toContain(
+    expect(remoteResourceGet.mock.calls[0]?.[1].client.primitives).toContain(
       'plugin-card-forms',
     );
     let snap = store.getResourceSnapshot(key);
@@ -1282,6 +1282,177 @@ describe('ghostCardCache remote state edges', () => {
     unsubRetry();
     unsubId();
     for (const unsub of blockerUnsubs) unsub();
+    store.dispose();
+  });
+
+  it('follows mail replacement chains with identity checks, cycle/hop guards, and resolved-id invalidation', async () => {
+    const { transport, remoteResourceGet, emit } = createMockTransport();
+    const store = createGhostCardStore(transport);
+
+    const makeMailResource = (
+      callId: string,
+      opts: {
+        pluginId?: string;
+        accountId?: string;
+        draftId?: string;
+        supersededBy?: string;
+        subject?: string;
+      } = {},
+    ): RemoteResource => ({
+      ref: {
+        collectionId: 'plugin-results',
+        kind: 'card',
+        id: JSON.stringify(['sess-mail', callId]),
+      },
+      revision: `rev-${callId}`,
+      display: { title: opts.subject ?? callId },
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: opts.pluginId ?? 'mail',
+            revision: `rev-${callId}`,
+            items: [],
+            mail: {
+              accountId: opts.accountId ?? 'acc-1',
+              draftId: opts.draftId ?? 'draft-1',
+              key: '11111111-2222-4333-8444-555555555555',
+              from: 'a@example.com',
+              fromLabel: 'From',
+              sendLabel: 'Send',
+              status: 'Draft',
+              state: 'draft',
+              attachments: [],
+              fields: [
+                { name: 'to', label: 'To', value: 'b@example.com' },
+                { name: 'cc', label: 'Cc', value: '' },
+                { name: 'bcc', label: 'Bcc', value: '' },
+                { name: 'subject', label: 'Subject', value: opts.subject ?? callId },
+                { name: 'body', label: 'Body', value: 'Hello' },
+              ],
+              ...(opts.supersededBy ? { supersededBy: opts.supersededBy } : {}),
+            },
+          },
+        },
+      ],
+    });
+
+    const parts = {
+      accountScope: 'global:u1',
+      deviceId: 'dev-mail',
+      sessionId: 'sess-mail',
+      resourceId: 'mail-1',
+      collectionId: 'plugin-results' as const,
+      kind: 'card' as const,
+      followMailReplacement: true,
+    };
+    const key = buildGhostResourceCacheKey(parts);
+
+    remoteResourceGet.mockImplementation(async (_deviceId, req) => {
+      const [, callId] = JSON.parse(req.ref.id) as [string, string];
+      if (callId === 'mail-1') return makeMailResource('mail-1', { supersededBy: 'mail-2' });
+      if (callId === 'mail-2') return makeMailResource('mail-2', { supersededBy: 'mail-3' });
+      if (callId === 'mail-3') return makeMailResource('mail-3', { subject: 'Latest draft' });
+      if (callId === 'cycle-a') return makeMailResource('cycle-a', { supersededBy: 'cycle-b' });
+      if (callId === 'cycle-b') return makeMailResource('cycle-b', { supersededBy: 'cycle-a' });
+      if (callId === 'mismatch-1') return makeMailResource('mismatch-1', { supersededBy: 'mismatch-2' });
+      if (callId === 'mismatch-2') return makeMailResource('mismatch-2', { draftId: 'other-draft' });
+      if (callId.startsWith('hop-')) {
+        const n = Number(callId.slice(4));
+        return makeMailResource(callId, { supersededBy: `hop-${n + 1}` });
+      }
+      return null;
+    });
+
+    await store.fetchResource(parts);
+    const snap = store.getResourceSnapshot(key);
+    expect(snap.status).toBe('ready');
+    expect(snap.resolvedCallId).toBe('mail-3');
+    expect(snap.title).toBe('Latest draft');
+
+    emit({
+      type: 'remote-resources-changed',
+      data: {
+        deviceId: 'dev-mail',
+        collectionId: 'plugin-results',
+        resourceRefs: [
+          {
+            collectionId: 'plugin-results',
+            kind: 'card',
+            id: JSON.stringify(['sess-mail', 'mail-3']),
+          },
+        ],
+      },
+    });
+    expect(store.getResourceSnapshot(key).stale).toBe(true);
+
+    const cycleParts = { ...parts, resourceId: 'cycle-a' };
+    await store.fetchResource(cycleParts);
+    expect(store.getResourceSnapshot(buildGhostResourceCacheKey(cycleParts)).status).toBe(
+      'unavailable',
+    );
+
+    const mismatchParts = { ...parts, resourceId: 'mismatch-1' };
+    await store.fetchResource(mismatchParts);
+    expect(store.getResourceSnapshot(buildGhostResourceCacheKey(mismatchParts)).status).toBe(
+      'unavailable',
+    );
+
+    const hopParts = { ...parts, resourceId: 'hop-0' };
+    await store.fetchResource(hopParts);
+    expect(store.getResourceSnapshot(buildGhostResourceCacheKey(hopParts)).status).toBe(
+      'unavailable',
+    );
+
+    const inFlightB = createDeferred<RemoteResource | null>();
+    let bReadCount = 0;
+    const raceParts = { ...parts, resourceId: 'race-a' };
+    const raceKey = buildGhostResourceCacheKey(raceParts);
+    remoteResourceGet.mockImplementation(async (_deviceId, req) => {
+      const [, callId] = JSON.parse(req.ref.id) as [string, string];
+      if (callId === 'race-a') return makeMailResource('race-a', { supersededBy: 'race-b' });
+      if (callId === 'race-b') {
+        bReadCount += 1;
+        if (bReadCount === 1) return inFlightB.promise;
+        return { ...makeMailResource('race-b', { subject: 'Fresh B' }), revision: 'rev-b2' };
+      }
+      return null;
+    });
+
+    const unsubRace = store.subscribeResource(raceKey, () => undefined, { active: true });
+    const firstFetch = store.fetchResource(raceParts);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(bReadCount).toBe(1);
+
+    emit({
+      type: 'remote-resources-changed',
+      data: {
+        deviceId: 'dev-mail',
+        collectionId: 'plugin-results',
+        resourceRefs: [
+          {
+            collectionId: 'plugin-results',
+            kind: 'card',
+            id: JSON.stringify(['sess-mail', 'race-b']),
+          },
+        ],
+      },
+    });
+
+    inFlightB.resolve({ ...makeMailResource('race-b', { subject: 'Stale B' }), revision: 'rev-b1' });
+    await firstFetch;
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(bReadCount).toBe(2);
+    expect(store.getResourceSnapshot(raceKey).revision).toBe('rev-b2');
+    expect(store.getResourceSnapshot(raceKey).title).toBe('Fresh B');
+
+    unsubRace();
     store.dispose();
   });
 });

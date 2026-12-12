@@ -120,7 +120,10 @@ type CustomWireRpcSchema<TFullSync> = {
     PeerThreadSubscriptionResult
   >;
   unsubscribeOrphanThread: RpcEndpoint<[threadId: string], null>;
-  uploadAttachment: RpcEndpoint<[deviceId: string, file: File], NaraSerializedAttachment>;
+  uploadAttachment: RpcEndpoint<
+    [deviceId: string, file: File, opts?: { preserveOriginal?: boolean }],
+    NaraSerializedAttachment
+  >;
   fetchRemoteMediaBlob: RpcEndpoint<
     [deviceId: string, url: string, opts?: RemoteMediaRpcOptions],
     RemoteMediaBlobResult
@@ -271,10 +274,11 @@ export function createSharedNaraRpcHandlers(
         ...(rpcOpts?.after ? { after: rpcOpts.after } : {}),
       }),
     unsubscribeOrphanThread: async () => null,
-    uploadAttachment: ([deviceId, file], ctx) =>
+    uploadAttachment: ([deviceId, file, rpcOpts], ctx) =>
       runtime.uploadAttachment(deviceId, file, {
         signal: ctx?.signal,
         onProgress: ctx?.onProgress,
+        ...(rpcOpts?.preserveOriginal ? { preserveOriginal: true } : {}),
       }),
     fetchRemoteMediaBlob: fetchBlob,
     fetchRemoteMediaBlobBounded: fetchBlob,

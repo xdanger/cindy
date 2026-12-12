@@ -35,6 +35,10 @@ export interface GhostCardActionDispatchInput {
   revision: string;
   prompt?: string;
   modelSelection?: PluginModelSelection;
+  formValues?: Record<string, string>;
+  formChange?: boolean;
+  formKey?: string;
+  mailAttachment?: { url: string; name: string };
 }
 
 const POLL_INTERVAL_MS = 1000;
@@ -376,10 +380,14 @@ export function createGhostCardLeaseController(params: {
           pageId: activePageId,
           ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
           ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
+          ...(input.formValues !== undefined ? { formValues: input.formValues } : {}),
+          ...(input.formChange === true ? { formChange: true } : {}),
+          ...(input.formKey ? { formKey: input.formKey } : {}),
+          ...(input.mailAttachment ? { mailAttachment: input.mailAttachment } : {}),
         },
         client: {
           protocolVersion: 1,
-          primitives: ['plugin-card-actions'],
+          primitives: ['plugin-card-actions', 'plugin-card-forms'],
         },
       });
     } finally {

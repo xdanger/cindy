@@ -224,10 +224,11 @@ export function createHubRpcDispatcher(runtime: BrowserRuntimeContext): (
       }
       return null;
     },
-    uploadAttachment: ([deviceId, file], ctx) =>
+    uploadAttachment: ([deviceId, file, rpcOpts], ctx) =>
       runtime.controller.uploadAttachment(deviceId, file, {
         signal: ctx.signal,
         onProgress: ctx.onProgress,
+        ...(rpcOpts?.preserveOriginal ? { preserveOriginal: true } : {}),
       }),
     fetchRemoteMediaBlob: fetchControllerMediaBlob,
     fetchRemoteMediaBlobBounded: fetchControllerMediaBlob,

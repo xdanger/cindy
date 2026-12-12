@@ -8,6 +8,7 @@ import {
 } from './helpers';
 import { readRuntimeLocale, translateRuntime } from '../../i18n/runtimeBridge';
 import { projectionContainsInput, type UnsentInputMutation } from '@cindy/device-link';
+import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { isQueueMoveAnchorStaleError } from '@cindy/maker-shared/queue';
 import type { NaraSerializedAttachment } from '../../attachments';
 import {
@@ -26,7 +27,7 @@ import { randomUuid } from '../browserCrypto';
 import { isDeviceMissingChannelError as deviceLacksChannel } from '../channelErrors';
 import { commitInputProjection } from '../endpoints';
 import type { QueuedInputReceiptResult } from '../runtimeContract';
-import { makeThreadKey } from '../../threadKey';
+import { makeThreadKey, parseThreadKey } from '../../threadKey';
 import { unwrapMessages } from '../../messageOrder';
 import type { SlashCommandRange } from '../../slashCommands';
 import type { ThreadInputProjection } from '../../types';
@@ -260,6 +261,22 @@ export async function sendMessage(
         uiLanguage?: string | null;
       },
 ): Promise<ThreadInputProjection | null> {
+  const stopGenBeforeBarrier = runtime.threadStopGeneration?.get(threadId) ?? 0;
+  const parsedThread = parseThreadKey(threadId);
+  if (parsedThread) {
+    const formDelivery = pendingGhostCardFormDelivery(
+      JSON.stringify([parsedThread.executorId, parsedThread.sessionId]),
+    );
+    if (formDelivery) {
+      const ok = await formDelivery;
+      if ((runtime.threadStopGeneration?.get(threadId) ?? 0) !== stopGenBeforeBarrier) {
+        throw createRuntimeError('Message cancelled by Stop', { code: 'CANCELLED_BY_STOP' });
+      }
+      if (!ok) {
+        throw new Error(translateRuntime('ghostCard.formSyncFailed'));
+      }
+    }
+  }
   const sendOpts = {
     ...opts,
     uiLanguage: opts?.uiLanguage !== undefined ? opts.uiLanguage : readRuntimeLocale(),
@@ -268,7 +285,15 @@ export async function sendMessage(
     'sendMessage',
     [threadId, text, mode, attachments, sendOpts],
     async () => {
-      const projection = await sendMessageLocal(runtime, threadId, text, mode, attachments, sendOpts);
+      const projection = await sendMessageLocal(
+        runtime,
+        threadId,
+        text,
+        mode,
+        attachments,
+        sendOpts,
+        stopGenBeforeBarrier,
+      );
       if (projection) {
         const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
         if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
@@ -291,18 +316,20 @@ async function sendMessageLocal(
         slashCommandRanges?: readonly SlashCommandRange[];
         uiLanguage?: string | null;
       },
+  initialStopGen?: number,
 ): Promise<ThreadInputProjection | null> {
   const parsed = runtime.requireThreadKey(threadId);
   const trimmed = text.trim();
   const hasAttachments = attachments.length > 0;
   if (!trimmed && !hasAttachments) throw new Error(translateRuntime('runtime.errEmptyMessage'));
 
-  const stopGen = runtime.threadStopGeneration.get(threadId) ?? 0;
+  const stopGen = initialStopGen ?? (runtime.threadStopGeneration.get(threadId) ?? 0);
   const assertNotStopped = () => {
     if ((runtime.threadStopGeneration.get(threadId) ?? 0) !== stopGen) {
       throw createRuntimeError('Message cancelled by Stop', { code: 'CANCELLED_BY_STOP' });
     }
   };
+  assertNotStopped();
 
   const ctx = await hydrateQueuedContext(runtime, threadId, parsed.executorId, parsed.sessionId);
   assertNotStopped();
@@ -456,9 +483,11 @@ async function sendMessageLocal(
 }
 
 export async function abortThread(runtime: BrowserRuntimeContext, threadId: string): Promise<ThreadInputProjection | null> {
+  if (parseThreadKey(threadId)) {
+    runtime.threadStopGeneration.set(threadId, (runtime.threadStopGeneration.get(threadId) ?? 0) + 1);
+  }
   return runtime.runOrProxy('abortThread', [threadId], async () => {
     const parsed = runtime.requireThreadKey(threadId);
-    runtime.threadStopGeneration.set(threadId, (runtime.threadStopGeneration.get(threadId) ?? 0) + 1);
     const inFlightClientIds = [...(runtime.pendingEnqueueClientIds.get(threadId) ?? [])];
     let cancelledProjection: ThreadInputProjection | null = null;
     for (const clientId of inFlightClientIds) {

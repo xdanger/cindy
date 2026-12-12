@@ -163,6 +163,7 @@ function resolveRenderableCardLayout(
         parsedActions.prStatus.length > 0 ||
         parsedActions.prSettings ||
         parsedActions.mail ||
+        parsedActions.legacyMail ||
         (parsedActions.form && parsedActions.form.length > 0) ||
         parsedActions.taskArchive ||
         parsedActions.live ||
@@ -227,6 +228,7 @@ function GhostCardBody({
   deviceId,
   sessionId,
   callId,
+  accountScope,
   online,
   visible,
   interactiveVisible,
@@ -241,6 +243,7 @@ function GhostCardBody({
   deviceId: string;
   sessionId: string;
   callId: string;
+  accountScope?: string;
   online: boolean;
   visible: boolean;
   interactiveVisible: boolean;
@@ -281,11 +284,13 @@ function GhostCardBody({
               deviceId={deviceId}
               sessionId={sessionId}
               callId={callId}
+              accountScope={accountScope}
               online={online}
               visible={interactiveVisible}
               fallbackText={controlsTextBlock?.fallbackMarkdown}
               hasExternalBody={hasExternalBody}
               mediaContext={mediaContext}
+              onPreviewImage={onPreviewImage}
               onToast={onToast}
               onRevalidate={onRevalidate}
               onInteractionStateChange={onInteractionStateChange}
@@ -318,6 +323,7 @@ function GhostCardBody({
             visible={visible}
             cacheScope={`ghost-card:${callId}`}
             onPreviewImage={onPreviewImage}
+            onPreviewFile={mediaContext.onPreviewFile}
           />
         </div>
       )}
@@ -405,6 +411,7 @@ function SpawnedGhostCard({
         deviceId={executorId}
         sessionId={sessionId}
         callId={callId}
+        accountScope={accountScope}
         online={executorOnline}
         visible={visible}
         interactiveVisible={interactiveVisible}
@@ -485,8 +492,8 @@ export function GhostToolCard({
     [card.blocks, card.hidden],
   );
   const cardHasValidActions = useMemo(
-    () => Boolean(!card.hidden && hasValidGhostCardActionsBlock(card.blocks)),
-    [card.blocks, card.hidden],
+    () => Boolean(hasValidGhostCardActionsBlock(card.blocks)),
+    [card.blocks],
   );
   const cardBlocksRenderable = useMemo(
     () =>
@@ -498,7 +505,7 @@ export function GhostToolCard({
     [assistantExcludedMedia, card.blocks, card.hidden, cardHasValidActions, interactionState.visible],
   );
   const mountCardBody = Boolean(
-    !card.hidden && (cardBlocksRenderable || (interactionState.keepMounted && cardHasValidActions)),
+    cardBlocksRenderable || (interactionState.keepMounted && cardHasValidActions),
   );
   const cardMediaUrls = useMemo(
     () => (cardLoaded ? collectRenderedCardMediaUrls(card.blocks) : []),
@@ -582,7 +589,7 @@ export function GhostToolCard({
     (effectivePluginId ? prettifyPluginId(effectivePluginId) : t('ghostCard.pluginFallback'));
 
   let content = null;
-  if (resolvedSessionId && !card.hidden) {
+  if (resolvedSessionId && (!card.hidden || mountCardBody)) {
     const anchoredSet = new Set(item.anchoredCallIds ?? []);
     const childSpawns = card.spawnCallIds.filter((child) => !anchoredSet.has(child));
     const spawnsSection =
@@ -645,6 +652,7 @@ export function GhostToolCard({
                   deviceId={executorId}
                   sessionId={resolvedSessionId}
                   callId={item.callId}
+                  accountScope={accountScope}
                   online={executorOnline}
                   visible={visible}
                   interactiveVisible={effectiveInteractiveVisible}
@@ -671,6 +679,7 @@ export function GhostToolCard({
                     visible={visible}
                     cacheScope={`ghost-card-anchored:${item.callId}`}
                     onPreviewImage={onPreviewImage}
+                    onPreviewFile={mediaContext.onPreviewFile}
                   />
                 </div>
               )}

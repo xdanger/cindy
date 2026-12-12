@@ -1044,4 +1044,83 @@ describe('opening a step file', () => {
       URL.revokeObjectURL = origRevokeObjectURL;
     }
   });
+
+  it('retries incomplete HTML site bundles during silent tab revalidation when HTML is unchanged', async () => {
+    vi.useFakeTimers();
+    try {
+      const startTime = new Date('2026-12-12T10:00:00.000Z').getTime();
+      vi.setSystemTime(startTime);
+
+      const html =
+        '<!doctype html><html><head><link rel="stylesheet" href="./style.css"></head><body><h1>Site</h1></body></html>';
+      let css = 'body { color: rebeccapurple; }';
+      let failCss = true;
+
+      vi.spyOn(api, 'fetchRemoteMedia').mockImplementation(async (_dev, url) => {
+        const targetPath = new URL(url).searchParams.get('path') ?? '';
+        if (targetPath.endsWith('style.css')) {
+          if (failCss) throw new Error('transient fetch error');
+          return { url: 'blob:style-css', mimeType: 'text/css', size: css.length, revoke: vi.fn() };
+        }
+        return { url: 'blob:index-html', mimeType: 'text/html', size: html.length, revoke: vi.fn() };
+      });
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        return new Response(url === 'blob:style-css' ? css : html);
+      });
+
+      const target = resolveFilePreviewTarget('site/index.html', CTX)!;
+      const tab = fileTabForTarget(target);
+      const renderTab = (active: boolean) =>
+        act(async () => {
+          root.render(
+            <I18nProvider>
+              <FileTabPreview tab={tab} mediaContext={CTX} active={active} agentRunning={false} />
+            </I18nProvider>,
+          );
+        });
+
+      await renderTab(true);
+      for (let i = 0; i < 8; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      const iframeBefore = container.querySelector<HTMLIFrameElement>(
+        'iframe.nara-file-preview-html',
+      );
+      expect(iframeBefore?.getAttribute('srcdoc') ?? '').not.toContain('rebeccapurple');
+
+      await renderTab(false);
+      failCss = false;
+      vi.setSystemTime(startTime + 60_000);
+      await renderTab(true);
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      const iframeAfter = container.querySelector<HTMLIFrameElement>(
+        'iframe.nara-file-preview-html',
+      );
+      expect(iframeAfter?.getAttribute('srcdoc') ?? '').toContain('rebeccapurple');
+
+      await renderTab(false);
+      css = 'body { color: seagreen; }';
+      vi.setSystemTime(startTime + 120_000);
+      await renderTab(true);
+      for (let i = 0; i < 10; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      const iframeRefreshed = container.querySelector<HTMLIFrameElement>(
+        'iframe.nara-file-preview-html',
+      );
+      expect(iframeRefreshed?.getAttribute('srcdoc') ?? '').toContain('seagreen');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

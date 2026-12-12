@@ -12,11 +12,17 @@ import {
   type RemoteResourceGetRequest,
 } from '@cindy/device-link';
 import type { RawMessage } from '../types';
+import { DEMO_MAIL_BANNER_URL } from './demoFiles';
 
 export const DEMO_GHOST_CARDS_SESSION_ID = 'sess-ghost-cards';
 
+const DEMO_MAIL_KEY = '11111111-2222-4333-8444-555555555555';
+
 const GITHUB_ICON_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAiklEQVR4nO3TQQqAMAxE0R7Gjave/3S6ldCGTDKhQTLgrvQ/EcfoAbvu+VieY2E6xBumQFhxF4IdhxBZcTPie1ibvNh6Fnr7DICKQC5FZgKsvlcWYIkoCYhCoL+hAQ1owHEAGwHHSwA0BAugxksAdggGwBTfIaIAKL5CRACuuIR4AOGwnDVOD/96L2mOrt9AQdbXAAAAAElFTkSuQmCC';
+
+const MAIL_ICON_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAAAkCAYAAABCKP5eAAAAgElEQVR42u3asQnAMBAEwe/VoPINUgNSCc4Ef55gw09uDEpc79pbuZURAAuwAIf2jPkZYMCAAQNuBXzrwyiDAwYMGDDg0DcRMGDAgBsDp7+JgAEDBvxDYHeAAQMGXKAAGxwwKMDuALsDDBgwYMCADQ7Y4IDdAXbnlx0BFmDAiuwAw8mEsyVPAjAAAAAASUVORK5CYII=';
 
 const toolPair = (
   id: string,
@@ -146,6 +152,67 @@ export function buildDemoGhostCardsMessages(now: number): RawMessage[] {
       createdAt: t0 + 18_000,
       agentMeta: { turnCompleted: true },
     },
+    {
+      id: 'm-gc-u2',
+      clientId: 'm-gc-u2',
+      role: 'user',
+      content:
+        'Prepare the v0.21 release metadata form and draft the announcement email for the engineering team.',
+      createdAt: t0 + 45_000,
+    },
+    ...toolPair(
+      'gc-call-form',
+      t0 + 48_000,
+      'mcp__cindy__ghost_call',
+      {
+        ghost_id: 'github',
+        tool: 'release_form',
+        args: { repo: 'makecindy/cindy', tag: 'v0.21.0' },
+      },
+      {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              xdt_card_id: 'form-release-notes',
+              summary: 'Release form ready for v0.21.0.',
+            }),
+          },
+        ],
+      },
+    ),
+    ...toolPair(
+      'gc-call-mail',
+      t0 + 52_000,
+      'mcp__cindy__ghost_call',
+      {
+        ghost_id: 'mail',
+        tool: 'draft_mail',
+        args: { to: ['eng@cindy.app'], subject: 'Cindy v0.21 release notes' },
+      },
+      {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              xdt_card_id: 'mail-draft-1',
+              xdt_card_turn_end: true,
+            }),
+          },
+        ],
+      },
+    ),
+    {
+      id: 'm-gc-a2',
+      clientId: 'm-gc-a2',
+      role: 'assistant',
+      content:
+        'Both the interactive release checklist form and the rich HTML announcement draft are ready below — edit fields live, insert attachments inline, or click Send to preview the 10-second undo countdown.',
+      createdAt: t0 + 56_000,
+      agentMeta: { turnCompleted: true },
+    },
   ];
 }
 
@@ -173,6 +240,17 @@ interface DemoCardState {
     autoArchive: boolean;
     reviewers: string[];
   };
+  releaseForm: {
+    rev: number;
+    published: boolean;
+    values: Record<string, string>;
+  };
+  mail: {
+    rev: number;
+    state: 'draft' | 'sending' | 'sent' | 'deleted';
+    sendDeadline: number | null;
+    values: Record<string, string>;
+  };
 }
 
 interface DemoLeaseState {
@@ -183,9 +261,47 @@ interface DemoLeaseState {
   pendingConfirmAction: Map<string, () => void>;
 }
 
+const INITIAL_FORM_VALUES: Record<string, string> = {
+  version: 'v0.21.0',
+  channel: 'Stable',
+  notify: 'Alice Lin <alice@cindy.app>, dev-leads@cindy.app',
+  notes:
+    'Adds Ghost Card interactive forms, rich HTML mail drafts with inline image preview, and multi-file HTML site preview.',
+  rollback: 'Revert the release merge commit or disable nara.ghostForms in config.',
+};
+
+const INITIAL_MAIL_ATTACHMENTS = [
+  {
+    key: 'att-checklist',
+    filename: 'release-checklist.pdf',
+    bytes: 48_200,
+    mimeType: 'application/pdf',
+  },
+  {
+    key: 'att-banner',
+    filename: 'latency-chart.png',
+    bytes: 18_400,
+    mimeType: 'image/png',
+    previewUrl: DEMO_MAIL_BANNER_URL,
+  },
+];
+
+const INITIAL_MAIL_VALUES: Record<string, string> = {
+  to: 'Engineering <eng@cindy.app>, Alice Lin <alice@cindy.app>, Bob Chen <bob@cindy.app>',
+  cc: 'release@cindy.app',
+  bcc: '',
+  subject: 'Cindy v0.21 — Ghost Forms, Mail Drafts & HTML Site Preview',
+  bodyHtml:
+    '<p>Hi team,</p><p><strong>Cindy v0.21</strong> is ready for rollout. Key additions:</p><ul><li>Interactive Ghost Card forms with live sync and recipient chips</li><li>Sandboxed rich HTML mail drafts with undo countdown</li><li>Multi-file local HTML site preview</li></ul><p><img src="cid:release-banner" alt="Relay latency chart" style="max-width:100%;height:auto;border-radius:6px"></p><p>Preview live at <a href="https://runcindy.com">runcindy.com</a>.</p>',
+  body: 'Hi team, Cindy v0.21 is ready for rollout.',
+  attachmentItems: JSON.stringify(INITIAL_MAIL_ATTACHMENTS),
+};
+
 export function createDemoGhostCardController(
   pushRemote: (deviceId: string, channel: string, payload: unknown) => void,
 ) {
+  let mailSendTimer: ReturnType<typeof setTimeout> | null = null;
+  let nextAttachSeq = 1;
   const state: DemoCardState = {
     deploy: {
       rev: 1,
@@ -209,6 +325,17 @@ export function createDemoGhostCardController(
       settingsOpen: false,
       autoArchive: false,
       reviewers: ['xdanger'],
+    },
+    releaseForm: {
+      rev: 1,
+      published: false,
+      values: { ...INITIAL_FORM_VALUES },
+    },
+    mail: {
+      rev: 1,
+      state: 'draft',
+      sendDeadline: null,
+      values: { ...INITIAL_MAIL_VALUES },
     },
   };
 
@@ -733,6 +860,211 @@ export function createDemoGhostCardController(
     ],
   });
 
+  const buildReleaseFormCard = (sessionId: string): RemoteResource => {
+    const f = state.releaseForm;
+    const rev = `form-r${f.rev}`;
+    return {
+      ref: {
+        collectionId: 'plugin-results',
+        kind: 'card',
+        id: JSON.stringify([sessionId, 'form-release-notes']),
+      },
+      display: { title: 'Release checklist · v0.21' },
+      links: [],
+      revision: rev,
+      blocks: [
+        {
+          id: 'text',
+          primitive: 'markdown',
+          fallbackMarkdown: f.published
+            ? `Release checklist · ${f.values.version}\nPublished to ${f.values.channel}`
+            : `Release checklist · ${f.values.version}\nEdits sync live before publishing`,
+        },
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'github',
+            revision: rev,
+            mail: null,
+            legacyMail: false,
+            mailUpload: false,
+            changeAction: 'form:change',
+            form: [
+              { name: 'version', label: 'Version', value: f.values.version ?? '', row: 'meta' },
+              { name: 'channel', label: 'Channel', value: f.values.channel ?? '', row: 'meta' },
+              {
+                name: 'notify',
+                label: 'Notify',
+                value: f.values.notify ?? '',
+                kind: 'recipients',
+              },
+              {
+                name: 'notes',
+                label: 'Release notes',
+                value: f.values.notes ?? '',
+                multiline: true,
+              },
+              {
+                name: 'rollback',
+                label: 'Rollback plan',
+                value: f.values.rollback ?? '',
+                multiline: true,
+                collapsed: true,
+              },
+            ],
+            items: [
+              {
+                id: 'form:reset',
+                label: 'Reset',
+                disabled: false,
+              },
+              {
+                id: 'form:submit',
+                label: f.published ? 'Published' : 'Publish release',
+                disabled: f.published,
+                primary: true,
+                submit: true,
+              },
+            ],
+          },
+        },
+      ],
+    };
+  };
+
+  const buildMailDraftCard = (sessionId: string): RemoteResource => {
+    const m = state.mail;
+    const rev = `mail-r${m.rev}`;
+    const fields = [
+      { name: 'to', label: 'To', value: m.values.to ?? '', kind: 'recipients' as const },
+      { name: 'cc', label: 'Cc', value: m.values.cc ?? '', kind: 'recipients' as const },
+      {
+        name: 'bcc',
+        label: 'Bcc',
+        value: m.values.bcc ?? '',
+        kind: 'recipients' as const,
+        collapsed: true,
+      },
+      { name: 'subject', label: 'Subject', value: m.values.subject ?? '' },
+      { name: 'bodyHtml', label: 'Body', value: m.values.bodyHtml ?? '', kind: 'mail-html' as const },
+      { name: 'body', label: 'Body', value: m.values.body ?? '', kind: 'hidden' as const },
+      {
+        name: 'attachmentItems',
+        label: 'Attachments',
+        value: m.values.attachmentItems ?? '[]',
+        kind: 'mail-attachments' as const,
+      },
+    ];
+    let attachmentNames: string[] = [];
+    try {
+      const parsed = JSON.parse(m.values.attachmentItems ?? '[]') as Array<{ filename?: string }>;
+      attachmentNames = parsed.map((entry) => entry.filename ?? '').filter(Boolean);
+    } catch {
+    }
+    const items =
+      m.state === 'draft'
+        ? [
+            {
+              id: `mail:delete:${DEMO_MAIL_KEY}`,
+              label: 'Discard',
+              disabled: false,
+              danger: true,
+            },
+            {
+              id: `mail:send:${DEMO_MAIL_KEY}`,
+              label: 'Send',
+              disabled: false,
+              primary: true,
+              submit: true,
+            },
+          ]
+        : m.state === 'sending'
+          ? [
+              {
+                id: `mail:cancel:${DEMO_MAIL_KEY}`,
+                label: 'Cancel',
+                disabled: false,
+              },
+              {
+                id: `mail:now:${DEMO_MAIL_KEY}`,
+                label: 'Send now',
+                disabled: false,
+                primary: true,
+              },
+            ]
+          : m.state === 'sent'
+            ? [
+                {
+                  id: `mail:continue:${DEMO_MAIL_KEY}`,
+                  label: 'Edit copy',
+                  disabled: false,
+                },
+              ]
+            : [];
+
+    return {
+      ref: {
+        collectionId: 'plugin-results',
+        kind: 'card',
+        id: JSON.stringify([sessionId, 'mail-draft-1']),
+      },
+      display: { title: m.values.subject || 'Email draft' },
+      links: [],
+      revision: rev,
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'mail',
+            revision: rev,
+            legacyMail: false,
+            mailUpload: m.state === 'draft',
+            changeAction: `mail:change:${DEMO_MAIL_KEY}`,
+            form: fields,
+            mail: {
+              accountId: 'work',
+              draftId: 'draft-42',
+              key: DEMO_MAIL_KEY,
+              from: 'Alex <alex@cindy.app>',
+              fromLabel: 'From',
+              fields,
+              attachments: attachmentNames,
+              images: [{ cid: 'release-banner', url: DEMO_MAIL_BANNER_URL }],
+              state: m.state,
+              status:
+                m.state === 'sent'
+                  ? 'Sent'
+                  : m.state === 'deleted'
+                    ? 'Draft discarded'
+                    : m.state === 'sending'
+                      ? 'Sending…'
+                      : 'Draft',
+              sendLabel: 'Send',
+              sendingLabel: 'Sending…',
+              continueLabel: 'Edit copy',
+              deleteLabel: 'Discard',
+              ...(m.state === 'sending' && m.sendDeadline
+                ? {
+                    pendingSend: {
+                      deadline: m.sendDeadline,
+                      label: 'Sending in {seconds}s',
+                      cancelLabel: 'Cancel',
+                      sendNowLabel: 'Send now',
+                    },
+                  }
+                : {}),
+            },
+            items,
+          },
+        },
+      ],
+    };
+  };
+
   const handleGet = (
     _deviceId: string,
     request: RemoteResourceGetRequest,
@@ -757,6 +1089,22 @@ export function createDemoGhostCardController(
             ],
           };
         }
+        if (pair[1] === 'mail' || pair[1].includes('mail')) {
+          return {
+            ref: request.ref,
+            display: { title: 'Mail' },
+            links: [],
+            revision: 'id-mail-1',
+            blocks: [
+              {
+                id: 'icon',
+                primitive: 'image',
+                fallbackMarkdown: '',
+                data: { url: MAIL_ICON_PNG },
+              },
+            ],
+          };
+        }
       } catch {
       }
       return null;
@@ -769,6 +1117,8 @@ export function createDemoGhostCardController(
       if (callId === 'gh-release-check') return buildFailedCard(sessionId);
       if (callId === 'gh-pr-482') return buildPrCard(sessionId);
       if (callId === 'gh-pr-482::sp1') return buildPrSpawnCard(sessionId);
+      if (callId === 'form-release-notes') return buildReleaseFormCard(sessionId);
+      if (callId === 'mail-draft-1') return buildMailDraftCard(sessionId);
     } catch {
     }
     return null;
@@ -988,6 +1338,98 @@ export function createDemoGhostCardController(
       }
       state.pr.rev += 1;
       pushCardChanged(deviceId, sessionId, callId, `pr-r${state.pr.rev}`);
+      return { effects: [] };
+    }
+
+    if (callId === 'form-release-notes') {
+      const incomingValues =
+        input.formValues && typeof input.formValues === 'object'
+          ? (input.formValues as Record<string, string>)
+          : null;
+      if (request.actionId === 'form:change' && incomingValues) {
+        state.releaseForm.values = { ...state.releaseForm.values, ...incomingValues };
+        state.releaseForm.published = false;
+      } else if (request.actionId === 'form:reset') {
+        state.releaseForm.values = { ...INITIAL_FORM_VALUES };
+        state.releaseForm.published = false;
+        notify('Release form reset');
+      } else if (request.actionId === 'form:submit') {
+        if (incomingValues) {
+          state.releaseForm.values = { ...state.releaseForm.values, ...incomingValues };
+        }
+        state.releaseForm.published = true;
+        notify(`Release ${state.releaseForm.values.version} published`);
+      }
+      state.releaseForm.rev += 1;
+      pushCardChanged(deviceId, sessionId, callId, `form-r${state.releaseForm.rev}`);
+      return { effects: [] };
+    }
+
+    if (callId === 'mail-draft-1') {
+      const incomingValues =
+        input.formValues && typeof input.formValues === 'object'
+          ? (input.formValues as Record<string, string>)
+          : null;
+      const clearSendTimer = () => {
+        if (mailSendTimer) {
+          clearTimeout(mailSendTimer);
+          mailSendTimer = null;
+        }
+      };
+      if (request.actionId === `mail:change:${DEMO_MAIL_KEY}` && incomingValues) {
+        state.mail.values = { ...state.mail.values, ...incomingValues };
+      } else if (request.actionId === `mail:attach:${DEMO_MAIL_KEY}`) {
+        if (incomingValues) state.mail.values = { ...state.mail.values, ...incomingValues };
+        const att = input.mailAttachment as { name?: string; url?: string } | undefined;
+        if (att?.name) {
+          let existing: Array<Record<string, unknown>> = [];
+          try {
+            existing = JSON.parse(state.mail.values.attachmentItems ?? '[]');
+          } catch {
+          }
+          existing.push({
+            key: `att-upload-${nextAttachSeq++}`,
+            filename: att.name,
+            bytes: 12_400,
+          });
+          state.mail.values.attachmentItems = JSON.stringify(existing);
+          notify(`Attached ${att.name}`);
+        }
+      } else if (request.actionId === `mail:send:${DEMO_MAIL_KEY}`) {
+        if (incomingValues) state.mail.values = { ...state.mail.values, ...incomingValues };
+        clearSendTimer();
+        state.mail.state = 'sending';
+        state.mail.sendDeadline = Date.now() + 10_000;
+        mailSendTimer = setTimeout(() => {
+          mailSendTimer = null;
+          if (state.mail.state !== 'sending') return;
+          state.mail.state = 'sent';
+          state.mail.sendDeadline = null;
+          state.mail.rev += 1;
+          pushCardChanged(deviceId, sessionId, callId, `mail-r${state.mail.rev}`);
+        }, 10_000);
+      } else if (request.actionId === `mail:cancel:${DEMO_MAIL_KEY}`) {
+        clearSendTimer();
+        state.mail.state = 'draft';
+        state.mail.sendDeadline = null;
+        notify('Send cancelled');
+      } else if (request.actionId === `mail:now:${DEMO_MAIL_KEY}`) {
+        clearSendTimer();
+        state.mail.state = 'sent';
+        state.mail.sendDeadline = null;
+        notify('Email sent');
+      } else if (request.actionId === `mail:continue:${DEMO_MAIL_KEY}`) {
+        clearSendTimer();
+        state.mail.state = 'draft';
+        state.mail.sendDeadline = null;
+      } else if (request.actionId === `mail:delete:${DEMO_MAIL_KEY}`) {
+        clearSendTimer();
+        state.mail.state = 'deleted';
+        state.mail.sendDeadline = null;
+        notify('Draft discarded');
+      }
+      state.mail.rev += 1;
+      pushCardChanged(deviceId, sessionId, callId, `mail-r${state.mail.rev}`);
       return { effects: [] };
     }
 

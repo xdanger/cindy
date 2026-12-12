@@ -213,6 +213,7 @@ export interface SendMessageOptions {
 export interface UploadAttachmentOptions {
   signal?: AbortSignal;
   onProgress?: (loadedBytes: number, totalBytes: number) => void;
+  preserveOriginal?: boolean;
 }
 
 export interface RemoteMediaRpcOptions {

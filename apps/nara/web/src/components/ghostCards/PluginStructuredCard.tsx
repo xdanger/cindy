@@ -42,6 +42,7 @@ export interface PluginStructuredCardProps {
   busyAction?: string;
   busyLabel?: string;
   locked: boolean;
+  formContent?: ReactNode;
   resolveLinkHref: (url: string) => string;
   onTriggerAction: (action: StructuredAction) => void;
 }
@@ -440,6 +441,7 @@ export function PluginStructuredCard({
   busyAction,
   busyLabel,
   locked,
+  formContent,
   resolveLinkHref,
   onTriggerAction,
 }: PluginStructuredCardProps) {
@@ -889,6 +891,8 @@ export function PluginStructuredCard({
           })}
         </div>
       )}
+
+      {formContent}
 
       {hasFooter && (
         <div className="nara-gcard-footer">

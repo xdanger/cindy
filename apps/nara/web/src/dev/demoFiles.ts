@@ -166,6 +166,84 @@ export const DEMO_FILE_TEXT: Readonly<Record<string, string>> = {
     '</script>',
     '</body></html>',
   ].join('\n'),
+  'site/index.html': [
+    '<!doctype html>',
+    '<html lang="en"><head>',
+    '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width,initial-scale=1">',
+    '<title>Relay Telemetry</title>',
+    '<link rel="stylesheet" href="./site.css">',
+    '</head><body>',
+    '<main class="shell">',
+    '  <header class="hero">',
+    '    <img src="./logo.svg" alt="Cindy Telemetry" class="logo" width="36" height="36">',
+    '    <div><h1>Relay Latency</h1><p class="sub">Bundled from ./site.css, ./chart.js &amp; ./logo.svg</p></div>',
+    '    <button id="toggle-metric" type="button" class="pill">Metric: p95</button>',
+    '  </header>',
+    '  <section id="chart" class="chart" aria-label="Regional latency chart"></section>',
+    '</main>',
+    '<script src="./chart.js"></script>',
+    '</body></html>',
+  ].join('\n'),
+  'site/site.css': [
+    ':root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }',
+    'body { margin: 0; padding: 24px; background: #f8f9fc; color: #16181d; }',
+    '.shell { max-width: 640px; margin: 0 auto; background: #fff; border: 1px solid #e2e6ef; border-radius: 14px; padding: 20px; box-shadow: 0 8px 24px -16px rgba(15,23,42,.2); }',
+    '.hero { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }',
+    '.hero h1 { margin: 0; font-size: 18px; line-height: 1.25; }',
+    '.sub { margin: 2px 0 0; font-size: 12px; color: #64748b; }',
+    '.logo { border-radius: 9px; flex-shrink: 0; }',
+    '.pill { margin-left: auto; padding: 6px 12px; border-radius: 999px; border: 1px solid #cbd5e1; background: #f8fafc; color: #0f172a; font-size: 12px; font-weight: 600; cursor: pointer; }',
+    '.chart { display: flex; flex-direction: column; gap: 10px; }',
+    '.row { display: grid; grid-template-columns: 96px 1fr 56px; align-items: center; gap: 10px; font-size: 13px; }',
+    '.track { height: 12px; border-radius: 999px; background: #eef2ff; overflow: hidden; }',
+    '.bar { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #4f46e5, #0ea5e9); transition: width 180ms ease; }',
+    '.val { text-align: right; font-variant-numeric: tabular-nums; color: #475569; font-weight: 600; }',
+    '@media (prefers-color-scheme: dark) {',
+    '  body { background: #111318; color: #f1f5f9; }',
+    '  .shell { background: #1a1d24; border-color: #2d3340; }',
+    '  .sub, .val { color: #94a3b8; }',
+    '  .pill { background: #232834; border-color: #363e50; color: #f1f5f9; }',
+    '  .track { background: #262c3a; }',
+    '}',
+  ].join('\n'),
+  'site/chart.js': [
+    'const regions = [',
+    '  { name: "us-west", p50: 41, p95: 88 },',
+    '  { name: "us-east", p50: 58, p95: 121 },',
+    '  { name: "eu-central", p50: 96, p95: 180 },',
+    '  { name: "ap-northeast", p50: 118, p95: 231 },',
+    '];',
+    'let metric = "p95";',
+    'const root = document.getElementById("chart");',
+    'const toggle = document.getElementById("toggle-metric");',
+    'function render() {',
+    '  if (!root) return;',
+    '  root.textContent = "";',
+    '  const max = Math.max(...regions.map((r) => r[metric]));',
+    '  for (const r of regions) {',
+    '    const row = document.createElement("div"); row.className = "row";',
+    '    const label = document.createElement("span"); label.textContent = r.name;',
+    '    const track = document.createElement("div"); track.className = "track";',
+    '    const bar = document.createElement("div"); bar.className = "bar"; bar.style.width = `${Math.round((r[metric] / max) * 100)}%`;',
+    '    track.appendChild(bar);',
+    '    const val = document.createElement("span"); val.className = "val"; val.textContent = `${r[metric]} ms`;',
+    '    row.append(label, track, val);',
+    '    root.appendChild(row);',
+    '  }',
+    '  if (toggle) toggle.textContent = `Metric: ${metric}`;',
+    '}',
+    'if (toggle) toggle.onclick = () => { metric = metric === "p95" ? "p50" : "p95"; render(); };',
+    'render();',
+  ].join('\n'),
+  'site/logo.svg': [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36">',
+    '  <rect width="36" height="36" rx="9" fill="#4f46e5"/>',
+    '  <rect x="7" y="18" width="5" height="11" rx="2" fill="#c7d2fe"/>',
+    '  <rect x="15.5" y="13" width="5" height="16" rx="2" fill="#e0e7ff"/>',
+    '  <rect x="24" y="8" width="5" height="21" rx="2" fill="#ffffff"/>',
+    '</svg>',
+  ].join('\n'),
   'release-notes.txt': 'Draft notes\n\nThe relay now pads every frame, so a watcher on the wire can no longer tell a keystroke from a file chunk by size alone. Nothing changes for people using the app.\n',
   'architecture.zip': 'PK\u0003\u0004 demo archive',
   '走查记录.md': '# 走查记录\n\n- 登录页主按钮对比度不足\n- 设置页分组间距不一致\n',
@@ -280,10 +358,46 @@ export function demoFilePdf(url: string): Uint8Array | null {
   }
 }
 
+export const DEMO_MAIL_BANNER_URL = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+
+const DEMO_MAIL_BANNER_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAHgAAAAkCAYAAABCKP5eAAAAgElEQVR42u3asQnAMBAEwe/VoPINUgNSCc4Ef55gw09uDEpc79pbuZURAAuwAIf2jPkZYMCAAQNuBXzrwyiDAwYMGDDg0DcRMGDAgBsDp7+JgAEDBvxDYHeAAQMGXKAAGxwwKMDuALsDDBgwYMCADQ7Y4IDdAXbnlx0BFmDAiuwAw8mEsyVPAjAAAAAASUVORK5CYII=';
+
+let cachedDemoMailBannerBytes: Uint8Array | null = null;
+
+export function demoMailBannerPng(url: string): Uint8Array | null {
+  if (url !== DEMO_MAIL_BANNER_URL) return null;
+  if (!cachedDemoMailBannerBytes) {
+    const raw = atob(DEMO_MAIL_BANNER_PNG_BASE64);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+    cachedDemoMailBannerBytes = bytes;
+  }
+  return cachedDemoMailBannerBytes;
+}
+
+export function demoFileMimeType(url: string): string {
+  try {
+    const path = (new URL(url).searchParams.get('path') ?? '').toLowerCase();
+    if (path.endsWith('.html') || path.endsWith('.htm')) return 'text/html';
+    if (path.endsWith('.css')) return 'text/css';
+    if (path.endsWith('.js') || path.endsWith('.mjs')) return 'text/javascript';
+    if (path.endsWith('.svg')) return 'image/svg+xml';
+    if (path.endsWith('.json')) return 'application/json';
+  } catch {
+  }
+  return 'text/plain';
+}
+
 export function demoFileText(url: string): string | null {
   if (!url.startsWith('xdt-file://')) return null;
   try {
-    const path = new URL(url).searchParams.get('path') ?? '';
+    const path = (new URL(url).searchParams.get('path') ?? '').replace(/^\/+/, '');
+    for (const [key, value] of Object.entries(DEMO_FILE_TEXT)) {
+      if (key.includes('/') && (path === key || path.endsWith(`/${key}`))) {
+        return value;
+      }
+    }
     return DEMO_FILE_TEXT[path.split('/').pop() ?? ''] ?? null;
   } catch {
     return null;

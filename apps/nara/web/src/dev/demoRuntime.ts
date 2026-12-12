@@ -109,7 +109,7 @@ import type {
 } from '../types';
 import { getCurrentBuildVersion, getCurrentRuntimeVersion } from '../versionUpdate';
 import { DEMO_CLARA_AVATAR_URL, createDemoBuddySettings } from './demoBuddySettings';
-import { demoFilePdf, demoFileText } from './demoFiles';
+import { demoFileMimeType, demoFilePdf, demoFileText, demoMailBannerPng } from './demoFiles';
 import { createDemoGhostCardController } from './demoGhostCards';
 import { createDemoMcpManagement } from './demoMcpManagement';
 import { createDemoMcpAppsHost } from './demoMcpApps';
@@ -2488,6 +2488,12 @@ function createDemoController(
         const objectUrl = URL.createObjectURL(blob);
         return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
       }
+      const mailBanner = demoMailBannerPng(url);
+      if (mailBanner !== null) {
+        const blob = new Blob([mailBanner as BlobPart], { type: 'image/png' });
+        const objectUrl = URL.createObjectURL(blob);
+        return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
+      }
       const pdf = demoFilePdf(url);
       if (pdf !== null) {
         const blob = new Blob([pdf as BlobPart], { type: 'application/pdf' });
@@ -2496,7 +2502,7 @@ function createDemoController(
       }
       const text = demoFileText(url);
       if (text !== null) {
-        const blob = new Blob([text], { type: 'text/plain' });
+        const blob = new Blob([text], { type: demoFileMimeType(url) });
         const objectUrl = URL.createObjectURL(blob);
         return { url: objectUrl, mimeType: blob.type, size: blob.size, revoke: () => URL.revokeObjectURL(objectUrl) };
       }
