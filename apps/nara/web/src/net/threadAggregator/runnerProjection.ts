@@ -1,4 +1,5 @@
 import { normalizeTaskTags } from '@cindy/maker-shared';
+import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import {
   reconcileLegacySessionErrorDeadline,
   type SessionErrorAttentionDeadline,
@@ -352,6 +353,7 @@ function buildUnifiedThread(
       ? undefined
       : rawUnreadAttention;
   const source = asTrimmedStringOrNull(row.source);
+  const pluginSession = parsePluginSessionSource(row.pluginSession);
   const prevTurnTimes = ctx.threadTurnTimes.get(key);
   const turnTimes: Pick<SessionInterruptionState, 'activeTurnStartedAt' | 'lastTurnEndedAt'> = {
     activeTurnStartedAt:
@@ -481,6 +483,7 @@ function buildUnifiedThread(
     permissionMode: asTrimmedStringOrNull(row.permissionMode),
     remoteHostId,
     source,
+    ...(pluginSession ? { pluginSession } : {}),
     workspaceKind,
     orcaRole,
     orcaLeadSessionId:

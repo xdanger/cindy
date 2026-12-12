@@ -50,6 +50,7 @@ import {
 } from './ComposerAttachments';
 import { useVirtualKeyboardActive, type MarkdownComposerHandle } from './MarkdownComposer';
 import type { MarkdownMediaContext } from './MarkdownProse';
+import { McpAppCard } from './McpAppCard';
 import { NaraHashLinkProvider, NaraLinkNavigationProvider } from './NaraLink';
 import { RemoteDesktopPanelBoundary } from './RemoteDesktopPanelBoundary';
 import { SelectionToolbar } from './SelectionToolbar';
@@ -59,7 +60,7 @@ import { useFileDropZone } from './useFileDropZone';
 import { useIdempotentSend } from './useIdempotentSend';
 import { runnerRouteKind } from './deviceVisuals';
 import { FeatureTabIcon } from './thread/FeatureTabIcon';
-import { ThreadComposerDock } from './thread/ThreadComposerDock';
+import { ThreadComposerDock, ThreadInteractionDock } from './thread/ThreadComposerDock';
 import { AgentNetUpgradeBanner, ThreadHeader } from './thread/ThreadHeader';
 import { ThreadQueueItemMenu } from './thread/ThreadQueueStrip';
 import { ThreadTranscriptPane } from './thread/ThreadTranscriptPane';
@@ -242,6 +243,7 @@ export function ThreadView({
   onForkMessage,
   onDeleteMessage,
   onLoadMessageAroundClientId,
+  onPluginPageReady,
   onToast,
 }: ThreadViewProps) {
   const { locale, t } = useI18n();
@@ -263,7 +265,8 @@ export function ThreadView({
     [activeThread.taskMove, knownDevices],
   );
   const taskMoveDeviceName = taskMoveFence?.deviceName ?? t('thread.taskMoveAnotherComputer');
-  const acceptsInput = activeThread.executorOnline && !taskMoveFence;
+  const isPluginPage = activeThread.source === 'plugin-page';
+  const acceptsInput = activeThread.executorOnline && !taskMoveFence && !isPluginPage;
   const resolvedPresence = useExecutorPresence()(
     activeThread.executorId,
     activeThread.executorOnline,
@@ -877,6 +880,13 @@ export function ThreadView({
     onLoadMessageAroundClientId,
   });
 
+  const handlePluginPageReady = useMemo(
+    () =>
+      onPluginPageReady
+        ? (ready: boolean) => onPluginPageReady(activeThread.id, ready)
+        : undefined,
+    [onPluginPageReady, activeThread.id],
+  );
   const activeFeatureLabel = activeFeatureTab ? featureTabLabel(activeFeatureTab, t) : null;
   const chatSurfaceVisible =
     isChatTabActive && !covered && !chatHidden && !lightboxImage && !filePreview;
@@ -1099,7 +1109,7 @@ export function ThreadView({
         className="nara-chat-panel"
         role="tabpanel"
         hidden={!isChatTabActive}
-        {...dropZone.handlers}
+        {...(isPluginPage ? {} : dropZone.handlers)}
       >
         {helpers.showLegacyAgentNetBanner && executorDevice && (
           <AgentNetUpgradeBanner
@@ -1112,11 +1122,53 @@ export function ThreadView({
           />
         )}
 
-        <ThreadTranscriptPane
+        {isPluginPage ? (
+          <>
+            <div className="nara-plugin-page-panel">
+              <McpAppCard
+                pageSession
+                executorId={activeThread.executorId}
+                executorOnline={activeThread.executorOnline}
+                sessionId={activeThread.sessionId}
+                clientId="session-page"
+                title={activeThread.pluginSession?.name ?? activeThread.title}
+                visible={isChatTabActive && !covered}
+                surfaceCovered={!chatSurfaceVisible || panelCovered}
+                hasPendingInteraction={pendingInteractions.length > 0 || hasAnyBlockingInteraction}
+                onPageReady={handlePluginPageReady}
+                onOpenSettingsLink={helpers.handleOpenSettingsLink}
+              />
+            </div>
+            {pendingInteractions.length > 0 && (
+              <ThreadInteractionDock
+                threadId={activeThread.id}
+                chatSurfaceVisible={chatSurfaceVisible}
+                fileTabContext={fileTabContext}
+                onOpenSettingsLink={helpers.handleOpenSettingsLink}
+                pendingInteractions={pendingInteractions}
+                activeInteractionEntry={activeInteractionEntry}
+                activeInteractionReqId={activeInteractionReqId}
+                resolvedInteractionIndex={resolvedInteractionIndex}
+                hasAnyBlockingInteraction={hasAnyBlockingInteraction}
+                activeInteractionCollapsed={activeInteractionCollapsed}
+                hideComposerForInteraction={false}
+                hasComposerAuxStrip={false}
+                composerHasHiddenDraft={false}
+                setActiveInteractionId={setActiveInteractionId}
+                setInteractionsCollapsed={setInteractionsCollapsed}
+                onResolveInteraction={onResolveInteraction}
+              />
+            )}
+          </>
+        ) : (
+          <>
+            <ThreadTranscriptPane
           activeThread={activeThread}
           buddyId={buddyId}
           workScope={workScope}
           isChatTabActive={isChatTabActive}
+          surfaceCovered={!chatSurfaceVisible || panelCovered}
+          hasPendingInteraction={pendingInteractions.length > 0 || hasAnyBlockingInteraction}
           inTurn={inTurn}
           aborting={aborting}
           loadingMessages={loadingMessages}
@@ -1286,6 +1338,8 @@ export function ThreadView({
           queueEditor={queueEditor}
           modelQueue={modelQueue}
         />
+          </>
+        )}
       </div>
 
       {queueEditor.openQueueMenu && (
@@ -1305,15 +1359,17 @@ export function ThreadView({
         />
       )}
 
-      <SelectionToolbar
-        rootRef={scroll.scrollRef}
-        scopeKey={activeThread.id}
-        shortcutBindings={shortcutBindings}
-        active={!covered && isChatTabActive}
-        canReply={acceptsInput && !composerLocked && !hideComposerForInteraction}
-        onReply={helpers.handleReplyToSelection}
-        onCopied={helpers.handleSelectionCopied}
-      />
+      {!isPluginPage && (
+        <SelectionToolbar
+          rootRef={scroll.scrollRef}
+          scopeKey={activeThread.id}
+          shortcutBindings={shortcutBindings}
+          active={!covered && isChatTabActive}
+          canReply={acceptsInput && !composerLocked && !hideComposerForInteraction}
+          onReply={helpers.handleReplyToSelection}
+          onCopied={helpers.handleSelectionCopied}
+        />
+      )}
       <ImageLightbox target={lightboxImage} onClose={() => setLightboxImage(null)} />
       {filePreview && (() => {
         const modal = (

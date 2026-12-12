@@ -35,6 +35,8 @@ export interface ThreadTranscriptPaneProps {
   buddyId: string | null;
   workScope: string;
   isChatTabActive: boolean;
+  surfaceCovered?: boolean;
+  hasPendingInteraction?: boolean;
   inTurn: boolean;
   aborting: boolean;
   loadingMessages: boolean;
@@ -80,6 +82,8 @@ export function ThreadTranscriptPane({
   buddyId,
   workScope,
   isChatTabActive,
+  surfaceCovered = false,
+  hasPendingInteraction = false,
   inTurn,
   aborting,
   loadingMessages,
@@ -165,6 +169,8 @@ export function ThreadTranscriptPane({
         sessionId={activeThread.sessionId}
         remoteHostId={activeThread.remoteHostId}
         visible={isChatTabActive}
+        surfaceCovered={surfaceCovered}
+        hasPendingInteraction={hasPendingInteraction}
         inFold={inFold}
         headless={headless}
         reveal={reveal}

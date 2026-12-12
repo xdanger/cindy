@@ -25,7 +25,12 @@ import type {
 } from '../localCache';
 import type { DecodedRemotePush } from '../remoteEvents';
 import type { NaraRpcMethod, NaraRpcSchema } from '../rpcContract';
-import type { AnswerPluginCallOutcome, NaraRuntime, NaraRuntimeEvent } from '../runtimeContract';
+import type {
+  AnswerPluginCallOutcome,
+  NaraRuntime,
+  NaraRuntimeEvent,
+  RejoinDeviceResult,
+} from '../runtimeContract';
 import type { TabConnectionLeader, TabLeadershipState } from '../tabLeader';
 import type { RpcCallOptions, RpcHandlerContext, TabSyncHub } from '../tabSyncHub';
 import type { ThreadLiveStateStore } from '../threadLiveState';
@@ -335,7 +340,7 @@ export interface RuntimeCoordinators {
   rejoinDevice(
     expectedScope?: { region: AuthRegion; userId: string },
     opts?: { signal?: AbortSignal },
-  ): Promise<{ agentNet: 'rejoined' | 'unavailable' }>;
+  ): Promise<RejoinDeviceResult>;
   deleteRunner(
     deviceId: string,
     expectedScope?: { region: AuthRegion; userId: string },

@@ -36,6 +36,13 @@ const REVOCATION_VERIFY_TIMEOUT_MS = 3_000;
 const OPAQUE_REVOCATION_PROBE_COOLDOWN_MS = 30_000;
 
 export type AgentNetExplicitRefusal = 'revoked' | 'reenrollment-required';
+type AgentNetRefusalIssueDetail = 'agent-net-revoked' | 'agent-net-reenrollment-required';
+
+function refusalIssueDetail(refusal: AgentNetExplicitRefusal): AgentNetRefusalIssueDetail {
+  return refusal === 'reenrollment-required'
+    ? 'agent-net-reenrollment-required'
+    : 'agent-net-revoked';
+}
 
 export function classifyAgentNetExplicitRefusal(error: unknown): AgentNetExplicitRefusal | null {
   const code =
@@ -52,16 +59,14 @@ export function applyAgentNetExplicitRefusal(
   const refusal = classifyAgentNetExplicitRefusal(error);
   if (!refusal) return null;
   ctx.agentNetRefused = true;
-  if (refusal === 'revoked') {
-    setAgentNetRevokedIssue(ctx);
-  }
+  setAgentNetRefusalIssue(ctx, refusalIssueDetail(refusal));
   return refusal;
 }
 
 function applyAgentNetCloseRefusalReason(ctx: ControllerContext, reason: string): boolean {
   if (reason === 'AGENT_NET_CLOSED_4410') {
     ctx.agentNetRefused = true;
-    setAgentNetRevokedIssue(ctx);
+    setAgentNetRefusalIssue(ctx, 'agent-net-revoked');
     return true;
   }
   if (reason === 'AGENT_NET_CLOSED_4401' || reason === 'AGENT_NET_CLOSED_4403') {
@@ -78,21 +83,26 @@ function applyAgentNetPreHelloCloseRefusal(ctx: ControllerContext, error: unknow
   return applyAgentNetCloseRefusalReason(ctx, error.message);
 }
 
-async function isOpaqueSocketFailureRevoked(api: PortableAgentNetClient): Promise<boolean> {
-  if (typeof api.directory !== 'function') return false;
+async function probeOpaqueSocketFailureRefusal(
+  api: PortableAgentNetClient,
+): Promise<AgentNetExplicitRefusal | null> {
+  if (typeof api.directory !== 'function') return null;
   try {
     await api.directory(AbortSignal.timeout(REVOCATION_VERIFY_TIMEOUT_MS));
-    return false;
+    return null;
   } catch (error) {
-    return classifyAgentNetExplicitRefusal(error) === 'revoked';
+    return classifyAgentNetExplicitRefusal(error);
   }
 }
 
-function setAgentNetRevokedIssue(ctx: ControllerContext): void {
+function setAgentNetRefusalIssue(
+  ctx: ControllerContext,
+  detail: AgentNetRefusalIssueDetail,
+): void {
   const prev = ctx.effectiveIssue();
   ctx.agentNetRevokedIssue = {
     kind: 'device-removed',
-    detail: 'agent-net-revoked',
+    detail,
     at: Date.now(),
   };
   const nextIssue = ctx.effectiveIssue();
@@ -331,10 +341,10 @@ export async function openAgentNetPrimarySocket(
         const probeSeq = ++revocationProbeSeq;
         revocationProbeInFlight = true;
         lastRevocationProbeAt = Date.now();
-        void isOpaqueSocketFailureRevoked(api)
-          .then((revoked) => {
+        void probeOpaqueSocketFailureRefusal(api)
+          .then((refusal) => {
             if (
-              !revoked ||
+              !refusal ||
               probeSeq !== revocationProbeSeq ||
               !params.isCurrentAttempt() ||
               ctx.agentNetRefused ||
@@ -344,8 +354,12 @@ export async function openAgentNetPrimarySocket(
               return;
             }
             ctx.agentNetRefused = true;
-            setAgentNetRevokedIssue(ctx);
-            ctx.log('warn', 'Agent-Net 拒绝此设备 (DEVICE_REVOKED)，回退到 Device Link Relay');
+            setAgentNetRefusalIssue(ctx, refusalIssueDetail(refusal));
+            const reasonCode =
+              refusal === 'reenrollment-required'
+                ? 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
+                : 'DEVICE_REVOKED';
+            ctx.log('warn', `Agent-Net 拒绝此设备 (${reasonCode})，回退到 Device Link Relay`);
             ctx.agentNetSocket = null;
             targetSocket.close(1006);
           })
@@ -368,7 +382,7 @@ export async function openAgentNetPrimarySocket(
         if (!params.isCurrentAttempt()) return false;
         ctx.agentNetRefused = true;
         if (reason === 'AGENT_NET_CLOSED_4410') {
-          setAgentNetRevokedIssue(ctx);
+          setAgentNetRefusalIssue(ctx, 'agent-net-revoked');
         }
         ctx.log('warn', `Agent-Net 拒绝此设备 (${reason})，回退到 Device Link Relay`);
         return true;
@@ -407,11 +421,11 @@ export async function openAgentNetPrimarySocket(
       Boolean(applyAgentNetExplicitRefusal(ctx, error)) ||
       (resolvedApi !== null && applyAgentNetPreHelloCloseRefusal(ctx, error));
     if (!refused && resolvedApi !== null && error instanceof Error && msg === 'AGENT_NET_SOCKET_ERROR') {
-      const revoked = await isOpaqueSocketFailureRevoked(resolvedApi);
+      const probeRefusal = await probeOpaqueSocketFailureRefusal(resolvedApi);
       if (!params.isCurrentAttempt()) return null;
-      if (revoked) {
+      if (probeRefusal) {
         ctx.agentNetRefused = true;
-        setAgentNetRevokedIssue(ctx);
+        setAgentNetRefusalIssue(ctx, refusalIssueDetail(probeRefusal));
       }
     }
     ctx.log('warn', `Agent-Net 初始化失败（${msg}），回退到官方 Device Link Relay`);

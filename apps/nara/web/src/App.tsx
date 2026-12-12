@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -24,10 +25,12 @@ import { NaraLinkNavigationProvider } from './components/NaraLink';
 import { NewsButton } from './components/NewsButton';
 import { OrcaLeadMenu } from './components/OrcaLeadMenu';
 import { syncTagCatalogAuthScope } from './components/ThreadContextMenu';
+import { disposeMcpAppRuntime, syncMcpAppAuthState } from './mcpApps/mcpAppRuntime';
 import type { SidebarFilter } from './components/ThreadSidebar';
 import { ThreadView } from './components/ThreadView';
 import type { ThreadViewProps } from './components/thread/types';
 import { useDismissableLayer } from './components/useDismissableLayer';
+import { deviceRemovedNoticeKey, isAgentNetDegradedIssue } from './controllerIssueDiagnostic';
 import { diagnosticsReporter, type DiagnosticsReporterStatus } from './diagnosticsReporter';
 import {
   ExecutorPresenceContext,
@@ -165,6 +168,16 @@ export function App() {
 
   const [bootstrapped, setBootstrapped] = useState(false);
   const [auth, setAuth] = useState<AuthState | null>(null);
+  const [readyPluginPageThreadId, setReadyPluginPageThreadId] = useState<string | null>(null);
+  const readyPluginPageThreadIdRef = useRef<string | null>(null);
+  readyPluginPageThreadIdRef.current = readyPluginPageThreadId;
+  const handlePluginPageReady = useCallback((threadId: string, ready: boolean) => {
+    setReadyPluginPageThreadId((prev) => (ready ? threadId : prev === threadId ? null : prev));
+  }, []);
+  useLayoutEffect(() => {
+    if (auth) syncMcpAppAuthState(auth);
+  }, [auth]);
+  useEffect(() => () => disposeMcpAppRuntime(), []);
   const authScopeKey = auth?.authenticated
     ? `${auth.region}:${auth.user?.id ?? ''}:${auth.user?.orgId ?? ''}`
     : '';
@@ -1013,6 +1026,8 @@ export function App() {
     authenticated: Boolean(auth?.authenticated),
     chatCovered,
     chatCoveredRef,
+    readyPluginPageThreadId,
+    readyPluginPageThreadIdRef,
   });
 
   useDismissableLayer({
@@ -1800,14 +1815,15 @@ export function App() {
                 >
                   <main className="nara-main-surface">
                     {controller?.issue?.kind === 'device-removed' && (
-                      <div className="nara-device-removed-banner is-global" role="alert">
+                      <div
+                        className={`nara-device-removed-banner is-global${
+                          isAgentNetDegradedIssue(controller.issue) ? ' is-warn' : ''
+                        }`}
+                        role="alert"
+                      >
                         <div className="nara-device-removed-body">
                           <AlertTriangle size={14} aria-hidden="true" />
-                          <span>
-                            {controller.issue.detail === 'agent-net-rejoin-unavailable'
-                              ? t('status.deviceRemoved.partialNotice')
-                              : t('status.deviceRemoved.notice')}
-                          </span>
+                          <span>{t(deviceRemovedNoticeKey(controller.issue))}</span>
                         </div>
                         <button
                           type="button"
@@ -2048,6 +2064,7 @@ export function App() {
                             onForkMessage={actions.handleOpenForkMessageModal}
                             onDeleteMessage={actions.handleOpenDeleteMessageModal}
                             onLoadMessageAroundClientId={actions.handleLoadMessageAroundClientId}
+                            onPluginPageReady={handlePluginPageReady}
                             onToast={actions.showToast}
                           />
                         </div>

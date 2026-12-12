@@ -1,5 +1,6 @@
 import type { SessionDeleteTarget, TaskTag } from '@cindy/maker-shared';
 import type { AgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
+import type { PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import type { AutoResumeCardInfo } from './autoResume';
 import type {
   PrCheckDiagnosis,
@@ -263,6 +264,7 @@ export interface UnifiedThread {
   permissionMode?: string | null;
   remoteHostId?: string | null;
   source?: string | null;
+  pluginSession?: PluginSessionSource;
   workspaceKind?: string | null;
   orcaRole?: string | null;
   orcaLeadSessionId?: string | null;

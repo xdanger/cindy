@@ -343,7 +343,9 @@ export function useThreadTranscriptHelpers({
     if (!agentNetSettingsTarget || openingAgentNetSettings) return Promise.resolve();
     const seq = ++agentNetSettingsSeqRef.current;
     setOpeningAgentNetSettings(true);
-    return handleOpenSettingsLink(agentNetSettingsTarget).finally(() => {
+    return handleOpenSettingsLink(agentNetSettingsTarget)
+      .then(() => undefined)
+      .finally(() => {
       if (mountedRef.current && agentNetSettingsSeqRef.current === seq) {
         setOpeningAgentNetSettings(false);
       }
