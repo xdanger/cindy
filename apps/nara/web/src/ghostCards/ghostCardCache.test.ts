@@ -17,6 +17,7 @@ import {
   createGhostCardStore,
   extractPluginIdentityIcon,
   hasLockingPendingAction,
+  registerGhostCardUnavailableListener,
   type GhostCardTransport,
 } from './ghostCardCache';
 
@@ -1491,8 +1492,13 @@ describe('ghostCardCache remote state edges', () => {
     expect(store.getResourceSnapshot(persistKey).resolvedCallId).toBe('persist-c');
     expect(store.getResourceSnapshot(persistKey).title).toBe('Live C');
 
-    let fbPhase: 'b-live' | 'b-gone-a-to-c' | 'c-gone-a-to-c' | 'both-gone' = 'b-live';
+    let fbPhase: 'b-live' | 'b-gone-a-timeout' | 'b-gone-a-to-c' | 'c-gone-a-to-c' | 'both-gone' =
+      'b-live';
     const fbRequestedIds: string[] = [];
+    const retiredCallIds: string[] = [];
+    const unsubUnavailable = registerGhostCardUnavailableListener((_dev, _sess, callId) => {
+      retiredCallIds.push(callId);
+    });
     const fbParts = { ...parts, resourceId: 'fb-a' };
     const fbKey = buildGhostResourceCacheKey(fbParts);
     remoteResourceGet.mockImplementation(async (_deviceId, req) => {
@@ -1500,6 +1506,9 @@ describe('ghostCardCache remote state edges', () => {
       fbRequestedIds.push(callId);
       if (callId === 'fb-a') {
         if (fbPhase === 'b-live') return makeMailResource('fb-a', { supersededBy: 'fb-b' });
+        if (fbPhase === 'b-gone-a-timeout') {
+          throw new Error('DEVICE_LINK_TIMEOUT');
+        }
         if (fbPhase === 'b-gone-a-to-c' || fbPhase === 'c-gone-a-to-c') {
           return makeMailResource('fb-a', { supersededBy: 'fb-c' });
         }
@@ -1524,10 +1533,21 @@ describe('ghostCardCache remote state edges', () => {
     expect(store.getResourceSnapshot(fbKey).status).toBe('ready');
     expect(store.getResourceSnapshot(fbKey).resolvedCallId).toBe('fb-b');
 
+    fbPhase = 'b-gone-a-timeout';
+    fbRequestedIds.length = 0;
+    retiredCallIds.length = 0;
+    await store.fetchResource(fbParts, { force: true });
+    expect(fbRequestedIds).toEqual(['fb-b', 'fb-a']);
+    expect(retiredCallIds).toContain('fb-b');
+    expect(store.getResourceSnapshot(fbKey).status).toBe('error');
+    expect(store.getResourceSnapshot(fbKey).blocks).toBeUndefined();
+    expect(store.getResourceSnapshot(fbKey).resolvedCallId).toBeUndefined();
+    expect(store.getResourceSnapshot(fbKey).nextRetryAt).not.toBeNull();
+
     fbPhase = 'b-gone-a-to-c';
     fbRequestedIds.length = 0;
     await store.fetchResource(fbParts, { force: true });
-    expect(fbRequestedIds).toEqual(['fb-b', 'fb-a', 'fb-c']);
+    expect(fbRequestedIds).toEqual(['fb-a', 'fb-c']);
     expect(store.getResourceSnapshot(fbKey).status).toBe('ready');
     expect(store.getResourceSnapshot(fbKey).resolvedCallId).toBe('fb-c');
     expect(store.getResourceSnapshot(fbKey).title).toBe('Draft C');
@@ -1538,6 +1558,7 @@ describe('ghostCardCache remote state edges', () => {
     expect(fbRequestedIds).toEqual(['fb-c', 'fb-a']);
     expect(store.getResourceSnapshot(fbKey).status).toBe('unavailable');
 
+    unsubUnavailable();
     store.dispose();
   });
 

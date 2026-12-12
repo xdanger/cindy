@@ -15,7 +15,7 @@ import { useI18n } from '../../i18n';
 import { ImageLightbox, type LightboxImageTarget } from '../ComposerAttachments';
 import { useRemoteDesktopImage } from '../DesktopMediaViews';
 import { FileGlyph } from '../FileGlyph';
-import { GhostCardRecipients } from './GhostCardRecipients';
+import { GhostCardRecipients, type GhostCardDraftCommitHandler } from './GhostCardRecipients';
 import { MailHtmlPreview } from './MailHtmlPreview';
 
 export const MAIL_ATTACHMENT_MAX_BYTES = 16 * 1024 * 1024;
@@ -37,7 +37,7 @@ export interface GhostCardFormProps {
   onChangeField: (name: string, value: string, related?: Record<string, string>) => void;
   onChangeValues: (nextValues: Record<string, string>) => void;
   onSubmitBlockedChange?: (blocked: boolean) => void;
-  registerCommitDraft?: (fn: () => boolean) => () => void;
+  registerCommitDraft?: (fn: GhostCardDraftCommitHandler) => () => void;
   onAttachFile?: (file: File) => void;
   onEnlarge?: () => void;
   onPreviewImage?: (target: LightboxImageTarget) => void;

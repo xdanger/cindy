@@ -68,6 +68,7 @@ import { NaraLink, useInternalLinkNavigator } from '../NaraLink';
 import { resolveInternalNaraLink } from '../../router';
 import { PrGlyph } from '../PrGlyph';
 import { GhostCardForm, MAIL_ATTACHMENT_MAX_BYTES } from './GhostCardForm';
+import type { GhostCardDraftCommitHandler } from './GhostCardRecipients';
 import {
   allocateGhostCardFormViewId,
   getOrCreateGhostCardFormSession,
@@ -503,12 +504,30 @@ export function PluginCardActions({
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const uploadAbortRef = useRef<AbortController | null>(null);
-  const commitDraftHandlersRef = useRef(new Set<() => boolean>());
-  const registerCommitDraft = useCallback((fn: () => boolean) => {
+  const commitDraftHandlersRef = useRef(new Set<GhostCardDraftCommitHandler>());
+  const registerCommitDraft = useCallback((fn: GhostCardDraftCommitHandler) => {
     commitDraftHandlersRef.current.add(fn);
     return () => {
       commitDraftHandlersRef.current.delete(fn);
     };
+  }, []);
+  const commitPendingDrafts = useCallback((): boolean => {
+    const invalidFocusTargets: HTMLElement[] = [];
+    let allValid = true;
+    for (const commitDraft of [...commitDraftHandlersRef.current]) {
+      const outcome = commitDraft();
+      if (!outcome.ok) {
+        allValid = false;
+        if (outcome.focusEl) invalidFocusTargets.push(outcome.focusEl);
+      }
+    }
+    if (!allValid && invalidFocusTargets.length > 0) {
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || !invalidFocusTargets.includes(active)) {
+        invalidFocusTargets[0]!.focus();
+      }
+    }
+    return allValid;
   }, []);
 
   const parsedRef = useRef(parsed);
@@ -724,13 +743,7 @@ export function PluginCardActions({
   }, []);
 
   const flushForClose = useCallback(async (): Promise<GhostCardCloseFlushResult> => {
-    let allDraftsValid = true;
-    for (const commitDraft of [...commitDraftHandlersRef.current]) {
-      if (!commitDraft()) {
-        allDraftsValid = false;
-      }
-    }
-    if (!allDraftsValid) {
+    if (!commitPendingDrafts()) {
       return 'blocked';
     }
     const pendingAction = inFlightActionPromiseRef.current;
@@ -739,7 +752,7 @@ export function PluginCardActions({
       await pendingAction.catch(() => false);
     }
     return sessionOk ? 'ok' : 'sync_failed';
-  }, [flushPendingFormChange]);
+  }, [commitPendingDrafts, flushPendingFormChange]);
 
   useEffect(() => {
     if (!flushHandleRef) return;
@@ -755,7 +768,8 @@ export function PluginCardActions({
     (name: string, value: string, related?: Record<string, string>) => {
       const session = formSessionRef.current;
       if (!session) return;
-      const next = { ...latestFormValuesRef.current, ...related, [name]: value };
+      const next = { ...session.getValues(), ...related, [name]: value };
+      latestFormValuesRef.current = next;
       const touched = related ? [name, ...Object.keys(related)] : [name];
       session.commitValues(next, false, touched);
     },
@@ -763,6 +777,7 @@ export function PluginCardActions({
   );
 
   const handleFormValuesChange = useCallback((nextValues: Record<string, string>) => {
+    latestFormValuesRef.current = nextValues;
     formSessionRef.current?.commitValues(nextValues, true);
   }, []);
 
@@ -1085,6 +1100,9 @@ export function PluginCardActions({
         onToastRef.current?.(t('ghostCard.offlineAction'), 'error');
         return false;
       }
+      if (action.submit && !extra?.mailAttachment && !commitPendingDrafts()) {
+        return false;
+      }
       const clickedFormKey = formKeyRef.current;
       const clickedChangeAction = changeActionRef.current;
       const clickedMailKey = parsedMailRef.current?.key;
@@ -1262,7 +1280,7 @@ export function PluginCardActions({
         }
       }
     },
-    [callId, flushPendingFormChange, sessionId, t],
+    [callId, commitPendingDrafts, flushPendingFormChange, sessionId, t],
   );
 
   const handleAttachMailFile = useCallback(

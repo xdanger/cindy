@@ -661,5 +661,25 @@ describe('FilePreviewPane multi-file HTML site integration', () => {
     expect(repeatedResult.html).toBe(repeatedImgHtml);
     expect(repeatedResult.bundledCount).toBe(0);
     expect(repeatedResult.skippedCount).toBe(1);
+
+    const shrinkingResult = await bundleHtmlSiteForPreview({
+      html: '<link rel="stylesheet" href="./a.css">',
+      baseDir: '/workspace/css-shrinking',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      maxOutputChars: 94,
+      fetchFile: async ({ relPath }) => {
+        if (relPath === 'a.css') return encoder.encode('@import "./reset.css";body{color:red}');
+        if (relPath === 'reset.css') return encoder.encode('a{color:red}');
+        return null;
+      },
+    });
+    expect(shrinkingResult.html.length).toBeLessThanOrEqual(94);
+    expect(shrinkingResult.bundledCount).toBe(2);
+    const shrinkHref = /href="data:text\/css;base64,([A-Za-z0-9+/=]+)"/.exec(shrinkingResult.html);
+    expect(shrinkHref).not.toBeNull();
+    expect(Buffer.from(shrinkHref![1]!, 'base64').toString('utf8')).toBe(
+      'a{color:red}body{color:red}',
+    );
   });
 });

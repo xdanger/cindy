@@ -8,6 +8,7 @@ import {
 import { useI18n } from '../../i18n';
 import type { LightboxImageTarget } from '../ComposerAttachments';
 import { GhostCardForm } from './GhostCardForm';
+import type { GhostCardDraftCommitHandler } from './GhostCardRecipients';
 import { GhostMailHistory } from './GhostMailHistory';
 
 export interface MailCardViewProps {
@@ -30,7 +31,7 @@ export interface MailCardViewProps {
   onChangeField: (name: string, value: string, related?: Record<string, string>) => void;
   onChangeValues: (nextValues: Record<string, string>) => void;
   onSubmitBlockedChange?: (blocked: boolean) => void;
-  registerCommitDraft?: (fn: () => boolean) => () => void;
+  registerCommitDraft?: (fn: GhostCardDraftCommitHandler) => () => void;
   onAttachFile?: (file: File) => void;
   onEnlarge?: () => void;
   onPreviewImage?: (target: LightboxImageTarget) => void;

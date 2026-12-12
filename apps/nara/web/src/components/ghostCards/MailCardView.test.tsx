@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PLUGIN_COLLECTION } from '@cindy/device-link';
 import {
+  GHOST_CARD_FORM_MAX_VALUE,
   pendingGhostCardFormDelivery,
   type MailCardData,
 } from '@cindy/maker-shared/ghost-card-form';
@@ -1710,6 +1711,7 @@ describe('MailCardView & PluginCardActions mail states', () => {
   it('commits valid pending recipient drafts on modal Escape, blocks close on invalid draft, and bridges Escape/Tab from mail iframe', async () => {
     vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
     const changePayloads: Array<Record<string, string>> = [];
+    const sendPayloads: Array<Record<string, string>> = [];
     vi.spyOn(api, 'remoteResourceInvoke').mockImplementation(async (_deviceId, req) => {
       if ((req.resourceRef?.collectionId ?? req.collectionId) === PLUGIN_COLLECTION) {
         if (req.actionId === 'open-interaction') return { effects: [], result: { pageId: 'p-kbd' } };
@@ -1718,6 +1720,14 @@ describe('MailCardView & PluginCardActions mail states', () => {
       }
       if (req.actionId === `mail:change:${MAIL_KEY}`) {
         changePayloads.push(
+          ((req.input as { formValues?: Record<string, string> })?.formValues ?? {}) as Record<
+            string,
+            string
+          >,
+        );
+      }
+      if (req.actionId === `mail:send:${MAIL_KEY}`) {
+        sendPayloads.push(
           ((req.input as { formValues?: Record<string, string> })?.formValues ?? {}) as Record<
             string,
             string
@@ -1906,5 +1916,52 @@ describe('MailCardView & PluginCardActions mail states', () => {
     });
     expect(escEv.defaultPrevented).toBe(true);
     expect(document.body.querySelector('.nara-gcard-mail-modal')).toBeNull();
+
+    const modal3 = await openModal();
+    act(() => {
+      modal3.querySelector<HTMLButtonElement>('button.nara-gcard-rcpt-toggle')!.click();
+    });
+    const toInput3 = modal3.querySelector<HTMLInputElement>('input[aria-label="To"]')!;
+    const ccInput3 = modal3.querySelector<HTMLInputElement>('input[aria-label="Cc"]')!;
+    const closeBtn3 = modal3.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!;
+    const sendBtn3 = modal3.querySelector<HTMLButtonElement>('button.nara-gcard-btn.is-primary')!;
+
+    act(() => {
+      toInput3.focus();
+      setter.call(toInput3, `${'a'.repeat(GHOST_CARD_FORM_MAX_VALUE - 5)}@b.co`);
+      toInput3.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      ccInput3.focus();
+      setter.call(ccInput3, 'bad-cc');
+      ccInput3.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(document.body.querySelector('.nara-gcard-mail-modal')).not.toBeNull();
+    expect(ccInput3.value).toBe('bad-cc');
+    expect(changePayloads.some((p) => p.cc?.includes('bad-cc'))).toBe(false);
+
+    act(() => {
+      setter.call(toInput3, 'via-close@cindy.app');
+      toInput3.dispatchEvent(new Event('input', { bubbles: true }));
+      setter.call(ccInput3, '');
+      ccInput3.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      toInput3.focus();
+      closeBtn3.focus();
+    });
+    await act(async () => {
+      sendBtn3.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sendPayloads.some((p) => p.to?.includes('via-close@cindy.app'))).toBe(true);
   });
 });

@@ -1006,7 +1006,7 @@ export async function bundleHtmlSiteForPreview(params: {
     return {
       remaining: () => Math.max(0, maxExtraChars - used),
       consume: (addedChars: number) => {
-        if (used + addedChars > maxExtraChars) return false;
+        if (addedChars > 0 && used + addedChars > maxExtraChars) return false;
         used += addedChars;
         return true;
       },
@@ -1550,25 +1550,31 @@ export async function bundleHtmlSiteForPreview(params: {
           ).length;
           const maxBase64Chars = maxAddedChars - emittedAddedChars - (shellLen - rawOpenTag.length);
           const maxCssBytes = Math.floor(maxBase64Chars / 4) * 3;
-          if (maxCssBytes >= entry.bytes.byteLength) {
+          if (maxCssBytes >= 0) {
+            const rawFits = maxCssBytes >= entry.bytes.byteLength;
             const rawCss = decoder.decode(entry.bytes);
-            const cssBudget = createSubBudget(Math.max(0, maxCssBytes - entry.bytes.byteLength));
-            const rewritten = rewriteCss(
-              rawCss,
-              resolved!.relPath,
-              new Set([resolved!.relPath]),
-              cssBudget,
-              0,
-            );
-            const dataUrl = `data:text/css;base64,${encodeUtf8Base64(rewritten)}`;
-            const committed = tryCommitAttrs(
-              buildLinkAttrs(dataUrl),
-              [resolved!.relPath, ...cssBudget.emitted],
-            );
-            if (!committed && rewritten !== rawCss) {
-              const fallbackDataUrl = getDataUrl(resolved!.relPath);
-              if (fallbackDataUrl) {
-                tryCommitAttrs(buildLinkAttrs(fallbackDataUrl), [resolved!.relPath]);
+            if (rawFits || /@import\b/i.test(rawCss)) {
+              const cssBudget = createSubBudget(maxCssBytes - entry.bytes.byteLength);
+              const rewritten = rewriteCss(
+                rawCss,
+                resolved!.relPath,
+                new Set([resolved!.relPath]),
+                cssBudget,
+                0,
+              );
+              let committed = false;
+              if (rawFits || rewritten.length < rawCss.length) {
+                const dataUrl = `data:text/css;base64,${encodeUtf8Base64(rewritten)}`;
+                committed = tryCommitAttrs(
+                  buildLinkAttrs(dataUrl),
+                  [resolved!.relPath, ...cssBudget.emitted],
+                );
+              }
+              if (!committed && rawFits && rewritten !== rawCss) {
+                const fallbackDataUrl = getDataUrl(resolved!.relPath);
+                if (fallbackDataUrl) {
+                  tryCommitAttrs(buildLinkAttrs(fallbackDataUrl), [resolved!.relPath]);
+                }
               }
             }
           }

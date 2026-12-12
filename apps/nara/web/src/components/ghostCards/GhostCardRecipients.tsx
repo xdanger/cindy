@@ -120,6 +120,13 @@ function recipientDelimiterState(value: string): {
   };
 }
 
+export interface GhostCardDraftCommitResult {
+  ok: boolean;
+  focusEl?: HTMLElement | null;
+}
+
+export type GhostCardDraftCommitHandler = () => GhostCardDraftCommitResult;
+
 function RecipientChipInput({
   field,
   disabled,
@@ -134,15 +141,21 @@ function RecipientChipInput({
   readOnly: boolean;
   overflow: boolean;
   onOverflowChange: (name: string, overflow: boolean) => void;
-  registerCommitDraft?: (fn: () => boolean) => () => void;
+  registerCommitDraft?: (fn: GhostCardDraftCommitHandler) => () => void;
   onChange: (name: string, value: string) => void;
 }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState('');
+  const draftRef = useRef('');
   const [draftInvalid, setDraftInvalid] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const entries = ghostCardRecipients(field.value);
   const hasInvalid = entries.some((entry) => !isValidRecipientAddress(entry.address));
+
+  const updateDraft = (next: string) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
 
   useEffect(() => {
     if (readOnly) {
@@ -161,7 +174,7 @@ function RecipientChipInput({
   const commitText = (raw: string, nextDraft = ''): boolean => {
     const incoming = ghostCardRecipients(raw);
     if (incoming.length === 0) {
-      setDraft(nextDraft);
+      updateDraft(nextDraft);
       setDraftInvalid(false);
       onOverflowChange(field.name, false);
       return true;
@@ -172,45 +185,33 @@ function RecipientChipInput({
       onOverflowChange(field.name, true);
       return false;
     }
-    setDraft(nextDraft);
+    updateDraft(nextDraft);
     setDraftInvalid(false);
     onOverflowChange(field.name, false);
     onChange(field.name, serialized);
     return true;
   };
 
-  const commitPendingDraftRef = useRef<() => boolean>(() => true);
+  const commitPendingDraftRef = useRef<GhostCardDraftCommitHandler>(() => ({ ok: true }));
   commitPendingDraftRef.current = () => {
-    if (readOnly || disabled) return true;
-    const trimmed = draft.trim();
+    if (readOnly || disabled) return { ok: true };
+    const trimmed = draftRef.current.trim();
     if (!trimmed) {
-      if (overflow && document.activeElement !== inputRef.current) {
-        inputRef.current?.focus();
-      }
-      return !overflow;
+      return overflow ? { ok: false, focusEl: inputRef.current } : { ok: true };
     }
     const incoming = ghostCardRecipients(trimmed);
     if (incoming.length === 0) {
-      setDraft('');
+      updateDraft('');
       setDraftInvalid(false);
       onOverflowChange(field.name, false);
-      return true;
+      return { ok: true };
     }
     if (incoming.some((entry) => !isValidRecipientAddress(entry.address))) {
       setDraftInvalid(true);
-      if (document.activeElement !== inputRef.current) {
-        inputRef.current?.focus();
-      }
-      return false;
+      return { ok: false, focusEl: inputRef.current };
     }
     const ok = commitText(trimmed);
-    if (!ok) {
-      if (document.activeElement !== inputRef.current) {
-        inputRef.current?.focus();
-      }
-      return false;
-    }
-    return true;
+    return ok ? { ok: true } : { ok: false, focusEl: inputRef.current };
   };
 
   useEffect(() => {
@@ -290,10 +291,10 @@ function RecipientChipInput({
                 const committedPart = nextValue.slice(0, lastTopLevelDelimiterIndex);
                 const remainder = nextValue.slice(lastTopLevelDelimiterIndex + 1).trimStart();
                 if (!commitText(committedPart, remainder)) {
-                  setDraft(nextValue);
+                  updateDraft(nextValue);
                 }
               } else {
-                setDraft(nextValue);
+                updateDraft(nextValue);
                 if (
                   overflow &&
                   (!nextValue.trim() ||
@@ -334,7 +335,8 @@ function RecipientChipInput({
             onBlur={(event) => {
               const nextTarget = event.relatedTarget as Element | null;
               if (nextTarget?.closest('[data-modal-close="true"]')) return;
-              if (draft.trim()) commitText(draft);
+              const currentDraft = draftRef.current;
+              if (currentDraft.trim()) commitText(currentDraft);
             }}
             onPaste={(event) => {
               const pasted = event.clipboardData?.getData('text/plain') ?? '';
@@ -351,7 +353,7 @@ function RecipientChipInput({
                 event.preventDefault();
                 const normalized = `${before}${pasted.replace(/[\r\n]+/g, ', ')}${after}`;
                 if (!commitText(normalized)) {
-                  setDraft(normalized);
+                  updateDraft(normalized);
                 }
               }
             }}
@@ -386,7 +388,7 @@ export function GhostCardRecipients({
   readOnly?: boolean;
   defaultExpanded?: boolean;
   onOverflowChange?: (overflow: boolean) => void;
-  registerCommitDraft?: (fn: () => boolean) => () => void;
+  registerCommitDraft?: (fn: GhostCardDraftCommitHandler) => () => void;
   onChange: (name: string, value: string) => void;
 }) {
   const { t } = useI18n();

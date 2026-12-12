@@ -1143,11 +1143,18 @@ export function createGhostCardStore(transport: GhostCardTransport) {
               buildResourceRequest(currentId),
             );
           } catch (err) {
-            if (isGhostResourceUnavailableError(err) && err && typeof err === 'object') {
-              Object.assign(err, {
-                unavailableCallId: retiredResolvedId ?? currentId,
-                supersededCallIds: [...supersededCallIds],
-              });
+            if (err && typeof err === 'object') {
+              if (isGhostResourceUnavailableError(err)) {
+                Object.assign(err, {
+                  unavailableCallId: retiredResolvedId ?? currentId,
+                  supersededCallIds: [...supersededCallIds],
+                });
+              } else if (retiredResolvedId || resolvedMismatch) {
+                Object.assign(err, {
+                  retiredResolvedId,
+                  clearCachedResolved: true,
+                });
+              }
             }
             throw err;
           }
@@ -1245,6 +1252,8 @@ export function createGhostCardStore(transport: GhostCardTransport) {
                 Object.assign(err, {
                   unavailableCallId: nextId,
                   supersededCallIds: [...supersededCallIds],
+                  ...(retiredResolvedId ? { retiredResolvedId } : {}),
+                  ...(retiredResolvedId || resolvedMismatch ? { clearCachedResolved: true } : {}),
                 });
               }
               throw err;
@@ -1448,18 +1457,46 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           notifyResource(key);
           return;
         }
+        const errMeta =
+          error && typeof error === 'object'
+            ? (error as { retiredResolvedId?: unknown; clearCachedResolved?: unknown })
+            : null;
+        const retiredId =
+          typeof errMeta?.retiredResolvedId === 'string' && errMeta.retiredResolvedId
+            ? errMeta.retiredResolvedId
+            : undefined;
+        const clearCachedResolved = Boolean(retiredId || errMeta?.clearCachedResolved);
+        if (clearCachedResolved) {
+          current.resolvedResourceId = undefined;
+          current.resolvedMailIdentity = undefined;
+          if (retiredId && parts.collectionId === 'plugin-results' && parts.kind === 'card') {
+            notifyCardUnavailable(parts.deviceId, parts.sessionId, retiredId);
+          }
+        }
         const delay = GHOST_RESOURCE_RETRY_DELAYS_MS[current.consecutiveErrors];
         current.consecutiveErrors += 1;
         const nextRetryAt =
           !invalidatedDuringFlight && delay !== undefined ? Date.now() + delay : null;
-        current.snapshot = {
-          ...current.snapshot,
-          status: current.snapshot.blocks?.length ? 'ready' : 'error',
-          stale: invalidatedDuringFlight,
-          invalidationEpoch: current.invalidationVersion,
-          refreshFailed: true,
-          nextRetryAt,
-        };
+        current.snapshot = clearCachedResolved
+          ? {
+              status: 'error',
+              updatedAt: Date.now(),
+              stale: invalidatedDuringFlight,
+              invalidationEpoch: current.invalidationVersion,
+              refreshFailed: true,
+              hidden: false,
+              superseded: false,
+              unavailable: false,
+              nextRetryAt,
+            }
+          : {
+              ...current.snapshot,
+              status: current.snapshot.blocks?.length ? 'ready' : 'error',
+              stale: invalidatedDuringFlight,
+              invalidationEpoch: current.invalidationVersion,
+              refreshFailed: true,
+              nextRetryAt,
+            };
         notifyResource(key);
       })
       .finally(() => {
