@@ -122,16 +122,25 @@ describe('useWorkerThreadSession send', () => {
     expect(latest.current!.awaitingTurnStart).toBe(false);
   });
 
-  it('follows the worker live token reading and drops it when the turn ends', () => {
-    act(() => root.render(<Harness />));
-    const push = (inTurn: boolean, generation: unknown) =>
+  it('follows the worker live token reading via isolated telemetry without re-rendering the session owner on pure telemetry ticks', () => {
+    let renderCount = 0;
+    function CountingHarness() {
+      renderCount += 1;
+      latest.current = useWorkerThreadSession({ workerThread, enabled: true, controllerOnline: true });
+      return null;
+    }
+    act(() => root.render(<CountingHarness />));
+    const telemetryListener = vi.fn();
+    const unsubscribeTelemetry = latest.current!.telemetrySource.subscribe(telemetryListener);
+
+    const push = (inTurn: boolean, generation: unknown, streamingText = '') =>
       act(() => {
         for (const listener of listeners) {
           listener({
             type: 'thread-live-state',
             data: {
               threadId: workerThread.id,
-              streaming: { active: false, text: '', thinking: '', tools: [], persistId: null },
+              streaming: { text: streamingText, thinking: '', tools: [], persistId: null },
               inTurn,
               pendingInteractions: [],
               inputProjection: null,
@@ -141,7 +150,7 @@ describe('useWorkerThreadSession send', () => {
           } as NaraRuntimeEvent);
         }
       });
-    const generation = {
+    const generation1 = {
       startedAt: 1_000,
       receivedAt: 2_000,
       tokenUsage: 900,
@@ -149,24 +158,63 @@ describe('useWorkerThreadSession send', () => {
       generationDurationMs: 3_000,
       generationReliable: true,
     };
-    push(true, generation);
-    expect(latest.current!.liveGeneration).toEqual(generation);
+    const generation2 = {
+      startedAt: 1_000,
+      receivedAt: 2_250,
+      tokenUsage: 1_100,
+      outputTokens: 160,
+      generationDurationMs: 3_250,
+      generationReliable: true,
+    };
+
+    push(true, generation1, 'Working');
+    expect(latest.current!.telemetrySource.getSnapshot()).toEqual({
+      threadId: workerThread.id,
+      generation: generation1,
+    });
+    expect(telemetryListener).toHaveBeenCalledTimes(1);
+
+    const rendersAfterTurnStart = renderCount;
+    const stableStreaming = latest.current!.streaming;
+
+    push(true, generation2, 'Working');
+    expect(renderCount).toBe(rendersAfterTurnStart);
+    expect(latest.current!.streaming).toBe(stableStreaming);
+    expect(latest.current!.telemetrySource.getSnapshot()).toEqual({
+      threadId: workerThread.id,
+      generation: generation2,
+    });
+    expect(telemetryListener).toHaveBeenCalledTimes(2);
+
     act(() => {
       for (const listener of listeners) {
         listener({ type: 'thread-live-generation-cleared', data: { threadIds: ['dev-1::other'] } });
       }
     });
-    expect(latest.current!.liveGeneration).toEqual(generation);
+    expect(renderCount).toBe(rendersAfterTurnStart);
+    expect(latest.current!.telemetrySource.getSnapshot()).toEqual({
+      threadId: workerThread.id,
+      generation: generation2,
+    });
+
     act(() => {
       for (const listener of listeners) {
         listener({ type: 'thread-live-generation-cleared', data: { threadIds: [workerThread.id] } });
       }
     });
-    expect(latest.current!.liveGeneration).toBeNull();
+    expect(renderCount).toBe(rendersAfterTurnStart);
+    expect(latest.current!.telemetrySource.getSnapshot()).toBeNull();
     expect(latest.current!.inTurn).toBe(true);
-    push(true, generation);
-    push(false, null);
-    expect(latest.current!.liveGeneration).toBeNull();
+    expect(telemetryListener).toHaveBeenCalledTimes(3);
+
+    push(true, generation1, 'Working');
+    expect(renderCount).toBe(rendersAfterTurnStart);
+    expect(latest.current!.telemetrySource.getSnapshot()?.generation).toEqual(generation1);
+
+    push(false, null, '');
+    expect(latest.current!.telemetrySource.getSnapshot()).toBeNull();
+    expect(latest.current!.inTurn).toBe(false);
+    unsubscribeTelemetry();
   });
 
   it('reconciles a newer host modelSwitchIntent push instead of overwriting it when onSwitchModel resolves', async () => {

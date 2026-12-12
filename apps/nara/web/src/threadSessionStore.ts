@@ -9,7 +9,7 @@ import {
   isMessageCoveredByHistoryWork,
 } from './historyView';
 import { shouldOptimisticallyDropInteraction } from './interactionQuestionModel';
-import type { LiveGeneration } from './liveGeneration';
+import { sameLiveGeneration, type LiveGeneration } from './liveGeneration';
 import {
   applyRevalidatedOlderPage,
   parseMessageTimestamp,
@@ -38,6 +38,8 @@ import {
   applyStreamingText,
   EMPTY_STREAMING,
   reconcileStreamingOnAssistantMessage,
+  sameStreamingState,
+  sameStructuredValue,
   type StreamingState,
 } from './streamingReconcile';
 import { parseThreadTaskMove } from './taskMoveRecord';
@@ -62,6 +64,11 @@ export interface ThreadSessionLiveGeneration {
   generation: LiveGeneration;
 }
 
+export interface ThreadLiveTelemetrySource {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => ThreadSessionLiveGeneration | null;
+}
+
 export interface ThreadSessionUsage {
   threadId: string;
   usage: ThreadSessionUsageSnapshot;
@@ -77,7 +84,6 @@ export interface ThreadSessionSnapshot {
   modelSwitchIntent: ThreadModelSwitchIntent | null;
   inTurn: boolean;
   modelRetry: ThreadSessionModelRetry | null;
-  liveGeneration: ThreadSessionLiveGeneration | null;
   sessionUsage: ThreadSessionUsage | null;
   awaitingTurnStart: boolean;
   loadingMessages: boolean;
@@ -88,6 +94,10 @@ export interface ThreadSessionSnapshot {
   historyLoadsRev: number;
   workDetailsInvalidationRev: number;
 }
+
+export type ThreadSessionPatch = Partial<ThreadSessionSnapshot> & {
+  liveGeneration?: ThreadSessionLiveGeneration | null;
+};
 
 export type ThreadSessionRemotePushInput = RemotePushInput;
 
@@ -253,7 +263,6 @@ export function createEmptyThreadSessionSnapshot(
     modelSwitchIntent: null,
     inTurn: false,
     modelRetry: null,
-    liveGeneration: null,
     sessionUsage: null,
     awaitingTurnStart: false,
     loadingMessages: false,
@@ -288,11 +297,20 @@ function samePendingInteractions(
   for (let i = 0; i < prev.length; i += 1) {
     const a = prev[i]!;
     const b = next[i]!;
-    if (a !== b && (!a.request || a.request !== b.request || a.requestId !== b.requestId)) {
-      return false;
-    }
+    if (a === b) continue;
+    if (a.request && a.request === b.request && a.requestId === b.requestId) continue;
+    if (!sameStructuredValue(a, b)) return false;
   }
   return true;
+}
+
+function sameSessionLiveGeneration(
+  prev: ThreadSessionLiveGeneration | null,
+  next: ThreadSessionLiveGeneration | null,
+): boolean {
+  if (prev === next) return true;
+  if (!prev || !next) return false;
+  return prev.threadId === next.threadId && sameLiveGeneration(prev.generation, next.generation);
 }
 
 function sameModelRetry(
@@ -499,14 +517,18 @@ export function createSharedThreadInputActions(
 export class ThreadSessionStore {
   private snapshot: ThreadSessionSnapshot;
   private structuralSnapshot: ThreadSessionSnapshot;
+  private telemetrySnapshot: ThreadSessionLiveGeneration | null = null;
   private targetThreadId: string | null = null;
   private readonly hostTurns = createHostTurnTracker();
   private readonly listeners = new Set<() => void>();
+  private readonly telemetryListeners = new Set<() => void>();
   private batchDepth = 0;
   private dirty = false;
   private immediateDirty = false;
+  private telemetryDirty = false;
   private emitFrame: number | null = null;
 
+  readonly telemetrySource: ThreadLiveTelemetrySource;
   clearedAt: number | null = null;
   liveRevision = 0;
   freshRevision = 0;
@@ -517,11 +539,17 @@ export class ThreadSessionStore {
     const initial = createEmptyThreadSessionSnapshot(initialPendingInteractionsKnown);
     this.snapshot = initial;
     this.structuralSnapshot = initial;
+    this.telemetrySource = {
+      subscribe: this.subscribeTelemetry,
+      getSnapshot: this.getTelemetrySnapshot,
+    };
   }
 
   getSnapshot = (): ThreadSessionSnapshot => this.snapshot;
 
   getStructuralSnapshot = (): ThreadSessionSnapshot => this.structuralSnapshot;
+
+  getTelemetrySnapshot = (): ThreadSessionLiveGeneration | null => this.telemetrySnapshot;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -538,15 +566,24 @@ export class ThreadSessionStore {
     };
   };
 
+  subscribeTelemetry = (listener: () => void): (() => void) => {
+    this.telemetryListeners.add(listener);
+    return () => {
+      this.telemetryListeners.delete(listener);
+    };
+  };
+
   flush = (): void => {
     if (this.emitFrame !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.emitFrame);
     }
     this.emitFrame = null;
-    if (!this.dirty) return;
-    this.dirty = false;
-    this.immediateDirty = false;
-    this.emit();
+    if (this.dirty) {
+      this.dirty = false;
+      this.immediateDirty = false;
+      this.emit();
+    }
+    this.flushTelemetry();
   };
 
   getTargetThreadId(): string | null {
@@ -565,7 +602,11 @@ export class ThreadSessionStore {
       this.hostTurns.forget(this.targetThreadId);
     }
     this.targetThreadId = threadId;
-    this.patch({ threadId });
+    if (this.telemetrySnapshot && this.telemetrySnapshot.threadId !== threadId) {
+      this.patch({ threadId, liveGeneration: null });
+    } else {
+      this.patch({ threadId });
+    }
   }
 
   batch(fn: () => void): void {
@@ -574,51 +615,71 @@ export class ThreadSessionStore {
       fn();
     } finally {
       this.batchDepth -= 1;
-      if (this.batchDepth === 0 && this.dirty) {
-        this.scheduleOrFlushEmit();
+      if (this.batchDepth === 0) {
+        if (this.dirty) {
+          this.scheduleOrFlushEmit();
+        }
+        if (this.telemetryDirty) {
+          this.flushTelemetry();
+        }
       }
     }
   }
 
-  patch(partial: Partial<ThreadSessionSnapshot>): void {
+  patch(partial: ThreadSessionPatch): void {
     let changed = false;
     let structuralChanged = false;
     let needsImmediate = false;
     const current = this.snapshot;
-    const next: Record<string, unknown> = { ...current };
-    for (const key of Object.keys(partial) as Array<keyof ThreadSessionSnapshot>) {
-      const value = partial[key];
-      if (!Object.is(current[key], value)) {
-        next[key] = value;
-        changed = true;
-        if (key === 'streaming') {
-          if (hasStreamingContent(current.streaming) !== hasStreamingContent(value as StreamingState)) {
-            needsImmediate = true;
-          }
-        } else if (key === 'liveGeneration') {
-          const prevThreadId = current.liveGeneration?.threadId ?? null;
-          const nextThreadId = (value as ThreadSessionLiveGeneration | null)?.threadId ?? null;
-          if (prevThreadId !== nextThreadId) {
-            needsImmediate = true;
-          }
-        } else {
-          structuralChanged = true;
-          needsImmediate = true;
-        }
+    let next: Record<string, unknown> | null = null;
+    if ('liveGeneration' in partial) {
+      const nextTelemetry = partial.liveGeneration ?? null;
+      if (!sameSessionLiveGeneration(this.telemetrySnapshot, nextTelemetry)) {
+        this.telemetrySnapshot = nextTelemetry;
+        this.telemetryDirty = true;
       }
     }
-    if (!changed) return;
-    const committed = next as unknown as ThreadSessionSnapshot;
-    this.snapshot = committed;
-    if (structuralChanged) {
-      this.structuralSnapshot = committed;
+    for (const key of Object.keys(partial) as Array<keyof ThreadSessionPatch>) {
+      if (key === 'liveGeneration') continue;
+      const value = partial[key];
+      if (key === 'streaming') {
+        if (value === undefined || sameStreamingState(current.streaming, value as StreamingState)) {
+          continue;
+        }
+        if (!next) next = { ...current };
+        next[key] = value;
+        changed = true;
+        if (hasStreamingContent(current.streaming) !== hasStreamingContent(value as StreamingState)) {
+          needsImmediate = true;
+        }
+        continue;
+      }
+      if (!Object.is(current[key], value)) {
+        if (!next) next = { ...current };
+        next[key] = value;
+        changed = true;
+        structuralChanged = true;
+        needsImmediate = true;
+      }
     }
-    this.dirty = true;
-    if (needsImmediate) {
-      this.immediateDirty = true;
+    if (changed && next) {
+      const committed = next as unknown as ThreadSessionSnapshot;
+      this.snapshot = committed;
+      if (structuralChanged) {
+        this.structuralSnapshot = committed;
+      }
+      this.dirty = true;
+      if (needsImmediate) {
+        this.immediateDirty = true;
+      }
     }
     if (this.batchDepth === 0) {
-      this.scheduleOrFlushEmit();
+      if (this.dirty) {
+        this.scheduleOrFlushEmit();
+      }
+      if (this.telemetryDirty) {
+        this.flushTelemetry();
+      }
     }
   }
 
@@ -678,7 +739,7 @@ export class ThreadSessionStore {
   };
 
   clearLiveGenerationFor(threadIds: readonly string[]): void {
-    const current = this.snapshot.liveGeneration;
+    const current = this.telemetrySnapshot;
     if (!current || !threadIds.includes(current.threadId)) return;
     this.patch({ liveGeneration: null });
   }
@@ -726,6 +787,10 @@ export class ThreadSessionStore {
     this.freshRevision += 1;
     this.batch(() => {
       const current = this.snapshot;
+      const currentTelemetry = this.telemetrySnapshot;
+      const nextStreaming = sameStreamingState(current.streaming, snap.streaming)
+        ? current.streaming
+        : snap.streaming;
       const nextModelRetry = sameModelRetry(current.modelRetry, snap.threadId, snap.modelRetry)
         ? current.modelRetry
         : snap.modelRetry
@@ -733,9 +798,9 @@ export class ThreadSessionStore {
           : null;
       const nextLiveGeneration = !snap.generation
         ? null
-        : current.liveGeneration?.threadId === snap.threadId &&
-            current.liveGeneration.generation === snap.generation
-          ? current.liveGeneration
+        : currentTelemetry?.threadId === snap.threadId &&
+            sameLiveGeneration(currentTelemetry.generation, snap.generation)
+          ? currentTelemetry
           : { threadId: snap.threadId, generation: snap.generation };
       const nextSessionUsage = !snap.sessionUsage
         ? current.sessionUsage?.threadId === snap.threadId
@@ -752,7 +817,7 @@ export class ThreadSessionStore {
         ? current.pendingInteractions
         : snap.pendingInteractions;
       this.patch({
-        streaming: snap.streaming,
+        streaming: nextStreaming,
         inTurn: snap.inTurn,
         modelRetry: nextModelRetry,
         liveGeneration: nextLiveGeneration,
@@ -763,7 +828,10 @@ export class ThreadSessionStore {
       if (isLiveSnapshotActive(snap)) {
         opts.onClearAwaitingTurnStart();
       }
-      if (snap.inputProjection) {
+      if (
+        snap.inputProjection &&
+        !sameStructuredValue(current.inputProjection, snap.inputProjection)
+      ) {
         this.applyInputProjection(snap.threadId, snap.inputProjection);
       }
     });
@@ -1048,6 +1116,15 @@ export class ThreadSessionStore {
 
   private emit(): void {
     for (const listener of [...this.listeners]) {
+      listener();
+    }
+  }
+
+  private flushTelemetry(): void {
+    if (!this.telemetryDirty) return;
+    this.telemetryDirty = false;
+    if (this.telemetryListeners.size === 0) return;
+    for (const listener of [...this.telemetryListeners]) {
       listener();
     }
   }

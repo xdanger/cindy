@@ -47,9 +47,11 @@ import {
   type VisibleThreadTokenStats,
 } from '../threadSidebarUsage';
 import { parseThreadKey } from '../threadKey';
+import type { ThreadLiveTelemetrySource } from '../threadSessionStore';
 import { formatContextTokens } from '../transcriptModel';
 import { useLiveTokenRate } from '../useLiveTokenRate';
 import { ActionModal } from './ActionModal';
+import { useHasThreadLiveGeneration, useThreadLiveGeneration } from './LiveTokenRate';
 import { formatTurnCostMoney } from './MessageActionBar';
 import { useSingleModelQuota, type SingleModelQuotaTarget } from './ModelQuota';
 import { NaraLink } from './NaraLink';
@@ -84,6 +86,8 @@ export interface ThreadSidebarUsageInput {
   inTurn: boolean;
   paused: boolean;
   liveGeneration: LiveGeneration | null;
+  telemetrySource?: ThreadLiveTelemetrySource | null;
+  telemetryVisible?: boolean;
   compactChannel: CompactThreadChannel | null;
   compactDisabledReason: string | null;
   onCompact: () => Promise<CompactThreadResult>;
@@ -149,14 +153,25 @@ const MAX_POOL_ACCOUNT_ROWS = 3;
 const SidebarLiveRate = memo(function SidebarLiveRate({
   threadId,
   generation,
+  telemetrySource = null,
   paused,
+  visible = true,
 }: {
   threadId: string;
   generation: LiveGeneration | null;
+  telemetrySource?: ThreadLiveTelemetrySource | null;
   paused: boolean;
+  visible?: boolean;
 }) {
   const { t } = useI18n();
-  const { rate, recentRates, streaming } = useLiveTokenRate(threadId, generation, paused, {
+  const { generation: activeGeneration, enabled } = useThreadLiveGeneration(
+    threadId,
+    generation,
+    telemetrySource,
+    visible,
+  );
+  const { rate, recentRates, streaming } = useLiveTokenRate(threadId, activeGeneration, paused, {
+    visible: enabled,
     persist: false,
   });
   const rateText = formatTokenRate(rate);
@@ -760,7 +775,12 @@ function ThreadUsageBody({
     modelContextLimit,
   });
   const contextLevel = resolveContextLevel(contextPercent, thresholdPct);
-  const showLiveRate = usage.inTurn && usage.liveGeneration !== null && usage.executorOnline;
+  const showLiveRate = useHasThreadLiveGeneration(
+    usage.threadId,
+    usage.liveGeneration,
+    usage.telemetrySource ?? null,
+    usage.inTurn && usage.executorOnline,
+  );
   const hasContextBlock = contextTokens > 0 || contextWindow > 0 || showLiveRate || compacting;
   const canInspectContext =
     (harness === 'claude-code' || harness === 'pi') && contextTokens > 0 && online;
@@ -972,7 +992,9 @@ function ThreadUsageBody({
               <SidebarLiveRate
                 threadId={usage.threadId}
                 generation={usage.liveGeneration}
+                telemetrySource={usage.telemetrySource}
                 paused={usage.paused}
+                visible={usage.telemetryVisible ?? true}
               />
             )}
           </div>
@@ -1258,10 +1280,16 @@ export const ThreadUsageSection = memo(function ThreadUsageSection({
     }
   }, [confirmCompactOpen, canConfirmCompact]);
 
+  const hasLiveRate = useHasThreadLiveGeneration(
+    usage.threadId,
+    usage.liveGeneration,
+    usage.telemetrySource ?? null,
+    usage.inTurn && usage.executorOnline,
+  );
   const hasContext =
     contextTokens > 0 ||
     contextWindow > 0 ||
-    (usage.inTurn && usage.liveGeneration !== null && usage.executorOnline) ||
+    hasLiveRate ||
     compacting;
   const routeEligible = shouldProbeClaudeSessionRoute({
     harness,

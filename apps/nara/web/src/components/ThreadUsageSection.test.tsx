@@ -30,9 +30,11 @@ vi.hoisted(() => {
 });
 
 import { I18nProvider } from '../i18n';
+import { applyLiveGenerationStatus } from '../liveGeneration';
 import type { UsageAccount } from '../providerUsage';
 import { ProviderUsageScopeContext, type ProviderUsageScope } from '../providerUsageScope';
 import { ProviderUsageStore, type UsageRunner } from '../providerUsageStore';
+import { ThreadSessionStore } from '../threadSessionStore';
 import { ThreadUsageSection, type ThreadSidebarUsageInput } from './ThreadUsageSection';
 
 function flushAsync() {
@@ -993,5 +995,72 @@ describe('ThreadUsageSection', () => {
     await flushAsync();
     expect(apiMocks.getSessionEstimatedValue).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain('~$1.75');
+  });
+
+  it('renders live sidebar token rate through telemetrySource when liveGeneration prop is null', async () => {
+    const store = new ThreadSessionStore(true);
+    const threadId = 'dev-1::s-1';
+    store.setThreadId(threadId);
+    const usage = makeBaseUsage({
+      threadId,
+      inTurn: true,
+      liveGeneration: null,
+      telemetrySource: store.telemetrySource,
+    });
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={usage}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-live-rate')).toBeNull();
+
+    const now = Date.now();
+    const g1 = applyLiveGenerationStatus(
+      null,
+      { isRunning: true, tokenUsage: 120, outputTokens: 80, generationDurationMs: 1_000 },
+      now,
+    );
+    act(() => {
+      store.patch({ liveGeneration: { threadId, generation: g1 } });
+    });
+    await flushAsync();
+
+    const g2 = applyLiveGenerationStatus(
+      g1,
+      { isRunning: true, tokenUsage: 200, outputTokens: 160, generationDurationMs: 2_000 },
+      now + 250,
+    );
+    act(() => {
+      store.patch({ liveGeneration: { threadId, generation: g2 } });
+    });
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-live-rate')?.textContent).toContain('80');
+
+    const g3 = applyLiveGenerationStatus(
+      g2,
+      { isRunning: true, tokenUsage: 320, outputTokens: 280, generationDurationMs: 3_000 },
+      now + 500,
+    );
+    act(() => {
+      store.patch({ liveGeneration: { threadId, generation: g3 } });
+    });
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-live-rate')?.textContent).toContain('120');
+
+    act(() => {
+      store.patch({ liveGeneration: null });
+    });
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-live-rate')).toBeNull();
   });
 });

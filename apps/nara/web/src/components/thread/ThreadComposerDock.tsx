@@ -26,6 +26,7 @@ import type { ComposerActionButtonState } from '../../composerState';
 import { useI18n } from '../../i18n';
 import type { LiveGeneration } from '../../liveGeneration';
 import type { ModelRetryProgress } from '../../modelRetry';
+import type { ThreadLiveTelemetrySource } from '../../threadSessionStore';
 import type { WebPluginAuthIdentity } from '../../net/pluginOauthClient';
 import type { PendingSend } from '../../pendingSends';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
@@ -146,7 +147,8 @@ export interface ThreadComposerDockProps {
   sendMode: ComposerSendMode;
   onPlainEnterSendChange: (plainEnter: boolean) => void;
   modelSwitchIntent: ThreadModelSwitchIntent | null;
-  liveGeneration: LiveGeneration | null;
+  liveGeneration?: LiveGeneration | null;
+  telemetrySource?: ThreadLiveTelemetrySource | null;
   recoveryProgress: ModelRetryProgress | null;
   actionButton: ComposerActionButtonState;
   sendTooltipId: string;
@@ -334,7 +336,8 @@ export function ThreadComposerDock({
   sendMode,
   onPlainEnterSendChange,
   modelSwitchIntent,
-  liveGeneration,
+  liveGeneration = null,
+  telemetrySource = null,
   recoveryProgress,
   actionButton,
   sendTooltipId,
@@ -898,8 +901,10 @@ export function ThreadComposerDock({
               key={`live-rate:${activeThread.id}`}
               threadId={activeThread.id}
               generation={liveGeneration}
+              telemetrySource={telemetrySource}
               paused={Boolean(recoveryProgress)}
               active={inTurn && executorPresence === 'online' && !activeInteractionEntry}
+              visible={chatSurfaceVisible}
             />
 
             <div

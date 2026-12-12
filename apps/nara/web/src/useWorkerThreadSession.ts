@@ -5,7 +5,6 @@ import { replayLivePlanRewrites } from './agentPlan';
 import { api } from './api';
 import type { NaraSerializedAttachment } from './attachments';
 import type { HistoryWorkReference } from './historyView';
-import type { LiveGeneration } from './liveGeneration';
 import {
   extractSessionClearedAt,
   mergeFreshLatestPage,
@@ -29,6 +28,7 @@ import {
   observeActivityReadReceipt,
   shouldOptimisticallyDropInteraction,
   ThreadSessionStore,
+  type ThreadLiveTelemetrySource,
 } from './threadSessionStore';
 import type {
   AuthoritativeThreadModelRoute,
@@ -64,7 +64,7 @@ export interface UseWorkerThreadSessionResult {
   modelSwitchIntent: ThreadModelSwitchIntent | null;
   inTurn: boolean;
   modelRetry: ModelRetryProgress | null;
-  liveGeneration: LiveGeneration | null;
+  telemetrySource: ThreadLiveTelemetrySource;
   sessionUsage: ThreadSessionUsageSnapshot | null;
   awaitingTurnStart: boolean;
   loadingMessages: boolean;
@@ -956,7 +956,7 @@ export function useWorkerThreadSession({
     modelSwitchIntent: snapshotMatchesThread ? snapshot.modelSwitchIntent : null,
     inTurn: snapshot.inTurn,
     modelRetry: snapshot.modelRetry?.progress ?? null,
-    liveGeneration: snapshot.liveGeneration?.generation ?? null,
+    telemetrySource: store.telemetrySource,
     sessionUsage:
       snapshotMatchesThread && snapshot.sessionUsage?.threadId === threadId
         ? snapshot.sessionUsage.usage

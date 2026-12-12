@@ -232,6 +232,7 @@ export function ThreadView({
   inTurn,
   modelRetry = null,
   liveGeneration = null,
+  telemetrySource = null,
   sessionUsage = null,
   awaitingTurnStart = false,
   loadingMessages,
@@ -1183,6 +1184,8 @@ export function ThreadView({
           autoResumePending,
       ),
       liveGeneration,
+      telemetrySource,
+      telemetryVisible: !covered,
       compactChannel,
       compactDisabledReason,
       onCompact: handleCompactThread,
@@ -1207,6 +1210,8 @@ export function ThreadView({
       inputProjection?.tailRecovery,
       autoResumePending,
       liveGeneration,
+      telemetrySource,
+      covered,
       compactChannel,
       compactDisabledReason,
       handleCompactThread,
@@ -1946,6 +1951,7 @@ export function ThreadView({
           onPlainEnterSendChange={setPlainEnterSends}
           modelSwitchIntent={modelSwitchIntent}
           liveGeneration={liveGeneration}
+          telemetrySource={telemetrySource}
           recoveryProgress={recoveryProgress}
           actionButton={actionButton}
           sendTooltipId={sendTooltipId}

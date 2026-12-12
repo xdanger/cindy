@@ -22,6 +22,7 @@ import {
   applyStreamingThinking,
   applyStreamingToolUse,
   reconcileStreamingWithMessages,
+  sameStreamingState,
   type StreamingState,
 } from '../streamingReconcile';
 import { cloneAutoResumeInfo } from '../autoResume';
@@ -88,18 +89,138 @@ export interface ThreadLiveSnapshot {
   updatedAt: number;
 }
 
-function cloneStreaming(s: StreamingState): StreamingState {
-  return {
+const ADOPTED_IMMUTABLE_OBJECTS = new WeakSet<object>();
+
+function freezeStructuredValue<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (ADOPTED_IMMUTABLE_OBJECTS.has(value)) return value;
+  const seen = new WeakMap<object, object>();
+  const created: object[] = [];
+  const stack: Array<{ source: object; target: object; isArray: boolean }> = [];
+
+  const resolveChild = (child: unknown): unknown => {
+    if (child === null || typeof child !== 'object') return child;
+    if (ADOPTED_IMMUTABLE_OBJECTS.has(child)) return child;
+    const cached = seen.get(child);
+    if (cached !== undefined) return cached;
+    if (Array.isArray(child)) {
+      const target: unknown[] = new Array(child.length);
+      seen.set(child, target);
+      created.push(target);
+      stack.push({ source: child, target, isArray: true });
+      return target;
+    }
+    const proto = Object.getPrototypeOf(child);
+    if (proto !== Object.prototype && proto !== null) return child;
+    const target: Record<string, unknown> = proto === null ? Object.create(null) : {};
+    seen.set(child, target);
+    created.push(target);
+    stack.push({ source: child, target, isArray: false });
+    return target;
+  };
+
+  const root = resolveChild(value);
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (frame.isArray) {
+      const src = frame.source as unknown[];
+      const dst = frame.target as unknown[];
+      for (let i = 0; i < src.length; i += 1) {
+        dst[i] = resolveChild(src[i]);
+      }
+    } else {
+      const src = frame.source as Record<string, unknown>;
+      const dst = frame.target as Record<string, unknown>;
+      for (const key of Object.keys(src)) {
+        Object.defineProperty(dst, key, {
+          value: resolveChild(src[key]),
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  }
+
+  for (let i = created.length - 1; i >= 0; i -= 1) {
+    const obj = created[i]!;
+    Object.freeze(obj);
+    ADOPTED_IMMUTABLE_OBJECTS.add(obj);
+  }
+  return root as T;
+}
+
+function freezeTool(
+  tool: StreamingState['tools'][number],
+): StreamingState['tools'][number] {
+  if (ADOPTED_IMMUTABLE_OBJECTS.has(tool)) return tool;
+  const frozen = Object.freeze({
+    ...tool,
+    ...(tool.input !== undefined ? { input: freezeStructuredValue(tool.input) } : {}),
+    ...(tool.agentMeta !== undefined ? { agentMeta: freezeStructuredValue(tool.agentMeta) } : {}),
+  });
+  ADOPTED_IMMUTABLE_OBJECTS.add(frozen);
+  return frozen;
+}
+
+function freezeStreaming(s: StreamingState): StreamingState {
+  if (ADOPTED_IMMUTABLE_OBJECTS.has(s)) return s;
+  const frozenTools = new WeakMap<
+    StreamingState['tools'][number],
+    StreamingState['tools'][number]
+  >();
+  const freezeToolCached = (
+    tool: StreamingState['tools'][number],
+  ): StreamingState['tools'][number] => {
+    if (ADOPTED_IMMUTABLE_OBJECTS.has(tool)) return tool;
+    const cached = frozenTools.get(tool);
+    if (cached) return cached;
+    const frozen = freezeTool(tool);
+    frozenTools.set(tool, frozen);
+    return frozen;
+  };
+  const tools = ADOPTED_IMMUTABLE_OBJECTS.has(s.tools)
+    ? s.tools
+    : (Object.freeze(s.tools.map(freezeToolCached)) as unknown as StreamingState['tools']);
+  ADOPTED_IMMUTABLE_OBJECTS.add(tools);
+  const timeline = s.timeline
+    ? ADOPTED_IMMUTABLE_OBJECTS.has(s.timeline)
+      ? s.timeline
+      : (Object.freeze(
+          s.timeline.map((e) => {
+            if (ADOPTED_IMMUTABLE_OBJECTS.has(e)) return e;
+            const frozenEntry =
+              e.kind === 'tool_use'
+                ? Object.freeze({ ...e, tool: freezeToolCached(e.tool) })
+                : Object.freeze({ ...e });
+            ADOPTED_IMMUTABLE_OBJECTS.add(frozenEntry);
+            return frozenEntry;
+          }),
+        ) as unknown as NonNullable<StreamingState['timeline']>)
+    : undefined;
+  if (timeline) ADOPTED_IMMUTABLE_OBJECTS.add(timeline);
+  const frozen = Object.freeze({
     text: s.text,
     thinking: s.thinking,
-    tools: s.tools.map((t) => ({ ...t })),
-    ...(s.timeline ? { timeline: s.timeline.map((e) => (e.kind === 'tool_use' ? { ...e, tool: { ...e.tool } } : { ...e })) } : {}),
+    tools,
+    ...(timeline ? { timeline } : {}),
     ...(s.nextTimelineSeq !== undefined ? { nextTimelineSeq: s.nextTimelineSeq } : {}),
     persistId: s.persistId ?? null,
     ...(s.startedAtMs !== undefined ? { startedAtMs: s.startedAtMs } : {}),
     ...(s.textStartedAtMs !== undefined ? { textStartedAtMs: s.textStartedAtMs } : {}),
     ...(s.thinkingAtTail !== undefined ? { thinkingAtTail: s.thinkingAtTail } : {}),
-  };
+  });
+  ADOPTED_IMMUTABLE_OBJECTS.add(frozen);
+  return frozen;
+}
+
+function adoptStreaming(
+  current: StreamingState | undefined,
+  next: StreamingState,
+): StreamingState {
+  if (current && sameStreamingState(current, next)) return current;
+  if (sameStreamingState(EMPTY_STREAMING, next)) return EMPTY_STREAMING;
+  return freezeStreaming(next);
 }
 
 function cloneProjection(p: ThreadInputProjection): ThreadInputProjection {
@@ -400,11 +521,14 @@ export function sameSessionUsage(
   );
 }
 
-function cloneSnapshot(entry: ThreadLiveSnapshot): ThreadLiveSnapshot {
+function cloneSnapshotWithStreaming(
+  entry: ThreadLiveSnapshot,
+  streaming: StreamingState,
+): ThreadLiveSnapshot {
   const hostTurn = normalizeHostTurnState(entry.hostTurn);
   return {
     threadId: entry.threadId,
-    streaming: cloneStreaming(entry.streaming),
+    streaming,
     inTurn: entry.inTurn,
     pendingInteractions: entry.pendingInteractions.map((p) => ({ ...p })),
     inputProjection: entry.inputProjection ? cloneProjection(entry.inputProjection) : null,
@@ -415,6 +539,17 @@ function cloneSnapshot(entry: ThreadLiveSnapshot): ThreadLiveSnapshot {
     ...(hostTurn ? { hostTurn } : {}),
     updatedAt: entry.updatedAt,
   };
+}
+
+function cloneSnapshot(entry: ThreadLiveSnapshot): ThreadLiveSnapshot {
+  return cloneSnapshotWithStreaming(entry, entry.streaming);
+}
+
+function cloneExternalSnapshot(
+  snapshot: ThreadLiveSnapshot,
+  existingStreaming?: StreamingState,
+): ThreadLiveSnapshot {
+  return cloneSnapshotWithStreaming(snapshot, adoptStreaming(existingStreaming, snapshot.streaming));
 }
 
 function streamingChanged(before: StreamingState, after: StreamingState): boolean {
@@ -560,7 +695,7 @@ export class ThreadLiveStateStore {
 
   private markSettled(entry: ThreadLiveSnapshot): void {
     entry.inTurn = false;
-    entry.streaming = cloneStreaming(EMPTY_STREAMING);
+    entry.streaming = EMPTY_STREAMING;
     entry.modelRetry = null;
     entry.generation = null;
     entry.turnSettled = true;
@@ -625,7 +760,7 @@ export class ThreadLiveStateStore {
       !currentHostTurn.ended
     ) {
       cloned.inTurn = true;
-      cloned.streaming = cloneStreaming(existing.streaming);
+      cloned.streaming = existing.streaming;
       cloned.generation = existing.generation ?? null;
       cloned.modelRetry = existing.modelRetry ? { ...existing.modelRetry } : null;
       cloned.turnSettled = false;
@@ -695,7 +830,7 @@ export class ThreadLiveStateStore {
 
   private clearIdleBackgroundStream(entry: ThreadLiveSnapshot, ev: { turnScope?: unknown }): boolean {
     if (!isBackgroundMakerEvent(ev) || entry.inTurn) return false;
-    entry.streaming = cloneStreaming(EMPTY_STREAMING);
+    entry.streaming = EMPTY_STREAMING;
     return true;
   }
 
@@ -705,7 +840,7 @@ export class ThreadLiveStateStore {
       const hostTurn = this.hostTurnStates.get(threadId);
       entry = {
         threadId,
-        streaming: cloneStreaming(EMPTY_STREAMING),
+        streaming: EMPTY_STREAMING,
         inTurn: false,
         pendingInteractions: [],
         inputProjection: null,
@@ -816,7 +951,7 @@ export class ThreadLiveStateStore {
         continue;
       }
       const currentHostTurn = this.hostTurnStates.get(snap.threadId);
-      const cloned = cloneSnapshot(snap);
+      const cloned = cloneExternalSnapshot(snap, this.entries.get(snap.threadId)?.streaming);
       const incomingHostTurn = cloned.hostTurn;
       if (!canAdoptHostTurn(currentHostTurn, incomingHostTurn, true)) {
         continue;
@@ -888,7 +1023,7 @@ export class ThreadLiveStateStore {
   applySnapshot(snapshot: ThreadLiveSnapshot): boolean {
     if (!snapshot?.threadId) return false;
     const currentHostTurn = this.hostTurnStates.get(snapshot.threadId);
-    const cloned = cloneSnapshot(snapshot);
+    const cloned = cloneExternalSnapshot(snapshot, this.entries.get(snapshot.threadId)?.streaming);
     const incomingHostTurn = cloned.hostTurn;
     if (!canAdoptHostTurn(currentHostTurn, incomingHostTurn, false)) {
       return false;
@@ -1036,7 +1171,10 @@ export class ThreadLiveStateStore {
         entry.sessionUsage = hydratedUsage;
       }
     }
-    entry.streaming = reconcileStreamingWithMessages(entry.streaming, msgs, nextInTurn);
+    entry.streaming = adoptStreaming(
+      entry.streaming,
+      reconcileStreamingWithMessages(entry.streaming, msgs, nextInTurn),
+    );
     entry.updatedAt = Date.now();
     return cloneSnapshot(entry);
   }
@@ -1219,12 +1357,15 @@ export class ThreadLiveStateStore {
         if (retryRecovered) entry.modelRetry = null;
 
         if (ev.type === 'text' && typeof ev.data?.text === 'string') {
-          entry.streaming = applyStreamingText(entry.streaming, {
-            chunk: ev.data.text,
-            full: Boolean(ev.data.isFullText),
-            final: ev.data.isFinal === true,
-            persistId,
-          });
+          entry.streaming = adoptStreaming(
+            entry.streaming,
+            applyStreamingText(entry.streaming, {
+              chunk: ev.data.text,
+              full: Boolean(ev.data.isFullText),
+              final: ev.data.isFinal === true,
+              persistId,
+            }),
+          );
           if (!isBackgroundMakerEvent(ev)) {
             entry.inTurn = true;
             this.bumpTurnVersion(threadId);
@@ -1234,11 +1375,14 @@ export class ThreadLiveStateStore {
           (typeof ev.data?.text === 'string' || typeof ev.data?.thinking === 'string')
         ) {
           const rawBlockId = ev.data.blockId;
-          entry.streaming = applyStreamingThinking(entry.streaming, {
-            chunk: String(ev.data.text ?? ev.data.thinking ?? ''),
-            full: Boolean(ev.data.isFullText) || ev.data.stage === 'final',
-            blockId: typeof rawBlockId === 'string' && rawBlockId.trim() ? rawBlockId.trim() : null,
-          });
+          entry.streaming = adoptStreaming(
+            entry.streaming,
+            applyStreamingThinking(entry.streaming, {
+              chunk: String(ev.data.text ?? ev.data.thinking ?? ''),
+              full: Boolean(ev.data.isFullText) || ev.data.stage === 'final',
+              blockId: typeof rawBlockId === 'string' && rawBlockId.trim() ? rawBlockId.trim() : null,
+            }),
+          );
           if (!isBackgroundMakerEvent(ev)) {
             entry.inTurn = true;
             this.bumpTurnVersion(threadId);
@@ -1253,17 +1397,20 @@ export class ThreadLiveStateStore {
           const toolUseId =
             typeof rawToolUseId === 'string' && rawToolUseId.trim() ? rawToolUseId.trim() : undefined;
           const agentMeta = asRecord(ev.agentMeta);
-          entry.streaming = applyStreamingToolUse(entry.streaming, {
-            tool: {
-              name: String(ev.data?.name ?? ev.data?.toolName ?? 'tool'),
-              input,
-              acpKind: typeof ev.data?.acpKind === 'string' ? ev.data.acpKind : undefined,
-              ...(mcpToolName ? { mcpToolName } : {}),
-              detail: JSON.stringify(input ?? {}, null, 2),
-              ...(toolUseId ? { toolUseId } : {}),
-              ...(agentMeta ? { agentMeta } : {}),
-            },
-          });
+          entry.streaming = adoptStreaming(
+            entry.streaming,
+            applyStreamingToolUse(entry.streaming, {
+              tool: {
+                name: String(ev.data?.name ?? ev.data?.toolName ?? 'tool'),
+                input,
+                acpKind: typeof ev.data?.acpKind === 'string' ? ev.data.acpKind : undefined,
+                ...(mcpToolName ? { mcpToolName } : {}),
+                detail: JSON.stringify(input ?? {}, null, 2),
+                ...(toolUseId ? { toolUseId } : {}),
+                ...(agentMeta ? { agentMeta } : {}),
+              },
+            }),
+          );
           if (!isBackgroundMakerEvent(ev)) {
             entry.inTurn = true;
             this.bumpTurnVersion(threadId);
@@ -1389,11 +1536,14 @@ export class ThreadLiveStateStore {
         }
         if (push.textEvent) {
           const before = entry.streaming;
-          entry.streaming = applyStreamingText(entry.streaming, {
-            chunk: push.textEvent.text,
-            full: true,
-            persistId: push.persistId,
-          });
+          entry.streaming = adoptStreaming(
+            entry.streaming,
+            applyStreamingText(entry.streaming, {
+              chunk: push.textEvent.text,
+              full: true,
+              persistId: push.persistId,
+            }),
+          );
           const stillRunning = !push.textEvent.isFinal;
           entry.inTurn = stillRunning;
           this.bumpTurnVersion(push.threadId);
@@ -1413,7 +1563,7 @@ export class ThreadLiveStateStore {
           }
           if (!stillRunning || showsNewOutput) entry.modelRetry = null;
         } else if (push.resyncRequired) {
-          entry.streaming = cloneStreaming(EMPTY_STREAMING);
+          entry.streaming = EMPTY_STREAMING;
         } else {
           return null;
         }
@@ -1455,7 +1605,7 @@ export class ThreadLiveStateStore {
             msg.clientId === entry.streaming.persistId ||
             msg.id === entry.streaming.persistId;
           if (matchesPersist && (entry.streaming.text || entry.streaming.thinking || entry.streaming.tools.length > 0)) {
-            entry.streaming = cloneStreaming(EMPTY_STREAMING);
+            entry.streaming = EMPTY_STREAMING;
             entry.updatedAt = Date.now();
             return cloneSnapshot(entry);
           }

@@ -17,6 +17,7 @@ import type { StatusTab, ThreadUrlAnchorContext } from '../../router';
 import type { ComposerSendMode, ShortcutBindings } from '../../shortcuts';
 import type { SlashCommandRange } from '../../slashCommands';
 import type { StreamingState } from '../../streamingReconcile';
+import type { ThreadLiveTelemetrySource } from '../../threadSessionStore';
 import type { ThreadRightSidebarController } from '../ThreadRightSidebar';
 import type { ThreadFeatureTab, ThreadFeatureTabKind } from '../../threadTabs';
 import type {
@@ -49,6 +50,7 @@ export interface ThreadViewProps {
   inTurn: boolean;
   modelRetry?: ModelRetryProgress | null;
   liveGeneration?: LiveGeneration | null;
+  telemetrySource?: ThreadLiveTelemetrySource | null;
   sessionUsage?: ThreadSessionUsageSnapshot | null;
   awaitingTurnStart?: boolean;
   loadingMessages: boolean;
