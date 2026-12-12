@@ -239,6 +239,21 @@ function serializeSessionRow(rec: DemoThreadRecord): Record<string, unknown> {
     ...(thread.sideChatCreatedAt !== undefined
       ? { sideChatCreatedAt: new Date(thread.sideChatCreatedAt).toISOString() }
       : {}),
+    ...(rec.usage
+      ? {
+          contextTokens: rec.usage.contextTokens,
+          contextWindow: rec.usage.contextWindow,
+          totalTokenUsage: rec.usage.totalTokenUsage,
+          ...(rec.usage.totalMoney
+            ? {
+                totalMoney: rec.usage.totalMoney,
+                totalCostUsd:
+                  rec.usage.totalMoney.currency === 'USD' ? rec.usage.totalMoney.amount : 0,
+                ...(rec.usage.totalMoney.approximate ? { totalCostUsdIsApproximate: true } : {}),
+              }
+            : {}),
+        }
+      : {}),
   };
 }
 
@@ -1336,6 +1351,92 @@ function createDemoController(
         const ids = Array.isArray(args[0]) ? args[0] : [];
         return ids.map((id) => recOf(id)).filter((rec): rec is DemoThreadRecord => Boolean(rec)).map(serializeSessionRow);
       }
+      case 'local-db:messages:estimatedSessionValue': {
+        const rec = recOf(args[0]);
+        if (!rec?.usage) return null;
+        const primaryMoney = rec.usage.totalMoney ?? {
+          amount: 0.42,
+          currency: 'USD' as const,
+          kind: 'value-estimate' as const,
+          approximate: true,
+        };
+        const opts = args[1] as { includeBreakdown?: boolean } | undefined;
+        const includeBreakdown = opts?.includeBreakdown === true;
+        const mainAmount = Number((primaryMoney.amount * 0.88).toFixed(2));
+        const auxAmount = Number(Math.max(0.01, primaryMoney.amount - mainAmount).toFixed(2));
+        const modelName = rec.thread.model || 'claude-fable-5-2';
+        return {
+          totalValueMoney: primaryMoney,
+          totalValueAmounts: [primaryMoney],
+          totalValueUsd: primaryMoney.currency === 'USD' ? primaryMoney.amount : 0,
+          recordedTaskTokens: rec.usage.totalTokenUsage,
+          costBreakdown: includeBreakdown
+            ? [
+                {
+                  model: modelName,
+                  category: 'conversation',
+                  providerId: rec.thread.providerId ?? 'anthropic',
+                  providerName: rec.thread.providerId === 'openai' ? 'OpenAI' : 'Anthropic',
+                  billingSource:
+                    primaryMoney.kind === 'value-estimate' ? 'subscription' : 'provider',
+                  money: { ...primaryMoney, amount: mainAmount },
+                },
+                {
+                  model: 'claude-haiku-5',
+                  category: 'additional',
+                  providerId: 'anthropic',
+                  providerName: 'Anthropic',
+                  billingSource:
+                    primaryMoney.kind === 'value-estimate' ? 'subscription' : 'provider',
+                  money: { ...primaryMoney, amount: auxAmount },
+                },
+              ]
+            : [],
+        };
+      }
+      case 'maker:get-context-usage': {
+        const rec = recOf(args[0]);
+        if (!rec?.usage || rec.usage.contextTokens <= 0) {
+          throw demoError('Session is not running', { code: 'NOT_FOUND' });
+        }
+        const used = rec.usage.contextTokens;
+        const max = rec.usage.contextWindow || 200_000;
+        const sysPrompt = Math.round(used * 0.08);
+        const sysTools = Math.round(used * 0.14);
+        const mcpTools = Math.round(used * 0.09);
+        const memoryFiles = Math.round(used * 0.05);
+        const messages = Math.max(0, used - sysPrompt - sysTools - mcpTools - memoryFiles);
+        const autoCompactBuffer = Math.round(max * 0.1);
+        const freeSpace = Math.max(0, max - used - autoCompactBuffer);
+        return {
+          totalTokens: used,
+          maxTokens: max,
+          rawMaxTokens: max,
+          percentage: Math.round((used / max) * 100),
+          autoCompactThreshold: Math.round(max * 0.9),
+          isAutoCompactEnabled: true,
+          categories: [
+            { name: 'System prompt', tokens: sysPrompt },
+            { name: 'System tools', tokens: sysTools },
+            { name: 'MCP tools', tokens: mcpTools },
+            { name: 'Memory files', tokens: memoryFiles },
+            { name: 'Messages', tokens: messages },
+            { name: 'Autocompact buffer', tokens: autoCompactBuffer },
+            { name: 'Free space', tokens: freeSpace },
+          ],
+        };
+      }
+      case 'maker:model-context-limit:get':
+        return {
+          limit: 200_000,
+          isCustomized: false,
+          mixed: false,
+          compaction: { pct: 90, isCustomized: false },
+        };
+      case 'maker:claude-session-route:get': {
+        const rec = recOf(args[0]);
+        return rec?.usage?.claudeRoute ?? null;
+      }
       case 'local-db:bots:list':
         return buddySettings.listRawBots(deviceId);
       case REMOTE_RESOURCE_MANIFEST_CHANNEL: {
@@ -1558,6 +1659,55 @@ function createDemoController(
         pushRemote(deviceId, 'local-db:sessions:activity', { sessionId, phase: 'completed' });
         pushRemote(deviceId, SESSION_SYNC_CHANNEL, { sessionId, resyncRequired: true });
         return null;
+      }
+      case 'maker:input:compact':
+      case 'maker:compact-session': {
+        const sessionId = String(args[0] ?? '');
+        const threadId = makeThreadKey(deviceId, sessionId);
+        const rec = records.get(threadId);
+        if (!rec?.usage || rec.usage.contextTokens <= 0) {
+          return channel === 'maker:input:compact' ? null : { noop: true };
+        }
+        const preTokens = rec.usage.contextTokens;
+        const postTokens = Math.max(12_000, Math.round((rec.usage.contextWindow || 200_000) * 0.22));
+        pushRemote(deviceId, 'maker:event', {
+          sessionId,
+          event: { type: 'status', data: { isRunning: true, manualCompact: true } },
+        });
+        const finishCompact = () => {
+          rec.usage = { ...rec.usage!, contextTokens: postTokens };
+          const boundaryMsg: RawMessage = {
+            id: `m-compact-${Date.now()}`,
+            clientId: `m-compact-${Date.now()}`,
+            role: 'assistant',
+            content: '',
+            createdAt: new Date().toISOString(),
+            agentMeta: {
+              compactBoundary: { trigger: 'manual', preTokens, postTokens, durationMs: 620 },
+            },
+          };
+          rec.messages.push(boundaryMsg);
+          pushRemote(deviceId, 'local-db:messages:created', { sessionId, message: boundaryMsg });
+          pushRemote(deviceId, 'maker:event', {
+            sessionId,
+            event: { type: 'compact_boundary', data: { trigger: 'manual', preTokens, postTokens } },
+          });
+          pushRemote(deviceId, 'maker:event', {
+            sessionId,
+            event: { type: 'status', data: { isRunning: false, contextTokens: postTokens } },
+          });
+        };
+        if (channel === 'maker:input:compact') {
+          window.setTimeout(finishCompact, 620);
+          return {
+            turnInProgress: true,
+            pendingQueue: [],
+            error: null,
+          };
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 620));
+        finishCompact();
+        return { noop: false, tokensBefore: preTokens, estimatedTokensAfter: postTokens };
       }
       case 'maker:input:move': {
         await new Promise((resolve) => setTimeout(resolve, 700));
@@ -1898,6 +2048,7 @@ function createDemoController(
         const agent = String(args[0] ?? '');
         return {
           hasFastMode: agent !== 'pi',
+          manualCompact: { supported: true },
           supportsSessionAgentSwitch: true,
           supportsOrcaWorkerPermissionMode: true,
           supportsOrcaWorkerUpdate: true,

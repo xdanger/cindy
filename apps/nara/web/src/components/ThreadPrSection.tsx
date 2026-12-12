@@ -12,9 +12,15 @@ import {
 import { ArrowUpRight, ChevronRight, MessageSquare } from 'lucide-react';
 import { prNumberLabel, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
 import { useI18n } from '../i18n';
-import { prCardTitle, resolvePrHeadline, type ThreadPrEntry } from '../prStatus';
+import {
+  prCardTitle,
+  resolvePrAttentionTone,
+  resolvePrHeadline,
+  type ThreadPrEntry,
+} from '../prStatus';
 import { edgeOrbitLapFractionNearest, startEdgeOrbitAt } from './prEdgeLight';
 import { PrDetailSections } from './PrDetailSections';
+import { SidebarSection } from './SidebarSection';
 import {
   ChecksMeter,
   EASE_OUT,
@@ -251,9 +257,13 @@ function SidebarPrCard({
 export function ThreadPrSection({
   threadId,
   entries,
+  collapsed = false,
+  onToggle,
 }: {
   threadId: string;
   entries: readonly ThreadPrEntry[];
+  collapsed?: boolean;
+  onToggle?: () => void;
 }) {
   const { t } = useI18n();
   const [armedFor, setArmedFor] = useState<string | null>(null);
@@ -319,15 +329,56 @@ export function ThreadPrSection({
     return (repos.get(repo.toLowerCase())?.size ?? 0) > 1 ? `${owner}/${repo}` : repo;
   };
 
+  const attentionTone = collapsed ? resolvePrAttentionTone(entries) : null;
+  const headerSummary = (
+    <span className="nara-rside-pr-summary">
+      {attentionTone && (
+        <span className={`nara-rside-section-dot is-${attentionTone}`} aria-hidden="true" />
+      )}
+      <span className="nara-rside-section-count">{entries.length}</span>
+    </span>
+  );
+
+  if (!onToggle) {
+    return (
+      <section
+        className="nara-rside-section nara-pr-panel"
+        aria-label={t('thread.pr.panelLabel')}
+      >
+        <div className="nara-rside-section-head">
+          <span className="nara-rside-section-title">{t('thread.sidebar.sectionPrs')}</span>
+          <span className="nara-rside-section-count">{entries.length}</span>
+        </div>
+        <ul key={threadId} ref={listRef} className="nara-pr-list">
+          {entries.map((entry) => {
+            const key = prStatusKey(entry.ref);
+            return (
+              <SidebarPrCard
+                key={`${threadId}:${key}`}
+                threadId={threadId}
+                entry={entry}
+                prKey={key}
+                idPrefix={idPrefixFor(entry)}
+                animateEnter={armedFor === threadId}
+                expanded={expandedKeys.has(key)}
+                onToggle={toggleExpanded}
+              />
+            );
+          })}
+        </ul>
+      </section>
+    );
+  }
+
   return (
-    <section
-      className="nara-rside-section nara-pr-panel"
-      aria-label={t('thread.pr.panelLabel')}
+    <SidebarSection
+      title={t('thread.sidebar.sectionPrs')}
+      ariaLabel={t('thread.pr.panelLabel')}
+      className="nara-pr-panel"
+      collapsed={collapsed}
+      onToggle={onToggle}
+      headerSummary={headerSummary}
     >
-      <div className="nara-rside-section-head">
-        <span className="nara-rside-section-title">{t('thread.sidebar.sectionPrs')}</span>
-        <span className="nara-rside-section-count">{entries.length}</span>
-      </div>
       <ul key={threadId} ref={listRef} className="nara-pr-list">
         {entries.map((entry) => {
           const key = prStatusKey(entry.ref);
@@ -345,6 +396,6 @@ export function ThreadPrSection({
           );
         })}
       </ul>
-    </section>
+    </SidebarSection>
   );
 }

@@ -1,4 +1,5 @@
 import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
+import type { UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
 import type {
   LogEntry,
   PendingInteractionEntry,
@@ -34,6 +35,14 @@ import { DEMO_WORK_FOLD_SESSION_ID, buildDemoWorkFoldMessages } from './demoWork
 
 export type DemoScenario = 'default' | 'empty' | 'offline' | 'login' | 'legacy';
 
+export interface DemoThreadUsage {
+  contextTokens: number;
+  contextWindow: number;
+  totalTokenUsage: number;
+  totalMoney?: UsageCostMoney;
+  claudeRoute?: 'gateway' | 'subscription' | null;
+}
+
 export interface DemoThreadRecord {
   thread: UnifiedThread;
   messages: RawMessage[];
@@ -41,6 +50,7 @@ export interface DemoThreadRecord {
   pendingModelIntent?: ThreadModelSwitchIntent | null;
   inTurn: boolean;
   inputProjection?: Record<string, unknown>;
+  usage?: DemoThreadUsage;
   liveStream?: {
     thinking: string;
     tool: { name: string; input: Record<string, unknown> };
@@ -787,6 +797,13 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
         createdAt: now - 10_000,
       },
     ],
+    usage: {
+      contextTokens: 86_000,
+      contextWindow: 200_000,
+      totalTokenUsage: 194_000,
+      totalMoney: { amount: 0.78, currency: 'USD', kind: 'value-estimate', approximate: true },
+      claudeRoute: 'subscription',
+    },
     liveStream: undefined,
   });
 
@@ -817,6 +834,13 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
     },
     inTurn: false,
     pendingInteractions: [],
+    usage: {
+      contextTokens: 144_000,
+      contextWindow: 200_000,
+      totalTokenUsage: 412_000,
+      totalMoney: { amount: 1.84, currency: 'USD', kind: 'value-estimate', approximate: true },
+      claudeRoute: 'subscription',
+    },
     messages: buildDemoWorkFoldMessages(now),
   });
 
@@ -1191,6 +1215,12 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
     },
     inTurn: false,
     pendingInteractions: [],
+    usage: {
+      contextTokens: 184_000,
+      contextWindow: 200_000,
+      totalTokenUsage: 528_000,
+      totalMoney: { amount: 2.36, currency: 'USD', kind: 'actual-cost', approximate: false },
+    },
     messages: [
       {
         id: 'm-long-1',
@@ -1259,6 +1289,19 @@ export function buildDemoSeed(scenario: DemoScenario, now: number): {
         id: 'm-long-fallback-reply',
         role: 'assistant',
         content: '已补充 `4401` 关闭码的回归测试，确认重连前会丢弃缓存的 ticket。',
+        agentMeta: {
+          turnUsageDetails: {
+            inputTokens: 28_000,
+            outputTokens: 9_600,
+            cacheReadTokens: 214_000,
+            cacheCreateTokens: 32_000,
+            totalTokens: 283_600,
+          },
+          modelMismatch: {
+            selected: 'claude-sonnet-4-5',
+            actual: 'claude-sonnet-4-5-fallback',
+          },
+        },
         createdAt: now - 41.5 * 60 * 1000,
       },
       {

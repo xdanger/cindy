@@ -1,0 +1,805 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const apiMocks = vi.hoisted(() => ({
+  getModelContextLimit: vi.fn(),
+  getClaudeSessionRoute: vi.fn(),
+  getThreadContextUsage: vi.fn(),
+  getSessionEstimatedValue: vi.fn(),
+}));
+
+vi.mock('../api', () => ({
+  api: apiMocks,
+}));
+
+vi.hoisted(() => {
+  const store = new Map<string, string>();
+  const storage: Storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+});
+
+import { I18nProvider } from '../i18n';
+import type { UsageAccount } from '../providerUsage';
+import { ProviderUsageScopeContext, type ProviderUsageScope } from '../providerUsageScope';
+import { ProviderUsageStore, type UsageRunner } from '../providerUsageStore';
+import { ThreadUsageSection, type ThreadSidebarUsageInput } from './ThreadUsageSection';
+
+function flushAsync() {
+  return act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function makeBaseUsage(overrides: Partial<ThreadSidebarUsageInput> = {}): ThreadSidebarUsageInput {
+  return {
+    threadId: 'dev-1::sess-1',
+    executorId: 'dev-1',
+    executorOnline: true,
+    controllerOnline: true,
+    sessionUsage: {
+      contextTokens: 136_000,
+      contextWindow: 200_000,
+      totalTokenUsage: 320_000,
+      totalMoney: { amount: 1.24, currency: 'USD', kind: 'value-estimate', approximate: true },
+      totalCostUsd: 1.24,
+      totalCostUsdIsApproximate: true,
+      compacting: false,
+      claudeRoute: 'subscription',
+    },
+    catalogContextWindow: 200_000,
+    modelTarget: {
+      harness: 'claude-code',
+      providerId: 'anthropic',
+      modelId: 'claude-opus-5-5',
+      displayName: 'Claude Opus 5.5',
+      quotaDeviceId: 'dev-1',
+    },
+    visibleTokenStats: {
+      inputTokens: 14_000,
+      outputTokens: 6_000,
+      cacheReadTokens: 86_000,
+      cacheCreateTokens: 10_000,
+      totalTokens: 116_000,
+      cacheHitRate: 0.78,
+      localEstimatedAmounts: [],
+      modelMismatch: null,
+    },
+    hasMoreOlder: false,
+    turnsSettled: 1,
+    inTurn: false,
+    paused: false,
+    liveGeneration: null,
+    compactChannel: 'claude-input',
+    compactDisabledReason: null,
+    onCompact: vi.fn().mockResolvedValue({ kind: 'started', error: null, inputProjection: null }),
+    ...overrides,
+  };
+}
+
+function makeQuotaScope(accounts: UsageAccount[]): ProviderUsageScope {
+  const runner: UsageRunner = { deviceId: 'dev-1', name: 'Studio', online: true };
+  const store = new ProviderUsageStore({
+    readDevice: async (deviceId) => ({
+      deviceId,
+      accounts,
+      failedProviderIds: [],
+      readAtMs: Date.now(),
+    }),
+    readOverview: async () => null,
+    now: () => Date.now(),
+  });
+  return {
+    accountScope: 'scope-1',
+    runners: [runner],
+    connect: () => store,
+  };
+}
+
+describe('ThreadUsageSection', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.setItem('nara_locale', 'en');
+    apiMocks.getModelContextLimit.mockReset();
+    apiMocks.getClaudeSessionRoute.mockReset();
+    apiMocks.getThreadContextUsage.mockReset();
+    apiMocks.getSessionEstimatedValue.mockReset();
+    apiMocks.getModelContextLimit.mockResolvedValue({
+      limit: 200_000,
+      compactionPct: 90,
+    });
+    apiMocks.getClaudeSessionRoute.mockResolvedValue('subscription');
+    apiMocks.getThreadContextUsage.mockResolvedValue({
+      status: 'ok',
+      usage: {
+        totalTokens: 136_000,
+        rawMaxTokens: 200_000,
+        categories: [
+          { name: 'System prompt', tokens: 12_000 },
+          { name: 'Messages', tokens: 124_000 },
+        ],
+      },
+    });
+    apiMocks.getSessionEstimatedValue.mockResolvedValue({
+      totalValueMoney: { amount: 1.24, currency: 'USD', kind: 'value-estimate', approximate: true },
+      totalValueAmounts: [{ amount: 1.24, currency: 'USD', kind: 'value-estimate', approximate: true }],
+      totalValueUsd: 1.24,
+      recordedTaskTokens: 320_000,
+      costBreakdown: [
+        {
+          model: 'claude-opus-5-5',
+          category: 'conversation',
+          providerId: 'anthropic',
+          providerName: 'Anthropic',
+          billingSource: 'subscription',
+          money: { amount: 1.1, currency: 'USD', kind: 'value-estimate', approximate: true },
+        },
+        {
+          model: 'claude-haiku-5',
+          category: 'additional',
+          providerId: 'anthropic',
+          providerName: 'Anthropic',
+          billingSource: 'subscription',
+          money: { amount: 0.14, currency: 'USD', kind: 'value-estimate', approximate: true },
+        },
+      ],
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    localStorage.clear();
+  });
+
+  it('renders context meter with auto-compact tick, lazy context/session breakdowns, and compact confirmation', async () => {
+    const usage = makeBaseUsage();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={usage}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+
+    expect(container.textContent).toContain('68%');
+    expect(container.textContent).toContain('136K / 200K');
+    expect(container.querySelector('.nara-rside-meter-tick')).not.toBeNull();
+    expect(container.textContent).toContain('~$1.24');
+    expect(container.textContent).toContain('78% cache');
+    expect(container.textContent).toContain('Subscription');
+
+    const subToggles = container.querySelectorAll<HTMLButtonElement>('.nara-rside-usage-subtoggle');
+    expect(subToggles).toHaveLength(2);
+
+    act(() => subToggles[0]!.click());
+    await flushAsync();
+    expect(apiMocks.getThreadContextUsage).toHaveBeenCalledWith('dev-1::sess-1');
+    expect(container.textContent).toContain('System prompt');
+    expect(container.textContent).toContain('Messages');
+
+    act(() => subToggles[1]!.click());
+    await flushAsync();
+    expect(apiMocks.getSessionEstimatedValue).toHaveBeenCalledWith('dev-1::sess-1', {
+      includeBreakdown: true,
+    });
+    expect(container.textContent).toContain('claude-opus-5-5');
+    expect(container.textContent).toContain('claude-haiku-5');
+    expect(container.textContent).toContain('Conversation');
+    expect(container.textContent).toContain('Additional');
+
+    const compactBtn = container.querySelector<HTMLButtonElement>('.nara-rside-usage-icon-btn')!;
+    act(() => compactBtn.click());
+    const dialog = document.querySelector<HTMLElement>('.nara-confirm-dialog')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain('136K / 200K (68%)');
+
+    const confirmBtn = dialog.querySelector<HTMLButtonElement>('button.nara-confirm-pill-primary')!;
+    act(() => confirmBtn.click());
+    await flushAsync();
+    expect(usage.onCompact).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('.nara-confirm-dialog')).toBeNull();
+  });
+
+  it('shows idle message when context breakdown returns idle and hides breakdown chevron for codex', async () => {
+    apiMocks.getThreadContextUsage.mockResolvedValueOnce({ status: 'idle' });
+    const usage = makeBaseUsage();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={usage}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+
+    const ctxToggle = container.querySelectorAll<HTMLButtonElement>('.nara-rside-usage-subtoggle')[0]!;
+    act(() => ctxToggle.click());
+    await flushAsync();
+    expect(container.textContent).toContain('Available while session is active');
+
+    const codexUsage = makeBaseUsage({
+      modelTarget: {
+        harness: 'codex',
+        providerId: 'openai',
+        modelId: 'gpt-6.2-astra',
+        displayName: 'GPT-6.2 Astra',
+        quotaDeviceId: 'dev-1',
+      },
+      compactChannel: null,
+    });
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={codexUsage}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.querySelectorAll('.nara-rside-usage-subtoggle')).toHaveLength(1);
+    expect(container.querySelector('.nara-rside-usage-icon-btn')).toBeNull();
+  });
+
+  it('renders current model quota windows and caps multi-account pools to 3 rows with a /usage link', async () => {
+    const nowMs = Date.now();
+    const singleAccount: UsageAccount = {
+      id: 'acc-1',
+      family: 'claude',
+      providerId: 'anthropic',
+      brand: 'Claude',
+      label: 'Claude Max',
+      identity: 'dev@example.com',
+      plan: 'Max',
+      status: 'ready',
+      pooled: false,
+      windows: [
+        {
+          id: 'five-hour',
+          kind: 'session',
+          label: null,
+          group: null,
+          usedPercent: 62,
+          resetsAtMs: nowMs + 2 * 60 * 60 * 1000,
+          windowMinutes: 300,
+        },
+        {
+          id: 'seven-day',
+          kind: 'week',
+          label: null,
+          group: null,
+          usedPercent: 31,
+          resetsAtMs: nowMs + 3 * 24 * 60 * 60 * 1000,
+          windowMinutes: 10_080,
+        },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: nowMs,
+      devices: [{ deviceId: 'dev-1', name: 'Studio' }],
+      accountKeys: [],
+    };
+
+    const singleScope = makeQuotaScope([singleAccount]);
+    const usage = makeBaseUsage();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ProviderUsageScopeContext.Provider value={singleScope}>
+            <ThreadUsageSection
+              usage={usage}
+              collapsed={false}
+              onToggle={vi.fn()}
+              isMobile={false}
+              onClose={vi.fn()}
+            />
+          </ProviderUsageScopeContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+
+    expect(container.querySelectorAll('.nara-rside-quota-row')).toHaveLength(2);
+    expect(container.textContent).toContain('38%');
+    expect(container.textContent).toContain('69%');
+
+    const poolAccounts: UsageAccount[] = [10, 40, 70, 90].map((used, idx) => ({
+      ...singleAccount,
+      id: `pool-${idx}`,
+      label: `Account ${idx + 1}`,
+      pooled: true,
+      windows: [
+        {
+          id: 'five-hour',
+          kind: 'session',
+          label: null,
+          group: null,
+          usedPercent: used,
+          resetsAtMs: nowMs + 60 * 60 * 1000,
+          windowMinutes: 300,
+        },
+      ],
+    }));
+    const poolScope = makeQuotaScope(poolAccounts);
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ProviderUsageScopeContext.Provider value={poolScope}>
+            <ThreadUsageSection
+              usage={usage}
+              collapsed={false}
+              onToggle={vi.fn()}
+              isMobile={false}
+              onClose={vi.fn()}
+            />
+          </ProviderUsageScopeContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+
+    expect(container.querySelectorAll('.nara-rside-quota-row')).toHaveLength(3);
+    expect(container.textContent).toContain('+1 more');
+  });
+
+  it('shows collapsed summary without firing detail fetches and hides when completely empty', async () => {
+    const usage = makeBaseUsage();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={usage}
+            collapsed={true}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+
+    expect(container.querySelector('.nara-rside-usage-summary')!.textContent).toContain('68%');
+    expect(container.querySelector('.nara-rside-usage-summary')!.textContent).toContain('~$1.24');
+    expect(apiMocks.getModelContextLimit).not.toHaveBeenCalled();
+
+    const emptyUsage = makeBaseUsage({
+      sessionUsage: null,
+      catalogContextWindow: null,
+      visibleTokenStats: {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        totalTokens: 0,
+        cacheHitRate: null,
+        localEstimatedAmounts: [],
+        modelMismatch: null,
+      },
+      modelTarget: null,
+    });
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={emptyUsage}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-section')).toBeNull();
+  });
+
+  it('passes sessionId to context limit, honors cooldowns, clears stale routes, suppresses partial breakdowns, invalidates estimates, and localizes compact errors', async () => {
+    const nowMs = Date.now();
+    const coolingAccount: UsageAccount = {
+      id: 'acc-cool',
+      providerId: 'anthropic',
+      family: 'claude',
+      brand: 'Claude',
+      label: 'Pro',
+      identity: 'a@example.com',
+      plan: 'Pro',
+      status: 'ready',
+      pooled: false,
+      coolingScopes: { 'claude:opus': nowMs + 15 * 60 * 1000 },
+      windows: [
+        {
+          id: 'five-hour',
+          kind: 'session',
+          label: null,
+          group: null,
+          usedPercent: 30,
+          resetsAtMs: nowMs + 2 * 60 * 60 * 1000,
+          windowMinutes: 300,
+        },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: nowMs,
+      devices: [{ deviceId: 'dev-1', name: 'Studio' }],
+      accountKeys: [],
+    };
+    const scope = makeQuotaScope([coolingAccount]);
+
+    const onCompact = vi.fn().mockResolvedValue({
+      kind: 'started',
+      error: 'Cannot compact while the session is busy',
+      inputProjection: null,
+    });
+    apiMocks.getClaudeSessionRoute.mockResolvedValue('subscription');
+    apiMocks.getSessionEstimatedValue.mockResolvedValue({
+      totalValueMoney: {
+        amount: 0.8,
+        currency: 'USD',
+        kind: 'value-estimate',
+        approximate: true,
+      },
+      totalValueAmounts: [
+        { amount: 0.8, currency: 'USD', kind: 'value-estimate', approximate: true },
+      ],
+      totalValueUsd: 0.8,
+      costBreakdown: [],
+    });
+
+    const base = makeBaseUsage({
+      sessionUsage: {
+        contextTokens: 100_000,
+        contextWindow: 200_000,
+        totalTokenUsage: 200_000,
+        totalMoney: null,
+        totalCostUsd: 0,
+        compacting: false,
+      },
+      hasMoreOlder: true,
+      onCompact,
+    });
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ProviderUsageScopeContext.Provider value={scope}>
+            <ThreadUsageSection
+              usage={base}
+              collapsed={false}
+              onToggle={vi.fn()}
+              isMobile={false}
+              onClose={vi.fn()}
+            />
+          </ProviderUsageScopeContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+
+    expect(apiMocks.getModelContextLimit).toHaveBeenCalledWith('dev-1', {
+      providerId: 'anthropic',
+      agent: 'claude-code',
+      modelId: 'claude-opus-5-5',
+      sessionId: 'sess-1',
+    });
+    expect(container.querySelector('.nara-rside-quota-val')?.textContent).toBe('0%');
+    expect(container.textContent).not.toContain('70%');
+    expect(container.textContent).not.toContain('cache');
+    expect(container.textContent).toContain('Subscription');
+
+    const expandBtns = container.querySelectorAll<HTMLButtonElement>('.nara-rside-usage-subtoggle');
+    act(() => expandBtns[1]!.click());
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-token-grid')).toBeNull();
+    act(() => expandBtns[1]!.click());
+    await flushAsync();
+
+    const compactBtn = container.querySelector<HTMLButtonElement>('.nara-rside-usage-icon-btn')!;
+    act(() => compactBtn.click());
+    await flushAsync();
+    const confirmBtn = document.querySelector<HTMLButtonElement>('button.nara-confirm-pill-primary')!;
+    act(() => confirmBtn.click());
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-usage-error')?.textContent).toBe(
+      'Wait for the current turn to finish',
+    );
+
+    apiMocks.getClaudeSessionRoute.mockResolvedValue(null);
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ProviderUsageScopeContext.Provider value={scope}>
+            <ThreadUsageSection
+              usage={{
+                ...base,
+                hasMoreOlder: false,
+                turnsSettled: 2,
+                sessionUsage: {
+                  ...base.sessionUsage!,
+                  claudeRoute: null,
+                  claudeRouteSeq: 2,
+                },
+                visibleTokenStats: {
+                  ...base.visibleTokenStats,
+                  totalTokens: 260_000,
+                  localEstimatedAmounts: [
+                    { amount: 2.35, currency: 'USD', kind: 'value-estimate', approximate: true },
+                  ],
+                },
+              }}
+              collapsed={false}
+              onToggle={vi.fn()}
+              isMobile={false}
+              onClose={vi.fn()}
+            />
+          </ProviderUsageScopeContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.textContent).not.toContain('Subscription');
+    expect(container.textContent).toContain('~$2.35');
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ProviderUsageScopeContext.Provider value={scope}>
+            <ThreadUsageSection
+              usage={{
+                ...base,
+                sessionUsage: {
+                  ...base.sessionUsage!,
+                  claudeRoute: 'subscription',
+                },
+                modelTarget: {
+                  harness: 'codex',
+                  providerId: 'openai',
+                  modelId: 'gpt-5',
+                  displayName: 'GPT-5',
+                  quotaDeviceId: 'dev-1',
+                },
+              }}
+              collapsed={false}
+              onToggle={vi.fn()}
+              isMobile={false}
+              onClose={vi.fn()}
+            />
+          </ProviderUsageScopeContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.textContent).not.toContain('Subscription');
+  });
+
+  it('shares Codex context window across collapsed/expanded/confirm, revalidates compact eligibility, keeps quota-only collapsed header, resets breakdown on harness switch, re-probes routes, and localizes fallback metrics', async () => {
+    apiMocks.getModelContextLimit.mockResolvedValue({
+      limit: 272_000,
+      compactionPct: 90,
+      codexContext: {
+        contextWindow: 272_000,
+        usableContextWindow: 258_400,
+        autoCompactTokenLimit: 244_800,
+      },
+    });
+    const codexUsage = makeBaseUsage({
+      sessionUsage: {
+        contextTokens: 235_000,
+        contextWindow: 258_400,
+        totalTokenUsage: 235_000,
+        totalMoney: null,
+        totalCostUsd: 0,
+        compacting: false,
+      },
+      modelTarget: {
+        harness: 'codex',
+        providerId: 'codex',
+        modelId: 'gpt-5',
+        displayName: 'GPT-5',
+        quotaDeviceId: 'dev-1',
+      },
+      compactChannel: 'compact-session',
+    });
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={codexUsage}
+            collapsed={true}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-usage-summary')?.textContent).toContain('86%');
+
+    const onCompact = vi.fn().mockResolvedValue({ kind: 'completed', noop: true });
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={{ ...codexUsage, onCompact }}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-usage-val')?.textContent).toBe('86%');
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('.nara-rside-usage-icon-btn')!.click();
+    });
+    expect(document.querySelector('.nara-confirm-dialog')?.textContent).toContain('86%');
+
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={{ ...codexUsage, onCompact, compactDisabledReason: 'Busy' }}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(document.querySelector('.nara-confirm-dialog')).toBeNull();
+    expect(onCompact).not.toHaveBeenCalled();
+
+    const quotaOnlyUsage = makeBaseUsage({
+      sessionUsage: null,
+      catalogContextWindow: null,
+      visibleTokenStats: {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        totalTokens: 0,
+        cacheHitRate: null,
+        localEstimatedAmounts: [],
+        modelMismatch: null,
+      },
+    });
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={quotaOnlyUsage}
+            collapsed={true}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-section-toggle')).not.toBeNull();
+
+    apiMocks.getThreadContextUsage.mockResolvedValue({
+      status: 'ok',
+      usage: {
+        categories: [],
+        apiUsage: { input_tokens: 12_000, cache_read_input_tokens: 8_000, output_tokens: 1_500 },
+      },
+    });
+    apiMocks.getClaudeSessionRoute.mockResolvedValue('gateway');
+    const piUsage = makeBaseUsage({
+      threadId: 'dev-1::sess-pi',
+      sessionUsage: {
+        contextTokens: 12_000,
+        contextWindow: 200_000,
+        totalTokenUsage: 12_000,
+        totalMoney: null,
+        totalCostUsd: 0,
+        compacting: false,
+        claudeRoute: 'subscription',
+        claudeRouteSeq: 1,
+      },
+      modelTarget: {
+        harness: 'claude-code',
+        providerId: 'anthropic',
+        modelId: 'claude-opus-5-5',
+        displayName: 'Claude Opus 5.5',
+        quotaDeviceId: 'dev-1',
+      },
+    });
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={piUsage}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.textContent).toContain('Gateway');
+    act(() => {
+      container.querySelector<HTMLButtonElement>('.nara-rside-usage-subtoggle')!.click();
+    });
+    await flushAsync();
+    expect(container.textContent).toContain('Input');
+    expect(container.textContent).not.toContain('API input');
+
+    apiMocks.getThreadContextUsage.mockClear();
+    act(() => {
+      root.render(
+        <I18nProvider>
+          <ThreadUsageSection
+            usage={{
+              ...piUsage,
+              turnsSettled: 2,
+              modelTarget: {
+                harness: 'codex',
+                providerId: 'codex',
+                modelId: 'gpt-5',
+                displayName: 'GPT-5',
+                quotaDeviceId: 'dev-1',
+              },
+            }}
+            collapsed={false}
+            onToggle={vi.fn()}
+            isMobile={false}
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    expect(container.querySelector('.nara-rside-kv-list')).toBeNull();
+    expect(apiMocks.getThreadContextUsage).not.toHaveBeenCalled();
+  });
+});

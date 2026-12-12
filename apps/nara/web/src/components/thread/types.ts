@@ -8,6 +8,7 @@ import type { MessageKey } from '../../i18n';
 import type { LiveGeneration } from '../../liveGeneration';
 import type { ModelRetryProgress } from '../../modelRetry';
 import type { WebPluginAuthIdentity } from '../../net/pluginOauthClient';
+import type { ThreadSessionUsageSnapshot } from '../../net/threadLiveState';
 import type { MessageSenderHome } from '../../orca';
 import type { PendingThreadCreation } from '../../pendingThreadCreation';
 import type { DefaultPermissionMode, SharedPermissionMode } from '../../permissionMode';
@@ -48,6 +49,7 @@ export interface ThreadViewProps {
   inTurn: boolean;
   modelRetry?: ModelRetryProgress | null;
   liveGeneration?: LiveGeneration | null;
+  sessionUsage?: ThreadSessionUsageSnapshot | null;
   awaitingTurnStart?: boolean;
   loadingMessages: boolean;
   hasMoreOlder?: boolean;
