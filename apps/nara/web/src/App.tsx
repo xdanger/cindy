@@ -107,6 +107,7 @@ import type {
   UnifiedSchedule,
   UnifiedThread,
 } from './types';
+import { formatPluginAuthScopeKey, syncPluginCleanupContext } from './plugins/pluginCleanupScope';
 import { createUnsentRetryTracker } from './unsentRetryTracker';
 import { useProjectOrders } from './useProjectOrders';
 import { useProjects } from './useProjects';
@@ -121,6 +122,7 @@ import {
   LoginView,
   MAX_THREADS_PER_RUNNER,
   OrcaWorkerPane,
+  PluginPageView,
   ProjectsView,
   buildBuddyCanonicalStub,
 } from './app/lazyViews';
@@ -1465,6 +1467,8 @@ export function App() {
     ],
   );
 
+  syncPluginCleanupContext(formatPluginAuthScopeKey(auth), runners);
+
   if (!bootstrapped) {
     return <AppLoadingShell />;
   }
@@ -1860,7 +1864,47 @@ export function App() {
                         )}
                       </div>
                     )}
-                    {workspaceNavSection === 'projects' ? (
+                    {effectiveBackgroundRoute.kind === 'plugin-page' ? (
+                      <PluginPageView
+                        runnerId={effectiveBackgroundRoute.runnerId}
+                        pluginId={effectiveBackgroundRoute.pluginId}
+                        surface={effectiveBackgroundRoute.surface}
+                        runners={runners}
+                        authScopeKey={authScopeKey}
+                        covered={
+                          routing.isOverlayOpen ||
+                          (prefs.isMobile && prefs.mobileDrawerOpen) ||
+                          pendingState.newThreadOpen ||
+                          newProjectOpen ||
+                          accountOpen ||
+                          lifecycle.activeAnnouncement !== null ||
+                          (actions.threadModal !== null &&
+                            actions.findThreadById(actions.threadModal.threadId) !== null) ||
+                          actions.runningMovePrompt !== null ||
+                          orca.orcaModalMode !== null ||
+                          orca.orcaEndCollabLeadId !== null
+                        }
+                        leadingControl={sidebarToggleControl}
+                        onOpenPluginSettings={(runnerId, pluginId) =>
+                          routing.navigate({
+                            kind: 'settings',
+                            section: 'plugins',
+                            runnerId,
+                            pluginId,
+                          })
+                        }
+                        onSwitchSurface={(runnerId, pluginId, surface) =>
+                          routing.navigate({ kind: 'plugin-page', runnerId, pluginId, surface })
+                        }
+                        onOpenTask={(threadId) =>
+                          routing.navigate({ kind: 'threads', statusMode: 'active', threadId })
+                        }
+                        onBackToPlugins={() =>
+                          routing.navigate({ kind: 'settings', section: 'plugins' })
+                        }
+                        onToast={actions.showToast}
+                      />
+                    ) : workspaceNavSection === 'projects' ? (
                       <ProjectsView
                         projects={projectsPage.projects}
                         selectedProjectId={selectedProjectId}

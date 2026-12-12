@@ -32,6 +32,17 @@ import {
   type PluginOauthRequest,
   type PluginSecretPresentation,
 } from '@cindy/device-link';
+import {
+  getDefaultLocalStorage,
+  readStorageItem,
+  registerAccountStoreInvalidator,
+  registerAccountStorePrefix,
+  removeStorageItem,
+  writeStorageItem,
+} from '../scopedStorage';
+
+export const PLUGIN_OAUTH_IDENTITY_PREFIX = 'nara.pluginOauthIdentity.v1:';
+export const LEGACY_PLUGIN_OAUTH_IDENTITY_PREFIX = 'nara.pluginOauthIdentity.v1.';
 
 const X25519_SPKI_PREFIX = new Uint8Array([48, 42, 48, 5, 6, 3, 43, 101, 110, 3, 33, 0]);
 const ED25519_SPKI_PREFIX = new Uint8Array([48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0]);
@@ -60,6 +71,13 @@ export interface WebPluginOauthAuthorizationOffer {
 export interface WebPluginOauthPinStore {
   get(key: string): string | null;
   set(key: string, value: string): void;
+  remove?(key: string): void;
+}
+
+export interface AsyncWebPluginOauthPinStore {
+  get(key: string): Promise<string | null> | string | null;
+  set(key: string, value: string): Promise<void> | void;
+  remove?(key: string): Promise<void> | void;
 }
 
 export interface WebPluginOauthSession {
@@ -238,41 +256,83 @@ export class WebOauthBox {
   }
 }
 
-const defaultPinStore: WebPluginOauthPinStore = {
-  get(key: string): string | null {
-    try {
-      return typeof globalThis.localStorage !== 'undefined'
-        ? globalThis.localStorage.getItem(key)
-        : null;
-    } catch {
-      return null;
+const memoryIdentityPins = new Map<string, string>();
+const pendingAsyncPinOps = new Map<string, Promise<void>>();
+
+registerAccountStorePrefix(PLUGIN_OAUTH_IDENTITY_PREFIX);
+registerAccountStorePrefix(LEGACY_PLUGIN_OAUTH_IDENTITY_PREFIX, () => false);
+registerAccountStoreInvalidator('memory:nara.pluginOauthIdentity.v1', (scope, onlyIfStale) => {
+  if (onlyIfStale) return;
+  if (scope === null) {
+    memoryIdentityPins.clear();
+    return;
+  }
+  const scopePrefix = `${PLUGIN_OAUTH_IDENTITY_PREFIX}${scope}:`;
+  for (const key of [...memoryIdentityPins.keys()]) {
+    if (key.startsWith(scopePrefix)) {
+      memoryIdentityPins.delete(key);
     }
+  }
+});
+
+export function clearMemoryWebPluginIdentityPins(): void {
+  memoryIdentityPins.clear();
+}
+
+export const defaultWebPluginPinStore: WebPluginOauthPinStore = {
+  get(key: string): string | null {
+    const persisted = readStorageItem(getDefaultLocalStorage(), key);
+    return persisted !== null ? persisted : (memoryIdentityPins.get(key) ?? null);
   },
   set(key: string, value: string): void {
-    try {
-      if (typeof globalThis.localStorage !== 'undefined') {
-        globalThis.localStorage.setItem(key, value);
-      }
-    } catch {
-      throw new Error('OAUTH_BRIDGE_UNAVAILABLE');
+    if (writeStorageItem(getDefaultLocalStorage(), key, value)) {
+      memoryIdentityPins.delete(key);
+    } else {
+      memoryIdentityPins.set(key, value);
     }
+  },
+  remove(key: string): void {
+    removeStorageItem(getDefaultLocalStorage(), key);
+    memoryIdentityPins.delete(key);
   },
 };
 
-export function pinWebPluginIdentity(
-  identity: PluginOauthPeerIdentity,
+function webPluginIdentityDigest(
+  identity: Pick<PluginOauthPeerIdentity, 'realm' | 'membershipId' | 'deviceId'>,
   localDeviceId: string,
-  assertCurrent: () => void,
-  store: WebPluginOauthPinStore = defaultPinStore,
-): void {
-  assertCurrent();
+): string {
   const scope = JSON.stringify([
     identity.realm,
     identity.membershipId,
     localDeviceId,
     identity.deviceId,
   ]);
-  const key = `nara.pluginOauthIdentity.v1.${bytesToHex(sha256(utf8Encoder.encode(scope)))}`;
+  return bytesToHex(sha256(utf8Encoder.encode(scope)));
+}
+
+export function webPluginIdentityStorageKey(
+  identity: Pick<PluginOauthPeerIdentity, 'realm' | 'membershipId' | 'deviceId'>,
+  localDeviceId: string,
+): string {
+  const digest = webPluginIdentityDigest(identity, localDeviceId);
+  return `${PLUGIN_OAUTH_IDENTITY_PREFIX}${identity.realm}:${identity.membershipId}:${digest}`;
+}
+
+export function legacyWebPluginIdentityStorageKey(
+  identity: Pick<PluginOauthPeerIdentity, 'realm' | 'membershipId' | 'deviceId'>,
+  localDeviceId: string,
+): string {
+  return `${LEGACY_PLUGIN_OAUTH_IDENTITY_PREFIX}${webPluginIdentityDigest(identity, localDeviceId)}`;
+}
+
+export function pinWebPluginIdentity(
+  identity: PluginOauthPeerIdentity,
+  localDeviceId: string,
+  assertCurrent: () => void,
+  store: WebPluginOauthPinStore = defaultWebPluginPinStore,
+): void {
+  assertCurrent();
+  const key = webPluginIdentityStorageKey(identity, localDeviceId);
   const previous = store.get(key);
   assertCurrent();
   if (previous !== null) {
@@ -281,8 +341,65 @@ export function pinWebPluginIdentity(
     }
     return;
   }
+  const legacyKey = legacyWebPluginIdentityStorageKey(identity, localDeviceId);
+  const legacyPrevious = store.get(legacyKey);
+  assertCurrent();
+  if (legacyPrevious !== null) {
+    if (legacyPrevious !== identity.publicKey) {
+      throw new Error('PLUGIN_AUTHORIZATION_IDENTITY_CHANGED');
+    }
+    store.set(key, legacyPrevious);
+    store.remove?.(legacyKey);
+    assertCurrent();
+    return;
+  }
   store.set(key, identity.publicKey);
   assertCurrent();
+}
+
+export async function pinWebPluginIdentityAsync(
+  identity: PluginOauthPeerIdentity,
+  localDeviceId: string,
+  assertCurrent: () => void,
+  store: AsyncWebPluginOauthPinStore = defaultWebPluginPinStore,
+): Promise<void> {
+  const key = webPluginIdentityStorageKey(identity, localDeviceId);
+  const legacyKey = legacyWebPluginIdentityStorageKey(identity, localDeviceId);
+  const previousOp = pendingAsyncPinOps.get(key) ?? Promise.resolve();
+  const operation = previousOp
+    .catch(() => undefined)
+    .then(async () => {
+      assertCurrent();
+      const previous = await store.get(key);
+      assertCurrent();
+      if (previous !== null) {
+        if (previous !== identity.publicKey) {
+          throw new Error('PLUGIN_AUTHORIZATION_IDENTITY_CHANGED');
+        }
+        return;
+      }
+      const legacyPrevious = await store.get(legacyKey);
+      assertCurrent();
+      if (legacyPrevious !== null) {
+        if (legacyPrevious !== identity.publicKey) {
+          throw new Error('PLUGIN_AUTHORIZATION_IDENTITY_CHANGED');
+        }
+        await store.set(key, legacyPrevious);
+        await store.remove?.(legacyKey);
+        assertCurrent();
+        return;
+      }
+      await store.set(key, identity.publicKey);
+      assertCurrent();
+    });
+  pendingAsyncPinOps.set(key, operation);
+  try {
+    await operation;
+  } finally {
+    if (pendingAsyncPinOps.get(key) === operation) {
+      pendingAsyncPinOps.delete(key);
+    }
+  }
 }
 
 function asObject(value: unknown): Record<string, unknown> {

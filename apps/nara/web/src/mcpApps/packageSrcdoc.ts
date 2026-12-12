@@ -63,6 +63,19 @@ export interface PackageSdkFlags {
   hasComposer: boolean;
 }
 
+export interface HtmlBundleInput {
+  entry: string;
+  html: string;
+  files: ReadonlyMap<string, Uint8Array>;
+  mimeByFile: ReadonlyMap<string, string>;
+  nonce: string;
+  sdkFlags?: PackageSdkFlags;
+  includeFetchShim?: boolean;
+  stripUnsafeHeadTags?: boolean;
+  normalizeRef?: (rawRef: string) => string;
+  decodePath?: (pathname: string) => string | undefined;
+}
+
 export interface RewrittenPackageEntry {
   html: string;
   usesScriptData: boolean;
@@ -127,8 +140,11 @@ export function resolvePackageAssetPath(
   baseFilePath: string,
   rawRef: string,
   availableFiles: ReadonlySet<string>,
+  normalizeRef?: (rawRef: string) => string,
+  decodePath: (pathname: string) => string | undefined = decodeAssetPath,
 ): string | null {
-  const trimmed = rawRef.trim();
+  const normalized = normalizeRef ? normalizeRef(rawRef) : rawRef;
+  const trimmed = normalized.trim();
   if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) return null;
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return null;
   const clean = trimmed.split(/[?#]/, 1)[0]?.trim() ?? '';
@@ -136,12 +152,12 @@ export function resolvePackageAssetPath(
 
   if (clean.startsWith(PACKAGE_ASSET_PREFIX)) {
     const rest = clean.slice(PACKAGE_ASSET_PREFIX.length);
-    const decoded = decodeAssetPath(rest);
+    const decoded = decodePath(rest);
     return decoded && availableFiles.has(decoded) ? decoded : null;
   }
 
   if (clean.startsWith('/')) {
-    const decoded = decodeAssetPath(clean.replace(/^\/+/, ''));
+    const decoded = decodePath(clean.replace(/^\/+/, ''));
     return decoded && availableFiles.has(decoded) ? decoded : null;
   }
 
@@ -150,8 +166,48 @@ export function resolvePackageAssetPath(
     const resolved = new URL(clean, baseUrl);
     if (resolved.origin !== 'https://pkg.cindy.invalid') return null;
     const rawPath = resolved.pathname.replace(/^\/+/, '');
-    const decoded = decodeAssetPath(rawPath);
+    const decoded = decodePath(rawPath);
     return decoded && availableFiles.has(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolvePackageDirectoryPrefix(
+  baseFilePath: string,
+  rawRef: string,
+  normalizeRef?: (rawRef: string) => string,
+  decodePath: (pathname: string) => string | undefined = decodeAssetPath,
+): string | null {
+  const normalized = normalizeRef ? normalizeRef(rawRef) : rawRef;
+  const trimmed = normalized.trim();
+  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return null;
+  const clean = trimmed.split(/[?#]/, 1)[0]?.trim() ?? '';
+  if (!clean || !clean.endsWith('/')) return null;
+
+  if (clean.startsWith(PACKAGE_ASSET_PREFIX)) {
+    const rest = clean.slice(PACKAGE_ASSET_PREFIX.length);
+    if (!rest) return '';
+    const decoded = decodePath(rest.replace(/\/+$/, ''));
+    return decoded ? `${decoded}/` : null;
+  }
+
+  if (clean.startsWith('/')) {
+    const rest = clean.replace(/^\/+/, '');
+    if (!rest) return '';
+    const decoded = decodePath(rest.replace(/\/+$/, ''));
+    return decoded ? `${decoded}/` : null;
+  }
+
+  try {
+    const baseUrl = `https://pkg.cindy.invalid/${encodePathSegments(baseFilePath)}`;
+    const resolved = new URL(clean, baseUrl);
+    if (resolved.origin !== 'https://pkg.cindy.invalid') return null;
+    const rawPath = resolved.pathname.replace(/^\/+/, '');
+    if (!rawPath) return '';
+    const decoded = decodePath(rawPath.replace(/\/+$/, ''));
+    return decoded ? `${decoded}/` : null;
   } catch {
     return null;
   }
@@ -512,6 +568,8 @@ interface PackageRewriteContext {
   dataUrlByFile: Map<string, string>;
   jsSpecifiers: ReadonlyMap<string, string>;
   sdkFlags: PackageSdkFlags;
+  normalizeRef?: (rawRef: string) => string;
+  decodePath?: (pathname: string) => string | undefined;
   usesScriptData: boolean;
   usesFontData: boolean;
 }
@@ -534,6 +592,200 @@ function getAssetDataUrl(ctx: PackageRewriteContext, filePath: string): string |
 
 function decodeCssString(raw: string): string {
   return raw.slice(1, -1).replace(/\\(.)/g, '$1');
+}
+
+function skipCssWsAndComments(text: string, start: number): number {
+  let pos = start;
+  const len = text.length;
+  while (pos < len) {
+    if (/\s/.test(text[pos]!)) {
+      pos += 1;
+      continue;
+    }
+    if (text[pos] === '/' && text[pos + 1] === '*') {
+      const end = text.indexOf('*/', pos + 2);
+      pos = end >= 0 ? end + 2 : len;
+      continue;
+    }
+    break;
+  }
+  return pos;
+}
+
+function readCssParenGroup(text: string, openParenIdx: number): { content: string; end: number } | null {
+  if (text[openParenIdx] !== '(') return null;
+  let pos = openParenIdx + 1;
+  const len = text.length;
+  let depth = 1;
+  while (pos < len) {
+    const ch = text[pos]!;
+    if (ch === '/' && text[pos + 1] === '*') {
+      const end = text.indexOf('*/', pos + 2);
+      pos = end >= 0 ? end + 2 : len;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      pos += 1;
+      while (pos < len && text[pos] !== ch) {
+        if (text[pos] === '\\') pos += 2;
+        else pos += 1;
+      }
+      pos = Math.min(len, pos + 1);
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        return { content: text.slice(openParenIdx + 1, pos), end: pos + 1 };
+      }
+    }
+    pos += 1;
+  }
+  return null;
+}
+
+function stripCssCommentsOutsideStrings(text: string): string {
+  let out = '';
+  let pos = 0;
+  const len = text.length;
+  while (pos < len) {
+    const ch = text[pos]!;
+    if (ch === '/' && text[pos + 1] === '*') {
+      const end = text.indexOf('*/', pos + 2);
+      pos = end >= 0 ? end + 2 : len;
+      out += ' ';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const start = pos;
+      pos += 1;
+      while (pos < len && text[pos] !== ch) {
+        if (text[pos] === '\\') pos += 2;
+        else pos += 1;
+      }
+      pos = Math.min(len, pos + 1);
+      out += text.slice(start, pos);
+      continue;
+    }
+    out += ch;
+    pos += 1;
+  }
+  return out;
+}
+
+function findCssImportSemicolon(cssText: string, start: number): number {
+  let pos = start;
+  const len = cssText.length;
+  let parenDepth = 0;
+  while (pos < len) {
+    const ch = cssText[pos]!;
+    if (ch === '/' && cssText[pos + 1] === '*') {
+      const end = cssText.indexOf('*/', pos + 2);
+      pos = end >= 0 ? end + 2 : len;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      pos += 1;
+      while (pos < len && cssText[pos] !== ch) {
+        if (cssText[pos] === '\\') pos += 2;
+        else pos += 1;
+      }
+      pos = Math.min(len, pos + 1);
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+    } else if (parenDepth === 0) {
+      if (ch === ';') return pos;
+      if (ch === '{' || ch === '}') return -1;
+    }
+    pos += 1;
+  }
+  return -1;
+}
+
+function formatSupportsCondition(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('(') ||
+    /^not(?:\s|\()/i.test(trimmed) ||
+    /^[a-zA-Z_-][a-zA-Z0-9_-]*\(/.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return `(${trimmed})`;
+}
+
+interface ParsedCssImportQualifiers {
+  hasLayer: boolean;
+  layerName: string;
+  supportsCondition: string;
+  media: string;
+}
+
+function parseCssImportQualifiers(rawTail: string): ParsedCssImportQualifiers {
+  let hasLayer = false;
+  let layerName = '';
+  let supportsCondition = '';
+  let pos = skipCssWsAndComments(rawTail, 0);
+
+  if (/^layer/i.test(rawTail.slice(pos))) {
+    const afterLayer = rawTail[pos + 5];
+    if (afterLayer === '(') {
+      const group = readCssParenGroup(rawTail, pos + 5);
+      if (group) {
+        hasLayer = true;
+        layerName = stripCssCommentsOutsideStrings(group.content).trim();
+        pos = group.end;
+      }
+    } else if (
+      afterLayer === undefined ||
+      /\s/.test(afterLayer) ||
+      rawTail.startsWith('/*', pos + 5)
+    ) {
+      hasLayer = true;
+      pos += 5;
+    }
+  }
+
+  pos = skipCssWsAndComments(rawTail, pos);
+
+  if (/^supports\(/i.test(rawTail.slice(pos))) {
+    const group = readCssParenGroup(rawTail, pos + 8);
+    if (group) {
+      supportsCondition = formatSupportsCondition(stripCssCommentsOutsideStrings(group.content));
+      pos = group.end;
+    }
+  }
+
+  pos = skipCssWsAndComments(rawTail, pos);
+  const media = stripCssCommentsOutsideStrings(rawTail.slice(pos)).trim();
+  return { hasLayer, layerName, supportsCondition, media };
+}
+
+function stripLeadingCssCharset(cssText: string): string {
+  return cssText.replace(/^\ufeff?\s*@charset\s+(?:"[^"]*"|'[^']*')\s*;\s*/i, '');
+}
+
+function wrapInlinedCssImport(nestedCss: string, qualifiers: ParsedCssImportQualifiers): string {
+  let wrapped = stripLeadingCssCharset(nestedCss);
+  if (qualifiers.media) {
+    wrapped = `@media ${qualifiers.media} {\n${wrapped}\n}`;
+  }
+  if (qualifiers.supportsCondition) {
+    wrapped = `@supports ${qualifiers.supportsCondition} {\n${wrapped}\n}`;
+  }
+  if (qualifiers.hasLayer) {
+    wrapped = qualifiers.layerName
+      ? `@layer ${qualifiers.layerName} {\n${wrapped}\n}`
+      : `@layer {\n${wrapped}\n}`;
+  }
+  return wrapped;
 }
 
 function rewriteCssText(
@@ -571,8 +823,7 @@ function rewriteCssText(
     }
 
     if (ch === '@' && /^@import\b/i.test(cssText.slice(i, i + 8))) {
-      let pos = i + 7;
-      while (pos < len && /\s/.test(cssText[pos]!)) pos += 1;
+      let pos = skipCssWsAndComments(cssText, i + 7);
       let rawRef: string | null = null;
       if (cssText[pos] === '"' || cssText[pos] === "'") {
         const quote = cssText[pos]!;
@@ -610,17 +861,23 @@ function rewriteCssText(
         pos = p;
       }
 
-      const semi = cssText.indexOf(';', pos);
+      const semi = findCssImportSemicolon(cssText, pos);
       if (rawRef !== null && semi >= 0) {
-        const media = cssText.slice(pos, semi).trim();
-        const resolved = resolvePackageAssetPath(cssFilePath, rawRef, ctx.availableFiles);
+        const qualifiers = parseCssImportQualifiers(cssText.slice(pos, semi));
+        const resolved = resolvePackageAssetPath(
+          cssFilePath,
+          rawRef,
+          ctx.availableFiles,
+          ctx.normalizeRef,
+          ctx.decodePath,
+        );
         if (resolved && ctx.mimeByFile.get(resolved) === 'text/css' && !visiting.has(resolved)) {
           const nestedBytes = ctx.files.get(resolved);
           if (nestedBytes) {
             visiting.add(resolved);
             const nestedCss = rewriteCssText(decoder.decode(nestedBytes), resolved, ctx, visiting);
             visiting.delete(resolved);
-            out += media ? `@media ${media} {\n${nestedCss}\n}` : nestedCss;
+            out += wrapInlinedCssImport(nestedCss, qualifiers);
             i = semi + 1;
             continue;
           }
@@ -659,7 +916,13 @@ function rewriteCssText(
       }
 
       if (rawRef !== null && closePos >= 0) {
-        const resolved = resolvePackageAssetPath(cssFilePath, rawRef, ctx.availableFiles);
+        const resolved = resolvePackageAssetPath(
+          cssFilePath,
+          rawRef,
+          ctx.availableFiles,
+          ctx.normalizeRef,
+          ctx.decodePath,
+        );
         const dataUrl = resolved ? getAssetDataUrl(ctx, resolved) : null;
         if (dataUrl) {
           out += `url("${dataUrl}")`;
@@ -773,7 +1036,13 @@ function rewriteSrcsetValue(srcset: string, entryPath: string, ctx: PackageRewri
     const descStart = i;
     while (i < len && srcset[i] !== ',') i += 1;
     const descriptor = srcset.slice(descStart, i).trim();
-    const resolved = resolvePackageAssetPath(entryPath, rawUrl, ctx.availableFiles);
+    const resolved = resolvePackageAssetPath(
+      entryPath,
+      rawUrl,
+      ctx.availableFiles,
+      ctx.normalizeRef,
+      ctx.decodePath,
+    );
     const dataUrl = resolved ? getAssetDataUrl(ctx, resolved) : null;
     const finalUrl = dataUrl ?? rawUrl;
     parts.push(descriptor ? `${finalUrl} ${descriptor}` : finalUrl);
@@ -804,11 +1073,12 @@ function insertAtHeadStart(html: string, snippet: string): string {
 }
 
 function buildPackageFetchShim(
-  viewPackage: BrowserViewPackage,
+  entry: string,
+  files: ReadonlyMap<string, Uint8Array>,
   mimeByFile: ReadonlyMap<string, string>,
 ): string {
   const entries: Array<[string, { m: string; d: string }]> = [];
-  const prioritized = [...viewPackage.files.entries()].sort(([a], [b]) => {
+  const prioritized = [...files.entries()].sort(([a], [b]) => {
     const aJs = mimeByFile.get(a) === 'text/javascript' ? 1 : 0;
     const bJs = mimeByFile.get(b) === 'text/javascript' ? 1 : 0;
     return aJs - bJs;
@@ -822,8 +1092,8 @@ function buildPackageFetchShim(
 
   if (entries.length === 0) return '';
 
-  const lastSlash = viewPackage.entry.lastIndexOf('/');
-  const entryDir = lastSlash >= 0 ? viewPackage.entry.slice(0, lastSlash + 1) : '';
+  const lastSlash = entry.lastIndexOf('/');
+  const entryDir = lastSlash >= 0 ? entry.slice(0, lastSlash + 1) : '';
   const payload = safeJsonForScript({ entryDir, entries });
 
   return `<script data-cindy-pkg-fetch>
@@ -883,40 +1153,39 @@ window.fetch=function(input,init){
 </script>`;
 }
 
-export function rewriteViewPackageToInlineHtml(
-  viewPackage: BrowserViewPackage,
-  sdkFlags: PackageSdkFlags,
-  nonce: string,
-): RewrittenPackageEntry {
-  const mimeByFile = new Map<string, string>();
-  for (const relative of viewPackage.files.keys()) {
-    const mime = pluginAssetType(relative);
-    if (!mime) throw new Error('MCP_APP_INVALID_VIEW_PACKAGE');
-    mimeByFile.set(relative, mime);
-  }
+const DEFAULT_SDK_FLAGS: PackageSdkFlags = {
+  hasSdk: false,
+  hasViewState: false,
+  hasComposer: false,
+};
 
-  const availableFiles = new Set(viewPackage.files.keys());
-  const pkgPrefix = `@cindy-pkg-${nonce}/`;
+export function rewriteHtmlBundleToInlineHtml(bundle: HtmlBundleInput): RewrittenPackageEntry {
+  const sdkFlags = bundle.sdkFlags ?? DEFAULT_SDK_FLAGS;
+  const availableFiles = new Set(bundle.files.keys());
+  const pkgPrefix = `@cindy-pkg-${bundle.nonce}/`;
   const jsSpecifiers = new Map<string, string>();
-  for (const [relative, mime] of mimeByFile) {
+  for (const [relative, mime] of bundle.mimeByFile) {
     if (mime === 'text/javascript') {
       jsSpecifiers.set(relative, `${pkgPrefix}${relative}`);
     }
   }
 
   const ctx: PackageRewriteContext = {
-    files: viewPackage.files,
+    files: bundle.files,
     availableFiles,
-    mimeByFile,
+    mimeByFile: bundle.mimeByFile,
     dataUrlByFile: new Map<string, string>(),
     jsSpecifiers,
     sdkFlags,
+    normalizeRef: bundle.normalizeRef,
+    decodePath: bundle.decodePath,
     usesScriptData: false,
     usesFontData: false,
   };
 
   const resolveModuleSpecifier = (importerPath: string, rawSpecifier: string): string | null => {
-    const clean = rawSpecifier.trim().split(/[?#]/, 1)[0]?.trim() ?? '';
+    const normalized = bundle.normalizeRef ? bundle.normalizeRef(rawSpecifier) : rawSpecifier;
+    const clean = normalized.trim().split(/[?#]/, 1)[0]?.trim() ?? '';
     if (clean === HOST_APP_SDK_PATH && sdkFlags.hasSdk) return '@modelcontextprotocol/ext-apps';
     if (clean === CINDY_VIEW_STATE_SDK_PATH && sdkFlags.hasViewState) return '@cindy/ext-apps';
     if (clean === CINDY_VIEW_STATE_REACT_SDK_PATH && sdkFlags.hasViewState) {
@@ -925,14 +1194,16 @@ export function rewriteViewPackageToInlineHtml(
     if (clean === CINDY_COMPOSER_ATTACHMENT_SDK_PATH && sdkFlags.hasComposer) {
       return '@cindy/ext-apps/composer-attachment';
     }
-    if (
-      !clean.startsWith('./') &&
-      !clean.startsWith('../') &&
-      !clean.startsWith('/')
-    ) {
+    if (!clean.startsWith('./') && !clean.startsWith('../') && !clean.startsWith('/')) {
       return null;
     }
-    const resolved = resolvePackageAssetPath(importerPath, clean, availableFiles);
+    const resolved = resolvePackageAssetPath(
+      importerPath,
+      clean,
+      availableFiles,
+      bundle.normalizeRef,
+      bundle.decodePath,
+    );
     if (!resolved) return null;
     return jsSpecifiers.get(resolved) ?? null;
   };
@@ -940,7 +1211,7 @@ export function rewriteViewPackageToInlineHtml(
   const decoder = new TextDecoder('utf-8');
   const packageImports: Record<string, string> = {};
   for (const [relative, specifier] of jsSpecifiers) {
-    const rawBytes = viewPackage.files.get(relative)!;
+    const rawBytes = bundle.files.get(relative)!;
     const rawSource = decoder.decode(rawBytes);
     const rewrittenSource = rewriteEsModuleSpecifiers(rawSource, (spec) =>
       resolveModuleSpecifier(relative, spec),
@@ -951,8 +1222,8 @@ export function rewriteViewPackageToInlineHtml(
     ctx.usesScriptData = true;
   }
 
-  const rawHtml = viewPackage.html;
-  const entryPath = viewPackage.entry;
+  const rawHtml = bundle.html;
+  const entryPath = bundle.entry;
   let mergedImportMap = false;
   let out = '';
   let i = 0;
@@ -1001,6 +1272,17 @@ export function rewriteViewPackageToInlineHtml(
     const attrSlice = rawHtml.slice(i + nameMatch[0].length, closeIdx);
     const { attrs, selfClosing } = parseHtmlTagAttributes(attrSlice);
 
+    if (bundle.stripUnsafeHeadTags) {
+      if (lowerTag === 'base') {
+        i = closeIdx + 1;
+        continue;
+      }
+      if (lowerTag === 'meta' && attrs.some((a) => a.lowerName === 'http-equiv')) {
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+
     if (lowerTag === 'script') {
       const closeTagRe = /<\/script(?:[\t\n\f\r /][^>]*)?>/i;
       closeTagRe.lastIndex = 0;
@@ -1019,18 +1301,62 @@ export function rewriteViewPackageToInlineHtml(
         try {
           const parsed = JSON.parse(body);
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            const existingImports: Record<string, unknown> =
+            const rawImports: Record<string, unknown> =
               parsed.imports && typeof parsed.imports === 'object' && !Array.isArray(parsed.imports)
-                ? { ...(parsed.imports as Record<string, unknown>) }
+                ? (parsed.imports as Record<string, unknown>)
                 : {};
-            for (const [key, val] of Object.entries(existingImports)) {
+            const existingImports: Record<string, unknown> = Object.create(null);
+            const allPrefixKeys: string[] = [];
+            const localPrefixEntries: Array<{ key: string; dirPrefix: string }> = [];
+
+            for (const [key, val] of Object.entries(rawImports)) {
+              if (key.endsWith('/')) {
+                allPrefixKeys.push(key);
+                if (typeof val === 'string') {
+                  const dirPrefix = resolvePackageDirectoryPrefix(
+                    entryPath,
+                    val,
+                    bundle.normalizeRef,
+                    bundle.decodePath,
+                  );
+                  if (dirPrefix !== null) {
+                    localPrefixEntries.push({ key, dirPrefix });
+                    continue;
+                  }
+                }
+                existingImports[key] = val;
+                continue;
+              }
               if (typeof val === 'string') {
                 const mapped = resolveModuleSpecifier(entryPath, val);
                 if (mapped && packageImports[mapped]) {
                   existingImports[key] = packageImports[mapped];
+                  continue;
+                }
+              }
+              existingImports[key] = val;
+            }
+
+            localPrefixEntries.sort((a, b) => b.key.length - a.key.length);
+            for (const { key, dirPrefix } of localPrefixEntries) {
+              for (const [relative, pkgSpec] of jsSpecifiers) {
+                if (dirPrefix && !relative.startsWith(dirPrefix)) continue;
+                const suffix = relative.slice(dirPrefix.length);
+                if (!suffix) continue;
+                const expandedKey = `${key}${suffix}`;
+                if (Object.prototype.hasOwnProperty.call(existingImports, expandedKey)) continue;
+                const shadowedByLongerPrefix = allPrefixKeys.some(
+                  (other) => other.length > key.length && expandedKey.startsWith(other),
+                );
+                if (shadowedByLongerPrefix) continue;
+                const dataUrl = packageImports[pkgSpec];
+                if (dataUrl) {
+                  existingImports[expandedKey] = dataUrl;
+                  ctx.usesScriptData = true;
                 }
               }
             }
+
             const nextMap = {
               ...parsed,
               imports: {
@@ -1052,7 +1378,13 @@ export function rewriteViewPackageToInlineHtml(
 
       if (normalizedType === 'module') {
         if (srcAttr?.value) {
-          const resolved = resolvePackageAssetPath(entryPath, srcAttr.value, availableFiles);
+          const resolved = resolvePackageAssetPath(
+            entryPath,
+            srcAttr.value,
+            availableFiles,
+            bundle.normalizeRef,
+            bundle.decodePath,
+          );
           const pkgSpec = resolved ? jsSpecifiers.get(resolved) : null;
           if (pkgSpec) {
             const kept = attrs.filter(
@@ -1075,8 +1407,14 @@ export function rewriteViewPackageToInlineHtml(
           continue;
         }
       } else if (CLASSIC_SCRIPT_TYPES.has(normalizedType) && srcAttr?.value) {
-        const resolved = resolvePackageAssetPath(entryPath, srcAttr.value, availableFiles);
-        if (resolved && mimeByFile.get(resolved) === 'text/javascript') {
+        const resolved = resolvePackageAssetPath(
+          entryPath,
+          srcAttr.value,
+          availableFiles,
+          bundle.normalizeRef,
+          bundle.decodePath,
+        );
+        if (resolved && bundle.mimeByFile.get(resolved) === 'text/javascript') {
           const dataUrl = getAssetDataUrl(ctx, resolved);
           if (dataUrl) {
             ctx.usesScriptData = true;
@@ -1116,10 +1454,16 @@ export function rewriteViewPackageToInlineHtml(
         .filter(Boolean);
       const hrefAttr = attrs.find((a) => a.lowerName === 'href');
       if (hrefAttr?.value) {
-        const resolved = resolvePackageAssetPath(entryPath, hrefAttr.value, availableFiles);
+        const resolved = resolvePackageAssetPath(
+          entryPath,
+          hrefAttr.value,
+          availableFiles,
+          bundle.normalizeRef,
+          bundle.decodePath,
+        );
         if (resolved) {
-          if (relTokens.includes('stylesheet') && mimeByFile.get(resolved) === 'text/css') {
-            const cssBytes = viewPackage.files.get(resolved)!;
+          if (relTokens.includes('stylesheet') && bundle.mimeByFile.get(resolved) === 'text/css') {
+            const cssBytes = bundle.files.get(resolved)!;
             const rewrittenCss = sanitizeInlineStyleText(
               rewriteCssText(decoder.decode(cssBytes), resolved, ctx, new Set([resolved])),
             );
@@ -1170,7 +1514,13 @@ export function rewriteViewPackageToInlineHtml(
           lowerTag === 'input') &&
         (attr.lowerName === 'src' || attr.lowerName === 'poster')
       ) {
-        const resolved = resolvePackageAssetPath(entryPath, attr.value, availableFiles);
+        const resolved = resolvePackageAssetPath(
+          entryPath,
+          attr.value,
+          availableFiles,
+          bundle.normalizeRef,
+          bundle.decodePath,
+        );
         const dataUrl = resolved ? getAssetDataUrl(ctx, resolved) : null;
         if (dataUrl) {
           tagModified = true;
@@ -1185,7 +1535,13 @@ export function rewriteViewPackageToInlineHtml(
         }
       }
       if (lowerTag === 'image' && (attr.lowerName === 'href' || attr.lowerName === 'xlink:href')) {
-        const resolved = resolvePackageAssetPath(entryPath, attr.value, availableFiles);
+        const resolved = resolvePackageAssetPath(
+          entryPath,
+          attr.value,
+          availableFiles,
+          bundle.normalizeRef,
+          bundle.decodePath,
+        );
         const dataUrl = resolved ? getAssetDataUrl(ctx, resolved) : null;
         if (dataUrl) {
           tagModified = true;
@@ -1211,11 +1567,34 @@ export function rewriteViewPackageToInlineHtml(
     out = insertAtHeadStart(out, importMapTag);
   }
 
-  const fetchShimScript = buildPackageFetchShim(viewPackage, mimeByFile);
+  const fetchShimScript =
+    bundle.includeFetchShim === false ? '' : buildPackageFetchShim(bundle.entry, bundle.files, bundle.mimeByFile);
   return {
     html: out,
     usesScriptData: ctx.usesScriptData,
     usesFontData: ctx.usesFontData,
     fetchShimScript,
   };
+}
+
+export function rewriteViewPackageToInlineHtml(
+  viewPackage: BrowserViewPackage,
+  sdkFlags: PackageSdkFlags,
+  nonce: string,
+): RewrittenPackageEntry {
+  const mimeByFile = new Map<string, string>();
+  for (const relative of viewPackage.files.keys()) {
+    const mime = pluginAssetType(relative);
+    if (!mime) throw new Error('MCP_APP_INVALID_VIEW_PACKAGE');
+    mimeByFile.set(relative, mime);
+  }
+  return rewriteHtmlBundleToInlineHtml({
+    entry: viewPackage.entry,
+    html: viewPackage.html,
+    files: viewPackage.files,
+    mimeByFile,
+    nonce,
+    sdkFlags,
+    includeFetchShim: true,
+  });
 }
