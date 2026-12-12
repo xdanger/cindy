@@ -1536,12 +1536,52 @@ describe('ghostCardCache remote state edges', () => {
     fbPhase = 'b-gone-a-timeout';
     fbRequestedIds.length = 0;
     retiredCallIds.length = 0;
-    await store.fetchResource(fbParts, { force: true });
+    const sharedTimeoutError = new Error('DEVICE_LINK_TIMEOUT');
+    const siblingParts = { ...parts, resourceId: 'sibling-card', followMailReplacement: false };
+    const siblingKey = buildGhostResourceCacheKey(siblingParts);
+    let siblingFail = false;
+    remoteResourceGet.mockImplementation(async (_deviceId, req) => {
+      const [, callId] = JSON.parse(req.ref.id) as [string, string];
+      if (callId === 'sibling-card') {
+        if (siblingFail) throw sharedTimeoutError;
+        return makeCardResource('sess-mail', 'sibling-card', 'rev-sib');
+      }
+      fbRequestedIds.push(callId);
+      if (callId === 'fb-a') {
+        if (fbPhase === 'b-gone-a-timeout') throw sharedTimeoutError;
+        if (fbPhase === 'b-gone-a-to-c' || fbPhase === 'c-gone-a-to-c') {
+          return makeMailResource('fb-a', { supersededBy: 'fb-c' });
+        }
+        return null;
+      }
+      if (callId === 'fb-b') {
+        throw Object.assign(new Error('NOT_FOUND'), { code: 'NOT_FOUND' });
+      }
+      if (callId === 'fb-c') {
+        if (fbPhase === 'b-gone-a-to-c') {
+          return { ...makeMailResource('fb-c', { subject: 'Draft C' }), revision: 'rev-fb-c' };
+        }
+        throw Object.assign(new Error('NOT_FOUND'), { code: 'NOT_FOUND' });
+      }
+      return null;
+    });
+    await store.fetchResource(siblingParts, { force: true });
+    expect(store.getResourceSnapshot(siblingKey).status).toBe('ready');
+
+    siblingFail = true;
+    await Promise.all([
+      store.fetchResource(fbParts, { force: true }),
+      store.fetchResource(siblingParts, { force: true }),
+    ]);
     expect(fbRequestedIds).toEqual(['fb-b', 'fb-a']);
     expect(retiredCallIds).toContain('fb-b');
+    expect(retiredCallIds).not.toContain('sibling-card');
+    expect(store.getResourceSnapshot(siblingKey).status).toBe('ready');
+    expect(store.getResourceSnapshot(siblingKey).blocks?.length).toBeGreaterThan(0);
     expect(store.getResourceSnapshot(fbKey).status).toBe('error');
     expect(store.getResourceSnapshot(fbKey).blocks).toBeUndefined();
     expect(store.getResourceSnapshot(fbKey).resolvedCallId).toBeUndefined();
+    expect(store.getResourceSnapshot(fbKey).replacementPending).toBe(true);
     expect(store.getResourceSnapshot(fbKey).nextRetryAt).not.toBeNull();
 
     fbPhase = 'b-gone-a-to-c';
@@ -1550,9 +1590,48 @@ describe('ghostCardCache remote state edges', () => {
     expect(fbRequestedIds).toEqual(['fb-a', 'fb-c']);
     expect(store.getResourceSnapshot(fbKey).status).toBe('ready');
     expect(store.getResourceSnapshot(fbKey).resolvedCallId).toBe('fb-c');
+    expect(store.getResourceSnapshot(fbKey).replacementPending).toBe(false);
     expect(store.getResourceSnapshot(fbKey).title).toBe('Draft C');
 
+    let idPhase: 'live' | 'timeout' | 'mismatch' = 'live';
+    const idParts = { ...parts, resourceId: 'id-a' };
+    const idKey = buildGhostResourceCacheKey(idParts);
+    remoteResourceGet.mockImplementation(async (_deviceId, req) => {
+      const [, callId] = JSON.parse(req.ref.id) as [string, string];
+      if (callId === 'id-a') {
+        if (idPhase === 'live') return makeMailResource('id-a', { supersededBy: 'id-b' });
+        if (idPhase === 'timeout') throw new Error('DEVICE_LINK_TIMEOUT');
+        return makeMailResource('id-a', { supersededBy: 'id-c' });
+      }
+      if (callId === 'id-b') {
+        if (idPhase === 'live') {
+          return { ...makeMailResource('id-b', { subject: 'ID B' }), revision: 'rev-id-b' };
+        }
+        throw Object.assign(new Error('NOT_FOUND'), { code: 'NOT_FOUND' });
+      }
+      if (callId === 'id-c') {
+        return makeMailResource('id-c', { draftId: 'different-draft', subject: 'Wrong Draft' });
+      }
+      return null;
+    });
+    await store.fetchResource(idParts, { force: true });
+    expect(store.getResourceSnapshot(idKey).resolvedCallId).toBe('id-b');
+    idPhase = 'timeout';
+    await store.fetchResource(idParts, { force: true });
+    expect(store.getResourceSnapshot(idKey).replacementPending).toBe(true);
+    idPhase = 'mismatch';
+    await store.fetchResource(idParts, { force: true });
+    expect(store.getResourceSnapshot(idKey).status).toBe('unavailable');
+    expect(store.getResourceSnapshot(idKey).replacementPending).toBe(false);
+
     fbPhase = 'c-gone-a-to-c';
+    remoteResourceGet.mockImplementation(async (_deviceId, req) => {
+      const [, callId] = JSON.parse(req.ref.id) as [string, string];
+      fbRequestedIds.push(callId);
+      if (callId === 'fb-a') return makeMailResource('fb-a', { supersededBy: 'fb-c' });
+      if (callId === 'fb-c') throw Object.assign(new Error('NOT_FOUND'), { code: 'NOT_FOUND' });
+      return null;
+    });
     fbRequestedIds.length = 0;
     await store.fetchResource(fbParts, { force: true });
     expect(fbRequestedIds).toEqual(['fb-c', 'fb-a']);

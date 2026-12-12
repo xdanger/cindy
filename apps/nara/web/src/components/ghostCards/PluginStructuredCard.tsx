@@ -290,6 +290,7 @@ export function CardActionControl({
     return (
       <button
         type="button"
+        data-ghost-card-submit={action.submit ? 'true' : undefined}
         className={`nara-gcard-icon-btn ${action.danger ? 'is-danger' : ''} ${action.selected || action.disclosure === 'open' ? 'is-selected' : ''} ${busy ? 'is-busy' : ''}`}
         disabled={disabled}
         aria-label={action.label}
@@ -298,6 +299,7 @@ export function CardActionControl({
           action.disclosure ? action.disclosure === 'open' : undefined
         }
         title={action.label}
+        onMouseDown={action.submit ? (e) => e.preventDefault() : undefined}
         onClick={action.url ? undefined : () => onTrigger(action)}
       >
         <ActionGlyph icon={action.icon ?? 'settings'} size={14} />
@@ -316,11 +318,13 @@ export function CardActionControl({
   return (
     <button
       type="button"
+      data-ghost-card-submit={action.submit ? 'true' : undefined}
       className={`nara-gcard-btn ${variantClass} ${compact ? 'is-compact' : ''} ${busy ? 'is-busy' : ''}`}
       disabled={disabled}
       aria-busy={busy || undefined}
       aria-pressed={action.selected !== undefined ? action.selected : undefined}
       title={action.label}
+      onMouseDown={action.submit ? (e) => e.preventDefault() : undefined}
       onClick={action.url ? undefined : () => onTrigger(action)}
     >
       {!trailingExt && action.icon && <ActionGlyph icon={action.icon} size={13} />}

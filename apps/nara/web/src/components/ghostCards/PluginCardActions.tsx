@@ -68,7 +68,10 @@ import { NaraLink, useInternalLinkNavigator } from '../NaraLink';
 import { resolveInternalNaraLink } from '../../router';
 import { PrGlyph } from '../PrGlyph';
 import { GhostCardForm, MAIL_ATTACHMENT_MAX_BYTES } from './GhostCardForm';
-import type { GhostCardDraftCommitHandler } from './GhostCardRecipients';
+import type {
+  GhostCardDraftCommitHandler,
+  GhostCardDraftCommitMode,
+} from './GhostCardRecipients';
 import {
   allocateGhostCardFormViewId,
   getOrCreateGhostCardFormSession,
@@ -360,11 +363,21 @@ function EnlargedMailCardModal({
       revalidateRef.current();
     }
   }, [card.loading, card.updatedAt, online]);
+  const hadReplacementRef = useRef(false);
   const useFollowData = Boolean(
     actionsBlock && card.resolvedCallId && card.resolvedCallId !== callId,
   );
-  const activeData = useFollowData && actionsBlock ? actionsBlock.data : fallbackData;
-  const activeCallId = useFollowData ? card.resolvedCallId! : callId;
+  if (useFollowData || card.replacementPending) {
+    hadReplacementRef.current = true;
+  }
+  const blockFallback = Boolean(
+    card.replacementPending || (hadReplacementRef.current && !actionsBlock),
+  );
+  const useFetchedData = Boolean(
+    actionsBlock && (useFollowData || hadReplacementRef.current),
+  );
+  const activeData = useFetchedData && actionsBlock ? actionsBlock.data : fallbackData;
+  const activeCallId = useFetchedData ? card.resolvedCallId : callId;
   const handleRevalidate = useCallback(() => {
     onRevalidateParentRef.current?.();
     revalidateRef.current();
@@ -410,21 +423,32 @@ function EnlargedMailCardModal({
       onClose={handleClose}
     >
       <div className="nara-gcard-mail-modal-body">
-        <PluginCardActions
-          data={activeData}
-          deviceId={deviceId}
-          sessionId={sessionId}
-          callId={activeCallId}
-          accountScope={accountScope}
-          online={online}
-          visible
-          expanded
-          flushHandleRef={flushHandleRef}
-          mediaContext={mediaContext}
-          onPreviewImage={onPreviewImage}
-          onToast={onToast}
-          onRevalidate={handleRevalidate}
-        />
+        {blockFallback ? (
+          <div className="nara-gcard-pending-bar" role="status" aria-live="polite">
+            {!card.unavailable && (
+              <span className="nara-gcard-breathe-dot is-tone-running" aria-hidden="true" />
+            )}
+            <span>
+              {card.unavailable ? t('ghostCard.mailUpdated') : t('ghostCard.actionSlow')}
+            </span>
+          </div>
+        ) : (
+          <PluginCardActions
+            data={activeData}
+            deviceId={deviceId}
+            sessionId={sessionId}
+            callId={activeCallId}
+            accountScope={accountScope}
+            online={online}
+            visible
+            expanded
+            flushHandleRef={flushHandleRef}
+            mediaContext={mediaContext}
+            onPreviewImage={onPreviewImage}
+            onToast={onToast}
+            onRevalidate={handleRevalidate}
+          />
+        )}
       </div>
     </ActionModal>
   );
@@ -511,11 +535,11 @@ export function PluginCardActions({
       commitDraftHandlersRef.current.delete(fn);
     };
   }, []);
-  const commitPendingDrafts = useCallback((): boolean => {
+  const commitPendingDrafts = useCallback((mode: GhostCardDraftCommitMode): boolean => {
     const invalidFocusTargets: HTMLElement[] = [];
     let allValid = true;
     for (const commitDraft of [...commitDraftHandlersRef.current]) {
-      const outcome = commitDraft();
+      const outcome = commitDraft(mode);
       if (!outcome.ok) {
         allValid = false;
         if (outcome.focusEl) invalidFocusTargets.push(outcome.focusEl);
@@ -743,7 +767,7 @@ export function PluginCardActions({
   }, []);
 
   const flushForClose = useCallback(async (): Promise<GhostCardCloseFlushResult> => {
-    if (!commitPendingDrafts()) {
+    if (!commitPendingDrafts('close')) {
       return 'blocked';
     }
     const pendingAction = inFlightActionPromiseRef.current;
@@ -1100,7 +1124,7 @@ export function PluginCardActions({
         onToastRef.current?.(t('ghostCard.offlineAction'), 'error');
         return false;
       }
-      if (action.submit && !extra?.mailAttachment && !commitPendingDrafts()) {
+      if (action.submit && !extra?.mailAttachment && !commitPendingDrafts('submit')) {
         return false;
       }
       const clickedFormKey = formKeyRef.current;
@@ -1742,11 +1766,13 @@ export function PluginCardActions({
         <button
           key={action.id}
           type="button"
+          data-ghost-card-submit={action.submit ? 'true' : undefined}
           className={`nara-gcard-btn is-secondary is-compact nara-gcard-send-now-btn ${busy ? 'is-busy' : ''}`}
           disabled={disabled}
           aria-busy={busy || undefined}
           aria-label={`${action.label}, ${mailStateText}`}
           title={action.label}
+          onMouseDown={action.submit ? (e) => e.preventDefault() : undefined}
           onClick={() => handleTriggerAction(action)}
         >
           <span

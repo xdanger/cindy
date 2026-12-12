@@ -125,7 +125,11 @@ export interface GhostCardDraftCommitResult {
   focusEl?: HTMLElement | null;
 }
 
-export type GhostCardDraftCommitHandler = () => GhostCardDraftCommitResult;
+export type GhostCardDraftCommitMode = 'close' | 'submit';
+
+export type GhostCardDraftCommitHandler = (
+  mode: GhostCardDraftCommitMode,
+) => GhostCardDraftCommitResult;
 
 function RecipientChipInput({
   field,
@@ -193,30 +197,40 @@ function RecipientChipInput({
   };
 
   const commitPendingDraftRef = useRef<GhostCardDraftCommitHandler>(() => ({ ok: true }));
-  commitPendingDraftRef.current = () => {
+  commitPendingDraftRef.current = (mode) => {
     if (readOnly || disabled) return { ok: true };
     const trimmed = draftRef.current.trim();
     if (!trimmed) {
-      return overflow ? { ok: false, focusEl: inputRef.current } : { ok: true };
+      if (overflow || (mode === 'submit' && hasInvalid)) {
+        return { ok: false, focusEl: inputRef.current };
+      }
+      return { ok: true };
     }
     const incoming = ghostCardRecipients(trimmed);
     if (incoming.length === 0) {
       updateDraft('');
       setDraftInvalid(false);
       onOverflowChange(field.name, false);
-      return { ok: true };
+      return mode === 'submit' && hasInvalid
+        ? { ok: false, focusEl: inputRef.current }
+        : { ok: true };
     }
     if (incoming.some((entry) => !isValidRecipientAddress(entry.address))) {
       setDraftInvalid(true);
       return { ok: false, focusEl: inputRef.current };
     }
     const ok = commitText(trimmed);
-    return ok ? { ok: true } : { ok: false, focusEl: inputRef.current };
+    if (!ok) {
+      return { ok: false, focusEl: inputRef.current };
+    }
+    return mode === 'submit' && hasInvalid
+      ? { ok: false, focusEl: inputRef.current }
+      : { ok: true };
   };
 
   useEffect(() => {
     if (!registerCommitDraft) return;
-    return registerCommitDraft(() => commitPendingDraftRef.current());
+    return registerCommitDraft((mode) => commitPendingDraftRef.current(mode));
   }, [registerCommitDraft]);
 
   const removeAt = (index: number) => {
@@ -334,7 +348,9 @@ function RecipientChipInput({
             }}
             onBlur={(event) => {
               const nextTarget = event.relatedTarget as Element | null;
-              if (nextTarget?.closest('[data-modal-close="true"]')) return;
+              if (nextTarget?.closest('[data-modal-close="true"], [data-ghost-card-submit="true"]')) {
+                return;
+              }
               const currentDraft = draftRef.current;
               if (currentDraft.trim()) commitText(currentDraft);
             }}

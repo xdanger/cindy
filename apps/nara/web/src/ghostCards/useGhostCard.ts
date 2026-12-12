@@ -527,6 +527,7 @@ export function usePluginResultCard(params: UsePluginResultCardParams) {
       (snapshot.status === 'idle' && active && online && effectiveVisible),
     error: snapshot.status === 'error',
     unavailable: snapshot.unavailable,
+    replacementPending: Boolean(snapshot.replacementPending),
     superseded: snapshot.superseded,
     hidden: snapshot.hidden,
     stale: snapshot.stale,

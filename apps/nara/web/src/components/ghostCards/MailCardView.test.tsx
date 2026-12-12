@@ -1946,10 +1946,28 @@ describe('MailCardView & PluginCardActions mail states', () => {
     expect(changePayloads.some((p) => p.cc?.includes('bad-cc'))).toBe(false);
 
     act(() => {
-      setter.call(toInput3, 'via-close@cindy.app');
-      toInput3.dispatchEvent(new Event('input', { bubbles: true }));
       setter.call(ccInput3, '');
       ccInput3.dispatchEvent(new Event('input', { bubbles: true }));
+      toInput3.focus();
+      setter.call(toInput3, 'bad-on-send');
+      toInput3.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const sendMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    await act(async () => {
+      sendBtn3.dispatchEvent(sendMouseDown);
+      sendBtn3.focus();
+      sendBtn3.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sendMouseDown.defaultPrevented).toBe(true);
+    expect(sendPayloads.length).toBe(0);
+    expect(changePayloads.some((p) => p.to?.includes('bad-on-send'))).toBe(false);
+    expect(toInput3.value).toBe('bad-on-send');
+
+    act(() => {
+      setter.call(toInput3, 'via-close@cindy.app');
+      toInput3.dispatchEvent(new Event('input', { bubbles: true }));
     });
     act(() => {
       toInput3.focus();
@@ -1963,5 +1981,165 @@ describe('MailCardView & PluginCardActions mail states', () => {
       await Promise.resolve();
     });
     expect(sendPayloads.some((p) => p.to?.includes('via-close@cindy.app'))).toBe(true);
+  });
+
+  it('blocks falling back to an obsolete inline mail draft while a vanished replacement retries', async () => {
+    vi.spyOn(api, 'subscribeEvents').mockReturnValue(() => undefined);
+    vi.spyOn(api, 'remoteResourceInvoke').mockResolvedValue({ effects: [] });
+
+    const makeCard = (
+      callId: string,
+      subject: string,
+      supersededBy?: string,
+    ) => {
+      const mail = makeMailCard({
+        supersededBy,
+        fields: [
+          { name: 'to', label: 'To', value: 'eng@cindy.app', kind: 'recipients' },
+          { name: 'cc', label: 'Cc', value: '', kind: 'recipients' },
+          { name: 'bcc', label: 'Bcc', value: '', kind: 'recipients' },
+          { name: 'subject', label: 'Subject', value: subject },
+          { name: 'body', label: 'Body', value: subject },
+        ],
+      });
+      return {
+        ref: {
+          collectionId: 'plugin-results' as const,
+          kind: 'card' as const,
+          id: JSON.stringify(['sess-fb-modal', callId]),
+        },
+        revision: `rev-${callId}`,
+        display: { title: subject },
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: {
+              pluginId: 'mail',
+              revision: `rev-${callId}`,
+              changeAction: `mail:change:${MAIL_KEY}`,
+              form: mail.fields,
+              mail,
+              items: [
+                {
+                  id: `mail:send:${MAIL_KEY}`,
+                  label: 'Send',
+                  primary: true,
+                  submit: true,
+                  disabled: false,
+                },
+              ],
+            },
+          },
+        ],
+      };
+    };
+
+    let phase: 'b-live' | 'b-gone-a-timeout' | 'c-live' = 'b-live';
+    vi.spyOn(api, 'remoteResourceGet').mockImplementation(async (_deviceId, req) => {
+      const [, callId] = JSON.parse(req.ref.id) as [string, string];
+      if (callId === 'call-a') {
+        if (phase === 'b-live') return makeCard('call-a', 'Old A', 'call-b');
+        if (phase === 'b-gone-a-timeout') throw new Error('DEVICE_LINK_TIMEOUT');
+        return makeCard('call-a', 'Old A', 'call-c');
+      }
+      if (callId === 'call-b') {
+        if (phase === 'b-live') return makeCard('call-b', 'Draft B');
+        throw Object.assign(new Error('NOT_FOUND'), { code: 'NOT_FOUND' });
+      }
+      if (callId === 'call-c') {
+        return makeCard('call-c', 'Draft C');
+      }
+      return null;
+    });
+
+    const staleInlineA = makeMailCard({
+      fields: [
+        { name: 'to', label: 'To', value: 'eng@cindy.app', kind: 'recipients' },
+        { name: 'cc', label: 'Cc', value: '', kind: 'recipients' },
+        { name: 'bcc', label: 'Bcc', value: '', kind: 'recipients' },
+        { name: 'subject', label: 'Subject', value: 'Obsolete Editable A' },
+        { name: 'body', label: 'Body', value: 'Obsolete Editable A' },
+      ],
+    });
+
+    mount(
+      <PluginCardActions
+        data={{
+          pluginId: 'mail',
+          revision: 'rev-a-stale',
+          changeAction: `mail:change:${MAIL_KEY}`,
+          form: staleInlineA.fields,
+          mail: staleInlineA,
+          items: [
+            {
+              id: `mail:send:${MAIL_KEY}`,
+              label: 'Send',
+              primary: true,
+              submit: true,
+              disabled: false,
+            },
+          ],
+        }}
+        deviceId="dev-fb-modal"
+        sessionId="sess-fb-modal"
+        callId="call-a"
+        online
+        visible
+      />,
+    );
+
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>('button[aria-label="Expand"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const modal = () => document.body.querySelector<HTMLElement>('.nara-gcard-mail-modal')!;
+    expect(modal().querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.value).toBe(
+      'Draft B',
+    );
+
+    phase = 'b-gone-a-timeout';
+    await act(async () => {
+      await ghostCardStore.fetchResource(
+        {
+          accountScope: 'default',
+          deviceId: 'dev-fb-modal',
+          sessionId: 'sess-fb-modal',
+          resourceId: 'call-a',
+          collectionId: 'plugin-results',
+          kind: 'card',
+          followMailReplacement: true,
+        },
+        { force: true },
+      );
+      await Promise.resolve();
+    });
+    expect(modal().querySelector('input[aria-label="Subject"]')).toBeNull();
+    expect(modal().querySelector('button.nara-gcard-btn.is-primary')).toBeNull();
+    expect(modal().textContent).not.toContain('Obsolete Editable A');
+
+    phase = 'c-live';
+    await act(async () => {
+      await ghostCardStore.fetchResource(
+        {
+          accountScope: 'default',
+          deviceId: 'dev-fb-modal',
+          sessionId: 'sess-fb-modal',
+          resourceId: 'call-a',
+          collectionId: 'plugin-results',
+          kind: 'card',
+          followMailReplacement: true,
+        },
+        { force: true },
+      );
+      await Promise.resolve();
+    });
+    expect(modal().querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.value).toBe(
+      'Draft C',
+    );
   });
 });

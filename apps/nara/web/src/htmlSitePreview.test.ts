@@ -681,5 +681,45 @@ describe('FilePreviewPane multi-file HTML site integration', () => {
     expect(Buffer.from(shrinkHref![1]!, 'base64').toString('utf8')).toBe(
       'a{color:red}body{color:red}',
     );
+
+    const utf8ShrinkCap = '<link rel="stylesheet" href="data:text/css;base64,">'.length + 28;
+    const utf8ShrinkResult = await bundleHtmlSiteForPreview({
+      html: '<link rel="stylesheet" href="./a.css">',
+      baseDir: '/workspace/css-utf8-shrink',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      maxOutputChars: utf8ShrinkCap,
+      fetchFile: async ({ relPath }) => {
+        if (relPath === 'a.css') return encoder.encode('@import "./中文.css";');
+        if (relPath === '中文.css') return encoder.encode('a { color: green; }');
+        return null;
+      },
+    });
+    expect(utf8ShrinkResult.html.length).toBeLessThanOrEqual(utf8ShrinkCap);
+    expect(utf8ShrinkResult.bundledCount).toBe(2);
+    const utf8ShrinkHref = /href="data:text\/css;base64,([A-Za-z0-9+/=]+)"/.exec(
+      utf8ShrinkResult.html,
+    );
+    expect(utf8ShrinkHref).not.toBeNull();
+    expect(Buffer.from(utf8ShrinkHref![1]!, 'base64').toString('utf8')).toBe('a { color: green; }');
+
+    const repeatedCssHtml = '<link rel="stylesheet" href="./huge.css">'.repeat(500);
+    const repeatedCssCap = repeatedCssHtml.length + 128;
+    const hugeCss = encoder.encode(`@import "./dep.css";${'a{color:red}'.repeat(2000)}`);
+    const depCss = encoder.encode('b{color:blue}'.repeat(500));
+    const repeatedCssResult = await bundleHtmlSiteForPreview({
+      html: repeatedCssHtml,
+      baseDir: '/workspace/repeated-oversize-css',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      maxOutputChars: repeatedCssCap,
+      fetchFile: async ({ relPath }) => {
+        if (relPath === 'huge.css') return hugeCss;
+        if (relPath === 'dep.css') return depCss;
+        return null;
+      },
+    });
+    expect(repeatedCssResult.html).toBe(repeatedCssHtml);
+    expect(repeatedCssResult.bundledCount).toBe(0);
   });
 });

@@ -8,7 +8,6 @@ import {
 } from './filePreview';
 import {
   encodeBytesBase64,
-  encodeUtf8Base64,
   jsDataModuleUrl,
   rewriteEsModuleSpecifiers,
 } from './mcpApps/packageSrcdoc';
@@ -994,9 +993,15 @@ export async function bundleHtmlSiteForPreview(params: {
   const maxAddedChars = Math.max(0, maxOutputChars - html.length);
   let emittedAddedChars = 0;
 
+  const utf8Encoder = new TextEncoder();
+  const utf8ByteLength = (text: string): number =>
+    /[^\x00-\x7f]/.test(text) ? utf8Encoder.encode(text).byteLength : text.length;
+  const utf16Length = (text: string): number => text.length;
+
   interface CssBudget {
     remaining: () => number;
     consume: (addedChars: number) => boolean;
+    createChild: (extra: number) => CssBudget;
     emitted: Set<string>;
   }
 
@@ -1010,9 +1015,34 @@ export async function bundleHtmlSiteForPreview(params: {
         used += addedChars;
         return true;
       },
+      createChild: (extra: number) => createSubBudget(extra),
       emitted,
     };
   };
+
+  const createShrinkOnlyBudget = (): CssBudget => {
+    const emitted = new Set<string>();
+    return {
+      remaining: () => 0,
+      consume: (addedChars: number) => addedChars <= 0,
+      createChild: () => createShrinkOnlyBudget(),
+      emitted,
+    };
+  };
+
+  const decodedCssCache = new Map<string, string>();
+  const decodeCss = (relPath: string, bytes: Uint8Array): string => {
+    const cached = decodedCssCache.get(relPath);
+    if (cached !== undefined) return cached;
+    const decoded = decoder.decode(bytes);
+    decodedCssCache.set(relPath, decoded);
+    return decoded;
+  };
+
+  const minShrunkCssCache = new Map<
+    string,
+    { bytes: Uint8Array; dataUrl: string | null; deps: Set<string> } | null
+  >();
 
   const dataUrlCache = new Map<string, string>();
   const getDataUrl = (relPath: string): string | null => {
@@ -1031,6 +1061,7 @@ export async function bundleHtmlSiteForPreview(params: {
     visiting: Set<string>,
     budget: CssBudget,
     cssDepth = 0,
+    measureLength: (text: string) => number = utf16Length,
   ): string => {
     let out = '';
     let i = 0;
@@ -1108,15 +1139,19 @@ export async function bundleHtmlSiteForPreview(params: {
           ) {
             const entry = loadedFiles.get(resolved.relPath);
             if (entry) {
-              const rawNested = decoder.decode(entry.bytes);
-              const originalImportLen = semi + 1 - i;
+              const rawNested = decodeCss(resolved.relPath, entry.bytes);
+              const originalImportLen = measureLength(cssText.slice(i, semi + 1));
+              const rawNestedLen =
+                measureLength === utf8ByteLength ? entry.bytes.byteLength : rawNested.length;
               const baseDelta =
-                rawNested.length +
-                modifiers.prefix.length +
-                modifiers.suffix.length -
+                rawNestedLen +
+                measureLength(modifiers.prefix) +
+                measureLength(modifiers.suffix) -
                 originalImportLen;
               if (baseDelta <= budget.remaining()) {
-                const subBudget = createSubBudget(Math.max(0, budget.remaining() - Math.max(0, baseDelta)));
+                const subBudget = budget.createChild(
+                  Math.max(0, budget.remaining() - Math.max(0, baseDelta)),
+                );
                 visiting.add(resolved.relPath);
                 const nestedCss = rewriteCss(
                   rawNested,
@@ -1124,10 +1159,11 @@ export async function bundleHtmlSiteForPreview(params: {
                   visiting,
                   subBudget,
                   cssDepth + 1,
+                  measureLength,
                 );
                 visiting.delete(resolved.relPath);
                 const wrapped = `${modifiers.prefix}${nestedCss}${modifiers.suffix}`;
-                const exactDelta = wrapped.length - originalImportLen;
+                const exactDelta = measureLength(wrapped) - originalImportLen;
                 if (budget.consume(exactDelta)) {
                   budget.emitted.add(resolved.relPath);
                   for (const item of subBudget.emitted) budget.emitted.add(item);
@@ -1173,13 +1209,13 @@ export async function bundleHtmlSiteForPreview(params: {
           const resolved = resolveSiteRelativeAssetPath(fromRelPath, rawRef);
           const entry = resolved ? loadedFiles.get(resolved.relPath) : null;
           if (entry) {
-            const originalLen = closePos + 1 - i;
-            const replacementLen = 7 + dataUrlLength(entry) + resolved!.fragment.length;
+            const originalLen = measureLength(cssText.slice(i, closePos + 1));
+            const replacementLen = 7 + dataUrlLength(entry) + measureLength(resolved!.fragment);
             if (replacementLen - originalLen <= budget.remaining()) {
               const dataUrl = getDataUrl(resolved!.relPath);
               if (dataUrl) {
                 const replacement = `url("${dataUrl}${resolved!.fragment}")`;
-                if (budget.consume(replacement.length - originalLen)) {
+                if (budget.consume(measureLength(replacement) - originalLen)) {
                   budget.emitted.add(resolved!.relPath);
                   out += replacement;
                   i = closePos + 1;
@@ -1551,9 +1587,8 @@ export async function bundleHtmlSiteForPreview(params: {
           const maxBase64Chars = maxAddedChars - emittedAddedChars - (shellLen - rawOpenTag.length);
           const maxCssBytes = Math.floor(maxBase64Chars / 4) * 3;
           if (maxCssBytes >= 0) {
-            const rawFits = maxCssBytes >= entry.bytes.byteLength;
-            const rawCss = decoder.decode(entry.bytes);
-            if (rawFits || /@import\b/i.test(rawCss)) {
+            if (maxCssBytes >= entry.bytes.byteLength) {
+              const rawCss = decodeCss(resolved!.relPath, entry.bytes);
               const cssBudget = createSubBudget(maxCssBytes - entry.bytes.byteLength);
               const rewritten = rewriteCss(
                 rawCss,
@@ -1561,20 +1596,54 @@ export async function bundleHtmlSiteForPreview(params: {
                 new Set([resolved!.relPath]),
                 cssBudget,
                 0,
+                utf8ByteLength,
               );
-              let committed = false;
-              if (rawFits || rewritten.length < rawCss.length) {
-                const dataUrl = `data:text/css;base64,${encodeUtf8Base64(rewritten)}`;
-                committed = tryCommitAttrs(
-                  buildLinkAttrs(dataUrl),
-                  [resolved!.relPath, ...cssBudget.emitted],
-                );
-              }
-              if (!committed && rawFits && rewritten !== rawCss) {
+              const rewrittenBytes =
+                rewritten === rawCss ? entry.bytes : utf8Encoder.encode(rewritten);
+              const dataUrl = `data:text/css;base64,${encodeBytesBase64(rewrittenBytes)}`;
+              const committed = tryCommitAttrs(
+                buildLinkAttrs(dataUrl),
+                [resolved!.relPath, ...cssBudget.emitted],
+              );
+              if (!committed && rewritten !== rawCss) {
                 const fallbackDataUrl = getDataUrl(resolved!.relPath);
                 if (fallbackDataUrl) {
                   tryCommitAttrs(buildLinkAttrs(fallbackDataUrl), [resolved!.relPath]);
                 }
+              }
+            } else {
+              let shrunk = minShrunkCssCache.get(resolved!.relPath);
+              if (shrunk === undefined) {
+                const rawCss = decodeCss(resolved!.relPath, entry.bytes);
+                if (!/@import\b/i.test(rawCss)) {
+                  shrunk = null;
+                } else {
+                  const shrinkBudget = createShrinkOnlyBudget();
+                  const rewritten = rewriteCss(
+                    rawCss,
+                    resolved!.relPath,
+                    new Set([resolved!.relPath]),
+                    shrinkBudget,
+                    0,
+                    utf8ByteLength,
+                  );
+                  const shrunkBytes =
+                    rewritten === rawCss ? entry.bytes : utf8Encoder.encode(rewritten);
+                  shrunk =
+                    shrunkBytes.byteLength < entry.bytes.byteLength
+                      ? { bytes: shrunkBytes, dataUrl: null, deps: shrinkBudget.emitted }
+                      : null;
+                }
+                minShrunkCssCache.set(resolved!.relPath, shrunk);
+              }
+              if (shrunk && shrunk.bytes.byteLength <= maxCssBytes) {
+                if (!shrunk.dataUrl) {
+                  shrunk.dataUrl = `data:text/css;base64,${encodeBytesBase64(shrunk.bytes)}`;
+                }
+                tryCommitAttrs(
+                  buildLinkAttrs(shrunk.dataUrl),
+                  [resolved!.relPath, ...shrunk.deps],
+                );
               }
             }
           }
