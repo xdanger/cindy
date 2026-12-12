@@ -1795,11 +1795,27 @@ describe('MailCardView & PluginCardActions mail states', () => {
       modal1.querySelector<HTMLButtonElement>('button.nara-gcard-rcpt-toggle')!.click();
     });
     const toInput1 = modal1.querySelector<HTMLInputElement>('input[aria-label="To"]')!;
+    const closeBtn1 = modal1.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     act(() => {
+      toInput1.focus();
       setter.call(toInput1, 'not-an-email');
       toInput1.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    const closeMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    await act(async () => {
+      closeBtn1.dispatchEvent(closeMouseDown);
+      closeBtn1.focus();
+      closeBtn1.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(closeMouseDown.defaultPrevented).toBe(true);
+    expect(document.body.querySelector('.nara-gcard-mail-modal')).not.toBeNull();
+    expect(modal1.textContent).toContain('Invalid email address');
+    expect(toInput1.value).toBe('not-an-email');
+    expect(changePayloads.some((p) => p.to?.includes('not-an-email'))).toBe(false);
+
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       await Promise.resolve();
@@ -1814,7 +1830,8 @@ describe('MailCardView & PluginCardActions mail states', () => {
       toInput1.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      closeBtn1.focus();
+      closeBtn1.click();
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
@@ -1833,11 +1850,51 @@ describe('MailCardView & PluginCardActions mail states', () => {
     const iframeDoc = iframe.contentDocument!;
     expect(iframeDoc).not.toBeNull();
 
-    const tabEv = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    const emptyTabEv = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
     act(() => {
-      iframeDoc.dispatchEvent(tabEv);
+      iframeDoc.dispatchEvent(emptyTabEv);
     });
-    expect(tabEv.defaultPrevented).toBe(true);
+    expect(emptyTabEv.defaultPrevented).toBe(true);
+    expect(modal2.contains(document.activeElement)).toBe(true);
+
+    iframeDoc.body.innerHTML =
+      '<p>Read <a href="https://example.com/1">First</a> and <a href="https://example.com/2">Second</a></p>';
+    const [link1, link2] = Array.from(iframeDoc.querySelectorAll<HTMLAnchorElement>('a'));
+    expect(link1).toBeDefined();
+    expect(link2).toBeDefined();
+
+    iframeDoc.body.focus();
+    const bodyTabEv = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    act(() => {
+      iframeDoc.dispatchEvent(bodyTabEv);
+    });
+    expect(bodyTabEv.defaultPrevented).toBe(false);
+
+    link1!.focus();
+    const firstLinkTabEv = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    act(() => {
+      iframeDoc.dispatchEvent(firstLinkTabEv);
+    });
+    expect(firstLinkTabEv.defaultPrevented).toBe(false);
+
+    const firstLinkShiftTabEv = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      iframeDoc.dispatchEvent(firstLinkShiftTabEv);
+    });
+    expect(firstLinkShiftTabEv.defaultPrevented).toBe(true);
+    expect(modal2.contains(document.activeElement)).toBe(true);
+
+    link2!.focus();
+    const lastLinkTabEv = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    act(() => {
+      iframeDoc.dispatchEvent(lastLinkTabEv);
+    });
+    expect(lastLinkTabEv.defaultPrevented).toBe(true);
     expect(modal2.contains(document.activeElement)).toBe(true);
 
     const escEv = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });

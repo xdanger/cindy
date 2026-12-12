@@ -77,6 +77,7 @@ function mergeHostSnapshot(
   nextHost: Record<string, string>,
   dirtyFields: Map<string, DirtyFieldState>,
   ackedGen: number,
+  hasChangeAction: boolean,
 ): Record<string, string> {
   const merged = mergeGhostCardFormValues(local, prevHost, nextHost);
   for (const [fieldName, state] of [...dirtyFields.entries()]) {
@@ -105,7 +106,11 @@ function mergeHostSnapshot(
     }
 
     if (state.gen > ackedGen) {
-      if (localVal !== undefined) merged[fieldName] = localVal;
+      if (!hasChangeAction && state.sentQueue.length === 0 && nextVal === localVal) {
+        dirtyFields.delete(fieldName);
+      } else if (localVal !== undefined) {
+        merged[fieldName] = localVal;
+      }
     } else if (state.sentQueue.length > 0) {
       if (localVal !== undefined) merged[fieldName] = localVal;
     } else if (nextVal === localVal) {
@@ -453,6 +458,7 @@ export class GhostCardFormSession {
         input.values,
         this.dirtyFields,
         this.ackedGen,
+        Boolean(this.changeAction),
       );
       this.values = merged;
       this.hostValues = input.values;
@@ -692,8 +698,17 @@ export class GhostCardFormSession {
       changedFields && changedFields.length > 0
         ? changedFields
         : Object.keys(nextValues).filter((name) => nextValues[name] !== this.values[name]);
+    const activeChangeAction = this.changeAction;
     for (const fieldName of dirtyKeys) {
       const existing = this.dirtyFields.get(fieldName);
+      if (
+        !activeChangeAction &&
+        (!existing || existing.sentQueue.length === 0) &&
+        nextValues[fieldName] === this.hostValues[fieldName]
+      ) {
+        this.dirtyFields.delete(fieldName);
+        continue;
+      }
       if (existing) {
         existing.gen = nextGen;
       } else {
@@ -701,9 +716,9 @@ export class GhostCardFormSession {
       }
     }
     this.values = nextValues;
-    const activeChangeAction = this.changeAction;
     if (!activeChangeAction) {
       this.publishSnapshot();
+      this.maybePrune();
       return;
     }
     this.changePending = true;

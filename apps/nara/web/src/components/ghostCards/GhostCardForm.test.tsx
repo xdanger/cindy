@@ -2111,6 +2111,12 @@ describe('GhostCardForm & PluginCardActions form lifecycle', () => {
     expect(inputA().value).toBe('A-local');
     expect(inputB().value).toBe('B2');
 
+    act(() => setInputValue(inputA(), 'A1'));
+    act(() => setInputValue(inputB(), 'B-local'));
+    renderNoChangeForm('r3', 'A3', 'B2');
+    expect(inputA().value).toBe('A3');
+    expect(inputB().value).toBe('B-local');
+
     let nextLeaseSeq = 0;
     const pluginCalls: Array<{ actionId: string; pageId?: string }> = [];
     const formChanges: Array<{ pageId?: string; formValues?: Record<string, string> }> = [];

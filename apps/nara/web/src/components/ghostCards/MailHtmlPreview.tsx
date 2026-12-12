@@ -19,7 +19,24 @@ import { mailBodySerializer } from './mailBodyEditing';
 import { followMailPreviewTheme, mailPreviewLinkUrl } from './mailPreviewAppearance';
 
 const INNER_FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable]:not([contenteditable="false"])';
+
+function isInnerFocusableVisible(doc: Document, el: HTMLElement): boolean {
+  if (el === doc.activeElement) return true;
+  if (!el.isConnected || el.closest('[hidden], [aria-hidden="true"], [inert]') !== null) {
+    return false;
+  }
+  if (typeof el.checkVisibility === 'function') {
+    return el.checkVisibility({ visibilityProperty: true });
+  }
+  const view = doc.defaultView ?? window;
+  for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
+    if (cur.style.display === 'none' || view.getComputedStyle(cur).display === 'none') {
+      return false;
+    }
+  }
+  return view.getComputedStyle(el).visibility !== 'hidden';
+}
 
 export const safeMailHtml = safeMailDocument;
 
@@ -389,7 +406,12 @@ function MailPreviewFrame({
           if (event.key === 'Tab') {
             const innerFocusables = Array.from(
               doc.querySelectorAll<HTMLElement>(INNER_FOCUSABLE_SELECTOR),
-            ).filter((el) => el.offsetParent !== null || el === doc.activeElement);
+            ).filter(
+              (el) =>
+                el !== doc.body &&
+                el !== doc.documentElement &&
+                isInnerFocusableVisible(doc, el),
+            );
             const activeInner = doc.activeElement as HTMLElement | null;
             const atInnerBoundary =
               innerFocusables.length === 0 ||
@@ -398,9 +420,7 @@ function MailPreviewFrame({
                   activeInner === doc.body ||
                   activeInner === doc.documentElement ||
                   activeInner === innerFocusables[0]
-                : activeInner === innerFocusables[innerFocusables.length - 1] ||
-                  activeInner === doc.body ||
-                  activeInner === doc.documentElement);
+                : activeInner === innerFocusables[innerFocusables.length - 1]);
             if (!atInnerBoundary) return;
             const focusables = getVisibleFocusables(dialog);
             const at = focusables.indexOf(iframe);

@@ -1078,19 +1078,95 @@ export function createGhostCardStore(transport: GhostCardTransport) {
         const initialId = startFromResolved ? entry.resolvedResourceId! : parts.resourceId;
         const initialIdentity = startFromResolved ? entry.resolvedMailIdentity! : null;
         let currentId = initialId;
-        let resource: RemoteResource | null;
+        let resource: RemoteResource | null = null;
+        let retiredResolvedId: string | undefined;
+        let resolvedMismatch = false;
+        let initialUnavailableError: unknown = null;
         try {
           resource = await transport.remoteResourceGet(
             parts.deviceId,
             buildResourceRequest(currentId),
           );
         } catch (err) {
-          if (startFromResolved && err && typeof err === 'object') {
-            Object.assign(err, { unavailableCallId: currentId });
+          if (startFromResolved && isGhostResourceUnavailableError(err)) {
+            retiredResolvedId = currentId;
+            initialUnavailableError = err;
+            resource = null;
+          } else {
+            if (startFromResolved && err && typeof err === 'object') {
+              Object.assign(err, { unavailableCallId: currentId });
+            }
+            throw err;
           }
-          throw err;
+        }
+        if (startFromResolved && !resource && !retiredResolvedId) {
+          retiredResolvedId = currentId;
+        }
+        if (startFromResolved && resource && initialIdentity) {
+          const check = extractMailReplacementIdentity(resource.blocks);
+          if (
+            !check ||
+            check.pluginId !== initialIdentity.pluginId ||
+            check.mail.accountId !== initialIdentity.accountId ||
+            check.mail.draftId !== initialIdentity.draftId
+          ) {
+            resolvedMismatch = true;
+            resource = null;
+          }
         }
         const supersededCallIds: string[] = [];
+        if (startFromResolved && !resource) {
+          if (
+            clearEpoch !== expectedClearEpoch ||
+            getDeviceEpoch(parts.deviceId) !== expectedDeviceEpoch ||
+            !isConsumerActive()
+          ) {
+            return {
+              resource: null,
+              resolvedCallId: currentId,
+              resolvedMailIdentity: initialIdentity ? { ...initialIdentity } : undefined,
+              supersededCallIds,
+              chainAborted: true,
+            };
+          }
+          if (retiredResolvedId) {
+            supersededCallIds.push(retiredResolvedId);
+          }
+          currentId = parts.resourceId;
+          const activeEntry = resources.get(key);
+          if (activeEntry && activeEntry.readSeq === readSeq) {
+            activeEntry.pendingResolvedResourceId = undefined;
+          }
+          try {
+            resource = await transport.remoteResourceGet(
+              parts.deviceId,
+              buildResourceRequest(currentId),
+            );
+          } catch (err) {
+            if (isGhostResourceUnavailableError(err) && err && typeof err === 'object') {
+              Object.assign(err, {
+                unavailableCallId: retiredResolvedId ?? currentId,
+                supersededCallIds: [...supersededCallIds],
+              });
+            }
+            throw err;
+          }
+          if (!resource) {
+            if (initialUnavailableError && typeof initialUnavailableError === 'object') {
+              Object.assign(initialUnavailableError, {
+                unavailableCallId: retiredResolvedId ?? initialId,
+                supersededCallIds: [...supersededCallIds],
+              });
+              throw initialUnavailableError;
+            }
+            if (resolvedMismatch) {
+              throw Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
+                code: 'NOT_FOUND',
+                supersededCallIds: [...supersededCallIds],
+              });
+            }
+          }
+        }
         let resolvedMailIdentity: { pluginId: string; accountId: string; draftId: string } | undefined =
           initialIdentity ? { ...initialIdentity } : undefined;
         if (
@@ -1109,6 +1185,8 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             ) {
               throw Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
                 code: 'NOT_FOUND',
+                unavailableCallId: retiredResolvedId,
+                supersededCallIds: [...supersededCallIds],
               });
             }
           } else if (first) {
@@ -1136,6 +1214,14 @@ export function createGhostCardStore(transport: GhostCardTransport) {
               };
             }
             const nextId = card.mail.supersededBy;
+            if (nextId === retiredResolvedId) {
+              supersededCallIds.push(currentId);
+              throw Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
+                code: 'NOT_FOUND',
+                unavailableCallId: nextId,
+                supersededCallIds: [...supersededCallIds],
+              });
+            }
             if (visited.has(nextId) || visited.size >= MAX_MAIL_REPLACEMENT_HOPS) {
               throw Object.assign(new Error('NOT_FOUND: Mail replacement unavailable'), {
                 code: 'NOT_FOUND',
@@ -1194,7 +1280,7 @@ export function createGhostCardStore(transport: GhostCardTransport) {
           resolvedMailIdentity:
             currentId !== parts.resourceId ? resolvedMailIdentity : undefined,
           supersededCallIds,
-          unavailableCallId: !resource ? initialId : undefined,
+          unavailableCallId: !resource ? (retiredResolvedId ?? initialId) : undefined,
           chainAborted: false,
         };
       },
@@ -1265,9 +1351,13 @@ export function createGhostCardStore(transport: GhostCardTransport) {
             nextRetryAt: null,
           };
           if (parts.collectionId === 'plugin-results' && parts.kind === 'card') {
-            notifyCardUnavailable(parts.deviceId, parts.sessionId, parts.resourceId);
-            if (unavailableCallId && unavailableCallId !== parts.resourceId) {
-              notifyCardUnavailable(parts.deviceId, parts.sessionId, unavailableCallId);
+            const retiredIds = new Set<string>([parts.resourceId]);
+            if (unavailableCallId) retiredIds.add(unavailableCallId);
+            for (const supersededId of supersededCallIds) {
+              retiredIds.add(supersededId);
+            }
+            for (const id of retiredIds) {
+              notifyCardUnavailable(parts.deviceId, parts.sessionId, id);
             }
           }
           notifyResource(key);

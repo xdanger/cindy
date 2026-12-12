@@ -1491,6 +1491,53 @@ describe('ghostCardCache remote state edges', () => {
     expect(store.getResourceSnapshot(persistKey).resolvedCallId).toBe('persist-c');
     expect(store.getResourceSnapshot(persistKey).title).toBe('Live C');
 
+    let fbPhase: 'b-live' | 'b-gone-a-to-c' | 'c-gone-a-to-c' | 'both-gone' = 'b-live';
+    const fbRequestedIds: string[] = [];
+    const fbParts = { ...parts, resourceId: 'fb-a' };
+    const fbKey = buildGhostResourceCacheKey(fbParts);
+    remoteResourceGet.mockImplementation(async (_deviceId, req) => {
+      const [, callId] = JSON.parse(req.ref.id) as [string, string];
+      fbRequestedIds.push(callId);
+      if (callId === 'fb-a') {
+        if (fbPhase === 'b-live') return makeMailResource('fb-a', { supersededBy: 'fb-b' });
+        if (fbPhase === 'b-gone-a-to-c' || fbPhase === 'c-gone-a-to-c') {
+          return makeMailResource('fb-a', { supersededBy: 'fb-c' });
+        }
+        return null;
+      }
+      if (callId === 'fb-b') {
+        if (fbPhase === 'b-live') {
+          return { ...makeMailResource('fb-b', { subject: 'Draft B' }), revision: 'rev-fb-b' };
+        }
+        throw Object.assign(new Error('NOT_FOUND'), { code: 'NOT_FOUND' });
+      }
+      if (callId === 'fb-c') {
+        if (fbPhase === 'b-gone-a-to-c') {
+          return { ...makeMailResource('fb-c', { subject: 'Draft C' }), revision: 'rev-fb-c' };
+        }
+        throw Object.assign(new Error('NOT_FOUND'), { code: 'NOT_FOUND' });
+      }
+      return null;
+    });
+
+    await store.fetchResource(fbParts, { force: true });
+    expect(store.getResourceSnapshot(fbKey).status).toBe('ready');
+    expect(store.getResourceSnapshot(fbKey).resolvedCallId).toBe('fb-b');
+
+    fbPhase = 'b-gone-a-to-c';
+    fbRequestedIds.length = 0;
+    await store.fetchResource(fbParts, { force: true });
+    expect(fbRequestedIds).toEqual(['fb-b', 'fb-a', 'fb-c']);
+    expect(store.getResourceSnapshot(fbKey).status).toBe('ready');
+    expect(store.getResourceSnapshot(fbKey).resolvedCallId).toBe('fb-c');
+    expect(store.getResourceSnapshot(fbKey).title).toBe('Draft C');
+
+    fbPhase = 'c-gone-a-to-c';
+    fbRequestedIds.length = 0;
+    await store.fetchResource(fbParts, { force: true });
+    expect(fbRequestedIds).toEqual(['fb-c', 'fb-a']);
+    expect(store.getResourceSnapshot(fbKey).status).toBe('unavailable');
+
     store.dispose();
   });
 

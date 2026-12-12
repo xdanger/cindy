@@ -184,6 +184,9 @@ function RecipientChipInput({
     if (readOnly || disabled) return true;
     const trimmed = draft.trim();
     if (!trimmed) {
+      if (overflow && document.activeElement !== inputRef.current) {
+        inputRef.current?.focus();
+      }
       return !overflow;
     }
     const incoming = ghostCardRecipients(trimmed);
@@ -195,10 +198,18 @@ function RecipientChipInput({
     }
     if (incoming.some((entry) => !isValidRecipientAddress(entry.address))) {
       setDraftInvalid(true);
+      if (document.activeElement !== inputRef.current) {
+        inputRef.current?.focus();
+      }
       return false;
     }
     const ok = commitText(trimmed);
-    if (!ok) return false;
+    if (!ok) {
+      if (document.activeElement !== inputRef.current) {
+        inputRef.current?.focus();
+      }
+      return false;
+    }
     return true;
   };
 
@@ -320,7 +331,9 @@ function RecipientChipInput({
                 removeAt(entries.length - 1);
               }
             }}
-            onBlur={() => {
+            onBlur={(event) => {
+              const nextTarget = event.relatedTarget as Element | null;
+              if (nextTarget?.closest('[data-modal-close="true"]')) return;
               if (draft.trim()) commitText(draft);
             }}
             onPaste={(event) => {

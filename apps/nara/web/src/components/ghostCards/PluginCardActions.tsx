@@ -405,6 +405,7 @@ function EnlargedMailCardModal({
       closeTitle={t('ghostCard.close')}
       closeDisabled={closing}
       closeOnBackdrop={false}
+      preserveFocusOnClose
       onClose={handleClose}
     >
       <div className="nara-gcard-mail-modal-body">

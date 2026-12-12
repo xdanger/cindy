@@ -607,5 +607,59 @@ describe('FilePreviewPane multi-file HTML site integration', () => {
     expect(oversizeResult.oversize).toBe(true);
     expect(oversizeResult.html).toBe('');
     expect(fetchOversize).not.toHaveBeenCalled();
+
+    const dotPng = new Uint8Array(45);
+    const stylesheetBudgetResult = await bundleHtmlSiteForPreview({
+      html: '<link rel="stylesheet" href="./a.css">',
+      baseDir: '/workspace/css-overhead',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      maxOutputChars: 180,
+      fetchFile: async ({ relPath }) => {
+        if (relPath === 'a.css') return encoder.encode('body{color:red;background:url(./dot.png)}');
+        if (relPath === 'dot.png') return dotPng;
+        return null;
+      },
+    });
+    expect(stylesheetBudgetResult.html.length).toBeLessThanOrEqual(180);
+    expect(stylesheetBudgetResult.bundledCount).toBe(1);
+    expect(stylesheetBudgetResult.skippedCount).toBe(1);
+    expect(stylesheetBudgetResult.html).toContain('href="data:text/css;base64,');
+
+    const unicodeBaseCss = '@import "./u.css";body{color:red}';
+    const unicodeImportCss = '.u::after{content:"你好世界测试多字节"}';
+    const unicodeShellLen = '<link rel="stylesheet" href="data:text/css;base64,">'.length;
+    const unicodeUtf16Len = unicodeBaseCss.length - '@import "./u.css";'.length + unicodeImportCss.length;
+    const unicodeCap = unicodeShellLen + Math.ceil(unicodeUtf16Len / 3) * 4;
+    const unicodeResult = await bundleHtmlSiteForPreview({
+      html: '<link rel="stylesheet" href="./base.css">',
+      baseDir: '/workspace/css-utf8-fallback',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      maxOutputChars: unicodeCap,
+      fetchFile: async ({ relPath }) => {
+        if (relPath === 'base.css') return encoder.encode(unicodeBaseCss);
+        if (relPath === 'u.css') return encoder.encode(unicodeImportCss);
+        return null;
+      },
+    });
+    expect(unicodeResult.html.length).toBeLessThanOrEqual(unicodeCap);
+    expect(unicodeResult.bundledCount).toBe(1);
+    expect(unicodeResult.html).toContain('href="data:text/css;base64,');
+
+    const repeatedImgHtml = '<img src="./big.png">'.repeat(500);
+    const repeatedCap = repeatedImgHtml.length + 1024;
+    const bigPng = new Uint8Array(64 * 1024);
+    const repeatedResult = await bundleHtmlSiteForPreview({
+      html: repeatedImgHtml,
+      baseDir: '/workspace/repeated-oversize',
+      executorId: 'dev-1',
+      signal: new AbortController().signal,
+      maxOutputChars: repeatedCap,
+      fetchFile: async ({ relPath }) => (relPath === 'big.png' ? bigPng : null),
+    });
+    expect(repeatedResult.html).toBe(repeatedImgHtml);
+    expect(repeatedResult.bundledCount).toBe(0);
+    expect(repeatedResult.skippedCount).toBe(1);
   });
 });

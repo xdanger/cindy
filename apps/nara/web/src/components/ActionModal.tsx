@@ -18,6 +18,7 @@ export interface ActionModalProps {
   closeTitle?: string;
   closeDisabled?: boolean;
   closeOnBackdrop?: boolean;
+  preserveFocusOnClose?: boolean;
   initialFocusRef?: RefObject<HTMLElement | null>;
   closeButtonRef?: RefObject<HTMLButtonElement | null>;
   footer?: ReactNode;
@@ -40,6 +41,7 @@ export function ActionModal({
   closeTitle,
   closeDisabled = false,
   closeOnBackdrop = false,
+  preserveFocusOnClose = false,
   initialFocusRef,
   closeButtonRef,
   footer,
@@ -112,8 +114,10 @@ export function ActionModal({
                 <button
                   ref={closeButtonRef}
                   type="button"
+                  data-modal-close="true"
                   className="nara-icon-btn"
                   disabled={closeDisabled}
+                  onMouseDown={preserveFocusOnClose ? (e) => e.preventDefault() : undefined}
                   onClick={onClose}
                   title={closeTitle}
                   aria-label={closeLabel}
