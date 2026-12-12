@@ -21,8 +21,8 @@ import type { MessageKey } from '../i18n';
 import type { AuthState } from '../types';
 import { readNaraColorScheme, type NaraColorScheme } from './hostTheme';
 import {
+  prepareMcpAppPackageSrcdocRender,
   prepareMcpAppSrcdocRender,
-  prepareMcpAppSwPackageRender,
   type PreparedMcpAppRender,
 } from './prepareDocument';
 import {
@@ -382,7 +382,7 @@ export class NaraMcpAppSession {
   private maxRevealTimer?: ReturnType<typeof setTimeout>;
   private viewLimitTimer?: ReturnType<typeof setTimeout>;
   private viewLimitRecheckDelayMs = VIEW_LIMIT_RECHECK_BASE_MS;
-  private resolveProxyReady?: (swReady: boolean) => void;
+  private resolveProxyReady?: () => void;
   private rejectProxyReady?: (error: Error) => void;
   private proxyReadySettled = false;
   private stopLinkWatch?: () => void;
@@ -562,7 +562,7 @@ export class NaraMcpAppSession {
     this.iframe = frame;
     this.opts.container.appendChild(frame);
 
-    const proxyReady = new Promise<boolean>((resolve, reject) => {
+    const proxyReady = new Promise<void>((resolve, reject) => {
       this.resolveProxyReady = resolve;
       this.rejectProxyReady = reject;
       this.bootTimer = setTimeout(() => {
@@ -580,12 +580,11 @@ export class NaraMcpAppSession {
     });
   }
 
-  private async openSequence(proxyReady: Promise<boolean>): Promise<void> {
-    const swReady = await proxyReady;
+  private async openSequence(proxyReady: Promise<void>): Promise<void> {
+    await proxyReady;
     if (this.disposed || this.closing) return;
 
     const canUsePackages =
-      swReady &&
       !isSharedTaskPeer(this.opts.deviceId) &&
       (await this.transport.peerSupportsViewPackage(this.opts.deviceId).catch(() => false));
     if (this.disposed || this.closing) return;
@@ -640,7 +639,7 @@ export class NaraMcpAppSession {
       }
       assertViewPackageActive(signal);
       const renderContext = this.opts.readHostContext();
-      renderPayload = prepareMcpAppSwPackageRender(
+      renderPayload = prepareMcpAppPackageSrcdocRender(
         rawDoc,
         unpacked,
         renderContext,
@@ -718,7 +717,7 @@ export class NaraMcpAppSession {
         this.proxyReadySettled = true;
         clearTimeout(this.bootTimer);
         this.bootTimer = undefined;
-        this.resolveProxyReady?.(data.swReady === true);
+        this.resolveProxyReady?.();
       }
       return;
     }
@@ -885,8 +884,7 @@ export class NaraMcpAppSession {
   updateContext(context: Record<string, unknown>): void {
     if (this.disposed || this.closing) return;
     const serialized = JSON.stringify(context);
-    if (serialized === this.lastSentContext) return;
-    this.lastSentContext = serialized;
+    if (serialized === this.lastSentContext && !this.queuedContext) return;
     const width = this.opts.container.clientWidth;
     if (!this.opts.isPageSession && this.state.displayMode !== 'fullscreen' && width > 0) {
       this.heightGuard.resize(width);
@@ -900,14 +898,26 @@ export class NaraMcpAppSession {
   private async flushContext(): Promise<void> {
     if (this.flushingContext || this.disposed || this.closing || !this.opened) return;
     this.flushingContext = true;
+    let retriedAfterFailure = false;
     try {
       while (!this.disposed && !this.closing && this.queuedContext) {
         const next = this.queuedContext;
+        const serialized = JSON.stringify(next);
         this.queuedContext = undefined;
-        await this.controller.context(next);
+        if (serialized === this.lastSentContext) continue;
+        try {
+          await this.controller.context(next);
+          this.lastSentContext = serialized;
+          retriedAfterFailure = false;
+        } catch {
+          if (!this.queuedContext) {
+            this.queuedContext = next;
+            break;
+          }
+          if (retriedAfterFailure) break;
+          retriedAfterFailure = true;
+        }
       }
-    } catch {
-      return;
     } finally {
       this.flushingContext = false;
     }

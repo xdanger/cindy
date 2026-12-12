@@ -5,9 +5,9 @@ import {
   CINDY_VIEW_STATE_SDK_PATH,
   HOST_APP_SDK_PATH,
   MCP_APP_RESOURCE_PRESENTED_SCRIPT,
-  pluginAssetType,
   type McpAppDocument,
 } from '@cindy/maker-shared/mcp-apps';
+import { jsDataModuleUrl, rewriteViewPackageToInlineHtml } from './packageSrcdoc';
 import type { BrowserViewPackage } from './viewPackage';
 
 export interface McpAppThemeSnapshot {
@@ -20,17 +20,12 @@ export interface PreparedSrcdocRender {
   html: string;
 }
 
-export interface PreparedSwPackageRender {
-  mode: 'sw-package';
-  entryPath: string;
-  htmlTemplate: string;
-  viewTokenPlaceholder: string;
-  csp: string;
-  sdkFiles: Record<string, string>;
-  assetFiles: Record<string, { bytes: Uint8Array; mimeType: string }>;
-}
+export type PreparedMcpAppRender = PreparedSrcdocRender;
 
-export type PreparedMcpAppRender = PreparedSrcdocRender | PreparedSwPackageRender;
+export interface SrcdocCspOptions {
+  allowDataScripts?: boolean;
+  allowDataFonts?: boolean;
+}
 
 const ESCAPE_FORWARD_SCRIPT = `<script data-cindy-escape>
 window.addEventListener('keydown', (event) => {
@@ -48,25 +43,6 @@ function randomNonce(): string {
     hex += bytes[i]!.toString(16).padStart(2, '0');
   }
   return hex;
-}
-
-function encodeUtf8Base64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  const chunkSize = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-    let part = '';
-    for (let j = 0; j < slice.length; j += 1) {
-      part += String.fromCharCode(slice[j]!);
-    }
-    binary += part;
-  }
-  return btoa(binary);
-}
-
-function jsDataModuleUrl(source: string): string {
-  return `data:text/javascript;base64,${encodeUtf8Base64(source)}`;
 }
 
 function buildThemeScript(context: McpAppThemeSnapshot): string {
@@ -167,31 +143,65 @@ function buildHeadMarker(
   );
 }
 
-export function buildSrcdocMetaCsp(rawCsp: string, allowDataScripts: boolean): string {
-  const directives = rawCsp
+function addDataSourceToDirective(
+  directives: string[],
+  directiveName: string,
+  fallbackDirective: string,
+): string[] {
+  const matcher = new RegExp(`^${directiveName}\\b`, 'i');
+  let updated = false;
+  const next = directives.map((directive) => {
+    if (!matcher.test(directive)) return directive;
+    updated = true;
+    if (/\bdata:/i.test(directive)) return directive;
+    const withoutNone = directive.replace(/\s+'none'/gi, '').trim();
+    return `${withoutNone} data:`;
+  });
+  if (!updated) next.push(fallbackDirective);
+  return next;
+}
+
+export function buildSrcdocMetaCsp(
+  rawCsp: string,
+  options: boolean | SrcdocCspOptions = false,
+): string {
+  const allowDataScripts = typeof options === 'boolean' ? options : Boolean(options.allowDataScripts);
+  const allowDataFonts = typeof options === 'boolean' ? false : Boolean(options.allowDataFonts);
+
+  let directives = rawCsp
     .split(';')
     .map((part) => part.trim())
     .filter((part) => part.length > 0 && !/^frame-ancestors\b/i.test(part));
-  if (!allowDataScripts) return directives.join('; ');
-  let updated = false;
-  const next = directives.map((directive) => {
-    if (!/^script-src\b/i.test(directive)) return directive;
-    updated = true;
-    return /\bdata:/i.test(directive) ? directive : `${directive} data:`;
-  });
-  if (!updated) next.push("script-src 'unsafe-inline' data:");
-  return next.join('; ');
+
+  if (allowDataScripts) {
+    directives = addDataSourceToDirective(directives, 'script-src', "script-src 'unsafe-inline' data:");
+  }
+  if (allowDataFonts) {
+    directives = addDataSourceToDirective(directives, 'font-src', 'font-src data:');
+  }
+  return directives.join('; ');
 }
 
-export function buildPackageHttpCsp(rawCsp: string): string {
-  if (!rawCsp.trim()) return "default-src 'none'";
-  if (/connect-src\b/i.test(rawCsp)) {
-    return rawCsp.replace(/connect-src\s+[^;]*/i, (match) => {
-      if (/'self'/i.test(match)) return match;
-      return match.replace(/'none'/gi, '').trim().concat(" 'self'");
-    });
+function insertAtHeadStart(rawHtml: string, snippet: string): string {
+  if (!snippet) return rawHtml;
+  const offset = rawHtml.startsWith('\ufeff') ? 1 : 0;
+  const content = rawHtml.slice(offset);
+  const scan = /<!--[\s\S]*?-->|(<head\b[^>]*>)|(<html\b[^>]*>)|(<!doctype\b[^>]*>)/gi;
+  let headOpenEnd = -1;
+  let htmlOpenEnd = -1;
+  let doctypeEnd = -1;
+  let match: RegExpExecArray | null;
+  while ((match = scan.exec(content)) !== null) {
+    if (match[1] && headOpenEnd < 0) {
+      headOpenEnd = match.index + match[0].length;
+      break;
+    }
+    if (match[2] && htmlOpenEnd < 0) htmlOpenEnd = match.index + match[0].length;
+    if (match[3] && doctypeEnd < 0) doctypeEnd = match.index + match[0].length;
   }
-  return `${rawCsp}; connect-src 'self'`;
+  const insertAt =
+    headOpenEnd >= 0 ? headOpenEnd : htmlOpenEnd >= 0 ? htmlOpenEnd : doctypeEnd >= 0 ? doctypeEnd : 0;
+  return rawHtml.slice(0, offset + insertAt) + snippet + rawHtml.slice(offset + insertAt);
 }
 
 function insertHeadMarker(rawHtml: string, marker: string): string {
@@ -240,12 +250,13 @@ function prependMetaCsp(html: string, csp: string): string {
   return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${escaped}">${withoutDoctype}`;
 }
 
-export function prepareMcpAppSrcdocRender(
+function injectSdkAndMarkers(
+  rawHtml: string,
   document: McpAppDocument,
   hostContext: McpAppThemeSnapshot,
-  reportDocumentLoad = false,
-): PreparedSrcdocRender {
-  const nonce = randomNonce();
+  reportDocumentLoad: boolean,
+  nonce: string,
+): { html: string; hasSdk: boolean } {
   const basePlaceholder = `https://sdk-${nonce}.cindy.invalid`;
   const sdk = document.sdk;
   const hasSdk = typeof sdk?.source === 'string' && sdk.source.length > 0;
@@ -256,7 +267,7 @@ export function prepareMcpAppSrcdocRender(
     typeof viewState?.source === 'string' &&
     typeof viewState?.reactSource === 'string';
   const hasComposer = hasSdk && typeof composer?.source === 'string';
-  const headMarker = buildHeadMarker(document.html, hostContext, reportDocumentLoad);
+  const headMarker = buildHeadMarker(rawHtml, hostContext, reportDocumentLoad);
 
   let html: string;
   if (hasSdk) {
@@ -265,7 +276,7 @@ export function prepareMcpAppSrcdocRender(
     const reactUrl = `${basePlaceholder}${CINDY_VIEW_STATE_REACT_SDK_PATH}`;
     const composerUrl = `${basePlaceholder}${CINDY_COMPOSER_ATTACHMENT_SDK_PATH}`;
     html = withHostAppSdk(
-      document.html,
+      rawHtml,
       sdkUrl,
       hasViewState || hasComposer
         ? {
@@ -285,25 +296,39 @@ export function prepareMcpAppSrcdocRender(
       html = html.replaceAll(composerUrl, jsDataModuleUrl(composer!.source));
     }
   } else {
-    html = insertHeadMarker(document.html, headMarker);
+    html = insertHeadMarker(rawHtml, headMarker);
   }
 
-  const metaCsp = buildSrcdocMetaCsp(document.csp, hasSdk);
+  return { html, hasSdk };
+}
+
+export function prepareMcpAppSrcdocRender(
+  document: McpAppDocument,
+  hostContext: McpAppThemeSnapshot,
+  reportDocumentLoad = false,
+): PreparedSrcdocRender {
+  const nonce = randomNonce();
+  const { html, hasSdk } = injectSdkAndMarkers(
+    document.html,
+    document,
+    hostContext,
+    reportDocumentLoad,
+    nonce,
+  );
+  const metaCsp = buildSrcdocMetaCsp(document.csp, { allowDataScripts: hasSdk });
   return {
     mode: 'srcdoc',
     html: prependMetaCsp(html, metaCsp),
   };
 }
 
-export function prepareMcpAppSwPackageRender(
+export function prepareMcpAppPackageSrcdocRender(
   document: McpAppDocument,
   viewPackage: BrowserViewPackage,
   hostContext: McpAppThemeSnapshot,
   reportDocumentLoad = false,
-): PreparedSwPackageRender {
+): PreparedSrcdocRender {
   const nonce = randomNonce();
-  const placeholderOrigin = `https://pkg-${nonce}.cindy.invalid`;
-  const viewTokenPlaceholder = `__CINDY_SW_VIEW_TOKEN_${nonce}__`;
   const sdk = document.sdk;
   const hasSdk = typeof sdk?.source === 'string' && sdk.source.length > 0;
   const viewState = sdk?.addons?.['cindy/view-state'];
@@ -313,51 +338,32 @@ export function prepareMcpAppSwPackageRender(
     typeof viewState?.source === 'string' &&
     typeof viewState?.reactSource === 'string';
   const hasComposer = hasSdk && typeof composer?.source === 'string';
-  const headMarker = buildHeadMarker(viewPackage.html, hostContext, reportDocumentLoad);
 
-  const sdkFiles: Record<string, string> = {};
-  let htmlTemplate: string;
-  if (hasSdk) {
-    sdkFiles[HOST_APP_SDK_PATH] = sdk!.source;
-    if (hasViewState) {
-      sdkFiles[CINDY_VIEW_STATE_SDK_PATH] = viewState!.source;
-      sdkFiles[CINDY_VIEW_STATE_REACT_SDK_PATH] = viewState!.reactSource;
-    }
-    if (hasComposer) {
-      sdkFiles[CINDY_COMPOSER_ATTACHMENT_SDK_PATH] = composer!.source;
-    }
-    const prepared = withHostAppSdk(
-      viewPackage.html,
-      `${placeholderOrigin}${HOST_APP_SDK_PATH}`,
-      hasViewState || hasComposer
-        ? {
-            coreUrl: `${placeholderOrigin}${CINDY_VIEW_STATE_SDK_PATH}`,
-            reactUrl: `${placeholderOrigin}${CINDY_VIEW_STATE_REACT_SDK_PATH}`,
-            ...(hasComposer ? { composerUrl: `${placeholderOrigin}${CINDY_COMPOSER_ATTACHMENT_SDK_PATH}` } : {}),
-          }
-        : undefined,
-      headMarker,
-    );
-    htmlTemplate = prepared.replaceAll(placeholderOrigin, `/sandbox/views/${viewTokenPlaceholder}`);
-  } else {
-    htmlTemplate = insertHeadMarker(viewPackage.html, headMarker);
-  }
+  const rewritten = rewriteViewPackageToInlineHtml(
+    viewPackage,
+    { hasSdk, hasViewState, hasComposer },
+    nonce,
+  );
 
-  const assetFiles: Record<string, { bytes: Uint8Array; mimeType: string }> = {};
-  for (const [relative, bytes] of viewPackage.files) {
-    const mimeType = pluginAssetType(relative);
-    if (!mimeType) throw new Error('MCP_APP_INVALID_VIEW_PACKAGE');
-    assetFiles[relative] = { bytes, mimeType };
-  }
+  const injected = injectSdkAndMarkers(
+    rewritten.html,
+    document,
+    hostContext,
+    reportDocumentLoad,
+    nonce,
+  );
 
-  const encodedEntry = viewPackage.entry.split('/').map(encodeURIComponent).join('/');
+  const withFetchShim = rewritten.fetchShimScript
+    ? insertAtHeadStart(injected.html, rewritten.fetchShimScript)
+    : injected.html;
+
+  const metaCsp = buildSrcdocMetaCsp(document.csp, {
+    allowDataScripts: injected.hasSdk || rewritten.usesScriptData,
+    allowDataFonts: rewritten.usesFontData,
+  });
+
   return {
-    mode: 'sw-package',
-    entryPath: `/__cindy/assets/${encodedEntry}`,
-    htmlTemplate,
-    viewTokenPlaceholder,
-    csp: buildPackageHttpCsp(document.csp),
-    sdkFiles,
-    assetFiles,
+    mode: 'srcdoc',
+    html: prependMetaCsp(withFetchShim, metaCsp),
   };
 }

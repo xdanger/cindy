@@ -19,6 +19,7 @@ vi.hoisted(() => {
 });
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { buildDemoTarGzipPackage } from '../dev/demoMcpApps';
 import { I18nProvider, LOCALE_STORAGE_KEY } from '../i18n';
 import { en } from '../i18n/en';
 import {
@@ -1018,5 +1019,81 @@ describe('McpAppCard interactive lifecycle', () => {
     });
     expect(teardownConnected).toBe(true);
     delete document.documentElement.dataset.theme;
+  });
+
+  it('renders a view-package-v1 plugin-page session as opaque srcdoc without Service Worker', async () => {
+    const pkg = buildDemoTarGzipPackage([
+      {
+        name: 'index.html',
+        content:
+          '<!doctype html><html><head><link rel="stylesheet" href="./s.css"></head><body><script type="module" src="./a.js"></script></body></html>',
+      },
+      { name: 's.css', content: 'body { margin: 0; }' },
+      { name: 'a.js', content: 'console.log("packaged");' },
+    ]);
+    const ticket = '22222222-3333-4444-8555-666666666666';
+    const postSpy = vi.fn();
+    const transport: McpAppTransportPort = {
+      peerSupportsViewPackage: vi.fn(async () => true),
+      subscribeEvents: vi.fn(() => () => undefined),
+      mcpAppsInvoke: vi.fn(async (_dev, _sid, op) => {
+        if (op.op === 'open-session') {
+          expect(op.viewPackage).toBe(1);
+          return {
+            viewId: 'pkg-page-1',
+            html: '',
+            csp: "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'",
+            prefersBorder: false,
+            viewPackage: {
+              format: 'tar+gzip',
+              ticket,
+              entry: 'index.html',
+              size: pkg.bytes.length,
+              sha256: pkg.sha256,
+              installSha256: pkg.sha256,
+            },
+          };
+        }
+        if (op.op === 'package-read') {
+          let bin = '';
+          for (let i = 0; i < pkg.bytes.length; i += 1) bin += String.fromCharCode(pkg.bytes[i]!);
+          return { offset: 0, data: btoa(bin) };
+        }
+        if (op.op === 'package-ready') {
+          return { ok: true };
+        }
+        return [];
+      }),
+    };
+
+    renderCard({
+      pageSession: true,
+      title: 'Packaged Page',
+      executorId: 'dev-1',
+      executorOnline: true,
+      sessionId: 'sess-pkg-opaque',
+      clientId: 'session-page',
+      transport,
+    });
+    const iframe = host.querySelector('iframe.nara-mcp-app-frame') as HTMLIFrameElement;
+    Object.defineProperty(iframe, 'contentWindow', {
+      value: { postMessage: postSpy },
+      configurable: true,
+    });
+
+    await act(async () => {
+      dispatchFromSandbox(iframe, { type: 'cindy:sandbox-proxy-ready' });
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    const renderCall = postSpy.mock.calls.find(
+      (call) => (call[0] as { type?: string } | undefined)?.type === 'cindy:sandbox-render',
+    );
+    expect(renderCall).toBeDefined();
+    const payload = renderCall![0] as { mode?: string; html?: string };
+    expect(payload.mode).toBe('srcdoc');
+    expect(payload.html).toContain('<style>body { margin: 0; }</style>');
+    expect(payload.html).toContain('<script type="importmap">');
+    expect(payload.html).toContain("connect-src 'none'");
   });
 });

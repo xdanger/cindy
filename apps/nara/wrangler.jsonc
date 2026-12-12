@@ -73,10 +73,6 @@
     {
       "pattern": "sandbox.runcindy.com",
       "custom_domain": true
-    },
-    {
-      "pattern": "sandbox-views.runcindy.com",
-      "custom_domain": true
     }
   ]
 }

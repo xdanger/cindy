@@ -305,10 +305,30 @@ const KANBAN_HTML = `<!doctype html>
 </body>
 </html>`;
 
+const RELEASE_RADAR_BADGE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none"><rect x="1" y="1" width="18" height="18" rx="5" stroke="#6c5ce7" stroke-width="1.5"/><path d="M6 10.5L8.8 13.2L14 7.5" stroke="#6c5ce7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+const RELEASE_RADAR_DOT_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8"><circle cx="4" cy="4" r="3" fill="#22c55e"/></svg>`;
+
+const RELEASE_RADAR_GATES_JSON = JSON.stringify([
+  { id: 'c1', name: 'sandbox.runcindy.com edge isolation', detail: 'Worker strict routing + no cookies + frame-src none', passed: true },
+  { id: 'c2', name: 'view-package-v1 opaque srcdoc bundle', detail: 'tar+gzip SHA-256 verified with per-view null origin', passed: true },
+  { id: 'c3', name: 'CSP & opaque single-HTML frame', detail: 'Zero access to parent storage or sibling views', passed: true },
+  { id: 'c4', name: 'Release readiness sign-off', detail: 'Click to toggle final gate', passed: false },
+]);
+
+const RELEASE_RADAR_DEP_JS = `export const PACKAGE_DELIVERY_LABEL = 'view-package-v1';
+export function formatGateSummary(checks) {
+  const passedCount = checks.filter((c) => c.passed).length;
+  return passedCount + ' / ' + checks.length;
+}
+`;
+
 const RELEASE_RADAR_CSS = `* { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; height: 100%; font-family: var(--font-sans, system-ui, sans-serif); color: var(--color-text-primary, #171428); background: var(--color-background-primary, #fbfafe); }
 .page { min-height: 100%; padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; max-width: 860px; margin: 0 auto; }
 .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--color-border-secondary, rgba(0,0,0,0.1)); padding-bottom: 14px; }
+.title-row { display: flex; align-items: center; gap: 8px; }
+.badge-icon { width: 20px; height: 20px; display: block; flex-shrink: 0; }
 .title { margin: 0; font-size: 18px; font-weight: 600; }
 .sub { margin: 4px 0 0; font-size: 13px; color: var(--color-text-secondary, #555); }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -316,7 +336,8 @@ html, body { margin: 0; padding: 0; height: 100%; font-family: var(--font-sans, 
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
 .stat { border: 1px solid var(--color-border-secondary, rgba(0,0,0,0.1)); border-radius: 10px; padding: 12px 14px; }
 .stat-label { font-size: 11px; color: var(--color-text-tertiary, #666); }
-.stat-value { font-size: 18px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.stat-value { font-size: 18px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 6px; }
+.status-dot { width: 8px; height: 8px; display: inline-block; background-image: url('./dot.svg'); background-size: contain; background-repeat: no-repeat; flex-shrink: 0; }
 .checks { display: flex; flex-direction: column; gap: 8px; }
 .check { border: 1px solid var(--color-border-secondary, rgba(0,0,0,0.1)); border-radius: 10px; padding: 11px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .check-name { font-size: 13px; font-weight: 500; }
@@ -325,17 +346,24 @@ html, body { margin: 0; padding: 0; height: 100%; font-family: var(--font-sans, 
 `;
 
 const RELEASE_RADAR_JS = `import { App } from '@modelcontextprotocol/ext-apps';
+import { PACKAGE_DELIVERY_LABEL, formatGateSummary } from './dep.js';
 const app = new App({ name: 'demo-release-radar', version: '1.0.0' });
-let checks = [
-  { id: 'c1', name: 'sandbox.runcindy.com edge isolation', detail: 'Worker strict routing + no cookies', passed: true },
-  { id: 'c2', name: 'view-package-v1 Service Worker assets', detail: 'tar+gzip SHA-256 verified bundle', passed: true },
-  { id: 'c3', name: 'CSP & opaque single-HTML frame', detail: 'Zero access to parent storage', passed: true },
-  { id: 'c4', name: 'Release readiness sign-off', detail: 'Click to toggle final gate', passed: false },
-];
+let checks = [];
+try {
+  const res = await fetch('./gates.json');
+  if (res.ok) checks = await res.json();
+} catch {}
+if (!Array.isArray(checks) || checks.length === 0) {
+  checks = [
+    { id: 'c1', name: 'sandbox.runcindy.com edge isolation', detail: 'Worker strict routing + no cookies + frame-src none', passed: true },
+    { id: 'c2', name: 'view-package-v1 opaque srcdoc bundle', detail: 'tar+gzip SHA-256 verified with per-view null origin', passed: true },
+    { id: 'c3', name: 'CSP & opaque single-HTML frame', detail: 'Zero access to parent storage or sibling views', passed: true },
+    { id: 'c4', name: 'Release readiness sign-off', detail: 'Click to toggle final gate', passed: false },
+  ];
+}
 function render() {
-  const passedCount = checks.filter((c) => c.passed).length;
-  document.getElementById('ready-count').textContent = passedCount + ' / ' + checks.length;
-  document.getElementById('mode-label').textContent = location.pathname.includes('/sandbox/views/') ? 'view-package-v1' : 'single-html';
+  document.getElementById('ready-count').textContent = formatGateSummary(checks);
+  document.getElementById('mode-label').textContent = PACKAGE_DELIVERY_LABEL;
   const list = document.getElementById('checks');
   list.innerHTML = '';
   for (const item of checks) {
@@ -363,7 +391,7 @@ document.getElementById('btn-thread').onclick = () => {
   void app.openLink({ url: 'cindy://session/sess-plugin-rows' });
 };
 document.getElementById('btn-settings').onclick = () => {
-  void app.openLink({ url: 'cindy://settings/appearance' });
+  void app.openLink({ url: 'cindy://settings-link/ghosts?device=runner-studio' });
 };
 render();
 await app.connect();
@@ -380,17 +408,20 @@ const RELEASE_RADAR_PACKAGE_HTML = `<!doctype html>
 <div class="page">
   <div class="header">
     <div>
-      <h1 class="title">Release Radar</h1>
+      <div class="title-row">
+        <img class="badge-icon" id="badge-icon" src="./badge.svg" alt="" width="20" height="20">
+        <h1 class="title">Release Radar</h1>
+      </div>
       <p class="sub">Full-page plugin session rendered in the isolated Nara sandbox.</p>
     </div>
     <div class="toolbar">
       <button type="button" class="btn" id="btn-thread">Open plugin thread</button>
-      <button type="button" class="btn" id="btn-settings">Appearance settings</button>
+      <button type="button" class="btn" id="btn-settings">Plugin settings</button>
     </div>
   </div>
   <div class="stats">
     <div class="stat"><div class="stat-label">Gates passed</div><div class="stat-value" id="ready-count">3 / 4</div></div>
-    <div class="stat"><div class="stat-label">Delivery mode</div><div class="stat-value" id="mode-label">view-package-v1</div></div>
+    <div class="stat"><div class="stat-label">Delivery mode</div><div class="stat-value"><span class="status-dot" id="status-dot"></span><span id="mode-label">view-package-v1</span></div></div>
     <div class="stat"><div class="stat-label">Target channel</div><div class="stat-value">runcindy.com</div></div>
   </div>
   <div class="checks" id="checks"></div>
@@ -401,7 +432,10 @@ const RELEASE_RADAR_PACKAGE_HTML = `<!doctype html>
 
 const RELEASE_RADAR_INLINE_HTML = RELEASE_RADAR_PACKAGE_HTML
   .replace('<link rel="stylesheet" href="./styles.css">', `<style>${RELEASE_RADAR_CSS}</style>`)
-  .replace('<script type="module" src="./app.js"></script>', `<script type="module">${RELEASE_RADAR_JS}</script>`);
+  .replace(
+    '<script type="module" src="./app.js"></script>',
+    `<script type="module">${RELEASE_RADAR_JS.replace("import { PACKAGE_DELIVERY_LABEL, formatGateSummary } from './dep.js';", "const PACKAGE_DELIVERY_LABEL = 'single-html';\nconst formatGateSummary = (items) => items.filter((c) => c.passed).length + ' / ' + items.length;")}</script>`,
+  );
 
 function writeOctal(target: Uint8Array, offset: number, length: number, value: number): void {
   const encoded = value.toString(8).padStart(length - 1, '0');
@@ -511,6 +545,10 @@ export function createDemoMcpAppsHost() {
       { name: 'index.html', content: RELEASE_RADAR_PACKAGE_HTML },
       { name: 'styles.css', content: RELEASE_RADAR_CSS },
       { name: 'app.js', content: RELEASE_RADAR_JS },
+      { name: 'dep.js', content: RELEASE_RADAR_DEP_JS },
+      { name: 'gates.json', content: RELEASE_RADAR_GATES_JSON },
+      { name: 'badge.svg', content: RELEASE_RADAR_BADGE_SVG },
+      { name: 'dot.svg', content: RELEASE_RADAR_DOT_SVG },
     ]);
     return cachedRadarPackage;
   };
@@ -560,9 +598,9 @@ export function createDemoMcpAppsHost() {
           { id: 'k4', title: 'Device Link handshake', col: 'done' },
         ],
         radarChecks: [
-          { id: 'c1', name: 'sandbox.runcindy.com edge isolation', detail: 'Worker strict routing + no cookies', passed: true },
-          { id: 'c2', name: 'view-package-v1 Service Worker assets', detail: 'tar+gzip SHA-256 verified bundle', passed: true },
-          { id: 'c3', name: 'CSP & opaque single-HTML frame', detail: 'Zero access to parent storage', passed: true },
+          { id: 'c1', name: 'sandbox.runcindy.com edge isolation', detail: 'Worker strict routing + no cookies + frame-src none', passed: true },
+          { id: 'c2', name: 'view-package-v1 opaque srcdoc bundle', detail: 'tar+gzip SHA-256 verified with per-view null origin', passed: true },
+          { id: 'c3', name: 'CSP & opaque single-HTML frame', detail: 'Zero access to parent storage or sibling views', passed: true },
           { id: 'c4', name: 'Release readiness sign-off', detail: 'Click to toggle final gate', passed: false },
         ],
       };

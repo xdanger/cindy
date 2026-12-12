@@ -53,9 +53,6 @@ export function resolveSandboxOrigin(currentLocation?: SandboxLocationLike | nul
   if (host === '127.0.0.1') {
     return `${protocol}//localhost${portSuffix}`;
   }
-  if (host === '::1' || host === '[::1]') {
-    return `${protocol}//127.0.0.1${portSuffix}`;
-  }
   return null;
 }
 
