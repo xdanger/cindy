@@ -1217,4 +1217,130 @@ describe('ActivityGroup live preview direct step expansion', () => {
       container.querySelector('[data-step-id="work-live:line:c-outside-preview"] .nara-activity-detail')?.textContent,
     ).toContain('echo outside full');
   });
+
+  it('retains open pinned details when bounded preview rolls past them and keeps split rows open on group collapse', async () => {
+    const pinnedLine: HistoryWorkLine = {
+      kind: 'tool',
+      key: 'c-pinned-open',
+      toolName: 'Bash',
+      descriptor: { kind: 'command', command: 'long-runner' },
+      status: 'running',
+    };
+    const splitLine: HistoryWorkLine = {
+      kind: 'tool',
+      key: 'c-split-collapse:action:0',
+      toolName: 'Bash',
+      descriptor: { kind: 'command', command: 'git fetch' },
+      status: 'done',
+    };
+    const onLoadWorkDetails = vi.fn(async (ref: HistoryWorkReference & { revision?: string }) => {
+      if (ref.key === 'work-live:preview' && ref.revision === 'prev-1') {
+        return {
+          messages: [
+            {
+              id: 'db-pinned-open',
+              clientId: 'c-pinned-open',
+              role: 'tool_use',
+              toolUseId: 'tu-po',
+              content: { toolName: 'Bash', input: { command: 'long-runner --watch' } },
+              createdAt: T0 + 1_000,
+            },
+          ],
+          complete: true,
+          nextCursor: null,
+        };
+      }
+      if (ref.key === 'work-live:preview' && ref.revision === 'prev-2') {
+        return { messages: [], complete: true, nextCursor: null };
+      }
+      if (ref.revision === 'rev-2') {
+        throw new Error('fallback offline');
+      }
+      return {
+        messages: [
+          {
+            id: 'db-split-collapse',
+            clientId: 'c-split-collapse',
+            role: 'tool_use',
+            toolUseId: 'tu-sc',
+            content: { toolName: 'Bash', input: { command: 'git fetch && git pull' } },
+            createdAt: T0 + 2_000,
+          },
+          {
+            id: 'db-split-collapse-res',
+            clientId: 'c-split-collapse-res',
+            role: 'tool_result',
+            toolUseId: 'tu-sc',
+            content: { output: 'pulled ok' },
+            createdAt: T0 + 2_500,
+          },
+        ],
+        complete: true,
+        nextCursor: null,
+      };
+    });
+
+    const renderLines = (lines: HistoryWorkLine[], rev: string, prevRev: string) => {
+      const summary = makeSummary(lines, { revision: rev, previewRevision: prevRev });
+      const steps = historyWorkLinesToActivitySteps(lines, 'work-live');
+      act(() => {
+        root.render(
+          <I18nProvider>
+            <ActivityGroup
+              steps={steps}
+              running
+              startedAtMs={T0}
+              deferredWork={{ key: 'work-live', summary }}
+              onLoadWorkDetails={onLoadWorkDetails}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderLines([pinnedLine], 'rev-1', 'prev-1');
+    const pinnedBtn = container.querySelector<HTMLButtonElement>('[data-step-id="work-live:line:c-pinned-open"] button.nara-activity-row')!;
+    await act(async () => {
+      pinnedBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-step-id="work-live:line:c-pinned-open"] .nara-activity-detail')?.textContent).toContain(
+      'long-runner --watch',
+    );
+
+    renderLines([pinnedLine], 'rev-2', 'prev-2');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const pinnedDetailAfterRoll = container.querySelector('[data-step-id="work-live:line:c-pinned-open"] .nara-activity-detail')!;
+    expect(pinnedDetailAfterRoll.textContent).toContain('long-runner --watch');
+    expect(pinnedDetailAfterRoll.querySelector('.nara-activity-retry-btn')).not.toBeNull();
+
+    renderLines([splitLine], 'rev-3', 'prev-3');
+    const header = container.querySelector<HTMLButtonElement>('.nara-activity-header')!;
+    await act(async () => {
+      header.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const fullSplitBtn = container.querySelector<HTMLButtonElement>('[data-step-id="db-split-collapse"] button.nara-activity-row')!;
+    act(() => fullSplitBtn.click());
+    expect(container.querySelector('[data-step-id="db-split-collapse"] .nara-activity-detail')?.textContent).toContain('pulled ok');
+
+    act(() => header.click());
+    expect(
+      container.querySelector('[data-step-id="work-live:line:c-split-collapse:action:0"] .nara-activity-detail')?.textContent,
+    ).toContain('pulled ok');
+
+    const callsBeforeBump = onLoadWorkDetails.mock.calls.length;
+    renderLines([splitLine], 'rev-4', 'prev-4');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onLoadWorkDetails.mock.calls.length).toBeGreaterThan(callsBeforeBump);
+  });
 });

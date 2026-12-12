@@ -319,6 +319,7 @@ function hasSplitActionExpansion(expandedStepIds: ReadonlySet<string>, sourceKey
 
 function isStepExpanded(step: ActivityStep, expandedStepIds: ReadonlySet<string>): boolean {
   if (expandedStepIds.has(stepExpansionKey(step))) return true;
+  if (step.sourceKey && expandedStepIds.has(`src:${step.sourceKey}`)) return true;
   if (!isDeferredWorkLineStep(step) && step.sourceKey) {
     return hasSplitActionExpansion(expandedStepIds, step.sourceKey);
   }
@@ -511,6 +512,7 @@ export function ActivityGroup({
     revision: string;
     messages: RawMessage[];
     steps: ActivityStep[];
+    cachedSteps: ReadonlyMap<string, ActivityStep>;
     complete: boolean;
     nextCursor: string | null;
     requestedSourceKeys: ReadonlySet<string>;
@@ -525,17 +527,18 @@ export function ActivityGroup({
         ? { ...current, steps: buildActivityStepsFromWorkMessages(current.messages, pluginNamesRef.current).steps }
         : current,
     );
-    setLoadedPreview((current) =>
-      current
-        ? {
-            ...current,
-            steps: buildActivityStepsFromWorkMessages(
-              filterOrphanPreviewToolResults(current.messages),
-              pluginNamesRef.current,
-            ).steps,
-          }
-        : current,
-    );
+    setLoadedPreview((current) => {
+      if (!current) return current;
+      const rebuilt = buildActivityStepsFromWorkMessages(
+        filterOrphanPreviewToolResults(current.messages),
+        pluginNamesRef.current,
+      ).steps;
+      const nextCached = new Map(current.cachedSteps);
+      for (const s of rebuilt) {
+        if (s.sourceKey) nextCached.set(s.sourceKey, s);
+      }
+      return { ...current, steps: rebuilt, cachedSteps: nextCached };
+    });
   }, [pluginNamesKey]);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [detailsErrorKey, setDetailsErrorKey] = useState<string | null>(null);
@@ -602,6 +605,8 @@ export function ActivityGroup({
   const canLoadDeferred = Boolean(deferredWork && onLoadWorkDetails);
   const hydratedPreviewSteps =
     loadedPreview && loadedPreview.key === deferredKey ? loadedPreview.steps : undefined;
+  const cachedPreviewBySource =
+    loadedPreview && loadedPreview.key === deferredKey ? loadedPreview.cachedSteps : undefined;
   const hydratedFullSteps =
     loadedDetails && loadedDetails.key === deferredKey ? loadedDetails.steps : undefined;
 
@@ -610,7 +615,7 @@ export function ActivityGroup({
     const currentMatched = new Set<string>();
     if (!effectiveExpandedFlag && running) {
       if (steps.length > 0) {
-        if (!hydratedPreviewSteps && !hydratedFullSteps) {
+        if (!hydratedPreviewSteps && !hydratedFullSteps && !cachedPreviewBySource) {
           return { effectiveSteps: steps, currentMatchedWorkLineIds: currentMatched };
         }
         const primaryHydrated =
@@ -632,6 +637,10 @@ export function ActivityGroup({
           if (secondaryMatch) {
             if (secondaryIsCurrent) currentMatched.add(step.id);
             return enrichWorkLineStep(step, secondaryMatch);
+          }
+          const cachedMatch = cachedPreviewBySource?.get(step.sourceKey!);
+          if (cachedMatch) {
+            return enrichWorkLineStep(step, cachedMatch);
           }
           return step;
         });
@@ -689,6 +698,7 @@ export function ActivityGroup({
       currentMatchedWorkLineIds: currentMatched,
     };
   }, [
+    cachedPreviewBySource,
     effectiveExpandedFlag,
     hasCurrentLoadedDetails,
     hasCurrentLoadedPreview,
@@ -708,7 +718,7 @@ export function ActivityGroup({
 
   const expandedDeferredPreviewSteps = view.isLivePreview
     ? view.visibleSteps.filter(
-        (step) => expandedStepIds.has(stepExpansionKey(step)) && isDeferredWorkLineStep(step),
+        (step) => isStepExpanded(step, expandedStepIds) && isDeferredWorkLineStep(step),
       )
     : [];
   const hasExpandedDeferredPreviewStep = expandedDeferredPreviewSteps.length > 0;
@@ -857,11 +867,29 @@ export function ActivityGroup({
           filterOrphanPreviewToolResults(combinedMessages),
           pluginNamesRef.current,
         );
+        const activeSourceKeys = new Set<string>();
+        for (const s of stepsRef.current) {
+          if (isDeferredWorkLineStep(s)) activeSourceKeys.add(s.sourceKey!);
+        }
+        const nextCachedSteps = new Map<string, ActivityStep>();
+        if (
+          activeSourceKeys.size > 0 &&
+          loadedPreviewRef.current &&
+          loadedPreviewRef.current.key === targetKey
+        ) {
+          for (const [k, v] of loadedPreviewRef.current.cachedSteps) {
+            if (activeSourceKeys.has(k)) nextCachedSteps.set(k, v);
+          }
+        }
+        for (const s of previewSteps) {
+          if (s.sourceKey && activeSourceKeys.has(s.sourceKey)) nextCachedSteps.set(s.sourceKey, s);
+        }
         setLoadedPreview({
           key: targetKey,
           revision: targetRevision,
           messages: combinedMessages,
           steps: previewSteps,
+          cachedSteps: nextCachedSteps,
           complete: result.complete,
           nextCursor: result.complete ? null : (result.nextCursor ?? null),
           requestedSourceKeys,
@@ -1096,9 +1124,13 @@ export function ActivityGroup({
 
   const toggleStep = (step: ActivityStep) => {
     const key = stepExpansionKey(step);
+    const sharedKey = step.sourceKey ? `src:${step.sourceKey}` : null;
     setExpandedStepIds((prev) => {
       const next = new Set(prev);
       let removed = next.delete(key);
+      if (sharedKey && sharedKey !== key && next.delete(sharedKey)) {
+        removed = true;
+      }
       if (!isDeferredWorkLineStep(step) && step.sourceKey) {
         const marker = `:line:${step.sourceKey}:action:`;
         for (const existing of [...next]) {
