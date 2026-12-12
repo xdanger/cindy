@@ -106,6 +106,7 @@ export interface InternalDeviceState {
   pendingControlledPluginAllGen: number;
   pendingControlledPluginSources: Map<string, number>;
   staleDomains: Set<ConfigDomain>;
+  capabilitiesStale: boolean;
   localFavorites: NaraModelFavorite[];
   workdirsConfirmed: boolean;
   projectAliasesConfirmed: boolean;

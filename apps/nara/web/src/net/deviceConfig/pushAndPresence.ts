@@ -7,7 +7,7 @@ import {
   refreshPlugins,
   refreshProviders,
 } from './domainRefresh';
-import { parseNewMakerDraft, parseProjectOrder } from './parsers';
+import { isRemoteCatalogTrusted, parseNewMakerDraft, parseProjectOrder } from './parsers';
 import { refreshProjectAliases, refreshWorkdirs } from './projectDomains';
 import { refreshRemoteCatalogs } from './remoteCatalogs';
 import { makeRemoteRefreshCallbacks, refreshRemoteSourcePlugins } from './remotePlugins';
@@ -18,6 +18,7 @@ import {
   emitDeviceChange,
   isDeviceActive,
   isEligibleRemoteSource,
+  isPluginsFresh,
   markAllDomainsStale,
   markRemoteSourcePluginStale,
   markStale,
@@ -104,6 +105,79 @@ export function handleLinkClosed(ctx: DeviceConfigContext, deviceId: string): vo
     state.pendingControlledPluginAllGen = 0;
     state.pendingControlledPluginSources.clear();
     markAllDomainsStale(ctx, state);
+  }
+}
+
+function needsRemoteCatalogRecovery(state: InternalDeviceState, now: number): boolean {
+  const allRemoteTrusted = (state.meta.remoteCatalogs ?? []).every((entry) =>
+    isRemoteCatalogTrusted(entry, now),
+  );
+  return (
+    !state.remoteCatalogsUnsupported &&
+    (!state.remoteCatalogsLive ||
+      state.staleDomains.has('remoteCatalogs') ||
+      state.remoteCatalogsIncomplete ||
+      state.staleRemotePluginSources.size > 0 ||
+      !allRemoteTrusted)
+  );
+}
+
+export function handleLinkAccepted(ctx: DeviceConfigContext, deviceId: string): void {
+  if (!deviceId) return;
+  const state = ctx.devices.get(deviceId);
+  if (!state?.tracked || !isDeviceActive(ctx, deviceId)) return;
+  const now = Date.now();
+  const needsPrimary =
+    !state.primaryLoaded ||
+    !state.agentsLive ||
+    !state.providersLive ||
+    !state.favoritesLive ||
+    !isPluginsFresh(state, now) ||
+    !state.workdirsLive ||
+    !state.projectAliasesLive ||
+    state.staleDomains.has('agents') ||
+    state.staleDomains.has('providers') ||
+    state.capabilitiesStale ||
+    state.staleDomains.has('favorites') ||
+    state.staleDomains.has('plugins') ||
+    state.staleDomains.has('workdirs') ||
+    state.staleDomains.has('projectAliases');
+  const needsRemote = needsRemoteCatalogRecovery(state, now);
+  if (needsPrimary) {
+    const startGen = ctx.deps.getScopeGeneration();
+    const startLinkEpoch = state.linkEpoch;
+    const primaryRun = loadPrimaryMeta(ctx, deviceId, { onlyStale: true, mode: 'join' }).catch(
+      () => undefined,
+    );
+    if (needsRemote) {
+      void (async () => {
+        await primaryRun;
+        while (
+          ctx.deps.getScopeGeneration() === startGen &&
+          ctx.devices.get(deviceId) === state &&
+          state.linkEpoch === startLinkEpoch
+        ) {
+          const pendingAgents = ctx.slots.get(`${deviceId}::agents`);
+          if (!pendingAgents) break;
+          await pendingAgents.catch(() => undefined);
+        }
+        if (
+          ctx.deps.getScopeGeneration() !== startGen ||
+          ctx.devices.get(deviceId) !== state ||
+          state.linkEpoch !== startLinkEpoch ||
+          !isDeviceActive(ctx, deviceId) ||
+          state.meta.agentsLoadError ||
+          !needsRemoteCatalogRecovery(state, Date.now())
+        ) {
+          return;
+        }
+        void refreshRemoteCatalogs(ctx, deviceId, { mode: 'join' }).catch(() => undefined);
+      })();
+    }
+    return;
+  }
+  if (needsRemote) {
+    void refreshRemoteCatalogs(ctx, deviceId, { mode: 'join' }).catch(() => undefined);
   }
 }
 
@@ -304,6 +378,8 @@ export function handleRemotePush(ctx: DeviceConfigContext, push: DecodedRemotePu
   switch (push.kind) {
     case 'agents-changed':
       syncPushDomain(ctx, sourceDeviceId, 'agents', () => refreshAgents(ctx, sourceDeviceId, 'trailing'));
+      syncPushDomain(ctx, sourceDeviceId, 'providers', () => refreshProviders(ctx, sourceDeviceId, 'trailing'));
+      invalidateRemoteProviderConsumers(ctx, sourceDeviceId);
       return;
     case 'providers-changed':
       syncPushDomain(ctx, sourceDeviceId, 'providers', () => refreshProviders(ctx, sourceDeviceId, 'trailing'));
