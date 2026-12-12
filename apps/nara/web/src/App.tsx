@@ -1407,6 +1407,10 @@ export function App() {
         threadById,
         getCachedThreads: (status) => api.getCachedThreads(status)?.threads ?? [],
         threads,
+        activeOrcaRoster:
+          orca.activeIsOrcaLead && activeThread
+            ? { leadThreadId: activeThread.id, workers: orca.orcaTeam.workers }
+            : null,
         buddies,
         schedules,
         projects: projectsPage.projects,
@@ -1419,6 +1423,9 @@ export function App() {
       actions.lookupKnownThread,
       threadById,
       threads,
+      orca.activeIsOrcaLead,
+      activeThread,
+      orca.orcaTeam.workers,
       buddies,
       schedules,
       projectsPage.projects,

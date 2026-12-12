@@ -16,6 +16,7 @@ import {
   MessageSquare,
   Settings,
 } from 'lucide-react';
+import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import {
   formatAutomationDisplayName,
   formatThreadDisplayTitle,
@@ -28,7 +29,12 @@ import {
   KnownThreadLookupContext,
 } from '../messageLinks';
 import { BUILTIN_CINDY_BUDDY_ID } from '../net/buddies';
-import { resolveOrcaLeadThreadKeyForWorker } from '../orca';
+import {
+  formatOrcaWorkerPillLabel,
+  getOrcaWorkerRouteIds,
+  resolveOrcaLeadThreadKeyForWorker,
+  resolveWorkerThreadKey,
+} from '../orca';
 import { buildProjects, type ProjectSummary } from '../projects';
 import {
   isHashOnlyHref,
@@ -72,9 +78,15 @@ export interface ResolvedInternalProject {
   dir: string;
 }
 
+export interface ResolvedInternalWorker {
+  title: string;
+  thread?: UnifiedThread;
+  live: boolean;
+}
+
 export interface InternalLinkCatalog {
   lookupThread: (threadId: string) => ResolvedInternalThread | undefined;
-  lookupWorkerThread: (leadThreadId: string, workerSessionId: string) => ResolvedInternalThread | undefined;
+  lookupWorker: (leadThreadId: string, workerRouteId: string) => ResolvedInternalWorker | undefined;
   lookupBuddy: (buddyId: string) => BuddyProfile | undefined;
   lookupSchedule: (scheduleId: string) => UnifiedSchedule | undefined;
   lookupProject: (projectId: string) => ResolvedInternalProject | undefined;
@@ -88,6 +100,7 @@ export interface InternalLinkCatalogSource {
   threadById: ReadonlyMap<string, UnifiedThread>;
   getCachedThreads: (status: 'active' | 'archived') => readonly UnifiedThread[];
   threads: readonly UnifiedThread[];
+  activeOrcaRoster?: { leadThreadId: string; workers: readonly OrcaTeamWorker[] } | null;
   buddies: readonly BuddyProfile[];
   schedules: readonly UnifiedSchedule[];
   projects: readonly ProjectSummary[];
@@ -114,7 +127,7 @@ export function InternalLinkCatalogProvider({
 
 export function createInternalLinkCatalog(source: InternalLinkCatalogSource): InternalLinkCatalog {
   let cachedThreadsById: Map<string, UnifiedThread> | null = null;
-  let workersByLeadId: Map<string, Map<string, UnifiedThread>> | null = null;
+  let workersByLeadId: Map<string, Map<string, ResolvedInternalWorker>> | null = null;
   let scheduleById: Map<string, UnifiedSchedule> | null = null;
   let projectById: Map<string, ResolvedInternalProject> | null = null;
   let builtProjectsByDevice: Map<string, Map<string, ResolvedInternalProject>> | null = null;
@@ -134,18 +147,55 @@ export function createInternalLinkCatalog(source: InternalLinkCatalogSource): In
     return cachedThreadsById;
   };
 
+  const lookupThreadEntry = (threadId: string): ResolvedInternalThread | undefined => {
+    const liveThread = source.lookupLiveThread(threadId);
+    if (liveThread) return { thread: liveThread, live: true };
+    const known = source.threadById.get(threadId) ?? ensureCachedThreads().get(threadId);
+    return known ? { thread: known, live: false } : undefined;
+  };
+
   const ensureWorkersByLead = () => {
     if (!workersByLeadId) {
       workersByLeadId = new Map();
-      const record = (leadThreadId: string, worker: UnifiedThread) => {
+      const recordAlias = (leadThreadId: string, alias: string, resolved: ResolvedInternalWorker) => {
         let bucket = workersByLeadId!.get(leadThreadId);
         if (!bucket) {
           bucket = new Map();
           workersByLeadId!.set(leadThreadId, bucket);
         }
-        if (!bucket.has(worker.sessionId)) {
-          bucket.set(worker.sessionId, worker);
+        if (!bucket.has(alias)) {
+          bucket.set(alias, resolved);
         }
+      };
+      const roster = source.activeOrcaRoster;
+      if (roster && roster.workers.length > 0) {
+        const leadExecutorId = parseThreadKey(roster.leadThreadId)?.executorId;
+        if (leadExecutorId) {
+          for (const rosterWorker of roster.workers) {
+            const targetKey = resolveWorkerThreadKey(leadExecutorId, rosterWorker);
+            const targetEntry = lookupThreadEntry(targetKey);
+            const resolved: ResolvedInternalWorker = targetEntry
+              ? {
+                  title: targetEntry.thread.title.trim() || formatOrcaWorkerPillLabel(rosterWorker),
+                  thread: targetEntry.thread,
+                  live: targetEntry.live,
+                }
+              : {
+                  title: formatOrcaWorkerPillLabel(rosterWorker),
+                  live: false,
+                };
+            for (const alias of getOrcaWorkerRouteIds(rosterWorker)) {
+              recordAlias(roster.leadThreadId, alias, resolved);
+            }
+          }
+        }
+      }
+      const recordThread = (leadThreadId: string, worker: UnifiedThread) => {
+        const liveWorker = source.lookupLiveThread(worker.id);
+        const resolved: ResolvedInternalWorker = liveWorker
+          ? { title: liveWorker.title.trim(), thread: liveWorker, live: true }
+          : { title: worker.title.trim(), thread: worker, live: false };
+        recordAlias(leadThreadId, worker.sessionId, resolved);
       };
       const pools: Iterable<UnifiedThread>[] = [
         source.threads,
@@ -156,12 +206,12 @@ export function createInternalLinkCatalog(source: InternalLinkCatalogSource): In
         for (const thread of pool) {
           if (thread.orcaWorkers) {
             for (const worker of thread.orcaWorkers) {
-              record(thread.id, worker);
+              recordThread(thread.id, worker);
             }
           }
           const leadKey = resolveOrcaLeadThreadKeyForWorker(thread);
           if (leadKey) {
-            record(leadKey, thread);
+            recordThread(leadKey, thread);
           }
         }
       }
@@ -170,17 +220,9 @@ export function createInternalLinkCatalog(source: InternalLinkCatalogSource): In
   };
 
   return {
-    lookupThread(threadId) {
-      const liveThread = source.lookupLiveThread(threadId);
-      if (liveThread) return { thread: liveThread, live: true };
-      const known = source.threadById.get(threadId) ?? ensureCachedThreads().get(threadId);
-      return known ? { thread: known, live: false } : undefined;
-    },
-    lookupWorkerThread(leadThreadId, workerSessionId) {
-      const worker = ensureWorkersByLead().get(leadThreadId)?.get(workerSessionId);
-      if (!worker) return undefined;
-      const liveWorker = source.lookupLiveThread(worker.id);
-      return liveWorker ? { thread: liveWorker, live: true } : { thread: worker, live: false };
+    lookupThread: lookupThreadEntry,
+    lookupWorker(leadThreadId, workerRouteId) {
+      return ensureWorkersByLead().get(leadThreadId)?.get(workerRouteId);
     },
     lookupBuddy(buddyId) {
       return resolveBuddyFromRoute(buddyId, source.buddies) ?? undefined;
@@ -302,6 +344,21 @@ function extractPlainLabel(node: ReactNode): string | null {
   return null;
 }
 
+function canonicalComparableUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^https?:\/\//i.test(trimmed) && !trimmed.startsWith('//') && !trimmed.startsWith('/')) {
+    return null;
+  }
+  const baseHref = typeof window !== 'undefined' ? window.location.href : '';
+  try {
+    const parsed = baseHref ? new URL(trimmed, baseHref) : new URL(trimmed);
+    return `${parsed.origin}${stripSingleTrailingSlash(parsed.pathname)}${parsed.search}${parsed.hash}`;
+  } catch {
+    return null;
+  }
+}
+
 export function isBareInternalLinkLabel(
   children: ReactNode,
   href: string,
@@ -311,11 +368,18 @@ export function isBareInternalLinkLabel(
   const plain = extractPlainLabel(children)?.trim();
   if (!plain) return false;
   const normalizedPlain = stripSingleTrailingSlash(plain);
+  const comparablePlain = canonicalComparableUrl(plain);
   for (const candidate of [href, rawHref, canonicalHref]) {
     const trimmed = candidate?.trim();
     if (!trimmed) continue;
     if (plain === trimmed || normalizedPlain === stripSingleTrailingSlash(trimmed)) {
       return true;
+    }
+    if (comparablePlain) {
+      const comparableCandidate = canonicalComparableUrl(trimmed);
+      if (comparableCandidate && comparablePlain === comparableCandidate) {
+        return true;
+      }
     }
   }
   return false;
@@ -364,7 +428,7 @@ function resolveThreadTarget(
   isArchived: (threadId: string) => boolean,
 ): {
   entry: ResolvedInternalThread | undefined;
-  workerThread: UnifiedThread | undefined;
+  workerLabel: string | undefined;
   status: LinkedTaskStatus | null;
 } {
   const entry = resolveThread(route.threadId);
@@ -372,28 +436,31 @@ function resolveThreadTarget(
     ? entry?.thread.orcaWorkers?.find((candidate) => candidate.sessionId === route.workerId)
     : undefined;
   const catalogWorker = route.workerId
-    ? catalog?.lookupWorkerThread(route.threadId, route.workerId)
+    ? catalog?.lookupWorker(route.threadId, route.workerId)
     : undefined;
-  const workerEntry =
+  const workerEntry: ResolvedInternalWorker | undefined =
     catalogWorker ??
-    (inlineWorker ? { thread: inlineWorker, live: Boolean(entry?.live) } : undefined);
-  const statusEntry = route.workerId ? workerEntry : entry;
-  const archived = statusEntry
-    ? isArchived(statusEntry.thread.id) || statusEntry.thread.status === 'archived'
+    (inlineWorker
+      ? { title: inlineWorker.title.trim(), thread: inlineWorker, live: Boolean(entry?.live) }
+      : undefined);
+  const statusThread = route.workerId ? workerEntry?.thread : entry?.thread;
+  const statusLive = route.workerId ? Boolean(workerEntry?.live) : Boolean(entry?.live);
+  const archived = statusThread
+    ? isArchived(statusThread.id) || statusThread.status === 'archived'
     : true;
-  const status = statusEntry?.live && !archived ? linkedTaskStatus(statusEntry.thread) : null;
-  return { entry, workerThread: workerEntry?.thread, status };
+  const status = statusThread && statusLive && !archived ? linkedTaskStatus(statusThread) : null;
+  return { entry, workerLabel: workerEntry?.title || undefined, status };
 }
 
 function formatThreadMeta(
   route: { threadId: string; tabId?: string; line?: number; workerId?: string },
-  workerThread: UnifiedThread | undefined,
+  workerLabel: string | undefined,
   catalog: InternalLinkCatalog | null,
   t: (key: MessageKey) => string,
 ): string | null {
   const parts: string[] = [];
   if (route.workerId) {
-    parts.push(workerThread?.title.trim() || shortEntityId(route.workerId));
+    parts.push(workerLabel || shortEntityId(route.workerId));
   }
   if (route.tabId) {
     const savedTab = catalog?.lookupThreadTab(route.threadId, route.tabId);
@@ -452,7 +519,7 @@ function describeInternalLink(
         return { icon, label, meta: null, tooltip: label, fallback: false };
       }
       const parsed = parseThreadKey(route.threadId);
-      const { entry, workerThread, status } = resolveThreadTarget(
+      const { entry, workerLabel, status } = resolveThreadTarget(
         { threadId: route.threadId, workerId: route.workerId },
         resolveThread,
         catalog,
@@ -463,7 +530,7 @@ function describeInternalLink(
         : shortEntityId(parsed?.sessionId ?? route.threadId);
       const meta = formatThreadMeta(
         { threadId: route.threadId, tabId: route.tabId, line: route.line, workerId: route.workerId },
-        workerThread,
+        workerLabel,
         catalog,
         t,
       );
@@ -483,7 +550,7 @@ function describeInternalLink(
           ? resolveBuddyRouteThreadId(route.buddyId, route.threadId, buddy)
           : route.threadId;
         const parsed = parseThreadKey(effectiveThreadId);
-        const { entry, workerThread, status } = resolveThreadTarget(
+        const { entry, workerLabel, status } = resolveThreadTarget(
           { threadId: effectiveThreadId, workerId: route.workerId },
           resolveThread,
           catalog,
@@ -499,7 +566,7 @@ function describeInternalLink(
             line: route.line,
             workerId: route.workerId,
           },
-          workerThread,
+          workerLabel,
           catalog,
           t,
         );
@@ -544,7 +611,7 @@ function describeInternalLink(
         icon: buddyIcon ?? renderGlyph(<Bot size={13} strokeWidth={1.85} />),
         label,
         meta: null,
-        tooltip: buildTooltip(label, null, fallback, parsed?.executorId),
+        tooltip: buildTooltip(label, null, fallback, buddy?.executorId ?? parsed?.executorId),
         fallback,
       };
     }
@@ -569,7 +636,7 @@ function describeInternalLink(
         icon: buddyIcon ?? renderGlyph(<Settings size={13} strokeWidth={1.85} />),
         label,
         meta,
-        tooltip: buildTooltip(label, meta, fallback, route.deviceId ?? parsed?.executorId),
+        tooltip: buildTooltip(label, meta, fallback, route.deviceId ?? buddy?.executorId ?? parsed?.executorId),
         fallback,
       };
     }

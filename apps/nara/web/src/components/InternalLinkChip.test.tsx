@@ -18,6 +18,7 @@ vi.hoisted(() => {
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
 });
 
+import type { OrcaTeamWorker } from '@cindy/maker-shared/orca-team';
 import { I18nProvider } from '../i18n';
 import { ArchivedThreadLookupContext, KnownThreadLookupContext } from '../messageLinks';
 import { makeProjectId } from '../projects';
@@ -523,5 +524,95 @@ describe('InlineNaraLink / InternalLinkChip', () => {
     expect(proseLinks).toHaveLength(2);
     expect(proseLinks[0]!.classList.contains('nara-internal-link')).toBe(false);
     expect(proseLinks[1]!.classList.contains('nara-internal-link')).toBe(false);
+  });
+
+  it('resolves roster worker aliases, percent-encoded bare URLs, migrated buddy tooltips, and escapes brackets in copied markdown', () => {
+    const origin = window.location.origin;
+    const lead = makeThread({
+      id: 'dev-lead::lead-1',
+      executorId: 'dev-lead',
+      sessionId: 'lead-1',
+      title: 'Check [a] \\ b] syntax',
+    });
+    const remoteWorkerThread = makeThread({
+      id: 'dev-remote::remote-sess-9',
+      executorId: 'dev-remote',
+      sessionId: 'remote-sess-9',
+      title: '美术',
+      running: true,
+      orcaRole: 'worker',
+      orcaRemoteLead: { leadDeviceId: 'dev-lead', leadSessionId: 'lead-1' },
+    } as Partial<UnifiedThread> & Pick<UnifiedThread, 'id' | 'executorId' | 'sessionId' | 'title'>);
+    const rosterWorker: OrcaTeamWorker = {
+      workerId: 'w-art',
+      label: '美术',
+      role: 'Artist',
+      sessionId: 'proxy-sess-art',
+      executionDevice: { deviceId: 'dev-remote', remoteSessionId: 'remote-sess-9' },
+    } as OrcaTeamWorker;
+    const migratedBuddy = {
+      id: 'dev-new::bot-tap',
+      botId: 'bot-tap',
+      executorId: 'dev-new',
+      executorName: 'New Mini',
+      executorOnline: true,
+      name: 'Tap',
+      avatar: null,
+      avatarColor: null,
+      migratedMemberKeys: [{ executorId: 'dev-old', botId: 'bot-tap' }],
+    } as BuddyProfile;
+    const liveThreads = [lead, remoteWorkerThread];
+    const catalog = createInternalLinkCatalog({
+      statusMode: 'active',
+      lookupLiveThread: (id) => liveThreads.find((t) => t.id === id),
+      threadById: new Map(liveThreads.map((t) => [t.id, t])),
+      getCachedThreads: () => [],
+      threads: liveThreads,
+      activeOrcaRoster: { leadThreadId: lead.id, workers: [rosterWorker] },
+      buddies: [migratedBuddy],
+      schedules: [],
+      projects: [],
+      projectCatalogs: new Map(),
+      runners: [
+        { deviceId: 'dev-old', name: 'Old Mac', online: false, remoteControlEnabled: true } as RunnerDevice,
+        { deviceId: 'dev-new', name: 'New Mini', online: true, remoteControlEnabled: true } as RunnerDevice,
+        { deviceId: 'dev-lead', name: 'Lead Mac', online: true, remoteControlEnabled: true } as RunnerDevice,
+      ],
+      threadTabsByThread: {},
+    });
+
+    const encodedWorkerUrl = `${origin}/threads/dev-lead/lead-1?worker=%E7%BE%8E%E6%9C%AF`;
+    const rosterSessionUrl = `${origin}/threads/dev-lead/lead-1?worker=proxy-sess-art`;
+    const staleBuddyUrl = `${origin}/buddies/dev-old/bot-tap`;
+    const bracketThreadUrl = `${origin}/threads/dev-lead/lead-1`;
+
+    renderNode(
+      <>
+        <MarkdownProse
+          text={`[${origin}/threads/dev-lead/lead-1?worker=美术](${encodedWorkerUrl}) ${rosterSessionUrl} ${staleBuddyUrl}`}
+        />
+        <UserMessageMarkdown text={`See ${bracketThreadUrl}`} />
+      </>,
+      { catalog },
+    );
+
+    const chips = Array.from(host.querySelectorAll<HTMLAnchorElement>('a.nara-internal-link'));
+    expect(chips).toHaveLength(4);
+    expect(chips[0]!.classList.contains('is-custom-label')).toBe(false);
+    expect(chips[0]!.querySelector('.nara-internal-link-meta')?.textContent).toBe('美术');
+    expect(chips[0]!.querySelector('.nara-internal-link-icon')?.getAttribute('data-status')).toBe('running');
+
+    expect(chips[1]!.querySelector('.nara-internal-link-meta')?.textContent).toBe('美术');
+    expect(chips[1]!.querySelector('.nara-internal-link-icon')?.getAttribute('data-status')).toBe('running');
+
+    expect(chips[2]!.querySelector('.nara-internal-link-label')?.textContent).toBe('Tap');
+    expect(chips[2]!.getAttribute('title')).toBe('Tap · New Mini');
+
+    const userParagraph = host.querySelector('.nara-prose-user p')!;
+    const range = document.createRange();
+    range.selectNodeContents(userParagraph);
+    expect(readSelectionContent(range, host).markdown).toBe(
+      `See [Check \\[a\\] \\\\ b\\] syntax](${bracketThreadUrl})`,
+    );
   });
 });

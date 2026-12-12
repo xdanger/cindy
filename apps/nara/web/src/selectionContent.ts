@@ -286,7 +286,7 @@ function inlineMarkdown(node: Node): string {
       if (!label.trim() || !isWebUrl(href)) return label;
       const bare = label.trim();
       if (bare === href || `${bare}/` === href) return label;
-      return `[${bare}](${href})`;
+      return `[${bare.replace(/[\\[\]]/g, '\\$&')}](${href})`;
     }
     case 'IMG': {
       const alt = node.getAttribute('alt') ?? '';
