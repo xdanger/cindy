@@ -1,0 +1,18 @@
+---
+title: Thread Details Sidebar, Usage & Compact, Mail Cards, and Multi-File HTML Previews
+summary: Toggle a collapsible Thread details sidebar for PRs, live usage & compaction, files, and info; edit plugin forms and rich mail drafts, preview multi-file HTML sites, switch models on safety refusal, and enjoy refreshed Mermaid flowcharts.
+---
+
+RunCindy Web adds a collapsible **Thread details** sidebar right next to your conversation, alongside interactive plugin forms, full mail cards, and multi-file HTML site previews:
+
+- **Collapsible Thread details sidebar & live usage**: Toggle the right sidebar from the thread header or with `⌘⌥B` / `Ctrl+Alt+B` (rebindable in Shortcuts; drag the edge to resize or double-click to reset on desktop, slide-over drawer on mobile). It stays collapsed by default and shows a subtle status dot when PRs need attention, checks are running, review threads are unresolved, or context usage is high. Four independently collapsible sections remember their state:
+  - **Pull requests**: PR cards move out of the conversation bottom into the sidebar with the 10-PR cap removed, plus inline expandable checks, comments, and approvals.
+  - **Usage**: Live context occupancy bar with auto-compact threshold marker, streaming token rate, category breakdown while active, and confirmed manual **Compact context**—plus **Session** spend/tokens and cache hit rate, current model **Quota** windows, and a shortcut to the full Usage page.
+  - **Files & Details**: Changed and generated files aggregated across turns (click to preview or copy path) alongside directory, project, device, model, and permissions.
+- **Interactive plugin forms, Mail cards, and multi-file HTML previews**:
+  - **Forms & Mail cards**: Plugin cards now support inline and multiline form fields with live save status. Mail cards add validated recipient chips, attachments up to 16 MB (with inline image insertion for HTML drafts), sandboxed HTML preview and body editing (with an opt-in **Load external images** control), an **Expand** modal, send undo countdown, and read-only **Previous draft** views when superseded as well as **Legacy draft** views for older mail card formats.
+  - **Multi-file HTML site preview**: Opening an `.html` file automatically bundles local relative stylesheets, script modules, images, fonts, and media (up to 32 files, 2 MiB per file, 4 MiB total) so multi-file pages render intact with an asset count indicator.
+- **Safety-refusal recovery & refreshed Mermaid flowcharts**:
+  - **Switch model & retry**: When a provider safety policy blocks a reply, RunCindy Web shows a clear localized notice with a **Switch model & retry** action that opens the model picker and retries automatically once you pick another model.
+  - **Mermaid flowcharts & database cards**: Flowcharts now render with cleaner rounded nodes, rounded decision diamonds, smooth step connectors, and database icon cards, with matched light/dark colors in both the full-screen lightbox and exported standalone SVGs.
+- **Automations, recency, and smoother performance**: Transient quiet pre-run check failures in Automations no longer raise noisy failure banners, unread badges, or failed-filter flags (without masking earlier unrecovered failures), while failed pre-run checks now display the failing script, error code, and consecutive streak in detail banners and run history. Long-running tasks making progress stay fresh in active time-range filters and recency sorting, and streaming telemetry, long PDF scrolling, sidebar hovers, and background tab timers have been optimized to cut unnecessary redraws.
