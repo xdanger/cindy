@@ -830,7 +830,8 @@ export function applyRemotePushToLocalCache(
       }
       break;
     }
-    case 'message-turn-cost': {
+    case 'message-turn-cost':
+    case 'message-model-mismatch': {
       const { threadId: costThreadKey, clientId, patch } = push;
       const inFlightPatches = runtime.inFlightTurnCostPatches.get(costThreadKey);
       if (inFlightPatches) {

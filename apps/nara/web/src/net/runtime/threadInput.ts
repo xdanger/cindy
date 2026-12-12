@@ -1,5 +1,9 @@
 import type { BrowserRuntimeContext } from './context';
-import { QUEUE_MOVE_RPC_TIMEOUT_MS } from './constants';
+import {
+  COMPACT_SESSION_INVOKE_TIMEOUT_MS,
+  COMPACT_SESSION_RPC_TIMEOUT_MS,
+  QUEUE_MOVE_RPC_TIMEOUT_MS,
+} from './constants';
 import {
   createRuntimeError,
   attachmentInvokeTimeoutMs,
@@ -26,7 +30,11 @@ import {
 import { randomUuid } from '../browserCrypto';
 import { isDeviceMissingChannelError as deviceLacksChannel } from '../channelErrors';
 import { commitInputProjection } from '../endpoints';
-import type { QueuedInputReceiptResult } from '../runtimeContract';
+import type {
+  CompactThreadChannel,
+  CompactThreadResult,
+  QueuedInputReceiptResult,
+} from '../runtimeContract';
 import { makeThreadKey, parseThreadKey } from '../../threadKey';
 import { unwrapMessages } from '../../messageOrder';
 import type { SlashCommandRange } from '../../slashCommands';
@@ -516,6 +524,96 @@ export async function abortThread(runtime: BrowserRuntimeContext, threadId: stri
     }
     return projection;
   });
+}
+
+export async function compactThread(
+  runtime: BrowserRuntimeContext,
+  threadId: string,
+  channel: CompactThreadChannel,
+): Promise<CompactThreadResult> {
+  return runtime.runOrProxy(
+    'compactThread',
+    [threadId, channel],
+    async (): Promise<CompactThreadResult> => {
+      const parsed = runtime.requireThreadKey(threadId);
+      if (channel === 'claude-input') {
+        const ctx = await hydrateQueuedContext(runtime, threadId, parsed.executorId, parsed.sessionId);
+        const createOpts: Record<string, unknown> = {
+          agentKind: 'claude-code',
+          planMode: false,
+          ...(ctx.workingDir !== undefined ? { workingDir: ctx.workingDir } : {}),
+          ...(ctx.projectDir !== undefined ? { projectDir: ctx.projectDir } : {}),
+          ...(ctx.model !== undefined ? { model: ctx.model } : {}),
+          ...(ctx.effort !== undefined ? { effort: ctx.effort } : {}),
+          ...(ctx.permissionMode !== undefined ? { permissionMode: ctx.permissionMode } : {}),
+          ...(ctx.fastMode !== undefined ? { fastMode: ctx.fastMode } : {}),
+          ...(ctx.resumeSessionId !== undefined ? { resumeSessionId: ctx.resumeSessionId } : {}),
+          ...(ctx.providerId !== undefined ? { providerId: ctx.providerId } : {}),
+          ...(ctx.remoteHostId !== undefined ? { remoteHostId: ctx.remoteHostId } : {}),
+        };
+        const marking = runtime.liveThreads.markThreadCompacting(threadId, true);
+        if (marking) runtime.emit({ type: 'thread-live-state', data: marking });
+        try {
+          const raw = await runtime.controller.invoke<unknown>(
+            parsed.executorId,
+            'maker:input:compact',
+            [parsed.sessionId, createOpts, {}],
+          );
+          const projection = normalizeInputProjection(raw);
+          if (projection) {
+            const snap = runtime.liveThreads.applyInputProjection(threadId, projection);
+            if (snap) runtime.emit({ type: 'thread-live-state', data: snap });
+          }
+          const rawError =
+            projection?.error ??
+            (raw && typeof raw === 'object' && typeof (raw as { error?: unknown }).error === 'string'
+              ? (raw as { error: string }).error
+              : null);
+          if (rawError) {
+            const cleared = runtime.liveThreads.markThreadCompacting(threadId, false);
+            if (cleared) runtime.emit({ type: 'thread-live-state', data: cleared });
+          }
+          return { kind: 'started', error: rawError, inputProjection: projection };
+        } catch (err) {
+          const cleared = runtime.liveThreads.markThreadCompacting(threadId, false);
+          if (cleared) runtime.emit({ type: 'thread-live-state', data: cleared });
+          throw err;
+        }
+      }
+      const marking = runtime.liveThreads.markThreadCompacting(threadId, true);
+      if (marking) runtime.emit({ type: 'thread-live-state', data: marking });
+      try {
+        const raw = await runtime.controller.invoke<unknown>(
+          parsed.executorId,
+          'maker:compact-session',
+          [parsed.sessionId],
+          { timeoutMs: COMPACT_SESSION_INVOKE_TIMEOUT_MS },
+        );
+        const obj = raw && typeof raw === 'object' && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : null;
+        const noop = obj?.noop === true || obj?.compacted === false;
+        const tokensBefore =
+          typeof obj?.tokensBefore === 'number' && Number.isFinite(obj.tokensBefore)
+            ? Math.round(obj.tokensBefore)
+            : undefined;
+        const estimatedTokensAfter =
+          typeof obj?.estimatedTokensAfter === 'number' && Number.isFinite(obj.estimatedTokensAfter)
+            ? Math.round(obj.estimatedTokensAfter)
+            : undefined;
+        return {
+          kind: 'completed',
+          noop,
+          ...(tokensBefore !== undefined ? { tokensBefore } : {}),
+          ...(estimatedTokensAfter !== undefined ? { estimatedTokensAfter } : {}),
+        };
+      } finally {
+        const cleared = runtime.liveThreads.markThreadCompacting(threadId, false);
+        if (cleared) runtime.emit({ type: 'thread-live-state', data: cleared });
+      }
+    },
+    { timeoutMs: COMPACT_SESSION_RPC_TIMEOUT_MS },
+  );
 }
 
 interface QueueMoveRefreshCursor {

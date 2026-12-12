@@ -181,6 +181,7 @@ const PUBLIC_RUNTIME_METHODS = {
   getThreadInputProjection: threadInput.getThreadInputProjection,
   sendMessage: threadInput.sendMessage,
   abortThread: threadInput.abortThread,
+  compactThread: threadInput.compactThread,
   moveQueuedInput: threadInput.moveQueuedInput,
   mutateUnsentInput: threadInput.mutateUnsentInput,
   getQueuedInputReceipt: threadInput.getQueuedInputReceipt,

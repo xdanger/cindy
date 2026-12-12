@@ -34,6 +34,10 @@ import {
 } from '@cindy/maker-shared/orca-team';
 import { parseNaraOrcaTeamWorkers, type NaraOrcaTeamWorker } from '../orca';
 import {
+  normalizeUsageCostMoney,
+  normalizeUsageCostRows,
+} from '@cindy/maker-shared/usage-cost-details';
+import {
   SETTINGS_NAVIGATE_CHANNEL,
   type SettingsNavigationTarget,
 } from '@cindy/maker-shared/settings-navigation';
@@ -70,6 +74,12 @@ import {
   isAuthoritativeSessionNotFoundError,
   type ThreadSessionLookupResult,
 } from './channelErrors';
+import type {
+  ClaudeSessionRoute,
+  ModelContextLimitResult,
+  SessionEstimatedValueResult,
+  ThreadContextUsageResult,
+} from './runtimeContract';
 import type { RpcEndpoint } from './tabSyncHub';
 import type { ThreadLiveSnapshot } from './threadLiveState';
 
@@ -750,6 +760,141 @@ export const HOST_ENDPOINTS = {
     channel: 'maker:agent-task:stop',
     timeout: 'runnerInvoke',
     parse: toVoid,
+  }),
+  getSessionEstimatedValue: threadEndpoint<
+    [threadId: string, opts?: { includeBreakdown?: boolean }],
+    SessionEstimatedValueResult | null,
+    unknown
+  >({
+    channel: 'local-db:messages:estimatedSessionValue',
+    invalidKey: () => null,
+    payload: (sessionId, opts) => (opts ? [sessionId, opts] : [sessionId]),
+    retryOnFailover: true,
+    parse: (raw) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+      const obj = raw as Record<string, unknown>;
+      const totalValueMoney = normalizeUsageCostMoney(obj.totalValueMoney);
+      const totalValueAmounts = Array.isArray(obj.totalValueAmounts)
+        ? obj.totalValueAmounts
+            .map(normalizeUsageCostMoney)
+            .filter((item): item is NonNullable<typeof item> => item !== null)
+        : [];
+      const totalValueUsd =
+        typeof obj.totalValueUsd === 'number' && Number.isFinite(obj.totalValueUsd) && obj.totalValueUsd >= 0
+          ? obj.totalValueUsd
+          : 0;
+      const recordedTaskTokens =
+        typeof obj.recordedTaskTokens === 'number' &&
+        Number.isFinite(obj.recordedTaskTokens) &&
+        obj.recordedTaskTokens >= 0
+          ? Math.round(obj.recordedTaskTokens)
+          : undefined;
+      return {
+        totalValueMoney,
+        totalValueAmounts,
+        totalValueUsd,
+        ...(recordedTaskTokens !== undefined ? { recordedTaskTokens } : {}),
+        costBreakdown: normalizeUsageCostRows(obj.costBreakdown),
+      };
+    },
+    onError: () => null,
+  }),
+  getThreadContextUsage: threadEndpoint<[threadId: string], ThreadContextUsageResult, unknown>({
+    channel: 'maker:get-context-usage',
+    invalidKey: () => ({ status: 'unsupported' }),
+    payload: (sessionId) => [sessionId],
+    retryOnFailover: true,
+    parse: (raw) =>
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? { status: 'ok', usage: raw as Record<string, unknown> }
+        : { status: 'unsupported' },
+    onError: (err) => {
+      const code = typeof (err as { code?: unknown } | null)?.code === 'string'
+        ? (err as { code: string }).code
+        : '';
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (
+        code === 'UNSUPPORTED_CAPABILITY' ||
+        code === 'CHANNEL_NOT_ALLOWED' ||
+        /\b(?:UNSUPPORTED_CAPABILITY|CHANNEL_NOT_ALLOWED)\b/i.test(msg)
+      ) {
+        return { status: 'unsupported' };
+      }
+      if (code === 'NOT_FOUND' || /\bNOT_FOUND\b/i.test(msg) || /not running/i.test(msg)) {
+        return { status: 'idle' };
+      }
+      throw err;
+    },
+  }),
+  getClaudeSessionRoute: threadEndpoint<[threadId: string], ClaudeSessionRoute, unknown>({
+    channel: 'maker:claude-session-route:get',
+    invalidKey: () => null,
+    payload: (sessionId) => [sessionId],
+    retryOnFailover: true,
+    parse: (raw) => (raw === 'gateway' || raw === 'subscription' ? raw : null),
+    onError: () => null,
+  }),
+  getModelContextLimit: deviceEndpoint<
+    [
+      executorId: string,
+      target: {
+        providerId: string;
+        agent: 'claude-code' | 'codex' | 'pi';
+        modelId: string;
+        sessionId?: string;
+      },
+    ],
+    ModelContextLimitResult | null,
+    unknown
+  >({
+    channel: 'maker:model-context-limit:get',
+    emptyDevice: () => null,
+    payload: (target) => [target],
+    retryOnFailover: true,
+    parse: (raw) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+      const obj = raw as Record<string, unknown>;
+      const limit =
+        typeof obj.limit === 'number' && Number.isFinite(obj.limit) && obj.limit > 0
+          ? Math.round(obj.limit)
+          : null;
+      const compObj =
+        obj.compaction && typeof obj.compaction === 'object' && !Array.isArray(obj.compaction)
+          ? (obj.compaction as Record<string, unknown>)
+          : null;
+      const compactionPct =
+        typeof compObj?.pct === 'number' && Number.isFinite(compObj.pct) && compObj.pct > 0
+          ? compObj.pct
+          : null;
+      const codexObj =
+        obj.codexContext && typeof obj.codexContext === 'object' && !Array.isArray(obj.codexContext)
+          ? (obj.codexContext as Record<string, unknown>)
+          : null;
+      const codexContext =
+        codexObj &&
+        typeof codexObj.contextWindow === 'number' &&
+        Number.isFinite(codexObj.contextWindow) &&
+        codexObj.contextWindow > 0 &&
+        typeof codexObj.usableContextWindow === 'number' &&
+        Number.isFinite(codexObj.usableContextWindow) &&
+        codexObj.usableContextWindow > 0 &&
+        typeof codexObj.autoCompactTokenLimit === 'number' &&
+        Number.isFinite(codexObj.autoCompactTokenLimit) &&
+        codexObj.autoCompactTokenLimit > 0
+          ? {
+              contextWindow: Math.round(codexObj.contextWindow),
+              usableContextWindow: Math.round(codexObj.usableContextWindow),
+              autoCompactTokenLimit: Math.round(codexObj.autoCompactTokenLimit),
+              ...(codexObj.pendingApply === true ? { pendingApply: true } : {}),
+            }
+          : undefined;
+      return {
+        limit,
+        compactionPct,
+        ...(codexContext ? { codexContext } : {}),
+      };
+    },
+    onError: () => null,
   }),
 
   getOrcaCollaborationSettings: deviceEndpoint<

@@ -152,6 +152,7 @@ export async function getThreadMessages(runtime: BrowserRuntimeContext, threadId
     const startGen = runtime.scopeGeneration;
     const startHistoryGen = runtime.threadHistoryGeneration.get(threadId) ?? 0;
     const startedAtSeq = runtime.liveThreads.getEventSeq(threadId);
+    const startedAtUsageSeq = runtime.liveThreads.getUsageSeq(threadId);
     runtime.beginThreadOp(threadId);
     try {
       const liveResult = await runtime.runOrProxy(
@@ -179,7 +180,10 @@ export async function getThreadMessages(runtime: BrowserRuntimeContext, threadId
             threadId,
             boundThreadMessagesResponse(liveResult, DEFAULT_MAX_MESSAGES_PER_THREAD),
           );
-          runtime.liveThreads.applyMessagesResponse(threadId, liveResult, { startedAtSeq });
+          runtime.liveThreads.applyMessagesResponse(threadId, liveResult, {
+            startedAtSeq,
+            startedAtUsageSeq,
+          });
         }
       }
       return liveResult;
@@ -198,6 +202,7 @@ export async function getThreadMessagesForCaller(runtime: BrowserRuntimeContext,
   const startGen = runtime.scopeGeneration;
   const boundedLimit = Math.min(Math.max(1, limit), 100);
   const startedAtSeq = runtime.liveThreads.getEventSeq(threadId);
+  const startedAtUsageSeq = runtime.liveThreads.getUsageSeq(threadId);
   const inflightKey = `${startGen}:${threadId}:${boundedLimit}:${startedAtSeq}`;
   const existingRead = runtime.inFlightThreadMessageReads.get(inflightKey);
   if (existingRead && !existingRead.joinedTabs.has(callerTabId)) {
@@ -427,6 +432,7 @@ export async function getThreadMessagesForCaller(runtime: BrowserRuntimeContext,
         runtime.setMemThreadMessages(threadId, bounded);
         const liveSnap = runtime.liveThreads.applyMessagesResponse(threadId, liveResult, {
           startedAtSeq,
+          startedAtUsageSeq,
         });
         runtime.emit({ type: 'thread-live-state', data: liveSnap });
         if (startScope && runtime.activeScope === startScope) {

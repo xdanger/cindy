@@ -35,7 +35,11 @@ export {
   type TranscriptGhostDirective,
   type TranscriptHookSource,
 } from './transcript/userOrigins';
-export { applyTurnCostPatchToMessages, buildTurnCostAgentMetaPatch } from './transcript/turnUsage';
+export {
+  applyTurnCostPatchToMessages,
+  buildModelMismatchAgentMetaPatch,
+  buildTurnCostAgentMetaPatch,
+} from './transcript/turnUsage';
 export {
   MAX_LIVE_ACTIVITY_STEPS,
   type ActivityCategory,
