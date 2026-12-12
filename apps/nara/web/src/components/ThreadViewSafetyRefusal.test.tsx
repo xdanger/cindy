@@ -231,6 +231,7 @@ describe('ThreadView safety refusal switch-model-and-retry recovery', () => {
     inputProjection?: ThreadInputProjection | null;
     modelSwitchIntent?: ThreadModelSwitchIntent | null;
     inTurn?: boolean;
+    awaitingTurnStart?: boolean;
     onSwitchModel?: (
       threadId: string,
       payload: SwitchThreadModelPayload,
@@ -239,6 +240,7 @@ describe('ThreadView safety refusal switch-model-and-retry recovery', () => {
       confirmedRecoveryClientId: string | null,
       expectedTailRecoveryId?: string,
     ) => Promise<void>;
+    onClearInputError?: (expectedTailRecoveryId?: string) => Promise<void>;
   }) {
     act(() => {
       root.render(
@@ -251,9 +253,12 @@ describe('ThreadView safety refusal switch-model-and-retry recovery', () => {
             messages={NO_MESSAGES}
             streaming={EMPTY_STREAMING}
             pendingInteractions={NO_INTERACTIONS}
-            inputProjection={opts.inputProjection ?? makeSafetyProjection()}
+            inputProjection={
+              opts.inputProjection === undefined ? makeSafetyProjection() : opts.inputProjection
+            }
             modelSwitchIntent={opts.modelSwitchIntent ?? null}
             inTurn={opts.inTurn ?? false}
+            awaitingTurnStart={opts.awaitingTurnStart ?? false}
             loadingMessages={false}
             shortcuts={SHORTCUTS}
             onSelectTab={noop}
@@ -262,7 +267,7 @@ describe('ThreadView safety refusal switch-model-and-retry recovery', () => {
             onSend={noopAsync}
             onAbort={noopAsync}
             onRetryInputError={opts.onRetryInputError}
-            onClearInputError={noopAsync}
+            onClearInputError={opts.onClearInputError ?? noopAsync}
             onArchiveToggle={noopAsync}
             onResolveInteraction={noopAsync}
           />
@@ -1053,11 +1058,16 @@ describe('ThreadView safety refusal switch-model-and-retry recovery', () => {
     expect(findSwitchPill()).toBeNull();
     expect(findPlainRetryButton()).not.toBeNull();
 
+    const gpt54Option = findModelOptionByText('GPT-5.4');
+    if (!gpt54Option) {
+      act(() => {
+        findModelTrigger()?.click();
+      });
+    }
+    const reopenedGpt54 = findModelOptionByText('GPT-5.4');
+    expect(reopenedGpt54).not.toBeNull();
     act(() => {
-      findModelTrigger()?.click();
-    });
-    act(() => {
-      findModelOptionByText('GPT-5.4')?.click();
+      reopenedGpt54?.click();
     });
     await flushMicrotasks();
 
@@ -1110,6 +1120,464 @@ describe('ThreadView safety refusal switch-model-and-retry recovery', () => {
     await flushMicrotasks();
 
     expect(findSwitchPill()).toBeNull();
+    expect(findPlainRetryButton()).toBeNull();
+  });
+
+  it('preserves remembered refused model across transient null inputProjection on return navigation', async () => {
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+    const refusalProjection = makeSafetyProjection({ errorInstanceId: 'inst-transient-nav' });
+
+    renderView({
+      thread: makeThread({ id: 'dev-1::s-1', sessionId: 's-1', model: 'gpt-5.4' }),
+      inputProjection: refusalProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+
+    act(() => {
+      findModelTrigger()?.click();
+    });
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+    await flushMicrotasks();
+    expect(findPlainRetryButton()).not.toBeNull();
+
+    renderView({
+      thread: makeThread({ id: 'dev-1::s-2', sessionId: 's-2', model: 'gpt-5.4' }),
+      inputProjection: { pendingQueue: [], queuePaused: false, error: null, errorRetryText: null },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    renderView({
+      thread: makeThread({ id: 'dev-1::s-1', sessionId: 's-1', model: 'gpt-5.3-codex' }),
+      inputProjection: null,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    renderView({
+      thread: makeThread({ id: 'dev-1::s-1', sessionId: 's-1', model: 'gpt-5.3-codex' }),
+      inputProjection: refusalProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    expect(findSwitchPill()).toBeNull();
+    expect(findPlainRetryButton()).not.toBeNull();
+
+    const gpt54Option = findModelOptionByText('GPT-5.4');
+    if (!gpt54Option) {
+      act(() => {
+        findModelTrigger()?.click();
+      });
+    }
+    const reopenedGpt54 = findModelOptionByText('GPT-5.4');
+    expect(reopenedGpt54).not.toBeNull();
+    act(() => {
+      reopenedGpt54?.click();
+    });
+    await flushMicrotasks();
+
+    expect(onRetryInputError).not.toHaveBeenCalled();
+    expect(findSwitchPill()).not.toBeNull();
+    expect(findPlainRetryButton()).toBeNull();
+  });
+
+  it('disarms pending auto-retry on transient null inputProjection without wiping the episode', async () => {
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+    const refusalProjection = makeSafetyProjection({ errorInstanceId: 'inst-transient-armed' });
+
+    renderView({
+      thread: makeThread({ model: 'gpt-5.4' }),
+      inputProjection: refusalProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+
+    act(() => {
+      findSwitchPill()?.click();
+    });
+    expect(findModelPopover()).not.toBeNull();
+
+    renderView({
+      thread: makeThread({ model: 'gpt-5.4' }),
+      inputProjection: null,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    renderView({
+      thread: makeThread({ model: 'gpt-5.3-codex' }),
+      inputProjection: refusalProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    expect(onRetryInputError).not.toHaveBeenCalled();
+    expect(findSwitchPill()).toBeNull();
+    expect(findPlainRetryButton()).not.toBeNull();
+
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+    await flushMicrotasks();
+
+    expect(onRetryInputError).not.toHaveBeenCalled();
+    expect(findPlainRetryButton()).not.toBeNull();
+  });
+
+  it('clears the remembered episode once a non-null inputProjection confirms error is null after transient null', async () => {
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+    const refusalProjection = makeSafetyProjection({ errorInstanceId: 'inst-clear-after-null' });
+
+    renderView({
+      thread: makeThread({ id: 'dev-1::s-1', sessionId: 's-1', model: 'gpt-5.4' }),
+      inputProjection: refusalProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+
+    act(() => {
+      findModelTrigger()?.click();
+    });
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+    await flushMicrotasks();
+    expect(findPlainRetryButton()).not.toBeNull();
+
+    renderView({
+      thread: makeThread({ id: 'dev-1::s-1', sessionId: 's-1', model: 'gpt-5.3-codex' }),
+      inputProjection: null,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    renderView({
+      thread: makeThread({ id: 'dev-1::s-1', sessionId: 's-1', model: 'gpt-5.3-codex' }),
+      inputProjection: { pendingQueue: [], queuePaused: false, error: null, errorRetryText: null },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    renderView({
+      thread: makeThread({ id: 'dev-1::s-1', sessionId: 's-1', model: 'gpt-5.3-codex' }),
+      inputProjection: refusalProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    expect(findSwitchPill()).not.toBeNull();
+    expect(findPlainRetryButton()).toBeNull();
+  });
+
+  it('re-locks Retry when host restores the refused model while navigated away on another thread', async () => {
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+    const refusalProjection = makeSafetyProjection({ errorInstanceId: 'inst-host-restored' });
+
+    renderView({
+      thread: makeThread({ id: 'dev-1::s-1', sessionId: 's-1', model: 'gpt-5.4' }),
+      inputProjection: refusalProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+
+    act(() => {
+      findModelTrigger()?.click();
+    });
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+    await flushMicrotasks();
+
+    renderView({
+      thread: makeThread({ id: 'dev-1::s-1', sessionId: 's-1', model: 'gpt-5.3-codex' }),
+      inputProjection: refusalProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+    expect(findPlainRetryButton()).not.toBeNull();
+
+    renderView({
+      thread: makeThread({ id: 'dev-1::s-2', sessionId: 's-2', model: 'gpt-5.4' }),
+      inputProjection: { pendingQueue: [], queuePaused: false, error: null, errorRetryText: null },
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    renderView({
+      thread: makeThread({ id: 'dev-1::s-1', sessionId: 's-1', model: 'gpt-5.4' }),
+      inputProjection: refusalProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    expect(findSwitchPill()).not.toBeNull();
+    expect(findPlainRetryButton()).toBeNull();
+  });
+
+  it('disarms pending auto-retry synchronously when Dismiss is clicked while a model switch is in flight', async () => {
+    let resolveSwitch: ((res: SwitchThreadModelResult) => void) | null = null;
+    const onSwitchModel = vi.fn(
+      () =>
+        new Promise<SwitchThreadModelResult>((resolve) => {
+          resolveSwitch = resolve;
+        }),
+    );
+    const onRetryInputError = vi.fn(async () => undefined);
+    const onClearInputError = vi.fn(() => new Promise<void>(() => undefined));
+
+    renderView({ onSwitchModel, onRetryInputError, onClearInputError });
+
+    act(() => {
+      findSwitchPill()?.click();
+    });
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+
+    const dismissBtn = container.querySelector<HTMLButtonElement>(
+      `button[aria-label="${en['thread.inputDismiss']}"]`,
+    );
+    expect(dismissBtn).not.toBeNull();
+    act(() => {
+      dismissBtn?.click();
+    });
+    expect(onClearInputError).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      resolveSwitch?.({ deferred: false, kind: 'set-model', intent: null });
+    });
+    await flushMicrotasks();
+
+    expect(onRetryInputError).not.toHaveBeenCalled();
+  });
+
+  it('tracks in-flight manual retries independently per thread across navigation', async () => {
+    let resolveRetryA: (() => void) | null = null;
+    let resolveRetryB: (() => void) | null = null;
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(
+      (confirmedId: string | null) =>
+        new Promise<void>((resolve) => {
+          if (confirmedId === 'rec-a') resolveRetryA = resolve;
+          else resolveRetryB = resolve;
+        }),
+    );
+    const threadA = makeThread({ id: 'dev-1::s-a', sessionId: 's-a', model: 'gpt-5.4' });
+    const threadB = makeThread({ id: 'dev-1::s-b', sessionId: 's-b', model: 'gpt-5.4' });
+    const projA = makeSafetyProjection({
+      errorInstanceId: 'inst-a',
+      recoveryClientId: 'rec-a',
+      tailRecovery: { id: 'tr-a', action: 'retry', targetClientId: 'rec-a' },
+    });
+    const projB = makeSafetyProjection({
+      errorInstanceId: 'inst-b',
+      recoveryClientId: 'rec-b',
+      tailRecovery: { id: 'tr-b', action: 'retry', targetClientId: 'rec-b' },
+    });
+
+    renderView({ thread: threadA, inputProjection: projA, onSwitchModel, onRetryInputError });
+    act(() => {
+      findModelTrigger()?.click();
+    });
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+    await flushMicrotasks();
+    act(() => {
+      findPlainRetryButton()?.click();
+    });
+    expect(findPlainRetryButton()?.disabled).toBe(true);
+    expect(findPlainRetryButton()?.classList.contains('is-retrying')).toBe(true);
+
+    renderView({ thread: threadB, inputProjection: projB, onSwitchModel, onRetryInputError });
+    await flushMicrotasks();
+    act(() => {
+      findModelTrigger()?.click();
+    });
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+    await flushMicrotasks();
+    expect(findPlainRetryButton()?.disabled).toBe(false);
+    act(() => {
+      findPlainRetryButton()?.click();
+    });
+    expect(findPlainRetryButton()?.disabled).toBe(true);
+
+    renderView({
+      thread: { ...threadA, model: 'gpt-5.3-codex' },
+      inputProjection: projA,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+    expect(findPlainRetryButton()?.disabled).toBe(true);
+    expect(findPlainRetryButton()?.classList.contains('is-retrying')).toBe(true);
+
+    act(() => {
+      resolveRetryB?.();
+    });
+    await flushMicrotasks();
+    expect(findPlainRetryButton()?.disabled).toBe(true);
+
+    act(() => {
+      resolveRetryA?.();
+    });
+    await flushMicrotasks();
+    expect(findPlainRetryButton()?.disabled).toBe(false);
+    expect(findPlainRetryButton()?.classList.contains('is-retrying')).toBe(false);
+  });
+
+  it('rejects stale switch results and does not auto-retry when hostPatchedDuringSwitch already restored the refused model', async () => {
+    let resolveSwitch: ((res: SwitchThreadModelResult) => void) | null = null;
+    const onSwitchModel = vi.fn(
+      () =>
+        new Promise<SwitchThreadModelResult>((resolve) => {
+          resolveSwitch = resolve;
+        }),
+    );
+    const onRetryInputError = vi.fn(async () => undefined);
+
+    renderView({
+      thread: makeThread({ model: 'gpt-5.4' }),
+      onSwitchModel,
+      onRetryInputError,
+    });
+
+    act(() => {
+      findSwitchPill()?.click();
+    });
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+
+    renderView({
+      thread: makeThread({ model: 'gpt-5.3-codex' }),
+      onSwitchModel,
+      onRetryInputError,
+    });
+    renderView({
+      thread: makeThread({ model: 'gpt-5.4' }),
+      onSwitchModel,
+      onRetryInputError,
+    });
+
+    act(() => {
+      resolveSwitch?.({
+        deferred: false,
+        hostPatchedDuringSwitch: true,
+        kind: 'set-model',
+        intent: null,
+      });
+    });
+    await flushMicrotasks();
+
+    expect(onRetryInputError).not.toHaveBeenCalled();
+    expect(findSwitchPill()).not.toBeNull();
+    expect(findPlainRetryButton()).toBeNull();
+  });
+
+  it('preserves refusal identity across transient busy states without losing the switched model', async () => {
+    const onSwitchModel = vi.fn(async () => ({
+      deferred: false,
+      kind: 'set-model' as const,
+      intent: null,
+    }));
+    const onRetryInputError = vi.fn(async () => undefined);
+    const refusalProjection = makeSafetyProjection({ errorInstanceId: 'inst-transient-busy' });
+
+    renderView({
+      thread: makeThread({ model: 'gpt-5.4' }),
+      inputProjection: refusalProjection,
+      onSwitchModel,
+      onRetryInputError,
+    });
+
+    act(() => {
+      findModelTrigger()?.click();
+    });
+    act(() => {
+      findModelOptionByText('GPT-5.3 Codex')?.click();
+    });
+    await flushMicrotasks();
+    expect(findPlainRetryButton()).not.toBeNull();
+
+    renderView({
+      thread: makeThread({ model: 'gpt-5.3-codex' }),
+      inputProjection: refusalProjection,
+      awaitingTurnStart: true,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+    expect(findSwitchPill()).toBeNull();
+
+    renderView({
+      thread: makeThread({ model: 'gpt-5.3-codex' }),
+      inputProjection: refusalProjection,
+      awaitingTurnStart: false,
+      onSwitchModel,
+      onRetryInputError,
+    });
+    await flushMicrotasks();
+
+    expect(findSwitchPill()).toBeNull();
+    expect(findPlainRetryButton()).not.toBeNull();
+
+    const gpt54Option = findModelOptionByText('GPT-5.4');
+    if (!gpt54Option) {
+      act(() => {
+        findModelTrigger()?.click();
+      });
+    }
+    const reopenedGpt54 = findModelOptionByText('GPT-5.4');
+    expect(reopenedGpt54).not.toBeNull();
+    act(() => {
+      reopenedGpt54?.click();
+    });
+    await flushMicrotasks();
+
+    expect(onRetryInputError).not.toHaveBeenCalled();
+    expect(findSwitchPill()).not.toBeNull();
     expect(findPlainRetryButton()).toBeNull();
   });
 });

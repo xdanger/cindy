@@ -76,7 +76,11 @@ export interface UseThreadModelSwitchQueueParams {
     threadId: string,
     payload: SwitchThreadModelPayload,
   ) => Promise<SwitchThreadModelResult>;
-  onModelSwitchSucceeded?: (threadId: string, modelId: string) => void;
+  onModelSwitchSucceeded?: (
+    threadId: string,
+    modelId: string,
+    meta?: { hostPatchedDuringSwitch?: boolean; deferred?: boolean },
+  ) => void;
   onModelSwitchSettled?: (
     threadId: string,
     outcome: ModelSwitchSettleOutcome,
@@ -418,7 +422,10 @@ export function useThreadModelSwitchQueue({
       } else if (res.kind === 'set-model' || res.kind === 'switch-agent') {
         outcome = 'succeeded';
         if (mountedRef.current) {
-          onModelSwitchSucceededRef.current?.(targetThreadId, wireModel);
+          onModelSwitchSucceededRef.current?.(targetThreadId, wireModel, {
+            hostPatchedDuringSwitch: res.hostPatchedDuringSwitch === true,
+            deferred: res.deferred === true,
+          });
         }
       } else if (res.kind === 'set-effort' || res.kind === 'set-fast-mode') {
         outcome = 'option';

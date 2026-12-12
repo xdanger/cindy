@@ -33,6 +33,9 @@ import type { ModelSwitchSettleOutcome } from './useThreadModelSwitchQueue';
 
 const MAX_REMEMBERED_EPISODES = 64;
 const rememberedEpisodes = new Map<string, SafetyRefusalEpisodeState>();
+const confirmedSwitchedModels = new WeakSet<
+  NonNullable<SafetyRefusalEpisodeState['switchedModel']>
+>();
 
 export function clearSafetyRefusalEpisodeMemory(): void {
   rememberedEpisodes.clear();
@@ -81,11 +84,16 @@ export interface SafetyRefusalRecoveryState {
   canSwitchModelAndRetry: boolean;
   retrying: boolean;
   onSwitchModelAndRetry: () => void;
+  disarmAutoRetry: () => void;
   onRetryInputError: (
     confirmedRecoveryClientId: string | null,
     expectedTailRecoveryId?: string,
   ) => void;
-  noteModelSwitched: (threadId: string, modelId: string) => void;
+  noteModelSwitched: (
+    threadId: string,
+    modelId: string,
+    meta?: { hostPatchedDuringSwitch?: boolean; deferred?: boolean },
+  ) => void;
   noteModelSwitchSettled: (
     threadId: string,
     outcome: ModelSwitchSettleOutcome,
@@ -127,6 +135,8 @@ export function useSafetyRefusalRecovery({
     inputProjection?.error,
     inputProjection?.errorReason,
   );
+  const safetyRefusalErrorRef = useRef(safetyRefusalError);
+  safetyRefusalErrorRef.current = safetyRefusalError;
   const isLiveSafetyRefusalActive =
     safetyRefusalError && !isStreaming && !inTurn && !awaitingTurnStart && !autoContinueWaitActive;
   const liveInstanceId = isLiveSafetyRefusalActive
@@ -182,9 +192,9 @@ export function useSafetyRefusalRecovery({
   );
 
   const [switchSettledSeq, setSwitchSettledSeq] = useState(0);
-  const [retryingThreadId, setRetryingThreadId] = useState<string | null>(null);
-  const retryingThreadIdRef = useRef<string | null>(null);
-  const retrying = retryingThreadId === sessionKey;
+  const [retryingThreads, setRetryingThreads] = useState<ReadonlySet<string>>(() => new Set());
+  const retryingThreadsRef = useRef<Set<string>>(new Set());
+  const retrying = retryingThreads.has(sessionKey);
   const armedSelectionReadyRef = useRef(false);
   const optimisticModelSelectionRef = useRef(optimisticModelSelection);
   optimisticModelSelectionRef.current = optimisticModelSelection;
@@ -204,6 +214,8 @@ export function useSafetyRefusalRecovery({
     () => canonicalSafetyModelId(fallbackEffectiveModelId),
     [fallbackEffectiveModelId],
   );
+  const fallbackCanonicalModelRef = useRef<string | null>(fallbackCanonicalModel);
+  fallbackCanonicalModelRef.current = fallbackCanonicalModel;
 
   const failedIntentCanonical =
     modelSwitchIntent?.preparation === 'failed'
@@ -280,14 +292,19 @@ export function useSafetyRefusalRecovery({
       const targetThreadId = threadIdRef.current;
       if (
         !retryFn ||
-        retryingThreadIdRef.current === targetThreadId ||
+        retryingThreadsRef.current.has(targetThreadId) ||
         hasPendingModelSwitch(targetThreadId) ||
         Boolean(optimisticModelSelectionRef.current)
       ) {
         return;
       }
-      retryingThreadIdRef.current = targetThreadId;
-      setRetryingThreadId(targetThreadId);
+      retryingThreadsRef.current.add(targetThreadId);
+      setRetryingThreads((prev) => {
+        if (prev.has(targetThreadId)) return prev;
+        const next = new Set(prev);
+        next.add(targetThreadId);
+        return next;
+      });
       try {
         await retryFn(confirmedRecoveryClientId, expectedTailRecoveryId);
       } catch (err) {
@@ -302,11 +319,14 @@ export function useSafetyRefusalRecovery({
           );
         }
       } finally {
-        if (retryingThreadIdRef.current === targetThreadId) {
-          retryingThreadIdRef.current = null;
-          if (mountedRef.current) {
-            setRetryingThreadId((prev) => (prev === targetThreadId ? null : prev));
-          }
+        retryingThreadsRef.current.delete(targetThreadId);
+        if (mountedRef.current) {
+          setRetryingThreads((prev) => {
+            if (!prev.has(targetThreadId)) return prev;
+            const next = new Set(prev);
+            next.delete(targetThreadId);
+            return next;
+          });
         }
       }
     },
@@ -327,7 +347,14 @@ export function useSafetyRefusalRecovery({
     hasPendingModelSwitch(sessionKey) ||
     Boolean(optimisticModelSelection);
 
+  const hasInputProjection = inputProjection !== null;
+
   useEffect(() => {
+    if (!hasInputProjection || (safetyRefusalError && !isLiveSafetyRefusalActive)) {
+      armedSelectionReadyRef.current = false;
+      updateEpisode(disarmSafetyRefusalAutoRetry, storageKey, sessionKey);
+      return;
+    }
     const next = updateEpisode(
       (prev) =>
         syncSafetyRefusalEpisode(prev, {
@@ -344,6 +371,9 @@ export function useSafetyRefusalRecovery({
       armedSelectionReadyRef.current = false;
     }
   }, [
+    hasInputProjection,
+    safetyRefusalError,
+    isLiveSafetyRefusalActive,
     storageKey,
     sessionKey,
     activeSafetyRefusal,
@@ -352,38 +382,65 @@ export function useSafetyRefusalRecovery({
     updateEpisode,
   ]);
 
-  const confirmedSwitchedModelRef = useRef<SafetyRefusalEpisodeState['switchedModel']>(null);
   useEffect(() => {
+    if (!hasInputProjection || (safetyRefusalError && !isLiveSafetyRefusalActive)) return;
     const current = episodeRef.current;
     const switched = current?.sessionId === sessionKey ? current.switchedModel : null;
-    if (!switched) {
-      confirmedSwitchedModelRef.current = null;
-      return;
-    }
+    if (!switched) return;
     const switchedCanonical = canonicalSafetyModelId(switched.model);
     if (!switchedCanonical) return;
     if (failedIntentCanonical && failedIntentCanonical === switchedCanonical) {
-      confirmedSwitchedModelRef.current = null;
       updateEpisode((prev) =>
         prev && prev.switchedModel === switched ? { ...prev, switchedModel: null } : prev,
       );
       return;
     }
     if (fallbackCanonicalModel === switchedCanonical) {
-      confirmedSwitchedModelRef.current = switched;
+      confirmedSwitchedModels.add(switched);
       return;
     }
-    if (confirmedSwitchedModelRef.current === switched && fallbackCanonicalModel !== null) {
-      confirmedSwitchedModelRef.current = null;
+    if (confirmedSwitchedModels.has(switched) && fallbackCanonicalModel !== null) {
       updateEpisode((prev) =>
         prev && prev.switchedModel === switched ? { ...prev, switchedModel: null } : prev,
       );
     }
-  }, [episode, sessionKey, fallbackCanonicalModel, failedIntentCanonical, updateEpisode]);
+  }, [
+    hasInputProjection,
+    safetyRefusalError,
+    isLiveSafetyRefusalActive,
+    episode,
+    sessionKey,
+    fallbackCanonicalModel,
+    failedIntentCanonical,
+    updateEpisode,
+  ]);
 
   const noteModelSwitched = useCallback(
-    (targetThreadId: string, wireModel: string) => {
+    (
+      targetThreadId: string,
+      wireModel: string,
+      meta?: { hostPatchedDuringSwitch?: boolean; deferred?: boolean },
+    ) => {
       if (targetThreadId !== threadIdRef.current) return;
+      const wireCanonical = canonicalSafetyModelId(wireModel);
+      if (meta?.hostPatchedDuringSwitch && !meta.deferred) {
+        const authoritativeCanonical = fallbackCanonicalModelRef.current;
+        if (
+          authoritativeCanonical !== null &&
+          wireCanonical !== null &&
+          authoritativeCanonical !== wireCanonical
+        ) {
+          armedSelectionReadyRef.current = false;
+          updateEpisode((prev) => {
+            if (!prev || prev.sessionId !== targetThreadId) return prev;
+            const disarmed = disarmSafetyRefusalAutoRetry(prev);
+            return disarmed && disarmed.switchedModel !== null
+              ? { ...disarmed, switchedModel: null }
+              : disarmed;
+          });
+          return;
+        }
+      }
       const next = updateEpisode((prev) =>
         noteSafetyRefusalModelSwitchedInEpisode(prev, {
           sessionId: targetThreadId,
@@ -392,6 +449,9 @@ export function useSafetyRefusalRecovery({
           modelId: wireModel,
         }),
       );
+      if (meta?.hostPatchedDuringSwitch && !meta.deferred && next?.switchedModel) {
+        confirmedSwitchedModels.add(next.switchedModel);
+      }
       if (next && next.sessionId === targetThreadId && next.pendingAutoRetry) {
         armedSelectionReadyRef.current = true;
       }
@@ -428,7 +488,11 @@ export function useSafetyRefusalRecovery({
     const active = activeRef.current;
     if (!active) {
       armedSelectionReadyRef.current = false;
-      updateEpisode(() => null);
+      updateEpisode(
+        inputProjectionRef.current === null || safetyRefusalErrorRef.current
+          ? disarmSafetyRefusalAutoRetry
+          : () => null,
+      );
       return false;
     }
     const currentProjection = inputProjectionRef.current;
@@ -446,7 +510,7 @@ export function useSafetyRefusalRecovery({
       !rawEpisode.switchedModel ||
       hasPendingModelSwitch(sessionKey) ||
       Boolean(optimisticModelSelection) ||
-      retryingThreadIdRef.current === sessionKey ||
+      retryingThreadsRef.current.has(sessionKey) ||
       !acceptsInput ||
       hideComposerForInteraction ||
       !onRetryInputErrorRef.current
@@ -537,11 +601,17 @@ export function useSafetyRefusalRecovery({
     setModelPickerOpen,
   ]);
 
+  const disarmAutoRetry = useCallback(() => {
+    armedSelectionReadyRef.current = false;
+    updateEpisode(disarmSafetyRefusalAutoRetry);
+  }, [updateEpisode]);
+
   return {
     needsModelSwitch,
     canSwitchModelAndRetry,
     retrying,
     onSwitchModelAndRetry: handleSwitchModelAndRetry,
+    disarmAutoRetry,
     onRetryInputError: handleRetryInputError,
     noteModelSwitched,
     noteModelSwitchSettled,

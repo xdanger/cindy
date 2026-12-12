@@ -469,7 +469,11 @@ export function ThreadView({
 
   const creationPending = Boolean(pendingCreation);
   const safetyRefusalCallbacksRef = useRef<{
-    onModelSwitchSucceeded?: (threadId: string, modelId: string) => void;
+    onModelSwitchSucceeded?: (
+      threadId: string,
+      modelId: string,
+      meta?: { hostPatchedDuringSwitch?: boolean; deferred?: boolean },
+    ) => void;
     onModelSwitchSettled?: (
       threadId: string,
       outcome: ModelSwitchSettleOutcome,
@@ -488,8 +492,8 @@ export function ThreadView({
     defaultPermissionMode,
     modelSwitchIntent,
     onSwitchModel,
-    onModelSwitchSucceeded: (threadId, modelId) =>
-      safetyRefusalCallbacksRef.current.onModelSwitchSucceeded?.(threadId, modelId),
+    onModelSwitchSucceeded: (threadId, modelId, meta) =>
+      safetyRefusalCallbacksRef.current.onModelSwitchSucceeded?.(threadId, modelId, meta),
     onModelSwitchSettled: (threadId, outcome, modelId) =>
       safetyRefusalCallbacksRef.current.onModelSwitchSettled?.(threadId, outcome, modelId),
     onSetPermissionMode,

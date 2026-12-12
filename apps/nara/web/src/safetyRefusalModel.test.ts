@@ -46,6 +46,26 @@ describe('canonicalSafetyModelId', () => {
     );
   });
 
+  it('normalizes regional and dotted vendor prefixes across Bedrock and cross-region catalog ids', () => {
+    expect(canonicalSafetyModelId('apac.anthropic.claude-sonnet-4-20250514-v1:0')).toBe(
+      canonicalSafetyModelId('us.anthropic.claude-sonnet-4-20250514-v1:0'),
+    );
+    expect(canonicalSafetyModelId('ca.amazon.nova-lite-v1:0')).toBe(
+      canonicalSafetyModelId('apac.amazon.nova-lite-v1:0'),
+    );
+    expect(canonicalSafetyModelId('in.openai.gpt-5.6-luna')).toBe(
+      canonicalSafetyModelId('openai/gpt-5.6-luna'),
+    );
+    expect(canonicalSafetyModelId('us-gov.openai.gpt-oss-120b-1:0')).toBe(
+      canonicalSafetyModelId('openai.gpt-oss-120b-1:0'),
+    );
+    expect(canonicalSafetyModelId('global.zai.glm-5')).toBe(canonicalSafetyModelId('zai/glm-5'));
+    expect(canonicalSafetyModelId('global.moonshotai.kimi-k2')).toBe(
+      canonicalSafetyModelId('moonshotai/kimi-k2'),
+    );
+    expect(canonicalSafetyModelId('global.xai.grok-4')).toBe(canonicalSafetyModelId('xai/grok-4'));
+  });
+
   it('keeps distinct models on the same gateway distinct', () => {
     expect(canonicalSafetyModelId('codex/gpt-5.4')).not.toBe(
       canonicalSafetyModelId('codex/gpt-5.3-codex'),

@@ -106,7 +106,12 @@ export interface ThreadComposerDockProps {
   inputErrorText: string;
   safetyRefusal: Pick<
     SafetyRefusalRecoveryState,
-    'needsModelSwitch' | 'canSwitchModelAndRetry' | 'retrying' | 'onSwitchModelAndRetry' | 'onRetryInputError'
+    | 'needsModelSwitch'
+    | 'canSwitchModelAndRetry'
+    | 'retrying'
+    | 'onSwitchModelAndRetry'
+    | 'disarmAutoRetry'
+    | 'onRetryInputError'
   >;
   onCancelAutoContinue?: () => Promise<void>;
   onRetryInputError?: (
@@ -572,6 +577,7 @@ export function ThreadComposerDock({
                   title={t('thread.inputDismiss')}
                   aria-label={t('thread.inputDismiss')}
                   onClick={() => {
+                    safetyRefusal.disarmAutoRetry();
                     const expectedTailRecoveryId = inputProjection.tailRecovery?.id;
                     void onClearInputError(expectedTailRecoveryId).catch((err) => {
                       const code =
