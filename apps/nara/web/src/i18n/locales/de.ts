@@ -1729,6 +1729,7 @@ const de: MessageCatalog = {
   'automations.runs.summary.highRounds': 'Viele Läufe ({count})',
   'automations.failure.missingPlugin': 'Erforderliches Plugin „{plugin}“ fehlt oder ist deaktiviert.',
   'automations.failure.precheck': 'Die Prüfung vor dem Start ist fehlgeschlagen. Dieser Lauf wurde nicht gestartet.',
+  'automations.failure.checkStreak': '{failures} Prüfungen in Folge fehlgeschlagen',
   'automations.failure.prCheckAuth': 'Die GitHub-Anmeldung ist abgelaufen und blockiert die Vorabprüfung.',
   'automations.failure.subscriptionLimited': 'Abo-Nutzungslimit erreicht. Modellquelle wechseln oder Zurücksetzung abwarten.',
   'automations.failure.subscriptionLimitedUntil': 'Abo-Nutzungslimit erreicht. Voraussichtliche Zurücksetzung: {resetAt}.',

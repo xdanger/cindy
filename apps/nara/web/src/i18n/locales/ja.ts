@@ -1729,6 +1729,7 @@ const ja: MessageCatalog = {
   'automations.runs.summary.highRounds': '実行件数多（{count} 件）',
   'automations.failure.missingPlugin': '必要なプラグイン「{plugin}」が未インストールまたは無効です。',
   'automations.failure.precheck': '実行前のチェックに失敗しました。今回の実行は開始されていません。',
+  'automations.failure.checkStreak': 'チェックが {failures} 回連続で失敗',
   'automations.failure.prCheckAuth': 'GitHub の認証が切れており、実行前チェックがブロックされました。',
   'automations.failure.subscriptionLimited': 'サブスクリプションの利用上限に達しました。モデルソースを切り替えるかリセットをお待ちください。',
   'automations.failure.subscriptionLimitedUntil': 'サブスクリプションの利用上限に達しました。リセット予定: {resetAt}。',

@@ -1729,6 +1729,7 @@ const ptPT: MessageCatalog = {
   'automations.runs.summary.highRounds': 'Muitas execuções ({count})',
   'automations.failure.missingPlugin': 'O plugin necessário «{plugin}» falta ou está desativado.',
   'automations.failure.precheck': 'A verificação prévia falhou. Esta execução não foi iniciada.',
+  'automations.failure.checkStreak': '{failures} verificações consecutivas falhadas',
   'automations.failure.prCheckAuth': 'A sessão do GitHub expirou e bloqueou a verificação prévia.',
   'automations.failure.subscriptionLimited': 'Limite de utilização da subscrição atingido. Troque a fonte de modelo ou aguarde a reposição.',
   'automations.failure.subscriptionLimitedUntil': 'Limite de utilização da subscrição atingido. Reposição prevista: {resetAt}.',

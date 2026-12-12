@@ -2129,7 +2129,9 @@ function createDemoController(
       case 'maker:schedule:pause': {
         const key = makeThreadKey(deviceId, String(args[0] ?? ''));
         schedules = schedules.map((s) =>
-          s.id === key ? { ...s, status: 'paused', running: false, nextFireAt: null, unreadCount: 0, unreadFailedCount: 0 } : s,
+          s.id === key
+            ? { ...s, status: 'paused', running: false, nextFireAt: null, unreadCount: 0, unreadFailedCount: 0, pendingReadCount: 0 }
+            : s,
         );
         return { ok: true };
       }
@@ -2160,7 +2162,16 @@ function createDemoController(
         runsByScheduleId.set(key, [newRun, ...(runsByScheduleId.get(key) ?? [])]);
         schedules = schedules.map((s) =>
           s.id === key
-            ? { ...s, running: false, lastFiredAt: now, lastFinishedAt: now + 2_500, latestRunStatus: 'success', latestRunAt: now }
+            ? {
+                ...s,
+                running: false,
+                hasActiveFailure: false,
+                activeFailures: null,
+                lastFiredAt: now,
+                lastFinishedAt: now + 2_500,
+                latestRunStatus: 'success',
+                latestRunAt: now,
+              }
             : s,
         );
         return {};
@@ -2187,7 +2198,9 @@ function createDemoController(
         const now = Date.now();
         const runs = runsByScheduleId.get(key);
         if (runs) runsByScheduleId.set(key, runs.map((r) => (r.readAt ? r : { ...r, readAt: now })));
-        schedules = schedules.map((s) => (s.id === key ? { ...s, unreadCount: 0, unreadFailedCount: 0 } : s));
+        schedules = schedules.map((s) =>
+          s.id === key ? { ...s, unreadCount: 0, unreadFailedCount: 0, pendingReadCount: 0 } : s,
+        );
         return { ok: true };
       }
       case RICH_ANSWER_CALL_CHANNEL: {

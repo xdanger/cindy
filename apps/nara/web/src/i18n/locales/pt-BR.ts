@@ -1729,6 +1729,7 @@ const ptBR: MessageCatalog = {
   'automations.runs.summary.highRounds': 'Muitas execuções ({count})',
   'automations.failure.missingPlugin': 'O plugin necessário “{plugin}” está ausente ou desativado.',
   'automations.failure.precheck': 'A verificação prévia falhou. Esta execução não foi iniciada.',
+  'automations.failure.checkStreak': '{failures} verificações consecutivas com falha',
   'automations.failure.prCheckAuth': 'O login do GitHub expirou e bloqueou a verificação prévia.',
   'automations.failure.subscriptionLimited': 'Limite de uso da assinatura atingido. Troque a fonte de modelo ou aguarde a redefinição.',
   'automations.failure.subscriptionLimitedUntil': 'Limite de uso da assinatura atingido. Redefinição prevista: {resetAt}.',

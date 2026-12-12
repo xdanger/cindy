@@ -1729,6 +1729,7 @@ const ko: MessageCatalog = {
   'automations.runs.summary.highRounds': '실행 횟수 많음 ({count}회)',
   'automations.failure.missingPlugin': '필수 플러그인 “{plugin}”이 없거나 비활성화되었습니다.',
   'automations.failure.precheck': '실행 전 검사에 실패해 이번 실행이 시작되지 않았습니다.',
+  'automations.failure.checkStreak': '검사 {failures}회 연속 실패',
   'automations.failure.prCheckAuth': 'GitHub 로그인이 만료되어 실행 전 검사가 차단되었습니다.',
   'automations.failure.subscriptionLimited': '구독 사용량 한도에 도달했습니다. 다른 모델 소스로 전환하거나 초기화를 기다리세요.',
   'automations.failure.subscriptionLimitedUntil': '구독 사용량 한도에 도달했습니다. 예상 초기화: {resetAt}.',

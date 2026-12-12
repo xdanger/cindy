@@ -1726,6 +1726,7 @@ const zhHantLzh: MessageCatalog = {
   'automations.runs.summary.highRounds': '近期所行較多（{count} 次）',
   'automations.failure.missingPlugin': '所賴法器「{plugin}」未啟或未裝。',
   'automations.failure.precheck': '行前查驗未過，此輪未啟。',
+  'automations.failure.checkStreak': '連驗 {failures} 次皆未過',
   'automations.failure.prCheckAuth': 'GitHub 憑信已失，前檢受阻。',
   'automations.failure.subscriptionLimited': '訂閱用量已罄，可易模型之源，或候其復原。',
   'automations.failure.subscriptionLimitedUntil': '訂閱用量已罄，約於 {resetAt} 復原。',

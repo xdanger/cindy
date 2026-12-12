@@ -1726,6 +1726,7 @@ const zhTW: MessageCatalog = {
   'automations.runs.summary.highRounds': '近期執行較多（{count} 次）',
   'automations.failure.missingPlugin': '相依插件「{plugin}」未啟用或未安裝。',
   'automations.failure.precheck': '啟動前檢查未通過，本輪未開始。',
+  'automations.failure.checkStreak': '連續 {failures} 次檢查失敗',
   'automations.failure.prCheckAuth': 'GitHub 登入已失效，啟動前檢查受阻。',
   'automations.failure.subscriptionLimited': '訂閱用量已達上限，可切換模型來源或等待重設。',
   'automations.failure.subscriptionLimitedUntil': '訂閱用量已達上限，預計 {resetAt} 重設。',

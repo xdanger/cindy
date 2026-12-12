@@ -1,12 +1,16 @@
 import {
+  activeScheduleFailures,
   classifyScheduleFailureReason,
+  compareFailedScheduleRuns,
   formatSubscriptionResetTime,
   isScheduleModelOverloaded,
   localizeScheduleSubscriptionError,
+  precheckDescription,
   scheduleFailureMessageParams,
   type FailedScheduleRunSnapshot,
 } from '@cindy/maker-shared/schedule-model';
 import type { MessageKey } from './i18n/core';
+import { toActiveFailureRemoteRun } from './schedules';
 import type { ScheduleRunEntry } from './types';
 
 type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
@@ -27,13 +31,16 @@ const PR_CHECK_KEYS = {
   unknown: 'automations.failure.prCheck.unknown',
 } as const satisfies Record<string, MessageKey>;
 
-function toFailureSnapshot(run: ScheduleRunEntry): FailedScheduleRunSnapshot {
+function toFailureSnapshot(run: ScheduleRunEntry, scheduleName?: string): FailedScheduleRunSnapshot {
+  const trimmedName = scheduleName?.trim();
   return {
     runId: run.id,
     firedAt: run.firedAt,
     scheduleId: run.scheduleId,
+    ...(trimmedName ? { scheduleName: trimmedName } : {}),
     ...(run.failureKind ? { failureKind: run.failureKind } : {}),
     ...(run.preRunBlocked ? { preRunBlocked: true as const } : {}),
+    ...(run.precheckContext ? { precheckContext: run.precheckContext } : {}),
     ...(run.errorMsg ? { errorMsg: run.errorMsg } : {}),
     ...(run.missingPlugin ? { missingPlugin: run.missingPlugin } : {}),
     ...(run.prCheckDiagnosis ? { prCheckDiagnosis: run.prCheckDiagnosis } : {}),
@@ -106,6 +113,19 @@ export function describeScheduleRunFailure(
   }
 }
 
+export function describeScheduleRunPrecheck(
+  run: ScheduleRunEntry,
+  t: Translate,
+  scheduleName?: string,
+): string | null {
+  if (run.status !== 'failed') return null;
+  return (
+    precheckDescription(toFailureSnapshot(run, scheduleName), (failures) =>
+      t('automations.failure.checkStreak', { failures }),
+    ) ?? null
+  );
+}
+
 export function describeScheduleRunSkip(
   run: ScheduleRunEntry,
   t: Translate,
@@ -124,9 +144,20 @@ export function describeScheduleRunSkip(
 }
 
 export function latestUnrecoveredFailedRun(runs: readonly ScheduleRunEntry[]): ScheduleRunEntry | null {
+  if (runs.length === 0) return null;
+  const active = activeScheduleFailures(runs.map(toActiveFailureRemoteRun));
+  let latest: ScheduleRunEntry | null = null;
   for (const run of runs) {
-    if (run.status === 'success') return null;
-    if (run.status === 'failed' && !run.failureRecovered) return run;
+    if (run.status !== 'failed' || !active.has(run.id)) continue;
+    if (
+      !latest ||
+      compareFailedScheduleRuns(
+        { runId: run.id, firedAt: run.firedAt },
+        { runId: latest.id, firedAt: latest.firedAt },
+      ) > 0
+    ) {
+      latest = run;
+    }
   }
-  return null;
+  return latest;
 }

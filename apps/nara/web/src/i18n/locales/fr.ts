@@ -1729,6 +1729,7 @@ const fr: MessageCatalog = {
   'automations.runs.summary.highRounds': 'Nombreux lancements ({count})',
   'automations.failure.missingPlugin': 'Le plugin requis « {plugin} » est manquant ou désactivé.',
   'automations.failure.precheck': 'La vérification préalable a échoué. Cette exécution n’a pas démarré.',
+  'automations.failure.checkStreak': '{failures} échecs de vérification consécutifs',
   'automations.failure.prCheckAuth': 'La connexion GitHub a expiré et a bloqué la vérification préalable.',
   'automations.failure.subscriptionLimited': 'Limite d’utilisation de l’abonnement atteinte. Changez de source de modèle ou attendez la réinitialisation.',
   'automations.failure.subscriptionLimitedUntil': 'Limite d’utilisation de l’abonnement atteinte. Réinitialisation prévue : {resetAt}.',

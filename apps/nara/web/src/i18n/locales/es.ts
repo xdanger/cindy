@@ -1729,6 +1729,7 @@ const es: MessageCatalog = {
   'automations.runs.summary.highRounds': 'Muchas ejecuciones ({count})',
   'automations.failure.missingPlugin': 'El plugin requerido «{plugin}» falta o está desactivado.',
   'automations.failure.precheck': 'La comprobación previa falló. Esta ejecución no se inició.',
+  'automations.failure.checkStreak': '{failures} comprobaciones fallidas consecutivas',
   'automations.failure.prCheckAuth': 'La sesión de GitHub caducó y bloqueó la verificación previa.',
   'automations.failure.subscriptionLimited': 'Se alcanzó el límite de uso de la suscripción. Cambia de fuente de modelo o espera el restablecimiento.',
   'automations.failure.subscriptionLimitedUntil': 'Se alcanzó el límite de uso de la suscripción. Restablecimiento previsto: {resetAt}.',

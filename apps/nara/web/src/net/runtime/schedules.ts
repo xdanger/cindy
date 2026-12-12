@@ -25,11 +25,15 @@ import type {
   UnifiedSchedule,
 } from '../../types';
 import {
+  needsFailureHistoryReconciliation,
   parseRemoteSchedule,
   parseScheduleRuns,
   parseScheduleSidebarIndex,
+  resolveScheduleActiveFailure,
   sortUnifiedSchedules,
 } from '../../schedules';
+
+const MISSING_SUMMARY_RECONCILE_RUN_LIMIT = 30;
 
 export async function listSchedules(runtime: BrowserRuntimeContext, force = false, targetDeviceIds?: readonly string[] | null): Promise<SchedulesResponse> {
   const normalizedTargets =
@@ -120,21 +124,86 @@ export async function listSchedules(runtime: BrowserRuntimeContext, force = fals
               const { byScheduleId } = parseScheduleSidebarIndex(rawSidebarIndex, runner.deviceId);
               const rows = Array.isArray(rawSchedules) ? rawSchedules : [];
               const parsed: UnifiedSchedule[] = [];
+              const needsHistoryReconcile: Array<{ index: number; item: UnifiedSchedule }> = [];
               for (const row of rows) {
                 const rowId =
                   row && typeof row === 'object' && typeof (row as { id?: unknown }).id === 'string'
                     ? (row as { id: string }).id
                     : null;
+                const previous = rowId ? prevById.get(rowId) ?? null : null;
+                const summary = rowId ? byScheduleId.get(rowId) : undefined;
                 const item = parseRemoteSchedule(
                   row,
                   { id: runner.deviceId, name: runner.name, online: true },
-                  rowId ? byScheduleId.get(rowId) : undefined,
+                  summary,
                   {
                     summaryOnly: true,
-                    previous: rowId ? prevById.get(rowId) ?? null : null,
+                    previous,
                   },
                 );
-                if (item) parsed.push(item);
+                if (item) {
+                  const index = parsed.push(item) - 1;
+                  if (
+                    rawSidebarIndex != null &&
+                    needsFailureHistoryReconciliation(previous, item, summary)
+                  ) {
+                    needsHistoryReconcile.push({ index, item });
+                  }
+                }
+              }
+              if (needsHistoryReconcile.length > 0) {
+                await Promise.all(
+                  needsHistoryReconcile.map(async ({ index, item }) => {
+                    try {
+                      const rawRuns = await runtime.controller.invoke(
+                        runner.deviceId,
+                        'maker:schedule:list-runs',
+                        [item.scheduleId, MISSING_SUMMARY_RECONCILE_RUN_LIMIT],
+                      );
+                      if (runtime.scopeGeneration !== startGen) return;
+                      if (!Array.isArray(rawRuns)) {
+                        parsed[index] = { ...item, pendingFailureReconcile: true };
+                        return;
+                      }
+                      const runs = parseScheduleRuns(rawRuns, runner.deviceId);
+                      const resolved = resolveScheduleActiveFailure(
+                        runs,
+                        MISSING_SUMMARY_RECONCILE_RUN_LIMIT,
+                        item,
+                      );
+                      const latest = runs[0] ?? null;
+                      const recentRuns = runs.slice(0, 8).map((r) => ({
+                        id: r.id,
+                        status: r.status,
+                        firedAt: r.firedAt,
+                        finishedAt: r.finishedAt,
+                        sessionId: r.sessionId,
+                        threadId: r.threadId,
+                        readAt: r.readAt,
+                        ...(r.failureRecovered ? { failureRecovered: true } : {}),
+                        ...(r.preRunTransientQuiet ? { preRunTransientQuiet: true } : {}),
+                      }));
+                      const { pendingFailureReconcile: _cleared, ...base } = item;
+                      parsed[index] = {
+                        ...base,
+                        ...resolved,
+                        ...(latest
+                          ? {
+                              latestRunStatus: latest.status,
+                              latestRunAt: latest.firedAt,
+                              latestRunSessionId: latest.sessionId,
+                              latestRunThreadId: latest.threadId,
+                              recentRuns,
+                            }
+                          : {}),
+                      };
+                    } catch {
+                      if (runtime.scopeGeneration !== startGen) return;
+                      parsed[index] = { ...item, pendingFailureReconcile: true };
+                    }
+                  }),
+                );
+                if (runtime.scopeGeneration !== startGen) return;
               }
               runtime.schedulesCacheByDevice.set(runner.deviceId, parsed);
             } catch (err) {
@@ -222,6 +291,13 @@ export async function getSchedule(runtime: BrowserRuntimeContext, scheduleKey: s
               running: existing.running,
               unreadCount: existing.unreadCount,
               unreadFailedCount: existing.unreadFailedCount,
+              ...(typeof existing.pendingReadCount === 'number'
+                ? { pendingReadCount: existing.pendingReadCount }
+                : {}),
+              ...(typeof existing.hasActiveFailure === 'boolean'
+                ? { hasActiveFailure: existing.hasActiveFailure }
+                : {}),
+              ...(existing.activeFailures !== undefined ? { activeFailures: existing.activeFailures } : {}),
               latestRunStatus: existing.latestRunStatus,
               latestRunAt: existing.latestRunAt,
               latestRunSessionId: existing.latestRunSessionId,
@@ -270,23 +346,26 @@ export async function listScheduleRuns(runtime: BrowserRuntimeContext, scheduleK
           sessionId: r.sessionId,
           threadId: r.threadId,
           readAt: r.readAt,
+          ...(r.failureRecovered ? { failureRecovered: true } : {}),
+          ...(r.preRunTransientQuiet ? { preRunTransientQuiet: true } : {}),
         }));
         const cached = runtime.schedulesCacheByDevice.get(parsed.executorId);
         if (cached) {
           runtime.schedulesCacheByDevice.set(
             parsed.executorId,
-            cached.map((s) =>
-              s.scheduleId === parsed.sessionId
-                ? {
-                    ...s,
-                    latestRunStatus: latest.status,
-                    latestRunAt: latest.firedAt,
-                    latestRunSessionId: latest.sessionId,
-                    latestRunThreadId: latest.threadId,
-                    recentRuns,
-                  }
-                : s,
-            ),
+            cached.map((s) => {
+              if (s.scheduleId !== parsed.sessionId) return s;
+              const { pendingFailureReconcile: _cleared, ...base } = s;
+              return {
+                ...base,
+                ...resolveScheduleActiveFailure(runs, limit, s),
+                latestRunStatus: latest.status,
+                latestRunAt: latest.firedAt,
+                latestRunSessionId: latest.sessionId,
+                latestRunThreadId: latest.threadId,
+                recentRuns,
+              };
+            }),
           );
         }
       }
@@ -382,6 +461,7 @@ export function pauseSchedule(runtime: BrowserRuntimeContext, scheduleKey: strin
     running: false,
     unreadCount: 0,
     unreadFailedCount: 0,
+    pendingReadCount: 0,
   });
 }
 
@@ -501,7 +581,7 @@ export function markScheduleRunsRead(runtime: BrowserRuntimeContext, scheduleKey
     scheduleKey,
     'maker:schedule:mark-schedule-runs-read',
     'mark-read',
-    { unreadCount: 0, unreadFailedCount: 0 },
+    { unreadCount: 0, unreadFailedCount: 0, pendingReadCount: 0 },
   );
 }
 
